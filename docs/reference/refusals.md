@@ -25,10 +25,11 @@ and `IndexError`.
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `axis-out-of-range` | `AxisError` | `reduce`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
-| `axis-repeated` | `ValueError` | `reduce`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axes` | The same axis is named twice. |
-| `axis-not-integer` | `TypeError` | `arg_reduce` | `argmax` and `argmin` were given a tuple of axes. They take one. |
-| `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
+| `axis-out-of-range` | `AxisError` | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
+| `axis-repeated` | `ValueError` | `reduce`, `reduce_shape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axes` | The same axis is named twice. |
+| `axis-not-integer` | `TypeError` | `arg_reduce`, `reduce_shape` | `argmax` and `argmin` were given a tuple of axes. They take one. |
+| `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
+| `average-empty` | `ZeroDivisionError` | `reduce_shape` for `average` | The result has no elements, and `np.average` divides by their number. |
 | `transpose-count` | `ValueError` | `transpose` | The number of axes given is not the number of axes of the array. |
 | `moveaxis-count` | `ValueError` | `moveaxis` | `source` and `destination` name different numbers of axes. |
 | `squeeze-size` | `ValueError` | `squeeze` | An axis named for removal has a size that is never 1. |
@@ -84,6 +85,7 @@ block, so the list cannot drift from the code without a failure.
 ...     sr.reduce((4, 5), axis=(0, 0)),
 ...     sr.arg_reduce((4, 5), axis=(0, 1)),
 ...     sr.reduce((0, 5), axis=0, needs_elements=True),
+...     sr.reduce_shape("average", (0, 5), axis=1),
 ...     sr.transpose((4, 5), (0,)),
 ...     sr.moveaxis((4, 5, 6), (0, 1), 2),
 ...     sr.squeeze((1, 5), axis=1),
@@ -111,6 +113,7 @@ axis-out-of-range     AxisError
 axis-repeated         ValueError
 axis-not-integer      TypeError
 reduce-empty          ValueError
+average-empty         ZeroDivisionError
 transpose-count       ValueError
 moveaxis-count        ValueError
 squeeze-size          ValueError
@@ -146,6 +149,23 @@ The case of `stack` described above:
 'squeeze-size'
 >>> print(answer.refusal)
 squeeze: axis 1 of (1, 5) has size 5, not 1
+
+```
+
+A refusal about one axis also carries that axis, for a caller that writes
+its own message. For `axis-out-of-range` and `axis-repeated` it is the axis
+as the caller wrote it. For `squeeze-size` it is the index of the axis whose
+size is not 1. For every other kind it is `None`.
+
+```python
+>>> sr.reduce((4, 5), axis=(0, -3)).refusal.axis
+-3
+>>> sr.transpose((4, 5), (1, 1)).refusal.axis
+1
+>>> sr.squeeze((4, 1, 5), axis=-1).refusal.axis
+2
+>>> sr.broadcast((3,), (4,)).refusal.axis is None
+True
 
 ```
 

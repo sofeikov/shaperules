@@ -41,7 +41,8 @@ Described in [Shape rules](../guide/shape-rules.md#broadcasting).
 
 ## Axes
 
-Module `shaperules.axes`. At the top level: `reduce`, `arg_reduce`,
+Module `shaperules.axes`. At the top level: `reduce`, `reduce_shape`,
+`reduce_shape_names`, `arg_reduce`,
 `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`,
 `normalize_axis`, `normalize_axes`.
 
