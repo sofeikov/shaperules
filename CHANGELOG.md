@@ -3,6 +3,13 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.1.1 (2026-12-01)
+
+### Changed
+
+- The package description, the line PyPI shows under the name, says what the
+  library does. No code changed.
+
 ## 0.1.0 (2026-12-01)
 
 The first version. The rules were extracted from
