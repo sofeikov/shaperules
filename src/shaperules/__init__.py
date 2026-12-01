@@ -1,0 +1,136 @@
+"""NumPy's shape and dtype rules as a library.
+
+Give a rule the shapes of the operands and it answers with the shape of
+the result, without NumPy and without running anything. Sizes can be
+integers or formulas over names, and every answer is one of three:
+
+- `Known(value)`: the result, proven for every assignment of the names;
+- `Refused(refusal)`: NumPy raises, for every assignment;
+- `Unknown(reason, likely)`: it depends on sizes the rule was not told.
+
+    >>> import shaperules as sr
+    >>> sr.matmul((32, "n", 64), (64, 10)).value == sr.shape(32, "n", 10)
+    True
+    >>> sr.broadcast((3, 4), (5,)).refusal.kind
+    'broadcast'
+    >>> sr.fmt_shape(sr.reshape((2, "n"), (-1,)).value)
+    '(2*n,)'
+"""
+from __future__ import annotations
+
+from . import dims, dtypes, forms
+from .axes import (
+    arg_reduce,
+    cumulative,
+    expand_dims,
+    moveaxis,
+    normalize_axes,
+    normalize_axis,
+    reduce,
+    squeeze,
+    swapaxes,
+    transpose,
+)
+from .dims import (
+    ANY,
+    AnyDim,
+    Dim,
+    DimLike,
+    Shape,
+    ShapeLike,
+    as_shape,
+    dim,
+    fmt,
+    fmt_shape,
+    fresh,
+    is_known,
+    parse,
+    shape,
+    substitute,
+    substitute_shape,
+    sym,
+)
+from .dtypes import (
+    DTYPES,
+    can_cast,
+    reduce_dtype,
+    result_type,
+    ufunc_dtype,
+    ufunc_dtypes,
+)
+from .elementwise import broadcast, broadcast_pair, match_pair, matmul
+from .forms import DivForm, Form, LinForm, MonoForm
+from .indexing import index, slice_length
+from .outcome import (
+    Known,
+    Outcome,
+    Refusal,
+    Refused,
+    RuleError,
+    ShapeRefused,
+    ShapeUnknown,
+    Unknown,
+)
+from .reshaping import concatenate, reshape, stack
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "ANY",
+    "DTYPES",
+    "AnyDim",
+    "Dim",
+    "DimLike",
+    "DivForm",
+    "Form",
+    "Known",
+    "LinForm",
+    "MonoForm",
+    "Outcome",
+    "Refusal",
+    "Refused",
+    "RuleError",
+    "Shape",
+    "ShapeLike",
+    "ShapeRefused",
+    "ShapeUnknown",
+    "Unknown",
+    "arg_reduce",
+    "as_shape",
+    "broadcast",
+    "broadcast_pair",
+    "can_cast",
+    "concatenate",
+    "cumulative",
+    "dim",
+    "dims",
+    "dtypes",
+    "expand_dims",
+    "fmt",
+    "fmt_shape",
+    "forms",
+    "fresh",
+    "index",
+    "is_known",
+    "match_pair",
+    "matmul",
+    "moveaxis",
+    "normalize_axes",
+    "normalize_axis",
+    "parse",
+    "reduce",
+    "reduce_dtype",
+    "reshape",
+    "result_type",
+    "shape",
+    "slice_length",
+    "squeeze",
+    "stack",
+    "substitute",
+    "substitute_shape",
+    "swapaxes",
+    "sym",
+    "transpose",
+    "ufunc_dtype",
+    "ufunc_dtypes",
+]

@@ -1,0 +1,89 @@
+# API reference
+
+This page is generated from the docstrings in the source. It is grouped by
+module. Most names are also importable from the top-level package, so
+`shaperules.broadcast` is `shaperules.elementwise.broadcast`. Each section
+lists the names that are.
+
+The package is typed and ships a `py.typed` marker. Its version is
+`shaperules.__version__`.
+
+## Answers
+
+Module `shaperules.outcome`. At the top level: `Known`, `Refused`, `Unknown`,
+`Outcome`, `Refusal`, `RuleError`, `ShapeRefused`, `ShapeUnknown`.
+
+Described in [The three answers](../guide/answers.md).
+
+::: shaperules.outcome
+
+## Sizes
+
+Module `shaperules.dims`. The module itself is exported, so it is `sr.dims`
+after `import shaperules as sr`. At the top level: `ANY`, `AnyDim`, `Dim`, `DimLike`, `Shape`, `ShapeLike`, `dim`,
+`shape`, `as_shape`, `sym`, `fresh`, `parse`, `fmt`, `fmt_shape`, `is_known`,
+`substitute`, `substitute_shape`. The arithmetic and the comparisons are
+reached through the module: `shaperules.dims.add`, `shaperules.dims.equal`
+and the rest.
+
+Described in [Sizes](../guide/sizes.md).
+
+::: shaperules.dims
+
+## Broadcasting and the matrix product
+
+Module `shaperules.elementwise`. At the top level: `broadcast`,
+`broadcast_pair`, `match_pair`, `matmul`.
+
+Described in [Shape rules](../guide/shape-rules.md#broadcasting).
+
+::: shaperules.elementwise
+
+## Axes
+
+Module `shaperules.axes`. At the top level: `reduce`, `arg_reduce`,
+`cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`,
+`normalize_axis`, `normalize_axes`.
+
+Described in [Shape rules](../guide/shape-rules.md#reductions).
+
+::: shaperules.axes
+
+## Reshaping and joining
+
+Module `shaperules.reshaping`. At the top level: `reshape`, `concatenate`,
+`stack`.
+
+Described in [Shape rules](../guide/shape-rules.md#regrouping-elements).
+
+::: shaperules.reshaping
+
+## Indexing
+
+Module `shaperules.indexing`. At the top level: `index`, `slice_length`.
+
+Described in [Shape rules](../guide/shape-rules.md#indexing).
+
+::: shaperules.indexing
+
+## Element types
+
+Module `shaperules.dtypes`. The module itself is exported, as `sr.dtypes`. At
+the top level: `DTYPES`, `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`,
+`reduce_dtype`. The rest is reached through the module:
+`shaperules.dtypes.ufunc_names`, `shaperules.dtypes.promote_all` and the
+others.
+
+Described in [Element types](../guide/dtypes.md).
+
+::: shaperules.dtypes
+
+## Canonical forms
+
+Module `shaperules.forms`. The module itself is exported, as `sr.forms`. At
+the top level: `Form`, `LinForm`, `DivForm`, `MonoForm`.
+
+This is the low-level layer under `shaperules.dims`. It has no notion of an
+unknown size and does no coercion. Most clients do not need it.
+
+::: shaperules.forms

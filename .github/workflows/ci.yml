@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    name: lint (ruff, mypy --strict)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run ruff
+        run: uv run ruff check .
+      - name: Type-check
+        run: uv run mypy
+
+  test:
+    # Every rule is held against the NumPy installed, so the suite runs on
+    # the oldest NumPy 2 each Python has wheels for and on the latest. The
+    # tables in src/shaperules/_tables.py must agree with both.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: "3.11", numpy: "2.0.*" }
+          - { python: "3.12", numpy: "2.0.*" }
+          - { python: "3.13", numpy: "2.1.*" }
+          - { python: "3.11", numpy: "latest" }
+          - { python: "3.13", numpy: "latest" }
+          - { python: "3.14", numpy: "latest" }
+    name: test (python ${{ matrix.python }}, numpy ${{ matrix.numpy }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python }}
+      - name: Run the tests against NumPy
+        run: |
+          if [ "${{ matrix.numpy }}" = "latest" ]; then
+            uv run --python ${{ matrix.python }} pytest
+          else
+            uv run --python ${{ matrix.python }} --with 'numpy==${{ matrix.numpy }}' pytest
+          fi
+
+  wheel:
+    # The wheel is pure Python with no dependencies: it must install and
+    # answer in an environment that has no NumPy at all.
+    name: wheel (no NumPy installed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Build
+        run: uv build
+      - name: Install the wheel alone and ask it a question
+        run: |
+          uv venv --python 3.11 /tmp/alone
+          uv pip install --python /tmp/alone/bin/python dist/*.whl
+          /tmp/alone/bin/python -c "
+          import sys, shaperules as sr
+          assert 'numpy' not in sys.modules
+          assert sr.matmul((2, 'n'), ('n', 5)).unwrap() == (2, 5)
+          assert sr.result_type('int8', 'uint8').unwrap() == 'int16'
+          print('ok', sr.__version__)
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
