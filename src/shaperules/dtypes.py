@@ -1,0 +1,450 @@
+"""Element types: what NumPy promotes two of them to, and what each function returns.
+
+An element type is written by its NumPy name, `"float32"`, `"int64"`,
+`"bool"`. Fourteen are covered: `bool`, the four signed and four unsigned
+integers, `float16` to `float64`, `complex64` and `complex128`. A Python
+number among the operands is written as its type, `int`, `float` or
+`complex`: under NumPy's promotion rules (NEP 50) it takes the element type
+of the array it meets, within its kind.
+
+Promotion (`result_type`) is worked out by rule. What a ufunc or a
+reduction returns is read from tables that were asked of NumPy itself
+(`shaperules._tables`); the tests ask again on the NumPy they run with.
+The tables describe NumPy 2.1 and later. NumPy 2.0 differs in one place:
+`floor`, `ceil` and `trunc` of an integer array return floats there.
+Anything outside those fourteen types is answered `Unknown`, never guessed.
+
+The answers are those of a 64-bit platform, where NumPy's default integer
+and its index type are `int64`: the type of a Python `int` with no array
+beside it, and of `sum` over small integers or `argmax`.
+
+One thing depends on a value and is not modelled: a Python integer that
+does not fit the array's type (`np.uint8(1) + 300`) raises `OverflowError`.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TypeAlias
+
+from . import _tables
+from .outcome import Known, Outcome, Unknown, refused
+
+DTypeLike: TypeAlias = object
+"""What the functions of this module accept for an element type.
+
+A NumPy name (`"float32"`, with or without a leading `numpy.`), a NumPy
+dtype or scalar type (`np.dtype("f4")`, `np.float32`), or one of the
+Python types `bool`, `int`, `float`, `complex` for a Python number.
+"""
+
+DTYPE_INFO: dict[str, tuple[str, int]] = {
+    "bool": ("b", 1),
+    "int8": ("i", 1),
+    "int16": ("i", 2),
+    "int32": ("i", 4),
+    "int64": ("i", 8),
+    "uint8": ("u", 1),
+    "uint16": ("u", 2),
+    "uint32": ("u", 4),
+    "uint64": ("u", 8),
+    "float16": ("f", 2),
+    "float32": ("f", 4),
+    "float64": ("f", 8),
+    "complex64": ("c", 8),
+    "complex128": ("c", 16),
+}
+"""Each element type covered, with its kind (`b`, `i`, `u`, `f`, `c`) and its size in bytes."""
+
+DTYPES: tuple[str, ...] = tuple(DTYPE_INFO)
+"""The element types covered, from `bool` to `complex128`."""
+
+NAME_OF_KIND_SIZE: dict[tuple[str, int], str] = {v: k for k, v in DTYPE_INFO.items()}
+"""The element type of a kind and a size in bytes."""
+
+WEAK_DEFAULT: dict[type, str] = {
+    bool: "bool",
+    int: "int64",
+    float: "float64",
+    complex: "complex128",
+}
+"""The element type a Python number has when no array is there to decide."""
+
+_WEAK_NAMES = {int: "py:int", float: "py:float", complex: "py:complex"}
+_CODE_NAMES = {code: name for name, code in _tables.CODES.items()}
+_INPUT_INDEX = {name: i for i, name in enumerate(_tables.INPUTS)}
+
+
+def canonical(dtype: DTypeLike) -> str | type | None:
+    """Read an element type from what a caller wrote.
+
+    Args:
+        dtype: A name, a NumPy dtype or scalar type, or a Python number type.
+
+    Returns:
+        The NumPy name for one of the fourteen types covered; the Python
+        type itself for `int`, `float` and `complex`; None for anything
+        else. Python's `bool` reads as `"bool"`: NumPy treats `True` as
+        its own boolean.
+    """
+    if dtype is bool:
+        return "bool"
+    if dtype is int or dtype is float or dtype is complex:
+        assert isinstance(dtype, type)
+        return dtype
+    if isinstance(dtype, str):
+        name = dtype.removeprefix("numpy.")
+    elif isinstance(dtype, type):
+        name = dtype.__name__
+    else:
+        found = getattr(dtype, "name", None)
+        if not isinstance(found, str):
+            return None
+        name = found
+    if name == "bool_":
+        name = "bool"
+    return name if name in DTYPE_INFO else None
+
+
+def kind_bits_name(kind: str, bits: int) -> str | None:
+    """The element type of a kind and a width in bits.
+
+    Args:
+        kind: `b`, `i`, `u`, `f` or `c`.
+        bits: The width of the whole item: `("c", 64)` is `complex64`.
+
+    Returns:
+        The name, or None when there is no such type.
+    """
+    if bits % 8:
+        return None
+    return NAME_OF_KIND_SIZE.get((kind, bits // 8))
+
+
+def promote(a: str, b: str) -> str | None:
+    """The element type two arrays promote to: `numpy.result_type` of two dtypes.
+
+    Args:
+        a: The name of one element type.
+        b: The name of the other.
+
+    Returns:
+        The promoted name, or None when either is not covered. A signed
+        and an unsigned integer of 64 bits promote to `float64`, as in NumPy.
+    """
+    if a == b:
+        return a if a in DTYPE_INFO else None
+    info_a = DTYPE_INFO.get(a)
+    info_b = DTYPE_INFO.get(b)
+    if info_a is None or info_b is None:
+        return None
+    (ka, sa), (kb, sb) = info_a, info_b
+    if ka == "b":
+        return b
+    if kb == "b":
+        return a
+    if ka == kb:
+        return NAME_OF_KIND_SIZE[(ka, max(sa, sb))]
+    if {ka, kb} == {"i", "u"}:
+        si, su = (sa, sb) if ka == "i" else (sb, sa)
+        if si > su:
+            return NAME_OF_KIND_SIZE[("i", si)]
+        big = 2 * su
+        return NAME_OF_KIND_SIZE[("i", big)] if big <= 8 else "float64"
+    if "c" in (ka, kb):
+        c = sb if ka != "c" else sa
+        if "f" in (ka, kb):
+            f = sa if ka == "f" else sb
+            result = c if f <= c // 2 else min(2 * c, 16)
+        else:
+            s = sa if ka != "c" else sb
+            result = c if c // 2 > s else min(2 * c, 16)
+        return NAME_OF_KIND_SIZE[("c", result)]
+    f = sa if ka == "f" else sb
+    s = sb if ka == "f" else sa
+    full = max(f, min(2 * s, 8))
+    return NAME_OF_KIND_SIZE[("f", full)]
+
+
+_FLOAT_FOR_INTEGER = {1: 2, 2: 4, 4: 8, 8: 8}
+
+
+def promote_all(names: Iterable[str]) -> str | None:
+    """The element type several arrays promote to: `numpy.result_type` of their dtypes.
+
+    This is the smallest type every operand casts to safely, worked out
+    over all of them at once. Folding `promote` pair by pair gives a
+    different, wider answer for some mixes: `int8`, `uint8` and `float16`
+    promote to `float16`, while `int8` with `uint8` is already `int16`,
+    which with `float16` would be `float32`.
+
+    Args:
+        names: The names of the element types, at least one.
+
+    Returns:
+        The promoted name, or None when one is not covered or none is given.
+    """
+    infos = []
+    for name in names:
+        info = DTYPE_INFO.get(name)
+        if info is None:
+            return None
+        infos.append(info)
+    if not infos:
+        return None
+    numbers = [(kind, size) for kind, size in infos if kind != "b"]
+    if not numbers:
+        return "bool"
+    if any(kind in "fc" for kind, _ in numbers):
+        # The width of the real part each operand needs to be held exactly.
+        width = max(
+            size if kind == "f" else size // 2 if kind == "c" else _FLOAT_FOR_INTEGER[size]
+            for kind, size in numbers
+        )
+        if any(kind == "c" for kind, _ in numbers):
+            return NAME_OF_KIND_SIZE[("c", 2 * width)]
+        return NAME_OF_KIND_SIZE[("f", width)]
+    signed = max((size for kind, size in numbers if kind == "i"), default=0)
+    unsigned = max((size for kind, size in numbers if kind == "u"), default=0)
+    if not signed:
+        return NAME_OF_KIND_SIZE[("u", unsigned)]
+    if not unsigned:
+        return NAME_OF_KIND_SIZE[("i", signed)]
+    # A signed type holds an unsigned one of half its width.
+    width = max(signed, 2 * unsigned)
+    return NAME_OF_KIND_SIZE[("i", width)] if width <= 8 else "float64"
+
+
+def promote_weak(scalar: type, strong: str) -> str | None:
+    """The element type of an array combined with a Python number.
+
+    Args:
+        scalar: The Python type of the number: `bool`, `int`, `float` or `complex`.
+        strong: The name of the array's element type.
+
+    Returns:
+        The promoted name, or None when either is not covered. The number
+        keeps the array's type within its kind (`float32` with a Python
+        float stays `float32`) and lifts it across kinds (`int8` with a
+        Python float is `float64`).
+    """
+    info = DTYPE_INFO.get(strong)
+    if info is None:
+        return None
+    kind, size = info
+    if scalar is bool:
+        return strong
+    if scalar is int:
+        return "int64" if kind == "b" else strong
+    if scalar is float:
+        return strong if kind in ("f", "c") else "float64"
+    if scalar is complex:
+        if kind == "c":
+            return strong
+        if kind == "f" and size <= 4:
+            return "complex64"
+        return "complex128"
+    return None
+
+
+def result_type(*operands: DTypeLike) -> Outcome[str]:
+    """The element type the operands promote to: `numpy.result_type`.
+
+    Args:
+        *operands: Element types of arrays, and Python number types for
+            Python numbers.
+
+    Returns:
+        The promoted name. `Unknown` when an operand is not one of the
+        types covered. With Python numbers alone the answer is their
+        default type (`int64`, `float64`, `complex128`).
+
+    Raises:
+        ValueError: When no operand is given, as NumPy does.
+
+    Example:
+        >>> from shaperules import result_type
+        >>> result_type("int8", "uint8").value
+        'int16'
+        >>> result_type("float32", float).value
+        'float32'
+    """
+    if not operands:
+        raise ValueError("at least one element type is needed")
+    strong: list[str] = []
+    weak: list[type] = []
+    for operand in operands:
+        name = canonical(operand)
+        if name is None:
+            return Unknown(f"element type {operand!r} is not covered")
+        if isinstance(name, type):
+            weak.append(name)
+        else:
+            strong.append(name)
+    if not strong:
+        top = max(weak, key=(int, float, complex).index)
+        return Known(WEAK_DEFAULT[top])
+    result = promote_all(strong)
+    assert result is not None
+    for scalar in weak:
+        lifted = promote_weak(scalar, result)
+        assert lifted is not None
+        result = lifted
+    return Known(result)
+
+
+def can_cast(source: DTypeLike, target: DTypeLike) -> Outcome[bool]:
+    """Whether one element type casts to another without loss: `numpy.can_cast(..., "safe")`.
+
+    Args:
+        source: The element type cast from.
+        target: The element type cast to.
+
+    Returns:
+        True when NumPy casts `source` to `target` under its "safe" rule:
+        the same kind or a higher one, and no narrower. That is not exact
+        representability: `int64` casts safely to `float64`. `Unknown`
+        when either is not one of the types covered, or is a Python
+        number type.
+    """
+    a, b = canonical(source), canonical(target)
+    if not isinstance(a, str) or not isinstance(b, str):
+        return Unknown("element type is not covered")
+    return Known(promote(a, b) == b)
+
+
+def ufunc_names() -> tuple[str, ...]:
+    """The ufuncs `ufunc_dtypes` knows, under every public NumPy name.
+
+    Returns:
+        The names, sorted.
+    """
+    return tuple(sorted({**_tables.UNARY, **_tables.BINARY}))
+
+
+def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
+    """The element types a ufunc returns for its operands, one per output.
+
+    Args:
+        name: The ufunc's NumPy name: `"add"`, `"sqrt"`, `"arctan2"`, `"divmod"`.
+        *operands: The element type of each input: one or two, as the
+            ufunc takes. A Python number is written as its type.
+
+    Returns:
+        The result types, a tuple even for one output. `Refused`, raising
+        `TypeError`, when NumPy has no loop for these types (`np.floor` of
+        a complex array, `np.subtract` of two boolean arrays).
+        `Unknown` when the ufunc or a type is not covered.
+
+    Raises:
+        ValueError: When the number of operands is not what the ufunc takes.
+    """
+    table = _tables.UNARY if name in _tables.UNARY else _tables.BINARY
+    if name not in table:
+        return Unknown(f"ufunc {name!r} is not covered")
+    arity = 1 if table is _tables.UNARY else 2
+    if len(operands) != arity:
+        raise ValueError(f"{name} takes {arity} operand{'s' if arity > 1 else ''}, {len(operands)} given")
+    position = 0
+    for operand in operands:
+        key = _input_key(operand)
+        if key is None:
+            return Unknown(f"element type {operand!r} is not covered")
+        position = position * len(_tables.INPUTS) + _INPUT_INDEX[key]
+    nout, cells = table[name]
+    cell = cells[position * nout:(position + 1) * nout]
+    return _decode(cell, f"{name} has no loop for {_listing(operands)}")
+
+
+def ufunc_dtype(name: str, *operands: DTypeLike) -> Outcome[str]:
+    """The element type of a ufunc's first output.
+
+    The convenient form of `ufunc_dtypes` for the ufuncs with one output,
+    which is nearly all of them.
+
+    Args:
+        name: The ufunc's NumPy name.
+        *operands: The element type of each input.
+
+    Returns:
+        The result type, with the same three answers as `ufunc_dtypes`.
+
+    Example:
+        >>> from shaperules import ufunc_dtype
+        >>> ufunc_dtype("true_divide", "int32", "int32").value
+        'float64'
+        >>> ufunc_dtype("sqrt", "int8").value
+        'float16'
+    """
+    answer = ufunc_dtypes(name, *operands)
+    if isinstance(answer, Known):
+        return Known(answer.value[0])
+    return answer  # type: ignore[return-value]
+
+
+def reduction_names() -> tuple[str, ...]:
+    """The reductions `reduce_dtype` knows.
+
+    Returns:
+        The names, sorted.
+    """
+    return tuple(sorted(_tables.REDUCTIONS))
+
+
+def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
+    """The element type a reduction or a running total returns.
+
+    Args:
+        name: The NumPy function: `"sum"`, `"mean"`, `"std"`, `"max"`,
+            `"argmax"`, `"cumsum"`, `"any"`, and the others of
+            `reduction_names()`.
+        dtype: The element type of the operand.
+
+    Returns:
+        The result type, for the function's default arguments (no
+        `dtype=`). `Refused`, raising `TypeError`, where NumPy refuses
+        the type (`np.ptp` of booleans).
+
+    Example:
+        >>> from shaperules import reduce_dtype
+        >>> reduce_dtype("sum", "int8").value
+        'int64'
+        >>> reduce_dtype("mean", "float32").value
+        'float32'
+    """
+    cells = _tables.REDUCTIONS.get(name)
+    if cells is None:
+        return Unknown(f"reduction {name!r} is not covered")
+    key = canonical(dtype)
+    if not isinstance(key, str):
+        return Unknown(f"element type {dtype!r} is not covered")
+    return _one(_decode(cells[DTYPES.index(key)], f"{name} is not defined for {key}"))
+
+
+def _one(answer: Outcome[tuple[str, ...]]) -> Outcome[str]:
+    if isinstance(answer, Known):
+        return Known(answer.value[0])
+    return answer  # type: ignore[return-value]
+
+
+def _input_key(operand: DTypeLike) -> str | None:
+    name = canonical(operand)
+    if isinstance(name, type):
+        return _WEAK_NAMES[name]
+    return name
+
+
+def _decode(cell: str, message: str) -> Outcome[tuple[str, ...]]:
+    if "!" in cell:
+        return refused("no-loop", message, "TypeError")
+    names = tuple(_CODE_NAMES.get(code) for code in cell)
+    if any(name is None for name in names):
+        return Unknown("the result is not one of the element types covered")
+    return Known(names)  # type: ignore[arg-type]
+
+
+def _listing(operands: Iterable[DTypeLike]) -> str:
+    out = []
+    for operand in operands:
+        name = canonical(operand)
+        out.append(name.__name__ if isinstance(name, type) else str(name))
+    return ", ".join(out)

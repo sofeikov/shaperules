@@ -1,0 +1,165 @@
+name: release
+
+# Builds the shaperules wheel and source distribution and tests the wheel
+# alone. For a pushed v* tag it then publishes them to PyPI, once the
+# maintainer approves, and creates the GitHub release. See "Releasing" in
+# docs/contributing.md.
+#
+# Who can publish. PyPI accepts uploads for shaperules only from the `pypi`
+# job below: trusted publishing, configured on pypi.org for this repository,
+# this file and the `pypi` environment. That environment needs the
+# maintainer's approval for every run and accepts only v* tags, and only the
+# maintainer may push a v* tag (a repository ruleset). No PyPI token exists
+# anywhere in the repository or its settings.
+#
+# Third-party actions are pinned to a commit, so a moved tag upstream cannot
+# change what runs with publishing rights.
+
+on:
+  push:
+    tags: ["v*"]
+  # A change that could break the package builds and tests it before it
+  # merges. The README is its page on PyPI.
+  pull_request:
+    paths:
+      - "src/**"
+      - "pyproject.toml"
+      - "README.md"
+      - "CHANGELOG.md"
+      - "tools/release_verify.py"
+      - ".github/workflows/release.yml"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      prerelease: ${{ steps.verify.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the check below asks whether the tagged commit is on origin/main
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      # For a tag: the tag names the version in pyproject.toml, the commit is
+      # on main, and the changelog has the version's section. Otherwise this
+      # only reads the version.
+      - id: verify
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            uv run --no-project --python 3.13 python tools/release_verify.py --tag "$GITHUB_REF_NAME"
+          else
+            uv run --no-project --python 3.13 python tools/release_verify.py
+          fi
+
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Build the wheel and the source distribution
+        run: uv build
+      - name: Check the metadata PyPI will show
+        run: uvx twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    # The files that will be uploaded, installed outside the checkout. First
+    # the wheel alone, with no NumPy, which is the claim "no dependencies".
+    # Then the test suite against the installed wheel, with NumPy as the oracle.
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: The wheel alone answers, with no NumPy installed
+        run: |
+          uv venv --python ${{ matrix.python }} /tmp/alone
+          uv pip install --python /tmp/alone/bin/python dist/*.whl
+          cd /tmp && /tmp/alone/bin/python -c "
+          import importlib.util, shaperules as sr
+          assert importlib.util.find_spec('numpy') is None, 'NumPy is installed'
+          assert '/tmp/alone/' in sr.__file__, sr.__file__
+          assert sr.matmul((2, 'n'), ('n', 5)).unwrap() == (2, 5)
+          assert sr.result_type('int8', 'uint8').unwrap() == 'int16'
+          print('ok', sr.__version__)
+          "
+      - name: The source distribution installs too
+        run: |
+          uv venv --python ${{ matrix.python }} /tmp/from-source
+          uv pip install --python /tmp/from-source/bin/python dist/*.tar.gz
+          cd /tmp && /tmp/from-source/bin/python -c "import shaperules as sr; print('ok', sr.__version__)"
+      - name: The test suite passes against the installed wheel
+        run: |
+          uv venv --python ${{ matrix.python }} /tmp/tested
+          uv pip install --python /tmp/tested/bin/python dist/*.whl numpy pytest hypothesis
+          /tmp/tested/bin/python -c "import shaperules; assert '/tmp/tested/' in shaperules.__file__, shaperules.__file__"
+          /tmp/tested/bin/python -m pytest -o addopts="" tests
+
+  pypi:
+    if: github.ref_type == 'tag'
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    # The gate: this job waits until the maintainer approves it, and PyPI
+    # accepts an upload only from a job in this environment.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/shaperules/${{ needs.version.outputs.version }}/
+    permissions:
+      id-token: write # trusted publishing: proves to PyPI which workflow and environment this is
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+
+  github-release:
+    needs: [version, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          uv run --no-project --python 3.13 python tools/release_verify.py --notes /tmp/notes.md
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "shaperules $VERSION" --notes-file /tmp/notes.md "${flags[@]}"
