@@ -216,9 +216,7 @@ diagnostic, never as a fact about a run.
 
 ## Roadmap
 
-Version 0.1.0 has not been released. Nothing below has a date.
-
-**A release on PyPI.** shaperules installs from GitHub for now.
+Version 0.1.0 is the first release. Nothing below has a date.
 
 **hotkernels as a client.** The lazy layer of
 [hotkernels](https://github.com/sofeikov/hotkernels) is an intended client

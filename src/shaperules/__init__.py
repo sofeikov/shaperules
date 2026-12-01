@@ -18,6 +18,8 @@ integers or formulas over names, and every answer is one of three:
 """
 from __future__ import annotations
 
+from importlib.metadata import version as _installed_version
+
 from . import dims, dtypes, forms
 from .axes import (
     arg_reduce,
@@ -73,7 +75,7 @@ from .outcome import (
 )
 from .reshaping import concatenate, reshape, stack
 
-__version__ = "0.1.0"
+__version__ = _installed_version("shaperules")
 
 __all__ = [
     "ANY",

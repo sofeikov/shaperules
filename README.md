@@ -1,6 +1,7 @@
 # shaperules
 
 [![CI](https://github.com/sofeikov/shaperules/actions/workflows/ci.yml/badge.svg)](https://github.com/sofeikov/shaperules/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/shaperules)](https://pypi.org/project/shaperules/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![MIT licence](https://img.shields.io/badge/license-MIT-green)
 
@@ -54,14 +55,12 @@ Documentation: [sofeikov.github.io/shaperules](https://sofeikov.github.io/shaper
 
 ## Install
 
-shaperules is not on PyPI yet. Install it from GitHub:
-
 ```sh
-pip install git+https://github.com/sofeikov/shaperules
+pip install shaperules
 ```
 
 ```sh
-uv add git+https://github.com/sofeikov/shaperules
+uv add shaperules
 ```
 
 It needs Python 3.11 or later and installs nothing else.
@@ -99,7 +98,7 @@ The full account is in [Checked against NumPy](https://sofeikov.github.io/shaper
 
 ## Status and limits
 
-Version 0.1.0 is the first version and has not been released to PyPI. The following are not modelled:
+Version 0.1.0 is the first version. The following are not modelled:
 
 - A Python integer that does not fit the array's type. `np.uint8(1) + 300` raises `OverflowError` in NumPy. That depends on a value, and shaperules sees types only.
 - Shapes of unknown rank. A shape is a tuple with one size per axis, so the number of axes is always known.

@@ -2,14 +2,12 @@
 
 ## Install
 
-shaperules is not on PyPI yet. Install it from GitHub:
-
 ```sh
-pip install git+https://github.com/sofeikov/shaperules
+pip install shaperules
 ```
 
 ```sh
-uv add git+https://github.com/sofeikov/shaperules
+uv add shaperules
 ```
 
 It needs Python 3.11 or later. It has no dependencies, and NumPy does not have

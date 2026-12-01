@@ -3,11 +3,10 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-01)
 
 The first version. The rules were extracted from
-[numty](https://github.com/sofeikov/numty). It is not on PyPI yet and
-installs from GitHub.
+[numty](https://github.com/sofeikov/numty).
 
 ### Added
 

@@ -117,6 +117,38 @@ This page follows the convention:
 Long expected output can be wrapped at a space. Whitespace differences are
 ignored.
 
+## Releasing
+
+A release is a version on PyPI. It starts with a pushed tag and ends with an
+approval, and both are the maintainer's.
+
+1. A pull request sets the version in `pyproject.toml`, the one place that
+   holds it, and gives the version its section in `CHANGELOG.md` with the
+   date. `shaperules.__version__` reads the installed package's metadata.
+2. After the pull request is merged, the maintainer tags that commit
+   `v<version>` and pushes the tag.
+3. The tag starts [release.yml](https://github.com/sofeikov/shaperules/blob/main/.github/workflows/release.yml).
+   It checks the tag against `pyproject.toml`, the commit against `main` and
+   the changelog for the version's section (`tools/release_verify.py`), builds
+   the wheel and the source distribution, installs the wheel alone on each
+   supported Python with no NumPy present, and runs the test suite against
+   the installed wheel.
+4. The `pypi` job then waits for the maintainer's approval and uploads. A
+   GitHub release follows, with the version's changelog section as its text.
+
+No PyPI token exists. PyPI accepts an upload for shaperules only from that
+workflow in the `pypi` environment of this repository (trusted publishing),
+the environment accepts only `v*` tags and needs the approval, and a ruleset
+lets only the maintainer create a `v*` tag.
+
+PyPI never accepts the same version twice. If a run fails before the upload,
+delete the tag, fix the problem on `main` and tag again. After the upload a
+fix is a new version.
+
+The workflow also runs on pull requests that touch the package, without the
+last two jobs, so a wheel that does not build or install is caught before a
+tag exists.
+
 ## Repository layout
 
 | Path | Holds |
