@@ -35,6 +35,7 @@ EXCEPTIONS: dict[str, type[BaseException]] = {
     "IndexError": IndexError,
     "TypeError": TypeError,
     "AxisError": np.exceptions.AxisError,
+    "ZeroDivisionError": ZeroDivisionError,
 }
 
 

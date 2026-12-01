@@ -29,6 +29,7 @@ def normalize_axis(axis: int, rank: int) -> int | Refused:
             "axis-out-of-range",
             f"axis {axis} is out of bounds for an array of {rank} dimension{'s' if rank != 1 else ''}",
             "AxisError",
+            axis=axis,
         )
     return axis % rank if rank else 0
 
@@ -53,7 +54,7 @@ def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
         if isinstance(fixed, Refused):
             return fixed
         if fixed in out:
-            return refused("axis-repeated", f"axis {one} is named twice")
+            return refused("axis-repeated", f"axis {one} is named twice", axis=_index(one))
         out.append(fixed)
     return tuple(out)
 
@@ -116,6 +117,122 @@ def arg_reduce(shape: ShapeLike | str, axis: int | None = None, keepdims: bool =
     if axis is not None and not isinstance(axis, int):
         return refused("axis-not-integer", "argmax and argmin take one axis", "TypeError")
     return reduce(shape, axis, keepdims, needs_elements=True)
+
+
+# How each reduction NumPy has by name treats the cases the others differ in.
+# "plain": any axes, an empty axis is fine, `axis=0` passes for a scalar.
+# "needs-elements": the same, and an empty reduction is a ValueError.
+# "strict": `axis=0` for a scalar is an AxisError.
+# "average": strict, and an empty result is a ZeroDivisionError.
+# "arg": one axis only, and an empty search is a ValueError.
+# "by-dtype": plain for a float array and strict for an integer one, which
+#   NumPy hands to `mean`, `std` or `var` as it holds no NaN.
+_REDUCTIONS: dict[str, str] = {
+    "sum": "plain", "prod": "plain", "nansum": "plain", "nanprod": "plain",
+    "any": "plain", "all": "plain", "count_nonzero": "plain",
+    "nanmean": "by-dtype", "nanstd": "by-dtype", "nanvar": "by-dtype",
+    "max": "needs-elements", "min": "needs-elements", "amax": "needs-elements", "amin": "needs-elements",
+    "nanmax": "needs-elements", "nanmin": "needs-elements", "ptp": "needs-elements",
+    "mean": "strict", "std": "strict", "var": "strict", "median": "strict", "nanmedian": "strict",
+    "average": "average",
+    "argmax": "arg", "argmin": "arg",
+}
+
+
+def reduce_shape_names() -> tuple[str, ...]:
+    """The reductions `reduce_shape` knows, by their NumPy names.
+
+    Returns:
+        The names, sorted.
+    """
+    return tuple(sorted(_REDUCTIONS))
+
+
+def reduce_shape(name: str, shape: ShapeLike | str, axis: Axis = None, keepdims: bool = False) -> Outcome[Shape]:
+    """The shape of a reduction, by the name NumPy gives it.
+
+    The reductions agree on the shape of a valid call and differ in what
+    they refuse. `numpy.max` raises for an empty axis and `numpy.sum`
+    does not. `numpy.mean` and `numpy.median` raise for `axis=0` on an
+    array with no axes, where `numpy.sum` and `numpy.nanmean` accept it.
+    `numpy.argmax` takes one axis only. `numpy.average` raises
+    `ZeroDivisionError` when its result has no elements. `numpy.nanmean`,
+    `numpy.nanstd` and `numpy.nanvar` accept `axis=0` on an array with
+    no axes when it holds floats and raise when it holds integers, so
+    the answer there is `Unknown`. So is `numpy.median` over several
+    axes, or over none, when an axis that stays may have size 0: NumPy
+    before 2.5 raises there. This rule knows which is which, so a
+    caller does not pass the flags of `reduce` itself.
+
+    Args:
+        name: The reduction's NumPy name: `"sum"`, `"nanmax"`, `"median"`.
+            `reduce_shape_names` lists them.
+        shape: The shape of the operand.
+        axis: The axis or axes reduced, or None for all of them.
+        keepdims: Keep each reduced axis with size 1.
+
+    Returns:
+        The shape of the result. `Unknown` when the name is not covered.
+
+    Raises:
+        TypeError: When an axis is not an integer. A bool is not one.
+
+    Example:
+        >>> from shaperules import reduce_shape
+        >>> reduce_shape("sum", (), axis=0)
+        Known(value=())
+        >>> reduce_shape("median", (), axis=0).refusal.raises
+        'AxisError'
+        >>> reduce_shape("max", (0, 3), axis=0).refusal.kind
+        'reduce-empty'
+    """
+    kind = _REDUCTIONS.get(name)
+    if kind is None:
+        return Unknown(f"reduction {name!r} is not covered")
+    if kind == "arg":
+        if axis is not None and not isinstance(axis, int):
+            return refused("axis-not-integer", f"{name} takes one axis", "TypeError")
+        return reduce(shape, axis, keepdims, needs_elements=True)
+    if kind == "needs-elements":
+        return reduce(shape, axis, keepdims, needs_elements=True)
+    if kind == "plain":
+        return reduce(shape, axis, keepdims)
+    if kind == "by-dtype":
+        if not as_shape(shape) and isinstance(axis, int) and not isinstance(axis, bool) and axis in (0, -1):
+            return Unknown(
+                f"{name} of an array with no axes takes axis={axis} for a float array "
+                "and raises AxisError for an integer one",
+                Known(()),
+            )
+        return reduce(shape, axis, keepdims)
+    answer = reduce(shape, axis, keepdims, scalar_axis=False)
+    if kind == "average" and isinstance(answer, Known):
+        return _with_an_element(answer.value)
+    if name == "median" and isinstance(answer, Known) and axis is not None and not isinstance(axis, int):
+        operand = as_shape(shape)
+        axes = normalize_axes(axis, len(operand))
+        assert not isinstance(axes, Refused)
+        kept = [d for i, d in enumerate(operand) if i not in axes]
+        if len(axes) != 1 and not all(at_least(d, 1) for d in kept):
+            # NumPy 2.1 to 2.4 raise ValueError for a median over several
+            # axes, or over none, when an axis that stays has size 0.
+            # NumPy 2.5 returns the empty result.
+            return Unknown(
+                "median over several axes or none, with an empty axis kept, is a ValueError before NumPy 2.5",
+                answer,
+            )
+    return answer
+
+
+def _with_an_element(out: Shape) -> Outcome[Shape]:
+    """`numpy.average` divides by the number of results: none is a ZeroDivisionError."""
+    count = prod(out)
+    if isinstance(count, int) and count == 0:
+        return refused("average-empty", "average: the result has no elements", "ZeroDivisionError")
+    if all(at_least(d, 1) for d in out):
+        return Known(out)
+    listing = ", ".join(fmt(d) for d in out if not at_least(d, 1))
+    return Unknown(f"average needs a result with an element: {listing} must not be 0", Known(out))
 
 
 def _needing_elements(operand: Shape, axes: tuple[int, ...], out: Shape) -> Outcome[Shape]:
@@ -266,6 +383,7 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None) -> Outcome[Shape]:
             return refused(
                 "squeeze-size",
                 f"squeeze: axis {i} of {fmt_shape(operand)} has size {fmt(d)}, not 1",
+                axis=i,
             )
         parts.append(Unknown(f"squeeze: {fmt(d)} must be 1", Known(())))
     return assemble(parts)

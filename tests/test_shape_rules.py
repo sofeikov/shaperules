@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 import numpy as np
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -64,6 +65,68 @@ def test_reduce_that_needs_elements(shape: tuple[str, ...], axis: object, keepdi
 def test_reduce_that_refuses_an_axis_for_a_scalar(shape: tuple[str, ...], axis: object, keepdims: bool) -> None:
     answer = sr.reduce(seen(shape), axis, keepdims, scalar_axis=False)  # type: ignore[arg-type]
     check(answer, [shape], lambda real: np.mean(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
+
+
+def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object, keepdims: bool) -> None:
+    """Hold `reduce_shape` against the NumPy function of that name.
+
+    The answer is for any element type, so it is held against a float
+    array and an integer one: the nan* reductions take another path for
+    an array that cannot hold a NaN.
+    """
+    answer = sr.reduce_shape(name, seen(shape), axis, keepdims)  # type: ignore[arg-type]
+    function = getattr(np, name)
+    if name in ("nanmean", "nanstd", "nanvar") and shape == () and axis in (0, -1):
+        # The one case with no answer for known sizes: the element type
+        # decides. NumPy takes the axis for floats and refuses it for integers.
+        assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known(())
+        assert np.shape(function(np.zeros((), np.float64), axis=axis, keepdims=keepdims)) == ()
+        with pytest.raises(np.exceptions.AxisError):
+            function(np.zeros((), np.int8), axis=axis, keepdims=keepdims)
+        return
+    if name == "median" and isinstance(axis, tuple) and len(axis) != 1 and isinstance(answer, sr.Unknown):
+        # NumPy 2.1 to 2.4 raise for a median over several axes or none
+        # when an axis that stays is empty, and 2.5 returns the empty
+        # result: no answer holds for every version. The likely reading
+        # is the newer one, which is what `mean` gives on any version.
+        check(answer.likely, [shape], lambda real: np.mean(np.zeros(real[0]), axis=axis, keepdims=keepdims))
+        return
+    for dtype in (np.float64, np.int8):
+        check(
+            answer, [shape],
+            lambda real, dtype=dtype: function(np.zeros(real[0], dtype), axis=axis, keepdims=keepdims),  # type: ignore[misc]
+        )
+
+
+@RUNS
+@given(st.sampled_from(sr.reduce_shape_names()), shapes(), axis_arguments, st.booleans())
+def test_reduce_shape_by_name(name: str, shape: tuple[str, ...], axis: object, keepdims: bool) -> None:
+    # Each reduction by its own NumPy function: which of them refuse an
+    # empty axis, `axis=0` for a scalar, several axes, an empty result.
+    _check_named_reduction(name, shape, axis, keepdims)
+
+
+@RUNS
+@given(st.sampled_from(sr.reduce_shape_names()), concrete_shapes(), axis_arguments, st.booleans())
+def test_reduce_shape_by_name_of_known_sizes(
+    name: str, shape: tuple[int, ...], axis: object, keepdims: bool
+) -> None:
+    _check_named_reduction(name, shape, axis, keepdims)
+
+
+def test_reduce_shape_of_a_name_not_covered() -> None:
+    assert isinstance(sr.reduce_shape("nanargmax", (3,)), sr.Unknown)
+    assert "sum" in sr.reduce_shape_names() and "nanargmax" not in sr.reduce_shape_names()
+
+
+def test_refusal_names_the_axis_at_fault() -> None:
+    out_of_range = sr.reduce((2, 3), axis=(0, -5))
+    assert out_of_range.refusal.kind == "axis-out-of-range" and out_of_range.refusal.axis == -5
+    repeated = sr.reduce((2, 3), axis=(1, -1))
+    assert repeated.refusal.kind == "axis-repeated" and repeated.refusal.axis == -1
+    not_one = sr.squeeze((2, 3), axis=-1)
+    assert not_one.refusal.kind == "squeeze-size" and not_one.refusal.axis == 1
+    assert sr.broadcast((2,), (3,)).refusal.axis is None
 
 
 @RUNS

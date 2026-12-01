@@ -37,11 +37,17 @@ class Refusal:
         raises: The name of the exception NumPy raises: `"ValueError"`,
             `"IndexError"`, `"AxisError"`, `"TypeError"`. `AxisError` is
             `numpy.exceptions.AxisError`, a `ValueError` and an `IndexError` both.
+        axis: The axis at fault, for a refusal about one axis, else None.
+            For `"axis-out-of-range"` and `"axis-repeated"` it is the
+            axis as the caller wrote it (`-5`, not a normalised index).
+            For `"squeeze-size"` it is the index of the axis whose size
+            is not 1. A caller that writes its own message reads it here.
     """
 
     kind: str
     message: str
     raises: str = "ValueError"
+    axis: int | None = None
 
     def __str__(self) -> str:
         return self.message
@@ -163,15 +169,16 @@ Outcome: TypeAlias = Known[T] | Refused | Unknown[T]
 """What a rule returns."""
 
 
-def refused(kind: str, message: str, raises: str = "ValueError") -> Refused:
+def refused(kind: str, message: str, raises: str = "ValueError", *, axis: int | None = None) -> Refused:
     """Build a `Refused` answer.
 
     Args:
         kind: The identifier of the check that failed.
         message: The reason in words.
         raises: The name of the exception NumPy raises.
+        axis: The axis at fault, for a refusal about one axis.
 
     Returns:
         The answer.
     """
-    return Refused(Refusal(kind, message, raises))
+    return Refused(Refusal(kind, message, raises, axis))

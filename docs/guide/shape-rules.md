@@ -11,6 +11,7 @@ version 0.1, with the NumPy function it stands for.
 | [`match_pair`](#one-axis-at-a-time) | Two sizes that must be equal, with no stretching |
 | [`matmul`](#matmul) | `a @ b`, `np.matmul` |
 | [`reduce`](#reduce) | `np.sum`, `np.prod`, `np.any`, `np.all`, `np.max`, `np.min` |
+| [`reduce_shape`](#reduce_shape) | 25 reductions by name: `np.sum`, `np.nanmax`, `np.median`, `np.average`, `np.argmax` and the others |
 | [`arg_reduce`](#arg_reduce) | `np.argmax`, `np.argmin` |
 | [`cumulative`](#cumulative) | `np.cumsum`, `np.cumprod` |
 | [`transpose`](#transpose) | `a.T`, `np.transpose` |
@@ -249,6 +250,77 @@ Known(value=())
 ```
 
 For every other input their shapes are the ones `reduce` gives either way.
+
+### reduce_shape
+
+[`reduce_shape(name, shape, axis=None, keepdims=False)`][shaperules.axes.reduce_shape] is the
+shape of a reduction by the name NumPy gives it. It knows which reductions
+need an element, which refuse `axis=0` for an array with no axes and which
+take one axis only, so the caller passes no flags.
+
+```python
+>>> sr.reduce_shape("sum", (0, 3), axis=0)
+Known(value=(3,))
+>>> sr.reduce_shape("max", (0, 3), axis=0).refusal.kind
+'reduce-empty'
+>>> sr.reduce_shape("sum", (), axis=0)
+Known(value=())
+>>> sr.reduce_shape("median", (), axis=0).refusal.raises
+'AxisError'
+>>> sr.reduce_shape("argmax", (4, 5), axis=(0, 1)).refusal.raises
+'TypeError'
+
+```
+
+`reduce_shape_names()` lists the names it knows:
+
+```python
+>>> sr.reduce_shape_names()
+('all', 'amax', 'amin', 'any', 'argmax', 'argmin', 'average', 'count_nonzero', 'max', 'mean', 'median', 'min', 'nanmax', 'nanmean', 'nanmedian', 'nanmin', 'nanprod', 'nanstd', 'nansum', 'nanvar', 'prod', 'ptp', 'std', 'sum', 'var')
+
+```
+
+Three of the names have a case of their own.
+
+`np.average` divides by the number of results, so a result with no elements
+is a `ZeroDivisionError`:
+
+```python
+>>> sr.reduce_shape("average", (0, 3), axis=1).refusal.raises
+'ZeroDivisionError'
+>>> sr.reduce_shape("mean", (0, 3), axis=1)
+Known(value=(0,))
+
+```
+
+`np.nanmean`, `np.nanstd` and `np.nanvar` accept `axis=0` on an array with
+no axes when it holds floats. For an array of integers, which holds no NaN,
+NumPy calls `np.mean`, `np.std` or `np.var`, and those raise. The shape does
+not say which, so the answer is `Unknown`:
+
+```python
+>>> answer = sr.reduce_shape("nanmean", (), axis=0)
+>>> answer.reason
+'nanmean of an array with no axes takes axis=0 for a float array and raises AxisError for an integer one'
+>>> answer.likely
+Known(value=())
+
+```
+
+`np.median` over several axes, or over none, raises `ValueError` in NumPy
+2.1 to 2.4 when an axis that stays has size 0, and returns the empty result
+in NumPy 2.5. The answer is `Unknown`, and the likely reading is the newer
+one:
+
+```python
+>>> sr.reduce_shape("median", (0, 3), axis=())
+Unknown(reason='median over several axes or none, with an empty axis kept, is a ValueError before NumPy 2.5', likely=Known(value=(0, 3)))
+>>> sr.reduce_shape("median", (2, 3), axis=())
+Known(value=(2, 3))
+
+```
+
+A name that is not in the list gets `Unknown`.
 
 ### arg_reduce
 

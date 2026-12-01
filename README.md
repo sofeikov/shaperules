@@ -67,13 +67,13 @@ It needs Python 3.11 or later and installs nothing else.
 
 ## What is covered
 
-Version 0.1 covers these rules. Each one takes shapes or element types and answers with a shape, a size or an element type.
+These rules are covered. Each one takes shapes or element types and answers with a shape, a size or an element type.
 
 | Area | Rules | NumPy calls they stand for |
 |---|---|---|
 | Broadcasting | `broadcast`, `broadcast_pair`, `match_pair` | `np.broadcast_shapes`, and so the shape of any element-wise operation |
 | Matrix product | `matmul` | `a @ b`, `np.matmul` |
-| Reductions | `reduce`, `arg_reduce`, `cumulative` | `np.sum`, `np.prod`, `np.any`, `np.max`, `np.min`, `np.argmax`, `np.cumsum` and the like |
+| Reductions | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative` | `np.sum`, `np.prod`, `np.any`, `np.max`, `np.min`, `np.argmax`, `np.cumsum` and the like. `reduce_shape` takes the reduction's name and knows what each of 25 of them refuses |
 | Reordering axes | `transpose`, `swapaxes`, `moveaxis` | `a.T`, `np.transpose`, `np.swapaxes`, `np.moveaxis` |
 | Adding and removing axes | `squeeze`, `expand_dims` | `np.squeeze`, `np.expand_dims` |
 | Regrouping elements | `reshape` (with `-1`), `concatenate`, `stack` | `np.reshape`, `np.concatenate`, `np.stack` |
@@ -98,7 +98,7 @@ The full account is in [Checked against NumPy](https://sofeikov.github.io/shaper
 
 ## Status and limits
 
-Version 0.1.0 is the first version. The following are not modelled:
+The following are not modelled:
 
 - A Python integer that does not fit the array's type. `np.uint8(1) + 300` raises `OverflowError` in NumPy. That depends on a value, and shaperules sees types only.
 - Shapes of unknown rank. A shape is a tuple with one size per axis, so the number of axes is always known.

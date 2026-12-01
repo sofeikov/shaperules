@@ -3,6 +3,23 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.2.0 (2026-12-01)
+
+### Added
+
+- `reduce_shape(name, shape, axis, keepdims)`: the shape of a reduction by
+  its NumPy name, for 25 reductions. It knows what each one refuses, so the
+  caller passes no flags: `max`, `min`, `ptp` and their `nan` forms need an
+  element; `mean`, `std`, `var`, `median`, `nanmedian` and `average` refuse
+  `axis=0` for an array with no axes; `argmax` and `argmin` take one axis;
+  `average` raises `ZeroDivisionError` for a result with no elements.
+  `reduce_shape_names()` lists the names. Each name is held against its own
+  NumPy function, for a float array and an integer one.
+- `Refusal.axis`: the axis at fault, for the refusals about one axis
+  (`axis-out-of-range`, `axis-repeated`, `squeeze-size`). A caller that
+  writes its own message reads it there.
+- The refusal kind `average-empty`, raising `ZeroDivisionError`.
+
 ## 0.1.1 (2026-12-01)
 
 ### Changed
