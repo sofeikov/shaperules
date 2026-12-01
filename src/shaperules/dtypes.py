@@ -10,6 +10,8 @@ of the array it meets, within its kind.
 Promotion (`result_type`) is worked out by rule. What a ufunc or a
 reduction returns is read from tables that were asked of NumPy itself
 (`shaperules._tables`); the tests ask again on the NumPy they run with.
+The tables describe NumPy 2.1 and later. NumPy 2.0 differs in one place:
+`floor`, `ceil` and `trunc` of an integer array return floats there.
 Anything outside those fourteen types is answered `Unknown`, never guessed.
 
 The answers are those of a 64-bit platform, where NumPy's default integer

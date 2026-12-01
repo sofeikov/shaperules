@@ -192,7 +192,10 @@ matrix product is not available in 0.1.
 `np.nansum`, are not among them.
 
 The element-type rules are NumPy 2's. NumPy 1 promoted Python numbers by
-their value, and that is not modelled. The tests run on NumPy 2.0 and later.
+their value, and that is not modelled. The tables describe NumPy 2.1 and
+later, and the tests run on those. NumPy 2.0 differs in one place:
+`np.floor`, `np.ceil` and `np.trunc` of an integer or boolean array return
+floats there, and `ufunc_dtype` answers with the array's own type.
 
 The tables hold the results of a 64-bit platform, where NumPy's default
 integer has 64 bits. `reduce_dtype("sum", "int8")` is `int64` everywhere. On

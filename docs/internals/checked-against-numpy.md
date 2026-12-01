@@ -160,15 +160,18 @@ CI runs the whole suite on these combinations:
 
 | Python | NumPy |
 |---|---|
-| 3.11 | 2.0 |
-| 3.12 | 2.0 |
+| 3.11 | 2.1 |
+| 3.12 | 2.1 |
 | 3.13 | 2.1 |
 | 3.11 | latest |
 | 3.13 | latest |
 | 3.14 | latest |
 
-The first three are the oldest NumPy 2 that has wheels for that Python. The
-same tables have to agree with all of them.
+NumPy 2.1 is the oldest version the tables describe, and the same tables
+have to agree with every version after it. NumPy 2.0 is left out for one
+difference the table test found on its first run in CI: there `np.floor`,
+`np.ceil` and `np.trunc` of an integer or boolean array return a float
+array, and from 2.1 on they return the array's own type.
 
 A separate job builds the wheel, installs it into an environment with no
 NumPy, and asks it two questions. That is the check behind "no dependencies".

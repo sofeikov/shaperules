@@ -92,7 +92,7 @@ NumPy is not needed to use shaperules. It is used by the tests, where it is the 
 - **Shape rules.** [Hypothesis](https://hypothesis.readthedocs.io/) draws shapes whose sizes are formulas over a few names. The test asks the rule, then makes the real NumPy call for every assignment of the sizes 0 to 3 to those names. A `Known` answer must be NumPy's shape every time. A `Refused` answer must be an exception of the named class every time.
 - **Element types.** Promotion is compared with `np.result_type` for every single operand, every pair, every triple of different operands, and every combination of four array types. Every cell of every ufunc table and every reduction is compared with the NumPy call it stands for.
 - **The tables.** What a ufunc returns for each pair of element types is read from tables generated from NumPy by `tools/generate_tables.py`. A test generates them again on the NumPy under test and fails on any difference.
-- **Versions.** CI runs the suite on the oldest NumPy 2 each Python version has wheels for and on the latest, and installs the wheel into an environment with no NumPy to check that it answers there.
+- **Versions.** CI runs the suite on NumPy 2.1, the oldest version modelled, and on the latest, and installs the wheel into an environment with no NumPy to check that it answers there.
 - **The examples.** Every example in this README and in the documentation is run by the test suite.
 
 The full account is in [Checked against NumPy](https://sofeikov.github.io/shaperules/internals/checked-against-numpy/).

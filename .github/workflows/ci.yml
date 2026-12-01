@@ -21,14 +21,15 @@ jobs:
 
   test:
     # Every rule is held against the NumPy installed, so the suite runs on
-    # the oldest NumPy 2 each Python has wheels for and on the latest. The
-    # tables in src/shaperules/_tables.py must agree with both.
+    # the oldest NumPy modelled and on the latest. The tables in
+    # src/shaperules/_tables.py must agree with both. The oldest is 2.1:
+    # NumPy 2.0 returns floats for floor, ceil and trunc of integers.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { python: "3.11", numpy: "2.0.*" }
-          - { python: "3.12", numpy: "2.0.*" }
+          - { python: "3.11", numpy: "2.1.*" }
+          - { python: "3.12", numpy: "2.1.*" }
           - { python: "3.13", numpy: "2.1.*" }
           - { python: "3.11", numpy: "latest" }
           - { python: "3.13", numpy: "latest" }

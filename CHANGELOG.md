@@ -33,7 +33,7 @@ installs from GitHub.
   sixteen reductions. Fourteen element types are covered, `bool` to
   `complex128`.
 - Tables of ufunc and reduction result types, generated from NumPy by
-  `tools/generate_tables.py`.
+  `tools/generate_tables.py`. They describe NumPy 2.1 and later.
 - Tests that hold every shape rule against real NumPy calls for every
   assignment of small sizes to the names, and compare every element-type
   answer with NumPy.

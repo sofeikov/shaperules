@@ -38,7 +38,7 @@ Do a long run after changing a rule or the size algebra.
 To run against another NumPy, as CI does:
 
 ```sh
-uv run --with 'numpy==2.0.*' pytest
+uv run --with 'numpy==2.1.*' python -m pytest
 ```
 
 ## Lint and type-check
