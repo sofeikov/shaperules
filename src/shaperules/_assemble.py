@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
+from typing import Any
 
 from .dims import ANY, AnyDim, Dim, Shape, can_be, equal, fmt, unequal
-from .outcome import Known, Outcome, Refusal, Refused, Unknown
+from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
 
 
 def assemble(parts: Sequence[Dim | Outcome[Dim] | Outcome[Shape]]) -> Outcome[Shape]:
@@ -25,11 +27,20 @@ def assemble(parts: Sequence[Dim | Outcome[Dim] | Outcome[Shape]]) -> Outcome[Sh
     reasons: list[str] = []
     likely_refusal: Refused | None = None
     no_likely = False
+    doubts: list[Doubt] = []
+    # The result with a Doubt at each undecided axis; None once a part
+    # is unknown for a reason that names no axis.
+    partial: list[Any] | None = []
     for part in parts:
         if isinstance(part, Refused):
             return part
         if isinstance(part, Unknown):
             reasons.append(part.reason)
+            doubts.extend(part.doubts)
+            if part.partial is None:
+                partial = None
+            elif partial is not None:
+                partial.extend(part.partial)
             if isinstance(part.likely, Refused):
                 likely_refusal = likely_refusal or part.likely
             elif part.likely is None:
@@ -38,23 +49,28 @@ def assemble(parts: Sequence[Dim | Outcome[Dim] | Outcome[Shape]]) -> Outcome[Sh
                 _extend(dims, part.likely.value)
         elif isinstance(part, Known):
             _extend(dims, part.value)
+            if partial is not None:
+                _extend(partial, part.value)
         else:
             dims.append(part)
+            if partial is not None:
+                partial.append(part)
     if not reasons:
         return Known(tuple(dims))
     reason = "; ".join(dict.fromkeys(reasons))
+    shown = None if partial is None else tuple(partial)
     if likely_refusal is not None:
-        return Unknown(reason, likely_refusal)
+        return Unknown(reason, likely_refusal, tuple(doubts), shown)
     if no_likely:
-        return Unknown(reason, None)
-    return Unknown(reason, Known(tuple(dims)))
+        return Unknown(reason, None, tuple(doubts), shown)
+    return Unknown(reason, Known(tuple(dims)), tuple(doubts), shown)
 
 
-def _extend(dims: list[Dim], value: object) -> None:
+def _extend(dims: list[Any], value: object) -> None:
     if isinstance(value, tuple) and not hasattr(value, "_fields"):
         dims.extend(value)
     else:
-        dims.append(value)  # type: ignore[arg-type]
+        dims.append(value)
 
 
 def check_only(answer: Outcome[Dim]) -> Outcome[Shape]:
@@ -75,8 +91,21 @@ def check_only(answer: Outcome[Dim]) -> Outcome[Shape]:
         return Known(())
     likely = answer.likely
     if isinstance(likely, Known):
-        return Unknown(answer.reason, Known(()))
-    return Unknown(answer.reason, likely)
+        return Unknown(answer.reason, Known(()), answer.doubts, ())
+    return Unknown(answer.reason, likely, answer.doubts, ())
+
+
+def _doubtful(
+    reason: str, likely: Known[Dim] | Refused | None, refusal: Refusal, sizes: Sequence[Dim]
+) -> Unknown[Dim]:
+    """An undecided size, with the one doubt it stands for in its place."""
+    doubt = Doubt(refusal.kind, tuple(sizes), refusal.axis, likely)
+    return Unknown(reason, likely, (doubt,), (doubt,))
+
+
+def _between(refusal: Refusal, a: Dim, b: Dim) -> Refused:
+    """The refusal, naming the two sizes that never fit."""
+    return Refused(replace(refusal, sizes=(a, b)))
 
 
 def meet(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
@@ -99,8 +128,8 @@ def meet(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
     for i, a in enumerate(distinct):
         for b in distinct[i + 1:]:
             if unequal(a, b):
-                return Refused(refusal)
-    return Unknown(f"{what} must be equal: {_listing(distinct)}", _likely_one(distinct))
+                return _between(refusal, a, b)
+    return _doubtful(f"{what} must be equal: {_listing(distinct)}", _likely_one(distinct), refusal, distinct)
 
 
 def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
@@ -124,19 +153,19 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
     distinct = _distinct(rest)
     if len(distinct) == 1:
         return Known(distinct[0])
-    differ = False
+    never: tuple[Dim, Dim] | None = None
     for i, a in enumerate(distinct):
         for b in distinct[i + 1:]:
             if not unequal(a, b):
                 continue
-            differ = True
+            never = never or (a, b)
             # Two sizes that are never equal broadcast only when one is 1.
             if not can_be(a, 1) and not can_be(b, 1):
-                return Refused(refusal)
+                return _between(refusal, a, b)
     reason = f"{what} must be equal or 1: {_listing(distinct)}"
-    if differ:
-        return Unknown(reason, Refused(refusal))
-    return Unknown(reason, _likely_one(distinct))
+    if never is not None:
+        return _doubtful(reason, _between(refusal, *never), refusal, distinct)
+    return _doubtful(reason, _likely_one(distinct), refusal, distinct)
 
 
 def _distinct(dims: Sequence[Dim]) -> list[Dim]:

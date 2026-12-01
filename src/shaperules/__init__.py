@@ -66,6 +66,7 @@ from .elementwise import broadcast, broadcast_pair, match_pair, matmul
 from .forms import DivForm, Form, LinForm, MonoForm
 from .indexing import index, slice_length
 from .outcome import (
+    Doubt,
     Known,
     Outcome,
     Refusal,
@@ -91,6 +92,7 @@ __all__ = [
     "LinForm",
     "MonoForm",
     "Outcome",
+    "Doubt",
     "Refusal",
     "Refused",
     "RuleError",

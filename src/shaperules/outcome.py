@@ -17,8 +17,8 @@ single best reading.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Generic, TypeAlias, TypeVar
+from dataclasses import dataclass, field
+from typing import Any, Generic, TypeAlias, TypeVar
 
 T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
@@ -41,13 +41,20 @@ class Refusal:
             For `"axis-out-of-range"` and `"axis-repeated"` it is the
             axis as the caller wrote it (`-5`, not a normalised index).
             For `"squeeze-size"` it is the index of the axis whose size
-            is not 1. A caller that writes its own message reads it here.
+            is not 1. For `"broadcast"`, `"matmul-batch"`,
+            `"join-mismatch"` and `"stack-mismatch"` it is the axis where
+            the sizes disagree: counted from the end (-1 is the last) for
+            the two that broadcast, an index into the shapes for the two
+            joins. A caller that writes its own message reads it here.
+        sizes: The sizes that disagree, for a refusal about sizes that met
+            and never fit, else empty.
     """
 
     kind: str
     message: str
     raises: str = "ValueError"
     axis: int | None = None
+    sizes: tuple[Any, ...] = ()
 
     def __str__(self) -> str:
         return self.message
@@ -136,6 +143,35 @@ class Refused:
 
 
 @dataclass(frozen=True, slots=True)
+class Doubt:
+    """One place where sizes met and the rule could not say whether they fit.
+
+    A rule that answers `Unknown` because of sizes that met lists each
+    such place. A caller with a policy of its own for an undecided axis
+    (a type checker that reports two different names, or keeps the named
+    side) reads the doubts in place of the one likely reading.
+
+    Attributes:
+        kind: The check in doubt, named as the refusal it would be if
+            the sizes turned out not to fit: `"broadcast"`,
+            `"matmul-core"`, `"matmul-batch"`, `"join-mismatch"`,
+            `"stack-mismatch"`, `"mismatch"`.
+        sizes: The different sizes that met, in the order of the operands.
+        axis: Where they met, as `Refusal.axis` counts it for this kind.
+            None for a check that is not about one axis of the operands
+            (the inner sizes of a matrix product, a pair of sizes).
+        likely: The best reading of this one place: the size of the
+            result there, a refusal when the sizes are never equal and
+            fit only if one of them is 1, or None when there is none.
+    """
+
+    kind: str
+    sizes: tuple[Any, ...]
+    axis: int | None = None
+    likely: Known[Any] | Refused | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Unknown(Generic[T_co]):
     """The answer depends on sizes the rule was not told.
 
@@ -143,10 +179,21 @@ class Unknown(Generic[T_co]):
         reason: What it depends on, in words.
         likely: The best reading once the doubt is set aside, or None. Not
             a proof: see the module's description.
+        doubts: Each place where sizes met and the rule could not decide.
+            Empty when the doubt is of another sort (a size that may be 0,
+            a rank that depends on a size).
+        partial: The shape of the result with a `Doubt` at each axis that
+            is undecided and the proven size at every other axis. None
+            when the rule gives no such shape. A check that leaves no
+            axis in the result (the inner sizes of a matrix product) is
+            in `doubts` and not here.
     """
 
     reason: str
     likely: Known[T_co] | Refused | None = None
+    # Left out of the repr, which stays the reason and the likely reading.
+    doubts: tuple[Doubt, ...] = field(default=(), repr=False)
+    partial: tuple[Any, ...] | None = field(default=None, repr=False)
 
     def unwrap(self) -> None:
         """Raise, since nothing is proven.
@@ -169,7 +216,9 @@ Outcome: TypeAlias = Known[T] | Refused | Unknown[T]
 """What a rule returns."""
 
 
-def refused(kind: str, message: str, raises: str = "ValueError", *, axis: int | None = None) -> Refused:
+def refused(
+    kind: str, message: str, raises: str = "ValueError", *, axis: int | None = None, sizes: tuple[Any, ...] = ()
+) -> Refused:
     """Build a `Refused` answer.
 
     Args:
@@ -177,8 +226,9 @@ def refused(kind: str, message: str, raises: str = "ValueError", *, axis: int | 
         message: The reason in words.
         raises: The name of the exception NumPy raises.
         axis: The axis at fault, for a refusal about one axis.
+        sizes: The sizes that disagree, for a refusal about sizes that met.
 
     Returns:
         The answer.
     """
-    return Refused(Refusal(kind, message, raises, axis))
+    return Refused(Refusal(kind, message, raises, axis, sizes))

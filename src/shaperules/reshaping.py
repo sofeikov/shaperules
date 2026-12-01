@@ -155,6 +155,7 @@ def concatenate(shapes: Sequence[ShapeLike | str], axis: int | None = 0) -> Outc
         refusal = Refusal(
             "join-mismatch",
             f"concatenate: shapes {listing} differ at axis {i}, which is not the axis joined",
+            axis=i,
         )
         parts.append(meet(column, refusal, f"sizes at axis {i}"))
     return assemble(parts)
@@ -178,9 +179,13 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0) -> Outcome[Shape]:
     listing = " ".join(fmt_shape(s) for s in operands)
     if any(len(s) != rank for s in operands):
         return refused("stack-mismatch", f"stack: all arrays must have one shape: {listing}")
-    refusal = Refusal("stack-mismatch", f"stack: all arrays must have one shape: {listing}")
     parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = [
-        meet([s[i] for s in operands], refusal, f"sizes at axis {i}") for i in range(rank)
+        meet(
+            [s[i] for s in operands],
+            Refusal("stack-mismatch", f"stack: all arrays must have one shape: {listing}", axis=i),
+            f"sizes at axis {i}",
+        )
+        for i in range(rank)
     ]
     # NumPy compares the shapes before it looks at the axis.
     for part in parts:

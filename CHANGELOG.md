@@ -3,6 +3,28 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.3.0 (2026-12-02)
+
+### Added
+
+- `Unknown.doubts` and `Unknown.partial`, and the type `Doubt`. A rule that
+  answers `Unknown` because sizes met and it could not say whether they fit
+  lists each such place: the sizes, the axis, the kind of refusal it would
+  be, and the likely reading of that one place. `partial` is the shape of
+  the result with a `Doubt` at each undecided axis. For a caller with a
+  policy of its own for an undecided axis, as numty has. Given by
+  `broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `concatenate` and
+  `stack`. Both fields are left out of the repr.
+- `Refusal.sizes`: the two sizes that never fit, for `broadcast`,
+  `mismatch`, `matmul-core`, `matmul-batch`, `join-mismatch` and
+  `stack-mismatch`. `Refusal.axis` is set for the four of these that are
+  about one axis.
+
+### Changed
+
+- Of several axes that do not broadcast, `broadcast` and `matmul` report
+  the one nearest the last axis. They reported the first.
+
 ## 0.2.0 (2026-12-01)
 
 ### Added

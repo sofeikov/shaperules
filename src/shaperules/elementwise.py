@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ._assemble import assemble, check_only, meet, stretch
 from .dims import Dim, DimLike, Shape, ShapeLike, as_shape, dim, fmt, fmt_shape
-from .outcome import Outcome, Refusal, refused
+from .outcome import Outcome, Refusal, Refused, refused
 
 
 def broadcast_pair(a: DimLike, b: DimLike) -> Outcome[Dim]:
@@ -70,9 +70,10 @@ def broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
         refusal = Refusal(
             "broadcast",
             f"shapes {listing} do not broadcast: they disagree at axis {axis - rank}",
+            axis=axis - rank,
         )
         parts.append(stretch(column, refusal, f"sizes at axis {axis - rank}"))
-    return assemble(parts)
+    return assemble(_last_refusal_first(parts))
 
 
 def matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
@@ -122,6 +123,20 @@ def _batch(a: Shape, b: Shape, left: Shape, right: Shape) -> Outcome[Shape]:
         refusal = Refusal(
             "matmul-batch",
             f"matmul: the leading axes of {fmt_shape(left)} and {fmt_shape(right)} do not broadcast",
+            # Counted from the end of the leading axes: -1 is the last of them.
+            axis=axis - rank,
         )
         parts.append(stretch(column, refusal, "leading sizes"))
-    return assemble(parts)
+    return assemble(_last_refusal_first(parts))
+
+
+def _last_refusal_first(parts: list[Outcome[Dim]]) -> list[Outcome[Dim]]:
+    """The parts, or the one refusal nearest the last axis when there is any.
+
+    Shapes align at their last axis, so that is where a reader looks
+    first: of several axes that do not broadcast, the last is reported.
+    """
+    for part in reversed(parts):
+        if isinstance(part, Refused):
+            return [part]
+    return parts

@@ -132,6 +132,55 @@ At `n = 0` NumPy gives `(0, 4)`, and `n-1` would be -1. So a client that must
 match NumPy cannot act on `likely`. A type checker can, because `(n-1, 4)` is
 what the author of `a[1:]` means.
 
+### The doubts, axis by axis
+
+The likely reading is one policy. A caller with a policy of its own reads
+`doubts` and `partial` in its place. A rule that answers `Unknown` because
+sizes met and it could not say whether they fit lists each such place as a
+`Doubt`, and gives the shape of the result with a `Doubt` at each axis it
+could not decide:
+
+```python
+>>> answer = sr.broadcast(("m", 2), ("n + 1",), ("k", "n + 1"))
+>>> for doubt in answer.doubts:
+...     print(doubt.kind, doubt.axis, [sr.fmt(size) for size in doubt.sizes], doubt.likely)
+broadcast -2 ['m', 'k'] None
+broadcast -1 ['2', 'n+1'] Known(value=2)
+
+>>> answer.partial == answer.doubts
+True
+
+```
+
+Both axes are in doubt here. In a matrix product the inner sizes leave no
+axis in the result, so their doubt is in `doubts` and not in `partial`:
+
+```python
+>>> answer = sr.matmul(("b", "n", "k"), ("b", "m", "p"))
+>>> [doubt.kind for doubt in answer.doubts]
+['matmul-core']
+>>> [sr.fmt(size) for size in answer.partial]
+['b', 'n', 'p']
+
+```
+
+A `Doubt` has the kind of the refusal it would be if the sizes turned out
+not to fit, the sizes that met, the axis as that refusal counts it, and its
+own likely reading. Sizes that are never equal fit only when one of them is
+1, and the likely reading of that axis is the refusal:
+
+```python
+>>> doubt = sr.broadcast(("n",), ("n - 1",)).doubts[0]
+>>> doubt.likely.refusal.kind
+'broadcast'
+
+```
+
+`broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `concatenate` and
+`stack` give doubts. An `Unknown` of another sort, such as a size that may
+be 0, has none, and its `partial` is `None`. The doubts are not in the
+repr of an `Unknown`, which shows the reason and the likely reading.
+
 ## Reading an answer in code
 
 The three classes are frozen dataclasses. Tell them apart with `isinstance`
