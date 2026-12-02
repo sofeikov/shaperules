@@ -3,6 +3,14 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.1 (2026-12-02)
+
+### Changed
+
+- `reshape` refuses a request whose other sizes multiply to a whole
+  multiple of the element count: `p` elements into `(2 * p, -1)`. It
+  answered `Unknown`. NumPy raises for every `p`.
+
 ## 0.5.0 (2026-12-02)
 
 ### Added
