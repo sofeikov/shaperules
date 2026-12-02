@@ -451,14 +451,7 @@ def format_form(form: Form, display: Callable[[str], str] | None = None) -> str:
     return out
 
 
-_FORM_NAMES = {
-    "LinForm": "lin",
-    "_LinForm": "lin",
-    "DivForm": "div",
-    "_DivForm": "div",
-    "MonoForm": "mono",
-    "_MonoForm": "mono",
-}
+_FORM_NAMES = {"LinForm": "lin", "DivForm": "div", "MonoForm": "mono"}
 
 
 def from_repr(text: str | ast.AST) -> Form:
@@ -467,8 +460,7 @@ def from_repr(text: str | ast.AST) -> Form:
     A form's `repr` is a stable text a caller can store (in a name, a cache
     key, a file) and read back. Only the three canonical shapes over
     integers, strings and tuples are accepted, so the text is never
-    evaluated as code. A leading underscore on the class name is accepted
-    too, for texts written before these classes were public.
+    evaluated as code.
 
     Args:
         text: The `repr` of a form, or its parsed expression.

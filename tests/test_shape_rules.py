@@ -67,6 +67,9 @@ def test_reduce_that_refuses_an_axis_for_a_scalar(shape: tuple[str, ...], axis: 
     check(answer, [shape], lambda real: np.mean(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
 
 
+_QUANTILES = {"quantile": 0.5, "percentile": 50, "nanquantile": 0.5, "nanpercentile": 50}
+
+
 def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object, keepdims: bool) -> None:
     """Hold `reduce_shape` against the NumPy function of that name.
 
@@ -76,6 +79,23 @@ def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object
     """
     answer = sr.reduce_shape(name, seen(shape), axis, keepdims)  # type: ignore[arg-type]
     function = getattr(np, name)
+    if name in _QUANTILES:
+        # One quantile: the rule is for `q` a number.
+        whole, q = getattr(np, name), _QUANTILES[name]
+
+        def function(a: object, **keywords: object) -> object:  # noqa: F811
+            return whole(a, q, **keywords)
+
+    if name in ("nanargmax", "nanargmin") and isinstance(axis, tuple) and isinstance(answer, sr.Unknown):
+        # Axes that are not valid: AxisError or ValueError for a float
+        # array, TypeError for an integer one. It raises either way.
+        for dtype in (np.float64, np.int8):
+            for sizes in assignments(shape):
+                real = at(shape, sizes)
+                if real is not None:
+                    with pytest.raises((TypeError, ValueError)):
+                        function(np.zeros(real, dtype), axis=axis, keepdims=keepdims)
+        return
     if name in ("nanmean", "nanstd", "nanvar") and shape == () and axis in (0, -1):
         # The one case with no answer for known sizes: the element type
         # decides. NumPy takes the axis for floats and refuses it for integers.
@@ -84,12 +104,20 @@ def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object
         with pytest.raises(np.exceptions.AxisError):
             function(np.zeros((), np.int8), axis=axis, keepdims=keepdims)
         return
-    if name == "median" and isinstance(axis, tuple) and len(axis) != 1 and isinstance(answer, sr.Unknown):
-        # NumPy 2.1 to 2.4 raise for a median over several axes or none
-        # when an axis that stays is empty, and 2.5 returns the empty
-        # result: no answer holds for every version. The likely reading
-        # is the newer one, which is what `mean` gives on any version.
-        check(answer.likely, [shape], lambda real: np.mean(np.zeros(real[0]), axis=axis, keepdims=keepdims))
+    quirk = ("median", "quantile", "percentile", "nanquantile", "nanpercentile")
+    old_numpy = isinstance(answer, sr.Unknown) and "before NumPy 2.5" in answer.reason
+    if name in quirk and isinstance(axis, tuple) and len(axis) != 1 and old_numpy:
+        # NumPy 2.1 to 2.4 raise for these over several axes or none when
+        # an axis that stays is empty, and 2.5 does not: no answer holds
+        # for every version. The likely reading is the newer one, held
+        # against NumPy where NumPy is new enough.
+        assert isinstance(answer, sr.Unknown)
+        if np.lib.NumpyVersion(np.__version__) >= "2.5.0" and answer.likely is not None:
+            for dtype in (np.float64, np.int8):
+                check(
+                    answer.likely, [shape],
+                    lambda real, dtype=dtype: function(np.zeros(real[0], dtype), axis=axis, keepdims=keepdims),  # type: ignore[misc]
+                )
         return
     for dtype in (np.float64, np.int8):
         check(
@@ -115,8 +143,8 @@ def test_reduce_shape_by_name_of_known_sizes(
 
 
 def test_reduce_shape_of_a_name_not_covered() -> None:
-    assert isinstance(sr.reduce_shape("nanargmax", (3,)), sr.Unknown)
-    assert "sum" in sr.reduce_shape_names() and "nanargmax" not in sr.reduce_shape_names()
+    assert isinstance(sr.reduce_shape("no_such_reduction", (3,)), sr.Unknown)
+    assert "sum" in sr.reduce_shape_names() and "cumsum" not in sr.reduce_shape_names()
 
 
 def _check_partial(answer: sr.Outcome[sr.Shape], inputs: list[tuple[str, ...]], numpy_call: object) -> None:
@@ -209,6 +237,30 @@ def test_refusal_names_the_sizes_that_never_fit() -> None:
 def test_an_unknown_of_another_sort_has_no_doubts() -> None:
     answer = sr.reduce_shape("max", ("n",), axis=0)
     assert isinstance(answer, sr.Unknown) and answer.doubts == () and answer.partial is None
+
+
+def test_reshape_where_one_axis_never_agrees() -> None:
+    # (n + 1, m) into (n, m): the element counts have no form to compare,
+    # and they differ all the same, except where m is 0.
+    answer = sr.reshape(("n + 1", "m"), ("n", "m"))
+    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
+    assert answer.likely.refusal.kind == "reshape-size"
+    for sizes in ({"n": 2, "m": 3}, {"n": 5, "m": 1}):
+        with pytest.raises(ValueError):
+            np.reshape(np.zeros((sizes["n"] + 1, sizes["m"])), (sizes["n"], sizes["m"]))
+    assert np.reshape(np.zeros((3, 0)), (2, 0)).shape == (2, 0)
+    # Two axes that differ may make up for one another: no such reading.
+    swapped = sr.reshape(("n + 1", "m"), ("n", "m + 1"))
+    assert isinstance(swapped, sr.Unknown) and isinstance(swapped.likely, sr.Known)
+
+
+def test_ufunc_arity() -> None:
+    from shaperules.dtypes import ufunc_arity, ufunc_names
+
+    for name in ufunc_names():
+        ufunc = getattr(np, name)
+        assert ufunc_arity(name) == (ufunc.nin, ufunc.nout), name
+    assert ufunc_arity("matmul") is None
 
 
 def test_refusal_names_the_axis_at_fault() -> None:

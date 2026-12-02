@@ -73,7 +73,7 @@ These rules are covered. Each one takes shapes or element types and answers with
 |---|---|---|
 | Broadcasting | `broadcast`, `broadcast_pair`, `match_pair` | `np.broadcast_shapes`, and so the shape of any element-wise operation |
 | Matrix product | `matmul` | `a @ b`, `np.matmul` |
-| Reductions | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative` | `np.sum`, `np.prod`, `np.any`, `np.max`, `np.min`, `np.argmax`, `np.cumsum` and the like. `reduce_shape` takes the reduction's name and knows what each of 25 of them refuses |
+| Reductions | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative` | `np.sum`, `np.prod`, `np.any`, `np.max`, `np.min`, `np.argmax`, `np.cumsum` and the like. `reduce_shape` takes the reduction's name and knows what each of 31 of them refuses |
 | Reordering axes | `transpose`, `swapaxes`, `moveaxis` | `a.T`, `np.transpose`, `np.swapaxes`, `np.moveaxis` |
 | Adding and removing axes | `squeeze`, `expand_dims` | `np.squeeze`, `np.expand_dims` |
 | Regrouping elements | `reshape` (with `-1`), `concatenate`, `stack` | `np.reshape`, `np.concatenate`, `np.stack` |

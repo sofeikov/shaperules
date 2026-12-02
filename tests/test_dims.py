@@ -189,7 +189,10 @@ def test_names() -> None:
 def test_from_repr_accepts_only_forms() -> None:
     form = sr.parse("(n+1)//2")
     assert forms.from_repr(repr(form)) == form
-    assert forms.from_repr("_LinForm(coeffs=(('n', 1),), const=-2)") == sr.parse("n-2")
+    assert forms.from_repr("LinForm(coeffs=(('n', 1),), const=-2)") == sr.parse("n-2")
+    with pytest.raises(ValueError):
+        # Only the public class names: a text is not evaluated.
+        forms.from_repr("_LinForm(coeffs=(('n', 1),), const=-2)")
     assert forms.from_repr("MonoForm(coeff=2, vars=('h', 'w'))") == sr.parse("2*h*w")
     not_forms = ["__import__('os')", "LinForm(1, 2)", "LinForm(coeffs=(), const=1.5)", "Other(coeffs=(), const=1)", "("]
     for text in not_forms:

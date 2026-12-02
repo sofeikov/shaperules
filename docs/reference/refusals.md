@@ -30,6 +30,7 @@ and `IndexError`.
 | `axis-not-integer` | `TypeError` | `arg_reduce`, `reduce_shape` | `argmax` and `argmin` were given a tuple of axes. They take one. |
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
 | `average-empty` | `ZeroDivisionError` | `reduce_shape` for `average` | The result has no elements, and `np.average` divides by their number. |
+| `quantile-empty` | `IndexError` | `reduce_shape` for `quantile` and `percentile` | The axes reduced hold no element. |
 | `transpose-count` | `ValueError` | `transpose` | The number of axes given is not the number of axes of the array. |
 | `moveaxis-count` | `ValueError` | `moveaxis` | `source` and `destination` name different numbers of axes. |
 | `squeeze-size` | `ValueError` | `squeeze` | An axis named for removal has a size that is never 1. |
@@ -86,6 +87,7 @@ block, so the list cannot drift from the code without a failure.
 ...     sr.arg_reduce((4, 5), axis=(0, 1)),
 ...     sr.reduce((0, 5), axis=0, needs_elements=True),
 ...     sr.reduce_shape("average", (0, 5), axis=1),
+...     sr.reduce_shape("quantile", (0, 5), axis=0),
 ...     sr.transpose((4, 5), (0,)),
 ...     sr.moveaxis((4, 5, 6), (0, 1), 2),
 ...     sr.squeeze((1, 5), axis=1),
@@ -114,6 +116,7 @@ axis-repeated         ValueError
 axis-not-integer      TypeError
 reduce-empty          ValueError
 average-empty         ZeroDivisionError
+quantile-empty        IndexError
 transpose-count       ValueError
 moveaxis-count        ValueError
 squeeze-size          ValueError

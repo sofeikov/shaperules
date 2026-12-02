@@ -321,6 +321,30 @@ def ufunc_names() -> tuple[str, ...]:
     return tuple(sorted({**_tables.UNARY, **_tables.BINARY}))
 
 
+def ufunc_arity(name: str) -> tuple[int, int] | None:
+    """How many inputs and outputs a ufunc has.
+
+    Args:
+        name: The ufunc's NumPy name.
+
+    Returns:
+        `(inputs, outputs)`: `(2, 1)` for `"add"`, `(1, 2)` for
+        `"modf"`. None when the ufunc is not covered.
+
+    Example:
+        >>> from shaperules.dtypes import ufunc_arity
+        >>> ufunc_arity("add"), ufunc_arity("sqrt"), ufunc_arity("divmod")
+        ((2, 1), (1, 1), (2, 2))
+        >>> ufunc_arity("matmul") is None
+        True
+    """
+    if name in _tables.UNARY:
+        return 1, _tables.UNARY[name][0]
+    if name in _tables.BINARY:
+        return 2, _tables.BINARY[name][0]
+    return None
+
+
 def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
     """The element types a ufunc returns for its operands, one per output.
 
