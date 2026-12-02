@@ -10,7 +10,7 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 
-from .oracle import check, concrete_shapes, empty, seen, shapes
+from .oracle import assignments, at, call, check, concrete_shapes, empty, seen, shapes
 
 # SHAPERULES_EXAMPLES=20000 makes a long run; the default keeps the suite to seconds.
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "400")), deadline=None)
@@ -119,6 +119,98 @@ def test_reduce_shape_of_a_name_not_covered() -> None:
     assert "sum" in sr.reduce_shape_names() and "nanargmax" not in sr.reduce_shape_names()
 
 
+def _check_partial(answer: sr.Outcome[sr.Shape], inputs: list[tuple[str, ...]], numpy_call: object) -> None:
+    """Hold the proven axes of an `Unknown` against NumPy, and its doubts against the inputs.
+
+    Where NumPy accepts the call, every axis of `partial` that is not a
+    `Doubt` is the size NumPy gives, and a `Doubt` stands for one axis.
+    """
+    if not isinstance(answer, sr.Unknown) or answer.partial is None:
+        return
+    for doubt in answer.doubts:
+        # Two sizes at least. A size nothing is known of may be there twice.
+        assert len(doubt.sizes) >= 2, doubt
+    assert all(part in answer.doubts for part in answer.partial if isinstance(part, sr.Doubt))
+    for sizes in assignments(*inputs):
+        actual = [at(shape, sizes) for shape in inputs]
+        if any(shape is None for shape in actual):
+            continue
+        real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc,operator]
+        if isinstance(real, BaseException):
+            continue
+        assert len(real) == len(answer.partial), (answer, real)
+        for part, got in zip(answer.partial, real, strict=True):
+            if isinstance(part, sr.Doubt):
+                # NumPy's size there is one of the sizes that met.
+                if all(size is not sr.ANY for size in part.sizes):
+                    assert got in {sr.substitute(size, sizes) for size in part.sizes}, (part, got)
+            elif part is not sr.ANY:
+                assert sr.substitute(part, sizes) == got, (answer, sizes, real)
+
+
+@RUNS
+@given(st.lists(shapes(max_rank=3), min_size=2, max_size=3))
+def test_broadcast_says_which_axes_are_in_doubt(operands: list[tuple[str, ...]]) -> None:
+    answer = sr.broadcast(*[seen(s) for s in operands])
+    _check_partial(answer, operands, lambda real: np.broadcast_shapes(*real))
+
+
+@RUNS
+@given(shapes(min_rank=1, max_rank=4), shapes(min_rank=1, max_rank=4))
+def test_matmul_says_which_axes_are_in_doubt(a: tuple[str, ...], b: tuple[str, ...]) -> None:
+    answer = sr.matmul(seen(a), seen(b))
+    _check_partial(answer, [a, b], lambda real: np.matmul(empty(real[0]), empty(real[1])))
+
+
+@RUNS
+@given(st.integers(1, 3).flatmap(lambda rank: st.lists(shapes(rank, rank), min_size=2, max_size=3)), axes)
+def test_concatenate_says_which_axes_are_in_doubt(operands: list[tuple[str, ...]], axis: int) -> None:
+    answer = sr.concatenate([seen(s) for s in operands], axis)
+    _check_partial(answer, operands, lambda real: np.concatenate([empty(s) for s in real], axis=axis))
+
+
+def test_doubts_of_a_broadcast() -> None:
+    answer = sr.broadcast(("m", 2), ("n + 1",), ("k", "n + 1"))
+    assert isinstance(answer, sr.Unknown)
+    first, last = answer.partial  # type: ignore[misc]
+    assert isinstance(first, sr.Doubt) and first.axis == -2 and first.sizes == (sr.dim("m"), sr.dim("k"))
+    assert first.likely is None  # two names: no best reading
+    assert isinstance(last, sr.Doubt) and last.axis == -1 and last.sizes == (2, sr.dim("n + 1"))
+    assert last.likely == sr.Known(2)
+    assert answer.doubts == (first, last)
+    # Sizes that are never equal fit only when one of them is 1: the
+    # likely reading of that axis is the refusal, with the sizes in it.
+    never = sr.broadcast(("n",), ("n - 1",))
+    refusal = never.doubts[0].likely.refusal  # type: ignore[union-attr]
+    assert refusal.kind == "broadcast" and refusal.axis == -1 and refusal.sizes == (sr.dim("n"), sr.dim("n - 1"))
+
+
+def test_doubts_of_a_matmul() -> None:
+    answer = sr.matmul(("b", "n", "k"), ("c", "m", "p"))
+    assert isinstance(answer, sr.Unknown)
+    core, batch = answer.doubts
+    # The inner sizes leave no axis in the result: a doubt, not a place.
+    assert core.kind == "matmul-core" and core.axis is None and core.sizes == (sr.dim("k"), sr.dim("m"))
+    assert batch.kind == "matmul-batch" and batch.axis == -1
+    assert answer.partial == (batch, sr.dim("n"), sr.dim("p"))
+
+
+def test_refusal_names_the_sizes_that_never_fit() -> None:
+    refusal = sr.broadcast((2, 3), (4, 1)).refusal
+    assert refusal.axis == -2 and refusal.sizes == (2, 4)
+    inner = sr.matmul((2, 3), (4, 5)).refusal
+    assert inner.kind == "matmul-core" and inner.axis is None and inner.sizes == (3, 4)
+    joined = sr.concatenate([(2, 3), (2, 4)], axis=0).refusal
+    assert joined.kind == "join-mismatch" and joined.axis == 1 and joined.sizes == (3, 4)
+    stacked = sr.stack([(2, 3), (5, 3)]).refusal
+    assert stacked.kind == "stack-mismatch" and stacked.axis == 0 and stacked.sizes == (2, 5)
+
+
+def test_an_unknown_of_another_sort_has_no_doubts() -> None:
+    answer = sr.reduce_shape("max", ("n",), axis=0)
+    assert isinstance(answer, sr.Unknown) and answer.doubts == () and answer.partial is None
+
+
 def test_refusal_names_the_axis_at_fault() -> None:
     out_of_range = sr.reduce((2, 3), axis=(0, -5))
     assert out_of_range.refusal.kind == "axis-out-of-range" and out_of_range.refusal.axis == -5
@@ -126,7 +218,7 @@ def test_refusal_names_the_axis_at_fault() -> None:
     assert repeated.refusal.kind == "axis-repeated" and repeated.refusal.axis == -1
     not_one = sr.squeeze((2, 3), axis=-1)
     assert not_one.refusal.kind == "squeeze-size" and not_one.refusal.axis == 1
-    assert sr.broadcast((2,), (3,)).refusal.axis is None
+    assert sr.matmul((2, 3), (4, 5)).refusal.axis is None
 
 
 @RUNS

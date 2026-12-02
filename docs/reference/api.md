@@ -10,7 +10,7 @@ The package is typed and ships a `py.typed` marker. Its version is
 
 ## Answers
 
-Module `shaperules.outcome`. At the top level: `Known`, `Refused`, `Unknown`,
+Module `shaperules.outcome`. At the top level: `Known`, `Refused`, `Unknown`, `Doubt`,
 `Outcome`, `Refusal`, `RuleError`, `ShapeRefused`, `ShapeUnknown`.
 
 Described in [The three answers](../guide/answers.md).

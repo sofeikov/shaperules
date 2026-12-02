@@ -155,7 +155,9 @@ squeeze: axis 1 of (1, 5) has size 5, not 1
 A refusal about one axis also carries that axis, for a caller that writes
 its own message. For `axis-out-of-range` and `axis-repeated` it is the axis
 as the caller wrote it. For `squeeze-size` it is the index of the axis whose
-size is not 1. For every other kind it is `None`.
+size is not 1. For `broadcast`, `matmul-batch`, `join-mismatch` and
+`stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds
+the two sizes. For every other kind the axis is `None`.
 
 ```python
 >>> sr.reduce((4, 5), axis=(0, -3)).refusal.axis
@@ -164,7 +166,15 @@ size is not 1. For every other kind it is `None`.
 1
 >>> sr.squeeze((4, 1, 5), axis=-1).refusal.axis
 2
->>> sr.broadcast((3,), (4,)).refusal.axis is None
+>>> refusal = sr.broadcast((2, 3), (4, 1)).refusal
+>>> refusal.axis, refusal.sizes
+(-2, (2, 4))
+>>> refusal = sr.concatenate([(2, 3), (2, 4)]).refusal
+>>> refusal.axis, refusal.sizes
+(1, (3, 4))
+>>> sr.matmul((2, 3), (4, 5)).refusal.sizes
+(3, 4)
+>>> sr.reshape((6,), (4,)).refusal.axis is None
 True
 
 ```
