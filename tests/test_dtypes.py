@@ -118,6 +118,36 @@ def test_every_ufunc_answer_is_numpys() -> None:
     assert checked > 10_000
 
 
+def test_every_ufunc_method_answer_is_numpys() -> None:
+    checked = 0
+    for name in dtypes.ufunc_names():
+        arity = dtypes.ufunc_arity(name)
+        if arity != (2, 1):
+            assert isinstance(dtypes.ufunc_method_dtype(name, "int8"), Unknown), name
+            continue
+        ufunc = getattr(np, name)
+        for dtype in sr.DTYPES:
+            answer = dtypes.ufunc_method_dtype(name, dtype)
+            array = np.ones((2, 3), dtype=dtype)
+            results = set()
+            for method, arguments in (("reduce", ()), ("accumulate", ()), ("reduceat", ([0, 1],))):
+                try:
+                    results.add(getattr(ufunc, method)(array, *arguments, axis=1).dtype.name)
+                except TypeError:
+                    results.add("TypeError")
+            if isinstance(answer, Unknown):
+                # The three methods do not agree (`ldexp` of a bool array),
+                # or the result is a type that is not covered.
+                assert len(results) > 1 or not results <= set(sr.DTYPES), (name, dtype, results)
+                continue
+            expected = Known(results.pop()) if results != {"TypeError"} else None
+            assert len(results) <= 1, (name, dtype, results)
+            assert (isinstance(answer, Refused) and expected is None) or answer == expected, (name, dtype)
+            checked += 1
+    assert checked > 400
+    assert isinstance(dtypes.ufunc_method_dtype("add", int), Unknown)
+
+
 def test_every_reduction_answer_is_numpys() -> None:
     for name in dtypes.reduction_names():
         for dtype in sr.DTYPES:

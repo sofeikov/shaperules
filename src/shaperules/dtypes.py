@@ -444,6 +444,42 @@ def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     return _one(_decode(cells[DTYPES.index(key)], f"{name} is not defined for {key}"))
 
 
+def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
+    """The element type of `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat`.
+
+    The three agree for every ufunc and element type covered. They are
+    not the result of one call of the ufunc: `np.add.reduce` of an int8
+    array is int64, as `np.sum` is, where `np.add` of two int8 arrays is
+    int8. And a ufunc whose result is another type than its operands
+    cannot be reduced: `np.less.reduce` of an int array raises.
+
+    Args:
+        name: The NumPy name of a ufunc of two inputs and one output.
+        dtype: The element type of the array.
+
+    Returns:
+        The result type, for the method's default arguments (no
+        `dtype=`). `Refused`, raising `TypeError`, where NumPy has no
+        such reduction.
+
+    Example:
+        >>> from shaperules.dtypes import ufunc_method_dtype
+        >>> ufunc_method_dtype("add", "int8").value
+        'int64'
+        >>> ufunc_method_dtype("maximum", "int8").value
+        'int8'
+        >>> ufunc_method_dtype("less", "int8").refusal.raises
+        'TypeError'
+    """
+    cells = _tables.UFUNC_METHODS.get(name)
+    if cells is None:
+        return Unknown(f"ufunc {name!r} has no reduction that is covered")
+    key = canonical(dtype)
+    if not isinstance(key, str):
+        return Unknown(f"element type {dtype!r} is not covered")
+    return _one(_decode(cells[DTYPES.index(key)], f"{name}.reduce has no loop for {key}"))
+
+
 def _one(answer: Outcome[tuple[str, ...]]) -> Outcome[str]:
     if isinstance(answer, Known):
         return Known(answer.value[0])
