@@ -87,6 +87,11 @@ def reshape(shape: ShapeLike | str, newshape: Sequence[DimLike] | DimLike) -> Ou
         return Unknown(f"reshape: {fmt(rest)} must not be 0 for -1 to have a value", Known(filled(quotient)))
     if isinstance(rest, int) and _never_divides(total, rest):
         return Refused(mismatch)
+    if _a_multiple_of(rest, total):
+        # `p` elements into `(2 * p, -1)`: half an element a row. And
+        # where `p` is 0 the other sizes multiply to 0, so -1 has no one
+        # value. NumPy raises either way.
+        return Refused(mismatch)
     return Unknown(f"reshape: {fmt(total)} elements must divide by {fmt(rest)}", Known(filled(ANY)))
 
 
@@ -128,6 +133,16 @@ def _one_axis_differs(operand: Shape, target: Shape) -> bool:
         return False
     a, b = differing[0]
     return forms.provably_ne(_lin(a), _lin(b), nonzero=True)
+
+
+def _a_multiple_of(rest: Dim, total: Dim) -> bool:
+    """Whether `rest` is `total` times a whole number greater than 1, for every assignment."""
+    if isinstance(rest, AnyDim) or isinstance(total, AnyDim) or isinstance(total, int):
+        return False
+    times = exact_div(rest, total)
+    if isinstance(times, LinForm) and not times.coeffs:
+        times = times.const
+    return isinstance(times, int) and times > 1
 
 
 def _never_divides(total: Dim, divisor: int) -> bool:

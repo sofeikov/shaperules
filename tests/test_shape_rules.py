@@ -254,6 +254,20 @@ def test_reshape_where_one_axis_never_agrees() -> None:
     assert isinstance(swapped, sr.Unknown) and isinstance(swapped.likely, sr.Known)
 
 
+def test_reshape_into_a_multiple_of_the_elements() -> None:
+    # `p` elements into `(2 * p, -1)`: NumPy raises for every p, also 0.
+    for target in (("2 * p", -1), ("3 * p", -1)):
+        answer = sr.reshape(("p",), target)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "reshape-size", target
+    assert isinstance(sr.reshape(("n", "m"), ("2 * n * m", -1)), sr.Refused)
+    for p in (0, 1, 2, 5):
+        with pytest.raises(ValueError):
+            np.reshape(np.zeros(p), (2 * p, -1))
+    # The same count is not a multiple greater than 1: p rows of one.
+    assert not isinstance(sr.reshape(("p",), ("p", -1)), sr.Refused)
+    assert not isinstance(sr.reshape(("2 * p",), ("p", -1)), sr.Refused)
+
+
 def test_ufunc_arity() -> None:
     from shaperules.dtypes import ufunc_arity, ufunc_names
 
