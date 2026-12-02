@@ -11,7 +11,7 @@ version 0.1, with the NumPy function it stands for.
 | [`match_pair`](#one-axis-at-a-time) | Two sizes that must be equal, with no stretching |
 | [`matmul`](#matmul) | `a @ b`, `np.matmul` |
 | [`reduce`](#reduce) | `np.sum`, `np.prod`, `np.any`, `np.all`, `np.max`, `np.min` |
-| [`reduce_shape`](#reduce_shape) | 25 reductions by name: `np.sum`, `np.nanmax`, `np.median`, `np.average`, `np.argmax` and the others |
+| [`reduce_shape`](#reduce_shape) | 31 reductions by name: `np.sum`, `np.nanmax`, `np.median`, `np.average`, `np.argmax` and the others |
 | [`arg_reduce`](#arg_reduce) | `np.argmax`, `np.argmin` |
 | [`cumulative`](#cumulative) | `np.cumsum`, `np.cumprod` |
 | [`transpose`](#transpose) | `a.T`, `np.transpose` |
@@ -275,12 +275,26 @@ Known(value=())
 `reduce_shape_names()` lists the names it knows:
 
 ```python
->>> sr.reduce_shape_names()
-('all', 'amax', 'amin', 'any', 'argmax', 'argmin', 'average', 'count_nonzero', 'max', 'mean', 'median', 'min', 'nanmax', 'nanmean', 'nanmedian', 'nanmin', 'nanprod', 'nanstd', 'nansum', 'nanvar', 'prod', 'ptp', 'std', 'sum', 'var')
+>>> len(sr.reduce_shape_names())
+31
+>>> [name for name in sr.reduce_shape_names() if name.startswith("nan")]
+['nanargmax', 'nanargmin', 'nanmax', 'nanmean', 'nanmedian', 'nanmin', 'nanpercentile', 'nanprod', 'nanquantile', 'nanstd', 'nansum', 'nanvar']
 
 ```
 
-Three of the names have a case of their own.
+`quantile`, `percentile`, `nanquantile` and `nanpercentile` are read for one
+quantile, `q` a number. `np.quantile` and `np.percentile` raise `IndexError`
+for an empty reduction, where `np.max` raises `ValueError`:
+
+```python
+>>> sr.reduce_shape("quantile", (0, 3), axis=0).refusal.raises
+'IndexError'
+>>> sr.reduce_shape("nanquantile", (0, 3), axis=0)
+Known(value=(3,))
+
+```
+
+Some of the names have a case of their own.
 
 `np.average` divides by the number of results, so a result with no elements
 is a `ZeroDivisionError`:
@@ -307,8 +321,8 @@ Known(value=())
 
 ```
 
-`np.median` over several axes, or over none, raises `ValueError` in NumPy
-2.1 to 2.4 when an axis that stays has size 0, and returns the empty result
+`np.median` and the four quantile reductions over several axes, or over
+none, raise `ValueError` in NumPy 2.1 to 2.4 when an axis that stays has size 0, and returns the empty result
 in NumPy 2.5. The answer is `Unknown`, and the likely reading is the newer
 one:
 

@@ -127,6 +127,10 @@ def arg_reduce(shape: ShapeLike | str, axis: int | None = None, keepdims: bool =
 # "arg": one axis only, and an empty search is a ValueError.
 # "by-dtype": plain for a float array and strict for an integer one, which
 #   NumPy hands to `mean`, `std` or `var` as it holds no NaN.
+# "nanarg": arg, except that a tuple of axes that is not valid raises
+#   AxisError for a float array and TypeError for an integer one.
+# "quantile": strict, and an empty reduction is an IndexError. For one
+#   quantile: `q` a number, not an array of them.
 _REDUCTIONS: dict[str, str] = {
     "sum": "plain", "prod": "plain", "nansum": "plain", "nanprod": "plain",
     "any": "plain", "all": "plain", "count_nonzero": "plain",
@@ -136,7 +140,15 @@ _REDUCTIONS: dict[str, str] = {
     "mean": "strict", "std": "strict", "var": "strict", "median": "strict", "nanmedian": "strict",
     "average": "average",
     "argmax": "arg", "argmin": "arg",
+    "nanargmax": "nanarg", "nanargmin": "nanarg",
+    "quantile": "quantile", "percentile": "quantile",
+    "nanquantile": "strict", "nanpercentile": "strict",
 }
+
+
+# The reductions NumPy 2.1 to 2.4 run through one helper that fails for
+# several axes, or none, when an axis that stays is empty.
+_SEVERAL_AXES_QUIRK = frozenset({"median", "quantile", "percentile", "nanquantile", "nanpercentile"})
 
 
 def reduce_shape_names() -> tuple[str, ...]:
@@ -193,8 +205,25 @@ def reduce_shape(name: str, shape: ShapeLike | str, axis: Axis = None, keepdims:
         if axis is not None and not isinstance(axis, int):
             return refused("axis-not-integer", f"{name} takes one axis", "TypeError")
         return reduce(shape, axis, keepdims, needs_elements=True)
+    if kind == "nanarg":
+        if axis is None or isinstance(axis, int):
+            return reduce(shape, axis, keepdims, needs_elements=True)
+        several = refused("axis-not-integer", f"{name} takes one axis", "TypeError")
+        if isinstance(normalize_axes(axis, len(as_shape(shape))), Refused):
+            # NumPy looks for NaN along the axes first, for a float array.
+            return Unknown(
+                f"{name} of axes that are not valid raises AxisError or ValueError for a float array "
+                "and TypeError for an integer one",
+                several,
+            )
+        return several
     if kind == "needs-elements":
         return reduce(shape, axis, keepdims, needs_elements=True)
+    if kind == "quantile":
+        answer = reduce(shape, axis, keepdims, needs_elements=True, scalar_axis=False)
+        if isinstance(answer, Refused) and answer.refusal.kind == "reduce-empty":
+            answer = refused("quantile-empty", f"{name}: the axes reduced hold no element", "IndexError")
+        return _before_numpy_2_5(name, shape, axis, answer)
     if kind == "plain":
         return reduce(shape, axis, keepdims)
     if kind == "by-dtype":
@@ -208,20 +237,31 @@ def reduce_shape(name: str, shape: ShapeLike | str, axis: Axis = None, keepdims:
     answer = reduce(shape, axis, keepdims, scalar_axis=False)
     if kind == "average" and isinstance(answer, Known):
         return _with_an_element(answer.value)
-    if name == "median" and isinstance(answer, Known) and axis is not None and not isinstance(axis, int):
-        operand = as_shape(shape)
-        axes = normalize_axes(axis, len(operand))
-        assert not isinstance(axes, Refused)
-        kept = [d for i, d in enumerate(operand) if i not in axes]
-        if len(axes) != 1 and not all(at_least(d, 1) for d in kept):
-            # NumPy 2.1 to 2.4 raise ValueError for a median over several
-            # axes, or over none, when an axis that stays has size 0.
-            # NumPy 2.5 returns the empty result.
-            return Unknown(
-                "median over several axes or none, with an empty axis kept, is a ValueError before NumPy 2.5",
-                answer,
-            )
-    return answer
+    return _before_numpy_2_5(name, shape, axis, answer)
+
+
+def _before_numpy_2_5(name: str, shape: ShapeLike | str, axis: Axis, answer: Outcome[Shape]) -> Outcome[Shape]:
+    """An answer NumPy 2.1 to 2.4 do not give: `median` and the quantiles over several axes.
+
+    Those versions run these reductions through one helper that raises
+    `ValueError` for several axes, or none, when an axis that stays has
+    size 0. NumPy 2.5 gives the answer the other reductions give. Where
+    that can happen the answer is `Unknown`, and the likely reading is
+    the newer one.
+    """
+    if name not in _SEVERAL_AXES_QUIRK or isinstance(answer, Unknown) or axis is None or isinstance(axis, int):
+        return answer
+    operand = as_shape(shape)
+    axes = normalize_axes(axis, len(operand))
+    if isinstance(axes, Refused):
+        return answer
+    kept = [d for i, d in enumerate(operand) if i not in axes]
+    if len(axes) == 1 or all(at_least(d, 1) for d in kept):
+        return answer
+    return Unknown(
+        f"{name} over several axes or none, with an empty axis kept, is a ValueError before NumPy 2.5",
+        answer,
+    )
 
 
 def _with_an_element(out: Shape) -> Outcome[Shape]:

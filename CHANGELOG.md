@@ -3,6 +3,32 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.4.0 (2026-12-02)
+
+### Added
+
+- `reduce_shape` knows six more reductions: `quantile`, `percentile`,
+  `nanquantile` and `nanpercentile` (for one quantile, `q` a number), and
+  `nanargmax` and `nanargmin`. `quantile` and `percentile` raise
+  `IndexError` for an empty reduction, the new kind `quantile-empty`.
+- `dtypes.ufunc_arity(name)`: how many inputs and outputs a ufunc has.
+- `reshape` reads two shapes of one rank that differ at exactly one axis,
+  where the sizes are never equal, as a refusal in its likely reading:
+  `(n + 1, m)` into `(n, m)`. The element counts there are sums of
+  products, which the formula algebra cannot compare.
+- CI runs numty's test suite against the checkout.
+
+### Changed
+
+- `median` shares its `Unknown` for several axes with an empty axis kept
+  (a `ValueError` before NumPy 2.5) with the four quantile reductions.
+
+### Removed
+
+- `forms.from_repr` no longer accepts `_LinForm`, `_DivForm` and
+  `_MonoForm`, the names numty had for these classes before they were
+  public. numty writes the public names.
+
 ## 0.3.0 (2026-12-02)
 
 ### Added

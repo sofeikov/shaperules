@@ -175,10 +175,9 @@ Known(value=())
 For arrays with at least one axis the shapes are the same either way.
 
 `reduce_shape` takes the reduction's name and applies these differences
-itself. Each of its 25 names is tested against the NumPy function of that
-name. `np.nanargmax` and `np.nanargmin` are not among them: for a tuple of
-axes they raise `AxisError` for a float array and `TypeError` for an integer
-one. `np.quantile` and `np.percentile` are not among them either.
+itself. Each of its 31 names is tested against the NumPy function of that
+name. The quantile reductions are read for one quantile, `q` a number: an
+array of quantiles adds an axis in front, which is not modelled.
 
 An axis is an integer. A bool is refused with `TypeError` by every rule,
 also by the four where NumPy lets one through as 0 or 1 (`np.stack`,

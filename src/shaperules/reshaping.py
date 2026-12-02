@@ -65,6 +65,11 @@ def reshape(shape: ShapeLike | str, newshape: Sequence[DimLike] | DimLike) -> Ou
         if forms.provably_ne(_lin(total), _lin(rest), nonzero=True):
             # Equal only where a name is 0: `2*n` elements into `(n,)`.
             return Unknown(reason, Refused(mismatch))
+        if _one_axis_differs(operand, target):
+            # `(n + 1, m)` into `(n, m)`: the counts have no form to
+            # compare (a sum of products), and they differ all the same,
+            # except where a size both shapes share is 0.
+            return Unknown(reason, Refused(mismatch))
         return Unknown(reason, Known(target))
 
     def filled(size: Dim) -> Shape:
@@ -107,6 +112,22 @@ def _lin(value: Dim) -> object:
     if isinstance(value, int):
         return LinForm((), value)
     return None if isinstance(value, AnyDim) else value
+
+
+def _one_axis_differs(operand: Shape, target: Shape) -> bool:
+    """Whether two shapes of one rank differ at exactly one axis, and never agree there.
+
+    Every other axis holds the same size in both, so the element counts
+    are that size's product times two sizes that are never equal: the
+    counts differ unless a shared size is 0.
+    """
+    if len(operand) != len(target):
+        return False
+    differing = [(a, b) for a, b in zip(operand, target, strict=True) if not equal(a, b)]
+    if len(differing) != 1:
+        return False
+    a, b = differing[0]
+    return forms.provably_ne(_lin(a), _lin(b), nonzero=True)
 
 
 def _never_divides(total: Dim, divisor: int) -> bool:
