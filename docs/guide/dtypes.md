@@ -341,6 +341,40 @@ the reductions:
 The operand is the element type of an array. A Python number type answers
 `Unknown`.
 
+## ufunc_method_dtype
+
+[`dtypes.ufunc_method_dtype(name, dtype)`][shaperules.dtypes.ufunc_method_dtype] is the element
+type of `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat` for a ufunc
+of two inputs. It is a table of its own, generated from NumPy, because the
+answer is not that of one call of the ufunc:
+
+```python
+>>> from shaperules.dtypes import ufunc_method_dtype
+
+>>> sr.ufunc_dtype("add", "int8", "int8").value
+'int8'
+>>> ufunc_method_dtype("add", "int8").value
+'int64'
+>>> ufunc_method_dtype("maximum", "int8").value
+'int8'
+
+```
+
+`np.add.reduce` widens a small integer as `np.sum` does, and `np.maximum.reduce`
+picks an element. A ufunc whose result is another type than its operands
+cannot be reduced over that type:
+
+```python
+>>> ufunc_method_dtype("less", "int8").refusal.raises
+'TypeError'
+>>> ufunc_method_dtype("less", "bool").value
+'bool'
+
+```
+
+The three methods agree for every ufunc and type covered. Where they do not
+(`np.ldexp` of a bool array) the answer is `Unknown`.
+
 ## Shape and element type together
 
 The two halves of the library are independent. A client that wants both for

@@ -21,12 +21,16 @@ def load_generator() -> object:
 
 def test_tables_match_this_numpy() -> None:
     generator = load_generator()
-    unary, binary, reductions = generator.tables()  # type: ignore[attr-defined]
+    unary, binary, reductions, methods = generator.tables()  # type: ignore[attr-defined]
     assert generator.INPUTS == _tables.INPUTS  # type: ignore[attr-defined]
     assert generator.CODES == _tables.CODES  # type: ignore[attr-defined]
     # A ufunc this NumPy does not have yet, or one newer than the tables,
     # is skipped; every ufunc both know must agree cell for cell.
-    for shipped, fresh in ((_tables.UNARY, unary), (_tables.BINARY, binary), (_tables.REDUCTIONS, reductions)):
+    pairs = (
+        (_tables.UNARY, unary), (_tables.BINARY, binary), (_tables.REDUCTIONS, reductions),
+        (_tables.UFUNC_METHODS, methods),
+    )
+    for shipped, fresh in pairs:
         common = set(shipped) & set(fresh)
         assert len(common) > 10
         different = sorted(name for name in common if shipped[name] != fresh[name])

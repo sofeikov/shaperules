@@ -3,6 +3,15 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.0 (2026-12-02)
+
+### Added
+
+- `dtypes.ufunc_method_dtype(name, dtype)`: the element type of
+  `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat`, from a table
+  generated from NumPy. `np.add.reduce` of int8 is int64, where `np.add`
+  of two int8 arrays is int8; `np.less.reduce` of an int array raises.
+
 ## 0.4.0 (2026-12-02)
 
 ### Added
