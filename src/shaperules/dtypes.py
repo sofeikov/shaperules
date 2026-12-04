@@ -24,7 +24,8 @@ does not fit the array's type (`np.uint8(1) + 300`) raises `OverflowError`.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TypeAlias
+from dataclasses import dataclass
+from typing import Any, TypeAlias
 
 from . import _tables
 from .outcome import Known, Outcome, Unknown, refused
@@ -312,13 +313,126 @@ def can_cast(source: DTypeLike, target: DTypeLike) -> Outcome[bool]:
     return Known(promote(a, b) == b)
 
 
+@dataclass(frozen=True)
+class UfuncTable:
+    """What a ufunc returns for every mix of the element types covered.
+
+    Built by `ufunc_table` from a ufunc, and given to `register_ufunc`. It
+    holds only strings and integers, so a client can store its `repr`
+    and build it again without NumPy.
+
+    Attributes:
+        nin: The number of inputs.
+        nout: The number of outputs.
+        cells: One character per output for every mix of the inputs, in
+            the order of `inputs`, the first input varying slowest. `!` is
+            a call NumPy refuses with `TypeError`, `#` a result not covered.
+        methods: For a ufunc of two inputs and one output, the result of
+            `reduce`, `accumulate` and `reduceat` by the array's element
+            type, in the order of `DTYPES`; empty for the others.
+        inputs: The inputs the cells are laid out by: the fourteen types,
+            then `py:int`, `py:float` and `py:complex`.
+    """
+
+    nin: int
+    nout: int
+    cells: str
+    methods: str = ""
+    inputs: tuple[str, ...] = _tables.INPUTS
+
+
+def ufunc_table(ufunc: Any) -> UfuncTable:
+    """Ask a ufunc what it returns, for every mix of the element types covered.
+
+    This is the one function of the package that needs NumPy: it calls the
+    ufunc on a one-element array of each type, and on each Python number.
+    That is `17 ** nin` calls, so a few milliseconds for a ufunc of two
+    inputs and about a second for one of four.
+
+    Args:
+        ufunc: A `numpy.ufunc`, NumPy's or another library's, such as
+            `scipy.special.erf`.
+
+    Returns:
+        The table, for `register_ufunc`.
+
+    Raises:
+        TypeError: When `ufunc` is not a ufunc.
+        ValueError: When it is a generalized ufunc, with core axes in its
+            signature, whose result is not element by element.
+    """
+    from . import _ask_numpy
+
+    if not all(hasattr(ufunc, attribute) for attribute in ("nin", "nout", "signature", "reduce")):
+        raise TypeError(f"not a ufunc: {ufunc!r}")
+    if ufunc.signature is not None:
+        raise ValueError(f"{ufunc.__name__} is a generalized ufunc ({ufunc.signature}); its table is not by element")
+    methods = _ask_numpy.method_cells(ufunc) if (ufunc.nin, ufunc.nout) == (2, 1) else ""
+    return UfuncTable(ufunc.nin, ufunc.nout, _ask_numpy.call_cells(ufunc), methods)
+
+
+def register_ufunc(name: str, table: UfuncTable, replace: bool = False) -> None:
+    """Make `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity` and `ufunc_method_dtype` answer for a ufunc.
+
+    The registry is one for the process. A registered name is dotted, as
+    `"scipy.special.erf"`, so that it never meets one of NumPy's names,
+    which are bare.
+
+    Args:
+        name: The name to answer under, with at least one dot.
+        table: What the ufunc returns, from `ufunc_table`.
+        replace: Whether to replace a table already registered under the name.
+
+    Raises:
+        ValueError: When the name has no dot, is registered already and
+            `replace` is false, or the table does not fit its number of
+            inputs or the inputs of this version.
+
+    Example:
+        >>> import numpy as np
+        >>> from shaperules import dtypes
+        >>> dtypes.register_ufunc("mylib.hypot", dtypes.ufunc_table(np.hypot))
+        >>> dtypes.ufunc_dtype("mylib.hypot", "float32", "int8").value
+        'float32'
+        >>> dtypes.unregister_ufunc("mylib.hypot")
+    """
+    if "." not in name.strip("."):
+        raise ValueError(f"a registered ufunc has a dotted name, such as 'scipy.special.erf': {name!r}")
+    if name in _REGISTERED and not replace:
+        raise ValueError(f"a ufunc is registered as {name!r} already; pass replace=True to replace it")
+    if table.inputs != _tables.INPUTS:
+        raise ValueError("the table was built for other inputs; build it again with ufunc_table")
+    if table.nin < 1 or table.nout < 1 or len(table.cells) != table.nout * len(table.inputs) ** table.nin:
+        raise ValueError(f"the table does not fit a ufunc of {table.nin} inputs and {table.nout} outputs")
+    if table.methods and ((table.nin, table.nout) != (2, 1) or len(table.methods) != len(DTYPES)):
+        raise ValueError("the table's methods are for a ufunc of two inputs and one output, one per element type")
+    _REGISTERED[name] = table
+    _UFUNC_ANSWERS.clear()
+
+
+def unregister_ufunc(name: str) -> None:
+    """Forget a ufunc registered with `register_ufunc`.
+
+    Args:
+        name: The name it was registered under.
+
+    Raises:
+        KeyError: When no ufunc is registered under the name.
+    """
+    del _REGISTERED[name]
+    _UFUNC_ANSWERS.clear()
+
+
+_REGISTERED: dict[str, UfuncTable] = {}
+
+
 def ufunc_names() -> tuple[str, ...]:
-    """The ufuncs `ufunc_dtypes` knows, under every public NumPy name.
+    """The ufuncs `ufunc_dtypes` knows: NumPy's, under every public name, and those registered.
 
     Returns:
         The names, sorted.
     """
-    return tuple(sorted({**_tables.UNARY, **_tables.BINARY}))
+    return tuple(sorted({**_tables.UNARY, **_tables.BINARY, **_REGISTERED}))
 
 
 def ufunc_arity(name: str) -> tuple[int, int] | None:
@@ -342,6 +456,9 @@ def ufunc_arity(name: str) -> tuple[int, int] | None:
         return 1, _tables.UNARY[name][0]
     if name in _tables.BINARY:
         return 2, _tables.BINARY[name][0]
+    registered = _REGISTERED.get(name)
+    if registered is not None:
+        return registered.nin, registered.nout
     return None
 
 
@@ -362,10 +479,15 @@ def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
     Raises:
         ValueError: When the number of operands is not what the ufunc takes.
     """
-    table = _tables.UNARY if name in _tables.UNARY else _tables.BINARY
-    if name not in table:
+    if name in _tables.UNARY:
+        arity, (nout, cells) = 1, _tables.UNARY[name]
+    elif name in _tables.BINARY:
+        arity, (nout, cells) = 2, _tables.BINARY[name]
+    elif name in _REGISTERED:
+        registered = _REGISTERED[name]
+        arity, nout, cells = registered.nin, registered.nout, registered.cells
+    else:
         return Unknown(f"ufunc {name!r} is not covered")
-    arity = 1 if table is _tables.UNARY else 2
     if len(operands) != arity:
         raise ValueError(f"{name} takes {arity} operand{'s' if arity > 1 else ''}, {len(operands)} given")
     position = 0
@@ -374,7 +496,6 @@ def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
         if key is None:
             return Unknown(f"element type {operand!r} is not covered")
         position = position * len(_tables.INPUTS) + _INPUT_INDEX[key]
-    nout, cells = table[name]
     cell = cells[position * nout:(position + 1) * nout]
     return _decode(cell, f"{name} has no loop for {_listing(operands)}")
 
@@ -484,6 +605,8 @@ def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
         'TypeError'
     """
     cells = _tables.UFUNC_METHODS.get(name)
+    if cells is None and name in _REGISTERED:
+        cells = _REGISTERED[name].methods or None
     if cells is None:
         return Unknown(f"ufunc {name!r} has no reduction that is covered")
     key = canonical(dtype)

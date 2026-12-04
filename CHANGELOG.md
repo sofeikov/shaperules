@@ -23,6 +23,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `broadcast_arrays`, `searchsorted`, `diff`, `tile`, `repeat` and `where`
   of three operands. The new ones that are not about broadcasting or joining
   are in the new module `shaperules.functions`.
+- Ufuncs outside NumPy, such as `scipy.special.erf`:
+  `dtypes.ufunc_table(ufunc)` asks a live ufunc what it returns for every
+  mix of the element types covered (it needs NumPy, the package does not),
+  and `dtypes.register_ufunc("scipy.special.erf", table)` makes
+  `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and
+  `ufunc_method_dtype` answer for it. Names are dotted; the registry is one
+  for the process. `UfuncTable` holds only strings and integers.
 
 ### Changed
 

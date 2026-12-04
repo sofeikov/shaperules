@@ -293,6 +293,53 @@ ValueError: add takes 2 operands, 1 given
 
 ```
 
+### Ufuncs outside NumPy
+
+A ufunc from another library, such as `scipy.special.erf`, is not in the
+tables. A client that has the library, and so NumPy, can build a table for it
+and register it under a dotted name:
+
+```python
+>>> import numpy as np
+>>> from shaperules import dtypes
+
+>>> table = dtypes.ufunc_table(np.logaddexp)
+>>> dtypes.register_ufunc("mylib.logaddexp", table)
+>>> sr.ufunc_dtype("mylib.logaddexp", "float32", "int8").value
+'float32'
+>>> dtypes.ufunc_arity("mylib.logaddexp")
+(2, 1)
+
+```
+
+With SciPy installed, `dtypes.register_ufunc("scipy.special.erf",
+dtypes.ufunc_table(scipy.special.erf))` makes `ufunc_dtype("scipy.special.erf",
+...)` answer.
+
+[`ufunc_table(ufunc)`][shaperules.dtypes.ufunc_table] calls the ufunc on a
+one-element array of each of the fourteen types and on each Python number,
+and writes down the result types: `17 ** nin` calls, a few milliseconds for a
+ufunc of two inputs. It is the one function of the package that needs NumPy.
+The table it returns, an [`UfuncTable`][shaperules.dtypes.UfuncTable], holds
+only strings and integers, so a client can store its `repr` and register it
+later without asking again.
+
+[`register_ufunc(name, table)`][shaperules.dtypes.register_ufunc] makes
+`ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and, for a ufunc
+of two inputs and one output, `ufunc_method_dtype` answer for it. The registry
+is one for the process. A name must have a dot, so that it never meets one of
+NumPy's names, and a name taken already is refused unless `replace=True` is
+passed:
+
+```python
+>>> dtypes.register_ufunc("logaddexp", table)
+Traceback (most recent call last):
+    ...
+ValueError: a registered ufunc has a dotted name, such as 'scipy.special.erf': 'logaddexp'
+>>> dtypes.unregister_ufunc("mylib.logaddexp")
+
+```
+
 ## reduce_dtype
 
 [`reduce_dtype(name, dtype)`][shaperules.dtypes.reduce_dtype] is the element type a reduction or a running
