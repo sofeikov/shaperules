@@ -603,7 +603,7 @@ def _by_value(
         guess = None if cell is None else _value_answer(name, cell, operands, overflowing)
         likely = None if isinstance(guess, Unknown) else guess
     others = sorted(
-        {_describe(cell) for profile, usual in zip(doubts, small, strict=True) for cell in _chunks(profile, nout)}
+        {_describe(cell) for profile in doubts for cell in _chunks(profile, nout)}
         - {_describe(cell) for cell in small if cell is not None}
     )
     reason = f"{name} with a Python int depends on its value: some give {', '.join(others)}; pass the value"
