@@ -398,3 +398,82 @@ def test_index(shape: tuple[str, ...], key: object) -> None:
 @given(concrete_shapes(), keys)
 def test_index_of_known_sizes(shape: tuple[int, ...], key: object) -> None:
     check(sr.index(shape, key), [shape], lambda real: empty(real[0])[key])  # type: ignore[arg-type, index]
+
+
+@RUNS
+@given(shapes(max_rank=4), shapes(max_rank=4))
+def test_dot(a: tuple[str, ...], b: tuple[str, ...]) -> None:
+    check(sr.dot(seen(a), seen(b)), [a, b], lambda real: np.dot(empty(real[0]), empty(real[1])))
+
+
+@RUNS
+@given(concrete_shapes(max_rank=4), concrete_shapes(max_rank=4))
+def test_dot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...]) -> None:
+    check(sr.dot(a, b), [a, b], lambda real: np.dot(empty(real[0]), empty(real[1])))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3))
+def test_inner(a: tuple[str, ...], b: tuple[str, ...]) -> None:
+    check(sr.inner(seen(a), seen(b)), [a, b], lambda real: np.inner(empty(real[0]), empty(real[1])))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3))
+def test_outer(a: tuple[str, ...], b: tuple[str, ...]) -> None:
+    check(sr.outer(seen(a), seen(b)), [a, b], lambda real: np.outer(empty(real[0]), empty(real[1])))
+
+
+tensordot_axes = st.one_of(
+    st.integers(-1, 4),
+    st.tuples(st.lists(st.integers(-4, 3), max_size=3), st.lists(st.integers(-4, 3), max_size=3)),
+    st.tuples(st.integers(-3, 2), st.integers(-3, 2)),
+)
+
+
+def _check_tensordot(
+    answer: sr.Outcome[sr.Shape], a: tuple[str | int, ...], b: tuple[str | int, ...], axes: object
+) -> None:
+    if isinstance(answer, sr.Unknown) and "depends on the NumPy version" in answer.reason:
+        # A repeated axis and one out of range: NumPy 2.5 raises
+        # ValueError, older versions IndexError.
+        for sizes in assignments(a, b):
+            real_a, real_b = at(a, sizes), at(b, sizes)
+            if real_a is not None and real_b is not None:
+                with pytest.raises((ValueError, IndexError)):
+                    np.tensordot(empty(real_a), empty(real_b), axes)  # type: ignore[arg-type]
+        return
+    check(answer, [a, b], lambda real: np.tensordot(empty(real[0]), empty(real[1]), axes))  # type: ignore[arg-type]
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), tensordot_axes)
+def test_tensordot(a: tuple[str, ...], b: tuple[str, ...], axes: object) -> None:
+    _check_tensordot(sr.tensordot(seen(a), seen(b), axes), a, b, axes)  # type: ignore[arg-type]
+
+
+@RUNS
+@given(concrete_shapes(max_rank=3), concrete_shapes(max_rank=3), tensordot_axes)
+def test_tensordot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axes: object) -> None:
+    _check_tensordot(sr.tensordot(a, b, axes), a, b, axes)  # type: ignore[arg-type]
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), st.integers(-4, 3))
+def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int) -> None:
+    answer = sr.vecdot(seen(a), seen(b), axis)
+    check(answer, [a, b], lambda real: np.vecdot(empty(real[0]), empty(real[1]), axis=axis))
+
+
+@RUNS
+@given(concrete_shapes(max_rank=3), concrete_shapes(max_rank=3), st.integers(-4, 3))
+def test_vecdot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axis: int) -> None:
+    check(sr.vecdot(a, b, axis), [a, b], lambda real: np.vecdot(empty(real[0]), empty(real[1]), axis=axis))
+
+
+def test_dot_differs_from_matmul() -> None:
+    assert sr.dot((2, 3, 4), (5, 4, 6)) == sr.Known((2, 3, 5, 6))
+    assert sr.matmul((2, 3, 4), (5, 4, 6)).refusal.kind == "matmul-batch"  # type: ignore[union-attr]
+    assert sr.dot((), (3, 4)) == sr.Known((3, 4))
+    assert sr.matmul((), (3, 4)).refusal.kind == "matmul-scalar"  # type: ignore[union-attr]
+    assert sr.dot((2, 3), (4,)).refusal.kind == "dot-core"  # type: ignore[union-attr]

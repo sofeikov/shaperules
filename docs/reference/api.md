@@ -39,6 +39,15 @@ Described in [Shape rules](../guide/shape-rules.md#broadcasting).
 
 ::: shaperules.elementwise
 
+## Other products
+
+Module `shaperules.products`. At the top level: `dot`, `inner`, `outer`,
+`tensordot`, `vecdot`.
+
+Described in [Shape rules](../guide/shape-rules.md#other-products).
+
+::: shaperules.products
+
 ## Axes
 
 Module `shaperules.axes`. At the top level: `reduce`, `reduce_shape`,
@@ -71,7 +80,7 @@ Described in [Shape rules](../guide/shape-rules.md#indexing).
 
 Module `shaperules.dtypes`. The module itself is exported, as `sr.dtypes`. At
 the top level: `DTYPES`, `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`,
-`reduce_dtype`. The rest is reached through the module:
+`reduce_dtype`, `product_dtype`. The rest is reached through the module:
 `shaperules.dtypes.ufunc_names`, `shaperules.dtypes.promote_all` and the
 others.
 

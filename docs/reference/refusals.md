@@ -11,21 +11,28 @@ between versions.
 `AxisError` is `numpy.exceptions.AxisError`, a subclass of both `ValueError`
 and `IndexError`.
 
-## Broadcasting and the matrix product
+## Broadcasting and the products
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
 | `broadcast` | `ValueError` | `broadcast`, `broadcast_pair` | Along one axis, two sizes are never equal and neither can be 1. |
 | `mismatch` | `ValueError` | `match_pair` | Two sizes that must be equal never are. |
-| `matmul-scalar` | `ValueError` | `matmul` | An operand has no axes. NumPy's matrix product takes no scalars. |
+| `matmul-scalar` | `ValueError` | `matmul`, `product_dtype` | An operand has no axes. NumPy's matrix product takes no scalars. |
 | `matmul-core` | `ValueError` | `matmul` | The last axis of the first operand never equals the last-but-one of the second. |
 | `matmul-batch` | `ValueError` | `matmul` | The axes before the last two do not broadcast. |
+| `dot-core` | `ValueError` | `dot` | The last axis of the first operand never equals the last-but-one of the second, or the only axis of the second. |
+| `inner-core` | `ValueError` | `inner` | The last axes of the two operands are never equal. |
+| `tensordot-size` | `ValueError` | `tensordot` | Two sizes summed together are never equal. |
+| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice. |
+| `vecdot-scalar` | `ValueError` | `vecdot`, `product_dtype` | An operand has no axes. |
+| `vecdot-core` | `ValueError` | `vecdot` | The two sizes summed over are never equal. |
+| `vecdot-batch` | `ValueError` | `vecdot` | The other axes do not broadcast. |
 
 ## Axes
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `axis-out-of-range` | `AxisError` | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
+| `axis-out-of-range` | `AxisError` | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `vecdot`, `tensordot`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
 | `axis-repeated` | `ValueError` | `reduce`, `reduce_shape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axes` | The same axis is named twice. |
 | `axis-not-integer` | `TypeError` | `arg_reduce`, `reduce_shape` | `argmax` and `argmin` were given a tuple of axes. They take one. |
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
@@ -41,6 +48,10 @@ axis. When the axis is out of range and the shapes are not proven equal, NumPy
 raises either `ValueError` for the shapes or `AxisError` for the axis,
 depending on the sizes. `AxisError` is a `ValueError`, so `ValueError` is the
 class that is right for every assignment.
+
+`tensordot` raises `IndexError` for an axis out of range, not `AxisError`: it
+indexes the shape with the axis. Its `axis-out-of-range` carries
+`IndexError`.
 
 ## Reshaping and joining
 
@@ -66,7 +77,7 @@ class that is right for every assignment.
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `no-loop` | `TypeError` | `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype` | NumPy has no loop of the ufunc, or no definition of the reduction, for these element types. |
+| `no-loop` | `TypeError` | `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` | NumPy has no loop of the ufunc, or no definition of the reduction, for these element types. |
 
 ## One example of each
 

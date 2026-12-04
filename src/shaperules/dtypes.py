@@ -480,6 +480,58 @@ def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     return _one(_decode(cells[DTYPES.index(key)], f"{name}.reduce has no loop for {key}"))
 
 
+def product_names() -> tuple[str, ...]:
+    """The products `product_dtype` knows.
+
+    Returns:
+        The names, sorted: `dot`, `inner`, `matmul`, `outer`, `tensordot`, `vecdot`.
+    """
+    return tuple(sorted(_tables.PRODUCTS))
+
+
+def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
+    """The element type of a product: `matmul`, `dot`, `vecdot`, `inner`, `outer`, `tensordot`.
+
+    These are not element-wise, so `ufunc_dtype` does not answer for
+    them, `matmul` and `vecdot` included. The answer does not depend on
+    the shapes, and it is read from a table generated from NumPy.
+
+    A Python number is not weak here as it is for a ufunc: `np.dot` of an
+    int8 array and a Python int is int64, where `np.multiply` is int8.
+
+    Args:
+        name: The NumPy function: one of `product_names()`.
+        a: The element type of the first operand.
+        b: The element type of the second.
+
+    Returns:
+        The result type. `Refused`, raising `ValueError`, for a Python
+        number given to `matmul` or `vecdot`, which take no operand
+        without axes; `Unknown` when the function or a type is not
+        covered.
+
+    Example:
+        >>> from shaperules import product_dtype
+        >>> product_dtype("matmul", "int8", "uint8").value
+        'int16'
+        >>> product_dtype("dot", "int8", int).value
+        'int64'
+    """
+    cells = _tables.PRODUCTS.get(name)
+    if cells is None:
+        return Unknown(f"product {name!r} is not covered")
+    keys = [_input_key(a), _input_key(b)]
+    for operand, key in zip((a, b), keys, strict=True):
+        if key is None:
+            return Unknown(f"element type {operand!r} is not covered")
+    if name in ("matmul", "vecdot") and any(key in _WEAK_NAMES.values() for key in keys):
+        which = 0 if keys[0] in _WEAK_NAMES.values() else 1
+        return refused(f"{name}-scalar", f"{name}: operand {which} is a Python number, which has no axes")
+    assert keys[0] is not None and keys[1] is not None
+    cell = cells[_INPUT_INDEX[keys[0]] * len(_tables.INPUTS) + _INPUT_INDEX[keys[1]]]
+    return _one(_decode(cell, f"{name} has no loop for {_listing((a, b))}"))
+
+
 def _one(answer: Outcome[tuple[str, ...]]) -> Outcome[str]:
     if isinstance(answer, Known):
         return Known(answer.value[0])

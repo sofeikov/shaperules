@@ -158,6 +158,7 @@ tag exists.
 | `src/shaperules/outcome.py` | The three answers and `Refusal`. |
 | `src/shaperules/_assemble.py` | Joining per-axis answers into the answer for a shape. |
 | `src/shaperules/elementwise.py` | `broadcast`, `broadcast_pair`, `match_pair`, `matmul`. |
+| `src/shaperules/products.py` | `dot`, `inner`, `outer`, `tensordot`, `vecdot`. |
 | `src/shaperules/axes.py` | Reductions, running totals, transposes, `squeeze`, `expand_dims`. |
 | `src/shaperules/reshaping.py` | `reshape`, `concatenate`, `stack`. |
 | `src/shaperules/indexing.py` | `index`, `slice_length`. |

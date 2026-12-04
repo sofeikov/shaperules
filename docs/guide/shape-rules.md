@@ -10,6 +10,10 @@ version 0.1, with the NumPy function it stands for.
 | [`broadcast_pair`](#one-axis-at-a-time) | One axis of a broadcast |
 | [`match_pair`](#one-axis-at-a-time) | Two sizes that must be equal, with no stretching |
 | [`matmul`](#matmul) | `a @ b`, `np.matmul` |
+| [`dot`](#dot) | `np.dot` |
+| [`inner`, `outer`](#inner-and-outer) | `np.inner`, `np.outer` |
+| [`tensordot`](#tensordot) | `np.tensordot` |
+| [`vecdot`](#vecdot) | `np.vecdot` |
 | [`reduce`](#reduce) | `np.sum`, `np.prod`, `np.any`, `np.all`, `np.max`, `np.min` |
 | [`reduce_shape`](#reduce_shape) | 31 reductions by name: `np.sum`, `np.nanmax`, `np.median`, `np.average`, `np.argmax` and the others |
 | [`arg_reduce`](#arg_reduce) | `np.argmax`, `np.argmin` |
@@ -169,6 +173,87 @@ likely reading is still complete:
 'the inner sizes of the product must be equal: n and m'
 >>> sr.matmul((2, 1), ("n", 5)).likely
 Known(value=(2, 5))
+
+```
+
+## Other products
+
+The element type of every product, `matmul` included, is
+[`product_dtype`](dtypes.md#product_dtype).
+
+### dot
+
+[`dot(a, b)`][shaperules.products.dot] is the shape of `np.dot`. It sums over the last axis of `a`
+and the last-but-one of `b`, and keeps every other axis, those of `a` first.
+Nothing broadcasts:
+
+```python
+>>> text(sr.dot(("batch", "n", 64), (5, 64, 10)))
+'(batch, n, 5, 10)'
+>>> text(sr.dot((3, "n"), ("n",)))
+'(3,)'
+
+```
+
+For operands of two axes or fewer it agrees with `matmul`. It differs for
+three or more, where `matmul` broadcasts the leading axes, and for an operand
+with no axes, which `dot` multiplies and `matmul` refuses:
+
+```python
+>>> sr.matmul((2, 3, 4), (5, 4, 6)).refusal.kind
+'matmul-batch'
+>>> sr.dot((), ("n", 4)) == sr.Known(sr.shape("n", 4))
+True
+>>> sr.dot((2, 3), (4,)).refusal.kind
+'dot-core'
+
+```
+
+### inner and outer
+
+[`inner(a, b)`][shaperules.products.inner] sums over the last axis of each operand.
+[`outer(a, b)`][shaperules.products.outer] flattens both, so its result has two axes, and is never
+refused:
+
+```python
+>>> text(sr.inner((2, "n"), (4, 5, "n")))
+'(2, 4, 5)'
+>>> text(sr.outer((2, "n"), ("m",)))
+'(2*n, m)'
+
+```
+
+### tensordot
+
+[`tensordot(a, b, axes)`][shaperules.products.tensordot] sums over pairs of axes. `axes` is a count
+`n`, for the last `n` axes of `a` and the first `n` of `b`, or a pair of lists
+of axes. The result has the other axes of `a`, then those of `b`:
+
+```python
+>>> text(sr.tensordot(("i", "j", "k"), ("j", "k", "l")))
+'(i, l)'
+>>> text(sr.tensordot((2, "n", "m"), ("m", "n", 5), ([1, 2], [1, 0])))
+'(2, 5)'
+>>> sr.tensordot((2, 3), (4, 5), 1).refusal.kind
+'tensordot-size'
+>>> sr.tensordot((2, 3), (3, 4), ([1, 1], [0, 0])).refusal.kind
+'tensordot-axes'
+
+```
+
+An axis out of range raises `IndexError` in NumPy, not `AxisError`, and the
+refusal says so.
+
+### vecdot
+
+[`vecdot(a, b, axis=-1)`][shaperules.products.vecdot] is the dot product of vectors along `axis`. The
+two sizes there must be equal, and the other axes broadcast:
+
+```python
+>>> text(sr.vecdot(("batch", 1, 3), ("n", 3)))
+'(batch, n)'
+>>> sr.vecdot((), (3,)).refusal.kind
+'vecdot-scalar'
 
 ```
 

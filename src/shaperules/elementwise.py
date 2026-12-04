@@ -106,7 +106,7 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     )
     core = meet([rows[-1], columns[-2]], refusal, "the inner sizes of the product")
     parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = [check_only(core)]
-    parts.append(_batch(rows[:-2], columns[:-2], left, right))
+    parts.append(batch(rows[:-2], columns[:-2], left, right))
     if not left_vector:
         parts.append(rows[-2])
     if not right_vector:
@@ -114,15 +114,27 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     return assemble(parts)
 
 
-def _batch(a: Shape, b: Shape, left: Shape, right: Shape) -> Outcome[Shape]:
+def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -> Outcome[Shape]:
+    """The broadcast of the leading axes of a generalized ufunc's two operands.
+
+    Args:
+        a: The leading axes of the first operand.
+        b: The leading axes of the second.
+        left: The whole first operand, for the message.
+        right: The whole second operand, for the message.
+        name: The function, which names the refusal: `matmul-batch`.
+
+    Returns:
+        The broadcast shape, or the refusal nearest the last axis.
+    """
     rank = max(len(a), len(b))
     parts: list[Outcome[Dim]] = []
     for axis in range(rank):
         back = rank - axis
         column = [s[len(s) - back] for s in (a, b) if len(s) >= back]
         refusal = Refusal(
-            "matmul-batch",
-            f"matmul: the leading axes of {fmt_shape(left)} and {fmt_shape(right)} do not broadcast",
+            f"{name}-batch",
+            f"{name}: the leading axes of {fmt_shape(left)} and {fmt_shape(right)} do not broadcast",
             # Counted from the end of the leading axes: -1 is the last of them.
             axis=axis - rank,
         )

@@ -160,3 +160,32 @@ def test_every_reduction_answer_is_numpys() -> None:
             assert answer == Known(expected), (name, dtype)
     assert isinstance(sr.reduce_dtype("no_such", "int8"), Unknown)
     assert isinstance(sr.reduce_dtype("sum", int), Unknown)
+
+
+def test_every_product_answer_is_numpys() -> None:
+    weak = {int: 1, float: 1.0, complex: 1j}
+    operands = list(sr.DTYPES) + list(weak)
+    shapes = {"vecdot": (2,)}
+    checked = 0
+    for name in dtypes.product_names():
+        function = getattr(np, name)
+        for a, b in itertools.product(operands, repeat=2):
+            values = [
+                weak[x] if x in weak else np.ones(shapes.get(name, (2, 2)), dtype=x)  # type: ignore[index, call-overload]
+                for x in (a, b)
+            ]
+            answer = sr.product_dtype(name, a, b)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    result = function(*values, 0) if name == "tensordot" else function(*values)
+            except (TypeError, ValueError) as error:
+                assert isinstance(answer, Refused), (name, a, b)
+                assert answer.refusal.raises == type(error).__name__, (name, a, b)
+                continue
+            assert answer == Known(np.asarray(result).dtype.name), (name, a, b)
+            checked += 1
+    assert checked > 1500
+    assert isinstance(sr.product_dtype("einsum", "int8", "int8"), Unknown)
+    assert isinstance(sr.product_dtype("dot", "int8", "datetime64"), Unknown)
+    assert isinstance(sr.ufunc_dtype("matmul", "int8", "int8"), Unknown)
