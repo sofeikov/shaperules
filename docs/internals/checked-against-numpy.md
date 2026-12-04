@@ -36,7 +36,8 @@ One test run goes like this:
 
 1. Hypothesis draws shapes whose sizes are formulas over three names, `k`,
    `m` and `n`. A size is an integer from 0 to 4, a name, or a small formula:
-   `n+2`, `n-1`, `3*n`, `2*n+1`, `(n+1)//2`, `n//3+1`, `n*m`, `n+m`.
+   `n+2`, `n-1`, `3*n`, `2*n+1`, `(n+1)//2`, `n//3+1`, `n*m`, `n+m`,
+   `n*m+2`, `(n+2)*m`, `m*(n//2)`.
 2. The test asks the rule and keeps its answer.
 3. For every assignment of the sizes 0, 1, 2 and 3 to the names, the test
    turns the formulas into integers, builds real arrays of those shapes and

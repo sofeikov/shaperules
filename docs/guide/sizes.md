@@ -111,36 +111,61 @@ True
 
 A formula with no names left is a plain `int`.
 
-There are three kinds of form, and each is a named tuple you can inspect:
-
-| Form | Holds | Example |
-|---|---|---|
-| `LinForm` | A sum of names with integer coefficients, plus a constant. | `2*n + m - 1` |
-| `DivForm` | A linear form divided by a positive integer and rounded down, plus a constant. | `(n + 1) // 2 + 3` |
-| `MonoForm` | One product of two or more names with an integer coefficient. | `2*h*w` |
+Every formula is one kind of value, a `PolyForm`: a polynomial with integer
+coefficients. Its variables are atoms, and an atom is a name, or a formula
+divided by an integer and rounded down (a `Floor`). Products are multiplied
+out and like terms collected:
 
 ```python
 >>> type(sr.dim("2*n + 1")).__name__
-'LinForm'
->>> type(sr.dim("(n + 1) // 2")).__name__
-'DivForm'
->>> type(sr.dim("h * w")).__name__
-'MonoForm'
+'PolyForm'
+>>> sr.fmt(sr.dim("(n + 1) * m"))
+'m*n+m'
+>>> sr.fmt(sr.dim("(h + 2) * (w + 2)"))
+'h*w+2*h+2*w+4'
+>>> sr.fmt(sr.dim("n//2 * 3"))
+'3*(n//2)'
 
 ```
 
-### Formulas with no form
+Terms print highest degree first, then in the order of their names, the
+constant last.
 
-The three forms do not cover every formula. There is no form for a sum of
-products, for a product with a sum in it, or for a division that is then
-multiplied. Such a formula is read as `ANY`. No formula is ever approximated.
+For `+`, `-` and `*` the one spelling is complete: two formulas that are
+equal for every assignment of their names are the same polynomial, and so
+compare equal.
 
 ```python
->>> sr.dim("n*m + 1")
-ANY
->>> sr.dim("(n + 1) * m")
-ANY
->>> sr.dim("n//2 * 3")
+>>> sr.dim("(n + k) * m") == sr.dim("m*n + k*m")
+True
+
+```
+
+A division is brought to one spelling as far as the arithmetic can take it.
+What divides exactly leaves the division, a factor shared by the divisor and
+every coefficient left cancels, and a division of a division is one
+division:
+
+```python
+>>> sr.fmt(sr.dim("(n - 1) // 2"))
+'(n+1)//2-1'
+>>> sr.fmt(sr.dim("(n // 2 + 1) // 3"))
+'(n+2)//6'
+
+```
+
+Beyond that a division is an atom, and the algebra does not look inside it.
+`n//2 + (n + 1)//2` is `n` for every `n`, and does not compare equal to `n`.
+A rule then answers `Unknown` where it could have answered `Known`; it never
+answers wrongly.
+
+### Formulas too large to keep
+
+Multiplying out can make many terms. A formula of more than 64 terms is read
+as `ANY`. No formula is ever approximated.
+
+```python
+>>> sr.dim("(a + 1)*(b + 1)*(c + 1)*(d + 1)*(e + 1)*(f + 1)*(g + 1)")
 ANY
 
 ```
@@ -217,8 +242,8 @@ part of a formula.
 ## Arithmetic
 
 The arithmetic on sizes lives in `shaperules.dims`. Each function accepts what
-`dim` accepts and returns a size in canonical form, or `ANY` when the result
-has no form.
+`dim` accepts and returns a size in canonical form. The result is `ANY` when
+an operand is `ANY`, or when it would have more than 64 terms.
 
 ```python
 >>> from shaperules import dims
@@ -231,8 +256,8 @@ has no form.
 'h*w'
 >>> sr.fmt(dims.mul(2, "n + 1"))
 '2*n+2'
->>> dims.mul("n + 1", "m")
-ANY
+>>> sr.fmt(dims.mul("n + 1", "m"))
+'m*n+m'
 >>> sr.fmt(dims.floordiv("n + 1", 2))
 '(n+1)//2'
 
@@ -246,12 +271,15 @@ ANY
 
 ```
 
-`exact_div` divides when the division leaves no remainder, and returns `None`
-when it may leave one. `reshape` uses it to work out a `-1`.
+`exact_div` divides when the quotient is a formula, and returns `None` when no
+such formula was found. The divisor may be a sum. `reshape` uses it to work
+out a `-1`.
 
 ```python
 >>> sr.fmt(dims.exact_div("b*c*h*w", "b"))
 'c*h*w'
+>>> sr.fmt(dims.exact_div("n*m + n + m + 1", "n + 1"))
+'m+1'
 >>> dims.exact_div("n + 1", 2) is None
 True
 
@@ -294,6 +322,16 @@ exactly when `n` is 0:
 ```python
 >>> dims.equal(sr.dim("2*n"), n), dims.unequal(sr.dim("2*n"), n)
 (False, False)
+
+```
+
+Two sizes are proven to differ when their difference is never 0: every term
+of it has one sign, and its constant is not 0. `(h + 2)*(w + 2)` and `h*w`
+differ by `2*h + 2*w + 4`:
+
+```python
+>>> dims.unequal(sr.dim("(h + 2)*(w + 2)"), sr.dim("h*w"))
+True
 
 ```
 

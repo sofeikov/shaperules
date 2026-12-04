@@ -126,59 +126,64 @@ caller has to go through `Unknown` to reach it, or call `best()`.
 
 ## Sizes and their forms
 
-A size that is not an integer is stored as one of three canonical forms.
+A size that is not an integer is stored as a polynomial with integer
+coefficients, a `PolyForm`. Its variables are atoms: a name, or a formula
+divided by an integer above 1 and rounded down, a `Floor`.
 
-| Form | Is | Example |
+| Kind of size | Example | Where the rules make it |
 |---|---|---|
-| `LinForm` | A sum of names with integer coefficients plus a constant. | `2*n + m - 1` |
-| `DivForm` | A linear form divided by a positive integer and rounded down, plus a constant. | `(n + 1) // 2 + 3` |
-| `MonoForm` | One product of two or more names with an integer coefficient. | `2*h*w` |
+| A sum | `2*n + m - 1` | concatenation adds sizes |
+| A product | `2*h*w` | reshape multiplies whole axes together |
+| A sum of products | `h*w + 2*h + 2*w + 4` | the elements of a padded image |
+| A division | `(n + 1) // 2 + 3` | a slice with a step divides and rounds |
 
-These cover what the shape rules produce. Concatenation adds sizes, so sums
-are needed. A slice with a step divides and rounds. Reshape multiplies whole
-axes together.
+One representation covers them all, so a rule never meets a size that the
+arithmetic of another rule cannot take.
 
 ### One spelling
 
-The arithmetic keeps each form in one spelling. Names are sorted, zero
-coefficients are dropped, a formula with no names left becomes an `int`, and
-a division that comes out even is carried out.
+The arithmetic keeps each form in one spelling. Products are multiplied out,
+like terms are collected, zero coefficients are dropped, terms are sorted,
+and a formula with no names left becomes an `int`.
 
 ```python
 >>> sr.dim("m + n + 1") == sr.dim("1 + n + m")
 True
->>> sr.fmt(sr.dim("(4*n + 2) // 2"))
-'2*n+1'
+>>> sr.dim("(n + k)*m") == sr.dim("m*n + k*m")
+True
 >>> sr.dim("n*2 - n - n")
 0
 
 ```
 
-The point of one spelling is that equality becomes cheap and safe. Two sizes
-that compare equal with `==` are the same size for every assignment. A rule
-can then prove `n + 1 == 1 + n` with a tuple comparison, with no solver.
+The point of one spelling is that equality becomes cheap and safe. Two
+polynomials take the same value for every assignment exactly when they are
+the same polynomial, so for `+`, `-` and `*` a tuple comparison is the whole
+proof, with no solver.
 
-A division is brought to one spelling as far as the arithmetic can take it:
-a factor shared by the dividend and the divisor cancels, and a whole multiple
-of the divisor in the constant leaves the division.
+A division is brought to one spelling as far as the arithmetic can take it.
+Whole multiples of the divisor leave the division, a factor shared by every
+coefficient and the divisor cancels, and a division of a division is one
+division. The dividend that is left has coefficients between 1 and the
+divisor less one, so every atom is at least 0, and 0 where every name is.
+The bounds of a size rest on that: a form with no negative coefficient is
+least where every name is 0.
 
 ```python
 >>> sr.dim("(n + 2) // 2") == sr.dim("n // 2 + 1")
 True
->>> sr.dim("(2*n) // 4") == sr.dim("n // 2")
+>>> sr.dim("(2*n + m) // 2") == sr.dim("n + m // 2")
 True
 
 ```
 
-The reverse of the rule does not hold in general. Two sizes that are equal
-for every assignment do not always compare equal, because one of them may
-have no form at all:
+Beyond that a division is an atom, and the arithmetic does not look into it.
+Two sizes that are equal for every assignment then do not always compare
+equal:
 
 ```python
->>> sr.dim("(2*n + m) // 2")
-DivForm(inner=LinForm(coeffs=(('m', 1), ('n', 2)), const=0), div=2, plus=0)
->>> sr.dim("n + m // 2")
-ANY
+>>> sr.dim("n//2 + (n + 1)//2") == sr.dim("n")
+False
 
 ```
 
@@ -186,43 +191,33 @@ This costs precision and not correctness. The rules treat sizes that do not
 compare equal as "not proven equal", and the answer is `Unknown` where it
 could have been `Known`.
 
+### Proving that two sizes differ
+
+Whether two polynomials are ever equal over the non-negative integers is
+undecidable in general (Hilbert's tenth problem), so `unequal` uses one
+sufficient condition. The difference of the two is never 0 when every term
+has one sign and the constant is not 0: `(h + 2)*(w + 2)` and `h*w` differ
+by `2*h + 2*w + 4`, which is at least 4. A difference in coefficients alone,
+such as `2*n` against `n`, is 0 where a name is 0. `reshape` reads such a
+pair as a likely refusal, since every name at least 1 makes it one.
+
 ### No approximation
 
-The three forms do not cover every formula. A sum of products has no form.
-When arithmetic leaves the forms, the result is `ANY`, the size nothing is
-known about.
-
-```python
->>> dims.add("h*w", 1)
-ANY
->>> dims.mul("n + 1", "m")
-ANY
-
-```
-
-The alternative would be to keep an approximate or partial formula. Then a
-size could look known and be wrong, and every proof built on it would be
-wrong with it. `ANY` claims nothing. Nothing is proven from it, not even that
-it equals itself.
-
-The cost is real. Flattening a shape that has `n + 1` in it loses the count:
-
-```python
->>> sr.reshape(("n + 1", "m"), (-1,)).reason
-'reshape: the number of elements is not known'
-
-```
-
-Sums of products are on the [roadmap](limitations.md#roadmap).
+Expanding products can make many terms. A size of more than 64 terms is
+`ANY`, the size nothing is known about. The alternative would be to keep an
+approximate or partial formula. Then a size could look known and be wrong,
+and every proof built on it would be wrong with it. `ANY` claims nothing.
+Nothing is proven from it, not even that it equals itself.
 
 ### Two layers
 
-`shaperules.forms` is the low layer. It defines the three forms and the
-arithmetic that keeps them canonical. It has no unknown size, does no
-coercion, and answers `None` where there is no form.
+`shaperules.forms` is the low layer. It defines the polynomial form and the
+arithmetic that keeps it canonical. It has no unknown size and does no
+coercion.
 
 `shaperules.dims` is built on it. It adds `ANY`, reads sizes from integers and
-strings, and turns `None` into `ANY`. The rules use `dims` only.
+strings, and turns a form that is too large into `ANY`. The rules use `dims`
+only.
 
 ## How a shape answer is put together
 

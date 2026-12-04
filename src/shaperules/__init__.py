@@ -65,7 +65,7 @@ from .dtypes import (
 )
 from .elementwise import broadcast, broadcast_arrays, broadcast_pair, broadcast_to, clip, match_pair, matmul, where
 from .facts import Facts
-from .forms import DivForm, Form, LinForm, MonoForm
+from .forms import Floor, Form, PolyForm
 from .functions import diff, like, pad, repeat, searchsorted, tile
 from .indexing import IntArray, Mask, argwhere, flatnonzero, index, nonzero, slice_length
 from .layout import Layout
@@ -91,12 +91,11 @@ __all__ = [
     "AnyDim",
     "Dim",
     "DimLike",
-    "DivForm",
+    "Floor",
     "Form",
     "Known",
     "Layout",
-    "LinForm",
-    "MonoForm",
+    "PolyForm",
     "Outcome",
     "Doubt",
     "Facts",

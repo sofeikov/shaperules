@@ -3,8 +3,8 @@
 A `Dim` is the size of one axis:
 
 - an `int` when it is known;
-- a canonical form (`shaperules.forms`) when it is a formula over names,
-  `n`, `2*n + 1`, `(n + 1) // 2`, `h*w`;
+- a canonical form (`shaperules.forms.PolyForm`) when it is a formula over
+  names, `n`, `2*n + 1`, `(n + 1) // 2`, `h*w + 1`;
 - `ANY` when nothing is known about it.
 
 A name stands for one non-negative integer, the same one wherever it
@@ -12,20 +12,21 @@ appears. So `n` equals `n`, and `n + 1` never equals `n`. `ANY` is the
 opposite: two `ANY` sizes are not known to be equal, even to each other.
 
 Arithmetic keeps sizes canonical, so a constant is always an `int` and two
-equal formulas compare equal with `==`. Where a result has no canonical form
-(`n*m + 1`), the answer is `ANY`: no formula is ever approximated.
+formulas that are equal as polynomials compare equal with `==`. A result
+with more than `forms.MAX_TERMS` terms is `ANY`: no formula is ever
+approximated.
 """
 from __future__ import annotations
 
 import ast
 import itertools
 from collections.abc import Callable, Iterable, Mapping
-from math import gcd
+from functools import lru_cache
 from typing import TYPE_CHECKING, Final, TypeAlias
 
 from . import forms
 from ._context import ACTIVE
-from .forms import DivForm, Form, LinForm, MonoForm
+from .forms import PolyForm
 
 if TYPE_CHECKING:
     from .facts import Facts
@@ -52,14 +53,14 @@ class AnyDim:
 ANY: Final = AnyDim()
 """A size nothing is known about, not even that it equals itself."""
 
-Dim: TypeAlias = int | LinForm | DivForm | MonoForm | AnyDim
+Dim: TypeAlias = int | PolyForm | AnyDim
 """The size of one axis: an integer, a formula over names, or `ANY`."""
 
-DimLike: TypeAlias = int | str | LinForm | DivForm | MonoForm | AnyDim
+DimLike: TypeAlias = int | str | PolyForm | AnyDim
 """What the functions of this library accept for a size.
 
 A string is a formula, read by `parse`: `"n"`, `"2*n+1"`, `"(n+1)//2"`,
-`"h*w"`, and `"?"` for `ANY`.
+`"h*w + 1"`, and `"?"` for `ANY`.
 """
 
 Shape: TypeAlias = tuple[Dim, ...]
@@ -71,32 +72,27 @@ ShapeLike: TypeAlias = Iterable[DimLike]
 _fresh_ids = itertools.count(1)
 
 
-def normalize(value: Form | int | AnyDim) -> Dim:
+def normalize(value: PolyForm | int | AnyDim) -> Dim:
     """Bring a size to its one spelling.
+
+    A form is taken to be canonical, as every function of
+    `shaperules.forms` returns it.
 
     Args:
         value: An integer, a form, or `ANY`.
 
     Returns:
-        An `int` for a constant, else the form itself.
+        An `int` for a constant, `ANY` for a form of more than
+        `forms.MAX_TERMS` terms, else the form itself.
     """
-    if isinstance(value, LinForm) and not value.coeffs:
-        return value.const
-    if isinstance(value, MonoForm):
-        if value.coeff == 0:
+    if isinstance(value, PolyForm):
+        terms = value.terms
+        if len(terms) > 1:
+            return ANY if len(terms) > forms.MAX_TERMS else value
+        if not terms:
             return 0
-        if len(value.vars) < 2:
-            return normalize(forms.from_product(value.coeff, value.vars))
-    if isinstance(value, DivForm):
-        if not value.inner.coeffs:
-            return value.inner.const // value.div + value.plus
-        if value.div == 1:
-            return normalize(forms.lin_add(value.inner, LinForm((), value.plus)))
-        if not 0 <= value.inner.const < value.div:
-            # Whole multiples of the divisor leave the division:
-            # (v + q*d + r) // d == v // d + q, so `(n+2)//2` is `n//2+1`.
-            whole, rest = divmod(value.inner.const, value.div)
-            return DivForm(LinForm(value.inner.coeffs, rest), value.div, value.plus + whole)
+        if not terms[0][0]:
+            return terms[0][1]
     return value
 
 
@@ -115,7 +111,7 @@ def sym(name: str) -> Dim:
     """
     if not name or any(ch.isspace() for ch in name):
         raise ValueError(f"not a size name: {name!r}")
-    return LinForm(((name, 1),), 0)
+    return forms.atom(name)
 
 
 def fresh(label: str = "d") -> Dim:
@@ -147,6 +143,11 @@ def dim(value: DimLike) -> Dim:
         ValueError: When an integer is negative or a text is not a formula.
         TypeError: When the value is none of the accepted kinds.
     """
+    if type(value) is PolyForm:
+        # The common case first: a form that is no constant and not too large.
+        terms = value.terms
+        if (len(terms) > 1 or (terms and terms[0][0])) and len(terms) <= forms.MAX_TERMS:
+            return value
     if isinstance(value, bool):
         raise TypeError("a size is an integer, a formula or ANY, not a bool")
     if isinstance(value, int):
@@ -155,7 +156,7 @@ def dim(value: DimLike) -> Dim:
         return value
     if isinstance(value, str):
         return parse(value)
-    if isinstance(value, (LinForm, DivForm, MonoForm, AnyDim)):
+    if isinstance(value, (PolyForm, AnyDim)):
         out = normalize(value)
         if isinstance(out, int) and out < 0:
             raise ValueError(f"a size is not negative: {out}")
@@ -217,12 +218,17 @@ def names(value: Dim | Shape) -> tuple[str, ...]:
     Returns:
         The names.
     """
-    if isinstance(value, tuple) and not isinstance(value, (LinForm, DivForm, MonoForm)):
+    if isinstance(value, tuple) and not isinstance(value, PolyForm):
         found: set[str] = set()
         for d in value:
             found.update(forms.names(d))
         return tuple(sorted(found))
     return forms.names(value)
+
+
+def _poly(value: Dim | int) -> PolyForm:
+    assert not isinstance(value, AnyDim)
+    return forms.const(value) if isinstance(value, int) else value
 
 
 def add(a: DimLike, b: DimLike) -> Dim:
@@ -233,28 +239,14 @@ def add(a: DimLike, b: DimLike) -> Dim:
         b: The second size.
 
     Returns:
-        The sum, or `ANY` when it has no canonical form.
+        The sum, or `ANY` when either is `ANY`.
     """
     x, y = dim_or_int(a), dim_or_int(b)
     if isinstance(x, AnyDim) or isinstance(y, AnyDim):
         return ANY
     if isinstance(x, int) and isinstance(y, int):
         return x + y
-    if isinstance(x, int):
-        x, y = y, x
-    if isinstance(y, int):
-        if y == 0:
-            return x
-        if isinstance(x, LinForm):
-            return normalize(forms.lin_add(x, LinForm((), y)))
-        if isinstance(x, DivForm):
-            return normalize(DivForm(x.inner, x.div, x.plus + y))
-        return ANY
-    if isinstance(x, LinForm) and isinstance(y, LinForm):
-        return normalize(forms.lin_add(x, y))
-    if isinstance(x, MonoForm) and isinstance(y, MonoForm) and x.vars == y.vars:
-        return normalize(forms.mono_normalize(x.coeff + y.coeff, x.vars))
-    return ANY
+    return normalize(forms.add(_poly(x), _poly(y)))
 
 
 def neg(a: DimLike) -> Dim | int:
@@ -269,11 +261,9 @@ def neg(a: DimLike) -> Dim | int:
     x = dim_or_int(a)
     if isinstance(x, int):
         return -x
-    if isinstance(x, LinForm):
-        return normalize(forms.lin_scale(x, -1))
-    if isinstance(x, MonoForm):
-        return normalize(forms.mono_normalize(-x.coeff, x.vars))
-    return ANY
+    if isinstance(x, AnyDim):
+        return ANY
+    return forms.neg(x)
 
 
 def sub(a: DimLike, b: DimLike) -> Dim:
@@ -287,29 +277,27 @@ def sub(a: DimLike, b: DimLike) -> Dim:
         b: The size to subtract.
 
     Returns:
-        The difference, or `ANY` when it has no canonical form.
+        The difference, or `ANY` when either is `ANY`.
     """
     x, y = dim_or_int(a), dim_or_int(b)
     if isinstance(x, AnyDim) or isinstance(y, AnyDim):
         return ANY
     if isinstance(x, int) and isinstance(y, int):
         return x - y
-    negated = neg(y)
-    if isinstance(negated, AnyDim):
-        return ANY
-    return add(x, negated)
+    return normalize(forms.sub(_poly(x), _poly(y)))
 
 
 def mul(a: DimLike, b: DimLike) -> Dim:
-    """The product of two sizes.
+    """The product of two sizes, expanded: `(n + 1)*m` is `m*n + m`.
 
     Args:
         a: The first size.
         b: The second size.
 
     Returns:
-        The product, or `ANY` when it has no canonical form. A product
-        with a known 0 is 0 whatever the other size is.
+        The product, or `ANY` when either is `ANY` or the product has more
+        than `forms.MAX_TERMS` terms. A product with a known 0 is 0
+        whatever the other size is.
     """
     x, y = dim_or_int(a), dim_or_int(b)
     if (isinstance(x, int) and x == 0) or (isinstance(y, int) and y == 0):
@@ -321,17 +309,8 @@ def mul(a: DimLike, b: DimLike) -> Dim:
     if isinstance(x, int):
         x, y = y, x
     if isinstance(y, int):
-        if y == 1:
-            return x
-        if isinstance(x, LinForm):
-            return normalize(forms.lin_scale(x, y))
-        if isinstance(x, MonoForm):
-            return normalize(forms.mono_normalize(x.coeff * y, x.vars))
-        return ANY
-    if isinstance(x, (LinForm, MonoForm)) and isinstance(y, (LinForm, MonoForm)):
-        product = forms.mul(x, y)
-        return ANY if product is None else normalize(product)
-    return ANY
+        return x if y == 1 else forms.scale(_poly(x), y)
+    return normalize(forms.mul(_poly(x), y))
 
 
 def prod(dims: Iterable[DimLike]) -> Dim:
@@ -341,7 +320,8 @@ def prod(dims: Iterable[DimLike]) -> Dim:
         dims: The sizes.
 
     Returns:
-        The product, 1 for no sizes, `ANY` when it has no canonical form.
+        The product, 1 for no sizes, `ANY` when a size is `ANY` (and none
+        is 0) or the product has too many terms.
     """
     out: Dim = 1
     for d in dims:
@@ -358,7 +338,8 @@ def floordiv(a: DimLike, b: int) -> Dim:
 
     Returns:
         The quotient: exact where every term divides (`4*n // 2` is `2*n`),
-        a `DivForm` otherwise, `ANY` when it has no canonical form.
+        else a formula with a division in it (`(n + 1) // 2`), `ANY` for
+        `ANY`.
 
     Raises:
         ValueError: When the divisor is not positive.
@@ -370,30 +351,7 @@ def floordiv(a: DimLike, b: int) -> Dim:
         return ANY
     if isinstance(x, int):
         return x // b
-    if b == 1:
-        return x
-    if isinstance(x, LinForm):
-        if all(c % b == 0 for _, c in x.coeffs):
-            # Whole multiples leave the division: (b*q + r) // b == q + r // b.
-            whole = LinForm(tuple((n, c // b) for n, c in x.coeffs), x.const // b)
-            return normalize(whole)
-        # A factor shared by every coefficient and the divisor cancels:
-        # (g*q + r) // (g*d) == (q + r // g) // d.
-        shared = b
-        for _, c in x.coeffs:
-            shared = gcd(shared, c)
-        if shared > 1:
-            x = LinForm(tuple((n, c // shared) for n, c in x.coeffs), x.const // shared)
-            b //= shared
-        return normalize(DivForm(x, b, 0))
-    if isinstance(x, MonoForm):
-        if x.coeff % b == 0:
-            return normalize(forms.mono_normalize(x.coeff // b, x.vars))
-        return ANY
-    if x.plus == 0:
-        # (v // p) // q == v // (p * q) for positive p and q.
-        return normalize(DivForm(x.inner, x.div * b, 0))
-    return ANY
+    return normalize(forms.floor_div(x, b))
 
 
 def exact_div(a: DimLike, b: DimLike) -> Dim | None:
@@ -408,21 +366,18 @@ def exact_div(a: DimLike, b: DimLike) -> Dim | None:
         b: The divisor.
 
     Returns:
-        The quotient, or None when the division may leave a remainder, the
-        divisor is a known 0, or either side has no product form.
+        The quotient: a formula `q` with `q * b == a` as polynomials. None
+        when no such formula was found, the divisor is a known 0, or either
+        side is `ANY`.
     """
     x, y = dim_or_int(a), dim_or_int(b)
-    if isinstance(x, (AnyDim, DivForm)) or isinstance(y, (AnyDim, DivForm)):
+    if isinstance(x, AnyDim) or isinstance(y, AnyDim):
         return None
     if isinstance(y, int) and y == 0:
         return None
-    fx = LinForm((), x) if isinstance(x, int) else x
-    fy = LinForm((), y) if isinstance(y, int) else y
-    if isinstance(fy, LinForm) and not fy.coeffs and isinstance(fx, LinForm):
-        if all(c % fy.const == 0 for _, c in fx.coeffs) and fx.const % fy.const == 0:
-            return normalize(LinForm(tuple((n, c // fy.const) for n, c in fx.coeffs), fx.const // fy.const))
-        return None
-    quotient = forms.exact_div(fx, fy)
+    if isinstance(x, int) and isinstance(y, int):
+        return x // y if x % y == 0 else None
+    quotient = forms.exact_div(_poly(x), _poly(y))
     return None if quotient is None else normalize(quotient)
 
 
@@ -464,7 +419,7 @@ def equal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
         return False
     if known.bounds(sub(a, b)) == (0, 0):
         return True
-    # Sizes whose difference has no form, `m // 2` and 0, are equal where
+    # The bounds of a difference can be looser than those of each side:
     # the facts pin both to one value.
     low, high = known.bounds(a)
     return low is not None and low == high and known.bounds(b) == (low, high)
@@ -621,29 +576,7 @@ def substitute(value: Dim, sizes: Mapping[str, int]) -> Dim:
         if result < 0:
             raise ValueError(f"{fmt(value)} is negative for these sizes")
         return result
-    if isinstance(value, LinForm):
-        const = value.const
-        kept: list[tuple[str, int]] = []
-        for name, coeff in value.coeffs:
-            if name in sizes:
-                const += coeff * sizes[name]
-            else:
-                kept.append((name, coeff))
-        return normalize(LinForm(tuple(kept), const))
-    if isinstance(value, DivForm):
-        inner = substitute(value.inner, sizes)
-        if isinstance(inner, (int, LinForm)):
-            lin = LinForm((), inner) if isinstance(inner, int) else inner
-            return normalize(DivForm(lin, value.div, value.plus))
-        return ANY
-    coeff = value.coeff
-    rest: list[str] = []
-    for name in value.vars:
-        if name in sizes:
-            coeff *= sizes[name]
-        else:
-            rest.append(name)
-    return normalize(forms.from_product(coeff, tuple(rest)))
+    return normalize(forms.substitute(value, sizes))
 
 
 def substitute_shape(value: Shape, sizes: Mapping[str, int]) -> Shape:
@@ -694,6 +627,7 @@ def fmt_shape(value: Shape, display: Callable[[str], str] | None = None) -> str:
     return "(" + ", ".join(fmt(d, display) for d in value) + ")"
 
 
+@lru_cache(maxsize=1024)
 def parse(text: str) -> Dim:
     """Read a size from a formula.
 
@@ -705,7 +639,8 @@ def parse(text: str) -> Dim:
         text: The formula, such as `"n"`, `"2*n+1"`, `"(n+1)//2"`, `"h*w"`.
 
     Returns:
-        The size. A formula with no canonical form (`"n*m+1"`) is `ANY`.
+        The size. A formula of more than `forms.MAX_TERMS` terms, once
+        multiplied out, is `ANY`.
 
     Raises:
         ValueError: When the text is not such a formula, or is negative
@@ -723,7 +658,7 @@ def parse(text: str) -> Dim:
         if value < 0:
             raise ValueError(f"a size is not negative: {text!r}")
         return value
-    if forms.never_size(value):
+    if isinstance(value, PolyForm) and forms.never_size(value):
         raise ValueError(f"a size is not negative, and this formula always is: {text!r}")
     return value
 
@@ -774,8 +709,3 @@ def _signed_mul(a: Dim | int, b: Dim | int) -> Dim | int:
     if isinstance(a, int) and isinstance(b, int):
         return a * b
     return mul(a, b)
-
-
-def _form(value: Dim) -> Form:
-    assert isinstance(value, (LinForm, DivForm, MonoForm))
-    return value
