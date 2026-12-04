@@ -103,6 +103,7 @@ nav:
       - Facts about names: guide/facts.md
       - Shape rules: guide/shape-rules.md
       - Element types: guide/dtypes.md
+      - Layouts: guide/layouts.md
       - Writing a client: guide/clients.md
   - Reference:
       - API: reference/api.md
@@ -110,6 +111,7 @@ nav:
   - Under the hood:
       - Checked against NumPy: internals/checked-against-numpy.md
       - Design: internals/design.md
+      - "Layouts: design": internals/layouts.md
       - Performance: internals/performance.md
       - Limitations and roadmap: internals/limitations.md
       - Development: contributing.md

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from importlib.metadata import version as _installed_version
 
-from . import dims, dtypes, facts, forms
+from . import dims, dtypes, facts, forms, layout
 from .axes import (
     arg_reduce,
     cumulative,
@@ -68,6 +68,7 @@ from .facts import Facts
 from .forms import DivForm, Form, LinForm, MonoForm
 from .functions import diff, like, pad, repeat, searchsorted, tile
 from .indexing import IntArray, Mask, argwhere, flatnonzero, index, nonzero, slice_length
+from .layout import Layout
 from .outcome import (
     Doubt,
     Known,
@@ -93,6 +94,7 @@ __all__ = [
     "DivForm",
     "Form",
     "Known",
+    "Layout",
     "LinForm",
     "MonoForm",
     "Outcome",
@@ -122,6 +124,7 @@ __all__ = [
     "fmt",
     "fmt_shape",
     "forms",
+    "layout",
     "fresh",
     "index",
     "inner",
