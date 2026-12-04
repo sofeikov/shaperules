@@ -70,8 +70,9 @@ def operand(name: str) -> object:
 def cell(function: object, args: tuple[object, ...], nout: int, by_value: bool = False) -> str:
     """The result types of one call, one character per output.
 
-    `by_value` names the errors a Python int raises by its value: an
-    OverflowError and a ValueError. Elsewhere they are not covered.
+    `by_value` is for a Python int probed by its value: it names the errors
+    it raises (an OverflowError, a ValueError), and an object result is not
+    covered. Elsewhere those errors are not covered either.
     """
     try:
         with warnings.catch_warnings():
@@ -86,10 +87,11 @@ def cell(function: object, args: tuple[object, ...], nout: int, by_value: bool =
     except Exception:
         return OTHER * nout
     outputs = result if isinstance(result, tuple) else (result,)
-    # An object loop gives back plain Python objects, not NumPy values.
-    return "".join(
-        CODES.get(out.dtype.name, OTHER) if isinstance(out, (np.generic, np.ndarray)) else OTHER for out in outputs
-    )
+    if by_value and not all(isinstance(out, (np.generic, np.ndarray)) for out in outputs):
+        # An object loop, for an int no NumPy integer holds, gives back
+        # plain Python objects, which `np.asarray` would read as a type.
+        return OTHER * nout
+    return "".join(CODES.get(np.asarray(out).dtype.name, OTHER) for out in outputs)
 
 
 def ufunc_names() -> list[str]:

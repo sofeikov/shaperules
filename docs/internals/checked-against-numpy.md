@@ -129,10 +129,17 @@ compares with NumPy exhaustively:
 | `can_cast` | `np.can_cast(a, b, "safe")` | 196 pairs |
 | `ufunc_dtypes`, every ufunc with every operand type, Python numbers included | The ufunc, called on arrays of one element | 13,702 calls on NumPy 2.5.5 |
 | `reduce_dtype`, every reduction with every element type | The reduction, called on an array | 224 calls |
+| `ufunc_dtypes` with a Python int by value: every ufunc, each place, beside each operand type, at 142 values at, between and beyond the edges of the types | The ufunc | 190,280 calls |
+| The same with two Python int values, 14 of each | The ufunc | 7,448 calls |
+| The type `int`, where the answer is `Known` or `Refused` | Every value above | |
+| `ufunc_dtypes` with a Python float or complex by value, against its type | The ufunc | 17,696 calls |
+| `result_type` and `product_dtype` with Python numbers by value | `np.result_type`, the product | 1,168 and 14,080 calls |
 
 A refusal is checked like an answer: where the rule says `Refused`, NumPy must
 raise `TypeError`, and where NumPy raises `TypeError`, the rule must say
-`Refused`.
+`Refused`. With a Python int by value, `Refused` must be the exception NumPy
+raises (`TypeError`, `OverflowError` or `ValueError`), and an answer may be
+`Unknown` only where NumPy's result is a type that is not covered.
 
 ## The tables
 
@@ -151,6 +158,8 @@ that:
   same file be tested on an older NumPy that lacks a newer ufunc.
 - On the NumPy version that produced the shipped tables, the shipped tables
   must cover exactly the ufuncs the generator finds.
+- The tables of Python ints by value are compared the same way, ufunc by
+  ufunc, with each profile written out.
 
 So the tables cannot differ from a supported NumPy without a failing test.
 
