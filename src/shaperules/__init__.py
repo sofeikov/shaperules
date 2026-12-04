@@ -66,7 +66,7 @@ from .dtypes import (
 from .elementwise import broadcast, broadcast_arrays, broadcast_pair, broadcast_to, clip, match_pair, matmul, where
 from .forms import DivForm, Form, LinForm, MonoForm
 from .functions import diff, like, pad, repeat, searchsorted, tile
-from .indexing import index, slice_length
+from .indexing import IntArray, Mask, argwhere, flatnonzero, index, nonzero, slice_length
 from .outcome import (
     Doubt,
     Known,
@@ -164,4 +164,9 @@ __all__ = [
     "dstack",
     "hstack",
     "vstack",
+    "IntArray",
+    "Mask",
+    "argwhere",
+    "flatnonzero",
+    "nonzero",
 ]

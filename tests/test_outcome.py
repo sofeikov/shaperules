@@ -100,8 +100,8 @@ def test_an_index_of_another_integer_type_is_an_integer() -> None:
 
     assert sr.index((3, 4), np.int64(1)).unwrap() == (4,)
     assert sr.index((3, 4), (np.array(1), slice(None))).unwrap() == (4,)
-    for key in (np.array([0, 1]), True, 1.5, [0, 1]):
-        with pytest.raises(TypeError, match="not a basic index"):
+    for key in (np.array([0, 1]), 1.5, [0, True], [[0], [1, 2]]):
+        with pytest.raises(TypeError, match="not an index"):
             sr.index((3, 4), key)  # type: ignore[arg-type]
 
 

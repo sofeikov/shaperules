@@ -30,8 +30,19 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and
   `ufunc_method_dtype` answer for it. Names are dotted; the registry is one
   for the process. `UfuncTable` holds only strings and integers.
+- Indexing by arrays and masks: `index` takes `IntArray(shape)`, an array
+  of positions, and `Mask(shape, length)`, a boolean mask whose number of
+  selected elements is a new name unless it is given. The advanced axes go
+  where NumPy puts them, in place or in front. `~mask` selects the rest, so
+  the two pieces of a split join back. `nonzero`, `flatnonzero` and
+  `argwhere` take a `Mask`. New refusals: `index-mask-shape`,
+  `index-broadcast`, `nonzero-scalar`.
 
 ### Changed
+
+- A list or a bool in an index is read as an advanced index, where it
+  raised `TypeError`. A NumPy array still raises: it is written
+  `IntArray(shape)` or `Mask(shape)`.
 
 - A fast path for integer shapes in `broadcast`, `matmul` and `index`, and a
   memo of `ufunc_dtype`'s answers for operands written as names. Each

@@ -79,9 +79,12 @@ indexes the shape with the axis. Its `axis-out-of-range` carries
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `index-out-of-bounds` | `IndexError` | `index` | An integer index is outside its axis for every assignment. |
+| `index-out-of-bounds` | `IndexError` | `index` | An integer index is outside its axis for every assignment, or an array of positions picks an element of an axis of size 0. |
 | `index-too-many` | `IndexError` | `index` | The key names more axes than the array has. |
 | `index-ellipsis` | `IndexError` | `index` | The key holds more than one `...`. |
+| `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
+| `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. |
+| `nonzero-scalar` | `ValueError` | `nonzero` | The mask has no axes. |
 
 ## Element types
 
@@ -122,6 +125,9 @@ block, so the list cannot drift from the code without a failure.
 ...     sr.index((3, 4), 5),
 ...     sr.index((3, 4), (0, 0, 0)),
 ...     sr.index((3, 4), (..., ...)),
+...     sr.index((3, 4), sr.Mask((3, 5))),
+...     sr.index((3, 4), (sr.IntArray((2,)), sr.IntArray((3,)))),
+...     sr.nonzero(sr.Mask(())),
 ...     sr.ufunc_dtype("subtract", "bool", "bool"),
 ... ]
 
@@ -151,6 +157,9 @@ stack-mismatch        ValueError
 index-out-of-bounds   IndexError
 index-too-many        IndexError
 index-ellipsis        IndexError
+index-mask-shape      IndexError
+index-broadcast       IndexError
+nonzero-scalar        ValueError
 no-loop               TypeError
 
 ```

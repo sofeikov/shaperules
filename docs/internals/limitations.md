@@ -46,14 +46,19 @@ It answers `Unknown` there.
 
 ### Indexing by arrays and masks
 
-`index` covers basic indexing: integers, slices, `None` and `...`. Indexing by
-an array of integers, by a list, or by a boolean mask is not covered, and
-neither is a mix of these with basic items. A key with such an item is not
-answered: `index` raises.
+`index` takes an array of positions as `IntArray(shape)` and a mask as
+`Mask(shape, length)`, and never sees their values. Two things follow.
 
-The length a boolean mask selects is not known before the mask is computed.
-A client can still give it a name with `fresh` and carry that name through
-the rules that are covered.
+The values of an `IntArray` are taken to be valid positions. An index that
+is out of bounds is refused only on an axis of size 0, where every position
+is. NumPy before 2.3 lets such positions pass, with a `DeprecationWarning`,
+when the result has no elements; there the answer is `Unknown`, and the
+likely reading is the `IndexError` of the newer versions.
+
+How many elements a mask selects is a name the rule makes up, unless it is
+given. Nothing ties it to the values of an array that was computed, and two
+`Mask` objects get two names even when they are the same mask: use the same
+object to say so.
 
 ### Functions with no rule
 
@@ -237,7 +242,6 @@ later versions:
 
 - sums of products in the formula algebra;
 - a way to state that a name is at least 1;
-- indexing by arrays and masks;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
 - shapes of unknown rank.
 

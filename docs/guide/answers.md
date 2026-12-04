@@ -278,7 +278,7 @@ alike. A caller that needs to tell those apart matches on the answer.
 A rule answers `Refused` when NumPy would raise for the shapes given. It
 raises an exception itself when the question is malformed: a size that is
 negative, a formula that does not parse, an axis that is not an integer, an
-index item that is not part of basic indexing.
+index item that is not an index.
 
 ```python
 >>> sr.reduce((3,), axis=True)
@@ -289,7 +289,7 @@ TypeError: an axis is an integer, not bool
 >>> sr.index((3,), "x")
 Traceback (most recent call last):
     ...
-TypeError: not a basic index: 'x'
+TypeError: not an index: 'x'; an array is written IntArray(shape) or Mask(shape)
 
 >>> sr.index((3,), slice(None, None, 0))
 Traceback (most recent call last):
