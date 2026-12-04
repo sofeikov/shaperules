@@ -836,7 +836,7 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
         >>> from shaperules import product_dtype
         >>> product_dtype("matmul", "int8", "uint8").value
         'int16'
-        >>> product_dtype("dot", "int8", int).value
+        >>> product_dtype("dot", "int8", 5).value
         'int64'
     """
     cells = _tables.PRODUCTS.get(name)

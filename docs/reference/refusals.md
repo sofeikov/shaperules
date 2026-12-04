@@ -91,6 +91,8 @@ indexes the shape with the axis. Its `axis-out-of-range` carries
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
 | `no-loop` | `TypeError` | `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` | NumPy has no loop of the ufunc, or no definition of the reduction, for these element types. |
+| `int-overflow` | `OverflowError` | `ufunc_dtype`, `ufunc_dtypes`, `product_dtype` | A Python int given by its value does not fit the type NumPy casts it to: `np.uint8(1) + 300`. |
+| `negative-power` | `ValueError` | `ufunc_dtype`, `ufunc_dtypes` | An integer to a negative integer power, given by its value. |
 
 ## One example of each
 
@@ -129,6 +131,8 @@ block, so the list cannot drift from the code without a failure.
 ...     sr.index((3, 4), (sr.IntArray((2,)), sr.IntArray((3,)))),
 ...     sr.nonzero(sr.Mask(())),
 ...     sr.ufunc_dtype("subtract", "bool", "bool"),
+...     sr.ufunc_dtype("add", "uint8", 300),
+...     sr.ufunc_dtype("power", "int64", -1),
 ... ]
 
 >>> for answer in refused:
@@ -161,6 +165,8 @@ index-mask-shape      IndexError
 index-broadcast       IndexError
 nonzero-scalar        ValueError
 no-loop               TypeError
+int-overflow          OverflowError
+negative-power        ValueError
 
 ```
 

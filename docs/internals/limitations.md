@@ -5,9 +5,8 @@ modelled at all. The second is the limits of what is modelled. The last is the
 roadmap.
 
 Most limits show as an `Unknown` answer, or as a question that has no
-function to ask. Two can give an answer that differs from NumPy's, and each
-is described below: a Python integer that does not fit its array's type, and
-a platform whose default integer has 32 bits.
+function to ask. One can give an answer that differs from NumPy's, and it is
+described below: a platform whose default integer has 32 bits.
 
 ```python
 >>> import shaperules as sr
@@ -15,23 +14,6 @@ a platform whose default integer has 32 bits.
 ```
 
 ## Not modelled
-
-### Python integers that do not fit
-
-Under NumPy 2 a Python integer takes the element type of the array it meets.
-If its value does not fit that type, NumPy raises `OverflowError`:
-`np.uint8(1) + 300` is an error. That depends on the value 300, and shaperules
-is given types only. It answers with the element type the call has when the
-value fits:
-
-```python
->>> sr.ufunc_dtype("add", "uint8", int)
-Known(value='uint8')
-
-```
-
-A strict client that passes Python integers through has to check their values
-itself.
 
 ### Shapes of unknown rank
 
@@ -196,6 +178,38 @@ array of quantiles adds an axis in front, which is not modelled.
 An axis is an integer. A bool is refused with `TypeError` by every rule,
 also by the four where NumPy lets one through as 0 or 1 (`np.stack`,
 `np.swapaxes`, `np.moveaxis`, `np.expand_dims`).
+
+### Python integers that do not fit
+
+Under NumPy 2 a Python integer takes the element type of the array it meets.
+If its value does not fit that type, NumPy raises `OverflowError`:
+`np.uint8(1) + 300` is an error. Given the value, the answer says so. Given
+the type `int` alone, an answer that some value would change is `Unknown`,
+likely the answer for a value that fits:
+
+```python
+>>> sr.ufunc_dtype("add", "uint8", 300).refusal.raises
+'OverflowError'
+>>> sr.ufunc_dtype("add", "uint8", int).likely
+Known(value='uint8')
+
+```
+
+The limits of that rule:
+
+- What a value gives is read from what NumPy does at the edges of each type
+  (`_tables.INT_PROBES`) and taken to hold between two edges. The tests
+  check values between and beyond them, on each NumPy version in CI.
+- A ufunc registered with `register_ufunc` has no table by value. A Python
+  int there gives `Unknown`, likely the answer for a small one.
+- An int NumPy holds in an object array gives `Unknown`: from `2**64`, or
+  below `-2**63`, where nothing beside it decides its type.
+- `result_type` is `np.result_type`, which does not look at a value beside
+  an array type: `result_type("uint8", 300)` is `uint8`. `np.clip` and
+  `np.where` raise for that value, as `np.add` does.
+- With two Python ints, an error one of them meets with the other at 2 is
+  taken to be the answer whatever the other is. The tests check it for
+  pairs of values at the edges.
 
 ### Element types
 

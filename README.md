@@ -80,7 +80,7 @@ These rules are covered. Each one takes shapes or element types and answers with
 | Basic indexing | `index`, `slice_length` | `a[key]` where the key holds integers, slices, `None` and `...` |
 | Element types | `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype` | `np.result_type`, `np.can_cast`, the result type of every element-wise ufunc of one or two inputs, and of sixteen reductions |
 
-Fourteen element types are covered: `bool`, `int8` to `int64`, `uint8` to `uint64`, `float16` to `float64`, `complex64` and `complex128`. A Python `int`, `float` or `complex` among the operands is promoted the way NumPy 2 promotes a Python number (NEP 50).
+Fourteen element types are covered: `bool`, `int8` to `int64`, `uint8` to `uint64`, `float16` to `float64`, `complex64` and `complex128`. A Python `int`, `float` or `complex` among the operands is promoted the way NumPy 2 promotes a Python number (NEP 50). Given by its value, a Python int is checked as NumPy checks it: `np.uint8(1) + 300` is an `OverflowError`.
 
 Each rule is described with examples in the [guide to the shape rules](https://sofeikov.github.io/shaperules/guide/shape-rules/) and the [guide to element types](https://sofeikov.github.io/shaperules/guide/dtypes/).
 
@@ -100,9 +100,7 @@ The full account is in [Checked against NumPy](https://sofeikov.github.io/shaper
 
 The following are not modelled:
 
-- A Python integer that does not fit the array's type. `np.uint8(1) + 300` raises `OverflowError` in NumPy. That depends on a value, and shaperules sees types only.
 - Shapes of unknown rank. A shape is a tuple with one size per axis, so the number of axes is always known.
-- Indexing by arrays or boolean masks.
 - `einsum`, `numpy.linalg`, `numpy.fft` and the functions that build arrays.
 - Sums of products in the formula algebra. `n*m + 1` has no form there and is read as an unknown size.
 - Element types outside the fourteen, such as `datetime64`, `longdouble` and `object`. A rule given one answers `Unknown`.
