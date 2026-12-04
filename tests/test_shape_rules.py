@@ -477,3 +477,170 @@ def test_dot_differs_from_matmul() -> None:
     assert sr.dot((), (3, 4)) == sr.Known((3, 4))
     assert sr.matmul((), (3, 4)).refusal.kind == "matmul-scalar"  # type: ignore[union-attr]
     assert sr.dot((2, 3), (4,)).refusal.kind == "dot-core"  # type: ignore[union-attr]
+
+
+operand_lists = st.lists(shapes(max_rank=3), min_size=0, max_size=3)
+
+
+@RUNS
+@given(operand_lists, st.sampled_from(["hstack", "vstack", "dstack", "column_stack"]))
+def test_the_stacks(operands: list[tuple[str, ...]], name: str) -> None:
+    answer = getattr(sr, name)([seen(s) for s in operands])
+    check(answer, operands, lambda real: getattr(np, name)([empty(s) for s in real]))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=4))
+def test_broadcast_to(shape: tuple[str, ...], target: tuple[str, ...]) -> None:
+    answer = sr.broadcast_to(seen(shape), seen(target))
+    check(answer, [shape, target], lambda real: np.broadcast_to(empty(real[0]), real[1]))
+
+
+@RUNS
+@given(concrete_shapes(max_rank=3), st.one_of(st.lists(st.integers(-1, 4), max_size=4).map(tuple), st.integers(-1, 4)))
+def test_broadcast_to_of_known_sizes(shape: tuple[int, ...], target: object) -> None:
+    answer = sr.broadcast_to(shape, target)  # type: ignore[arg-type]
+    real = call(lambda: np.broadcast_to(empty(shape), target))  # type: ignore[call-overload]
+    if isinstance(answer, sr.Known):
+        assert real == answer.value, (answer, real)
+    else:
+        assert isinstance(answer, sr.Refused) and isinstance(real, ValueError), (answer, real)
+
+
+@RUNS
+@given(operand_lists)
+def test_broadcast_arrays(operands: list[tuple[str, ...]]) -> None:
+    answer = sr.broadcast_arrays(*[seen(s) for s in operands])
+    check(answer, operands, lambda real: np.broadcast_arrays(*[empty(s) for s in real])[0] if real else np.empty(()))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), shapes(max_rank=3))
+def test_where(condition: tuple[str, ...], x: tuple[str, ...], y: tuple[str, ...]) -> None:
+    answer = sr.where(seen(condition), seen(x), seen(y))
+    check(
+        answer, [condition, x, y],
+        lambda real: np.where(empty(real[0]).astype(bool), empty(real[1]), empty(real[2])),
+    )
+
+
+@RUNS
+@given(shapes(max_rank=3), st.one_of(st.none(), shapes(max_rank=3)), st.one_of(st.none(), shapes(max_rank=3)))
+def test_clip(a: tuple[str, ...], low: tuple[str, ...] | None, high: tuple[str, ...] | None) -> None:
+    answer = sr.clip(seen(a), None if low is None else seen(low), None if high is None else seen(high))
+    given_ = [s for s in (a, low, high) if s is not None]
+
+    def real_call(real: list[tuple[int, ...]]) -> object:
+        values = iter(real)
+        first = empty(next(values))
+        lo = None if low is None else empty(next(values))
+        hi = None if high is None else empty(next(values))
+        return np.clip(first, lo, hi)
+
+    check(answer, given_, real_call)
+
+
+@RUNS
+@given(shapes(max_rank=3), st.one_of(st.none(), shapes(max_rank=3), st.integers(-1, 3)))
+def test_like(shape: tuple[str, ...], new_shape: object) -> None:
+    answer = sr.like(seen(shape), new_shape if not isinstance(new_shape, tuple) else seen(new_shape))  # type: ignore[arg-type]
+    inputs = [shape] + ([new_shape] if isinstance(new_shape, tuple) else [])
+
+    def real_call(real: list[tuple[int, ...]]) -> object:
+        wanted = real[1] if isinstance(new_shape, tuple) else new_shape
+        return np.zeros_like(empty(real[0]), shape=wanted)  # type: ignore[call-overload]
+
+    check(answer, inputs, real_call)
+
+
+widths = st.integers(0, 2)
+pad_widths = st.one_of(
+    widths,
+    st.integers(-1, 2),
+    st.tuples(widths, widths),
+    st.lists(st.tuples(widths, widths), min_size=1, max_size=4),
+    st.lists(st.tuples(widths), min_size=1, max_size=4),
+    st.lists(widths, min_size=1, max_size=3),
+)
+
+
+@RUNS
+@given(shapes(max_rank=3), pad_widths, st.sampled_from(["constant", "edge", "reflect", "wrap", "empty", "maximum"]))
+def test_pad(shape: tuple[str, ...], pad_width: object, mode: str) -> None:
+    answer = sr.pad(seen(shape), pad_width, mode)  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: np.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
+
+
+@RUNS
+@given(concrete_shapes(max_rank=3), pad_widths, st.sampled_from(["constant", "edge", "reflect", "wrap", "empty"]))
+def test_pad_of_known_sizes(shape: tuple[int, ...], pad_width: object, mode: str) -> None:
+    answer = sr.pad(shape, pad_width, mode)  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: np.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
+
+
+optional_shapes = st.one_of(st.none(), shapes(max_rank=3))
+
+
+@RUNS
+@given(shapes(max_rank=3), st.integers(-1, 3), st.integers(-3, 2), optional_shapes, optional_shapes)
+def test_diff(
+    shape: tuple[str, ...], n: int, axis: int, prepend: tuple[str, ...] | None, append: tuple[str, ...] | None
+) -> None:
+    answer = sr.diff(
+        seen(shape), n, axis, None if prepend is None else seen(prepend), None if append is None else seen(append)
+    )
+    inputs = [s for s in (shape, prepend, append) if s is not None]
+
+    def real_call(real: list[tuple[int, ...]]) -> object:
+        values = iter(real)
+        first = empty(next(values))
+        keywords = {}
+        if prepend is not None:
+            keywords["prepend"] = empty(next(values))
+        if append is not None:
+            keywords["append"] = empty(next(values))
+        return np.diff(first, n=n, axis=axis, **keywords)
+
+    # The likely length is `size - n`, as a slice's is `size - 1`: it
+    # assumes the axis is long enough, whatever `n` is.
+    check(answer, inputs, real_call, likely=False)
+
+
+reps = st.one_of(st.integers(-1, 3), st.lists(st.integers(-1, 3), max_size=4).map(tuple))
+
+
+@RUNS
+@given(shapes(max_rank=3), reps)
+def test_tile(shape: tuple[str, ...], repetitions: object) -> None:
+    answer = sr.tile(seen(shape), repetitions)  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: np.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
+
+
+@RUNS
+@given(concrete_shapes(max_rank=3), reps)
+def test_tile_of_known_sizes(shape: tuple[int, ...], repetitions: object) -> None:
+    check(sr.tile(shape, repetitions), [shape], lambda real: np.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
+
+
+counts = st.one_of(st.integers(-1, 3), st.lists(st.integers(-1, 3), max_size=4))
+
+
+@RUNS
+@given(shapes(max_rank=3), counts, st.one_of(st.none(), st.integers(-3, 2)))
+def test_repeat(shape: tuple[str, ...], repeats: object, axis: int | None) -> None:
+    answer = sr.repeat(seen(shape), repeats, axis)  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: np.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
+
+
+@RUNS
+@given(concrete_shapes(max_rank=3), counts, st.one_of(st.none(), st.integers(-3, 2)))
+def test_repeat_of_known_sizes(shape: tuple[int, ...], repeats: object, axis: int | None) -> None:
+    answer = sr.repeat(shape, repeats, axis)  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: np.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
+
+
+@RUNS
+@given(shapes(max_rank=2), shapes(max_rank=3))
+def test_searchsorted(a: tuple[str, ...], v: tuple[str, ...]) -> None:
+    answer = sr.searchsorted(seen(a), seen(v))
+    check(answer, [a, v], lambda real: np.searchsorted(empty(real[0]), empty(real[1])))

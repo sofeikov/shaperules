@@ -1,4 +1,4 @@
-"""Rules that regroup elements: reshape, concatenate, stack."""
+"""Rules that regroup elements: reshape, concatenate, stack, and the stacks built on concatenate."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
@@ -235,6 +235,84 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0) -> Outcome[Shape]:
         return refused(fixed.refusal.kind, fixed.refusal.message, "ValueError")
     parts.insert(fixed, len(operands))
     return assemble(parts)
+
+
+def hstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
+    """The shape of `numpy.hstack`.
+
+    Each array gets at least one axis. Arrays of one axis are joined along
+    it; others along their second axis.
+
+    Args:
+        shapes: The shapes of the arrays joined.
+
+    Returns:
+        The joined shape, with `concatenate`'s refusals.
+    """
+    operands = [_at_least(as_shape(s), 1) for s in shapes]
+    if not operands:
+        return refused("join-empty", "hstack: need at least one array")
+    return concatenate(operands, 0 if len(operands[0]) == 1 else 1)
+
+
+def vstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
+    """The shape of `numpy.vstack`: each array gets at least two axes, and they are joined along the first.
+
+    A shape `(n,)` becomes `(1, n)`.
+
+    Args:
+        shapes: The shapes of the arrays joined.
+
+    Returns:
+        The joined shape, with `concatenate`'s refusals.
+    """
+    return concatenate([_at_least(as_shape(s), 2) for s in shapes], 0)
+
+
+def dstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
+    """The shape of `numpy.dstack`: each array gets at least three axes, and they are joined along the third.
+
+    A shape `(n,)` becomes `(1, n, 1)` and `(m, n)` becomes `(m, n, 1)`.
+
+    Args:
+        shapes: The shapes of the arrays joined.
+
+    Returns:
+        The joined shape, with `concatenate`'s refusals.
+    """
+    return concatenate([_at_least(as_shape(s), 3) for s in shapes], 2)
+
+
+def column_stack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
+    """The shape of `numpy.column_stack`.
+
+    An array of one axis becomes a column, `(n,)` to `(n, 1)`; one with no
+    axes becomes `(1, 1)`. The arrays are joined along their second axis.
+
+    Args:
+        shapes: The shapes of the arrays joined.
+
+    Returns:
+        The joined shape, with `concatenate`'s refusals.
+    """
+    operands: list[Shape] = []
+    for s in shapes:
+        operand = as_shape(s)
+        operands.append(operand if len(operand) >= 2 else (operand or (1,)) + (1,))
+    if not operands:
+        return refused("join-empty", "column_stack: need at least one array")
+    return concatenate(operands, 1)
+
+
+def _at_least(shape: Shape, rank: int) -> Shape:
+    """The shape `numpy.atleast_1d`, `atleast_2d` or `atleast_3d` gives."""
+    if len(shape) >= rank:
+        return shape
+    if rank == 1 or not shape:
+        return (1,) * (rank - len(shape)) + shape
+    if rank == 2:
+        return (1,) + shape
+    return ((1,) + shape + (1,)) if len(shape) == 1 else (shape + (1,))
 
 
 def _sum(dims: Iterable[Dim]) -> Dim:

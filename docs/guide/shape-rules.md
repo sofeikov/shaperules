@@ -26,6 +26,14 @@ version 0.1, with the NumPy function it stands for.
 | [`reshape`](#reshape) | `np.reshape` |
 | [`concatenate`](#concatenate) | `np.concatenate` |
 | [`stack`](#stack) | `np.stack` |
+| [`hstack`, `vstack`, `dstack`, `column_stack`](#hstack-vstack-dstack-column_stack) | `np.hstack`, `np.vstack`, `np.dstack`, `np.column_stack` |
+| [`broadcast_to`, `broadcast_arrays`](#broadcast_to-and-broadcast_arrays) | `np.broadcast_to`, `np.broadcast_arrays` |
+| [`where`, `clip`](#where-and-clip) | `np.where(c, x, y)`, `np.clip` |
+| [`like`](#like) | `np.zeros_like`, `np.ones_like`, `np.empty_like`, `np.full_like` |
+| [`pad`](#pad) | `np.pad` |
+| [`diff`](#diff) | `np.diff` |
+| [`tile`, `repeat`](#tile-and-repeat) | `np.tile`, `np.repeat` |
+| [`searchsorted`](#searchsorted) | `np.searchsorted` |
 | [`index`](#index) | `a[key]` for a basic index |
 | [`slice_length`](#slice_length) | The length of one sliced axis |
 
@@ -688,6 +696,139 @@ counted in the result.
 'sizes at axis 0 must be equal: n and m'
 
 ```
+
+### hstack, vstack, dstack, column_stack
+
+The stacks give each array enough axes and then concatenate it. `vstack` makes
+`(n,)` a row `(1, n)` and joins along the first axis. `dstack` makes `(n,)`
+into `(1, n, 1)` and `(m, n)` into `(m, n, 1)`, and joins along the third.
+`column_stack` makes `(n,)` a column `(n, 1)` and joins along the second.
+`hstack` joins arrays of one axis along it, and others along the second. Their
+refusals are `concatenate`'s.
+
+```python
+>>> text(sr.vstack([("n",), (2, "n")]))
+'(3, n)'
+>>> text(sr.column_stack([("n",), ("n", 2)]))
+'(n, 3)'
+>>> text(sr.hstack([("n",), (3,)]))
+'(n+3,)'
+>>> sr.hstack([(2, 3), (2,)]).refusal.kind
+'join-rank'
+
+```
+
+## Other functions
+
+### broadcast_to and broadcast_arrays
+
+[`broadcast_to(shape, target)`][shaperules.elementwise.broadcast_to] stretches one array to a
+target shape. Only the array's sizes stretch: each must equal the target's or
+be 1. [`broadcast_arrays(*shapes)`][shaperules.elementwise.broadcast_arrays] is the shape every
+array returned by `np.broadcast_arrays` has, which is `broadcast`'s.
+
+```python
+>>> text(sr.broadcast_to((1, "n"), ("m", "n")))
+'(m, n)'
+>>> sr.broadcast_to((3,), (1,)).refusal.kind
+'broadcast-to'
+>>> sr.broadcast_to(("n",), ("m",)).reason
+'size n at axis -1 must be m or 1'
+
+```
+
+### where and clip
+
+[`where(condition, x, y)`][shaperules.elementwise.where] and [`clip(a, a_min, a_max)`][shaperules.elementwise.clip]
+broadcast their operands. A bound of `clip` may be None, and a number is the
+shape `()`. The element type of
+both is `result_type`: of `x` and `y` for `where`, and of the array and the
+bounds given for `clip`.
+
+```python
+>>> text(sr.clip(("n", 3), (), None))
+'(n, 3)'
+>>> text(sr.where(("n", 1), (), ("m",)))
+'(n, m)'
+>>> sr.result_type("int8", int).value
+'int8'
+
+```
+
+### like
+
+[`like(shape, new_shape=None)`][shaperules.functions.like] is the shape of `np.zeros_like` and the
+other three: the operand's, or `shape=` when it is given. The element type is
+the operand's, or `dtype=`.
+
+### pad
+
+[`pad(shape, pad_width, mode="constant")`][shaperules.functions.pad] adds the widths before and after
+each axis. `pad_width` is read as NumPy reads it: one width for every side,
+one pair for every axis, or one pair per axis.
+
+```python
+>>> text(sr.pad(("b", "h", "w"), ((0, 0), (1, 1), (1, 1))))
+'(b, h+2, w+2)'
+>>> text(sr.pad(("n",), 2))
+'(n+4,)'
+
+```
+
+Every mode but `"constant"` and `"empty"` reads the array, so NumPy refuses to
+pad an axis that holds no element in those modes:
+
+```python
+>>> sr.pad((0, 3), 1, mode="edge").refusal.kind
+'pad-empty-axis'
+>>> sr.pad(("n",), 1, mode="edge").reason
+"pad: mode 'edge' refuses to extend axis 0, of size n, when it is 0"
+
+```
+
+### diff
+
+[`diff(shape, n=1, axis=-1, prepend=None, append=None)`][shaperules.functions.diff] makes `axis` `n`
+shorter, down to 0, after joining `prepend` and `append` to it. One of these
+with no axes counts as one element.
+
+```python
+>>> text(sr.diff(("m", "n + 2"), n=2))
+'(m, n)'
+>>> text(sr.diff(("m", "n"), prepend=()))
+'(m, n)'
+>>> sr.diff(("n",)).reason
+'diff: axis 0, of size n, is n-1 long only when it is at least 1'
+
+```
+
+### tile and repeat
+
+[`tile(shape, reps)`][shaperules.functions.tile] multiplies each size by its repetition, after
+padding the shorter of the two with leading 1s.
+[`repeat(shape, repeats, axis=None)`][shaperules.functions.repeat] repeats along one axis, or over
+the flattened array. `repeats` is one count, or one count per element along
+the axis, whose sum is the new size.
+
+```python
+>>> text(sr.tile(("n", 3), (2, 1, 2)))
+'(2, n, 6)'
+>>> text(sr.repeat(("n", 3), 2))
+'(6*n,)'
+>>> text(sr.repeat(("n", 3), [1, 0, 2], axis=1))
+'(n, 3)'
+>>> sr.repeat(("n", 3), [1, 2], axis=1).refusal.kind
+'repeat-count'
+
+```
+
+A negative repetition or count is refused, except for an array, or an axis,
+that holds no element: NumPy reads no count there.
+
+### searchsorted
+
+[`searchsorted(a, v)`][shaperules.functions.searchsorted] has the shape of `v`, and the element type
+`int64`. The sorted array must have one axis.
 
 ## Indexing
 

@@ -1,9 +1,11 @@
-"""Broadcasting and the matrix product."""
+"""Broadcasting, the functions that broadcast their operands, and the matrix product."""
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from ._assemble import assemble, check_only, meet, stretch
-from .dims import Dim, DimLike, Shape, ShapeLike, as_shape, dim, fmt, fmt_shape
-from .outcome import Outcome, Refusal, Refused, refused
+from .dims import Dim, DimLike, Shape, ShapeLike, as_shape, can_be, dim, equal, fmt, fmt_shape, unequal
+from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 
 def broadcast_pair(a: DimLike, b: DimLike) -> Outcome[Dim]:
@@ -74,6 +76,106 @@ def broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
         )
         parts.append(stretch(column, refusal, f"sizes at axis {axis - rank}"))
     return assemble(_last_refusal_first(parts))
+
+
+def broadcast_arrays(*shapes: ShapeLike | str) -> Outcome[Shape]:
+    """The shape of every array `numpy.broadcast_arrays` returns.
+
+    They all have one shape, `broadcast` of the operands.
+
+    Args:
+        *shapes: The shapes of the operands.
+
+    Returns:
+        The common shape, with `broadcast`'s answers.
+    """
+    return broadcast(*shapes)
+
+
+def broadcast_to(shape: ShapeLike | str, target: ShapeLike | str | int) -> Outcome[Shape]:
+    """The shape of `numpy.broadcast_to`: the target, when the array stretches to it.
+
+    Unlike `broadcast`, only the array's sizes stretch. Aligned at the last
+    axis, each of its sizes must equal the target's or be 1, and it may not
+    have more axes than the target.
+
+    Args:
+        shape: The shape of the array.
+        target: The shape asked for. An integer is a shape of one axis.
+
+    Returns:
+        The target shape. NumPy raises `ValueError` where this answers
+        `Refused`: a size that never fits, too many axes, or a negative
+        size in the target.
+
+    Example:
+        >>> from shaperules import broadcast_to, fmt_shape
+        >>> fmt_shape(broadcast_to((1, "n"), ("m", "n")).value)
+        '(m, n)'
+        >>> broadcast_to((2, 3), (3,)).refusal.kind
+        'broadcast-to-rank'
+    """
+    source = as_shape(shape)
+    wanted = (target,) if isinstance(target, int) else target
+    if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
+        return refused("broadcast-to-negative", f"broadcast_to: the target {tuple(wanted)} has a negative size")
+    goal = as_shape(wanted)
+    if len(source) > len(goal):
+        return refused(
+            "broadcast-to-rank",
+            f"broadcast_to: {fmt_shape(source)} has more axes than the target {fmt_shape(goal)}",
+        )
+    parts: list[Dim | Outcome[Dim]] = list(goal[: len(goal) - len(source)])
+    for axis, (have, want) in enumerate(zip(source, goal[len(goal) - len(source):], strict=True)):
+        where = axis - len(source)
+        if equal(have, want) or (isinstance(have, int) and have == 1):
+            parts.append(want)
+            continue
+        refusal = Refusal(
+            "broadcast-to",
+            f"broadcast_to: {fmt_shape(source)} does not stretch to {fmt_shape(goal)} at axis {where}",
+            axis=where,
+            sizes=(have, want),
+        )
+        if unequal(have, want) and not can_be(have, 1):
+            return Refused(refusal)
+        parts.append(Unknown(f"size {fmt(have)} at axis {where} must be {fmt(want)} or 1", Known(want)))
+    return assemble(parts)
+
+
+def where(condition: ShapeLike | str, x: ShapeLike | str, y: ShapeLike | str) -> Outcome[Shape]:
+    """The shape of `numpy.where(condition, x, y)`: the three operands broadcast.
+
+    The element type is `result_type(x, y)`. With one operand, `np.where`
+    is `np.nonzero`, which is not this rule.
+
+    Args:
+        condition: The shape of the condition.
+        x: The shape of the values taken where it holds.
+        y: The shape of the values taken where it does not.
+
+    Returns:
+        The broadcast shape, with `broadcast`'s answers.
+    """
+    return broadcast(condition, x, y)
+
+
+def clip(a: ShapeLike | str, a_min: ShapeLike | str | None, a_max: ShapeLike | str | None) -> Outcome[Shape]:
+    """The shape of `numpy.clip`: the array and the bounds given broadcast.
+
+    A bound of None is left out. The element type is `result_type` of the
+    array and the bounds given, a Python number among them as its type.
+
+    Args:
+        a: The shape of the array.
+        a_min: The shape of the lower bound, or None.
+        a_max: The shape of the upper bound, or None.
+
+    Returns:
+        The broadcast shape, with `broadcast`'s answers.
+    """
+    operands: Sequence[ShapeLike | str] = [s for s in (a, a_min, a_max) if s is not None]
+    return broadcast(*operands)
 
 
 def matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
