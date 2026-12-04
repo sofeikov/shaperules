@@ -24,11 +24,15 @@ from .dims import (
     prod,
     unequal,
 )
+from .facts import Facts, uses_facts
 from .forms import LinForm
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 
-def reshape(shape: ShapeLike | str, newshape: Sequence[DimLike] | DimLike) -> Outcome[Shape]:
+@uses_facts
+def reshape(
+    shape: ShapeLike | str, newshape: Sequence[DimLike] | DimLike, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape after `numpy.reshape`.
 
     Args:
@@ -36,6 +40,7 @@ def reshape(shape: ShapeLike | str, newshape: Sequence[DimLike] | DimLike) -> Ou
         newshape: The shape asked for. One size may be -1, to be worked
             out from the number of elements. A single size stands for a
             one-axis shape.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The new shape, with -1 replaced. NumPy raises `ValueError` where
@@ -154,12 +159,16 @@ def _never_divides(total: Dim, divisor: int) -> bool:
     return False
 
 
-def concatenate(shapes: Sequence[ShapeLike | str], axis: int | None = 0) -> Outcome[Shape]:
+@uses_facts
+def concatenate(
+    shapes: Sequence[ShapeLike | str], axis: int | None = 0, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.concatenate`.
 
     Args:
         shapes: The shapes of the arrays joined.
         axis: The axis they are joined along, or None to flatten each first.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The joined shape: the sizes along `axis` added, every other size
@@ -197,12 +206,14 @@ def concatenate(shapes: Sequence[ShapeLike | str], axis: int | None = 0) -> Outc
     return assemble(parts)
 
 
-def stack(shapes: Sequence[ShapeLike | str], axis: int = 0) -> Outcome[Shape]:
+@uses_facts
+def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.stack`.
 
     Args:
         shapes: The shapes of the arrays stacked, which must all be one shape.
         axis: Where the new axis goes, counted in the result.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The stacked shape: the common shape with a new axis holding the
@@ -237,7 +248,8 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0) -> Outcome[Shape]:
     return assemble(parts)
 
 
-def hstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
+@uses_facts
+def hstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.hstack`.
 
     Each array gets at least one axis. Arrays of one axis are joined along
@@ -245,6 +257,7 @@ def hstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
 
     Args:
         shapes: The shapes of the arrays joined.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The joined shape, with `concatenate`'s refusals.
@@ -255,13 +268,15 @@ def hstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
     return concatenate(operands, 0 if len(operands[0]) == 1 else 1)
 
 
-def vstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
+@uses_facts
+def vstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.vstack`: each array gets at least two axes, and they are joined along the first.
 
     A shape `(n,)` becomes `(1, n)`.
 
     Args:
         shapes: The shapes of the arrays joined.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The joined shape, with `concatenate`'s refusals.
@@ -269,13 +284,15 @@ def vstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
     return concatenate([_at_least(as_shape(s), 2) for s in shapes], 0)
 
 
-def dstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
+@uses_facts
+def dstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.dstack`: each array gets at least three axes, and they are joined along the third.
 
     A shape `(n,)` becomes `(1, n, 1)` and `(m, n)` becomes `(m, n, 1)`.
 
     Args:
         shapes: The shapes of the arrays joined.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The joined shape, with `concatenate`'s refusals.
@@ -283,7 +300,8 @@ def dstack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
     return concatenate([_at_least(as_shape(s), 3) for s in shapes], 2)
 
 
-def column_stack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
+@uses_facts
+def column_stack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.column_stack`.
 
     An array of one axis becomes a column, `(n,)` to `(n, 1)`; one with no
@@ -291,6 +309,7 @@ def column_stack(shapes: Sequence[ShapeLike | str]) -> Outcome[Shape]:
 
     Args:
         shapes: The shapes of the arrays joined.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The joined shape, with `concatenate`'s refusals.

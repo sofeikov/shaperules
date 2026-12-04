@@ -8,13 +8,15 @@ from ._assemble import assemble, check_only, meet
 from .axes import normalize_axis
 from .dims import Dim, Shape, ShapeLike, as_shape, fmt_shape, prod
 from .elementwise import batch
+from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 TensordotAxes = int | tuple[int | Sequence[int], int | Sequence[int]] | Sequence[int | Sequence[int]]
 """The `axes` argument of `tensordot`: a count, or the axes of each operand."""
 
 
-def dot(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
+@uses_facts
+def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.dot`.
 
     With an operand that has no axes, `dot` multiplies, and the result has
@@ -27,6 +29,7 @@ def dot(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     Args:
         a: The shape of the first operand.
         b: The shape of the second.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the product. NumPy raises `ValueError` where this
@@ -53,7 +56,8 @@ def dot(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     return assemble([check_only(core), *kept])
 
 
-def inner(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
+@uses_facts
+def inner(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.inner`.
 
     With an operand that has no axes, `inner` multiplies. Otherwise it
@@ -63,6 +67,7 @@ def inner(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     Args:
         a: The shape of the first operand.
         b: The shape of the second.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the product. NumPy raises `ValueError` where this
@@ -86,7 +91,8 @@ def inner(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     return assemble([check_only(core), *left[:-1], *right[:-1]])
 
 
-def outer(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
+@uses_facts
+def outer(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.outer`.
 
     Each operand is flattened first, so the result has two axes: the
@@ -95,6 +101,7 @@ def outer(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     Args:
         a: The shape of the first operand.
         b: The shape of the second.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the product.
@@ -107,7 +114,10 @@ def outer(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     return Known((prod(as_shape(a)), prod(as_shape(b))))
 
 
-def tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes = 2) -> Outcome[Shape]:
+@uses_facts
+def tensordot(
+    a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes = 2, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.tensordot`.
 
     `axes` is a count `n`, which sums over the last `n` axes of `a` and
@@ -121,6 +131,7 @@ def tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes = 2) -
         b: The shape of the second.
         axes: A count, or the axes summed over in each operand. A count of
             0 or less sums over nothing: the result is the outer product.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the product. NumPy raises `ValueError` where the sizes
@@ -182,7 +193,8 @@ def tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes = 2) -
     return assemble([*(check_only(c) for c in checks), *kept])
 
 
-def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1) -> Outcome[Shape]:
+@uses_facts
+def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.vecdot`.
 
     The dot product of vectors along `axis`, which is removed. The two
@@ -193,6 +205,7 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1) -> Outcome[Sh
         a: The shape of the first operand.
         b: The shape of the second.
         axis: The axis summed over, in each operand.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the product. NumPy raises `ValueError` where this

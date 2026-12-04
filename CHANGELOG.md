@@ -37,6 +37,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the two pieces of a split join back. `nonzero`, `flatnonzero` and
   `argwhere` take a `Mask`. New refusals: `index-mask-shape`,
   `index-broadcast`, `nonzero-scalar`.
+- Facts about names: `Facts().at_least("n", 1).at_most("k", "n")` states
+  integer bounds and `name <= size`, and every shape rule takes it as
+  `facts=`. A `Known` or `Refused` then holds for every assignment the
+  facts allow, so `a[0]`, `np.max` and `a.reshape(batch, -1)` are proven
+  for a name stated to be at least 1. The bounds the facts imply are worked
+  out when they are stated, and facts that contradict each other raise
+  `ValueError`. `dims.at_least`, `at_most`, `can_be`, `equal`, `unequal`
+  and the new `dims.bounds` take `facts=` too. New guide page: *Facts about
+  names*.
 
 ### Changed
 

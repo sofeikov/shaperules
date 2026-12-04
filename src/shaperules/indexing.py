@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from types import EllipsisType
 from typing import Any
 
-from . import _fast, forms
+from . import _fast
 from ._assemble import assemble, check_only, meet
 from .dims import (
     ANY,
@@ -20,6 +20,7 @@ from .dims import (
     as_shape,
     at_least,
     at_most,
+    bounds,
     dim,
     floordiv,
     fmt,
@@ -29,6 +30,7 @@ from .dims import (
     sub,
 )
 from .elementwise import broadcast
+from .facts import Facts, _given, uses_facts
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 
@@ -84,7 +86,9 @@ IndexItem = int | slice | None | EllipsisType | IntArray | Mask | list[Any] | bo
 """One item of an index: a basic item, an `IntArray`, a `Mask`, a list, or a bool."""
 
 
-def index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outcome[Shape]:
+def index(
+    shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem], *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `a[key]`.
 
     A basic index holds integers, slices of integers, `None` and at most
@@ -98,6 +102,7 @@ def index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outco
     Args:
         shape: The shape of the array.
         key: The index: one item, or a tuple of them.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape selected. NumPy raises `IndexError` where this answers
@@ -116,7 +121,7 @@ def index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outco
     fast = _fast.index(shape, key)
     if fast is not None:
         return fast
-    return general_index(shape, key)
+    return _given(facts, general_index, shape, key)
 
 
 def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outcome[Shape]:
@@ -334,7 +339,8 @@ def _positions(size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcom
     return Unknown(f"positions on axis {axis} need its size {fmt(size)} to be at least 1", Known(()))
 
 
-def nonzero(mask: Mask) -> Outcome[Shape]:
+@uses_facts
+def nonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of each array `numpy.nonzero` returns: `(length,)`.
 
     There is one array per axis of the mask, and `np.where` with one
@@ -342,6 +348,7 @@ def nonzero(mask: Mask) -> Outcome[Shape]:
 
     Args:
         mask: The mask of the elements that are not zero.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         `(mask.length,)`. `Refused`, raising `ValueError`, for a mask with
@@ -352,11 +359,13 @@ def nonzero(mask: Mask) -> Outcome[Shape]:
     return Known((mask.length,))
 
 
-def flatnonzero(mask: Mask) -> Outcome[Shape]:
+@uses_facts
+def flatnonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.flatnonzero`: `(mask.length,)`.
 
     Args:
         mask: The mask of the elements that are not zero.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape.
@@ -364,11 +373,13 @@ def flatnonzero(mask: Mask) -> Outcome[Shape]:
     return Known((mask.length,))
 
 
-def argwhere(mask: Mask) -> Outcome[Shape]:
+@uses_facts
+def argwhere(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.argwhere`: `(mask.length, number of axes)`.
 
     Args:
         mask: The mask of the elements that are not zero.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape.
@@ -391,7 +402,8 @@ def _integer(size: Dim, position: int, axis: int) -> Outcome[Shape]:
     return Unknown(f"index {position} needs {fmt(size)} to be at least {needed}", Known(()))
 
 
-def slice_length(size: DimLike, item: slice) -> Outcome[Dim]:
+@uses_facts
+def slice_length(size: DimLike, item: slice, *, facts: Facts | None = None) -> Outcome[Dim]:
     """How many elements a slice selects from an axis.
 
     For a known size this is `len(range(*item.indices(size)))`. For a
@@ -402,6 +414,7 @@ def slice_length(size: DimLike, item: slice) -> Outcome[Dim]:
     Args:
         size: The size of the axis.
         item: The slice. Its start, stop and step are integers or None.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The number of elements selected.
@@ -489,17 +502,17 @@ def _ceil_div(value: Dim, stride: int) -> Dim:
 
 def _never_negative(value: Dim) -> bool:
     """Whether a difference of positions is at least 0 for every assignment."""
-    if isinstance(value, (int, AnyDim)):
-        return isinstance(value, int) and value >= 0
-    low = forms.lower_bound(value)
+    if isinstance(value, AnyDim):
+        return False
+    low = bounds(value)[0]
     return low is not None and low >= 0
 
 
 def _never_positive(value: Dim) -> bool:
     """Whether a difference of positions is at most 0 for every assignment."""
-    if isinstance(value, (int, AnyDim)):
-        return isinstance(value, int) and value <= 0
-    high = forms.upper_bound(value)
+    if isinstance(value, AnyDim):
+        return False
+    high = bounds(value)[1]
     return high is not None and high <= 0
 
 

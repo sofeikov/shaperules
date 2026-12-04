@@ -21,10 +21,14 @@ import ast
 import itertools
 from collections.abc import Callable, Iterable, Mapping
 from math import gcd
-from typing import Final, TypeAlias
+from typing import TYPE_CHECKING, Final, TypeAlias
 
 from . import forms
+from ._context import ACTIVE
 from .forms import DivForm, Form, LinForm, MonoForm
+
+if TYPE_CHECKING:
+    from .facts import Facts
 
 
 class AnyDim:
@@ -438,12 +442,14 @@ def dim_or_int(value: DimLike | int) -> Dim | int:
     return dim(value)
 
 
-def equal(a: Dim, b: Dim) -> bool:
+def equal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
     """Whether two sizes are equal for every assignment of their names.
 
     Args:
         a: The first size.
         b: The second size.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
 
     Returns:
         True when they are provably equal. False means "not proven": `n`
@@ -451,15 +457,27 @@ def equal(a: Dim, b: Dim) -> bool:
     """
     if isinstance(a, AnyDim) or isinstance(b, AnyDim):
         return False
-    return a == b
+    if a == b:
+        return True
+    known = facts if facts is not None else ACTIVE.get()
+    if known is None:
+        return False
+    if known.bounds(sub(a, b)) == (0, 0):
+        return True
+    # Sizes whose difference has no form, `m // 2` and 0, are equal where
+    # the facts pin both to one value.
+    low, high = known.bounds(a)
+    return low is not None and low == high and known.bounds(b) == (low, high)
 
 
-def unequal(a: Dim, b: Dim) -> bool:
+def unequal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
     """Whether two sizes differ for every assignment of their names.
 
     Args:
         a: The first size.
         b: The second size.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
 
     Returns:
         True when no assignment makes them equal: `3` and `4`, `n` and
@@ -469,19 +487,32 @@ def unequal(a: Dim, b: Dim) -> bool:
         return False
     if isinstance(a, int) and isinstance(b, int):
         return a != b
+    known = facts if facts is not None else ACTIVE.get()
     if isinstance(a, int):
-        return not forms.can_equal(_form(b), a)
+        return not can_be(b, a, known)
     if isinstance(b, int):
-        return not forms.can_equal(_form(a), b)
-    return forms.provably_ne(a, b)
+        return not can_be(a, b, known)
+    if forms.provably_ne(a, b):
+        return True
+    if known is None:
+        return False
+    low, high = known.bounds(sub(a, b))
+    if (low is not None and low > 0) or (high is not None and high < 0):
+        return True
+    (low_a, high_a), (low_b, high_b) = known.bounds(a), known.bounds(b)
+    return (high_a is not None and low_b is not None and high_a < low_b) or (
+        high_b is not None and low_a is not None and high_b < low_a
+    )
 
 
-def can_be(value: Dim, target: int) -> bool:
+def can_be(value: Dim, target: int, facts: Facts | None = None) -> bool:
     """Whether a size may equal an integer for some assignment of its names.
 
     Args:
         value: The size.
         target: The integer.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
 
     Returns:
         False only when the size provably never has this value. `ANY` may
@@ -491,18 +522,26 @@ def can_be(value: Dim, target: int) -> bool:
         return target >= 0
     if isinstance(value, int):
         return value == target
+    known = facts if facts is not None else ACTIVE.get()
+    if known is not None:
+        low, high = known.bounds(value)
+        if (low is not None and target < low) or (high is not None and target > high):
+            return False
     return forms.can_equal(value, target)
 
 
-def at_least(value: Dim, bound: int) -> bool:
+def at_least(value: Dim, bound: int, facts: Facts | None = None) -> bool:
     """Whether a size is provably no smaller than an integer.
 
     Every size is at least 0. Beyond that, the proof is the form's own
-    lower bound: `n + 2` is at least 2, `n` is not known to be at least 1.
+    lower bound: `n + 2` is at least 2, `n` is not known to be at least 1,
+    unless the facts say so.
 
     Args:
         value: The size.
         bound: The integer to compare with.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
 
     Returns:
         True when the size is at least `bound` for every assignment.
@@ -513,16 +552,18 @@ def at_least(value: Dim, bound: int) -> bool:
         return False
     if isinstance(value, int):
         return value >= bound
-    low = forms.lower_bound(value)
+    low = bounds(value, facts)[0]
     return low is not None and low >= bound
 
 
-def at_most(value: Dim, bound: int) -> bool:
+def at_most(value: Dim, bound: int, facts: Facts | None = None) -> bool:
     """Whether a size is provably no larger than an integer.
 
     Args:
         value: The size.
         bound: The integer to compare with.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
 
     Returns:
         True when the size is at most `bound` for every assignment.
@@ -531,8 +572,32 @@ def at_most(value: Dim, bound: int) -> bool:
         return False
     if isinstance(value, int):
         return value <= bound
-    high = forms.upper_bound(value)
+    high = bounds(value, facts)[1]
     return high is not None and high <= bound
+
+
+def bounds(value: Dim, facts: Facts | None = None) -> tuple[int | None, int | None]:
+    """The least and greatest value of a size, or of a difference of sizes.
+
+    Without facts every name is at least 0 and has no upper bound, so `n`
+    is `(0, None)` and `n - 1` is `(None, None)`.
+
+    Args:
+        value: The size or formula.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
+
+    Returns:
+        `(least, greatest)`, either None where there is no bound.
+    """
+    if isinstance(value, int):
+        return value, value
+    if isinstance(value, AnyDim):
+        return None, None
+    known = facts if facts is not None else ACTIVE.get()
+    if known is not None:
+        return known.bounds(value)
+    return forms.lower_bound(value), forms.upper_bound(value)
 
 
 def substitute(value: Dim, sizes: Mapping[str, int]) -> Dim:

@@ -23,6 +23,7 @@ from .dims import (
     sub,
     unequal,
 )
+from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refused, Unknown, refused
 from .reshaping import concatenate
 
@@ -35,7 +36,10 @@ PAD_MODES = (
 """The modes of `numpy.pad`."""
 
 
-def like(shape: ShapeLike | str, new_shape: ShapeLike | str | int | None = None) -> Outcome[Shape]:
+@uses_facts
+def like(
+    shape: ShapeLike | str, new_shape: ShapeLike | str | int | None = None, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.zeros_like`, `ones_like`, `empty_like` and `full_like`.
 
     The operand's shape, or `new_shape` when it is given. The element type
@@ -44,6 +48,7 @@ def like(shape: ShapeLike | str, new_shape: ShapeLike | str | int | None = None)
     Args:
         shape: The shape of the operand.
         new_shape: The `shape=` argument. An integer is a shape of one axis.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape. `Refused`, raising `ValueError`, for a negative size.
@@ -56,7 +61,10 @@ def like(shape: ShapeLike | str, new_shape: ShapeLike | str | int | None = None)
     return Known(as_shape(wanted))
 
 
-def pad(shape: ShapeLike | str, pad_width: PadWidth, mode: str = "constant") -> Outcome[Shape]:
+@uses_facts
+def pad(
+    shape: ShapeLike | str, pad_width: PadWidth, mode: str = "constant", *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.pad`.
 
     Each axis grows by the widths before and after it. `pad_width` is read
@@ -71,6 +79,7 @@ def pad(shape: ShapeLike | str, pad_width: PadWidth, mode: str = "constant") -> 
         shape: The shape of the array.
         pad_width: The widths, non-negative integers.
         mode: The `mode=` argument.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The padded shape. NumPy raises `ValueError` where this answers
@@ -108,12 +117,14 @@ def pad(shape: ShapeLike | str, pad_width: PadWidth, mode: str = "constant") -> 
     return answer
 
 
+@uses_facts
 def diff(
     shape: ShapeLike | str,
     n: int = 1,
     axis: int = -1,
     prepend: ShapeLike | str | None = None,
     append: ShapeLike | str | None = None,
+    *, facts: Facts | None = None,
 ) -> Outcome[Shape]:
     """The shape of `numpy.diff`.
 
@@ -127,6 +138,7 @@ def diff(
         axis: The axis it is taken along.
         prepend: The shape of the `prepend=` values, or None.
         append: The shape of the `append=` values, or None.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape. NumPy raises `ValueError` for a negative `n`, an array
@@ -169,7 +181,8 @@ def diff(
     return _shorten(joined.value, fixed, n)
 
 
-def tile(shape: ShapeLike | str, reps: int | Sequence[int]) -> Outcome[Shape]:
+@uses_facts
+def tile(shape: ShapeLike | str, reps: int | Sequence[int], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.tile`.
 
     The array and `reps` are brought to one length by putting 1s in front
@@ -178,6 +191,7 @@ def tile(shape: ShapeLike | str, reps: int | Sequence[int]) -> Outcome[Shape]:
     Args:
         shape: The shape of the array.
         reps: One repetition, or one per axis, counted from the last.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape. `Refused`, raising `ValueError`, for a negative
@@ -211,7 +225,10 @@ def tile(shape: ShapeLike | str, reps: int | Sequence[int]) -> Outcome[Shape]:
     return Unknown(f"{message}: refused unless the array is empty", refused("negative-size", message))
 
 
-def repeat(shape: ShapeLike | str, repeats: int | Sequence[int], axis: int | None = None) -> Outcome[Shape]:
+@uses_facts
+def repeat(
+    shape: ShapeLike | str, repeats: int | Sequence[int], axis: int | None = None, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.repeat`.
 
     With no axis the array is flattened first. An array with no axes counts
@@ -222,6 +239,7 @@ def repeat(shape: ShapeLike | str, repeats: int | Sequence[int], axis: int | Non
         shape: The shape of the array.
         repeats: One count, or a sequence of counts.
         axis: The axis repeated along, or None.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape. NumPy raises `ValueError` for a negative count and for
@@ -267,7 +285,8 @@ def repeat(shape: ShapeLike | str, repeats: int | Sequence[int], axis: int | Non
     return Unknown(message, Known(before + (total,) + after))
 
 
-def searchsorted(a: ShapeLike | str, v: ShapeLike | str) -> Outcome[Shape]:
+@uses_facts
+def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.searchsorted(a, v)`: that of `v`.
 
     The element type is the index type, `int64`.
@@ -275,6 +294,7 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str) -> Outcome[Shape]:
     Args:
         a: The shape of the sorted array, which must have one axis.
         v: The shape of the values looked for.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of `v`. `Refused`, raising `ValueError`, when `a` does
