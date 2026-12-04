@@ -63,8 +63,9 @@ from .dtypes import (
     ufunc_dtype,
     ufunc_dtypes,
 )
-from .elementwise import broadcast, broadcast_pair, match_pair, matmul
+from .elementwise import broadcast, broadcast_arrays, broadcast_pair, broadcast_to, clip, match_pair, matmul, where
 from .forms import DivForm, Form, LinForm, MonoForm
+from .functions import diff, like, pad, repeat, searchsorted, tile
 from .indexing import index, slice_length
 from .outcome import (
     Doubt,
@@ -78,7 +79,7 @@ from .outcome import (
     Unknown,
 )
 from .products import dot, inner, outer, tensordot, vecdot
-from .reshaping import concatenate, reshape, stack
+from .reshaping import column_stack, concatenate, dstack, hstack, reshape, stack, vstack
 
 __version__ = _installed_version("shaperules")
 
@@ -149,4 +150,18 @@ __all__ = [
     "ufunc_dtype",
     "ufunc_dtypes",
     "vecdot",
+    "broadcast_arrays",
+    "broadcast_to",
+    "clip",
+    "where",
+    "diff",
+    "like",
+    "pad",
+    "repeat",
+    "searchsorted",
+    "tile",
+    "column_stack",
+    "dstack",
+    "hstack",
+    "vstack",
 ]

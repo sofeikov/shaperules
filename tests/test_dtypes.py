@@ -189,3 +189,27 @@ def test_every_product_answer_is_numpys() -> None:
     assert isinstance(sr.product_dtype("einsum", "int8", "int8"), Unknown)
     assert isinstance(sr.product_dtype("dot", "int8", "datetime64"), Unknown)
     assert isinstance(sr.ufunc_dtype("matmul", "int8", "int8"), Unknown)
+
+
+def test_clip_and_where_promote_as_result_type() -> None:
+    """The element types the guide gives for `clip` and `where`, against NumPy."""
+    weak = {int: 1, float: 1.0, complex: 1j}
+    bounds: list[object] = [None, *sr.DTYPES, *weak]
+
+    def value(x: object) -> object:
+        return weak[x] if x in weak else np.ones(2, dtype=x)  # type: ignore[index, call-overload]
+
+    for a, low, high in itertools.product(sr.DTYPES, bounds, bounds):
+        given = [x for x in (low, high) if x is not None]
+        expected = sr.result_type(a, *given)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                real = np.clip(value(a), *(None if x is None else value(x) for x in (low, high))).dtype.name
+            except (TypeError, ValueError):
+                continue
+        assert expected == Known(real), (a, low, high)
+    for x, y in itertools.product(OPERANDS, repeat=2):
+        real = np.where(np.ones(2, bool), value(x) if x is not bool else True, value(y) if y is not bool else True)
+        assert sr.result_type(x, y) == Known(np.asarray(real).dtype.name), (x, y)
+    assert np.searchsorted(np.ones(3), np.ones(2)).dtype.name == "int64"

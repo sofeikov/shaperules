@@ -33,7 +33,8 @@ Described in [Sizes](../guide/sizes.md).
 ## Broadcasting and the matrix product
 
 Module `shaperules.elementwise`. At the top level: `broadcast`,
-`broadcast_pair`, `match_pair`, `matmul`.
+`broadcast_pair`, `match_pair`, `matmul`, `broadcast_to`, `broadcast_arrays`,
+`where`, `clip`.
 
 Described in [Shape rules](../guide/shape-rules.md#broadcasting).
 
@@ -62,11 +63,20 @@ Described in [Shape rules](../guide/shape-rules.md#reductions).
 ## Reshaping and joining
 
 Module `shaperules.reshaping`. At the top level: `reshape`, `concatenate`,
-`stack`.
+`stack`, `hstack`, `vstack`, `dstack`, `column_stack`.
 
 Described in [Shape rules](../guide/shape-rules.md#regrouping-elements).
 
 ::: shaperules.reshaping
+
+## Other functions
+
+Module `shaperules.functions`. At the top level: `like`, `pad`, `diff`,
+`tile`, `repeat`, `searchsorted`.
+
+Described in [Shape rules](../guide/shape-rules.md#other-functions).
+
+::: shaperules.functions
 
 ## Indexing
 

@@ -65,8 +65,8 @@ There is no rule for:
 - the functions that build arrays, such as `np.zeros`, `np.arange`,
   `np.linspace` and `np.eye`;
 - anything else not listed in [Shape rules](../guide/shape-rules.md), such as
-  `np.where`, `np.pad`, `np.diff`, `np.take`, `np.repeat`, `np.tile`, sorting
-  and searching.
+  `np.take`, `np.meshgrid`, `np.append`, `np.unique`, `np.isin`, `np.interp`,
+  `np.gradient` and sorting.
 
 Element-wise functions need no rule of their own. Their shape is `broadcast`
 of the operand shapes, and their element type is `ufunc_dtype`.

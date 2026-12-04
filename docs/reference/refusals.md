@@ -27,12 +27,15 @@ and `IndexError`.
 | `vecdot-scalar` | `ValueError` | `vecdot`, `product_dtype` | An operand has no axes. |
 | `vecdot-core` | `ValueError` | `vecdot` | The two sizes summed over are never equal. |
 | `vecdot-batch` | `ValueError` | `vecdot` | The other axes do not broadcast. |
+| `broadcast-to` | `ValueError` | `broadcast_to` | A size of the array is never 1 and never the target's. |
+| `broadcast-to-rank` | `ValueError` | `broadcast_to` | The array has more axes than the target. |
+| `broadcast-to-negative` | `ValueError` | `broadcast_to` | The target has a negative size. |
 
 ## Axes
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `axis-out-of-range` | `AxisError` | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `vecdot`, `tensordot`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
+| `axis-out-of-range` | `AxisError` | `diff`, `repeat`, `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `vecdot`, `tensordot`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
 | `axis-repeated` | `ValueError` | `reduce`, `reduce_shape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axes` | The same axis is named twice. |
 | `axis-not-integer` | `TypeError` | `arg_reduce`, `reduce_shape` | `argmax` and `argmin` were given a tuple of axes. They take one. |
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
@@ -59,11 +62,18 @@ indexes the shape with the axis. Its `axis-out-of-range` carries
 |---|---|---|---|
 | `reshape-size` | `ValueError` | `reshape` | The number of elements never matches the shape asked for, or `-1` has no one value. |
 | `reshape-two-unknowns` | `ValueError` | `reshape` | More than one size of the new shape is `-1`. |
-| `join-empty` | `ValueError` | `concatenate`, `stack` | No array was given. |
-| `join-scalar` | `ValueError` | `concatenate` | An array has no axes and so cannot be concatenated. |
-| `join-rank` | `ValueError` | `concatenate` | The arrays have different numbers of axes. |
-| `join-mismatch` | `ValueError` | `concatenate` | The arrays differ along an axis that is not the one joined. |
+| `join-empty` | `ValueError` | `concatenate`, `stack`, the stacks, `diff` | No array was given. |
+| `join-scalar` | `ValueError` | `concatenate`, the stacks, `diff` | An array has no axes and so cannot be concatenated. |
+| `join-rank` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays have different numbers of axes. |
+| `join-mismatch` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays differ along an axis that is not the one joined. |
 | `stack-mismatch` | `ValueError` | `stack` | The arrays do not all have one shape. |
+| `negative-size` | `ValueError` | `like`, `tile`, `repeat` | A size, repetition or count is negative, where NumPy reads it. |
+| `pad-width` | `ValueError` | `pad` | A width is negative, or the widths do not fit the number of axes. `TypeError` for an empty `pad_width`. |
+| `pad-empty-axis` | `ValueError` | `pad` | An axis with no element is padded, in a mode other than `"constant"` and `"empty"`. |
+| `diff-order` | `ValueError` | `diff` | `n` is negative. |
+| `diff-scalar` | `ValueError` | `diff` | The array has no axes. |
+| `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis. |
+| `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis. |
 
 ## Indexing
 

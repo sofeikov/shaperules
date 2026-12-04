@@ -17,6 +17,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   from NumPy (`_tables.PRODUCTS`). A Python number is not weak in these:
   `np.dot` of an int8 array and a Python int is int64. `ufunc_dtype` still
   answers for element-wise ufuncs only.
+- Shape rules for the functions a run-time client met without one:
+  `pad`, `like` (`zeros_like`, `ones_like`, `empty_like`, `full_like`),
+  `clip`, `hstack`, `vstack`, `dstack`, `column_stack`, `broadcast_to`,
+  `broadcast_arrays`, `searchsorted`, `diff`, `tile`, `repeat` and `where`
+  of three operands. The new ones that are not about broadcasting or joining
+  are in the new module `shaperules.functions`.
 
 ## 0.5.1 (2026-12-02)
 

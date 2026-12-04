@@ -157,10 +157,11 @@ tag exists.
 | `src/shaperules/dims.py` | Sizes: integers, forms and `ANY`. Parsing, printing, arithmetic, comparisons. |
 | `src/shaperules/outcome.py` | The three answers and `Refusal`. |
 | `src/shaperules/_assemble.py` | Joining per-axis answers into the answer for a shape. |
-| `src/shaperules/elementwise.py` | `broadcast`, `broadcast_pair`, `match_pair`, `matmul`. |
+| `src/shaperules/elementwise.py` | `broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`. |
 | `src/shaperules/products.py` | `dot`, `inner`, `outer`, `tensordot`, `vecdot`. |
 | `src/shaperules/axes.py` | Reductions, running totals, transposes, `squeeze`, `expand_dims`. |
-| `src/shaperules/reshaping.py` | `reshape`, `concatenate`, `stack`. |
+| `src/shaperules/reshaping.py` | `reshape`, `concatenate`, `stack` and the stacks built on `concatenate`. |
+| `src/shaperules/functions.py` | `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`. |
 | `src/shaperules/indexing.py` | `index`, `slice_length`. |
 | `src/shaperules/dtypes.py` | Promotion, casting, and the lookups into the tables. |
 | `src/shaperules/_tables.py` | The generated tables. |
