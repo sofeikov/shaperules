@@ -90,7 +90,8 @@ rules of NumPy 2. Element types come in kinds, from lowest to highest:
 boolean, integer, float and complex. A Python `int`, `float` or `complex` is a
 weak operand. It has no element type of its own and takes the type of the
 array it meets, as long as that type is of its kind or a higher one. Write the
-Python number as its type.
+Python number as itself, `300`, or as its type, `int`, when the value is not
+known.
 
 ```python
 >>> sr.result_type("float32", float).value
@@ -119,10 +120,23 @@ With Python numbers alone, the answer is the default type of the highest kind
 among them:
 
 ```python
->>> sr.result_type(int).value
-'int64'
 >>> sr.result_type(int, float).value
 'float64'
+>>> sr.result_type(2**70, 1).value
+'int64'
+
+```
+
+One Python int alone is the exception. NumPy gives it the type `np.asarray`
+does, which depends on its value: `int64`, then `uint64` from `2**63`, and an
+object array, which is not covered, from `2**64`. Given the type alone, the
+answer is `Unknown`:
+
+```python
+>>> sr.result_type(2**63).value
+'uint64'
+>>> sr.result_type(int).likely
+Known(value='int64')
 
 ```
 
@@ -441,19 +455,26 @@ from a table generated from NumPy, like the others:
 ```
 
 A Python number is not weak in these functions. NumPy turns it into an array
-first, so it has NumPy's default type, and `np.dot` of an `int8` array and a
-Python `int` is `int64`. `matmul` and `vecdot` refuse a Python number, which
-has no axes:
+first, with the type `np.asarray` gives it, so `np.dot` of an `int8` array
+and a Python `int` is `int64`. A Python int from `2**63` is `uint64` there,
+and from `2**64` an object array, so the type `int` alone gives `Unknown`.
+`matmul` and `vecdot` refuse a Python number, which has no axes:
 
 ```python
->>> sr.product_dtype("dot", "int8", int).value
+>>> sr.product_dtype("dot", "int8", 5).value
 'int64'
->>> sr.ufunc_dtype("multiply", "int8", int).value
+>>> sr.product_dtype("dot", "int8", 2**63).value
+'float64'
+>>> sr.ufunc_dtype("multiply", "int8", 5).value
 'int8'
->>> sr.product_dtype("matmul", "int8", int).refusal.kind
+>>> sr.product_dtype("matmul", "int8", 5).refusal.kind
 'matmul-scalar'
 
 ```
+
+`matmul` and `vecdot` are ufuncs: before they look at the axes, they cast a
+Python int as `np.add` does, and raise `OverflowError` for one that does not
+fit.
 
 The names covered are `dtypes.product_names()`.
 
@@ -481,18 +502,65 @@ For `a.sum(axis=1)` with `a` a `uint8` array of shape `(batch, n)`:
 
 ```
 
-## What is not modelled
+## Python integers by value
 
-One thing about element types depends on a value and is not modelled. A
-Python integer that does not fit the array's type raises `OverflowError` in
-NumPy: `np.uint8(1) + 300` is an error, although `uint8` with a Python `int`
-is `uint8`. shaperules sees types only and answers `uint8`:
+A Python int takes the type of the array it meets, and NumPy raises when its
+value does not fit: `np.uint8(1) + 300` is an `OverflowError`. An integer
+array to a negative integer power is a `ValueError`. Given the value, the
+answer says so:
+
+```python
+>>> sr.ufunc_dtype("add", "uint8", 255)
+Known(value='uint8')
+>>> answer = sr.ufunc_dtype("add", "uint8", 300)
+>>> answer.refusal.kind, answer.refusal.raises
+('int-overflow', 'OverflowError')
+>>> sr.ufunc_dtype("power", "int64", -1).refusal.kind
+'negative-power'
+
+```
+
+Given the type `int` alone, an answer that some value would change is
+`Unknown`. Its likely reading is the answer for a small int, and the reason
+says what other values give:
 
 ```python
 >>> sr.ufunc_dtype("add", "uint8", int)
-Known(value='uint8')
+Unknown(reason='add with a Python int depends on its value: some give OverflowError; pass the value', likely=Known(value='uint8'))
 
 ```
+
+Where no value changes the answer, the type is enough. A comparison takes
+any int, and NumPy has no loop for a bitwise operation on a float, whatever
+the int:
+
+```python
+>>> sr.ufunc_dtype("less", "uint8", int)
+Known(value='bool')
+>>> sr.ufunc_dtype("bitwise_and", "float32", int).refusal.kind
+'no-loop'
+
+```
+
+The answers come from tables like the others. For each ufunc and each place
+a Python int can take, they hold what NumPy does at each edge of each type:
+the smallest and largest value of each integer type and one past them, 0, 1,
+2 and their negatives, and the edge past which no float holds the int
+(`2**1024 - 2**970`). NumPy does the same between two edges, and the tests
+check values between and beyond them.
+
+A Python float or complex never raises by its value: its type is enough, and
+the value gives the same answer.
+
+`result_type` is `np.result_type`, which does not look at a value beside an
+array type: `result_type("uint8", 300)` is `uint8`. `np.clip` and `np.where`
+with that value raise as `np.add` does. Their element type is `result_type`'s
+for a value that fits; ask `ufunc_dtype("add", ...)` whether it does.
+
+A ufunc registered with `register_ufunc` has no table by value: a Python int
+there gives `Unknown`, likely the answer for a small one.
+
+## The platform
 
 The integer results `int64` and `uint64` in the tables are those of a 64-bit
 platform, where NumPy's default integer has 64 bits. The other limits are in

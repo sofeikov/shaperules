@@ -21,7 +21,7 @@ def load_generator() -> object:
 
 def test_tables_match_this_numpy() -> None:
     generator = load_generator()
-    unary, binary, reductions, methods, products = generator.tables()  # type: ignore[attr-defined]
+    unary, binary, reductions, methods, products, int_profiles, int_cells = generator.tables()  # type: ignore[attr-defined]
     assert generator.INPUTS == _tables.INPUTS  # type: ignore[attr-defined]
     assert generator.CODES == _tables.CODES  # type: ignore[attr-defined]
     # A ufunc this NumPy does not have yet, or one newer than the tables,
@@ -35,6 +35,17 @@ def test_tables_match_this_numpy() -> None:
         assert len(common) >= len(_tables.PRODUCTS)
         different = sorted(name for name in common if shipped[name] != fresh[name])
         assert not different, f"tables differ from NumPy {np.__version__} for {different}"
+    assert generator.INT_PROBES == _tables.INT_PROBES  # type: ignore[attr-defined]
+
+    def expanded(profiles: tuple[str, ...], chars: str) -> list[str]:
+        return [profiles[_tables.PROFILE_CHARS.index(c)] for c in chars]
+
+    common = set(_tables.INT_CELLS) & set(int_cells)
+    different = sorted(
+        name for name in common
+        if expanded(_tables.INT_PROFILES, _tables.INT_CELLS[name]) != expanded(int_profiles, int_cells[name])
+    )
+    assert not different, f"Python int tables differ from NumPy {np.__version__} for {different}"
 
 
 def test_tables_cover_the_ufuncs_of_the_numpy_that_made_them() -> None:

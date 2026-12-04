@@ -54,8 +54,26 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   buffer or copies, following NumPy's own procedure. A layout claims where
   each element lies, and nothing about strides NumPy never uses. New pages:
   *Layouts* in the guide and *Layouts: design*.
+- Python numbers by value: `ufunc_dtype`, `ufunc_dtypes`, `result_type`
+  and `product_dtype` take `300`, `1.5` or `True` where they took the type.
+  A Python int that NumPy raises for is `Refused`: `int-overflow`
+  (`OverflowError`) when it does not fit the type NumPy casts it to, as in
+  `np.uint8(1) + 300`, and `negative-power` (`ValueError`) for an integer to
+  a negative integer power. The answers are read from new tables of what
+  NumPy does at the edges of every type (`_tables.INT_PROBES`,
+  `INT_PROFILES`, `INT_CELLS`).
 
 ### Changed
+
+- **Breaking:** the type `int` among the operands of `ufunc_dtype`,
+  `ufunc_dtypes` and `product_dtype`, and `int` alone in `result_type`,
+  answer `Unknown` where some Python int would change the answer, with the
+  answer for a small int as `likely`. `ufunc_dtype("add", "uint8", int)`
+  was `Known("uint8")`, which `np.uint8(1) + 300` breaks. A client with the
+  value passes it; one with the type alone reads `likely`. Where no value
+  changes the answer, as for `ufunc_dtype("less", "uint8", int)`, it is
+  still `Known`. `result_type` beside an array type is unchanged:
+  `np.result_type` does not look at values there.
 
 - A list or a bool in an index is read as an advanced index, where it
   raised `TypeError`. A NumPy array still raises: it is written
