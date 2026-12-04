@@ -189,8 +189,10 @@ Fourteen element types are covered. `datetime64`, `timedelta64`,
 `longdouble`, `clongdouble`, `object`, strings, bytes and structured types
 answer `Unknown`.
 
-Only element-wise ufuncs of one or two inputs are in the tables of
-`ufunc_dtype`. The element types of `matmul`, `vecdot`, `dot`, `inner`,
+Only NumPy's element-wise ufuncs of one or two inputs are in the tables of
+`ufunc_dtype`. A ufunc of another library, such as `scipy.special`, is
+answered once a client has registered a table for it with
+`dtypes.register_ufunc`; no such table is shipped. The element types of `matmul`, `vecdot`, `dot`, `inner`,
 `outer` and `tensordot` are `product_dtype`. Other generalized ufuncs, such as
 `matvec`, answer `Unknown`.
 
