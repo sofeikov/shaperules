@@ -251,6 +251,8 @@ later versions:
 
 - sums of products in the formula algebra;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
+- layouts: overlap of two views, the layout of an element-wise result, and
+  reshaping in Fortran order (see [Layouts: design](layouts.md));
 - shapes of unknown rank.
 
 A rule is added only with a test that holds it against NumPy for every

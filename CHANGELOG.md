@@ -46,6 +46,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ValueError`. `dims.at_least`, `at_most`, `can_be`, `equal`, `unequal`
   and the new `dims.bounds` take `facts=` too. New guide page: *Facts about
   names*.
+- Layouts, in the new module `shaperules.layout`: a `Layout` is a shape,
+  strides and an offset, counted in elements and written as sizes. Rules
+  follow it through basic indexing, `transpose`, `swapaxes`, `moveaxis`,
+  `expand_dims` and `squeeze`. `c_contiguous` and `f_contiguous` say what
+  NumPy's flags say, and `reshape` and `ravel` say whether NumPy keeps the
+  buffer or copies, following NumPy's own procedure. A layout claims where
+  each element lies, and nothing about strides NumPy never uses. New pages:
+  *Layouts* in the guide and *Layouts: design*.
 
 ### Changed
 

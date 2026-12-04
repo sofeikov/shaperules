@@ -96,6 +96,17 @@ Described in [Shape rules](../guide/shape-rules.md#indexing).
 
 ::: shaperules.indexing
 
+## Layouts
+
+Module `shaperules.layout`. The module itself is exported, so it is
+`sr.layout`. At the top level: `Layout`. The rules are reached through the
+module, since their names are those of the shape rules: `sr.layout.index`,
+`sr.layout.reshape` and the rest.
+
+Described in [Layouts](../guide/layouts.md).
+
+::: shaperules.layout
+
 ## Element types
 
 Module `shaperules.dtypes`. The module itself is exported, as `sr.dtypes`. At
