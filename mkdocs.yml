@@ -109,5 +109,6 @@ nav:
   - Under the hood:
       - Checked against NumPy: internals/checked-against-numpy.md
       - Design: internals/design.md
+      - Performance: internals/performance.md
       - Limitations and roadmap: internals/limitations.md
       - Development: contributing.md

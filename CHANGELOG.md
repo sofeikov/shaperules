@@ -24,6 +24,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of three operands. The new ones that are not about broadcasting or joining
   are in the new module `shaperules.functions`.
 
+### Changed
+
+- A fast path for integer shapes in `broadcast`, `matmul` and `index`, and a
+  memo of `ufunc_dtype`'s answers for operands written as names. Each
+  question in the table of the new page *Performance* takes under 1 µs, down
+  from 1.8 to 6.3 µs. `tools/benchmark.py` takes the table again. The
+  answers are unchanged: `tests/test_fast_path.py` holds the fast path to the
+  general one.
+
 ## 0.5.1 (2026-12-02)
 
 ### Changed

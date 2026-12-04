@@ -5,7 +5,7 @@ import operator
 from collections.abc import Sequence
 from types import EllipsisType
 
-from . import forms
+from . import _fast, forms
 from ._assemble import assemble
 from .dims import (
     ANY,
@@ -51,6 +51,14 @@ def index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outco
         >>> index((10, 4), (slice(2, 8, 2), None, 0)).value
         (3, 1)
     """
+    fast = _fast.index(shape, key)
+    if fast is not None:
+        return fast
+    return general_index(shape, key)
+
+
+def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outcome[Shape]:
+    """`index` without the fast path for integer shapes; the same answer, slower."""
     operand = as_shape(shape)
     items = [_item(item) for item in (key if isinstance(key, tuple) else (key,))]
     if sum(1 for item in items if item is Ellipsis) > 1:

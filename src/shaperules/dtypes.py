@@ -399,10 +399,22 @@ def ufunc_dtype(name: str, *operands: DTypeLike) -> Outcome[str]:
         >>> ufunc_dtype("sqrt", "int8").value
         'float16'
     """
-    answer = ufunc_dtypes(name, *operands)
-    if isinstance(answer, Known):
-        return Known(answer.value[0])
-    return answer  # type: ignore[return-value]
+    names = all(type(operand) is str for operand in operands)
+    if names:
+        cached = _UFUNC_ANSWERS.get((name, operands))
+        if cached is not None:
+            return cached
+    answer = _one(ufunc_dtypes(name, *operands))
+    if names and len(_UFUNC_ANSWERS) < _UFUNC_ANSWERS_MAX:
+        _UFUNC_ANSWERS[(name, operands)] = answer
+    return answer
+
+
+# `ufunc_dtype`'s answers for operands written as names, the fast path: one
+# lookup after the first call. Only names are kept, so no two keys that
+# compare equal stand for different operands (as `1` and `True` would).
+_UFUNC_ANSWERS: dict[tuple[str, tuple[object, ...]], Outcome[str]] = {}
+_UFUNC_ANSWERS_MAX = 1 << 16
 
 
 def reduction_names() -> tuple[str, ...]:
