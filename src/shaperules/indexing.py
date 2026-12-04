@@ -1,12 +1,14 @@
-"""Basic indexing: integers, slices, `None` and `...`."""
+"""Indexing: integers, slices, `None` and `...`, and arrays of integers and boolean masks."""
 from __future__ import annotations
 
 import operator
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from types import EllipsisType
+from typing import Any
 
 from . import _fast, forms
-from ._assemble import assemble
+from ._assemble import assemble, check_only, meet
 from .dims import (
     ANY,
     AnyDim,
@@ -22,21 +24,76 @@ from .dims import (
     floordiv,
     fmt,
     fmt_shape,
+    fresh,
+    prod,
     sub,
 )
-from .outcome import Known, Outcome, Unknown, refused
+from .elementwise import broadcast
+from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
-IndexItem = int | slice | None | EllipsisType
-"""One item of a basic index."""
+
+@dataclass(frozen=True, init=False)
+class IntArray:
+    """An array of integers in an index, known by its shape.
+
+    Its values are positions along one axis. They are not known, so a rule
+    proves a result only where no position is needed: an empty array, or
+    an axis that holds an element. Out-of-bounds values are not modelled.
+
+    Attributes:
+        shape: The shape of the array.
+    """
+
+    shape: Shape
+
+    def __init__(self, shape: ShapeLike | str) -> None:
+        object.__setattr__(self, "shape", as_shape(shape))
+
+
+@dataclass(frozen=True, init=False)
+class Mask:
+    """A boolean mask in an index, known by its shape and the number of elements it selects.
+
+    The number is a name made with `fresh` unless it is given. Using one
+    `Mask` object twice gives the same number twice, so `x[m]` and `y[m]`
+    have the same length. `~m` selects the rest: `prod(shape) - length`.
+
+    Attributes:
+        shape: The shape of the mask.
+        length: How many of its elements are true.
+    """
+
+    shape: Shape
+    length: Dim = field()
+
+    def __init__(self, shape: ShapeLike | str, length: DimLike | None = None) -> None:
+        sizes = as_shape(shape)
+        count = fresh("k") if length is None else dim(length)
+        total = prod(sizes)
+        if isinstance(count, int) and isinstance(total, int) and count > total:
+            raise ValueError(f"a mask of shape {fmt_shape(sizes)} selects at most {total} elements, not {count}")
+        object.__setattr__(self, "shape", sizes)
+        object.__setattr__(self, "length", count)
+
+    def __invert__(self) -> Mask:
+        """The mask of the elements this one does not select."""
+        return Mask(self.shape, sub(prod(self.shape), self.length))
+
+
+IndexItem = int | slice | None | EllipsisType | IntArray | Mask | list[Any] | bool
+"""One item of an index: a basic item, an `IntArray`, a `Mask`, a list, or a bool."""
 
 
 def index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outcome[Shape]:
-    """The shape of `a[key]` for a basic index.
+    """The shape of `a[key]`.
 
     A basic index holds integers, slices of integers, `None` and at most
     one `...`. An integer removes its axis, a slice keeps it with a new
     size, `None` adds an axis of size 1, and `...` stands for the axes not
-    named. Indexing by arrays or masks is not covered.
+    named. An `IntArray`, a `Mask`, a list or a bool makes the index
+    advanced: the arrays, masks and integers broadcast together, and their
+    result stands where they are when they are next to each other in the
+    key, and in front of the other axes when they are not.
 
     Args:
         shape: The shape of the array.
@@ -44,7 +101,12 @@ def index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outco
 
     Returns:
         The shape selected. NumPy raises `IndexError` where this answers
-        `Refused`: too many indices, an integer out of bounds, two `...`.
+        `Refused`: too many indices, an integer out of bounds, two `...`,
+        a mask that does not fit its axes, arrays that do not broadcast.
+
+    Raises:
+        TypeError: An item is not an index, such as a string, a float or
+            a NumPy array.
 
     Example:
         >>> from shaperules import index
@@ -61,6 +123,8 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     """`index` without the fast path for integer shapes; the same answer, slower."""
     operand = as_shape(shape)
     items = [_item(item) for item in (key if isinstance(key, tuple) else (key,))]
+    if any(isinstance(item, (IntArray, Mask)) for item in items):
+        return _advanced(operand, items)
     if sum(1 for item in items if item is Ellipsis) > 1:
         return refused("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError")
     consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
@@ -90,16 +154,226 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     return assemble(parts)
 
 
-def _item(item: object) -> IndexItem:
-    """One item of a basic index, an integer of any integer type as an `int`."""
-    if item is None or item is Ellipsis or isinstance(item, slice):
+def _item(item: object) -> Any:
+    """One item of an index as the rule reads it.
+
+    An integer of any integer type is an `int`. A bool is a mask with no
+    axes, which selects one element or none. A list is an `IntArray` of
+    its shape, or a `Mask` when it holds only bools.
+    """
+    if item is None or item is Ellipsis or isinstance(item, (slice, IntArray, Mask)):
         return item
-    if not isinstance(item, bool):
-        try:
-            return operator.index(item)  # type: ignore[arg-type]
-        except TypeError:
-            pass
-    raise TypeError(f"not a basic index: {item!r}")
+    if isinstance(item, bool):
+        return Mask((), int(item))
+    if isinstance(item, list):
+        return _listed(item)
+    try:
+        return operator.index(item)  # type: ignore[arg-type]
+    except TypeError:
+        pass
+    raise TypeError(f"not an index: {item!r}; an array is written IntArray(shape) or Mask(shape)")
+
+
+def _listed(items: list[Any]) -> IntArray | Mask:
+    """A list in an index: integers, or bools, nested to any depth."""
+    shape: list[int] = []
+    level: Any = items
+    while isinstance(level, list):
+        shape.append(len(level))
+        level = level[0] if level else None
+    flat: list[Any] = []
+
+    def walk(value: Any, depth: int) -> None:
+        if depth == len(shape):
+            flat.append(value)
+            return
+        if not isinstance(value, list) or len(value) != shape[depth]:
+            raise TypeError(f"not an index: {items!r} is not rectangular")
+        for one in value:
+            walk(one, depth + 1)
+
+    walk(items, 0)
+    if flat and all(isinstance(x, bool) for x in flat):
+        return Mask(tuple(shape), sum(flat))
+    for x in flat:
+        if isinstance(x, bool):
+            raise TypeError(f"not an index: {items!r} mixes bools and integers")
+        operator.index(x)
+    return IntArray(tuple(shape))
+
+
+def _advanced(operand: Shape, items: list[Any]) -> Outcome[Shape]:
+    """An index with an `IntArray` or a `Mask`: NumPy's advanced indexing.
+
+    The arrays, the masks (as the positions they select) and the integers
+    broadcast together. Their result goes where they stand when they are
+    next to each other in the key, and in front otherwise. Every refusal
+    is an `IndexError`, whichever NumPy checks first.
+    """
+    if sum(1 for item in items if item is Ellipsis) > 1:
+        return refused("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError")
+    consuming = sum(len(item.shape) if isinstance(item, Mask) else item is not None and item is not Ellipsis
+                    for item in items)
+    if consuming > len(operand):
+        return refused(
+            "index-too-many",
+            f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
+            "IndexError",
+        )
+    if not any(item is Ellipsis for item in items):
+        items = [*items, Ellipsis]
+    checks: list[Outcome[Shape]] = []
+    shapes: list[Shape] = []
+    # The arrays of positions, checked once the size of the result is known.
+    arrays: list[tuple[Dim, IntArray, int]] = []
+    # The result in order: a size, an answer about one size, or None where
+    # the advanced indices go; and the position in the key of each of them.
+    kept: list[Dim | Outcome[Dim] | None] = []
+    positions: list[int] = []
+    axis = 0
+    for position, item in enumerate(items):
+        if item is None:
+            kept.append(1)
+        elif item is Ellipsis:
+            skipped = len(operand) - consuming
+            kept.extend(operand[axis:axis + skipped])
+            axis += skipped
+        elif isinstance(item, slice):
+            kept.append(_slice_length(operand[axis], item))
+            axis += 1
+        else:
+            if not positions or positions[-1] != position - 1:
+                kept.append(None)
+            positions.append(position)
+            if isinstance(item, Mask):
+                covered = operand[axis:axis + len(item.shape)]
+                for i, (want, have) in enumerate(zip(item.shape, covered, strict=True)):
+                    checks.append(_mask_axis(want, have, axis + i, item))
+                shapes.append((item.length,))
+                axis += len(item.shape)
+            elif isinstance(item, IntArray):
+                arrays.append((operand[axis], item, axis))
+                shapes.append(item.shape)
+                axis += 1
+            else:
+                checks.append(_integer(operand[axis], item, axis))
+                shapes.append(())
+                axis += 1
+    joined = broadcast(*shapes)
+    if isinstance(joined, Refused):
+        listing = " ".join(fmt_shape(s) for s in shapes)
+        return refused("index-broadcast", f"the index arrays do not broadcast: {listing}", "IndexError")
+    # When they broadcast, the advanced indices pick no element exactly when
+    # one of their sizes is 0: the product of all of them is 0 just then.
+    picked = prod(d for shape in shapes for d in shape)
+    together = positions == list(range(positions[0], positions[0] + len(positions)))
+    parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = [*checks]
+    if not together:
+        parts.append(joined)
+    for part in kept:
+        if part is None:
+            if together:
+                parts.append(joined)
+        else:
+            parts.append(part)
+    answer = assemble(parts)
+    if not arrays:
+        return answer
+    return assemble([answer, *(_positions(size, item, axis, picked, answer) for size, item, axis in arrays)])
+
+
+def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask) -> Outcome[Shape]:
+    """The check one axis of a mask needs: the array's size there, or 0.
+
+    NumPy takes a mask axis of size 0 against an axis of any size.
+    """
+    refusal = Refusal(
+        "index-mask-shape",
+        f"a boolean index of shape {fmt_shape(mask.shape)} does not match axis {axis}, of size {fmt(have)}",
+        "IndexError",
+        axis=axis,
+    )
+    answer = check_only(meet([want, have], refusal, f"the mask and axis {axis}"))
+    if isinstance(answer, Known) or at_least(want, 1):
+        return answer
+    if at_most(want, 0):
+        return Known(())
+    likely = answer.likely if isinstance(answer, Unknown) else answer
+    return Unknown(
+        f"the mask's size {fmt(want)} on axis {axis} must be 0 or the axis's size {fmt(have)}", likely
+    )
+
+
+def _positions(size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcome[Shape]) -> Outcome[Shape]:
+    """The check an array of positions needs: an element on the axis, unless nothing is picked.
+
+    NumPy reads the positions only for the elements the advanced indices
+    pick together, so an axis of size 0 is refused only when they pick
+    one. `picked` is 0 just when they pick none. An array of no axes is an
+    integer to NumPy, and is checked whatever is picked. NumPy before 2.3
+    also lets the positions pass when the result has no elements, with a
+    `DeprecationWarning`; there the answer is `Unknown`, and the likely
+    reading is the refusal of the newer versions.
+    """
+    count = picked if item.shape else 1
+    if (isinstance(count, int) and count == 0) or at_least(size, 1):
+        return Known(())
+    refusal = refused(
+        "index-out-of-bounds",
+        f"an array of positions of shape {fmt_shape(item.shape)} indexes axis {axis}, of size {fmt(size)}",
+        "IndexError",
+    )
+    if at_most(size, 0) and at_least(count, 1):
+        if not item.shape or (isinstance(result, Known) and at_least(prod(result.value), 1)):
+            return refusal
+        return Unknown(
+            f"positions on axis {axis}, of size {fmt(size)}, are an IndexError from NumPy 2.3, "
+            "and pass before it when the result may have no elements",
+            refusal,
+        )
+    return Unknown(f"positions on axis {axis} need its size {fmt(size)} to be at least 1", Known(()))
+
+
+def nonzero(mask: Mask) -> Outcome[Shape]:
+    """The shape of each array `numpy.nonzero` returns: `(length,)`.
+
+    There is one array per axis of the mask, and `np.where` with one
+    operand is the same.
+
+    Args:
+        mask: The mask of the elements that are not zero.
+
+    Returns:
+        `(mask.length,)`. `Refused`, raising `ValueError`, for a mask with
+        no axes.
+    """
+    if not mask.shape:
+        return refused("nonzero-scalar", "nonzero of an array with no axes is not allowed")
+    return Known((mask.length,))
+
+
+def flatnonzero(mask: Mask) -> Outcome[Shape]:
+    """The shape of `numpy.flatnonzero`: `(mask.length,)`.
+
+    Args:
+        mask: The mask of the elements that are not zero.
+
+    Returns:
+        The shape.
+    """
+    return Known((mask.length,))
+
+
+def argwhere(mask: Mask) -> Outcome[Shape]:
+    """The shape of `numpy.argwhere`: `(mask.length, number of axes)`.
+
+    Args:
+        mask: The mask of the elements that are not zero.
+
+    Returns:
+        The shape.
+    """
+    return Known((mask.length, len(mask.shape)))
 
 
 def _integer(size: Dim, position: int, axis: int) -> Outcome[Shape]:

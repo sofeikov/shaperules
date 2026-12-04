@@ -34,8 +34,9 @@ version 0.1, with the NumPy function it stands for.
 | [`diff`](#diff) | `np.diff` |
 | [`tile`, `repeat`](#tile-and-repeat) | `np.tile`, `np.repeat` |
 | [`searchsorted`](#searchsorted) | `np.searchsorted` |
-| [`index`](#index) | `a[key]` for a basic index |
+| [`index`](#index) | `a[key]`, with integers, slices, `None`, `...`, arrays and masks |
 | [`slice_length`](#slice_length) | The length of one sliced axis |
+| [`nonzero`, `flatnonzero`, `argwhere`](#nonzero-flatnonzero-argwhere) | `np.nonzero`, `np.flatnonzero`, `np.argwhere` |
 
 Every rule accepts a shape as a tuple or list of sizes, or as one string such
 as `"batch, n, 3"`. Every rule returns one of
@@ -834,9 +835,9 @@ that holds no element: NumPy reads no count there.
 
 ### index
 
-[`index(shape, key)`][shaperules.indexing.index] is the shape of `a[key]` for a basic index. A basic index
+[`index(shape, key)`][shaperules.indexing.index] is the shape of `a[key]`. A basic index
 holds integers, slices of integers, `None` and at most one `...`, alone or in
-a tuple.
+a tuple. [Arrays and masks](#arrays-and-masks-in-an-index) can be added to it.
 
 | Item | Effect on the shape |
 |---|---|
@@ -880,8 +881,87 @@ Unknown(reason='index -1 needs n to be at least 1', likely=Known(value=(4,)))
 
 ```
 
-Indexing by an array of integers or by a boolean mask is not covered. A key
-that holds a list, a string, a float or a `bool` raises `TypeError`.
+### Arrays and masks in an index
+
+An index can also hold arrays, which NumPy calls advanced indexing. The rule
+does not see an array's values, so it is told what it needs about one:
+
+| Item | Stands for | Effect on the shape |
+|---|---|---|
+| `IntArray(shape)` | An array of positions along one axis | Removes its axis; the arrays together give the shape they broadcast to. |
+| `Mask(shape, length)` | A boolean mask over as many axes as it has | Removes those axes; gives `length` elements. |
+| A list | `IntArray` of its shape, or `Mask` when it holds only bools | As above. |
+| `True`, `False` | A mask of no axes, selecting one element or none | Adds an axis of size 1 or 0. |
+
+When an index holds an array, its integers count as arrays of no axes too.
+The arrays, the masks and those integers broadcast together. Their result
+takes the place of the first of them when they stand next to each other in
+the key, and goes in front of every other axis when anything separates them:
+
+```python
+>>> sr.index((5, 4, 6), (sr.IntArray((2, 3)), slice(None), 0))
+Known(value=(2, 3, 4))
+>>> sr.index((5, 4, 6), (slice(None), sr.IntArray((2, 3)), [0, 1, 1]))
+Known(value=(5, 2, 3))
+>>> sr.index((5, 4, 6), (sr.IntArray((2,)), slice(None), [1, 2]))
+Known(value=(2, 4))
+
+```
+
+How many elements a mask selects is not known before it is computed. A
+`Mask` carries that number as a new name of its own, unless it is given. The
+same `Mask` object gives the same name wherever it is used, and `~mask`
+selects the rest, so the two pieces of an array split by a mask join back to
+its length:
+
+```python
+>>> n = sr.sym("n")
+>>> mask = sr.Mask((n,))
+>>> picked = sr.index((n, 4), mask).unwrap()
+>>> rest = sr.index((n, 4), ~mask).unwrap()
+>>> text(sr.concatenate([picked, rest]))
+'(n, 4)'
+>>> sr.index((3, 4), [True, False, True])
+Known(value=(2, 4))
+
+```
+
+The values of an `IntArray` are taken to be valid positions, so an array of
+positions is refused only where every position is out of bounds: on an axis
+of size 0, when the arrays pick an element. NumPy raises `IndexError` for
+each refusal:
+
+```python
+>>> sr.index((3, 4), sr.Mask((3, 5))).refusal.kind
+'index-mask-shape'
+>>> sr.index((3, 4), (sr.IntArray((2,)), sr.IntArray((3,)))).refusal.kind
+'index-broadcast'
+>>> sr.index((0, 4), sr.IntArray((2,))).refusal.kind
+'index-out-of-bounds'
+
+```
+
+A mask axis of size 0 matches an axis of any size, as it does in NumPy.
+
+A key that holds a string, a float, or a NumPy array raises `TypeError`: an
+array is written `IntArray(shape)` or `Mask(shape)`.
+
+### nonzero, flatnonzero, argwhere
+
+[`nonzero(mask)`][shaperules.indexing.nonzero], [`flatnonzero(mask)`][shaperules.indexing.flatnonzero] and
+[`argwhere(mask)`][shaperules.indexing.argwhere] take a `Mask` standing for the
+elements that are not zero. `nonzero` is the shape of each of the arrays it
+returns, one per axis; `np.where` with one argument is the same.
+
+```python
+>>> mask = sr.Mask((3, 4), 5)
+>>> sr.nonzero(mask), sr.flatnonzero(mask), sr.argwhere(mask)
+(Known(value=(5,)), Known(value=(5,)), Known(value=(5, 2)))
+
+```
+
+`nonzero` refuses an array of no axes, kind `nonzero-scalar`, as NumPy does
+with `ValueError`.
 
 ### slice_length
 

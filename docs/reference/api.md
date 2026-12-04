@@ -80,7 +80,8 @@ Described in [Shape rules](../guide/shape-rules.md#other-functions).
 
 ## Indexing
 
-Module `shaperules.indexing`. At the top level: `index`, `slice_length`.
+Module `shaperules.indexing`. At the top level: `index`, `slice_length`,
+`IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere`.
 
 Described in [Shape rules](../guide/shape-rules.md#indexing).
 
