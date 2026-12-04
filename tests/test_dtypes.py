@@ -8,14 +8,21 @@ import numpy as np
 import pytest
 
 import shaperules as sr
-from shaperules import Known, Refused, Unknown, dtypes
+from shaperules import Known, Refused, Unknown, _tables, dtypes
 
 WEAK = {int: 1, float: 1.0, complex: 1j, bool: True}
 OPERANDS = list(sr.DTYPES) + list(WEAK)
 
 
 def as_numpy(operand: object) -> object:
+    if type(operand) in (int, float, complex, bool):
+        return operand
     return WEAK[operand] if operand in WEAK else np.dtype(operand)  # type: ignore[index, call-overload]
+
+
+def proof(answer: sr.Outcome[object]) -> sr.Outcome[object] | None:
+    """What an answer claims: itself, or for the type `int`, what it is likely to be."""
+    return answer.likely if isinstance(answer, Unknown) else answer
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])
@@ -24,7 +31,10 @@ def test_result_type_is_numpys(count: int) -> None:
         if count == 3 and len({str(o) for o in operands}) < 3:
             continue
         expected = np.result_type(*[as_numpy(o) for o in operands]).name
-        assert sr.result_type(*operands) == Known(expected), operands
+        answer = sr.result_type(*operands)
+        # A Python int alone is int64 only while it fits.
+        assert isinstance(answer, Unknown) == (operands == (int,)), operands
+        assert proof(answer) == Known(expected), operands
 
 
 def test_result_type_of_four_arrays_is_numpys() -> None:
@@ -72,7 +82,7 @@ def test_ufunc_dtypes_reads_the_table_numpy_gives() -> None:
     assert sr.ufunc_dtype("add", "int8", "uint8") == Known("int16")
     assert sr.ufunc_dtype("true_divide", "int32", "int32") == Known("float64")
     assert sr.ufunc_dtype("sqrt", "int8") == Known("float16")
-    assert sr.ufunc_dtype("less", "float32", int) == Known("bool")
+    assert sr.ufunc_dtype("less", "float32", 300) == Known("bool")
     assert sr.ufunc_dtype("multiply", "float32", float) == Known("float32")
     assert sr.ufunc_dtype("absolute", "complex64") == Known("float32")
     assert sr.ufunc_dtypes("divmod", "int8", "int16") == Known(("int16", "int16"))
@@ -108,7 +118,7 @@ def test_every_ufunc_answer_is_numpys() -> None:
         if function is None:
             continue
         for args in itertools.product(operands, repeat=function.nin):
-            answer = sr.ufunc_dtypes(name, *args)
+            answer = proof(sr.ufunc_dtypes(name, *args))
             expected = real(name, args)
             if expected is TypeError:
                 assert isinstance(answer, Refused), (name, args)
@@ -174,7 +184,7 @@ def test_every_product_answer_is_numpys() -> None:
                 weak[x] if x in weak else np.ones(shapes.get(name, (2, 2)), dtype=x)  # type: ignore[index, call-overload]
                 for x in (a, b)
             ]
-            answer = sr.product_dtype(name, a, b)
+            answer = proof(sr.product_dtype(name, a, b))
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
@@ -189,6 +199,200 @@ def test_every_product_answer_is_numpys() -> None:
     assert isinstance(sr.product_dtype("einsum", "int8", "int8"), Unknown)
     assert isinstance(sr.product_dtype("dot", "int8", "datetime64"), Unknown)
     assert isinstance(sr.ufunc_dtype("matmul", "int8", "int8"), Unknown)
+
+
+# Python ints at and around every edge of `INT_PROBES`, and between them.
+INT_VALUES = sorted(
+    set(_tables.INT_PROBES)
+    | {p + d for p in _tables.INT_PROBES for d in (-1, 1)}
+    | {
+        sign * 2**k + d
+        for k in (3, 7, 10, 20, 40, 62, 65, 100, 500, 1023, 1024, 1025, 2000)
+        for sign in (1, -1)
+        for d in (-1, 0, 1)
+    }
+    | {3, -3, 100, -100, 200, 1000, -1000, 40_000, 3_000_000_000}
+)
+FLOAT_VALUES = [0.0, -0.0, 1e300, -1e300, float("inf"), float("-inf"), float("nan"), 3.5e38, 7e4, 1e-320]
+COMPLEX_VALUES = [1e300j, complex(1e300, -1e300), complex(float("inf"), float("nan")), 7e4 + 0j]
+EXCEPTIONS = {"TypeError": TypeError, "OverflowError": OverflowError, "ValueError": ValueError}
+
+
+def numpy_call(function: object, values: list[object]) -> object:
+    """What NumPy gives: the exception's type, or the names of the outputs' types."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = function(*values)  # type: ignore[operator]
+    except (TypeError, OverflowError, ValueError) as error:
+        return type(error)
+    outputs = result if isinstance(result, tuple) else (result,)
+    return tuple(out.dtype.name if isinstance(out, (np.generic, np.ndarray)) else "object" for out in outputs)
+
+
+def agrees(answer: sr.Outcome[tuple[str, ...]], real: object) -> bool:
+    """Whether NumPy did what the answer says; an `Unknown` claims nothing."""
+    if isinstance(answer, Refused):
+        return isinstance(real, type) and issubclass(real, EXCEPTIONS[answer.refusal.raises])
+    if isinstance(answer, Known):
+        return real == answer.value
+    return True
+
+
+def same(a: sr.Outcome[object], b: sr.Outcome[object]) -> bool:
+    """Whether two answers say the same, whatever the words of a refusal."""
+    if isinstance(a, Refused) and isinstance(b, Refused):
+        return (a.refusal.kind, a.refusal.raises) == (b.refusal.kind, b.refusal.raises)
+    if isinstance(a, Unknown) and isinstance(b, Unknown):
+        return a.likely is None or b.likely is None or same(a.likely, b.likely)
+    return a == b
+
+
+def stand_in(operand: object) -> object:
+    """An operand as the tables stand for it."""
+    return WEAK[operand] if operand in WEAK else np.ones(1, dtype=operand)  # type: ignore[index, call-overload]
+
+
+def numpy_ufuncs() -> list[str]:
+    """NumPy's ufuncs that have tables by value, each once under one of its names."""
+    seen: dict[int, str] = {}
+    for name in sorted(_tables.INT_CELLS):
+        function = getattr(np, name, None)
+        if function is not None:
+            seen.setdefault(id(function), name)
+    return sorted(seen.values())
+
+
+@pytest.mark.parametrize("name", numpy_ufuncs())
+def test_every_python_int_value_is_numpys(name: str) -> None:
+    """Each Python int value beside each other operand, and the type `int` against every value."""
+    function = getattr(np, name)
+    others: list[object] = [*sr.DTYPES, int, float, complex] if function.nin == 2 else [None]
+    for other, position in itertools.product(others, range(function.nin)):
+        args: list[object] = [other] * function.nin
+        args[position] = int
+        typed = sr.ufunc_dtypes(name, *args)
+        outcomes = set()
+        for value in INT_VALUES:
+            args[position] = value
+            answer = sr.ufunc_dtypes(name, *args)
+            real = numpy_call(function, [value if i == position else stand_in(a) for i, a in enumerate(args)])
+            assert agrees(answer, real), (name, args, answer, real)
+            if other is int:
+                # Beside the type `int`, likely is for a small int, which `stand_in` is.
+                claim = proof(answer)
+                assert claim is None or agrees(claim, real), (name, args, answer, real)  # type: ignore[arg-type]
+            elif isinstance(answer, Unknown):
+                # Only where NumPy gives what is not covered.
+                assert isinstance(real, tuple) and not set(real) <= set(sr.DTYPES), (name, args, real)
+            outcomes.add(real)
+        args[position] = int
+        if not isinstance(typed, Unknown):
+            # The type alone is a proof: every value gives it.
+            assert all(agrees(typed, real) for real in outcomes), (name, args, typed, outcomes)
+        elif typed.likely is not None:
+            assert len(outcomes) > 1, (name, args, typed)
+
+
+PAIR_VALUES = [-(2**1030), -(2**64), -(2**63) - 1, -(2**63), -129, -1, 0, 1, 2, 255, 2**31, 2**63, 2**64, 2**1030]
+
+
+@pytest.mark.parametrize("name", [n for n in numpy_ufuncs() if getattr(np, n).nin == 2])
+def test_two_python_int_values_are_numpys(name: str) -> None:
+    function = getattr(np, name)
+    for a, b in itertools.product(PAIR_VALUES, repeat=2):
+        answer = sr.ufunc_dtypes(name, a, b)
+        real = numpy_call(function, [a, b])
+        assert agrees(answer, real), (name, a, b, answer, real)
+        for typed in ((int, b), (a, int)):
+            claim = sr.ufunc_dtypes(name, *typed)
+            if not isinstance(claim, Unknown):
+                assert agrees(claim, real), (name, typed, claim, real)
+
+
+@pytest.mark.parametrize("name", numpy_ufuncs())
+def test_python_float_and_complex_values_are_their_types(name: str) -> None:
+    function = getattr(np, name)
+    others: list[object] = [*sr.DTYPES, float, complex] if function.nin == 2 else [None]
+    for other, position in itertools.product(others, range(function.nin)):
+        for kind, values in ((float, FLOAT_VALUES), (complex, COMPLEX_VALUES)):
+            args: list[object] = [other] * function.nin
+            args[position] = kind
+            typed = sr.ufunc_dtypes(name, *args)
+            for value in values:
+                args[position] = value
+                assert same(sr.ufunc_dtypes(name, *args), typed), (name, args)
+                real = numpy_call(function, [value if i == position else stand_in(a) for i, a in enumerate(args)])
+                assert agrees(typed, real), (name, args, typed, real)
+
+
+def test_python_int_values_by_example() -> None:
+    assert sr.ufunc_dtype("add", "uint8", 255) == Known("uint8")
+    overflow = sr.ufunc_dtype("add", "uint8", 300)
+    assert isinstance(overflow, Refused) and overflow.refusal.raises == "OverflowError"
+    assert overflow.refusal.kind == "int-overflow" and "300" in overflow.refusal.message
+    power = sr.ufunc_dtype("power", "int64", -1)
+    assert isinstance(power, Refused) and power.refusal.kind == "negative-power"
+    assert power.refusal.raises == "ValueError"
+    assert sr.ufunc_dtype("power", "float64", -1) == Known("float64")
+    typed = sr.ufunc_dtype("add", "uint8", int)
+    assert isinstance(typed, Unknown) and typed.likely == Known("uint8") and "OverflowError" in typed.reason
+    # Comparisons take any int, and a float array any int that a float holds.
+    assert sr.ufunc_dtype("less", "uint8", int) == Known("bool")
+    assert sr.ufunc_dtype("add", "float32", 2**1000) == Known("float32")
+    huge = sr.ufunc_dtype("add", "float32", 2**1030)
+    assert isinstance(huge, Refused) and "1031 bits" in huge.refusal.message
+    assert sr.ufunc_dtype("equal", int, int) == Known("bool")
+    assert isinstance(sr.ufunc_dtype("sin", 2**70), Refused)
+    assert sr.ufunc_dtype("add", "uint8", True) == Known("uint8")
+
+
+def test_python_int_values_of_registered_ufuncs_are_not_tabulated() -> None:
+    dtypes.register_ufunc("test.hypot", dtypes.ufunc_table(np.hypot))
+    try:
+        answer = sr.ufunc_dtype("test.hypot", "float32", 3)
+        assert isinstance(answer, Unknown) and answer.likely == Known("float32")
+        assert sr.ufunc_dtype("test.hypot", "float32", 3.0) == Known("float32")
+    finally:
+        dtypes.unregister_ufunc("test.hypot")
+
+
+def test_result_type_of_python_values_is_numpys() -> None:
+    others: list[tuple[object, ...]] = [(), ("uint8",), ("float32",), ("int8", 2.5), (1,), (1.5,), (int,), (True,)]
+    for value, rest in itertools.product(INT_VALUES, others):
+        operands = (value, *rest)
+        expected = np.result_type(*[as_numpy(o) for o in operands]).name
+        answer = sr.result_type(*operands)
+        if expected == "object":
+            assert isinstance(answer, Unknown) and answer.likely is None, operands
+        else:
+            assert answer == Known(expected), operands
+    for value in [*FLOAT_VALUES, *COMPLEX_VALUES, True, False]:
+        assert sr.result_type(value) == Known(np.result_type(value).name), value
+        assert sr.result_type("float16", value) == Known(np.result_type(np.float16, value).name), value
+
+
+def test_product_of_python_values_is_numpys() -> None:
+    shapes = {"vecdot": (2,)}
+    for name in dtypes.product_names():
+        function = getattr(np, name)
+        call = (lambda a, b: np.tensordot(a, b, 0)) if name == "tensordot" else function
+        values = INT_VALUES if name in ("matmul", "vecdot") else INT_VALUES[::4]
+        for other, value in itertools.product([*sr.DTYPES, 1.0, 1], [*values, 1.5, 1e300]):
+            array = np.ones(shapes.get(name, (2, 2)), dtype=other) if isinstance(other, str) else other
+            for args, values in (((other, value), [array, value]), ((value, other), [value, array])):
+                answer = sr.product_dtype(name, *args)
+                real = numpy_call(call, values)
+                if isinstance(answer, Known):
+                    answer = Known((answer.value,))
+                assert agrees(answer, real), (name, args, answer, real)  # type: ignore[arg-type]
+                if isinstance(answer, Unknown):
+                    # Only for an int NumPy holds as an object, with which
+                    # it gives an object array, or raises.
+                    assert type(value) is int and not -(2**63) <= value < 2**64, (name, args, real)
+    typed = sr.product_dtype("dot", "int8", int)
+    assert isinstance(typed, Unknown) and typed.likely == Known("int64")
+    assert sr.product_dtype("dot", "int8", 2**63) == Known("float64")
 
 
 def test_clip_and_where_promote_as_result_type() -> None:

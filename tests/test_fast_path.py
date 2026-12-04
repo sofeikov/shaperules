@@ -67,9 +67,13 @@ def test_ufunc_dtype_by_name_is_the_table() -> None:
         for args in itertools.product([*sr.DTYPES, *weak], repeat=arity[0]):
             answer = dtypes.ufunc_dtypes(name, *args)
             expected = sr.Known(answer.value[0]) if isinstance(answer, sr.Known) else answer
+            if isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Known):
+                expected = sr.Unknown(answer.reason, sr.Known(answer.likely.value[0]))
             # Twice: the second answer comes from the fast path.
             assert sr.ufunc_dtype(name, *args) == expected
             assert sr.ufunc_dtype(name, *args) == expected
     # Operands that are not names are not kept: `True` would equal `1`.
     assert sr.ufunc_dtype("add", "int8", bool) == sr.Known("int8")
-    assert sr.ufunc_dtype("add", "int8", int) == sr.Known("int8")
+    assert sr.ufunc_dtype("add", "int8", 1) == sr.Known("int8")
+    assert sr.ufunc_dtype("add", "int8", 1.0) == sr.Known("float64")
+    assert isinstance(sr.ufunc_dtype("add", "int8", 300), sr.Refused)

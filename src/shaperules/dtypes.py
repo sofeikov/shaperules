@@ -3,9 +3,9 @@
 An element type is written by its NumPy name, `"float32"`, `"int64"`,
 `"bool"`. Fourteen are covered: `bool`, the four signed and four unsigned
 integers, `float16` to `float64`, `complex64` and `complex128`. A Python
-number among the operands is written as its type, `int`, `float` or
-`complex`: under NumPy's promotion rules (NEP 50) it takes the element type
-of the array it meets, within its kind.
+number among the operands is written as itself, `300`, or as its type,
+`int`, `float` or `complex`: under NumPy's promotion rules (NEP 50) it
+takes the element type of the array it meets, within its kind.
 
 Promotion (`result_type`) is worked out by rule. What a ufunc or a
 reduction returns is read from tables that were asked of NumPy itself
@@ -18,24 +18,34 @@ The answers are those of a 64-bit platform, where NumPy's default integer
 and its index type are `int64`: the type of a Python `int` with no array
 beside it, and of `sum` over small integers or `argmax`.
 
-One thing depends on a value and is not modelled: a Python integer that
-does not fit the array's type (`np.uint8(1) + 300`) raises `OverflowError`.
+A Python integer can make NumPy raise by its value: `np.uint8(1) + 300` is
+an `OverflowError`, and an integer array to the power `-1` a `ValueError`.
+Given the value, the answer says so. Given the type `int` alone, an answer
+that some value would change is `Unknown`, with the answer for a small value
+as `likely`. The values are read from a table of what NumPy does at each
+edge of each type (`INT_PROBES`); a Python float or complex never raises by
+its value.
 """
 from __future__ import annotations
 
+import itertools
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import cache
 from typing import Any, TypeAlias
 
 from . import _tables
-from .outcome import Known, Outcome, Unknown, refused
+from .outcome import Known, Outcome, Refused, Unknown, refused
 
 DTypeLike: TypeAlias = object
 """What the functions of this module accept for an element type.
 
 A NumPy name (`"float32"`, with or without a leading `numpy.`), a NumPy
-dtype or scalar type (`np.dtype("f4")`, `np.float32`), or one of the
-Python types `bool`, `int`, `float`, `complex` for a Python number.
+dtype or scalar type (`np.dtype("f4")`, `np.float32`), one of the Python
+types `bool`, `int`, `float`, `complex` for a Python number, or the
+number itself (`300`, `1.5`, `True`) where the function looks at values:
+`result_type`, `ufunc_dtype`, `ufunc_dtypes` and `product_dtype`.
 """
 
 DTYPE_INFO: dict[str, tuple[str, int]] = {
@@ -73,6 +83,15 @@ WEAK_DEFAULT: dict[type, str] = {
 _WEAK_NAMES = {int: "py:int", float: "py:float", complex: "py:complex"}
 _CODE_NAMES = {code: name for name, code in _tables.CODES.items()}
 _INPUT_INDEX = {name: i for i, name in enumerate(_tables.INPUTS)}
+
+# A Python number given as itself: its input in the tables. Only these exact
+# types: a subclass, as `np.float64` is of `float`, is not a Python number.
+_VALUE_KEYS: dict[type, str] = {bool: "bool", int: "py:int", float: "py:float", complex: "py:complex"}
+_PY_INT = "py:int"
+_OVERFLOW = "O"
+_NEGATIVE_POWER = "V"
+_INT64 = (-(2**63), 2**63)
+_UINT64 = (0, 2**64)
 
 
 def canonical(dtype: DTypeLike) -> str | type | None:
@@ -250,14 +269,23 @@ def promote_weak(scalar: type, strong: str) -> str | None:
 def result_type(*operands: DTypeLike) -> Outcome[str]:
     """The element type the operands promote to: `numpy.result_type`.
 
+    NumPy does not look at the value of a Python number beside an array:
+    `np.result_type(np.uint8, 300)` is `uint8`, though `np.uint8(1) + 300`
+    raises (`ufunc_dtype` says so). Nor beside another Python number: two
+    of them give their default type. One Python int alone is the type
+    `np.asarray` gives it.
+
     Args:
-        *operands: Element types of arrays, and Python number types for
-            Python numbers.
+        *operands: Element types of arrays, and Python numbers, as
+            themselves or as their types.
 
     Returns:
         The promoted name. `Unknown` when an operand is not one of the
         types covered. With Python numbers alone the answer is their
-        default type (`int64`, `float64`, `complex128`).
+        default type (`int64`, `float64`, `complex128`), except for a
+        Python int alone: `int64`, `uint64` from `2**63`, and an object
+        array, which is not covered, from `2**64`. Given as the type
+        `int`, that one is `Unknown`, likely `int64`.
 
     Raises:
         ValueError: When no operand is given, as NumPy does.
@@ -271,10 +299,12 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
     """
     if not operands:
         raise ValueError("at least one element type is needed")
+    if len(operands) == 1 and _input_key(operands[0]) == _PY_INT:
+        return _lone_int(operands[0])
     strong: list[str] = []
     weak: list[type] = []
     for operand in operands:
-        name = canonical(operand)
+        name = canonical(type(operand) if type(operand) in _VALUE_KEYS else operand)
         if name is None:
             return Unknown(f"element type {operand!r} is not covered")
         if isinstance(name, type):
@@ -291,6 +321,17 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
         assert lifted is not None
         result = lifted
     return Known(result)
+
+
+def _lone_int(operand: object) -> Outcome[str]:
+    """The element type of one Python int: `np.asarray(value).dtype`."""
+    if type(operand) is not int:
+        return Unknown("a Python int alone is int64, or uint64 or an object from 2**63; pass the value", Known("int64"))
+    if _INT64[0] <= operand < _INT64[1]:
+        return Known("int64")
+    if _UINT64[0] <= operand < _UINT64[1]:
+        return Known("uint64")
+    return Unknown(f"NumPy holds {_the(operand)} in an object array, which is not covered")
 
 
 def can_cast(source: DTypeLike, target: DTypeLike) -> Outcome[bool]:
@@ -468,13 +509,18 @@ def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
     Args:
         name: The ufunc's NumPy name: `"add"`, `"sqrt"`, `"arctan2"`, `"divmod"`.
         *operands: The element type of each input: one or two, as the
-            ufunc takes. A Python number is written as its type.
+            ufunc takes. A Python number is written as itself (`300`) or
+            as its type (`int`).
 
     Returns:
         The result types, a tuple even for one output. `Refused`, raising
         `TypeError`, when NumPy has no loop for these types (`np.floor` of
-        a complex array, `np.subtract` of two boolean arrays).
-        `Unknown` when the ufunc or a type is not covered.
+        a complex array, `np.subtract` of two boolean arrays). `Refused`
+        for a Python int NumPy raises for: `OverflowError` when it does
+        not fit (`np.uint8(1) + 300`), `ValueError` for an integer to a
+        negative integer power. `Unknown` when the ufunc or a type is not
+        covered, and for the type `int` where some value would change the
+        answer, likely the answer for a small one.
 
     Raises:
         ValueError: When the number of operands is not what the ufunc takes.
@@ -491,13 +537,150 @@ def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
     if len(operands) != arity:
         raise ValueError(f"{name} takes {arity} operand{'s' if arity > 1 else ''}, {len(operands)} given")
     position = 0
+    ints = False
     for operand in operands:
         key = _input_key(operand)
         if key is None:
             return Unknown(f"element type {operand!r} is not covered")
+        ints = ints or key == _PY_INT
         position = position * len(_tables.INPUTS) + _INPUT_INDEX[key]
     cell = cells[position * nout:(position + 1) * nout]
+    answer = _decode(cell, f"{name} has no loop for {_listing(operands)}")
+    if not ints or isinstance(answer, Unknown):
+        return answer
+    return _by_value(name, nout, position, operands, answer)
+
+
+def _by_value(
+    name: str, nout: int, position: int, operands: tuple[DTypeLike, ...], answer: Known[tuple[str, ...]] | Refused
+) -> Outcome[tuple[str, ...]]:
+    """The answer of a ufunc with a Python int among its operands, by the int's value.
+
+    Each Python int operand has a profile: the cells NumPy gives at each of
+    `INT_PROBES`, with the other operands as in the tables and another
+    Python int as 2. A value gives its cell. The type `int` gives the one
+    cell of a profile that has one, and leaves the answer in doubt otherwise.
+    With several, an error one of them meets is the answer.
+    """
+    chars = _tables.INT_CELLS.get(name)
+    if chars is None:
+        return Unknown(f"{name} is registered; what a Python int gives by its value is not tabulated", answer)
+    slot = _int_slots(len(operands))[position]
+    found: list[str] = []
+    doubts: list[str] = []
+    overflowing: list[int] = []
+    for operand in operands:
+        if _input_key(operand) != _PY_INT:
+            continue
+        profile = _tables.INT_PROFILES[_tables.PROFILE_CHARS.index(chars[slot])]
+        slot += 1
+        if type(operand) is int:
+            cell = _cell_at(profile, nout, operand)
+            if cell is None:
+                return Unknown(f"what {name} does with the Python int {_spell(operand)} is not tabulated", answer)
+            if cell[0] == _OVERFLOW:
+                overflowing.append(operand)
+            found.append(cell)
+        elif profile == profile[:nout] * len(_tables.INT_PROBES):
+            found.append(profile[:nout])
+        else:
+            doubts.append(profile)
+    if not doubts:
+        cell = _combine(found)
+        if cell is None:
+            return Unknown(f"what {name} does with the Python ints {_listing(operands)} is not tabulated", answer)
+        return _value_answer(name, cell, operands, overflowing)
+    errors = {cell for cell in found if _is_error(cell)}
+    if len(errors) == 1:
+        # A value meets an error that no value of the type `int` can change.
+        (error,) = errors
+        if all({cell for cell in _chunks(profile, nout) if _is_error(cell)} <= errors for profile in doubts):
+            return _value_answer(name, error, operands, overflowing)
+    small = [_cell_at(profile, nout, 1) for profile in doubts]
+    likely: Known[tuple[str, ...]] | Refused | None = answer
+    if found:
+        cell = _combine([*found, *(cell for cell in small if cell is not None)])
+        guess = None if cell is None else _value_answer(name, cell, operands, overflowing)
+        likely = None if isinstance(guess, Unknown) else guess
+    others = sorted(
+        {_describe(cell) for profile, usual in zip(doubts, small, strict=True) for cell in _chunks(profile, nout)}
+        - {_describe(cell) for cell in small if cell is not None}
+    )
+    reason = f"{name} with a Python int depends on its value: some give {', '.join(others)}; pass the value"
+    return Unknown(reason, likely)
+
+
+def _value_answer(
+    name: str, cell: str, operands: tuple[DTypeLike, ...], overflowing: list[int]
+) -> Outcome[tuple[str, ...]]:
+    if cell[0] == _OVERFLOW:
+        if overflowing:
+            which = " and ".join(_the(value) for value in overflowing)
+            verb = "do" if len(overflowing) > 1 else "does"
+        else:
+            which, verb = "a Python int", "does"
+        return refused("int-overflow", f"{name}: {which} {verb} not fit the type NumPy casts it to", "OverflowError")
+    if cell[0] == _NEGATIVE_POWER:
+        return refused("negative-power", f"{name}: integers to negative integer powers are not allowed", "ValueError")
     return _decode(cell, f"{name} has no loop for {_listing(operands)}")
+
+
+def _is_error(cell: str) -> bool:
+    return cell[0] in (_OVERFLOW, _NEGATIVE_POWER, "!")
+
+
+def _combine(cells: list[str]) -> str | None:
+    """The cell of several Python ints from each one's: an error any meets, or the one they agree on."""
+    errors = {cell for cell in cells if _is_error(cell)}
+    if len(errors) > 1:
+        return None
+    if errors:
+        return errors.pop()
+    return cells[0] if len(set(cells)) == 1 else None
+
+
+def _chunks(profile: str, nout: int) -> set[str]:
+    return {profile[i:i + nout] for i in range(0, len(profile), nout)}
+
+
+def _cell_at(profile: str, nout: int, value: int) -> str | None:
+    """The cell of a profile for a value: at a probe, or between two that agree."""
+    probes = _tables.INT_PROBES
+    i = bisect_left(probes, value)
+    if i < len(probes) and probes[i] == value:
+        return profile[i * nout:(i + 1) * nout]
+    # Below the first probe or above the last, a value is as far out of
+    # every type's range as that probe.
+    if i == 0:
+        return profile[:nout]
+    if i == len(probes):
+        return profile[-nout:]
+    below, above = profile[(i - 1) * nout:i * nout], profile[i * nout:(i + 1) * nout]
+    return below if below == above else None
+
+
+@cache
+def _int_slots(nin: int) -> tuple[int, ...]:
+    """For each combination of inputs, how many Python ints the combinations before it hold."""
+    out = []
+    total = 0
+    for combination in itertools.product(range(len(_tables.INPUTS)), repeat=nin):
+        out.append(total)
+        total += combination.count(_INPUT_INDEX[_PY_INT])
+    return tuple(out)
+
+
+def _describe(cell: str) -> str:
+    if cell[0] == _OVERFLOW:
+        return "OverflowError"
+    if cell[0] == _NEGATIVE_POWER:
+        return "ValueError"
+    if cell[0] == "!":
+        return "TypeError"
+    names = [_CODE_NAMES.get(code) for code in cell]
+    if any(name is None for name in names):
+        return "a type not covered"
+    return ", ".join(names)  # type: ignore[arg-type]
 
 
 def ufunc_dtype(name: str, *operands: DTypeLike) -> Outcome[str]:
@@ -631,8 +814,10 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     them, `matmul` and `vecdot` included. The answer does not depend on
     the shapes, and it is read from a table generated from NumPy.
 
-    A Python number is not weak here as it is for a ufunc: `np.dot` of an
-    int8 array and a Python int is int64, where `np.multiply` is int8.
+    A Python number is not weak here as it is for a ufunc: it is the array
+    `np.asarray` makes of it. `np.dot` of an int8 array and a Python int is
+    int64, where `np.multiply` is int8; for an int from `2**63` it is
+    float64, with the int as uint64.
 
     Args:
         name: The NumPy function: one of `product_names()`.
@@ -642,8 +827,10 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     Returns:
         The result type. `Refused`, raising `ValueError`, for a Python
         number given to `matmul` or `vecdot`, which take no operand
-        without axes; `Unknown` when the function or a type is not
-        covered.
+        without axes, and `OverflowError` before that for a Python int
+        that does not fit the other's type, as for `ufunc_dtype("add")`.
+        `Unknown` when the function or a type is not covered, and for the
+        type `int`, likely the answer for an int that fits int64.
 
     Example:
         >>> from shaperules import product_dtype
@@ -661,19 +848,49 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
             return Unknown(f"element type {operand!r} is not covered")
     if name in ("matmul", "vecdot") and any(key in _WEAK_NAMES.values() for key in keys):
         which = 0 if keys[0] in _WEAK_NAMES.values() else 1
-        return refused(f"{name}-scalar", f"{name}: operand {which} is a Python number, which has no axes")
+        scalar = refused(f"{name}-scalar", f"{name}: operand {which} is a Python number, which has no axes")
+        if _PY_INT not in keys:
+            return scalar
+        # Both are ufuncs: before the axes, NumPy casts a Python int as `add`
+        # does, and raises if it does not fit.
+        cast = ufunc_dtypes("add", a, b)
+        if isinstance(cast, Refused) and cast.refusal.raises == "OverflowError":
+            return refused("int-overflow", name + cast.refusal.message.removeprefix("add"), "OverflowError")
+        if isinstance(cast, Unknown):
+            return Unknown(cast.reason.replace("add", name, 1), scalar)
+        return scalar
     assert keys[0] is not None and keys[1] is not None
+    message = f"{name} has no loop for {_listing((a, b))}"
+    doubt = None
+    for i, operand in enumerate((a, b)):
+        if keys[i] != _PY_INT:
+            continue
+        lone = _lone_int(operand)
+        if isinstance(lone, Known):
+            keys[i] = lone.value
+        elif type(operand) is int:
+            return lone
+        else:
+            doubt = "a Python int is int64, or uint64 or an object from 2**63; pass the value"
     cell = cells[_INPUT_INDEX[keys[0]] * len(_tables.INPUTS) + _INPUT_INDEX[keys[1]]]
-    return _one(_decode(cell, f"{name} has no loop for {_listing((a, b))}"))
+    answer = _one(_decode(cell, message))
+    if doubt is not None and not isinstance(answer, Unknown):
+        return Unknown(doubt, answer)
+    return answer
 
 
 def _one(answer: Outcome[tuple[str, ...]]) -> Outcome[str]:
     if isinstance(answer, Known):
         return Known(answer.value[0])
+    if isinstance(answer, Unknown) and isinstance(answer.likely, Known):
+        return Unknown(answer.reason, Known(answer.likely.value[0]))
     return answer  # type: ignore[return-value]
 
 
 def _input_key(operand: DTypeLike) -> str | None:
+    value = _VALUE_KEYS.get(type(operand))
+    if value is not None:
+        return value
     name = canonical(operand)
     if isinstance(name, type):
         return _WEAK_NAMES[name]
@@ -689,9 +906,29 @@ def _decode(cell: str, message: str) -> Outcome[tuple[str, ...]]:
     return Known(names)  # type: ignore[arg-type]
 
 
+def _spell(value: int) -> str:
+    """A Python int in a list of operands: itself, or its size when it is long."""
+    if value.bit_length() <= 64:
+        return str(value)
+    return f"{'negative ' if value < 0 else ''}int of {value.bit_length()} bits"
+
+
+def _the(value: int) -> str:
+    """A Python int in a sentence."""
+    if value.bit_length() <= 64:
+        return f"the Python int {value}"
+    return f"a {'negative ' if value < 0 else ''}Python int of {value.bit_length()} bits"
+
+
 def _listing(operands: Iterable[DTypeLike]) -> str:
     out = []
     for operand in operands:
+        if type(operand) is int:
+            out.append(_spell(operand))
+            continue
+        if type(operand) in (float, complex):
+            out.append(repr(operand))
+            continue
         name = canonical(operand)
         out.append(name.__name__ if isinstance(name, type) else str(name))
     return ", ".join(out)
