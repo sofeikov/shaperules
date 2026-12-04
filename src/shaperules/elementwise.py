@@ -6,15 +6,18 @@ from collections.abc import Sequence
 from . import _fast
 from ._assemble import assemble, check_only, meet, stretch
 from .dims import Dim, DimLike, Shape, ShapeLike, as_shape, can_be, dim, equal, fmt, fmt_shape, unequal
+from .facts import Facts, _given, uses_facts
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 
-def broadcast_pair(a: DimLike, b: DimLike) -> Outcome[Dim]:
+@uses_facts
+def broadcast_pair(a: DimLike, b: DimLike, *, facts: Facts | None = None) -> Outcome[Dim]:
     """The size two sizes broadcast to along one axis.
 
     Args:
         a: The size on one operand.
         b: The size on the other.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         `Known` when the result is certain (`3` and `1`, `n` and `n`),
@@ -26,7 +29,8 @@ def broadcast_pair(a: DimLike, b: DimLike) -> Outcome[Dim]:
     return stretch([x, y], refusal, "sizes")
 
 
-def match_pair(a: DimLike, b: DimLike) -> Outcome[Dim]:
+@uses_facts
+def match_pair(a: DimLike, b: DimLike, *, facts: Facts | None = None) -> Outcome[Dim]:
     """The size of two sizes that must be equal.
 
     For the places where NumPy does not stretch a 1: the inner sizes of a
@@ -35,6 +39,7 @@ def match_pair(a: DimLike, b: DimLike) -> Outcome[Dim]:
     Args:
         a: One size.
         b: The other.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         `Known` when they are provably equal, `Refused` when they provably
@@ -45,7 +50,7 @@ def match_pair(a: DimLike, b: DimLike) -> Outcome[Dim]:
     return meet([x, y], refusal, "sizes")
 
 
-def broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
+def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape several shapes broadcast to: `numpy.broadcast_shapes`.
 
     Shapes align at their last axis. Along each axis the sizes that are
@@ -53,6 +58,7 @@ def broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
 
     Args:
         *shapes: The shapes of the operands. None at all gives `()`.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The broadcast shape. NumPy raises `ValueError` where this answers
@@ -66,7 +72,7 @@ def broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
     fast = _fast.broadcast(shapes)
     if fast is not None:
         return fast
-    return general_broadcast(*shapes)
+    return _given(facts, general_broadcast, *shapes)
 
 
 def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
@@ -87,13 +93,15 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
     return assemble(_last_refusal_first(parts))
 
 
-def broadcast_arrays(*shapes: ShapeLike | str) -> Outcome[Shape]:
+@uses_facts
+def broadcast_arrays(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of every array `numpy.broadcast_arrays` returns.
 
     They all have one shape, `broadcast` of the operands.
 
     Args:
         *shapes: The shapes of the operands.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The common shape, with `broadcast`'s answers.
@@ -101,7 +109,10 @@ def broadcast_arrays(*shapes: ShapeLike | str) -> Outcome[Shape]:
     return broadcast(*shapes)
 
 
-def broadcast_to(shape: ShapeLike | str, target: ShapeLike | str | int) -> Outcome[Shape]:
+@uses_facts
+def broadcast_to(
+    shape: ShapeLike | str, target: ShapeLike | str | int, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.broadcast_to`: the target, when the array stretches to it.
 
     Unlike `broadcast`, only the array's sizes stretch. Aligned at the last
@@ -111,6 +122,7 @@ def broadcast_to(shape: ShapeLike | str, target: ShapeLike | str | int) -> Outco
     Args:
         shape: The shape of the array.
         target: The shape asked for. An integer is a shape of one axis.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The target shape. NumPy raises `ValueError` where this answers
@@ -152,7 +164,10 @@ def broadcast_to(shape: ShapeLike | str, target: ShapeLike | str | int) -> Outco
     return assemble(parts)
 
 
-def where(condition: ShapeLike | str, x: ShapeLike | str, y: ShapeLike | str) -> Outcome[Shape]:
+@uses_facts
+def where(
+    condition: ShapeLike | str, x: ShapeLike | str, y: ShapeLike | str, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.where(condition, x, y)`: the three operands broadcast.
 
     The element type is `result_type(x, y)`. With one operand, `np.where`
@@ -162,6 +177,7 @@ def where(condition: ShapeLike | str, x: ShapeLike | str, y: ShapeLike | str) ->
         condition: The shape of the condition.
         x: The shape of the values taken where it holds.
         y: The shape of the values taken where it does not.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The broadcast shape, with `broadcast`'s answers.
@@ -169,7 +185,10 @@ def where(condition: ShapeLike | str, x: ShapeLike | str, y: ShapeLike | str) ->
     return broadcast(condition, x, y)
 
 
-def clip(a: ShapeLike | str, a_min: ShapeLike | str | None, a_max: ShapeLike | str | None) -> Outcome[Shape]:
+@uses_facts
+def clip(
+    a: ShapeLike | str, a_min: ShapeLike | str | None, a_max: ShapeLike | str | None, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.clip`: the array and the bounds given broadcast.
 
     A bound of None is left out. The element type is `result_type` of the
@@ -179,6 +198,7 @@ def clip(a: ShapeLike | str, a_min: ShapeLike | str | None, a_max: ShapeLike | s
         a: The shape of the array.
         a_min: The shape of the lower bound, or None.
         a_max: The shape of the upper bound, or None.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The broadcast shape, with `broadcast`'s answers.
@@ -187,7 +207,7 @@ def clip(a: ShapeLike | str, a_min: ShapeLike | str | None, a_max: ShapeLike | s
     return broadcast(*operands)
 
 
-def matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
+def matmul(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of a matrix product: `a @ b`, `numpy.matmul`.
 
     A one-dimensional operand is a row on the left and a column on the
@@ -198,6 +218,7 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     Args:
         a: The shape of the left operand.
         b: The shape of the right operand.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the product. NumPy raises `ValueError` where this
@@ -206,7 +227,7 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     fast = _fast.matmul(a, b)
     if fast is not None:
         return fast
-    return general_matmul(a, b)
+    return _given(facts, general_matmul, a, b)
 
 
 def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:

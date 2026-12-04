@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from importlib.metadata import version as _installed_version
 
-from . import dims, dtypes, forms
+from . import dims, dtypes, facts, forms
 from .axes import (
     arg_reduce,
     cumulative,
@@ -64,6 +64,7 @@ from .dtypes import (
     ufunc_dtypes,
 )
 from .elementwise import broadcast, broadcast_arrays, broadcast_pair, broadcast_to, clip, match_pair, matmul, where
+from .facts import Facts
 from .forms import DivForm, Form, LinForm, MonoForm
 from .functions import diff, like, pad, repeat, searchsorted, tile
 from .indexing import IntArray, Mask, argwhere, flatnonzero, index, nonzero, slice_length
@@ -96,6 +97,7 @@ __all__ = [
     "MonoForm",
     "Outcome",
     "Doubt",
+    "Facts",
     "Refusal",
     "Refused",
     "RuleError",
@@ -115,6 +117,7 @@ __all__ = [
     "dims",
     "dot",
     "dtypes",
+    "facts",
     "expand_dims",
     "fmt",
     "fmt_shape",

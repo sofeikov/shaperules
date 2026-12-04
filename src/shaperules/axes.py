@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from ._assemble import assemble
 from .dims import Dim, Shape, ShapeLike, as_shape, at_least, can_be, fmt, fmt_shape, prod
+from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refused, Unknown, refused
 
 Axis = int | Sequence[int] | None
@@ -59,6 +60,7 @@ def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
     return tuple(out)
 
 
+@uses_facts
 def reduce(
     shape: ShapeLike | str,
     axis: Axis = None,
@@ -66,6 +68,7 @@ def reduce(
     *,
     needs_elements: bool = False,
     scalar_axis: bool = True,
+    facts: Facts | None = None,
 ) -> Outcome[Shape]:
     """The shape of a reduction: `sum`, `prod`, `any`, `max`, `mean`, and the like.
 
@@ -81,6 +84,7 @@ def reduce(
             `sum`, `prod`, `max`, `min`, `any`, `all`, `ptp` and
             `count_nonzero` do. Pass False for `mean`, `std`, `var`,
             `median` and `average`, which raise `AxisError` there.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the result.
@@ -102,13 +106,17 @@ def reduce(
     return _needing_elements(operand, axes, out)
 
 
-def arg_reduce(shape: ShapeLike | str, axis: int | None = None, keepdims: bool = False) -> Outcome[Shape]:
+@uses_facts
+def arg_reduce(
+    shape: ShapeLike | str, axis: int | None = None, keepdims: bool = False, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `argmax` or `argmin`.
 
     Args:
         shape: The shape of the operand.
         axis: The one axis searched, or None to search the flattened array.
         keepdims: Keep the searched axes with size 1.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the result. NumPy raises `ValueError` for an empty
@@ -160,7 +168,10 @@ def reduce_shape_names() -> tuple[str, ...]:
     return tuple(sorted(_REDUCTIONS))
 
 
-def reduce_shape(name: str, shape: ShapeLike | str, axis: Axis = None, keepdims: bool = False) -> Outcome[Shape]:
+@uses_facts
+def reduce_shape(
+    name: str, shape: ShapeLike | str, axis: Axis = None, keepdims: bool = False, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of a reduction, by the name NumPy gives it.
 
     The reductions agree on the shape of a valid call and differ in what
@@ -182,6 +193,7 @@ def reduce_shape(name: str, shape: ShapeLike | str, axis: Axis = None, keepdims:
         shape: The shape of the operand.
         axis: The axis or axes reduced, or None for all of them.
         keepdims: Keep each reduced axis with size 1.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape of the result. `Unknown` when the name is not covered.
@@ -286,13 +298,15 @@ def _needing_elements(operand: Shape, axes: tuple[int, ...], out: Shape) -> Outc
     return Unknown(f"the reduction needs an element: {listing} must not be 0", Known(out))
 
 
-def cumulative(shape: ShapeLike | str, axis: int | None = None) -> Outcome[Shape]:
+@uses_facts
+def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of a running total: `cumsum`, `cumprod`.
 
     Args:
         shape: The shape of the operand.
         axis: The axis accumulated along, or None to accumulate over the
             flattened array.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The operand's shape with an axis, else one axis holding every element.
@@ -311,12 +325,16 @@ def cumulative(shape: ShapeLike | str, axis: int | None = None) -> Outcome[Shape
     return Known(operand)
 
 
-def transpose(shape: ShapeLike | str, axes: Sequence[int] | None = None) -> Outcome[Shape]:
+@uses_facts
+def transpose(
+    shape: ShapeLike | str, axes: Sequence[int] | None = None, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of a transpose: `a.T`, `numpy.transpose`.
 
     Args:
         shape: The shape of the operand.
         axes: The new order of the axes, or None to reverse them.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The reordered shape. NumPy raises `ValueError` for a wrong count
@@ -337,13 +355,15 @@ def transpose(shape: ShapeLike | str, axes: Sequence[int] | None = None) -> Outc
     return Known(tuple(operand[i] for i in fixed))
 
 
-def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int) -> Outcome[Shape]:
+@uses_facts
+def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape after two axes change places: `numpy.swapaxes`.
 
     Args:
         shape: The shape of the operand.
         axis1: One axis.
         axis2: The other.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape with the two sizes exchanged.
@@ -359,10 +379,12 @@ def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int) -> Outcome[Shape]:
     return Known(tuple(operand))
 
 
+@uses_facts
 def moveaxis(
     shape: ShapeLike | str,
     source: int | Sequence[int],
     destination: int | Sequence[int],
+    *, facts: Facts | None = None,
 ) -> Outcome[Shape]:
     """The shape after axes move to new places: `numpy.moveaxis`.
 
@@ -370,6 +392,7 @@ def moveaxis(
         shape: The shape of the operand.
         source: The axis or axes to move.
         destination: Where each goes, in the result.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The shape with those axes moved and the others kept in order.
@@ -389,13 +412,15 @@ def moveaxis(
     return Known(tuple(operand[i] for i in order))
 
 
-def squeeze(shape: ShapeLike | str, axis: Axis = None) -> Outcome[Shape]:
+@uses_facts
+def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape with axes of size 1 removed: `numpy.squeeze`.
 
     Args:
         shape: The shape of the operand.
         axis: The axes to remove, each of which must have size 1, or None
             to remove every axis of size 1.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The squeezed shape. With `axis=None` a size that may or may not be
@@ -429,12 +454,14 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None) -> Outcome[Shape]:
     return assemble(parts)
 
 
-def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int]) -> Outcome[Shape]:
+@uses_facts
+def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape with new axes of size 1: `numpy.expand_dims`.
 
     Args:
         shape: The shape of the operand.
         axis: Where the new axes go, counted in the result.
+        facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The expanded shape.

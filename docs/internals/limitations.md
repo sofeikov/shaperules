@@ -121,18 +121,28 @@ compare equal. A rule that meets the two answers `Unknown`.
 
 Proofs hold for every assignment, and 0 is a legal size. Several rules that
 "obviously" work are therefore `Unknown` for a plain name, with the obvious
-result as the likely reading:
+result as the likely reading. A [fact about the name](../guide/facts.md),
+passed as `facts=`, turns each into a proof:
 
-| Call | Why it is not a proof |
-|---|---|
-| `a[0]`, `a[-1]` on an axis of size `n` | Out of bounds when `n` is 0. |
-| `a[1:]`, `a[:-1]`, `a[:5]` on an axis of size `n` | The length is not `n-1`, `n-1` or `5` when the axis is too short. |
-| `np.max`, `np.argmax` over an axis of size `n` | NumPy raises when `n` is 0. |
-| `a.reshape(batch, -1)` | NumPy raises when `batch` is 0. |
-| `np.squeeze(a)` with a size `n` | The axis disappears when `n` is 1. |
+| Call | Why it is not a proof | The fact that makes it one |
+|---|---|---|
+| `a[0]`, `a[-1]` on an axis of size `n` | Out of bounds when `n` is 0. | `at_least("n", 1)` |
+| `a[1:]`, `a[:-1]` on an axis of size `n` | The length is not `n-1` when `n` is 0. | `at_least("n", 1)` |
+| `a[:5]` on an axis of size `n` | The length is `5` or `n`, whichever is smaller. | `at_least("n", 5)` or `at_most("n", 5)` |
+| `np.max`, `np.argmax` over an axis of size `n` | NumPy raises when `n` is 0. | `at_least("n", 1)` |
+| `a.reshape(batch, -1)` | NumPy raises when `batch` is 0. | `at_least("batch", 1)` |
+| `np.squeeze(a)` with a size `n` | The axis disappears when `n` is 1. | `at_least("n", 2)` |
 
-Where the code guarantees a non-empty axis, writing its size as `n + 1`
-turns the indexing and the reduction into proofs:
+```python
+>>> f = sr.Facts().at_least("batch", 1)
+>>> sr.fmt_shape(sr.reshape(("batch", 3, 4), ("batch", -1), facts=f).unwrap())
+'(batch, 12)'
+
+```
+
+A fact says nothing about a value that is not one name, such as "`n` is not
+1". Where the code guarantees a non-empty axis, writing its size as `n + 1`
+also turns the indexing and the reduction into proofs, with no facts:
 
 ```python
 >>> sr.index(("n + 1", 4), 0)
@@ -145,8 +155,7 @@ Known(value=(4,))
 ```
 
 It does not help `reshape` with `-1`, where the sum runs into the limit of the
-formula algebra described above. There is no way yet to state "`n` is at
-least 1" about a name once and have every rule use it.
+formula algebra described above. A fact does.
 
 ### Slices
 
@@ -241,7 +250,6 @@ candidates to move here. The items on this page that are candidates for
 later versions:
 
 - sums of products in the formula algebra;
-- a way to state that a name is at least 1;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
 - shapes of unknown rank.
 

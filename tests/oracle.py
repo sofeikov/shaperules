@@ -137,6 +137,7 @@ def check(
     inputs: Sequence[Sequence[str | int]],
     numpy_call: Callable[[list[tuple[int, ...]]], Any],
     likely: bool = True,
+    facts: sr.Facts | None = None,
 ) -> None:
     """Hold a rule's answer against NumPy for every assignment of the names.
 
@@ -147,11 +148,15 @@ def check(
         likely: Also hold the likely reading of an `Unknown` against NumPy
             at large sizes. Off for slices, whose likely reading assumes
             an axis longer than the slice's bounds, whatever they are.
+        facts: The facts the rule was given. Only the assignments that
+            satisfy them are checked.
     """
     concrete = all(isinstance(sr.dim(d), int) for shape in inputs for d in shape)
     if concrete:
         assert not isinstance(answer, Unknown), f"no answer for known sizes: {answer}"
     for sizes in assignments(*inputs):
+        if facts is not None and not facts.holds(sizes):
+            continue
         actual = [at(shape, sizes) for shape in inputs]
         if any(shape is None for shape in actual):
             continue
@@ -162,6 +167,8 @@ def check(
             assert matches(answer.value, sizes, real), where
         elif isinstance(answer, Refused):
             assert isinstance(real, EXCEPTIONS[answer.refusal.raises]), where
+    if facts is not None and not facts.holds(LARGE):
+        return
     if likely and isinstance(answer, Unknown) and answer.likely is not None and not _mentions_hidden(inputs):
         _check_likely(answer, inputs, numpy_call)
 

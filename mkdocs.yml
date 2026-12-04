@@ -100,6 +100,7 @@ nav:
   - Guide:
       - Sizes: guide/sizes.md
       - The three answers: guide/answers.md
+      - Facts about names: guide/facts.md
       - Shape rules: guide/shape-rules.md
       - Element types: guide/dtypes.md
       - Writing a client: guide/clients.md

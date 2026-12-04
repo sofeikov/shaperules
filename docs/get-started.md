@@ -115,7 +115,14 @@ Known(value=(4,))
 ```
 
 `likely` is not a proof. It is there for a caller, such as a type checker,
-that would rather carry on with `(4,)` than stop.
+that would rather carry on with `(4,)` than stop. A caller that knows `n` is
+never 0 can say so, and get a proof:
+
+```python
+>>> sr.index(("n", 4), 0, facts=sr.Facts().at_least("n", 1))
+Known(value=(4,))
+
+```
 
 ## Get the value or an exception
 

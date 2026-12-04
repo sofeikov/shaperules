@@ -30,6 +30,15 @@ Described in [Sizes](../guide/sizes.md).
 
 ::: shaperules.dims
 
+## Facts
+
+Module `shaperules.facts`. The module itself is exported, so it is `sr.facts`.
+At the top level: `Facts`.
+
+Described in [Facts about names](../guide/facts.md).
+
+::: shaperules.facts
+
 ## Broadcasting and the matrix product
 
 Module `shaperules.elementwise`. At the top level: `broadcast`,

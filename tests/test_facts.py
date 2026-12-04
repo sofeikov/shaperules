@@ -1,0 +1,229 @@
+"""Facts about names: what they let the rules prove, held against NumPy.
+
+The property tests draw facts with the shapes. A rule given the facts is
+checked for every assignment of small sizes that satisfies them, and a
+`Known` or `Refused` it gives without facts stays the same with them.
+"""
+from __future__ import annotations
+
+import itertools
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import pytest
+from hypothesis import assume, given
+from hypothesis import strategies as st
+
+import shaperules as sr
+from shaperules import Known, Refused, Unknown
+from shaperules.dims import sub
+
+from .oracle import NAMES, SIZES, check, empty, formulas, seen, shapes
+from .test_shape_rules import RUNS, axis_arguments, keys, reshape_targets
+
+
+@st.composite
+def facts(draw: st.DrawFn) -> sr.Facts:
+    """Facts about the names the shapes use: bounds, and `name <= other`."""
+    out = sr.Facts()
+    for name in NAMES:
+        kind = draw(st.sampled_from(["none", "none", "low", "low", "high", "both", "within"]))
+        try:
+            if kind in ("low", "both"):
+                out = out.at_least(name, draw(st.sampled_from([1, 1, 2, 3])))
+            if kind in ("high", "both"):
+                out = out.at_most(name, draw(st.integers(0, 3)))
+            if kind == "within":
+                other = draw(st.sampled_from([n for n in NAMES if n != name]))
+                shift = draw(st.sampled_from(["", "", "-1", "+1", "*2"]))
+                out = out.at_most(name, f"{other}{shift}")
+        except ValueError:
+            assume(False)
+    return out
+
+
+def same_proof(plain: sr.Outcome[Any], answer: sr.Outcome[Any], f: sr.Facts) -> None:
+    """Facts add knowledge, so a proof without them stands with them.
+
+    The shape proven may be written otherwise: with `m <= 0`, `m` is 0.
+    """
+    if isinstance(plain, Known):
+        assert isinstance(answer, Known), (plain, answer)
+        assert len(answer.value) == len(plain.value), (plain, answer)
+        for a, b in zip(answer.value, plain.value, strict=True):
+            assert a is b or sr.dims.equal(a, b, f), (plain, answer)
+    elif isinstance(plain, Refused):
+        assert isinstance(answer, Refused) and answer.refusal.raises == plain.refusal.raises, (plain, answer)
+
+
+def held(
+    rule: Callable[..., sr.Outcome[Any]],
+    f: sr.Facts,
+    inputs: list[tuple[str, ...]],
+    numpy_call: Callable[[list[tuple[int, ...]]], Any],
+    likely: bool = True,
+) -> sr.Outcome[Any]:
+    """Ask the rule with and without the facts, and hold both answers to their claims."""
+    answer = rule(facts=f)
+    same_proof(rule(), answer, f)
+    check(answer, inputs, numpy_call, likely=likely, facts=f)
+    return answer
+
+
+@RUNS
+@given(st.lists(shapes(max_rank=3), min_size=1, max_size=3), facts())
+def test_broadcast(operands: list[tuple[str, ...]], f: sr.Facts) -> None:
+    held(lambda **kw: sr.broadcast(*[seen(s) for s in operands], **kw), f, operands,
+         lambda real: np.broadcast_shapes(*real))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), facts())
+def test_matmul(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
+    held(lambda **kw: sr.matmul(seen(a), seen(b), **kw), f, [a, b],
+         lambda real: np.matmul(empty(real[0]), empty(real[1])))
+
+
+@RUNS
+@given(shapes(), axis_arguments, st.booleans(), facts())
+def test_reduce_that_needs_elements(shape: tuple[str, ...], axis: Any, keepdims: bool, f: sr.Facts) -> None:
+    held(lambda **kw: sr.reduce(seen(shape), axis, keepdims, needs_elements=True, **kw), f, [shape],
+         lambda real: np.max(empty(real[0]), axis=axis, keepdims=keepdims))
+
+
+@RUNS
+@given(shapes(max_rank=3), st.one_of(st.none(), st.integers(-3, 3)), facts())
+def test_squeeze(shape: tuple[str, ...], axis: int | None, f: sr.Facts) -> None:
+    held(lambda **kw: sr.squeeze(seen(shape), axis, **kw), f, [shape],
+         lambda real: np.squeeze(empty(real[0]), axis=axis))
+
+
+@RUNS
+@given(shapes(), keys, facts())
+def test_index(shape: tuple[str, ...], key: Any, f: sr.Facts) -> None:
+    held(lambda **kw: sr.index(seen(shape), key, **kw), f, [shape], lambda real: empty(real[0])[key], likely=False)
+
+
+@RUNS
+@given(shapes(max_rank=3), reshape_targets(), facts())
+def test_reshape(shape: tuple[str, ...], target: tuple[str | int, ...], f: sr.Facts) -> None:
+    asked = [-1 if d == -1 else seen([d])[0] for d in target]
+    named = [d for d in target if d != -1]
+
+    def numpy_call(real: list[tuple[int, ...]]) -> object:
+        rest = iter(real[1])
+        return np.reshape(empty(real[0]), tuple(-1 if d == -1 else next(rest) for d in target))
+
+    held(lambda **kw: sr.reshape(seen(shape), asked, **kw), f, [shape, tuple(named)], numpy_call)
+
+
+@RUNS
+@given(st.lists(shapes(max_rank=3), min_size=1, max_size=3), st.integers(-3, 3), facts())
+def test_concatenate(operands: list[tuple[str, ...]], axis: int, f: sr.Facts) -> None:
+    held(lambda **kw: sr.concatenate([seen(s) for s in operands], axis, **kw), f, operands,
+         lambda real: np.concatenate([empty(s) for s in real], axis=axis))
+
+
+@RUNS
+@given(shapes(min_rank=1, max_rank=3), st.integers(0, 3), st.integers(-1, 0), facts())
+def test_diff(shape: tuple[str, ...], n: int, axis: int, f: sr.Facts) -> None:
+    held(lambda **kw: sr.diff(seen(shape), n, axis, **kw), f, [shape],
+         lambda real: np.diff(empty(real[0]), n=n, axis=axis), likely=False)
+
+
+@RUNS
+@given(formulas(), facts())
+def test_bounds_hold_for_every_assignment(text: str, f: sr.Facts) -> None:
+    size = seen([text])[0]
+    assume(not isinstance(size, sr.AnyDim))
+    low, high = sr.dims.bounds(size, f)
+    names = sorted(set(sr.dims.names(size)) | set(NAMES))
+    for values in itertools.product(SIZES, repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        if not f.holds(sizes):
+            continue
+        value = size if isinstance(size, int) else sr.forms.evaluate(size, sizes)
+        assert low is None or value >= low, (size, f, sizes, low)
+        assert high is None or value <= high, (size, f, sizes, high)
+
+
+def test_a_lower_bound_proves_what_names_can_be_zero_did_not() -> None:
+    f = sr.Facts().at_least("n", 1)
+    assert isinstance(sr.index(("n", 4), 0), Unknown)
+    assert sr.index(("n", 4), 0, facts=f) == Known((4,))
+    assert sr.index(("n", 4), -1, facts=f) == Known((4,))
+    assert sr.fmt_shape(sr.index(("n", 4), slice(1, None), facts=f).unwrap()) == "(n-1, 4)"
+    assert sr.reduce_shape("max", ("n", 3), 0, False, facts=f) == Known((3,))
+    assert sr.arg_reduce(("n",), facts=f) == Known(())
+    assert sr.reshape(("n", 4), ("n", -1), facts=f) == Known((sr.sym("n"), 4))
+
+
+def test_an_upper_bound() -> None:
+    k = sr.fresh("k")
+    assert isinstance(sr.index((k,), slice(0, 5)), Unknown)
+    assert sr.index((k,), slice(0, 5), facts=sr.Facts().at_most(k, 5)) == Known((k,))
+    assert sr.squeeze(("n", 3), facts=sr.Facts().at_least("n", 2)) == Known((sr.sym("n"), 3))
+    assert isinstance(sr.broadcast(("n",), (3,), facts=sr.Facts().at_least("n", 4)), Refused)
+
+
+def test_a_name_at_most_another() -> None:
+    n = sr.sym("n")
+    mask = sr.Mask((n,))
+    f = sr.Facts().at_most(mask.length, n)
+    rest = sr.index((n,), ~mask).unwrap()[0]
+    assert sr.dims.bounds(rest) == (None, None)
+    assert sr.dims.bounds(rest, f) == (0, None)
+    g = f.at_least(n, 5).at_most(mask.length, 3)
+    assert sr.index((sub(n, mask.length), 4), 1, facts=g) == Known((4,))
+    assert sr.Facts().at_least("k", 3).at_most("k", "n").low("n") == 3
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: sr.Facts().at_least("n", 3).at_most("n", 1),
+        lambda: sr.Facts().at_most("n", -1),
+        lambda: sr.Facts().at_least("k", 3).at_most("k", "n").at_most("n", 2),
+        lambda: sr.Facts().at_most("k", "n - 1").at_most("n", "k"),
+    ],
+)
+def test_facts_that_contradict_each_other(build: Callable[[], sr.Facts]) -> None:
+    with pytest.raises(ValueError, match="contradict"):
+        build()
+
+
+def test_what_a_fact_can_be_about() -> None:
+    k = sr.fresh("k")
+    assert sr.Facts().at_least(k, 2).low(k) == 2
+    assert sr.Facts().at_least("pkg.N", 2).low("pkg.N") == 2
+    with pytest.raises(ValueError, match="one name"):
+        sr.Facts().at_least("n + 1", 1)
+    with pytest.raises(ValueError, match="by itself"):
+        sr.Facts().at_most("n", "2*n")
+    with pytest.raises(ValueError, match="ANY"):
+        sr.Facts().at_most("n", sr.ANY)
+    with pytest.raises(TypeError):
+        sr.Facts().at_least("n", 1.5)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="Facts object"):
+        sr.reduce(("n",), facts="n >= 1")  # type: ignore[arg-type]
+
+
+def test_facts_are_values() -> None:
+    f = sr.Facts().at_least("n", 1).at_most("k", "n")
+    assert f == sr.Facts().at_most("k", "n").at_least("n", 1)
+    assert hash(f) == hash(sr.Facts().at_most("k", "n").at_least("n", 1))
+    assert f != sr.Facts()
+    assert repr(f) == "Facts(n >= 1, k <= n)"
+    assert sr.Facts().at_least("n", 1) is not sr.Facts().at_least("n", 1).at_least("n", 1)
+    with pytest.raises(AttributeError):
+        f.extra = 1  # type: ignore[attr-defined]
+    assert f.holds({"n": 2, "k": 2}) and not f.holds({"n": 2, "k": 3}) and not f.holds({"n": 0})
+
+
+def test_no_facts_are_left_behind() -> None:
+    f = sr.Facts().at_least("n", 1)
+    assert sr.index(("n",), 0, facts=f) == Known(())
+    assert isinstance(sr.index(("n",), 0), Unknown)
+    assert not sr.dims.at_least(sr.sym("n"), 1)
+    assert sr.dims.at_least(sr.sym("n"), 1, f)
