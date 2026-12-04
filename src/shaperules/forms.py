@@ -1,20 +1,25 @@
-"""Canonical forms for symbolic sizes, and the arithmetic that keeps them canonical.
+"""Canonical forms for symbolic sizes: polynomials over atoms, and their arithmetic.
 
-A size that is not a plain integer is written as one of three forms:
+A size that is not a plain integer is a `PolyForm`: a polynomial with
+integer coefficients over atoms. An atom is a name (`n`) or a floored
+division of a polynomial by an integer above 1 (a `Floor`, written
+`(n+1)//2`). So `2*n + m - 1`, `h*w + 2*h + 2*w + 4`, `(n+1)//2 + 3` and
+`m*(n//2)` are all one kind of value.
 
-- `LinForm`: a sum of names with integer coefficients plus a constant, `2*n + m - 1`.
-- `DivForm`: a floored division of a linear form by a positive integer, `(n + 1) // 2 + 3`.
-- `MonoForm`: a product of two or more names with an integer coefficient, `2*h*w`.
+Every function here returns a form in its one spelling: like terms
+collected, terms sorted, no zero coefficient, divisions reduced. For `+`,
+`-` and `*` over names that spelling is complete. Two polynomials take the
+same value for every assignment of their names exactly when they are the
+same polynomial, so equal sizes compare equal with `==`: `(n + k)*m` and
+`m*n + k*m` are one form. A floored division is an atom, and the algebra
+sees into it only as far as `floor_div` reduces it. `n//2 + (n+1)//2` is
+`n` for every `n` and is not spelled `n`. That costs proofs, never
+correctness.
 
-A linear form and a product have exactly one spelling, however they were
-built, so two of them are the same size for every assignment of their names
-exactly when they compare equal. For a division that holds one way only:
-equal forms are equal sizes, but a `DivForm` built by hand can spell one
-size two ways, `(2*n)//4` and `n//2`. The arithmetic of `shaperules.dims`
-reduces every division it builds (a shared factor cancels, a whole multiple
-of the divisor leaves the constant). Some sizes cannot be written at all
-(`n*m + n`): a function that cannot give a form answers `None`, and never
-an approximation.
+Every atom is a non-negative integer for every assignment of non-negative
+names, and 0 when every name is 0. A name is a size, and a division's
+dividend is kept with positive coefficients and a constant below the
+divisor. The bounds below rest on that.
 
 This module is the low-level layer. It has no notion of an unknown size and
 does no coercion; `shaperules.dims` builds the friendlier `Dim` on top of it.
@@ -22,59 +27,115 @@ does no coercion; `shaperules.dims` builds the friendlier `Dim` on top of it.
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from functools import lru_cache
 from math import gcd
-from typing import NamedTuple
+from typing import NamedTuple, TypeAlias
+
+MAX_TERMS = 64
+"""The most terms a size keeps. `shaperules.dims` reads a larger one as `ANY`."""
 
 
-class LinForm(NamedTuple):
-    """A linear size: `sum(coeff * name) + const`.
+class Floor(NamedTuple):
+    """An atom: a polynomial divided by an integer above 1, rounded down.
 
-    Attributes:
-        coeffs: `(name, coefficient)` pairs, sorted by name, no zero coefficient.
-        const: The constant term.
-    """
-
-    coeffs: tuple[tuple[str, int], ...]
-    const: int
-
-
-class DivForm(NamedTuple):
-    """A floored division of a linear size: `inner // div + plus`.
+    Build one with `floor_div`, which keeps it in one spelling: the
+    dividend's coefficients are between 1 and `div - 1`, its constant is
+    between 0 and `div - 1`, no factor is shared by all its coefficients
+    and `div`, and it is not itself one floored division.
 
     Attributes:
         inner: The dividend.
-        div: The divisor, a positive integer.
-        plus: A constant added after the division.
+        div: The divisor, an integer above 1.
     """
 
-    inner: LinForm
+    inner: PolyForm
     div: int
-    plus: int
 
 
-class MonoForm(NamedTuple):
-    """A product of names: `coeff * prod(vars)`.
+Atom: TypeAlias = str | Floor
+"""A name, or a floored division."""
 
-    Only single products are written this way, never a sum of products. A
-    product of fewer than two names is a `LinForm`, so each size keeps one
-    spelling. Zero is `MonoForm(0, ())`.
+Monomial: TypeAlias = tuple[Atom, ...]
+"""A product of atoms, sorted, a repeated atom once per power. `()` is 1."""
+
+
+class PolyForm(NamedTuple):
+    """A size as a polynomial over atoms: `sum(coeff * prod(monomial))`.
 
     Attributes:
-        coeff: The integer coefficient.
-        vars: The names, sorted, a repeated name once per power.
+        terms: `(monomial, coefficient)` pairs, no coefficient 0. Sorted
+            as they print: highest degree first, then by their atoms
+            (names before divisions), the constant last.
     """
 
-    coeff: int
-    vars: tuple[str, ...]
+    terms: tuple[tuple[Monomial, int], ...]
 
 
-Form = LinForm | DivForm | MonoForm
-"""Any of the three canonical forms."""
+Form: TypeAlias = PolyForm
+"""The canonical form of a size that is not an integer."""
+
+ZERO = PolyForm(())
 
 
-def lin_add(a: LinForm, b: LinForm) -> LinForm:
-    """Add two linear forms.
+def _atom_key(atom: Atom) -> tuple[object, ...]:
+    if isinstance(atom, str):
+        return (0, atom)
+    return (1, _poly_key(atom.inner), atom.div)
+
+
+def _poly_key(form: PolyForm) -> tuple[object, ...]:
+    return tuple((_mono_key(m), c) for m, c in form.terms)
+
+
+@lru_cache(maxsize=4096)
+def _mono_key(mono: Monomial) -> tuple[object, ...]:
+    if all(isinstance(a, str) for a in mono):
+        return (-len(mono), tuple((0, a) for a in mono))
+    return (-len(mono), tuple(_atom_key(a) for a in mono))
+
+
+def _sorted_atoms(atoms: Iterable[Atom]) -> Monomial:
+    items = tuple(atoms)
+    if all(isinstance(a, str) for a in items):
+        return tuple(sorted(items))
+    return tuple(sorted(items, key=_atom_key))
+
+
+def _build(terms: Mapping[Monomial, int]) -> PolyForm:
+    """The canonical form of a mapping from monomials to coefficients."""
+    items = [(m, c) for m, c in terms.items() if c != 0]
+    if len(items) > 1:
+        items.sort(key=lambda term: _mono_key(term[0]))
+    return PolyForm(tuple(items))
+
+
+def const(value: int) -> PolyForm:
+    """The form of an integer.
+
+    Args:
+        value: The integer.
+
+    Returns:
+        A form with one constant term, or no term for 0.
+    """
+    return PolyForm((((), value),)) if value else ZERO
+
+
+def atom(value: Atom) -> PolyForm:
+    """The form of one atom: a name, or a `Floor`.
+
+    Args:
+        value: The atom.
+
+    Returns:
+        The form `value`.
+    """
+    return PolyForm((((value,), 1),))
+
+
+def add(a: PolyForm, b: PolyForm) -> PolyForm:
+    """The sum of two forms.
 
     Args:
         a: The first form.
@@ -83,140 +144,239 @@ def lin_add(a: LinForm, b: LinForm) -> LinForm:
     Returns:
         The canonical sum.
     """
-    merged: dict[str, int] = {}
-    for name, coeff in a.coeffs + b.coeffs:
-        merged[name] = merged.get(name, 0) + coeff
-    return LinForm(
-        tuple(sorted((n, c) for n, c in merged.items() if c != 0)),
-        a.const + b.const,
-    )
+    if not b.terms:
+        return a
+    if not a.terms:
+        return b
+    out = dict(a.terms)
+    for m, c in b.terms:
+        out[m] = out.get(m, 0) + c
+    return _build(out)
 
 
-def lin_scale(form: LinForm, c: int) -> LinForm:
-    """Multiply a linear form by an integer.
+def scale(form: PolyForm, factor: int) -> PolyForm:
+    """A form times an integer.
 
     Args:
         form: The form.
-        c: The factor.
+        factor: The integer.
 
     Returns:
         The canonical product.
     """
-    if c == 0:
-        return LinForm((), 0)
-    return LinForm(tuple((n, k * c) for n, k in form.coeffs), form.const * c)
+    if factor == 0:
+        return ZERO
+    return PolyForm(tuple((m, c * factor) for m, c in form.terms))
 
 
-def mono_normalize(coeff: int, vars: tuple[str, ...]) -> MonoForm:
-    """Build a canonical product: names sorted, zero collapsed.
-
-    Args:
-        coeff: The integer coefficient.
-        vars: The names, in any order.
-
-    Returns:
-        The canonical `MonoForm`.
-    """
-    if coeff == 0:
-        return MonoForm(0, ())
-    return MonoForm(coeff, tuple(sorted(vars)))
-
-
-def as_product(form: LinForm | MonoForm) -> tuple[int, tuple[str, ...]] | None:
-    """Read a form as a single product.
-
-    A constant, one name with a coefficient, and a `MonoForm` are products.
-    A sum (`n + m`, `n + 2`) is not.
+def neg(form: PolyForm) -> PolyForm:
+    """The negation of a form.
 
     Args:
-        form: The form to read.
+        form: The form.
 
     Returns:
-        `(coefficient, names)`, or None when the form is a sum.
+        `-form`.
     """
-    if isinstance(form, MonoForm):
-        return form.coeff, form.vars
-    if not form.coeffs:
-        return form.const, ()
-    if len(form.coeffs) == 1 and form.const == 0:
-        name, c = form.coeffs[0]
-        return c, (name,)
-    return None
+    return scale(form, -1)
 
 
-def from_product(coeff: int, vars: tuple[str, ...]) -> LinForm | MonoForm:
-    """Build the canonical form of a single product.
+def sub(a: PolyForm, b: PolyForm) -> PolyForm:
+    """The difference of two forms.
 
     Args:
-        coeff: The integer coefficient.
-        vars: The names, a repeated name once per power.
+        a: The form to subtract from.
+        b: The form to subtract.
 
     Returns:
-        A `LinForm` for fewer than two names, else a `MonoForm`.
+        The canonical difference.
     """
-    if coeff == 0:
-        return LinForm((), 0)
-    if len(vars) <= 1:
-        if not vars:
-            return LinForm((), coeff)
-        return LinForm(((vars[0], coeff),), 0)
-    return mono_normalize(coeff, vars)
+    return add(a, neg(b))
 
 
-def mul(a: LinForm | MonoForm, b: LinForm | MonoForm) -> LinForm | MonoForm | None:
-    """Multiply two products.
+def mul(a: PolyForm, b: PolyForm) -> PolyForm:
+    """The product of two forms, expanded.
 
     Args:
         a: The first form.
         b: The second form.
 
     Returns:
-        The canonical product, or None when either side is a sum.
+        The canonical product. It can have as many terms as the two
+        operands' counts multiplied.
     """
-    pa = as_product(a)
-    pb = as_product(b)
-    if pa is None or pb is None:
-        return None
-    ca, va = pa
-    cb, vb = pb
-    return from_product(ca * cb, tuple(sorted(va + vb)))
+    out: dict[Monomial, int] = {}
+    for ma, ca in a.terms:
+        for mb, cb in b.terms:
+            m = ma if not mb else mb if not ma else _sorted_atoms(ma + mb)
+            out[m] = out.get(m, 0) + ca * cb
+    return _build(out)
 
 
-def exact_div(numer: LinForm | MonoForm, denom: LinForm | MonoForm) -> LinForm | MonoForm | None:
-    """Divide one product by another when the quotient is exact.
+def constant(form: PolyForm) -> int:
+    """The constant term of a form.
 
-    Covers an integer divisor (`2*n / 2`) and cancelled names (`n*k / n`,
-    `b*c*h*w / b`).
+    Args:
+        form: The form.
+
+    Returns:
+        The term with no atom, 0 when there is none.
+    """
+    if form.terms and not form.terms[-1][0]:
+        return form.terms[-1][1]
+    return 0
+
+
+def as_constant(form: PolyForm) -> int | None:
+    """A form read as an integer.
+
+    Args:
+        form: The form.
+
+    Returns:
+        The integer, or None when the form has an atom.
+    """
+    if not form.terms:
+        return 0
+    if len(form.terms) == 1 and not form.terms[0][0]:
+        return form.terms[0][1]
+    return None
+
+
+def as_name(form: PolyForm) -> str | None:
+    """A form read as one name.
+
+    Args:
+        form: The form.
+
+    Returns:
+        The name when the form is exactly one name, else None.
+    """
+    if len(form.terms) == 1:
+        mono, c = form.terms[0]
+        if c == 1 and len(mono) == 1 and isinstance(mono[0], str):
+            return mono[0]
+    return None
+
+
+def floor_div(form: PolyForm, div: int) -> PolyForm:
+    """A form divided by a positive integer, rounded down.
+
+    The quotient keeps what divides exactly outside the division: for
+    integers `q` and `r`, `(div*q + r) // div` is `q + r // div`. A factor
+    shared by the divisor and every coefficient that is left cancels, and
+    a division of a division is one division:
+    `(n//2 + 1) // 3` is `(n + 2) // 6`.
+
+    Args:
+        form: The dividend.
+        div: The divisor.
+
+    Returns:
+        The canonical quotient: a form with no division where every
+        coefficient divides (`(4*n + 2) // 2` is `2*n + 1`), else one with
+        a `Floor` atom (`(n - 1) // 2` is `(n+1)//2 - 1`).
+
+    Raises:
+        ValueError: When the divisor is not positive.
+    """
+    if div <= 0:
+        raise ValueError(f"the divisor must be positive: {div}")
+    if div == 1:
+        return form
+    whole: dict[Monomial, int] = {}
+    rest: dict[Monomial, int] = {}
+    for m, c in form.terms:
+        q, r = divmod(c, div)
+        if q:
+            whole[m] = q
+        if r:
+            rest[m] = r
+    left = _build(whole)
+    rest_const = rest.pop((), 0)
+    if not rest:
+        # 0 <= rest_const < div, so its quotient is 0.
+        return left
+    shared = div
+    for c in rest.values():
+        shared = gcd(shared, c)
+    if shared > 1:
+        # (g*x + r) // (g*d) == (x + r // g) // d for an integer x.
+        rest = {m: c // shared for m, c in rest.items()}
+        rest_const //= shared
+        div //= shared
+    if len(rest) == 1:
+        ((mono, c),) = rest.items()
+        if c == 1 and len(mono) == 1 and isinstance(mono[0], Floor):
+            # (x // p + r) // d == (x + r*p) // (p*d).
+            inner = mono[0]
+            return add(left, floor_div(add(inner.inner, const(rest_const * inner.div)), inner.div * div))
+    if rest_const:
+        rest[()] = rest_const
+    return add(left, atom(Floor(_build(rest), div)))
+
+
+def _remove(mono: Monomial, part: Monomial) -> Monomial | None:
+    """`mono` without the atoms of `part`, or None when it lacks one."""
+    if not part:
+        return mono
+    rest = list(mono)
+    for a in part:
+        try:
+            rest.remove(a)
+        except ValueError:
+            return None
+    return tuple(rest)
+
+
+def exact_div(numer: PolyForm, denom: PolyForm) -> PolyForm | None:
+    """Divide one form by another when the quotient is a form.
+
+    Covers an integer divisor (`2*n / 2`), cancelled atoms (`b*c*h*w / b`),
+    and a polynomial divisor that divides exactly
+    (`(n*m + n + m + 1) / (n + 1)` is `m + 1`).
 
     Args:
         numer: The dividend.
         denom: The divisor.
 
     Returns:
-        The canonical quotient, or None when either side is a sum, the
-        divisor is zero, or the division leaves a remainder.
+        The canonical quotient `q`, with `q * denom == numer` as forms, or
+        None when the divisor is 0 or no such form was found.
     """
-    pn = as_product(numer)
-    pd = as_product(denom)
-    if pn is None or pd is None:
+    if not denom.terms:
         return None
-    cn, vn = pn
-    cd, vd = pd
-    if cd == 0:
-        return None
-    if cn % cd != 0:
-        return None
-    rest = list(vn)
-    for v in vd:
-        try:
-            rest.remove(v)
-        except ValueError:
+    if len(denom.terms) == 1:
+        ((dm, dc),) = denom.terms
+        out: dict[Monomial, int] = {}
+        for m, c in numer.terms:
+            rest = _remove(m, dm)
+            if c % dc or rest is None:
+                return None
+            out[rest] = c // dc
+        return _build(out)
+    # Division by the leading term. The order of terms is graded and
+    # multiplies through, so the leading term of a product is the product
+    # of the leading terms: a divisor that divides exactly leaves no
+    # remainder.
+    lead_mono, lead_coeff = denom.terms[0]
+    remainder = numer
+    quotient: dict[Monomial, int] = {}
+    for _ in range(4 * MAX_TERMS):
+        if not remainder.terms:
+            return _build(quotient)
+        mono, c = remainder.terms[0]
+        rest = _remove(mono, lead_mono)
+        if c % lead_coeff or rest is None:
             return None
-    return from_product(cn // cd, tuple(sorted(rest)))
+        q = c // lead_coeff
+        quotient[rest] = quotient.get(rest, 0) + q
+        remainder = sub(remainder, mul(PolyForm(((rest, q),)), denom))
+    return None
 
 
 def names(form: object) -> tuple[str, ...]:
-    """The names a form mentions, each once, sorted.
+    """The names a form mentions, inside divisions too, each once, sorted.
 
     Args:
         form: A canonical form. Anything else has no names.
@@ -224,78 +384,63 @@ def names(form: object) -> tuple[str, ...]:
     Returns:
         The names.
     """
-    if isinstance(form, LinForm):
-        return tuple(name for name, _ in form.coeffs)
-    if isinstance(form, DivForm):
-        return tuple(name for name, _ in form.inner.coeffs)
-    if isinstance(form, MonoForm):
-        return tuple(sorted(set(form.vars)))
-    return ()
+    if not isinstance(form, PolyForm):
+        return ()
+    found: set[str] = set()
+    _collect(form, found)
+    return tuple(sorted(found))
 
 
-def provably_ne(
-    fa: object,
-    fb: object,
-    nonzero: bool = False,
-    *,
-    is_wild: Callable[[str], bool] | None = None,
-) -> bool:
-    """Whether two forms differ for every assignment of their names.
+def _collect(form: PolyForm, found: set[str]) -> None:
+    for m, _ in form.terms:
+        for a in m:
+            if isinstance(a, str):
+                found.add(a)
+            else:
+                _collect(a.inner, found)
 
-    `n + 1` against `n` can never be equal, and neither can `n//2 + 1`
-    against `n//2`. Two different names, a division against a linear form,
-    and anything that mentions a wild name stay unproven: some sizes may
-    make them equal.
 
-    A difference in coefficients alone is another matter: `2*n` and `n` are
-    equal exactly when `n` is 0, and an empty axis is a legal size. Such a
-    pair counts only under `nonzero=True`, for a caller that has already
-    ruled a zero factor out.
+def _names_only(form: PolyForm) -> bool:
+    return all(isinstance(a, str) for m, _ in form.terms for a in m)
+
+
+def lower_bound(form: PolyForm) -> int | None:
+    """The least value a form takes over non-negative names, when it is proven.
+
+    Every atom is at least 0, and all are 0 when every name is. So a form
+    whose terms have no negative coefficient is least where every name is
+    0, at its constant.
 
     Args:
-        fa: The first form, or None.
-        fb: The second form, or None.
-        nonzero: Also count pairs that are equal only when a name is 0.
-        is_wild: Says whether a name can stand for several sizes at once
-            (an unknown minted once and met in a loop, say). Nothing is
-            proven from a form that mentions one. None means no name is wild.
+        form: A canonical form.
 
     Returns:
-        True when no assignment makes the two forms equal. False means
-        "not proven", never "equal".
+        The bound, which that assignment reaches, or None.
     """
-    if fa is None or fb is None:
-        return False
-    if fa == fb:
-        return False
-    if is_wild is not None and (any(is_wild(n) for n in names(fa)) or any(is_wild(n) for n in names(fb))):
-        return False
-    if isinstance(fa, LinForm) and isinstance(fb, LinForm):
-        if fa.coeffs == fb.coeffs and fa.const != fb.const:
-            return True
-        if (
-            nonzero
-            and len(fa.coeffs) == 1
-            and len(fb.coeffs) == 1
-            and fa.coeffs[0][0] == fb.coeffs[0][0]
-            and fa.const == fb.const
-            and fa.coeffs[0][1] != fb.coeffs[0][1]
-        ):
-            return True
-        return False
-    if isinstance(fa, MonoForm) and isinstance(fb, MonoForm):
-        return nonzero and fa.vars == fb.vars and fa.coeff != fb.coeff
-    if isinstance(fa, DivForm) and isinstance(fb, DivForm):
-        return fa.inner == fb.inner and fa.div == fb.div and fa.plus != fb.plus
-    return False
+    if all(c > 0 for m, c in form.terms if m):
+        return constant(form)
+    return None
 
 
-def never_size(form: object) -> bool:
+def upper_bound(form: PolyForm) -> int | None:
+    """The greatest value a form takes over non-negative names, when it is proven.
+
+    Args:
+        form: A canonical form.
+
+    Returns:
+        The bound, reached where every name is 0, or None.
+    """
+    if all(c < 0 for m, c in form.terms if m):
+        return constant(form)
+    return None
+
+
+def never_size(form: PolyForm) -> bool:
     """Whether a form is below 0 whatever its names are.
 
-    Names are sizes, so never negative: a linear form with no positive
-    coefficient is at most its constant. `-n - 1` and `-3` qualify; `-n`
-    (0 on an empty axis) and `n - 1` do not.
+    `-n - 1` and `-n*m - 3` qualify; `-n` (0 on an empty axis) and `n - 1`
+    do not.
 
     Args:
         form: A canonical form.
@@ -303,48 +448,11 @@ def never_size(form: object) -> bool:
     Returns:
         True when no array can have this size.
     """
-    if isinstance(form, LinForm):
-        return form.const < 0 and all(c < 0 for _, c in form.coeffs)
-    return False
+    high = upper_bound(form)
+    return high is not None and high < 0
 
 
-def lower_bound(form: Form) -> int | None:
-    """The least value a form takes over non-negative names, when it has one.
-
-    Args:
-        form: A canonical form.
-
-    Returns:
-        The bound, which some assignment reaches, or None when the form is
-        unbounded below.
-    """
-    if isinstance(form, LinForm):
-        return form.const if all(c > 0 for _, c in form.coeffs) else None
-    if isinstance(form, DivForm):
-        inner = lower_bound(form.inner)
-        return None if inner is None else inner // form.div + form.plus
-    return 0 if form.coeff >= 0 else None
-
-
-def upper_bound(form: Form) -> int | None:
-    """The greatest value a form takes over non-negative names, when it has one.
-
-    Args:
-        form: A canonical form.
-
-    Returns:
-        The bound, which some assignment reaches, or None when the form is
-        unbounded above.
-    """
-    if isinstance(form, LinForm):
-        return form.const if all(c < 0 for _, c in form.coeffs) else None
-    if isinstance(form, DivForm):
-        inner = upper_bound(form.inner)
-        return None if inner is None else inner // form.div + form.plus
-    return 0 if form.coeff <= 0 else None
-
-
-def can_equal(form: Form, value: int) -> bool:
+def can_equal(form: PolyForm, value: int) -> bool:
     """Whether some assignment of non-negative names may give a form a value.
 
     The answer errs on the side of True: False is a proof that no
@@ -355,7 +463,9 @@ def can_equal(form: Form, value: int) -> bool:
         value: The integer to reach.
 
     Returns:
-        False when the form provably never has this value.
+        False when the form provably never has this value: it is out of
+        the form's bounds, or the form less its constant is a multiple of
+        an integer that `value` less the constant is not.
     """
     low = lower_bound(form)
     if low is not None and value < low:
@@ -363,23 +473,70 @@ def can_equal(form: Form, value: int) -> bool:
     high = upper_bound(form)
     if high is not None and value > high:
         return False
-    if isinstance(form, LinForm):
-        if not form.coeffs:
-            return form.const == value
-        step = 0
-        for _, c in form.coeffs:
+    step = 0
+    for m, c in form.terms:
+        if m:
             step = gcd(step, c)
-        return (value - form.const) % step == 0
-    if isinstance(form, MonoForm):
-        if form.coeff == 0:
-            return value == 0
-        # A product of names takes every non-negative multiple of its
-        # coefficient only when one name can carry the whole value.
-        return value % form.coeff == 0 and value // form.coeff >= 0
-    return True
+    rest = value - constant(form)
+    return rest == 0 if step == 0 else rest % step == 0
 
 
-def evaluate(form: Form, sizes: Mapping[str, int]) -> int:
+def provably_ne(
+    fa: object,
+    fb: object,
+    nonzero: bool = False,
+    *,
+    is_wild: Callable[[str], bool] | None = None,
+) -> bool:
+    """Whether two sizes differ for every assignment of their names.
+
+    The test is on the difference: it is never 0 when its bounds exclude
+    0. `n + 1` against `n` differ by 1, `(h + 2)*(w + 2)` against `h*w` by
+    `2*h + 2*w + 4`, which is at least 4.
+
+    A difference in coefficients alone is another matter: `2*n` and `n` are
+    equal exactly when `n` is 0, and an empty axis is a legal size. Under
+    `nonzero=True`, for a caller that has already ruled a zero factor out,
+    every name is taken to be at least 1. Then a difference over names
+    whose terms all have one sign is never 0. A division can still be 0
+    there, so a difference with one is not counted.
+
+    Args:
+        fa: The first size: a form or an integer. Anything else proves nothing.
+        fb: The second size.
+        nonzero: Also count pairs that are equal only when a name is 0.
+        is_wild: Says whether a name can stand for several sizes at once
+            (an unknown minted once and met in a loop, say). Nothing is
+            proven from a size that mentions one. None means no name is wild.
+
+    Returns:
+        True when no assignment makes the two equal. False means
+        "not proven", never "equal".
+    """
+    pa, pb = _as_form(fa), _as_form(fb)
+    if pa is None or pb is None or pa == pb:
+        return False
+    if is_wild is not None and any(is_wild(n) for n in (*names(pa), *names(pb))):
+        return False
+    difference = sub(pa, pb)
+    low, high = lower_bound(difference), upper_bound(difference)
+    if (low is not None and low > 0) or (high is not None and high < 0):
+        return True
+    if nonzero and _names_only(difference):
+        signs = {c > 0 for _, c in difference.terms}
+        return len(signs) == 1
+    return False
+
+
+def _as_form(value: object) -> PolyForm | None:
+    if isinstance(value, PolyForm):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return const(value)
+    return None
+
+
+def evaluate(form: PolyForm, sizes: Mapping[str, int]) -> int:
     """The value of a form under an assignment of its names.
 
     Args:
@@ -393,18 +550,43 @@ def evaluate(form: Form, sizes: Mapping[str, int]) -> int:
     Raises:
         KeyError: When a name has no size.
     """
-    if isinstance(form, LinForm):
-        return sum(c * sizes[name] for name, c in form.coeffs) + form.const
-    if isinstance(form, DivForm):
-        return evaluate(form.inner, sizes) // form.div + form.plus
-    out = form.coeff
-    for name in form.vars:
-        out *= sizes[name]
+    total = 0
+    for m, c in form.terms:
+        value = c
+        for a in m:
+            value *= sizes[a] if isinstance(a, str) else evaluate(a.inner, sizes) // a.div
+        total += value
+    return total
+
+
+def substitute(form: PolyForm, values: Mapping[str, int | PolyForm]) -> PolyForm:
+    """Replace names by integers or by forms, and bring the result to its spelling.
+
+    Args:
+        form: A canonical form.
+        values: An integer or a form for some of the names.
+
+    Returns:
+        The canonical form with those names replaced, inside divisions too.
+    """
+    if not any(n in values for n in names(form)):
+        return form
+    out = ZERO
+    for m, c in form.terms:
+        term = const(c)
+        for a in m:
+            if isinstance(a, str):
+                given = values.get(a)
+                factor = atom(a) if given is None else const(given) if isinstance(given, int) else given
+            else:
+                factor = floor_div(substitute(a.inner, values), a.div)
+            term = mul(term, factor)
+        out = add(out, term)
     return out
 
 
-def format_form(form: Form, display: Callable[[str], str] | None = None) -> str:
-    """A readable formula: `2*n+3`, `n-1`, `(n+1)//2`, `n//2+1`, `h*w`.
+def format_form(form: PolyForm, display: Callable[[str], str] | None = None) -> str:
+    """A readable formula: `2*n+3`, `n-1`, `h*w+2*h+2*w+4`, `(n+1)//2`, `m*(n//2)`.
 
     Args:
         form: A canonical form.
@@ -416,57 +598,50 @@ def format_form(form: Form, display: Callable[[str], str] | None = None) -> str:
         when `display` is None and every name is a dotted identifier.
     """
     show = display if display is not None else (lambda name: name)
-    if isinstance(form, MonoForm):
-        body = "*".join(show(v) for v in form.vars)
-        if not form.vars:
-            return str(form.coeff)
-        if form.coeff == 1:
-            return body
-        if form.coeff == -1:
-            return f"-{body}"
-        return f"{form.coeff}*{body}"
-    if isinstance(form, DivForm):
-        inner = format_form(form.inner, display)
-        compound = len(form.inner.coeffs) + (form.inner.const != 0) > 1
-        negative = inner.startswith("-")
-        out = f"({inner})" if compound or negative else inner
-        out += f"//{form.div}"
-        if form.plus:
-            out += f"{form.plus:+d}"
-        return out
     parts: list[str] = []
-    for name, coeff in form.coeffs:
-        short = show(name)
-        if coeff == 1:
-            parts.append(short)
-        elif coeff == -1:
-            parts.append(f"-{short}")
-        else:
-            parts.append(f"{coeff}*{short}")
-    out = parts[0] if parts else ""
+    for m, c in form.terms:
+        if not m:
+            parts.append(str(c))
+            continue
+        bare = len(m) == 1 and c == 1
+        body = "*".join(_format_atom(a, show, bare) for a in m)
+        parts.append(body if c == 1 else f"-{body}" if c == -1 else f"{c}*{body}")
+    if not parts:
+        return "0"
+    out = parts[0]
     for part in parts[1:]:
         out += part if part.startswith("-") else f"+{part}"
-    if form.const or not parts:
-        out += f"{form.const:+d}" if parts else str(form.const)
     return out
 
 
-_FORM_NAMES = {"LinForm": "lin", "DivForm": "div", "MonoForm": "mono"}
+def _format_atom(atom: Atom, show: Callable[[str], str], bare: bool) -> str:
+    if isinstance(atom, str):
+        return show(atom)
+    inner = format_form(atom.inner, show)
+    if len(atom.inner.terms) > 1:
+        inner = f"({inner})"
+    text = f"{inner}//{atom.div}"
+    # In a product, or after a minus sign, `//` would bind the wrong way.
+    return text if bare else f"({text})"
 
 
-def from_repr(text: str | ast.AST) -> Form:
+_LEGACY = {"LinForm", "MonoForm", "DivForm"}
+
+
+def from_repr(text: str | ast.AST) -> PolyForm:
     """Rebuild a form from its `repr`.
 
     A form's `repr` is a stable text a caller can store (in a name, a cache
-    key, a file) and read back. Only the three canonical shapes over
-    integers, strings and tuples are accepted, so the text is never
-    evaluated as code.
+    key, a file) and read back. Only `PolyForm` and `Floor` over integers,
+    strings and tuples are accepted, so the text is never evaluated as
+    code. The spellings of the forms before 0.6.0 (`LinForm`, `MonoForm`
+    and `DivForm`) are read too, and give the same size.
 
     Args:
         text: The `repr` of a form, or its parsed expression.
 
     Returns:
-        The form.
+        The form, in its one spelling.
 
     Raises:
         ValueError: When the text is not the `repr` of a form.
@@ -478,53 +653,90 @@ def from_repr(text: str | ast.AST) -> Form:
             raise ValueError("not a form") from error
     else:
         node = text
+    return _read(node)
 
-    def num(n: ast.AST) -> int:
-        if type(n) is ast.Constant and type(n.value) is int:
-            return n.value
-        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
-            v = num(n.operand)
-            return v if isinstance(n.op, ast.UAdd) else -v
-        raise ValueError("not an int")
 
-    def strs(n: ast.AST) -> tuple[str, ...]:
-        if not isinstance(n, ast.Tuple):
-            raise ValueError("not a tuple")
-        out = []
-        for e in n.elts:
-            if type(e) is not ast.Constant or type(e.value) is not str:
-                raise ValueError("not a str")
-            out.append(e.value)
-        return tuple(out)
+def _num(node: ast.AST) -> int:
+    if type(node) is ast.Constant and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        value = _num(node.operand)
+        return value if isinstance(node.op, ast.UAdd) else -value
+    raise ValueError("not an int")
 
-    def coeffs(n: ast.AST) -> tuple[tuple[str, int], ...]:
-        if not isinstance(n, ast.Tuple):
-            raise ValueError("not a tuple")
-        out = []
-        for e in n.elts:
-            if not isinstance(e, ast.Tuple) or len(e.elts) != 2:
-                raise ValueError("not a pair")
-            name, coeff = e.elts
-            if type(name) is not ast.Constant or type(name.value) is not str:
-                raise ValueError("not a name")
-            out.append((name.value, num(coeff)))
-        return tuple(out)
 
+def _str(node: ast.AST) -> str:
+    if type(node) is ast.Constant and type(node.value) is str:
+        return node.value
+    raise ValueError("not a str")
+
+
+def _items(node: ast.AST) -> list[ast.expr]:
+    if not isinstance(node, ast.Tuple):
+        raise ValueError("not a tuple")
+    return node.elts
+
+
+def _call(node: ast.AST) -> tuple[str, dict[str, ast.expr]]:
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
         raise ValueError("not a form")
     if node.args:
         raise ValueError("positional args")
     if any(k.arg is None for k in node.keywords):
         raise ValueError("star kwargs")
-    kw = {k.arg: k.value for k in node.keywords if k.arg is not None}
-    kind = _FORM_NAMES.get(node.func.id)
-    if kind == "lin" and set(kw) == {"coeffs", "const"}:
-        return LinForm(coeffs(kw["coeffs"]), num(kw["const"]))
-    if kind == "div" and set(kw) == {"inner", "div", "plus"}:
-        inner = from_repr(kw["inner"])
-        if not isinstance(inner, LinForm):
+    return node.func.id, {k.arg: k.value for k in node.keywords if k.arg is not None}
+
+
+def _read(node: ast.AST) -> PolyForm:
+    kind, kw = _call(node)
+    if kind == "PolyForm" and set(kw) == {"terms"}:
+        out = ZERO
+        for term in _items(kw["terms"]):
+            pair = _items(term)
+            if len(pair) != 2:
+                raise ValueError("not a term")
+            value = const(_num(pair[1]))
+            for element in _items(pair[0]):
+                value = mul(value, _read_atom(element))
+            out = add(out, value)
+        return out
+    if kind in _LEGACY:
+        return _read_legacy(kind, kw)
+    raise ValueError("unknown form")
+
+
+def _read_atom(node: ast.AST) -> PolyForm:
+    if type(node) is ast.Constant:
+        return atom(_str(node))
+    kind, kw = _call(node)
+    if kind != "Floor" or set(kw) != {"inner", "div"}:
+        raise ValueError("not an atom")
+    div = _num(kw["div"])
+    if div <= 0:
+        raise ValueError("not a divisor")
+    return floor_div(_read(kw["inner"]), div)
+
+
+def _read_legacy(kind: str, kw: dict[str, ast.expr]) -> PolyForm:
+    if kind == "LinForm" and set(kw) == {"coeffs", "const"}:
+        out = const(_num(kw["const"]))
+        for pair in _items(kw["coeffs"]):
+            items = _items(pair)
+            if len(items) != 2:
+                raise ValueError("not a pair")
+            out = add(out, scale(atom(_str(items[0])), _num(items[1])))
+        return out
+    if kind == "MonoForm" and set(kw) == {"coeff", "vars"}:
+        out = const(_num(kw["coeff"]))
+        for name in _items(kw["vars"]):
+            out = mul(out, atom(_str(name)))
+        return out
+    if kind == "DivForm" and set(kw) == {"inner", "div", "plus"}:
+        inner_kind, inner_kw = _call(kw["inner"])
+        if inner_kind != "LinForm":
             raise ValueError("not a linear dividend")
-        return DivForm(inner, num(kw["div"]), num(kw["plus"]))
-    if kind == "mono" and set(kw) == {"coeff", "vars"}:
-        return MonoForm(num(kw["coeff"]), strs(kw["vars"]))
+        div = _num(kw["div"])
+        if div <= 0:
+            raise ValueError("not a divisor")
+        return add(floor_div(_read_legacy(inner_kind, inner_kw), div), const(_num(kw["plus"])))
     raise ValueError("unknown form")

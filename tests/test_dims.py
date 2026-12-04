@@ -138,7 +138,13 @@ def test_spellings() -> None:
     assert sr.fmt(sr.parse("n - n")) == "0"
     assert sr.parse("3") == 3
     assert sr.parse("?") is ANY
-    assert sr.parse("n*m+1") is ANY
+    assert sr.fmt(sr.parse("n*m+1")) == "m*n+1"
+    assert sr.fmt(sr.parse("(h+2)*(w+2)")) == "h*w+2*h+2*w+4"
+    assert sr.fmt(sr.parse("n//2*3")) == "3*(n//2)"
+    assert sr.fmt(sr.parse("m*(n//2) - n//2")) == "m*(n//2)-(n//2)"
+    assert sr.fmt(sr.parse("(n//2 + 1)//3")) == "(n+2)//6"
+    assert sr.fmt(sr.parse("(-n)//2 + n")) == "n//2"
+    assert sr.fmt(sr.parse("(n*m + 1)//2")) == "(m*n+1)//2"
     assert sr.parse("pkg.mod.N") == sr.sym("pkg.mod.N")
     assert sr.fmt_shape(sr.as_shape("batch, n, 3")) == "(batch, n, 3)"
     assert sr.fmt_shape(sr.shape("n")) == "(n,)"
@@ -187,14 +193,28 @@ def test_names() -> None:
 
 
 def test_from_repr_accepts_only_forms() -> None:
-    form = sr.parse("(n+1)//2")
+    form = sr.parse("m*((n+1)//2) + 3")
     assert forms.from_repr(repr(form)) == form
+    # The spellings from before 0.6.0, which a client may have stored.
     assert forms.from_repr("LinForm(coeffs=(('n', 1),), const=-2)") == sr.parse("n-2")
+    assert forms.from_repr("MonoForm(coeff=2, vars=('h', 'w'))") == sr.parse("2*h*w")
+    old = "DivForm(inner=LinForm(coeffs=(('n', 1),), const=1), div=2, plus=3)"
+    assert forms.from_repr(old) == sr.parse("(n+1)//2+3")
+    # A form written out of order is read to its one spelling.
+    assert forms.from_repr("PolyForm(terms=(((), 1), (('n', 'm'), 2), (('n', 'm'), -1)))") == sr.parse("m*n+1")
     with pytest.raises(ValueError):
         # Only the public class names: a text is not evaluated.
         forms.from_repr("_LinForm(coeffs=(('n', 1),), const=-2)")
-    assert forms.from_repr("MonoForm(coeff=2, vars=('h', 'w'))") == sr.parse("2*h*w")
-    not_forms = ["__import__('os')", "LinForm(1, 2)", "LinForm(coeffs=(), const=1.5)", "Other(coeffs=(), const=1)", "("]
+    not_forms = [
+        "__import__('os')",
+        "LinForm(1, 2)",
+        "LinForm(coeffs=(), const=1.5)",
+        "Other(coeffs=(), const=1)",
+        "(",
+        "PolyForm(terms=((('n',), 1, 2),))",
+        "PolyForm(terms=(((Floor(inner=PolyForm(terms=()), div=0),), 1),))",
+        "PolyForm(terms=(((Other(),), 1),))",
+    ]
     for text in not_forms:
         with pytest.raises(ValueError):
             forms.from_repr(text)
@@ -204,5 +224,77 @@ def test_wild_names_prove_nothing() -> None:
     a, b = sr.parse("u+1"), sr.parse("u")
     assert forms.provably_ne(a, b)
     assert not forms.provably_ne(a, b, is_wild=lambda name: name == "u")
-    assert forms.never_size(forms.LinForm((("n", -1),), -1))
-    assert not forms.never_size(forms.LinForm((("n", -1),), 0))
+    assert forms.never_size(forms.neg(sr.parse("n+1")))
+    assert forms.never_size(forms.neg(sr.parse("n*m+1")))
+    assert not forms.never_size(forms.neg(sr.parse("n")))
+
+
+def test_equal_polynomials_are_one_form() -> None:
+    assert sr.dim("(n + k)*m") == sr.dim("m*n + k*m")
+    assert sr.dim("(n + 1)*(n - 1)") == sr.dim("n*n - 1")
+    assert sr.dim("(n + 1)*m - m") == sr.dim("n*m")
+    assert sr.dim("(n + 1)*m - n*m") == sr.dim("m")
+    assert sr.dim("(h + 2)*(w + 2) - h*w - 2*h - 2*w") == 4
+
+
+def test_differences_with_one_sign_are_proofs() -> None:
+    assert dims.unequal(sr.dim("(h + 2)*(w + 2)"), sr.dim("h*w"))
+    assert dims.unequal(sr.dim("n*m + 1"), sr.dim("n*m"))
+    # Equal where m is 0: proven only for a caller that rules zero out.
+    a, b = sr.dim("(n + 1)*m"), sr.dim("n*m")
+    assert not dims.unequal(a, b)
+    assert forms.provably_ne(a, b, nonzero=True)
+    # n//2 is 0 at n = 1, so a division proves nothing there.
+    assert not forms.provably_ne(sr.dim("m*(n//2) + m"), sr.dim("m"), nonzero=True)
+    assert dims.at_least(sr.dim("n*m + 2"), 2)
+    assert not dims.can_be(sr.dim("2*n*m + 2*n + 1"), 4)
+
+
+def test_exact_division_by_a_polynomial() -> None:
+    assert dims.exact_div("n*m + n + m + 1", "n + 1") == sr.dim("m + 1")
+    assert dims.exact_div("(h + 2)*(w + 2)*b", "w + 2") == sr.dim("b*h + 2*b")
+    assert dims.exact_div("n*m + 1", "n + 1") is None
+    assert dims.exact_div("2*n*m + 2", "2") == sr.dim("n*m + 1")
+    assert dims.exact_div("m*(n//2)", "n//2") == sr.dim("m")
+
+
+def test_a_form_too_large_is_any() -> None:
+    names = [f"a{i}" for i in range(7)]
+    total = dims.prod(f"{x} + 1" for x in names)
+    assert total is ANY  # 2**7 terms
+    assert isinstance(dims.prod(f"{x} + 1" for x in names[:6]), sr.PolyForm)
+
+
+@st.composite
+def expressions(draw: st.DrawFn, depth: int = 2) -> str:
+    """A formula with sums and products nested, as text."""
+    if depth == 0:
+        return draw(st.sampled_from([*NAMES, "1", "2", "3"]))
+    left = draw(expressions(depth - 1))
+    right = draw(expressions(depth - 1))
+    return f"({left}){draw(st.sampled_from(['+', '-', '*']))}({right})"
+
+
+@RUNS
+@given(expressions(), expressions())
+def test_polynomials_equal_everywhere_are_one_form(a: str, b: str) -> None:
+    # Two polynomials of degree at most 4 in each of three names that agree
+    # at every point of {0..4}**3 are the same polynomial.
+    x, y = _value(a), _value(b)
+    vx = [_at(x, at) for at in ASSIGNMENTS]
+    vy = [_at(y, at) for at in ASSIGNMENTS]
+    assert (vx == vy) == (x == y), (a, b, x, y)
+
+
+def _value(text: str) -> Dim | int:
+    """A formula that may be negative somewhere, read without the size check."""
+    import ast
+
+    return sr.dims._fold(ast.parse(text, mode="eval").body, text)
+
+
+def _at(d: Dim | int, at: dict[str, int]) -> int:
+    if isinstance(d, int):
+        return d
+    assert d is not ANY
+    return forms.evaluate(d, at)  # type: ignore[arg-type]

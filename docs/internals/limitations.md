@@ -69,35 +69,28 @@ their signatures. They do not model `out=`, `where=`, `dtype=` or `casting=`.
 
 ### The formula algebra
 
-A size is an integer, one of three forms, or `ANY`. The forms are a linear
-sum, a floored division of a linear sum, and a single product of names. There
-are no sums of products, so `n*m + 1` and `(n + 1) * m` have no form and
-become `ANY`:
+A size is an integer, a polynomial over names and floored divisions, or
+`ANY`. Two formulas equal for every assignment compare equal when they use
+only `+`, `-` and `*`. Through a division they may not:
 
 ```python
->>> sr.dim("n*m + 1")
-ANY
+>>> sr.dim("n//2 + (n + 1)//2") == sr.dim("n")
+False
 
 ```
 
-This reaches the rules. The number of elements of a shape is the product of
-its sizes, and with a sum among the sizes the product has no form. `reshape`
-with `-1` then cannot work the missing size out:
+A rule that meets the two answers `Unknown`.
 
-```python
->>> answer = sr.reshape(("n + 1", "m"), (-1,))
->>> answer.reason
-'reshape: the number of elements is not known'
->>> sr.fmt_shape(answer.likely.value)
-'(?,)'
+Division is by a positive integer only: `n // m` is not a formula, and
+neither is `max` or `min` of two sizes.
 
-```
+Proving that two sizes differ is incomplete too. The proof is that their
+difference keeps one sign: `(h + 2)*(w + 2)` against `h*w`. A difference
+whose terms have both signs proves nothing: `n*n` and `2*n + 1` are never
+equal, since `n*n - 2*n - 1` has no integer root, and `unequal` does not
+prove it.
 
-Division is by a positive integer only. `n // m` is not a formula.
-
-Some equal formulas have two spellings, so they are not recognised as equal:
-`(n + 2) // 2` and `n // 2 + 1` are the same size for every `n` and do not
-compare equal. A rule that meets the two answers `Unknown`.
+A formula of more than 64 terms is `ANY`.
 
 ### Names can be zero
 
@@ -263,7 +256,7 @@ came from, has rules for more of NumPy than shaperules 0.1 does. They are
 candidates to move here. The items on this page that are candidates for
 later versions:
 
-- sums of products in the formula algebra;
+- `max` and `min` of sizes in the formula algebra;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
 - layouts: overlap of two views, the layout of an element-wise result, and
   reshaping in Fortran order (see [Layouts: design](layouts.md));

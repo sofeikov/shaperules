@@ -60,6 +60,9 @@ def formulas(draw: st.DrawFn) -> str:
                 f"{name}//{c + 1}+1",
                 f"{name}*{other}",
                 f"{name}+{other}",
+                f"{name}*{other}+{c}",
+                f"({name}+{c})*{other}",
+                f"{name}//2*{other}",
                 draw(st.sampled_from(HIDDEN)),
             ]
         )
@@ -155,7 +158,7 @@ def check(
     if concrete:
         assert not isinstance(answer, Unknown), f"no answer for known sizes: {answer}"
     for sizes in assignments(*inputs):
-        if facts is not None and not facts.holds(sizes):
+        if facts is not None and not satisfiable(facts, sizes):
             continue
         actual = [at(shape, sizes) for shape in inputs]
         if any(shape is None for shape in actual):
@@ -174,6 +177,19 @@ def check(
 
 
 LARGE = {"k": 7, "m": 8, "n": 9}
+
+
+def satisfiable(facts: sr.Facts, sizes: dict[str, int]) -> bool:
+    """Whether the facts hold at an assignment, for some sizes of the names it leaves out.
+
+    A fact can tie the names of the shapes through a name they do not
+    mention: with `m <= n` and `n <= k - 1`, `k = m = 1` is not allowed.
+    """
+    missing = [name for name in NAMES if name not in sizes]
+    return any(
+        facts.holds({**sizes, **dict(zip(missing, values, strict=True))})
+        for values in itertools.product(range(8), repeat=len(missing))
+    )
 
 
 def _check_likely(

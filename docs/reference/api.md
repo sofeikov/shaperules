@@ -123,7 +123,7 @@ Described in [Element types](../guide/dtypes.md).
 ## Canonical forms
 
 Module `shaperules.forms`. The module itself is exported, as `sr.forms`. At
-the top level: `Form`, `LinForm`, `DivForm`, `MonoForm`.
+the top level: `Form`, `PolyForm`, `Floor`.
 
 This is the low-level layer under `shaperules.dims`. It has no notion of an
 unknown size and does no coercion. Most clients do not need it.

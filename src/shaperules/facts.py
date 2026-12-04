@@ -26,7 +26,7 @@ from typing import ParamSpec, TypeVar
 from . import forms
 from ._context import ACTIVE
 from .dims import AnyDim, Dim, DimLike, dim, fmt, names, sym
-from .forms import DivForm, LinForm, MonoForm
+from .forms import Floor, PolyForm
 
 # How many times the derived bounds are tightened before the facts are
 # judged to contradict each other. A consistent set settles in about as
@@ -124,7 +124,7 @@ class Facts:
         size = dim(bound) if not isinstance(bound, int) or isinstance(bound, bool) else bound
         if isinstance(size, AnyDim):
             raise ValueError("a bound cannot be ANY")
-        if isinstance(size, (LinForm, DivForm, MonoForm)) and who in names(size):
+        if isinstance(size, PolyForm) and who in names(size):
             raise ValueError(f"a fact cannot bound {who} by itself: {who} <= {fmt(size)}")
         return self._with((who, "<=", size))
 
@@ -166,7 +166,7 @@ class Facts:
         """
         value = dim(size) if not isinstance(size, int) or isinstance(size, bool) else size
         low, high = _interval(value, self._low, self._high)
-        if isinstance(value, LinForm) and self._within:
+        if isinstance(value, PolyForm) and self._within:
             for swapped in _swaps(value, self._within, lower=True):
                 found, _ = _interval(swapped, self._low, self._high)
                 if found is not None and (low is None or found > low):
@@ -259,12 +259,13 @@ def _name(value: DimLike) -> str:
     """The one name a fact is about."""
     if isinstance(value, str) and not _OPERATORS & set(value):
         found = sym(value.strip())
-    elif isinstance(value, (str, LinForm, DivForm, MonoForm)):
+    elif isinstance(value, (str, PolyForm)):
         found = dim(value)
     else:
         found = value
-    if isinstance(found, LinForm) and found.const == 0 and len(found.coeffs) == 1 and found.coeffs[0][1] == 1:
-        return found.coeffs[0][0]
+    single = forms.as_name(found) if isinstance(found, PolyForm) else None
+    if single is not None:
+        return single
     raise ValueError(f"a fact is about one name, not {value!r}")
 
 
@@ -316,68 +317,75 @@ def _check(low: Mapping[str, int], high: Mapping[str, int]) -> None:
 
 def _single(bound: Dim) -> tuple[str, int, int] | None:
     """`(name, a, c)` for a bound `a * name + c` with `a > 0`."""
-    if isinstance(bound, LinForm) and len(bound.coeffs) == 1 and bound.coeffs[0][1] > 0:
-        return bound.coeffs[0][0], bound.coeffs[0][1], bound.const
+    if not isinstance(bound, PolyForm):
+        return None
+    terms = [(m, c) for m, c in bound.terms if m]
+    if len(terms) == 1:
+        (mono, a), = terms
+        if a > 0 and len(mono) == 1 and isinstance(mono[0], str):
+            return mono[0], a, forms.constant(bound)
     return None
 
 
 def _interval(value: Dim, low: Mapping[str, int], high: Mapping[str, int]) -> tuple[int | None, int | None]:
-    """The least and greatest value of a formula when each name keeps to its bounds."""
+    """The least and greatest value of a formula when each name keeps to its bounds.
+
+    Every atom is at least 0, so a product of atoms runs from the product
+    of their least values to the product of their greatest.
+    """
     if isinstance(value, int):
         return value, value
     if isinstance(value, AnyDim):
         return None, None
-    if isinstance(value, LinForm):
-        least: int | None = value.const
-        most: int | None = value.const
-        for who, c in value.coeffs:
-            a, b = low.get(who, 0), high.get(who)
-            if c > 0:
-                least = None if least is None else least + c * a
-                most = None if most is None or b is None else most + c * b
-            else:
-                least = None if least is None or b is None else least + c * b
-                most = None if most is None else most + c * a
-        return least, most
-    if isinstance(value, DivForm):
-        least, most = _interval(value.inner, low, high)
-        return (
-            None if least is None else least // value.div + value.plus,
-            None if most is None else most // value.div + value.plus,
-        )
-    if value.coeff == 0 or any(high.get(who) == 0 for who in value.vars):
-        return 0, 0
-    small = 1
-    for who in value.vars:
-        small *= low.get(who, 0)
-    large: int | None = 1
-    for who in value.vars:
-        b = high.get(who)
-        large = None if large is None or b is None else large * b
-    if value.coeff > 0:
-        return value.coeff * small, None if large is None else value.coeff * large
-    return None if large is None else value.coeff * large, value.coeff * small
+    least: int | None = 0
+    most: int | None = 0
+    for mono, c in value.terms:
+        small: int = 1
+        large: int | None = 1
+        for atom in mono:
+            a, b = _atom_interval(atom, low, high)
+            small *= a
+            large = 0 if b == 0 or large == 0 else None if large is None or b is None else large * b
+        if c > 0:
+            least = None if least is None else least + c * small
+            most = None if most is None or large is None else most + c * large
+        else:
+            least = None if least is None or large is None else least + c * large
+            most = None if most is None else most + c * small
+    return least, most
 
 
-def _swaps(value: LinForm, within: tuple[tuple[str, Dim], ...], lower: bool, depth: int = 2) -> Iterator[LinForm]:
+def _atom_interval(atom: str | Floor, low: Mapping[str, int], high: Mapping[str, int]) -> tuple[int, int | None]:
+    if isinstance(atom, str):
+        return low.get(atom, 0), high.get(atom)
+    least, most = _interval(atom.inner, low, high)
+    return (
+        0 if least is None else max(0, least // atom.div),
+        None if most is None else most // atom.div,
+    )
+
+
+def _swaps(value: PolyForm, within: tuple[tuple[str, Dim], ...], lower: bool, depth: int = 2) -> Iterator[PolyForm]:
     """The formula with a name replaced by a size it is at most, where that gives a bound.
 
-    For a lower bound a name with a negative coefficient is replaced, for
-    an upper bound one with a positive coefficient: `n - k` with `k <= n`
-    is at least `n - n`, which is 0.
+    For a lower bound a name whose terms all have a negative coefficient is
+    replaced, for an upper bound one whose terms all have a positive one:
+    `n - k` with `k <= n` is at least `n - n`, which is 0. Every other
+    atom of such a term is at least 0, so the term only moves one way as
+    the name grows. A name inside a division is left alone.
     """
     if depth == 0:
         return
     for who, bound in within:
-        c = dict(value.coeffs).get(who)
-        if c is None or (c < 0) != lower:
+        if isinstance(bound, AnyDim):
             continue
-        if isinstance(bound, int):
-            replacement = LinForm((), bound)
-        elif isinstance(bound, LinForm):
-            replacement = bound
-        else:
+        signs = {c < 0 for mono, c in value.terms if who in mono}
+        if signs != {lower} or _inside_floor(value, who):
             continue
-        swapped = forms.lin_add(value, forms.lin_scale(forms.lin_add(replacement, LinForm(((who, -1),), 0)), c))
+        swapped = forms.substitute(value, {who: bound})
         yield swapped
         yield from _swaps(swapped, within, lower, depth - 1)
+
+
+def _inside_floor(value: PolyForm, who: str) -> bool:
+    return any(isinstance(a, Floor) and who in forms.names(a.inner) for mono, _ in value.terms for a in mono)

@@ -25,7 +25,7 @@ from .dims import (
     unequal,
 )
 from .facts import Facts, uses_facts
-from .forms import LinForm
+from .forms import PolyForm
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 
@@ -67,13 +67,9 @@ def reshape(
         if unequal(total, rest):
             return Refused(mismatch)
         reason = f"reshape: {fmt(total)} elements must be {fmt(rest)}"
-        if forms.provably_ne(_lin(total), _lin(rest), nonzero=True):
-            # Equal only where a name is 0: `2*n` elements into `(n,)`.
-            return Unknown(reason, Refused(mismatch))
-        if _one_axis_differs(operand, target):
-            # `(n + 1, m)` into `(n, m)`: the counts have no form to
-            # compare (a sum of products), and they differ all the same,
-            # except where a size both shapes share is 0.
+        if forms.provably_ne(total, rest, nonzero=True):
+            # Equal only where a name is 0: `2*n` elements into `(n,)`,
+            # `(n + 1)*m` into `n*m`.
             return Unknown(reason, Refused(mismatch))
         return Unknown(reason, Known(target))
 
@@ -117,36 +113,11 @@ def _asked(newshape: Sequence[DimLike] | DimLike) -> list[Dim | None]:
     return out
 
 
-def _lin(value: Dim) -> object:
-    """A size as a form, an integer as a constant form, for the form-level proofs."""
-    if isinstance(value, int):
-        return LinForm((), value)
-    return None if isinstance(value, AnyDim) else value
-
-
-def _one_axis_differs(operand: Shape, target: Shape) -> bool:
-    """Whether two shapes of one rank differ at exactly one axis, and never agree there.
-
-    Every other axis holds the same size in both, so the element counts
-    are that size's product times two sizes that are never equal: the
-    counts differ unless a shared size is 0.
-    """
-    if len(operand) != len(target):
-        return False
-    differing = [(a, b) for a, b in zip(operand, target, strict=True) if not equal(a, b)]
-    if len(differing) != 1:
-        return False
-    a, b = differing[0]
-    return forms.provably_ne(_lin(a), _lin(b), nonzero=True)
-
-
 def _a_multiple_of(rest: Dim, total: Dim) -> bool:
     """Whether `rest` is `total` times a whole number greater than 1, for every assignment."""
     if isinstance(rest, AnyDim) or isinstance(total, AnyDim) or isinstance(total, int):
         return False
     times = exact_div(rest, total)
-    if isinstance(times, LinForm) and not times.coeffs:
-        times = times.const
     return isinstance(times, int) and times > 1
 
 
@@ -154,8 +125,8 @@ def _never_divides(total: Dim, divisor: int) -> bool:
     """Whether `total` leaves a remainder by `divisor` for every assignment."""
     if isinstance(total, int):
         return total % divisor != 0
-    if isinstance(total, LinForm):
-        return all(c % divisor == 0 for _, c in total.coeffs) and total.const % divisor != 0
+    if isinstance(total, PolyForm):
+        return all(c % divisor == 0 for m, c in total.terms if m) and forms.constant(total) % divisor != 0
     return False
 
 

@@ -65,6 +65,26 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** one form for every size that is a formula. `PolyForm` is a
+  polynomial with integer coefficients whose variables are names and
+  floored divisions (`Floor`); it replaces `LinForm`, `MonoForm` and
+  `DivForm`. Sums of products, which were `ANY`, now have a form:
+  `n*m + 1`, `(n + 1)*m` (printed `m*n+m`), `(h + 2)*(w + 2)`,
+  `m*(n//2)`. Polynomials equal for every assignment have one spelling, so
+  `(n + k)*m == m*n + k*m`. Two sizes are proven to differ when their
+  difference keeps one sign, `exact_div` divides by a sum where the
+  quotient is a polynomial, and `reshape` follows: `(n + 1, m)` into
+  `(m, n + 1)` is `Known`, and flattening it gives `(m*n+m,)`. A division
+  in a product prints in parentheses, `3*(n//2)`, and a division's
+  dividend is kept with positive coefficients, so `(-n)//2 + n` is `n//2`.
+  A size of more than 64 terms (`forms.MAX_TERMS`) is `ANY`.
+  `forms.from_repr` still reads the spellings of the old forms. In
+  `shaperules.forms`, `add`, `sub`, `neg`, `scale`, `mul`, `floor_div`,
+  `exact_div`, `substitute`, `const`, `atom`, `constant`, `as_constant`
+  and `as_name` replace `lin_add`, `lin_scale`, `mono_normalize`,
+  `as_product`, `from_product` and the old `mul` and `exact_div`.
+  `dims.parse` keeps the last 1024 formulas it read.
+
 - **Breaking:** the type `int` among the operands of `ufunc_dtype`,
   `ufunc_dtypes` and `product_dtype`, and `int` alone in `result_type`,
   answer `Unknown` where some Python int would change the answer, with the

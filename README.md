@@ -102,7 +102,6 @@ The following are not modelled:
 
 - Shapes of unknown rank. A shape is a tuple with one size per axis, so the number of axes is always known.
 - `einsum`, `numpy.linalg`, `numpy.fft` and the functions that build arrays.
-- Sums of products in the formula algebra. `n*m + 1` has no form there and is read as an unknown size.
 - Element types outside the fourteen, such as `datetime64`, `longdouble` and `object`. A rule given one answers `Unknown`.
 
 A refusal's message is written by shaperules and is not NumPy's message. The list with details is in [Limitations and roadmap](https://sofeikov.github.io/shaperules/internals/limitations/).
