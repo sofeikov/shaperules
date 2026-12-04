@@ -3,7 +3,7 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-04)
 
 ### Added
 
