@@ -375,6 +375,41 @@ cannot be reduced over that type:
 The three methods agree for every ufunc and type covered. Where they do not
 (`np.ldexp` of a bool array) the answer is `Unknown`.
 
+## product_dtype
+
+[`product_dtype(name, a, b)`][shaperules.dtypes.product_dtype] is the element type of
+`matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot`. These are not
+element-wise, and `ufunc_dtype` does not answer for them, not even for
+`matmul` and `vecdot`, which NumPy implements as ufuncs. The answer is read
+from a table generated from NumPy, like the others:
+
+```python
+>>> sr.product_dtype("matmul", "int8", "uint8").value
+'int16'
+>>> sr.product_dtype("matmul", "bool", "bool").value
+'bool'
+>>> sr.ufunc_dtype("matmul", "int8", "uint8").reason
+"ufunc 'matmul' is not covered"
+
+```
+
+A Python number is not weak in these functions. NumPy turns it into an array
+first, so it has NumPy's default type, and `np.dot` of an `int8` array and a
+Python `int` is `int64`. `matmul` and `vecdot` refuse a Python number, which
+has no axes:
+
+```python
+>>> sr.product_dtype("dot", "int8", int).value
+'int64'
+>>> sr.ufunc_dtype("multiply", "int8", int).value
+'int8'
+>>> sr.product_dtype("matmul", "int8", int).refusal.kind
+'matmul-scalar'
+
+```
+
+The names covered are `dtypes.product_names()`.
+
 ## Shape and element type together
 
 The two halves of the library are independent. A client that wants both for

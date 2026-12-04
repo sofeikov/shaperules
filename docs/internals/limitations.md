@@ -59,8 +59,8 @@ the rules that are covered.
 
 There is no rule for:
 
-- `np.einsum`, `np.tensordot`, `np.dot`, `np.inner`, `np.outer` and the other
-  products apart from `matmul`;
+- `np.einsum`, and the products `np.matvec`, `np.vecmat`, `np.kron` and
+  `np.linalg.multi_dot`;
 - `numpy.linalg` and `numpy.fft`;
 - the functions that build arrays, such as `np.zeros`, `np.arange`,
   `np.linspace` and `np.eye`;
@@ -189,9 +189,10 @@ Fourteen element types are covered. `datetime64`, `timedelta64`,
 `longdouble`, `clongdouble`, `object`, strings, bytes and structured types
 answer `Unknown`.
 
-Only element-wise ufuncs of one or two inputs are in the tables. Generalized
-ufuncs such as `matmul` and `vecdot` answer `Unknown`. The element type of a
-matrix product is not available in 0.1.
+Only element-wise ufuncs of one or two inputs are in the tables of
+`ufunc_dtype`. The element types of `matmul`, `vecdot`, `dot`, `inner`,
+`outer` and `tensordot` are `product_dtype`. Other generalized ufuncs, such as
+`matvec`, answer `Unknown`.
 
 `reduce_dtype` covers sixteen reductions. The `nan` variants, such as
 `np.nansum`, are not among them.
@@ -235,7 +236,6 @@ later versions:
 - sums of products in the formula algebra;
 - a way to state that a name is at least 1;
 - indexing by arrays and masks;
-- the element type of `matmul` and the other generalized ufuncs;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
 - shapes of unknown rank.
 

@@ -57,6 +57,7 @@ from .dims import (
 from .dtypes import (
     DTYPES,
     can_cast,
+    product_dtype,
     reduce_dtype,
     result_type,
     ufunc_dtype,
@@ -76,6 +77,7 @@ from .outcome import (
     ShapeUnknown,
     Unknown,
 )
+from .products import dot, inner, outer, tensordot, vecdot
 from .reshaping import concatenate, reshape, stack
 
 __version__ = _installed_version("shaperules")
@@ -110,6 +112,7 @@ __all__ = [
     "cumulative",
     "dim",
     "dims",
+    "dot",
     "dtypes",
     "expand_dims",
     "fmt",
@@ -117,13 +120,16 @@ __all__ = [
     "forms",
     "fresh",
     "index",
+    "inner",
     "is_known",
     "match_pair",
     "matmul",
     "moveaxis",
     "normalize_axes",
     "normalize_axis",
+    "outer",
     "parse",
+    "product_dtype",
     "reduce",
     "reduce_shape",
     "reduce_shape_names",
@@ -138,7 +144,9 @@ __all__ = [
     "substitute_shape",
     "swapaxes",
     "sym",
+    "tensordot",
     "transpose",
     "ufunc_dtype",
     "ufunc_dtypes",
+    "vecdot",
 ]

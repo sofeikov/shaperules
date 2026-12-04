@@ -3,6 +3,21 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.6.0 (unreleased)
+
+### Added
+
+- Shape rules for the products other than `matmul`: `dot`, `inner`,
+  `outer`, `tensordot` and `vecdot`, in the new module
+  `shaperules.products`. `dot` differs from `matmul` for operands of three
+  or more axes, which it does not broadcast, and for an operand with no
+  axes, which it multiplies.
+- `product_dtype(name, a, b)`: the element type of `matmul`, `dot`,
+  `vecdot`, `inner`, `outer` and `tensordot`, from a new table generated
+  from NumPy (`_tables.PRODUCTS`). A Python number is not weak in these:
+  `np.dot` of an int8 array and a Python int is int64. `ufunc_dtype` still
+  answers for element-wise ufuncs only.
+
 ## 0.5.1 (2026-12-02)
 
 ### Changed
