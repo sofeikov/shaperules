@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from . import _fast
 from ._assemble import assemble, check_only, meet, stretch
 from .dims import Dim, DimLike, Shape, ShapeLike, as_shape, can_be, dim, equal, fmt, fmt_shape, unequal
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
@@ -62,6 +63,14 @@ def broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
         >>> fmt_shape(broadcast((8, 1, 3), ("n", 3)).value)
         '(8, n, 3)'
     """
+    fast = _fast.broadcast(shapes)
+    if fast is not None:
+        return fast
+    return general_broadcast(*shapes)
+
+
+def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
+    """`broadcast` without the fast path for integer shapes; the same answer, slower."""
     operands = [as_shape(s) for s in shapes]
     rank = max((len(s) for s in operands), default=0)
     listing = " ".join(fmt_shape(s) for s in operands)
@@ -194,6 +203,14 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
         The shape of the product. NumPy raises `ValueError` where this
         answers `Refused`.
     """
+    fast = _fast.matmul(a, b)
+    if fast is not None:
+        return fast
+    return general_matmul(a, b)
+
+
+def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
+    """`matmul` without the fast path for integer shapes; the same answer, slower."""
     left, right = as_shape(a), as_shape(b)
     if not left or not right:
         which = 0 if not left else 1

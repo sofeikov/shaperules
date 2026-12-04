@@ -67,6 +67,16 @@ NumPy under test, so a stale file cannot pass CI.
 Generate with the newest NumPy the project supports. A ufunc that an older
 NumPy lacks is skipped when the tables are tested there.
 
+## Time the questions
+
+```sh
+uv run python tools/benchmark.py
+```
+
+prints the time of the questions a run-time client asks most, as the table in
+[Performance](internals/performance.md). Take it again after changing a rule
+that has a fast path.
+
 ## Build the documentation
 
 The site is built with MkDocs, Material for MkDocs and mkdocstrings. They are
@@ -166,6 +176,9 @@ tag exists.
 | `src/shaperules/dtypes.py` | Promotion, casting, and the lookups into the tables. |
 | `src/shaperules/_tables.py` | The generated tables. |
 | `tools/generate_tables.py` | The generator of the tables. |
+| `src/shaperules/_fast.py` | The fast path for integer shapes. |
+| `tools/benchmark.py` | The timings of [Performance](internals/performance.md). |
+| `tests/test_fast_path.py` | The fast path against the general one. |
 | `tests/oracle.py` | The comparison of a rule's answer with NumPy for every assignment. |
 | `tests/test_shape_rules.py` | One property test per shape rule. |
 | `tests/test_dims.py` | Property tests of the size algebra. |
