@@ -90,6 +90,19 @@ long run draws more:
 SHAPERULES_EXAMPLES=20000 uv run pytest
 ```
 
+### Runs of axes
+
+The rules that take [runs of axes](../guide/runs.md) have a second set of
+tests, in `tests/test_runs.py`, with the same oracle. A shape there may hold
+`*B`, `*C`, or `*H`, a hidden run given to the rule as `ANY_RUN`. On top of
+the sizes of the names, the oracle gives a run every tuple of length 0 to 3
+with sizes 0 to 3, which is 85 tuples. With two runs in one example, each
+gets every tuple of length 0 to 2 and one tuple of length 3 drawn by
+Hypothesis. A `Known` or `Refused` answer must hold at every one of them.
+The likely reading of an `Unknown` is checked with runs of length 3 and
+sizes from 10 up. These tests draw 150 examples each, and
+`SHAPERULES_RUN_EXAMPLES` draws more.
+
 ### The likely reading
 
 `Unknown.likely` is not a proof, so it cannot be checked for every assignment.

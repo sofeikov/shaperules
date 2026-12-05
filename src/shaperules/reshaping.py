@@ -2,17 +2,22 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from typing import cast
 
 from . import forms
 from ._assemble import assemble, meet
-from .axes import normalize_axis
+from ._runs import in_run, place, settle
+from .axes import _index, normalize_axis
 from .dims import (
     ANY,
     AnyDim,
     Dim,
     DimLike,
+    Run,
+    RunNotModelled,
     Shape,
     ShapeLike,
+    Sizes,
     add,
     as_shape,
     at_least,
@@ -21,7 +26,11 @@ from .dims import (
     exact_div,
     fmt,
     fmt_shape,
+    listed,
     prod,
+    ranked,
+    run_at,
+    same_run,
     unequal,
 )
 from .facts import Facts, uses_facts
@@ -47,7 +56,7 @@ def reshape(
         this answers `Refused`: the element counts differ, two sizes are
         -1, or -1 has no one value.
     """
-    operand = as_shape(shape)
+    operand = ranked(shape)
     asked = _asked(newshape)
     holes = [i for i, d in enumerate(asked) if d is None]
     if len(holes) > 1:
@@ -99,13 +108,15 @@ def reshape(
 def _asked(newshape: Sequence[DimLike] | DimLike) -> list[Dim | None]:
     """The sizes asked for, with None where the caller wrote -1."""
     if isinstance(newshape, str) and "," in newshape:
-        items: Sequence[object] = [part.strip() for part in newshape.strip().strip("()").split(",") if part.strip()]
+        items: Sequence[object] = listed(newshape)
     elif isinstance(newshape, (int, str, AnyDim)) or hasattr(newshape, "_fields"):
         items = [newshape]
     else:
         items = list(newshape)
     out: list[Dim | None] = []
     for item in items:
+        if isinstance(item, Run) or (isinstance(item, str) and item.strip().startswith("*")):
+            raise RunNotModelled(as_shape([item]))
         if (isinstance(item, int) and not isinstance(item, bool) and item == -1) or item == "-1":
             out.append(None)
         else:
@@ -146,10 +157,17 @@ def concatenate(
         as it is. NumPy raises `ValueError` where the other sizes differ,
         the ranks differ, an array has no axes, or no array is given, and
         `AxisError` for an axis out of range.
+
+        Shapes with a run of axes are answered when each holds one run at
+        the same axes and the axis joined falls before it, counted from
+        the front, or after it, counted from the back.
     """
-    operands = [as_shape(s) for s in shapes]
-    if not operands:
+    every = [as_shape(s) for s in shapes]
+    if not every:
         return refused("join-empty", "concatenate: need at least one array")
+    if any(run_at(s) is not None for s in every):
+        return _concatenate_runs(every, axis)
+    operands = cast("list[Sizes]", every)
     if axis is None:
         return Known((_sum(prod(s) for s in operands),))
     if any(not s for s in operands):
@@ -162,7 +180,7 @@ def concatenate(
     if isinstance(fixed, Refused):
         return fixed
     listing = " ".join(fmt_shape(s) for s in operands)
-    parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = []
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
     for i in range(rank):
         column = [s[i] for s in operands]
         if i == fixed:
@@ -188,16 +206,21 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
 
     Returns:
         The stacked shape: the common shape with a new axis holding the
-        number of arrays.
+        number of arrays. Shapes with a run of axes are answered when each
+        holds one run at the same axes and the new axis falls before it,
+        counted from the front, or after it, counted from the back.
     """
-    operands = [as_shape(s) for s in shapes]
-    if not operands:
+    every = [as_shape(s) for s in shapes]
+    if not every:
         return refused("join-empty", "stack: need at least one array")
+    if any(run_at(s) is not None for s in every):
+        return _stack_runs(every, axis)
+    operands = cast("list[Sizes]", every)
     rank = len(operands[0])
     listing = " ".join(fmt_shape(s) for s in operands)
     if any(len(s) != rank for s in operands):
         return refused("stack-mismatch", f"stack: all arrays must have one shape: {listing}")
-    parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = [
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [
         meet(
             [s[i] for s in operands],
             Refusal("stack-mismatch", f"stack: all arrays must have one shape: {listing}", axis=i),
@@ -233,7 +256,7 @@ def hstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> 
     Returns:
         The joined shape, with `concatenate`'s refusals.
     """
-    operands = [_at_least(as_shape(s), 1) for s in shapes]
+    operands = [_at_least(ranked(s), 1) for s in shapes]
     if not operands:
         return refused("join-empty", "hstack: need at least one array")
     return concatenate(operands, 0 if len(operands[0]) == 1 else 1)
@@ -252,7 +275,7 @@ def vstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> 
     Returns:
         The joined shape, with `concatenate`'s refusals.
     """
-    return concatenate([_at_least(as_shape(s), 2) for s in shapes], 0)
+    return concatenate([_at_least(ranked(s), 2) for s in shapes], 0)
 
 
 @uses_facts
@@ -268,7 +291,7 @@ def dstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> 
     Returns:
         The joined shape, with `concatenate`'s refusals.
     """
-    return concatenate([_at_least(as_shape(s), 3) for s in shapes], 2)
+    return concatenate([_at_least(ranked(s), 3) for s in shapes], 2)
 
 
 @uses_facts
@@ -285,16 +308,16 @@ def column_stack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = Non
     Returns:
         The joined shape, with `concatenate`'s refusals.
     """
-    operands: list[Shape] = []
+    operands: list[Sizes] = []
     for s in shapes:
-        operand = as_shape(s)
+        operand = ranked(s)
         operands.append(operand if len(operand) >= 2 else (operand or (1,)) + (1,))
     if not operands:
         return refused("join-empty", "column_stack: need at least one array")
     return concatenate(operands, 1)
 
 
-def _at_least(shape: Shape, rank: int) -> Shape:
+def _at_least(shape: Sizes, rank: int) -> Sizes:
     """The shape `numpy.atleast_1d`, `atleast_2d` or `atleast_3d` gives."""
     if len(shape) >= rank:
         return shape
@@ -310,3 +333,80 @@ def _sum(dims: Iterable[Dim]) -> Dim:
     for d in dims:
         out = add(out, d)
     return out
+
+
+def _lined_up(operands: Sequence[Shape]) -> int | None:
+    """Where the one run of every shape is, when they hold it at the same axes.
+
+    Every shape must hold a run, one run of one name (or be the only
+    shape), at the same index and with as many axes after it.
+    """
+    at = run_at(operands[0])
+    if at is None:
+        return None
+    run = operands[0][at]
+    assert isinstance(run, Run)
+    for s in operands[1:]:
+        other = s[at] if len(s) == len(operands[0]) else None
+        if not isinstance(other, Run) or not same_run(other, run):
+            return None
+    return at
+
+
+def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]:
+    """`concatenate` of shapes with a run of axes."""
+    listing = " ".join(fmt_shape(s) for s in operands)
+    if axis is None:
+        return Unknown(f"concatenate with no axis: the number of elements of a run is not a size yet: {listing}")
+    at = _lined_up(operands)
+    if at is None:
+        return Unknown(f"concatenate: the shapes do not hold one run at the same axes: {listing}")
+    first = operands[0]
+    fixed = settle(_index(axis), first, at)
+    if fixed is None:
+        return in_run("concatenate", axis, first)
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    for i, entry in enumerate(first):
+        if i == at:
+            parts.append(entry)
+            continue
+        column = [cast(Dim, s[i]) for s in operands]
+        if i == fixed:
+            parts.append(_sum(column))
+            continue
+        where = i if i < at else i - len(first)
+        refusal = Refusal(
+            "join-mismatch",
+            f"concatenate: shapes {listing} differ at axis {where}, which is not the axis joined",
+            axis=where,
+        )
+        parts.append(meet(column, refusal, f"sizes at axis {where}"))
+    return assemble(parts)
+
+
+def _stack_runs(operands: list[Shape], axis: int) -> Outcome[Shape]:
+    """`stack` of shapes with a run of axes."""
+    listing = " ".join(fmt_shape(s) for s in operands)
+    at = _lined_up(operands)
+    if at is None:
+        return Unknown(f"stack: the shapes do not hold one run at the same axes: {listing}")
+    first = operands[0]
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    for i, entry in enumerate(first):
+        if i == at:
+            parts.append(entry)
+            continue
+        where = i if i < at else i - len(first)
+        parts.append(meet(
+            [cast(Dim, s[i]) for s in operands],
+            Refusal("stack-mismatch", f"stack: all arrays must have one shape: {listing}", axis=where),
+            f"sizes at axis {where}",
+        ))
+    # NumPy compares the shapes before it looks at the axis.
+    for part in parts:
+        if isinstance(part, Refused):
+            return part
+    placed = place(parts, at, [(_index(axis), len(operands))])
+    if placed is None:
+        return Unknown(f"stack: axis {axis} of the result falls in the run of {fmt_shape(first)}, or past it")
+    return assemble(placed)

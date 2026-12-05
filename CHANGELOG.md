@@ -3,6 +3,52 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.7.0 (unreleased)
+
+### Added
+
+- Runs of axes, as a trial. `("*B", "n", 3)` is some axes, then `n`, then
+  3: `B` names a tuple of sizes of any length, zero included, the same
+  wherever it appears. A run is `Run("B")` in a shape, or `"*B"` in one
+  written as text, and `ANY_RUN` (`"*?"`) is a run nothing is known about.
+  `fmt_shape` prints `(*B, n, 3)` and `as_shape` reads it back. A shape
+  holds one run at most. `broadcast`, `matmul`, `reduce`, `reduce_shape`,
+  `arg_reduce`, `index` with `...`, `swapaxes`, `moveaxis`,
+  `expand_dims`, `stack` and `concatenate` prove what holds at every length
+  of the run: an axis is settled when it falls in the sizes written before
+  the run, counted from the front, or after it, counted from the back.
+  `broadcast(("*B", "n"), ("*B", 1))` is `Known (*B, n)` and
+  `broadcast(("*B",), ("*B", "k"))` is `Unknown` with axis -1 in doubt.
+  Every other rule answers `Unknown` for a run. See the new pages *Runs of
+  axes* and *Runs of axes: design*.
+- `Facts.rank_at_least(run, c)`: the run has at least `c` axes, which makes
+  `broadcast(("*B",), (1,))` a proof. `Facts.rank_low(run)` reads it, and
+  `Facts.holds(sizes, runs=...)` checks the length of each run given.
+- In `shaperules.dims`: `Sizes`, the type of a shape with no run;
+  `ranked(shape)`, which reads one and raises `RunNotModelled` (a
+  `ValueError`) for a run; `run_at`, `run_names`, `any_run`, `same_run`,
+  `rank_low` and `listed`. `substitute_shape(shape, sizes, runs=...)` puts
+  in each run's sizes, and `fmt` prints a run. `Run`, `ANY_RUN` and `Sizes`
+  are exported at the top level.
+
+### Changed
+
+- **Breaking:** `Shape` is `tuple[Dim | Run, ...]`, so a `Known` shape holds
+  a `Run` when one was passed in. A client that passes runs, and walks a
+  shape taking every entry for a size, checks `isinstance(d, Run)` first.
+  A client that passes none gets the shapes it got before. `Sizes` is the
+  type of a shape with no run, and `IntArray.shape`, `Mask.shape` and
+  `Layout.shape` are `Sizes`; `Layout`, `c_order`, `f_order`, `IntArray` and
+  `Mask` raise `RunNotModelled` for a run.
+- `dim` and `dims.parse`, given a `Run` or `"*B"`, say that a run is not a
+  size and is written in a shape.
+
+### Fixed
+
+- A shape written as text whose last size ends in a parenthesis, as
+  `"0, m*(m//2)"`, lost that parenthesis and was refused. `as_shape` now
+  strips one pair of parentheses around the whole text, and only that.
+
 ## 0.6.0 (2026-12-04)
 
 ### Added

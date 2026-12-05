@@ -40,7 +40,9 @@ version 0.1, with the NumPy function it stands for.
 
 Every rule accepts a shape as a tuple or list of sizes, or as one string such
 as `"batch, n, 3"`. Every rule returns one of
-[the three answers](answers.md).
+[the three answers](answers.md). A shape may hold a run of axes of unknown
+length, `"*B, n, 3"`, which some of the rules take: see
+[Runs of axes](runs.md).
 
 The examples print symbolic shapes with a small helper:
 

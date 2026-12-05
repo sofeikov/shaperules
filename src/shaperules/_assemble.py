@@ -5,14 +5,14 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
-from .dims import ANY, AnyDim, Dim, Shape, can_be, equal, fmt, unequal
+from .dims import ANY, AnyDim, Dim, Run, Shape, can_be, equal, fmt, unequal
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
 
 
-def assemble(parts: Sequence[Dim | Outcome[Dim] | Outcome[Shape]]) -> Outcome[Shape]:
+def assemble(parts: Sequence[Dim | Run | Outcome[Dim] | Outcome[Shape]]) -> Outcome[Shape]:
     """Join sizes and answers, in order, into one answer for the shape.
 
-    A plain size stands for itself. An answer about one size gives one
+    A plain size, or a run, stands for itself. An answer about one size gives one
     axis, an answer about a shape gives its axes. One refusal refuses the
     whole; one doubt makes the whole an `Unknown`, whose likely reading
     joins the likely readings of its parts when each has one.
@@ -23,7 +23,7 @@ def assemble(parts: Sequence[Dim | Outcome[Dim] | Outcome[Shape]]) -> Outcome[Sh
     Returns:
         The answer for the shape.
     """
-    dims: list[Dim] = []
+    dims: list[Dim | Run] = []
     reasons: list[str] = []
     likely_refusal: Refused | None = None
     no_likely = False
