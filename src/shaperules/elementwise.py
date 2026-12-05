@@ -2,12 +2,33 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import cast
 
 from . import _fast
 from ._assemble import assemble, check_only, meet, stretch
-from .dims import Dim, DimLike, Shape, ShapeLike, as_shape, can_be, dim, equal, fmt, fmt_shape, unequal
+from .dims import (
+    Dim,
+    DimLike,
+    Run,
+    Shape,
+    ShapeLike,
+    Sizes,
+    any_run,
+    as_shape,
+    can_be,
+    dim,
+    equal,
+    fmt,
+    fmt_shape,
+    rank_low,
+    ranked,
+    run_at,
+    same_run,
+    unequal,
+)
 from .facts import Facts, _given, uses_facts
-from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
+from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
 
 
 @uses_facts
@@ -56,6 +77,12 @@ def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[S
     Shapes align at their last axis. Along each axis the sizes that are
     not 1 must agree, and a missing leading axis counts as 1.
 
+    A shape may hold a run of axes. The axes after it are counted from the
+    back, as every axis is here, so they line up. One run lines up with
+    itself when every shape that holds it has as many axes after it. The
+    answer is `Unknown` where an axis of the result falls in a run that
+    meets another size, another run, or itself at other axes.
+
     Args:
         *shapes: The shapes of the operands. None at all gives `()`.
         facts: Facts about the names, which the proofs use. None states none.
@@ -68,6 +95,8 @@ def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[S
         >>> from shaperules import broadcast, fmt_shape
         >>> fmt_shape(broadcast((8, 1, 3), ("n", 3)).value)
         '(8, n, 3)'
+        >>> fmt_shape(broadcast(("*B", "n"), ("*B", 1)).value)
+        '(*B, n)'
     """
     fast = _fast.broadcast(shapes)
     if fast is not None:
@@ -77,9 +106,12 @@ def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[S
 
 def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
     """`broadcast` without the fast path for integer shapes; the same answer, slower."""
-    operands = [as_shape(s) for s in shapes]
+    every = [as_shape(s) for s in shapes]
+    listing = " ".join(fmt_shape(s) for s in every)
+    if any_run(every):
+        return _with_runs(every, "broadcast", f"shapes {listing}")
+    operands = cast("list[Sizes]", every)
     rank = max((len(s) for s in operands), default=0)
-    listing = " ".join(fmt_shape(s) for s in operands)
     parts: list[Outcome[Dim]] = []
     for axis in range(rank):
         back = rank - axis
@@ -136,11 +168,11 @@ def broadcast_to(
         >>> broadcast_to((2, 3), (3,)).refusal.kind
         'broadcast-to-rank'
     """
-    source = as_shape(shape)
+    source = ranked(shape)
     wanted = (target,) if isinstance(target, int) else target
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
         return refused("broadcast-to-negative", f"broadcast_to: the target {tuple(wanted)} has a negative size")
-    goal = as_shape(wanted)
+    goal = ranked(wanted)
     if len(source) > len(goal):
         return refused(
             "broadcast-to-rank",
@@ -215,6 +247,10 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None
     must equal the last-but-one of `b`, with no stretching of a 1. The
     axes before the last two broadcast.
 
+    An operand with a run of axes is answered when its last two axes come
+    after the run, so that it is a stack of matrices for every length of
+    the run. Its leading axes then broadcast as `broadcast` does.
+
     Args:
         a: The shape of the left operand.
         b: The shape of the right operand.
@@ -233,6 +269,13 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None
 def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     """`matmul` without the fast path for integer shapes; the same answer, slower."""
     left, right = as_shape(a), as_shape(b)
+    for operand in (left, right):
+        at = run_at(operand)
+        if at is not None and len(operand) - at < 3:
+            return Unknown(
+                f"matmul: the last two axes of {fmt_shape(operand)} are not both after its run, so which sizes "
+                "are multiplied depends on the run's length"
+            )
     if not left or not right:
         which = 0 if not left else 1
         return refused("matmul-scalar", f"matmul: operand {which} has no axes; use * for a scalar")
@@ -244,8 +287,8 @@ def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
         f"matmul: shapes {fmt_shape(left)} and {fmt_shape(right)} do not align: "
         f"the last axis of the first must equal the last-but-one of the second",
     )
-    core = meet([rows[-1], columns[-2]], refusal, "the inner sizes of the product")
-    parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = [check_only(core)]
+    core = meet([_size(rows[-1]), _size(columns[-2])], refusal, "the inner sizes of the product")
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [check_only(core)]
     parts.append(batch(rows[:-2], columns[:-2], left, right))
     if not left_vector:
         parts.append(rows[-2])
@@ -258,7 +301,7 @@ def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -
     """The broadcast of the leading axes of a generalized ufunc's two operands.
 
     Args:
-        a: The leading axes of the first operand.
+        a: The leading axes of the first operand. They may hold a run.
         b: The leading axes of the second.
         left: The whole first operand, for the message.
         right: The whole second operand, for the message.
@@ -267,11 +310,15 @@ def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -
     Returns:
         The broadcast shape, or the refusal nearest the last axis.
     """
+    if any_run((a, b)):
+        return _with_runs(
+            [a, b], f"{name}-batch", f"{name}: the leading axes of {fmt_shape(left)} and {fmt_shape(right)}"
+        )
     rank = max(len(a), len(b))
     parts: list[Outcome[Dim]] = []
     for axis in range(rank):
         back = rank - axis
-        column = [s[len(s) - back] for s in (a, b) if len(s) >= back]
+        column = [_size(s[len(s) - back]) for s in (a, b) if len(s) >= back]
         refusal = Refusal(
             f"{name}-batch",
             f"{name}: the leading axes of {fmt_shape(left)} and {fmt_shape(right)} do not broadcast",
@@ -292,3 +339,129 @@ def _last_refusal_first(parts: list[Outcome[Dim]]) -> list[Outcome[Dim]]:
         if isinstance(part, Refused):
             return [part]
     return parts
+
+
+def _size(entry: Dim | Run) -> Dim:
+    """An entry of a shape that is a size: one before or after a run, or of a shape without one."""
+    assert not isinstance(entry, Run)
+    return entry
+
+
+@dataclass(frozen=True)
+class _InRun:
+    """The size of a run at a place counted from the run's end: 1 is its last."""
+
+    run: Run
+    place: int
+
+    def fits(self, other: object) -> bool:
+        return isinstance(other, _InRun) and other.place == self.place and same_run(other.run, self.run)
+
+
+def _with_runs(operands: Sequence[Shape], kind: str, what: str) -> Outcome[Shape]:
+    """Broadcast shapes some of which hold a run of axes.
+
+    The axes after every run are counted from the back in each operand, so
+    those line up. One run lines up with itself when every operand that
+    holds it has as many axes after it; then the axes before it line up
+    too. An operand without a run that reaches past the axes after the run
+    meets its sizes: that is settled only for a 1, and only when the run,
+    and the axes before it, are long enough to take it.
+
+    Args:
+        operands: The shapes, at least one with a run.
+        kind: The refusal and the doubt: `broadcast`, `matmul-batch`.
+        what: The operands in words, for the messages.
+    """
+    tails: list[Sizes] = []
+    runs: list[Run | None] = []
+    heads: list[Sizes] = []
+    for s in operands:
+        at = run_at(s)
+        if at is None:
+            tails.append(cast(Sizes, s))
+            runs.append(None)
+            continue
+        run = s[at]
+        assert isinstance(run, Run)
+        heads.append(cast(Sizes, s[:at]))
+        runs.append(run)
+        tails.append(cast(Sizes, s[at + 1:]))
+    held = [(run, tail) for run, tail in zip(runs, tails, strict=True) if run is not None]
+    shortest = min(len(tail) for _, tail in held)
+    back: list[Outcome[Dim]] = []
+    for p in range(shortest, 0, -1):
+        column = [tail[-p] for tail in tails if len(tail) >= p]
+        refusal = Refusal(kind, f"{what} do not broadcast: they disagree at axis {-p}", axis=-p)
+        back.append(stretch(column, refusal, f"sizes at axis {-p}"))
+    for part in reversed(back):
+        if isinstance(part, Refused):
+            return part
+    run = held[0][0]
+    stop = max(len(tail) + (run is not None) for run, tail in zip(runs, tails, strict=True))
+    found = _first_doubt(runs, tails, shortest + 1, stop, kind)
+    one = len(held) == 1 or all(same_run(other, run) for other, _ in held)
+    if not one or any(len(tail) != shortest for _, tail in held):
+        doubts = [d for part in back if isinstance(part, Unknown) for d in part.doubts]
+        reason = f"{what}: the runs are not one" if not one else f"{what}: the run {fmt(run)} is at other axes in each"
+        reason += ", so the rank of the result is not known"
+        if found is not None:
+            doubts.append(found)
+            reason += f"; at axis {found.axis}, {_meeting(found)} must be equal or 1"
+        return Unknown(reason, None, tuple(doubts), None)
+    # One run at the same axes in each operand that holds it: the axes
+    # before it line up, counted back from it.
+    width = max(len(head) for head in heads)
+    front: list[Outcome[Dim]] = []
+    for q in range(width, 0, -1):
+        column = [head[-q] for head in heads if len(head) >= q]
+        refusal = Refusal(kind, f"{what} do not broadcast: they disagree before the run {fmt(run)}")
+        front.append(stretch(column, refusal, f"sizes before the run {fmt(run)}"))
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*front, run, *back]
+    if found is not None:
+        parts.append(Unknown(
+            f"{what}: at axis {found.axis}, {_meeting(found)} must be equal or 1, unless the run {fmt(run)} "
+            "is too short to reach it",
+            None, (found,), None,
+        ))
+    else:
+        reach = max((len(tail) - shortest for tail, r in zip(tails, runs, strict=True) if r is None), default=0)
+        if reach > width + rank_low(run):
+            parts.append(Unknown(
+                f"{what}: the result has the axes of the run {fmt(run)} only when it has at least "
+                f"{reach - width} of them",
+                Known(()),
+            ))
+    return assemble(parts)
+
+
+def _first_doubt(runs: Sequence[Run | None], tails: Sequence[Sizes], start: int, stop: int, kind: str) -> Doubt | None:
+    """The first axis from the back, from `start` to `stop`, where a size of a run may not fit.
+
+    Each run is taken to be long enough to reach the axis. The sizes meet
+    as broadcasting has them: a 1 fits anything, and the sizes of runs fit
+    only where they are the same size of one run.
+    """
+    for p in range(start, stop + 1):
+        column: list[Dim | _InRun] = []
+        for run, tail in zip(runs, tails, strict=True):
+            if p <= len(tail):
+                column.append(tail[-p])
+            elif run is not None:
+                column.append(_InRun(run, p - len(tail)))
+        rest = [e for e in column if not (isinstance(e, int) and e == 1)]
+        first = rest[0] if rest else None
+        if len(rest) <= 1 or (isinstance(first, _InRun) and all(first.fits(e) for e in rest)):
+            continue
+        sizes: list[Dim | Run] = []
+        for e in rest:
+            if isinstance(e, _InRun):
+                sizes.append(e.run)
+            elif not any(not isinstance(seen, Run) and equal(e, seen) for seen in sizes):
+                sizes.append(e)
+        return Doubt(kind, tuple(sizes), -p)
+    return None
+
+
+def _meeting(doubt: Doubt) -> str:
+    return " and ".join(f"a size of {fmt(d)}" if isinstance(d, Run) else fmt(d) for d in doubt.sizes)

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from . import axes as _axes
 from . import indexing as _indexing
@@ -38,8 +38,8 @@ from .dims import (
     DimLike,
     Shape,
     ShapeLike,
+    Sizes,
     add,
-    as_shape,
     at_least,
     at_most,
     can_be,
@@ -50,6 +50,7 @@ from .dims import (
     fmt_shape,
     mul,
     names,
+    ranked,
     unequal,
 )
 from .facts import Facts, _given, uses_facts
@@ -63,6 +64,9 @@ Stride = Dim | int
 class Layout:
     """Where each element of an array lies in its buffer, counted in elements.
 
+    A layout has one stride per axis, so its shape has no run of axes:
+    building one with a run raises `dims.RunNotModelled`, a `ValueError`.
+
     Attributes:
         shape: The shape of the array.
         strides: How far apart in the buffer two neighbours along each axis
@@ -70,14 +74,14 @@ class Layout:
         offset: Where the first element, at index `(0, 0, ...)`, lies.
     """
 
-    shape: Shape
+    shape: Sizes
     strides: tuple[Stride, ...]
     offset: Stride
 
     def __init__(
         self, shape: ShapeLike | str, strides: Sequence[DimLike | int], offset: DimLike | int = 0
     ) -> None:
-        sizes = as_shape(shape)
+        sizes = ranked(shape)
         steps = tuple(dim_or_int(s) for s in strides)
         if len(steps) != len(sizes):
             raise ValueError(f"a layout of {len(sizes)} axes needs {len(sizes)} strides, not {len(steps)}")
@@ -113,7 +117,7 @@ def c_order(shape: ShapeLike | str, offset: DimLike | int = 0) -> Layout:
     Returns:
         The layout.
     """
-    sizes = as_shape(shape)
+    sizes = ranked(shape)
     return Layout(sizes, _c_strides(sizes), offset)
 
 
@@ -127,7 +131,7 @@ def f_order(shape: ShapeLike | str, offset: DimLike | int = 0) -> Layout:
     Returns:
         The layout.
     """
-    sizes = as_shape(shape)
+    sizes = ranked(shape)
     return Layout(sizes, _c_strides(sizes[::-1])[::-1], offset)
 
 
@@ -411,7 +415,7 @@ def _reshape(layout: Layout, newshape: Sequence[DimLike] | DimLike) -> Outcome[R
         return answer
     if isinstance(answer, Unknown):
         return Unknown(answer.reason)
-    target = answer.value
+    target = cast(Sizes, answer.value)
     if any(_is_zero(d) for d in layout.shape) or _proven(c_contiguous(layout)):
         # No element, or every element in place: NumPy only relabels.
         return Known(Reshaped(True, Layout(target, _c_strides(target), layout.offset)))
@@ -462,7 +466,7 @@ def _proven(answer: Outcome[bool]) -> bool:
     return isinstance(answer, Known) and answer.value
 
 
-def _c_strides(shape: Shape) -> tuple[Stride, ...]:
+def _c_strides(shape: Sizes) -> tuple[Stride, ...]:
     """The strides of C order: each the product of the sizes after it."""
     out: list[Stride] = []
     step: Stride = 1
@@ -502,7 +506,7 @@ def _first(size: Dim, item: slice, step: int) -> Outcome[Stride]:
     return Unknown(f"the slice starts at {start} only when the axis, of size {fmt(size)}, is longer", Known(start))
 
 
-def _moved(layout: Layout, rule: Callable[[Shape], Outcome[Shape]]) -> Outcome[Layout]:
+def _moved(layout: Layout, rule: Callable[[Sizes], Outcome[Shape]]) -> Outcome[Layout]:
     """A rule that only moves axes or adds axes of length 1, followed on the layout.
 
     The shape rule is asked about a shape of distinct sizes, all above 1,
@@ -526,7 +530,7 @@ def _moved(layout: Layout, rule: Callable[[Shape], Outcome[Shape]]) -> Outcome[L
     return Known(Layout(tuple(shape), strides, layout.offset))
 
 
-def _contiguous(shape: Shape, strides: tuple[Stride, ...], order: str) -> Outcome[bool]:
+def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcome[bool]:
     """NumPy's test, last axis first: empty, or each axis longer than 1 at the running product."""
     if any(_is_zero(d) for d in shape):
         return Known(True)
@@ -586,7 +590,7 @@ def _compare(a: Dim, b: Dim) -> int | None:
     return None
 
 
-def _split(kept: list[tuple[Dim, Stride]], target: Shape, offset: Stride) -> Known[Layout | None] | Unknown[Any]:
+def _split(kept: list[tuple[Dim, Stride]], target: Sizes, offset: Stride) -> Known[Layout | None] | Unknown[Any]:
     """NumPy's `_attempt_nocopy_reshape` in C order: the view's layout, or None for a copy.
 
     Old and new axes are matched in groups of equal products. The old axes

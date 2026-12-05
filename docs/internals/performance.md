@@ -10,7 +10,8 @@ question is one lookup.
 The fast path answers only what is valid. A call NumPy refuses, a size that
 is a name, and a size that is not a plain `int` (a NumPy integer, a bool) go
 the general way, which gives the same answer for every input the fast path
-answers. `tests/test_fast_path.py` holds the two to each other.
+answers. `tests/test_fast_path.py` holds the two to each other. A shape
+with a [run of axes](runs.md) always goes the general way.
 
 ## Timings
 

@@ -100,9 +100,10 @@ The full account is in [Checked against NumPy](https://sofeikov.github.io/shaper
 
 The following are not modelled:
 
-- Shapes of unknown rank. A shape is a tuple with one size per axis, so the number of axes is always known.
 - `einsum`, `numpy.linalg`, `numpy.fft` and the functions that build arrays.
 - Element types outside the fourteen, such as `datetime64`, `longdouble` and `object`. A rule given one answers `Unknown`.
+
+A shape can hold one run of axes of unknown length, `(*B, n, 3)`. That is a trial: `broadcast`, `matmul`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs, and the other rules answer `Unknown` for one.
 
 A refusal's message is written by shaperules and is not NumPy's message. The list with details is in [Limitations and roadmap](https://sofeikov.github.io/shaperules/internals/limitations/).
 

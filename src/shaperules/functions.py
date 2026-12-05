@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import operator
 from collections.abc import Sequence
+from typing import cast
 
 from ._assemble import assemble
 from .axes import normalize_axis
@@ -10,8 +11,8 @@ from .dims import (
     Dim,
     Shape,
     ShapeLike,
+    Sizes,
     add,
-    as_shape,
     at_least,
     at_most,
     can_be,
@@ -20,6 +21,7 @@ from .dims import (
     fmt_shape,
     mul,
     prod,
+    ranked,
     sub,
     unequal,
 )
@@ -54,11 +56,11 @@ def like(
         The shape. `Refused`, raising `ValueError`, for a negative size.
     """
     if new_shape is None:
-        return Known(as_shape(shape))
+        return Known(ranked(shape))
     wanted = (new_shape,) if isinstance(new_shape, int) else new_shape
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
         return refused("negative-size", f"the shape {tuple(wanted)} has a negative size")
-    return Known(as_shape(wanted))
+    return Known(ranked(wanted))
 
 
 @uses_facts
@@ -91,7 +93,7 @@ def pad(
         >>> fmt_shape(pad(("b", "h", "w"), ((0, 0), (1, 1), (2, 2))).value)
         '(b, h+2, w+4)'
     """
-    operand = as_shape(shape)
+    operand = ranked(shape)
     if mode not in PAD_MODES:
         return Unknown(f"pad: mode {mode!r} is not covered")
     pairs = _pad_pairs(pad_width, len(operand))
@@ -150,7 +152,7 @@ def diff(
         >>> fmt_shape(diff(("m", "n + 2"), n=2).value)
         '(m, n)'
     """
-    operand = as_shape(shape)
+    operand = ranked(shape)
     if n == 0:
         return Known(operand)
     if n < 0:
@@ -163,22 +165,22 @@ def diff(
     joined: Outcome[Shape] = Known(operand)
     if prepend is not None or append is not None:
         edge = operand[:fixed] + (1,) + operand[fixed + 1:]
-        operands: list[Shape] = []
+        operands: list[Sizes] = []
         if prepend is not None:
-            operands.append(as_shape(prepend) or edge)
+            operands.append(ranked(prepend) or edge)
         operands.append(operand)
         if append is not None:
-            operands.append(as_shape(append) or edge)
+            operands.append(ranked(append) or edge)
         joined = concatenate(operands, fixed)
     if isinstance(joined, Refused):
         return joined
     if isinstance(joined, Unknown):
         likely = joined.likely
         if isinstance(likely, Known):
-            shortened = _shorten(likely.value, fixed, n)
+            shortened = _shorten(cast(Sizes, likely.value), fixed, n)
             likely = shortened if isinstance(shortened, Known) else shortened.likely  # type: ignore[union-attr]
         return Unknown(joined.reason, likely)
-    return _shorten(joined.value, fixed, n)
+    return _shorten(cast(Sizes, joined.value), fixed, n)
 
 
 @uses_facts
@@ -202,7 +204,7 @@ def tile(shape: ShapeLike | str, reps: int | Sequence[int], *, facts: Facts | No
         >>> fmt_shape(tile(("n", 3), (2, 1, 2)).value)
         '(2, n, 6)'
     """
-    operand = as_shape(shape)
+    operand = ranked(shape)
     counts = [operator.index(r) for r in ((reps,) if isinstance(reps, int) else reps)]
     rank = max(len(operand), len(counts))
     operand = (1,) * (rank - len(operand)) + operand
@@ -253,7 +255,7 @@ def repeat(
         >>> fmt_shape(repeat(("n", 3), [1, 2, 3], axis=1).value)
         '(n, 6)'
     """
-    operand = as_shape(shape)
+    operand = ranked(shape)
     if axis is None:
         operand, fixed = (prod(operand),), 0
     else:
@@ -300,13 +302,13 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None 
         The shape of `v`. `Refused`, raising `ValueError`, when `a` does
         not have exactly one axis.
     """
-    sorted_ = as_shape(a)
+    sorted_ = ranked(a)
     if len(sorted_) != 1:
         return refused("searchsorted-rank", f"searchsorted: the sorted array {fmt_shape(sorted_)} must have one axis")
-    return Known(as_shape(v))
+    return Known(ranked(v))
 
 
-def _shorten(shape: Shape, axis: int, n: int) -> Outcome[Shape]:
+def _shorten(shape: Sizes, axis: int, n: int) -> Outcome[Shape]:
     """The shape with one axis `n` shorter, down to 0."""
     size = shape[axis]
     if at_most(size, n):

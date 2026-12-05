@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from ._assemble import assemble, check_only, meet
 from .axes import normalize_axis
-from .dims import Dim, Shape, ShapeLike, as_shape, fmt_shape, prod
+from .dims import Dim, Shape, ShapeLike, Sizes, fmt_shape, prod, ranked
 from .elementwise import batch
 from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
@@ -40,7 +40,7 @@ def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -
         >>> fmt_shape(dot((2, 3, "n"), (5, "n", 6)).value)
         '(2, 3, 5, 6)'
     """
-    left, right = as_shape(a), as_shape(b)
+    left, right = ranked(a), ranked(b)
     if not left:
         return Known(right)
     if not right:
@@ -52,7 +52,7 @@ def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -
         f"the last axis of the first must equal the last-but-one of the second",
     )
     core = meet([left[-1], summed], refusal, "the summed sizes of the product")
-    kept: Shape = left[:-1] + (right[:-2] + right[-1:] if len(right) >= 2 else ())
+    kept: Sizes = left[:-1] + (right[:-2] + right[-1:] if len(right) >= 2 else ())
     return assemble([check_only(core), *kept])
 
 
@@ -78,7 +78,7 @@ def inner(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
         >>> fmt_shape(inner((2, "n"), (4, 5, "n")).value)
         '(2, 4, 5)'
     """
-    left, right = as_shape(a), as_shape(b)
+    left, right = ranked(a), ranked(b)
     if not left:
         return Known(right)
     if not right:
@@ -111,7 +111,7 @@ def outer(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
         >>> fmt_shape(outer((2, "n"), ()).value)
         '(2*n, 1)'
     """
-    return Known((prod(as_shape(a)), prod(as_shape(b))))
+    return Known((prod(ranked(a)), prod(ranked(b))))
 
 
 @uses_facts
@@ -144,7 +144,7 @@ def tensordot(
         >>> fmt_shape(tensordot((2, "n", "m"), ("m", "n", 5), ([1, 2], [1, 0])).value)
         '(2, 5)'
     """
-    left, right = as_shape(a), as_shape(b)
+    left, right = ranked(a), ranked(b)
     axes_a, axes_b = _tensordot_axes(axes)
     listing = f"{fmt_shape(left)} and {fmt_shape(right)}"
     duplicated = len(set(axes_a)) != len(axes_a) or len(set(axes_b)) != len(axes_b)
@@ -216,7 +216,7 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
         >>> fmt_shape(vecdot(("batch", "n", 3), ("n", 3)).value)
         '(batch, n)'
     """
-    left, right = as_shape(a), as_shape(b)
+    left, right = ranked(a), ranked(b)
     if not left or not right:
         which = 0 if not left else 1
         return refused("vecdot-scalar", f"vecdot: operand {which} has no axes")
@@ -250,7 +250,7 @@ def _listed(value: object) -> list[int]:
     return [operator.index(value)]  # type: ignore[arg-type]
 
 
-def _tensordot_axis(axis: int, shape: Shape, which: str) -> int | Refused:
+def _tensordot_axis(axis: int, shape: Sizes, which: str) -> int | Refused:
     rank = len(shape)
     if not -rank <= axis < rank:
         return refused(

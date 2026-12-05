@@ -15,6 +15,8 @@ integers or formulas over names, and every answer is one of three:
     'broadcast'
     >>> sr.fmt_shape(sr.reshape((2, "n"), (-1,)).value)
     '(2*n,)'
+    >>> sr.fmt_shape(sr.matmul(("*B", "n", "k"), ("*B", "k", "m")).value)
+    '(*B, n, m)'
 """
 from __future__ import annotations
 
@@ -37,11 +39,14 @@ from .axes import (
 )
 from .dims import (
     ANY,
+    ANY_RUN,
     AnyDim,
     Dim,
     DimLike,
+    Run,
     Shape,
     ShapeLike,
+    Sizes,
     as_shape,
     dim,
     fmt,
@@ -87,6 +92,7 @@ __version__ = _installed_version("shaperules")
 
 __all__ = [
     "ANY",
+    "ANY_RUN",
     "DTYPES",
     "AnyDim",
     "Dim",
@@ -102,8 +108,10 @@ __all__ = [
     "Refusal",
     "Refused",
     "RuleError",
+    "Run",
     "Shape",
     "ShapeLike",
+    "Sizes",
     "ShapeRefused",
     "ShapeUnknown",
     "Unknown",

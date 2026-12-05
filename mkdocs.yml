@@ -104,6 +104,7 @@ nav:
       - Shape rules: guide/shape-rules.md
       - Element types: guide/dtypes.md
       - Layouts: guide/layouts.md
+      - Runs of axes: guide/runs.md
       - Writing a client: guide/clients.md
   - Reference:
       - API: reference/api.md
@@ -112,6 +113,7 @@ nav:
       - Checked against NumPy: internals/checked-against-numpy.md
       - Design: internals/design.md
       - "Layouts: design": internals/layouts.md
+      - "Runs of axes: design": internals/runs.md
       - Performance: internals/performance.md
       - Limitations and roadmap: internals/limitations.md
       - Development: contributing.md

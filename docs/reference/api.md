@@ -20,13 +20,13 @@ Described in [The three answers](../guide/answers.md).
 ## Sizes
 
 Module `shaperules.dims`. The module itself is exported, so it is `sr.dims`
-after `import shaperules as sr`. At the top level: `ANY`, `AnyDim`, `Dim`, `DimLike`, `Shape`, `ShapeLike`, `dim`,
+after `import shaperules as sr`. At the top level: `ANY`, `AnyDim`, `Dim`, `DimLike`, `Shape`, `ShapeLike`, `Sizes`, `Run`, `ANY_RUN`, `dim`,
 `shape`, `as_shape`, `sym`, `fresh`, `parse`, `fmt`, `fmt_shape`, `is_known`,
 `substitute`, `substitute_shape`. The arithmetic and the comparisons are
 reached through the module: `shaperules.dims.add`, `shaperules.dims.equal`
 and the rest.
 
-Described in [Sizes](../guide/sizes.md).
+Described in [Sizes](../guide/sizes.md) and [Runs of axes](../guide/runs.md).
 
 ::: shaperules.dims
 

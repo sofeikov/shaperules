@@ -11,6 +11,10 @@ those names. What the rule may claim:
 
 A size of `ANY` in a rule's input stands for a hidden name: the rule does
 not see it, the oracle gives it every size.
+
+A run of axes, `*B`, is given every tuple of length 0 to 3 with sizes 0 to
+3, on top of the sizes of the names: `check_runs` below. `*H` is a hidden
+run: the rule sees `ANY_RUN`.
 """
 from __future__ import annotations
 
@@ -40,10 +44,10 @@ EXCEPTIONS: dict[str, type[BaseException]] = {
 
 
 @st.composite
-def formulas(draw: st.DrawFn) -> str:
+def formulas(draw: st.DrawFn, names: Sequence[str] = NAMES, hidden: Sequence[str] = HIDDEN) -> str:
     """A size as text: an integer, a name, or a small formula over the names."""
-    name = draw(st.sampled_from(NAMES))
-    other = draw(st.sampled_from(NAMES))
+    name = draw(st.sampled_from(names))
+    other = draw(st.sampled_from(names))
     c = draw(st.integers(1, 3))
     return draw(
         st.sampled_from(
@@ -63,7 +67,7 @@ def formulas(draw: st.DrawFn) -> str:
                 f"{name}*{other}+{c}",
                 f"({name}+{c})*{other}",
                 f"{name}//2*{other}",
-                draw(st.sampled_from(HIDDEN)),
+                draw(st.sampled_from(hidden)) if hidden else name,
             ]
         )
     )
@@ -219,3 +223,158 @@ def _mentions_hidden(inputs: Sequence[Sequence[str | int]]) -> bool:
 def empty(shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
     """An array of a shape, with nothing in it worth reading."""
     return np.zeros(shape, dtype=np.int8)
+
+
+# Runs of axes.
+
+RUN_NAMES = ("B", "C")
+HIDDEN_RUN = "H"
+RUN_SIZE_NAMES = ("m", "n")
+LONG_RUNS = {"B": (10, 11, 12), "C": (13, 14, 15), "H": (16, 17, 18)}
+"""The runs of the likely reading: long enough, and no size small or equal to another."""
+
+
+def _tuples(longest: int) -> list[tuple[int, ...]]:
+    return [t for n in range(longest + 1) for t in itertools.product(SIZES, repeat=n)]
+
+
+EVERY_RUN = _tuples(3)
+SHORT_RUNS = _tuples(2)
+
+
+@st.composite
+def run_shapes(draw: st.DrawFn, runs: Sequence[str] = ("B", "B", "B", "C", "H"), most: int = 2) -> tuple[str, ...]:
+    """A shape with a run: a few sizes before it and after it, over the names `m` and `n`."""
+    sized = formulas(RUN_SIZE_NAMES, ())
+    head = draw(st.lists(sized, max_size=1))
+    tail = draw(st.lists(sized, max_size=most))
+    return (*head, f"*{draw(st.sampled_from(runs))}", *tail)
+
+
+def sized_shapes(max_rank: int = 3) -> st.SearchStrategy[tuple[str, ...]]:
+    """A shape without a run, over the names `m` and `n`."""
+    return st.lists(formulas(RUN_SIZE_NAMES, ()), max_size=max_rank).map(tuple)
+
+
+def some_shapes(max_rank: int = 3) -> st.SearchStrategy[tuple[str, ...]]:
+    """A shape with a run or without one."""
+    return st.one_of(run_shapes(), run_shapes(), sized_shapes(max_rank))
+
+
+def length_three() -> st.SearchStrategy[dict[str, tuple[int, ...]]]:
+    """A tuple of three sizes for each run, for the examples with two runs."""
+    three = st.tuples(*[st.sampled_from(SIZES)] * 3)
+    return st.fixed_dictionaries({name: three for name in (*RUN_NAMES, HIDDEN_RUN)})
+
+
+def seen_runs(shape: Sequence[str | int]) -> sr.Shape:
+    """The shape as a rule is given it: `*H` becomes `ANY_RUN`."""
+    return tuple(sr.dims.ANY_RUN if d == f"*{HIDDEN_RUN}" else sr.as_shape([d])[0] for d in shape)
+
+
+def _runs_of(inputs: Sequence[Sequence[str | int]]) -> list[str]:
+    return sorted({d[1:] for shape in inputs for d in shape if isinstance(d, str) and d.startswith("*")})
+
+
+def _names_of(inputs: Sequence[Sequence[str | int]]) -> list[str]:
+    found: set[str] = set()
+    for shape in inputs:
+        for d in shape:
+            if not (isinstance(d, str) and d.startswith("*")):
+                found.update(sr.dims.names(sr.dim(d)))
+    return sorted(found)
+
+
+def run_assignments(
+    inputs: Sequence[Sequence[str | int]], long: dict[str, tuple[int, ...]]
+) -> Iterator[tuple[dict[str, int], dict[str, tuple[int, ...]]]]:
+    """Every assignment of small sizes to the names, and of small tuples to the runs.
+
+    One run is given every tuple of length 0 to 3. Two runs are given every
+    pair of tuples of length 0 to 2, and the tuple of length 3 drawn for
+    each, `long`, with each of the other's.
+    """
+    names = _names_of(inputs)
+    runs = _runs_of(inputs)
+    choices = [EVERY_RUN] if len(runs) <= 1 else [[*SHORT_RUNS, long[run]] for run in runs]
+    for values in itertools.product(SIZES, repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        for tuples in itertools.product(*choices[: len(runs)]):
+            yield sizes, dict(zip(runs, tuples, strict=True))
+
+
+def at_runs(
+    shape: Sequence[str | int], sizes: dict[str, int], runs: dict[str, tuple[int, ...]], limit: int = 12
+) -> tuple[int, ...] | None:
+    """The shape under an assignment, a run replaced by its sizes; None where a formula goes negative."""
+    out: list[int] = []
+    for d in shape:
+        if isinstance(d, str) and d.startswith("*"):
+            out.extend(runs[d[1:]])
+            continue
+        one = at([d], sizes, limit)
+        if one is None:
+            return None
+        out.extend(one)
+    return tuple(out)
+
+
+def matches_runs(
+    claimed: sr.Shape, sizes: dict[str, int], runs: dict[str, tuple[int, ...]], real: tuple[int, ...]
+) -> bool:
+    """Whether a claimed shape is the real one; `ANY` matches any size and `ANY_RUN` any sizes."""
+    at_ = sr.dims.run_at(claimed)
+    if at_ is not None and claimed[at_] == sr.dims.ANY_RUN:
+        head, tail = claimed[:at_], claimed[at_ + 1:]
+        if len(real) < len(head) + len(tail):
+            return False
+        return matches(head, sizes, real[: len(head)]) and matches(tail, sizes, real[len(real) - len(tail):])
+    expanded = sr.dims.substitute_shape(claimed, sizes, runs)
+    return matches(expanded, sizes, real)
+
+
+def check_runs(
+    answer: sr.Outcome[sr.Shape],
+    inputs: Sequence[Sequence[str | int]],
+    numpy_call: Callable[[list[tuple[int, ...]]], Any],
+    long: dict[str, tuple[int, ...]],
+    facts: sr.Facts | None = None,
+    likely: bool = True,
+) -> None:
+    """Hold a rule's answer for shapes with runs against NumPy.
+
+    `Known` and `Refused` are checked at every assignment of the names and
+    the runs that the facts allow. The likely reading of an `Unknown` is
+    checked where every run is long and no size is small or equal to
+    another.
+    """
+    if isinstance(answer, (Known, Refused)):
+        for sizes, runs in run_assignments(inputs, long):
+            if facts is not None and not (facts.holds(sizes, runs) and satisfiable(facts, sizes)):
+                continue
+            actual = [at_runs(shape, sizes, runs) for shape in inputs]
+            if any(shape is None for shape in actual):
+                continue
+            real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc]
+            where = f"at {sizes} {runs}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
+            if isinstance(answer, Known):
+                assert not isinstance(real, BaseException), where
+                assert matches_runs(answer.value, sizes, runs, real), where
+            else:
+                assert isinstance(real, EXCEPTIONS[answer.refusal.raises]), where
+        return
+    if not likely or answer.likely is None:
+        return
+    if facts is not None and not facts.holds(LARGE, LONG_RUNS):
+        return
+    actual = [at_runs(shape, LARGE, LONG_RUNS, limit=64) for shape in inputs]
+    if any(shape is None for shape in actual):
+        return
+    if sum(int(np.prod(shape)) for shape in actual if shape is not None) > 400_000:
+        return
+    real = call(lambda: numpy_call(actual))  # type: ignore[arg-type]
+    where = f"likely reading at {LARGE} {LONG_RUNS}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
+    if isinstance(answer.likely, Refused):
+        assert isinstance(real, EXCEPTIONS[answer.likely.refusal.raises]), where
+    elif not isinstance(real, BaseException):
+        assert matches_runs(answer.likely.value, LARGE, LONG_RUNS, real), where

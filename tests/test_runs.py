@@ -1,0 +1,451 @@
+"""Runs of axes: the rules that take them, held against NumPy for every length of every run.
+
+A run `*B` is given every tuple of length 0 to 3 with sizes 0 to 3, and each
+name every size from 0 to 3; two runs in one example are given every tuple
+of length 0 to 2, and one of length 3 each, drawn. `*H` is a run the rule
+does not see: it is given `ANY_RUN`. See `oracle.check_runs`.
+"""
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+import shaperules as sr
+from shaperules import ANY_RUN, Known, Refused, Run, Unknown
+
+from .oracle import (
+    check_runs,
+    empty,
+    length_three,
+    run_shapes,
+    seen_runs,
+    sized_shapes,
+    some_shapes,
+)
+
+# Each example with a Known or Refused answer makes up to 1360 NumPy calls.
+RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_RUN_EXAMPLES", "150")), deadline=None)
+axes = st.integers(-4, 4)
+axis_lists = st.lists(axes, max_size=3).map(tuple)
+
+
+def shown(answer: sr.Outcome[sr.Shape]) -> str:
+    assert isinstance(answer, Known), answer
+    return sr.fmt_shape(answer.value)
+
+
+# Spelling.
+
+
+def test_a_run_is_written_with_a_star() -> None:
+    assert sr.as_shape("*B, n, 3") == (Run("B"), sr.sym("n"), 3)
+    assert sr.as_shape(("*B", "n", 3)) == sr.as_shape("*B, n, 3") == sr.shape("*B", "n", 3)
+    assert sr.as_shape(["*?"]) == (ANY_RUN,)
+    assert sr.fmt_shape(sr.as_shape("*B, n, 3")) == "(*B, n, 3)"
+    assert sr.fmt_shape((Run("B"),)) == "(*B,)"
+    assert sr.fmt_shape((ANY_RUN, 2)) == "(*?, 2)"
+    assert sr.fmt_shape((Run("B"), 2), display=str.lower) == "(*b, 2)"
+    assert sr.as_shape(sr.fmt_shape(sr.as_shape("m, *pkg.B, 2*n + 1"))) == sr.as_shape("m, *pkg.B, 2*n + 1")
+
+
+def test_a_shape_holds_one_run() -> None:
+    with pytest.raises(ValueError, match="at most one run"):
+        sr.as_shape(("*A", "*B"))
+    with pytest.raises(ValueError, match="at most one run"):
+        sr.as_shape(("*B", "*B"))
+
+
+def test_a_run_is_not_a_size() -> None:
+    with pytest.raises(ValueError, match="run of axes"):
+        sr.dim("*B")
+    with pytest.raises(TypeError, match="run of axes"):
+        sr.dim(Run("B"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="not a run name"):
+        Run("*B")
+    with pytest.raises(ValueError, match="not a run name"):
+        Run("")
+
+
+def test_names_and_runs_of_a_shape() -> None:
+    shape = sr.as_shape("m, *B, n + k")
+    assert sr.dims.names(shape) == ("k", "m", "n")
+    assert sr.dims.run_names(shape) == ("B",)
+    assert sr.dims.run_names(sr.as_shape("*?, n")) == ()
+    assert sr.dims.substitute_shape(shape, {"m": 2}, {"B": (3, "n")}) == sr.as_shape("2, 3, n, n + k")
+
+
+@given(some_shapes())
+def test_a_shape_reads_back_from_its_text(shape: tuple[str, ...]) -> None:
+    read = seen_runs(shape)
+    assert sr.as_shape(sr.fmt_shape(read)) == read
+
+
+# The table of the issue: what each rule can prove.
+
+
+def test_broadcast_lines_a_run_up_with_itself() -> None:
+    assert shown(sr.broadcast(("*B", "n"), ("*B", 1))) == "(*B, n)"
+    assert shown(sr.broadcast(("*B", "n"), ("n",))) == "(*B, n)"
+    assert shown(sr.broadcast(("k", "*B", "n"), ("*B", 1), (1,))) == "(k, *B, n)"
+
+
+def test_broadcast_of_a_run_at_other_axes() -> None:
+    answer = sr.broadcast(("*B",), ("*B", "k"))
+    assert isinstance(answer, Unknown) and answer.likely is None
+    (doubt,) = answer.doubts
+    assert (doubt.kind, doubt.axis, doubt.sizes) == ("broadcast", -1, (Run("B"), sr.sym("k")))
+
+
+def test_broadcast_where_the_run_may_be_empty() -> None:
+    answer = sr.broadcast(("*B",), (1,))
+    assert isinstance(answer, Unknown) and answer.likely == Known((Run("B"),))
+    assert answer.doubts == ()
+    facts = sr.Facts().rank_at_least("B", 1)
+    assert sr.broadcast(("*B",), (1,), facts=facts) == Known((Run("B"),))
+    assert isinstance(sr.broadcast(("*B",), (1, 1), facts=facts), Unknown)
+
+
+def test_broadcast_of_two_runs() -> None:
+    answer = sr.broadcast(("*B", "n"), ("*C", "n"))
+    assert isinstance(answer, Unknown) and answer.doubts[0].axis == -2
+    assert isinstance(sr.broadcast(("*?", "n"), ("*?", "n")), Unknown)
+    assert sr.broadcast(("*?", "n"), ("n",)) == Known((ANY_RUN, sr.sym("n")))
+    refusal = sr.broadcast(("*B", 2), ("*C", 3))
+    assert isinstance(refusal, Refused) and refusal.refusal.axis == -1
+
+
+def test_matmul_of_stacks_of_matrices() -> None:
+    assert shown(sr.matmul(("*B", "n", "k"), ("*B", "k", "m"))) == "(*B, n, m)"
+    assert shown(sr.matmul(("*B", "n", "k"), ("k", "m"))) == "(*B, n, m)"
+    assert shown(sr.matmul(("*B", "n", "k"), ("k",))) == "(*B, n)"
+    assert isinstance(sr.matmul(("*B", "k"), ("k",)), Unknown)
+    assert sr.matmul(("*B", "n", 2), ("*B", 3, "m")).refusal.kind == "matmul-core"  # type: ignore[union-attr]
+
+
+def test_reduce_over_axes_on_either_side_of_the_run() -> None:
+    assert shown(sr.reduce(("*B", "n"), axis=-1)) == "(*B,)"
+    assert isinstance(sr.reduce(("*B", "n"), axis=0), Unknown)
+    assert isinstance(sr.reduce(("*B", "n"), axis=0, facts=sr.Facts().rank_at_least("B", 1)), Unknown)
+    assert shown(sr.reduce(("m", "*B", "n"), axis=(0, -1), keepdims=True)) == "(1, *B, 1)"
+    assert sr.reduce(("*B", "n")) == Known(())
+    assert sr.reduce(("*B", "n"), axis=(-1, 1 - 2)).refusal.kind == "axis-repeated"  # type: ignore[union-attr]
+
+
+def test_index_with_an_ellipsis() -> None:
+    assert shown(sr.index(("*B", "n + 1"), (..., 0))) == "(*B,)"
+    assert shown(sr.index(("*B",), (..., None))) == "(*B, 1)"
+    assert shown(sr.index(("m + 1", "*B", "n"), (0, ..., slice(None, None, 2)))) == "(*B, (n+1)//2)"
+    assert isinstance(sr.index(("*B", "n"), 0), Unknown)
+    assert sr.index(("*B", "n"), (..., ..., 0)).refusal.kind == "index-ellipsis"  # type: ignore[union-attr]
+    assert sr.index(("*B", 2), (..., 2)).refusal.kind == "index-out-of-bounds"  # type: ignore[union-attr]
+
+
+def test_axis_movers() -> None:
+    assert shown(sr.moveaxis(("*B", "n"), -1, 0)) == "(n, *B)"
+    assert shown(sr.swapaxes(("*B", "n", "k"), -1, -2)) == "(*B, k, n)"
+    assert shown(sr.expand_dims(("*B", "n"), (0, -1))) == "(1, *B, n, 1)"
+    assert isinstance(sr.transpose(("*B", "n")), Unknown)
+    assert sr.transpose(("*B", "n", "k"), (1, 0, 2)) != Known(())
+    assert sr.transpose(("*B", "n", "k"), (0,)).refusal.kind == "transpose-count"  # type: ignore[union-attr]
+
+
+def test_stack_and_concatenate() -> None:
+    assert shown(sr.stack([("*B", "n"), ("*B", "n")], 0)) == "(2, *B, n)"
+    assert shown(sr.stack([("*B", "n"), ("*B", "n")], -1)) == "(*B, n, 2)"
+    assert shown(sr.concatenate([("*B", "n"), ("*B", "m")], -1)) == "(*B, m+n)"
+    assert isinstance(sr.concatenate([("*B", "n"), ("*C", "n")], -1), Unknown)
+    assert isinstance(sr.concatenate([("*B", "n"), ("*B", "n")], None), Unknown)
+
+
+# The first reproduction of sofeikov/numty#411.
+
+
+def test_the_batch_axes_of_a_multinomial() -> None:
+    n, p = ("*Ts",), ("*Ts", "K")
+    s = sr.reduce(p, axis=-1).unwrap()
+    newaxis = (..., None)
+    # The three revealed types.
+    assert shown(sr.broadcast(sr.index(n, newaxis).unwrap(), p)) == "(*Ts, K)"
+    assert shown(sr.broadcast(n, s)) == "(*Ts,)"
+    assert shown(sr.broadcast(p, sr.index(s, newaxis).unwrap())) == "(*Ts, K)"
+    # The three returns numty accepted: each Unknown, with the axis in doubt.
+    for answer, axis in [
+        (sr.broadcast(n, p), -1),
+        (sr.broadcast(sr.index(n, newaxis).unwrap(), s), -2),
+        (sr.broadcast(p, s), -1),
+    ]:
+        assert isinstance(answer, Unknown), answer
+        assert [d.axis for d in answer.doubts] == [axis]
+
+
+# Every other rule answers Unknown, for now.
+
+NOT_YET: list[tuple[str, Callable[[sr.Shape], Any]]] = [
+    ("broadcast_to", lambda s: sr.broadcast_to(s, (2, 3))),
+    ("cumulative", lambda s: sr.cumulative(s, -1)),
+    ("squeeze", lambda s: sr.squeeze(s)),
+    ("reshape", lambda s: sr.reshape(s, (-1,))),
+    ("reshape-to", lambda s: sr.reshape((6,), ("*B", 2))),
+    ("hstack", lambda s: sr.hstack([s, s])),
+    ("vstack", lambda s: sr.vstack([s, s])),
+    ("dstack", lambda s: sr.dstack([s, s])),
+    ("column_stack", lambda s: sr.column_stack([s, s])),
+    ("dot", lambda s: sr.dot(s, s)),
+    ("inner", lambda s: sr.inner(s, s)),
+    ("outer", lambda s: sr.outer(s, s)),
+    ("tensordot", lambda s: sr.tensordot(s, s, 1)),
+    ("vecdot", lambda s: sr.vecdot(s, s)),
+    ("like", lambda s: sr.like(s)),
+    ("pad", lambda s: sr.pad(s, 1)),
+    ("diff", lambda s: sr.diff(s)),
+    ("tile", lambda s: sr.tile(s, 2)),
+    ("repeat", lambda s: sr.repeat(s, 2)),
+    ("searchsorted", lambda s: sr.searchsorted((4,), s)),
+    ("advanced index", lambda s: sr.index(s, (..., sr.IntArray((2,))))),
+]
+
+
+@pytest.mark.parametrize("rule", [rule for _, rule in NOT_YET], ids=[name for name, _ in NOT_YET])
+def test_a_rule_that_has_not_learned_runs_answers_unknown(rule: Callable[[sr.Shape], Any]) -> None:
+    answer = rule(sr.as_shape("*B, 3, 4"))
+    assert isinstance(answer, Unknown), answer
+    assert "run of axes" in answer.reason
+
+
+def test_a_layout_or_an_index_array_has_no_run() -> None:
+    for build in (
+        lambda: sr.layout.c_order(("*B", 2)),
+        lambda: sr.Layout(("*B", 2), (1,)),
+        lambda: sr.IntArray(("*B",)),
+        lambda: sr.Mask(("*B",)),
+    ):
+        with pytest.raises(sr.dims.RunNotModelled):
+            build()
+        with pytest.raises(ValueError):
+            build()
+
+
+# Facts about runs.
+
+
+def test_rank_facts() -> None:
+    facts = sr.Facts().rank_at_least("*B", 2).rank_at_least(Run("B"), 1).at_least("n", 1)
+    assert facts.rank_low("B") == 2 and facts.rank_low("C") == 0
+    assert repr(facts) == "Facts(len(*B) >= 2, len(*B) >= 1, n >= 1)"
+    assert facts.holds({"n": 1}, {"B": (0, 0)}) and not facts.holds({"n": 1}, {"B": (0,)})
+    assert facts == sr.Facts().at_least("n", 1).rank_at_least("B", 1).rank_at_least("B", 2)
+    with pytest.raises(ValueError):
+        sr.Facts().rank_at_least("B", -1)
+    with pytest.raises(ValueError):
+        sr.Facts().rank_at_least(ANY_RUN, 1)
+    with pytest.raises(ValueError):
+        sr.Facts().rank_at_least("B C", 1)
+
+
+# Held against NumPy.
+
+
+def operand_lists(most: int = 3) -> st.SearchStrategy[list[tuple[str, ...]]]:
+    return st.lists(some_shapes(), min_size=1, max_size=most).filter(lambda ops: any(_has_run(s) for s in ops))
+
+
+def _has_run(shape: tuple[str, ...]) -> bool:
+    return any(d.startswith("*") for d in shape)
+
+
+facts_about_runs = st.sampled_from([None, None, sr.Facts().rank_at_least("B", 1), sr.Facts().rank_at_least("B", 2)])
+
+
+@RUNS
+@given(operand_lists(), length_three(), facts_about_runs)
+def test_broadcast(operands: list[tuple[str, ...]], long: dict[str, tuple[int, ...]], facts: sr.Facts | None) -> None:
+    answer = sr.broadcast(*[seen_runs(s) for s in operands], facts=facts)
+    check_runs(answer, operands, lambda real: np.broadcast_shapes(*real), long, facts)
+
+
+@RUNS
+@given(
+    st.lists(run_shapes(runs=("B",)), min_size=1, max_size=2).flatmap(
+        # At most three axes: the likely reading is checked with runs of three.
+        lambda ops: st.lists(sized_shapes(1).map(lambda s: ("1", "1", *s)), max_size=1).map(lambda f: ops + f)
+    ),
+    length_three(),
+    facts_about_runs,
+)
+def test_broadcast_of_one_run_with_ones(
+    operands: list[tuple[str, ...]], long: dict[str, tuple[int, ...]], facts: sr.Facts | None
+) -> None:
+    # The cases a run's length decides: 1s that reach past the axes after the run.
+    answer = sr.broadcast(*[seen_runs(s) for s in operands], facts=facts)
+    check_runs(answer, operands, lambda real: np.broadcast_shapes(*real), long, facts)
+
+
+@st.composite
+def matrix_stacks(draw: st.DrawFn) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Two operands of a matrix product, one with a run, whose inner sizes often agree."""
+    inner = draw(st.sampled_from(["m", "n", "2", "m+1"]))
+    size = st.sampled_from(["m", "n", "1", "2", "n+1"])
+
+    def operand(left: bool) -> tuple[str, ...]:
+        core = [draw(size), inner] if left else [inner, draw(size)]
+        if draw(st.booleans()):
+            core[0 if left else 1] = draw(size)
+        kind = draw(st.sampled_from(["run", "run", "run", "matrix", "vector", "stack"]))
+        if kind == "vector":
+            return (inner,)
+        if kind == "matrix":
+            return tuple(core)
+        if kind == "stack":
+            return (draw(size), *core)
+        lead = draw(st.lists(size, max_size=1))
+        return (*lead, f"*{draw(st.sampled_from(['B', 'B', 'C', 'H']))}", *draw(st.lists(size, max_size=1)), *core)
+
+    return operand(True), operand(False)
+
+
+@RUNS
+@given(st.one_of(matrix_stacks(), st.tuples(some_shapes(4), some_shapes(4))), length_three())
+def test_matmul(pair: tuple[tuple[str, ...], tuple[str, ...]], long: dict[str, tuple[int, ...]]) -> None:
+    a, b = pair
+    answer = sr.matmul(seen_runs(a), seen_runs(b))
+    check_runs(answer, [a, b], lambda real: np.matmul(empty(real[0]), empty(real[1])), long)
+
+
+@RUNS
+@given(run_shapes(most=3), st.one_of(st.none(), axes, axis_lists), st.booleans(), length_three())
+def test_reduce(shape: tuple[str, ...], axis: Any, keepdims: bool, long: dict[str, tuple[int, ...]]) -> None:
+    for needs_elements, scalar_axis, function in [(False, True, np.sum), (True, True, np.max), (False, False, np.mean)]:
+        answer = sr.reduce(seen_runs(shape), axis, keepdims, needs_elements=needs_elements, scalar_axis=scalar_axis)
+        check_runs(answer, [shape], lambda real, f=function: f(empty(real[0]), axis=axis, keepdims=keepdims), long)
+
+
+_QUANTILES = {"quantile": 0.5, "percentile": 50, "nanquantile": 0.5, "nanpercentile": 50}
+
+
+@RUNS
+@given(
+    st.sampled_from(sr.reduce_shape_names()),
+    run_shapes(runs=("B", "H")),
+    st.one_of(st.none(), axes, axis_lists),
+    st.booleans(),
+    length_three(),
+)
+def test_reduce_shape_by_name(
+    name: str, shape: tuple[str, ...], axis: Any, keepdims: bool, long: dict[str, tuple[int, ...]]
+) -> None:
+    answer = sr.reduce_shape(name, seen_runs(shape), axis, keepdims)
+    if isinstance(answer, Unknown) and "before NumPy 2.5" in answer.reason:
+        return
+    if isinstance(answer, Unknown) and name in ("nanargmax", "nanargmin") and isinstance(axis, tuple):
+        # Axes that may not be valid: AxisError for a float array, TypeError
+        # for an integer one, which the likely reading names.
+        return
+    function = getattr(np, name)
+    extra = (_QUANTILES[name],) if name in _QUANTILES else ()
+    for dtype in (np.float64, np.int8):
+        check_runs(
+            answer, [shape],
+            lambda real, dtype=dtype: function(np.zeros(real[0], dtype), *extra, axis=axis, keepdims=keepdims),
+            long,
+        )
+
+
+bounds = st.one_of(st.none(), st.integers(-4, 4))
+steps = st.one_of(st.none(), st.integers(-2, 2).filter(lambda s: s != 0))
+items = st.one_of(st.integers(-3, 3), st.builds(slice, bounds, bounds, steps), st.none(), st.just(Ellipsis))
+keys = st.one_of(items, st.lists(items, max_size=4).map(tuple))
+
+
+@RUNS
+@given(run_shapes(most=3), keys, length_three())
+def test_index(shape: tuple[str, ...], key: Any, long: dict[str, tuple[int, ...]]) -> None:
+    answer = sr.index(seen_runs(shape), key)
+    check_runs(answer, [shape], lambda real: empty(real[0])[key], long, likely=False)
+
+
+@RUNS
+@given(run_shapes(most=3), st.one_of(st.none(), st.lists(st.integers(-4, 4), max_size=4)), length_three())
+def test_transpose(shape: tuple[str, ...], order: list[int] | None, long: dict[str, tuple[int, ...]]) -> None:
+    answer = sr.transpose(seen_runs(shape), order)
+    check_runs(answer, [shape], lambda real: np.transpose(empty(real[0]), order), long)
+
+
+@RUNS
+@given(run_shapes(most=3), axes, axes, length_three())
+def test_swapaxes(shape: tuple[str, ...], a: int, b: int, long: dict[str, tuple[int, ...]]) -> None:
+    answer = sr.swapaxes(seen_runs(shape), a, b)
+    check_runs(answer, [shape], lambda real: np.swapaxes(empty(real[0]), a, b), long)
+
+
+@RUNS
+@given(run_shapes(most=3), st.one_of(axes, axis_lists), st.one_of(axes, axis_lists), length_three())
+def test_moveaxis(shape: tuple[str, ...], source: Any, target: Any, long: dict[str, tuple[int, ...]]) -> None:
+    answer = sr.moveaxis(seen_runs(shape), source, target)
+    check_runs(answer, [shape], lambda real: np.moveaxis(empty(real[0]), source, target), long)
+
+
+@RUNS
+@given(run_shapes(most=3), st.one_of(axes, axis_lists), length_three())
+def test_expand_dims(shape: tuple[str, ...], axis: Any, long: dict[str, tuple[int, ...]]) -> None:
+    answer = sr.expand_dims(seen_runs(shape), axis)
+    check_runs(answer, [shape], lambda real: np.expand_dims(empty(real[0]), axis), long)
+
+
+def joined(most: int) -> st.SearchStrategy[list[tuple[str, ...]]]:
+    """Shapes to join: one shape with a run, and others like it in places."""
+
+    @st.composite
+    def build(draw: st.DrawFn) -> list[tuple[str, ...]]:
+        first = draw(run_shapes(runs=("B", "B", "H")))
+        out = [first]
+        for _ in range(draw(st.integers(0, most - 1))):
+            other = list(first) if draw(st.booleans()) else list(draw(some_shapes()))
+            if other and draw(st.booleans()):
+                i = draw(st.integers(0, len(other) - 1))
+                if not other[i].startswith("*"):
+                    other[i] = draw(st.sampled_from(["m", "n", "1", "2", "m+n"]))
+            out.append(tuple(other))
+        return out
+
+    return build()
+
+
+@RUNS
+@given(joined(3), axes, length_three())
+def test_stack(operands: list[tuple[str, ...]], axis: int, long: dict[str, tuple[int, ...]]) -> None:
+    answer = sr.stack([seen_runs(s) for s in operands], axis)
+    check_runs(answer, operands, lambda real: np.stack([empty(s) for s in real], axis=axis), long)
+
+
+@st.composite
+def concatenated(draw: st.DrawFn) -> tuple[list[tuple[str, ...]], int | None]:
+    """Shapes that differ mostly at the axis they are joined along, and the axis."""
+    first = list(draw(run_shapes(runs=("B", "B", "H"), most=2)))
+    at = next(i for i, d in enumerate(first) if d.startswith("*"))
+    sides = [i for i in range(len(first)) if i != at]
+    if not sides or draw(st.integers(0, 4)) == 0:
+        return draw(joined(3)), draw(st.one_of(st.none(), axes))
+    joined_at = draw(st.sampled_from(sides))
+    axis = joined_at if joined_at < at else joined_at - len(first)
+    out = [tuple(first)]
+    for _ in range(draw(st.integers(0, 2))):
+        other = list(first)
+        other[joined_at] = draw(st.sampled_from(["m", "n", "1", "2", "m+n"]))
+        if draw(st.integers(0, 3)) == 0:
+            other[draw(st.sampled_from(sides))] = draw(st.sampled_from(["m", "n", "2"]))
+        out.append(tuple(other))
+    return out, axis
+
+
+@RUNS
+@given(concatenated(), length_three())
+def test_concatenate(joining: tuple[list[tuple[str, ...]], int | None], long: dict[str, tuple[int, ...]]) -> None:
+    operands, axis = joining
+    answer = sr.concatenate([seen_runs(s) for s in operands], axis)
+    check_runs(answer, operands, lambda real: np.concatenate([empty(s) for s in real], axis=axis), long)

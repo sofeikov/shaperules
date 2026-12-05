@@ -32,6 +32,7 @@ so facts are built by chaining and can be shared freely:
 | `at_least(name, c)` | `name >= c`, for an integer `c` |
 | `at_most(name, c)` | `name <= c`, for an integer `c` |
 | `at_most(name, size)` | `name <= size`, for a size over other names, such as `"n"`, `"2*n"` or `"n - 1"` |
+| `rank_at_least(run, c)` | the [run of axes](runs.md) `run` has at least `c` axes |
 
 A name is given as text or as the size `sym` or `fresh` returned. Its facts
 are about the name wherever it appears, in any formula:
@@ -104,4 +105,5 @@ tried in place of the name. They are sound and not complete: a chain of
 bounded only by the bounds of each.
 
 `Facts.holds(sizes)` says whether an assignment satisfies the facts, for a
-client or a test that checks an answer against a real run.
+client or a test that checks an answer against a real run. `holds(sizes,
+runs={"B": (2, 3)})` checks the length of each run given too.

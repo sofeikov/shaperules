@@ -15,16 +15,34 @@ described below: a platform whose default integer has 32 bits.
 
 ## Not modelled
 
-### Shapes of unknown rank
+### What a run of axes cannot do
 
-The rank of an array is its number of axes. A shape in shaperules is a tuple
-with one size per axis, so the rank is always known. A size can be unknown,
-written `ANY` or `"?"`. The number of sizes cannot.
+A shape can hold a run of axes, `("*B", "n", 3)`, whose length is not known.
+[Runs of axes](../guide/runs.md) describes them. They are a trial, and what a
+run cannot do yet is this:
 
-There is no way to write "some axes, then `n`, then 3", and so no rule can be
-asked about an array whose rank is not known. The one place a rule's own
-result has an unknown rank is `squeeze` with no axis on a size that may be 1.
-It answers `Unknown` there.
+- A shape holds one run at most. Where an answer would need two, as
+  `broadcast` of `(*B, n)` and `(*C, n)`, it is `Unknown`.
+- Only `broadcast`, `matmul`, the reductions, `index`, `swapaxes`,
+  `moveaxis`, `expand_dims`, `stack` and `concatenate` take runs. Every
+  other rule answers `Unknown`, and `Layout`, `c_order`, `f_order`,
+  `IntArray` and `Mask` raise `ValueError`.
+- A rule never looks inside a run. An axis that is not settled, that is,
+  not among the sizes written before the run counted from the front or
+  after it counted from the back, gives `Unknown`.
+  `matmul(("*B", "k"), ("k",))` is `(*B,)` at every rank and is `Unknown`.
+- A result that would drop one end of a run, reorder it or turn it into 1s
+  has no spelling and is `Unknown`: `reduce(("*B", "n"), axis=0)`,
+  `transpose(("*B", "n"))`, `reduce(("*B",), keepdims=True)`.
+- A run has no number of elements, so `reshape` and `ravel` of a shape with
+  one have no answer.
+- The one fact about a run is its least length, `rank_at_least`. Nothing can
+  be stated about its sizes, so a reduction over a whole run that needs an
+  element is `Unknown`.
+- An index array or a mask in a key with a run gives `Unknown`.
+
+The one place a rule's own result would need a run is `squeeze` with no
+axis on a size that may be 1. It answers `Unknown` there.
 
 ### Indexing by arrays and masks
 
@@ -260,7 +278,8 @@ later versions:
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
 - layouts: overlap of two views, the layout of an element-wise result, and
   reshaping in Fortran order (see [Layouts: design](layouts.md));
-- shapes of unknown rank.
+- runs of axes in the rules outside the trial, and the number of elements
+  of a run (see [Runs of axes: design](runs.md)).
 
 A rule is added only with a test that holds it against NumPy for every
 assignment of small sizes, as [Checked against NumPy](checked-against-numpy.md)
