@@ -5,7 +5,7 @@ import operator
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from types import EllipsisType
-from typing import Any
+from typing import Any, cast
 
 from . import _fast
 from ._assemble import assemble, check_only, meet
@@ -14,8 +14,10 @@ from .dims import (
     AnyDim,
     Dim,
     DimLike,
+    Run,
     Shape,
     ShapeLike,
+    Sizes,
     add,
     as_shape,
     at_least,
@@ -27,6 +29,8 @@ from .dims import (
     fmt_shape,
     fresh,
     prod,
+    ranked,
+    run_at,
     sub,
 )
 from .elementwise import broadcast
@@ -41,15 +45,17 @@ class IntArray:
     Its values are positions along one axis. They are not known, so a rule
     proves a result only where no position is needed: an empty array, or
     an axis that holds an element. Out-of-bounds values are not modelled.
+    A shape with a run of axes is not taken yet: it raises
+    `dims.RunNotModelled`, a `ValueError`.
 
     Attributes:
         shape: The shape of the array.
     """
 
-    shape: Shape
+    shape: Sizes
 
     def __init__(self, shape: ShapeLike | str) -> None:
-        object.__setattr__(self, "shape", as_shape(shape))
+        object.__setattr__(self, "shape", ranked(shape))
 
 
 @dataclass(frozen=True, init=False)
@@ -59,17 +65,19 @@ class Mask:
     The number is a name made with `fresh` unless it is given. Using one
     `Mask` object twice gives the same number twice, so `x[m]` and `y[m]`
     have the same length. `~m` selects the rest: `prod(shape) - length`.
+    A shape with a run of axes is not taken yet: it raises
+    `dims.RunNotModelled`, a `ValueError`.
 
     Attributes:
         shape: The shape of the mask.
         length: How many of its elements are true.
     """
 
-    shape: Shape
+    shape: Sizes
     length: Dim = field()
 
     def __init__(self, shape: ShapeLike | str, length: DimLike | None = None) -> None:
-        sizes = as_shape(shape)
+        sizes = ranked(shape)
         count = fresh("k") if length is None else dim(length)
         total = prod(sizes)
         if isinstance(count, int) and isinstance(total, int) and count > total:
@@ -99,6 +107,11 @@ def index(
     result stands where they are when they are next to each other in the
     key, and in front of the other axes when they are not.
 
+    For a shape with a run of axes, a basic index is answered when the
+    items before `...` take axes before the run and the items after it take
+    axes after the run: `(..., 0)` on `(*B, n + 1)` is `(*B,)`. An index
+    with arrays or masks is `Unknown` there.
+
     Args:
         shape: The shape of the array.
         key: The index: one item, or a tuple of them.
@@ -126,8 +139,12 @@ def index(
 
 def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outcome[Shape]:
     """`index` without the fast path for integer shapes; the same answer, slower."""
-    operand = as_shape(shape)
+    entries = as_shape(shape)
     items = [_item(item) for item in (key if isinstance(key, tuple) else (key,))]
+    at = run_at(entries)
+    if at is not None:
+        return _with_run(entries, at, items)
+    operand = cast(Sizes, entries)
     if any(isinstance(item, (IntArray, Mask)) for item in items):
         return _advanced(operand, items)
     if sum(1 for item in items if item is Ellipsis) > 1:
@@ -141,7 +158,7 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         )
     if not any(item is Ellipsis for item in items):
         items.append(Ellipsis)
-    parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = []
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
     axis = 0
     for item in items:
         if item is None:
@@ -157,6 +174,44 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             parts.append(_integer(operand[axis], item, axis))
             axis += 1
     return assemble(parts)
+
+
+def _with_run(operand: Shape, at: int, items: list[Any]) -> Outcome[Shape]:
+    """A basic index of a shape with a run: the items before `...` take axes from the front, the rest from the back."""
+    if any(isinstance(item, (IntArray, Mask)) for item in items):
+        return Unknown(f"an index with arrays or masks does not take a run of axes yet: {fmt_shape(operand)}")
+    ellipses = [i for i, item in enumerate(items) if item is Ellipsis]
+    if len(ellipses) > 1:
+        return refused("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError")
+    split = ellipses[0] if ellipses else len(items)
+    before, after = items[:split], items[split + 1:]
+    head, tail = cast(Sizes, operand[:at]), cast(Sizes, operand[at + 1:])
+    front = sum(1 for item in before if item is not None)
+    back = sum(1 for item in after if item is not None)
+    if front > len(head) or back > len(tail):
+        return Unknown(
+            f"the index takes axes of {fmt_shape(operand)} in its run, or as many as the run's length decides"
+        )
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    axis = 0
+    for item in before:
+        parts.append(1 if item is None else _basic(item, axis, head[axis]))
+        axis += item is not None
+    parts.extend(head[front:])
+    parts.append(operand[at])
+    parts.extend(tail[:len(tail) - back])
+    axis = -back
+    for item in after:
+        parts.append(1 if item is None else _basic(item, axis, tail[axis]))
+        axis += item is not None
+    return assemble(parts)
+
+
+def _basic(item: int | slice, axis: int, size: Dim) -> Outcome[Dim] | Outcome[Shape]:
+    """What one integer or slice gives on one axis."""
+    if isinstance(item, slice):
+        return _slice_length(size, item)
+    return _integer(size, item, axis)
 
 
 def _item(item: object) -> Any:
@@ -207,7 +262,7 @@ def _listed(items: list[Any]) -> IntArray | Mask:
     return IntArray(tuple(shape))
 
 
-def _advanced(operand: Shape, items: list[Any]) -> Outcome[Shape]:
+def _advanced(operand: Sizes, items: list[Any]) -> Outcome[Shape]:
     """An index with an `IntArray` or a `Mask`: NumPy's advanced indexing.
 
     The arrays, the masks (as the positions they select) and the integers
@@ -228,7 +283,7 @@ def _advanced(operand: Shape, items: list[Any]) -> Outcome[Shape]:
     if not any(item is Ellipsis for item in items):
         items = [*items, Ellipsis]
     checks: list[Outcome[Shape]] = []
-    shapes: list[Shape] = []
+    shapes: list[Sizes] = []
     # The arrays of positions, checked once the size of the result is known.
     arrays: list[tuple[Dim, IntArray, int]] = []
     # The result in order: a size, an answer about one size, or None where
@@ -329,7 +384,7 @@ def _positions(size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcom
         "IndexError",
     )
     if at_most(size, 0) and at_least(count, 1):
-        if not item.shape or (isinstance(result, Known) and at_least(prod(result.value), 1)):
+        if not item.shape or (isinstance(result, Known) and at_least(prod(cast(Sizes, result.value)), 1)):
             return refusal
         return Unknown(
             f"positions on axis {axis}, of size {fmt(size)}, are an IndexError from NumPy 2.3, "

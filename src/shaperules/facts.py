@@ -16,17 +16,25 @@ for every assignment the facts allow:
 Without facts every rule answers as before. With them a `Known` or a
 `Refused` holds only where the facts do: an assignment that breaks them is
 not the rule's concern.
+
+A run of axes can be empty as a name can be 0, and a fact says it is not:
+
+    >>> sr.broadcast(("*B",), (1,)).likely
+    Known(value=(Run('B'),))
+    >>> sr.broadcast(("*B",), (1,), facts=sr.Facts().rank_at_least("B", 1))
+    Known(value=(Run('B'),))
 """
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Iterator, Mapping
-from typing import ParamSpec, TypeVar
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import ParamSpec, TypeVar, cast
 
 from . import forms
 from ._context import ACTIVE
-from .dims import AnyDim, Dim, DimLike, dim, fmt, names, sym
+from .dims import AnyDim, Dim, DimLike, Run, RunNotModelled, dim, fmt, fmt_shape, names, sym
 from .forms import Floor, PolyForm
+from .outcome import Unknown
 
 # How many times the derived bounds are tightened before the facts are
 # judged to contradict each other. A consistent set settles in about as
@@ -47,12 +55,13 @@ class Facts:
         >>> sr.Facts().at_least("n", 1).at_most("k", "n")
         Facts(n >= 1, k <= n)
 
-    Three kinds of fact are kept:
+    Four kinds of fact are kept:
 
     - `name >= c`, for an integer `c`;
     - `name <= c`, for an integer `c`;
     - `name <= size`, for a size over other names, such as the number of
-      elements a mask selects from an axis.
+      elements a mask selects from an axis;
+    - a run has at least `c` axes, for an integer `c`.
 
     The bounds the facts imply are worked out when they are stated:
     `k >= 3` and `k <= n` give `n >= 3`. Facts that contradict each other
@@ -62,22 +71,30 @@ class Facts:
     A name with no fact may be any size, as without facts.
     """
 
-    __slots__ = ("_stated", "_low", "_high", "_within")
+    __slots__ = ("_stated", "_low", "_high", "_within", "_rank")
 
     _stated: tuple[tuple[str, str, Dim], ...]
     _low: dict[str, int]
     _high: dict[str, int]
     _within: tuple[tuple[str, Dim], ...]
+    _rank: dict[str, int]
 
     def __init__(self) -> None:
         self._set(())
 
     def _set(self, stated: tuple[tuple[str, str, Dim], ...]) -> None:
-        low, high, within = _derive(stated)
+        sizes = tuple(fact for fact in stated if fact[1] != _RANK)
+        low, high, within = _derive(sizes)
+        rank: dict[str, int] = {}
+        for who, relation, bound in stated:
+            if relation == _RANK:
+                assert isinstance(bound, int)
+                rank[who] = max(rank.get(who, 0), bound)
         object.__setattr__(self, "_stated", stated)
         object.__setattr__(self, "_low", low)
         object.__setattr__(self, "_high", high)
         object.__setattr__(self, "_within", within)
+        object.__setattr__(self, "_rank", rank)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("Facts are immutable: at_least and at_most return a new object")
@@ -128,6 +145,40 @@ class Facts:
             raise ValueError(f"a fact cannot bound {who} by itself: {who} <= {fmt(size)}")
         return self._with((who, "<=", size))
 
+    def rank_at_least(self, run: str | Run, bound: int) -> Facts:
+        """These facts and "the run has at least `bound` axes".
+
+        A run can be empty, as a name can be 0, so `broadcast(("*B",),
+        (1,))` is `(*B,)` only when `B` has an axis. This fact makes it a
+        proof.
+
+        Args:
+            run: The run: its name, `"B"` or `"*B"`, or a named `Run`.
+            bound: A non-negative integer.
+
+        Returns:
+            A new `Facts`.
+
+        Raises:
+            ValueError: When `run` is not one named run, or `bound` is negative.
+        """
+        if isinstance(bound, bool) or not isinstance(bound, int):
+            raise TypeError(f"a rank is an integer, not {bound!r}")
+        if bound < 0:
+            raise ValueError(f"a rank is not negative: {bound}")
+        return self._with((_run_name(run), _RANK, bound))
+
+    def rank_low(self, run: str | Run) -> int:
+        """The fewest axes the facts allow a run.
+
+        Args:
+            run: The run, as `rank_at_least` takes it.
+
+        Returns:
+            The bound, 0 for a run with no fact.
+        """
+        return self._rank.get(_run_name(run), 0)
+
     def low(self, name: DimLike) -> int:
         """The least size the facts allow a name.
 
@@ -177,7 +228,7 @@ class Facts:
                     high = found
         return low, high
 
-    def holds(self, sizes: Mapping[str, int]) -> bool:
+    def holds(self, sizes: Mapping[str, int], runs: Mapping[str, Sequence[object]] | None = None) -> bool:
         """Whether an assignment of sizes satisfies the facts.
 
         Each name given must keep to the bounds the facts imply for it, and
@@ -186,16 +237,21 @@ class Facts:
 
         Args:
             sizes: A size for each name.
+            runs: The sizes of each run, by name, whose number of axes is
+                checked against the facts about it. None checks none.
 
         Returns:
             True when no fact is broken.
         """
+        for who, axes in (runs or {}).items():
+            if len(axes) < self._rank.get(who, 0):
+                return False
         for who, value in sizes.items():
             high = self._high.get(who)
             if value < self._low.get(who, 0) or (high is not None and value > high):
                 return False
         for who, relation, bound in self._stated:
-            if who not in sizes:
+            if relation == _RANK or who not in sizes:
                 continue
             if isinstance(bound, int):
                 value = bound
@@ -214,7 +270,10 @@ class Facts:
         return hash(frozenset(self._stated))
 
     def __repr__(self) -> str:
-        listing = ", ".join(f"{who} {relation} {fmt(bound)}" for who, relation, bound in self._stated)
+        listing = ", ".join(
+            f"len(*{who}) >= {fmt(bound)}" if relation == _RANK else f"{who} {relation} {fmt(bound)}"
+            for who, relation, bound in self._stated
+        )
         return f"Facts({listing})"
 
 
@@ -224,35 +283,65 @@ def uses_facts(function: Callable[P, R]) -> Callable[P, R]:
     For a client that writes a rule of its own on the checks of
     `shaperules.dims`: give the function a keyword `facts: Facts | None =
     None` and decorate it. Rules it calls get the same facts.
+
+    A rule that reads its shapes with `dims.ranked` answers `Unknown` for a
+    shape with a run of axes, in place of the `RunNotModelled` raised.
     """
 
     @functools.wraps(function)
     def rule(*args: P.args, **kwargs: P.kwargs) -> R:
         facts = kwargs.get("facts")
-        if facts is None:
-            return function(*args, **kwargs)
-        if not isinstance(facts, Facts):
-            raise TypeError(f"facts must be a Facts object, not {facts!r}")
-        token = ACTIVE.set(facts)
         try:
-            return function(*args, **kwargs)
-        finally:
-            ACTIVE.reset(token)
+            if facts is None:
+                return function(*args, **kwargs)
+            if not isinstance(facts, Facts):
+                raise TypeError(f"facts must be a Facts object, not {facts!r}")
+            token = ACTIVE.set(facts)
+            try:
+                return function(*args, **kwargs)
+            finally:
+                ACTIVE.reset(token)
+        except RunNotModelled as met:
+            return cast(R, _not_yet(function.__name__, met))
 
     return rule
 
 
 def _given(facts: Facts | None, function: Callable[..., R], *args: object) -> R:
     """Call a function with the facts set, for a rule that is not decorated."""
-    if facts is None:
-        return function(*args)
-    if not isinstance(facts, Facts):
-        raise TypeError(f"facts must be a Facts object, not {facts!r}")
-    token = ACTIVE.set(facts)
     try:
-        return function(*args)
-    finally:
-        ACTIVE.reset(token)
+        if facts is None:
+            return function(*args)
+        if not isinstance(facts, Facts):
+            raise TypeError(f"facts must be a Facts object, not {facts!r}")
+        token = ACTIVE.set(facts)
+        try:
+            return function(*args)
+        finally:
+            ACTIVE.reset(token)
+    except RunNotModelled as met:
+        return cast(R, _not_yet(function.__name__.removeprefix("general_"), met))
+
+
+def _not_yet(rule: str, met: RunNotModelled) -> Unknown[object]:
+    """The answer of a rule that has not learned runs, for a shape with one."""
+    return Unknown(f"{rule} does not take a run of axes yet: {fmt_shape(met.shape)}")
+
+
+_RANK = "rank>="
+
+
+def _run_name(value: str | Run) -> str:
+    """The one named run a fact is about."""
+    if isinstance(value, Run):
+        if value.name is None:
+            raise ValueError("a fact is about a named run, not ANY_RUN")
+        return value.name
+    if isinstance(value, str):
+        text = value.strip().removeprefix("*").strip()
+        if text and text != "?" and not any(ch.isspace() for ch in text):
+            return text
+    raise ValueError(f"a fact is about one named run, not {value!r}")
 
 
 def _name(value: DimLike) -> str:

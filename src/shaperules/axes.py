@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import operator
 from collections.abc import Sequence
+from typing import cast
 
 from ._assemble import assemble
-from .dims import Dim, Shape, ShapeLike, as_shape, at_least, can_be, fmt, fmt_shape, prod
+from ._runs import in_run, min_rank, place, settle
+from .dims import Dim, Run, Shape, ShapeLike, as_shape, at_least, can_be, fmt, fmt_shape, prod, ranked, run_at
 from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refused, Unknown, refused
 
@@ -72,6 +74,11 @@ def reduce(
 ) -> Outcome[Shape]:
     """The shape of a reduction: `sum`, `prod`, `any`, `max`, `mean`, and the like.
 
+    For a shape with a run of axes, an axis is settled when it falls before
+    the run, counted from the front, or after it, counted from the back:
+    `axis=-1` of `(*B, n)` is `n` for every length of `B`, and `axis=0`
+    is not. The run is kept in the result.
+
     Args:
         shape: The shape of the operand.
         axis: The axis or axes reduced, or None for all of them.
@@ -93,9 +100,22 @@ def reduce(
         TypeError: When an axis is not an integer. A bool is not one.
     """
     operand = as_shape(shape)
-    axes = normalize_axes(_scalar_axis(operand, axis) if scalar_axis else axis, len(operand))
-    if isinstance(axes, Refused):
-        return axes
+    if Run in map(type, operand):
+        found = _settled_axes("reduce", operand, cast(int, run_at(operand)), axis)
+        if not isinstance(found, tuple):
+            if axis is None and not keepdims:
+                # Every axis goes, the run's too.
+                return _with_run_reduced(operand, needs_elements)
+            if axis is None:
+                return Unknown(f"reduce with keepdims: the run of {fmt_shape(operand)} becomes as many 1s, "
+                               "which have no spelling")
+            return found
+        axes = found
+    else:
+        axes_found = normalize_axes(_scalar_axis(operand, axis) if scalar_axis else axis, len(operand))
+        if isinstance(axes_found, Refused):
+            return axes_found
+        axes = axes_found
     out: Shape = tuple(
         d if i not in axes else 1
         for i, d in enumerate(operand)
@@ -103,7 +123,7 @@ def reduce(
     )
     if not needs_elements:
         return Known(out)
-    return _needing_elements(operand, axes, out)
+    return _needing_elements(cast("list[Dim]", [operand[i] for i in axes]), out)
 
 
 @uses_facts
@@ -221,7 +241,10 @@ def reduce_shape(
         if axis is None or isinstance(axis, int):
             return reduce(shape, axis, keepdims, needs_elements=True)
         several = refused("axis-not-integer", f"{name} takes one axis", "TypeError")
-        if isinstance(normalize_axes(axis, len(as_shape(shape))), Refused):
+        operand = as_shape(shape)
+        at = run_at(operand)
+        valid = normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
+        if not isinstance(valid, tuple):
             # NumPy looks for NaN along the axes first, for a float array.
             return Unknown(
                 f"{name} of axes that are not valid raises AxisError or ValueError for a float array "
@@ -264,11 +287,12 @@ def _before_numpy_2_5(name: str, shape: ShapeLike | str, axis: Axis, answer: Out
     if name not in _SEVERAL_AXES_QUIRK or isinstance(answer, Unknown) or axis is None or isinstance(axis, int):
         return answer
     operand = as_shape(shape)
-    axes = normalize_axes(axis, len(operand))
-    if isinstance(axes, Refused):
+    at = run_at(operand)
+    axes = normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
+    if not isinstance(axes, tuple):
         return answer
     kept = [d for i, d in enumerate(operand) if i not in axes]
-    if len(axes) == 1 or all(at_least(d, 1) for d in kept):
+    if len(axes) == 1 or all(not isinstance(d, Run) and at_least(d, 1) for d in kept):
         return answer
     return Unknown(
         f"{name} over several axes or none, with an empty axis kept, is a ValueError before NumPy 2.5",
@@ -278,17 +302,21 @@ def _before_numpy_2_5(name: str, shape: ShapeLike | str, axis: Axis, answer: Out
 
 def _with_an_element(out: Shape) -> Outcome[Shape]:
     """`numpy.average` divides by the number of results: none is a ZeroDivisionError."""
-    count = prod(out)
+    sizes = [d for d in out if not isinstance(d, Run)]
+    count = prod(sizes)
     if isinstance(count, int) and count == 0:
         return refused("average-empty", "average: the result has no elements", "ZeroDivisionError")
-    if all(at_least(d, 1) for d in out):
+    if len(sizes) == len(out) and all(at_least(d, 1) for d in sizes):
         return Known(out)
-    listing = ", ".join(fmt(d) for d in out if not at_least(d, 1))
+    listing = ", ".join(
+        f"the sizes of {fmt(d)}" if isinstance(d, Run) else fmt(d)
+        for d in out
+        if isinstance(d, Run) or not at_least(d, 1)
+    )
     return Unknown(f"average needs a result with an element: {listing} must not be 0", Known(out))
 
 
-def _needing_elements(operand: Shape, axes: tuple[int, ...], out: Shape) -> Outcome[Shape]:
-    reduced = [operand[i] for i in axes]
+def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
     count = prod(reduced)
     if isinstance(count, int) and count == 0:
         return refused("reduce-empty", "the reduction has no identity and its axes hold no element")
@@ -311,7 +339,7 @@ def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts 
     Returns:
         The operand's shape with an axis, else one axis holding every element.
     """
-    operand = as_shape(shape)
+    operand = ranked(shape)
     if axis is None:
         return Known((prod(operand),))
     if not operand:
@@ -341,6 +369,14 @@ def transpose(
         or a repeated axis, `AxisError` for an axis out of range.
     """
     operand = as_shape(shape)
+    if run_at(operand) is not None:
+        if axes is not None and len(tuple(axes)) < min_rank(operand):
+            return refused(
+                "transpose-count",
+                f"transpose: {len(tuple(axes))} axes given for an array of {fmt_shape(operand)}, "
+                f"which has at least {min_rank(operand)}",
+            )
+        return Unknown(f"transpose: the run of {fmt_shape(operand)} would be reordered, and that has no spelling")
     if axes is None:
         return Known(operand[::-1])
     order = tuple(axes)
@@ -369,6 +405,14 @@ def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | N
         The shape with the two sizes exchanged.
     """
     operand = list(as_shape(shape))
+    at = run_at(tuple(operand))
+    if at is not None:
+        found = _settled_axes("swapaxes", tuple(operand), at, (axis1, axis2), repeats=True)
+        if not isinstance(found, tuple):
+            return found
+        i, j = found
+        operand[i], operand[j] = operand[j], operand[i]
+        return Known(tuple(operand))
     first = normalize_axis(_index(axis1), len(operand))
     if isinstance(first, Refused):
         return first
@@ -398,6 +442,9 @@ def moveaxis(
         The shape with those axes moved and the others kept in order.
     """
     operand = as_shape(shape)
+    at = run_at(operand)
+    if at is not None:
+        return _moveaxis_run(operand, at, _listed(source), _listed(destination))
     sources = normalize_axes(_listed(source), len(operand))
     if isinstance(sources, Refused):
         return sources
@@ -426,7 +473,7 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = 
         The squeezed shape. With `axis=None` a size that may or may not be
         1 makes the answer `Unknown`: the rank itself depends on it.
     """
-    operand = as_shape(shape)
+    operand = ranked(shape)
     if axis is None:
         doubtful = [d for d in operand if not isinstance(d, int) and can_be(d, 1)]
         kept = tuple(d for d in operand if not (isinstance(d, int) and d == 1))
@@ -468,6 +515,9 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
     """
     operand = as_shape(shape)
     wanted = _listed(axis)
+    at = run_at(operand)
+    if at is not None:
+        return _placed("expand_dims", operand, at, [(_index(a), 1) for a in wanted])
     axes = normalize_axes(wanted, len(operand) + len(wanted))
     if isinstance(axes, Refused):
         return axes
@@ -499,3 +549,78 @@ def _index(value: object) -> int:
 def _as_refused(value: int | Refused) -> Refused:
     assert isinstance(value, Refused)
     return value
+
+
+def _settled_axes(
+    rule: str, operand: Shape, at: int, axis: Axis, repeats: bool = False
+) -> tuple[int, ...] | Refused | Unknown[Shape]:
+    """The entries an `axis` argument names in a shape whose run is at `at`.
+
+    Args:
+        rule: The rule, for the message.
+        operand: The shape.
+        at: The index of its run.
+        axis: One axis, several, or None for all of them.
+        repeats: Whether one axis may be named twice, as in `swapaxes`.
+
+    Returns:
+        The indices of the entries, never the run's. `Unknown` when an axis
+        falls in the run or moves with its length; `Refused` when one entry
+        is named twice and that is not allowed.
+    """
+    if axis is None:
+        return Unknown(f"{rule}: every axis of {fmt_shape(operand)} is named, the run's too")
+    wanted = (axis,) if isinstance(axis, int) else tuple(axis)
+    out: list[int] = []
+    for one in wanted:
+        fixed = settle(_index(one), operand, at)
+        if fixed is None:
+            return in_run(rule, one, operand)
+        if fixed in out and not repeats:
+            return refused("axis-repeated", f"axis {one} is named twice", axis=_index(one))
+        out.append(fixed)
+    return tuple(out)
+
+
+def _with_run_reduced(operand: Shape, needs_elements: bool) -> Outcome[Shape]:
+    """A reduction over every axis of a shape with a run: no axes left."""
+    if not needs_elements:
+        return Known(())
+    sizes = [d for d in operand if not isinstance(d, Run)]
+    count = prod(sizes)
+    if isinstance(count, int) and count == 0:
+        return refused("reduce-empty", "the reduction has no identity and its axes hold no element")
+    return Unknown(
+        f"the reduction needs an element: the sizes of the run of {fmt_shape(operand)} must not be 0", Known(())
+    )
+
+
+def _placed(
+    rule: str, operand: Shape, at: int, placed: list[tuple[int, Dim | Run]], shown: Shape | None = None
+) -> Outcome[Shape]:
+    """New axes put at axes of the result, around the run: `expand_dims`, a moved axis."""
+    for side in (True, False):
+        mine = [a for a, _ in placed if (a >= 0) == side]
+        for a in mine:
+            if mine.count(a) > 1:
+                return refused("axis-repeated", f"axis {a} is named twice", axis=a)
+    out = place(list(operand), at, placed)
+    if out is None:
+        where = ", ".join(str(a) for a, _ in placed)
+        return Unknown(
+            f"{rule}: axis {where} of the result falls in the run of {fmt_shape(shown or operand)}, or past it"
+        )
+    return Known(tuple(out))
+
+
+def _moveaxis_run(operand: Shape, at: int, sources: tuple[int, ...], targets: tuple[int, ...]) -> Outcome[Shape]:
+    """`moveaxis` of a shape with a run: settled axes moved to places before or after it."""
+    if len(sources) != len(targets):
+        # NumPy raises AxisError, a ValueError, or ValueError for the count.
+        return refused("moveaxis-count", "moveaxis: source and destination name different numbers of axes")
+    found = _settled_axes("moveaxis", operand, at, sources)
+    if not isinstance(found, tuple):
+        return found
+    moved = [(_index(target), operand[i]) for target, i in zip(targets, found, strict=True)]
+    kept = tuple(d for i, d in enumerate(operand) if i not in found)
+    return _placed("moveaxis", kept, at - sum(1 for i in found if i < at), moved, operand)

@@ -15,14 +15,20 @@ Arithmetic keeps sizes canonical, so a constant is always an `int` and two
 formulas that are equal as polynomials compare equal with `==`. A result
 with more than `forms.MAX_TERMS` terms is `ANY`: no formula is ever
 approximated.
+
+A shape is a tuple of sizes, and it may hold one `Run` among them: some
+axes, of any number, zero included. `("*B", "n", 3)` is some axes, then
+`n`, then 3. A run's name stands for one tuple of sizes, the same wherever
+it appears, as a size's name stands for one integer.
 """
 from __future__ import annotations
 
 import ast
 import itertools
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Final, TypeAlias
+from typing import TYPE_CHECKING, Final, TypeAlias, cast
 
 from . import forms
 from ._context import ACTIVE
@@ -63,11 +69,62 @@ A string is a formula, read by `parse`: `"n"`, `"2*n+1"`, `"(n+1)//2"`,
 `"h*w + 1"`, and `"?"` for `ANY`.
 """
 
-Shape: TypeAlias = tuple[Dim, ...]
-"""The shape of an array of known rank."""
+@dataclass(frozen=True, slots=True)
+class Run:
+    """A run of axes in a shape: a tuple of sizes of any length, zero included.
 
-ShapeLike: TypeAlias = Iterable[DimLike]
-"""What the functions of this library accept for a shape."""
+    Written `*B` in a shape, as `("*B", "n", 3)` or `"*B, n, 3"`. A run's
+    name stands for one tuple, the same wherever the name appears, so
+    `(*B, n)` and `(*B, 1)` line up axis by axis. A shape holds at most one
+    run.
+
+    Attributes:
+        name: The name of the run. None for `ANY_RUN`, the run nothing is
+            known about: two of them are not known to be one tuple, even
+            when they are the same object.
+    """
+
+    name: str | None
+
+    def __post_init__(self) -> None:
+        if self.name is not None and (
+            not self.name or self.name.startswith("*") or any(ch.isspace() for ch in self.name)
+        ):
+            raise ValueError(f"not a run name: {self.name!r}; the run *B is Run('B')")
+
+    def __repr__(self) -> str:
+        return "ANY_RUN" if self.name is None else f"Run({self.name!r})"
+
+
+ANY_RUN: Final = Run(None)
+"""A run of axes nothing is known about, not even that it equals itself."""
+
+Sizes: TypeAlias = tuple[Dim, ...]
+"""A shape with no run: one size per axis, so its rank is known."""
+
+Shape: TypeAlias = tuple[Dim | Run, ...]
+"""The shape of an array: one size per axis, and at most one `Run` among them."""
+
+ShapeLike: TypeAlias = Iterable[DimLike | Run]
+"""What the functions of this library accept for a shape. A text `"*B"` is a run."""
+
+
+class RunNotModelled(ValueError):
+    """A run of axes met by a rule or a type that does not take one yet.
+
+    `ranked` raises it. A rule decorated with `shaperules.facts.uses_facts`
+    answers `Unknown` in its place, so a rule that has not learned runs is
+    never wrong about one. Elsewhere, as in `Layout(...)`, it is the
+    `ValueError` the caller sees.
+
+    Attributes:
+        shape: The shape with the run.
+    """
+
+    def __init__(self, shape: Shape) -> None:
+        super().__init__(f"a run of axes is not modelled here yet: {fmt_shape(shape)}")
+        self.shape = shape
+
 
 _fresh_ids = itertools.count(1)
 
@@ -164,19 +221,22 @@ def dim(value: DimLike) -> Dim:
     index = getattr(value, "__index__", None)
     if index is not None:
         return dim(int(index()))
+    if isinstance(value, Run):
+        raise TypeError(f"a run of axes is not a size: {fmt(value)} is written in a shape")
     raise TypeError(f"a size is an integer, a formula or ANY, not {type(value).__name__}")
 
 
-def shape(*dims: DimLike) -> Shape:
+def shape(*dims: DimLike | Run) -> Shape:
     """Build a shape from its sizes.
 
     Args:
-        *dims: The size of each axis, as `dim` reads it.
+        *dims: The size of each axis, as `dim` reads it, and at most one
+            run, as a `Run` or a text `"*B"`.
 
     Returns:
         The shape.
     """
-    return tuple(dim(d) for d in dims)
+    return as_shape(dims)
 
 
 def as_shape(value: ShapeLike | str) -> Shape:
@@ -184,17 +244,154 @@ def as_shape(value: ShapeLike | str) -> Shape:
 
     Args:
         value: The sizes, in order, or one text that lists them:
-            `"batch, n, 3"` is `("batch", "n", 3)`.
+            `"batch, n, 3"` is `("batch", "n", 3)`. A run is a `Run` or a
+            text `"*B"`, and `"*?"` is `ANY_RUN`: `"*B, n, 3"` is
+            `(Run("B"), "n", 3)`.
 
     Returns:
         The shape.
+
+    Raises:
+        ValueError: When a size is not one, or the shape holds two runs.
     """
+    items: Sequence[DimLike | Run]
     if isinstance(value, str):
-        text = value.strip().strip("()")
-        if not text.strip():
-            return ()
-        return tuple(dim(part.strip()) for part in text.split(",") if part.strip())
-    return tuple(dim(d) for d in value)
+        items = listed(value)
+    elif type(value) is tuple:
+        items = value
+    else:
+        items = tuple(value)
+    try:
+        # Most shapes hold sizes only. `dim` refuses a run, and the loop below reads it.
+        return tuple(map(dim, items))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        pass
+    out: list[Dim | Run] = []
+    for d in items:
+        if isinstance(d, Run) or (isinstance(d, str) and d.lstrip().startswith("*")):
+            out.append(_run(d))
+        else:
+            out.append(dim(d))
+    shape = tuple(out)
+    if sum(isinstance(d, Run) for d in shape) > 1:
+        raise ValueError(f"a shape holds at most one run of axes: {fmt_shape(shape)}")
+    return shape
+
+
+def listed(text: str) -> list[str]:
+    """The items of a shape written as text: `"(n, (m+1)//2)"` is `["n", "(m+1)//2"]`.
+
+    Args:
+        text: The sizes separated by commas, in parentheses or not.
+
+    Returns:
+        The text of each item.
+    """
+    body = text.strip()
+    if body.startswith("(") and body.endswith(")"):
+        depth = 0
+        for i, ch in enumerate(body):
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0:
+                if i == len(body) - 1:
+                    body = body[1:-1]
+                break
+    return [part.strip() for part in body.split(",") if part.strip()]
+
+
+def _run(value: Run | str) -> Run:
+    if isinstance(value, Run):
+        return value
+    name = value.strip()[1:].strip()
+    return ANY_RUN if name == "?" else Run(name)
+
+
+def ranked(value: ShapeLike | str) -> Sizes:
+    """Read a shape that must have no run, for a rule that does not take one yet.
+
+    Args:
+        value: The shape, as `as_shape` reads it.
+
+    Returns:
+        The shape, one size per axis.
+
+    Raises:
+        RunNotModelled: When the shape holds a run. A rule decorated with
+            `uses_facts` answers `Unknown` in its place.
+    """
+    out = as_shape(value)
+    if any(isinstance(d, Run) for d in out):
+        raise RunNotModelled(out)
+    return cast(Sizes, out)
+
+
+def run_at(value: Shape) -> int | None:
+    """Where a shape's run is.
+
+    Args:
+        value: The shape.
+
+    Returns:
+        The index of the run among the entries, or None for a shape
+        without one.
+    """
+    kinds = list(map(type, value))
+    return kinds.index(Run) if Run in kinds else None
+
+
+def any_run(shapes: Iterable[Shape]) -> bool:
+    """Whether any of the shapes holds a run.
+
+    Args:
+        shapes: The shapes.
+
+    Returns:
+        True when one of them holds a run.
+    """
+    return Run in map(type, itertools.chain.from_iterable(shapes))
+
+
+def run_names(value: Shape) -> tuple[str, ...]:
+    """The names of the runs a shape holds: none, or one.
+
+    Args:
+        value: The shape.
+
+    Returns:
+        The name of its run, unless it has none or holds `ANY_RUN`.
+    """
+    return tuple(d.name for d in value if isinstance(d, Run) and d.name is not None)
+
+
+def rank_low(run: Run, facts: Facts | None = None) -> int:
+    """The fewest axes a run can have.
+
+    Args:
+        run: The run.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
+
+    Returns:
+        0, unless the facts state more with `Facts.rank_at_least`.
+    """
+    if run.name is None:
+        return 0
+    known = facts if facts is not None else ACTIVE.get()
+    return 0 if known is None else known.rank_low(run.name)
+
+
+def same_run(a: Run, b: Run) -> bool:
+    """Whether two runs are provably one tuple of sizes.
+
+    Args:
+        a: One run.
+        b: The other.
+
+    Returns:
+        True for two runs of one name. `ANY_RUN` is not known to be any
+        run, itself included.
+    """
+    return a.name is not None and a.name == b.name
 
 
 def is_known(value: Dim) -> bool:
@@ -210,18 +407,19 @@ def is_known(value: Dim) -> bool:
 
 
 def names(value: Dim | Shape) -> tuple[str, ...]:
-    """The names a size or a shape mentions, each once, sorted.
+    """The names of sizes a size or a shape mentions, each once, sorted.
 
     Args:
         value: A size or a shape.
 
     Returns:
-        The names.
+        The names. A run's name is not among them: `run_names` gives it.
     """
     if isinstance(value, tuple) and not isinstance(value, PolyForm):
         found: set[str] = set()
         for d in value:
-            found.update(forms.names(d))
+            if not isinstance(d, Run):
+                found.update(forms.names(d))
         return tuple(sorted(found))
     return forms.names(value)
 
@@ -579,24 +777,37 @@ def substitute(value: Dim, sizes: Mapping[str, int]) -> Dim:
     return normalize(forms.substitute(value, sizes))
 
 
-def substitute_shape(value: Shape, sizes: Mapping[str, int]) -> Shape:
-    """Replace names by integers in every size of a shape.
+def substitute_shape(
+    value: Shape, sizes: Mapping[str, int], runs: Mapping[str, Sequence[DimLike]] | None = None
+) -> Shape:
+    """Replace names by integers in every size of a shape, and runs by their sizes.
 
     Args:
         value: The shape.
         sizes: A size for some or all of the names.
+        runs: The sizes of some or all of the runs, by name: `{"B": (2, 3)}`
+            makes `(*B, n)` the shape `(2, 3, n)`. Their sizes are replaced
+            too.
 
     Returns:
-        The shape with those names replaced.
+        The shape with those names and runs replaced.
     """
-    return tuple(substitute(d, sizes) for d in value)
+    out: list[Dim | Run] = []
+    for d in value:
+        if not isinstance(d, Run):
+            out.append(substitute(d, sizes))
+        elif runs is not None and d.name is not None and d.name in runs:
+            out.extend(substitute(dim(x), sizes) for x in runs[d.name])
+        else:
+            out.append(d)
+    return tuple(out)
 
 
-def fmt(value: Dim, display: Callable[[str], str] | None = None) -> str:
-    """A size as text: `3`, `n`, `2*n+1`, `(n+1)//2`, `h*w`, `?`.
+def fmt(value: Dim | Run, display: Callable[[str], str] | None = None) -> str:
+    """A size as text: `3`, `n`, `2*n+1`, `(n+1)//2`, `h*w`, `?`. A run is `*B`, or `*?`.
 
     Args:
-        value: The size.
+        value: The size, or a run.
         display: Maps a name to the text shown for it. None shows names as
             they are.
 
@@ -605,22 +816,29 @@ def fmt(value: Dim, display: Callable[[str], str] | None = None) -> str:
         is a dotted identifier and `display` is None; a name from `fresh`
         is deliberately not one.
     """
-    if isinstance(value, AnyDim):
-        return "?"
     if isinstance(value, int):
         return str(value)
+    if type(value) is PolyForm:
+        return forms.format_form(value, display)
+    if isinstance(value, AnyDim):
+        return "?"
+    if isinstance(value, Run):
+        if value.name is None:
+            return "*?"
+        return "*" + (value.name if display is None else display(value.name))
     return forms.format_form(value, display)
 
 
 def fmt_shape(value: Shape, display: Callable[[str], str] | None = None) -> str:
-    """A shape as text, the way NumPy prints one: `(3, n, 2*n+1)`, `(n,)`, `()`.
+    """A shape as text, the way NumPy prints one: `(3, n, 2*n+1)`, `(n,)`, `()`, `(*B, n)`.
 
     Args:
         value: The shape.
-        display: Maps a name to the text shown for it.
+        display: Maps a name to the text shown for it, a run's name too.
 
     Returns:
-        The text.
+        The text. `as_shape` reads it back to the same shape when every
+        name is a dotted identifier and `display` is None.
     """
     if len(value) == 1:
         return f"({fmt(value[0], display)},)"
@@ -649,6 +867,8 @@ def parse(text: str) -> Dim:
     source = text.strip()
     if source == "?":
         return ANY
+    if source.startswith("*"):
+        raise ValueError(f"{text!r} is a run of axes, not a size: it is written in a shape, as ('{source}', 'n')")
     try:
         tree = ast.parse(source, mode="eval")
     except SyntaxError as error:
