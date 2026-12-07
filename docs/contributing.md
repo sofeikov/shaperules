@@ -73,6 +73,18 @@ uv run python tools/find_rules.py
 
 The functions are listed in the script. `tests/test_found.py` finds each rule again on the NumPy under test and fails on any difference.
 
+## The golden capture
+
+`tests/golden/numpy.json.gz` records the full answer of every public rule on fixed grids of calls, about 258,000 of them: the repr, every field of a refusal, `doubts`, `partial` and the cases. `tests/test_golden.py` makes the calls again and fails on any difference, with the first few calls that changed. It guards the restructuring of the rules into libraries ([Other libraries](internals/other-libraries-design.md)), which must change nothing, down to the messages.
+
+A change to a message, a likely reading or the cases is meant to fail it. When the change is intended, write the file again and commit it with the change:
+
+```sh
+uv run python tools/golden.py
+```
+
+`--check` compares without writing, and `--show GROUP` prints the calls of a group with their answers. The grids are in `tools/golden.py`. Left out: `dtypes.ufunc_table` and `functions.find_rule`, which ask NumPy at run time, and the helpers of `dims`, `forms`, `cases` and `facts`, which return sizes and conditions rather than answers.
+
 ## Time the questions
 
 ```sh
@@ -160,6 +172,7 @@ The workflow also runs on pull requests that touch the package, without the last
 | `src/shaperules/_fast.py` | The fast path for integer shapes. |
 | `tools/benchmark.py` | The timings of [Performance](internals/performance.md). |
 | `tests/test_fast_path.py` | The fast path against the general one. |
+| `tools/golden.py`, `tests/test_golden.py` | The golden capture of every public rule's answers, and its test. |
 | `tests/oracle.py` | The comparison of a rule's answer with NumPy for every assignment. |
 | `tests/test_shape_rules.py` | One property test per shape rule. |
 | `tests/deciding.py` | Deciding sets: the assignments on which agreeing with NumPy is agreeing everywhere. |
