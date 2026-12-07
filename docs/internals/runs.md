@@ -68,7 +68,10 @@ How each rule in the trial applies it:
   but still refuses fewer axes than the sizes written.
 - **`stack` and `concatenate`** take shapes that hold one named run at the
   same place, with as many sizes after it. The sizes are met column by
-  column as without runs, and the joined axis is settled.
+  column as without runs, and the joined axis is settled. Shapes that hold
+  the same run with different numbers of other axes are refused: their
+  ranks differ at every length of the run. A run in one shape and none, or
+  another run, in the next can still give one rank, so those stay `Unknown`.
 
 ## The questions and the answers taken
 

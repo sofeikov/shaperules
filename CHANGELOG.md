@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Changed
+
+- `concatenate` and `stack` refuse shapes that each hold the same run with a different number of other axes, as `join-rank` and `stack-mismatch`, the refusals they give over known ranks. The ranks differ at every length of the run, so NumPy raises whatever it holds; `concatenate([("*Ts", "k"), ("*Ts",)], -1)` was `Unknown`. Shapes with different runs, or a run in some and none in others, can still have one rank and stay `Unknown`, and so does `concatenate` with `axis=None`, which flattens first.
+
 ## 0.8.0 (2026-12-07)
 
 ### Added
