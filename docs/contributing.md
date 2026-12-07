@@ -188,6 +188,9 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tools/libraries.py` | The adapters: what a NumPy call is in torch, JAX and array-api-strict. |
 | `tools/compare_libraries.py`, `tools/comparison.json` | The comparison of NumPy with those libraries, and its data. |
 | `tools/libraries-pinned.txt` | The versions the comparison was made with. |
+| `src/shaperules/_libraries/` | The libraries the rules answer for: `records.py`, the decisions every library makes, and `numpy.py`, NumPy's profile. No rule reads it yet ([#51](https://github.com/sofeikov/shaperules/issues/51)). |
+| `src/shaperules/_context.py` | What a rule reads beyond its arguments: the facts it was given and, in `LIBRARY`, the library it answers for. |
+| `tests/test_library.py` | NumPy's profile against the rules, the cases written without reading the library, and no library module importing the engine. |
 | `src/shaperules/_fast.py` | The fast path for integer shapes. |
 | `tools/benchmark.py` | The timings of [Performance](internals/performance.md). |
 | `tests/test_fast_path.py` | The fast path against the general one. |

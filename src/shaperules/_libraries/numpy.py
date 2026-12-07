@@ -1,0 +1,152 @@
+"""NumPy's profile: the decisions the rules make today, written as data.
+
+No rule reads it yet. Each value is what the code does now, and
+`tests/test_library.py` checks each against the rules' own answers, so the
+steps that move a rule onto its profile start from values that are known to
+be NumPy's.
+"""
+from __future__ import annotations
+
+from types import MappingProxyType
+
+from ..outcome import Refusal
+from .records import (
+    Axes,
+    AxesTaken,
+    CheckOrder,
+    Decision,
+    Empty,
+    EmptyOperand,
+    EmptyTuple,
+    Indexing,
+    IntRole,
+    Joins,
+    Library,
+    MaskAxis,
+    Products,
+    Reduction,
+    RepeatedAxisOrder,
+    SqueezeOther,
+    Versions,
+    ZeroDAxis,
+)
+
+
+def _needs(position: int) -> int:
+    """NumPy's bounds check: position `p` needs `p + 1` elements, and a negative one `-p`."""
+    return position + 1 if position >= 0 else -position
+
+
+INDEXING = Indexing(
+    int_needs=_needs,
+    negative_step=None,
+    int_beside_arrays=IntRole.ADVANCED,
+    mask_axis=MaskAxis.EMPTY_FITS_ANY,
+    several_ellipses=Refusal("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError"),
+    # NumPy before 2.3 lets them pass when the result has no elements.
+    empty_axis_positions=Decision.DEPENDS,
+)
+
+# The eight kinds of `axes._REDUCTIONS`, with strict split by `_SEVERAL_AXES_QUIRK`, as nine records.
+# A reduction of one axis refuses a tuple, so its `empty_tuple` and `several_axes_empty_kept` are
+# not read; nor is `several_axes_empty_kept` where the result must hold an element.
+_PLAIN = Reduction(
+    axes=AxesTaken.ANY,
+    empty=Empty.FINE,
+    scalar_axis=Decision.ACCEPT,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.ACCEPT,
+)
+_NEEDS_ELEMENTS = Reduction(
+    axes=AxesTaken.ANY,
+    empty=Empty.REFUSE,
+    scalar_axis=Decision.ACCEPT,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.ACCEPT,
+)
+_STRICT = Reduction(
+    axes=AxesTaken.ANY,
+    empty=Empty.FINE,
+    scalar_axis=Decision.REFUSE,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.ACCEPT,
+)
+# NumPy 2.1 to 2.4 run these through one helper that raises for several
+# axes, or none, when an axis kept is empty; 2.5 does not.
+_STRICT_BEFORE_2_5 = Reduction(
+    axes=AxesTaken.ANY,
+    empty=Empty.FINE,
+    scalar_axis=Decision.REFUSE,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.DEPENDS,
+)
+_AVERAGE = Reduction(
+    axes=AxesTaken.ANY,
+    empty=Empty.RESULT_ZERO_DIVISION,
+    scalar_axis=Decision.REFUSE,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.ACCEPT,
+)
+_ARG = Reduction(
+    axes=AxesTaken.ONE,
+    empty=Empty.REFUSE,
+    scalar_axis=Decision.ACCEPT,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.ACCEPT,
+)
+# `axis=0` on no axes: taken for a float array, refused for an integer one.
+_BY_DTYPE = Reduction(
+    axes=AxesTaken.ANY,
+    empty=Empty.FINE,
+    scalar_axis=Decision.DEPENDS,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.ACCEPT,
+)
+_NANARG = Reduction(
+    axes=AxesTaken.ONE_BY_DTYPE,
+    empty=Empty.REFUSE,
+    scalar_axis=Decision.ACCEPT,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.ACCEPT,
+)
+_QUANTILE = Reduction(
+    axes=AxesTaken.ANY,
+    empty=Empty.REFUSE_INDEX,
+    scalar_axis=Decision.REFUSE,
+    empty_tuple=EmptyTuple.NONE,
+    keepdims_scalar_one=False,
+    several_axes_empty_kept=Decision.DEPENDS,
+)
+
+REDUCTIONS = MappingProxyType({
+    "sum": _PLAIN, "prod": _PLAIN, "nansum": _PLAIN, "nanprod": _PLAIN,
+    "any": _PLAIN, "all": _PLAIN, "count_nonzero": _PLAIN,
+    "nanmean": _BY_DTYPE, "nanstd": _BY_DTYPE, "nanvar": _BY_DTYPE,
+    "max": _NEEDS_ELEMENTS, "min": _NEEDS_ELEMENTS, "amax": _NEEDS_ELEMENTS, "amin": _NEEDS_ELEMENTS,
+    "nanmax": _NEEDS_ELEMENTS, "nanmin": _NEEDS_ELEMENTS, "ptp": _NEEDS_ELEMENTS,
+    "mean": _STRICT, "std": _STRICT, "var": _STRICT, "nanmedian": _STRICT,
+    "median": _STRICT_BEFORE_2_5, "nanquantile": _STRICT_BEFORE_2_5, "nanpercentile": _STRICT_BEFORE_2_5,
+    "average": _AVERAGE,
+    "argmax": _ARG, "argmin": _ARG,
+    "nanargmax": _NANARG, "nanargmin": _NANARG,
+    "quantile": _QUANTILE, "percentile": _QUANTILE,
+})
+
+NUMPY = Library(
+    name="numpy",
+    versions=Versions(oldest=(2, 1), newest=(2, 5)),
+    indexing=INDEXING,
+    reductions=REDUCTIONS,
+    axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST),
+    joins=Joins(empty_1d_operand=EmptyOperand.JOINED),
+    # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.
+    products=Products(contracted_one_broadcasts=False, repeated_axis_out_of_range=RepeatedAxisOrder.DEPENDS),
+)

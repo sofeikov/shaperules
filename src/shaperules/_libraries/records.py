@@ -1,0 +1,225 @@
+"""The contract a library fills in: the decisions it makes, never a size.
+
+A library answers questions about the fixed parts of a call: the integers
+written in a key or an axis argument, and the function's name. It answers
+with an enum member, an int, a frozen record or a refusal. It never sees a
+symbolic size and never returns a `Dim`, a condition or an `Outcome`; the
+engine (`dims`, `cases`, `_cases`, `_assemble`) does that work once for
+every library, and `tests/test_library.py` stops a library module from
+importing it.
+
+No field has a default. A decision added to a record fails `mypy --strict`
+until every library's profile chooses a value, so nothing is taken from
+NumPy unseen.
+
+These records hold the decisions NumPy's profile can state today, each of
+which another library, or another NumPy version, makes differently.
+The records for element types, promotion, exceptions, the fast paths and
+`held` come with their own steps. See `docs/internals/other-libraries-design.md`,
+Part 2.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from enum import Enum
+from types import MappingProxyType
+
+from ..outcome import Refusal
+
+
+class Decision(Enum):
+    """A yes or no a library makes, or that it makes on what the rule is not told."""
+
+    ACCEPT = "accept"
+    REFUSE = "refuse"
+    DEPENDS = "depends"
+    """On what the rule is not told, such as the library's version or the element type.
+
+    The engine answers `Unknown`. Each field that takes this value says
+    which answer the engine gives as the likely one.
+    """
+
+
+class IntRole(Enum):
+    """What an integer beside index arrays in one key is."""
+
+    ADVANCED = "advanced"
+    """An advanced index like the arrays, placed by NumPy's rule for where the advanced axes go."""
+    APPLIED_FIRST = "applied-first"
+    """Applied before the arrays, which are then placed by that rule among the axes left."""
+
+
+class MaskAxis(Enum):
+    """Which axes a boolean mask in a key fits."""
+
+    EMPTY_FITS_ANY = "empty-fits-any"
+    """A mask of size 0 fits an axis of any size; any other must match."""
+    MUST_MATCH = "must-match"
+
+
+class AxesTaken(Enum):
+    """How many axes a reduction takes."""
+
+    ANY = "any"
+    ONE = "one"
+    """One int or None; a tuple is refused."""
+    ONE_BY_DTYPE = "one-by-dtype"
+    """One, but which exception a tuple that is not valid raises depends on the element type."""
+
+
+class Empty(Enum):
+    """What a reduction does when it holds no element."""
+
+    FINE = "fine"
+    REFUSE = "refuse"
+    """The axes reduced must hold an element: a `ValueError`."""
+    REFUSE_INDEX = "refuse-index"
+    """The axes reduced must hold an element: an `IndexError`."""
+    RESULT_ZERO_DIVISION = "result-zero-division"
+    """The result must hold an element: a `ZeroDivisionError`."""
+
+
+class EmptyTuple(Enum):
+    """What `axis=()` reduces."""
+
+    NONE = "none"
+    ALL = "all"
+
+
+class ZeroDAxis(Enum):
+    """How an array with no axes takes an axis argument."""
+
+    PER_FUNCTION = "per-function"
+    """As each function decides: `Reduction.scalar_axis` for the reductions, a later record for the rest."""
+    RANK_ONE = "rank-one"
+    """As if it had one axis, so 0 and -1 are taken everywhere."""
+    REFUSE = "refuse"
+
+
+class SqueezeOther(Enum):
+    """What `squeeze` does with an axis named whose size is not 1."""
+
+    REFUSE = "refuse"
+    IGNORE = "ignore"
+
+
+class CheckOrder(Enum):
+    """What a rule checks first when a call is wrong in its shapes and in its axis."""
+
+    SHAPES_FIRST = "shapes-first"
+    AXIS_FIRST = "axis-first"
+
+
+class RepeatedAxisOrder(Enum):
+    """Which refusal a call gets when an axis is named twice and one of its axes is out of range."""
+
+    REPEATED_FIRST = "repeated-first"
+    """Refused for the axis named twice."""
+    RANGE_FIRST = "range-first"
+    """Refused for the axis out of range."""
+    DEPENDS = "depends"
+    """On the library's version: `Unknown`, with no likely answer."""
+
+
+class EmptyOperand(Enum):
+    """What a join does with an operand of shape `(0,)`."""
+
+    JOINED = "joined"
+    DROPPED = "dropped"
+    """Left out, whatever its rank against the others."""
+
+
+@dataclass(frozen=True)
+class Versions:
+    """The versions of the library its profile was measured on, as (major, minor)."""
+
+    oldest: tuple[int, int]
+    newest: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Indexing:
+    """The decisions of `index`."""
+
+    int_needs: Callable[[int], int]
+    """The least axis size an integer index at a position needs: 0 for a library that does not check."""
+    negative_step: Refusal | None
+    """The refusal of a slice with a negative step, or None where it is allowed."""
+    int_beside_arrays: IntRole
+    mask_axis: MaskAxis
+    several_ellipses: Refusal | None
+    """The refusal of a key with more than one `...`, or None where it is taken."""
+    empty_axis_positions: Decision
+    """Index arrays on an axis of size 0 when the result may hold no element. `DEPENDS`: likely refused."""
+
+
+@dataclass(frozen=True)
+class Reduction:
+    """The decisions of one reduction, by its name."""
+
+    axes: AxesTaken
+    empty: Empty
+    scalar_axis: Decision
+    """`axis=0` or `-1` on an array with no axes, read where `Axes.zero_d` is `PER_FUNCTION`.
+
+    `DEPENDS`: likely taken.
+    """
+    empty_tuple: EmptyTuple
+    """Not read where `axes` refuses a tuple."""
+    keepdims_scalar_one: bool
+    """Whether `keepdims=True` on an array with no axes gives `(1,)` rather than `()`."""
+    several_axes_empty_kept: Decision
+    """Several axes, or none, reduced while an axis kept may be empty. `DEPENDS`: likely taken.
+
+    Not read where `axes` refuses a tuple, or where `empty` already
+    refuses a result with no element.
+    """
+
+
+@dataclass(frozen=True)
+class Axes:
+    """The axis decisions a library makes in every function."""
+
+    zero_d: ZeroDAxis
+    squeeze_other: SqueezeOther
+    check_order: CheckOrder
+
+
+@dataclass(frozen=True)
+class Joins:
+    """The decisions of `concatenate` and the functions built on it."""
+
+    empty_1d_operand: EmptyOperand
+
+
+@dataclass(frozen=True)
+class Products:
+    """The decisions of the products: `tensordot` and its relatives."""
+
+    contracted_one_broadcasts: bool
+    """Whether a contracted size of 1 broadcasts against the other operand's, rather than being refused."""
+    repeated_axis_out_of_range: RepeatedAxisOrder
+    """`tensordot` with an axis named twice and one out of range."""
+
+
+@dataclass(frozen=True, eq=False)
+class Library:
+    """One library's answers to every decision the rules leave to a library.
+
+    A profile is one object, compared and hashed by identity, so a cache
+    can be keyed by it. Its reductions are read-only, whatever mapping it
+    was given.
+    """
+
+    name: str
+    versions: Versions
+    indexing: Indexing
+    reductions: Mapping[str, Reduction]
+    """By the reduction's NumPy name. A name missing here has no counterpart in the library."""
+    axes: Axes
+    joins: Joins
+    products: Products
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))

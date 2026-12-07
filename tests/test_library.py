@@ -1,0 +1,387 @@
+"""The library contract, NumPy's profile and the variable that carries it.
+
+NumPy's profile is checked against the rules: each value is what the rules
+do today, found by asking them. The carrier defaults to NumPy, the cases of
+an `Unknown` are written without reading it, and no library module imports
+the engine.
+"""
+from __future__ import annotations
+
+import ast
+import dataclasses
+import importlib.util
+import pkgutil
+import re
+import sys
+from collections.abc import Callable, Iterator
+from functools import partial
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+import shaperules as sr
+from shaperules import IntArray, Mask, _context, _libraries
+from shaperules._cases import holding
+from shaperules._libraries import NUMPY, Library, records
+from shaperules._libraries.records import (
+    AxesTaken,
+    CheckOrder,
+    Decision,
+    Empty,
+    EmptyOperand,
+    EmptyTuple,
+    IntRole,
+    MaskAxis,
+    Reduction,
+    RepeatedAxisOrder,
+    SqueezeOther,
+    ZeroDAxis,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def kind(answer: sr.Outcome[Any]) -> str:
+    return answer.refusal.kind if isinstance(answer, sr.Refused) else type(answer).__name__
+
+
+def decided(answer: sr.Outcome[Any]) -> Decision:
+    if isinstance(answer, sr.Known):
+        return Decision.ACCEPT
+    return Decision.REFUSE if isinstance(answer, sr.Refused) else Decision.DEPENDS
+
+
+# --- the contract --------------------------------------------------------
+
+RECORDS = [
+    value for value in vars(records).values()
+    if isinstance(value, type) and dataclasses.is_dataclass(value) and value.__module__ == records.__name__
+]
+
+
+def test_the_records_are_found() -> None:
+    assert {r.__name__ for r in RECORDS} >= {"Library", "Indexing", "Reduction", "Axes", "Joins", "Products"}
+
+
+@pytest.mark.parametrize("record", RECORDS, ids=lambda r: r.__name__)
+def test_no_decision_has_a_default(record: type) -> None:
+    for field in dataclasses.fields(record):
+        assert field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING, (
+            f"{record.__name__}.{field.name} has a default: every library must choose it"
+        )
+
+
+@pytest.mark.parametrize("record", RECORDS, ids=lambda r: r.__name__)
+def test_every_record_is_frozen(record: type) -> None:
+    assert record.__dataclass_params__.frozen  # type: ignore[attr-defined]
+
+
+def test_a_profile_cannot_be_changed() -> None:
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        NUMPY.name = "torch"  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        NUMPY.reductions["sum"] = NUMPY.reductions["max"]  # type: ignore[index]
+    given = dataclasses.replace(NUMPY, reductions={"sum": NUMPY.reductions["sum"]})
+    with pytest.raises(TypeError):
+        given.reductions["max"] = NUMPY.reductions["max"]  # type: ignore[index]
+
+
+def test_a_profile_is_compared_and_hashed_as_itself() -> None:
+    assert {NUMPY: 1}[NUMPY] == 1
+    assert dataclasses.replace(NUMPY) != NUMPY
+
+
+def test_the_versions_are_those_tested() -> None:
+    floor = re.search(r'"numpy>=(\d+)\.(\d+)"', (ROOT / "pyproject.toml").read_text())
+    pinned = re.search(r"^numpy==(\d+)\.(\d+)", (ROOT / "tools" / "libraries-pinned.txt").read_text(), re.M)
+    assert floor and pinned
+    assert NUMPY.versions.oldest == (int(floor[1]), int(floor[2]))
+    assert NUMPY.versions.newest == (int(pinned[1]), int(pinned[2]))
+
+
+# --- NumPy's profile, against the rules ----------------------------------
+
+
+def test_every_reduction_has_a_record() -> None:
+    assert sorted(NUMPY.reductions) == list(sr.reduce_shape_names())
+
+
+def measured_reduction(name: str) -> Reduction:
+    """A reduction's record as the rules answer for it today."""
+    reduce = sr.reduce_shape
+    if kind(reduce(name, (2, 3), axis=(0, 1))) == "axis-not-integer":
+        bad = reduce(name, (2, 3), axis=(0, 5))
+        axes = AxesTaken.ONE_BY_DTYPE if isinstance(bad, sr.Unknown) else AxesTaken.ONE
+    else:
+        axes = AxesTaken.ANY
+    empty = {
+        "reduce-empty": Empty.REFUSE, "quantile-empty": Empty.REFUSE_INDEX, "Known": Empty.FINE,
+    }[kind(reduce(name, (0, 3), axis=0))]
+    if kind(reduce(name, (3, 0), axis=0)) == "average-empty":
+        assert empty is Empty.FINE
+        empty = Empty.RESULT_ZERO_DIVISION
+    every = reduce(name, (2, 3), axis=())
+    several_kept = reduce(name, (2, 0, 3), axis=(0, 2))
+    if axes is not AxesTaken.ANY:
+        # Not read: a tuple is refused first. The profile holds NumPy's values for every other reduction.
+        assert kind(every) == kind(several_kept) == "axis-not-integer"
+        empty_tuple, several = EmptyTuple.NONE, Decision.ACCEPT
+    else:
+        assert every in (sr.Known((2, 3)), sr.Known(()))
+        empty_tuple = EmptyTuple.NONE if every == sr.Known((2, 3)) else EmptyTuple.ALL
+        if empty is Empty.RESULT_ZERO_DIVISION:
+            # Not read: an axis kept that is empty leaves no element, refused first.
+            assert kind(several_kept) == "average-empty"
+            several = Decision.ACCEPT
+        else:
+            several = decided(several_kept)
+    return Reduction(
+        axes=axes,
+        empty=empty,
+        scalar_axis=decided(reduce(name, (), axis=0)),
+        empty_tuple=empty_tuple,
+        keepdims_scalar_one=reduce(name, (), keepdims=True) == sr.Known((1,)),
+        several_axes_empty_kept=several,
+    )
+
+
+@pytest.mark.parametrize("name", sr.reduce_shape_names())
+def test_each_reduction_is_as_the_rules_answer(name: str) -> None:
+    assert NUMPY.reductions[name] == measured_reduction(name)
+
+
+def test_the_integer_bound_is_as_the_rules_answer() -> None:
+    needs = NUMPY.indexing.int_needs
+    for position in range(-5, 5):
+        for size in range(6):
+            refused = isinstance(sr.index((size,), position), sr.Refused)
+            assert refused == (size < needs(position)), (position, size)
+
+
+def test_the_indexing_decisions_are_as_the_rules_answer() -> None:
+    ix = NUMPY.indexing
+    assert ix.negative_step is None and sr.index((3,), slice(None, None, -1)) == sr.Known((3,))
+    several = sr.index((2, 3), (..., ...))
+    assert isinstance(several, sr.Refused) and several.refusal == ix.several_ellipses
+    # The int and the array are apart, so NumPy puts the advanced axes first: (2, 3), not torch's (3, 2).
+    assert ix.int_beside_arrays is IntRole.ADVANCED
+    assert sr.index((2, 3, 4), (0, slice(None), IntArray((2,)))) == sr.Known((2, 3))
+    assert ix.mask_axis is MaskAxis.EMPTY_FITS_ANY and sr.index((2, 3), Mask((0,), 0)) == sr.Known((0, 3))
+    assert ix.empty_axis_positions is Decision.DEPENDS
+    assert isinstance(sr.index((0, 0), IntArray((2,))), sr.Unknown)
+    assert isinstance(sr.index((0, 3), IntArray((2,))), sr.Refused)
+
+
+def test_the_axis_decisions_are_as_the_rules_answer() -> None:
+    axes = NUMPY.axes
+    assert axes.zero_d is ZeroDAxis.PER_FUNCTION
+    assert sr.reduce_shape("sum", (), axis=0) == sr.Known(()) and kind(sr.reduce_shape("mean", (), axis=0)) != "Known"
+    assert axes.squeeze_other is SqueezeOther.REFUSE and kind(sr.squeeze((2,), axis=0)) == "squeeze-size"
+    assert axes.check_order is CheckOrder.SHAPES_FIRST and kind(sr.stack([(2,), (3,)], axis=5)) == "stack-mismatch"
+
+
+def test_the_join_and_product_decisions_are_as_the_rules_answer() -> None:
+    # Dropped, the (0,) operand would leave (2, 3) alone.
+    assert NUMPY.joins.empty_1d_operand is EmptyOperand.JOINED
+    assert kind(sr.concatenate([(0,), (2, 3)], axis=0)) == "join-rank"
+    products = NUMPY.products
+    assert products.contracted_one_broadcasts is False
+    assert kind(sr.tensordot((2, 1), (3,), axes=([1], [0]))) == "tensordot-size"
+    assert products.repeated_axis_out_of_range is RepeatedAxisOrder.DEPENDS
+    assert isinstance(sr.tensordot((2, 2), (2, 2), axes=([0, 0], [0, 5])), sr.Unknown)
+
+
+# --- the carrier ----------------------------------------------------------
+
+
+def test_the_library_is_numpy_unless_set() -> None:
+    assert _context.current() is NUMPY
+    other = dataclasses.replace(NUMPY, name="other")
+    token = _context.LIBRARY.set(other)
+    try:
+        assert _context.current() is other
+    finally:
+        _context.LIBRARY.reset(token)
+    assert _context.current() is NUMPY
+
+
+def unreadable(what: str) -> AssertionError:
+    return AssertionError(f"the library's {what} was read while the cases of an Unknown were written")
+
+
+class Unreadable:
+    """A library that fails when anything reads it: set while the cases are written.
+
+    An attribute, a comparison, a hash or a truth value all fail. Only `is`
+    cannot be caught, so the rules compare a library by what it decides,
+    never by which one it is.
+    """
+
+    def __getattribute__(self, name: str) -> Any:
+        raise unreadable(repr(name))
+
+    def __eq__(self, other: object) -> bool:
+        raise unreadable("equality")
+
+    def __hash__(self) -> int:
+        raise unreadable("hash")
+
+    def __bool__(self) -> bool:
+        raise unreadable("truth")
+
+
+def written_unreadable(answers: list[sr.Unknown[Any]]) -> None:
+    """Write each answer's cases with the library unreadable."""
+    token = _context.LIBRARY.set(cast(Library, Unreadable()))
+    try:
+        for answer in answers:
+            answer.cases  # noqa: B018 - reading writes them
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda: _context.current().indexing,
+        lambda: {NUMPY: 1}.get(_context.current()),
+        lambda: _context.current() == NUMPY,
+        lambda: bool(_context.current()),
+    ],
+    ids=["attribute", "key", "equality", "truth"],
+)
+def test_a_case_written_from_the_library_fails(read: Callable[[], object]) -> None:
+    late = holding(sr.Unknown("late"), lambda: cast(Any, read()))
+    with pytest.raises(AssertionError, match="while the cases"):
+        written_unreadable([late])
+
+
+def golden() -> Any:
+    spec = importlib.util.spec_from_file_location("golden", ROOT / "tools" / "golden.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["golden"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def unwritten(groups: dict[str, Callable[[], Iterator[tuple[str, Callable[[], object]]]]]) -> Iterator[sr.Unknown[Any]]:
+    """The answers of the golden capture's symbolic calls whose cases are still to be written."""
+    for group, calls in groups.items():
+        if not group.startswith("symbolic/"):
+            continue
+        for _, make in calls():
+            try:
+                answer = make()
+            except (ValueError, TypeError, IndexError, KeyError):
+                continue
+            if isinstance(answer, sr.Unknown) and callable(answer._cases):
+                yield answer
+
+
+# What the rules hand `_cases.later` to write a piece of their cases with, in `partial`s.
+PIECE_WRITERS = {"either", "stretch_split", "_slice_split", "_integer_split", "_two_cases", "_divided"}
+
+
+def writers(answer: sr.Unknown[Any]) -> set[str]:
+    held = answer._cases
+    assert isinstance(held, partial)
+    return {piece.func.__name__ for piece in held.args[0] if isinstance(piece, partial)}
+
+
+def test_no_case_is_written_from_the_library() -> None:
+    answers = list(unwritten(golden().GROUPS))
+    reached = set().union(*(writers(answer) for answer in answers))
+    assert reached >= PIECE_WRITERS, f"the golden calls no longer reach {sorted(PIECE_WRITERS - reached)}"
+    written_unreadable(answers)
+
+
+def test_every_piece_writer_is_known() -> None:
+    # A new site that writes a piece later must be added to PIECE_WRITERS, so the test above reaches it.
+    found = set()
+    for path in (ROOT / "src" / "shaperules").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "partial":
+                first = node.args[0] if node.args else None
+                if isinstance(first, ast.Name) and first.id != "_written":
+                    found.add(first.id)
+    assert found == PIECE_WRITERS
+
+
+# --- the line between a library and the engine ---------------------------
+
+ENGINE = {"dims", "cases", "_cases", "_assemble"}
+
+
+def defined(module: str) -> set[str]:
+    """The names a module of the package defines at its top level: classes, functions and assignments."""
+    tree = ast.parse((ROOT / "src" / "shaperules" / f"{module}.py").read_text())
+    names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(target.id for target in node.targets if isinstance(target, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
+ENGINE_NAMES = {name: module for module in sorted(ENGINE) for name in defined(module)}
+"""Each name the engine defines, and the module that defines it."""
+
+
+def engine_imports(source: str, package: str) -> list[str]:
+    """The engine modules a library module's source imports, the imports for type checking included."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+            modules = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+        else:
+            continue
+        for module in modules:
+            parts = module.split(".")
+            if len(parts) == 2 and parts[0] == "shaperules" and parts[1] in ENGINE:
+                found.append(module)
+            elif len(parts) == 2 and parts[0] == "shaperules" and parts[1] in ENGINE_NAMES:
+                # A name the package re-exports from the engine, such as `Dim`.
+                found.append(f"shaperules.{ENGINE_NAMES[parts[1]]}.{parts[1]}")
+            elif parts == ["shaperules", "*"]:
+                found.append(module)
+    return found
+
+
+LIBRARY_MODULES = sorted(
+    info.name for info in pkgutil.walk_packages(_libraries.__path__, prefix=_libraries.__name__ + ".")
+)
+
+
+def test_the_library_modules_are_found() -> None:
+    assert "shaperules._libraries.numpy" in LIBRARY_MODULES and "shaperules._libraries.records" in LIBRARY_MODULES
+
+
+@pytest.mark.parametrize("module", ["shaperules._libraries", *LIBRARY_MODULES])
+def test_a_library_does_not_import_the_engine(module: str) -> None:
+    spec = importlib.util.find_spec(module)
+    assert spec is not None and spec.origin is not None
+    package = module if spec.submodule_search_locations else module.rpartition(".")[0]
+    found = engine_imports(Path(spec.origin).read_text(), package)
+    assert not found, f"{module} imports {found}: a library supplies decisions, never sizes"
+
+
+def test_an_engine_import_is_found() -> None:
+    package = "shaperules._libraries"
+    assert engine_imports("from ..dims import Dim\n", package) == ["shaperules.dims"]
+    assert engine_imports("from .. import cases\n", package) == ["shaperules.cases"]
+    assert engine_imports("import shaperules._cases\n", package) == ["shaperules._cases"]
+    assert engine_imports("from shaperules._assemble import meet\n", package) == ["shaperules._assemble"]
+    assert engine_imports("from shaperules import dims\n", package) == ["shaperules.dims"]
+    assert engine_imports("if TYPE_CHECKING:\n    from ..dims import Dim\n", package) == ["shaperules.dims"]
+    assert engine_imports("from .. import Dim, Cases\n", package) == ["shaperules.dims.Dim", "shaperules.cases.Cases"]
+    assert engine_imports("from shaperules import *\n", package) == ["shaperules.*"]
+    assert engine_imports("from ..outcome import Refusal\nfrom .records import Library\n", package) == []
+    assert engine_imports("from .. import Refusal\n", package) == []

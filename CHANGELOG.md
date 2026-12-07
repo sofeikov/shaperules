@@ -4,6 +4,10 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Internal
+
+- NumPy as the first library, the foundation (part of [#51](https://github.com/sofeikov/shaperules/issues/51)). `shaperules._libraries` holds the contract a library fills in, frozen records of decisions with no defaults (`Indexing`, `Reduction`, `Axes`, `Joins`, `Products`), and NumPy's profile, whose every decision `tests/test_library.py` checks against the rules' own answers. `_context.LIBRARY` carries the library a rule answers for and defaults to NumPy. No rule reads it yet, so no answer changes, and the golden capture is the same. Tests also hold that the cases of an `Unknown` are written without reading the library and that no library module imports the engine.
+
 ### Tests
 
 - A golden capture records the full answer of every public rule, messages, doubts, partial readings and cases included, on about 258,000 fixed calls, and `tests/test_golden.py` fails on any difference. `tools/golden.py` writes it again when a change is meant. Part of the move to other libraries ([#31](https://github.com/sofeikov/shaperules/issues/31)).
