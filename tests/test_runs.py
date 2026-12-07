@@ -163,6 +163,31 @@ def test_stack_and_concatenate() -> None:
     assert isinstance(sr.concatenate([("*B", "n"), ("*B", "n")], None), Unknown)
 
 
+def test_one_run_beside_different_numbers_of_axes_is_refused() -> None:
+    # The ranks differ at every length of the run, as they would without it.
+    for operands in ([("*B", "k"), ("*B",)], [("*B", "k"), ("*B", "k", "j")], [("*B",), ("k", "*B")]):
+        for axis in (0, -1, 5):
+            answer = sr.concatenate(operands, axis)
+            assert isinstance(answer, Refused) and answer.refusal.kind == "join-rank", answer
+            answer = sr.stack(operands, axis)
+            assert isinstance(answer, Refused) and answer.refusal.kind == "stack-mismatch", answer
+    assert sr.concatenate([("n", "k"), ("n",)], -1).refusal.kind == "join-rank"  # type: ignore[union-attr]
+    assert sr.stack([("n", "k"), ("n",)], -1).refusal.kind == "stack-mismatch"  # type: ignore[union-attr]
+    # Flattened first, arrays of any rank join.
+    assert isinstance(sr.concatenate([("*B", "k"), ("*B",)], None), Unknown)
+
+
+def test_different_runs_beside_different_numbers_of_axes_may_have_one_rank() -> None:
+    for operands in (
+        [("*B", "k"), ("*C",)],
+        [("*B", "k"), ("n",)],
+        [("*B", "k"), ("n", "k", "j")],
+        [(ANY_RUN, "k"), (ANY_RUN,)],
+    ):
+        assert isinstance(sr.concatenate(operands, -1), Unknown), operands
+        assert isinstance(sr.stack(operands, -1), Unknown), operands
+
+
 # The first reproduction of sofeikov/numty#411.
 
 
@@ -410,6 +435,13 @@ def joined(most: int) -> st.SearchStrategy[list[tuple[str, ...]]]:
                 i = draw(st.integers(0, len(other) - 1))
                 if not other[i].startswith("*"):
                     other[i] = draw(st.sampled_from(["m", "n", "1", "2", "m+n"]))
+            if draw(st.integers(0, 3)) == 0:
+                # One axis more or fewer beside the run.
+                sides = [i for i, d in enumerate(other) if not d.startswith("*")]
+                if sides and draw(st.booleans()):
+                    del other[draw(st.sampled_from(sides))]
+                else:
+                    other.insert(draw(st.integers(0, len(other))), draw(st.sampled_from(["n", "1", "2"])))
             out.append(tuple(other))
         return out
 

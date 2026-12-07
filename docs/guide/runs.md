@@ -189,6 +189,18 @@ place, with as many sizes after it, and a settled axis:
 
 ```
 
+Shapes that hold the same run with a different number of other axes differ
+in rank whatever the run holds, so NumPy raises for every length of it, and
+the rules refuse as they do for known ranks:
+
+```python
+>>> sr.concatenate([("*B", "k"), ("*B",)], axis=-1).refusal.kind
+'join-rank'
+>>> sr.stack([("*B", "k"), ("*B",)], axis=-1).refusal.kind
+'stack-mismatch'
+
+```
+
 ## A run can be empty
 
 A run can have no axes, as a name can be 0. So `broadcast(("*B",), (1,))`

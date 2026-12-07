@@ -188,7 +188,9 @@ def concatenate(
 
         Shapes with a run of axes are answered when each holds one run at
         the same axes and the axis joined falls before it, counted from
-        the front, or after it, counted from the back.
+        the front, or after it, counted from the back. Shapes that each
+        hold the same run with different numbers of other axes are
+        refused, since their ranks differ at every length of the run.
     """
     every = [as_shape(s) for s in shapes]
     if not every:
@@ -236,7 +238,9 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
         The stacked shape: the common shape with a new axis holding the
         number of arrays. Shapes with a run of axes are answered when each
         holds one run at the same axes and the new axis falls before it,
-        counted from the front, or after it, counted from the back.
+        counted from the front, or after it, counted from the back. Shapes
+        that each hold the same run with different numbers of other axes
+        are refused, since their ranks differ at every length of the run.
     """
     every = [as_shape(s) for s in shapes]
     if not every:
@@ -381,11 +385,36 @@ def _lined_up(operands: Sequence[Shape]) -> int | None:
     return at
 
 
+def _rank_apart(operands: Sequence[Shape]) -> Run | None:
+    """The run of shapes whose ranks differ at every length of it.
+
+    Every shape must hold one run, the same in each, and two of them a
+    different number of other axes. A shape's rank is then the length of
+    the run plus a count that differs between the two.
+    """
+    at = run_at(operands[0])
+    if at is None:
+        return None
+    run = operands[0][at]
+    assert isinstance(run, Run)
+    for s in operands[1:]:
+        where = run_at(s)
+        if where is None or not same_run(cast(Run, s[where]), run):
+            return None
+    return run if len({len(s) for s in operands}) > 1 else None
+
+
 def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]:
     """`concatenate` of shapes with a run of axes."""
     listing = " ".join(fmt_shape(s) for s in operands)
     if axis is None:
         return Unknown(f"concatenate with no axis: the number of elements of a run is not a size yet: {listing}")
+    run = _rank_apart(operands)
+    if run is not None:
+        return refused(
+            "join-rank",
+            f"concatenate: the arrays have different numbers of dimensions at every length of {fmt(run)}: {listing}",
+        )
     at = _lined_up(operands)
     if at is None:
         return Unknown(f"concatenate: the shapes do not hold one run at the same axes: {listing}")
@@ -415,6 +444,12 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
 def _stack_runs(operands: list[Shape], axis: int) -> Outcome[Shape]:
     """`stack` of shapes with a run of axes."""
     listing = " ".join(fmt_shape(s) for s in operands)
+    run = _rank_apart(operands)
+    if run is not None:
+        return refused(
+            "stack-mismatch",
+            f"stack: all arrays must have one shape; these differ in rank at every length of {fmt(run)}: {listing}",
+        )
     at = _lined_up(operands)
     if at is None:
         return Unknown(f"stack: the shapes do not hold one run at the same axes: {listing}")
