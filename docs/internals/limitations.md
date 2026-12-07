@@ -328,9 +328,10 @@ later versions:
   suffice, as sofeikov/shaperules#32 describes), an axis as a parameter of
   the rule, a run of leading axes, where a function raises as the cases of
   an `Unknown`, and the element types of a function that is not a ufunc;
-- layouts: whether a loop in place is safe in a given order, more proofs
-  that two views do not overlap, the layout of an element-wise result, and
-  reshaping in Fortran order (see [Layouts: design](layouts.md));
+- layouts: more proofs that two views do not overlap, and that a loop in
+  place is safe or not, loops in place in orders other than C order, the
+  layout of an element-wise result, and reshaping in Fortran order (see
+  [Layouts: design](layouts.md));
 - runs of axes in the rules outside the trial, and the number of elements
   of a run (see [Runs of axes: design](runs.md));
 - the cases of an `Unknown` in the rules outside the trial, and facts that

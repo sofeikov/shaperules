@@ -196,9 +196,82 @@ views the proofs miss are `Unknown` too, however large the sizes.
 [Layouts: design](../internals/layouts.md#what-the-proofs-miss) lists what
 they miss, such as every other row of a matrix against the rows between.
 
+## Loops in place
+
+When a target and an operand do overlap, a client may still fuse the write,
+if the loop never reads an element after writing it.
+[`in_place(target, operand)`][shaperules.layout.in_place] answers that for a loop in C order over the
+target: one step per element of the target, each reading the operand's
+element and then writing the target's. That loop gives NumPy's result
+unless some step reads what an earlier step wrote. It is the dependence test
+of a loop compiler.
+
+| Over a buffer `u` of `n` elements, `n >= 3` | Answer | Why |
+|---|---|---|
+| `u[:-1] = u[1:] + 1` | `Known(True)` | Each step reads the element after the one it writes |
+| `u[1:] = u[:-1] + 1` | `Known(False)` | Each step reads what the step before it wrote |
+| the same with `n` only at least 2 | `Unknown`, likely `False` | With `n = 2` there is one step |
+| `u[:] = u + 1` | `Known(True)` | Each step reads the element it writes |
+| `u[1:] = u[0]` | `Known(True)` | The element read is never written |
+| `u[:] = u[0]` | `Known(False)` | The second step reads what the first wrote |
+| `u[:] = u[::-1]` | `Known(False)` | The last step reads what the first wrote |
+
+```python
+>>> head, tail = view(slice(None, -1)), view(slice(1, None))
+>>> layout.in_place(head, tail, facts=f)
+Known(value=True)
+>>> layout.in_place(tail, head, facts=f)
+Known(value=False)
+>>> layout.in_place(tail, layout.index(u, 0, facts=f).unwrap(), facts=f)
+Known(value=True)
+>>> layout.in_place(u, view(slice(None, None, -1)), facts=f)
+Known(value=False)
+
+```
+
+The operand is broadcast to the target's shape as an assignment broadcasts
+its right side, so `u[0]` above is read at every step. An operand that
+never broadcasts is `Refused`, as NumPy's assignment raises:
+
+```python
+>>> layout.in_place(tail, u, facts=f).refusal.kind
+'broadcast-to'
+
+```
+
+`Known(True)` has these proofs. The loop has at most one step. The two share
+no element, as `overlap` proves. Each step reads the element it writes. The
+target's elements rise in the buffer in C order, and each step reads at or
+past the element it writes, as for `u[:-1] = u[1:]`; or they fall, and it
+reads at or before. Or the operand's strides are the target's, and the
+first axis on which a step and the step that writes what it reads differ
+says the reader comes first; that covers views whose axes run in opposite
+directions, such as rows reversed and columns not.
+
+`Known(False)` needs a step named that reads what an earlier step wrote, for
+every assignment. Anything else is `Unknown`, and the reason names the pair
+of steps that would settle it:
+
+```python
+>>> two = sr.Facts().at_least("n", 2)
+>>> short_head = layout.index(u, slice(None, -1), facts=two).unwrap()
+>>> short_tail = layout.index(u, slice(1, None), facts=two).unwrap()
+>>> layout.in_place(short_tail, short_head, facts=two)
+Unknown(reason='the loop in place is not proven safe; the step at 1 reads the element the step at 0 wrote if n-1 is at least 2', likely=Known(value=False))
+
+```
+
+The likely reading of an `Unknown` here is always `False`, the safe one for
+a client deciding whether to fuse: it copies the operand, or keeps the two
+loops apart. [Layouts: design](../internals/layouts.md#loops-in-place) lists
+the pairs the proofs miss.
+
+A client with several operands asks about each. The loop order is C order
+over the target; other orders are not covered yet.
+
 ## Not yet covered
 
-Whether a loop that writes into a view it also reads is safe in a given
-order, the layout of an element-wise result (`order="K"`), reshaping in
-Fortran order, and strides in bytes are not covered yet.
-[Layouts: design](../internals/layouts.md) says how they would fit.
+Loops in an order other than C order over the target, the layout of an
+element-wise result (`order="K"`), reshaping in Fortran order, and strides
+in bytes are not covered yet. [Layouts: design](../internals/layouts.md)
+says how they would fit.
