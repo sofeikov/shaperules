@@ -27,6 +27,7 @@ from .oracle import (
     seen_runs,
     sized_shapes,
     some_shapes,
+    xp,
 )
 
 # Each example with a Known or Refused answer makes up to 1360 NumPy calls.
@@ -291,7 +292,7 @@ facts_about_runs = st.sampled_from([None, None, sr.Facts().rank_at_least("B", 1)
 @given(operand_lists(), length_three(), facts_about_runs)
 def test_broadcast(operands: list[tuple[str, ...]], long: dict[str, tuple[int, ...]], facts: sr.Facts | None) -> None:
     answer = sr.broadcast(*[seen_runs(s) for s in operands], facts=facts)
-    check_runs(answer, operands, lambda real: np.broadcast_shapes(*real), long, facts)
+    check_runs(answer, operands, lambda real: xp.broadcast_shapes(*real), long, facts)
 
 
 @RUNS
@@ -308,7 +309,7 @@ def test_broadcast_of_one_run_with_ones(
 ) -> None:
     # The cases a run's length decides: 1s that reach past the axes after the run.
     answer = sr.broadcast(*[seen_runs(s) for s in operands], facts=facts)
-    check_runs(answer, operands, lambda real: np.broadcast_shapes(*real), long, facts)
+    check_runs(answer, operands, lambda real: xp.broadcast_shapes(*real), long, facts)
 
 
 @st.composite
@@ -339,13 +340,13 @@ def matrix_stacks(draw: st.DrawFn) -> tuple[tuple[str, ...], tuple[str, ...]]:
 def test_matmul(pair: tuple[tuple[str, ...], tuple[str, ...]], long: dict[str, tuple[int, ...]]) -> None:
     a, b = pair
     answer = sr.matmul(seen_runs(a), seen_runs(b))
-    check_runs(answer, [a, b], lambda real: np.matmul(empty(real[0]), empty(real[1])), long)
+    check_runs(answer, [a, b], lambda real: xp.matmul(empty(real[0]), empty(real[1])), long)
 
 
 @RUNS
 @given(run_shapes(most=3), st.one_of(st.none(), axes, axis_lists), st.booleans(), length_three())
 def test_reduce(shape: tuple[str, ...], axis: Any, keepdims: bool, long: dict[str, tuple[int, ...]]) -> None:
-    for needs_elements, scalar_axis, function in [(False, True, np.sum), (True, True, np.max), (False, False, np.mean)]:
+    for needs_elements, scalar_axis, function in [(False, True, xp.sum), (True, True, xp.max), (False, False, xp.mean)]:
         answer = sr.reduce(seen_runs(shape), axis, keepdims, needs_elements=needs_elements, scalar_axis=scalar_axis)
         check_runs(answer, [shape], lambda real, f=function: f(empty(real[0]), axis=axis, keepdims=keepdims), long)
 
@@ -371,12 +372,12 @@ def test_reduce_shape_by_name(
         # Axes that may not be valid: AxisError for a float array, TypeError
         # for an integer one, which the likely reading names.
         return
-    function = getattr(np, name)
+    function = getattr(xp, name)
     extra = (_QUANTILES[name],) if name in _QUANTILES else ()
     for dtype in (np.float64, np.int8):
         check_runs(
             answer, [shape],
-            lambda real, dtype=dtype: function(np.zeros(real[0], dtype), *extra, axis=axis, keepdims=keepdims),
+            lambda real, dtype=dtype: function(xp.zeros(real[0], dtype), *extra, axis=axis, keepdims=keepdims),
             long,
         )
 
@@ -391,35 +392,35 @@ keys = st.one_of(items, st.lists(items, max_size=4).map(tuple))
 @given(run_shapes(most=3), keys, length_three())
 def test_index(shape: tuple[str, ...], key: Any, long: dict[str, tuple[int, ...]]) -> None:
     answer = sr.index(seen_runs(shape), key)
-    check_runs(answer, [shape], lambda real: empty(real[0])[key], long, likely=False)
+    check_runs(answer, [shape], lambda real: xp.index(empty(real[0]), key), long, likely=False)
 
 
 @RUNS
 @given(run_shapes(most=3), st.one_of(st.none(), st.lists(st.integers(-4, 4), max_size=4)), length_three())
 def test_transpose(shape: tuple[str, ...], order: list[int] | None, long: dict[str, tuple[int, ...]]) -> None:
     answer = sr.transpose(seen_runs(shape), order)
-    check_runs(answer, [shape], lambda real: np.transpose(empty(real[0]), order), long)
+    check_runs(answer, [shape], lambda real: xp.transpose(empty(real[0]), order), long)
 
 
 @RUNS
 @given(run_shapes(most=3), axes, axes, length_three())
 def test_swapaxes(shape: tuple[str, ...], a: int, b: int, long: dict[str, tuple[int, ...]]) -> None:
     answer = sr.swapaxes(seen_runs(shape), a, b)
-    check_runs(answer, [shape], lambda real: np.swapaxes(empty(real[0]), a, b), long)
+    check_runs(answer, [shape], lambda real: xp.swapaxes(empty(real[0]), a, b), long)
 
 
 @RUNS
 @given(run_shapes(most=3), st.one_of(axes, axis_lists), st.one_of(axes, axis_lists), length_three())
 def test_moveaxis(shape: tuple[str, ...], source: Any, target: Any, long: dict[str, tuple[int, ...]]) -> None:
     answer = sr.moveaxis(seen_runs(shape), source, target)
-    check_runs(answer, [shape], lambda real: np.moveaxis(empty(real[0]), source, target), long)
+    check_runs(answer, [shape], lambda real: xp.moveaxis(empty(real[0]), source, target), long)
 
 
 @RUNS
 @given(run_shapes(most=3), st.one_of(axes, axis_lists), length_three())
 def test_expand_dims(shape: tuple[str, ...], axis: Any, long: dict[str, tuple[int, ...]]) -> None:
     answer = sr.expand_dims(seen_runs(shape), axis)
-    check_runs(answer, [shape], lambda real: np.expand_dims(empty(real[0]), axis), long)
+    check_runs(answer, [shape], lambda real: xp.expand_dims(empty(real[0]), axis), long)
 
 
 def joined(most: int) -> st.SearchStrategy[list[tuple[str, ...]]]:
@@ -452,7 +453,7 @@ def joined(most: int) -> st.SearchStrategy[list[tuple[str, ...]]]:
 @given(joined(3), axes, length_three())
 def test_stack(operands: list[tuple[str, ...]], axis: int, long: dict[str, tuple[int, ...]]) -> None:
     answer = sr.stack([seen_runs(s) for s in operands], axis)
-    check_runs(answer, operands, lambda real: np.stack([empty(s) for s in real], axis=axis), long)
+    check_runs(answer, operands, lambda real: xp.stack([empty(s) for s in real], axis=axis), long)
 
 
 @st.composite
@@ -480,4 +481,4 @@ def concatenated(draw: st.DrawFn) -> tuple[list[tuple[str, ...]], int | None]:
 def test_concatenate(joining: tuple[list[tuple[str, ...]], int | None], long: dict[str, tuple[int, ...]]) -> None:
     operands, axis = joining
     answer = sr.concatenate([seen_runs(s) for s in operands], axis)
-    check_runs(answer, operands, lambda real: np.concatenate([empty(s) for s in real], axis=axis), long)
+    check_runs(answer, operands, lambda real: xp.concatenate([empty(s) for s in real], axis=axis), long)

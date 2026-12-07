@@ -85,6 +85,22 @@ uv run python tools/golden.py
 
 `--check` compares without writing, and `--show GROUP` prints the calls of a group with their answers. The grids are in `tools/golden.py`. Left out: `dtypes.ufunc_table` and `functions.find_rule`, which ask NumPy at run time, and the helpers of `dims`, `forms`, `cases` and `facts`, which return sizes and conditions rather than answers.
 
+## Compare with torch and JAX
+
+`tools/comparison.json` holds what NumPy and torch, JAX in both modes and array-api-strict answer to the same calls, and [Other libraries: measured](internals/other-libraries.md) is generated from it. The libraries are not in the project's environment. Install the versions of `tools/libraries-pinned.txt` beside the checkout, torch from its CPU index, and measure:
+
+```sh
+uv venv --python 3.12 .libraries
+uv pip install --python .libraries/bin/python --torch-backend cpu -r tools/libraries-pinned.txt
+uv pip install --python .libraries/bin/python -e .
+.libraries/bin/python tools/compare_libraries.py
+uv run python tools/compare_libraries.py --render
+```
+
+The first command rewrites `tools/comparison.json`, one process per library, side by side; JAX takes the longest, since it compiles each operation for each element type. The second rewrites the generated part of the page from it, and needs no other library. `--check` measures again and compares with the file without writing it, as the `libraries` job of CI does, and `--libraries torch,jax32` measures some libraries only. `tests/test_comparison.py` fails when the page differs from the file.
+
+Regenerate after changing the grid or an adapter (`tools/compare_libraries.py`, `tools/libraries.py`), and after raising a pin. Commit the file and the page together.
+
 ## Time the questions
 
 ```sh
@@ -169,6 +185,9 @@ The workflow also runs on pull requests that touch the package, without the last
 | `src/shaperules/dtypes.py` | Promotion, casting, and the lookups into the tables. |
 | `src/shaperules/_tables.py` | The generated tables. |
 | `tools/generate_tables.py` | The generator of the tables. |
+| `tools/libraries.py` | The adapters: what a NumPy call is in torch, JAX and array-api-strict. |
+| `tools/compare_libraries.py`, `tools/comparison.json` | The comparison of NumPy with those libraries, and its data. |
+| `tools/libraries-pinned.txt` | The versions the comparison was made with. |
 | `src/shaperules/_fast.py` | The fast path for integer shapes. |
 | `tools/benchmark.py` | The timings of [Performance](internals/performance.md). |
 | `tests/test_fast_path.py` | The fast path against the general one. |

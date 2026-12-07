@@ -15,12 +15,31 @@ not see it, the oracle gives it every size.
 A run of axes, `*B`, is given every tuple of length 0 to 3 with sizes 0 to
 3, on top of the sizes of the names: `check_runs` below. `*H` is a hidden
 run: the rule sees `ANY_RUN`.
+
+Another library as the oracle, for exploring: `SHAPERULES_ORACLE=torch`
+(or `jax32`, `jax64`, `array-api-strict`) makes the calls of
+`test_shape_rules.py`, `test_runs.py` and `test_advanced_indexing.py`,
+which go through `xp` and `empty`, on that library too, by its adapter in
+`tools/libraries.py`. `call` makes each call on NumPy and on the library.
+It returns the library's answer, and a refusal is held as any exception:
+which class the library raises is measured by `tools/compare_libraries.py`.
+With `SHAPERULES_RECORD=<dir>` it returns NumPy's answer instead, so that
+the test carries on, and records both answers in `<dir>`, one file per
+xdist worker, keyed by the pytest node id. `python
+tools/compare_libraries.py --records <dir>` summarises them. The draws
+change with any edit to a test, so this is for exploring, never a check.
 """
 from __future__ import annotations
 
+import atexit
+import importlib.util
 import itertools
+import json
+import os
+import sys
 import warnings
 from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -116,15 +135,161 @@ def _form(value: Dim) -> Any:
     return value
 
 
-def call(function: Callable[[], Any]) -> tuple[int, ...] | BaseException:
-    """The shape NumPy gives, or the exception it raises."""
+LIBRARY = os.environ.get("SHAPERULES_ORACLE", "numpy")
+"""The library the swapped tests call beside NumPy; NumPy alone by default."""
+RECORD = os.environ.get("SHAPERULES_RECORD")
+_state: dict[str, Any] = {"backend": "numpy", "library": None, "last": ""}
+
+
+def _library() -> Any:
+    """The adapter of `LIBRARY`, loaded by path on first use: torch and JAX are not imported before."""
+    if _state["library"] is None:
+        path = Path(__file__).resolve().parent.parent / "tools" / "libraries.py"
+        spec = importlib.util.spec_from_file_location("libraries", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("libraries", module)
+        spec.loader.exec_module(module)
+        _state["library"] = module.load(LIBRARY)
+        _state["module"] = module
+    return _state["library"]
+
+
+def _numpy_function(name: str) -> Callable[..., Any]:
+    if name == "index":
+        return lambda a, key: a[key]
+    function: Callable[..., Any] = getattr(np, name)
+    return function
+
+
+class _Dispatch:
+    """A function of `xp`: NumPy's, or the library's while `call` makes the library's call."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __call__(self, *args: Any, **keywords: Any) -> Any:
+        shapes = [tuple(a.shape) for a in args if hasattr(a, "shape") and not isinstance(a, type)]
+        _state["last"] = f"{self.name}{shapes}" + (f" {keywords}" if keywords else "")
+        if _state["backend"] == "numpy":
+            return _numpy_function(self.name)(*args, **keywords)
+        library = _library()
+        if self.name == "zeros":
+            shape, dtype = args[0], args[1] if len(args) > 1 else keywords.get("dtype", np.float64)
+            return library.zeros(tuple(shape), np.dtype(dtype).name)
+        if self.name == "empty":
+            return library.zeros(tuple(args[0]), "int8")
+        return library.call(self.name)(*args, **keywords)
+
+
+class _Namespace:
+    """`xp.<name>` stands for `np.<name>` in the swapped tests: NumPy's own function by default.
+
+    `xp.index(a, key)` is `a[key]`, with the key translated for the library.
+    """
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        if LIBRARY == "numpy":
+            return _numpy_function(name)
+        return _Dispatch(name)
+
+
+xp = _Namespace()
+
+
+def _run(function: Callable[[], Any]) -> tuple[int, ...] | BaseException:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             result = function()
     except Exception as error:  # noqa: BLE001 - the exception is the answer
         return error
+    if _state["backend"] != "numpy":
+        shape: tuple[int, ...] = _library().shape_of(result)
+        return shape
     return tuple(result) if isinstance(result, tuple) else tuple(np.shape(result))
+
+
+def call(function: Callable[[], Any]) -> tuple[int, ...] | BaseException:
+    """The shape NumPy gives, or the exception it raises.
+
+    Under `SHAPERULES_ORACLE`, the library's: see the module's docstring.
+    """
+    if LIBRARY == "numpy":
+        return _run(function)
+    reference = _run(function)
+    _state["backend"] = LIBRARY
+    try:
+        answer = _run(function)
+    finally:
+        _state["backend"] = "numpy"
+    if RECORD:
+        _record(reference, answer)
+        return reference
+    return answer
+
+
+def _outcome(reference: tuple[int, ...] | BaseException, answer: tuple[int, ...] | BaseException) -> str:
+    _library()
+    module = _state["module"]
+    if isinstance(answer, module.NoCounterpart):
+        return "no counterpart"
+    if isinstance(reference, BaseException):
+        return "refused" if isinstance(answer, BaseException) else "answers where NumPy refuses"
+    if isinstance(answer, BaseException):
+        if module.is_element_type_refusal(answer):
+            return "refused for the element type"
+        return "refused where NumPy answers"
+    return "same shape" if reference == answer else "other shape"
+
+
+_RECORDS: dict[tuple[str, str], dict[str, Any]] = {}
+_SHOWN = 5  # The calls of one test and outcome written out in full; the others are counted.
+
+
+def _record(reference: tuple[int, ...] | BaseException, answer: tuple[int, ...] | BaseException) -> None:
+    test = os.environ.get("PYTEST_CURRENT_TEST", "?").rsplit(" (", 1)[0]
+    found = _outcome(reference, answer)
+    key = (test, found)
+    entry = _RECORDS.setdefault(key, {"library": LIBRARY, "test": test, "outcome": found, "count": 0})
+    entry["count"] += 1
+    if entry["count"] <= _SHOWN and found not in ("same shape", "refused"):
+        _write({**entry, "count": 1, "call": _state["last"], "numpy": _shown(reference), "answer": _shown(answer)})
+        entry["shown"] = entry.get("shown", 0) + 1
+
+
+def _shown(answer: tuple[int, ...] | BaseException) -> str:
+    if isinstance(answer, BaseException):
+        return f"{type(answer).__name__}: {str(answer).splitlines()[0][:120] if str(answer) else ''}"
+    return str(answer)
+
+
+def _write(line: dict[str, Any]) -> None:
+    assert RECORD is not None
+    directory = Path(RECORD)
+    directory.mkdir(parents=True, exist_ok=True)
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    with open(directory / f"{LIBRARY}-{worker}.jsonl", "a") as out:
+        out.write(json.dumps(line) + "\n")
+
+
+@atexit.register
+def _flush() -> None:
+    """Write the counts of the calls not written out in full."""
+    for entry in _RECORDS.values():
+        rest = entry["count"] - entry.pop("shown", 0)
+        if rest:
+            _write({**entry, "count": rest})
+    _RECORDS.clear()
+
+
+def refused_as(real: object, name: str) -> bool:
+    """Whether `real` is the refusal named. Another library may raise any exception."""
+    if LIBRARY != "numpy" and not RECORD:
+        return isinstance(real, BaseException)
+    return isinstance(real, EXCEPTIONS[name])
 
 
 def matches(claimed: Shape, sizes: dict[str, int], real: tuple[int, ...]) -> bool:
@@ -175,7 +340,7 @@ def check(
             assert not isinstance(real, BaseException), where
             assert matches(answer.value, sizes, real), where
         elif isinstance(answer, Refused):
-            assert isinstance(real, EXCEPTIONS[answer.refusal.raises]), where
+            assert refused_as(real, answer.refusal.raises), where
     if facts is not None and not facts.holds(LARGE):
         return
     if likely and isinstance(answer, Unknown) and answer.likely is not None and not _mentions_hidden(inputs):
@@ -216,7 +381,7 @@ def check_cases(
             assert not isinstance(real, BaseException), where
             assert matches(claimed.value, sizes, real), where
         else:
-            assert isinstance(real, EXCEPTIONS[claimed.refusal.raises]), where
+            assert refused_as(real, claimed.refusal.raises), where
 
 
 def satisfiable(facts: sr.Facts, sizes: dict[str, int]) -> bool:
@@ -247,7 +412,7 @@ def _check_likely(
     where = f"likely reading at {LARGE}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
     likely = answer.likely
     if isinstance(likely, Refused):
-        assert isinstance(real, EXCEPTIONS[likely.refusal.raises]), where
+        assert refused_as(real, likely.refusal.raises), where
     elif isinstance(likely, Known) and not isinstance(real, BaseException):
         assert matches(likely.value, LARGE, real), where
 
@@ -256,9 +421,11 @@ def _mentions_hidden(inputs: Sequence[Sequence[str | int]]) -> bool:
     return any(d in HIDDEN for shape in inputs for d in shape)
 
 
-def empty(shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
-    """An array of a shape, with nothing in it worth reading."""
-    return np.zeros(shape, dtype=np.int8)
+def empty(shape: tuple[int, ...], dtype: str = "int8") -> Any:
+    """An array of a shape, with nothing in it worth reading: of the library `call` is making the call on."""
+    if _state["backend"] != "numpy":
+        return _library().zeros(tuple(shape), dtype)
+    return np.zeros(shape, dtype=dtype)
 
 
 # Runs of axes.
@@ -397,7 +564,7 @@ def check_runs(
                 assert not isinstance(real, BaseException), where
                 assert matches_runs(answer.value, sizes, runs, real), where
             else:
-                assert isinstance(real, EXCEPTIONS[answer.refusal.raises]), where
+                assert refused_as(real, answer.refusal.raises), where
         return
     if not likely or answer.likely is None:
         return
@@ -411,6 +578,6 @@ def check_runs(
     real = call(lambda: numpy_call(actual))  # type: ignore[arg-type]
     where = f"likely reading at {LARGE} {LONG_RUNS}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
     if isinstance(answer.likely, Refused):
-        assert isinstance(real, EXCEPTIONS[answer.likely.refusal.raises]), where
+        assert refused_as(real, answer.likely.refusal.raises), where
     elif not isinstance(real, BaseException):
         assert matches_runs(answer.likely.value, LARGE, LONG_RUNS, real), where

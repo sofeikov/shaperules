@@ -119,6 +119,7 @@ nav:
       - "Runs of axes: design": internals/runs.md
       - "Cases: design": internals/cases.md
       - "Other libraries: design": internals/other-libraries-design.md
+      - "Other libraries: measured": internals/other-libraries.md
       - Performance: internals/performance.md
       - Limitations and roadmap: internals/limitations.md
       - Development: contributing.md
