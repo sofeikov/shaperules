@@ -87,20 +87,111 @@ is proven to have an element.
 
 A copy is laid out in C order in a new buffer, at offset 0.
 
+## Overlap
+
+`overlap(a, b)` is `np.shares_memory` for two layouts. A layout does not
+say which buffer it is over, so the rule takes the caller's word that the
+two are over one. Whether two arrays share an element is the general
+question: the integer points of two boxes, each mapped into the buffer by
+its strides, and whether the images meet. NumPy's `solve_may_share_memory`
+answers it for integers with a bounded search, and it is hard even there.
+For formulas the rule has two proofs of `Known(False)`, which are sound and
+cover the cases a client fusing loops meets first, and one of `Known(True)`.
+
+**The ranges are apart.** A layout with an element reaches the offsets from
+its first offset plus `(n_k - 1) * s_k` over its negative strides to its
+first offset plus the same over its positive ones. When the least offset of
+one is past the greatest of the other for every assignment, they share
+nothing: `u[:3]` and `u[3:]`, or `a[0]` and `a[-1]`. The sign of each
+stride must be proven, and axes of length 1 are skipped.
+
+**A divisor separates the first offsets.** Every offset a layout reaches is
+its first offset plus a multiple of each of its strides, so plus a multiple
+of any divisor common to all the strides of both layouts. When the
+difference of the first offsets is never a multiple of that divisor, they
+never meet: `u[::2]` and `u[1::2]`. The divisor is one of two kinds:
+
+- an integer: the greatest common divisor of every coefficient of every
+  stride. The difference is then its constant term modulo what also
+  divides its other terms;
+- a formula: a stride that divides every other one. The difference is
+  written as a multiple of it plus a remainder, and the remainder must be
+  proven strictly between 0 and the divisor. The columns `a[:, 0]` and
+  `a[:, 1]` of an `(n, m)` array have stride `m` and offsets 1 apart.
+
+An array with no elements shares nothing, so neither proof needs a fact
+that the arrays have elements: where a size is 0, `False` holds anyway.
+
+**An element in both** proves `Known(True)`. The candidates are the first
+element of each layout. Its distance from the other layout's first element
+is split into an index of the other greedily, from the largest stride down:
+each axis takes the multiple of its stride left of the distance, and none
+must be left over. Then each part of the index must be proven in bounds,
+and the first layout proven to have an element. This finds the neighbours
+of a stencil, `u[1:-1]` against `u[:-2]` or `a[1:-1, 1:-1]` against
+`a[2:, 2:]` one step down each axis, and a view and itself.
+
+Anything else is `Unknown`, with `True` as the likely reading. That breaks
+the rule that `likely` is the answer when no name is small: the proofs miss
+pairs that are apart however large the sizes. `True` is the safe reading
+for a client deciding whether to copy, and the reason names the element,
+and the conditions, that would make it a proof.
+
+**Bounds of a difference.** The difference of two offsets often has terms
+of both signs. The first and the last row of an `(n, m)` array are
+`m*n - 2*m + 1` apart, and `bounds` finds no least value for it: it adds
+up the least value of each term, and `-2*m` has none. So the proofs also
+write each name as its least size under the facts plus a new name, which
+for `n >= 2` gives `m*q + 1`, and read the least value from that. A formula
+with a floored division in it is left to `bounds`. This step is local to
+the overlap rule for now; `Facts.bounds` could take it, which would prove
+more for every rule.
+
+The tests draw a base shape and two chains of views, ask the rules, and
+compare every `Known` with `np.shares_memory` on real arrays, for every
+assignment of small sizes the facts allow: in general, for known sizes,
+and on axes long enough that every slice of a few elements has a layout.
+
+### What the proofs miss
+
+Checked against NumPy on random pairs of picks from one array, the pairs
+that are apart and still `Unknown` are of these kinds:
+
+- **Rows of a larger array that interleave.** Every other row of an
+  `(n, m)` array against the rows between, `a[::2]` and `a[1::2]`: the
+  strides `2*m` and 1 have no common divisor above 1, and the ranges
+  overlap. The same holds for column blocks, `a[:, :2]` and `a[:, 2:]`,
+  for every other column, `a[:, ::2]` and `a[:, 1::2]`, and for one row
+  against every other row.
+- **A shared element that is the first of neither view.** `u[1::2]` and
+  `u[::3]` meet at offset 3, but neither first element is in the other, so
+  the answer is `Unknown` where NumPy says `True`.
+- **Symbolic slice bounds.** `u[:k]` and `u[k:]` are apart for every `k`,
+  but `index` takes integer bounds only. That belongs with slices of
+  formulas, not here.
+- **Floored divisions.** A difference with a division in it is bounded by
+  `bounds` alone, which knows that `(n+1)//2` is at least 0 and not that
+  twice it is at most `n + 1`.
+
 ## Next
 
 In order of what a client planning loops needs:
 
-1. **Overlap.** Whether two layouts over one buffer can share an element.
-   `Known(False)` lets a write go straight into its target, as in
-   `u[1:-1] = u[:-2] + u[2:]`. For two strided views it is a question about
-   integer points in two boxes, which is decidable for integers and, for
-   formulas, provable in the common cases (disjoint ranges of offsets, or one
-   stride pattern interleaving another).
-2. **The layout of an element-wise result** (`order="K"`): NumPy keeps the
+1. **The order of a loop in place.** Given a target and an operand that do
+   overlap, whether a loop in C order over the target reads an element
+   after it has written it. `u[:-1] = u[1:] + 1` is safe going forward and
+   `u[1:] = u[:-1] + 1` is not. This is the dependence test of a loop
+   compiler, and it follows `overlap`.
+2. **Rows of a larger array**, the misses above. A third proof for overlap
+   would split each address into a row, of a length that divides the outer
+   strides of both layouts, and a place within the row. When the inner
+   axes of each layout stay within one row, two layouts share an element
+   only if they share a row and a place in it, and each of those is a
+   smaller question of the same kind for the same proofs.
+3. **The layout of an element-wise result** (`order="K"`): NumPy keeps the
    order of the operands' axes by their strides. It needs the operands'
    layouts and the broadcast shape, both of which are here.
-3. **Reshape in Fortran order** and `np.ravel(a, order="K")`.
-4. **Advanced indexing.** It copies, so its result is a new C-order buffer;
+4. **Reshape in Fortran order** and `np.ravel(a, order="K")`.
+5. **Advanced indexing.** It copies, so its result is a new C-order buffer;
    the question worth a rule is whether NumPy keeps the order of the
    operand's axes in that copy.
