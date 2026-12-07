@@ -14,11 +14,19 @@ type checker for one. It is what holds once the doubt is set aside: the
 call is assumed to be valid, and no name is assumed to be 0 or 1 or equal
 to another name. It is a `Known`, a `Refused`, or None when there is no
 single best reading.
+
+`Unknown.cases` is for a caller that wants the whole story: for which
+sizes the call works and what it returns then, as conditions it can
+print, check against facts, or put in a guard. See `shaperules.cases`.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Generic, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeAlias, TypeVar
+
+if TYPE_CHECKING:
+    from .cases import Cases
 
 T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
@@ -187,6 +195,14 @@ class Unknown(Generic[T_co]):
             when the rule gives no such shape. A check that leaves no
             axis in the result (the inner sizes of a matrix product) is
             in `doubts` and not here.
+        cases: What the answer is, by cases: at each place that depends
+            on the sizes, a condition on the names and the answer under
+            it (see `shaperules.cases`). None when the rule does not
+            write them: outside the trial (`broadcast`, `index` with
+            integers and slices, `squeeze`, `reshape`), or where a size
+            is `ANY` or a shape holds a run of axes. Written the first
+            time it is read, and left out of `==`, so an answer compares
+            as it did before cases were written.
     """
 
     reason: str
@@ -194,6 +210,22 @@ class Unknown(Generic[T_co]):
     # Left out of the repr, which stays the reason and the likely reading.
     doubts: tuple[Doubt, ...] = field(default=(), repr=False)
     partial: tuple[Any, ...] | None = field(default=None, repr=False)
+    # The cases, or what writes them on first read: most callers never read
+    # them, and writing them can cost far more than the rule itself.
+    _cases: Cases | Callable[[], Cases | None] | None = field(default=None, init=False, repr=False, compare=False)
+
+    @property
+    def cases(self) -> Cases | None:
+        """What the answer is, by cases, or None: see the class's attributes."""
+        held = self._cases
+        if callable(held):
+            held = held()
+            object.__setattr__(self, "_cases", held)
+        return held
+
+    def __getstate__(self) -> list[Any]:
+        # A pickle holds the cases, not the function that writes them.
+        return [self.reason, self.likely, self.doubts, self.partial, self.cases]
 
     def unwrap(self) -> None:
         """Raise, since nothing is proven.

@@ -5,7 +5,9 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
-from .dims import ANY, AnyDim, Dim, Run, Shape, can_be, equal, fmt, unequal
+from ._cases import split
+from .cases import Case, Condition, Split, all_of, any_of, compare, negate
+from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, unequal
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
 
 
@@ -166,6 +168,45 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
     if never is not None:
         return _doubtful(reason, _between(refusal, *never), refusal, distinct)
     return _doubtful(reason, _likely_one(distinct), refusal, distinct)
+
+
+def stretch_split(dims: Sequence[Dim], refusal: Refusal) -> Split | Known[Sizes] | Refused | None:
+    """The cases of one axis of a broadcast, where `stretch` answers `Unknown`.
+
+    With an integer `c` other than 1 among the sizes, the axis is `c` when
+    every other size is `c` or 1. Otherwise the result is the first size
+    that is not 1, when every later size is 1 or equal to it.
+
+    Args:
+        dims: The sizes of the axis across the operands.
+        refusal: The refusal for sizes that do not broadcast.
+
+    Returns:
+        The cases of the axis, or None when a size is `ANY`.
+    """
+    rest = list(dict.fromkeys(d for d in dims if not (isinstance(d, int) and d == 1)))
+    if any(isinstance(d, AnyDim) for d in rest):
+        return None
+    refusal = replace(refusal, sizes=tuple(rest))
+    ints = [d for d in rest if isinstance(d, int)]
+    if ints:
+        fits = all_of(*(any_of(compare(d, "==", ints[0]), compare(d, "==", 1)) for d in rest))
+        return split([Case(fits, Known((ints[0],))), Case(negate(fits), Refused(refusal))])
+    cases: list[Case[Sizes]] = []
+    refusals: list[Condition] = []
+    for i, d in enumerate(rest):
+        before = [compare(e, "==", 1) for e in rest[:i]]
+        after = rest[i + 1:]
+        if not after:
+            # Every size before it is 1: this one is the result, 1 or not.
+            cases.append(Case(all_of(*before), Known((d,))))
+            break
+        first = [*before, compare(d, "!=", 1)]
+        fits_after = [any_of(compare(e, "==", 1), compare(e, "==", d)) for e in after]
+        cases.append(Case(all_of(*first, *fits_after), Known((d,))))
+        refusals.append(all_of(*first, any_of(*(negate(fit) for fit in fits_after))))
+    cases.append(Case(any_of(*refusals), Refused(refusal)))
+    return split(cases)
 
 
 def _distinct(dims: Sequence[Dim]) -> list[Dim]:

@@ -4,11 +4,14 @@ from __future__ import annotations
 import operator
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from types import EllipsisType
 from typing import Any, cast
 
 from . import _fast
 from ._assemble import assemble, check_only, meet
+from ._cases import Later, either, split, with_cases
+from .cases import Case, Split, all_of, compare
 from .dims import (
     ANY,
     AnyDim,
@@ -159,21 +162,29 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     if not any(item is Ellipsis for item in items):
         items.append(Ellipsis)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    # The same parts as the cases read them: a Split where a part is Unknown.
+    pieces: list[Later] = []
     axis = 0
     for item in items:
         if item is None:
             parts.append(1)
+            pieces.append(1)
         elif item is Ellipsis:
             skipped = len(operand) - consuming
             parts.extend(operand[axis:axis + skipped])
+            pieces.extend(operand[axis:axis + skipped])
             axis += skipped
         elif isinstance(item, slice):
-            parts.append(_slice_length(operand[axis], item))
+            length = _slice_length(operand[axis], item)
+            parts.append(length)
+            pieces.append(partial(_slice_split, operand[axis], item) if isinstance(length, Unknown) else length)
             axis += 1
         else:
-            parts.append(_integer(operand[axis], item, axis))
+            check = _integer(operand[axis], item, axis)
+            parts.append(check)
+            pieces.append(partial(_integer_split, operand[axis], item, axis) if isinstance(check, Unknown) else check)
             axis += 1
-    return assemble(parts)
+    return with_cases(assemble(parts), pieces)
 
 
 def _with_run(operand: Shape, at: int, items: list[Any]) -> Outcome[Shape]:
@@ -455,6 +466,101 @@ def _integer(size: Dim, position: int, axis: int) -> Outcome[Shape]:
     if at_most(size, needed - 1):
         return refusal
     return Unknown(f"index {position} needs {fmt(size)} to be at least {needed}", Known(()))
+
+
+def _integer_split(size: Dim, position: int, axis: int) -> Split | Known[Sizes] | Refused | None:
+    """The cases of an integer index: no axis where the size reaches it, an `IndexError` where it does not."""
+    if isinstance(size, AnyDim):
+        return None
+    needed = position + 1 if position >= 0 else -position
+    refusal = refused(
+        "index-out-of-bounds",
+        f"index {position} is out of bounds for axis {axis} with size {fmt(size)}",
+        "IndexError",
+    )
+    fits = compare(size, ">=", needed)
+    return either(fits, Known(()), refusal)
+
+
+def _slice_split(size: Dim, item: slice) -> Split | Known[Sizes] | Refused | None:
+    """The cases of a slice of an axis whose size is a formula.
+
+    Python clamps each end of a slice to the axis, and which way it clamps
+    changes at a few sizes set by the bounds. Between two of those sizes,
+    each end is a constant or the size plus a constant, so the length is a
+    constant or one formula in the size. Each stretch of sizes is a case:
+    `a[:5]` is 5 where the axis has at least 5 elements, and the size of
+    the axis where it has at most 4.
+    """
+    if isinstance(size, AnyDim):
+        return None
+    start, stop, step = (_part(item.start), _part(item.stop), _part(item.step))
+    stride = 1 if step is None else step
+    if isinstance(size, int):
+        return Known((len(range(*slice(start, stop, stride).indices(size))),))
+    marks = {0}
+    for bound in (start, stop):
+        if bound is not None:
+            marks.update(v for v in (bound, bound + 1, -bound, -bound - 1) if v >= 0)
+    # Where the span crosses the point below which the length is 0.
+    k = abs(stride)
+    for low, _ in _stretches(marks):
+        alpha, beta = _span(low, start, stop, stride)
+        if alpha == 1:
+            marks.add(max(0, 1 - k - beta))
+        elif alpha == -1:
+            marks.add(max(0, beta + k))
+    found: list[tuple[int, int | None, Dim]] = []
+    for low, high in _stretches(marks):
+        alpha, beta = _span(low, start, stop, stride)
+        if alpha == 0 or alpha * low + beta <= -k:
+            length: Dim = max(0, -(-(alpha * low + beta) // k))
+        elif alpha == 1:
+            length = floordiv(add(size, beta + k - 1), k)
+        else:
+            length = floordiv(sub(beta + k - 1, size), k)
+        if found and found[-1][2] == length:
+            found[-1] = (found[-1][0], high, length)
+        else:
+            found.append((low, high, length))
+    cases: list[Case[Sizes]] = []
+    for low, high, length in reversed(found):
+        when = compare(size, ">=", low)
+        if high is not None:
+            when = all_of(when, compare(size, "<=", high))
+        cases.append(Case(when, Known((length,))))
+    return split(cases)
+
+
+def _stretches(marks: set[int]) -> list[tuple[int, int | None]]:
+    """The stretches of sizes between the marks: `[(0, 2), (3, 4), (5, None)]` for marks 0, 3 and 5."""
+    ordered = sorted(marks)
+    return [(low, ordered[i + 1] - 1 if i + 1 < len(ordered) else None) for i, low in enumerate(ordered)]
+
+
+def _span(length: int, start: int | None, stop: int | None, stride: int) -> tuple[int, int]:
+    """The distance a slice covers at an axis of this length, as `(a, b)` for `a*length + b`.
+
+    It is the stop less the start for a positive step and the start less
+    the stop for a negative one, each end clamped as `slice.indices` does.
+    The pair holds for every length between the same two marks.
+    """
+    first = _end(length, start, stride, is_start=True)
+    last = _end(length, stop, stride, is_start=False)
+    if stride < 0:
+        first, last = last, first
+    return last[0] - first[0], last[1] - first[1]
+
+
+def _end(length: int, bound: int | None, stride: int, is_start: bool) -> tuple[int, int]:
+    """Where a start or a stop falls, as `(a, b)` for `a*length + b`: CPython's `PySlice_AdjustIndices`."""
+    forward = stride > 0
+    lower, upper = ((0, 0), (1, 0)) if forward else ((0, -1), (1, -1))
+    if bound is None:
+        return lower if is_start == forward else upper
+    if bound < 0:
+        return lower if length + bound < lower[1] else (1, bound)
+    return upper if bound > length + upper[1] else (0, bound)
 
 
 @uses_facts

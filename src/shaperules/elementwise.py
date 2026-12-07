@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import cast
 
 from . import _fast
-from ._assemble import assemble, check_only, meet, stretch
+from ._assemble import assemble, check_only, meet, stretch, stretch_split
+from ._cases import Later, with_cases
 from .dims import (
     Dim,
     DimLike,
@@ -113,6 +115,7 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
     operands = cast("list[Sizes]", every)
     rank = max((len(s) for s in operands), default=0)
     parts: list[Outcome[Dim]] = []
+    pieces: list[Later] = []
     for axis in range(rank):
         back = rank - axis
         column = [s[len(s) - back] for s in operands if len(s) >= back]
@@ -121,8 +124,10 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
             f"shapes {listing} do not broadcast: they disagree at axis {axis - rank}",
             axis=axis - rank,
         )
-        parts.append(stretch(column, refusal, f"sizes at axis {axis - rank}"))
-    return assemble(_last_refusal_first(parts))
+        part = stretch(column, refusal, f"sizes at axis {axis - rank}")
+        parts.append(part)
+        pieces.append(partial(stretch_split, column, refusal) if isinstance(part, Unknown) else part)
+    return with_cases(assemble(_last_refusal_first(parts)), pieces)
 
 
 @uses_facts

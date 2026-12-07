@@ -1,13 +1,16 @@
 """Rules that regroup elements: reshape, concatenate, stack, and the stacks built on concatenate."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from typing import cast
+from collections.abc import Callable, Iterable, Sequence
+from functools import partial
+from typing import Any, cast
 
 from . import forms
 from ._assemble import assemble, meet
+from ._cases import Later, either, with_cases
 from ._runs import in_run, place, settle
 from .axes import _index, normalize_axis
+from .cases import Condition, Split, compare, divides
 from .dims import (
     ANY,
     AnyDim,
@@ -24,6 +27,7 @@ from .dims import (
     dim,
     equal,
     exact_div,
+    floordiv,
     fmt,
     fmt_shape,
     listed,
@@ -70,19 +74,23 @@ def reshape(
         f"reshape: cannot reshape {fmt_shape(operand)} ({fmt(total)} elements) into {wanted}",
     )
     if not holes:
-        target: Shape = tuple(given)
+        target: Sizes = tuple(given)
         if equal(total, rest):
             return Known(target)
         if unequal(total, rest):
             return Refused(mismatch)
         reason = f"reshape: {fmt(total)} elements must be {fmt(rest)}"
+        if isinstance(total, AnyDim) or isinstance(rest, AnyDim):
+            fits: Later = None
+        else:
+            fits = partial(_two_cases, compare, (total, "==", rest), Known(target), Refused(mismatch))
         if forms.provably_ne(total, rest, nonzero=True):
             # Equal only where a name is 0: `2*n` elements into `(n,)`,
             # `(n + 1)*m` into `n*m`.
-            return Unknown(reason, Refused(mismatch))
-        return Unknown(reason, Known(target))
+            return with_cases(Unknown(reason, Refused(mismatch)), [fits])
+        return with_cases(Unknown(reason, Known(target)), [fits])
 
-    def filled(size: Dim) -> Shape:
+    def filled(size: Dim) -> Sizes:
         return tuple(size if d is None else d for d in asked)
 
     if isinstance(rest, int) and rest == 0:
@@ -94,7 +102,10 @@ def reshape(
     if quotient is not None:
         if at_least(rest, 1):
             return Known(filled(quotient))
-        return Unknown(f"reshape: {fmt(rest)} must not be 0 for -1 to have a value", Known(filled(quotient)))
+        return with_cases(
+            Unknown(f"reshape: {fmt(rest)} must not be 0 for -1 to have a value", Known(filled(quotient))),
+            [partial(_two_cases, compare, (rest, ">=", 1), Known(filled(quotient)), Refused(mismatch))],
+        )
     if isinstance(rest, int) and _never_divides(total, rest):
         return Refused(mismatch)
     if _a_multiple_of(rest, total):
@@ -102,7 +113,24 @@ def reshape(
         # where `p` is 0 the other sizes multiply to 0, so -1 has no one
         # value. NumPy raises either way.
         return Refused(mismatch)
-    return Unknown(f"reshape: {fmt(total)} elements must divide by {fmt(rest)}", Known(filled(ANY)))
+    answer = Unknown(f"reshape: {fmt(total)} elements must divide by {fmt(rest)}", Known(filled(ANY)))
+    if not isinstance(rest, int):
+        # `n` elements into `(m, -1)` gives `n / m`, which is not a size formula.
+        return answer
+    return with_cases(answer, [partial(_divided, total, rest, asked, Refused(mismatch))])
+
+
+def _two_cases(
+    condition: Callable[..., Condition], arguments: tuple[Any, ...], then: Known[Sizes], otherwise: Refused
+) -> Split | Known[Sizes] | Refused:
+    """The two cases of a check, written when they are read: `then` where it holds, else `otherwise`."""
+    return either(condition(*arguments), then, otherwise)
+
+
+def _divided(total: Dim, rest: int, asked: Sequence[Dim | None], mismatch: Refused) -> Split | Known[Sizes] | Refused:
+    """The cases of -1 over a whole number of rows: `total // rest` where `rest` divides `total`."""
+    shared = tuple(floordiv(total, rest) if d is None else d for d in asked)
+    return either(divides(total, rest), Known(shared), mismatch)
 
 
 def _asked(newshape: Sequence[DimLike] | DimLike) -> list[Dim | None]:

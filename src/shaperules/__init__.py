@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from importlib.metadata import version as _installed_version
 
-from . import dims, dtypes, facts, forms, layout
+from . import cases, dims, dtypes, facts, forms, layout
 from .axes import (
     arg_reduce,
     cumulative,
@@ -37,6 +37,7 @@ from .axes import (
     swapaxes,
     transpose,
 )
+from .cases import Case, Cases, Condition, Split
 from .dims import (
     ANY,
     ANY_RUN,
@@ -123,6 +124,11 @@ __all__ = [
     "broadcast",
     "broadcast_pair",
     "can_cast",
+    "Case",
+    "Cases",
+    "cases",
+    "Condition",
+    "Split",
     "concatenate",
     "cumulative",
     "dim",

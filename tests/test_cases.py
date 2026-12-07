@@ -1,0 +1,403 @@
+"""The cases of an `Unknown`: conditions on the sizes, and the answer under each.
+
+The oracle (`check` in `oracle.py`) holds the cases of every rule tested
+there against NumPy, at every assignment of small sizes. This file checks
+the table of the issue that asked for them, the algebra of conditions, and
+what facts do to the cases.
+"""
+from __future__ import annotations
+
+import pickle
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+import shaperules as sr
+from shaperules import Known, Refused, Unknown
+from shaperules._cases import holding
+from shaperules.cases import FALSE, TRUE, Divides, _pins, all_of, any_of, compare, divides, negate
+
+from .oracle import EXCEPTIONS, call, check, empty, formulas, seen, shapes
+from .test_facts import facts
+from .test_shape_rules import RUNS, axis_arguments, keys, reshape_targets
+
+N = sr.sym("n")
+
+# The table of the issue: a call, its cases as printed, and the NumPy call.
+TABLE: list[tuple[Callable[[], sr.Outcome[Any]], list[tuple[str, str]], Callable[[int], object]]] = [
+    (
+        lambda: sr.broadcast(("n",), (3,)),
+        [("n == 3 or n == 1", "(3,)"), ("n != 1 and n != 3", "ValueError")],
+        lambda n: np.broadcast_shapes((n,), (3,)),
+    ),
+    (
+        lambda: sr.index(("n", 4), 0),
+        [("n >= 1", "(4,)"), ("n == 0", "IndexError")],
+        lambda n: empty((n, 4))[0],
+    ),
+    (
+        lambda: sr.index(("n",), slice(1, None)),
+        [("n >= 1", "(n-1,)"), ("n == 0", "(0,)")],
+        lambda n: empty((n,))[1:],
+    ),
+    (
+        lambda: sr.index(("n",), slice(None, 5)),
+        [("n >= 5", "(5,)"), ("n <= 4", "(n,)")],
+        lambda n: empty((n,))[:5],
+    ),
+    (
+        lambda: sr.squeeze(("n", 3)),
+        [("n == 1", "(3,)"), ("n != 1", "(n, 3)")],
+        lambda n: np.squeeze(empty((n, 3))),
+    ),
+    (
+        lambda: sr.reshape(("n",), (2, -1)),
+        [("n % 2 == 0", "(2, n//2)"), ("n % 2 != 0", "ValueError")],
+        lambda n: np.reshape(empty((n,)), (2, -1)),
+    ),
+    (
+        lambda: sr.reshape(("n", 3, 4), ("n", -1)),
+        [("n >= 1", "(n, 12)"), ("n == 0", "ValueError")],
+        lambda n: np.reshape(empty((n, 3, 4)), (n, -1)),
+    ),
+]
+
+
+@pytest.mark.parametrize(("rule", "rows", "numpy_call"), TABLE)
+def test_the_table(
+    rule: Callable[[], sr.Outcome[Any]], rows: list[tuple[str, str]], numpy_call: Callable[[int], object]
+) -> None:
+    answer = rule()
+    assert isinstance(answer, Unknown) and answer.cases is not None
+    written = [
+        (str(case.when), case.then.refusal.raises if isinstance(case.then, Refused) else sr.fmt_shape(case.then.value))
+        for case in answer.cases.expanded()
+    ]
+    assert written == rows
+    # Each printed condition, evaluated as Python, says what NumPy does.
+    for n in range(12):
+        real = call(lambda n=n: numpy_call(n))  # type: ignore[misc]
+        holding = [case for case in answer.cases.expanded() if eval(str(case.when), {}, {"n": n})]
+        assert len(holding) == 1, n
+        then = holding[0].then
+        if isinstance(then, Refused):
+            assert isinstance(real, EXCEPTIONS[then.refusal.raises]), (n, real)
+        else:
+            assert not isinstance(real, BaseException), (n, real)
+            assert sr.substitute_shape(then.value, {"n": n}) == real, (n, real)
+        valid = eval(str(answer.cases.valid), {}, {"n": n})
+        assert valid == (not isinstance(real, BaseException)), n
+
+
+def test_a_guard_from_an_unknown() -> None:
+    answer = sr.broadcast(("n", "m"), (3, 4))
+    assert isinstance(answer, Unknown) and answer.cases is not None
+    assert str(answer.cases.valid) == "(n == 3 or n == 1) and (m == 4 or m == 1)"
+    assert [len(split.cases) for split in answer.cases.splits] == [2, 2]
+
+
+def test_the_places_are_joined_not_multiplied() -> None:
+    answer = sr.broadcast(("n", "m", "k"), ("m", "k", "n"))
+    assert isinstance(answer, Unknown) and answer.cases is not None
+    assert len(answer.cases.splits) == 3
+    every = answer.cases.expanded()
+    assert 2 <= sum(isinstance(case.then, Known) for case in every) <= 8
+    for sizes in ({"n": a, "m": b, "k": c} for a in range(3) for b in range(3) for c in range(3)):
+        assert sum(case.when.holds(sizes) for case in every) == 1
+        claimed = answer.cases.at(sizes)
+        real = call(lambda sizes=sizes: np.broadcast_shapes(  # type: ignore[misc]
+            (sizes["n"], sizes["m"], sizes["k"]), (sizes["m"], sizes["k"], sizes["n"])))
+        assert isinstance(claimed, Refused) == isinstance(real, BaseException)
+        if isinstance(claimed, Known):
+            assert claimed.value == real
+
+
+def test_what_writes_no_cases() -> None:
+    # ANY has no condition, a run of axes is not in the trial, nor is matmul.
+    for answer in (
+        sr.broadcast((sr.ANY,), (3,)),
+        sr.broadcast(("*B", "n"), ("*B", "k")),
+        sr.matmul((2, "n"), ("m", 5)),
+        sr.reshape(("n",), ("m", -1)),
+    ):
+        assert isinstance(answer, Unknown) and answer.cases is None, answer
+
+
+def test_the_cases_change_nothing_a_client_read() -> None:
+    answer = sr.index(("n", 4), 0)
+    assert repr(answer) == "Unknown(reason='index 0 needs n to be at least 1', likely=Known(value=(4,)))"
+    assert answer == Unknown("index 0 needs n to be at least 1", Known((4,)))
+
+
+def test_the_cases_are_written_when_they_are_read() -> None:
+    # Writing them can cost far more than the rule, and most callers never
+    # read them: the answer holds what writes them until then.
+    answer = sr.broadcast(("a",), ("b",), ("c",), ("d",))
+    assert isinstance(answer, Unknown) and callable(answer._cases)
+    cases = answer.cases
+    assert cases is not None and answer._cases is cases and answer.cases is cases
+    # Given facts, the rule reads them to answer, so they are written at once.
+    given_facts = sr.broadcast(("n",), (3,), facts=sr.Facts().at_least("n", 2))
+    assert isinstance(given_facts, Unknown) and not callable(given_facts._cases)
+
+
+def test_the_cases_are_written_with_no_facts_set() -> None:
+    # Read inside another rule given facts, they are what the rule wrote.
+    answer = sr.reshape(("n",), (2, -1))
+    one = sr.Facts().at_least("n", 4).at_most("n", 4)
+    with_facts = sr.facts.uses_facts(lambda *, facts=None: answer.cases)(facts=one)  # type: ignore[misc]
+    assert with_facts is not None and [str(c.when) for c in with_facts.expanded()] == ["n % 2 == 0", "n % 2 != 0"]
+
+
+def test_an_answer_pickles_with_its_cases() -> None:
+    answer = sr.broadcast(("n", "m"), (3, 4))
+    again = pickle.loads(pickle.dumps(answer))
+    assert again == answer and again.cases == answer.cases
+    assert str(again.cases.valid) == "(n == 3 or n == 1) and (m == 4 or m == 1)"
+
+
+# Conditions.
+
+
+def test_a_comparison_of_one_name_is_spelled_as_a_bound() -> None:
+    assert str(compare("2*n+1", ">=", 3)) == "n >= 1"
+    assert str(compare("n", "<=", 0)) == "n == 0"
+    assert str(compare("3*n", "<=", 7)) == "n <= 2"
+    assert compare("n + 1", "==", 0) == FALSE
+    assert compare("2*n", "==", 3) == FALSE
+    assert compare("n", ">=", 0) == TRUE
+    assert str(compare("n*m", "<=", 0)) == "m*n == 0"
+    assert str(compare("n", "==", "m")) == "n == m"
+
+
+def test_and_merges_what_is_said_of_one_name() -> None:
+    assert str(all_of(compare("n", "!=", 0), compare("n", "!=", 1))) == "n >= 2"
+    assert str(all_of(compare("n", ">=", 2), compare("n", "<=", 2))) == "n == 2"
+    assert all_of(compare("n", ">=", 3), compare("n", "<=", 2)) == FALSE
+    assert str(all_of(compare("n", "!=", 1), compare("n", "==", 0))) == "n == 0"
+    assert str(all_of(compare("n", "!=", 3), compare("m", ">=", 1), compare("n", "<=", 4))) == (
+        "n <= 4 and n != 3 and m >= 1"
+    )
+
+
+def test_or_with_a_condition_and_its_opposite_is_true() -> None:
+    assert any_of(compare("n", ">=", 1), compare("n", "==", 0)) == TRUE
+    assert any_of() == FALSE
+    assert all_of() == TRUE
+
+
+def test_negation() -> None:
+    assert str(negate(any_of(compare("n", "==", 3), compare("n", "==", 1)))) == "n != 1 and n != 3"
+    assert str(~compare("n", ">=", 5)) == "n <= 4"
+    assert str(~divides("n", 2)) == "n % 2 != 0"
+    assert str(~(compare("n", "==", 1) & compare("m", "==", 1))) == "n != 1 or m != 1"
+
+
+def test_printing_groups_what_python_would_read_otherwise() -> None:
+    both = all_of(any_of(compare("n", "==", 3), compare("n", "==", 1)), compare("m", ">=", 1))
+    assert str(both) == "(n == 3 or n == 1) and m >= 1"
+    either = any_of(all_of(compare("n", "!=", 1), compare("m", "==", "n")), compare("n", "==", 1))
+    assert str(either) == "(n != 1 and m == n) or n == 1"
+    assert str(divides("n + 1", 2)) == "(n+1) % 2 == 0"
+    assert str(divides("(n+1)//2", 3)) == "((n+1)//2) % 3 == 0"
+
+
+def test_divides() -> None:
+    assert divides("4*n", 2) == TRUE
+    assert divides("4*n + 1", 2) == FALSE
+    assert divides("n", 1) == TRUE
+    assert isinstance(divides("n*m", 2), Divides)
+    with pytest.raises(ValueError):
+        divides("n", 0)
+
+
+def test_a_condition_cannot_mention_any() -> None:
+    with pytest.raises(ValueError):
+        compare(sr.ANY, "==", 1)
+    with pytest.raises(ValueError):
+        compare("n", "<", 1)
+
+
+@st.composite
+def conditions(draw: st.DrawFn, depth: int = 2) -> sr.Condition:
+    """A condition over the oracle's names."""
+    a = draw(formulas(hidden=()))
+    if depth == 0 or draw(st.booleans()):
+        if draw(st.integers(0, 4)) == 0:
+            return divides(a, draw(st.integers(2, 3)))
+        b = draw(st.one_of(st.integers(0, 4).map(str), formulas(hidden=())))
+        return compare(a, draw(st.sampled_from(["==", "!=", "<=", ">="])), b)
+    parts = draw(st.lists(conditions(depth - 1), min_size=1, max_size=3))
+    join = draw(st.sampled_from([all_of, any_of, lambda *c: negate(all_of(*c))]))
+    return join(*parts)  # type: ignore[no-any-return]
+
+
+@RUNS
+@given(conditions())
+def test_a_condition_says_what_its_text_says(condition: sr.Condition) -> None:
+    """The simplified condition, its negation and its text agree with each other at every small assignment."""
+    opposite = negate(condition)
+    for n in range(4):
+        for m in range(4):
+            for k in range(4):
+                sizes = {"n": n, "m": m, "k": k}
+                held = condition.holds(sizes)
+                assert eval(str(condition), {}, sizes) == held, (condition, sizes)
+                assert opposite.holds(sizes) != held, (condition, opposite, sizes)
+
+
+def test_negation_holds_where_the_condition_does_not() -> None:
+    # A size below 0 is no size, so `n - 3 >= 0` and its opposite are read over names only.
+    condition = compare("n - 3", ">=", 1)
+    assert str(condition) == "n >= 4"
+    assert str(negate(condition)) == "n <= 3"
+
+
+# Facts.
+
+
+def test_facts_settle_a_condition() -> None:
+    condition = compare("n", ">=", 1)
+    assert condition.under() is None
+    assert condition.under(sr.Facts().at_least("n", 2)) is True
+    assert condition.under(sr.Facts().at_most("n", 0)) is False
+    assert divides("n", 2).under(sr.Facts().at_least("n", 4).at_most("n", 4)) is True
+    assert any_of(compare("n", "==", 3), compare("n", "==", 1)).under(sr.Facts().at_least("n", 4)) is False
+
+
+def test_a_bound_is_a_fact_for_its_branch() -> None:
+    branch = all_of(compare("n", ">=", 1), compare("k", "<=", "n"))
+    f = branch.as_facts()
+    assert f == sr.Facts().at_least("n", 1).at_most("k", "n")
+    assert compare("n", "==", 3).as_facts() == sr.Facts().at_least("n", 3).at_most("n", 3)
+    assert compare("n", "==", "m").as_facts() == sr.Facts().at_most("n", "m").at_most("m", "n")
+    assert compare("n", ">=", 2).as_facts(sr.Facts().at_most("k", 3)) == sr.Facts().at_most("k", 3).at_least("n", 2)
+    # Not a bound: a fact cannot say it.
+    assert compare("n", "!=", 1).as_facts() is None
+    assert divides("n", 2).as_facts() is None
+    assert any_of(compare("n", "==", 3), compare("n", "==", 1)).as_facts() is None
+    with pytest.raises(ValueError):
+        compare("n", "<=", 2).as_facts(sr.Facts().at_least("n", 5))
+
+
+def test_a_rule_given_facts_takes_the_one_case_left() -> None:
+    four = sr.Facts().at_least("n", 4).at_most("n", 4)
+    plain = sr.reshape(("n",), (2, -1))
+    assert isinstance(plain, Unknown) and plain.cases is not None
+    # The rule's own checks do not see that 4 is even; its cases do.
+    assert plain.cases.under(four) == Known((2, sr.dims.floordiv(N, 2)))
+    assert sr.reshape(("n",), (2, -1), facts=four) == Known((2, sr.dims.floordiv(N, 2)))
+
+
+def test_facts_narrow_the_cases_they_do_not_settle() -> None:
+    answer = sr.broadcast(("n",), ("m",), facts=sr.Facts().at_least("n", 2))
+    assert isinstance(answer, Unknown) and answer.cases is not None
+    assert [str(case.when) for case in answer.cases.expanded()] == ["m == 1 or m == n", "m != 1 and m != n"]
+
+
+def test_squeeze_reads_its_facts_through_the_cases() -> None:
+    one = sr.Facts().at_least("n", 1).at_most("n", 1)
+    assert sr.squeeze(("n", 3), facts=one) == Known((3,))
+    assert sr.squeeze(("n", 3), facts=sr.Facts().at_least("n", 2)) == Known((N, 3))
+    assert sr.squeeze(("n", 3), 0, facts=one) == Known((3,))
+    assert isinstance(sr.squeeze(("n", 3), 0, facts=sr.Facts().at_least("n", 2)), Refused)
+
+
+def test_the_cases_left_may_give_one_answer() -> None:
+    # `a[3:]` on `m + 2` is `m - 1` or 0; with `m <= 1` both are 0.
+    plain = sr.index(("m + 2",), slice(3, None))
+    assert isinstance(plain, Unknown) and plain.cases is not None
+    assert plain.cases.under(sr.Facts().at_most("m", 1)) == Known((0,))
+
+
+# Q5: facts applied by dropping the cases they rule out, held against NumPy.
+
+
+def _through_cases(plain: sr.Outcome[Any], f: sr.Facts) -> sr.Outcome[Any]:
+    """The answer the cases give under the facts, in the form `check` reads."""
+    if not isinstance(plain, Unknown) or plain.cases is None:
+        return plain
+    narrowed = plain.cases.under(f)
+    return narrowed if not isinstance(narrowed, sr.Cases) else holding(Unknown("narrowed"), narrowed)
+
+
+@RUNS
+@given(st.lists(shapes(max_rank=3), min_size=2, max_size=3), facts())
+def test_broadcast_through_the_cases(operands: list[tuple[str, ...]], f: sr.Facts) -> None:
+    answer = _through_cases(sr.broadcast(*[seen(s) for s in operands]), f)
+    check(answer, operands, lambda real: np.broadcast_shapes(*real), likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(), keys, facts())
+def test_index_through_the_cases(shape: tuple[str, ...], key: Any, f: sr.Facts) -> None:
+    answer = _through_cases(sr.index(seen(shape), key), f)
+    check(answer, [shape], lambda real: empty(real[0])[key], likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(), axis_arguments, facts())
+def test_squeeze_through_the_cases(shape: tuple[str, ...], axis: Any, f: sr.Facts) -> None:
+    answer = _through_cases(sr.squeeze(seen(shape), axis), f)
+    check(answer, [shape], lambda real: np.squeeze(empty(real[0]), axis=axis), likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(max_rank=3), reshape_targets(), facts())
+def test_reshape_through_the_cases(shape: tuple[str, ...], target: tuple[str | int, ...], f: sr.Facts) -> None:
+    asked = [-1 if d == -1 else seen([d])[0] for d in target]
+    answer = _through_cases(sr.reshape(seen(shape), asked), f)
+    named = [d for d in target if d != -1]
+
+    def numpy_call(real: list[tuple[int, ...]]) -> object:
+        rest = iter(real[1])
+        return np.reshape(empty(real[0]), tuple(-1 if d == -1 else next(rest) for d in target))
+
+    check(answer, [shape, tuple(named)], numpy_call, likely=False, facts=f)
+
+
+# Q4: the likely reading is one of the cases, outside slices.
+
+
+def _likely_is_a_case(answer: sr.Outcome[Any]) -> None:
+    if not isinstance(answer, Unknown) or answer.cases is None or answer.likely is None:
+        return
+    if isinstance(answer.likely, Known) and any(d is sr.ANY for d in answer.likely.value):
+        return
+    if np.prod([len(split.cases) for split in answer.cases.splits]) > 256:
+        return
+    every = answer.cases.expanded()
+    if not any(isinstance(case.then, Known) for case in every):
+        # NumPy raises wherever the operands are sizes: a likely shape is about none of them.
+        return
+    if isinstance(answer.likely, Refused):
+        assert any(isinstance(case.then, Refused) for case in every), answer
+    else:
+        assert any(_same(case, answer.likely.value) for case in every), (answer, every)
+
+
+def _same(case: sr.Case[Any], shape: sr.Shape) -> bool:
+    """Whether a case's shape is this one where the case holds: `n == 1` makes `(n,)` the shape `(1,)`."""
+    if not isinstance(case.then, Known) or len(case.then.value) != len(shape):
+        return False
+    fixed = _pins(case.when)
+    return case.then.value == tuple(sr.substitute(d, fixed) for d in shape)
+
+
+@RUNS
+@given(st.lists(shapes(max_rank=3), min_size=2, max_size=3), shapes(), keys, axis_arguments)
+def test_the_likely_reading_is_a_case(
+    operands: list[tuple[str, ...]], shape: tuple[str, ...], key: Any, axis: Any
+) -> None:
+    _likely_is_a_case(sr.broadcast(*[seen(s) for s in operands]))
+    # The likely reading of a slice can be a length no axis gives (`a[-1:2]` on `2*k + 1`
+    # is likely `2 - 2*k`), and is not checked: the cases of a slice are.
+    if not any(isinstance(item, slice) for item in (key if isinstance(key, tuple) else (key,))):
+        _likely_is_a_case(sr.index(seen(shape), key))
+    _likely_is_a_case(sr.squeeze(seen(shape), axis))
+    _likely_is_a_case(sr.reshape(seen(shape), (2, -1)))
+    _likely_is_a_case(sr.reshape(seen(shape), seen(shape[::-1])))

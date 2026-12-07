@@ -1,0 +1,872 @@
+"""The cases of an `Unknown`: conditions on the sizes, and the answer under each.
+
+An `Unknown` says in words what its answer depends on. Its `cases` say it
+as data: at each place in the result that depends on the sizes, a list of
+cases, each a `Condition` on the names and the answer where it holds.
+Exactly one case of each place holds at every assignment of the names.
+
+    >>> import shaperules as sr
+    >>> answer = sr.broadcast(("n",), (3,))
+    >>> for case in answer.cases.expanded():
+    ...     print(case.when, "->", case.then)
+    n == 3 or n == 1 -> Known(value=(3,))
+    n != 1 and n != 3 -> Refused(refusal=Refusal(kind='broadcast', ...))
+    >>> print(answer.cases.valid)
+    n == 3 or n == 1
+
+A condition prints as a Python expression over the names, so a client can
+put it in a guard, and evaluates itself at an assignment with `holds`:
+
+    >>> guard = answer.cases.valid
+    >>> [n for n in range(5) if guard.holds({"n": n})]
+    [1, 3]
+    >>> [n for n in range(5) if eval(str(guard), {}, {"n": n})]
+    [1, 3]
+
+The places are joined by "and" and not multiplied out: a broadcast with
+five axes in doubt has five places of two or three cases each.
+`Cases.expanded` multiplies them out for a caller that wants one list.
+
+The cases are a trial. `broadcast`, `index` with integers and slices,
+`squeeze` and `reshape` write them. Every other rule, and these where a
+size is `ANY` or a run of axes is involved, leave `cases` as None.
+"""
+from __future__ import annotations
+
+import itertools
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Generic, TypeVar, cast
+
+from . import forms
+from .dims import AnyDim, Dim, DimLike, Sizes, dim_or_int, equal, fmt, names, sub, substitute, unequal
+from .facts import Facts
+from .forms import PolyForm
+from .outcome import Known, Refused
+
+T_co = TypeVar("T_co", covariant=True)
+
+_NO_FACTS = Facts()
+_OPS = ("==", "!=", "<=", ">=")
+
+
+class Condition:
+    """A condition on the sizes: comparisons and divisibility, joined by "and" and "or".
+
+    The kinds are `Compare`, `Divides`, `AllOf` ("and") and `AnyOf`
+    ("or"). `TRUE` and `FALSE` are the empty `AllOf` and `AnyOf`.
+    Conditions combine with `&`, `|` and `~`, which keep them simplified.
+    """
+
+    __slots__ = ()
+
+    def holds(self, sizes: Mapping[str, int]) -> bool:
+        """Whether the condition holds at an assignment.
+
+        Args:
+            sizes: A size for every name the condition mentions.
+
+        Returns:
+            True when it holds.
+
+        Raises:
+            KeyError: When a name has no size.
+        """
+        raise NotImplementedError
+
+    def under(self, facts: Facts | None = None) -> bool | None:
+        """Whether facts settle the condition.
+
+        Args:
+            facts: The facts. None states none: the condition is then
+                settled only when it holds, or fails, for every assignment.
+
+        Returns:
+            True when it holds at every assignment the facts allow, False
+            when it holds at none, None when the facts do not say.
+        """
+        raise NotImplementedError
+
+    def as_facts(self, facts: Facts | None = None) -> Facts | None:
+        """The condition as facts, for the branch of code it guards.
+
+        A condition is a fact when it is a bound: `n >= 1`, `n <= 4`,
+        `n == 3`, `k <= n`, or several of those joined by "and".
+
+        Args:
+            facts: Facts to add the condition to. None starts from none.
+
+        Returns:
+            The facts and the condition, or None when the condition is not
+            a bound: `n != 1`, `n % 2 == 0`, `n == 1 or n == 3`.
+
+        Raises:
+            ValueError: When the condition contradicts the facts given.
+        """
+        raise NotImplementedError
+
+    def names(self) -> tuple[str, ...]:
+        """The names the condition mentions, each once, sorted.
+
+        Returns:
+            The names.
+        """
+        found: set[str] = set()
+        self._collect(found)
+        return tuple(sorted(found))
+
+    def _collect(self, found: set[str]) -> None:
+        raise NotImplementedError
+
+    def text(self, display: Callable[[str], str] | None = None) -> str:
+        """The condition as a Python expression: `n == 1 or n == 3`, `n % 2 == 0`.
+
+        Args:
+            display: Maps a name to the text shown for it. None shows
+                names as they are.
+
+        Returns:
+            The text. Evaluated as Python with a value for each name, it
+            gives `holds`, when every name is an identifier.
+        """
+        raise NotImplementedError
+
+    def __str__(self) -> str:
+        return self.text()
+
+    def __and__(self, other: Condition) -> Condition:
+        return all_of(self, other)
+
+    def __or__(self, other: Condition) -> Condition:
+        return any_of(self, other)
+
+    def __invert__(self) -> Condition:
+        return negate(self)
+
+
+@dataclass(frozen=True, slots=True)
+class Compare(Condition):
+    """Two sizes compared: `left op right`.
+
+    Attributes:
+        left: A size, or a formula over the names.
+        op: One of `"=="`, `"!="`, `"<="`, `">="`.
+        right: A size, or a formula over the names.
+    """
+
+    left: Dim | int
+    op: str
+    right: Dim | int
+
+    def holds(self, sizes: Mapping[str, int]) -> bool:
+        a, b = _value(self.left, sizes), _value(self.right, sizes)
+        if self.op == "==":
+            return a == b
+        if self.op == "!=":
+            return a != b
+        if self.op == "<=":
+            return a <= b
+        return a >= b
+
+    def under(self, facts: Facts | None = None) -> bool | None:
+        known = facts if facts is not None else _NO_FACTS
+        a, b = self.left, self.right
+        if isinstance(b, int) and _single_name(a) is not None:
+            # The most common comparison, `n op c`, from the bounds of `n` alone.
+            return _against(known.bounds(a), self.op, b)
+        if self.op in ("==", "!="):
+            same = True if equal(a, b, known) else False if unequal(a, b, known) else None
+            return same if same is None or self.op == "==" else not same
+        low, high = known.bounds(sub(a, b) if self.op == ">=" else sub(b, a))
+        if low is not None and low >= 0:
+            return True
+        if high is not None and high < 0:
+            return False
+        return None
+
+    def as_facts(self, facts: Facts | None = None) -> Facts | None:
+        out = facts if facts is not None else Facts()
+        left, right = _single_name(self.left), _single_name(self.right)
+        if self.op == "!=":
+            return None
+        if left is not None and isinstance(self.right, int):
+            if self.op in ("==", ">="):
+                out = out.at_least(left, self.right)
+            if self.op in ("==", "<="):
+                out = out.at_most(left, self.right)
+            return out
+        if self.op == "==" and left is not None and right is not None:
+            return out.at_most(left, right).at_most(right, left)
+        small, large = (self.left, self.right) if self.op == "<=" else (self.right, self.left)
+        name = _single_name(small)
+        if self.op != "==" and name is not None and not isinstance(large, AnyDim) and name not in names(large):
+            return out.at_most(name, large)
+        return None
+
+    def _collect(self, found: set[str]) -> None:
+        for side in (self.left, self.right):
+            if isinstance(side, PolyForm):
+                found.update(forms.names(side))
+
+    def text(self, display: Callable[[str], str] | None = None) -> str:
+        return f"{fmt(self.left, display)} {self.op} {fmt(self.right, display)}"
+
+
+@dataclass(frozen=True, slots=True)
+class Divides(Condition):
+    """An integer divides a size: `size % divisor == 0`, or `!= 0` when negated.
+
+    Attributes:
+        divisor: An integer above 1.
+        size: A size, or a formula over the names.
+        negated: True for "does not divide".
+    """
+
+    divisor: int
+    size: Dim | int
+    negated: bool = False
+
+    def holds(self, sizes: Mapping[str, int]) -> bool:
+        return (_value(self.size, sizes) % self.divisor == 0) != self.negated
+
+    def under(self, facts: Facts | None = None) -> bool | None:
+        verdict = _divides(self.size, self.divisor, facts if facts is not None else _NO_FACTS)
+        return verdict if verdict is None else verdict != self.negated
+
+    def as_facts(self, facts: Facts | None = None) -> Facts | None:
+        return None
+
+    def _collect(self, found: set[str]) -> None:
+        if isinstance(self.size, PolyForm):
+            found.update(forms.names(self.size))
+
+    def text(self, display: Callable[[str], str] | None = None) -> str:
+        shown = fmt(self.size, display)
+        if not (isinstance(self.size, int) or _single_name(self.size) is not None):
+            shown = f"({shown})"
+        return f"{shown} % {self.divisor} {'!=' if self.negated else '=='} 0"
+
+
+@dataclass(frozen=True, slots=True)
+class AllOf(Condition):
+    """Every part holds: the parts joined by "and". With no parts it is `TRUE`.
+
+    Attributes:
+        parts: The conditions.
+    """
+
+    parts: tuple[Condition, ...]
+
+    def holds(self, sizes: Mapping[str, int]) -> bool:
+        return all(part.holds(sizes) for part in self.parts)
+
+    def under(self, facts: Facts | None = None) -> bool | None:
+        verdicts = [part.under(facts) for part in self.parts]
+        if False in verdicts:
+            return False
+        return True if all(verdicts) else None
+
+    def as_facts(self, facts: Facts | None = None) -> Facts | None:
+        out: Facts | None = facts if facts is not None else Facts()
+        for part in self.parts:
+            out = part.as_facts(out)
+            if out is None:
+                return None
+        return out
+
+    def _collect(self, found: set[str]) -> None:
+        for part in self.parts:
+            part._collect(found)
+
+    def text(self, display: Callable[[str], str] | None = None) -> str:
+        if not self.parts:
+            return "True"
+        return " and ".join(_grouped(part, AnyOf, display) for part in self.parts)
+
+
+@dataclass(frozen=True, slots=True)
+class AnyOf(Condition):
+    """Some part holds: the parts joined by "or". With no parts it is `FALSE`.
+
+    Attributes:
+        parts: The conditions.
+    """
+
+    parts: tuple[Condition, ...]
+
+    def holds(self, sizes: Mapping[str, int]) -> bool:
+        return any(part.holds(sizes) for part in self.parts)
+
+    def under(self, facts: Facts | None = None) -> bool | None:
+        verdicts = [part.under(facts) for part in self.parts]
+        if True in verdicts:
+            return True
+        return False if all(verdict is False for verdict in verdicts) else None
+
+    def as_facts(self, facts: Facts | None = None) -> Facts | None:
+        return self.parts[0].as_facts(facts) if len(self.parts) == 1 else None
+
+    def _collect(self, found: set[str]) -> None:
+        for part in self.parts:
+            part._collect(found)
+
+    def text(self, display: Callable[[str], str] | None = None) -> str:
+        if not self.parts:
+            return "False"
+        return " or ".join(_grouped(part, AllOf, display) for part in self.parts)
+
+
+TRUE = AllOf(())
+"""The condition that always holds."""
+
+FALSE = AnyOf(())
+"""The condition that never holds."""
+
+
+@dataclass(frozen=True, slots=True)
+class Case(Generic[T_co]):
+    """One case: a condition on the sizes, and the answer where it holds.
+
+    Attributes:
+        when: The condition.
+        then: The answer under it: a `Known` or a `Refused`.
+    """
+
+    when: Condition
+    then: Known[T_co] | Refused
+
+
+@dataclass(frozen=True, slots=True)
+class Split:
+    """A place in a result whose sizes depend on the names, and its cases.
+
+    Exactly one case holds at every assignment of the names. The answer of
+    a case is the sizes at this place, as a shape: none (`a[0]` removes
+    its axis), one, or several. Or it is a refusal, when NumPy raises
+    under that case whatever the rest of the result is.
+
+    Attributes:
+        cases: The cases.
+    """
+
+    cases: tuple[Case[Sizes], ...]
+
+    @property
+    def valid(self) -> Condition:
+        """Where this place gives sizes and not a refusal."""
+        refusals = [case.when for case in self.cases if isinstance(case.then, Refused)]
+        if not refusals:
+            return TRUE
+        answers = [case.when for case in self.cases if isinstance(case.then, Known)]
+        one, other = negate(any_of(*refusals)), any_of(*answers)
+        return one if len(str(one)) < len(str(other)) else other
+
+
+@dataclass(frozen=True, slots=True)
+class Cases:
+    """The cases of an `Unknown` shape: its sizes, with a `Split` where they depend on the names.
+
+    The answer at an assignment is the shape `parts` spell once each
+    `Split` is replaced by the sizes of its case that holds. When that
+    case is a refusal, NumPy raises: the answer is the refusal of the
+    first such place.
+
+    Attributes:
+        parts: In axis order, a size for each axis that does not depend on
+            the names, and a `Split` for each place that does.
+    """
+
+    parts: tuple[Dim | Split, ...]
+
+    @property
+    def splits(self) -> tuple[Split, ...]:
+        """The places that depend on the names, in axis order."""
+        return tuple(part for part in self.parts if isinstance(part, Split))
+
+    @property
+    def valid(self) -> Condition:
+        """Where NumPy gives a result and does not raise: every place valid, joined by "and"."""
+        return all_of(*(split.valid for split in self.splits))
+
+    def at(self, sizes: Mapping[str, int]) -> Known[Sizes] | Refused:
+        """The answer at one assignment.
+
+        Args:
+            sizes: A size for every name.
+
+        Returns:
+            The shape, with the sizes put in, or the refusal.
+
+        Raises:
+            ValueError: When not exactly one case of a place holds, which
+                happens only where a size of the operands is negative.
+        """
+        shape: list[Dim] = []
+        refusal: Refused | None = None
+        for part in self.parts:
+            if not isinstance(part, Split):
+                shape.append(substitute(part, sizes))
+                continue
+            holding = [case for case in part.cases if case.when.holds(sizes)]
+            if len(holding) != 1:
+                raise ValueError(f"{len(holding)} cases hold at {dict(sizes)}, not one")
+            then = holding[0].then
+            if isinstance(then, Refused):
+                refusal = refusal or then
+            else:
+                shape.extend(substitute(d, sizes) for d in then.value)
+        return refusal if refusal is not None else Known(tuple(shape))
+
+    def under(self, facts: Facts) -> Known[Sizes] | Refused | Cases:
+        """The cases left once the facts are known.
+
+        A case whose condition the facts rule out is dropped, and what the
+        facts settle in a condition is taken out of it. A place with one
+        case left is that case.
+
+        Args:
+            facts: The facts.
+
+        Returns:
+            The answer, when the facts leave one case at every place or a
+            refusal at one, else the cases left.
+        """
+        parts: list[Dim | Split] = []
+        for part in self.parts:
+            if not isinstance(part, Split):
+                parts.append(part)
+                continue
+            left = [Case(when, case.then) for case in part.cases if (when := _reduce(case.when, facts)) != FALSE]
+            if not left:
+                # The facts allow no assignment here; nothing is decided.
+                left = list(part.cases)
+            common = _common(left, facts) if len(left) > 1 else left[0].then
+            if common is None:
+                parts.append(Split(tuple(left)))
+                continue
+            then = common
+            if isinstance(then, Refused):
+                return then
+            parts.extend(then.value)
+        if not any(isinstance(part, Split) for part in parts):
+            return Known(cast(Sizes, tuple(parts)))
+        return Cases(tuple(parts))
+
+    def expanded(self) -> tuple[Case[Sizes], ...]:
+        """Every case of the whole answer: the places multiplied out.
+
+        A case is a choice of one answer at each place, its condition the
+        conditions of those answers joined by "and". The refusal of a
+        place is one case, under the condition that the places before it
+        are valid. Cases with the same shape are joined by "or". Exactly
+        one case holds at every assignment.
+
+        Returns:
+            The cases, those with a shape first. There are as many as the
+            product of the number of shapes at each place, and a few more.
+        """
+        splits = self.splits
+        choices = [[case for case in split.cases if isinstance(case.then, Known)] for split in splits]
+        out: list[Case[Sizes]] = []
+        for combo in itertools.product(*choices):
+            picked = iter(combo)
+            shape: list[Dim] = []
+            for part in self.parts:
+                if isinstance(part, Split):
+                    then = next(picked).then
+                    assert isinstance(then, Known)
+                    shape.extend(then.value)
+                else:
+                    shape.append(part)
+            out.append(Case(all_of(*(case.when for case in combo)), Known(tuple(shape))))
+        for i, split in enumerate(splits):
+            before = [earlier.valid for earlier in splits[:i]]
+            for case in split.cases:
+                if isinstance(case.then, Refused):
+                    out.append(Case(all_of(*before, case.when), case.then))
+        return tuple(_tidy(out))
+
+
+def _grouped(part: Condition, kind: type, display: Callable[[str], str] | None) -> str:
+    text = part.text(display)
+    return f"({text})" if isinstance(part, kind) and len(part.parts) > 1 else text  # type: ignore[attr-defined]
+
+
+def _value(value: Dim | int, sizes: Mapping[str, int]) -> int:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, AnyDim):
+        raise ValueError("ANY has no value")
+    return forms.evaluate(value, sizes)
+
+
+def _single_name(value: object) -> str | None:
+    return forms.as_name(value) if isinstance(value, PolyForm) else None
+
+
+def _against(bounds: tuple[int | None, int | None], op: str, c: int) -> bool | None:
+    """Whether a value within the bounds is `op c` for every value (True), for none (False), or neither."""
+    low, high = bounds
+    if op in ("==", "!="):
+        if low is not None and low == high:
+            same: bool | None = low == c
+        elif (low is not None and c < low) or (high is not None and c > high):
+            same = False
+        else:
+            same = None
+        return same if same is None or op == "==" else not same
+    if op == "<=":
+        low, high, c = -high if high is not None else None, -low if low is not None else None, -c
+    # value >= c
+    if low is not None and low >= c:
+        return True
+    if high is not None and high < c:
+        return False
+    return None
+
+
+def _divides(size: Dim | int, divisor: int, facts: Facts) -> bool | None:
+    """Whether `divisor` divides `size` at every assignment (True), at none (False), or neither."""
+    if isinstance(size, int):
+        return size % divisor == 0
+    if isinstance(size, AnyDim):
+        return None
+    if all(c % divisor == 0 for _, c in size.terms):
+        return True
+    if all(c % divisor == 0 for m, c in size.terms if m):
+        return False
+    low, high = facts.bounds(size)
+    if low is not None and low == high:
+        return low % divisor == 0
+    return None
+
+
+# Building conditions. Each builder returns a simplified condition: what is
+# decided for every assignment is TRUE or FALSE, and a comparison of one
+# name with an integer is spelled `n op c`.
+
+
+def compare(left: DimLike | int, op: str, right: DimLike | int) -> Condition:
+    """The comparison `left op right`, simplified.
+
+    `2*n + 1 >= 3` is `n >= 1`, `n <= 0` is `n == 0`, `n + 1 == 0` is
+    `FALSE`: a name is never negative.
+
+    Args:
+        left: A size or a formula.
+        op: One of `"=="`, `"!="`, `"<="`, `">="`.
+        right: A size or a formula.
+
+    Returns:
+        The condition.
+
+    Raises:
+        ValueError: When either side is `ANY`, or `op` is not a comparison.
+    """
+    if op not in _OPS:
+        raise ValueError(f"not a comparison: {op!r}")
+    left, right = dim_or_int(left), dim_or_int(right)
+    if isinstance(left, AnyDim) or isinstance(right, AnyDim):
+        raise ValueError("a condition cannot mention ANY")
+    if isinstance(right, int):
+        name = _single_name(left)
+        if name is not None:
+            return _on_one_name(name, 1, -right, op)
+    difference = sub(left, right)
+    if isinstance(difference, int):
+        return TRUE if Compare(difference, op, 0).holds({}) else FALSE
+    assert isinstance(difference, PolyForm)
+    linear = _linear(difference)
+    if linear is not None:
+        return _on_one_name(*linear, op)
+    if op in ("<=", ">="):
+        # `n*m <= 0` is `n*m == 0`, since `n*m` is never below 0.
+        low = forms.lower_bound(difference if op == "<=" else forms.neg(difference))
+        if low == 0:
+            op = "=="
+    out = Compare(left, op, right)
+    verdict = out.under(_NO_FACTS)
+    return out if verdict is None else TRUE if verdict else FALSE
+
+
+def divides(size: DimLike | int, divisor: int) -> Condition:
+    """The condition that `divisor` divides `size`, simplified.
+
+    Args:
+        size: A size or a formula.
+        divisor: A positive integer.
+
+    Returns:
+        The condition.
+
+    Raises:
+        ValueError: When the divisor is not positive, or the size is `ANY`.
+    """
+    if divisor <= 0:
+        raise ValueError(f"the divisor must be positive: {divisor}")
+    size = dim_or_int(size)
+    if isinstance(size, AnyDim):
+        raise ValueError("a condition cannot mention ANY")
+    verdict = _divides(size, divisor, _NO_FACTS)
+    if verdict is not None:
+        return TRUE if verdict else FALSE
+    return Divides(divisor, size)
+
+
+def negate(condition: Condition) -> Condition:
+    """The opposite of a condition: "or" and "and" swapped, each comparison turned.
+
+    Args:
+        condition: The condition.
+
+    Returns:
+        A condition that holds exactly where this one does not.
+    """
+    if isinstance(condition, Compare):
+        left, right = condition.left, condition.right
+        if condition.op == "==":
+            return compare(left, "!=", right)
+        if condition.op == "!=":
+            return compare(left, "==", right)
+        if condition.op == "<=":
+            return compare(left, ">=", _plus(right, 1))
+        return compare(left, "<=", _plus(right, -1))
+    if isinstance(condition, Divides):
+        return replace(condition, negated=not condition.negated)
+    if isinstance(condition, AllOf):
+        return any_of(*(negate(part) for part in condition.parts))
+    if isinstance(condition, AnyOf):
+        return all_of(*(negate(part) for part in condition.parts))
+    raise TypeError(f"not a condition: {condition!r}")
+
+
+def all_of(*conditions: Condition) -> Condition:
+    """The conditions joined by "and", simplified.
+
+    Comparisons of one name with integers are merged into the fewest that
+    say the same: `n != 0 and n != 1` is `n >= 2`.
+
+    Args:
+        *conditions: The conditions.
+
+    Returns:
+        The condition: `TRUE` for none.
+    """
+    flat: list[Condition] = []
+    for condition in conditions:
+        for part in condition.parts if isinstance(condition, AllOf) else (condition,):
+            if part == FALSE:
+                return FALSE
+            if part not in flat:
+                flat.append(part)
+    # A name's comparisons are merged, and spelled where the first of them stood.
+    out: list[Condition | str] = []
+    ranges: dict[str, _Range] = {}
+    for part in flat:
+        bound = _bound(part)
+        if bound is None:
+            out.append(part)
+            continue
+        name, op, value = bound
+        if name not in ranges:
+            ranges[name] = _Range()
+            out.append(name)
+        if not ranges[name].add(op, value):
+            return FALSE
+    merged: list[Condition] = []
+    for item in out:
+        if isinstance(item, str):
+            merged.extend(part for part in ranges[item].spelled(item) if part != TRUE)
+        else:
+            merged.append(item)
+    if not merged:
+        return TRUE
+    return merged[0] if len(merged) == 1 else AllOf(tuple(merged))
+
+
+def any_of(*conditions: Condition) -> Condition:
+    """The conditions joined by "or", simplified.
+
+    Args:
+        *conditions: The conditions.
+
+    Returns:
+        The condition: `FALSE` for none, `TRUE` when a condition and its
+        opposite are both among them.
+    """
+    flat: list[Condition] = []
+    for condition in conditions:
+        for part in condition.parts if isinstance(condition, AnyOf) else (condition,):
+            if part == TRUE:
+                return TRUE
+            if part not in flat:
+                flat.append(part)
+    if any(negate(part) in flat for part in flat):
+        return TRUE
+    return flat[0] if len(flat) == 1 else AnyOf(tuple(flat))
+
+
+def _pins(condition: Condition) -> dict[str, int]:
+    """The names a condition fixes to one value: `n == 3`, or one among parts joined by "and".
+
+    Args:
+        condition: The condition.
+
+    Returns:
+        The value of each name it fixes.
+    """
+    bound = _bound(condition)
+    if bound is not None and bound[1] == "==":
+        return {bound[0]: bound[2]}
+    if isinstance(condition, AllOf):
+        out: dict[str, int] = {}
+        for part in condition.parts:
+            out.update(_pins(part))
+        return out
+    return {}
+
+
+def _plus(value: Dim | int, c: int) -> Dim | int:
+    return value + c if isinstance(value, int) else sub(value, -c)
+
+
+def _linear(difference: PolyForm) -> tuple[str, int, int] | None:
+    """`(name, a, c)` for a formula `a*name + c` of one name, else None."""
+    terms = [(m, c) for m, c in difference.terms if m]
+    if len(terms) == 1:
+        (mono, a), = terms
+        if len(mono) == 1 and isinstance(mono[0], str):
+            return mono[0], a, forms.constant(difference)
+    return None
+
+
+def _on_one_name(name: str, a: int, c: int, op: str) -> Condition:
+    """`a*name + c op 0` as a comparison of the name with an integer."""
+    n = forms.atom(name)
+    if op in ("==", "!="):
+        if c % a == 0 and -c // a >= 0:
+            return Compare(n, op, -c // a)
+        return FALSE if op == "==" else TRUE
+    if op == "<=":
+        a, c = -a, -c
+    # a*n + c >= 0
+    if a > 0:
+        least = -(c // a)
+        return TRUE if least <= 0 else Compare(n, ">=", least)
+    most = c // -a
+    if most < 0:
+        return FALSE
+    return Compare(n, "==", 0) if most == 0 else Compare(n, "<=", most)
+
+
+def _bound(condition: Condition) -> tuple[str, str, int] | None:
+    """`(name, op, value)` for a comparison of one name with an integer."""
+    if isinstance(condition, Compare) and isinstance(condition.right, int):
+        name = _single_name(condition.left)
+        if name is not None:
+            return name, condition.op, condition.right
+    return None
+
+
+class _Range:
+    """The values one name may take: an interval of integers less some of them."""
+
+    def __init__(self) -> None:
+        self.low = 0
+        self.high: int | None = None
+        self.out: set[int] = set()
+
+    def add(self, op: str, value: int) -> bool:
+        if op in ("==", ">="):
+            self.low = max(self.low, value)
+        if op in ("==", "<="):
+            self.high = value if self.high is None else min(self.high, value)
+        if op == "!=":
+            self.out.add(value)
+        while self.low in self.out:
+            self.low += 1
+        while self.high is not None and self.high in self.out:
+            self.high -= 1
+        return self.high is None or self.low <= self.high
+
+    def spelled(self, name: str) -> list[Condition]:
+        n = forms.atom(name)
+        if self.high is not None and self.low == self.high:
+            return [Compare(n, "==", self.low)]
+        out: list[Condition] = []
+        if self.low > 0:
+            out.append(Compare(n, ">=", self.low))
+        if self.high is not None:
+            out.append(Compare(n, "==", 0) if self.high == 0 else Compare(n, "<=", self.high))
+        out.extend(
+            Compare(n, "!=", v) for v in sorted(self.out) if self.low < v and (self.high is None or v < self.high)
+        )
+        return out or [TRUE]
+
+
+def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
+    """One answer for all the cases left, when each case's own facts make its answer equal to it.
+
+    `a[3:]` on an axis of size `m + 2` is `m - 1` where `m >= 1` and 0
+    where `m == 0`. With the fact `m <= 1`, neither case is ruled out, and
+    each gives 0 where it holds.
+    """
+    regions: list[tuple[Facts, Sizes]] = []
+    for case in cases:
+        if not isinstance(case.then, Known):
+            return None
+        try:
+            region = case.when.as_facts(facts)
+        except ValueError:
+            # The case contradicts the facts: it never holds under them.
+            continue
+        if region is None:
+            return None
+        regions.append((region, case.then.value))
+    for _, candidate in regions:
+        if all(
+            len(shape) == len(candidate) and all(equal(a, b, region) for a, b in zip(candidate, shape, strict=True))
+            for region, shape in regions
+        ):
+            return Known(candidate)
+    return None
+
+
+def _reduce(condition: Condition, facts: Facts) -> Condition:
+    """The condition with what the facts settle taken out."""
+    verdict = condition.under(facts)
+    if verdict is not None:
+        return TRUE if verdict else FALSE
+    if isinstance(condition, AllOf):
+        return all_of(*(_reduce(part, facts) for part in condition.parts))
+    if isinstance(condition, AnyOf):
+        return any_of(*(_reduce(part, facts) for part in condition.parts))
+    return condition
+
+
+def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:
+    """Cases in their simplest spelling.
+
+    A name the condition fixes is put into the answer (`n == 3` makes `n`
+    the size 3), cases that never hold are dropped, and cases with the
+    same answer are joined by "or".
+    """
+    out: list[Case[Sizes]] = []
+    for case in cases:
+        if case.when == FALSE:
+            continue
+        then = case.then
+        fixed = _pins(case.when)
+        if fixed and isinstance(then, Known):
+            try:
+                then = Known(tuple(substitute(d, fixed) for d in then.value))
+            except ValueError:
+                # A size below 0: the case holds only where the operands are not sizes.
+                continue
+        for i, seen in enumerate(out):
+            if seen.then == then:
+                out[i] = Case(any_of(seen.when, case.when), then)
+                break
+        else:
+            out.append(Case(case.when, then))
+    return out

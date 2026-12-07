@@ -161,6 +161,8 @@ def check(
     concrete = all(isinstance(sr.dim(d), int) for shape in inputs for d in shape)
     if concrete:
         assert not isinstance(answer, Unknown), f"no answer for known sizes: {answer}"
+    if isinstance(answer, Unknown) and answer.cases is not None:
+        check_cases(answer.cases, inputs, numpy_call, facts)
     for sizes in assignments(*inputs):
         if facts is not None and not satisfiable(facts, sizes):
             continue
@@ -181,6 +183,40 @@ def check(
 
 
 LARGE = {"k": 7, "m": 8, "n": 9}
+
+
+def check_cases(
+    cases: sr.Cases,
+    inputs: Sequence[Sequence[str | int]],
+    numpy_call: Callable[[list[tuple[int, ...]]], Any],
+    facts: sr.Facts | None = None,
+) -> None:
+    """Hold the cases of an `Unknown` against NumPy at every assignment of small sizes.
+
+    At each place exactly one case holds, its printed condition evaluated
+    as Python agrees, and NumPy does what the cases say: the shape, or the
+    exception. Unlike `likely`, the cases are checked everywhere.
+    """
+    for sizes in assignments(*inputs):
+        if facts is not None and not satisfiable(facts, sizes):
+            continue
+        actual = [at(shape, sizes) for shape in inputs]
+        if any(shape is None for shape in actual):
+            continue
+        for split in cases.splits:
+            for case in split.cases:
+                held = case.when.holds(sizes)
+                assert eval(str(case.when), {}, dict(sizes)) == held, f"{case.when} printed differs at {sizes}"
+            holding = [case for case in split.cases if case.when.holds(sizes)]
+            assert len(holding) == 1, f"at {sizes}: {len(holding)} cases of {split} hold"
+        claimed = cases.at(sizes)
+        real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc]
+        where = f"at {sizes}, shapes {actual}: numpy gave {real!r}, the cases said {claimed}"
+        if isinstance(claimed, Known):
+            assert not isinstance(real, BaseException), where
+            assert matches(claimed.value, sizes, real), where
+        else:
+            assert isinstance(real, EXCEPTIONS[claimed.refusal.raises]), where
 
 
 def satisfiable(facts: sr.Facts, sizes: dict[str, int]) -> bool:
