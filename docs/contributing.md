@@ -35,6 +35,15 @@ SHAPERULES_EXAMPLES=20000 uv run pytest
 
 Do a long run after changing a rule or the size algebra.
 
+The tests that decide `broadcast`, `index` and `reduce` (see
+[From tested to proven](internals/deciding.md)) draw 150 examples per rule,
+and `SHAPERULES_DECIDED_EXAMPLES` draws more. The report of the pieces the
+sizes 0 to 3 never enter is
+
+```sh
+uv run python -m tools.unreached_pieces
+```
+
 To run against another NumPy, as CI does:
 
 ```sh
@@ -195,6 +204,9 @@ tag exists.
 | `tests/test_fast_path.py` | The fast path against the general one. |
 | `tests/oracle.py` | The comparison of a rule's answer with NumPy for every assignment. |
 | `tests/test_shape_rules.py` | One property test per shape rule. |
+| `tests/deciding.py` | Deciding sets: the assignments on which agreeing with NumPy is agreeing everywhere. |
+| `tests/test_deciding.py` | What `broadcast`, `index` and `reduce` compare, and their answers held on their deciding sets. |
+| `tools/unreached_pieces.py` | The report of the pieces the sizes 0 to 3 never enter. |
 | `tests/test_repairs.py` | Every repair made to real arrays and held against NumPy. |
 | `tests/test_dims.py` | Property tests of the size algebra. |
 | `tests/test_dtypes.py` | The exhaustive comparisons of element types. |

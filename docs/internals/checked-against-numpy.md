@@ -118,6 +118,16 @@ the rules `expand_dims`, `swapaxes`, `moveaxis` and `squeeze`. With the
 proven result as `expect`, the edit must be among the repairs, unless the
 call is proven as written.
 
+### Deciding sets
+
+For `broadcast`, `index` and `reduce`, the tests in `tests/test_deciding.py`
+go further. From each question and its answer they compute a finite set of
+assignments, with sizes past 3 where the question needs them, such that a
+`Known` or `Refused` answer that agrees with NumPy on all of them agrees
+with NumPy at every assignment. The proof, and the one assumption about
+NumPy it rests on, are on [From tested to proven](deciding.md). The cases of
+an `Unknown` are held at an assignment in every piece of the question.
+
 ### The likely reading
 
 `Unknown.likely` is not a proof, so it cannot be checked for every assignment.
@@ -345,10 +355,21 @@ course.
 
 ## What this does not show
 
-The comparison covers the sizes 0 to 3 for three names, on the NumPy versions
-in the table, on 64-bit Linux. A claim that fails only at larger sizes, or
-with more names, or on another platform, would not be caught. The rules are
-written to be proofs, and the tests are evidence for that, not a second proof.
+For `broadcast`, `index` with integers and slices, and `reduce`, a `Known` or
+`Refused` answer to a question the tests draw is decided: agreeing with NumPy
+on the question's deciding set is proven to mean agreeing at every
+assignment. What is trusted there is a line per NumPy call saying what it
+compares, and that line is tested on its own at sizes up to 1000. About 3% of
+those answers to `broadcast` are left undecided, where NumPy compares two
+sizes whose equality the argument cannot solve, such as `n*m` and `k`.
+[From tested to proven](deciding.md) has the details.
+
+Everything else is checked at the sizes 0 to 3 for three names: the other
+rules, the cases and likely readings of `Unknown`, runs and facts. There, a
+claim that fails only at larger sizes, or with more names, would not be
+caught. The rules are written to be proofs, and those tests are evidence for
+that, not a second proof. Neither kind of test reaches beyond the NumPy
+versions in the table, on 64-bit Linux.
 
 The NumPy functions in the table are the ones each rule is held against. A
 function with the same shape rule that is not in the table has not been
