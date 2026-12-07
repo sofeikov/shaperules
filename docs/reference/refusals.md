@@ -1,15 +1,10 @@
 # Refusals
 
-A `Refused` answer carries a `Refusal` with three fields. `kind` is a stable
-identifier of the check that failed, `message` is the reason in words, and
-`raises` is the name of the exception NumPy raises for the call.
+A `Refused` answer carries a `Refusal` with three fields. `kind` is a stable identifier of the check that failed, `message` is the reason in words, and `raises` is the name of the exception NumPy raises for the call.
 
-This page lists every `kind` in version 0.1. A kind is safe to branch on. A
-message is written by shaperules, is not NumPy's message, and may be reworded
-between versions.
+This page lists every `kind` in version 0.1. A kind is safe to branch on. A message is written by shaperules, is not NumPy's message, and may be reworded between versions.
 
-`AxisError` is `numpy.exceptions.AxisError`, a subclass of both `ValueError`
-and `IndexError`.
+`AxisError` is `numpy.exceptions.AxisError`, a subclass of both `ValueError` and `IndexError`.
 
 ## Broadcasting and the products
 
@@ -45,16 +40,9 @@ and `IndexError`.
 | `moveaxis-count` | `ValueError` | `moveaxis` | `source` and `destination` name different numbers of axes. |
 | `squeeze-size` | `ValueError` | `squeeze` | An axis named for removal has a size that is never 1. |
 
-`stack` has one case where `axis-out-of-range` carries `ValueError` in place
-of `AxisError`. NumPy compares the shapes of the arrays before it looks at the
-axis. When the axis is out of range and the shapes are not proven equal, NumPy
-raises either `ValueError` for the shapes or `AxisError` for the axis,
-depending on the sizes. `AxisError` is a `ValueError`, so `ValueError` is the
-class that is right for every assignment.
+`stack` has one case where `axis-out-of-range` carries `ValueError` in place of `AxisError`. NumPy compares the shapes of the arrays before it looks at the axis. When the axis is out of range and the shapes are not proven equal, NumPy raises either `ValueError` for the shapes or `AxisError` for the axis, depending on the sizes. `AxisError` is a `ValueError`, so `ValueError` is the class that is right for every assignment.
 
-`tensordot` raises `IndexError` for an axis out of range, not `AxisError`: it
-indexes the shape with the axis. Its `axis-out-of-range` carries
-`IndexError`.
+`tensordot` raises `IndexError` for an axis out of range, not `AxisError`: it indexes the shape with the axis. Its `axis-out-of-range` carries `IndexError`.
 
 ## Reshaping and joining
 
@@ -96,9 +84,7 @@ indexes the shape with the axis. Its `axis-out-of-range` carries
 
 ## Found rules
 
-A rule found by calling the function is evidence and not a proof, so this
-kind is never the answer itself: it is the `likely` reading of an
-`Unknown`.
+A rule found by calling the function is evidence and not a proof, so this kind is never the answer itself: it is the `likely` reading of an `Unknown`.
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
@@ -106,8 +92,7 @@ kind is never the answer itself: it is the `likely` reading of an
 
 ## One example of each
 
-Each call below gets the refusal named on its line. The test suite runs this
-block, so the list cannot drift from the code without a failure.
+Each call below gets the refusal named on its line. The test suite runs this block, so the list cannot drift from the code without a failure.
 
 ```python
 >>> import shaperules as sr
@@ -204,12 +189,7 @@ squeeze: axis 1 of (1, 5) has size 5, not 1
 
 ```
 
-A refusal about one axis also carries that axis, for a caller that writes
-its own message. For `axis-out-of-range` and `axis-repeated` it is the axis
-as the caller wrote it. For `squeeze-size` it is the index of the axis whose
-size is not 1. For `broadcast`, `matmul-batch`, `join-mismatch` and
-`stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds
-the two sizes. For every other kind the axis is `None`.
+A refusal about one axis also carries that axis, for a caller that writes its own message. For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it. For `squeeze-size` it is the index of the axis whose size is not 1. For `broadcast`, `matmul-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes. For every other kind the axis is `None`.
 
 ```python
 >>> sr.reduce((4, 5), axis=(0, -3)).refusal.axis
@@ -231,5 +211,4 @@ True
 
 ```
 
-`unwrap` turns a refusal into a `ShapeRefused` exception that carries it. See
-[The three answers](../guide/answers.md#unwrap-and-best).
+`unwrap` turns a refusal into a `ShapeRefused` exception that carries it. See [The three answers](../guide/answers.md#unwrap-and-best).

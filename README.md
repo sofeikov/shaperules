@@ -1,9 +1,6 @@
 # shaperules
 
-[![CI](https://github.com/sofeikov/shaperules/actions/workflows/ci.yml/badge.svg)](https://github.com/sofeikov/shaperules/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/shaperules)](https://pypi.org/project/shaperules/)
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
-![MIT licence](https://img.shields.io/badge/license-MIT-green)
+[![CI](https://github.com/sofeikov/shaperules/actions/workflows/ci.yml/badge.svg)](https://github.com/sofeikov/shaperules/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/shaperules)](https://pypi.org/project/shaperules/) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue) ![MIT licence](https://img.shields.io/badge/license-MIT-green)
 
 NumPy's shape and dtype rules as a pure-Python library with no dependencies. Give a rule the shapes of the operands and it answers with the shape of the result, without NumPy installed and without running anything.
 

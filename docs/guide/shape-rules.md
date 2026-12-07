@@ -1,8 +1,6 @@
 # Shape rules
 
-A shape rule takes the shapes of the operands of one NumPy operation and
-answers with the shape of its result. This page goes through every rule in
-version 0.1, with the NumPy function it stands for.
+A shape rule takes the shapes of the operands of one NumPy operation and answers with the shape of its result. This page goes through every rule in version 0.1, with the NumPy function it stands for.
 
 | Rule | NumPy |
 |---|---|
@@ -38,11 +36,7 @@ version 0.1, with the NumPy function it stands for.
 | [`slice_length`](#slice_length) | The length of one sliced axis |
 | [`nonzero`, `flatnonzero`, `argwhere`](#nonzero-flatnonzero-argwhere) | `np.nonzero`, `np.flatnonzero`, `np.argwhere` |
 
-Every rule accepts a shape as a tuple or list of sizes, or as one string such
-as `"batch, n, 3"`. Every rule returns one of
-[the three answers](answers.md). A shape may hold a run of axes of unknown
-length, `"*B, n, 3"`, which some of the rules take: see
-[Runs of axes](runs.md).
+Every rule accepts a shape as a tuple or list of sizes, or as one string such as `"batch, n, 3"`. Every rule returns one of [the three answers](answers.md). A shape may hold a run of axes of unknown length, `"*B, n, 3"`, which some of the rules take: see [Runs of axes](runs.md).
 
 The examples print symbolic shapes with a small helper:
 
@@ -57,10 +51,7 @@ The examples print symbolic shapes with a small helper:
 
 ## Broadcasting
 
-Broadcasting is NumPy's rule for combining arrays of different shapes element
-by element. The shapes are lined up at their last axis. A missing leading axis
-counts as size 1. Along each axis the sizes that are not 1 must agree, and
-that size is the size of the result.
+Broadcasting is NumPy's rule for combining arrays of different shapes element by element. The shapes are lined up at their last axis. A missing leading axis counts as size 1. Along each axis the sizes that are not 1 must agree, and that size is the size of the result.
 
 ### broadcast
 
@@ -86,9 +77,7 @@ shapes (3, 4) (5,) do not broadcast: they disagree at axis -1
 
 ```
 
-With names, the answer depends on what can be proven about the sizes of each
-axis. A size of 1 stretches, so the rule has to consider that a name might be
-1.
+With names, the answer depends on what can be proven about the sizes of each axis. A size of 1 stretches, so the rule has to consider that a name might be 1.
 
 | Sizes on one axis | Answer | Why |
 |---|---|---|
@@ -102,8 +91,7 @@ axis. A size of 1 stretches, so the rule has to consider that a name might be
 
 ### One axis at a time
 
-[`broadcast_pair(a, b)`][shaperules.elementwise.broadcast_pair] is the rule for a single axis: the size two sizes
-broadcast to. The rows of the table above are calls to it.
+[`broadcast_pair(a, b)`][shaperules.elementwise.broadcast_pair] is the rule for a single axis: the size two sizes broadcast to. The rows of the table above are calls to it.
 
 ```python
 >>> sr.broadcast_pair("n", 1) == sr.Known(sr.dim("n"))
@@ -119,9 +107,7 @@ Unknown(reason='sizes must be equal or 1: n and m', likely=None)
 
 ```
 
-[`match_pair(a, b)`][shaperules.elementwise.match_pair] is for the places where NumPy does not stretch a 1: the
-inner sizes of a matrix product, and the axes of a concatenation that are not
-the one joined. The two sizes must be equal.
+[`match_pair(a, b)`][shaperules.elementwise.match_pair] is for the places where NumPy does not stretch a 1: the inner sizes of a matrix product, and the axes of a concatenation that are not the one joined. The two sizes must be equal.
 
 ```python
 >>> sr.match_pair("n", "n") == sr.Known(sr.dim("n"))
@@ -133,14 +119,11 @@ Unknown(reason='sizes must be equal: n and 3', likely=Known(value=3))
 
 ```
 
-These two are the building blocks for a client that writes a rule shaperules
-does not have.
+These two are the building blocks for a client that writes a rule shaperules does not have.
 
 ## matmul
 
-[`matmul(a, b)`][shaperules.elementwise.matmul] is the shape of `a @ b`. The last axis of `a` must equal the
-last-but-one axis of `b`, with no stretching of a 1. The axes before the last
-two broadcast.
+[`matmul(a, b)`][shaperules.elementwise.matmul] is the shape of `a @ b`. The last axis of `a` must equal the last-but-one axis of `b`, with no stretching of a 1. The axes before the last two broadcast.
 
 ```python
 >>> text(sr.matmul(("batch", "n", 64), (64, 10)))
@@ -150,8 +133,7 @@ two broadcast.
 
 ```
 
-An operand with one axis is a row vector on the left and a column vector on
-the right, and its axis is dropped from the result:
+An operand with one axis is a row vector on the left and a column vector on the right, and its axis is dropped from the result:
 
 ```python
 >>> sr.matmul(("n",), ("n",))
@@ -175,9 +157,7 @@ There are three refusals. NumPy raises `ValueError` for each.
 
 ```
 
-When the inner sizes are two different names the answer is `Unknown`. The
-shape of the result does not involve them, so where one is an integer the
-likely reading is still complete:
+When the inner sizes are two different names the answer is `Unknown`. The shape of the result does not involve them, so where one is an integer the likely reading is still complete:
 
 ```python
 >>> sr.matmul((2, "n"), ("m", 5)).reason
@@ -189,14 +169,11 @@ Known(value=(2, 5))
 
 ## Other products
 
-The element type of every product, `matmul` included, is
-[`product_dtype`](dtypes.md#product_dtype).
+The element type of every product, `matmul` included, is [`product_dtype`](dtypes.md#product_dtype).
 
 ### dot
 
-[`dot(a, b)`][shaperules.products.dot] is the shape of `np.dot`. It sums over the last axis of `a`
-and the last-but-one of `b`, and keeps every other axis, those of `a` first.
-Nothing broadcasts:
+[`dot(a, b)`][shaperules.products.dot] is the shape of `np.dot`. It sums over the last axis of `a` and the last-but-one of `b`, and keeps every other axis, those of `a` first. Nothing broadcasts:
 
 ```python
 >>> text(sr.dot(("batch", "n", 64), (5, 64, 10)))
@@ -206,9 +183,7 @@ Nothing broadcasts:
 
 ```
 
-For operands of two axes or fewer it agrees with `matmul`. It differs for
-three or more, where `matmul` broadcasts the leading axes, and for an operand
-with no axes, which `dot` multiplies and `matmul` refuses:
+For operands of two axes or fewer it agrees with `matmul`. It differs for three or more, where `matmul` broadcasts the leading axes, and for an operand with no axes, which `dot` multiplies and `matmul` refuses:
 
 ```python
 >>> sr.matmul((2, 3, 4), (5, 4, 6)).refusal.kind
@@ -222,9 +197,7 @@ True
 
 ### inner and outer
 
-[`inner(a, b)`][shaperules.products.inner] sums over the last axis of each operand.
-[`outer(a, b)`][shaperules.products.outer] flattens both, so its result has two axes, and is never
-refused:
+[`inner(a, b)`][shaperules.products.inner] sums over the last axis of each operand. [`outer(a, b)`][shaperules.products.outer] flattens both, so its result has two axes, and is never refused:
 
 ```python
 >>> text(sr.inner((2, "n"), (4, 5, "n")))
@@ -236,9 +209,7 @@ refused:
 
 ### tensordot
 
-[`tensordot(a, b, axes)`][shaperules.products.tensordot] sums over pairs of axes. `axes` is a count
-`n`, for the last `n` axes of `a` and the first `n` of `b`, or a pair of lists
-of axes. The result has the other axes of `a`, then those of `b`:
+[`tensordot(a, b, axes)`][shaperules.products.tensordot] sums over pairs of axes. `axes` is a count `n`, for the last `n` axes of `a` and the first `n` of `b`, or a pair of lists of axes. The result has the other axes of `a`, then those of `b`:
 
 ```python
 >>> text(sr.tensordot(("i", "j", "k"), ("j", "k", "l")))
@@ -252,13 +223,11 @@ of axes. The result has the other axes of `a`, then those of `b`:
 
 ```
 
-An axis out of range raises `IndexError` in NumPy, not `AxisError`, and the
-refusal says so.
+An axis out of range raises `IndexError` in NumPy, not `AxisError`, and the refusal says so.
 
 ### vecdot
 
-[`vecdot(a, b, axis=-1)`][shaperules.products.vecdot] is the dot product of vectors along `axis`. The
-two sizes there must be equal, and the other axes broadcast:
+[`vecdot(a, b, axis=-1)`][shaperules.products.vecdot] is the dot product of vectors along `axis`. The two sizes there must be equal, and the other axes broadcast:
 
 ```python
 >>> text(sr.vecdot(("batch", 1, 3), ("n", 3)))
@@ -272,11 +241,7 @@ two sizes there must be equal, and the other axes broadcast:
 
 ### reduce
 
-[`reduce(shape, axis=None, keepdims=False)`][shaperules.axes.reduce] is the shape of a reduction, a
-function that combines the elements along one or more axes into one:
-`np.sum`, `np.prod`, `np.any`, `np.all`. The axes reduced are removed, or kept
-with size 1 under `keepdims=True`. `axis` is one axis, a tuple of axes, or
-`None` for all of them. A negative axis counts from the end.
+[`reduce(shape, axis=None, keepdims=False)`][shaperules.axes.reduce] is the shape of a reduction, a function that combines the elements along one or more axes into one: `np.sum`, `np.prod`, `np.any`, `np.all`. The axes reduced are removed, or kept with size 1 under `keepdims=True`. `axis` is one axis, a tuple of axes, or `None` for all of them. A negative axis counts from the end.
 
 ```python
 >>> text(sr.reduce(("batch", "n", 3), axis=1))
@@ -292,8 +257,7 @@ Known(value=())
 
 ```
 
-An axis out of range is an `AxisError` in NumPy, and an axis named twice is a
-`ValueError`:
+An axis out of range is an `AxisError` in NumPy, and an axis named twice is a `ValueError`:
 
 ```python
 >>> sr.reduce((4, 5), axis=2).refusal.kind
@@ -303,9 +267,7 @@ An axis out of range is an `AxisError` in NumPy, and an axis named twice is a
 
 ```
 
-`np.max`, `np.min` and `np.ptp` have no value for an empty input. NumPy raises
-`ValueError` when the axes they reduce hold no element. Pass
-`needs_elements=True` for these:
+`np.max`, `np.min` and `np.ptp` have no value for an empty input. NumPy raises `ValueError` when the axes they reduce hold no element. Pass `needs_elements=True` for these:
 
 ```python
 >>> sr.reduce((0, 3), axis=0, needs_elements=True).refusal.kind
@@ -317,10 +279,7 @@ Known(value=(0,))
 
 ```
 
-The second call reduces the axis of size 3, which holds elements, so NumPy
-returns an empty result without complaint. In the third, `n + 1` is at least
-1 whatever `n` is. A plain `n` may be 0, so the answer is `Unknown` with the
-shape as its likely reading:
+The second call reduces the axis of size 3, which holds elements, so NumPy returns an empty result without complaint. In the third, `n + 1` is at least 1 whatever `n` is. A plain `n` may be 0, so the answer is `Unknown` with the shape as its likely reading:
 
 ```python
 >>> answer = sr.reduce(("batch", "n"), axis=1, needs_elements=True)
@@ -331,11 +290,7 @@ shape as its likely reading:
 
 ```
 
-For an array with no axes, `reduce` follows `np.sum` and `np.max`: a single
-axis of 0 or -1 is accepted and names nothing, and the same axis inside a
-tuple is out of range. `np.mean`, `np.std`, `np.var`, `np.median` and
-`np.average` differ from `np.sum` on this one point and raise `AxisError` for
-a single axis of 0 or -1 as well. Pass `scalar_axis=False` for those:
+For an array with no axes, `reduce` follows `np.sum` and `np.max`: a single axis of 0 or -1 is accepted and names nothing, and the same axis inside a tuple is out of range. `np.mean`, `np.std`, `np.var`, `np.median` and `np.average` differ from `np.sum` on this one point and raise `AxisError` for a single axis of 0 or -1 as well. Pass `scalar_axis=False` for those:
 
 ```python
 >>> sr.reduce((), axis=0)
@@ -349,10 +304,7 @@ For every other input their shapes are the ones `reduce` gives either way.
 
 ### reduce_shape
 
-[`reduce_shape(name, shape, axis=None, keepdims=False)`][shaperules.axes.reduce_shape] is the
-shape of a reduction by the name NumPy gives it. It knows which reductions
-need an element, which refuse `axis=0` for an array with no axes and which
-take one axis only, so the caller passes no flags.
+[`reduce_shape(name, shape, axis=None, keepdims=False)`][shaperules.axes.reduce_shape] is the shape of a reduction by the name NumPy gives it. It knows which reductions need an element, which refuse `axis=0` for an array with no axes and which take one axis only, so the caller passes no flags.
 
 ```python
 >>> sr.reduce_shape("sum", (0, 3), axis=0)
@@ -378,9 +330,7 @@ Known(value=())
 
 ```
 
-`quantile`, `percentile`, `nanquantile` and `nanpercentile` are read for one
-quantile, `q` a number. `np.quantile` and `np.percentile` raise `IndexError`
-for an empty reduction, where `np.max` raises `ValueError`:
+`quantile`, `percentile`, `nanquantile` and `nanpercentile` are read for one quantile, `q` a number. `np.quantile` and `np.percentile` raise `IndexError` for an empty reduction, where `np.max` raises `ValueError`:
 
 ```python
 >>> sr.reduce_shape("quantile", (0, 3), axis=0).refusal.raises
@@ -392,8 +342,7 @@ Known(value=(3,))
 
 Some of the names have a case of their own.
 
-`np.average` divides by the number of results, so a result with no elements
-is a `ZeroDivisionError`:
+`np.average` divides by the number of results, so a result with no elements is a `ZeroDivisionError`:
 
 ```python
 >>> sr.reduce_shape("average", (0, 3), axis=1).refusal.raises
@@ -403,10 +352,7 @@ Known(value=(0,))
 
 ```
 
-`np.nanmean`, `np.nanstd` and `np.nanvar` accept `axis=0` on an array with
-no axes when it holds floats. For an array of integers, which holds no NaN,
-NumPy calls `np.mean`, `np.std` or `np.var`, and those raise. The shape does
-not say which, so the answer is `Unknown`:
+`np.nanmean`, `np.nanstd` and `np.nanvar` accept `axis=0` on an array with no axes when it holds floats. For an array of integers, which holds no NaN, NumPy calls `np.mean`, `np.std` or `np.var`, and those raise. The shape does not say which, so the answer is `Unknown`:
 
 ```python
 >>> answer = sr.reduce_shape("nanmean", (), axis=0)
@@ -417,10 +363,7 @@ Known(value=())
 
 ```
 
-`np.median` and the four quantile reductions over several axes, or over
-none, raise `ValueError` in NumPy 2.1 to 2.4 when an axis that stays has size 0, and returns the empty result
-in NumPy 2.5. The answer is `Unknown`, and the likely reading is the newer
-one:
+`np.median` and the four quantile reductions over several axes, or over none, raise `ValueError` in NumPy 2.1 to 2.4 when an axis that stays has size 0, and returns the empty result in NumPy 2.5. The answer is `Unknown`, and the likely reading is the newer one:
 
 ```python
 >>> sr.reduce_shape("median", (0, 3), axis=())
@@ -434,9 +377,7 @@ A name that is not in the list gets `Unknown`.
 
 ### arg_reduce
 
-[`arg_reduce(shape, axis=None, keepdims=False)`][shaperules.axes.arg_reduce] is the shape of `np.argmax` and
-`np.argmin`. It takes one axis or `None`, never a tuple, and it needs an
-element to find.
+[`arg_reduce(shape, axis=None, keepdims=False)`][shaperules.axes.arg_reduce] is the shape of `np.argmax` and `np.argmin`. It takes one axis or `None`, never a tuple, and it needs an element to find.
 
 ```python
 >>> sr.arg_reduce((4, 5), axis=1)
@@ -454,9 +395,7 @@ Known(value=(1, 5))
 
 ### cumulative
 
-[`cumulative(shape, axis=None)`][shaperules.axes.cumulative] is the shape of a running total, `np.cumsum`
-or `np.cumprod`. With an axis the shape is unchanged. With `axis=None` NumPy
-flattens the array first, so the result has one axis holding every element.
+[`cumulative(shape, axis=None)`][shaperules.axes.cumulative] is the shape of a running total, `np.cumsum` or `np.cumprod`. With an axis the shape is unchanged. With `axis=None` NumPy flattens the array first, so the result has one axis holding every element.
 
 ```python
 >>> text(sr.cumulative(("batch", "n"), axis=1))
@@ -470,9 +409,7 @@ flattens the array first, so the result has one axis holding every element.
 
 ### transpose
 
-[`transpose(shape, axes=None)`][shaperules.axes.transpose] is `a.T` and `np.transpose`. With no `axes` the
-order is reversed. With `axes`, each entry names the old axis that goes to
-that place.
+[`transpose(shape, axes=None)`][shaperules.axes.transpose] is `a.T` and `np.transpose`. With no `axes` the order is reversed. With `axes`, each entry names the old axis that goes to that place.
 
 ```python
 >>> text(sr.transpose(("batch", "n", 3)))
@@ -488,9 +425,7 @@ that place.
 
 ### swapaxes and moveaxis
 
-[`swapaxes(shape, axis1, axis2)`][shaperules.axes.swapaxes] exchanges two
-axes. [`moveaxis(shape, source, destination)`][shaperules.axes.moveaxis]
-moves one axis or several to new places and keeps the others in order.
+[`swapaxes(shape, axis1, axis2)`][shaperules.axes.swapaxes] exchanges two axes. [`moveaxis(shape, source, destination)`][shaperules.axes.moveaxis] moves one axis or several to new places and keeps the others in order.
 
 ```python
 >>> text(sr.swapaxes(("batch", "n", 3), 1, 2))
@@ -504,15 +439,13 @@ moves one axis or several to new places and keeps the others in order.
 
 ```
 
-These three rules never answer `Unknown`. Their result does not depend on any
-size, only on the number of axes.
+These three rules never answer `Unknown`. Their result does not depend on any size, only on the number of axes.
 
 ## Adding and removing axes
 
 ### squeeze
 
-[`squeeze(shape, axis=None)`][shaperules.axes.squeeze] is `np.squeeze`. With no `axis` it removes every
-axis of size 1.
+[`squeeze(shape, axis=None)`][shaperules.axes.squeeze] is `np.squeeze`. With no `axis` it removes every axis of size 1.
 
 ```python
 >>> sr.squeeze((1, 3, 1))
@@ -522,9 +455,7 @@ Known(value=(3,))
 
 ```
 
-`n + 2` is never 1, so that axis stays. A plain `n` may be 1, and then the
-number of axes of the result depends on `n`. The answer is `Unknown`, and the
-likely reading keeps the axis:
+`n + 2` is never 1, so that axis stays. A plain `n` may be 1, and then the number of axes of the result depends on `n`. The answer is `Unknown`, and the likely reading keeps the axis:
 
 ```python
 >>> answer = sr.squeeze((1, "n", 3))
@@ -549,8 +480,7 @@ Unknown(reason='squeeze: n must be 1', likely=Known(value=(3,)))
 
 ### expand_dims
 
-[`expand_dims(shape, axis)`][shaperules.axes.expand_dims] is `np.expand_dims`. It inserts axes of size 1.
-The positions are counted in the result.
+[`expand_dims(shape, axis)`][shaperules.axes.expand_dims] is `np.expand_dims`. It inserts axes of size 1. The positions are counted in the result.
 
 ```python
 >>> text(sr.expand_dims(("n", 3), 0))
@@ -566,9 +496,7 @@ The positions are counted in the result.
 
 ### reshape
 
-[`reshape(shape, newshape)`][shaperules.reshaping.reshape] is `np.reshape`. The new shape must hold the same
-number of elements. One size of the new shape may be `-1`, and the rule works
-out its value.
+[`reshape(shape, newshape)`][shaperules.reshaping.reshape] is `np.reshape`. The new shape must hold the same number of elements. One size of the new shape may be `-1`, and the rule works out its value.
 
 ```python
 >>> text(sr.reshape(("batch", 28, 28), ("batch", 784)))
@@ -582,8 +510,7 @@ out its value.
 
 ```
 
-The new shape can be a string as well, or a single size for a result with one
-axis:
+The new shape can be a string as well, or a single size for a result with one axis:
 
 ```python
 >>> text(sr.reshape("2, n", "-1, 2"))
@@ -609,8 +536,7 @@ reshape: cannot reshape (6,) (6 elements) into (4,)
 
 Three cases answer `Unknown`.
 
-The count may or may not divide. The likely reading has `ANY` where the `-1`
-was:
+The count may or may not divide. The likely reading has `ANY` where the `-1` was:
 
 ```python
 >>> answer = sr.reshape(("n",), (2, -1))
@@ -621,9 +547,7 @@ was:
 
 ```
 
-The sizes next to the `-1` may be 0. NumPy cannot give `-1` a value when the
-other sizes multiply to 0, and raises. So flattening everything after a
-symbolic `batch` is not a proof:
+The sizes next to the `-1` may be 0. NumPy cannot give `-1` a value when the other sizes multiply to 0, and raises. So flattening everything after a symbolic `batch` is not a proof:
 
 ```python
 >>> answer = sr.reshape(("batch", "c", "h", "w"), ("batch", -1))
@@ -634,8 +558,7 @@ symbolic `batch` is not a proof:
 
 ```
 
-The counts are equal only when a name is 0. The likely reading is then a
-refusal:
+The counts are equal only when a name is 0. The likely reading is then a refusal:
 
 ```python
 >>> answer = sr.reshape(("2*n",), ("n",))
@@ -648,9 +571,7 @@ refusal:
 
 ### concatenate
 
-[`concatenate(shapes, axis=0)`][shaperules.reshaping.concatenate] is `np.concatenate`. The shapes are passed as
-one list. The sizes along `axis` are added and every other size must be equal
-across the arrays, with no stretching.
+[`concatenate(shapes, axis=0)`][shaperules.reshaping.concatenate] is `np.concatenate`. The shapes are passed as one list. The sizes along `axis` are added and every other size must be equal across the arrays, with no stretching.
 
 ```python
 >>> text(sr.concatenate([("n", 3), ("m", 3), (2, 3)]))
@@ -684,9 +605,7 @@ The refusals:
 
 ### stack
 
-[`stack(shapes, axis=0)`][shaperules.reshaping.stack] is `np.stack`. All the arrays must have one shape. The
-result has a new axis whose size is the number of arrays, at position `axis`
-counted in the result.
+[`stack(shapes, axis=0)`][shaperules.reshaping.stack] is `np.stack`. All the arrays must have one shape. The result has a new axis whose size is the number of arrays, at position `axis` counted in the result.
 
 ```python
 >>> text(sr.stack([("n", 3)] * 4))
@@ -702,12 +621,7 @@ counted in the result.
 
 ### hstack, vstack, dstack, column_stack
 
-The stacks give each array enough axes and then concatenate it. `vstack` makes
-`(n,)` a row `(1, n)` and joins along the first axis. `dstack` makes `(n,)`
-into `(1, n, 1)` and `(m, n)` into `(m, n, 1)`, and joins along the third.
-`column_stack` makes `(n,)` a column `(n, 1)` and joins along the second.
-`hstack` joins arrays of one axis along it, and others along the second. Their
-refusals are `concatenate`'s.
+The stacks give each array enough axes and then concatenate it. `vstack` makes `(n,)` a row `(1, n)` and joins along the first axis. `dstack` makes `(n,)` into `(1, n, 1)` and `(m, n)` into `(m, n, 1)`, and joins along the third. `column_stack` makes `(n,)` a column `(n, 1)` and joins along the second. `hstack` joins arrays of one axis along it, and others along the second. Their refusals are `concatenate`'s.
 
 ```python
 >>> text(sr.vstack([("n",), (2, "n")]))
@@ -725,10 +639,7 @@ refusals are `concatenate`'s.
 
 ### broadcast_to and broadcast_arrays
 
-[`broadcast_to(shape, target)`][shaperules.elementwise.broadcast_to] stretches one array to a
-target shape. Only the array's sizes stretch: each must equal the target's or
-be 1. [`broadcast_arrays(*shapes)`][shaperules.elementwise.broadcast_arrays] is the shape every
-array returned by `np.broadcast_arrays` has, which is `broadcast`'s.
+[`broadcast_to(shape, target)`][shaperules.elementwise.broadcast_to] stretches one array to a target shape. Only the array's sizes stretch: each must equal the target's or be 1. [`broadcast_arrays(*shapes)`][shaperules.elementwise.broadcast_arrays] is the shape every array returned by `np.broadcast_arrays` has, which is `broadcast`'s.
 
 ```python
 >>> text(sr.broadcast_to((1, "n"), ("m", "n")))
@@ -742,11 +653,7 @@ array returned by `np.broadcast_arrays` has, which is `broadcast`'s.
 
 ### where and clip
 
-[`where(condition, x, y)`][shaperules.elementwise.where] and [`clip(a, a_min, a_max)`][shaperules.elementwise.clip]
-broadcast their operands. A bound of `clip` may be None, and a number is the
-shape `()`. The element type of
-both is `result_type`: of `x` and `y` for `where`, and of the array and the
-bounds given for `clip`.
+[`where(condition, x, y)`][shaperules.elementwise.where] and [`clip(a, a_min, a_max)`][shaperules.elementwise.clip] broadcast their operands. A bound of `clip` may be None, and a number is the shape `()`. The element type of both is `result_type`: of `x` and `y` for `where`, and of the array and the bounds given for `clip`.
 
 ```python
 >>> text(sr.clip(("n", 3), (), None))
@@ -760,15 +667,11 @@ bounds given for `clip`.
 
 ### like
 
-[`like(shape, new_shape=None)`][shaperules.functions.like] is the shape of `np.zeros_like` and the
-other three: the operand's, or `shape=` when it is given. The element type is
-the operand's, or `dtype=`.
+[`like(shape, new_shape=None)`][shaperules.functions.like] is the shape of `np.zeros_like` and the other three: the operand's, or `shape=` when it is given. The element type is the operand's, or `dtype=`.
 
 ### pad
 
-[`pad(shape, pad_width, mode="constant")`][shaperules.functions.pad] adds the widths before and after
-each axis. `pad_width` is read as NumPy reads it: one width for every side,
-one pair for every axis, or one pair per axis.
+[`pad(shape, pad_width, mode="constant")`][shaperules.functions.pad] adds the widths before and after each axis. `pad_width` is read as NumPy reads it: one width for every side, one pair for every axis, or one pair per axis.
 
 ```python
 >>> text(sr.pad(("b", "h", "w"), ((0, 0), (1, 1), (1, 1))))
@@ -778,8 +681,7 @@ one pair for every axis, or one pair per axis.
 
 ```
 
-Every mode but `"constant"` and `"empty"` reads the array, so NumPy refuses to
-pad an axis that holds no element in those modes:
+Every mode but `"constant"` and `"empty"` reads the array, so NumPy refuses to pad an axis that holds no element in those modes:
 
 ```python
 >>> sr.pad((0, 3), 1, mode="edge").refusal.kind
@@ -791,9 +693,7 @@ pad an axis that holds no element in those modes:
 
 ### diff
 
-[`diff(shape, n=1, axis=-1, prepend=None, append=None)`][shaperules.functions.diff] makes `axis` `n`
-shorter, down to 0, after joining `prepend` and `append` to it. One of these
-with no axes counts as one element.
+[`diff(shape, n=1, axis=-1, prepend=None, append=None)`][shaperules.functions.diff] makes `axis` `n` shorter, down to 0, after joining `prepend` and `append` to it. One of these with no axes counts as one element.
 
 ```python
 >>> text(sr.diff(("m", "n + 2"), n=2))
@@ -807,11 +707,7 @@ with no axes counts as one element.
 
 ### tile and repeat
 
-[`tile(shape, reps)`][shaperules.functions.tile] multiplies each size by its repetition, after
-padding the shorter of the two with leading 1s.
-[`repeat(shape, repeats, axis=None)`][shaperules.functions.repeat] repeats along one axis, or over
-the flattened array. `repeats` is one count, or one count per element along
-the axis, whose sum is the new size.
+[`tile(shape, reps)`][shaperules.functions.tile] multiplies each size by its repetition, after padding the shorter of the two with leading 1s. [`repeat(shape, repeats, axis=None)`][shaperules.functions.repeat] repeats along one axis, or over the flattened array. `repeats` is one count, or one count per element along the axis, whose sum is the new size.
 
 ```python
 >>> text(sr.tile(("n", 3), (2, 1, 2)))
@@ -825,21 +721,17 @@ the axis, whose sum is the new size.
 
 ```
 
-A negative repetition or count is refused, except for an array, or an axis,
-that holds no element: NumPy reads no count there.
+A negative repetition or count is refused, except for an array, or an axis, that holds no element: NumPy reads no count there.
 
 ### searchsorted
 
-[`searchsorted(a, v)`][shaperules.functions.searchsorted] has the shape of `v`, and the element type
-`int64`. The sorted array must have one axis.
+[`searchsorted(a, v)`][shaperules.functions.searchsorted] has the shape of `v`, and the element type `int64`. The sorted array must have one axis.
 
 ## Indexing
 
 ### index
 
-[`index(shape, key)`][shaperules.indexing.index] is the shape of `a[key]`. A basic index
-holds integers, slices of integers, `None` and at most one `...`, alone or in
-a tuple. [Arrays and masks](#arrays-and-masks-in-an-index) can be added to it.
+[`index(shape, key)`][shaperules.indexing.index] is the shape of `a[key]`. A basic index holds integers, slices of integers, `None` and at most one `...`, alone or in a tuple. [Arrays and masks](#arrays-and-masks-in-an-index) can be added to it.
 
 | Item | Effect on the shape |
 |---|---|
@@ -872,8 +764,7 @@ NumPy raises `IndexError` for the three refusals:
 
 ```
 
-An integer index into an axis of symbolic size is proven only when the axis
-is provably long enough:
+An integer index into an axis of symbolic size is proven only when the axis is provably long enough:
 
 ```python
 >>> sr.index(("n + 3", 4), 2)
@@ -885,8 +776,7 @@ Unknown(reason='index -1 needs n to be at least 1', likely=Known(value=(4,)))
 
 ### Arrays and masks in an index
 
-An index can also hold arrays, which NumPy calls advanced indexing. The rule
-does not see an array's values, so it is told what it needs about one:
+An index can also hold arrays, which NumPy calls advanced indexing. The rule does not see an array's values, so it is told what it needs about one:
 
 | Item | Stands for | Effect on the shape |
 |---|---|---|
@@ -895,10 +785,7 @@ does not see an array's values, so it is told what it needs about one:
 | A list | `IntArray` of its shape, or `Mask` when it holds only bools | As above. |
 | `True`, `False` | A mask of no axes, selecting one element or none | Adds an axis of size 1 or 0. |
 
-When an index holds an array, its integers count as arrays of no axes too.
-The arrays, the masks and those integers broadcast together. Their result
-takes the place of the first of them when they stand next to each other in
-the key, and goes in front of every other axis when anything separates them:
+When an index holds an array, its integers count as arrays of no axes too. The arrays, the masks and those integers broadcast together. Their result takes the place of the first of them when they stand next to each other in the key, and goes in front of every other axis when anything separates them:
 
 ```python
 >>> sr.index((5, 4, 6), (sr.IntArray((2, 3)), slice(None), 0))
@@ -910,11 +797,7 @@ Known(value=(2, 4))
 
 ```
 
-How many elements a mask selects is not known before it is computed. A
-`Mask` carries that number as a new name of its own, unless it is given. The
-same `Mask` object gives the same name wherever it is used, and `~mask`
-selects the rest, so the two pieces of an array split by a mask join back to
-its length:
+How many elements a mask selects is not known before it is computed. A `Mask` carries that number as a new name of its own, unless it is given. The same `Mask` object gives the same name wherever it is used, and `~mask` selects the rest, so the two pieces of an array split by a mask join back to its length:
 
 ```python
 >>> n = sr.sym("n")
@@ -928,10 +811,7 @@ Known(value=(2, 4))
 
 ```
 
-The values of an `IntArray` are taken to be valid positions, so an array of
-positions is refused only where every position is out of bounds: on an axis
-of size 0, when the arrays pick an element. NumPy raises `IndexError` for
-each refusal:
+The values of an `IntArray` are taken to be valid positions, so an array of positions is refused only where every position is out of bounds: on an axis of size 0, when the arrays pick an element. NumPy raises `IndexError` for each refusal:
 
 ```python
 >>> sr.index((3, 4), sr.Mask((3, 5))).refusal.kind
@@ -945,15 +825,11 @@ each refusal:
 
 A mask axis of size 0 matches an axis of any size, as it does in NumPy.
 
-A key that holds a string, a float, or a NumPy array raises `TypeError`: an
-array is written `IntArray(shape)` or `Mask(shape)`.
+A key that holds a string, a float, or a NumPy array raises `TypeError`: an array is written `IntArray(shape)` or `Mask(shape)`.
 
 ### nonzero, flatnonzero, argwhere
 
-[`nonzero(mask)`][shaperules.indexing.nonzero], [`flatnonzero(mask)`][shaperules.indexing.flatnonzero] and
-[`argwhere(mask)`][shaperules.indexing.argwhere] take a `Mask` standing for the
-elements that are not zero. `nonzero` is the shape of each of the arrays it
-returns, one per axis; `np.where` with one argument is the same.
+[`nonzero(mask)`][shaperules.indexing.nonzero], [`flatnonzero(mask)`][shaperules.indexing.flatnonzero] and [`argwhere(mask)`][shaperules.indexing.argwhere] take a `Mask` standing for the elements that are not zero. `nonzero` is the shape of each of the arrays it returns, one per axis; `np.where` with one argument is the same.
 
 ```python
 >>> mask = sr.Mask((3, 4), 5)
@@ -962,14 +838,11 @@ returns, one per axis; `np.where` with one argument is the same.
 
 ```
 
-`nonzero` refuses an array of no axes, kind `nonzero-scalar`, as NumPy does
-with `ValueError`.
+`nonzero` refuses an array of no axes, kind `nonzero-scalar`, as NumPy does with `ValueError`.
 
 ### slice_length
 
-[`slice_length(size, item)`][shaperules.indexing.slice_length] is the number of elements a slice selects from one
-axis. `index` calls it for each slice in the key. The size is a size object,
-as `dim` returns one.
+[`slice_length(size, item)`][shaperules.indexing.slice_length] is the number of elements a slice selects from one axis. `index` calls it for each slice in the key. The size is a size object, as `dim` returns one.
 
 For a known size it is `len(range(*item.indices(size)))`:
 
@@ -979,8 +852,7 @@ Known(value=3)
 
 ```
 
-For a symbolic size the answer is `Known` where one formula holds for every
-value of the names:
+For a symbolic size the answer is `Known` where one formula holds for every value of the names:
 
 ```python
 >>> n = sr.dim("n")
@@ -993,9 +865,7 @@ value of the names:
 
 ```
 
-Where the slice has a bound and the axis may be shorter than the bound, no
-one formula holds. `a[:3]` has 3 elements unless the axis has fewer. The
-answer is `Unknown`, and the likely reading assumes the axis is long enough:
+Where the slice has a bound and the axis may be shorter than the bound, no one formula holds. `a[:3]` has 3 elements unless the axis has fewer. The answer is `Unknown`, and the likely reading assumes the axis is long enough:
 
 ```python
 >>> sr.slice_length(n, slice(None, 3))
@@ -1007,17 +877,11 @@ Unknown(reason='the slice selects 3 elements only when the axis, of size n, is l
 
 ```
 
-A slice with a negative step and a bound has no formula for a symbolic size.
-Its likely reading is `ANY`.
+A slice with a negative step and a bound has no formula for a symbolic size. Its likely reading is `ANY`.
 
 ## Axis helpers
 
-[`normalize_axis(axis, rank)`][shaperules.axes.normalize_axis] brings one axis into `range(rank)`, counting a
-negative axis from the end, where `rank` is the number of axes.
-[`normalize_axes(axis, rank)`][shaperules.axes.normalize_axes] does the same for an `axis` argument that may be
-one axis, several, or `None`. Both return a `Refused` for an axis out of range
-or named twice. They are the checks the rules above use, exported for a client
-that writes its own rule.
+[`normalize_axis(axis, rank)`][shaperules.axes.normalize_axis] brings one axis into `range(rank)`, counting a negative axis from the end, where `rank` is the number of axes. [`normalize_axes(axis, rank)`][shaperules.axes.normalize_axes] does the same for an `axis` argument that may be one axis, several, or `None`. Both return a `Refused` for an axis out of range or named twice. They are the checks the rules above use, exported for a client that writes its own rule.
 
 ```python
 >>> sr.normalize_axis(-1, 3)
@@ -1031,5 +895,4 @@ that writes its own rule.
 
 ```
 
-Each rule is documented in the [API reference](../reference/api.md), and each
-refusal in the [refusals reference](../reference/refusals.md).
+Each rule is documented in the [API reference](../reference/api.md), and each refusal in the [refusals reference](../reference/refusals.md).

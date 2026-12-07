@@ -8,6 +8,10 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 - `concatenate` and `stack` refuse shapes that each hold the same run with a different number of other axes, as `join-rank` and `stack-mismatch`, the refusals they give over known ranks. The ranks differ at every length of the run, so NumPy raises whatever it holds; `concatenate([("*Ts", "k"), ("*Ts",)], -1)` was `Unknown`. Shapes with different runs, or a run in some and none in others, can still have one rank and stay `Unknown`, and so does `concatenate` with `axis=None`, which flattens first.
 
+### Tests
+
+- Every Markdown file, the documentation, `README.md` and `CHANGELOG.md`, is written one line per paragraph and per bullet. The pages that were wrapped at 80 columns are joined, with the built site the same text as before, and `tests/test_markdown.py` fails on a wrapped line. `tools/markdown_lines.py` joins the lines of a wrapped file.
+
 ## 0.8.0 (2026-12-07)
 
 ### Added
