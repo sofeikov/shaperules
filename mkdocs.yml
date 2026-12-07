@@ -118,6 +118,7 @@ nav:
       - "Layouts: design": internals/layouts.md
       - "Runs of axes: design": internals/runs.md
       - "Cases: design": internals/cases.md
+      - "Other libraries: design": internals/other-libraries-design.md
       - Performance: internals/performance.md
       - Limitations and roadmap: internals/limitations.md
       - Development: contributing.md
