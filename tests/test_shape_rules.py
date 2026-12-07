@@ -10,7 +10,7 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 
-from .oracle import assignments, at, call, check, concrete_shapes, empty, seen, shapes
+from .oracle import assignments, at, call, check, concrete_shapes, empty, seen, shapes, xp
 
 # SHAPERULES_EXAMPLES=20000 makes a long run; the default keeps the suite to seconds.
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "400")), deadline=None)
@@ -21,26 +21,26 @@ axes = st.integers(-5, 5)
 @given(st.lists(shapes(max_rank=3), min_size=0, max_size=3))
 def test_broadcast(operands: list[tuple[str, ...]]) -> None:
     answer = sr.broadcast(*[seen(s) for s in operands])
-    check(answer, operands, lambda real: np.broadcast_shapes(*real))
+    check(answer, operands, lambda real: xp.broadcast_shapes(*real))
 
 
 @RUNS
 @given(st.lists(concrete_shapes(max_rank=3), min_size=0, max_size=4))
 def test_broadcast_of_known_sizes(operands: list[tuple[int, ...]]) -> None:
-    check(sr.broadcast(*operands), operands, lambda real: np.broadcast_shapes(*real))
+    check(sr.broadcast(*operands), operands, lambda real: xp.broadcast_shapes(*real))
 
 
 @RUNS
 @given(shapes(max_rank=4), shapes(max_rank=4))
 def test_matmul(a: tuple[str, ...], b: tuple[str, ...]) -> None:
     answer = sr.matmul(seen(a), seen(b))
-    check(answer, [a, b], lambda real: np.matmul(empty(real[0]), empty(real[1])))
+    check(answer, [a, b], lambda real: xp.matmul(empty(real[0]), empty(real[1])))
 
 
 @RUNS
 @given(concrete_shapes(max_rank=4), concrete_shapes(max_rank=4))
 def test_matmul_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...]) -> None:
-    check(sr.matmul(a, b), [a, b], lambda real: np.matmul(empty(real[0]), empty(real[1])))
+    check(sr.matmul(a, b), [a, b], lambda real: xp.matmul(empty(real[0]), empty(real[1])))
 
 
 axis_arguments = st.one_of(st.none(), axes, st.lists(axes, max_size=3).map(tuple))
@@ -50,21 +50,21 @@ axis_arguments = st.one_of(st.none(), axes, st.lists(axes, max_size=3).map(tuple
 @given(shapes(), axis_arguments, st.booleans())
 def test_reduce(shape: tuple[str, ...], axis: object, keepdims: bool) -> None:
     answer = sr.reduce(seen(shape), axis, keepdims)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.sum(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
+    check(answer, [shape], lambda real: xp.sum(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
 
 
 @RUNS
 @given(shapes(), axis_arguments, st.booleans())
 def test_reduce_that_needs_elements(shape: tuple[str, ...], axis: object, keepdims: bool) -> None:
     answer = sr.reduce(seen(shape), axis, keepdims, needs_elements=True)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.max(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
+    check(answer, [shape], lambda real: xp.max(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
 
 
 @RUNS
 @given(shapes(), axis_arguments, st.booleans())
 def test_reduce_that_refuses_an_axis_for_a_scalar(shape: tuple[str, ...], axis: object, keepdims: bool) -> None:
     answer = sr.reduce(seen(shape), axis, keepdims, scalar_axis=False)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.mean(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
+    check(answer, [shape], lambda real: xp.mean(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
 
 
 _QUANTILES = {"quantile": 0.5, "percentile": 50, "nanquantile": 0.5, "nanpercentile": 50}
@@ -78,10 +78,10 @@ def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object
     an array that cannot hold a NaN.
     """
     answer = sr.reduce_shape(name, seen(shape), axis, keepdims)  # type: ignore[arg-type]
-    function = getattr(np, name)
+    function = getattr(xp, name)
     if name in _QUANTILES:
         # One quantile: the rule is for `q` a number.
-        whole, q = getattr(np, name), _QUANTILES[name]
+        whole, q = getattr(xp, name), _QUANTILES[name]
 
         def function(a: object, **keywords: object) -> object:  # noqa: F811
             return whole(a, q, **keywords)
@@ -116,13 +116,13 @@ def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object
             for dtype in (np.float64, np.int8):
                 check(
                     answer.likely, [shape],
-                    lambda real, dtype=dtype: function(np.zeros(real[0], dtype), axis=axis, keepdims=keepdims),  # type: ignore[misc]
+                    lambda real, dtype=dtype: function(xp.zeros(real[0], dtype), axis=axis, keepdims=keepdims),  # type: ignore[misc]
                 )
         return
     for dtype in (np.float64, np.int8):
         check(
             answer, [shape],
-            lambda real, dtype=dtype: function(np.zeros(real[0], dtype), axis=axis, keepdims=keepdims),  # type: ignore[misc]
+            lambda real, dtype=dtype: function(xp.zeros(real[0], dtype), axis=axis, keepdims=keepdims),  # type: ignore[misc]
         )
 
 
@@ -180,21 +180,21 @@ def _check_partial(answer: sr.Outcome[sr.Shape], inputs: list[tuple[str, ...]], 
 @given(st.lists(shapes(max_rank=3), min_size=2, max_size=3))
 def test_broadcast_says_which_axes_are_in_doubt(operands: list[tuple[str, ...]]) -> None:
     answer = sr.broadcast(*[seen(s) for s in operands])
-    _check_partial(answer, operands, lambda real: np.broadcast_shapes(*real))
+    _check_partial(answer, operands, lambda real: xp.broadcast_shapes(*real))
 
 
 @RUNS
 @given(shapes(min_rank=1, max_rank=4), shapes(min_rank=1, max_rank=4))
 def test_matmul_says_which_axes_are_in_doubt(a: tuple[str, ...], b: tuple[str, ...]) -> None:
     answer = sr.matmul(seen(a), seen(b))
-    _check_partial(answer, [a, b], lambda real: np.matmul(empty(real[0]), empty(real[1])))
+    _check_partial(answer, [a, b], lambda real: xp.matmul(empty(real[0]), empty(real[1])))
 
 
 @RUNS
 @given(st.integers(1, 3).flatmap(lambda rank: st.lists(shapes(rank, rank), min_size=2, max_size=3)), axes)
 def test_concatenate_says_which_axes_are_in_doubt(operands: list[tuple[str, ...]], axis: int) -> None:
     answer = sr.concatenate([seen(s) for s in operands], axis)
-    _check_partial(answer, operands, lambda real: np.concatenate([empty(s) for s in real], axis=axis))
+    _check_partial(answer, operands, lambda real: xp.concatenate([empty(s) for s in real], axis=axis))
 
 
 def test_doubts_of_a_broadcast() -> None:
@@ -291,28 +291,28 @@ def test_refusal_names_the_axis_at_fault() -> None:
 @given(shapes(), st.one_of(st.none(), axes), st.booleans())
 def test_arg_reduce(shape: tuple[str, ...], axis: int | None, keepdims: bool) -> None:
     answer = sr.arg_reduce(seen(shape), axis, keepdims)
-    check(answer, [shape], lambda real: np.argmax(empty(real[0]), axis=axis, keepdims=keepdims))
+    check(answer, [shape], lambda real: xp.argmax(empty(real[0]), axis=axis, keepdims=keepdims))
 
 
 @RUNS
 @given(shapes(), st.one_of(st.none(), axes))
 def test_cumulative(shape: tuple[str, ...], axis: int | None) -> None:
     answer = sr.cumulative(seen(shape), axis)
-    check(answer, [shape], lambda real: np.cumsum(empty(real[0]), axis=axis))
+    check(answer, [shape], lambda real: xp.cumsum(empty(real[0]), axis=axis))
 
 
 @RUNS
 @given(shapes(), st.one_of(st.none(), st.lists(axes, max_size=5).map(tuple), st.permutations(range(4)).map(tuple)))
 def test_transpose(shape: tuple[str, ...], order: tuple[int, ...] | None) -> None:
     answer = sr.transpose(seen(shape), order)
-    check(answer, [shape], lambda real: np.transpose(empty(real[0]), order))
+    check(answer, [shape], lambda real: xp.transpose(empty(real[0]), order))
 
 
 @RUNS
 @given(shapes(), axes, axes)
 def test_swapaxes(shape: tuple[str, ...], first: int, second: int) -> None:
     answer = sr.swapaxes(seen(shape), first, second)
-    check(answer, [shape], lambda real: np.swapaxes(empty(real[0]), first, second))
+    check(answer, [shape], lambda real: xp.swapaxes(empty(real[0]), first, second))
 
 
 axis_lists = st.one_of(axes, st.lists(axes, max_size=3).map(tuple))
@@ -322,21 +322,21 @@ axis_lists = st.one_of(axes, st.lists(axes, max_size=3).map(tuple))
 @given(shapes(), axis_lists, axis_lists)
 def test_moveaxis(shape: tuple[str, ...], source: object, destination: object) -> None:
     answer = sr.moveaxis(seen(shape), source, destination)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.moveaxis(empty(real[0]), source, destination))  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: xp.moveaxis(empty(real[0]), source, destination))  # type: ignore[arg-type]
 
 
 @RUNS
 @given(shapes(), axis_arguments)
 def test_squeeze(shape: tuple[str, ...], axis: object) -> None:
     answer = sr.squeeze(seen(shape), axis)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.squeeze(empty(real[0]), axis=axis))  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: xp.squeeze(empty(real[0]), axis=axis))  # type: ignore[arg-type]
 
 
 @RUNS
 @given(shapes(max_rank=3), axis_lists)
 def test_expand_dims(shape: tuple[str, ...], axis: object) -> None:
     answer = sr.expand_dims(seen(shape), axis)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.expand_dims(empty(real[0]), axis))  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: xp.expand_dims(empty(real[0]), axis))  # type: ignore[arg-type]
 
 
 @st.composite
@@ -357,7 +357,7 @@ def test_reshape(shape: tuple[str, ...], target: tuple[str | int, ...]) -> None:
 
     def numpy_call(real: list[tuple[int, ...]]) -> object:
         rest = iter(real[1])
-        return np.reshape(empty(real[0]), tuple(-1 if d == -1 else next(rest) for d in target))
+        return xp.reshape(empty(real[0]), tuple(-1 if d == -1 else next(rest) for d in target))
 
     check(answer, [shape, tuple(named)], numpy_call)
 
@@ -366,14 +366,14 @@ def test_reshape(shape: tuple[str, ...], target: tuple[str | int, ...]) -> None:
 @given(st.lists(shapes(max_rank=3), min_size=0, max_size=3), st.one_of(st.none(), st.integers(-4, 4)))
 def test_concatenate(operands: list[tuple[str, ...]], axis: int | None) -> None:
     answer = sr.concatenate([seen(s) for s in operands], axis)
-    check(answer, operands, lambda real: np.concatenate([empty(s) for s in real], axis=axis))
+    check(answer, operands, lambda real: xp.concatenate([empty(s) for s in real], axis=axis))
 
 
 @RUNS
 @given(st.lists(shapes(max_rank=3), min_size=0, max_size=3), st.integers(-4, 4))
 def test_stack(operands: list[tuple[str, ...]], axis: int) -> None:
     answer = sr.stack([seen(s) for s in operands], axis)
-    check(answer, operands, lambda real: np.stack([empty(s) for s in real], axis=axis))
+    check(answer, operands, lambda real: xp.stack([empty(s) for s in real], axis=axis))
 
 
 bounds = st.one_of(st.none(), st.integers(-6, 6))
@@ -391,37 +391,37 @@ keys = st.one_of(items, st.lists(items, max_size=5).map(tuple))
 @given(shapes(), keys)
 def test_index(shape: tuple[str, ...], key: object) -> None:
     answer = sr.index(seen(shape), key)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: empty(real[0])[key], likely=False)  # type: ignore[index]
+    check(answer, [shape], lambda real: xp.index(empty(real[0]), key), likely=False)  # type: ignore[index]
 
 
 @RUNS
 @given(concrete_shapes(), keys)
 def test_index_of_known_sizes(shape: tuple[int, ...], key: object) -> None:
-    check(sr.index(shape, key), [shape], lambda real: empty(real[0])[key])  # type: ignore[arg-type, index]
+    check(sr.index(shape, key), [shape], lambda real: xp.index(empty(real[0]), key))  # type: ignore[arg-type, index]
 
 
 @RUNS
 @given(shapes(max_rank=4), shapes(max_rank=4))
 def test_dot(a: tuple[str, ...], b: tuple[str, ...]) -> None:
-    check(sr.dot(seen(a), seen(b)), [a, b], lambda real: np.dot(empty(real[0]), empty(real[1])))
+    check(sr.dot(seen(a), seen(b)), [a, b], lambda real: xp.dot(empty(real[0]), empty(real[1])))
 
 
 @RUNS
 @given(concrete_shapes(max_rank=4), concrete_shapes(max_rank=4))
 def test_dot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...]) -> None:
-    check(sr.dot(a, b), [a, b], lambda real: np.dot(empty(real[0]), empty(real[1])))
+    check(sr.dot(a, b), [a, b], lambda real: xp.dot(empty(real[0]), empty(real[1])))
 
 
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=3))
 def test_inner(a: tuple[str, ...], b: tuple[str, ...]) -> None:
-    check(sr.inner(seen(a), seen(b)), [a, b], lambda real: np.inner(empty(real[0]), empty(real[1])))
+    check(sr.inner(seen(a), seen(b)), [a, b], lambda real: xp.inner(empty(real[0]), empty(real[1])))
 
 
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=3))
 def test_outer(a: tuple[str, ...], b: tuple[str, ...]) -> None:
-    check(sr.outer(seen(a), seen(b)), [a, b], lambda real: np.outer(empty(real[0]), empty(real[1])))
+    check(sr.outer(seen(a), seen(b)), [a, b], lambda real: xp.outer(empty(real[0]), empty(real[1])))
 
 
 tensordot_axes = st.one_of(
@@ -443,7 +443,7 @@ def _check_tensordot(
                 with pytest.raises((ValueError, IndexError)):
                     np.tensordot(empty(real_a), empty(real_b), axes)  # type: ignore[arg-type]
         return
-    check(answer, [a, b], lambda real: np.tensordot(empty(real[0]), empty(real[1]), axes))  # type: ignore[arg-type]
+    check(answer, [a, b], lambda real: xp.tensordot(empty(real[0]), empty(real[1]), axes))  # type: ignore[arg-type]
 
 
 @RUNS
@@ -462,13 +462,13 @@ def test_tensordot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axes: 
 @given(shapes(max_rank=3), shapes(max_rank=3), st.integers(-4, 3))
 def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int) -> None:
     answer = sr.vecdot(seen(a), seen(b), axis)
-    check(answer, [a, b], lambda real: np.vecdot(empty(real[0]), empty(real[1]), axis=axis))
+    check(answer, [a, b], lambda real: xp.vecdot(empty(real[0]), empty(real[1]), axis=axis))
 
 
 @RUNS
 @given(concrete_shapes(max_rank=3), concrete_shapes(max_rank=3), st.integers(-4, 3))
 def test_vecdot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axis: int) -> None:
-    check(sr.vecdot(a, b, axis), [a, b], lambda real: np.vecdot(empty(real[0]), empty(real[1]), axis=axis))
+    check(sr.vecdot(a, b, axis), [a, b], lambda real: xp.vecdot(empty(real[0]), empty(real[1]), axis=axis))
 
 
 def test_dot_differs_from_matmul() -> None:
@@ -486,21 +486,21 @@ operand_lists = st.lists(shapes(max_rank=3), min_size=0, max_size=3)
 @given(operand_lists, st.sampled_from(["hstack", "vstack", "dstack", "column_stack"]))
 def test_the_stacks(operands: list[tuple[str, ...]], name: str) -> None:
     answer = getattr(sr, name)([seen(s) for s in operands])
-    check(answer, operands, lambda real: getattr(np, name)([empty(s) for s in real]))
+    check(answer, operands, lambda real: getattr(xp, name)([empty(s) for s in real]))
 
 
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=4))
 def test_broadcast_to(shape: tuple[str, ...], target: tuple[str, ...]) -> None:
     answer = sr.broadcast_to(seen(shape), seen(target))
-    check(answer, [shape, target], lambda real: np.broadcast_to(empty(real[0]), real[1]))
+    check(answer, [shape, target], lambda real: xp.broadcast_to(empty(real[0]), real[1]))
 
 
 @RUNS
 @given(concrete_shapes(max_rank=3), st.one_of(st.lists(st.integers(-1, 4), max_size=4).map(tuple), st.integers(-1, 4)))
 def test_broadcast_to_of_known_sizes(shape: tuple[int, ...], target: object) -> None:
     answer = sr.broadcast_to(shape, target)  # type: ignore[arg-type]
-    real = call(lambda: np.broadcast_to(empty(shape), target))  # type: ignore[call-overload]
+    real = call(lambda: xp.broadcast_to(empty(shape), target))  # type: ignore[call-overload]
     if isinstance(answer, sr.Known):
         assert real == answer.value, (answer, real)
     else:
@@ -511,7 +511,7 @@ def test_broadcast_to_of_known_sizes(shape: tuple[int, ...], target: object) -> 
 @given(operand_lists)
 def test_broadcast_arrays(operands: list[tuple[str, ...]]) -> None:
     answer = sr.broadcast_arrays(*[seen(s) for s in operands])
-    check(answer, operands, lambda real: np.broadcast_arrays(*[empty(s) for s in real])[0] if real else np.empty(()))
+    check(answer, operands, lambda real: xp.broadcast_arrays(*[empty(s) for s in real])[0] if real else empty(()))
 
 
 @RUNS
@@ -520,7 +520,7 @@ def test_where(condition: tuple[str, ...], x: tuple[str, ...], y: tuple[str, ...
     answer = sr.where(seen(condition), seen(x), seen(y))
     check(
         answer, [condition, x, y],
-        lambda real: np.where(empty(real[0]).astype(bool), empty(real[1]), empty(real[2])),
+        lambda real: xp.where(empty(real[0], "bool"), empty(real[1]), empty(real[2])),
     )
 
 
@@ -535,7 +535,7 @@ def test_clip(a: tuple[str, ...], low: tuple[str, ...] | None, high: tuple[str, 
         first = empty(next(values))
         lo = None if low is None else empty(next(values))
         hi = None if high is None else empty(next(values))
-        return np.clip(first, lo, hi)
+        return xp.clip(first, lo, hi)
 
     check(answer, given_, real_call)
 
@@ -548,7 +548,7 @@ def test_like(shape: tuple[str, ...], new_shape: object) -> None:
 
     def real_call(real: list[tuple[int, ...]]) -> object:
         wanted = real[1] if isinstance(new_shape, tuple) else new_shape
-        return np.zeros_like(empty(real[0]), shape=wanted)  # type: ignore[call-overload]
+        return xp.zeros_like(empty(real[0]), shape=wanted)  # type: ignore[call-overload]
 
     check(answer, inputs, real_call)
 
@@ -568,14 +568,14 @@ pad_widths = st.one_of(
 @given(shapes(max_rank=3), pad_widths, st.sampled_from(["constant", "edge", "reflect", "wrap", "empty", "maximum"]))
 def test_pad(shape: tuple[str, ...], pad_width: object, mode: str) -> None:
     answer = sr.pad(seen(shape), pad_width, mode)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
+    check(answer, [shape], lambda real: xp.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
 
 
 @RUNS
 @given(concrete_shapes(max_rank=3), pad_widths, st.sampled_from(["constant", "edge", "reflect", "wrap", "empty"]))
 def test_pad_of_known_sizes(shape: tuple[int, ...], pad_width: object, mode: str) -> None:
     answer = sr.pad(shape, pad_width, mode)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
+    check(answer, [shape], lambda real: xp.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
 
 
 optional_shapes = st.one_of(st.none(), shapes(max_rank=3))
@@ -599,7 +599,7 @@ def test_diff(
             keywords["prepend"] = empty(next(values))
         if append is not None:
             keywords["append"] = empty(next(values))
-        return np.diff(first, n=n, axis=axis, **keywords)
+        return xp.diff(first, n=n, axis=axis, **keywords)
 
     # The likely length is `size - n`, as a slice's is `size - 1`: it
     # assumes the axis is long enough, whatever `n` is.
@@ -613,13 +613,13 @@ reps = st.one_of(st.integers(-1, 3), st.lists(st.integers(-1, 3), max_size=4).ma
 @given(shapes(max_rank=3), reps)
 def test_tile(shape: tuple[str, ...], repetitions: object) -> None:
     answer = sr.tile(seen(shape), repetitions)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: xp.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
 
 
 @RUNS
 @given(concrete_shapes(max_rank=3), reps)
 def test_tile_of_known_sizes(shape: tuple[int, ...], repetitions: object) -> None:
-    check(sr.tile(shape, repetitions), [shape], lambda real: np.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
+    check(sr.tile(shape, repetitions), [shape], lambda real: xp.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
 
 
 counts = st.one_of(st.integers(-1, 3), st.lists(st.integers(-1, 3), max_size=4))
@@ -629,18 +629,18 @@ counts = st.one_of(st.integers(-1, 3), st.lists(st.integers(-1, 3), max_size=4))
 @given(shapes(max_rank=3), counts, st.one_of(st.none(), st.integers(-3, 2)))
 def test_repeat(shape: tuple[str, ...], repeats: object, axis: int | None) -> None:
     answer = sr.repeat(seen(shape), repeats, axis)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
+    check(answer, [shape], lambda real: xp.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
 
 
 @RUNS
 @given(concrete_shapes(max_rank=3), counts, st.one_of(st.none(), st.integers(-3, 2)))
 def test_repeat_of_known_sizes(shape: tuple[int, ...], repeats: object, axis: int | None) -> None:
     answer = sr.repeat(shape, repeats, axis)  # type: ignore[arg-type]
-    check(answer, [shape], lambda real: np.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
+    check(answer, [shape], lambda real: xp.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
 
 
 @RUNS
 @given(shapes(max_rank=2), shapes(max_rank=3))
 def test_searchsorted(a: tuple[str, ...], v: tuple[str, ...]) -> None:
     answer = sr.searchsorted(seen(a), seen(v))
-    check(answer, [a, v], lambda real: np.searchsorted(empty(real[0]), empty(real[1])))
+    check(answer, [a, v], lambda real: xp.searchsorted(empty(real[0]), empty(real[1])))

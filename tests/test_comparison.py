@@ -1,0 +1,63 @@
+"""The page of what torch and JAX do differently is the one `tools/comparison.json` renders.
+
+The comparison itself needs torch and JAX and runs in its own CI job
+(`tools/compare_libraries.py --check`). This file needs neither: it checks
+that the page and the data agree, and that the data is of the grid as it
+is written now.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load() -> Any:
+    spec = importlib.util.spec_from_file_location("compare_libraries", ROOT / "tools" / "compare_libraries.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["compare_libraries"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+compare = load()
+DATA = json.loads(compare.JSON.read_text())
+
+
+def test_the_page_is_rendered_from_the_comparison() -> None:
+    page = compare.generated_part(compare.PAGE.read_text())
+    assert page == compare.render(DATA), (
+        "docs/internals/other-libraries.md differs from tools/comparison.json: "
+        "run python tools/compare_libraries.py --render"
+    )
+
+
+def test_every_library_is_measured() -> None:
+    assert sorted(DATA["libraries"]) == sorted(compare.libraries.NAMES)
+
+
+def test_the_comparison_is_of_this_grid() -> None:
+    # A rule added to the grid, or an argument, without measuring again.
+    grid = {rule.name: sum(1 for _ in rule.cases()) for rule in compare.RULES}
+    assert DATA["libraries"]["numpy"]["grid"] == grid
+    for name, entry in DATA["libraries"].items():
+        assert len(entry["rows"]) == len(compare.ROWS), name
+        if name != "numpy":
+            assert set(entry["shapes"]) == set(grid), name
+
+
+def test_the_page_has_no_examples_to_run() -> None:
+    # The default suite runs every page as doctests, without torch or JAX.
+    assert ">>>" not in compare.PAGE.read_text()
+
+
+def test_every_public_name_is_classed() -> None:
+    import shaperules as sr
+
+    classed = compare.public_names()
+    assert sorted(name for names in classed.values() for name in names) == sorted(sr.__all__)

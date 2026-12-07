@@ -8,12 +8,19 @@ whatever NumPy the tests run with and fails on any difference, so a table
 that has drifted from NumPy cannot be released.
 
 Run it with `uv run python tools/generate_tables.py`.
+
+The askers below (`operand`, `cell`, `method_cell`, `product_cells`,
+`int_profile`, `tables`) take a library, an adapter of `tools/libraries.py`,
+that defaults to NumPy asked as this file always has. `tools/compare_libraries.py`
+asks torch, JAX and array-api-strict the same questions through them, over
+each library's own element types. `render()` stays NumPy's.
 """
 from __future__ import annotations
 
 import itertools
 import warnings
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -32,6 +39,23 @@ WEAK = {"py:int": 1, "py:float": 1.0, "py:complex": 1j}
 INPUTS = DTYPES + tuple(WEAK)
 REFUSED = "!"  # NumPy raises TypeError: no loop for these element types.
 OTHER = "#"  # Anything else: an element type this library does not cover, or another error.
+
+# Asked of another library, a cell names every exception by its class, and
+# an element type NumPy does not have by a code of its own. NumPy's fourteen
+# keep NumPy's characters. Codes are only ever added, never changed.
+MORE_CODES = {
+    "bfloat16": "E", "complex32": "c", "bcomplex32": "C",
+    "float8_e4m3fn": "1", "float8_e5m2": "2", "float8_e4m3fnuz": "3", "float8_e5m2fnuz": "4",
+    "float8_e4m3b11fnuz": "5", "float8_e3m4": "6", "float8_e4m3": "7", "float8_e5m3fnu": "8",
+    "float8_e8m0fnu": "9",
+}
+ALL_CODES = {**CODES, **MORE_CODES}
+ERRORS = {
+    "TypeError": REFUSED, "OverflowError": "O", "ValueError": "V", "IndexError": "X",
+    "RuntimeError": "R", "NotImplementedError": "N",
+}
+OTHER_ERROR = "x"  # Any other exception, asked of a library.
+NONE = "-"  # The library has no counterpart for the call, or for one of its arguments.
 
 # Python integers by value. NumPy raises for a Python int that does not fit
 # the type it is converted to, and a lone one sets its own type. Each ufunc
@@ -60,20 +84,55 @@ REDUCTIONS = (
 )
 
 
-def operand(name: str) -> object:
+def operand(name: str, library: Any = None, shape: tuple[int, ...] = (1,)) -> object:
     """The value that stands for an input: a one-element array, or a Python number."""
     if name in WEAK:
         return WEAK[name]
+    if library is not None:
+        return library.ones(shape, name)
     return np.ones(1, dtype=name)
 
 
-def cell(function: object, args: tuple[object, ...], nout: int, by_value: bool = False) -> str:
+def inputs(library: Any = None) -> tuple[str, ...]:
+    """The inputs of the tables: NumPy's, or a library's own element types and the Python numbers."""
+    return INPUTS if library is None else tuple(library.types) + tuple(WEAK)
+
+
+def error_code(error: BaseException, library: Any) -> str:
+    """The character for an exception a library raises: by its class."""
+    if type(error).__name__ == "NoCounterpart":
+        return NONE
+    for name, code in ERRORS.items():
+        if any(base.__name__ == name for base in type(error).__mro__):
+            return code
+    return OTHER_ERROR
+
+
+def result_code(out: object, library: Any) -> str:
+    """The character for one output of a library's call: its element type, or `#`."""
+    name = library.dtype_name(out)
+    return ALL_CODES.get(name, OTHER) if name is not None else OTHER
+
+
+def cell(function: object, args: tuple[object, ...], nout: int, by_value: bool = False, library: Any = None) -> str:
     """The result types of one call, one character per output.
 
     `by_value` is for a Python int probed by its value: it names the errors
     it raises (an OverflowError, a ValueError), and an object result is not
-    covered. Elsewhere those errors are not covered either.
+    covered. Elsewhere those errors are not covered either. Asked of a
+    library, every exception is named (`ERRORS`).
     """
+    if library is not None:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = function(*args)  # type: ignore[operator]
+        except Exception as error:  # noqa: BLE001 - the exception is the answer
+            return error_code(error, library) * nout
+        outputs = result if isinstance(result, tuple) else (result,)
+        if len(outputs) != nout:
+            return OTHER * nout
+        return "".join(result_code(out, library) for out in outputs)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -104,18 +163,24 @@ def ufunc_names() -> list[str]:
     return names
 
 
-def method_cell(ufunc: np.ufunc, dtype: str) -> str:
+def method_cell(ufunc: np.ufunc, dtype: str, library: Any = None) -> str:
     """The result type of `ufunc.reduce` over an array of one element type.
 
     `accumulate` and `reduceat` are asked too: where the three do not
     agree the cell is `#`, so that nothing is claimed for all of them.
     """
-    array = np.ones(2, dtype=dtype)
-    cells = {
-        cell(ufunc.reduce, (array,), 1),
-        cell(ufunc.accumulate, (array,), 1),
-        cell(ufunc.reduceat, (array, [0]), 1),
-    }
+    if library is not None:
+        array = library.ones((2,), dtype)
+        name = ufunc.__name__
+        asked = [(f"{name}.reduce", (array,)), (f"{name}.accumulate", (array,)), (f"{name}.reduceat", (array, [0]))]
+        cells = {cell(library.call(method), args, 1, library=library) for method, args in asked}
+    else:
+        array = np.ones(2, dtype=dtype)
+        cells = {
+            cell(ufunc.reduce, (array,), 1),
+            cell(ufunc.accumulate, (array,), 1),
+            cell(ufunc.reduceat, (array, [0]), 1),
+        }
     return cells.pop() if len(cells) == 1 else OTHER
 
 
@@ -132,13 +197,28 @@ def product_operand(name: str, shape: tuple[int, ...]) -> object:
     return WEAK[name] if name in WEAK else np.ones(shape, dtype=name)
 
 
-def product_cells(name: str) -> str:
-    """The result types of one product, for every pair of inputs."""
+def product_cells(name: str, library: Any = None, function: Any = None) -> str:
+    """The result types of one product, for every pair of inputs.
+
+    Asked of a library, `function` is the library's call for the product,
+    and every operand has one axis: torch's `dot`, `inner` and `outer` take
+    no other, and the element type does not depend on it.
+    """
+    shape = PRODUCTS[name]
+    if library is not None:
+        shape = (1,)
+        call = function
+        if name == "tensordot":
+            def call(a: object, b: object) -> object:
+                return function(a, b, 0)
+        return "".join(
+            cell(call, (operand(a, library, shape), operand(b, library, shape)), 1, library=library)
+            for a, b in itertools.product(inputs(library), repeat=2)
+        )
     function = getattr(np, name)
     if name == "tensordot":
         def function(a: object, b: object) -> object:
             return np.tensordot(a, b, 0)
-    shape = PRODUCTS[name]
     return "".join(
         cell(function, (product_operand(a, shape), product_operand(b, shape)), 1)
         for a, b in itertools.product(INPUTS, INPUTS)
@@ -156,46 +236,104 @@ Tables = tuple[
 ]
 
 
-def int_profile(ufunc: np.ufunc, names: tuple[str, ...], position: int) -> str:
+def int_profile(
+    ufunc: np.ufunc, names: tuple[str, ...], position: int, library: Any = None, function: Any = None
+) -> str:
     """The cells of a ufunc at each of `INT_PROBES` for the Python int at `position`.
 
     Another Python int among the operands is 2; every other operand is as
-    in the tables.
+    in the tables. Asked of a library, `function` is the library's call.
     """
+    call = ufunc if function is None else function
     out = []
     for value in INT_PROBES:
         args = tuple(
-            value if i == position else (2 if name == "py:int" else operand(name)) for i, name in enumerate(names)
+            value if i == position else (2 if name == "py:int" else operand(name, library))
+            for i, name in enumerate(names)
         )
-        out.append(cell(ufunc, args, ufunc.nout, by_value=True))
+        out.append(cell(call, args, ufunc.nout, by_value=True, library=library))
     return "".join(out)
 
 
-def int_tables(names: list[str]) -> tuple[tuple[str, ...], dict[str, str]]:
+def profile_char(index: int) -> str:
+    """The character naming a profile: past `PROFILE_CHARS`, which a library may need, from U+0100 on."""
+    return PROFILE_CHARS[index] if index < len(PROFILE_CHARS) else chr(0x100 + index)
+
+
+def int_tables(names: list[str], library: Any = None) -> tuple[tuple[str, ...], dict[str, str]]:
     """The distinct profiles, and for each ufunc one character per Python int operand.
 
     The characters follow the combinations of `INPUTS` in the order of the
-    tables, and within one the operands from the first.
+    tables, and within one the operands from the first. A name the library
+    has no call for is left out.
     """
     profiles: dict[str, int] = {}
     cells: dict[str, str] = {}
     for name in names:
         ufunc = getattr(np, name)
+        function = None
+        if library is not None:
+            if not library.calls(name):
+                continue
+            function = library.call(name)
         chars = []
-        for combination in itertools.product(INPUTS, repeat=ufunc.nin):
+        for combination in itertools.product(inputs(library), repeat=ufunc.nin):
             for position, input_name in enumerate(combination):
                 if input_name == "py:int":
-                    profile = int_profile(ufunc, combination, position)
+                    profile = int_profile(ufunc, combination, position, library, function)
                     index = profiles.setdefault(profile, len(profiles))
-                    chars.append(PROFILE_CHARS[index])
+                    chars.append(profile_char(index))
         cells[name] = "".join(chars)
     return tuple(profiles), cells
 
 
-def tables() -> Tables:
-    """Ask NumPy for every table."""
+def _rows(name: str, library: Any) -> list[tuple[str, Any]]:
+    """The rows of one NumPy name: the library's calls, the first under the name, the others beside it."""
+    calls = library.calls(name)
+    if not calls:
+        return [(name, library.call(name))]
+    return [(name if i == 0 else f"{name} ({call.label})", call.function) for i, call in enumerate(calls)]
+
+
+def tables(library: Any = None) -> Tables:
+    """Ask NumPy, or a library, for every table.
+
+    Asked of a library, the cells are over its own element types
+    (`inputs(library)`); a NumPy name with two calls in the library has a
+    row for each, and one with none a row of `-`.
+    """
     unary: dict[str, tuple[int, str]] = {}
     binary: dict[str, tuple[int, str]] = {}
+    if library is not None:
+        names = inputs(library)
+        ufuncs = ufunc_names()
+        for name in ufuncs:
+            ufunc = getattr(np, name)
+            for row, function in _rows(name, library):
+                if ufunc.nin == 1:
+                    cells = "".join(cell(function, (operand(a, library),), ufunc.nout, library=library) for a in names)
+                    unary[row] = (ufunc.nout, cells)
+                else:
+                    cells = "".join(
+                        cell(function, (operand(a, library), operand(b, library)), ufunc.nout, library=library)
+                        for a, b in itertools.product(names, repeat=2)
+                    )
+                    binary[row] = (ufunc.nout, cells)
+        reductions = {
+            row: "".join(cell(function, (library.ones((2,), a),), 1, library=library) for a in library.types)
+            for name in REDUCTIONS
+            for row, function in _rows(name, library)
+        }
+        methods = {
+            name: "".join(method_cell(getattr(np, name), a, library) for a in library.types)
+            for name, (nout, _) in binary.items()
+            if nout == 1 and name in ufuncs
+        }
+        products = {
+            row: product_cells(name, library, function) for name in PRODUCTS for row, function in _rows(name, library)
+        }
+        int_profiles, int_cells = int_tables(ufuncs, library)
+        return unary, binary, reductions, methods, products, int_profiles, int_cells
     for name in ufunc_names():
         function = getattr(np, name)
         if function.nin == 1:

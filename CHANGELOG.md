@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Tests
+
+- torch and JAX, measured against NumPy (step 1 of #31). `tools/libraries.py` says what each NumPy call is in torch, JAX in both modes and array-api-strict, and `tools/compare_libraries.py` asks each library the table generator's questions over its own element types, `bfloat16` and the `float8` types among them, and makes every call of a fixed grid of shapes on NumPy and on the library. The data is `tools/comparison.json`, the new page *Other libraries: measured* is generated from it, and a CI job measures again on pinned versions. `SHAPERULES_ORACLE` runs the shape property tests with a library beside NumPy, for exploring. No rule changes.
+
 ## 0.8.1 (2026-12-07)
 
 ### Changed

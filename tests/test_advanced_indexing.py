@@ -10,7 +10,7 @@ from hypothesis import strategies as st
 import shaperules as sr
 from shaperules import Known, Refused, Unknown
 
-from .oracle import EXCEPTIONS, assignments, at, call, concrete_shapes, empty, matches, seen, shapes
+from .oracle import assignments, at, call, concrete_shapes, empty, matches, refused_as, seen, shapes, xp
 from .test_shape_rules import RUNS, items
 
 # The number of elements every mask of a key selects, a name of its own.
@@ -82,13 +82,13 @@ def check_advanced(shape: tuple[Any, ...], spec: list[tuple[Any, ...]], length: 
         key = real_key(spec, sizes)
         if real_shape is None or key is None:
             continue
-        real = call(lambda real_shape=real_shape, key=key: empty(real_shape)[key])  # type: ignore[misc]
+        real = call(lambda real_shape=real_shape, key=key: xp.index(empty(real_shape), key))  # type: ignore[misc]
         where = f"at {sizes}, shape {real_shape}, key {key}: numpy gave {real!r}, rule said {answer}"
         if isinstance(answer, Known):
             assert not isinstance(real, BaseException), where
             assert matches(answer.value, sizes, real), where
         elif isinstance(answer, Refused):
-            assert isinstance(real, EXCEPTIONS[answer.refusal.raises]), where
+            assert refused_as(real, answer.refusal.raises), where
 
 
 @RUNS
@@ -114,7 +114,7 @@ def test_index_by_arrays_and_masks_of_known_sizes(
         assert isinstance(answer.likely, Refused), answer
         key = real_key(spec, {LENGTH: length})
         if np.lib.NumpyVersion(np.__version__) >= "2.3.0" and key is not None:
-            real = call(lambda: empty(shape)[key])
+            real = call(lambda: xp.index(empty(shape), key))
             assert isinstance(real, IndexError), (shape, key, real)
         return
     assert not isinstance(answer, Unknown), answer
