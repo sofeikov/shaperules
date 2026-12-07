@@ -21,6 +21,19 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `broadcast(("*B",), ("*B", "k"))` is `Unknown` with axis -1 in doubt.
   Every other rule answers `Unknown` for a run. See the new pages *Runs of
   axes* and *Runs of axes: design*.
+- `repairs(rule, operands, expect=None)`: the small edits of a call's
+  operands after which the rule answers `Known`, each with its result. The
+  edits are adding an axis of size 1, swapping two axes, moving an axis,
+  dropping an axis of size 1, and, for `matmul`, exchanging the two
+  operands. Each operand gets at most one, and a repair holds at most two.
+  Every repair is a proof, as a `Known` is, so a call that is in doubt is
+  repaired as well as one that is refused. `expect=` keeps the repairs with
+  that result. `broadcast(("n",), ("n", "k"))` with `expect=("n", "k")` is
+  repaired by `a[..., None]`, and the three silent returns of
+  sofeikov/numty#411 each get their repair from the declared return.
+  `repairs` answers for `broadcast`, `matmul`, `concatenate` and `stack`.
+  An edit is data (`Edit(kind, operand, axes)`), and a client writes it in
+  its own words. See the new page *Repairs*.
 - `Facts.rank_at_least(run, c)`: the run has at least `c` axes, which makes
   `broadcast(("*B",), (1,))` a proof. `Facts.rank_low(run)` reads it, and
   `Facts.holds(sizes, runs=...)` checks the length of each run given.

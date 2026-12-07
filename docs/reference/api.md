@@ -107,6 +107,14 @@ Described in [Layouts](../guide/layouts.md).
 
 ::: shaperules.layout
 
+## Repairs
+
+Module `shaperules.repairs`. At the top level: `repairs`, `Repair`, `Edit`.
+
+Described in [Repairs](../guide/repairs.md).
+
+::: shaperules.repairs
+
 ## Element types
 
 Module `shaperules.dtypes`. The module itself is exported, as `sr.dtypes`. At

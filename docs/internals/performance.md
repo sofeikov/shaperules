@@ -40,3 +40,21 @@ uv run python tools/benchmark.py
 
 The timings vary by a few tenths of a microsecond from run to run. The
 library is pure Python, and there is no compiled core.
+
+## Repairs
+
+[`repairs`](../guide/repairs.md) is a search, not a question: it asks the rule
+once for each way of editing the call, and a client asks for it only when a
+call fails. Its cost grows with the number of edits there are to try. Taken
+on the same machine, each time the best of 5 runs of 20 calls:
+
+| Search | Questions | Time |
+|---|---|---|
+| `sr.repairs(sr.broadcast, [("n",), ("n", "k")])` | 15 | 0.27 ms |
+| `sr.repairs(sr.matmul, [("n", "k"), ("n", "k")])` | 34 | 0.51 ms |
+| `sr.repairs(sr.broadcast, [("b", "n"), ("b", "n", "k")])` | 50 | 1.10 ms |
+| `sr.repairs` for `matmul` of two shapes of four axes | 359 | 12.9 ms |
+| `sr.repairs` for `broadcast` of three shapes of three axes | 271 | 9.1 ms |
+
+Integer sizes take the fast path of the rule: `sr.repairs(sr.matmul, [(2, 3),
+(2, 3)])` takes 0.24 ms.

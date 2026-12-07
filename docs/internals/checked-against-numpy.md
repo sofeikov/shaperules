@@ -103,6 +103,21 @@ The likely reading of an `Unknown` is checked with runs of length 3 and
 sizes from 10 up. These tests draw 150 examples each, and
 `SHAPERULES_RUN_EXAMPLES` draws more.
 
+### Repairs
+
+Each [repair](../guide/repairs.md) is a proof that an edited call works, and
+`tests/test_repairs.py` holds it to NumPy as a `Known` is held. Hypothesis
+draws a rule and its operands, with or without a run. Every repair returned
+is then made to real arrays with NumPy's own `expand_dims`, `swapaxes`,
+`moveaxis` and `squeeze`, and the operands exchanged where it says so. This
+is done at every assignment of the sizes 0 to 3 to the names, and of the 85
+small tuples to a run. The edited arrays must have the shapes the repair
+states, and the NumPy call must succeed with its result. A second test
+starts from a call one edit away from a proven one, with that edit made by
+the rules `expand_dims`, `swapaxes`, `moveaxis` and `squeeze`. With the
+proven result as `expect`, the edit must be among the repairs, unless the
+call is proven as written.
+
 ### The likely reading
 
 `Unknown.likely` is not a proof, so it cannot be checked for every assignment.

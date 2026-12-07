@@ -37,6 +37,14 @@ Known(value=(3,))
 
 The last call is valid when `n` is 3 or 1 and raises in NumPy otherwise, so nothing is proven. A caller that must agree with NumPy exactly acts on `Known` and `Refused` and asks NumPy for the rest. A caller such as a type checker can carry on with `likely`.
 
+When a call is refused or in doubt, `repairs` finds the small edits of its operands after which it is proven, such as an axis that was not added:
+
+```python
+>>> [str(r) for r in sr.repairs(sr.broadcast, [("n",), ("n", "k")], expect=("n", "k"))]
+['operand 0: add an axis of size 1 at -1']
+
+```
+
 Element types (dtypes) work the same way:
 
 ```python
@@ -116,6 +124,7 @@ The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy
 - [Get started](https://sofeikov.github.io/shaperules/get-started/)
 - [Sizes](https://sofeikov.github.io/shaperules/guide/sizes/): integers, names, formulas and the unknown size
 - [The three answers](https://sofeikov.github.io/shaperules/guide/answers/)
+- [Repairs](https://sofeikov.github.io/shaperules/guide/repairs/): the edits after which a refused or doubtful call is proven
 - [Writing a client](https://sofeikov.github.io/shaperules/guide/clients/): a run-time client and a static one
 - [API reference](https://sofeikov.github.io/shaperules/reference/api/) and [the list of refusals](https://sofeikov.github.io/shaperules/reference/refusals/)
 - [Design](https://sofeikov.github.io/shaperules/internals/design/)

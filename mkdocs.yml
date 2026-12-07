@@ -105,6 +105,7 @@ nav:
       - Element types: guide/dtypes.md
       - Layouts: guide/layouts.md
       - Runs of axes: guide/runs.md
+      - Repairs: guide/repairs.md
       - Writing a client: guide/clients.md
   - Reference:
       - API: reference/api.md

@@ -173,6 +173,7 @@ tag exists.
 | `src/shaperules/reshaping.py` | `reshape`, `concatenate`, `stack` and the stacks built on `concatenate`. |
 | `src/shaperules/functions.py` | `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`. |
 | `src/shaperules/indexing.py` | `index`, `slice_length`. |
+| `src/shaperules/repairs.py` | `repairs`: the small edits after which a call is proven. |
 | `src/shaperules/dtypes.py` | Promotion, casting, and the lookups into the tables. |
 | `src/shaperules/_tables.py` | The generated tables. |
 | `tools/generate_tables.py` | The generator of the tables. |
@@ -181,6 +182,7 @@ tag exists.
 | `tests/test_fast_path.py` | The fast path against the general one. |
 | `tests/oracle.py` | The comparison of a rule's answer with NumPy for every assignment. |
 | `tests/test_shape_rules.py` | One property test per shape rule. |
+| `tests/test_repairs.py` | Every repair made to real arrays and held against NumPy. |
 | `tests/test_dims.py` | Property tests of the size algebra. |
 | `tests/test_dtypes.py` | The exhaustive comparisons of element types. |
 | `tests/test_tables.py` | The shipped tables against the NumPy under test. |
