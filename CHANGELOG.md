@@ -3,6 +3,22 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Tests
+
+- Deciding sets, as a trial. For `broadcast`, `index` with integers and
+  slices, and `reduce`, the tests compute from each question a finite set of
+  assignments such that a `Known` or `Refused` answer that agrees with NumPy
+  on all of them agrees with NumPy at every assignment. The set comes from
+  the degrees and divisors of the sizes and of the answer, and from what the
+  NumPy call compares, which is written as one line per call and tested on
+  its own at sizes up to 1000. A run of 20,000 questions per rule found no
+  answer that disagrees. The cases of an `Unknown` are held at an assignment
+  in every piece. The new page *From tested to proven* has the proof and
+  what it leaves out, and `tools/unreached_pieces.py` reports the pieces the
+  sizes 0 to 3 never enter. The package itself is unchanged.
+
 ## 0.7.0 (2026-12-07)
 
 ### Added

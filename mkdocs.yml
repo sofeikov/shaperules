@@ -112,6 +112,7 @@ nav:
       - Refusals: reference/refusals.md
   - Under the hood:
       - Checked against NumPy: internals/checked-against-numpy.md
+      - From tested to proven: internals/deciding.md
       - Design: internals/design.md
       - "Layouts: design": internals/layouts.md
       - "Runs of axes: design": internals/runs.md
