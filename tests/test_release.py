@@ -69,3 +69,17 @@ def test_prereleases() -> None:
     is_prerelease = verify.is_prerelease  # type: ignore[attr-defined]
     assert not is_prerelease("0.1.0") and not is_prerelease("1.2")
     assert is_prerelease("0.2.0rc1") and is_prerelease("0.2.0a1") and is_prerelease("0.2.0.dev1")
+
+
+def test_the_changelog_is_not_wrapped() -> None:
+    # A GitHub release shows each newline of its notes as a line break.
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    found = verify.wrapped_lines(changelog)  # type: ignore[attr-defined]
+    assert not found, f"CHANGELOG.md lines {found} continue the line before; put each paragraph and bullet on one line"
+
+
+def test_a_wrapped_line_is_found() -> None:
+    wrapped_lines = verify.wrapped_lines  # type: ignore[attr-defined]
+    assert wrapped_lines("## 1.0\n\n### Added\n\n- one\n- two\n\nA paragraph.\n") == []
+    assert wrapped_lines("## 1.0\n\n- one, wrapped\n  over two lines\n- two\n") == [4]
+    assert wrapped_lines("A paragraph\nwrapped.\n") == [2]

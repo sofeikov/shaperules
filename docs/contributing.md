@@ -154,6 +154,9 @@ approval, and both are the maintainer's.
 1. A pull request sets the version in `pyproject.toml`, the one place that
    holds it, and gives the version its section in `CHANGELOG.md` with the
    date. `shaperules.__version__` reads the installed package's metadata.
+   Each paragraph and bullet of `CHANGELOG.md` is one line, not wrapped: the
+   section becomes the GitHub release's text, which shows every newline as a
+   line break. `tests/test_release.py` fails on a wrapped line.
 2. After the pull request is merged, the maintainer tags that commit
    `v<version>` and pushes the tag.
 3. The tag starts [release.yml](https://github.com/sofeikov/shaperules/blob/main/.github/workflows/release.yml).

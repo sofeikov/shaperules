@@ -1,405 +1,143 @@
 # Changelog
 
-All notable changes to shaperules are recorded in this file. The format
-follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 0.8.0 (2026-12-07)
 
 ### Added
 
-- Found rules: a shape rule found by calling the function.
-  `functions.find_rule(function, ranks, settings=, dtypes=)` calls a
-  function on arrays of zeros of every mix of small sizes, takes two sizes
-  that are equal wherever it returns as required equal, describes where it
-  raises by which sizes are 0, 1, or 2 and more, and fits each axis of each
-  result with a polynomial of degree 2 at most, with fractions for
-  coefficients and floored divisions of one size by 2 and 3. The rule is
-  then held to the function at 48 mixes of sizes up to 20 that the fit
-  never saw, and `RuleNotFound` is raised where anything fails. It finds
-  `(n*k, m*j)` for `np.kron`, `m//2 + 1` for the last axis of
-  `np.fft.rfft` and `(n*n + n)//2` for `np.triu_indices`, and no rule for
-  `np.convolve` with `mode="same"`, which needs the larger of two sizes.
-  Run on `matmul`, `concatenate`, `pad`, `tile`, `outer` and `repeat`, it
-  finds the formulas of their hand-written rules. This needs NumPy.
-- `FoundRule`, the rule as data (strings, integers and the settings), and
-  `functions.register(name, rule)` under a dotted name, beside
-  `register_ufunc`. `function_shape(name, *operands, settings=)` answers
-  from it without NumPy: always `Unknown`, since a fit is evidence and not a
-  proof, with the formula as the likely reading, or a `Refused` of the new
-  kind `found` where the sizes are among those the function raised for.
-- Rules found for `numpy.kron`, `numpy.take` (`axis=0`), `numpy.meshgrid`,
-  `numpy.append` (`axis=0`) and `numpy.convolve` ship in a generated file,
-  `_found.py`, written by `tools/find_rules.py`; a test finds each again on
-  the NumPy under test. See the new page *Found rules*.
-- `layout.in_place(target, operand, facts=None)`: whether a loop in C order
-  over the target, reading the operand's element and then writing the
-  target's at each step, reads an element an earlier step wrote. Without
-  one it gives NumPy's result for `target[...] = f(operand)`.
-  `u[:-1] = u[1:] + 1` is `Known(True)` and `u[1:] = u[:-1] + 1` is
-  `Known(False)`. The operand is broadcast to the target's shape as an
-  assignment does, and an operand that never broadcasts is `Refused`.
-  `Known(True)` is proven when the loop has at most one step, the two
-  share no element, each step reads its own element, the reader keeps
-  ahead of a target whose addresses rise in C order (or behind one whose
-  addresses fall), or, with equal strides, each axis that decides the
-  order puts the reader first. `Known(False)` names a step that reads what
-  an earlier step wrote. Otherwise `Unknown`, with `False` as the likely
-  reading, the safe one for a client deciding whether to fuse. The guide
-  page *Layouts* has the examples; *Layouts: design* has the proofs and
-  what they miss.
+- Found rules: a shape rule found by calling the function. `functions.find_rule(function, ranks, settings=, dtypes=)` calls a function on arrays of zeros of every mix of small sizes, takes two sizes that are equal wherever it returns as required equal, describes where it raises by which sizes are 0, 1, or 2 and more, and fits each axis of each result with a polynomial of degree 2 at most, with fractions for coefficients and floored divisions of one size by 2 and 3. The rule is then held to the function at 48 mixes of sizes up to 20 that the fit never saw, and `RuleNotFound` is raised where anything fails. It finds `(n*k, m*j)` for `np.kron`, `m//2 + 1` for the last axis of `np.fft.rfft` and `(n*n + n)//2` for `np.triu_indices`, and no rule for `np.convolve` with `mode="same"`, which needs the larger of two sizes. Run on `matmul`, `concatenate`, `pad`, `tile`, `outer` and `repeat`, it finds the formulas of their hand-written rules. This needs NumPy.
+- `FoundRule`, the rule as data (strings, integers and the settings), and `functions.register(name, rule)` under a dotted name, beside `register_ufunc`. `function_shape(name, *operands, settings=)` answers from it without NumPy: always `Unknown`, since a fit is evidence and not a proof, with the formula as the likely reading, or a `Refused` of the new kind `found` where the sizes are among those the function raised for.
+- Rules found for `numpy.kron`, `numpy.take` (`axis=0`), `numpy.meshgrid`, `numpy.append` (`axis=0`) and `numpy.convolve` ship in a generated file, `_found.py`, written by `tools/find_rules.py`; a test finds each again on the NumPy under test. See the new page *Found rules*.
+- `layout.in_place(target, operand, facts=None)`: whether a loop in C order over the target, reading the operand's element and then writing the target's at each step, reads an element an earlier step wrote. Without one it gives NumPy's result for `target[...] = f(operand)`. `u[:-1] = u[1:] + 1` is `Known(True)` and `u[1:] = u[:-1] + 1` is `Known(False)`. The operand is broadcast to the target's shape as an assignment does, and an operand that never broadcasts is `Refused`. `Known(True)` is proven when the loop has at most one step, the two share no element, each step reads its own element, the reader keeps ahead of a target whose addresses rise in C order (or behind one whose addresses fall), or, with equal strides, each axis that decides the order puts the reader first. `Known(False)` names a step that reads what an earlier step wrote. Otherwise `Unknown`, with `False` as the likely reading, the safe one for a client deciding whether to fuse. The guide page *Layouts* has the examples; *Layouts: design* has the proofs and what they miss.
 
 ### Changed
 
-- `layout.overlap` finds a shared element in more pairs. The index of an
-  element in a layout is split with the leading terms when no term holds a
-  stride (`m + 2` holds `m + 1` once), keeps what is left of the sign the
-  later strides can make up, and gives axes of length 1 index 0. Every
-  index is still checked against the bounds. On the tests' random pairs no
-  `Known` answer changes, and about one `Unknown` in thirteen becomes
-  `Known(True)`.
+- `layout.overlap` finds a shared element in more pairs. The index of an element in a layout is split with the leading terms when no term holds a stride (`m + 2` holds `m + 1` once), keeps what is left of the sign the later strides can make up, and gives axes of length 1 index 0. Every index is still checked against the bounds. On the tests' random pairs no `Known` answer changes, and about one `Unknown` in thirteen becomes `Known(True)`.
 
 ### Tests
 
-- Deciding sets, as a trial. For `broadcast`, `index` with integers and
-  slices, and `reduce`, the tests compute from each question a finite set of
-  assignments such that a `Known` or `Refused` answer that agrees with NumPy
-  on all of them agrees with NumPy at every assignment. The set comes from
-  the degrees and divisors of the sizes and of the answer, and from what the
-  NumPy call compares, which is written as one line per call and tested on
-  its own at sizes up to 1000. A run of 20,000 questions per rule found no
-  answer that disagrees. The cases of an `Unknown` are held at an assignment
-  in every piece. The new page *From tested to proven* has the proof and
-  what it leaves out, and `tools/unreached_pieces.py` reports the pieces the
-  sizes 0 to 3 never enter. This changes tests and documentation only.
+- Deciding sets, as a trial. For `broadcast`, `index` with integers and slices, and `reduce`, the tests compute from each question a finite set of assignments such that a `Known` or `Refused` answer that agrees with NumPy on all of them agrees with NumPy at every assignment. The set comes from the degrees and divisors of the sizes and of the answer, and from what the NumPy call compares, which is written as one line per call and tested on its own at sizes up to 1000. A run of 20,000 questions per rule found no answer that disagrees. The cases of an `Unknown` are held at an assignment in every piece. The new page *From tested to proven* has the proof and what it leaves out, and `tools/unreached_pieces.py` reports the pieces the sizes 0 to 3 never enter. This changes tests and documentation only.
 
 ## 0.7.0 (2026-12-07)
 
 ### Added
 
-- Runs of axes, as a trial. `("*B", "n", 3)` is some axes, then `n`, then
-  3: `B` names a tuple of sizes of any length, zero included, the same
-  wherever it appears. A run is `Run("B")` in a shape, or `"*B"` in one
-  written as text, and `ANY_RUN` (`"*?"`) is a run nothing is known about.
-  `fmt_shape` prints `(*B, n, 3)` and `as_shape` reads it back. A shape
-  holds one run at most. `broadcast`, `matmul`, `reduce`, `reduce_shape`,
-  `arg_reduce`, `index` with `...`, `swapaxes`, `moveaxis`,
-  `expand_dims`, `stack` and `concatenate` prove what holds at every length
-  of the run: an axis is settled when it falls in the sizes written before
-  the run, counted from the front, or after it, counted from the back.
-  `broadcast(("*B", "n"), ("*B", 1))` is `Known (*B, n)` and
-  `broadcast(("*B",), ("*B", "k"))` is `Unknown` with axis -1 in doubt.
-  Every other rule answers `Unknown` for a run. See the new pages *Runs of
-  axes* and *Runs of axes: design*.
-- `repairs(rule, operands, expect=None)`: the small edits of a call's
-  operands after which the rule answers `Known`, each with its result. The
-  edits are adding an axis of size 1, swapping two axes, moving an axis,
-  dropping an axis of size 1, and, for `matmul`, exchanging the two
-  operands. Each operand gets at most one, and a repair holds at most two.
-  Every repair is a proof, as a `Known` is, so a call that is in doubt is
-  repaired as well as one that is refused. `expect=` keeps the repairs with
-  that result. `broadcast(("n",), ("n", "k"))` with `expect=("n", "k")` is
-  repaired by `a[..., None]`, and the three silent returns of
-  sofeikov/numty#411 each get their repair from the declared return.
-  `repairs` answers for `broadcast`, `matmul`, `concatenate` and `stack`.
-  An edit is data (`Edit(kind, operand, axes)`), and a client writes it in
-  its own words. See the new page *Repairs*.
-- `layout.overlap(a, b, facts=None)`: whether two layouts over one buffer
-  share an element, as `np.shares_memory` says. `Known(False)` when the
-  ranges of offsets are apart (`u[:3]`, `u[3:]`) or the difference of the
-  first offsets is not a multiple of a divisor common to the strides
-  (`u[::2]`, `u[1::2]`, and the columns `a[:, 0]`, `a[:, 1]`).
-  `Known(True)` when the first element of one is at an index of the other
-  in bounds for every assignment. Otherwise `Unknown`, with `True` as the
-  likely reading, the safe one for a client deciding whether to copy. The
-  guide page *Layouts* has the examples; *Layouts: design* has the proofs
-  and what they miss.
-- `Facts.rank_at_least(run, c)`: the run has at least `c` axes, which makes
-  `broadcast(("*B",), (1,))` a proof. `Facts.rank_low(run)` reads it, and
-  `Facts.holds(sizes, runs=...)` checks the length of each run given.
-- In `shaperules.dims`: `Sizes`, the type of a shape with no run;
-  `ranked(shape)`, which reads one and raises `RunNotModelled` (a
-  `ValueError`) for a run; `run_at`, `run_names`, `any_run`, `same_run`,
-  `rank_low` and `listed`. `substitute_shape(shape, sizes, runs=...)` puts
-  in each run's sizes, and `fmt` prints a run. `Run`, `ANY_RUN` and `Sizes`
-  are exported at the top level.
-- The cases of an `Unknown`, as a trial. `Unknown.cases` says as data what
-  the answer depends on: at each place in the result that depends on the
-  sizes, a list of conditions on the names, each with the answer where it
-  holds, the sizes or a refusal. `broadcast(("n",), (3,))` is `(3,)` where
-  `n == 3 or n == 1`, and a `ValueError` where `n != 1 and n != 3`.
-  `cases.valid` is the condition under which NumPy does not raise, and
-  prints as Python, for a client to write as a guard. `cases.at(sizes)`,
-  `cases.expanded()` and `cases.under(facts)` read them; a condition has
-  `holds`, `under(facts)` and `as_facts()`. `broadcast` (and `where`,
-  `clip` and `broadcast_arrays`), `index` with integers and slices,
-  `squeeze` and `reshape` write them; every other rule, and these where a
-  size is `ANY` or a shape holds a run, leave `cases` as None. The new
-  module `shaperules.cases` (`sr.cases`) holds the conditions and their
-  builders; `Case`, `Cases`, `Condition` and `Split` are exported at the
-  top level. See the new section *The cases* of *The three answers*, and
-  the new page *Cases: design*.
+- Runs of axes, as a trial. `("*B", "n", 3)` is some axes, then `n`, then 3: `B` names a tuple of sizes of any length, zero included, the same wherever it appears. A run is `Run("B")` in a shape, or `"*B"` in one written as text, and `ANY_RUN` (`"*?"`) is a run nothing is known about. `fmt_shape` prints `(*B, n, 3)` and `as_shape` reads it back. A shape holds one run at most. `broadcast`, `matmul`, `reduce`, `reduce_shape`, `arg_reduce`, `index` with `...`, `swapaxes`, `moveaxis`, `expand_dims`, `stack` and `concatenate` prove what holds at every length of the run: an axis is settled when it falls in the sizes written before the run, counted from the front, or after it, counted from the back. `broadcast(("*B", "n"), ("*B", 1))` is `Known (*B, n)` and `broadcast(("*B",), ("*B", "k"))` is `Unknown` with axis -1 in doubt. Every other rule answers `Unknown` for a run. See the new pages *Runs of axes* and *Runs of axes: design*.
+- `repairs(rule, operands, expect=None)`: the small edits of a call's operands after which the rule answers `Known`, each with its result. The edits are adding an axis of size 1, swapping two axes, moving an axis, dropping an axis of size 1, and, for `matmul`, exchanging the two operands. Each operand gets at most one, and a repair holds at most two. Every repair is a proof, as a `Known` is, so a call that is in doubt is repaired as well as one that is refused. `expect=` keeps the repairs with that result. `broadcast(("n",), ("n", "k"))` with `expect=("n", "k")` is repaired by `a[..., None]`, and the three silent returns of sofeikov/numty#411 each get their repair from the declared return. `repairs` answers for `broadcast`, `matmul`, `concatenate` and `stack`. An edit is data (`Edit(kind, operand, axes)`), and a client writes it in its own words. See the new page *Repairs*.
+- `layout.overlap(a, b, facts=None)`: whether two layouts over one buffer share an element, as `np.shares_memory` says. `Known(False)` when the ranges of offsets are apart (`u[:3]`, `u[3:]`) or the difference of the first offsets is not a multiple of a divisor common to the strides (`u[::2]`, `u[1::2]`, and the columns `a[:, 0]`, `a[:, 1]`). `Known(True)` when the first element of one is at an index of the other in bounds for every assignment. Otherwise `Unknown`, with `True` as the likely reading, the safe one for a client deciding whether to copy. The guide page *Layouts* has the examples; *Layouts: design* has the proofs and what they miss.
+- `Facts.rank_at_least(run, c)`: the run has at least `c` axes, which makes `broadcast(("*B",), (1,))` a proof. `Facts.rank_low(run)` reads it, and `Facts.holds(sizes, runs=...)` checks the length of each run given.
+- In `shaperules.dims`: `Sizes`, the type of a shape with no run; `ranked(shape)`, which reads one and raises `RunNotModelled` (a `ValueError`) for a run; `run_at`, `run_names`, `any_run`, `same_run`, `rank_low` and `listed`. `substitute_shape(shape, sizes, runs=...)` puts in each run's sizes, and `fmt` prints a run. `Run`, `ANY_RUN` and `Sizes` are exported at the top level.
+- The cases of an `Unknown`, as a trial. `Unknown.cases` says as data what the answer depends on: at each place in the result that depends on the sizes, a list of conditions on the names, each with the answer where it holds, the sizes or a refusal. `broadcast(("n",), (3,))` is `(3,)` where `n == 3 or n == 1`, and a `ValueError` where `n != 1 and n != 3`. `cases.valid` is the condition under which NumPy does not raise, and prints as Python, for a client to write as a guard. `cases.at(sizes)`, `cases.expanded()` and `cases.under(facts)` read them; a condition has `holds`, `under(facts)` and `as_facts()`. `broadcast` (and `where`, `clip` and `broadcast_arrays`), `index` with integers and slices, `squeeze` and `reshape` write them; every other rule, and these where a size is `ANY` or a shape holds a run, leave `cases` as None. The new module `shaperules.cases` (`sr.cases`) holds the conditions and their builders; `Case`, `Cases`, `Condition` and `Split` are exported at the top level. See the new section *The cases* of *The three answers*, and the new page *Cases: design*.
 
 ### Changed
 
-- **Breaking:** `Shape` is `tuple[Dim | Run, ...]`, so a `Known` shape holds
-  a `Run` when one was passed in. A client that passes runs, and walks a
-  shape taking every entry for a size, checks `isinstance(d, Run)` first.
-  A client that passes none gets the shapes it got before. `Sizes` is the
-  type of a shape with no run, and `IntArray.shape`, `Mask.shape` and
-  `Layout.shape` are `Sizes`; `Layout`, `c_order`, `f_order`, `IntArray` and
-  `Mask` raise `RunNotModelled` for a run.
-- `dim` and `dims.parse`, given a `Run` or `"*B"`, say that a run is not a
-  size and is written in a shape.
-- Given facts, `broadcast`, `index` and `reshape` answer `Known` or
-  `Refused` where the facts leave one of their cases, as `reshape(("n",),
-  (2, -1))` with `n` at 4, which was `Unknown`. Without facts every rule
-  answers as before.
-- `squeeze` reads its facts through its cases, and drops an axis the facts
-  pin to 1, as it keeps one they keep from 1.
-- `Unknown` has the new property `cases`, written the first time it is
-  read. It is not in the repr and not compared by `==`. Given facts, a rule
-  in the trial writes its cases at once, so an `Unknown` it answers with
-  facts costs several times what it did: a broadcast of `(n, m)` with
-  `(3, 4)` takes about 110 µs, where it took 22 µs.
+- **Breaking:** `Shape` is `tuple[Dim | Run, ...]`, so a `Known` shape holds a `Run` when one was passed in. A client that passes runs, and walks a shape taking every entry for a size, checks `isinstance(d, Run)` first. A client that passes none gets the shapes it got before. `Sizes` is the type of a shape with no run, and `IntArray.shape`, `Mask.shape` and `Layout.shape` are `Sizes`; `Layout`, `c_order`, `f_order`, `IntArray` and `Mask` raise `RunNotModelled` for a run.
+- `dim` and `dims.parse`, given a `Run` or `"*B"`, say that a run is not a size and is written in a shape.
+- Given facts, `broadcast`, `index` and `reshape` answer `Known` or `Refused` where the facts leave one of their cases, as `reshape(("n",), (2, -1))` with `n` at 4, which was `Unknown`. Without facts every rule answers as before.
+- `squeeze` reads its facts through its cases, and drops an axis the facts pin to 1, as it keeps one they keep from 1.
+- `Unknown` has the new property `cases`, written the first time it is read. It is not in the repr and not compared by `==`. Given facts, a rule in the trial writes its cases at once, so an `Unknown` it answers with facts costs several times what it did: a broadcast of `(n, m)` with `(3, 4)` takes about 110 µs, where it took 22 µs.
 
 ### Fixed
 
-- A shape written as text whose last size ends in a parenthesis, as
-  `"0, m*(m//2)"`, lost that parenthesis and was refused. `as_shape` now
-  strips one pair of parentheses around the whole text, and only that.
+- A shape written as text whose last size ends in a parenthesis, as `"0, m*(m//2)"`, lost that parenthesis and was refused. `as_shape` now strips one pair of parentheses around the whole text, and only that.
 
 ## 0.6.0 (2026-12-04)
 
 ### Added
 
-- Shape rules for the products other than `matmul`: `dot`, `inner`,
-  `outer`, `tensordot` and `vecdot`, in the new module
-  `shaperules.products`. `dot` differs from `matmul` for operands of three
-  or more axes, which it does not broadcast, and for an operand with no
-  axes, which it multiplies.
-- `product_dtype(name, a, b)`: the element type of `matmul`, `dot`,
-  `vecdot`, `inner`, `outer` and `tensordot`, from a new table generated
-  from NumPy (`_tables.PRODUCTS`). A Python number is not weak in these:
-  `np.dot` of an int8 array and a Python int is int64. `ufunc_dtype` still
-  answers for element-wise ufuncs only.
-- Shape rules for the functions a run-time client met without one:
-  `pad`, `like` (`zeros_like`, `ones_like`, `empty_like`, `full_like`),
-  `clip`, `hstack`, `vstack`, `dstack`, `column_stack`, `broadcast_to`,
-  `broadcast_arrays`, `searchsorted`, `diff`, `tile`, `repeat` and `where`
-  of three operands. The new ones that are not about broadcasting or joining
-  are in the new module `shaperules.functions`.
-- Ufuncs outside NumPy, such as `scipy.special.erf`:
-  `dtypes.ufunc_table(ufunc)` asks a live ufunc what it returns for every
-  mix of the element types covered (it needs NumPy, the package does not),
-  and `dtypes.register_ufunc("scipy.special.erf", table)` makes
-  `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and
-  `ufunc_method_dtype` answer for it. Names are dotted; the registry is one
-  for the process. `UfuncTable` holds only strings and integers.
-- Indexing by arrays and masks: `index` takes `IntArray(shape)`, an array
-  of positions, and `Mask(shape, length)`, a boolean mask whose number of
-  selected elements is a new name unless it is given. The advanced axes go
-  where NumPy puts them, in place or in front. `~mask` selects the rest, so
-  the two pieces of a split join back. `nonzero`, `flatnonzero` and
-  `argwhere` take a `Mask`. New refusals: `index-mask-shape`,
-  `index-broadcast`, `nonzero-scalar`.
-- Facts about names: `Facts().at_least("n", 1).at_most("k", "n")` states
-  integer bounds and `name <= size`, and every shape rule takes it as
-  `facts=`. A `Known` or `Refused` then holds for every assignment the
-  facts allow, so `a[0]`, `np.max` and `a.reshape(batch, -1)` are proven
-  for a name stated to be at least 1. The bounds the facts imply are worked
-  out when they are stated, and facts that contradict each other raise
-  `ValueError`. `dims.at_least`, `at_most`, `can_be`, `equal`, `unequal`
-  and the new `dims.bounds` take `facts=` too. New guide page: *Facts about
-  names*.
-- Layouts, in the new module `shaperules.layout`: a `Layout` is a shape,
-  strides and an offset, counted in elements and written as sizes. Rules
-  follow it through basic indexing, `transpose`, `swapaxes`, `moveaxis`,
-  `expand_dims` and `squeeze`. `c_contiguous` and `f_contiguous` say what
-  NumPy's flags say, and `reshape` and `ravel` say whether NumPy keeps the
-  buffer or copies, following NumPy's own procedure. A layout claims where
-  each element lies, and nothing about strides NumPy never uses. New pages:
-  *Layouts* in the guide and *Layouts: design*.
-- Python numbers by value: `ufunc_dtype`, `ufunc_dtypes`, `result_type`
-  and `product_dtype` take `300`, `1.5` or `True` where they took the type.
-  A Python int that NumPy raises for is `Refused`: `int-overflow`
-  (`OverflowError`) when it does not fit the type NumPy casts it to, as in
-  `np.uint8(1) + 300`, and `negative-power` (`ValueError`) for an integer to
-  a negative integer power. The answers are read from new tables of what
-  NumPy does at the edges of every type (`_tables.INT_PROBES`,
-  `INT_PROFILES`, `INT_CELLS`).
+- Shape rules for the products other than `matmul`: `dot`, `inner`, `outer`, `tensordot` and `vecdot`, in the new module `shaperules.products`. `dot` differs from `matmul` for operands of three or more axes, which it does not broadcast, and for an operand with no axes, which it multiplies.
+- `product_dtype(name, a, b)`: the element type of `matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot`, from a new table generated from NumPy (`_tables.PRODUCTS`). A Python number is not weak in these: `np.dot` of an int8 array and a Python int is int64. `ufunc_dtype` still answers for element-wise ufuncs only.
+- Shape rules for the functions a run-time client met without one: `pad`, `like` (`zeros_like`, `ones_like`, `empty_like`, `full_like`), `clip`, `hstack`, `vstack`, `dstack`, `column_stack`, `broadcast_to`, `broadcast_arrays`, `searchsorted`, `diff`, `tile`, `repeat` and `where` of three operands. The new ones that are not about broadcasting or joining are in the new module `shaperules.functions`.
+- Ufuncs outside NumPy, such as `scipy.special.erf`: `dtypes.ufunc_table(ufunc)` asks a live ufunc what it returns for every mix of the element types covered (it needs NumPy, the package does not), and `dtypes.register_ufunc("scipy.special.erf", table)` makes `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and `ufunc_method_dtype` answer for it. Names are dotted; the registry is one for the process. `UfuncTable` holds only strings and integers.
+- Indexing by arrays and masks: `index` takes `IntArray(shape)`, an array of positions, and `Mask(shape, length)`, a boolean mask whose number of selected elements is a new name unless it is given. The advanced axes go where NumPy puts them, in place or in front. `~mask` selects the rest, so the two pieces of a split join back. `nonzero`, `flatnonzero` and `argwhere` take a `Mask`. New refusals: `index-mask-shape`, `index-broadcast`, `nonzero-scalar`.
+- Facts about names: `Facts().at_least("n", 1).at_most("k", "n")` states integer bounds and `name <= size`, and every shape rule takes it as `facts=`. A `Known` or `Refused` then holds for every assignment the facts allow, so `a[0]`, `np.max` and `a.reshape(batch, -1)` are proven for a name stated to be at least 1. The bounds the facts imply are worked out when they are stated, and facts that contradict each other raise `ValueError`. `dims.at_least`, `at_most`, `can_be`, `equal`, `unequal` and the new `dims.bounds` take `facts=` too. New guide page: *Facts about names*.
+- Layouts, in the new module `shaperules.layout`: a `Layout` is a shape, strides and an offset, counted in elements and written as sizes. Rules follow it through basic indexing, `transpose`, `swapaxes`, `moveaxis`, `expand_dims` and `squeeze`. `c_contiguous` and `f_contiguous` say what NumPy's flags say, and `reshape` and `ravel` say whether NumPy keeps the buffer or copies, following NumPy's own procedure. A layout claims where each element lies, and nothing about strides NumPy never uses. New pages: *Layouts* in the guide and *Layouts: design*.
+- Python numbers by value: `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype` take `300`, `1.5` or `True` where they took the type. A Python int that NumPy raises for is `Refused`: `int-overflow` (`OverflowError`) when it does not fit the type NumPy casts it to, as in `np.uint8(1) + 300`, and `negative-power` (`ValueError`) for an integer to a negative integer power. The answers are read from new tables of what NumPy does at the edges of every type (`_tables.INT_PROBES`, `INT_PROFILES`, `INT_CELLS`).
 
 ### Changed
 
-- **Breaking:** one form for every size that is a formula. `PolyForm` is a
-  polynomial with integer coefficients whose variables are names and
-  floored divisions (`Floor`); it replaces `LinForm`, `MonoForm` and
-  `DivForm`. Sums of products, which were `ANY`, now have a form:
-  `n*m + 1`, `(n + 1)*m` (printed `m*n+m`), `(h + 2)*(w + 2)`,
-  `m*(n//2)`. Polynomials equal for every assignment have one spelling, so
-  `(n + k)*m == m*n + k*m`. Two sizes are proven to differ when their
-  difference keeps one sign, `exact_div` divides by a sum where the
-  quotient is a polynomial, and `reshape` follows: `(n + 1, m)` into
-  `(m, n + 1)` is `Known`, and flattening it gives `(m*n+m,)`. A division
-  in a product prints in parentheses, `3*(n//2)`, and a division's
-  dividend is kept with positive coefficients, so `(-n)//2 + n` is `n//2`.
-  A size of more than 64 terms (`forms.MAX_TERMS`) is `ANY`.
-  `forms.from_repr` still reads the spellings of the old forms. In
-  `shaperules.forms`, `add`, `sub`, `neg`, `scale`, `mul`, `floor_div`,
-  `exact_div`, `substitute`, `const`, `atom`, `constant`, `as_constant`
-  and `as_name` replace `lin_add`, `lin_scale`, `mono_normalize`,
-  `as_product`, `from_product` and the old `mul` and `exact_div`.
-  `dims.parse` keeps the last 1024 formulas it read.
+- **Breaking:** one form for every size that is a formula. `PolyForm` is a polynomial with integer coefficients whose variables are names and floored divisions (`Floor`); it replaces `LinForm`, `MonoForm` and `DivForm`. Sums of products, which were `ANY`, now have a form: `n*m + 1`, `(n + 1)*m` (printed `m*n+m`), `(h + 2)*(w + 2)`, `m*(n//2)`. Polynomials equal for every assignment have one spelling, so `(n + k)*m == m*n + k*m`. Two sizes are proven to differ when their difference keeps one sign, `exact_div` divides by a sum where the quotient is a polynomial, and `reshape` follows: `(n + 1, m)` into `(m, n + 1)` is `Known`, and flattening it gives `(m*n+m,)`. A division in a product prints in parentheses, `3*(n//2)`, and a division's dividend is kept with positive coefficients, so `(-n)//2 + n` is `n//2`. A size of more than 64 terms (`forms.MAX_TERMS`) is `ANY`. `forms.from_repr` still reads the spellings of the old forms. In `shaperules.forms`, `add`, `sub`, `neg`, `scale`, `mul`, `floor_div`, `exact_div`, `substitute`, `const`, `atom`, `constant`, `as_constant` and `as_name` replace `lin_add`, `lin_scale`, `mono_normalize`, `as_product`, `from_product` and the old `mul` and `exact_div`. `dims.parse` keeps the last 1024 formulas it read.
 
-- **Breaking:** the type `int` among the operands of `ufunc_dtype`,
-  `ufunc_dtypes` and `product_dtype`, and `int` alone in `result_type`,
-  answer `Unknown` where some Python int would change the answer, with the
-  answer for a small int as `likely`. `ufunc_dtype("add", "uint8", int)`
-  was `Known("uint8")`, which `np.uint8(1) + 300` breaks. A client with the
-  value passes it; one with the type alone reads `likely`. Where no value
-  changes the answer, as for `ufunc_dtype("less", "uint8", int)`, it is
-  still `Known`. `result_type` beside an array type is unchanged:
-  `np.result_type` does not look at values there.
+- **Breaking:** the type `int` among the operands of `ufunc_dtype`, `ufunc_dtypes` and `product_dtype`, and `int` alone in `result_type`, answer `Unknown` where some Python int would change the answer, with the answer for a small int as `likely`. `ufunc_dtype("add", "uint8", int)` was `Known("uint8")`, which `np.uint8(1) + 300` breaks. A client with the value passes it; one with the type alone reads `likely`. Where no value changes the answer, as for `ufunc_dtype("less", "uint8", int)`, it is still `Known`. `result_type` beside an array type is unchanged: `np.result_type` does not look at values there.
 
-- A list or a bool in an index is read as an advanced index, where it
-  raised `TypeError`. A NumPy array still raises: it is written
-  `IntArray(shape)` or `Mask(shape)`.
+- A list or a bool in an index is read as an advanced index, where it raised `TypeError`. A NumPy array still raises: it is written `IntArray(shape)` or `Mask(shape)`.
 
-- A fast path for integer shapes in `broadcast`, `matmul` and `index`, and a
-  memo of `ufunc_dtype`'s answers for operands written as names. Each
-  question in the table of the new page *Performance* takes under 1 µs, down
-  from 1.8 to 6.3 µs. `tools/benchmark.py` takes the table again. The
-  answers are unchanged: `tests/test_fast_path.py` holds the fast path to the
-  general one.
+- A fast path for integer shapes in `broadcast`, `matmul` and `index`, and a memo of `ufunc_dtype`'s answers for operands written as names. Each question in the table of the new page *Performance* takes under 1 µs, down from 1.8 to 6.3 µs. `tools/benchmark.py` takes the table again. The answers are unchanged: `tests/test_fast_path.py` holds the fast path to the general one.
 
 ## 0.5.1 (2026-12-02)
 
 ### Changed
 
-- `reshape` refuses a request whose other sizes multiply to a whole
-  multiple of the element count: `p` elements into `(2 * p, -1)`. It
-  answered `Unknown`. NumPy raises for every `p`.
+- `reshape` refuses a request whose other sizes multiply to a whole multiple of the element count: `p` elements into `(2 * p, -1)`. It answered `Unknown`. NumPy raises for every `p`.
 
 ## 0.5.0 (2026-12-02)
 
 ### Added
 
-- `dtypes.ufunc_method_dtype(name, dtype)`: the element type of
-  `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat`, from a table
-  generated from NumPy. `np.add.reduce` of int8 is int64, where `np.add`
-  of two int8 arrays is int8; `np.less.reduce` of an int array raises.
+- `dtypes.ufunc_method_dtype(name, dtype)`: the element type of `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat`, from a table generated from NumPy. `np.add.reduce` of int8 is int64, where `np.add` of two int8 arrays is int8; `np.less.reduce` of an int array raises.
 
 ## 0.4.0 (2026-12-02)
 
 ### Added
 
-- `reduce_shape` knows six more reductions: `quantile`, `percentile`,
-  `nanquantile` and `nanpercentile` (for one quantile, `q` a number), and
-  `nanargmax` and `nanargmin`. `quantile` and `percentile` raise
-  `IndexError` for an empty reduction, the new kind `quantile-empty`.
+- `reduce_shape` knows six more reductions: `quantile`, `percentile`, `nanquantile` and `nanpercentile` (for one quantile, `q` a number), and `nanargmax` and `nanargmin`. `quantile` and `percentile` raise `IndexError` for an empty reduction, the new kind `quantile-empty`.
 - `dtypes.ufunc_arity(name)`: how many inputs and outputs a ufunc has.
-- `reshape` reads two shapes of one rank that differ at exactly one axis,
-  where the sizes are never equal, as a refusal in its likely reading:
-  `(n + 1, m)` into `(n, m)`. The element counts there are sums of
-  products, which the formula algebra cannot compare.
+- `reshape` reads two shapes of one rank that differ at exactly one axis, where the sizes are never equal, as a refusal in its likely reading: `(n + 1, m)` into `(n, m)`. The element counts there are sums of products, which the formula algebra cannot compare.
 - CI runs numty's test suite against the checkout.
 
 ### Changed
 
-- `median` shares its `Unknown` for several axes with an empty axis kept
-  (a `ValueError` before NumPy 2.5) with the four quantile reductions.
+- `median` shares its `Unknown` for several axes with an empty axis kept (a `ValueError` before NumPy 2.5) with the four quantile reductions.
 
 ### Removed
 
-- `forms.from_repr` no longer accepts `_LinForm`, `_DivForm` and
-  `_MonoForm`, the names numty had for these classes before they were
-  public. numty writes the public names.
+- `forms.from_repr` no longer accepts `_LinForm`, `_DivForm` and `_MonoForm`, the names numty had for these classes before they were public. numty writes the public names.
 
 ## 0.3.0 (2026-12-02)
 
 ### Added
 
-- `Unknown.doubts` and `Unknown.partial`, and the type `Doubt`. A rule that
-  answers `Unknown` because sizes met and it could not say whether they fit
-  lists each such place: the sizes, the axis, the kind of refusal it would
-  be, and the likely reading of that one place. `partial` is the shape of
-  the result with a `Doubt` at each undecided axis. For a caller with a
-  policy of its own for an undecided axis, as numty has. Given by
-  `broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `concatenate` and
-  `stack`. Both fields are left out of the repr.
-- `Refusal.sizes`: the two sizes that never fit, for `broadcast`,
-  `mismatch`, `matmul-core`, `matmul-batch`, `join-mismatch` and
-  `stack-mismatch`. `Refusal.axis` is set for the four of these that are
-  about one axis.
+- `Unknown.doubts` and `Unknown.partial`, and the type `Doubt`. A rule that answers `Unknown` because sizes met and it could not say whether they fit lists each such place: the sizes, the axis, the kind of refusal it would be, and the likely reading of that one place. `partial` is the shape of the result with a `Doubt` at each undecided axis. For a caller with a policy of its own for an undecided axis, as numty has. Given by `broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `concatenate` and `stack`. Both fields are left out of the repr.
+- `Refusal.sizes`: the two sizes that never fit, for `broadcast`, `mismatch`, `matmul-core`, `matmul-batch`, `join-mismatch` and `stack-mismatch`. `Refusal.axis` is set for the four of these that are about one axis.
 
 ### Changed
 
-- Of several axes that do not broadcast, `broadcast` and `matmul` report
-  the one nearest the last axis. They reported the first.
+- Of several axes that do not broadcast, `broadcast` and `matmul` report the one nearest the last axis. They reported the first.
 
 ## 0.2.0 (2026-12-01)
 
 ### Added
 
-- `reduce_shape(name, shape, axis, keepdims)`: the shape of a reduction by
-  its NumPy name, for 25 reductions. It knows what each one refuses, so the
-  caller passes no flags: `max`, `min`, `ptp` and their `nan` forms need an
-  element; `mean`, `std`, `var`, `median`, `nanmedian` and `average` refuse
-  `axis=0` for an array with no axes; `argmax` and `argmin` take one axis;
-  `average` raises `ZeroDivisionError` for a result with no elements.
-  `reduce_shape_names()` lists the names. Each name is held against its own
-  NumPy function, for a float array and an integer one.
-- `Refusal.axis`: the axis at fault, for the refusals about one axis
-  (`axis-out-of-range`, `axis-repeated`, `squeeze-size`). A caller that
-  writes its own message reads it there.
+- `reduce_shape(name, shape, axis, keepdims)`: the shape of a reduction by its NumPy name, for 25 reductions. It knows what each one refuses, so the caller passes no flags: `max`, `min`, `ptp` and their `nan` forms need an element; `mean`, `std`, `var`, `median`, `nanmedian` and `average` refuse `axis=0` for an array with no axes; `argmax` and `argmin` take one axis; `average` raises `ZeroDivisionError` for a result with no elements. `reduce_shape_names()` lists the names. Each name is held against its own NumPy function, for a float array and an integer one.
+- `Refusal.axis`: the axis at fault, for the refusals about one axis (`axis-out-of-range`, `axis-repeated`, `squeeze-size`). A caller that writes its own message reads it there.
 - The refusal kind `average-empty`, raising `ZeroDivisionError`.
 
 ## 0.1.1 (2026-12-01)
 
 ### Changed
 
-- The package description, the line PyPI shows under the name, says what the
-  library does. No code changed.
+- The package description, the line PyPI shows under the name, says what the library does. No code changed.
 
 ## 0.1.0 (2026-12-01)
 
-The first version. The rules were extracted from
-[numty](https://github.com/sofeikov/numty).
+The first version. The rules were extracted from [numty](https://github.com/sofeikov/numty).
 
 ### Added
 
-- Sizes: plain integers, formulas over names, and `ANY` for a size nothing is
-  known about. Formulas are kept in one of three canonical forms, `LinForm`,
-  `DivForm` and `MonoForm`.
-- `dim`, `shape`, `as_shape`, `sym`, `fresh`, `parse`, `fmt`, `fmt_shape`,
-  `is_known`, `substitute` and `substitute_shape`, and the arithmetic and
-  comparisons of `shaperules.dims`.
-- The three answers `Known`, `Refused` and `Unknown`, with `unwrap` and
-  `best`. A `Refusal` has a stable `kind`, a `message` and the name of the
-  exception NumPy raises. `unwrap` raises `ShapeRefused` or `ShapeUnknown`.
-- Shape rules: `broadcast`, `broadcast_pair`, `match_pair`, `matmul`,
-  `reduce` (with `needs_elements=True` for `max`, `min` and `ptp`, and
-  `scalar_axis=False` for `mean`, `std`, `var`, `median` and `average`),
-  `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`,
-  `expand_dims`, `reshape` (with `-1`), `concatenate`, `stack`, `index` for
-  basic indexing, and `slice_length`.
+- Sizes: plain integers, formulas over names, and `ANY` for a size nothing is known about. Formulas are kept in one of three canonical forms, `LinForm`, `DivForm` and `MonoForm`.
+- `dim`, `shape`, `as_shape`, `sym`, `fresh`, `parse`, `fmt`, `fmt_shape`, `is_known`, `substitute` and `substitute_shape`, and the arithmetic and comparisons of `shaperules.dims`.
+- The three answers `Known`, `Refused` and `Unknown`, with `unwrap` and `best`. A `Refusal` has a stable `kind`, a `message` and the name of the exception NumPy raises. `unwrap` raises `ShapeRefused` or `ShapeUnknown`.
+- Shape rules: `broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `reduce` (with `needs_elements=True` for `max`, `min` and `ptp`, and `scalar_axis=False` for `mean`, `std`, `var`, `median` and `average`), `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `reshape` (with `-1`), `concatenate`, `stack`, `index` for basic indexing, and `slice_length`.
 - The axis helpers `normalize_axis` and `normalize_axes`.
-- Element types: `result_type`, with Python `int`, `float` and `complex` as
-  NEP 50 weak scalars, `can_cast`, `ufunc_dtype` and `ufunc_dtypes` for every
-  element-wise NumPy ufunc of one or two inputs, and `reduce_dtype` for
-  sixteen reductions. Fourteen element types are covered, `bool` to
-  `complex128`.
-- Tables of ufunc and reduction result types, generated from NumPy by
-  `tools/generate_tables.py`. They describe NumPy 2.1 and later.
-- Tests that hold every shape rule against real NumPy calls for every
-  assignment of small sizes to the names, and compare every element-type
-  answer with NumPy.
-- Documentation at <https://sofeikov.github.io/shaperules/>, with every
-  example run by the test suite.
+- Element types: `result_type`, with Python `int`, `float` and `complex` as NEP 50 weak scalars, `can_cast`, `ufunc_dtype` and `ufunc_dtypes` for every element-wise NumPy ufunc of one or two inputs, and `reduce_dtype` for sixteen reductions. Fourteen element types are covered, `bool` to `complex128`.
+- Tables of ufunc and reduction result types, generated from NumPy by `tools/generate_tables.py`. They describe NumPy 2.1 and later.
+- Tests that hold every shape rule against real NumPy calls for every assignment of small sizes to the names, and compare every element-type answer with NumPy.
+- Documentation at <https://sofeikov.github.io/shaperules/>, with every example run by the test suite.
 
 ### Not in this version
 
-- A Python integer that does not fit the array's type, which raises
-  `OverflowError` in NumPy.
+- A Python integer that does not fit the array's type, which raises `OverflowError` in NumPy.
 - Shapes of unknown rank.
 - Indexing by arrays or masks.
 - `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors.

@@ -51,6 +51,27 @@ def changelog_section(version: str, changelog: str) -> tuple[str, str] | None:
     return None
 
 
+def wrapped_lines(changelog: str) -> list[int]:
+    """The 1-based numbers of the changelog's lines that continue the line before them.
+
+    A GitHub release shows every newline of its text as a line break, so a
+    paragraph or bullet wrapped over several lines shows broken mid-sentence.
+    Each paragraph and each bullet is one line. A line continues the one
+    before it when both hold text, neither is a heading, and it does not
+    start a new bullet.
+    """
+    found = []
+    lines = changelog.splitlines()
+    for number, (before, line) in enumerate(zip(lines, lines[1:], strict=False), start=2):
+        if (
+            before.strip() and line.strip()
+            and not before.startswith("#") and not line.startswith("#")
+            and not line.startswith("- ")
+        ):
+            found.append(number)
+    return found
+
+
 def problems(tag: str, version: str, changelog: str, on_main: bool) -> list[str]:
     """What is wrong with releasing `version` under `tag`; empty when nothing is."""
     found = []
