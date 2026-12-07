@@ -1,12 +1,8 @@
 # Limitations and roadmap
 
-This page lists what shaperules 0.1 does not do. The first part is what is not
-modelled at all. The second is the limits of what is modelled. The last is the
-roadmap.
+This page lists what shaperules 0.1 does not do. The first part is what is not modelled at all. The second is the limits of what is modelled. The last is the roadmap.
 
-Most limits show as an `Unknown` answer, or as a question that has no
-function to ask. One can give an answer that differs from NumPy's, and it is
-described below: a platform whose default integer has 32 bits.
+Most limits show as an `Unknown` answer, or as a question that has no function to ask. One can give an answer that differs from NumPy's, and it is described below: a platform whose default integer has 32 bits.
 
 ```python
 >>> import shaperules as sr
@@ -17,100 +13,52 @@ described below: a platform whose default integer has 32 bits.
 
 ### What a run of axes cannot do
 
-A shape can hold a run of axes, `("*B", "n", 3)`, whose length is not known.
-[Runs of axes](../guide/runs.md) describes them. They are a trial, and what a
-run cannot do yet is this:
+A shape can hold a run of axes, `("*B", "n", 3)`, whose length is not known. [Runs of axes](../guide/runs.md) describes them. They are a trial, and what a run cannot do yet is this:
 
-- A shape holds one run at most. Where an answer would need two, as
-  `broadcast` of `(*B, n)` and `(*C, n)`, it is `Unknown`.
-- Only `broadcast`, `matmul`, the reductions, `index`, `swapaxes`,
-  `moveaxis`, `expand_dims`, `stack` and `concatenate` take runs. Every
-  other rule answers `Unknown`, and `Layout`, `c_order`, `f_order`,
-  `IntArray` and `Mask` raise `ValueError`.
-- A rule never looks inside a run. An axis that is not settled, that is,
-  not among the sizes written before the run counted from the front or
-  after it counted from the back, gives `Unknown`.
-  `matmul(("*B", "k"), ("k",))` is `(*B,)` at every rank and is `Unknown`.
-- A result that would drop one end of a run, reorder it or turn it into 1s
-  has no spelling and is `Unknown`: `reduce(("*B", "n"), axis=0)`,
-  `transpose(("*B", "n"))`, `reduce(("*B",), keepdims=True)`.
-- A run has no number of elements, so `reshape` and `ravel` of a shape with
-  one have no answer.
-- The one fact about a run is its least length, `rank_at_least`. Nothing can
-  be stated about its sizes, so a reduction over a whole run that needs an
-  element is `Unknown`.
+- A shape holds one run at most. Where an answer would need two, as `broadcast` of `(*B, n)` and `(*C, n)`, it is `Unknown`.
+- Only `broadcast`, `matmul`, the reductions, `index`, `swapaxes`, `moveaxis`, `expand_dims`, `stack` and `concatenate` take runs. Every other rule answers `Unknown`, and `Layout`, `c_order`, `f_order`, `IntArray` and `Mask` raise `ValueError`.
+- A rule never looks inside a run. An axis that is not settled, that is, not among the sizes written before the run counted from the front or after it counted from the back, gives `Unknown`. `matmul(("*B", "k"), ("k",))` is `(*B,)` at every rank and is `Unknown`.
+- A result that would drop one end of a run, reorder it or turn it into 1s has no spelling and is `Unknown`: `reduce(("*B", "n"), axis=0)`, `transpose(("*B", "n"))`, `reduce(("*B",), keepdims=True)`.
+- A run has no number of elements, so `reshape` and `ravel` of a shape with one have no answer.
+- The one fact about a run is its least length, `rank_at_least`. Nothing can be stated about its sizes, so a reduction over a whole run that needs an element is `Unknown`.
 - An index array or a mask in a key with a run gives `Unknown`.
 
-The one place a rule's own result would need a run is `squeeze` with no
-axis on a size that may be 1. It answers `Unknown` there.
+The one place a rule's own result would need a run is `squeeze` with no axis on a size that may be 1. It answers `Unknown` there.
 
 ### Indexing by arrays and masks
 
-`index` takes an array of positions as `IntArray(shape)` and a mask as
-`Mask(shape, length)`, and never sees their values. Two things follow.
+`index` takes an array of positions as `IntArray(shape)` and a mask as `Mask(shape, length)`, and never sees their values. Two things follow.
 
-The values of an `IntArray` are taken to be valid positions. An index that
-is out of bounds is refused only on an axis of size 0, where every position
-is. NumPy before 2.3 lets such positions pass, with a `DeprecationWarning`,
-when the result has no elements; there the answer is `Unknown`, and the
-likely reading is the `IndexError` of the newer versions.
+The values of an `IntArray` are taken to be valid positions. An index that is out of bounds is refused only on an axis of size 0, where every position is. NumPy before 2.3 lets such positions pass, with a `DeprecationWarning`, when the result has no elements; there the answer is `Unknown`, and the likely reading is the `IndexError` of the newer versions.
 
-How many elements a mask selects is a name the rule makes up, unless it is
-given. Nothing ties it to the values of an array that was computed, and two
-`Mask` objects get two names even when they are the same mask: use the same
-object to say so.
+How many elements a mask selects is a name the rule makes up, unless it is given. Nothing ties it to the values of an array that was computed, and two `Mask` objects get two names even when they are the same mask: use the same object to say so.
 
 ### Functions with no rule
 
 There is no hand-written rule for:
 
-- `np.einsum`, and the products `np.matvec`, `np.vecmat`, `np.kron` and
-  `np.linalg.multi_dot`;
+- `np.einsum`, and the products `np.matvec`, `np.vecmat`, `np.kron` and `np.linalg.multi_dot`;
 - `numpy.linalg` and `numpy.fft`;
-- the functions that build arrays, such as `np.zeros`, `np.arange`,
-  `np.linspace` and `np.eye`;
-- anything else not listed in [Shape rules](../guide/shape-rules.md), such as
-  `np.take`, `np.meshgrid`, `np.append`, `np.unique`, `np.isin`, `np.interp`,
-  `np.gradient` and sorting.
+- the functions that build arrays, such as `np.zeros`, `np.arange`, `np.linspace` and `np.eye`;
+- anything else not listed in [Shape rules](../guide/shape-rules.md), such as `np.take`, `np.meshgrid`, `np.append`, `np.unique`, `np.isin`, `np.interp`, `np.gradient` and sorting.
 
 ### Found rules
 
-Five of those have a [found rule](../guide/found-rules.md) instead, one
-found by calling the function on small shapes and fitting a formula to each
-axis of the result: `numpy.kron` of two matrices, `numpy.take` with
-`axis=0` of a matrix by a vector of positions, `numpy.meshgrid` of two
-vectors, `numpy.append` with `axis=0` of two matrices, and `numpy.convolve`
-of two vectors in its default mode. A client finds and registers more with
-`functions.find_rule` and `functions.register`, for NumPy's functions or
-another library's.
+Five of those have a [found rule](../guide/found-rules.md) instead, one found by calling the function on small shapes and fitting a formula to each axis of the result: `numpy.kron` of two matrices, `numpy.take` with `axis=0` of a matrix by a vector of positions, `numpy.meshgrid` of two vectors, `numpy.append` with `axis=0` of two matrices, and `numpy.convolve` of two vectors in its default mode. A client finds and registers more with `functions.find_rule` and `functions.register`, for NumPy's functions or another library's.
 
-A found rule is evidence, not a proof. It was right at a few thousand sizes
-up to 20, on arrays of zeros, and nothing says it is right beyond them. So
-`function_shape` answers `Unknown` from it, with the formula as the likely
-reading, never `Known`. The rule holds for the ranks and the settings it was
-found with only. The search finds polynomials of degree 2 at most and
-divisions by 2 and 3: the larger or the smaller of two sizes is not found,
-so `np.convolve` with `mode="same"` and `np.linalg.svd` have no rule. Where
-a function raises is told only by which sizes are 0, 1 or more, and which
-must be equal. Element types are not found.
+A found rule is evidence, not a proof. It was right at a few thousand sizes up to 20, on arrays of zeros, and nothing says it is right beyond them. So `function_shape` answers `Unknown` from it, with the formula as the likely reading, never `Known`. The rule holds for the ranks and the settings it was found with only. The search finds polynomials of degree 2 at most and divisions by 2 and 3: the larger or the smaller of two sizes is not found, so `np.convolve` with `mode="same"` and `np.linalg.svd` have no rule. Where a function raises is told only by which sizes are 0, 1 or more, and which must be equal. Element types are not found.
 
-Element-wise functions need no rule of their own. Their shape is `broadcast`
-of the operand shapes, and their element type is `ufunc_dtype`.
+Element-wise functions need no rule of their own. Their shape is `broadcast` of the operand shapes, and their element type is `ufunc_dtype`.
 
 ### Arguments that change the result
 
-The rules model the positional meaning of a call and the arguments shown in
-their signatures. They do not model `out=`, `where=`, `dtype=` or `casting=`.
-`reduce_dtype("sum", "int8")` is the element type of `np.sum(a)`, not of
-`np.sum(a, dtype=np.int16)`.
+The rules model the positional meaning of a call and the arguments shown in their signatures. They do not model `out=`, `where=`, `dtype=` or `casting=`. `reduce_dtype("sum", "int8")` is the element type of `np.sum(a)`, not of `np.sum(a, dtype=np.int16)`.
 
 ## Limits of what is modelled
 
 ### The formula algebra
 
-A size is an integer, a polynomial over names and floored divisions, or
-`ANY`. Two formulas equal for every assignment compare equal when they use
-only `+`, `-` and `*`. Through a division they may not:
+A size is an integer, a polynomial over names and floored divisions, or `ANY`. Two formulas equal for every assignment compare equal when they use only `+`, `-` and `*`. Through a division they may not:
 
 ```python
 >>> sr.dim("n//2 + (n + 1)//2") == sr.dim("n")
@@ -120,23 +68,15 @@ False
 
 A rule that meets the two answers `Unknown`.
 
-Division is by a positive integer only: `n // m` is not a formula, and
-neither is `max` or `min` of two sizes.
+Division is by a positive integer only: `n // m` is not a formula, and neither is `max` or `min` of two sizes.
 
-Proving that two sizes differ is incomplete too. The proof is that their
-difference keeps one sign: `(h + 2)*(w + 2)` against `h*w`. A difference
-whose terms have both signs proves nothing: `n*n` and `2*n + 1` are never
-equal, since `n*n - 2*n - 1` has no integer root, and `unequal` does not
-prove it.
+Proving that two sizes differ is incomplete too. The proof is that their difference keeps one sign: `(h + 2)*(w + 2)` against `h*w`. A difference whose terms have both signs proves nothing: `n*n` and `2*n + 1` are never equal, since `n*n - 2*n - 1` has no integer root, and `unequal` does not prove it.
 
 A formula of more than 64 terms is `ANY`.
 
 ### Names can be zero
 
-Proofs hold for every assignment, and 0 is a legal size. Several rules that
-"obviously" work are therefore `Unknown` for a plain name, with the obvious
-result as the likely reading. A [fact about the name](../guide/facts.md),
-passed as `facts=`, turns each into a proof:
+Proofs hold for every assignment, and 0 is a legal size. Several rules that "obviously" work are therefore `Unknown` for a plain name, with the obvious result as the likely reading. A [fact about the name](../guide/facts.md), passed as `facts=`, turns each into a proof:
 
 | Call | Why it is not a proof | The fact that makes it one |
 |---|---|---|
@@ -154,9 +94,7 @@ passed as `facts=`, turns each into a proof:
 
 ```
 
-A fact says nothing about a value that is not one name, such as "`n` is not
-1". Where the code guarantees a non-empty axis, writing its size as `n + 1`
-also turns the indexing and the reduction into proofs, with no facts:
+A fact says nothing about a value that is not one name, such as "`n` is not 1". Where the code guarantees a non-empty axis, writing its size as `n + 1` also turns the indexing and the reduction into proofs, with no facts:
 
 ```python
 >>> sr.index(("n + 1", 4), 0)
@@ -168,12 +106,9 @@ Known(value=(4,))
 
 ```
 
-It does not help `reshape` with `-1`, where the sum runs into the limit of the
-formula algebra described above. A fact does.
+It does not help `reshape` with `-1`, where the sum runs into the limit of the formula algebra described above. A fact does.
 
-Where no fact is at hand, the `Unknown` of each call above says what each
-size gives, in its [cases](../guide/answers.md#the-cases), and
-`cases.valid` is the guard that makes it work:
+Where no fact is at hand, the `Unknown` of each call above says what each size gives, in its [cases](../guide/answers.md#the-cases), and `cases.valid` is the guard that makes it work:
 
 ```python
 >>> answer = sr.reshape(("batch", 3, 4), ("batch", -1))
@@ -184,16 +119,11 @@ batch >= 1
 
 ### Slices
 
-A slice with a negative step and a bound, such as `a[5::-1]`, has no formula
-over a symbolic size. The answer is `Unknown` with `ANY` as the likely
-length. With integer sizes every slice is exact.
+A slice with a negative step and a bound, such as `a[5::-1]`, has no formula over a symbolic size. The answer is `Unknown` with `ANY` as the likely length. With integer sizes every slice is exact.
 
-`slice_length` is precise only where one formula holds for every assignment.
-It does not answer with a `min` or a `max` of two formulas, so a slice whose
-length depends on which of two sizes is smaller is `Unknown`.
+`slice_length` is precise only where one formula holds for every assignment. It does not answer with a `min` or a `max` of two formulas, so a slice whose length depends on which of two sizes is smaller is `Unknown`.
 
-The cases of such an `Unknown` give the length on each stretch of sizes,
-backward slices included:
+The cases of such an `Unknown` give the length on each stretch of sizes, backward slices included:
 
 ```python
 >>> for case in sr.index(("n",), slice(5, None, -1)).cases.expanded():
@@ -205,14 +135,9 @@ n <= 5 -> (n,)
 
 ### Reductions
 
-`reduce` is tested against `np.sum` and `np.max`. `np.prod`, `np.any`,
-`np.all`, `np.min` and `np.ptp` follow the same shape rule.
+`reduce` is tested against `np.sum` and `np.max`. `np.prod`, `np.any`, `np.all`, `np.min` and `np.ptp` follow the same shape rule.
 
-`np.mean`, `np.std`, `np.var`, `np.median` and `np.average` differ on one
-input. For an array with no axes they raise `AxisError` for `axis=0` and
-`axis=-1`, where `np.sum` accepts both. `reduce` follows `np.sum` unless it
-is told otherwise, so a client that models one of these passes
-`scalar_axis=False`, which is tested against `np.mean`:
+`np.mean`, `np.std`, `np.var`, `np.median` and `np.average` differ on one input. For an array with no axes they raise `AxisError` for `axis=0` and `axis=-1`, where `np.sum` accepts both. `reduce` follows `np.sum` unless it is told otherwise, so a client that models one of these passes `scalar_axis=False`, which is tested against `np.mean`:
 
 ```python
 >>> sr.reduce((), axis=0)
@@ -224,22 +149,13 @@ Known(value=())
 
 For arrays with at least one axis the shapes are the same either way.
 
-`reduce_shape` takes the reduction's name and applies these differences
-itself. Each of its 31 names is tested against the NumPy function of that
-name. The quantile reductions are read for one quantile, `q` a number: an
-array of quantiles adds an axis in front, which is not modelled.
+`reduce_shape` takes the reduction's name and applies these differences itself. Each of its 31 names is tested against the NumPy function of that name. The quantile reductions are read for one quantile, `q` a number: an array of quantiles adds an axis in front, which is not modelled.
 
-An axis is an integer. A bool is refused with `TypeError` by every rule,
-also by the four where NumPy lets one through as 0 or 1 (`np.stack`,
-`np.swapaxes`, `np.moveaxis`, `np.expand_dims`).
+An axis is an integer. A bool is refused with `TypeError` by every rule, also by the four where NumPy lets one through as 0 or 1 (`np.stack`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`).
 
 ### Python integers that do not fit
 
-Under NumPy 2 a Python integer takes the element type of the array it meets.
-If its value does not fit that type, NumPy raises `OverflowError`:
-`np.uint8(1) + 300` is an error. Given the value, the answer says so. Given
-the type `int` alone, an answer that some value would change is `Unknown`,
-likely the answer for a value that fits:
+Under NumPy 2 a Python integer takes the element type of the array it meets. If its value does not fit that type, NumPy raises `OverflowError`: `np.uint8(1) + 300` is an error. Given the value, the answer says so. Given the type `int` alone, an answer that some value would change is `Unknown`, likely the answer for a value that fits:
 
 ```python
 >>> sr.ufunc_dtype("add", "uint8", 300).refusal.raises
@@ -251,92 +167,47 @@ Known(value='uint8')
 
 The limits of that rule:
 
-- What a value gives is read from what NumPy does at the edges of each type
-  (`_tables.INT_PROBES`) and taken to hold between two edges. The tests
-  check values between and beyond them, on each NumPy version in CI.
-- A ufunc registered with `register_ufunc` has no table by value. A Python
-  int there gives `Unknown`, likely the answer for a small one.
-- An int NumPy holds in an object array gives `Unknown`: from `2**64`, or
-  below `-2**63`, where nothing beside it decides its type.
-- `result_type` is `np.result_type`, which does not look at a value beside
-  an array type: `result_type("uint8", 300)` is `uint8`. `np.clip` and
-  `np.where` raise for that value, as `np.add` does.
-- With two Python ints, an error one of them meets with the other at 2 is
-  taken to be the answer whatever the other is. The tests check it for
-  pairs of values at the edges.
+- What a value gives is read from what NumPy does at the edges of each type (`_tables.INT_PROBES`) and taken to hold between two edges. The tests check values between and beyond them, on each NumPy version in CI.
+- A ufunc registered with `register_ufunc` has no table by value. A Python int there gives `Unknown`, likely the answer for a small one.
+- An int NumPy holds in an object array gives `Unknown`: from `2**64`, or below `-2**63`, where nothing beside it decides its type.
+- `result_type` is `np.result_type`, which does not look at a value beside an array type: `result_type("uint8", 300)` is `uint8`. `np.clip` and `np.where` raise for that value, as `np.add` does.
+- With two Python ints, an error one of them meets with the other at 2 is taken to be the answer whatever the other is. The tests check it for pairs of values at the edges.
 
 ### Element types
 
-Fourteen element types are covered. `datetime64`, `timedelta64`,
-`longdouble`, `clongdouble`, `object`, strings, bytes and structured types
-answer `Unknown`.
+Fourteen element types are covered. `datetime64`, `timedelta64`, `longdouble`, `clongdouble`, `object`, strings, bytes and structured types answer `Unknown`.
 
-Only NumPy's element-wise ufuncs of one or two inputs are in the tables of
-`ufunc_dtype`. A ufunc of another library, such as `scipy.special`, is
-answered once a client has registered a table for it with
-`dtypes.register_ufunc`; no such table is shipped. The element types of `matmul`, `vecdot`, `dot`, `inner`,
-`outer` and `tensordot` are `product_dtype`. Other generalized ufuncs, such as
-`matvec`, answer `Unknown`.
+Only NumPy's element-wise ufuncs of one or two inputs are in the tables of `ufunc_dtype`. A ufunc of another library, such as `scipy.special`, is answered once a client has registered a table for it with `dtypes.register_ufunc`; no such table is shipped. The element types of `matmul`, `vecdot`, `dot`, `inner`, `outer` and `tensordot` are `product_dtype`. Other generalized ufuncs, such as `matvec`, answer `Unknown`.
 
-`reduce_dtype` covers sixteen reductions. The `nan` variants, such as
-`np.nansum`, are not among them.
+`reduce_dtype` covers sixteen reductions. The `nan` variants, such as `np.nansum`, are not among them.
 
-The element-type rules are NumPy 2's. NumPy 1 promoted Python numbers by
-their value, and that is not modelled. The tables describe NumPy 2.1 and
-later, and the tests run on those. NumPy 2.0 differs in one place:
-`np.floor`, `np.ceil` and `np.trunc` of an integer or boolean array return
-floats there, and `ufunc_dtype` answers with the array's own type.
+The element-type rules are NumPy 2's. NumPy 1 promoted Python numbers by their value, and that is not modelled. The tables describe NumPy 2.1 and later, and the tests run on those. NumPy 2.0 differs in one place: `np.floor`, `np.ceil` and `np.trunc` of an integer or boolean array return floats there, and `ufunc_dtype` answers with the array's own type.
 
-The tables hold the results of a 64-bit platform, where NumPy's default
-integer has 64 bits. `reduce_dtype("sum", "int8")` is `int64` everywhere. On
-a platform where NumPy's default integer has 32 bits, NumPy's own answer
-differs. CI runs on 64-bit Linux only.
+The tables hold the results of a 64-bit platform, where NumPy's default integer has 64 bits. `reduce_dtype("sum", "int8")` is `int64` everywhere. On a platform where NumPy's default integer has 32 bits, NumPy's own answer differs. CI runs on 64-bit Linux only.
 
 ### Messages
 
-A refusal's message is written by shaperules. It is not NumPy's message and
-it may change between versions. Branch on `refusal.kind`, which is stable.
+A refusal's message is written by shaperules. It is not NumPy's message and it may change between versions. Branch on `refusal.kind`, which is stable.
 
 ### The likely reading
 
-`Unknown.likely` is not a proof and is wrong for some assignments by
-construction. The tests check it only where no name is 0, 1 or equal to
-another, and do not check it for slices. Treat it as a reading for a
-diagnostic, never as a fact about a run.
+`Unknown.likely` is not a proof and is wrong for some assignments by construction. The tests check it only where no name is 0, 1 or equal to another, and do not check it for slices. Treat it as a reading for a diagnostic, never as a fact about a run.
 
-`Unknown.cases`, where a rule writes them, are checked at every assignment
-of small sizes. Only `broadcast`, `index` with integers and slices,
-`squeeze` and `reshape` write them, and none of them does for `ANY` or a
-run of axes. See [Cases: design](cases.md).
+`Unknown.cases`, where a rule writes them, are checked at every assignment of small sizes. Only `broadcast`, `index` with integers and slices, `squeeze` and `reshape` write them, and none of them does for `ANY` or a run of axes. See [Cases: design](cases.md).
 
 ## Roadmap
 
 Version 0.1.0 is the first release. Nothing below has a date.
 
-**hotkernels as a client.** The lazy layer of
-[hotkernels](https://github.com/sofeikov/hotkernels) is an intended client
-and does not use shaperules yet.
+**hotkernels as a client.** The lazy layer of [hotkernels](https://github.com/sofeikov/hotkernels) is an intended client and does not use shaperules yet.
 
-**More rules.** [numty](https://github.com/sofeikov/numty), where these rules
-came from, has rules for more of NumPy than shaperules 0.1 does. They are
-candidates to move here. The items on this page that are candidates for
-later versions:
+**More rules.** [numty](https://github.com/sofeikov/numty), where these rules came from, has rules for more of NumPy than shaperules 0.1 does. They are candidates to move here. The items on this page that are candidates for later versions:
 
 - `max` and `min` of sizes in the formula algebra;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
-- found rules: an answer decided and not only tested (the sizes that
-  suffice, as sofeikov/shaperules#32 describes), an axis as a parameter of
-  the rule, a run of leading axes, where a function raises as the cases of
-  an `Unknown`, and the element types of a function that is not a ufunc;
-- layouts: more proofs that two views do not overlap, and that a loop in
-  place is safe or not, loops in place in orders other than C order, the
-  layout of an element-wise result, and reshaping in Fortran order (see
-  [Layouts: design](layouts.md));
-- runs of axes in the rules outside the trial, and the number of elements
-  of a run (see [Runs of axes: design](runs.md));
-- the cases of an `Unknown` in the rules outside the trial, and facts that
-  hold a condition such as `n != 1` (see [Cases: design](cases.md)).
+- found rules: an answer decided and not only tested (the sizes that suffice, as sofeikov/shaperules#32 describes), an axis as a parameter of the rule, a run of leading axes, where a function raises as the cases of an `Unknown`, and the element types of a function that is not a ufunc;
+- layouts: more proofs that two views do not overlap, and that a loop in place is safe or not, loops in place in orders other than C order, the layout of an element-wise result, and reshaping in Fortran order (see [Layouts: design](layouts.md));
+- runs of axes in the rules outside the trial, and the number of elements of a run (see [Runs of axes: design](runs.md));
+- the cases of an `Unknown` in the rules outside the trial, and facts that hold a condition such as `n != 1` (see [Cases: design](cases.md)).
 
-A rule is added only with a test that holds it against NumPy for every
-assignment of small sizes, as [Checked against NumPy](checked-against-numpy.md)
-describes. [Development](../contributing.md) says how to add one.
+A rule is added only with a test that holds it against NumPy for every assignment of small sizes, as [Checked against NumPy](checked-against-numpy.md) describes. [Development](../contributing.md) says how to add one.

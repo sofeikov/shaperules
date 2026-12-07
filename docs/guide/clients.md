@@ -1,15 +1,11 @@
 # Writing a client
 
-A client is a program that asks the rules questions and acts on the answers.
-Two kinds of client want different things from the same answer:
+A client is a program that asks the rules questions and acts on the answers. Two kinds of client want different things from the same answer:
 
-- A **strict** client must agree with NumPy exactly. It acts on `Known` and
-  `Refused`, which are proofs, and asks NumPy for everything else.
-- A **static** client, such as a type checker, cannot ask NumPy, because
-  nothing is running. It wants a best reading and uses `likely`.
+- A **strict** client must agree with NumPy exactly. It acts on `Known` and `Refused`, which are proofs, and asks NumPy for everything else.
+- A **static** client, such as a type checker, cannot ask NumPy, because nothing is running. It wants a best reading and uses `likely`.
 
-This page works through a sketch of each. Both are small on purpose. Neither
-is taken from a real project.
+This page works through a sketch of each. Both are small on purpose. Neither is taken from a real project.
 
 ```python
 >>> import shaperules as sr
@@ -18,14 +14,9 @@ is taken from a real project.
 
 ## A strict client at run time
 
-The setting is a lazy array layer: a library that records NumPy calls as a
-graph and computes them later. To record `a + b` without computing it, the
-layer needs the shape and the element type of the result. The lazy layer of
-[hotkernels](https://github.com/sofeikov/hotkernels) is the intended client of
-this kind. The sketch below is not its code.
+The setting is a lazy array layer: a library that records NumPy calls as a graph and computes them later. To record `a + b` without computing it, the layer needs the shape and the element type of the result. The lazy layer of [hotkernels](https://github.com/sofeikov/hotkernels) is the intended client of this kind. The sketch below is not its code.
 
-A lazy array knows its shape and element type and holds a function that
-computes its values on request:
+A lazy array knows its shape and element type and holds a function that computes its values on request:
 
 ```python
 >>> import numpy as np
@@ -41,8 +32,7 @@ computes its values on request:
 
 ```
 
-To watch what gets computed, the sources in this example write their name to
-a log when their values are asked for:
+To watch what gets computed, the sources in this example write their name to a log when their values are asked for:
 
 ```python
 >>> log = []
@@ -55,8 +45,7 @@ a log when their values are asked for:
 
 ```
 
-The rule for a ufunc of two operands asks shaperules for the shape and for
-the element type, and then acts on the three answers:
+The rule for a ufunc of two operands asks shaperules for the shape and for the element type, and then acts on the three answers:
 
 ```python
 >>> RAISES = {
@@ -89,8 +78,7 @@ the element type, and then acts on the three answers:
 
 ```
 
-The three branches are the whole policy of a strict client. `likely` is not
-read anywhere.
+The three branches are the whole policy of a strict client. `likely` is not read anywhere.
 
 ### Known: nothing runs
 
@@ -113,13 +101,11 @@ Lazy(shape=(1000, 500), dtype=bool)
 
 ```
 
-Two calls are recorded, both shapes and both element types are known, and the
-log is empty. No array of half a million elements was built to find that out.
+Two calls are recorded, both shapes and both element types are known, and the log is empty. No array of half a million elements was built to find that out.
 
 ### Refused: the error comes early
 
-A call NumPy would refuse is refused when it is recorded, not when the graph
-is computed later:
+A call NumPy would refuse is refused when it is recorded, not when the graph is computed later:
 
 ```python
 >>> lazy_ufunc("add", x, source("bad", (3, 7), "float32"))
@@ -138,15 +124,11 @@ TypeError: subtract has no loop for bool, bool
 
 ```
 
-The exception class is the one NumPy raises. The message is shaperules' own.
-A client that wants NumPy's message can make the call in place of the `raise`
-and let NumPy raise it: the proof says that it will.
+The exception class is the one NumPy raises. The message is shaperules' own. A client that wants NumPy's message can make the call in place of the `raise` and let NumPy raise it: the proof says that it will.
 
 ### Unknown: ask NumPy
 
-At run time every size is an integer, and with integer sizes the shape rules
-do not answer `Unknown`. The doubt comes from the element types. Dates are not
-among the fourteen types covered:
+At run time every size is an integer, and with integer sizes the shape rules do not answer `Unknown`. The doubt comes from the element types. Dates are not among the fourteen types covered:
 
 ```python
 >>> days = source("days", (3,), "datetime64[D]")
@@ -157,8 +139,7 @@ Unknown(reason="element type 'datetime64[D]' is not covered", likely=None)
 
 ```
 
-The strict client does not guess. It computes the call and reads the answer
-off the result, so the two sources appear in the log:
+The strict client does not guess. It computes the call and reads the answer off the result, so the two sources appear in the log:
 
 ```python
 >>> lazy_ufunc("add", days, step)
@@ -168,27 +149,15 @@ Lazy(shape=(3,), dtype=datetime64[D])
 
 ```
 
-The client is slower here than it could be, and it is never wrong. Each rule
-added to shaperules moves calls from this branch to the first one without the
-client changing.
+The client is slower here than it could be, and it is never wrong. Each rule added to shaperules moves calls from this branch to the first one without the client changing.
 
-A run-time client can meet `Unknown` for a shape too, once it holds sizes that
-are not integers yet. The number of elements a boolean mask selects is fixed
-but not known until the mask is computed.
-[`fresh`](sizes.md#fresh-names) gives such a length a name of its own, so
-that the rules can still prove that two arrays selected by one mask have the
-same length.
+A run-time client can meet `Unknown` for a shape too, once it holds sizes that are not integers yet. The number of elements a boolean mask selects is fixed but not known until the mask is computed. [`fresh`](sizes.md#fresh-names) gives such a length a name of its own, so that the rules can still prove that two arrays selected by one mask have the same length.
 
 ## A static client
 
-The setting is a checker that reads source code and reports shape errors
-without running it. Sizes are names from the signature of a function.
-[numty](https://github.com/sofeikov/numty) is the real client of this kind.
-The sketch below is not its code and does not describe its policy.
+The setting is a checker that reads source code and reports shape errors without running it. Sizes are names from the signature of a function. [numty](https://github.com/sofeikov/numty) is the real client of this kind. The sketch below is not its code and does not describe its policy.
 
-A static client cannot ask NumPy. If it kept only proofs, it would lose track
-of a shape at the first slice, since `a[1:]` is `n-1` long only when `n` is
-not 0. So it reads `likely`:
+A static client cannot ask NumPy. If it kept only proofs, it would lose track of a shape at the first slice, since `a[1:]` is `n-1` long only when `n` is not 0. So it reads `likely`:
 
 ```python
 >>> def read(answer):
@@ -217,14 +186,11 @@ There are five cases:
 | `Unknown`, likely `Refused` | Reports the refusal. The code works only for a few special sizes. |
 | `Unknown`, no likely reading | Reports nothing and loses the shape. |
 
-The fourth row is a choice. A stricter checker could stay silent there, and a
-checker that reports it will be wrong about code that is only ever called with
-those special sizes.
+The fourth row is a choice. A stricter checker could stay silent there, and a checker that reports it will be wrong about code that is only ever called with those special sizes.
 
 ### Checking a function
 
-Take this function, where `x` has shape `(batch, time)` and `w` has shape
-`(time, 10)`:
+Take this function, where `x` has shape `(batch, time)` and `w` has shape `(time, 10)`:
 
 ```python
 def features(x, w):
@@ -268,8 +234,7 @@ The second line slices twice. Neither slice is a proof, because `time` may be
 
 ```
 
-The subtraction of two `(batch, time-1)` arrays is a proof again: `time-1`
-equals `time-1`.
+The subtraction of two `(batch, time-1)` arrays is a proof again: `time-1` equals `time-1`.
 
 The third line is an off-by-one. `time-1` is never equal to `time`:
 
@@ -282,15 +247,11 @@ shapes (batch, time-1) (batch, time) do not broadcast: they disagree at axis -1
 
 ```
 
-The answer behind that diagnostic is an `Unknown` with a likely refusal. The
-subtraction does broadcast when `time` is 1 or 2, so it is not refused for
-every size. For a checker that is close enough to report.
+The answer behind that diagnostic is an `Unknown` with a likely refusal. The subtraction does broadcast when `time` is 1 or 2, so it is not refused for every size. For a checker that is close enough to report.
 
 ### When there is no reading
 
-If the signature had given `w` the shape `(features, 10)`, the matrix product
-would depend on whether `time` equals `features`, and no reading is better
-than another:
+If the signature had given `w` the shape `(features, 10)`, the matrix product would depend on whether `time` equals `features`, and no reading is better than another:
 
 ```python
 >>> read(sr.matmul(x, sr.shape("features", 10)))
@@ -298,16 +259,11 @@ than another:
 
 ```
 
-The sketch drops the shape. A real checker has more options. It can go axis
-by axis with `match_pair` and `broadcast_pair` and keep the axes that are
-proven, or record that the two names must be equal and check later uses
-against that.
+The sketch drops the shape. A real checker has more options. It can go axis by axis with `match_pair` and `broadcast_pair` and keep the axes that are proven, or record that the two names must be equal and check later uses against that.
 
 ### When the sizes arrive
 
-A client that learns the sizes later can turn a symbolic shape into a concrete
-one with [`substitute_shape`](sizes.md#putting-numbers-in), without asking
-the rule again:
+A client that learns the sizes later can turn a symbolic shape into a concrete one with [`substitute_shape`](sizes.md#putting-numbers-in), without asking the rule again:
 
 ```python
 >>> sr.substitute_shape(scores, {"batch": 64})
@@ -327,8 +283,4 @@ the rule again:
 | Can be wrong | No, as far as the rules agree with NumPy | Yes, where `likely` does not hold |
 | Convenient method | `unwrap()` | `best()` |
 
-`unwrap` raises on anything that is not a proof, and `best` returns the value
-or the likely value. Both are described in
-[The three answers](answers.md#unwrap-and-best). How the proofs are checked
-against NumPy is in
-[Checked against NumPy](../internals/checked-against-numpy.md).
+`unwrap` raises on anything that is not a proof, and `best` returns the value or the likely value. Both are described in [The three answers](answers.md#unwrap-and-best). How the proofs are checked against NumPy is in [Checked against NumPy](../internals/checked-against-numpy.md).

@@ -1,10 +1,6 @@
 # Layouts
 
-A shape says what an array holds. A layout says where each element lies in
-memory: a client that plans loops before the arrays exist, or that wants to
-know whether a call copies, needs that too. The module `shaperules.layout`
-follows a layout through the calls that make views, with the same three
-answers as the shape rules.
+A shape says what an array holds. A layout says where each element lies in memory: a client that plans loops before the arrays exist, or that wants to know whether a call copies, needs that too. The module `shaperules.layout` follows a layout through the calls that make views, with the same three answers as the shape rules.
 
 ```python
 >>> import shaperules as sr
@@ -14,14 +10,9 @@ answers as the shape rules.
 
 ## A layout
 
-A [`Layout`][shaperules.layout.Layout] is a shape, one stride per axis and an offset. All
-three count elements, not bytes, and all are sizes, so they can be formulas
-over names. The element at index `(i, j)` lies at
-`offset + i * strides[0] + j * strides[1]` in the buffer.
+A [`Layout`][shaperules.layout.Layout] is a shape, one stride per axis and an offset. All three count elements, not bytes, and all are sizes, so they can be formulas over names. The element at index `(i, j)` lies at `offset + i * strides[0] + j * strides[1]` in the buffer.
 
-[`c_order(shape)`][shaperules.layout.c_order] is the layout of a new array: `np.zeros`, `np.empty`,
-`np.arange(...).reshape(...)`, and every copy NumPy makes. `f_order` is the
-Fortran one.
+[`c_order(shape)`][shaperules.layout.c_order] is the layout of a new array: `np.zeros`, `np.empty`, `np.arange(...).reshape(...)`, and every copy NumPy makes. `f_order` is the Fortran one.
 
 ```python
 >>> a = layout.c_order(("n", 4))
@@ -30,15 +21,11 @@ Fortran one.
 
 ```
 
-A layout claims where each element lies, and nothing else. The stride of an
-axis of length 1 is never used to find an element, and neither is anything
-about an array with no elements. NumPy gives those values that depend on how
-the array was made, and they are not part of an answer.
+A layout claims where each element lies, and nothing else. The stride of an axis of length 1 is never used to find an element, and neither is anything about an array with no elements. NumPy gives those values that depend on how the array was made, and they are not part of an answer.
 
 ## Views
 
-Basic indexing and the calls that move axes give views: the same buffer,
-another layout.
+Basic indexing and the calls that move axes give views: the same buffer, another layout.
 
 | Rule | NumPy |
 |---|---|
@@ -57,20 +44,13 @@ another layout.
 
 ```
 
-Each answers as its shape rule does where NumPy raises, and `Unknown` where
-the shape rule does. A slice can also leave where its first element lies in
-doubt: `a[-5:]` starts at `n - 5` only when `n` is at least 5.
+Each answers as its shape rule does where NumPy raises, and `Unknown` where the shape rule does. A slice can also leave where its first element lies in doubt: `a[-5:]` starts at `n - 5` only when `n` is at least 5.
 
-When an integer indexes every axis, NumPy gives the element itself, not a
-view. The answer is then a layout of shape `()` whose offset is where that
-element lies.
+When an integer indexes every axis, NumPy gives the element itself, not a view. The answer is then a layout of shape `()` whose offset is where that element lies.
 
 ## Contiguity
 
-[`c_contiguous(a)`][shaperules.layout.c_contiguous] and [`f_contiguous(a)`][shaperules.layout.f_contiguous] are
-`a.flags.c_contiguous` and `a.flags.f_contiguous`. An array with no
-elements is contiguous, and the axes of length 1 are skipped, as NumPy does.
-A transposed matrix is not C-contiguous unless one of its sizes is 1:
+[`c_contiguous(a)`][shaperules.layout.c_contiguous] and [`f_contiguous(a)`][shaperules.layout.f_contiguous] are `a.flags.c_contiguous` and `a.flags.f_contiguous`. An array with no elements is contiguous, and the axes of length 1 are skipped, as NumPy does. A transposed matrix is not C-contiguous unless one of its sizes is 1:
 
 ```python
 >>> t = layout.transpose(a).unwrap()
@@ -85,10 +65,7 @@ Known(value=True)
 
 ## Reshape: a view or a copy
 
-[`reshape(a, newshape)`][shaperules.layout.reshape] says what `np.reshape` gives, in C order: a
-view of the same buffer, or a copy in a new one. The answer is a
-[`Reshaped`][shaperules.layout.Reshaped]: whether it is a view, and its layout. A contiguous
-array always gives a view:
+[`reshape(a, newshape)`][shaperules.layout.reshape] says what `np.reshape` gives, in C order: a view of the same buffer, or a copy in a new one. The answer is a [`Reshaped`][shaperules.layout.Reshaped]: whether it is a view, and its layout. A contiguous array always gives a view:
 
 ```python
 >>> layout.reshape(a, (2, -1)).unwrap().view
@@ -96,11 +73,7 @@ True
 
 ```
 
-Otherwise it follows NumPy's procedure. The old and new axes are matched in
-groups whose sizes multiply to the same number. The old axes of each group
-must lie as they would in C order, and then the new axes take their strides
-from them. Every other second row of a `(6, 4)` array can be split, but not
-flattened:
+Otherwise it follows NumPy's procedure. The old and new axes are matched in groups whose sizes multiply to the same number. The old axes of each group must lie as they would in C order, and then the new axes take their strides from them. Every other second row of a `(6, 4)` array can be split, but not flattened:
 
 ```python
 >>> b = layout.index(layout.c_order((6, 4)), slice(None, None, 2)).unwrap()
@@ -113,9 +86,7 @@ False
 
 ```
 
-Whether a size is 1 changes which axes NumPy works with, so a name that may
-be 1 leaves the answer `Unknown`. Its likely reading is the answer when every
-name is at least 2, and a [fact](facts.md) makes it a proof:
+Whether a size is 1 changes which axes NumPy works with, so a name that may be 1 leaves the answer `Unknown`. Its likely reading is the answer when every name is at least 2, and a [fact](facts.md) makes it a proof:
 
 ```python
 >>> layout.ravel(t).likely.value.view
@@ -129,15 +100,9 @@ False
 
 ## Overlap
 
-[`overlap(a, b)`][shaperules.layout.overlap] says whether two layouts over one buffer share an
-element: `np.shares_memory`, for arrays that do not exist yet. A client that
-fuses a write into its target needs `Known(False)` first. NumPy computes
-`u[1:] = u[:-1] + 1` as if the right side were finished before the write:
-from zeros it gives `[0, 1, 1, 1, 1, 1]`, where one pass that reads and
-writes as it goes gives `[0, 1, 2, 3, 4, 5]`.
+[`overlap(a, b)`][shaperules.layout.overlap] says whether two layouts over one buffer share an element: `np.shares_memory`, for arrays that do not exist yet. A client that fuses a write into its target needs `Known(False)` first. NumPy computes `u[1:] = u[:-1] + 1` as if the right side were finished before the write: from zeros it gives `[0, 1, 1, 1, 1, 1]`, where one pass that reads and writes as it goes gives `[0, 1, 2, 3, 4, 5]`.
 
-A layout does not say which buffer it is over, so the caller vouches that
-the two are over the same one.
+A layout does not say which buffer it is over, so the caller vouches that the two are over the same one.
 
 | Layouts over a buffer of `n` elements, `n >= 3` | Answer | Why |
 |---|---|---|
@@ -148,8 +113,7 @@ the two are over the same one.
 | the same with `at_least("n", 4)` | `Known(True)` | The element at offset 1 is in both |
 | a layout and itself, with a size that can be 0 | `Unknown`, likely `True` | An empty view shares nothing |
 
-A slice of an axis of size `n` has a layout only once `n` is long enough, so
-the views below are taken with `n` at least 3:
+A slice of an axis of size `n` has a layout only once `n` is long enough, so the views below are taken with `n` at least 3:
 
 ```python
 >>> f = sr.Facts().at_least("n", 3)
@@ -166,18 +130,9 @@ Known(value=False)
 
 ```
 
-Two proofs give `Known(False)`. The ranges of offsets the two layouts reach
-can be apart, as for `u[:3]` and `u[3:]`. Or the difference of their first
-offsets is not a multiple of a divisor common to every stride, as for
-`u[::2]` and `u[1::2]`: whatever `n` is, one holds the even offsets and the
-other the odd ones. The divisor can be a formula, so the columns `a[:, 0]`
-and `a[:, 1]` of an `(n, m)` array, of stride `m` and first offsets 1 apart,
-are apart once `m` is at least 2.
+Two proofs give `Known(False)`. The ranges of offsets the two layouts reach can be apart, as for `u[:3]` and `u[3:]`. Or the difference of their first offsets is not a multiple of a divisor common to every stride, as for `u[::2]` and `u[1::2]`: whatever `n` is, one holds the even offsets and the other the odd ones. The divisor can be a formula, so the columns `a[:, 0]` and `a[:, 1]` of an `(n, m)` array, of stride `m` and first offsets 1 apart, are apart once `m` is at least 2.
 
-`Known(True)` needs an element named in both: the first element of one
-layout, at an index of the other that is in bounds for every assignment.
-Anything else is `Unknown`, and the reason says which element would settle
-it:
+`Known(True)` needs an element named in both: the first element of one layout, at an index of the other that is in bounds for every assignment. Anything else is `Unknown`, and the reason says which element would settle it:
 
 ```python
 >>> inner, left = view(slice(1, -1)), view(slice(None, -2))
@@ -190,21 +145,11 @@ Unknown(reason='the layouts are not proven apart; the element at offset 0 is in 
 
 ```
 
-The likely reading of an `Unknown` here is always `True`. It is the safe one
-for a client deciding whether to copy, not a claim that the views meet: two
-views the proofs miss are `Unknown` too, however large the sizes.
-[Layouts: design](../internals/layouts.md#what-the-proofs-miss) lists what
-they miss, such as every other row of a matrix against the rows between.
+The likely reading of an `Unknown` here is always `True`. It is the safe one for a client deciding whether to copy, not a claim that the views meet: two views the proofs miss are `Unknown` too, however large the sizes. [Layouts: design](../internals/layouts.md#what-the-proofs-miss) lists what they miss, such as every other row of a matrix against the rows between.
 
 ## Loops in place
 
-When a target and an operand do overlap, a client may still fuse the write,
-if the loop never reads an element after writing it.
-[`in_place(target, operand)`][shaperules.layout.in_place] answers that for a loop in C order over the
-target: one step per element of the target, each reading the operand's
-element and then writing the target's. That loop gives NumPy's result
-unless some step reads what an earlier step wrote. It is the dependence test
-of a loop compiler.
+When a target and an operand do overlap, a client may still fuse the write, if the loop never reads an element after writing it. [`in_place(target, operand)`][shaperules.layout.in_place] answers that for a loop in C order over the target: one step per element of the target, each reading the operand's element and then writing the target's. That loop gives NumPy's result unless some step reads what an earlier step wrote. It is the dependence test of a loop compiler.
 
 | Over a buffer `u` of `n` elements, `n >= 3` | Answer | Why |
 |---|---|---|
@@ -229,9 +174,7 @@ Known(value=False)
 
 ```
 
-The operand is broadcast to the target's shape as an assignment broadcasts
-its right side, so `u[0]` above is read at every step. An operand that
-never broadcasts is `Refused`, as NumPy's assignment raises:
+The operand is broadcast to the target's shape as an assignment broadcasts its right side, so `u[0]` above is read at every step. An operand that never broadcasts is `Refused`, as NumPy's assignment raises:
 
 ```python
 >>> layout.in_place(tail, u, facts=f).refusal.kind
@@ -239,18 +182,9 @@ never broadcasts is `Refused`, as NumPy's assignment raises:
 
 ```
 
-`Known(True)` has these proofs. The loop has at most one step. The two share
-no element, as `overlap` proves. Each step reads the element it writes. The
-target's elements rise in the buffer in C order, and each step reads at or
-past the element it writes, as for `u[:-1] = u[1:]`; or they fall, and it
-reads at or before. Or the operand's strides are the target's, and the
-first axis on which a step and the step that writes what it reads differ
-says the reader comes first; that covers views whose axes run in opposite
-directions, such as rows reversed and columns not.
+`Known(True)` has these proofs. The loop has at most one step. The two share no element, as `overlap` proves. Each step reads the element it writes. The target's elements rise in the buffer in C order, and each step reads at or past the element it writes, as for `u[:-1] = u[1:]`; or they fall, and it reads at or before. Or the operand's strides are the target's, and the first axis on which a step and the step that writes what it reads differ says the reader comes first; that covers views whose axes run in opposite directions, such as rows reversed and columns not.
 
-`Known(False)` needs a step named that reads what an earlier step wrote, for
-every assignment. Anything else is `Unknown`, and the reason names the pair
-of steps that would settle it:
+`Known(False)` needs a step named that reads what an earlier step wrote, for every assignment. Anything else is `Unknown`, and the reason names the pair of steps that would settle it:
 
 ```python
 >>> two = sr.Facts().at_least("n", 2)
@@ -261,17 +195,10 @@ Unknown(reason='the loop in place is not proven safe; the step at 1 reads the el
 
 ```
 
-The likely reading of an `Unknown` here is always `False`, the safe one for
-a client deciding whether to fuse: it copies the operand, or keeps the two
-loops apart. [Layouts: design](../internals/layouts.md#loops-in-place) lists
-the pairs the proofs miss.
+The likely reading of an `Unknown` here is always `False`, the safe one for a client deciding whether to fuse: it copies the operand, or keeps the two loops apart. [Layouts: design](../internals/layouts.md#loops-in-place) lists the pairs the proofs miss.
 
-A client with several operands asks about each. The loop order is C order
-over the target; other orders are not covered yet.
+A client with several operands asks about each. The loop order is C order over the target; other orders are not covered yet.
 
 ## Not yet covered
 
-Loops in an order other than C order over the target, the layout of an
-element-wise result (`order="K"`), reshaping in Fortran order, and strides
-in bytes are not covered yet. [Layouts: design](../internals/layouts.md)
-says how they would fit.
+Loops in an order other than C order over the target, the layout of an element-wise result (`order="K"`), reshaping in Fortran order, and strides in bytes are not covered yet. [Layouts: design](../internals/layouts.md) says how they would fit.

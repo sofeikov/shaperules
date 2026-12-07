@@ -1,11 +1,6 @@
 # Repairs
 
-A `Refused` or an `Unknown` says what does not fit, and on which axis. It
-does not say what would fit. The commonest shape mistakes are fixed by one
-small edit, such as an axis that was not added or two axes the wrong way
-round. `repairs` finds those edits. It edits the operands of a call in small
-ways, asks the rule again, and keeps each edit after which the answer is
-`Known`.
+A `Refused` or an `Unknown` says what does not fit, and on which axis. It does not say what would fit. The commonest shape mistakes are fixed by one small edit, such as an axis that was not added or two axes the wrong way round. `repairs` finds those edits. It edits the operands of a call in small ways, asks the rule again, and keeps each edit after which the answer is `Known`.
 
 ```python
 >>> import shaperules as sr
@@ -33,16 +28,9 @@ A vector and a matrix that do not broadcast:
 
 ```
 
-The rule is `broadcast`, `matmul`, `concatenate` or `stack`, as the function
-or by its name. The operands are given as the rule takes them, and
-`concatenate` and `stack` take `axis=` as well.
+The rule is `broadcast`, `matmul`, `concatenate` or `stack`, as the function or by its name. The operands are given as the rule takes them, and `concatenate` and `stack` take `axis=` as well.
 
-Each repair is valid, and they mean different things. `a[..., None]` gives
-`(n, k)`. `b.swapaxes(-2, -1)` gives `(k, n)`. Without more information
-there is no way to choose between them. A client that knows the shape it
-wants, such as the declared return of a function or the argument of the
-next call, passes it as `expect`. Then only the repairs with that result are
-returned:
+Each repair is valid, and they mean different things. `a[..., None]` gives `(n, k)`. `b.swapaxes(-2, -1)` gives `(k, n)`. Without more information there is no way to choose between them. A client that knows the shape it wants, such as the declared return of a function or the argument of the next call, passes it as `expect`. Then only the repairs with that result are returned:
 
 ```python
 >>> show(sr.repairs(sr.broadcast, [("n",), ("n", "k")], expect=("n", "k")))
@@ -54,9 +42,7 @@ An `ANY` in `expect` stands for any size, and `ANY_RUN` for any run.
 
 ## Doubts are repaired too
 
-A matrix product of two `(n, k)` matrices is not refused. It works when `n`
-equals `k`, so the answer is `Unknown`. A repair that is `Known` is better
-than the call as written either way:
+A matrix product of two `(n, k)` matrices is not refused. It works when `n` equals `k`, so the answer is `Unknown`. A repair that is `Known` is better than the call as written either way:
 
 ```python
 >>> sr.matmul(("n", "k"), ("n", "k")).reason
@@ -70,8 +56,7 @@ than the call as written either way:
 
 ```
 
-A call that is proven as written needs no edit. Its repair is the first
-one, with no edits:
+A call that is proven as written needs no edit. Its repair is the first one, with no edits:
 
 ```python
 >>> sr.repairs(sr.broadcast, [("n", "k"), ("k",)], expect=("n", "k"))[0].edits
@@ -99,48 +84,23 @@ There are five edits:
 | `"drop-axis"` | Drop an axis of size 1 | `np.squeeze(x, axis)` |
 | `"exchange"` | The two operands change places | `b @ a` for `a @ b`; for `matmul` only |
 
-Each operand gets at most one edit, and a repair holds at most two. An edit
-never changes the number of elements, except by an axis of size 1. A
-`reshape` or a slice is not an edit, because either can make a wrong program
-run.
+Each operand gets at most one edit, and a repair holds at most two. An edit never changes the number of elements, except by an axis of size 1. A `reshape` or a slice is not an edit, because either can make a wrong program run.
 
-`exchange` is tried for `matmul` only. The other three rules give the same
-shape for any order of their operands.
+`exchange` is tried for `matmul` only. The other three rules give the same shape for any order of their operands.
 
-Axes are counted on the operand they edit, as the NumPy function counts
-them. An axis is counted from the back, -1 being the last, because
-broadcasting aligns shapes at their last axis. For `"add-axis"` it is the
-place of the new axis in the edited operand, and for `"move-axis"` the
-destination is too. An axis before a [run of axes](runs.md) is counted from
-the front, because only the front settles it.
+Axes are counted on the operand they edit, as the NumPy function counts them. An axis is counted from the back, -1 being the last, because broadcasting aligns shapes at their last axis. For `"add-axis"` it is the place of the new axis in the edited operand, and for `"move-axis"` the destination is too. An axis before a [run of axes](runs.md) is counted from the front, because only the front settles it.
 
 ## What a repair proves
 
-Every repair is a proof in the way a `Known` is. The edited call succeeds in
-NumPy, with the shape `result`, for every assignment of the names. When
-`facts=` is passed, the proof covers every assignment the facts allow. A
-repair that only works for some sizes is not returned.
+Every repair is a proof in the way a `Known` is. The edited call succeeds in NumPy, with the shape `result`, for every assignment of the names. When `facts=` is passed, the proof covers every assignment the facts allow. A repair that only works for some sizes is not returned.
 
-A repair holds no edit that it does not need. If fewer of its edits give the
-same result, only the shorter repair is returned. Two repairs that leave
-the operands with the same shapes are returned once. `b @ a.T` gives the
-shapes of `a @ b.T`, so only the first is listed.
+A repair holds no edit that it does not need. If fewer of its edits give the same result, only the shorter repair is returned. Two repairs that leave the operands with the same shapes are returned once. `b @ a.T` gives the shapes of `a @ b.T`, so only the first is listed.
 
-The tests hold every repair to NumPy. They make each edit to real arrays
-with NumPy's own functions, at every assignment of small sizes to the names
-and of small tuples to the runs. The edited arrays must have the shapes the
-repair states, and the call must give its result. A second test takes a
-call that is one edit away from a proven one and checks that the edit is
-among the repairs when the proven result is expected. See
-[Checked against NumPy](../internals/checked-against-numpy.md#repairs).
+The tests hold every repair to NumPy. They make each edit to real arrays with NumPy's own functions, at every assignment of small sizes to the names and of small tuples to the runs. The edited arrays must have the shapes the repair states, and the call must give its result. A second test takes a call that is one edit away from a proven one and checks that the edit is among the repairs when the proven result is expected. See [Checked against NumPy](../internals/checked-against-numpy.md#repairs).
 
 ## The order
 
-Repairs with fewer edits come first. Among repairs with the same number of
-edits, those whose result keeps every name of the operands come first. After
-those come repairs whose result has no more axes of size 1 than an operand
-had. Past that, the order is the order of the search. It is not a fact about
-the call, and a client should not read one into it.
+Repairs with fewer edits come first. Among repairs with the same number of edits, those whose result keeps every name of the operands come first. After those come repairs whose result has no more axes of size 1 than an operand had. Past that, the order is the order of the search. It is not a fact about the call, and a client should not read one into it.
 
 ```python
 >>> show(sr.repairs(sr.matmul, [("n", "k"), ("n", "n", "k")])[:3])
@@ -150,14 +110,11 @@ the call, and a client should not read one into it.
 
 ```
 
-The first result keeps `k`. The second loses it in the product, and the
-third also has a new axis of size 1.
+The first result keeps `k`. The second loses it in the product, and the third also has a new axis of size 1.
 
 ## The forgotten `np.newaxis`
 
-Batch axes written as a run make a common bug: an axis forgotten on the
-operand that has one axis fewer. These are the three silent returns from
-sofeikov/numty#411. In each, the declared return is the expected shape:
+Batch axes written as a run make a common bug: an axis forgotten on the operand that has one axis fewer. These are the three silent returns from sofeikov/numty#411. In each, the declared return is the expected shape:
 
 ```python
 >>> # def mean(n: (*Ts,), p: (*Ts, K)) -> (*Ts, K): return n * p
@@ -174,22 +131,17 @@ sofeikov/numty#411. In each, the declared return is the expected shape:
 
 ```
 
-The first adds an axis to `n`, the second drops the extra axis, and the third
-adds an axis to `s`.
+The first adds an axis to `n`, the second drops the extra axis, and the third adds an axis to `s`.
 
 ## Reading a repair in code
 
 A `Repair` holds three things:
 
-- `edits`: the edits. Edits to operands come first, each made to the
-  operand as written. An `"exchange"`, if there is one, comes last.
+- `edits`: the edits. Edits to operands come first, each made to the operand as written. An `"exchange"`, if there is one, comes last.
 - `operands`: the shapes after the edits, in the order the call takes them.
 - `result`: the proven shape of the edited call.
 
-An `Edit` is data: a `kind`, the `operand` it edits (None for
-`"exchange"`), and its `axes`. Its text is this library's wording, as a
-refusal's message is. A client writes its own. This sketch rewrites the
-call as NumPy code:
+An `Edit` is data: a `kind`, the `operand` it edits (None for `"exchange"`), and its `axes`. Its text is this library's wording, as a refusal's message is. A client writes its own. This sketch rewrites the call as NumPy code:
 
 ```python
 >>> def spelled(edit, x):
@@ -228,13 +180,6 @@ call as NumPy code:
 
 ## What it costs
 
-A search asks the rule one question for each way of editing the call. That
-is a few dozen questions for two operands of up to three axes, which takes
-under a millisecond or about one. Two operands of four axes take some
-hundreds of questions, because an axis can be moved to more places, and
-about 13 ms. [Performance](../internals/performance.md#repairs) has the
-timings. The search runs only when it is asked. A strict client that raises
-on `Refused` never needs it.
+A search asks the rule one question for each way of editing the call. That is a few dozen questions for two operands of up to three axes, which takes under a millisecond or about one. Two operands of four axes take some hundreds of questions, because an axis can be moved to more places, and about 13 ms. [Performance](../internals/performance.md#repairs) has the timings. The search runs only when it is asked. A strict client that raises on `Refused` never needs it.
 
-`repairs` answers for one call. Following a mistake through a chain of calls
-is the client's job.
+`repairs` answers for one call. Following a mistake through a chain of calls is the client's job.

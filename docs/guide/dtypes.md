@@ -1,8 +1,6 @@
 # Element types
 
-The element type of an array is what NumPy calls its dtype: `float32`,
-`int64`, `bool`. The functions on this page answer with the element type of a
-result, given the element types of the operands.
+The element type of an array is what NumPy calls its dtype: `float32`, `int64`, `bool`. The functions on this page answer with the element type of a result, given the element types of the operands.
 
 | Function | NumPy |
 |---|---|
@@ -28,22 +26,17 @@ Fourteen element types are covered. `DTYPES` lists them by their NumPy names:
 
 ```
 
-Anything else answers `Unknown`. That includes `datetime64`, `timedelta64`,
-`longdouble`, `object`, strings and structured types.
+Anything else answers `Unknown`. That includes `datetime64`, `timedelta64`, `longdouble`, `object`, strings and structured types.
 
 ## Writing an element type
 
 A function on this page accepts an element type in any of these ways:
 
 - its full NumPy name, `"float32"`, with or without a leading `numpy.`;
-- a NumPy dtype or scalar type, `np.dtype("float32")` or `np.float32`, when
-  NumPy is installed;
-- one of the Python types `int`, `float`, `complex` or `bool`, which stands
-  for a Python number among the operands.
+- a NumPy dtype or scalar type, `np.dtype("float32")` or `np.float32`, when NumPy is installed;
+- one of the Python types `int`, `float`, `complex` or `bool`, which stands for a Python number among the operands.
 
-NumPy objects are recognised by their name, so shaperules does not import
-NumPy to read them. Short codes and aliases such as `"f4"` and `"double"` are
-not read.
+NumPy objects are recognised by their name, so shaperules does not import NumPy to read them. Short codes and aliases such as `"f4"` and `"double"` are not read.
 
 ```python
 >>> import numpy as np
@@ -57,9 +50,7 @@ Unknown(reason="element type 'f4' is not covered", likely=None)
 
 ## result_type
 
-[`result_type(*operands)`][shaperules.dtypes.result_type] is `np.result_type`: the element type the operands
-promote to. Promotion is how NumPy picks one type that can hold the values of
-several.
+[`result_type(*operands)`][shaperules.dtypes.result_type] is `np.result_type`: the element type the operands promote to. Promotion is how NumPy picks one type that can hold the values of several.
 
 ```python
 >>> sr.result_type("int8", "int32").value
@@ -73,8 +64,7 @@ several.
 
 ```
 
-A signed and an unsigned integer of 64 bits have no integer type that holds
-both. NumPy promotes them to `float64`, and so does `result_type`:
+A signed and an unsigned integer of 64 bits have no integer type that holds both. NumPy promotes them to `float64`, and so does `result_type`:
 
 ```python
 >>> sr.result_type("int64", "uint64").value
@@ -84,14 +74,7 @@ both. NumPy promotes them to `float64`, and so does `result_type`:
 
 ### Python numbers
 
-NumPy 2 treats a Python number among the operands differently from an array.
-The rule is NEP 50, the NumPy enhancement proposal that set the promotion
-rules of NumPy 2. Element types come in kinds, from lowest to highest:
-boolean, integer, float and complex. A Python `int`, `float` or `complex` is a
-weak operand. It has no element type of its own and takes the type of the
-array it meets, as long as that type is of its kind or a higher one. Write the
-Python number as itself, `300`, or as its type, `int`, when the value is not
-known.
+NumPy 2 treats a Python number among the operands differently from an array. The rule is NEP 50, the NumPy enhancement proposal that set the promotion rules of NumPy 2. Element types come in kinds, from lowest to highest: boolean, integer, float and complex. A Python `int`, `float` or `complex` is a weak operand. It has no element type of its own and takes the type of the array it meets, as long as that type is of its kind or a higher one. Write the Python number as itself, `300`, or as its type, `int`, when the value is not known.
 
 ```python
 >>> sr.result_type("float32", float).value
@@ -103,8 +86,7 @@ known.
 
 ```
 
-A Python number of a higher kind than the array lifts the result to that
-kind:
+A Python number of a higher kind than the array lifts the result to that kind:
 
 ```python
 >>> sr.result_type("int8", float).value
@@ -116,8 +98,7 @@ kind:
 
 ```
 
-With Python numbers alone, the answer is the default type of the highest kind
-among them:
+With Python numbers alone, the answer is the default type of the highest kind among them:
 
 ```python
 >>> sr.result_type(int, float).value
@@ -127,10 +108,7 @@ among them:
 
 ```
 
-One Python int alone is the exception. NumPy gives it the type `np.asarray`
-does, which depends on its value: `int64`, then `uint64` from `2**63`, and an
-object array, which is not covered, from `2**64`. Given the type alone, the
-answer is `Unknown`:
+One Python int alone is the exception. NumPy gives it the type `np.asarray` does, which depends on its value: `int64`, then `uint64` from `2**63`, and an object array, which is not covered, from `2**64`. Given the type alone, the answer is `Unknown`:
 
 ```python
 >>> sr.result_type(2**63).value
@@ -140,14 +118,11 @@ Known(value='int64')
 
 ```
 
-Python's `bool` is not weak. NumPy treats `True` as a value of its own `bool`
-type, and so does `result_type`.
+Python's `bool` is not weak. NumPy treats `True` as a value of its own `bool` type, and so does `result_type`.
 
 ### More than two operands
 
-`np.result_type` of three or more types is not what you get by promoting them
-two at a time. It is the smallest type every operand casts to safely, worked
-out over all of them at once.
+`np.result_type` of three or more types is not what you get by promoting them two at a time. It is the smallest type every operand casts to safely, worked out over all of them at once.
 
 ```python
 >>> sr.result_type("int8", "uint8", "float16").value
@@ -155,8 +130,7 @@ out over all of them at once.
 
 ```
 
-Folding pair by pair gives a wider answer. `int8` with `uint8` is `int16`, and
-`int16` with `float16` is `float32`:
+Folding pair by pair gives a wider answer. `int8` with `uint8` is `int16`, and `int16` with `float16` is `float32`:
 
 ```python
 >>> pair = sr.result_type("int8", "uint8").value
@@ -167,13 +141,11 @@ Folding pair by pair gives a wider answer. `int8` with `uint8` is `int16`, and
 
 ```
 
-So pass every operand to one call of `result_type`. The story of how this was
-found is in [Checked against NumPy](../internals/checked-against-numpy.md#promotion-is-not-a-pairwise-fold).
+So pass every operand to one call of `result_type`. The story of how this was found is in [Checked against NumPy](../internals/checked-against-numpy.md#promotion-is-not-a-pairwise-fold).
 
 ## can_cast
 
-[`can_cast(source, target)`][shaperules.dtypes.can_cast] is `np.can_cast(source, target, "safe")`: whether
-NumPy converts one element type to the other under its safe casting rule.
+[`can_cast(source, target)`][shaperules.dtypes.can_cast] is `np.can_cast(source, target, "safe")`: whether NumPy converts one element type to the other under its safe casting rule.
 
 ```python
 >>> sr.can_cast("int8", "int16")
@@ -185,8 +157,7 @@ Known(value=False)
 
 ```
 
-The answer is NumPy's, and NumPy's safe rule lets some integers through to a
-float type that cannot hold every one of their values exactly:
+The answer is NumPy's, and NumPy's safe rule lets some integers through to a float type that cannot hold every one of their values exactly:
 
 ```python
 >>> sr.can_cast("int64", "float64")
@@ -194,8 +165,7 @@ Known(value=True)
 
 ```
 
-A Python number type answers `Unknown`. `np.can_cast` in NumPy 2 does not
-take a Python number either:
+A Python number type answers `Unknown`. `np.can_cast` in NumPy 2 does not take a Python number either:
 
 ```python
 >>> sr.can_cast(int, "int8")
@@ -205,11 +175,7 @@ Unknown(reason='element type is not covered', likely=None)
 
 ## ufunc_dtype
 
-A ufunc is one of NumPy's element-by-element functions, such as `np.add`,
-`np.sqrt` or `np.less`.
-[`ufunc_dtype(name, *operands)`][shaperules.dtypes.ufunc_dtype] is the element
-type the ufunc returns for operands of the types given. The name is the
-ufunc's NumPy name.
+A ufunc is one of NumPy's element-by-element functions, such as `np.add`, `np.sqrt` or `np.less`. [`ufunc_dtype(name, *operands)`][shaperules.dtypes.ufunc_dtype] is the element type the ufunc returns for operands of the types given. The name is the ufunc's NumPy name.
 
 ```python
 >>> sr.ufunc_dtype("add", "int8", "uint8").value
@@ -225,10 +191,7 @@ ufunc's NumPy name.
 
 ```
 
-The result is not always the promoted type of the operands, as the last four
-show. Each ufunc has its own list of loops inside NumPy, and the answers here
-are read from tables that were asked of NumPy itself.
-[Design](../internals/design.md#tables-for-what-a-ufunc-returns) says why.
+The result is not always the promoted type of the operands, as the last four show. Each ufunc has its own list of loops inside NumPy, and the answers here are read from tables that were asked of NumPy itself. [Design](../internals/design.md#tables-for-what-a-ufunc-returns) says why.
 
 A Python number is written as its type, as in `result_type`:
 
@@ -242,8 +205,7 @@ A Python number is written as its type, as in `result_type`:
 
 ### Refusals
 
-Where NumPy has no loop for the types, it raises `TypeError`, and the answer
-is `Refused` with the kind `no-loop`:
+Where NumPy has no loop for the types, it raises `TypeError`, and the answer is `Refused` with the kind `no-loop`:
 
 ```python
 >>> answer = sr.ufunc_dtype("subtract", "bool", "bool")
@@ -261,8 +223,7 @@ subtract has no loop for bool, bool
 
 ### Ufuncs with two outputs
 
-A few ufuncs return two arrays. [`ufunc_dtypes`][shaperules.dtypes.ufunc_dtypes] answers with a tuple, one
-element type per output. `ufunc_dtype` answers with the first.
+A few ufuncs return two arrays. [`ufunc_dtypes`][shaperules.dtypes.ufunc_dtypes] answers with a tuple, one element type per output. `ufunc_dtype` answers with the first.
 
 ```python
 >>> sr.ufunc_dtypes("divmod", "int8", "int16").value
@@ -276,11 +237,7 @@ element type per output. `ufunc_dtype` answers with the first.
 
 ### Which ufuncs
 
-Every element-wise ufunc of one or two inputs in NumPy's main namespace is in
-the tables, under every public name it has. `divide` and `true_divide` are
-both there, and so are `abs` and `absolute`. `shaperules.dtypes.ufunc_names()`
-lists them. The tables shipped with 0.1 were generated from NumPy 2.5.5 and
-hold 102 names.
+Every element-wise ufunc of one or two inputs in NumPy's main namespace is in the tables, under every public name it has. `divide` and `true_divide` are both there, and so are `abs` and `absolute`. `shaperules.dtypes.ufunc_names()` lists them. The tables shipped with 0.1 were generated from NumPy 2.5.5 and hold 102 names.
 
 ```python
 >>> names = sr.dtypes.ufunc_names()
@@ -291,10 +248,7 @@ hold 102 names.
 
 ```
 
-A name that is not in the tables answers `Unknown`. That includes the
-generalized ufuncs, such as `matmul`, whose operands are whole matrices and
-not single elements. Giving a ufunc the wrong number of operands is an error
-in the call and raises:
+A name that is not in the tables answers `Unknown`. That includes the generalized ufuncs, such as `matmul`, whose operands are whole matrices and not single elements. Giving a ufunc the wrong number of operands is an error in the call and raises:
 
 ```python
 >>> sr.ufunc_dtype("matmul", "int8", "int8")
@@ -309,9 +263,7 @@ ValueError: add takes 2 operands, 1 given
 
 ### Ufuncs outside NumPy
 
-A ufunc from another library, such as `scipy.special.erf`, is not in the
-tables. A client that has the library, and so NumPy, can build a table for it
-and register it under a dotted name:
+A ufunc from another library, such as `scipy.special.erf`, is not in the tables. A client that has the library, and so NumPy, can build a table for it and register it under a dotted name:
 
 ```python
 >>> import numpy as np
@@ -326,24 +278,11 @@ and register it under a dotted name:
 
 ```
 
-With SciPy installed, `dtypes.register_ufunc("scipy.special.erf",
-dtypes.ufunc_table(scipy.special.erf))` makes `ufunc_dtype("scipy.special.erf",
-...)` answer.
+With SciPy installed, `dtypes.register_ufunc("scipy.special.erf", dtypes.ufunc_table(scipy.special.erf))` makes `ufunc_dtype("scipy.special.erf", ...)` answer.
 
-[`ufunc_table(ufunc)`][shaperules.dtypes.ufunc_table] calls the ufunc on a
-one-element array of each of the fourteen types and on each Python number,
-and writes down the result types: `17 ** nin` calls, a few milliseconds for a
-ufunc of two inputs. It is the one function of the package that needs NumPy.
-The table it returns, an [`UfuncTable`][shaperules.dtypes.UfuncTable], holds
-only strings and integers, so a client can store its `repr` and register it
-later without asking again.
+[`ufunc_table(ufunc)`][shaperules.dtypes.ufunc_table] calls the ufunc on a one-element array of each of the fourteen types and on each Python number, and writes down the result types: `17 ** nin` calls, a few milliseconds for a ufunc of two inputs. It is the one function of the package that needs NumPy. The table it returns, an [`UfuncTable`][shaperules.dtypes.UfuncTable], holds only strings and integers, so a client can store its `repr` and register it later without asking again.
 
-[`register_ufunc(name, table)`][shaperules.dtypes.register_ufunc] makes
-`ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and, for a ufunc
-of two inputs and one output, `ufunc_method_dtype` answer for it. The registry
-is one for the process. A name must have a dot, so that it never meets one of
-NumPy's names, and a name taken already is refused unless `replace=True` is
-passed:
+[`register_ufunc(name, table)`][shaperules.dtypes.register_ufunc] makes `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and, for a ufunc of two inputs and one output, `ufunc_method_dtype` answer for it. The registry is one for the process. A name must have a dot, so that it never meets one of NumPy's names, and a name taken already is refused unless `replace=True` is passed:
 
 ```python
 >>> dtypes.register_ufunc("logaddexp", table)
@@ -356,9 +295,7 @@ ValueError: a registered ufunc has a dotted name, such as 'scipy.special.erf': '
 
 ## reduce_dtype
 
-[`reduce_dtype(name, dtype)`][shaperules.dtypes.reduce_dtype] is the element type a reduction or a running
-total returns, for the function's default arguments. It does not model the
-`dtype=` argument.
+[`reduce_dtype(name, dtype)`][shaperules.dtypes.reduce_dtype] is the element type a reduction or a running total returns, for the function's default arguments. It does not model the `dtype=` argument.
 
 ```python
 >>> sr.reduce_dtype("sum", "int8").value
@@ -378,8 +315,7 @@ total returns, for the function's default arguments. It does not model the
 
 ```
 
-`np.sum` of small integers returns a 64-bit integer, which is why the first
-answer is not `int8`.
+`np.sum` of small integers returns a 64-bit integer, which is why the first answer is not `int8`.
 
 Sixteen functions are covered:
 
@@ -390,8 +326,7 @@ Sixteen functions are covered:
 
 ```
 
-`np.ptp` of booleans is a `TypeError` in NumPy. It is the one refusal among
-the reductions:
+`np.ptp` of booleans is a `TypeError` in NumPy. It is the one refusal among the reductions:
 
 ```python
 >>> sr.reduce_dtype("ptp", "bool").refusal.raises
@@ -399,15 +334,11 @@ the reductions:
 
 ```
 
-The operand is the element type of an array. A Python number type answers
-`Unknown`.
+The operand is the element type of an array. A Python number type answers `Unknown`.
 
 ## ufunc_method_dtype
 
-[`dtypes.ufunc_method_dtype(name, dtype)`][shaperules.dtypes.ufunc_method_dtype] is the element
-type of `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat` for a ufunc
-of two inputs. It is a table of its own, generated from NumPy, because the
-answer is not that of one call of the ufunc:
+[`dtypes.ufunc_method_dtype(name, dtype)`][shaperules.dtypes.ufunc_method_dtype] is the element type of `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat` for a ufunc of two inputs. It is a table of its own, generated from NumPy, because the answer is not that of one call of the ufunc:
 
 ```python
 >>> from shaperules.dtypes import ufunc_method_dtype
@@ -421,9 +352,7 @@ answer is not that of one call of the ufunc:
 
 ```
 
-`np.add.reduce` widens a small integer as `np.sum` does, and `np.maximum.reduce`
-picks an element. A ufunc whose result is another type than its operands
-cannot be reduced over that type:
+`np.add.reduce` widens a small integer as `np.sum` does, and `np.maximum.reduce` picks an element. A ufunc whose result is another type than its operands cannot be reduced over that type:
 
 ```python
 >>> ufunc_method_dtype("less", "int8").refusal.raises
@@ -433,16 +362,11 @@ cannot be reduced over that type:
 
 ```
 
-The three methods agree for every ufunc and type covered. Where they do not
-(`np.ldexp` of a bool array) the answer is `Unknown`.
+The three methods agree for every ufunc and type covered. Where they do not (`np.ldexp` of a bool array) the answer is `Unknown`.
 
 ## product_dtype
 
-[`product_dtype(name, a, b)`][shaperules.dtypes.product_dtype] is the element type of
-`matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot`. These are not
-element-wise, and `ufunc_dtype` does not answer for them, not even for
-`matmul` and `vecdot`, which NumPy implements as ufuncs. The answer is read
-from a table generated from NumPy, like the others:
+[`product_dtype(name, a, b)`][shaperules.dtypes.product_dtype] is the element type of `matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot`. These are not element-wise, and `ufunc_dtype` does not answer for them, not even for `matmul` and `vecdot`, which NumPy implements as ufuncs. The answer is read from a table generated from NumPy, like the others:
 
 ```python
 >>> sr.product_dtype("matmul", "int8", "uint8").value
@@ -454,11 +378,7 @@ from a table generated from NumPy, like the others:
 
 ```
 
-A Python number is not weak in these functions. NumPy turns it into an array
-first, with the type `np.asarray` gives it, so `np.dot` of an `int8` array
-and a Python `int` is `int64`. A Python int from `2**63` is `uint64` there,
-and from `2**64` an object array, so the type `int` alone gives `Unknown`.
-`matmul` and `vecdot` refuse a Python number, which has no axes:
+A Python number is not weak in these functions. NumPy turns it into an array first, with the type `np.asarray` gives it, so `np.dot` of an `int8` array and a Python `int` is `int64`. A Python int from `2**63` is `uint64` there, and from `2**64` an object array, so the type `int` alone gives `Unknown`. `matmul` and `vecdot` refuse a Python number, which has no axes:
 
 ```python
 >>> sr.product_dtype("dot", "int8", 5).value
@@ -472,17 +392,13 @@ and from `2**64` an object array, so the type `int` alone gives `Unknown`.
 
 ```
 
-`matmul` and `vecdot` are ufuncs: before they look at the axes, they cast a
-Python int as `np.add` does, and raise `OverflowError` for one that does not
-fit.
+`matmul` and `vecdot` are ufuncs: before they look at the axes, they cast a Python int as `np.add` does, and raise `OverflowError` for one that does not fit.
 
 The names covered are `dtypes.product_names()`.
 
 ## Shape and element type together
 
-The two halves of the library are independent. A client that wants both for
-one call asks both. For `a / b`, with `a` an `int32` array of shape
-`(batch, 1, 3)` and `b` a `float32` array of shape `(n, 3)`:
+The two halves of the library are independent. A client that wants both for one call asks both. For `a / b`, with `a` an `int32` array of shape `(batch, 1, 3)` and `b` a `float32` array of shape `(n, 3)`:
 
 ```python
 >>> shape = sr.broadcast(("batch", 1, 3), ("n", 3))
@@ -504,10 +420,7 @@ For `a.sum(axis=1)` with `a` a `uint8` array of shape `(batch, n)`:
 
 ## Python integers by value
 
-A Python int takes the type of the array it meets, and NumPy raises when its
-value does not fit: `np.uint8(1) + 300` is an `OverflowError`. An integer
-array to a negative integer power is a `ValueError`. Given the value, the
-answer says so:
+A Python int takes the type of the array it meets, and NumPy raises when its value does not fit: `np.uint8(1) + 300` is an `OverflowError`. An integer array to a negative integer power is a `ValueError`. Given the value, the answer says so:
 
 ```python
 >>> sr.ufunc_dtype("add", "uint8", 255)
@@ -520,9 +433,7 @@ Known(value='uint8')
 
 ```
 
-Given the type `int` alone, an answer that some value would change is
-`Unknown`. Its likely reading is the answer for a small int, and the reason
-says what other values give:
+Given the type `int` alone, an answer that some value would change is `Unknown`. Its likely reading is the answer for a small int, and the reason says what other values give:
 
 ```python
 >>> sr.ufunc_dtype("add", "uint8", int)
@@ -530,9 +441,7 @@ Unknown(reason='add with a Python int depends on its value: some give OverflowEr
 
 ```
 
-Where no value changes the answer, the type is enough. A comparison takes
-any int, and NumPy has no loop for a bitwise operation on a float, whatever
-the int:
+Where no value changes the answer, the type is enough. A comparison takes any int, and NumPy has no loop for a bitwise operation on a float, whatever the int:
 
 ```python
 >>> sr.ufunc_dtype("less", "uint8", int)
@@ -542,26 +451,14 @@ Known(value='bool')
 
 ```
 
-The answers come from tables like the others. For each ufunc and each place
-a Python int can take, they hold what NumPy does at each edge of each type:
-the smallest and largest value of each integer type and one past them, 0, 1,
-2 and their negatives, and the edge past which no float holds the int
-(`2**1024 - 2**970`). NumPy does the same between two edges, and the tests
-check values between and beyond them.
+The answers come from tables like the others. For each ufunc and each place a Python int can take, they hold what NumPy does at each edge of each type: the smallest and largest value of each integer type and one past them, 0, 1, 2 and their negatives, and the edge past which no float holds the int (`2**1024 - 2**970`). NumPy does the same between two edges, and the tests check values between and beyond them.
 
-A Python float or complex never raises by its value: its type is enough, and
-the value gives the same answer.
+A Python float or complex never raises by its value: its type is enough, and the value gives the same answer.
 
-`result_type` is `np.result_type`, which does not look at a value beside an
-array type: `result_type("uint8", 300)` is `uint8`. `np.clip` and `np.where`
-with that value raise as `np.add` does. Their element type is `result_type`'s
-for a value that fits; ask `ufunc_dtype("add", ...)` whether it does.
+`result_type` is `np.result_type`, which does not look at a value beside an array type: `result_type("uint8", 300)` is `uint8`. `np.clip` and `np.where` with that value raise as `np.add` does. Their element type is `result_type`'s for a value that fits; ask `ufunc_dtype("add", ...)` whether it does.
 
-A ufunc registered with `register_ufunc` has no table by value: a Python int
-there gives `Unknown`, likely the answer for a small one.
+A ufunc registered with `register_ufunc` has no table by value: a Python int there gives `Unknown`, likely the answer for a small one.
 
 ## The platform
 
-The integer results `int64` and `uint64` in the tables are those of a 64-bit
-platform, where NumPy's default integer has 64 bits. The other limits are in
-[Limitations and roadmap](../internals/limitations.md).
+The integer results `int64` and `uint64` in the tables are those of a 64-bit platform, where NumPy's default integer has 64 bits. The other limits are in [Limitations and roadmap](../internals/limitations.md).

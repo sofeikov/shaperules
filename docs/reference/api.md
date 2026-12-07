@@ -1,17 +1,12 @@
 # API reference
 
-This page is generated from the docstrings in the source. It is grouped by
-module. Most names are also importable from the top-level package, so
-`shaperules.broadcast` is `shaperules.elementwise.broadcast`. Each section
-lists the names that are.
+This page is generated from the docstrings in the source. It is grouped by module. Most names are also importable from the top-level package, so `shaperules.broadcast` is `shaperules.elementwise.broadcast`. Each section lists the names that are.
 
-The package is typed and ships a `py.typed` marker. Its version is
-`shaperules.__version__`.
+The package is typed and ships a `py.typed` marker. Its version is `shaperules.__version__`.
 
 ## Answers
 
-Module `shaperules.outcome`. At the top level: `Known`, `Refused`, `Unknown`, `Doubt`,
-`Outcome`, `Refusal`, `RuleError`, `ShapeRefused`, `ShapeUnknown`.
+Module `shaperules.outcome`. At the top level: `Known`, `Refused`, `Unknown`, `Doubt`, `Outcome`, `Refusal`, `RuleError`, `ShapeRefused`, `ShapeUnknown`.
 
 Described in [The three answers](../guide/answers.md).
 
@@ -19,24 +14,15 @@ Described in [The three answers](../guide/answers.md).
 
 ## Cases
 
-Module `shaperules.cases`. The module itself is exported, so it is
-`sr.cases`. At the top level: `Case`, `Cases`, `Condition`, `Split`. The
-builders, `compare`, `divides`, `all_of`, `any_of` and `negate`, and the
-condition classes are reached through the module.
+Module `shaperules.cases`. The module itself is exported, so it is `sr.cases`. At the top level: `Case`, `Cases`, `Condition`, `Split`. The builders, `compare`, `divides`, `all_of`, `any_of` and `negate`, and the condition classes are reached through the module.
 
-Described in [The three answers](../guide/answers.md#the-cases) and
-[Cases: design](../internals/cases.md).
+Described in [The three answers](../guide/answers.md#the-cases) and [Cases: design](../internals/cases.md).
 
 ::: shaperules.cases
 
 ## Sizes
 
-Module `shaperules.dims`. The module itself is exported, so it is `sr.dims`
-after `import shaperules as sr`. At the top level: `ANY`, `AnyDim`, `Dim`, `DimLike`, `Shape`, `ShapeLike`, `Sizes`, `Run`, `ANY_RUN`, `dim`,
-`shape`, `as_shape`, `sym`, `fresh`, `parse`, `fmt`, `fmt_shape`, `is_known`,
-`substitute`, `substitute_shape`. The arithmetic and the comparisons are
-reached through the module: `shaperules.dims.add`, `shaperules.dims.equal`
-and the rest.
+Module `shaperules.dims`. The module itself is exported, so it is `sr.dims` after `import shaperules as sr`. At the top level: `ANY`, `AnyDim`, `Dim`, `DimLike`, `Shape`, `ShapeLike`, `Sizes`, `Run`, `ANY_RUN`, `dim`, `shape`, `as_shape`, `sym`, `fresh`, `parse`, `fmt`, `fmt_shape`, `is_known`, `substitute`, `substitute_shape`. The arithmetic and the comparisons are reached through the module: `shaperules.dims.add`, `shaperules.dims.equal` and the rest.
 
 Described in [Sizes](../guide/sizes.md) and [Runs of axes](../guide/runs.md).
 
@@ -44,8 +30,7 @@ Described in [Sizes](../guide/sizes.md) and [Runs of axes](../guide/runs.md).
 
 ## Facts
 
-Module `shaperules.facts`. The module itself is exported, so it is `sr.facts`.
-At the top level: `Facts`.
+Module `shaperules.facts`. The module itself is exported, so it is `sr.facts`. At the top level: `Facts`.
 
 Described in [Facts about names](../guide/facts.md).
 
@@ -53,9 +38,7 @@ Described in [Facts about names](../guide/facts.md).
 
 ## Broadcasting and the matrix product
 
-Module `shaperules.elementwise`. At the top level: `broadcast`,
-`broadcast_pair`, `match_pair`, `matmul`, `broadcast_to`, `broadcast_arrays`,
-`where`, `clip`.
+Module `shaperules.elementwise`. At the top level: `broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`.
 
 Described in [Shape rules](../guide/shape-rules.md#broadcasting).
 
@@ -63,8 +46,7 @@ Described in [Shape rules](../guide/shape-rules.md#broadcasting).
 
 ## Other products
 
-Module `shaperules.products`. At the top level: `dot`, `inner`, `outer`,
-`tensordot`, `vecdot`.
+Module `shaperules.products`. At the top level: `dot`, `inner`, `outer`, `tensordot`, `vecdot`.
 
 Described in [Shape rules](../guide/shape-rules.md#other-products).
 
@@ -72,10 +54,7 @@ Described in [Shape rules](../guide/shape-rules.md#other-products).
 
 ## Axes
 
-Module `shaperules.axes`. At the top level: `reduce`, `reduce_shape`,
-`reduce_shape_names`, `arg_reduce`,
-`cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`,
-`normalize_axis`, `normalize_axes`.
+Module `shaperules.axes`. At the top level: `reduce`, `reduce_shape`, `reduce_shape_names`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axis`, `normalize_axes`.
 
 Described in [Shape rules](../guide/shape-rules.md#reductions).
 
@@ -83,8 +62,7 @@ Described in [Shape rules](../guide/shape-rules.md#reductions).
 
 ## Reshaping and joining
 
-Module `shaperules.reshaping`. At the top level: `reshape`, `concatenate`,
-`stack`, `hstack`, `vstack`, `dstack`, `column_stack`.
+Module `shaperules.reshaping`. At the top level: `reshape`, `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`.
 
 Described in [Shape rules](../guide/shape-rules.md#regrouping-elements).
 
@@ -92,21 +70,15 @@ Described in [Shape rules](../guide/shape-rules.md#regrouping-elements).
 
 ## Other functions
 
-Module `shaperules.functions`. The module itself is exported, as
-`sr.functions`. At the top level: `like`, `pad`, `diff`, `tile`, `repeat`,
-`searchsorted`, `function_shape`, `FoundRule`. The rest of the found rules is
-reached through the module: `find_rule`, `register`, `unregister`,
-`function_names`, `found_rules` and `RuleNotFound`.
+Module `shaperules.functions`. The module itself is exported, as `sr.functions`. At the top level: `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `function_shape`, `FoundRule`. The rest of the found rules is reached through the module: `find_rule`, `register`, `unregister`, `function_names`, `found_rules` and `RuleNotFound`.
 
-Described in [Shape rules](../guide/shape-rules.md#other-functions) and
-[Found rules](../guide/found-rules.md).
+Described in [Shape rules](../guide/shape-rules.md#other-functions) and [Found rules](../guide/found-rules.md).
 
 ::: shaperules.functions
 
 ## Indexing
 
-Module `shaperules.indexing`. At the top level: `index`, `slice_length`,
-`IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere`.
+Module `shaperules.indexing`. At the top level: `index`, `slice_length`, `IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere`.
 
 Described in [Shape rules](../guide/shape-rules.md#indexing).
 
@@ -114,10 +86,7 @@ Described in [Shape rules](../guide/shape-rules.md#indexing).
 
 ## Layouts
 
-Module `shaperules.layout`. The module itself is exported, so it is
-`sr.layout`. At the top level: `Layout`. The rules are reached through the
-module, since their names are those of the shape rules: `sr.layout.index`,
-`sr.layout.reshape` and the rest.
+Module `shaperules.layout`. The module itself is exported, so it is `sr.layout`. At the top level: `Layout`. The rules are reached through the module, since their names are those of the shape rules: `sr.layout.index`, `sr.layout.reshape` and the rest.
 
 Described in [Layouts](../guide/layouts.md).
 
@@ -133,12 +102,7 @@ Described in [Repairs](../guide/repairs.md).
 
 ## Element types
 
-Module `shaperules.dtypes`. The module itself is exported, as `sr.dtypes`. At
-the top level: `DTYPES`, `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`,
-`reduce_dtype`, `product_dtype`. The rest is reached through the module:
-`shaperules.dtypes.ufunc_names`, `shaperules.dtypes.promote_all`, the
-registry of ufuncs outside NumPy (`shaperules.dtypes.ufunc_table`,
-`register_ufunc`, `unregister_ufunc`, `UfuncTable`) and the others.
+Module `shaperules.dtypes`. The module itself is exported, as `sr.dtypes`. At the top level: `DTYPES`, `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`. The rest is reached through the module: `shaperules.dtypes.ufunc_names`, `shaperules.dtypes.promote_all`, the registry of ufuncs outside NumPy (`shaperules.dtypes.ufunc_table`, `register_ufunc`, `unregister_ufunc`, `UfuncTable`) and the others.
 
 Described in [Element types](../guide/dtypes.md).
 
@@ -146,10 +110,8 @@ Described in [Element types](../guide/dtypes.md).
 
 ## Canonical forms
 
-Module `shaperules.forms`. The module itself is exported, as `sr.forms`. At
-the top level: `Form`, `PolyForm`, `Floor`.
+Module `shaperules.forms`. The module itself is exported, as `sr.forms`. At the top level: `Form`, `PolyForm`, `Floor`.
 
-This is the low-level layer under `shaperules.dims`. It has no notion of an
-unknown size and does no coercion. Most clients do not need it.
+This is the low-level layer under `shaperules.dims`. It has no notion of an unknown size and does no coercion. Most clients do not need it.
 
 ::: shaperules.forms

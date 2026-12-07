@@ -1,294 +1,110 @@
 # Layouts: design
 
-This page records how the layout rules are built and why, and what comes
-after them. How to use them is in the guide, under [Layouts](../guide/layouts.md).
+This page records how the layout rules are built and why, and what comes after them. How to use them is in the guide, under [Layouts](../guide/layouts.md).
 
 ## What a layout is
 
-A layout is a shape, a stride per axis and an offset, so the element at
-index `i` lies at `offset + sum(i[k] * strides[k])` in a buffer. That is
-what NumPy keeps for every array (`shape`, `strides`, and the data pointer
-less the start of the buffer), and the calls that make views change only
-these three.
+A layout is a shape, a stride per axis and an offset, so the element at index `i` lies at `offset + sum(i[k] * strides[k])` in a buffer. That is what NumPy keeps for every array (`shape`, `strides`, and the data pointer less the start of the buffer), and the calls that make views change only these three.
 
-**Strides count elements.** No rule for indexing, moving axes or reshaping
-depends on the item size, and contiguity and overlap can be worked out in
-elements. A client that needs bytes multiplies by the item size. Strides in
-bytes would be needed only for `.view()` with another element type, or for
-buffers not aligned to their item size. A client that has either can wrap
-these rules.
+**Strides count elements.** No rule for indexing, moving axes or reshaping depends on the item size, and contiguity and overlap can be worked out in elements. A client that needs bytes multiplies by the item size. Strides in bytes would be needed only for `.view()` with another element type, or for buffers not aligned to their item size. A client that has either can wrap these rules.
 
-**Strides and offsets are sizes**, so they can be formulas over names, with
-the same algebra as the shape rules: `n`, `4*n - 2`, `(n + 1)//2`. A stride
-can be negative, after a slice with a negative step.
+**Strides and offsets are sizes**, so they can be formulas over names, with the same algebra as the shape rules: `n`, `4*n - 2`, `(n + 1)//2`. A stride can be negative, after a slice with a negative step.
 
 ## What a layout claims
 
 A layout claims where each element of the array lies, and nothing more:
 
 - the stride of an axis of length 1 is never used to find an element;
-- an array with no elements has no element to find, so neither its strides
-  nor its offset mean anything.
+- an array with no elements has no element to find, so neither its strides nor its offset mean anything.
 
-NumPy itself gives these values that depend on how the array was made. An
-empty `(2, 0, 3)` array of 8-byte elements has strides `(0, 0, 0)` from
-`np.zeros`, and `(24, 24, 8)` from `np.arange(0).reshape(2, 0, 3)`.
-`flags.c_contiguous` ignores them the same way. Leaving them
-out makes more answers `Known`: the layout of `a[0:0]` holds whatever its
-offset is said to be.
+NumPy itself gives these values that depend on how the array was made. An empty `(2, 0, 3)` array of 8-byte elements has strides `(0, 0, 0)` from `np.zeros`, and `(24, 24, 8)` from `np.arange(0).reshape(2, 0, 3)`. `flags.c_contiguous` ignores them the same way. Leaving them out makes more answers `Known`: the layout of `a[0:0]` holds whatever its offset is said to be.
 
-The tests hold exactly these claims to NumPy. For each assignment of small
-sizes they build `np.arange(size).reshape(shape)`, make the chain of calls,
-and compare the data pointer and the strides of the axes longer than 1.
-They also check `.base`, which tells a view of that buffer from a copy.
+The tests hold exactly these claims to NumPy. For each assignment of small sizes they build `np.arange(size).reshape(shape)`, make the chain of calls, and compare the data pointer and the strides of the axes longer than 1. They also check `.base`, which tells a view of that buffer from a copy.
 
 ## Known only where proven
 
-As everywhere in the library, an answer is `Known` only when it holds for
-every assignment of the names. With a plain name `n`, many answers depend on
-whether `n` is 0 or 1: the stride of an axis of length 1 does not count, and
-an empty array is contiguous. Those answers are `Unknown`, with the usual
-reading (every name at least 2) as `likely`. [Facts](../guide/facts.md) turn
-them into proofs, and every layout rule takes `facts=`.
+As everywhere in the library, an answer is `Known` only when it holds for every assignment of the names. With a plain name `n`, many answers depend on whether `n` is 0 or 1: the stride of an axis of length 1 does not count, and an empty array is contiguous. Those answers are `Unknown`, with the usual reading (every name at least 2) as `likely`. [Facts](../guide/facts.md) turn them into proofs, and every layout rule takes `facts=`.
 
 ## The rules and how they are made
 
-**Axis movers.** `transpose`, `swapaxes`, `moveaxis` and `expand_dims` ask the
-shape rule about a shape of distinct sizes above 1, and read from its answer
-where each axis went. Their refusals are the shape rules' own, and their
-permutations cannot drift from them.
+**Axis movers.** `transpose`, `swapaxes`, `moveaxis` and `expand_dims` ask the shape rule about a shape of distinct sizes above 1, and read from its answer where each axis went. Their refusals are the shape rules' own, and their permutations cannot drift from them.
 
-**Indexing.** `index` takes its shape, and its verdict, from the shape rule.
-It adds to the offset the position of the first element each item selects:
-the integer, or the first element of the slice. A slice's first element is
-`start` when the slice selects anything; a negative start counts from the
-end, and is clamped to 0 when the axis is shorter. Where that depends on a
-size, the answer is `Unknown`.
+**Indexing.** `index` takes its shape, and its verdict, from the shape rule. It adds to the offset the position of the first element each item selects: the integer, or the first element of the slice. A slice's first element is `start` when the slice selects anything; a negative start counts from the end, and is clamped to 0 when the axis is shorter. Where that depends on a size, the answer is `Unknown`.
 
-**Contiguity** is NumPy's test, last axis first: empty, or each axis longer
-than 1 has the running product of the sizes after it as its stride. Each
-axis's condition is decided with the size checks of `shaperules.dims`. A
-condition that fails for every assignment gives `False` only when the array
-is proven to have an element.
+**Contiguity** is NumPy's test, last axis first: empty, or each axis longer than 1 has the running product of the sizes after it as its stride. Each axis's condition is decided with the size checks of `shaperules.dims`. A condition that fails for every assignment gives `False` only when the array is proven to have an element.
 
 **Reshape** follows NumPy's `_attempt_nocopy_reshape` for C order:
 
-1. An array with no elements, or one proven C-contiguous, gives a view in C
-   order. NumPy does not call the procedure for those.
-2. The axes of length 1 are dropped. An axis that may be 1 leaves the answer
-   `Unknown`, since it would change the groups.
-3. Old and new axes are matched in groups with equal products of sizes. With
-   formulas, one product is proven smaller than another when the other is it
-   times a quotient proven to be at least 2.
-4. The old axes of each group must lie as in C order: each stride is the
-   next size times the next stride. If one provably does not, the result is
-   a copy.
+1. An array with no elements, or one proven C-contiguous, gives a view in C order. NumPy does not call the procedure for those.
+2. The axes of length 1 are dropped. An axis that may be 1 leaves the answer `Unknown`, since it would change the groups.
+3. Old and new axes are matched in groups with equal products of sizes. With formulas, one product is proven smaller than another when the other is it times a quotient proven to be at least 2.
+4. The old axes of each group must lie as in C order: each stride is the next size times the next stride. If one provably does not, the result is a copy.
 5. The new axes of the group take the last old stride, multiplied up.
 
 A copy is laid out in C order in a new buffer, at offset 0.
 
 ## Overlap
 
-`overlap(a, b)` is `np.shares_memory` for two layouts. A layout does not
-say which buffer it is over, so the rule takes the caller's word that the
-two are over one. Whether two arrays share an element is the general
-question: the integer points of two boxes, each mapped into the buffer by
-its strides, and whether the images meet. NumPy's `solve_may_share_memory`
-answers it for integers with a bounded search, and it is hard even there.
-For formulas the rule has two proofs of `Known(False)`, which are sound and
-cover the cases a client fusing loops meets first, and one of `Known(True)`.
+`overlap(a, b)` is `np.shares_memory` for two layouts. A layout does not say which buffer it is over, so the rule takes the caller's word that the two are over one. Whether two arrays share an element is the general question: the integer points of two boxes, each mapped into the buffer by its strides, and whether the images meet. NumPy's `solve_may_share_memory` answers it for integers with a bounded search, and it is hard even there. For formulas the rule has two proofs of `Known(False)`, which are sound and cover the cases a client fusing loops meets first, and one of `Known(True)`.
 
-**The ranges are apart.** A layout with an element reaches the offsets from
-its first offset plus `(n_k - 1) * s_k` over its negative strides to its
-first offset plus the same over its positive ones. When the least offset of
-one is past the greatest of the other for every assignment, they share
-nothing: `u[:3]` and `u[3:]`, or `a[0]` and `a[-1]`. The sign of each
-stride must be proven, and axes of length 1 are skipped.
+**The ranges are apart.** A layout with an element reaches the offsets from its first offset plus `(n_k - 1) * s_k` over its negative strides to its first offset plus the same over its positive ones. When the least offset of one is past the greatest of the other for every assignment, they share nothing: `u[:3]` and `u[3:]`, or `a[0]` and `a[-1]`. The sign of each stride must be proven, and axes of length 1 are skipped.
 
-**A divisor separates the first offsets.** Every offset a layout reaches is
-its first offset plus a multiple of each of its strides, so plus a multiple
-of any divisor common to all the strides of both layouts. When the
-difference of the first offsets is never a multiple of that divisor, they
-never meet: `u[::2]` and `u[1::2]`. The divisor is one of two kinds:
+**A divisor separates the first offsets.** Every offset a layout reaches is its first offset plus a multiple of each of its strides, so plus a multiple of any divisor common to all the strides of both layouts. When the difference of the first offsets is never a multiple of that divisor, they never meet: `u[::2]` and `u[1::2]`. The divisor is one of two kinds:
 
-- an integer: the greatest common divisor of every coefficient of every
-  stride. The difference is then its constant term modulo what also
-  divides its other terms;
-- a formula: a stride that divides every other one. The difference is
-  written as a multiple of it plus a remainder, and the remainder must be
-  proven strictly between 0 and the divisor. The columns `a[:, 0]` and
-  `a[:, 1]` of an `(n, m)` array have stride `m` and offsets 1 apart.
+- an integer: the greatest common divisor of every coefficient of every stride. The difference is then its constant term modulo what also divides its other terms;
+- a formula: a stride that divides every other one. The difference is written as a multiple of it plus a remainder, and the remainder must be proven strictly between 0 and the divisor. The columns `a[:, 0]` and `a[:, 1]` of an `(n, m)` array have stride `m` and offsets 1 apart.
 
-An array with no elements shares nothing, so neither proof needs a fact
-that the arrays have elements: where a size is 0, `False` holds anyway.
+An array with no elements shares nothing, so neither proof needs a fact that the arrays have elements: where a size is 0, `False` holds anyway.
 
-**An element in both** proves `Known(True)`. The candidates are the first
-element of each layout. Its distance from the other layout's first element
-is split into an index of the other greedily, from the largest stride down:
-each axis takes the multiple of its stride left of the distance, and none
-must be left over. The multiple is taken term by term, or from the leading
-terms when no term divides (`m + 2` holds `m + 1` once), and it moves by
-one when the strides after it all have one sign and what is left has the
-other: `n - 1` along strides `-n` and 1 is at `(0, n - 1)`, not
-`(-1, -1)`. Axes of length 1 keep index 0. Then each part of the index
-must be proven in bounds,
-and the first layout proven to have an element. This finds the neighbours
-of a stencil, `u[1:-1]` against `u[:-2]` or `a[1:-1, 1:-1]` against
-`a[2:, 2:]` one step down each axis, and a view and itself.
+**An element in both** proves `Known(True)`. The candidates are the first element of each layout. Its distance from the other layout's first element is split into an index of the other greedily, from the largest stride down: each axis takes the multiple of its stride left of the distance, and none must be left over. The multiple is taken term by term, or from the leading terms when no term divides (`m + 2` holds `m + 1` once), and it moves by one when the strides after it all have one sign and what is left has the other: `n - 1` along strides `-n` and 1 is at `(0, n - 1)`, not `(-1, -1)`. Axes of length 1 keep index 0. Then each part of the index must be proven in bounds, and the first layout proven to have an element. This finds the neighbours of a stencil, `u[1:-1]` against `u[:-2]` or `a[1:-1, 1:-1]` against `a[2:, 2:]` one step down each axis, and a view and itself.
 
-Anything else is `Unknown`, with `True` as the likely reading. That breaks
-the rule that `likely` is the answer when no name is small: the proofs miss
-pairs that are apart however large the sizes. `True` is the safe reading
-for a client deciding whether to copy, and the reason names the element,
-and the conditions, that would make it a proof.
+Anything else is `Unknown`, with `True` as the likely reading. That breaks the rule that `likely` is the answer when no name is small: the proofs miss pairs that are apart however large the sizes. `True` is the safe reading for a client deciding whether to copy, and the reason names the element, and the conditions, that would make it a proof.
 
-**Bounds of a difference.** The difference of two offsets often has terms
-of both signs. The first and the last row of an `(n, m)` array are
-`m*n - 2*m + 1` apart, and `bounds` finds no least value for it: it adds
-up the least value of each term, and `-2*m` has none. So the proofs also
-write each name as its least size under the facts plus a new name, which
-for `n >= 2` gives `m*q + 1`, and read the least value from that. A formula
-with a floored division in it is left to `bounds`. This step is local to
-the overlap rule for now; `Facts.bounds` could take it, which would prove
-more for every rule.
+**Bounds of a difference.** The difference of two offsets often has terms of both signs. The first and the last row of an `(n, m)` array are `m*n - 2*m + 1` apart, and `bounds` finds no least value for it: it adds up the least value of each term, and `-2*m` has none. So the proofs also write each name as its least size under the facts plus a new name, which for `n >= 2` gives `m*q + 1`, and read the least value from that. A formula with a floored division in it is left to `bounds`. This step is local to the overlap rule for now; `Facts.bounds` could take it, which would prove more for every rule.
 
-The tests draw a base shape and two chains of views, ask the rules, and
-compare every `Known` with `np.shares_memory` on real arrays, for every
-assignment of small sizes the facts allow: in general, for known sizes,
-and on axes long enough that every slice of a few elements has a layout.
+The tests draw a base shape and two chains of views, ask the rules, and compare every `Known` with `np.shares_memory` on real arrays, for every assignment of small sizes the facts allow: in general, for known sizes, and on axes long enough that every slice of a few elements has a layout.
 
 ### What the proofs miss
 
-Checked against NumPy on random pairs of picks from one array, the pairs
-that are apart and still `Unknown` are of these kinds:
+Checked against NumPy on random pairs of picks from one array, the pairs that are apart and still `Unknown` are of these kinds:
 
-- **Rows of a larger array that interleave.** Every other row of an
-  `(n, m)` array against the rows between, `a[::2]` and `a[1::2]`: the
-  strides `2*m` and 1 have no common divisor above 1, and the ranges
-  overlap. The same holds for column blocks, `a[:, :2]` and `a[:, 2:]`,
-  for every other column, `a[:, ::2]` and `a[:, 1::2]`, and for one row
-  against every other row.
-- **A shared element that is the first of neither view.** `u[1::2]` and
-  `u[::3]` meet at offset 3, but neither first element is in the other, so
-  the answer is `Unknown` where NumPy says `True`.
-- **Symbolic slice bounds.** `u[:k]` and `u[k:]` are apart for every `k`,
-  but `index` takes integer bounds only. That belongs with slices of
-  formulas, not here.
-- **Floored divisions.** A difference with a division in it is bounded by
-  `bounds` alone, which knows that `(n+1)//2` is at least 0 and not that
-  twice it is at most `n + 1`.
+- **Rows of a larger array that interleave.** Every other row of an `(n, m)` array against the rows between, `a[::2]` and `a[1::2]`: the strides `2*m` and 1 have no common divisor above 1, and the ranges overlap. The same holds for column blocks, `a[:, :2]` and `a[:, 2:]`, for every other column, `a[:, ::2]` and `a[:, 1::2]`, and for one row against every other row.
+- **A shared element that is the first of neither view.** `u[1::2]` and `u[::3]` meet at offset 3, but neither first element is in the other, so the answer is `Unknown` where NumPy says `True`.
+- **Symbolic slice bounds.** `u[:k]` and `u[k:]` are apart for every `k`, but `index` takes integer bounds only. That belongs with slices of formulas, not here.
+- **Floored divisions.** A difference with a division in it is bounded by `bounds` alone, which knows that `(n+1)//2` is at least 0 and not that twice it is at most `n + 1`.
 
 ## Loops in place
 
-`in_place(target, operand)` is the question a client fusing a write asks
-once `overlap` has not proven the two apart. NumPy computes
-`target[...] = f(operand)` as if the right side were finished before the
-first write. A fused loop takes one step per element of the target, in C
-order over the target, and at each step reads the operand's element and
-then writes the target's. It gives NumPy's result unless a step reads an
-element that an earlier step wrote: a read after a write, in the words of
-a loop compiler's dependence test. A read of the element the same step
-writes is fine, since the read comes first.
+`in_place(target, operand)` is the question a client fusing a write asks once `overlap` has not proven the two apart. NumPy computes `target[...] = f(operand)` as if the right side were finished before the first write. A fused loop takes one step per element of the target, in C order over the target, and at each step reads the operand's element and then writes the target's. It gives NumPy's result unless a step reads an element that an earlier step wrote: a read after a write, in the words of a loop compiler's dependence test. A read of the element the same step writes is fine, since the read comes first.
 
-**The loop order** is C order over the target, the one a client writes
-first. It is the one order the rule knows; a client that loops in another
-order permutes the axes of both layouts first, which the axis movers do.
+**The loop order** is C order over the target, the one a client writes first. It is the one order the rule knows; a client that loops in another order permutes the axes of both layouts first, which the axis movers do.
 
-**The operand** is broadcast to the target's shape as an assignment does:
-as `broadcast_to` does, after dropping leading axes of length 1 past the
-target's rank. Its layout then has stride 0 along each axis it is
-stretched over, and the element step `j` reads lies at the operand's
-offset plus `j` times its strides. Where the shapes never broadcast the
-answer is `Refused`, with `broadcast_to`'s refusal, and where that depends
-on a size it is `Unknown`.
+**The operand** is broadcast to the target's shape as an assignment does: as `broadcast_to` does, after dropping leading axes of length 1 past the target's rank. Its layout then has stride 0 along each axis it is stretched over, and the element step `j` reads lies at the operand's offset plus `j` times its strides. Where the shapes never broadcast the answer is `Refused`, with `broadcast_to`'s refusal, and where that depends on a size it is `Unknown`.
 
 `Known(True)` has five proofs, each sound alone:
 
 - **At most one step**: a size is 0, or every size is at most 1.
 - **No shared element**: `overlap` answers `Known(False)`.
-- **Each step reads its own element**: the offsets are equal, the strides
-  are equal on every axis longer than 1, and the target holds each element
-  once. The last is proven by sorting the axes by stride and finding that
-  each stride steps past the reach of the axes after it.
-- **The reader keeps ahead**: the target's addresses rise in C order, and
-  at every step the operand's address is at or past the target's. The next
-  step after an index adds 1 at some axis and resets the axes after it, so
-  the addresses rise when each stride is at least 1 more than the reach of
-  the axes after it. Every element written before step `j` then lies below
-  the one step `j` writes, and the one it reads is at or above that. The
-  operand's address less the target's is the difference of the offsets
-  plus, per axis, the difference of the strides times the index, whose
-  least value is read off the sign of each difference. The same holds with
-  every address negated: the target's addresses fall and the reader keeps
-  behind. This proof allows strides that differ, as a broadcast operand's
-  do.
-- **The reader keeps behind, axis by axis**: with equal strides, a step `j`
-  that reads what step `i` writes is a fixed distance from it, the
-  difference of the offsets split along the strides. When each axis, in C
-  order, steps past the reach of the axes after it, the first axis on which
-  `j` and `i` differ decides the sign of that distance: the sign of its
-  stride times the sign of the difference. So it is enough that every axis
-  that can be the first to differ has a stride of the sign opposite to the
-  distance's; an axis cannot be first when the distance is smaller than its
-  stride less the reach after it, or larger than its whole reach. This is
-  what proves views whose axes run in opposite directions.
+- **Each step reads its own element**: the offsets are equal, the strides are equal on every axis longer than 1, and the target holds each element once. The last is proven by sorting the axes by stride and finding that each stride steps past the reach of the axes after it.
+- **The reader keeps ahead**: the target's addresses rise in C order, and at every step the operand's address is at or past the target's. The next step after an index adds 1 at some axis and resets the axes after it, so the addresses rise when each stride is at least 1 more than the reach of the axes after it. Every element written before step `j` then lies below the one step `j` writes, and the one it reads is at or above that. The operand's address less the target's is the difference of the offsets plus, per axis, the difference of the strides times the index, whose least value is read off the sign of each difference. The same holds with every address negated: the target's addresses fall and the reader keeps behind. This proof allows strides that differ, as a broadcast operand's do.
+- **The reader keeps behind, axis by axis**: with equal strides, a step `j` that reads what step `i` writes is a fixed distance from it, the difference of the offsets split along the strides. When each axis, in C order, steps past the reach of the axes after it, the first axis on which `j` and `i` differ decides the sign of that distance: the sign of its stride times the sign of the difference. So it is enough that every axis that can be the first to differ has a stride of the sign opposite to the distance's; an axis cannot be first when the distance is smaller than its stride less the reach after it, or larger than its whole reach. This is what proves views whose axes run in opposite directions.
 
-**`Known(False)`** names a pair: a step `j` and an earlier step `i`, both in
-bounds for every assignment, with the operand's element at `j` the
-target's at `i`. The steps tried for `j` are: the positive part of the
-distance above, when the strides are equal; the step that reads the
-target's first element, which the first step writes; one step along each
-axis; and the last step. For each, the element it reads is split into an
-index of the target, as `overlap` does, and the conditions that make both
-steps steps of the loop, and `i` come before `j`, must be proven. Where they
-are not, the reason of the `Unknown` names the pair and the conditions:
-`u[1:] = u[:-1] + 1` with `n` at least 2 is unsafe only if `n - 1` is at
-least 2.
+**`Known(False)`** names a pair: a step `j` and an earlier step `i`, both in bounds for every assignment, with the operand's element at `j` the target's at `i`. The steps tried for `j` are: the positive part of the distance above, when the strides are equal; the step that reads the target's first element, which the first step writes; one step along each axis; and the last step. For each, the element it reads is split into an index of the target, as `overlap` does, and the conditions that make both steps steps of the loop, and `i` come before `j`, must be proven. Where they are not, the reason of the `Unknown` names the pair and the conditions: `u[1:] = u[:-1] + 1` with `n` at least 2 is unsafe only if `n - 1` is at least 2.
 
-Anything else is `Unknown`, with `False` as the likely reading: the safe
-one for a client deciding whether to fuse. A client that gets it copies the
-operand first.
+Anything else is `Unknown`, with `False` as the likely reading: the safe one for a client deciding whether to fuse. A client that gets it copies the operand first.
 
-The tests make the target and the operand on `np.arange(size)`, so the
-value of each element is its address. The addresses each step writes are
-the target's values in C order, and those it reads are the operand's,
-broadcast by NumPy's own assignment. A `Known` answer must agree with
-whether some step reads an element an earlier step wrote, for every
-assignment the facts allow, and for `Known(True)` the loop run in one pass
-must leave the buffer as NumPy's `target[...] = 3 * operand + 1` does.
-`Refused` must be NumPy's assignment raising, and only then.
+The tests make the target and the operand on `np.arange(size)`, so the value of each element is its address. The addresses each step writes are the target's values in C order, and those it reads are the operand's, broadcast by NumPy's own assignment. A `Known` answer must agree with whether some step reads an element an earlier step wrote, for every assignment the facts allow, and for `Known(True)` the loop run in one pass must leave the buffer as NumPy's `target[...] = 3 * operand + 1` does. `Refused` must be NumPy's assignment raising, and only then.
 
 ### What the proofs miss
 
-Checked on random pairs of picks from one array, with every name at least
-6, the pairs still `Unknown` that are not doubts about the broadcast are of
-one kind: **axes in opposite directions, with strides that differ**. A
-target whose rows are reversed and whose columns are not, written from a
-row of the array broadcast over it (`a[::-1] = a[0]`), or from a transpose.
-The proof that the reader keeps ahead needs the target's addresses to rise
-or fall as a whole, and the one that works axis by axis needs equal
-strides. On the other side, the steps tried for a pair are a handful, and
-when none of them is the one that meets an earlier write the answer stays
-`Unknown`. A few pairs in a hundred of those drawn end this way.
+Checked on random pairs of picks from one array, with every name at least 6, the pairs still `Unknown` that are not doubts about the broadcast are of one kind: **axes in opposite directions, with strides that differ**. A target whose rows are reversed and whose columns are not, written from a row of the array broadcast over it (`a[::-1] = a[0]`), or from a transpose. The proof that the reader keeps ahead needs the target's addresses to rise or fall as a whole, and the one that works axis by axis needs equal strides. On the other side, the steps tried for a pair are a handful, and when none of them is the one that meets an earlier write the answer stays `Unknown`. A few pairs in a hundred of those drawn end this way.
 
 ## Next
 
 In order of what a client planning loops needs:
 
-1. **Rows of a larger array**, the overlap misses above. A third proof for
-   overlap would split each address into a row, of a length that divides
-   the outer strides of both layouts, and a place within the row. When the
-   inner axes of each layout stay within one row, two layouts share an
-   element only if they share a row and a place in it, and each of those is
-   a smaller question of the same kind for the same proofs.
-2. **Loops in other orders.** A loop over the target in Fortran order, or
-   in the order of its strides (NumPy's `order="K"`), is C order over the
-   target with its axes permuted, so the rule would take the order and
-   permute both layouts.
-3. **The layout of an element-wise result** (`order="K"`): NumPy keeps the
-   order of the operands' axes by their strides. It needs the operands'
-   layouts and the broadcast shape, both of which are here.
+1. **Rows of a larger array**, the overlap misses above. A third proof for overlap would split each address into a row, of a length that divides the outer strides of both layouts, and a place within the row. When the inner axes of each layout stay within one row, two layouts share an element only if they share a row and a place in it, and each of those is a smaller question of the same kind for the same proofs.
+2. **Loops in other orders.** A loop over the target in Fortran order, or in the order of its strides (NumPy's `order="K"`), is C order over the target with its axes permuted, so the rule would take the order and permute both layouts.
+3. **The layout of an element-wise result** (`order="K"`): NumPy keeps the order of the operands' axes by their strides. It needs the operands' layouts and the broadcast shape, both of which are here.
 4. **Reshape in Fortran order** and `np.ravel(a, order="K")`.
-5. **Advanced indexing.** It copies, so its result is a new C-order buffer;
-   the question worth a rule is whether NumPy keeps the order of the
-   operand's axes in that copy.
+5. **Advanced indexing.** It copies, so its result is a new C-order buffer; the question worth a rule is whether NumPy keeps the order of the operand's axes in that copy.

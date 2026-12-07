@@ -1,11 +1,8 @@
 # Checked against NumPy
 
-shaperules does not need NumPy to run. Its tests do. In the tests NumPy is the
-oracle: the reference whose answer is taken as correct. Every claim a rule
-makes is compared with what a real NumPy call does.
+shaperules does not need NumPy to run. Its tests do. In the tests NumPy is the oracle: the reference whose answer is taken as correct. Every claim a rule makes is compared with what a real NumPy call does.
 
-This page says what is compared, how, and on which versions. It ends with two
-things the oracle found while the library was being written.
+This page says what is compared, how, and on which versions. It ends with two things the oracle found while the library was being written.
 
 ```python
 >>> import shaperules as sr
@@ -22,40 +19,24 @@ The three answers claim different things, so they are checked differently.
 | `Refused` | NumPy raises the named exception, for every assignment. | The real call must raise an exception of that class, for every assignment tried. |
 | `Unknown` | Nothing. | Nothing, except for its likely reading. See [below](#the-likely-reading). |
 
-An `ANY` in a `Known` shape matches any size on that axis. The number of axes
-must still be right.
+An `ANY` in a `Known` shape matches any size on that axis. The number of axes must still be right.
 
 ## The shape rules
 
-The shape rules are property-tested with
-[Hypothesis](https://hypothesis.readthedocs.io/), a library that generates
-test inputs. The machinery is in `tests/oracle.py` and the tests are in
-`tests/test_shape_rules.py`.
+The shape rules are property-tested with [Hypothesis](https://hypothesis.readthedocs.io/), a library that generates test inputs. The machinery is in `tests/oracle.py` and the tests are in `tests/test_shape_rules.py`.
 
 One test run goes like this:
 
-1. Hypothesis draws shapes whose sizes are formulas over three names, `k`,
-   `m` and `n`. A size is an integer from 0 to 4, a name, or a small formula:
-   `n+2`, `n-1`, `3*n`, `2*n+1`, `(n+1)//2`, `n//3+1`, `n*m`, `n+m`,
-   `n*m+2`, `(n+2)*m`, `m*(n//2)`.
+1. Hypothesis draws shapes whose sizes are formulas over three names, `k`, `m` and `n`. A size is an integer from 0 to 4, a name, or a small formula: `n+2`, `n-1`, `3*n`, `2*n+1`, `(n+1)//2`, `n//3+1`, `n*m`, `n+m`, `n*m+2`, `(n+2)*m`, `m*(n//2)`.
 2. The test asks the rule and keeps its answer.
-3. For every assignment of the sizes 0, 1, 2 and 3 to the names, the test
-   turns the formulas into integers, builds real arrays of those shapes and
-   makes the NumPy call.
+3. For every assignment of the sizes 0, 1, 2 and 3 to the names, the test turns the formulas into integers, builds real arrays of those shapes and makes the NumPy call.
 4. The rule's answer is held against each real result, as in the table above.
 
-Sizes 0 to 3 are few, and they are the ones that matter. Shape rules have
-their special cases at 0 and 1, and with three names every pattern of equal
-and unequal names occurs. An assignment that makes a formula negative is
-skipped, since no array has that shape. So is one that makes a size larger
-than 12.
+Sizes 0 to 3 are few, and they are the ones that matter. Shape rules have their special cases at 0 and 1, and with three names every pattern of equal and unequal names occurs. An assignment that makes a formula negative is skipped, since no array has that shape. So is one that makes a size larger than 12.
 
-A drawn size can also be a hidden name. The rule is given `ANY` in its place,
-and the oracle gives the hidden name every size. This checks that a rule
-claims nothing about a size it was told nothing about.
+A drawn size can also be a hidden name. The rule is given `ANY` in its place, and the oracle gives the hidden name every size. This checks that a rule claims nothing about a size it was told nothing about.
 
-When every size drawn is an integer, the test also requires that the answer
-is not `Unknown`. A rule has no excuse for doubt when it was told everything.
+When every size drawn is an integer, the test also requires that the answer is not `Unknown`. A rule has no excuse for doubt when it was told everything.
 
 Each rule is checked against this call:
 
@@ -77,14 +58,9 @@ Each rule is checked against this call:
 | `stack` | `np.stack(arrays, axis=axis)` |
 | `index` | `a[key]`, for keys of integers, slices, `None` and `...` |
 
-Axes are drawn from a range wider than any shape drawn, so many of them are
-out of range. Axis arguments are drawn as `None`, as one integer and as a
-tuple, wherever NumPy takes all three.
-`broadcast`, `matmul` and `index` have a second test each on shapes of plain
-integers.
+Axes are drawn from a range wider than any shape drawn, so many of them are out of range. Axis arguments are drawn as `None`, as one integer and as a tuple, wherever NumPy takes all three. `broadcast`, `matmul` and `index` have a second test each on shapes of plain integers.
 
-By default each test draws 400 examples, which keeps the suite to seconds. A
-long run draws more:
+By default each test draws 400 examples, which keeps the suite to seconds. A long run draws more:
 
 ```sh
 SHAPERULES_EXAMPLES=20000 uv run pytest
@@ -92,94 +68,40 @@ SHAPERULES_EXAMPLES=20000 uv run pytest
 
 ### Runs of axes
 
-The rules that take [runs of axes](../guide/runs.md) have a second set of
-tests, in `tests/test_runs.py`, with the same oracle. A shape there may hold
-`*B`, `*C`, or `*H`, a hidden run given to the rule as `ANY_RUN`. On top of
-the sizes of the names, the oracle gives a run every tuple of length 0 to 3
-with sizes 0 to 3, which is 85 tuples. With two runs in one example, each
-gets every tuple of length 0 to 2 and one tuple of length 3 drawn by
-Hypothesis. A `Known` or `Refused` answer must hold at every one of them.
-The likely reading of an `Unknown` is checked with runs of length 3 and
-sizes from 10 up. These tests draw 150 examples each, and
-`SHAPERULES_RUN_EXAMPLES` draws more.
+The rules that take [runs of axes](../guide/runs.md) have a second set of tests, in `tests/test_runs.py`, with the same oracle. A shape there may hold `*B`, `*C`, or `*H`, a hidden run given to the rule as `ANY_RUN`. On top of the sizes of the names, the oracle gives a run every tuple of length 0 to 3 with sizes 0 to 3, which is 85 tuples. With two runs in one example, each gets every tuple of length 0 to 2 and one tuple of length 3 drawn by Hypothesis. A `Known` or `Refused` answer must hold at every one of them. The likely reading of an `Unknown` is checked with runs of length 3 and sizes from 10 up. These tests draw 150 examples each, and `SHAPERULES_RUN_EXAMPLES` draws more.
 
 ### Repairs
 
-Each [repair](../guide/repairs.md) is a proof that an edited call works, and
-`tests/test_repairs.py` holds it to NumPy as a `Known` is held. Hypothesis
-draws a rule and its operands, with or without a run. Every repair returned
-is then made to real arrays with NumPy's own `expand_dims`, `swapaxes`,
-`moveaxis` and `squeeze`, and the operands exchanged where it says so. This
-is done at every assignment of the sizes 0 to 3 to the names, and of the 85
-small tuples to a run. The edited arrays must have the shapes the repair
-states, and the NumPy call must succeed with its result. A second test
-starts from a call one edit away from a proven one, with that edit made by
-the rules `expand_dims`, `swapaxes`, `moveaxis` and `squeeze`. With the
-proven result as `expect`, the edit must be among the repairs, unless the
-call is proven as written.
+Each [repair](../guide/repairs.md) is a proof that an edited call works, and `tests/test_repairs.py` holds it to NumPy as a `Known` is held. Hypothesis draws a rule and its operands, with or without a run. Every repair returned is then made to real arrays with NumPy's own `expand_dims`, `swapaxes`, `moveaxis` and `squeeze`, and the operands exchanged where it says so. This is done at every assignment of the sizes 0 to 3 to the names, and of the 85 small tuples to a run. The edited arrays must have the shapes the repair states, and the NumPy call must succeed with its result. A second test starts from a call one edit away from a proven one, with that edit made by the rules `expand_dims`, `swapaxes`, `moveaxis` and `squeeze`. With the proven result as `expect`, the edit must be among the repairs, unless the call is proven as written.
 
 ### Deciding sets
 
-For `broadcast`, `index` and `reduce`, the tests in `tests/test_deciding.py`
-go further. From each question and its answer they compute a finite set of
-assignments, with sizes past 3 where the question needs them, such that a
-`Known` or `Refused` answer that agrees with NumPy on all of them agrees
-with NumPy at every assignment. The proof, and the one assumption about
-NumPy it rests on, are on [From tested to proven](deciding.md). The cases of
-an `Unknown` are held at an assignment in every piece of the question.
+For `broadcast`, `index` and `reduce`, the tests in `tests/test_deciding.py` go further. From each question and its answer they compute a finite set of assignments, with sizes past 3 where the question needs them, such that a `Known` or `Refused` answer that agrees with NumPy on all of them agrees with NumPy at every assignment. The proof, and the one assumption about NumPy it rests on, are on [From tested to proven](deciding.md). The cases of an `Unknown` are held at an assignment in every piece of the question.
 
 ### The likely reading
 
-`Unknown.likely` is not a proof, so it cannot be checked for every assignment.
-It is checked where its assumptions hold: no name is 0 or 1, and no two names
-are equal. The test evaluates the shapes at `k = 7`, `m = 8`, `n = 9` and
-makes the NumPy call. A likely refusal must be an exception of the named
-class. A likely shape must be the shape NumPy returns, when NumPy returns one.
+`Unknown.likely` is not a proof, so it cannot be checked for every assignment. It is checked where its assumptions hold: no name is 0 or 1, and no two names are equal. The test evaluates the shapes at `k = 7`, `m = 8`, `n = 9` and makes the NumPy call. A likely refusal must be an exception of the named class. A likely shape must be the shape NumPy returns, when NumPy returns one.
 
-Two cases are left out. The likely reading of a slice assumes the axis is
-longer than the bounds of the slice, whatever they are, so `index` is not
-checked this way. Shapes with a hidden name are not checked this way either.
+Two cases are left out. The likely reading of a slice assumes the axis is longer than the bounds of the slice, whatever they are, so `index` is not checked this way. Shapes with a hidden name are not checked this way either.
 
 ### Layouts
 
-The layout rules have their own tests, with the same assignments. In
-`tests/test_layout.py` a chain of views is made on
-`np.arange(size).reshape(shape)`, and a `Known` layout must give the data
-pointer and the strides NumPy gives, wherever they find an element. In
-`tests/test_overlap.py` two chains are made on one such array, and a
-`Known` answer of `overlap` must be what `np.shares_memory` says for every
-assignment the facts allow. The likely reading of `overlap` is `True` by
-design, the safe side, and is not checked. In `tests/test_in_place.py` the
-two chains are a target and an operand. Since each element of the base
-holds its own address, the target's values in C order are the addresses a
-loop over it writes, and the operand's, broadcast by NumPy's assignment,
-the addresses it reads. A `Known` answer of `in_place` must agree with
-whether some step reads an address an earlier step wrote; for
-`Known(True)` the loop run in one pass must leave the buffer as NumPy's
-`target[...] = 3 * operand + 1` does; and `Refused` must be NumPy's
-assignment raising. The likely reading of `in_place` is `False` by design,
-and is not checked.
+The layout rules have their own tests, with the same assignments. In `tests/test_layout.py` a chain of views is made on `np.arange(size).reshape(shape)`, and a `Known` layout must give the data pointer and the strides NumPy gives, wherever they find an element. In `tests/test_overlap.py` two chains are made on one such array, and a `Known` answer of `overlap` must be what `np.shares_memory` says for every assignment the facts allow. The likely reading of `overlap` is `True` by design, the safe side, and is not checked. In `tests/test_in_place.py` the two chains are a target and an operand. Since each element of the base holds its own address, the target's values in C order are the addresses a loop over it writes, and the operand's, broadcast by NumPy's assignment, the addresses it reads. A `Known` answer of `in_place` must agree with whether some step reads an address an earlier step wrote; for `Known(True)` the loop run in one pass must leave the buffer as NumPy's `target[...] = 3 * operand + 1` does; and `Refused` must be NumPy's assignment raising. The likely reading of `in_place` is `False` by design, and is not checked.
 
 ## The size algebra
 
-Every rule rests on the arithmetic and the comparisons of sizes. These have
-their own property tests in `tests/test_dims.py`, checked for every
-assignment of the sizes 0 to 4 to the three names:
+Every rule rests on the arithmetic and the comparisons of sizes. These have their own property tests in `tests/test_dims.py`, checked for every assignment of the sizes 0 to 4 to the three names:
 
-- `add`, `sub`, `mul` and `floordiv` on formulas give the same number as the
-  arithmetic on the values, unless they answer `ANY`.
+- `add`, `sub`, `mul` and `floordiv` on formulas give the same number as the arithmetic on the values, unless they answer `ANY`.
 - The quotient of `exact_div`, times the divisor, is the dividend.
-- Where `equal` says yes, the values are equal for every assignment. Where
-  `unequal` says yes, they differ for every assignment.
+- Where `equal` says yes, the values are equal for every assignment. Where `unequal` says yes, they differ for every assignment.
 - `at_least`, `at_most` and `can_be` hold for every assignment.
-- `parse(fmt(size))` is the same size, and so is a form rebuilt from its
-  `repr`.
+- `parse(fmt(size))` is the same size, and so is a form rebuilt from its `repr`.
 - `substitute` agrees with evaluating the formula.
 
 ## The element types
 
-There are few enough element types to try everything. `tests/test_dtypes.py`
-compares with NumPy exhaustively:
+There are few enough element types to try everything. `tests/test_dtypes.py` compares with NumPy exhaustively:
 
 | What | Compared with | How many |
 |---|---|---|
@@ -194,31 +116,17 @@ compares with NumPy exhaustively:
 | `ufunc_dtypes` with a Python float or complex by value, against its type | The ufunc | 17,696 calls |
 | `result_type` and `product_dtype` with Python numbers by value | `np.result_type`, the product | 1,168 and 14,080 calls |
 
-A refusal is checked like an answer: where the rule says `Refused`, NumPy must
-raise `TypeError`, and where NumPy raises `TypeError`, the rule must say
-`Refused`. With a Python int by value, `Refused` must be the exception NumPy
-raises (`TypeError`, `OverflowError` or `ValueError`), and an answer may be
-`Unknown` only where NumPy's result is a type that is not covered.
+A refusal is checked like an answer: where the rule says `Refused`, NumPy must raise `TypeError`, and where NumPy raises `TypeError`, the rule must say `Refused`. With a Python int by value, `Refused` must be the exception NumPy raises (`TypeError`, `OverflowError` or `ValueError`), and an answer may be `Unknown` only where NumPy's result is a type that is not covered.
 
 ## The tables
 
-What a ufunc returns for its operand types is not computed by shaperules. It
-is read from `src/shaperules/_tables.py`, a file generated by
-`tools/generate_tables.py`. The generator asks the installed NumPy for every
-ufunc and every combination of operand types and writes the answers down.
-[Design](design.md#tables-for-what-a-ufunc-returns) explains the choice.
+What a ufunc returns for its operand types is not computed by shaperules. It is read from `src/shaperules/_tables.py`, a file generated by `tools/generate_tables.py`. The generator asks the installed NumPy for every ufunc and every combination of operand types and writes the answers down. [Design](design.md#tables-for-what-a-ufunc-returns) explains the choice.
 
-A generated file can go stale. Two tests in `tests/test_tables.py` prevent
-that:
+A generated file can go stale. Two tests in `tests/test_tables.py` prevent that:
 
-- The generator is run again on the NumPy under test, and every ufunc and
-  reduction that both the fresh tables and the shipped ones know must agree
-  cell for cell. A ufunc that only one side knows is skipped, which lets the
-  same file be tested on an older NumPy that lacks a newer ufunc.
-- On the NumPy version that produced the shipped tables, the shipped tables
-  must cover exactly the ufuncs the generator finds.
-- The tables of Python ints by value are compared the same way, ufunc by
-  ufunc, with each profile written out.
+- The generator is run again on the NumPy under test, and every ufunc and reduction that both the fresh tables and the shipped ones know must agree cell for cell. A ufunc that only one side knows is skipped, which lets the same file be tested on an older NumPy that lacks a newer ufunc.
+- On the NumPy version that produced the shipped tables, the shipped tables must cover exactly the ufuncs the generator finds.
+- The tables of Python ints by value are compared the same way, ufunc by ufunc, with each profile written out.
 
 So the tables cannot differ from a supported NumPy without a failing test.
 
@@ -235,37 +143,25 @@ CI runs the whole suite on these combinations:
 | 3.13 | latest |
 | 3.14 | latest |
 
-NumPy 2.1 is the oldest version the tables describe, and the same tables
-have to agree with every version after it. NumPy 2.0 is left out for one
-difference the table test found on its first run in CI: there `np.floor`,
-`np.ceil` and `np.trunc` of an integer or boolean array return a float
-array, and from 2.1 on they return the array's own type.
+NumPy 2.1 is the oldest version the tables describe, and the same tables have to agree with every version after it. NumPy 2.0 is left out for one difference the table test found on its first run in CI: there `np.floor`, `np.ceil` and `np.trunc` of an integer or boolean array return a float array, and from 2.1 on they return the array's own type.
 
-A separate job builds the wheel, installs it into an environment with no
-NumPy, and asks it two questions. That is the check behind "no dependencies".
+A separate job builds the wheel, installs it into an environment with no NumPy, and asks it two questions. That is the check behind "no dependencies".
 
 CI also runs `ruff` and `mypy --strict` on the package.
 
 ## The examples
 
-Every Python example in the README and on these pages is a doctest: a
-session of `>>>` lines with the expected output under them. `pytest` collects
-the Markdown files and runs them with the unit tests, so an example that
-stops being true fails the build.
+Every Python example in the README and on these pages is a doctest: a session of `>>>` lines with the expected output under them. `pytest` collects the Markdown files and runs them with the unit tests, so an example that stops being true fails the build.
 
 ## What the oracle found
 
-Two of the rules exist in their present form because the comparison with
-NumPy failed on the obvious version.
+Two of the rules exist in their present form because the comparison with NumPy failed on the obvious version.
 
 ### Promotion is not a pairwise fold
 
-The obvious way to promote several element types is to promote the first two,
-then the result with the third, and so on. For two types the rule is
-well known. Folding it over a list looks safe.
+The obvious way to promote several element types is to promote the first two, then the result with the third, and so on. For two types the rule is well known. Folding it over a list looks safe.
 
-The exhaustive comparison over triples says it is not. `np.result_type` of
-`int8`, `uint8` and `float16` is `float16`. Folding gives `float32`:
+The exhaustive comparison over triples says it is not. `np.result_type` of `int8`, `uint8` and `float16` is `float16`. Folding gives `float32`:
 
 ```python
 >>> from shaperules import dtypes
@@ -279,10 +175,7 @@ The exhaustive comparison over triples says it is not. `np.result_type` of
 
 ```
 
-`int8` and `uint8` both fit in `float16`, so `float16` holds all three. The
-fold loses that. It first widens the two integers to `int16`, and `int16`
-does not fit in `float16`. The fold even depends on the order of the
-operands:
+`int8` and `uint8` both fit in `float16`, so `float16` holds all three. The fold loses that. It first widens the two integers to `int16`, and `int16` does not fit in `float16`. The fold even depends on the order of the operands:
 
 ```python
 >>> dtypes.promote(dtypes.promote("int8", "float16"), "uint8")
@@ -290,9 +183,7 @@ operands:
 
 ```
 
-NumPy works the answer out over all the operands at once, and so does
-`shaperules.dtypes.promote_all`, which `result_type` uses. Of the 2,744
-ordered triples of array types, the fold is wrong for 14:
+NumPy works the answer out over all the operands at once, and so does `shaperules.dtypes.promote_all`, which `result_type` uses. Of the 2,744 ordered triples of array types, the fold is wrong for 14:
 
 ```python
 >>> from itertools import product
@@ -309,18 +200,13 @@ ordered triples of array types, the fold is wrong for 14:
 
 ```
 
-Fourteen in 2,744 is rare enough to survive a test that tries a handful of
-cases by hand. It does not survive a test that tries all of them.
+Fourteen in 2,744 is rare enough to survive a test that tries a handful of cases by hand. It does not survive a test that tries all of them.
 
 ### Axis 0 of an array with no axes
 
-An array with no axes has no axis 0. So `axis=0` should be out of range for
-it, and that is what the axis check said at first.
+An array with no axes has no axis 0. So `axis=0` should be out of range for it, and that is what the axis check said at first.
 
-The oracle disagreed. NumPy accepts a single `axis=0` or `axis=-1` for an
-array with no axes in `np.sum`, `np.max`, `np.squeeze` and `np.argmax`. The
-axis names nothing and the call succeeds. The same axis inside a tuple is out
-of range:
+The oracle disagreed. NumPy accepts a single `axis=0` or `axis=-1` for an array with no axes in `np.sum`, `np.max`, `np.squeeze` and `np.argmax`. The axis names nothing and the call succeeds. The same axis inside a tuple is out of range:
 
 ```python
 >>> import numpy as np
@@ -349,29 +235,12 @@ Known(value=())
 
 ```
 
-This is not a case one thinks of testing by hand. It was found because the
-test draws shapes with no axes, and axes of every small value, as a matter of
-course.
+This is not a case one thinks of testing by hand. It was found because the test draws shapes with no axes, and axes of every small value, as a matter of course.
 
 ## What this does not show
 
-For `broadcast`, `index` with integers and slices, and `reduce`, a `Known` or
-`Refused` answer to a question the tests draw is decided: agreeing with NumPy
-on the question's deciding set is proven to mean agreeing at every
-assignment. What is trusted there is a line per NumPy call saying what it
-compares, and that line is tested on its own at sizes up to 1000. About 3% of
-those answers to `broadcast` are left undecided, where NumPy compares two
-sizes whose equality the argument cannot solve, such as `n*m` and `k`.
-[From tested to proven](deciding.md) has the details.
+For `broadcast`, `index` with integers and slices, and `reduce`, a `Known` or `Refused` answer to a question the tests draw is decided: agreeing with NumPy on the question's deciding set is proven to mean agreeing at every assignment. What is trusted there is a line per NumPy call saying what it compares, and that line is tested on its own at sizes up to 1000. About 3% of those answers to `broadcast` are left undecided, where NumPy compares two sizes whose equality the argument cannot solve, such as `n*m` and `k`. [From tested to proven](deciding.md) has the details.
 
-Everything else is checked at the sizes 0 to 3 for three names: the other
-rules, the cases and likely readings of `Unknown`, runs and facts. There, a
-claim that fails only at larger sizes, or with more names, would not be
-caught. The rules are written to be proofs, and those tests are evidence for
-that, not a second proof. Neither kind of test reaches beyond the NumPy
-versions in the table, on 64-bit Linux.
+Everything else is checked at the sizes 0 to 3 for three names: the other rules, the cases and likely readings of `Unknown`, runs and facts. There, a claim that fails only at larger sizes, or with more names, would not be caught. The rules are written to be proofs, and those tests are evidence for that, not a second proof. Neither kind of test reaches beyond the NumPy versions in the table, on 64-bit Linux.
 
-The NumPy functions in the table are the ones each rule is held against. A
-function with the same shape rule that is not in the table has not been
-compared. [Limitations](limitations.md#reductions) names one place where that
-matters.
+The NumPy functions in the table are the ones each rule is held against. A function with the same shape rule that is not in the table has not been compared. [Limitations](limitations.md#reductions) names one place where that matters.

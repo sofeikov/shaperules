@@ -1,14 +1,8 @@
 # Found rules
 
-Every other rule in this library is written by hand, and NumPy is larger
-than the hand-written list. A function with no rule, NumPy's or another
-library's, can still get one: `find_rule` calls it on small shapes, fits a
-formula to each axis of the result, and holds the formula to the function
-on sizes the fit never saw. The rule it finds is data. `register` makes
-`function_shape` answer from it, and that needs no NumPy.
+Every other rule in this library is written by hand, and NumPy is larger than the hand-written list. A function with no rule, NumPy's or another library's, can still get one: `find_rule` calls it on small shapes, fits a formula to each axis of the result, and holds the formula to the function on sizes the fit never saw. The rule it finds is data. `register` makes `function_shape` answer from it, and that needs no NumPy.
 
-A found rule is evidence and not a proof, so its answer is always `Unknown`,
-with the formula as the likely reading.
+A found rule is evidence and not a proof, so its answer is always `Unknown`, with the formula as the likely reading.
 
 ```python
 >>> import numpy as np
@@ -19,8 +13,7 @@ with the formula as the likely reading.
 
 ## Finding a rule
 
-[`find_rule(function, ranks)`][shaperules.functions.find_rule] takes the
-function and the number of axes of each operand:
+[`find_rule(function, ranks)`][shaperules.functions.find_rule] takes the function and the number of axes of each operand:
 
 ```python
 >>> rule = functions.find_rule(np.kron, (2, 2))
@@ -29,10 +22,7 @@ function and the number of axes of each operand:
 
 ```
 
-The sizes are named by position: the first operand's axes are `a0`, `a1`,
-..., the second's `b0`, `b1`, .... An operand that is an integer and not an
-array, such as the `n` of `np.triu_indices(n)`, has the rank `None` and one
-name, `a`:
+The sizes are named by position: the first operand's axes are `a0`, `a1`, ..., the second's `b0`, `b1`, .... An operand that is an integer and not an array, such as the `n` of `np.triu_indices(n)`, has the rank `None` and one name, `a`:
 
 ```python
 >>> functions.find_rule(np.triu_indices, (None,), dtypes=()).results
@@ -42,9 +32,7 @@ name, `a`:
 
 ```
 
-The other arguments are held fixed, and given as `settings`. The operands
-are arrays of zeros, of `float64` unless `dtypes` says otherwise, one type
-per array operand: positions, as for `np.take`, want an integer type.
+The other arguments are held fixed, and given as `settings`. The operands are arrays of zeros, of `float64` unless `dtypes` says otherwise, one type per array operand: positions, as for `np.take`, want an integer type.
 
 ```python
 >>> take = functions.find_rule(np.take, (2, 1), settings={"axis": 0}, dtypes=("float64", "intp"))
@@ -53,13 +41,7 @@ per array operand: positions, as for `np.take`, want an integer type.
 
 ```
 
-What the rule says about where the function raises is in two fields.
-`same` holds the sizes that must be equal, with the exception the function
-raises when they are not, as the inner sizes of a matrix product. `raises`
-holds patterns, one character per name: `0` for a size of 0, `1` for 1, `2`
-for 2 or more, `+` for 1 or more and `*` for any. `np.take` above raises
-`IndexError` where `a0` is 0 and `b0` is at least 1: a position taken from an
-empty axis.
+What the rule says about where the function raises is in two fields. `same` holds the sizes that must be equal, with the exception the function raises when they are not, as the inner sizes of a matrix product. `raises` holds patterns, one character per name: `0` for a size of 0, `1` for 1, `2` for 2 or more, `+` for 1 or more and `*` for any. `np.take` above raises `IndexError` where `a0` is 0 and `b0` is at least 1: a position taken from an empty axis.
 
 ```python
 >>> functions.find_rule(np.matmul, (2, 2)).same
@@ -69,21 +51,11 @@ empty axis.
 
 ### What the search holds
 
-1. Every mix of the sizes 0 to 3. Two sizes equal wherever the function
-   returns are taken to be required equal.
-2. Every mix of the sizes 0 to 11, or 4096 of them drawn at random when
-   there are more than three sizes left. Each axis is fitted with a sum of
-   these terms, with fractions for coefficients: 1, each size, each product
-   of two sizes, and `(x + r)//q` for each size `x`, `q` 2 or 3 and
-   `0 <= r < q`. A formula with fractions is written as one division:
-   `n*n/2 + n/2` is `(n*n+n)//2`. Where the function raises is described
-   by which sizes are 0, 1, or 2 and more.
-3. The rule is then held to the function at 48 mixes of sizes up to 20, each
-   with a size above 11.
+1. Every mix of the sizes 0 to 3. Two sizes equal wherever the function returns are taken to be required equal.
+2. Every mix of the sizes 0 to 11, or 4096 of them drawn at random when there are more than three sizes left. Each axis is fitted with a sum of these terms, with fractions for coefficients: 1, each size, each product of two sizes, and `(x + r)//q` for each size `x`, `q` 2 or 3 and `0 <= r < q`. A formula with fractions is written as one division: `n*n/2 + n/2` is `(n*n+n)//2`. Where the function raises is described by which sizes are 0, 1, or 2 and more.
+3. The rule is then held to the function at 48 mixes of sizes up to 20, each with a size above 11.
 
-Where any of that fails, `find_rule` raises `RuleNotFound` and says why. The
-larger and the smaller of two sizes are not in the search, so a function that
-needs them has no rule:
+Where any of that fails, `find_rule` raises `RuleNotFound` and says why. The larger and the smaller of two sizes are not in the search, so a function that needs them has no rule:
 
 ```python
 >>> functions.find_rule(np.convolve, (1, 1), settings={"mode": "same"})
@@ -93,8 +65,7 @@ shaperules.functions.RuleNotFound: no formula fits axis 0 of result 0: none of d
 
 ```
 
-A formula that fits every size probed and fails above them is not returned.
-`a[:12]` has length `n` on every size the fit sees:
+A formula that fits every size probed and fails above them is not returned. `a[:12]` has length `n` on every size the fit sees:
 
 ```python
 >>> functions.find_rule(lambda a: a[:12], (1,))
@@ -104,16 +75,11 @@ shaperules.functions.RuleNotFound: the rule found, (a0,), fails at sizes it was 
 
 ```
 
-A function is called a few thousand times, on arrays of up to a few
-thousand elements: well under a second for the functions on this page.
-At most six sizes are taken.
+A function is called a few thousand times, on arrays of up to a few thousand elements: well under a second for the functions on this page. At most six sizes are taken.
 
 ## Registering a rule
 
-[`register(name, rule)`][shaperules.functions.register] makes
-[`function_shape`][shaperules.functions.function_shape] answer for a name.
-The name is dotted, as for `register_ufunc`, and a name holds one rule for
-each mix of ranks and settings.
+[`register(name, rule)`][shaperules.functions.register] makes [`function_shape`][shaperules.functions.function_shape] answer for a name. The name is dotted, as for `register_ufunc`, and a name holds one rule for each mix of ranks and settings.
 
 ```python
 >>> def pairs(a, b):
@@ -128,10 +94,7 @@ each mix of ranks and settings.
 
 ```
 
-`function_shape` takes the operands' shapes, and a size for an integer
-operand, and the settings, which must be those the rule was found with. Where
-the sizes may fall where the function raised, the reason says so. Where they
-surely do, the likely reading is a `Refused` of kind `found`:
+`function_shape` takes the operands' shapes, and a size for an integer operand, and the settings, which must be those the rule was found with. Where the sizes may fall where the function raised, the reason says so. Where they surely do, the likely reading is a `Refused` of kind `found`:
 
 ```python
 >>> sr.function_shape("numpy.take", ("n", "m"), ("k",), settings={"axis": 0}).reason
@@ -141,9 +104,7 @@ numpy.append: 4 and 3 must be equal
 
 ```
 
-A [`FoundRule`][shaperules.functions.FoundRule] holds only strings,
-integers and the settings. A client that finds a rule once can store its
-`repr`, and build it again and register it where NumPy is not installed:
+A [`FoundRule`][shaperules.functions.FoundRule] holds only strings, integers and the settings. A client that finds a rule once can store its `repr`, and build it again and register it where NumPy is not installed:
 
 ```python
 >>> rule
@@ -154,9 +115,7 @@ FoundRule(ranks=(2, 2), results=(('a0*b0', 'a1*b1'),), many=False, settings=(), 
 
 ## The rules shipped
 
-The package ships rules found for five NumPy functions that have no
-hand-written rule. `tools/find_rules.py` writes them, and a test finds each
-again on the NumPy under test.
+The package ships rules found for five NumPy functions that have no hand-written rule. `tools/find_rules.py` writes them, and a test finds each again on the NumPy under test.
 
 | Name | Operands | Settings | Result |
 |---|---|---|---|
@@ -174,25 +133,14 @@ again on the NumPy under test.
 
 ```
 
-A rule found for other ranks or settings is registered beside them under the
-same name, and one registered for the same ranks and settings takes the
-place of the shipped one.
+A rule found for other ranks or settings is registered beside them under the same name, and one registered for the same ranks and settings takes the place of the shipped one.
 
 ## What a found rule means
 
-A `Known` everywhere else in the library is a proof for every value the
-names can take. A found rule is the opposite kind of claim: the function
-gave these shapes at a few thousand sizes, and a formula of the kinds above
-fits all of them. That is why its answer is `Unknown`. The limits:
+A `Known` everywhere else in the library is a proof for every value the names can take. A found rule is the opposite kind of claim: the function gave these shapes at a few thousand sizes, and a formula of the kinds above fits all of them. That is why its answer is `Unknown`. The limits:
 
-- The values are zeros. A function whose shape depends on the values, such
-  as `np.unique` or `np.nonzero`, has a rule for zeros only, or none.
-- The search holds polynomials of degree 2 and divisions of one size by 2
-  or 3. `max`, `min`, larger divisors and higher degrees are not found.
-- Where the function raises is told only by which sizes are 0, 1, or more,
-  and which must be equal. A function that raises where one size is larger
-  than another has no rule.
-- The rule is for the ranks and the settings it was found with. An axis as a
-  parameter, and a run of leading axes, are not found yet.
-- Element types are not found: `ufunc_table` asks a ufunc, and nothing asks
-  another function yet.
+- The values are zeros. A function whose shape depends on the values, such as `np.unique` or `np.nonzero`, has a rule for zeros only, or none.
+- The search holds polynomials of degree 2 and divisions of one size by 2 or 3. `max`, `min`, larger divisors and higher degrees are not found.
+- Where the function raises is told only by which sizes are 0, 1, or more, and which must be equal. A function that raises where one size is larger than another has no rule.
+- The rule is for the ranks and the settings it was found with. An axis as a parameter, and a run of leading axes, are not found yet.
+- Element types are not found: `ufunc_table` asks a ufunc, and nothing asks another function yet.

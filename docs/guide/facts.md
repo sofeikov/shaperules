@@ -1,10 +1,7 @@
 # Facts about names
 
-A name stands for any size, 0 included, and a proof holds for every one of
-them. So `a[0]` on an axis of size `n` is not proven: it fails when `n` is
-0. A client often knows more than that. An axis is never empty, a batch has
-at most 64 rows, a mask selects at most the elements of its axis. A `Facts`
-object holds that knowledge, and every rule takes it as `facts=`:
+A name stands for any size, 0 included, and a proof holds for every one of them. So `a[0]` on an axis of size `n` is not proven: it fails when `n` is
+0. A client often knows more than that. An axis is never empty, a batch has at most 64 rows, a mask selects at most the elements of its axis. A `Facts` object holds that knowledge, and every rule takes it as `facts=`:
 
 ```python
 >>> import shaperules as sr
@@ -18,14 +15,11 @@ Known(value=(3,))
 
 ```
 
-With facts, `Known` and `Refused` hold for every assignment the facts allow.
-An assignment that breaks them is not the rule's concern. Without facts
-every rule answers as it always has.
+With facts, `Known` and `Refused` hold for every assignment the facts allow. An assignment that breaks them is not the rule's concern. Without facts every rule answers as it always has.
 
 ## Stating facts
 
-`Facts()` holds none. Each method returns a new object with one more fact,
-so facts are built by chaining and can be shared freely:
+`Facts()` holds none. Each method returns a new object with one more fact, so facts are built by chaining and can be shared freely:
 
 | Method | Fact |
 |---|---|
@@ -34,8 +28,7 @@ so facts are built by chaining and can be shared freely:
 | `at_most(name, size)` | `name <= size`, for a size over other names, such as `"n"`, `"2*n"` or `"n - 1"` |
 | `rank_at_least(run, c)` | the [run of axes](runs.md) `run` has at least `c` axes |
 
-A name is given as text or as the size `sym` or `fresh` returned. Its facts
-are about the name wherever it appears, in any formula:
+A name is given as text or as the size `sym` or `fresh` returned. Its facts are about the name wherever it appears, in any formula:
 
 ```python
 >>> f = sr.Facts().at_least("n", 1).at_most("k", 5)
@@ -48,13 +41,11 @@ Facts(n >= 1, k <= 5)
 
 ```
 
-Two `Facts` with the same facts are equal and hash alike, whatever the order
-they were stated in.
+Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in.
 
 ## What the facts imply
 
-When the facts are stated, the bounds they imply are worked out. `k >= 3`
-with `k <= n` makes `n` at least 3:
+When the facts are stated, the bounds they imply are worked out. `k >= 3` with `k <= n` makes `n` at least 3:
 
 ```python
 >>> f = sr.Facts().at_least("k", 3).at_most("k", "n")
@@ -63,8 +54,7 @@ with `k <= n` makes `n` at least 3:
 
 ```
 
-Facts that contradict each other raise `ValueError` then, rather than give a
-rule nothing to prove things about:
+Facts that contradict each other raise `ValueError` then, rather than give a rule nothing to prove things about:
 
 ```python
 >>> sr.Facts().at_least("k", 3).at_most("k", "n").at_most("n", 2)
@@ -76,9 +66,7 @@ ValueError: the facts contradict each other: n would be at least 3 and at most 2
 
 ## A mask's length
 
-The number of elements a `Mask` selects is a name of its own, and nothing
-ties it to the mask's shape. Stating that it is at most the size of the axis
-makes the rest of the axis, `n - k`, a size that is never negative:
+The number of elements a `Mask` selects is a name of its own, and nothing ties it to the mask's shape. Stating that it is at most the size of the axis makes the rest of the axis, `n - k`, a size that is never negative:
 
 ```python
 >>> n = sr.sym("n")
@@ -93,17 +81,8 @@ makes the rest of the axis, `n - k`, a size that is never negative:
 
 ## Where the facts are read
 
-Every proof about sizes goes through a few checks in `shaperules.dims`:
-`at_least`, `at_most`, `can_be`, `equal`, `unequal` and `bounds`. Each takes
-`facts=` too. Called from inside a rule they read the rule's facts, so a
-client that writes its own rule on top of these checks gets the facts by
-calling it from a rule, or by passing them.
+Every proof about sizes goes through a few checks in `shaperules.dims`: `at_least`, `at_most`, `can_be`, `equal`, `unequal` and `bounds`. Each takes `facts=` too. Called from inside a rule they read the rule's facts, so a client that writes its own rule on top of these checks gets the facts by calling it from a rule, or by passing them.
 
-The bounds are worked out one name at a time, with each `name <= size` fact
-tried in place of the name. They are sound and not complete: a chain of
-`name <= size` facts is followed two steps, and a product of two names is
-bounded only by the bounds of each.
+The bounds are worked out one name at a time, with each `name <= size` fact tried in place of the name. They are sound and not complete: a chain of `name <= size` facts is followed two steps, and a product of two names is bounded only by the bounds of each.
 
-`Facts.holds(sizes)` says whether an assignment satisfies the facts, for a
-client or a test that checks an answer against a real run. `holds(sizes,
-runs={"B": (2, 3)})` checks the length of each run given too.
+`Facts.holds(sizes)` says whether an assignment satisfies the facts, for a client or a test that checks an answer against a real run. `holds(sizes, runs={"B": (2, 3)})` checks the length of each run given too.
