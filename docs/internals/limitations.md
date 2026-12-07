@@ -303,9 +303,10 @@ later versions:
 
 - `max` and `min` of sizes in the formula algebra;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
-- layouts: whether a loop in place is safe in a given order, more proofs
-  that two views do not overlap, the layout of an element-wise result, and
-  reshaping in Fortran order (see [Layouts: design](layouts.md));
+- layouts: more proofs that two views do not overlap, and that a loop in
+  place is safe or not, loops in place in orders other than C order, the
+  layout of an element-wise result, and reshaping in Fortran order (see
+  [Layouts: design](layouts.md));
 - runs of axes in the rules outside the trial, and the number of elements
   of a run (see [Runs of axes: design](runs.md));
 - the cases of an `Unknown` in the rules outside the trial, and facts that
