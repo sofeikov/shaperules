@@ -128,6 +128,7 @@ The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy
 - [Sizes](https://sofeikov.github.io/shaperules/guide/sizes/): integers, names, formulas and the unknown size
 - [The three answers](https://sofeikov.github.io/shaperules/guide/answers/)
 - [Repairs](https://sofeikov.github.io/shaperules/guide/repairs/): the edits after which a refused or doubtful call is proven
+- [Found rules](https://sofeikov.github.io/shaperules/guide/found-rules/): a rule for a function with none, found by calling it on small shapes
 - [Writing a client](https://sofeikov.github.io/shaperules/guide/clients/): a run-time client and a static one
 - [API reference](https://sofeikov.github.io/shaperules/reference/api/) and [the list of refusals](https://sofeikov.github.io/shaperules/reference/refusals/)
 - [Design](https://sofeikov.github.io/shaperules/internals/design/)

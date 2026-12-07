@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from importlib.metadata import version as _installed_version
 
-from . import cases, dims, dtypes, facts, forms, layout
+from . import cases, dims, dtypes, facts, forms, functions, layout
 from .axes import (
     arg_reduce,
     cumulative,
@@ -72,7 +72,7 @@ from .dtypes import (
 from .elementwise import broadcast, broadcast_arrays, broadcast_pair, broadcast_to, clip, match_pair, matmul, where
 from .facts import Facts
 from .forms import Floor, Form, PolyForm
-from .functions import diff, like, pad, repeat, searchsorted, tile
+from .functions import FoundRule, diff, function_shape, like, pad, repeat, searchsorted, tile
 from .indexing import IntArray, Mask, argwhere, flatnonzero, index, nonzero, slice_length
 from .layout import Layout
 from .outcome import (
@@ -101,6 +101,7 @@ __all__ = [
     "DimLike",
     "Floor",
     "Form",
+    "FoundRule",
     "Known",
     "Layout",
     "PolyForm",
@@ -142,6 +143,8 @@ __all__ = [
     "forms",
     "layout",
     "fresh",
+    "function_shape",
+    "functions",
     "index",
     "inner",
     "is_known",

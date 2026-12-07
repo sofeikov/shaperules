@@ -1,6 +1,6 @@
 [project]
 name = "shaperules"
-version = "0.7.0"
+version = "0.8.0"
 description = "NumPy's shape and dtype rules as a pure-Python library: the shape and dtype of a call without running it, with symbolic sizes and no dependencies."
 readme = "README.md"
 license = "MIT"
@@ -65,6 +65,7 @@ select = ["F", "E", "W", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 # Generated: one table per line, whatever its length.
 "src/shaperules/_tables.py" = ["E501"]
+"src/shaperules/_found.py" = ["E501"]
 
 [tool.mypy]
 strict = true

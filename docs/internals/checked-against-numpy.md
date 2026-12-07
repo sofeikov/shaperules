@@ -149,7 +149,16 @@ pointer and the strides NumPy gives, wherever they find an element. In
 `tests/test_overlap.py` two chains are made on one such array, and a
 `Known` answer of `overlap` must be what `np.shares_memory` says for every
 assignment the facts allow. The likely reading of `overlap` is `True` by
-design, the safe side, and is not checked.
+design, the safe side, and is not checked. In `tests/test_in_place.py` the
+two chains are a target and an operand. Since each element of the base
+holds its own address, the target's values in C order are the addresses a
+loop over it writes, and the operand's, broadcast by NumPy's assignment,
+the addresses it reads. A `Known` answer of `in_place` must agree with
+whether some step reads an address an earlier step wrote; for
+`Known(True)` the loop run in one pass must leave the buffer as NumPy's
+`target[...] = 3 * operand + 1` does; and `Refused` must be NumPy's
+assignment raising. The likely reading of `in_place` is `False` by design,
+and is not checked.
 
 ## The size algebra
 

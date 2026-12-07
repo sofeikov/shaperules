@@ -106,6 +106,7 @@ nav:
       - Layouts: guide/layouts.md
       - Runs of axes: guide/runs.md
       - Repairs: guide/repairs.md
+      - Found rules: guide/found-rules.md
       - Writing a client: guide/clients.md
   - Reference:
       - API: reference/api.md

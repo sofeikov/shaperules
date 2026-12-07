@@ -3,7 +3,60 @@
 All notable changes to shaperules are recorded in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.8.0 (unreleased)
+
+### Added
+
+- Found rules: a shape rule found by calling the function.
+  `functions.find_rule(function, ranks, settings=, dtypes=)` calls a
+  function on arrays of zeros of every mix of small sizes, takes two sizes
+  that are equal wherever it returns as required equal, describes where it
+  raises by which sizes are 0, 1, or 2 and more, and fits each axis of each
+  result with a polynomial of degree 2 at most, with fractions for
+  coefficients and floored divisions of one size by 2 and 3. The rule is
+  then held to the function at 48 mixes of sizes up to 20 that the fit
+  never saw, and `RuleNotFound` is raised where anything fails. It finds
+  `(n*k, m*j)` for `np.kron`, `m//2 + 1` for the last axis of
+  `np.fft.rfft` and `(n*n + n)//2` for `np.triu_indices`, and no rule for
+  `np.convolve` with `mode="same"`, which needs the larger of two sizes.
+  Run on `matmul`, `concatenate`, `pad`, `tile`, `outer` and `repeat`, it
+  finds the formulas of their hand-written rules. This needs NumPy.
+- `FoundRule`, the rule as data (strings, integers and the settings), and
+  `functions.register(name, rule)` under a dotted name, beside
+  `register_ufunc`. `function_shape(name, *operands, settings=)` answers
+  from it without NumPy: always `Unknown`, since a fit is evidence and not a
+  proof, with the formula as the likely reading, or a `Refused` of the new
+  kind `found` where the sizes are among those the function raised for.
+- Rules found for `numpy.kron`, `numpy.take` (`axis=0`), `numpy.meshgrid`,
+  `numpy.append` (`axis=0`) and `numpy.convolve` ship in a generated file,
+  `_found.py`, written by `tools/find_rules.py`; a test finds each again on
+  the NumPy under test. See the new page *Found rules*.
+- `layout.in_place(target, operand, facts=None)`: whether a loop in C order
+  over the target, reading the operand's element and then writing the
+  target's at each step, reads an element an earlier step wrote. Without
+  one it gives NumPy's result for `target[...] = f(operand)`.
+  `u[:-1] = u[1:] + 1` is `Known(True)` and `u[1:] = u[:-1] + 1` is
+  `Known(False)`. The operand is broadcast to the target's shape as an
+  assignment does, and an operand that never broadcasts is `Refused`.
+  `Known(True)` is proven when the loop has at most one step, the two
+  share no element, each step reads its own element, the reader keeps
+  ahead of a target whose addresses rise in C order (or behind one whose
+  addresses fall), or, with equal strides, each axis that decides the
+  order puts the reader first. `Known(False)` names a step that reads what
+  an earlier step wrote. Otherwise `Unknown`, with `False` as the likely
+  reading, the safe one for a client deciding whether to fuse. The guide
+  page *Layouts* has the examples; *Layouts: design* has the proofs and
+  what they miss.
+
+### Changed
+
+- `layout.overlap` finds a shared element in more pairs. The index of an
+  element in a layout is split with the leading terms when no term holds a
+  stride (`m + 2` holds `m + 1` once), keeps what is left of the sign the
+  later strides can make up, and gives axes of length 1 index 0. Every
+  index is still checked against the bounds. On the tests' random pairs no
+  `Known` answer changes, and about one `Unknown` in thirteen becomes
+  `Known(True)`.
 
 ### Tests
 
@@ -17,7 +70,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   answer that disagrees. The cases of an `Unknown` are held at an assignment
   in every piece. The new page *From tested to proven* has the proof and
   what it leaves out, and `tools/unreached_pieces.py` reports the pieces the
-  sizes 0 to 3 never enter. The package itself is unchanged.
+  sizes 0 to 3 never enter. This changes tests and documentation only.
 
 ## 0.7.0 (2026-12-07)
 

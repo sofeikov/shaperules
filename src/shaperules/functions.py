@@ -1,14 +1,27 @@
-"""Rules for single NumPy functions: `pad`, `diff`, `tile`, `repeat`, `searchsorted` and the `*_like` functions."""
+"""Rules for single functions: `pad`, `diff`, `tile`, `repeat`, `searchsorted`, the `*_like` functions, and found rules.
+
+A found rule is one `find_rule` finds by calling a function on small
+shapes and fitting a formula to each axis of the result. It is data, as an
+`UfuncTable` is. `register` makes `function_shape` answer from it, and the
+package ships rules found for a few NumPy functions that have no
+hand-written rule (`function_names`).
+"""
 from __future__ import annotations
 
+import functools
 import operator
-from collections.abc import Sequence
-from typing import cast
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, cast
 
+from . import forms
 from ._assemble import assemble
 from .axes import normalize_axis
 from .dims import (
+    ANY,
+    AnyDim,
     Dim,
+    DimLike,
     Shape,
     ShapeLike,
     Sizes,
@@ -16,16 +29,22 @@ from .dims import (
     at_least,
     at_most,
     can_be,
+    dim,
     equal,
     fmt,
     fmt_shape,
     mul,
+    normalize,
+    parse,
     prod,
     ranked,
     sub,
+    substitute,
     unequal,
 )
+from .dims import names as dim_names
 from .facts import Facts, uses_facts
+from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown, refused
 from .reshaping import concatenate
 
@@ -357,3 +376,384 @@ def _pad_pairs(pad_width: PadWidth, rank: int) -> list[tuple[int, int]] | Refuse
         out.append((row[0], row[-1]))
     return out
 
+
+
+# Rules found by asking the function.
+
+_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+_CLASSES = "012+*"
+
+
+@dataclass(frozen=True)
+class FoundRule:
+    """A shape rule found by calling a function on small shapes, as `find_rule` finds one.
+
+    It holds only strings, integers and the settings, so a client can store
+    its `repr` and build it again without NumPy. Its sizes are named by
+    position: the first operand's axes are `a0`, `a1`, ..., the second's
+    `b0`, `b1`, ..., and an operand that is an integer and not an array is
+    one size, `a`, `b`, ... (`names`).
+
+    A found rule is evidence and not a proof. `function_shape` answers
+    from it with `Unknown`, the formula as the likely result.
+
+    Attributes:
+        ranks: The number of axes of each operand, or None for an operand
+            that is an integer argument, such as the `n` of
+            `numpy.triu_indices(n)`.
+        results: The shape of each result, a formula per axis over the
+            names: `(("a0*b0", "a1*b1"),)` for `numpy.kron`.
+        many: Whether the function returns a tuple of arrays, as
+            `numpy.meshgrid` does, rather than one.
+        settings: The other arguments, held fixed while the rule was
+            found, as `(keyword, value)` pairs sorted by keyword.
+        same: Sizes that must be equal: `(name, other, exception)`, where
+            `name` must equal `other` and the function raises `exception`
+            when it does not.
+        raises: Where the function raises: `(pattern, exception)`. A
+            pattern holds one character per name, in the order of `names`:
+            `0` for a size of 0, `1` for 1, `2` for 2 or more, `+` for 1
+            or more and `*` for any size. `("0*+", "IndexError")` is: the
+            first name 0 and the third at least 1.
+    """
+
+    ranks: tuple[int | None, ...]
+    results: tuple[tuple[str, ...], ...]
+    many: bool = False
+    settings: tuple[tuple[str, Any], ...] = ()
+    same: tuple[tuple[str, str, str], ...] = ()
+    raises: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The names of the sizes, in order: `a0`, `a1` for an operand of two axes, `a` for an integer."""
+        return _rule_names(self.ranks)
+
+    def check(self) -> None:
+        """Raise unless the rule is one `function_shape` can answer from.
+
+        Raises:
+            ValueError: When a formula is not one, names a size the operands
+                do not have, or a pattern does not fit the names.
+        """
+        names = self.names
+        if len(self.ranks) > len(_LETTERS) or any(r is not None and r < 0 for r in self.ranks):
+            raise ValueError(f"not the ranks of operands: {self.ranks!r}")
+        if not self.many and len(self.results) != 1:
+            raise ValueError("a rule of one result has one shape in results")
+        for result in self.results:
+            for formula in result:
+                stray = set(dim_names(parse(formula))) - set(names)
+                if stray:
+                    raise ValueError(f"the formula {formula!r} names {sorted(stray)}, which are not among {names}")
+        for name, other, _ in self.same:
+            if name not in names or other not in names or name == other:
+                raise ValueError(f"not two of the names {names}: {name!r}, {other!r}")
+        for pattern, _ in self.raises:
+            if len(pattern) != len(names) or any(ch not in _CLASSES for ch in pattern):
+                raise ValueError(f"the pattern {pattern!r} is not one of {_CLASSES!r} per name of {names}")
+        dict(self.settings)
+
+    def _at(self, sizes: Sequence[int]) -> tuple[str | None, tuple[tuple[int, ...], ...]]:
+        """What the rule says at integer sizes, one per name: the exception, or the shapes."""
+        named = dict(zip(self.names, sizes, strict=True))
+        for name, other, exception in self.same:
+            if named[name] != named[other]:
+                return exception, ()
+        for pattern, exception in self.raises:
+            if all(_in_class(ch, size) for ch, size in zip(pattern, sizes, strict=True)):
+                return exception, ()
+        return None, tuple(
+            tuple(cast(int, substitute(parse(formula), named)) for formula in result) for result in self.results
+        )
+
+
+class RuleNotFound(ValueError):
+    """`find_rule` found no rule: no formula fits, or one that fits fails on sizes it was not fitted to."""
+
+
+def find_rule(
+    function: Callable[..., Any],
+    ranks: Sequence[int | None],
+    *,
+    settings: Mapping[str, Any] | None = None,
+    dtypes: Sequence[str] | None = None,
+) -> FoundRule:
+    """Find a shape rule by calling a function on small shapes.
+
+    This needs NumPy, and the function's library: it calls the function on
+    arrays of zeros. The search is this:
+
+    1. Every mix of the sizes 0 to 3. Two sizes that are equal wherever the
+       function returns must be equal, as the inner sizes of a matrix
+       product.
+    2. Every mix of the sizes 0 to 11, or a sample of them when there are
+       more than four sizes left. Where the function raises is described
+       by which sizes are 0, 1, or 2 and more. Each axis of each result is
+       fitted with a polynomial of degree 2 at most in the sizes, with
+       rational coefficients, plus floored divisions of one size by 2 or 3.
+    3. The rule is held to the function at 48 mixes of sizes up to 20, each
+       with a size above 11, which the fit never saw.
+
+    Nothing else is in the search: the larger or the smaller of two sizes
+    is not, and a function that needs it has no rule found.
+
+    Args:
+        function: The function. It is called with one argument per operand,
+            positionally, and the settings as keywords.
+        ranks: The number of axes of each operand, or None for an operand
+            that is a non-negative integer and not an array.
+        settings: The other arguments, held fixed: `{"axis": 0}`. The
+            values must be hashable, a tuple and not a list, since the
+            registry looks rules up by them.
+        dtypes: The element type of each array operand, `"float64"` when
+            None. An operand of positions, as for `numpy.take`, wants an
+            integer type: the arrays hold zeros.
+
+    Returns:
+        The rule, for `register`.
+
+    Raises:
+        RuleNotFound: When the function raises for every size probed, its
+            results change in number or rank with the sizes, where it
+            raises is not described by which sizes are 0, 1 or more, no
+            formula fits an axis, or the rule fails on the sizes it was
+            held to.
+        ValueError: When there are more than six sizes.
+
+    Example:
+        >>> import numpy as np
+        >>> from shaperules import functions
+        >>> functions.find_rule(np.kron, (2, 2)).results
+        (('a0*b0', 'a1*b1'),)
+    """
+    from . import _find
+
+    fixed = dict(settings or {})
+    kinds = tuple(dtypes) if dtypes is not None else tuple("float64" for r in ranks if r is not None)
+    if len(kinds) != sum(r is not None for r in ranks):
+        raise ValueError(f"{len(kinds)} element types for {sum(r is not None for r in ranks)} array operands")
+    return _find.find(function, tuple(ranks), fixed, kinds)
+
+
+def register(name: str, rule: FoundRule, replace: bool = False) -> None:
+    """Make `function_shape` answer for a function, from a found rule.
+
+    The registry is one for the process. A name holds one rule for each
+    mix of ranks and settings. A name is dotted, as
+    `"scipy.signal.fftconvolve"`, as the names of `register_ufunc` are.
+
+    Args:
+        name: The name to answer under, with at least one dot.
+        rule: The rule, from `find_rule` or built again from its `repr`.
+        replace: Whether to replace a rule registered under the name for
+            the same ranks and settings.
+
+    Raises:
+        ValueError: When the name has no dot, a rule is registered for the
+            same ranks and settings and `replace` is false, or the rule is
+            not one (`FoundRule.check`).
+
+    Example:
+        >>> from shaperules import FoundRule, fmt_shape, function_shape, functions
+        >>> rule = FoundRule(ranks=(1, 1), results=(("a0+b0-1",),), raises=(("0*", "ValueError"), ("*0", "ValueError")))
+        >>> functions.register("mylib.convolve", rule)
+        >>> fmt_shape(function_shape("mylib.convolve", ("n",), ("m",)).likely.value)
+        '(m+n-1,)'
+        >>> functions.unregister("mylib.convolve")
+    """
+    if "." not in name.strip("."):
+        raise ValueError(f"a registered function has a dotted name, such as 'scipy.signal.fftconvolve': {name!r}")
+    rule.check()
+    held = _REGISTERED.setdefault(name, {})
+    key = (rule.ranks, rule.settings)
+    if key in held and not replace:
+        raise ValueError(f"a rule for {name!r} at these ranks and settings is registered already; pass replace=True")
+    held[key] = rule
+
+
+def unregister(name: str) -> None:
+    """Forget every rule registered under a name with `register`.
+
+    Args:
+        name: The name.
+
+    Raises:
+        KeyError: When no rule is registered under it.
+    """
+    del _REGISTERED[name]
+
+
+def function_names() -> tuple[str, ...]:
+    """The names `function_shape` answers for: those with a rule shipped, and those registered."""
+    return tuple(sorted(set(_shipped()) | set(_REGISTERED)))
+
+
+def found_rules(name: str) -> tuple[FoundRule, ...]:
+    """The rules `function_shape` answers from for a name: shipped, or registered, which win.
+
+    Args:
+        name: The name.
+
+    Returns:
+        One rule for each mix of ranks and settings, none for a name with no rule.
+    """
+    rules = {(r.ranks, r.settings): r for r in _shipped().get(name, ())}
+    rules.update(_REGISTERED.get(name, {}))
+    return tuple(rules.values())
+
+
+@uses_facts
+def function_shape(
+    name: str,
+    *operands: ShapeLike | str | DimLike,
+    settings: Mapping[str, Any] | None = None,
+    facts: Facts | None = None,
+) -> Outcome[Any]:
+    """The shape of a call to a function that has a found rule.
+
+    The rule is the one for the operands' ranks and the settings. Its answer
+    is never `Known`: a rule found by calling the function is evidence on
+    the sizes it was found and held to, not a proof. It is `Unknown`, with
+    as its likely reading the shape the formula gives, or a `Refused` (of
+    kind `found`) where the sizes are among those the function raised
+    for.
+
+    Args:
+        name: The name the rule is shipped or registered under, such as
+            `"numpy.kron"`.
+        *operands: The shape of each array operand, and a size for an
+            operand that is an integer.
+        settings: The other arguments of the call. They must be those the
+            rule was found with.
+        facts: Facts about the names, which the comparisons use.
+
+    Returns:
+        `Unknown`, likely the shape of the result, or a tuple of shapes for
+        a function that returns several arrays. `Unknown` with no likely
+        reading where no rule is found for the name, the ranks or the
+        settings.
+
+    Example:
+        >>> import shaperules as sr
+        >>> sr.fmt_shape(sr.function_shape("numpy.kron", ("n", "m"), (2, 3)).likely.value)
+        '(2*n, 3*m)'
+        >>> sr.function_shape("numpy.convolve", (0,), (5,)).likely.refusal.raises
+        'ValueError'
+    """
+    wanted = tuple(sorted((settings or {}).items()))
+    rules = [rule for rule in found_rules(name) if rule.settings == wanted]
+    if not rules:
+        if not found_rules(name):
+            return Unknown(f"{name} has no rule")
+        return Unknown(f"{name} has no rule found for the settings {dict(wanted)!r}")
+    for rule in rules:
+        sizes = _read_operands(rule.ranks, operands)
+        if sizes is not None:
+            return _answer(name, rule, sizes)
+    return Unknown(f"{name} has no rule found for {len(operands)} operands of these ranks")
+
+
+def _rule_names(ranks: Sequence[int | None]) -> tuple[str, ...]:
+    out: list[str] = []
+    for letter, rank in zip(_LETTERS, ranks, strict=False):
+        out.extend([letter] if rank is None else [f"{letter}{axis}" for axis in range(rank)])
+    return tuple(out)
+
+
+def _read_operands(ranks: tuple[int | None, ...], operands: Sequence[object]) -> list[Dim] | None:
+    """The sizes of the operands, one per name, or None when they do not fit the ranks."""
+    if len(operands) != len(ranks):
+        return None
+    sizes: list[Dim] = []
+    for rank, operand in zip(ranks, operands, strict=True):
+        if rank is None:
+            if isinstance(operand, (tuple, list)):
+                return None
+            sizes.append(dim(cast(DimLike, operand)))
+            continue
+        shape = ranked(cast(ShapeLike, operand))
+        if len(shape) != rank:
+            return None
+        sizes.extend(shape)
+    return sizes
+
+
+def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
+    names = rule.names
+    named = dict(zip(names, sizes, strict=True))
+    reason = f"{name}: a rule found by calling the function on small sizes, not a proof"
+    doubts: list[str] = []
+    for first, other, exception in rule.same:
+        a, b = named[first], named[other]
+        message = f"{name}: {fmt(a)} and {fmt(b)} must be equal"
+        if unequal(a, b):
+            return Unknown(reason, refused("found", message, exception, sizes=(a, b)))
+        if not equal(a, b):
+            doubts.append(f"raises {exception} unless {fmt(a)} == {fmt(b)}")
+    for pattern, exception in rule.raises:
+        held = [_maybe_in_class(ch, size) for ch, size in zip(pattern, sizes, strict=True)]
+        if False in held:
+            continue
+        if all(held):
+            where = " and ".join(_class_text(ch, n) for ch, n in zip(pattern, names, strict=True) if ch != "*")
+            at = ", ".join(f"{n}={fmt(s)}" for ch, n, s in zip(pattern, names, sizes, strict=True) if ch != "*")
+            message = f"{name}: the function raised {exception} where {where}, as at {at}"
+            return Unknown(reason, refused("found", message, exception))
+        where = " and ".join(_class_text(ch, fmt(s)) for ch, s in zip(pattern, sizes, strict=True) if ch != "*")
+        doubts.append(f"raises {exception} where {where}")
+    values = {n: s for n, s in named.items() if not isinstance(s, AnyDim)}
+    shapes: list[Shape] = []
+    for result in rule.results:
+        out: list[Dim] = []
+        for formula in result:
+            form = parse(formula)
+            if isinstance(form, int):
+                out.append(form)
+                continue
+            if isinstance(form, AnyDim) or any(n not in values for n in dim_names(form)):
+                out.append(ANY)
+                continue
+            size = normalize(forms.substitute(form, cast(Mapping[str, int | PolyForm], values)))
+            if isinstance(size, int) and size < 0:
+                return Unknown(f"{reason}; its formula {formula} is negative here")
+            out.append(size)
+        shapes.append(tuple(out))
+    if doubts:
+        reason += "; it " + "; it ".join(doubts)
+    return Unknown(reason, Known(tuple(shapes) if rule.many else shapes[0]))
+
+
+def _in_class(ch: str, size: int) -> bool:
+    return ch == "*" or (ch == "0" and size == 0) or (ch == "1" and size == 1) or (
+        ch == "2" and size >= 2) or (ch == "+" and size >= 1)
+
+
+def _maybe_in_class(ch: str, size: Dim) -> bool | None:
+    """Whether a size is in a class for every assignment (True), for none (False), or for some (None)."""
+    if ch == "*":
+        return True
+    if isinstance(size, int):
+        return _in_class(ch, size)
+    if isinstance(size, AnyDim):
+        return None
+    low, high = {"0": (0, 0), "1": (1, 1), "2": (2, None), "+": (1, None)}[ch]
+    if at_least(size, low) and (high is None or at_most(size, high)):
+        return True
+    if (high is not None and at_least(size, high + 1)) or (low > 0 and at_most(size, low - 1)):
+        return False
+    return None
+
+
+def _class_text(ch: str, size: str) -> str:
+    return size + {"0": " == 0", "1": " == 1", "2": " >= 2", "+": " >= 1"}[ch]
+
+
+@functools.cache
+def _shipped() -> dict[str, tuple[FoundRule, ...]]:
+    from . import _found
+
+    return _found.RULES
+
+
+_REGISTERED: dict[str, dict[tuple[tuple[int | None, ...], tuple[tuple[str, Any], ...]], FoundRule]] = {}
