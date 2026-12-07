@@ -368,16 +368,16 @@ Still open, each with the answer I would take:
 
 The sub-issues, filed under #31 in order. Each says what done means.
 
-1. **Measure. ([#49](https://github.com/sofeikov/shaperules/issues/49)).** The adapter, the comparison on the fixed grid, the page organised by decision, and the CI job (Part 3). Done when the page is in the documentation and the pinned job regenerates it.
-2. **The golden capture. ([#50](https://github.com/sofeikov/shaperules/issues/50)).** Every public rule's full answer on the step-1 grid and the symbolic grid, as a test. Done when it passes on main.
-3. **NumPy as the first library. ([#51](https://github.com/sofeikov/shaperules/issues/51)).** The `Library` records and the carrier, then one concern per pull request (Part 2, NumPy first). Done when every rule reads its decisions from NumPy's profile, the golden capture is unchanged, and the benchmark shows no regression.
-4. **Element types per library. ([#52](https://github.com/sofeikov/shaperules/issues/52)).** Each library's own type list with `bfloat16` and the `float8` types, the code registry, the pairwise tables and the proved combinators, `can_cast` tables, and `library.dtypes`. Done when JAX's and torch's tables are generated and checked, and NumPy's `_tables.py` is unchanged.
-5. **Exceptions per library. ([#53](https://github.com/sofeikov/shaperules/issues/53)).** The generated (rule, kind) map, applied at the facade boundary, lazy cases included.
-6. **The facade. ([#54](https://github.com/sofeikov/shaperules/issues/54)).** `sr.library(...)`, `held`, and the typed wrappers. Done when numty can hold one per head.
-7. **JAX. ([#55](https://github.com/sofeikov/shaperules/issues/55)).** Its profile in both modes, its decision values, and its `held` set from the swapped property tests.
-8. **torch. ([#56](https://github.com/sofeikov/shaperules/issues/56)).** Its profile, its decision values, and its `held` set.
-9. **Python ints by value, per library. ([#57](https://github.com/sofeikov/shaperules/issues/57)).** Each library acts its own way: NumPy raises, torch wraps, JAX checks its default integer's range. Until this is done, a dialect answers `Unknown` for a Python int operand.
-10. **Operators and 0-d tensors. ([#58](https://github.com/sofeikov/shaperules/issues/58)).** As operands, in the tables of the libraries where they change a cell.
+1. **Measure ([#49](https://github.com/sofeikov/shaperules/issues/49)).** The adapter, the comparison on the fixed grid, the page organised by decision, and the CI job (Part 3). Done when the page is in the documentation and the pinned job regenerates it.
+2. **The golden capture ([#50](https://github.com/sofeikov/shaperules/issues/50)).** Every public rule's full answer on the step-1 grid and the symbolic grid, as a test. Done when it passes on main.
+3. **NumPy as the first library ([#51](https://github.com/sofeikov/shaperules/issues/51)).** The `Library` records and the carrier, then one concern per pull request (Part 2, NumPy first). Done when every rule reads its decisions from NumPy's profile, the golden capture is unchanged, and the benchmark shows no regression.
+4. **Element types per library ([#52](https://github.com/sofeikov/shaperules/issues/52)).** Each library's own type list with `bfloat16` and the `float8` types, the code registry, the pairwise tables and the proved combinators, `can_cast` tables, and `library.dtypes`. Done when JAX's and torch's tables are generated and checked, and NumPy's `_tables.py` is unchanged.
+5. **Exceptions per library ([#53](https://github.com/sofeikov/shaperules/issues/53)).** The generated (rule, kind) map, applied at the facade boundary, lazy cases included.
+6. **The facade ([#54](https://github.com/sofeikov/shaperules/issues/54)).** `sr.library(...)`, `held`, and the typed wrappers. Done when numty can hold one per head.
+7. **JAX ([#55](https://github.com/sofeikov/shaperules/issues/55)).** Its profile in both modes, its decision values, and its `held` set from the swapped property tests.
+8. **torch ([#56](https://github.com/sofeikov/shaperules/issues/56)).** Its profile, its decision values, and its `held` set.
+9. **Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)).** Each library acts its own way: NumPy raises, torch wraps, JAX checks its default integer's range. Until this is done, a dialect answers `Unknown` for a Python int operand.
+10. **Operators and 0-d tensors ([#58](https://github.com/sofeikov/shaperules/issues/58)).** As operands, in the tables of the libraries where they change a cell.
 
 [Checked against NumPy]: checked-against-numpy.md
 [issue #31]: https://github.com/sofeikov/shaperules/issues/31
