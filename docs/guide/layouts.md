@@ -127,9 +127,78 @@ False
 
 `ravel(a)` is `reshape(a, -1)`.
 
+## Overlap
+
+[`overlap(a, b)`][shaperules.layout.overlap] says whether two layouts over one buffer share an
+element: `np.shares_memory`, for arrays that do not exist yet. A client that
+fuses a write into its target needs `Known(False)` first. NumPy computes
+`u[1:] = u[:-1] + 1` as if the right side were finished before the write:
+from zeros it gives `[0, 1, 1, 1, 1, 1]`, where one pass that reads and
+writes as it goes gives `[0, 1, 2, 3, 4, 5]`.
+
+A layout does not say which buffer it is over, so the caller vouches that
+the two are over the same one.
+
+| Layouts over a buffer of `n` elements, `n >= 3` | Answer | Why |
+|---|---|---|
+| `u[::2]`, `u[1::2]` | `Known(False)` | The offsets differ by 1 and both strides are 2 |
+| `u[:3]`, `u[3:]` | `Known(False)` | The ranges of offsets are apart |
+| `a[0]`, `a[1]` of an `(n + 2, m)` array | `Known(False)` | The same, with `m` in the offsets |
+| `u[1:-1]`, `u[:-2]` | `Unknown`, likely `True` | They share nothing while `n < 4` |
+| the same with `at_least("n", 4)` | `Known(True)` | The element at offset 1 is in both |
+| a layout and itself, with a size that can be 0 | `Unknown`, likely `True` | An empty view shares nothing |
+
+A slice of an axis of size `n` has a layout only once `n` is long enough, so
+the views below are taken with `n` at least 3:
+
+```python
+>>> f = sr.Facts().at_least("n", 3)
+>>> u = layout.c_order(("n",))
+>>> def view(key):
+...     return layout.index(u, key, facts=f).unwrap()
+>>> layout.overlap(view(slice(None, None, 2)), view(slice(1, None, 2)), facts=f)
+Known(value=False)
+>>> layout.overlap(view(slice(None, 3)), view(slice(3, None)), facts=f)
+Known(value=False)
+>>> rows = layout.c_order(("n + 2", "m"))
+>>> layout.overlap(layout.index(rows, 0).unwrap(), layout.index(rows, 1).unwrap())
+Known(value=False)
+
+```
+
+Two proofs give `Known(False)`. The ranges of offsets the two layouts reach
+can be apart, as for `u[:3]` and `u[3:]`. Or the difference of their first
+offsets is not a multiple of a divisor common to every stride, as for
+`u[::2]` and `u[1::2]`: whatever `n` is, one holds the even offsets and the
+other the odd ones. The divisor can be a formula, so the columns `a[:, 0]`
+and `a[:, 1]` of an `(n, m)` array, of stride `m` and first offsets 1 apart,
+are apart once `m` is at least 2.
+
+`Known(True)` needs an element named in both: the first element of one
+layout, at an index of the other that is in bounds for every assignment.
+Anything else is `Unknown`, and the reason says which element would settle
+it:
+
+```python
+>>> inner, left = view(slice(1, -1)), view(slice(None, -2))
+>>> layout.overlap(inner, left, facts=f)
+Unknown(reason='the layouts are not proven apart; the element at offset 1 is in both if n-2 is at least 2', likely=Known(value=True))
+>>> layout.overlap(inner, left, facts=sr.Facts().at_least("n", 4))
+Known(value=True)
+>>> layout.overlap(u, u)
+Unknown(reason='the layouts are not proven apart; the element at offset 0 is in both if n is at least 1', likely=Known(value=True))
+
+```
+
+The likely reading of an `Unknown` here is always `True`. It is the safe one
+for a client deciding whether to copy, not a claim that the views meet: two
+views the proofs miss are `Unknown` too, however large the sizes.
+[Layouts: design](../internals/layouts.md#what-the-proofs-miss) lists what
+they miss, such as every other row of a matrix against the rows between.
+
 ## Not yet covered
 
-The layout of an element-wise result (`order="K"`), whether two views of one
-buffer overlap, reshaping in Fortran order, and strides in bytes are not
-covered yet. [Layouts: design](../internals/layouts.md) says how they would
-fit.
+Whether a loop that writes into a view it also reads is safe in a given
+order, the layout of an element-wise result (`order="K"`), reshaping in
+Fortran order, and strides in bytes are not covered yet.
+[Layouts: design](../internals/layouts.md) says how they would fit.
