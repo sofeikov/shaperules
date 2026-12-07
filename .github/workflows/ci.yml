@@ -95,6 +95,7 @@ jobs:
           assert 'numpy' not in sys.modules
           assert sr.matmul((2, 'n'), ('n', 5)).unwrap() == (2, 5)
           assert sr.result_type('int8', 'uint8').unwrap() == 'int16'
+          assert sr.function_shape('numpy.kron', ('n', 2), (3, 'm')).likely.value == sr.shape('3*n', '2*m')
           print('ok', sr.__version__)
           "
       - uses: actions/upload-artifact@v4

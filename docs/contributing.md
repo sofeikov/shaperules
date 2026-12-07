@@ -67,6 +67,16 @@ NumPy under test, so a stale file cannot pass CI.
 Generate with the newest NumPy the project supports. A ufunc that an older
 NumPy lacks is skipped when the tables are tested there.
 
+`src/shaperules/_found.py` holds the [found rules](guide/found-rules.md)
+shipped for NumPy functions. It is generated the same way:
+
+```sh
+uv run python tools/find_rules.py
+```
+
+The functions are listed in the script. `tests/test_found.py` finds each rule
+again on the NumPy under test and fails on any difference.
+
 ## Time the questions
 
 ```sh
@@ -171,7 +181,10 @@ tag exists.
 | `src/shaperules/products.py` | `dot`, `inner`, `outer`, `tensordot`, `vecdot`. |
 | `src/shaperules/axes.py` | Reductions, running totals, transposes, `squeeze`, `expand_dims`. |
 | `src/shaperules/reshaping.py` | `reshape`, `concatenate`, `stack` and the stacks built on `concatenate`. |
-| `src/shaperules/functions.py` | `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`. |
+| `src/shaperules/functions.py` | `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, and the registry of found rules. |
+| `src/shaperules/_find.py` | `find_rule`'s search: the probes, the fit and the hold. |
+| `src/shaperules/_found.py` | The generated found rules for NumPy. |
+| `tools/find_rules.py` | The generator of the found rules. |
 | `src/shaperules/indexing.py` | `index`, `slice_length`. |
 | `src/shaperules/repairs.py` | `repairs`: the small edits after which a call is proven. |
 | `src/shaperules/dtypes.py` | Promotion, casting, and the lookups into the tables. |
@@ -186,6 +199,7 @@ tag exists.
 | `tests/test_dims.py` | Property tests of the size algebra. |
 | `tests/test_dtypes.py` | The exhaustive comparisons of element types. |
 | `tests/test_tables.py` | The shipped tables against the NumPy under test. |
+| `tests/test_found.py` | The finder, the registry, and the shipped found rules against NumPy. |
 | `tests/test_outcome.py` | The three answers, `unwrap` and `best`. |
 | `docs/`, `mkdocs.yml` | This site. |
 
