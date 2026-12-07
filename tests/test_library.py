@@ -151,6 +151,42 @@ def test_each_reduction_is_as_the_rules_answer(name: str) -> None:
     assert NUMPY.reductions[name] == measured_reduction(name)
 
 
+def read(record: Reduction) -> bool:
+    """Whether every field of a record changes an answer: some are not read beside others."""
+    if record.axes is not AxesTaken.ANY:
+        return record.empty_tuple is EmptyTuple.NONE and record.several_axes_empty_kept is Decision.ACCEPT
+    return record.empty is not Empty.RESULT_ZERO_DIVISION or record.several_axes_empty_kept is Decision.ACCEPT
+
+
+def variants() -> Iterator[Reduction]:
+    """Each of NumPy's records with one field changed to each other value it can take."""
+    values: dict[str, list[object]] = {
+        "axes": list(AxesTaken), "empty": list(Empty), "scalar_axis": list(Decision), "empty_tuple": list(EmptyTuple),
+        "keepdims_scalar_one": [False, True], "several_axes_empty_kept": list(Decision),
+    }
+    assert set(values) == {field.name for field in dataclasses.fields(Reduction)}
+    seen: set[Reduction] = set()
+    for record in NUMPY.reductions.values():
+        for field, options in values.items():
+            for value in options:
+                changed = dataclasses.replace(record, **{field: value})
+                if changed not in seen and read(changed):
+                    seen.add(changed)
+                    yield changed
+
+
+@pytest.mark.parametrize("record", list(variants()), ids=repr)
+def test_a_reduction_answers_by_its_record(record: Reduction) -> None:
+    """Under a profile whose `sum` has the record, the rules answer as it says, values NumPy never takes included."""
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, reductions={"sum": record}))
+    try:
+        assert sr.reduce_shape_names() == ("sum",)
+        assert isinstance(sr.reduce_shape("mean", (2,)), sr.Unknown)
+        assert measured_reduction("sum") == record
+    finally:
+        _context.LIBRARY.reset(token)
+
+
 def test_the_integer_bound_is_as_the_rules_answer() -> None:
     needs = NUMPY.indexing.int_needs
     for position in range(-5, 5):
