@@ -94,6 +94,16 @@ indexes the shape with the axis. Its `axis-out-of-range` carries
 | `int-overflow` | `OverflowError` | `ufunc_dtype`, `ufunc_dtypes`, `product_dtype` | A Python int given by its value does not fit the type NumPy casts it to: `np.uint8(1) + 300`. |
 | `negative-power` | `ValueError` | `ufunc_dtype`, `ufunc_dtypes` | An integer to a negative integer power, given by its value. |
 
+## Found rules
+
+A rule found by calling the function is evidence and not a proof, so this
+kind is never the answer itself: it is the `likely` reading of an
+`Unknown`.
+
+| Kind | Raises | Answered by | Meaning |
+|---|---|---|---|
+| `found` | the exception the function raised | `function_shape` | The sizes are among those the function raised for when its rule was found: two sizes that must be equal are not, or the sizes fall in a pattern where it raised. |
+
 ## One example of each
 
 Each call below gets the refusal named on its line. The test suite runs this
@@ -167,6 +177,9 @@ nonzero-scalar        ValueError
 no-loop               TypeError
 int-overflow          OverflowError
 negative-power        ValueError
+
+>>> sr.function_shape("numpy.convolve", (0,), (5,)).likely.refusal.kind
+'found'
 
 ```
 

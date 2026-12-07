@@ -1,0 +1,341 @@
+"""Rules found by calling the function: the finder, the registry, and the rules shipped for NumPy."""
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+import warnings
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+import shaperules as sr
+from shaperules import FoundRule, Known, Refused, Unknown, functions
+from shaperules._found import RULES
+from shaperules.functions import RuleNotFound, find_rule
+
+from . import oracle
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_tool() -> Any:
+    spec = importlib.util.spec_from_file_location("find_rules", ROOT / "tools" / "find_rules.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["find_rules"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+tool = load_tool()
+
+
+@pytest.fixture(autouse=True)
+def clean_registry() -> Iterator[None]:
+    yield
+    for name in list(functions._REGISTERED):
+        functions.unregister(name)
+
+
+def results(rule: FoundRule) -> list[tuple[str, ...]]:
+    return list(rule.results)
+
+
+# The finder.
+
+
+@pytest.mark.parametrize(
+    ("function", "ranks", "fixed", "dtypes", "found"),
+    [
+        (np.kron, (2, 2), {}, None, [("a0*b0", "a1*b1")]),
+        (np.take, (2, 1), {"axis": 0}, ("float64", "intp"), [("b0", "a1")]),
+        (np.meshgrid, (1, 1), {}, None, [("b0", "a0"), ("b0", "a0")]),
+        (np.append, (2, 2), {"axis": 0}, None, [("a0+b0", "a1")]),
+        (np.convolve, (1, 1), {}, None, [("a0+b0-1",)]),
+        (np.fft.rfft, (2,), {}, None, [("a0", "a1//2+1")]),
+        (np.triu_indices, (None,), {}, (), [("(a*a+a)//2",), ("(a*a+a)//2",)]),
+    ],
+)
+def test_the_formulas_of_the_issue(
+    function: Any, ranks: tuple[int | None, ...], fixed: dict[str, Any], dtypes: Any, found: list[tuple[str, ...]]
+) -> None:
+    rule = find_rule(function, ranks, settings=fixed, dtypes=dtypes)
+    assert results(rule) == found
+    assert rule.settings == tuple(sorted(fixed.items()))
+
+
+def test_where_the_found_functions_raise() -> None:
+    take = find_rule(np.take, (2, 1), settings={"axis": 0}, dtypes=("float64", "intp"))
+    assert take.raises == (("0*+", "IndexError"),)
+    append = find_rule(np.append, (2, 2), settings={"axis": 0})
+    assert append.same == (("b1", "a1", "ValueError"),)
+    assert find_rule(np.convolve, (1, 1)).raises == (("*0", "ValueError"), ("0*", "ValueError"))
+    assert find_rule(np.fft.rfft, (2,)).raises == (("*0", "ValueError"),)
+    assert find_rule(np.kron, (2, 2)).raises == ()
+    assert find_rule(np.meshgrid, (1, 1)).many and not find_rule(np.kron, (2, 2)).many
+
+
+@pytest.mark.parametrize(
+    ("function", "ranks", "fixed"),
+    [
+        (np.convolve, (1, 1), {"mode": "same"}),  # the larger of the two sizes
+        (lambda a: np.linalg.svd(a, compute_uv=False), (2,), {}),  # the smaller of the two
+    ],
+)
+def test_the_larger_and_the_smaller_of_two_sizes_are_not_found(
+    function: Any, ranks: tuple[int, ...], fixed: dict[str, Any]
+) -> None:
+    with pytest.raises(RuleNotFound, match="no formula fits"):
+        find_rule(function, ranks, settings=fixed)
+
+
+def test_a_formula_that_fails_beyond_the_fit_is_not_returned() -> None:
+    # The length is n up to 12 and 12 after: every size fitted to says n.
+    with pytest.raises(RuleNotFound, match="held to"):
+        find_rule(lambda a: a[:12], (1,))
+    with pytest.raises(RuleNotFound, match="held to"):
+        find_rule(lambda a: np.zeros(a.shape[0] if a.shape[0] < 15 else 0), (1,))
+
+
+def test_what_the_finder_reports() -> None:
+    with pytest.raises(RuleNotFound, match="raised for every size"):
+        find_rule(lambda a: 1 / 0, (1,))
+    with pytest.raises(RuleNotFound, match="ranks, change"):
+        find_rule(lambda a: a if a.shape[0] % 2 else a[None], (1,))
+    with pytest.raises(RuleNotFound, match="not told by which sizes"):
+        find_rule(lambda a: a if a.shape[0] != 5 else 1 / 0, (1,))
+    with pytest.raises(ValueError, match="6 at most"):
+        find_rule(np.add, (4, 3))
+    with pytest.raises(ValueError, match="element types"):
+        find_rule(np.add, (1, 1), dtypes=("int8",))
+
+
+def test_a_function_of_no_size() -> None:
+    rule = find_rule(lambda: np.zeros((2, 3)), ())
+    assert results(rule) == [("2", "3")]
+    assert sr.functions.FoundRule(ranks=(), results=(("2", "3"),))._at(()) == (None, ((2, 3),))
+
+
+# Run on functions that have a hand-written rule, it finds the same formula.
+
+
+def _named(rule: FoundRule) -> list[str]:
+    """Each name, or the name it must equal."""
+    rep = {name: other for name, other, _ in rule.same}
+    return [rep.get(name, name) for name in rule.names]
+
+
+def _shapes(rule: FoundRule) -> list[tuple[str, ...]]:
+    names = iter(_named(rule))
+    return [tuple(next(names) for _ in range(rank or 0)) for rank in rule.ranks]
+
+
+@pytest.mark.parametrize(
+    ("function", "ranks", "written"),
+    [
+        (np.matmul, (2, 2), lambda a, b: sr.matmul(a, b)),
+        (np.matmul, (3, 2), lambda a, b: sr.matmul(a, b)),
+        (lambda a, b: np.concatenate((a, b), axis=0), (2, 2), lambda a, b: sr.concatenate([a, b], 0)),
+        (lambda a, b: np.concatenate((a, b), axis=1), (2, 2), lambda a, b: sr.concatenate([a, b], 1)),
+        (lambda a: np.pad(a, ((1, 2), (0, 3))), (2,), lambda a: sr.pad(a, ((1, 2), (0, 3)))),
+        (lambda a: np.tile(a, (2, 3)), (2,), lambda a: sr.tile(a, (2, 3))),
+        (lambda a: np.tile(a, (2, 1, 3)), (2,), lambda a: sr.tile(a, (2, 1, 3))),
+        (lambda a, b: np.outer(a, b), (1, 1), lambda a, b: sr.outer(a, b)),
+        (lambda a: np.repeat(a, 3, axis=1), (2,), lambda a: sr.repeat(a, 3, axis=1)),
+    ],
+)
+def test_a_hand_written_rule_is_found_again(function: Any, ranks: tuple[int, ...], written: Any) -> None:
+    rule = find_rule(function, ranks)
+    assert rule.raises == ()
+    answer = written(*_shapes(rule))
+    found = tuple(sr.dim(f) for f in rule.results[0])
+    assert isinstance(answer, Known), answer
+    assert answer.value == found, (answer, rule)
+
+
+def test_a_hand_written_rule_with_a_floor_is_found_again() -> None:
+    rule = find_rule(lambda a: a[1::2], (1,))
+    assert results(rule) == [("a0//2",)]
+    assert sr.index(("a0",), slice(1, None, 2), facts=sr.Facts().at_least("a0", 1)).value == (sr.dim("a0//2"),)
+    rule = find_rule(lambda a: a[::3], (2,))
+    assert results(rule) == [("(a0+2)//3", "a1")]
+
+
+# The registry.
+
+
+def test_a_rule_survives_its_repr() -> None:
+    rule = find_rule(np.kron, (2, 2))
+    again = eval(repr(rule), {"FoundRule": FoundRule})
+    assert again == rule
+
+
+def test_a_function_of_another_library() -> None:
+    def pairs(a: Any, b: Any) -> Any:
+        return np.stack(np.meshgrid(a, b), axis=-1)
+
+    functions.register("mylib.pairs", find_rule(pairs, (1, 1)))
+    answer = sr.function_shape("mylib.pairs", ("n",), ("m + 1",))
+    assert isinstance(answer, Unknown)
+    assert answer.likely == Known((sr.dim("m + 1"), sr.dim("n"), 2))
+    assert "mylib.pairs" in functions.function_names()
+    assert functions.found_rules("mylib.pairs")[0].ranks == (1, 1)
+
+
+def test_what_register_refuses() -> None:
+    rule = FoundRule(ranks=(1,), results=(("a0",),))
+    with pytest.raises(ValueError, match="dotted"):
+        functions.register("thing", rule)
+    functions.register("test.thing", rule)
+    with pytest.raises(ValueError, match="already"):
+        functions.register("test.thing", rule)
+    functions.register("test.thing", FoundRule(ranks=(1,), results=(("2*a0",),)), replace=True)
+    assert sr.function_shape("test.thing", ("n",)).likely == Known((sr.dim("2*n"),))
+    functions.register("test.thing", FoundRule(ranks=(2,), results=(("a1",),)))
+    assert len(functions.found_rules("test.thing")) == 2
+    with pytest.raises(ValueError, match="names"):
+        functions.register("test.bad", FoundRule(ranks=(1,), results=(("b0",),)))
+    with pytest.raises(ValueError, match="pattern"):
+        functions.register("test.bad", FoundRule(ranks=(1,), results=(("a0",),), raises=(("00", "ValueError"),)))
+    with pytest.raises(ValueError, match="two of the names"):
+        functions.register("test.bad", FoundRule(ranks=(1,), results=(("a0",),), same=(("a0", "a0", "ValueError"),)))
+    with pytest.raises(ValueError, match="one shape"):
+        functions.register("test.bad", FoundRule(ranks=(1,), results=(("a0",), ("a0",))))
+    with pytest.raises(ValueError, match="not a size formula"):
+        functions.register("test.bad", FoundRule(ranks=(1,), results=(("a0 +",),)))
+    functions.unregister("test.thing")
+    with pytest.raises(KeyError):
+        functions.unregister("test.thing")
+
+
+def test_a_registered_rule_wins_over_a_shipped_one() -> None:
+    functions.register("numpy.kron", FoundRule(ranks=(2, 2), results=(("a0", "b1"),)))
+    assert sr.function_shape("numpy.kron", ("n", "m"), ("k", "j")).likely == Known((sr.dim("n"), sr.dim("j")))
+    assert sr.function_shape("numpy.kron", ("n",), ("k",)).likely is None
+    functions.unregister("numpy.kron")
+    assert sr.function_shape("numpy.kron", ("n", "m"), ("k", "j")).likely == Known(
+        (sr.dim("n*k"), sr.dim("m*j"))
+    )
+
+
+def test_what_function_shape_answers() -> None:
+    def reason(answer: sr.Outcome[Any]) -> str:
+        assert isinstance(answer, Unknown)
+        return answer.reason
+
+    assert "no rule" in reason(sr.function_shape("numpy.nothing", (3,)))
+    assert "settings" in reason(sr.function_shape("numpy.take", ("n", 4), (3,)))
+    assert "ranks" in reason(sr.function_shape("numpy.convolve", ("n", 2), ("m",)))
+    assert "run of axes" in reason(sr.function_shape("numpy.kron", ("*B", "n"), (2, 3)))
+    assert sr.function_shape("numpy.kron", ("?", "n"), (2, 3)).likely == Known((sr.ANY, sr.dim("3*n")))
+    # Where it may raise, the reason says so.
+    take = sr.function_shape("numpy.take", ("n", "m"), ("k",), settings={"axis": 0})
+    assert "IndexError where n == 0 and k >= 1" in reason(take)
+    assert take.likely == Known((sr.dim("k"), sr.dim("m")))
+    assert "unless j == m" in reason(sr.function_shape("numpy.append", ("n", "m"), ("k", "j"), settings={"axis": 0}))
+    # Where it surely raises, the likely reading is refused.
+    refused = sr.function_shape("numpy.take", ("0", 4), ("k + 1",), settings={"axis": 0}).likely
+    assert isinstance(refused, Refused)
+    assert (refused.refusal.kind, refused.refusal.raises) == ("found", "IndexError")
+    refused = sr.function_shape("numpy.append", ("n", 3), ("k", 4), settings={"axis": 0}).likely
+    assert isinstance(refused, Refused) and refused.refusal.sizes == (4, 3)
+    # Facts settle a pattern.
+    facts = sr.Facts().at_least("n", 1)
+    assert "IndexError" not in reason(sr.function_shape("numpy.take", ("n", "m"), ("k",), settings={"axis": 0},
+                                                        facts=facts))
+    # A tuple of results.
+    mesh = sr.function_shape("numpy.meshgrid", ("n",), ("m",))
+    assert isinstance(mesh, Unknown)
+    assert mesh.likely == Known(((sr.dim("m"), sr.dim("n")), (sr.dim("m"), sr.dim("n"))))
+
+
+def test_an_integer_operand() -> None:
+    functions.register("test.triu_indices", find_rule(np.triu_indices, (None,), dtypes=()))
+    answer = sr.function_shape("test.triu_indices", "n")
+    assert isinstance(answer, Unknown) and answer.likely is not None
+    assert answer.likely.value == ((sr.dim("(n*n+n)//2"),), (sr.dim("(n*n+n)//2"),))
+    assert sr.function_shape("test.triu_indices", 4).likely == Known(((10,), (10,)))
+    assert sr.function_shape("test.triu_indices", (4,)).likely is None
+
+
+def test_without_numpy() -> None:
+    script = """
+import sys
+sys.modules["numpy"] = None
+import shaperules as sr
+from shaperules import FoundRule, functions
+rule = eval("FoundRule(ranks=(1, 1), results=(('a0+b0-1',),), raises=(('*0', 'ValueError'), ('0*', 'ValueError')))")
+functions.register("scipy.signal.fftconvolve", rule)
+assert sr.fmt_shape(sr.function_shape("scipy.signal.fftconvolve", ("n",), ("m",)).likely.value) == "(m+n-1,)"
+assert sr.fmt_shape(sr.function_shape("numpy.kron", ("n", 2), (3, "m")).likely.value) == "(3*n, 2*m)"
+assert sys.modules["numpy"] is None
+print("ok")
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert done.stdout.strip() == "ok", done.stderr
+
+
+# The rules shipped for NumPy.
+
+
+def test_the_shipped_rules_are_found_again() -> None:
+    assert tool.found() == {name: list(rules) for name, rules in RULES.items()}
+
+
+def _numpy_call(spec: Any, shapes: Sequence[tuple[int, ...]]) -> tuple[str | None, Any]:
+    kinds = iter(spec.dtypes or ("float64",) * len(shapes))
+    operands = [np.zeros(shape, dtype=next(kinds)) for shape in shapes]
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = spec.function(*operands, **spec.settings)
+    except Exception as error:  # noqa: BLE001 - the exception is the answer
+        return type(error).__name__, None
+    if isinstance(out, (tuple, list)):
+        return None, tuple(np.shape(x) for x in out)
+    return None, np.shape(out)
+
+
+def _concrete(answer: sr.Outcome[Any]) -> tuple[str | None, Any]:
+    assert isinstance(answer, Unknown), answer
+    likely = answer.likely
+    if isinstance(likely, Refused):
+        return likely.refusal.raises, None
+    assert isinstance(likely, Known), answer
+    return None, likely.value
+
+
+@st.composite
+def calls(draw: st.DrawFn) -> tuple[Any, list[tuple[str, ...]]]:
+    spec = draw(st.sampled_from(tool.SPECS))
+    inputs = [tuple(draw(oracle.formulas(hidden=())) for _ in range(rank)) for rank in spec.ranks]
+    return spec, inputs
+
+
+@settings(max_examples=150, deadline=None)
+@given(calls())
+def test_a_shipped_rule_holds_against_numpy(call: tuple[Any, list[tuple[str, ...]]]) -> None:
+    """At every assignment of small sizes, and at large ones, the likely reading is what NumPy does."""
+    spec, inputs = call
+    answer = sr.function_shape(spec.name, *[oracle.seen(s) for s in inputs], settings=spec.settings)
+    assert isinstance(answer, Unknown)
+    for sizes in [*oracle.assignments(*inputs), oracle.LARGE]:
+        actual = [oracle.at(shape, sizes, limit=20) for shape in inputs]
+        if any(shape is None for shape in actual):
+            continue
+        real = _numpy_call(spec, actual)  # type: ignore[arg-type]
+        said = _concrete(sr.function_shape(spec.name, *actual, settings=spec.settings))
+        assert said == real, (sizes, actual, said, real)
+        if real[0] is None and isinstance(answer.likely, Known):
+            many = functions.found_rules(spec.name)[0].many
+            claimed = answer.likely.value if many else (answer.likely.value,)
+            got = real[1] if many else (real[1],)
+            assert len(claimed) == len(got)
+            for one, other in zip(claimed, got, strict=True):
+                assert oracle.matches(one, sizes, other), (sizes, answer, real)

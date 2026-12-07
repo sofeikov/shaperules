@@ -62,7 +62,7 @@ object to say so.
 
 ### Functions with no rule
 
-There is no rule for:
+There is no hand-written rule for:
 
 - `np.einsum`, and the products `np.matvec`, `np.vecmat`, `np.kron` and
   `np.linalg.multi_dot`;
@@ -72,6 +72,27 @@ There is no rule for:
 - anything else not listed in [Shape rules](../guide/shape-rules.md), such as
   `np.take`, `np.meshgrid`, `np.append`, `np.unique`, `np.isin`, `np.interp`,
   `np.gradient` and sorting.
+
+### Found rules
+
+Five of those have a [found rule](../guide/found-rules.md) instead, one
+found by calling the function on small shapes and fitting a formula to each
+axis of the result: `numpy.kron` of two matrices, `numpy.take` with
+`axis=0` of a matrix by a vector of positions, `numpy.meshgrid` of two
+vectors, `numpy.append` with `axis=0` of two matrices, and `numpy.convolve`
+of two vectors in its default mode. A client finds and registers more with
+`functions.find_rule` and `functions.register`, for NumPy's functions or
+another library's.
+
+A found rule is evidence, not a proof. It was right at a few thousand sizes
+up to 20, on arrays of zeros, and nothing says it is right beyond them. So
+`function_shape` answers `Unknown` from it, with the formula as the likely
+reading, never `Known`. The rule holds for the ranks and the settings it was
+found with only. The search finds polynomials of degree 2 at most and
+divisions by 2 and 3: the larger or the smaller of two sizes is not found,
+so `np.convolve` with `mode="same"` and `np.linalg.svd` have no rule. Where
+a function raises is told only by which sizes are 0, 1 or more, and which
+must be equal. Element types are not found.
 
 Element-wise functions need no rule of their own. Their shape is `broadcast`
 of the operand shapes, and their element type is `ufunc_dtype`.
@@ -303,6 +324,10 @@ later versions:
 
 - `max` and `min` of sizes in the formula algebra;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
+- found rules: an answer decided and not only tested (the sizes that
+  suffice, as sofeikov/shaperules#32 describes), an axis as a parameter of
+  the rule, a run of leading axes, where a function raises as the cases of
+  an `Unknown`, and the element types of a function that is not a ufunc;
 - layouts: whether a loop in place is safe in a given order, more proofs
   that two views do not overlap, the layout of an element-wise result, and
   reshaping in Fortran order (see [Layouts: design](layouts.md));
