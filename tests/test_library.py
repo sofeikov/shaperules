@@ -130,9 +130,8 @@ def measured_reduction(name: str) -> Reduction:
     else:
         assert every in (sr.Known((2, 3)), sr.Known(()))
         empty_tuple = EmptyTuple.NONE if every == sr.Known((2, 3)) else EmptyTuple.ALL
-        if empty is Empty.RESULT_ZERO_DIVISION:
-            # Not read: an axis kept that is empty leaves no element, refused first.
-            assert kind(several_kept) == "average-empty"
+        if empty is Empty.RESULT_ZERO_DIVISION and kind(several_kept) == "average-empty":
+            # An axis kept that is empty leaves no element, refused for that when this is taken.
             several = Decision.ACCEPT
         else:
             several = decided(several_kept)
@@ -152,10 +151,10 @@ def test_each_reduction_is_as_the_rules_answer(name: str) -> None:
 
 
 def read(record: Reduction) -> bool:
-    """Whether every field of a record changes an answer: some are not read beside others."""
+    """Whether every field of a record changes an answer: a tuple refused leaves two unread."""
     if record.axes is not AxesTaken.ANY:
         return record.empty_tuple is EmptyTuple.NONE and record.several_axes_empty_kept is Decision.ACCEPT
-    return record.empty is not Empty.RESULT_ZERO_DIVISION or record.several_axes_empty_kept is Decision.ACCEPT
+    return True
 
 
 def variants() -> Iterator[Reduction]:
@@ -185,6 +184,58 @@ def test_a_reduction_answers_by_its_record(record: Reduction) -> None:
         assert measured_reduction("sum") == record
     finally:
         _context.LIBRARY.reset(token)
+
+
+def under(**fields: object) -> Callable[..., sr.Outcome[Any]]:
+    """`reduce_shape` for `sum` under a profile whose record for it is NumPy's with these fields."""
+    profile = dataclasses.replace(NUMPY, reductions={"sum": dataclasses.replace(NUMPY.reductions["sum"], **fields)})
+
+    def answer(*args: Any, **kwargs: Any) -> sr.Outcome[Any]:
+        token = _context.LIBRARY.set(profile)
+        try:
+            return sr.reduce_shape("sum", *args, **kwargs)
+        finally:
+            _context.LIBRARY.reset(token)
+
+    return answer
+
+
+def test_refusing_several_axes_with_an_empty_axis_kept() -> None:
+    reduce = under(several_axes_empty_kept=Decision.REFUSE)
+    answer = reduce((2, 0, 3), axis=(0, 2))
+    assert isinstance(answer, sr.Refused) and answer.refusal.raises == "ValueError"
+    assert answer.refusal.kind == "reduce-empty-kept"
+    maybe = reduce((2, "n", 3), axis=(0, 2))
+    assert isinstance(maybe, sr.Unknown) and maybe.likely == sr.reduce_shape("sum", (2, "n", 3), axis=(0, 2))
+    assert reduce((2, 4, 3), axis=(0, 2)) == sr.Known((4,))
+    assert reduce((2, 0, 3), axis=1) == sr.Known((2, 3))
+
+
+def test_a_scalar_kept_as_one_axis() -> None:
+    reduce = under(keepdims_scalar_one=True)
+    assert reduce((), keepdims=True) == reduce((), axis=0, keepdims=True) == sr.Known((1,))
+    assert reduce((), axis=0) == sr.Known(()) and reduce((2,), axis=0, keepdims=True) == sr.Known((1,))
+    depends = under(keepdims_scalar_one=True, scalar_axis=Decision.DEPENDS)((), axis=0, keepdims=True)
+    assert isinstance(depends, sr.Unknown) and depends.likely == sr.Known((1,))
+
+
+def test_the_likely_answer_where_axis_zero_on_no_axes_depends() -> None:
+    answer = sr.reduce_shape("nanmean", (), axis=-1)
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known(())
+    empty = under(scalar_axis=Decision.DEPENDS, empty=Empty.RESULT_ZERO_DIVISION)((), axis=0)
+    assert isinstance(empty, sr.Unknown) and empty.likely == sr.Known(())
+
+
+def test_every_axis_for_an_empty_tuple() -> None:
+    reduce = under(empty_tuple=EmptyTuple.ALL)
+    assert reduce((2, 3), axis=()) == reduce((2, 3), axis=[]) == sr.Known(())
+    assert reduce((2, 3), axis=(), keepdims=True) == sr.Known((1, 1))
+    assert reduce((2, 3), axis=(1,)) == sr.Known((2,))
+
+
+def test_a_message_names_its_reduction() -> None:
+    answer = under(empty=Empty.RESULT_ZERO_DIVISION)((3, 0), axis=0)
+    assert isinstance(answer, sr.Refused) and answer.refusal.message.startswith("sum:")
 
 
 def test_the_integer_bound_is_as_the_rules_answer() -> None:

@@ -49,7 +49,7 @@ INDEXING = Indexing(
 
 # Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.
 # A reduction of one axis refuses a tuple, so its `empty_tuple` and `several_axes_empty_kept` are
-# not read; nor is `several_axes_empty_kept` where the result must hold an element.
+# not read.
 _PLAIN = Reduction(
     axes=AxesTaken.ANY,
     empty=Empty.FINE,

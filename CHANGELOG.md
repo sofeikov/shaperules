@@ -6,7 +6,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ### Internal
 
-- `reduce_shape` reads each reduction's decisions from the library's `Reduction` record instead of its own table of eight kinds and its list of NumPy 2.1 to 2.4's quirk (part of [#51](https://github.com/sofeikov/shaperules/issues/51)). No answer changes, and the golden capture is the same. The rule follows every value a record can hold, those NumPy never takes included: `axis=()` reducing every axis, `keepdims=True` on an array with no axes giving `(1,)`, and refusing several axes when a kept one is empty. `tests/test_library.py` changes each field of each of NumPy's records in turn and reads the change back from the rule's answers.
+- `reduce_shape` reads each reduction's decisions from the library's `Reduction` record instead of its own table of eight kinds and its list of NumPy 2.1 to 2.4's quirk (part of [#51](https://github.com/sofeikov/shaperules/issues/51)). No answer changes, and the golden capture is the same. The rule follows every value a record can hold, those NumPy never takes included: `axis=()` reducing every axis, `keepdims=True` on an array with no axes giving `(1,)`, and refusing several axes when a kept one is empty, as the new kind `reduce-empty-kept`. `tests/test_library.py` changes each field of each of NumPy's records in turn and reads the change back from the rule's answers.
 
 ## 0.9.0 (2026-12-07)
 

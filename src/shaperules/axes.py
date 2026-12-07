@@ -220,6 +220,8 @@ def reduce_shape(
             return _one_axis(name, plan.one_axis, shape, axis)
         if plan.empty_tuple_all and not axis:
             axis = None
+    # The reasons given for `DEPENDS` here and in `_one_axis` and `_several_axes_empty_kept` are NumPy's,
+    # the one library that has these values; a library that has them too brings its own words.
     if (
         plan.scalar_axis_depends
         and isinstance(axis, int)
@@ -308,7 +310,7 @@ def _after(
     if plan.index_empty and isinstance(answer, Refused) and answer.refusal.kind == "reduce-empty":
         answer = refused("quantile-empty", f"{name}: the axes reduced hold no element", "IndexError")
     if plan.zero_division and isinstance(answer, Known):
-        answer = _with_an_element(answer.value)
+        answer = _with_an_element(name, answer.value)
     if plan.keepdims_scalar_one and keepdims and isinstance(answer, Known) and not as_shape(shape):
         answer = Known((1,))
     if plan.several_axes_empty_kept is None:
@@ -349,12 +351,12 @@ def _several_axes_empty_kept(
     )
 
 
-def _with_an_element(out: Shape) -> Outcome[Shape]:
-    """`numpy.average` divides by the number of results: none is a ZeroDivisionError."""
+def _with_an_element(name: str, out: Shape) -> Outcome[Shape]:
+    """A reduction that divides by the number of results, as `numpy.average` does: none is a ZeroDivisionError."""
     sizes = [d for d in out if not isinstance(d, Run)]
     count = prod(sizes)
     if isinstance(count, int) and count == 0:
-        return refused("average-empty", "average: the result has no elements", "ZeroDivisionError")
+        return refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError")
     if len(sizes) == len(out) and all(at_least(d, 1) for d in sizes):
         return Known(out)
     listing = ", ".join(
@@ -362,7 +364,7 @@ def _with_an_element(out: Shape) -> Outcome[Shape]:
         for d in out
         if isinstance(d, Run) or not at_least(d, 1)
     )
-    return Unknown(f"average needs a result with an element: {listing} must not be 0", Known(out))
+    return Unknown(f"{name} needs a result with an element: {listing} must not be 0", Known(out))
 
 
 def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:

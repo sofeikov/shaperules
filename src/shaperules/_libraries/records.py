@@ -172,8 +172,9 @@ class Reduction:
     several_axes_empty_kept: Decision
     """Several axes, or none, reduced while an axis kept may be empty. `DEPENDS`: likely taken.
 
-    Not read where `axes` refuses a tuple, or where `empty` already
-    refuses a result with no element.
+    Not read where `axes` refuses a tuple. Where `empty` refuses a result
+    with no element, `ACCEPT` leaves that refusal, `REFUSE` puts this one
+    first and `DEPENDS` is `Unknown` between the two.
     """
 
 
