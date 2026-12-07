@@ -5,7 +5,8 @@ elements and all sizes, so they can be formulas over names. The element at
 index `(i, j, ...)` lies at `offset + i * strides[0] + j * strides[1] + ...`
 in the buffer. The rules here follow a layout through the calls that make
 views, and say whether a layout is contiguous, whether `reshape` can keep
-the buffer, and whether two views of one buffer share an element.
+the buffer, whether two views of one buffer share an element, and whether
+a loop can write one view in place while it reads another.
 
 A layout claims the address of each element, and nothing more. The stride
 of an axis of length 1 is never used, nor is anything about an array with
@@ -59,6 +60,7 @@ from .dims import (
     sub,
     unequal,
 )
+from .elementwise import broadcast_to as _broadcast_to
 from .facts import Facts, _given, uses_facts
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
@@ -634,9 +636,24 @@ def _shared(first: Layout, other: Layout) -> list[str] | None:
     if index is None:
         return None
     needs: list[tuple[Stride, str]] = [(add(d, -1), f"{fmt(d)} is at least 1") for d in first.shape]
-    for d, i in zip(other.shape, index, strict=True):
+    needs.extend(_in_bounds(other.shape, index))
+    return _unproven(needs)
+
+
+def _in_bounds(shape: Sizes, index: Sequence[Stride]) -> list[tuple[Stride, str]]:
+    """What it takes for an index to be in bounds: values that must not be negative, each with its words."""
+    needs: list[tuple[Stride, str]] = []
+    for d, i in zip(shape, index, strict=True):
         needs.append((i, f"{_show(i)} is not negative"))
         needs.append((sub(sub(d, i), 1), f"{fmt(d)} is at least {_show(add(i, 1))}"))
+    return needs
+
+
+def _unproven(needs: list[tuple[Stride, str]]) -> list[str] | None:
+    """The words of each value that must not be negative and is not proven so.
+
+    None when one of them never holds, or fails once the names are large.
+    """
     left: list[str] = []
     for value, words in needs:
         if _at_least(value, 0):
@@ -661,17 +678,37 @@ def _index_of(layout: Layout, distance: Stride) -> list[Stride] | None:
     """An index of a layout whose element lies `distance` past its first, found greedily.
 
     The axes are taken from the largest stride down, and each takes the
-    multiple of its stride that is left of the distance. The index is a
-    formula per axis and need not be in bounds: the caller checks that.
-    None when something is left over.
+    multiple of its stride that is left of the distance, term by term, or
+    from the leading terms when no term holds it. When the strides
+    after it all have one sign and what would be left has the other, the
+    multiple moves by one, so that the rest can be made of them: `n - 1`
+    past the first element, along strides `-n` and 1, is at `(0, n - 1)`.
+    An axis of length 1 keeps index 0. The index is a formula per axis and
+    need not be in bounds: the caller checks that. None when something is
+    left over.
     """
     index: list[Stride] = [0] * len(layout.shape)
     rest = distance
-    for k in sorted(range(len(layout.shape)), key=lambda k: _weight(layout.strides[k]), reverse=True):
-        q = _quotient(rest, layout.strides[k])
+    axes = sorted(
+        (k for k in range(len(layout.shape)) if not at_most(layout.shape[k], 1)),
+        key=lambda k: _weight(layout.strides[k]),
+        reverse=True,
+    )
+    for position, k in enumerate(axes):
+        step = layout.strides[k]
+        q = _quotient(rest, step)
+        if q == 0:
+            q = _leading_quotient(rest, step)
+        left = sub(rest, mul(q, step))
+        after = [layout.strides[j] for j in axes[position + 1:]]
+        sign = 1 if _positive(step) else -1 if _positive(neg(step)) else 0
+        if after and sign and all(_positive(s) for s in after) and _positive(neg(left)):
+            q = add(q, -sign)
+        elif after and sign and all(_positive(neg(s)) for s in after) and _positive(left):
+            q = add(q, sign)
         if q != 0:
             index[k] = q
-            rest = sub(rest, mul(q, layout.strides[k]))
+            rest = sub(rest, mul(q, step))
     return index if rest == 0 else None
 
 
@@ -695,6 +732,14 @@ def _quotient(value: Stride, step: Stride) -> Stride:
     return normalize(out)
 
 
+def _leading_quotient(value: Stride, step: Stride) -> Stride:
+    """The quotient of the leading terms, where a formula `step` divides no term: `m + 2` holds `m + 1` once."""
+    if not isinstance(value, PolyForm) or not isinstance(step, PolyForm) or not value.terms or not step.terms:
+        return 0
+    lead = forms.exact_div(PolyForm((value.terms[0],)), PolyForm((step.terms[0],)))
+    return 0 if lead is None else normalize(lead)
+
+
 def _toward_zero(value: int, step: int) -> int:
     q = abs(value) // abs(step)
     return q if (value >= 0) == (step > 0) else -q
@@ -711,6 +756,305 @@ def _weight(step: Stride) -> tuple[int, int]:
 
 def _as_poly(value: int | PolyForm) -> PolyForm:
     return forms.const(value) if isinstance(value, int) else value
+
+
+# Loops in place.
+
+
+@uses_facts
+def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> Outcome[bool]:
+    """Whether a loop in C order over the target can write it while it reads the operand.
+
+    NumPy computes `target[...] = f(operand)` as if `f(operand)` were finished
+    before the first write. A loop that fuses the two takes one step per
+    element of the target, in C order: it reads the operand's element and
+    then writes the target's. It gives NumPy's result unless a step reads
+    an element that an earlier step wrote. This says whether one does: the
+    dependence test of a loop compiler, for two layouts over one buffer.
+
+    `u[:-1] = u[1:] + 1` is safe going forward: each step reads the element
+    after the one it writes, which no step has written yet. `u[1:] = u[:-1] + 1`
+    is not: each step after the first reads what the step before it wrote.
+
+        >>> import shaperules as sr
+        >>> from shaperules import layout
+        >>> f = sr.Facts().at_least("n", 3)
+        >>> u = layout.c_order(("n",))
+        >>> head = layout.index(u, slice(None, -1), facts=f).unwrap()
+        >>> tail = layout.index(u, slice(1, None), facts=f).unwrap()
+        >>> layout.in_place(head, tail, facts=f)
+        Known(value=True)
+        >>> layout.in_place(tail, head, facts=f)
+        Known(value=False)
+
+    The operand is broadcast to the target's shape as an assignment does:
+    as `numpy.broadcast_to` does, after dropping leading axes of length 1
+    past the target's. The element a step reads is the operand's at that
+    step's index. A client with several operands asks about each. As for
+    `overlap`, the caller vouches that the two layouts are over one buffer.
+
+    Args:
+        target: The layout written, one element per step.
+        operand: The layout read, over the same buffer.
+        facts: Facts about the names, which the proofs use. None states none.
+
+    Returns:
+        `Known(True)` when no step is proven to read an element an earlier
+        step wrote: the loop has at most one step; or the two share no
+        element; or each step reads the element it writes; or the target's
+        elements rise in the buffer in C order and each step reads at or
+        past the element it writes (or they fall, and it reads at or
+        before); or the strides are equal and each step reads only what a
+        later step writes. `Known(False)` when a step that reads an earlier
+        step's element is named, for every assignment. `Refused` where the operand's shape never broadcasts to
+        the target's, and NumPy's assignment raises `ValueError`, with the
+        refusal of `broadcast_to`. `Unknown` otherwise, and its likely reading
+        is `False`: the safe one for a client deciding whether to fuse, not
+        a claim that the loop goes wrong.
+    """
+    reader = _stretched(operand, target.shape)
+    if not isinstance(reader, Layout):
+        return reader
+    if any(_is_zero(d) for d in target.shape) or all(at_most(d, 1) for d in target.shape):
+        return Known(True)
+    if overlap(target, reader) == Known(False):
+        return Known(True)
+    if (
+        _reads_own(target, reader)
+        or _ahead(target, reader)
+        or _ahead(_negated(target), _negated(reader))
+        or _shifted_back(target, reader)
+    ):
+        return Known(True)
+    doubts: list[str] = []
+    for step in _steps(target, reader):
+        found = _written_before(target, reader, step)
+        if found is None:
+            continue
+        earlier, left = found
+        if not left:
+            return Known(False)
+        doubts.append(
+            f"the step at {_index_text(step)} reads the element the step at {_index_text(earlier)} wrote if "
+            + " and ".join(left)
+        )
+    reason = "the loop in place is not proven safe"
+    if doubts:
+        reason += "; " + min(doubts, key=len)
+    else:
+        reason += ": the two may share an element, and no step is proven to read one an earlier step wrote"
+    return Unknown(reason, Known(False))
+
+
+def _stretched(operand: Layout, shape: Sizes) -> Layout | Refused | Unknown[bool]:
+    """The operand as an assignment into a target of a shape reads it: stride 0 along each axis it is stretched over.
+
+    An assignment broadcasts its right side as `numpy.broadcast_to` does,
+    and also drops leading axes of length 1 past the target's.
+    """
+    sizes, steps = operand.shape, operand.strides
+    extra = len(sizes) - len(shape)
+    if extra > 0:
+        lead = sizes[:extra]
+        if any(not can_be(d, 1) for d in lead):
+            refusal = _broadcast_to(sizes, shape)
+            assert isinstance(refusal, Refused)
+            return refusal
+        if not all(equal(d, 1) for d in lead):
+            listing = ", ".join(fmt(d) for d in lead if not equal(d, 1))
+            return Unknown(f"the operand has more axes than the target, so {listing} must be 1", Known(False))
+        sizes, steps = sizes[extra:], steps[extra:]
+    answer = _broadcast_to(sizes, shape)
+    if isinstance(answer, Refused):
+        return answer
+    if isinstance(answer, Unknown):
+        return Unknown(answer.reason, Known(False))
+    lead_count = len(shape) - len(sizes)
+    strides: list[Stride] = [0] * lead_count
+    for have, want, s in zip(sizes, shape[lead_count:], steps, strict=True):
+        strides.append(s if equal(have, want) else 0)
+    return Layout(shape, strides, operand.offset)
+
+
+def _negated(layout: Layout) -> Layout:
+    """The layout over the buffer read backward: each stride and the offset negated."""
+    return Layout(layout.shape, [neg(s) for s in layout.strides], neg(layout.offset))
+
+
+def _reads_own(target: Layout, reader: Layout) -> bool:
+    """Whether each step reads the element it writes, and the target holds each element once."""
+    if sub(reader.offset, target.offset) != 0:
+        return False
+    for d, s, t in zip(target.shape, reader.strides, target.strides, strict=True):
+        if not at_most(d, 1) and sub(s, t) != 0:
+            return False
+    return _once(target)
+
+
+def _once(layout: Layout) -> bool:
+    """Whether a layout holds each element once: in order of stride, each axis steps past the ones after it."""
+    axes: list[tuple[Dim, Stride]] = []
+    for d, s in zip(layout.shape, layout.strides, strict=True):
+        if at_most(d, 1):
+            continue
+        if _positive(s):
+            axes.append((d, s))
+        elif _positive(neg(s)):
+            axes.append((d, neg(s)))
+        else:
+            return False
+    axes.sort(key=lambda axis: _weight(axis[1]), reverse=True)
+    return _rising(tuple(d for d, _ in axes), [s for _, s in axes])
+
+
+def _rising(shape: Sizes, strides: Sequence[Stride]) -> bool:
+    """Whether a loop in C order meets the addresses in rising order.
+
+    The next step after an index adds 1 at some axis and resets every axis
+    after it to 0. The address then moves by the stride of that axis less
+    the reach of the axes after it, which must be at least 1. An array with
+    no elements has no steps, so a size that may be 0 is let through.
+    """
+    reach: Stride = 0
+    for d, s in zip(reversed(shape), reversed(strides), strict=True):
+        if at_most(d, 1):
+            continue
+        if not _positive(sub(s, reach)):
+            return False
+        reach = add(reach, mul(add(d, -1), s))
+    return True
+
+
+def _ahead(target: Layout, reader: Layout) -> bool:
+    """Whether the target's addresses rise in C order and each step reads at or past the one it writes.
+
+    Every element written before a step then lies before the one it
+    writes, and so before the one it reads.
+    """
+    if not _rising(target.shape, target.strides):
+        return False
+    least = sub(reader.offset, target.offset)
+    for d, s, t in zip(target.shape, reader.strides, target.strides, strict=True):
+        if at_most(d, 1):
+            continue
+        gap = sub(s, t)
+        if gap == 0 or _at_least(gap, 0):
+            continue
+        if not _at_least(neg(gap), 0):
+            return False
+        least = add(least, mul(gap, add(d, -1)))
+    return _at_least(least, 0)
+
+
+def _shifted_back(target: Layout, reader: Layout) -> bool:
+    """With the strides equal, whether a step reads only what a later step writes, axis by axis.
+
+    A step `j` that reads what step `i` writes is then a fixed distance
+    from it: `j - i` times the strides is the target's offset less the
+    reader's. When each axis, taken in C order, steps past the reach of
+    the axes after it, the first axis on which `j` and `i` differ decides
+    the sign of that distance: it is the sign of the stride times the sign
+    of the difference. So it is enough that on every axis that can be the
+    first to differ, the stride has the sign opposite to the distance's:
+    then `j` comes before `i`. This covers layouts with axes that run in
+    opposite directions, such as rows reversed and columns not.
+    """
+    for d, s, t in zip(target.shape, reader.strides, target.strides, strict=True):
+        if not at_most(d, 1) and sub(s, t) != 0:
+            return False
+    distance = sub(target.offset, reader.offset)
+    sign = 1 if _positive(distance) else -1 if _positive(neg(distance)) else 0
+    if not sign:
+        return False
+    size = distance if sign > 0 else neg(distance)
+    axes = [(d, s) for d, s in zip(target.shape, target.strides, strict=True) if not at_most(d, 1)]
+    lengths: list[Stride] = []
+    for _, s in axes:
+        length = s if _positive(s) else neg(s) if _positive(neg(s)) else None
+        if length is None:
+            return False
+        lengths.append(length)
+    for k, (d, s) in enumerate(axes):
+        reach: Stride = 0
+        for (e, _), length in zip(axes[k + 1:], lengths[k + 1:], strict=True):
+            reach = add(reach, mul(add(e, -1), length))
+        least = sub(lengths[k], reach)
+        if not _positive(least):
+            return False
+        too_small = _positive(sub(least, size))
+        too_large = _positive(sub(size, add(mul(add(d, -1), lengths[k]), reach)))
+        if too_small or too_large:
+            continue
+        if (sign > 0) == _positive(s):
+            return False
+    return True
+
+
+def _steps(target: Layout, reader: Layout) -> list[list[Stride]]:
+    """Steps that may read an element an earlier step wrote, to try.
+
+    When the strides agree, every such pair of steps is the same distance
+    apart, the distance of the offsets split along the target's strides,
+    and the first step that can have one is that distance's positive part.
+    Otherwise: the step that reads the target's first element, which the
+    first step writes, one step along each axis, and the last step.
+    """
+    rank = len(target.shape)
+    out: list[list[Stride]] = []
+    first = _index_of(reader, sub(target.offset, reader.offset))
+    if first is not None:
+        out.append(first)
+    pairs = zip(target.shape, reader.strides, target.strides, strict=True)
+    if all(at_most(d, 1) or sub(s, t) == 0 for d, s, t in pairs):
+        apart = _index_of(target, sub(target.offset, reader.offset))
+        if apart is not None:
+            step: list[Stride] = []
+            for x in apart:
+                if _at_least(x, 0):
+                    step.append(x)
+                elif _at_least(neg(x), 0):
+                    step.append(0)
+                else:
+                    break
+            else:
+                out.append(step)
+    for k in range(rank):
+        if not at_most(target.shape[k], 1):
+            out.append([1 if j == k else 0 for j in range(rank)])
+    out.append([0 if at_most(d, 1) else add(d, -1) for d in target.shape])
+    return out
+
+
+def _written_before(target: Layout, reader: Layout, step: list[Stride]) -> tuple[list[Stride], list[str]] | None:
+    """The earlier step that writes what a step reads, and what it takes for both to be steps of the loop.
+
+    Returns:
+        The earlier step's index and the conditions not proven, in words.
+        None when no index of the target was found for the element read,
+        or it is not an earlier step, or a condition never holds.
+    """
+    where = reader.offset
+    for s, x in zip(reader.strides, step, strict=True):
+        where = add(where, mul(s, x))
+    earlier = _index_of(target, sub(where, target.offset))
+    if earlier is None:
+        return None
+    needs = _in_bounds(target.shape, step) + _in_bounds(target.shape, earlier)
+    for x, y in zip(earlier, step, strict=True):
+        gap = sub(y, x)
+        if gap != 0:
+            needs.append((add(gap, -1), f"{_show(gap)} is at least 1"))
+            break
+    else:
+        return None
+    left = _unproven(needs)
+    return None if left is None else (earlier, left)
+
+
+def _index_text(index: Sequence[Stride]) -> str:
+    if len(index) == 1:
+        return _show(index[0])
+    return "(" + ", ".join(_show(x) for x in index) + ")"
 
 
 # Helpers.

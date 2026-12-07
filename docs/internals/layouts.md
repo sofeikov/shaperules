@@ -126,7 +126,12 @@ that the arrays have elements: where a size is 0, `False` holds anyway.
 element of each layout. Its distance from the other layout's first element
 is split into an index of the other greedily, from the largest stride down:
 each axis takes the multiple of its stride left of the distance, and none
-must be left over. Then each part of the index must be proven in bounds,
+must be left over. The multiple is taken term by term, or from the leading
+terms when no term divides (`m + 2` holds `m + 1` once), and it moves by
+one when the strides after it all have one sign and what is left has the
+other: `n - 1` along strides `-n` and 1 is at `(0, n - 1)`, not
+`(-1, -1)`. Axes of length 1 keep index 0. Then each part of the index
+must be proven in bounds,
 and the first layout proven to have an element. This finds the neighbours
 of a stencil, `u[1:-1]` against `u[:-2]` or `a[1:-1, 1:-1]` against
 `a[2:, 2:]` one step down each axis, and a view and itself.
@@ -173,21 +178,113 @@ that are apart and still `Unknown` are of these kinds:
   `bounds` alone, which knows that `(n+1)//2` is at least 0 and not that
   twice it is at most `n + 1`.
 
+## Loops in place
+
+`in_place(target, operand)` is the question a client fusing a write asks
+once `overlap` has not proven the two apart. NumPy computes
+`target[...] = f(operand)` as if the right side were finished before the
+first write. A fused loop takes one step per element of the target, in C
+order over the target, and at each step reads the operand's element and
+then writes the target's. It gives NumPy's result unless a step reads an
+element that an earlier step wrote: a read after a write, in the words of
+a loop compiler's dependence test. A read of the element the same step
+writes is fine, since the read comes first.
+
+**The loop order** is C order over the target, the one a client writes
+first. It is the one order the rule knows; a client that loops in another
+order permutes the axes of both layouts first, which the axis movers do.
+
+**The operand** is broadcast to the target's shape as an assignment does:
+as `broadcast_to` does, after dropping leading axes of length 1 past the
+target's rank. Its layout then has stride 0 along each axis it is
+stretched over, and the element step `j` reads lies at the operand's
+offset plus `j` times its strides. Where the shapes never broadcast the
+answer is `Refused`, with `broadcast_to`'s refusal, and where that depends
+on a size it is `Unknown`.
+
+`Known(True)` has five proofs, each sound alone:
+
+- **At most one step**: a size is 0, or every size is at most 1.
+- **No shared element**: `overlap` answers `Known(False)`.
+- **Each step reads its own element**: the offsets are equal, the strides
+  are equal on every axis longer than 1, and the target holds each element
+  once. The last is proven by sorting the axes by stride and finding that
+  each stride steps past the reach of the axes after it.
+- **The reader keeps ahead**: the target's addresses rise in C order, and
+  at every step the operand's address is at or past the target's. The next
+  step after an index adds 1 at some axis and resets the axes after it, so
+  the addresses rise when each stride is at least 1 more than the reach of
+  the axes after it. Every element written before step `j` then lies below
+  the one step `j` writes, and the one it reads is at or above that. The
+  operand's address less the target's is the difference of the offsets
+  plus, per axis, the difference of the strides times the index, whose
+  least value is read off the sign of each difference. The same holds with
+  every address negated: the target's addresses fall and the reader keeps
+  behind. This proof allows strides that differ, as a broadcast operand's
+  do.
+- **The reader keeps behind, axis by axis**: with equal strides, a step `j`
+  that reads what step `i` writes is a fixed distance from it, the
+  difference of the offsets split along the strides. When each axis, in C
+  order, steps past the reach of the axes after it, the first axis on which
+  `j` and `i` differ decides the sign of that distance: the sign of its
+  stride times the sign of the difference. So it is enough that every axis
+  that can be the first to differ has a stride of the sign opposite to the
+  distance's; an axis cannot be first when the distance is smaller than its
+  stride less the reach after it, or larger than its whole reach. This is
+  what proves views whose axes run in opposite directions.
+
+**`Known(False)`** names a pair: a step `j` and an earlier step `i`, both in
+bounds for every assignment, with the operand's element at `j` the
+target's at `i`. The steps tried for `j` are: the positive part of the
+distance above, when the strides are equal; the step that reads the
+target's first element, which the first step writes; one step along each
+axis; and the last step. For each, the element it reads is split into an
+index of the target, as `overlap` does, and the conditions that make both
+steps steps of the loop, and `i` come before `j`, must be proven. Where they
+are not, the reason of the `Unknown` names the pair and the conditions:
+`u[1:] = u[:-1] + 1` with `n` at least 2 is unsafe only if `n - 1` is at
+least 2.
+
+Anything else is `Unknown`, with `False` as the likely reading: the safe
+one for a client deciding whether to fuse. A client that gets it copies the
+operand first.
+
+The tests make the target and the operand on `np.arange(size)`, so the
+value of each element is its address. The addresses each step writes are
+the target's values in C order, and those it reads are the operand's,
+broadcast by NumPy's own assignment. A `Known` answer must agree with
+whether some step reads an element an earlier step wrote, for every
+assignment the facts allow, and for `Known(True)` the loop run in one pass
+must leave the buffer as NumPy's `target[...] = 3 * operand + 1` does.
+`Refused` must be NumPy's assignment raising, and only then.
+
+### What the proofs miss
+
+Checked on random pairs of picks from one array, with every name at least
+6, the pairs still `Unknown` that are not doubts about the broadcast are of
+one kind: **axes in opposite directions, with strides that differ**. A
+target whose rows are reversed and whose columns are not, written from a
+row of the array broadcast over it (`a[::-1] = a[0]`), or from a transpose.
+The proof that the reader keeps ahead needs the target's addresses to rise
+or fall as a whole, and the one that works axis by axis needs equal
+strides. On the other side, the steps tried for a pair are a handful, and
+when none of them is the one that meets an earlier write the answer stays
+`Unknown`. A few pairs in a hundred of those drawn end this way.
+
 ## Next
 
 In order of what a client planning loops needs:
 
-1. **The order of a loop in place.** Given a target and an operand that do
-   overlap, whether a loop in C order over the target reads an element
-   after it has written it. `u[:-1] = u[1:] + 1` is safe going forward and
-   `u[1:] = u[:-1] + 1` is not. This is the dependence test of a loop
-   compiler, and it follows `overlap`.
-2. **Rows of a larger array**, the misses above. A third proof for overlap
-   would split each address into a row, of a length that divides the outer
-   strides of both layouts, and a place within the row. When the inner
-   axes of each layout stay within one row, two layouts share an element
-   only if they share a row and a place in it, and each of those is a
-   smaller question of the same kind for the same proofs.
+1. **Rows of a larger array**, the overlap misses above. A third proof for
+   overlap would split each address into a row, of a length that divides
+   the outer strides of both layouts, and a place within the row. When the
+   inner axes of each layout stay within one row, two layouts share an
+   element only if they share a row and a place in it, and each of those is
+   a smaller question of the same kind for the same proofs.
+2. **Loops in other orders.** A loop over the target in Fortran order, or
+   in the order of its strides (NumPy's `order="K"`), is C order over the
+   target with its axes permuted, so the rule would take the order and
+   permute both layouts.
 3. **The layout of an element-wise result** (`order="K"`): NumPy keeps the
    order of the operands' axes by their strides. It needs the operands'
    layouts and the broadcast shape, both of which are here.
