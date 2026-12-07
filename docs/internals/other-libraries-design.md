@@ -142,7 +142,6 @@ class Library:
 class Indexing:
     int_needs: Callable[[int], int]     # the least axis size an integer at `position` needs:
                                         # NumPy position+1 (or -position), JAX 1, an unchecked library 0
-    array_out_of_range: OutOfRange      # REFUSE | CLAMP | WRAP: index arrays, apart from ints
     negative_step: Refusal | None       # None: allowed; torch refuses every one
     int_beside_arrays: IntRole          # ADVANCED (NumPy) | APPLIED_FIRST (torch)
     mask_axis: MaskAxis                 # an empty mask fits any axis (NumPy) | must match (torch)
@@ -151,8 +150,9 @@ class Indexing:
 
 @dataclass(frozen=True)
 class Reduction:                        # one record per name; replaces the 9 string kinds
-    axes: AxesTaken                     # ANY | ONE | NO_TUPLE
-    empty: Empty                        # FINE | REFUSE | REFUSE_INDEX | ZERO_DIVISION
+    axes: AxesTaken                     # ANY | ONE | ONE_BY_DTYPE (nanargmax: which error depends on the type)
+    empty: Empty                        # FINE | REFUSE | REFUSE_INDEX | RESULT_ZERO_DIVISION
+    scalar_axis: Decision               # axis 0 on a 0-d array, where the library decides per function
     empty_tuple: EmptyTuple             # NONE (NumPy) | ALL (torch sum, mean, amax, ...)
     keepdims_scalar_one: bool           # JAX's quantile family on 0-d
     several_axes_empty_kept: Decision   # NumPy 2.1 to 2.4's quirk, as data
@@ -164,7 +164,9 @@ class Reduction:                        # one record per name; replaces the 9 st
 - whether `squeeze` refuses or ignores a size other than 1;
 - the order a rule checks in, axis before shapes or after.
 
-`Joins`, `Products` and `Functions` are the same kind of record. All the records are compiled to plain booleans and ints when the `Library` is built, so a rule pays an attribute read, not an enum comparison.
+`Joins`, `Products` and `Functions` are the same kind of record.
+
+The foundation of [#51](https://github.com/sofeikov/shaperules/issues/51) built these records in `src/shaperules/_libraries/records.py`, with NumPy's profile beside them, and the sketch above shows them as built. Two things differ from the first sketch. `Indexing.array_out_of_range` waits until `IntArray` holds the positions' values, since no rule can show it before. A reduction also records `scalar_axis`, because NumPy decides axis 0 on a 0-d array per function: `sum` takes it and `mean` refuses it. `Axes` says whether that per-function choice applies at all. The records for element types, promotion, exceptions, the fast paths, `held` and `Functions` come with their own steps. All the records are compiled to plain booleans and ints when the `Library` is built, so a rule pays an attribute read, not an enum comparison.
 
 Code hooks exist only where an algorithm differs, not a choice:
 
@@ -261,7 +263,7 @@ The restructuring comes before any dialect, and it must change nothing:
    - element types (promotion as a fold, with `promote_all`'s equality proved first).
 
    A prototype of the reductions and indexing steps already passes the whole suite with `mypy --strict` clean. On a 3,471-call indexing grid, it brings the disagreements with torch from 604 to 69, and those 69 are out-of-range list values that `IntArray` does not model. With JAX they fall from 637 to 24.
-4. **The facade.** `sr.library("jax", x64=False)` and the sentinel and import tests come last. Then a library is a new profile.
+4. **The facade.** `sr.library("jax", x64=False)` comes last; the sentinel and import tests came with the skeleton. Then a library is a new profile.
 
 ### What was rejected
 
