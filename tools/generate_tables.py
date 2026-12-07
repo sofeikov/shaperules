@@ -172,7 +172,8 @@ def method_cell(ufunc: np.ufunc, dtype: str, library: Any = None) -> str:
     if library is not None:
         array = library.ones((2,), dtype)
         name = ufunc.__name__
-        asked = [(f"{name}.reduce", (array,)), (f"{name}.accumulate", (array,)), (f"{name}.reduceat", (array, [0]))]
+        indices = library.native(np.array([0]))
+        asked = [(f"{name}.reduce", (array,)), (f"{name}.accumulate", (array,)), (f"{name}.reduceat", (array, indices))]
         cells = {cell(library.call(method), args, 1, library=library) for method, args in asked}
     else:
         array = np.ones(2, dtype=dtype)
