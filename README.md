@@ -32,10 +32,12 @@ Known(value=(8, 5, 3))
 'sizes at axis -1 must be equal or 1: n and 3'
 >>> doubt.likely
 Known(value=(3,))
+>>> print(doubt.cases.valid)
+n == 3 or n == 1
 
 ```
 
-The last call is valid when `n` is 3 or 1 and raises in NumPy otherwise, so nothing is proven. A caller that must agree with NumPy exactly acts on `Known` and `Refused` and asks NumPy for the rest. A caller such as a type checker can carry on with `likely`.
+The last call is valid when `n` is 3 or 1 and raises in NumPy otherwise, so nothing is proven. A caller that must agree with NumPy exactly acts on `Known` and `Refused` and asks NumPy for the rest. A caller such as a type checker can carry on with `likely`. Some rules also give the cases as data: `cases.valid` is the condition under which NumPy does not raise, printed as Python, for a run-time guard.
 
 When a call is refused or in doubt, `repairs` finds the small edits of its operands after which it is proven, such as an axis that was not added:
 

@@ -53,6 +53,22 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `rank_low` and `listed`. `substitute_shape(shape, sizes, runs=...)` puts
   in each run's sizes, and `fmt` prints a run. `Run`, `ANY_RUN` and `Sizes`
   are exported at the top level.
+- The cases of an `Unknown`, as a trial. `Unknown.cases` says as data what
+  the answer depends on: at each place in the result that depends on the
+  sizes, a list of conditions on the names, each with the answer where it
+  holds, the sizes or a refusal. `broadcast(("n",), (3,))` is `(3,)` where
+  `n == 3 or n == 1`, and a `ValueError` where `n != 1 and n != 3`.
+  `cases.valid` is the condition under which NumPy does not raise, and
+  prints as Python, for a client to write as a guard. `cases.at(sizes)`,
+  `cases.expanded()` and `cases.under(facts)` read them; a condition has
+  `holds`, `under(facts)` and `as_facts()`. `broadcast` (and `where`,
+  `clip` and `broadcast_arrays`), `index` with integers and slices,
+  `squeeze` and `reshape` write them; every other rule, and these where a
+  size is `ANY` or a shape holds a run, leave `cases` as None. The new
+  module `shaperules.cases` (`sr.cases`) holds the conditions and their
+  builders; `Case`, `Cases`, `Condition` and `Split` are exported at the
+  top level. See the new section *The cases* of *The three answers*, and
+  the new page *Cases: design*.
 
 ### Changed
 
@@ -65,6 +81,17 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Mask` raise `RunNotModelled` for a run.
 - `dim` and `dims.parse`, given a `Run` or `"*B"`, say that a run is not a
   size and is written in a shape.
+- Given facts, `broadcast`, `index` and `reshape` answer `Known` or
+  `Refused` where the facts leave one of their cases, as `reshape(("n",),
+  (2, -1))` with `n` at 4, which was `Unknown`. Without facts every rule
+  answers as before.
+- `squeeze` reads its facts through its cases, and drops an axis the facts
+  pin to 1, as it keeps one they keep from 1.
+- `Unknown` has the new property `cases`, written the first time it is
+  read. It is not in the repr and not compared by `==`. Given facts, a rule
+  in the trial writes its cases at once, so an `Unknown` it answers with
+  facts costs several times what it did: a broadcast of `(n, m)` with
+  `(3, 4)` takes about 110 µs, where it took 22 µs.
 
 ### Fixed
 

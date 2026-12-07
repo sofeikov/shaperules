@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import operator
 from collections.abc import Sequence
+from functools import partial
 from typing import cast
 
 from ._assemble import assemble
+from ._cases import Later, either, later
+from ._context import ACTIVE
 from ._runs import in_run, min_rank, place, settle
-from .dims import Dim, Run, Shape, ShapeLike, as_shape, at_least, can_be, fmt, fmt_shape, prod, ranked, run_at
+from .cases import FALSE, TRUE, Condition, compare
+from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, at_least, fmt, fmt_shape, prod, ranked, run_at
 from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refused, Unknown, refused
 
@@ -471,34 +475,68 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = 
 
     Returns:
         The squeezed shape. With `axis=None` a size that may or may not be
-        1 makes the answer `Unknown`: the rank itself depends on it.
+        1 makes the answer `Unknown`: the rank itself depends on it, and
+        the cases say which axes go for which sizes.
     """
+    # The facts are read in one place: each "size is 1" is a condition,
+    # and the facts settle it or leave it to the cases. They are the facts
+    # set for the call, which a rule calling this one may have set.
+    known = ACTIVE.get()
     operand = ranked(shape)
     if axis is None:
-        doubtful = [d for d in operand if not isinstance(d, int) and can_be(d, 1)]
-        kept = tuple(d for d in operand if not (isinstance(d, int) and d == 1))
+        kept: list[Dim] = []
+        pieces: list[Later] = []
+        doubtful: list[Dim] = []
+        for d in operand:
+            one = _is_one(d, known)
+            if one is True:
+                continue
+            kept.append(d)
+            if one is False:
+                pieces.append(d)
+                continue
+            doubtful.append(d)
+            pieces.append(None if one is None else partial(either, one, Known(()), Known((d,))))
         if not doubtful:
-            return Known(kept)
+            return Known(tuple(kept))
         listing = ", ".join(fmt(d) for d in doubtful)
-        return Unknown(f"an axis is removed only when its size is 1: {listing}", Known(kept))
+        answer = Unknown(f"an axis is removed only when its size is 1: {listing}", Known(tuple(kept)))
+        return later(answer, pieces)
     axes = normalize_axes(_scalar_axis(operand, axis), len(operand))
     if isinstance(axes, Refused):
         return axes
     parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = []
+    pieces = []
     for i, d in enumerate(operand):
         if i not in axes:
             parts.append(d)
+            pieces.append(d)
             continue
-        if isinstance(d, int) and d == 1:
+        refusal = refused(
+            "squeeze-size",
+            f"squeeze: axis {i} of {fmt_shape(operand)} has size {fmt(d)}, not 1",
+            axis=i,
+        )
+        one = _is_one(d, known)
+        if one is True:
             continue
-        if not can_be(d, 1):
-            return refused(
-                "squeeze-size",
-                f"squeeze: axis {i} of {fmt_shape(operand)} has size {fmt(d)}, not 1",
-                axis=i,
-            )
+        if one is False:
+            return refusal
         parts.append(Unknown(f"squeeze: {fmt(d)} must be 1", Known(())))
-    return assemble(parts)
+        pieces.append(None if one is None else partial(either, one, Known(()), refusal))
+    return later(assemble(parts), pieces)
+
+
+def _is_one(size: Dim, facts: Facts | None) -> Condition | bool | None:
+    """Whether a size is 1: True or False when the facts settle it, else the condition, or None for `ANY`."""
+    if isinstance(size, int):
+        return size == 1
+    if isinstance(size, AnyDim):
+        return None
+    one = compare(size, "==", 1)
+    # With no facts, `compare` has already settled what it can.
+    verdict = one.under(facts) if facts is not None else True if one == TRUE else False if one == FALSE else None
+    return one if verdict is None else verdict
 
 
 @uses_facts

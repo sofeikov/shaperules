@@ -17,6 +17,18 @@ Described in [The three answers](../guide/answers.md).
 
 ::: shaperules.outcome
 
+## Cases
+
+Module `shaperules.cases`. The module itself is exported, so it is
+`sr.cases`. At the top level: `Case`, `Cases`, `Condition`, `Split`. The
+builders, `compare`, `divides`, `all_of`, `any_of` and `negate`, and the
+condition classes are reached through the module.
+
+Described in [The three answers](../guide/answers.md#the-cases) and
+[Cases: design](../internals/cases.md).
+
+::: shaperules.cases
+
 ## Sizes
 
 Module `shaperules.dims`. The module itself is exported, so it is `sr.dims`

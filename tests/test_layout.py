@@ -20,6 +20,7 @@ from shaperules import ANY, Known, Refused, Unknown
 from shaperules import layout as L
 
 from .oracle import EXCEPTIONS, LARGE, assignments, at, seen, shapes
+from .test_facts import facts
 from .test_shape_rules import RUNS, keys
 
 ITEM = np.dtype(np.int64).itemsize
@@ -186,6 +187,25 @@ def test_layouts_of_views(base: tuple[str, ...], ops: list[tuple[Any, ...]], kin
     # A slice's likely length assumes a long axis, as in the shape tests.
     if not any(d in ("h1", "h2") for d in base) and not any(op[0] == "index" for op in ops):
         held(base, ops, kind, dict(LARGE), likely=True)
+
+
+@RUNS
+@given(shapes(max_rank=3), st.lists(operations, max_size=3), st.one_of(st.none(), reshapes), facts())
+def test_layouts_of_views_with_facts(
+    base: tuple[str, ...], ops: list[tuple[Any, ...]], kind: str | None, f: sr.Facts
+) -> None:
+    # The shape rules a layout rule calls read the same facts, and can
+    # answer with the one case the facts leave.
+    for sizes in assignments(base):
+        if f.holds(sizes):
+            held(base, ops, kind, sizes, likely=False, facts=f)
+
+
+def test_a_squeeze_reads_the_facts_of_the_rule_that_calls_it() -> None:
+    two = sr.Facts().at_least("n", 2)
+    assert isinstance(L.squeeze(L.c_order(("n", 3)), facts=two), Known)
+    one = sr.Facts().at_least("n", 1).at_most("n", 1)
+    assert L.text(L.squeeze(L.c_order(("n", 3)), facts=one).unwrap()) == "shape (3,), strides (1,), offset 0"
 
 
 # Views that are not in C order, reshaped: the case where NumPy may copy.

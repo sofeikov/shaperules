@@ -69,11 +69,15 @@ likely reading for a caller that wants a best answer all the same:
 'sizes at axis -1 must be equal or 1: n and 3'
 >>> doubt.likely
 Known(value=(3,))
+>>> print(doubt.cases.valid)
+n == 3 or n == 1
 
 ```
 
 A caller that must agree with NumPy exactly acts on `Known` and `Refused` and
-asks NumPy otherwise. A type checker can carry on with `likely`.
+asks NumPy otherwise. A type checker can carry on with `likely`. Where the
+rule can write them, `cases` say for which sizes the call works and what it
+gives then, and `cases.valid` prints as a guard for the code to check.
 [The three answers](guide/answers.md) has the details, and
 [Writing a client](guide/clients.md) works through both kinds of caller.
 

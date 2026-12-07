@@ -181,6 +181,115 @@ own likely reading. Sizes that are never equal fit only when one of them is
 be 0, has none, and its `partial` is `None`. The doubts are not in the
 repr of an `Unknown`, which shows the reason and the likely reading.
 
+### The cases
+
+The reason says in words what the answer depends on. `cases` says it as
+data: for which sizes the call works, and what it returns then. Each case
+is a condition on the names and the answer where it holds, and exactly one
+holds at every assignment:
+
+```python
+>>> answer = sr.broadcast(("n",), (3,))
+>>> for case in answer.cases.expanded():
+...     print(case.when, "->", case.then)
+n == 3 or n == 1 -> Known(value=(3,))
+n != 1 and n != 3 -> Refused(refusal=Refusal(kind='broadcast', ...))
+
+```
+
+A case can be a full answer where `likely` is a guess. Slicing off the first
+row is `n-1` rows, or none at all:
+
+```python
+>>> for case in sr.index(("n", 4), slice(1, None)).cases.expanded():
+...     print(case.when, "->", sr.fmt_shape(case.then.value))
+n >= 1 -> (n-1, 4)
+n == 0 -> (0, 4)
+
+```
+
+#### Writing a guard
+
+`cases.valid` is the condition under which NumPy does not raise. It prints
+as a Python expression over the names, so a client that wants a run-time
+check for what was not proven writes it into the code:
+
+```python
+>>> answer = sr.broadcast(("n", "m"), (3, 4))
+>>> guard = answer.cases.valid
+>>> print(guard)
+(n == 3 or n == 1) and (m == 4 or m == 1)
+>>> print(f"assert {guard}, 'a does not broadcast with b'")
+assert (n == 3 or n == 1) and (m == 4 or m == 1), 'a does not broadcast with b'
+
+```
+
+The guard can also be checked without printing it, at the sizes a program
+meets:
+
+```python
+>>> guard.holds({"n": 1, "m": 4}), guard.holds({"n": 2, "m": 4})
+(True, False)
+
+```
+
+#### Places in doubt
+
+The two axes above are two places, each with its own cases, joined by
+"and". `cases.splits` lists them, and `cases.parts` is the result with a
+`Split` at each:
+
+```python
+>>> [len(split.cases) for split in answer.cases.splits]
+[2, 2]
+
+```
+
+They are not multiplied out, so a call with many axes in doubt has many short
+lists, not one long one. `expanded()` multiplies them out for a caller that
+wants one list.
+
+#### Facts and branches
+
+`condition.under(facts)` says whether facts settle a condition: True, False,
+or None when they do not. `cases.under(facts)` drops the cases the facts rule
+out, and a rule given facts answers with the one case they leave:
+
+```python
+>>> answer = sr.reshape(("n",), (2, -1))
+>>> for case in answer.cases.expanded():
+...     print(case.when, "->", case.then)
+n % 2 == 0 -> Known(value=(2, ...))
+n % 2 != 0 -> Refused(refusal=Refusal(kind='reshape-size', ...))
+>>> sr.fmt_shape(answer.cases.under(sr.Facts().at_least("n", 4).at_most("n", 4)).value)
+'(2, n//2)'
+
+```
+
+The other way, a test the code makes becomes facts for the branch it
+guards. `as_facts` turns a condition into `Facts` where it is a bound, and
+answers None where it is not, as for `n != 1` or `n % 2 == 0`:
+
+```python
+>>> answer = sr.index(("n", 4), 0)
+>>> for case in answer.cases.expanded():
+...     print(case.when, "->", case.then)
+n >= 1 -> Known(value=(4,))
+n == 0 -> Refused(refusal=Refusal(kind='index-out-of-bounds', ...))
+>>> branch = answer.cases.splits[0].cases[0].when   # inside `if n >= 1:`
+>>> sr.index(("n", 4), 0, facts=branch.as_facts())
+Known(value=(4,))
+
+```
+
+The cases are a trial. `broadcast` (and `where`, `clip` and
+`broadcast_arrays`, which are broadcasts), `index` with integers and
+slices, `squeeze` and `reshape` write them. Every other rule leaves `cases`
+as None, and so do these where a size is `ANY` or a shape holds a run of
+axes. They are written the first time they are read, since writing them
+costs more than the rule. The design and its limits are in
+[Cases: design](../internals/cases.md).
+
 ## Reading an answer in code
 
 The three classes are frozen dataclasses. Tell them apart with `isinstance`

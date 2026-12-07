@@ -150,6 +150,17 @@ Known(value=(4,))
 It does not help `reshape` with `-1`, where the sum runs into the limit of the
 formula algebra described above. A fact does.
 
+Where no fact is at hand, the `Unknown` of each call above says what each
+size gives, in its [cases](../guide/answers.md#the-cases), and
+`cases.valid` is the guard that makes it work:
+
+```python
+>>> answer = sr.reshape(("batch", 3, 4), ("batch", -1))
+>>> print(answer.cases.valid)
+batch >= 1
+
+```
+
 ### Slices
 
 A slice with a negative step and a bound, such as `a[5::-1]`, has no formula
@@ -159,6 +170,17 @@ length. With integer sizes every slice is exact.
 `slice_length` is precise only where one formula holds for every assignment.
 It does not answer with a `min` or a `max` of two formulas, so a slice whose
 length depends on which of two sizes is smaller is `Unknown`.
+
+The cases of such an `Unknown` give the length on each stretch of sizes,
+backward slices included:
+
+```python
+>>> for case in sr.index(("n",), slice(5, None, -1)).cases.expanded():
+...     print(case.when, "->", sr.fmt_shape(case.then.value))
+n >= 6 -> (6,)
+n <= 5 -> (n,)
+
+```
 
 ### Reductions
 
@@ -261,6 +283,11 @@ construction. The tests check it only where no name is 0, 1 or equal to
 another, and do not check it for slices. Treat it as a reading for a
 diagnostic, never as a fact about a run.
 
+`Unknown.cases`, where a rule writes them, are checked at every assignment
+of small sizes. Only `broadcast`, `index` with integers and slices,
+`squeeze` and `reshape` write them, and none of them does for `ANY` or a
+run of axes. See [Cases: design](cases.md).
+
 ## Roadmap
 
 Version 0.1.0 is the first release. Nothing below has a date.
@@ -280,7 +307,9 @@ later versions:
   that two views do not overlap, the layout of an element-wise result, and
   reshaping in Fortran order (see [Layouts: design](layouts.md));
 - runs of axes in the rules outside the trial, and the number of elements
-  of a run (see [Runs of axes: design](runs.md)).
+  of a run (see [Runs of axes: design](runs.md));
+- the cases of an `Unknown` in the rules outside the trial, and facts that
+  hold a condition such as `n != 1` (see [Cases: design](cases.md)).
 
 A rule is added only with a test that holds it against NumPy for every
 assignment of small sizes, as [Checked against NumPy](checked-against-numpy.md)

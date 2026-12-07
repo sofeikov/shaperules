@@ -32,6 +32,14 @@ A question about names takes the general path and costs about what it did. So
 does `reduce_shape`, which has no fast path yet. A rule outside the fast path
 pays about 0.1 µs for its `facts=` keyword, given or not.
 
+The [cases](cases.md) of an `Unknown` are written the first time they are
+read, since they can cost far more than the rule: a broadcast of `(n, m)`
+with `(3, 4)` takes about 15 µs, and 60 µs with its cases read. A rule
+given facts writes them at once, to answer with the case the facts leave,
+and an `Unknown` from `broadcast`, `index`, `squeeze` or `reshape` then
+costs several times what it did: that broadcast takes about 110 µs with
+`facts=`. See [Cases: design](cases.md#what-they-cost).
+
 To take the table again:
 
 ```sh
