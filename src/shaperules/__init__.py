@@ -86,6 +86,7 @@ from .outcome import (
     Unknown,
 )
 from .products import dot, inner, outer, tensordot, vecdot
+from .repairs import Edit, Repair, repairs
 from .reshaping import column_stack, concatenate, dstack, hstack, reshape, stack, vstack
 
 __version__ = _installed_version("shaperules")
@@ -104,9 +105,11 @@ __all__ = [
     "PolyForm",
     "Outcome",
     "Doubt",
+    "Edit",
     "Facts",
     "Refusal",
     "Refused",
+    "Repair",
     "RuleError",
     "Run",
     "Shape",
@@ -148,6 +151,7 @@ __all__ = [
     "reduce_shape",
     "reduce_shape_names",
     "reduce_dtype",
+    "repairs",
     "reshape",
     "result_type",
     "shape",

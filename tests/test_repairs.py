@@ -1,0 +1,382 @@
+"""Repairs, held against NumPy: every edit returned is applied to real arrays and the call made.
+
+For each repair, the edits are made with NumPy's own functions to arrays of
+the operands' shapes, at every assignment of small sizes to the names (and
+of small tuples to the runs). The edited arrays must have the shapes the
+repair states, and the call must succeed with its result.
+"""
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import numpy as np
+import pytest
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
+
+import shaperules as sr
+from shaperules import ANY, ANY_RUN, Edit, Known, Repair
+
+from .oracle import (
+    assignments,
+    at_runs,
+    call,
+    empty,
+    length_three,
+    matches_runs,
+    run_assignments,
+    satisfiable,
+)
+
+RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "400")) // 4, deadline=None)
+RUN_RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_RUN_EXAMPLES", "150")) // 3, deadline=None)
+
+NUMPY: dict[str, Callable[[list[np.ndarray[Any, Any]], int | None], Any]] = {
+    "broadcast": lambda arrays, axis: np.broadcast_shapes(*[a.shape for a in arrays]),
+    "matmul": lambda arrays, axis: np.matmul(arrays[0], arrays[1]),
+    "concatenate": lambda arrays, axis: np.concatenate(arrays, axis=axis),
+    "stack": lambda arrays, axis: np.stack(arrays, axis=axis),  # type: ignore[arg-type]
+}
+
+
+def edited(repair: Repair, arrays: list[np.ndarray[Any, Any]]) -> list[np.ndarray[Any, Any]]:
+    """The arrays after the repair's edits, made with NumPy."""
+    out = list(arrays)
+    for edit in repair.edits:
+        if edit.kind == "exchange":
+            out = [out[1], out[0]]
+            continue
+        assert edit.operand is not None
+        x = out[edit.operand]
+        if edit.kind == "add-axis":
+            out[edit.operand] = np.expand_dims(x, edit.axes[0])
+        elif edit.kind == "swap-axes":
+            out[edit.operand] = np.swapaxes(x, *edit.axes)
+        elif edit.kind == "move-axis":
+            out[edit.operand] = np.moveaxis(x, *edit.axes)
+        else:
+            assert edit.kind == "drop-axis", edit
+            out[edit.operand] = np.squeeze(x, edit.axes[0])
+    return out
+
+
+def every_assignment(
+    inputs: list[tuple[str, ...]], long: dict[str, tuple[int, ...]] | None
+) -> Iterator[tuple[dict[str, int], dict[str, tuple[int, ...]]]]:
+    if long is None:
+        for sizes in assignments(*inputs):
+            yield sizes, {}
+    else:
+        yield from run_assignments(inputs, long)
+
+
+def hold(
+    rule: str,
+    inputs: list[tuple[str, ...]],
+    axis: int | None,
+    found: tuple[Repair, ...],
+    long: dict[str, tuple[int, ...]] | None = None,
+    facts: sr.Facts | None = None,
+) -> None:
+    """Hold every repair against NumPy, at every assignment the facts allow."""
+    for repair in found:
+        assert len(repair.edits) <= 2, repair
+        touched = [e.operand for e in repair.edits if e.operand is not None]
+        assert len(touched) == len(set(touched)), repair
+        for sizes, runs in every_assignment(inputs, long):
+            if facts is not None and not (facts.holds(sizes, runs) and satisfiable(facts, sizes)):
+                continue
+            actual = [at_runs(s, sizes, runs) for s in inputs]
+            if any(s is None for s in actual):
+                continue
+            arrays = edited(repair, [empty(s) for s in actual if s is not None])
+            where = f"{rule} {inputs} at {sizes} {runs}: {repair}"
+            for claimed, array in zip(repair.operands, arrays, strict=True):
+                assert matches_runs(claimed, sizes, runs, array.shape), f"{where}: operand {array.shape}"
+            real = call(lambda arrays=arrays: NUMPY[rule](arrays, axis))  # type: ignore[misc]
+            assert not isinstance(real, BaseException), f"{where}: numpy raised {real!r}"
+            assert matches_runs(repair.result, sizes, runs, real), f"{where}: numpy gave {real}"
+
+
+def seen(shape: tuple[str, ...]) -> sr.Shape:
+    """The shape as the rules are given it: `h1` is `ANY`, `*H` is `ANY_RUN`."""
+    return tuple(ANY if d == "h1" else ANY_RUN if d == "*H" else sr.as_shape([d])[0] for d in shape)
+
+
+# Sizes that often meet: the repairs worth finding are where sizes coincide.
+SIZE = st.sampled_from(["m", "n", "m", "n", "1", "1", "2", "m+1", "h1"])
+RUN_SIZE = st.sampled_from(["m", "n", "m", "n", "1", "2", "m+1"])
+
+
+def sized(least: int = 0, most: int = 3) -> st.SearchStrategy[tuple[str, ...]]:
+    return st.lists(SIZE, min_size=least, max_size=most).map(tuple)
+
+
+@st.composite
+def with_run(draw: st.DrawFn) -> tuple[str, ...]:
+    head = draw(st.lists(RUN_SIZE, max_size=1))
+    tail = draw(st.lists(RUN_SIZE, max_size=2))
+    return (*head, f"*{draw(st.sampled_from(['B', 'B', 'B', 'H']))}", *tail)
+
+
+@st.composite
+def calls(draw: st.DrawFn, runs: bool = False) -> tuple[str, list[tuple[str, ...]], int | None]:
+    """A rule, its operands, and the axis of a join."""
+    rule = draw(st.sampled_from(sorted(NUMPY)))
+    shape = st.one_of(with_run(), with_run(), st.lists(RUN_SIZE, max_size=3).map(tuple)) if runs else sized(1, 3)
+    if rule == "matmul":
+        operands = [draw(shape), draw(shape)]
+    else:
+        operands = draw(st.lists(shape, min_size=2 if rule == "broadcast" else 1, max_size=3))
+    if rule in ("concatenate", "stack") and not runs and draw(st.booleans()):
+        # Shapes that differ by one edit, which the joins need to be near agreeing.
+        first = operands[0]
+        operands = [first, *(draw(st.permutations(first)).copy() for _ in operands[1:])]
+        operands = [tuple(s) for s in operands]
+    axis = draw(st.integers(-3, 3)) if rule in ("concatenate", "stack") else 0
+    return rule, operands, axis
+
+
+@RUNS
+@given(calls())
+def test_every_repair_holds_in_numpy(drawn: tuple[str, list[tuple[str, ...]], int | None]) -> None:
+    rule, operands, axis = drawn
+    found = sr.repairs(rule, [seen(s) for s in operands], axis=axis)
+    hold(rule, operands, axis, found)
+
+
+@RUN_RUNS
+@given(calls(runs=True), length_three())
+def test_every_repair_of_a_run_holds_in_numpy(
+    drawn: tuple[str, list[tuple[str, ...]], int | None], long: dict[str, tuple[int, ...]]
+) -> None:
+    rule, operands, axis = drawn
+    assume(any(d.startswith("*") for s in operands for d in s))
+    found = sr.repairs(rule, [seen(s) for s in operands], axis=axis)
+    hold(rule, operands, axis, found, long)
+
+
+def rule_answer(rule: str, shapes: list[sr.Shape], axis: int | None) -> sr.Outcome[sr.Shape]:
+    if rule == "broadcast":
+        return sr.broadcast(*shapes)
+    if rule == "matmul":
+        return sr.matmul(shapes[0], shapes[1])
+    if rule == "concatenate":
+        return sr.concatenate(shapes, axis)
+    assert axis is not None
+    return sr.stack(shapes, axis)
+
+
+@st.composite
+def one_edit(draw: st.DrawFn, operands: list[sr.Shape], rule: str) -> list[sr.Shape] | None:
+    """The operands after one edit drawn as NumPy takes it, made by the rules; None where not proven."""
+    kinds = ["add-axis", "swap-axes", "move-axis", "drop-axis"] + (["exchange"] if rule == "matmul" else [])
+    kind = draw(st.sampled_from(kinds))
+    if kind == "exchange":
+        return [operands[1], operands[0]]
+    i = draw(st.integers(0, len(operands) - 1))
+    shape = operands[i]
+    axis = st.integers(-len(shape) - 1, len(shape))
+    answer: sr.Outcome[sr.Shape]
+    if kind == "add-axis":
+        answer = sr.expand_dims(shape, draw(axis))
+    elif kind == "swap-axes":
+        answer = sr.swapaxes(shape, draw(axis), draw(axis))
+    elif kind == "move-axis":
+        answer = sr.moveaxis(shape, draw(axis), draw(axis))
+    else:
+        answer = sr.squeeze(shape, draw(axis))
+    if not isinstance(answer, Known):
+        return None
+    out = list(operands)
+    out[i] = answer.value
+    return out
+
+
+@RUNS
+@given(st.data(), st.booleans())
+def test_the_edit_that_was_removed_is_found(data: st.DataObject, runs: bool) -> None:
+    # A call one edit away from a proven one: with the proven result as
+    # `expect`, that edit is among the repairs (or the call is proven as written).
+    rule, drawn, axis = data.draw(calls(runs))
+    operands = [seen(s) for s in drawn]
+    valid = data.draw(one_edit(operands, rule))
+    assume(valid is not None)
+    assert valid is not None
+    answer = rule_answer(rule, valid, axis)
+    assume(isinstance(answer, Known))
+    assert isinstance(answer, Known)
+    found = sr.repairs(rule, operands, expect=answer.value, axis=axis)
+    assert any(r.operands == tuple(valid) for r in found) or (found and found[0].edits == ()), (valid, found)
+
+
+# The examples of the issue.
+
+
+def listing(found: tuple[Repair, ...]) -> list[tuple[str, str]]:
+    return [(sr.fmt_shape(r.result), str(r)) for r in found]
+
+
+def test_an_axis_forgotten_on_a_vector() -> None:
+    assert isinstance(sr.broadcast(("n",), ("n", "k")), sr.Unknown)
+    found = sr.repairs(sr.broadcast, [("n",), ("n", "k")])
+    assert listing(found)[:3] == [
+        ("(n, k)", "operand 0: add an axis of size 1 at -1"),
+        ("(n, k, n)", "operand 1: add an axis of size 1 at -1"),
+        ("(k, n)", "operand 1: swap axes -2 and -1"),
+    ]
+    assert all(len(r.edits) == 2 for r in found[3:])
+    assert listing(sr.repairs(sr.broadcast, [("n",), ("n", "k")], expect=("n", "k"))) == [
+        ("(n, k)", "operand 0: add an axis of size 1 at -1"),
+    ]
+    assert found[0].edits == (Edit("add-axis", 0, (-1,)),)
+    assert found[0].operands == (sr.shape("n", 1), sr.shape("n", "k"))
+
+
+def test_a_matrix_the_wrong_way_round() -> None:
+    found = sr.repairs(sr.matmul, [("n", "k"), ("n", "k")])
+    assert listing(found)[:3] == [
+        ("(k, k)", "operand 0: swap axes -2 and -1"),
+        ("(n, n)", "operand 1: swap axes -2 and -1"),
+        ("(n, n, 1)", "operand 1: add an axis of size 1 at -1"),
+    ]
+    assert listing(sr.repairs(sr.matmul, [("n", "k"), ("n", "k")], expect=("n", "n"))) == [
+        ("(n, n)", "operand 1: swap axes -2 and -1"),
+    ]
+
+
+def test_an_axis_forgotten_on_a_batch() -> None:
+    found = sr.repairs(sr.broadcast, [("b", "n"), ("b", "n", "k")], expect=("b", "n", "k"))
+    assert listing(found) == [("(b, n, k)", "operand 0: add an axis of size 1 at -1")]
+
+
+def test_the_operands_exchanged() -> None:
+    found = sr.repairs("matmul", [("n", "k"), ("m", "n")], expect=("m", "k"))
+    assert found == (Repair((Edit("exchange", None),), (sr.shape("m", "n"), sr.shape("n", "k")), sr.shape("m", "k")),)
+    assert str(found[0]) == "exchange the two operands"
+
+
+def test_the_silent_returns_of_numty_411() -> None:
+    # `n * p` for `n: (*Ts,)`, `p: (*Ts, K)`, declared `(*Ts, K)`: an axis added to n.
+    mean = sr.repairs(sr.broadcast, [("*Ts",), ("*Ts", "K")], expect=("*Ts", "K"))
+    assert listing(mean) == [("(*Ts, K)", "operand 0: add an axis of size 1 at -1")]
+    # `n[..., None] + s` for `s: (*Ts,)`, declared `(*Ts,)`: the extra axis dropped.
+    logpmf = sr.repairs(sr.broadcast, [("*Ts", 1), ("*Ts",)], expect=("*Ts",))
+    assert listing(logpmf) == [("(*Ts,)", "operand 0: drop axis -1, of size 1")]
+    # `a / s` for `a: (*Ts, K)`, `s: (*Ts,)`, declared `(*Ts, K)`: an axis added to s.
+    ratio = sr.repairs(sr.broadcast, [("*Ts", "K"), ("*Ts",)], expect=("*Ts", "K"))
+    assert listing(ratio) == [("(*Ts, K)", "operand 1: add an axis of size 1 at -1")]
+
+
+def test_a_call_that_is_proven_needs_no_edit() -> None:
+    found = sr.repairs(sr.broadcast, [("n", "k"), ("k",)])
+    assert found[0] == Repair((), (sr.shape("n", "k"), sr.shape("k")), sr.shape("n", "k"))
+    assert str(found[0]) == "no edit"
+    # No repair with edits gives the shape the call already has.
+    assert all(r.result != sr.shape("n", "k") for r in found[1:])
+    assert sr.repairs(sr.broadcast, [("n", "k"), ("k",)], expect=("n", "k")) == found[:1]
+
+
+def test_a_repair_holds_no_edit_it_does_not_need() -> None:
+    for found in (
+        sr.repairs(sr.broadcast, [("n",), ("n", "k")]),
+        sr.repairs(sr.matmul, [("a", "b", "c"), ("a", "b", "c")]),
+        sr.repairs(sr.stack, [("n", "k"), ("k", "n"), ("n", "k")]),
+    ):
+        by_edits = {frozenset(r.edits): r.result for r in found}
+        for repair in found:
+            for edit in repair.edits:
+                assert by_edits.get(frozenset(repair.edits) - {edit}) != repair.result
+
+
+def test_the_order_of_the_repairs() -> None:
+    # One edit each: the result that keeps every name first, then one that
+    # loses k, then one that loses k and has a new axis of size 1.
+    found = sr.repairs(sr.matmul, [("n", "k"), ("n", "n", "k")])
+    assert listing(found)[:3] == [
+        ("(n, k, k)", "operand 0: swap axes -2 and -1"),
+        ("(n, n, n)", "operand 1: swap axes -2 and -1"),
+        ("(n, n, n, 1)", "operand 1: add an axis of size 1 at -1"),
+    ]
+    counts = [len(r.edits) for r in found]
+    assert counts == sorted(counts)
+    # Two edits each: a new axis of size 1 last.
+    two = [sr.fmt_shape(r.result) for r in sr.repairs(sr.broadcast, [("n",), ("n", "k")]) if len(r.edits) == 2]
+    assert two == ["(n, n, k)", "(1, n, k)"]
+
+
+def test_no_repair() -> None:
+    assert sr.repairs(sr.broadcast, [(2, 3), (4, 5)]) == ()
+    assert sr.repairs(sr.matmul, [(2, 3), (4, 5)]) == ()
+
+
+def test_known_sizes() -> None:
+    found = sr.repairs(sr.matmul, [(2, 3), (2, 3)], expect=(2, 2))
+    assert listing(found) == [("(2, 2)", "operand 1: swap axes -2 and -1")]
+    assert listing(sr.repairs(sr.concatenate, [(2, 3), (3, 5)], axis=0)) == [
+        ("(7, 3)", "operand 1: swap axes -2 and -1"),
+    ]
+    assert listing(sr.repairs(sr.stack, [(2, 3), (3, 2)], axis=1)) == [
+        ("(3, 2, 2)", "operand 0: swap axes -2 and -1"),
+        ("(2, 2, 3)", "operand 1: swap axes -2 and -1"),
+    ]
+
+
+def test_expect_with_any() -> None:
+    found = sr.repairs(sr.broadcast, [("n",), ("n", "k")], expect=("n", ANY))
+    assert listing(found) == [("(n, k)", "operand 0: add an axis of size 1 at -1")]
+    # Two runs nothing is known about are not one run, so no edit lines them up.
+    assert sr.repairs(sr.broadcast, [("*?",), ("*?", "k")], expect=("*?", "k")) == ()
+    # ANY_RUN expected is any run.
+    assert sr.repairs(sr.broadcast, [("*?", 1), ("k",)], expect=("*?", "k"))[0].edits == ()
+    assert sr.repairs(sr.broadcast, [("*B", 1), ("k",)], expect=("*?", "k"))[0].edits == ()
+    assert sr.repairs(sr.broadcast, [("*B", 1), ("k",)], expect=("*C", "k")) == ()
+
+
+def test_axes_on_either_side_of_a_run() -> None:
+    found = sr.repairs(sr.broadcast, [("m", "*B", "n"), ("n", "*B", "m")], expect=("m", "*B", "n"))
+    assert listing(found) == [("(m, *B, n)", "operand 1: swap axes 0 and -1")]
+    hold("broadcast", [("m", "*B", "n"), ("n", "*B", "m")], 0, found, {"B": (1, 2, 3), "C": (), "H": ()})
+
+
+def test_facts_reach_the_rule() -> None:
+    lone = [("*B",), (1,)]
+    assert str(sr.repairs(sr.broadcast, lone, expect=("*B",))[0]) == "operand 1: drop axis -1, of size 1"
+    facts = sr.Facts().rank_at_least("B", 1)
+    assert sr.repairs(sr.broadcast, lone, expect=("*B",), facts=facts)[0].edits == ()
+    # A size the facts pin to 1 can be dropped.
+    pinned = sr.Facts().at_least("u", 1).at_most("u", 1)
+    found = sr.repairs(sr.broadcast, [("n", "u"), ("n",)], expect=("n",), facts=pinned)
+    assert str(found[0]) == "operand 0: drop axis -1, of size 1"
+    hold("broadcast", [("n", "u"), ("n",)], 0, found, facts=pinned)
+
+
+def test_the_rule_by_function_or_by_name() -> None:
+    for rule in (sr.broadcast, "broadcast"):
+        assert sr.repairs(rule, [("n",), ("n", "k")]) == sr.repairs(sr.broadcast, [("n",), ("n", "k")])
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (lambda: sr.repairs(sr.reshape, [(2,)]), "broadcast, matmul, concatenate and stack"),
+        (lambda: sr.repairs("dot", [(2,), (2,)]), "broadcast, matmul, concatenate and stack"),
+        (lambda: sr.repairs(sr.matmul, [(2,), (2,), (2,)]), "two operands"),
+        (lambda: sr.repairs(sr.broadcast, [(2,)], axis=1), "takes no axis"),
+        (lambda: sr.repairs(sr.stack, [(2,)], axis=None), "integer axis"),
+    ],
+)
+def test_what_repairs_refuses(call: Callable[[], object], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        call()
+
+
+def test_edits_in_words() -> None:
+    assert str(Edit("add-axis", 0, (-1,))) == "operand 0: add an axis of size 1 at -1"
+    assert str(Edit("swap-axes", 1, (-2, -1))) == "operand 1: swap axes -2 and -1"
+    assert str(Edit("move-axis", 0, (0, -1))) == "operand 0: move axis 0 to -1"
+    assert str(Edit("drop-axis", 2, (-1,))) == "operand 2: drop axis -1, of size 1"
+    assert str(Edit("exchange", None)) == "exchange the two operands"
+
