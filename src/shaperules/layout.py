@@ -4,8 +4,8 @@ A `Layout` is a shape, one stride per axis and an offset, all counted in
 elements and all sizes, so they can be formulas over names. The element at
 index `(i, j, ...)` lies at `offset + i * strides[0] + j * strides[1] + ...`
 in the buffer. The rules here follow a layout through the calls that make
-views, and say whether a layout is contiguous and whether `reshape` can
-keep the buffer.
+views, and say whether a layout is contiguous, whether `reshape` can keep
+the buffer, and whether two views of one buffer share an element.
 
 A layout claims the address of each element, and nothing more. The stride
 of an axis of length 1 is never used, nor is anything about an array with
@@ -25,9 +25,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from math import gcd
 from typing import Any, cast
 
 from . import axes as _axes
+from . import forms
 from . import indexing as _indexing
 from . import reshaping as _reshaping
 from ._context import ACTIVE
@@ -42,6 +44,7 @@ from .dims import (
     add,
     at_least,
     at_most,
+    bounds,
     can_be,
     dim_or_int,
     equal,
@@ -50,10 +53,14 @@ from .dims import (
     fmt_shape,
     mul,
     names,
+    neg,
+    normalize,
     ranked,
+    sub,
     unequal,
 )
 from .facts import Facts, _given, uses_facts
+from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
 
 Stride = Dim | int
@@ -449,6 +456,261 @@ def ravel(layout: Layout, *, facts: Facts | None = None) -> Outcome[Reshaped]:
         As `reshape`.
     """
     return reshape(layout, (-1,))
+
+
+# Overlap.
+
+
+@uses_facts
+def overlap(a: Layout, b: Layout, *, facts: Facts | None = None) -> Outcome[bool]:
+    """Whether two layouts over one buffer share an element, as `numpy.shares_memory` says.
+
+    A layout does not say which buffer it is over: the caller vouches that
+    the two are over the same one. Two proofs say they share nothing:
+
+    - the ranges of offsets they reach are apart, as for `u[:3]` and `u[3:]`;
+    - the difference of their offsets is not a multiple of a divisor common
+      to every stride, as for `u[::2]` and `u[1::2]`, whose strides are 2
+      and whose offsets differ by 1. The divisor can be a formula: the
+      columns `a[:, 0]` and `a[:, 1]` of an `(n, m)` array have stride
+      `m`, and offsets 1 apart.
+
+    They are proven to share one only when an element can be named in both:
+    the first element of one layout, at an index of the other that is in
+    bounds for every assignment.
+
+        >>> import shaperules as sr
+        >>> from shaperules import layout
+        >>> f = sr.Facts().at_least("n", 3)
+        >>> u = layout.c_order(("n",))
+        >>> evens = layout.index(u, slice(None, None, 2), facts=f).unwrap()
+        >>> odds = layout.index(u, slice(1, None, 2), facts=f).unwrap()
+        >>> layout.overlap(evens, odds)
+        Known(value=False)
+
+    Args:
+        a: One layout.
+        b: The other, over the same buffer.
+        facts: Facts about the names, which the proofs use. None states none.
+
+    Returns:
+        `Known(False)` when they share no element, `Known(True)` when they
+        share one. `Unknown` otherwise, and its likely reading is `True`:
+        the safe one for a client deciding whether to copy, not a claim
+        that they meet. An array with no elements shares nothing, so a
+        layout and itself are `Unknown` while one of its sizes can be 0.
+    """
+    if any(_is_zero(d) for d in (*a.shape, *b.shape)):
+        return Known(False)
+    one, two = _span(a), _span(b)
+    if _apart(one, two) or _apart(two, one) or _separated(a, b):
+        return Known(False)
+    doubts: list[str] = []
+    for first, other in ((a, b), (b, a)):
+        found = _shared(first, other)
+        if found is None:
+            continue
+        if not found:
+            return Known(True)
+        doubts.append(f"the element at offset {_show(first.offset)} is in both if " + " and ".join(found))
+    reason = "the layouts are not proven apart"
+    if doubts:
+        reason += "; " + min(doubts, key=len)
+    elif one is not None and two is not None:
+        reason += (
+            f": one reaches offsets {_show(one[0])} to {_show(one[1])}, the other {_show(two[0])} to {_show(two[1])},"
+            " and no element is proven to be in both"
+        )
+    return Unknown(reason, Known(True))
+
+
+def _span(layout: Layout) -> tuple[Stride, Stride] | None:
+    """The least and greatest offset a layout with an element reaches; None where a stride's sign is not known."""
+    low = high = layout.offset
+    for d, s in zip(layout.shape, layout.strides, strict=True):
+        if s == 0 or at_most(d, 1):
+            continue
+        reach = mul(add(d, -1), s)
+        if _at_least(s, 0):
+            high = add(high, reach)
+        elif _at_least(neg(s), 0):
+            low = add(low, reach)
+        else:
+            return None
+    return low, high
+
+
+def _apart(one: tuple[Stride, Stride] | None, two: tuple[Stride, Stride] | None) -> bool:
+    """Whether every offset of the second range lies after every offset of the first."""
+    return one is not None and two is not None and _positive(sub(two[0], one[1]))
+
+
+def _positive(value: Stride) -> bool:
+    return _at_least(value, 1)
+
+
+def _at_least(value: Stride, bound: int) -> bool:
+    """Whether a formula, which may be negative, is at least an integer for every assignment.
+
+    `bounds` adds up the least value of each term, so it finds none for
+    `m*n - 2*m + 1`, where the first and the last row of an `(n, m)` array
+    are apart: `-2*m` alone has no least value. With each name written as
+    its least size under the facts plus a new name, the terms often all
+    have positive coefficients: for `n >= 2` it is `m*q + 1`, with `q`
+    standing for `n - 2`, and that is at least 1.
+    """
+    least = bounds(value)[0]
+    if least is not None and least >= bound:
+        return True
+    known = ACTIVE.get()
+    if known is None or not isinstance(value, PolyForm):
+        return False
+    if any(isinstance(a, forms.Floor) for m, _ in value.terms for a in m):
+        return False
+    moved = forms.substitute(
+        value, {x: forms.add(forms.atom(x), forms.const(known.low(x))) for x in forms.names(value) if known.low(x)}
+    )
+    least = forms.lower_bound(moved)
+    return least is not None and least >= bound
+
+
+def _separated(a: Layout, b: Layout) -> bool:
+    """Whether the offsets differ by no multiple of a divisor common to every stride.
+
+    Every offset a layout reaches is its first offset plus a multiple of
+    that divisor, so two layouts whose first offsets differ by something
+    else never meet. Axes of length 1 are left out: they move nothing.
+    """
+    steps: list[int | PolyForm] = []
+    for layout in (a, b):
+        for d, s in zip(layout.shape, layout.strides, strict=True):
+            if isinstance(s, AnyDim):
+                return False
+            if s != 0 and not at_most(d, 1):
+                steps.append(s)
+    distance = sub(a.offset, b.offset)
+    if isinstance(distance, AnyDim):
+        return False
+    if not steps:
+        return unequal(a.offset, b.offset)
+    # An integer: what divides every coefficient of every stride. The
+    # distance is its constant term modulo what also divides its other terms.
+    common = 0
+    for s in steps:
+        for _, c in _as_poly(s).terms:
+            common = gcd(common, c)
+    for mono, c in _as_poly(distance).terms:
+        if mono:
+            common = gcd(common, c)
+    if common > 1 and forms.constant(_as_poly(distance)) % common:
+        return True
+    # A formula: a stride that divides every other. The distance is a
+    # multiple of it plus a remainder, which must lie strictly between 0
+    # and the divisor.
+    for s in steps:
+        if isinstance(s, int):
+            continue
+        divisor = s if _positive(s) else forms.neg(s)
+        if not _positive(divisor) or any(exact_div(t, divisor) is None for t in steps):
+            continue
+        rest = sub(distance, mul(_quotient(distance, divisor), divisor))
+        for r in (rest, add(rest, divisor), sub(rest, divisor)):
+            if _positive(r) and _positive(sub(divisor, r)):
+                return True
+    return False
+
+
+def _shared(first: Layout, other: Layout) -> list[str] | None:
+    """What it takes for the first element of `first` to be an element of `other`.
+
+    Returns:
+        The conditions not proven, in words; an empty list when each is.
+        None when no index of `other` was found for it, or one of the
+        conditions never holds, or fails once the names are large: `-m`
+        is not negative only for an empty axis `m`. That changes only the
+        words of an `Unknown`.
+    """
+    index = _index_of(other, sub(first.offset, other.offset))
+    if index is None:
+        return None
+    needs: list[tuple[Stride, str]] = [(add(d, -1), f"{fmt(d)} is at least 1") for d in first.shape]
+    for d, i in zip(other.shape, index, strict=True):
+        needs.append((i, f"{_show(i)} is not negative"))
+        needs.append((sub(sub(d, i), 1), f"{fmt(d)} is at least {_show(add(i, 1))}"))
+    left: list[str] = []
+    for value, words in needs:
+        if _at_least(value, 0):
+            continue
+        most = bounds(value)[1]
+        if (most is not None and most < 0) or _falls(value):
+            return None
+        if words not in left:
+            left.append(words)
+    return left
+
+
+def _falls(value: Stride) -> bool:
+    """Whether a formula goes below 0 as its names grow: each term of its highest degree is negative."""
+    if not isinstance(value, PolyForm) or not value.terms or not value.terms[0][0]:
+        return False
+    top = len(value.terms[0][0])
+    return all(c < 0 for m, c in value.terms if len(m) == top)
+
+
+def _index_of(layout: Layout, distance: Stride) -> list[Stride] | None:
+    """An index of a layout whose element lies `distance` past its first, found greedily.
+
+    The axes are taken from the largest stride down, and each takes the
+    multiple of its stride that is left of the distance. The index is a
+    formula per axis and need not be in bounds: the caller checks that.
+    None when something is left over.
+    """
+    index: list[Stride] = [0] * len(layout.shape)
+    rest = distance
+    for k in sorted(range(len(layout.shape)), key=lambda k: _weight(layout.strides[k]), reverse=True):
+        q = _quotient(rest, layout.strides[k])
+        if q != 0:
+            index[k] = q
+            rest = sub(rest, mul(q, layout.strides[k]))
+    return index if rest == 0 else None
+
+
+def _quotient(value: Stride, step: Stride) -> Stride:
+    """The multiple of `step` that `value` holds, term by term, rounded toward 0."""
+    if isinstance(value, AnyDim) or isinstance(step, AnyDim) or step == 0:
+        return 0
+    if isinstance(value, int) and isinstance(step, int):
+        return _toward_zero(value, step)
+    terms = _as_poly(value).terms
+    if isinstance(step, int):
+        parts = [PolyForm(((m, _toward_zero(c, step)),)) for m, c in terms if _toward_zero(c, step)]
+    else:
+        whole = forms.exact_div(_as_poly(value), step)
+        if whole is not None:
+            return normalize(whole)
+        parts = [q for m, c in terms if (q := forms.exact_div(PolyForm(((m, c),)), step)) is not None]
+    out = forms.ZERO
+    for part in parts:
+        out = forms.add(out, part)
+    return normalize(out)
+
+
+def _toward_zero(value: int, step: int) -> int:
+    q = abs(value) // abs(step)
+    return q if (value >= 0) == (step > 0) else -q
+
+
+def _weight(step: Stride) -> tuple[int, int]:
+    """How large a stride is, to order the axes: formulas of higher degree first, then larger coefficients."""
+    if isinstance(step, int):
+        return 0, abs(step)
+    if isinstance(step, AnyDim):
+        return -1, 0
+    return max(len(m) for m, _ in step.terms), abs(step.terms[0][1])
+
+
+def _as_poly(value: int | PolyForm) -> PolyForm:
+    return forms.const(value) if isinstance(value, int) else value
 
 
 # Helpers.

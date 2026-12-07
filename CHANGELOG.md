@@ -34,6 +34,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `repairs` answers for `broadcast`, `matmul`, `concatenate` and `stack`.
   An edit is data (`Edit(kind, operand, axes)`), and a client writes it in
   its own words. See the new page *Repairs*.
+- `layout.overlap(a, b, facts=None)`: whether two layouts over one buffer
+  share an element, as `np.shares_memory` says. `Known(False)` when the
+  ranges of offsets are apart (`u[:3]`, `u[3:]`) or the difference of the
+  first offsets is not a multiple of a divisor common to the strides
+  (`u[::2]`, `u[1::2]`, and the columns `a[:, 0]`, `a[:, 1]`).
+  `Known(True)` when the first element of one is at an index of the other
+  in bounds for every assignment. Otherwise `Unknown`, with `True` as the
+  likely reading, the safe one for a client deciding whether to copy. The
+  guide page *Layouts* has the examples; *Layouts: design* has the proofs
+  and what they miss.
 - `Facts.rank_at_least(run, c)`: the run has at least `c` axes, which makes
   `broadcast(("*B",), (1,))` a proof. `Facts.rank_low(run)` reads it, and
   `Facts.holds(sizes, runs=...)` checks the length of each run given.

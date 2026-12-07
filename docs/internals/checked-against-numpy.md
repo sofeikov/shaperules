@@ -130,6 +130,17 @@ Two cases are left out. The likely reading of a slice assumes the axis is
 longer than the bounds of the slice, whatever they are, so `index` is not
 checked this way. Shapes with a hidden name are not checked this way either.
 
+### Layouts
+
+The layout rules have their own tests, with the same assignments. In
+`tests/test_layout.py` a chain of views is made on
+`np.arange(size).reshape(shape)`, and a `Known` layout must give the data
+pointer and the strides NumPy gives, wherever they find an element. In
+`tests/test_overlap.py` two chains are made on one such array, and a
+`Known` answer of `overlap` must be what `np.shares_memory` says for every
+assignment the facts allow. The likely reading of `overlap` is `True` by
+design, the safe side, and is not checked.
+
 ## The size algebra
 
 Every rule rests on the arithmetic and the comparisons of sizes. These have
