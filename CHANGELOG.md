@@ -6,6 +6,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ### Tests
 
+- A golden capture records the full answer of every public rule, messages, doubts, partial readings and cases included, on about 258,000 fixed calls, and `tests/test_golden.py` fails on any difference. `tools/golden.py` writes it again when a change is meant. Part of the move to other libraries ([#31](https://github.com/sofeikov/shaperules/issues/31)).
 - torch and JAX, measured against NumPy (step 1 of #31). `tools/libraries.py` says what each NumPy call is in torch, JAX in both modes and array-api-strict, and `tools/compare_libraries.py` asks each library the table generator's questions over its own element types, `bfloat16` and the `float8` types among them, and makes every call of a fixed grid of shapes on NumPy and on the library. The data is `tools/comparison.json`, the new page *Other libraries: measured* is generated from it, and a CI job measures again on pinned versions. `SHAPERULES_ORACLE` runs the shape property tests with a library beside NumPy, for exploring. No rule changes.
 
 ## 0.8.1 (2026-12-07)
@@ -16,7 +17,6 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ### Tests
 
-- A golden capture records the full answer of every public rule, messages, doubts, partial readings and cases included, on about 258,000 fixed calls, and `tests/test_golden.py` fails on any difference. `tools/golden.py` writes it again when a change is meant. Part of the move to other libraries ([#31](https://github.com/sofeikov/shaperules/issues/31)).
 - Every Markdown file, the documentation, `README.md` and `CHANGELOG.md`, is written one line per paragraph and per bullet. The pages that were wrapped at 80 columns are joined, with the built site the same text as before, and `tests/test_markdown.py` fails on a wrapped line. `tools/markdown_lines.py` joins the lines of a wrapped file.
 
 ## 0.8.0 (2026-12-07)

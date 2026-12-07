@@ -8,6 +8,8 @@ The probe is a prototype of step 1 and is not in the repository; step 1 brings i
 
 ## 1. What the measurement found
 
+Step 1 ([#49]) measured again on a fixed grid, and the page [Other libraries: measured](other-libraries.md) has its data. It confirmed most of this part. Where it did not, this part has been corrected to match, and that page says what changed.
+
 ### The premise needs a correction
 
 The issue says that broadcasting, the matrix product, reductions and basic indexing follow NumPy in both libraries. That holds for broadcasting and `matmul` only, in shape and in which calls are refused. It does not hold for reductions in either library, or for basic indexing in either.
@@ -19,16 +21,16 @@ These are the kinds of difference found. The counts the prototype logged overlap
 | Rule | torch | JAX |
 |---|---|---|
 | `broadcast`, `broadcast_arrays`, `matmul`, `inner`, `where`, `stack`, `transpose`, `reshape`, `clip` | agrees | agrees |
-| reductions | `dim=()` reduces every axis for `sum`, `mean`, `std`, `amax`, `count_nonzero` and others, but not for `any` and `all`. A 0-d tensor is taken as rank 1 when an axis is wrapped, in every function and with an int or a tuple, so it takes axis 0 or -1 everywhere. `prod`, `median` and `quantile` take no tuple of dims. `torch.max` is not `torch.amax`: it refuses a tuple. Nine NumPy reductions have no counterpart. | A 0-d array with axis 0 or -1 is refused for every reduction NumPy allows it for. `median` of an empty axis is refused. The quantile family with `keepdims=True` on 0-d gives `(1,)`, not `()`. `average` over an empty axis gives a shape, where NumPy raises. |
+| reductions | `dim=()` reduces every axis for `sum`, `mean`, `std`, `amax`, `count_nonzero` and others, but not for `any` and `all`. A 0-d tensor is taken as rank 1 when an axis is wrapped, in every function and with an int or a tuple, so it takes axis 0 or -1 everywhere. `prod`, `median` and `quantile` take no tuple of dims. `torch.max` is not `torch.amax`: it refuses a tuple. Nine NumPy reductions have no counterpart. | A 0-d array with axis 0 or -1 is refused for every reduction NumPy allows it for. `median` of an empty axis is refused. The quantile family with `keepdims=True` on 0-d gives `(1,)`, not `()`. `average` gives a shape where its result is empty, where NumPy raises `ZeroDivisionError`. Over an empty axis with a result that is not empty, NumPy answers with a warning, and JAX agrees. |
 | `index`, basic | Every negative step is refused, even where NumPy's result is empty. Several `...` are accepted. | An out-of-range integer is clamped, not refused, except on an empty axis. |
-| `index`, advanced | The ints of a key, Python ints or 0-d index tensors, are applied first, and NumPy's rule for where the advanced axes go is then applied to what is left: `(2,3,4)[0, :, [0,1]]` is `(2, 3)` in NumPy and `(3, 2)` in torch. Judging an int as basic in place misses 2 of 273 keys. A mask that does not match is always refused. | Out-of-range index arrays are clamped. `x[None, False]` gives the wrong shape (a JAX bug). |
+| `index`, advanced | The ints of a key, Python ints or 0-d index tensors, are applied first, and NumPy's rule for where the advanced axes go is then applied to what is left: `(2,3,4)[0, :, [0,1]]` is `(2, 3)` in NumPy and `(3, 2)` in torch. Judging an int as basic in place misses 2 of 273 keys. A mask that does not match is always refused. | Out-of-range index arrays are clamped, except on an empty axis, where they are refused. `x[None, False]` gives the wrong shape (a JAX bug). |
 | `squeeze` | A size other than 1 is ignored, not refused. | 0-d with an axis is refused. |
 | `concatenate`, `hstack` | A 1-D `(0,)` tensor is dropped (a legacy rule), even when every operand is 1-D, so `[(0,), (0,)]` takes any axis. No `axis=None`. | agrees |
 | `stack` | The axis is checked before the shapes, so a call wrong in both is refused for the axis, where NumPy refuses it for the shapes. | as torch |
 | `dot`, `outer` | 1-D only | agrees |
 | `tensordot`, `vecdot` | A contracted size of 1 broadcasts. `vecdot` broadcasts before it takes the axis. | agrees |
 | `expand_dims` | `unsqueeze` takes one int. | agrees |
-| `tile`, `repeat`, `pad` | `repeat` differs at negative counts and on 0-d; `pad` (`F.pad`) differs in what its argument means. | `tile` and `repeat` raise at negative counts where NumPy accepts them. `repeat` refuses a list of counts and takes an out-of-range axis on 0-d. `pad` of a 0-d array with `[(0,)]` is refused. |
+| `tile`, `repeat`, `pad` | `repeat` differs at negative counts and on 0-d; `pad` (`F.pad`) differs in what its argument means. | Negative counts are refused, as in NumPy, which accepts them only on an empty array or axis; there JAX's `tile` refuses. `tile` refuses only when it compiles, since tracing lets a negative count through. `jnp.repeat` refuses a Python list of counts, but takes an array of the same counts. `repeat` takes an out-of-range axis on 0-d. `pad` of a 0-d array with `[(0,)]` is refused. |
 | `cumsum`, `diff`, `searchsorted`, `swapaxes`, `moveaxis`, `broadcast_to` | Each differs at 0-d, at an empty axis, or in what its arguments mean. | `cumsum` on 0-d is refused. |
 
 Whether runs of axes add anything was not measured. The prototype mixed the results of `test_runs.py` with those of `test_shape_rules.py`, which share ten test names.
@@ -39,7 +41,7 @@ A `Refused` names the exception NumPy raises. Neither library raises the same on
 
 - torch raises `RuntimeError` for most of what NumPy calls `ValueError`.
 - JAX keeps `ValueError` for most. For errors found while tracing (`matmul`, `transpose`, `reshape`) it raises `TypeError`.
-- An axis out of range raises a different class from one function to the next. torch raises `IndexError` in `sum`, `RuntimeError` in `concatenate` and `TypeError` in `expand_dims`; `moveaxis` raises all three. JAX raises `IndexError` in `swapaxes` and `ValueError` in `sum`. Their only common base is `Exception`.
+- An axis out of range raises a different class from one function to the next. torch raises `IndexError` in `sum` and `concatenate`, `RuntimeError` in `sum` on a 0-d tensor, and `TypeError` in `expand_dims`; `moveaxis` raises `IndexError` and `RuntimeError`. JAX raises `IndexError` in `swapaxes` and `ValueError` in `sum`. Their only common base is `Exception`.
 
 ### Element types
 
@@ -381,3 +383,4 @@ The sub-issues, filed under #31 in order. Each says what done means.
 
 [Checked against NumPy]: checked-against-numpy.md
 [issue #31]: https://github.com/sofeikov/shaperules/issues/31
+[#49]: https://github.com/sofeikov/shaperules/issues/49

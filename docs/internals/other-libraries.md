@@ -102,13 +102,13 @@ Hypothesis's draws change with any edit to a test, so this run is for exploring 
 
 ## Against the design's measurement
 
-Part 1 of the design came from a prototype that drew shapes with Hypothesis. The grid confirms most of it. These are the places where it does not, or where it adds to it:
+Part 1 of the design came from a prototype that drew shapes with Hypothesis. The grid confirms most of it. These are the places where it does not, or where it adds to it. Part 1 has since been corrected to match; the quotes below are what it said before.
 
-- **`average` over an empty axis.** Part 1 says JAX gives a shape where NumPy raises. NumPy raises only where the result is empty, `ZeroDivisionError` for `average(a(3, 0), axis=0)`, and JAX answers there, 442 calls of the grid. Over an empty axis with a result that is not empty NumPy answers too, `(3,)` for `average(a(0, 3), axis=0)`, with a `RuntimeWarning`, and JAX agrees.
-- **Negative counts in JAX.** Part 1 says `tile` and `repeat` raise at negative counts where NumPy accepts them. NumPy accepts them only on an empty array or axis, `tile(a(0,), -1)` is `(0,)`, and refuses `tile(a(2,), -1)` as JAX does. JAX's `tile` refuses only when it compiles, since tracing lets a negative count through. `repeat` on a 0-d array takes an out-of-range axis, as Part 1 says.
+- **`average` over an empty axis.** Part 1 said JAX gives a shape where NumPy raises. NumPy raises only where the result is empty, `ZeroDivisionError` for `average(a(3, 0), axis=0)`, and JAX answers there, 442 calls of the grid. Over an empty axis with a result that is not empty NumPy answers too, `(3,)` for `average(a(0, 3), axis=0)`, with a `RuntimeWarning`, and JAX agrees.
+- **Negative counts in JAX.** Part 1 said `tile` and `repeat` raise at negative counts where NumPy accepts them. NumPy accepts them only on an empty array or axis, `tile(a(0,), -1)` is `(0,)`, and refuses `tile(a(2,), -1)` as JAX does. JAX's `tile` refuses only when it compiles, since tracing lets a negative count through. `repeat` on a 0-d array takes an out-of-range axis, as Part 1 says.
 - **`repeat` with a list of counts in JAX.** `jnp.repeat` refuses a Python list as such, not the counts in it: an array of the same counts is taken. The adapter passes an array, as it does for torch and array-api-strict, so the comparison is of the counts.
 - **JAX's keys.** An out-of-range index array on an empty axis is refused, as an out-of-range integer is, not clamped. Beside `x[None, False]`, which Part 1 has, JAX refuses `None` with `True` on a 0-d array, `a()[None, True]`, where NumPy gives `(1, 1)`.
-- **torch's exceptions for an axis out of range.** Part 1 says `RuntimeError` in `concatenate`. On the grid it is `IndexError` there, as in `sum`; `sum` raises `RuntimeError` only for a 0-d tensor, and `moveaxis` raises `IndexError` and `RuntimeError`.
+- **torch's exceptions for an axis out of range.** Part 1 said `RuntimeError` in `concatenate`. On the grid it is `IndexError` there, as in `sum`; `sum` raises `RuntimeError` only for a 0-d tensor, and `moveaxis` raises `IndexError` and `RuntimeError`.
 - **`x[None, False]` in torch**, not measured in Part 1, is `(1, 0, 2)`, as NumPy.
 - **A mask that does not match.** torch refuses every one, as Part 1 says. NumPy and JAX take an empty mask on any axis, so `a(2, 3)[mask(0,)]` is the call where torch differs.
 - **The order `stack` checks in.** JAX checks the axis first, as Part 1 says, but raises NumPy's class, `ValueError`, so only the message shows it; the grid, which keeps classes, cannot.
