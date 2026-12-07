@@ -10,6 +10,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ### Tests
 
+- A golden capture records the full answer of every public rule, messages, doubts, partial readings and cases included, on about 258,000 fixed calls, and `tests/test_golden.py` fails on any difference. `tools/golden.py` writes it again when a change is meant. Part of the move to other libraries ([#31](https://github.com/sofeikov/shaperules/issues/31)).
 - Every Markdown file, the documentation, `README.md` and `CHANGELOG.md`, is written one line per paragraph and per bullet. The pages that were wrapped at 80 columns are joined, with the built site the same text as before, and `tests/test_markdown.py` fails on a wrapped line. `tools/markdown_lines.py` joins the lines of a wrapped file.
 
 ## 0.8.0 (2026-12-07)
