@@ -717,15 +717,28 @@ def _counts_at(counts: object, sizes: tuple[int, ...]) -> object:
     return replaced(counts)
 
 
+_MOST_TILED = 10**8
+"""The most elements `test_tile_by_sizes` lets NumPy make: about 36 million at the small sizes, and far more possible at
+the large ones of the likely reading, where the repetitions multiply an array of up to 200,000 elements."""
+
+
+class _TooLarge(Exception):
+    """The call would make more than `_MOST_TILED` elements, and is not made."""
+
+
+def _tiled(shape: tuple[int, ...], repetitions: object) -> object:
+    counts = [repetitions] if isinstance(repetitions, int) else list(repetitions)  # type: ignore[call-overload]
+    if int(np.prod(shape, dtype=object)) * int(np.prod([max(c, 0) for c in counts], dtype=object)) > _MOST_TILED:
+        # A result of billions of elements would take the machine's memory: CI's runner was lost to one.
+        raise _TooLarge
+    return xp.tile(empty(shape), repetitions)  # type: ignore[arg-type]
+
+
 @RUNS
 @given(shapes(max_rank=3), st.one_of(formulas(), st.lists(size_counts, max_size=4).map(tuple)))
 def test_tile_by_sizes(shape: tuple[str, ...], repetitions: object) -> None:
     answer = sr.tile(seen(shape), _counts_seen(repetitions))  # type: ignore[arg-type]
-    check(
-        answer,
-        [shape, _formulas_in(repetitions)],
-        lambda real: xp.tile(empty(real[0]), _counts_at(repetitions, real[1])),  # type: ignore[arg-type]
-    )
+    check(answer, [shape, _formulas_in(repetitions)], lambda real: _tiled(real[0], _counts_at(repetitions, real[1])))
 
 
 @RUNS
