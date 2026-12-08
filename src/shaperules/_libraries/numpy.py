@@ -5,13 +5,15 @@ rules their axes, `concatenate` its joins, the products theirs, the
 single functions theirs and `result_type` its promotion (#51). Each value is what
 the code did before it was moved, and `tests/test_library.py` checks each
 against the rules' own answers, while the golden capture holds those
-answers to what they were.
+answers to what they were. Its element types are generated from NumPy,
+in `numpy_types` and `_tables` (#52).
 """
 from __future__ import annotations
 
 from types import MappingProxyType
 
 from ..outcome import Refusal
+from . import generated
 from .records import (
     Axes,
     AxesTaken,
@@ -150,6 +152,7 @@ NUMPY = Library(
     name="numpy",
     versions=Versions(oldest=(2, 1), newest=(2, 5)),
     promotion=Promotion.KIND_ORDERED,
+    types=generated.load("numpy"),
     indexing=INDEXING,
     reductions=REDUCTIONS,
     axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST),

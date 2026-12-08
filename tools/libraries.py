@@ -162,6 +162,34 @@ class Library:
         """The element type of a result, or None for what is not an array."""
         return self.type_name(result.dtype) if self.is_array(result) else None
 
+    # The questions of the element-type tables, `tools/generate_tables.py`.
+
+    def kind(self, name: str) -> tuple[str, int]:
+        """A type's kind (`b`, `i`, `u`, `f`, `c`) and size in bytes."""
+        raise NotImplementedError
+
+    def promote(self, a: str, b: str) -> str:
+        """The type the library promotes two arrays of these types to."""
+        return self.result_type(a, b)
+
+    def result_type(self, *operands: Any) -> str:
+        """The library's own promotion of several operands: a type's name stands for an array of it.
+
+        Raises `NoCounterpart` where the library has no call that promotes these together.
+        """
+        raise NotImplementedError
+
+    def can_cast(self, a: str, b: str) -> bool:
+        """Whether the library says it casts the first type to the second safely."""
+        raise NotImplementedError
+
+    def scalar_type(self, value: Any) -> str:
+        """The type of the array the library makes of a Python number alone."""
+        raise NotImplementedError
+
+    def _operand(self, operand: Any) -> Any:
+        return self.ones((1,), operand) if isinstance(operand, str) else operand
+
     def shape_of(self, result: Any) -> tuple[int, ...]:
         """The shape of a result: an array's, or a tuple of sizes."""
         if hasattr(result, "shape"):
@@ -233,6 +261,18 @@ class _NumPy(Library):
 
     def type_name(self, dtype: Any) -> str:
         return np.dtype(dtype).name
+
+    def kind(self, name: str) -> tuple[str, int]:
+        return np.dtype(name).kind, np.dtype(name).itemsize
+
+    def result_type(self, *operands: Any) -> str:
+        return np.result_type(*(self._operand(operand) for operand in operands)).name
+
+    def can_cast(self, a: str, b: str) -> bool:
+        return bool(np.can_cast(np.dtype(a), np.dtype(b)))
+
+    def scalar_type(self, value: Any) -> str:
+        return np.asarray(value).dtype.name
 
 
 def numpy() -> Library:
@@ -452,6 +492,33 @@ class _Torch(Library):
     def type_name(self, dtype: Any) -> str:
         return str(dtype).removeprefix("torch.")
 
+    def kind(self, name: str) -> tuple[str, int]:
+        dtype = self.dtype(name)
+        if dtype == self._torch.bool:
+            kind = "b"
+        elif dtype.is_complex:
+            kind = "c"
+        elif dtype.is_floating_point or name.startswith("float8"):
+            kind = "f"
+        else:
+            kind = "i" if dtype.is_signed else "u"
+        return kind, dtype.itemsize
+
+    def result_type(self, *operands: Any) -> str:
+        """`torch.result_type` of two operands; of more, `torch.cat` of arrays, its only promotion of several."""
+        torch = self._torch
+        if len(operands) == 2:
+            return self.type_name(torch.result_type(*(self._operand(operand) for operand in operands)))
+        if not all(isinstance(operand, str) for operand in operands):
+            raise NoCounterpart("torch promotes Python numbers with one other operand only")
+        return self.type_name(torch.cat([self._operand(operand) for operand in operands]).dtype)
+
+    def can_cast(self, a: str, b: str) -> bool:
+        return bool(self._torch.can_cast(self.dtype(a), self.dtype(b)))
+
+    def scalar_type(self, value: Any) -> str:
+        return self.type_name(self._torch.tensor(value).dtype)
+
     def shape_of(self, result: Any) -> tuple[int, ...]:
         if isinstance(result, self._torch.Size):
             return tuple(int(size) for size in result)
@@ -584,6 +651,28 @@ class _Jax(Library):
 
     def type_name(self, dtype: Any) -> str:
         return np.dtype(dtype).name
+
+    def kind(self, name: str) -> tuple[str, int]:
+        jnp = self._jnp
+        dtype = jnp.dtype(getattr(jnp, name))
+        for kind, category in (
+            ("b", jnp.bool_), ("c", jnp.complexfloating), ("f", jnp.floating),
+            ("i", jnp.signedinteger), ("u", jnp.unsignedinteger),
+        ):
+            if jnp.issubdtype(dtype, category):
+                return kind, dtype.itemsize
+        raise ValueError(f"no kind for {name}")
+
+    def result_type(self, *operands: Any) -> str:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return self.type_name(self._jnp.result_type(*(self._operand(operand) for operand in operands)))
+
+    def can_cast(self, a: str, b: str) -> bool:
+        return bool(self._jnp.can_cast(self.dtype(a), self.dtype(b)))
+
+    def scalar_type(self, value: Any) -> str:
+        return self.type_name(self._jnp.asarray(value).dtype)
 
     def answer(self, function: Callable[..., Any], operands: Any) -> tuple[int, ...] | BaseException:
         """As `Library.answer`, traced with `jax.eval_shape` unless `eager`.
