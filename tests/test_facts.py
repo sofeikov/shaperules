@@ -25,11 +25,15 @@ from .test_shape_rules import RUNS, axis_arguments, keys, kths, partition_axes, 
 
 @st.composite
 def facts(draw: st.DrawFn) -> sr.Facts:
-    """Facts about the names the shapes use: bounds, and `name <= other`."""
+    """Facts about the names the shapes use: bounds, `name <= other`, and `name == value`."""
     out = sr.Facts()
     for name in NAMES:
-        kind = draw(st.sampled_from(["none", "none", "low", "low", "high", "both", "within"]))
+        kind = draw(st.sampled_from(["none", "none", "low", "low", "high", "both", "within", "fixed", "same"]))
         try:
+            if kind == "fixed":
+                out = out.equal(name, draw(st.integers(0, 2)))
+            if kind == "same":
+                out = out.equal(name, draw(st.sampled_from([n for n in NAMES if n != name])))
             if kind in ("low", "both"):
                 out = out.at_least(name, draw(st.sampled_from([1, 1, 2, 3])))
             if kind in ("high", "both"):
@@ -234,3 +238,65 @@ def test_no_facts_are_left_behind() -> None:
 def test_partition_given_facts(name: str, shape: tuple[str, ...], kth: object, axis: int | None, f: sr.Facts) -> None:
     answer = getattr(sr, name)(seen(shape), kth, axis, facts=f)
     check(answer, [shape], lambda real: getattr(xp, name)(empty(real[0]), kth, axis=axis), facts=f)
+
+
+def test_a_name_fixed_to_one_value_is_that_value() -> None:
+    n, m = sr.sym("N"), sr.sym("M")
+    one = sr.Facts().at_least(n, 1).at_most(n, 1)
+    nm = sr.parse("N*M")
+    assert not sr.dims.equal(nm, m)
+    assert sr.dims.equal(nm, m, facts=one)
+    assert not sr.dims.unequal(nm, m, facts=one)
+    assert sr.dims.bounds(sub(nm, m), one) == (0, 0)
+    assert isinstance(sr.broadcast((nm,), (m,)), Unknown)
+    assert sr.broadcast((nm,), (m,), facts=one) == Known((m,))
+    assert sr.broadcast((m,), (nm,), facts=one) == Known((m,))
+    # A size the facts were not needed for stays as it is written.
+    assert sr.broadcast((nm, 3), (nm, 1), facts=one) == Known((nm, 3))
+    assert sr.reshape((nm,), (m,), facts=one) == Known((m,))
+    assert sr.concatenate([(nm, 2), (m, 3)], 1, facts=one) == Known((m, 5))
+    assert sr.matmul((3, nm), (m, 4), facts=one) == Known((3, 4))
+    assert sr.index((n,), 0, facts=one) == Known(())
+    assert sr.Facts().equal(n, 1) == one
+    zero = sr.Facts().at_most(n, 0)
+    assert sr.broadcast((sr.parse("N+M"),), (m,), facts=zero) == Known((m,))
+
+
+def test_a_name_fixed_to_another_name_is_that_name() -> None:
+    n, m, k = sr.sym("n"), sr.sym("m"), sr.sym("k")
+    same = sr.Facts().equal(n, m)
+    assert same == sr.Facts().at_most(n, m).at_most(m, n)
+    assert sr.Facts().equal(n, n) == sr.Facts()
+    nk, mk = sr.parse("n*k"), sr.parse("m*k")
+    assert sr.dims.equal(nk, mk, facts=same)
+    assert sr.broadcast((nk,), (mk,), facts=same) == Known((mk,))
+    assert sr.matmul((3, n), (m, 4), facts=same) == Known((3, 4))
+    assert sr.reshape((n, k), (mk,), facts=same) == Known((mk,))
+    assert not sr.dims.can_be(sr.parse("n+m"), 3, facts=same)
+    assert sr.dims.unequal(n, sr.parse("m+1"), facts=same)
+    # The condition `n == m` of a case is the same fact.
+    assert sr.cases.compare(n, "==", m).as_facts() == same
+    # Other facts about the names carry over: with k <= n and n == m, k <= m.
+    assert sr.dims.bounds(sr.parse("m - k"), same.at_most(k, n)) == (0, None)
+    # Names fixed to one another are written as the first of them.
+    chain = sr.Facts().equal("c", "b").equal("b", "a")
+    assert chain.simplify("a + b + c") == sr.parse("3*a")
+
+
+def test_simplify() -> None:
+    one = sr.Facts().equal("n", 1)
+    assert one.simplify("n*m + n") == sr.parse("m + 1")
+    assert one.simplify("n") == 1
+    assert one.simplify(4) == 4
+    assert one.simplify(sr.ANY) is sr.ANY
+    assert sr.Facts().simplify("n*m") == sr.parse("n*m")
+    assert sr.Facts().equal("n", 2).simplify("(m + n)//2") == sr.parse("(m + 2)//2")
+
+
+def test_a_name_fixed_twice() -> None:
+    with pytest.raises(ValueError, match="contradict"):
+        sr.Facts().equal("n", 1).equal("n", 2)
+    with pytest.raises(ValueError, match="contradict"):
+        sr.Facts().equal("n", "m").at_least("n", 3).at_most("m", 2)
+    with pytest.raises(ValueError, match="one name"):
+        sr.Facts().equal("n", "m + 1")

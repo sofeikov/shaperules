@@ -680,6 +680,11 @@ def can_be(value: Dim, target: int, facts: Facts | None = None) -> bool:
         low, high = known.bounds(value)
         if (low is not None and target < low) or (high is not None and target > high):
             return False
+        fixed = known.simplify(value)
+        if isinstance(fixed, int):
+            return fixed == target
+        if isinstance(fixed, PolyForm):
+            value = fixed
     return forms.can_equal(value, target)
 
 
