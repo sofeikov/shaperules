@@ -911,11 +911,13 @@ def measured_functions() -> Functions:
     unchanged = sr.diff((), n=0)
     diff_needs_an_axis = isinstance(unchanged, sr.Refused)
     if diff_needs_an_axis:
-        assert kind(unchanged) == kind(sr.diff((), n=0, axis=5)) == "diff-scalar"
+        assert kind(unchanged) == kind(sr.diff((), n=0, axis=5)) == kind(sr.diff((), n=-1)) == "diff-scalar"
     else:
         assert unchanged == sr.diff((), n=0, axis=5) == sr.Known(())
+        assert kind(sr.diff((), n=-1)) == "diff-order"
     # An array with axes comes back as it is at n 0 whatever the library, and none is refused at n 1.
     assert sr.diff((2,), n=0, axis=3) == sr.Known((2,)) and kind(sr.diff((), n=1)) == "diff-scalar"
+    assert kind(sr.diff((2,), n=-1)) == "diff-order"
 
     batched = sr.searchsorted((2, 3), (2, 5))
     searchsorted_batched = isinstance(batched, sr.Known)
@@ -924,7 +926,8 @@ def measured_functions() -> Functions:
         for a, v in (((2, 3), (1, 5)), ((2, 2, 3), (2, 3, 4))):
             assert kind(sr.searchsorted(a, v)) == "searchsorted-batch", (a, v)
         for a, v in (((2, 3), (5,)), ((2, 3), ()), ((2, 2, 3), (2, 4))):
-            assert kind(sr.searchsorted(a, v)) == "searchsorted-rank", (a, v)
+            refusal = sr.searchsorted(a, v)
+            assert kind(refusal) == "searchsorted-rank" and "or as many as the values" in refusal.refusal.message
     else:
         assert kind(batched) == kind(sr.searchsorted((2, 3), (5,))) == "searchsorted-rank"
     assert kind(sr.searchsorted((), (2,))) == "searchsorted-rank"

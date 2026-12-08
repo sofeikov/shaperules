@@ -191,9 +191,10 @@ def diff(
         '(m, n)'
     """
     operand = ranked(shape)
+    if not operand and LIBRARY.get().functions.diff_needs_an_axis:
+        # Such a library checks the array before the order, so a negative `n` is refused for it too.
+        return refused("diff-scalar", "diff: the array has no axes")
     if n == 0:
-        if not operand and LIBRARY.get().functions.diff_needs_an_axis:
-            return refused("diff-scalar", "diff: the array has no axes")
         return Known(operand)
     if n < 0:
         return refused("diff-order", f"diff: the order must be non-negative, not {n}")
@@ -360,12 +361,15 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None 
     sorted_ = ranked(a)
     if len(sorted_) == 1:
         return Known(ranked(v))
-    rank = refused("searchsorted-rank", f"searchsorted: the sorted array {fmt_shape(sorted_)} must have one axis")
     if not sorted_ or not LIBRARY.get().functions.searchsorted_batched:
-        return rank
+        return refused("searchsorted-rank", f"searchsorted: the sorted array {fmt_shape(sorted_)} must have one axis")
     values = ranked(v)
     if len(values) != len(sorted_):
-        return rank
+        return refused(
+            "searchsorted-rank",
+            f"searchsorted: the sorted array {fmt_shape(sorted_)} must have one axis, or as many as the values "
+            f"{fmt_shape(values)}",
+        )
     refusal = Refusal(
         "searchsorted-batch",
         f"searchsorted: the axes before the last of {fmt_shape(sorted_)} and {fmt_shape(values)} differ",

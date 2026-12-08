@@ -64,7 +64,7 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 | `pad-mode` | `ValueError` | `pad`, under a library whose `pad` pads every axis only in mode `"constant"`; NumPy never does | A mode other than `"constant"`. |
 | `pad-empty-axis` | `ValueError` | `pad` | An axis with no element is padded, in a mode other than `"constant"` and `"empty"`. |
 | `diff-order` | `ValueError` | `diff` | `n` is negative. |
-| `diff-scalar` | `ValueError` | `diff` | The array has no axes, and `n` is not 0, or, under a library whose `diff` needs an axis, whatever `n` is. |
+| `diff-scalar` | `ValueError` | `diff` | The array has no axes, and `n` is positive; under a library whose `diff` needs an axis, whatever `n` is, a negative `n` included. |
 | `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis. |
 | `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis; under a library that takes a batch of sorted arrays, it has none, or the values have another number of axes. |
 | `searchsorted-batch` | `ValueError` | `searchsorted`, under a library that takes a batch of sorted arrays; NumPy never does | An axis before the last of the sorted array is never the size of the values' axis there. |

@@ -287,7 +287,11 @@ class Functions:
     tile_negative_refused: bool
     """Whether `tile` refuses a negative repetition even of an array that holds no element."""
     diff_needs_an_axis: bool
-    """Whether `diff` refuses an array with no axes even when `n` is 0, rather than returning it."""
+    """Whether `diff` refuses an array with no axes whatever `n` is, rather than returning it at 0.
+
+    Such a library checks the array first, so a negative `n` is refused
+    for the array too.
+    """
     searchsorted_batched: bool
     """Whether `searchsorted` takes a sorted array of several axes, as torch's does.
 
