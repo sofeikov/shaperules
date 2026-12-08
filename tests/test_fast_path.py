@@ -1,13 +1,16 @@
 """The fast path for integer shapes gives the general path's answer, on the same inputs."""
 from __future__ import annotations
 
+import dataclasses
 import itertools
 
 from hypothesis import given
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import dtypes, elementwise, indexing
+from shaperules import _context, dtypes, elementwise, indexing
+from shaperules._libraries import NUMPY
+from shaperules._libraries.records import Decision, Indexing, IntRole, MaskAxis
 
 from .oracle import concrete_shapes
 from .test_shape_rules import RUNS, keys
@@ -45,6 +48,47 @@ def test_matmul(a: tuple[object, ...], b: tuple[object, ...]) -> None:
 @given(st.one_of(concrete_shapes(), mixed_shapes), keys)
 def test_index(shape: tuple[object, ...], key: object) -> None:
     same(outcome(sr.index, shape, key), outcome(indexing.general_index, shape, key))
+
+
+# A profile unlike NumPy's in every indexing decision, torch's among them: the fast
+# path must answer under it as the general path does.
+OTHER = dataclasses.replace(
+    NUMPY,
+    name="other",
+    indexing=Indexing(
+        int_needs=lambda position: 1,
+        negative_step=sr.Refusal("index-negative-step", "step must be greater than zero", "ValueError"),
+        int_beside_arrays=IntRole.APPLIED_FIRST,
+        mask_axis=MaskAxis.MUST_MATCH,
+        several_ellipses=None,
+        empty_axis_positions=Decision.REFUSE,
+    ),
+)
+
+
+@RUNS
+@given(st.one_of(concrete_shapes(), mixed_shapes), keys)
+def test_index_under_another_library(shape: tuple[object, ...], key: object) -> None:
+    token = _context.LIBRARY.set(OTHER)
+    try:
+        same(outcome(sr.index, shape, key), outcome(indexing.general_index, shape, key))
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def test_a_negative_step_is_left_to_a_library_that_refuses_it() -> None:
+    from shaperules import _fast
+
+    assert _fast.index((5,), slice(None, None, -1)) == sr.Known((5,))
+    assert _fast.index((5, 3), (..., slice(None, None, -1))) == sr.Known((5, 3))
+    token = _context.LIBRARY.set(OTHER)
+    try:
+        assert _fast.index((5,), slice(None, None, -1)) is None
+        assert _fast.index((5, 3), (..., slice(None, None, -1))) is None
+        assert _fast.index((5,), slice(None, None, 2)) == sr.Known((3,))
+        assert isinstance(sr.index((5,), slice(None, None, -1)), sr.Refused)
+    finally:
+        _context.LIBRARY.reset(token)
 
 
 def test_index_hands_on_what_it_does_not_answer() -> None:

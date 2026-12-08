@@ -10,11 +10,11 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 
-from .oracle import assignments, at, call, check, concrete_shapes, empty, refused_as, seen, shapes, xp
+from .oracle import assignments, at, call, check, concrete_shapes, empty, integers, refused_as, seen, shapes, xp
 
 # SHAPERULES_EXAMPLES=20000 makes a long run; the default keeps the suite to seconds.
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "400")), deadline=None)
-axes = st.integers(-5, 5)
+axes = integers(-5, 5)
 
 
 @RUNS
@@ -363,14 +363,14 @@ def test_reshape(shape: tuple[str, ...], target: tuple[str | int, ...]) -> None:
 
 
 @RUNS
-@given(st.lists(shapes(max_rank=3), min_size=0, max_size=3), st.one_of(st.none(), st.integers(-4, 4)))
+@given(st.lists(shapes(max_rank=3), min_size=0, max_size=3), st.one_of(st.none(), integers(-4, 4)))
 def test_concatenate(operands: list[tuple[str, ...]], axis: int | None) -> None:
     answer = sr.concatenate([seen(s) for s in operands], axis)
     check(answer, operands, lambda real: xp.concatenate([empty(s) for s in real], axis=axis))
 
 
 @RUNS
-@given(st.lists(shapes(max_rank=3), min_size=0, max_size=3), st.integers(-4, 4))
+@given(st.lists(shapes(max_rank=3), min_size=0, max_size=3), integers(-4, 4))
 def test_stack(operands: list[tuple[str, ...]], axis: int) -> None:
     answer = sr.stack([seen(s) for s in operands], axis)
     check(answer, operands, lambda real: xp.stack([empty(s) for s in real], axis=axis))
@@ -425,7 +425,7 @@ def test_outer(a: tuple[str, ...], b: tuple[str, ...]) -> None:
 
 
 tensordot_axes = st.one_of(
-    st.integers(-1, 4),
+    integers(-1, 4),
     st.tuples(st.lists(st.integers(-4, 3), max_size=3), st.lists(st.integers(-4, 3), max_size=3)),
     st.tuples(st.integers(-3, 2), st.integers(-3, 2)),
 )
@@ -459,14 +459,14 @@ def test_tensordot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axes: 
 
 
 @RUNS
-@given(shapes(max_rank=3), shapes(max_rank=3), st.integers(-4, 3))
+@given(shapes(max_rank=3), shapes(max_rank=3), integers(-4, 3))
 def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int) -> None:
     answer = sr.vecdot(seen(a), seen(b), axis)
     check(answer, [a, b], lambda real: xp.vecdot(empty(real[0]), empty(real[1]), axis=axis))
 
 
 @RUNS
-@given(concrete_shapes(max_rank=3), concrete_shapes(max_rank=3), st.integers(-4, 3))
+@given(concrete_shapes(max_rank=3), concrete_shapes(max_rank=3), integers(-4, 3))
 def test_vecdot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axis: int) -> None:
     check(sr.vecdot(a, b, axis), [a, b], lambda real: xp.vecdot(empty(real[0]), empty(real[1]), axis=axis))
 
@@ -582,7 +582,7 @@ optional_shapes = st.one_of(st.none(), shapes(max_rank=3))
 
 
 @RUNS
-@given(shapes(max_rank=3), st.integers(-1, 3), st.integers(-3, 2), optional_shapes, optional_shapes)
+@given(shapes(max_rank=3), st.integers(-1, 3), integers(-3, 2), optional_shapes, optional_shapes)
 def test_diff(
     shape: tuple[str, ...], n: int, axis: int, prepend: tuple[str, ...] | None, append: tuple[str, ...] | None
 ) -> None:
@@ -626,14 +626,14 @@ counts = st.one_of(st.integers(-1, 3), st.lists(st.integers(-1, 3), max_size=4))
 
 
 @RUNS
-@given(shapes(max_rank=3), counts, st.one_of(st.none(), st.integers(-3, 2)))
+@given(shapes(max_rank=3), counts, st.one_of(st.none(), integers(-3, 2)))
 def test_repeat(shape: tuple[str, ...], repeats: object, axis: int | None) -> None:
     answer = sr.repeat(seen(shape), repeats, axis)  # type: ignore[arg-type]
     check(answer, [shape], lambda real: xp.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
 
 
 @RUNS
-@given(concrete_shapes(max_rank=3), counts, st.one_of(st.none(), st.integers(-3, 2)))
+@given(concrete_shapes(max_rank=3), counts, st.one_of(st.none(), integers(-3, 2)))
 def test_repeat_of_known_sizes(shape: tuple[int, ...], repeats: object, axis: int | None) -> None:
     answer = sr.repeat(shape, repeats, axis)  # type: ignore[arg-type]
     check(answer, [shape], lambda real: xp.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
@@ -646,9 +646,9 @@ def test_searchsorted(a: tuple[str, ...], v: tuple[str, ...]) -> None:
     check(answer, [a, v], lambda real: xp.searchsorted(empty(real[0]), empty(real[1])))
 
 
-kth_lists = st.lists(st.integers(-5, 5), max_size=3)
-kths = st.one_of(st.integers(-5, 5), kth_lists, kth_lists.map(tuple))
-partition_axes = st.one_of(st.none(), st.integers(-3, 2))
+kth_lists = st.lists(integers(-5, 5), max_size=3)
+kths = st.one_of(integers(-5, 5), kth_lists, kth_lists.map(tuple))
+partition_axes = st.one_of(st.none(), integers(-3, 2))
 
 
 @RUNS
@@ -708,3 +708,30 @@ def test_partition_of_named_sizes() -> None:
     assert sr.argpartition((), 0) == sr.Known((1,))
     with pytest.raises(TypeError):
         sr.partition((4, 5), 2, axis=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("kind", [np.int64, np.intp, np.int32, np.uint8, np.array])
+def test_an_axis_of_any_integer_kind(kind: object) -> None:
+    # NumPy reads an axis with `operator.index`; the calls of issue #65.
+    one, zero, two = kind(1), kind(0), kind(2)  # type: ignore[operator]
+    calls = [
+        (sr.arg_reduce((3, 4), one), np.argmax(np.zeros((3, 4)), axis=one)),
+        (sr.reduce((3, 4), one), np.sum(np.zeros((3, 4)), axis=one)),
+        (sr.reduce_shape("sum", (3, 4), one), np.sum(np.zeros((3, 4)), axis=one)),
+        (sr.reduce_shape("argmax", (3, 4), one), np.argmax(np.zeros((3, 4)), axis=one)),
+        (sr.reduce_shape("nanargmax", (3, 4), one), np.nanargmax(np.zeros((3, 4)), axis=one)),
+        (sr.reduce_shape("median", (3, 4), one), np.median(np.zeros((3, 4)), axis=one)),
+        (sr.reduce((), zero), np.sum(np.zeros(()), axis=zero)),
+        (sr.squeeze((3, 1), one), np.squeeze(np.zeros((3, 1)), axis=one)),
+        (sr.squeeze((), zero), np.squeeze(np.zeros(()), axis=zero)),
+        (sr.expand_dims((3, 4), one), np.expand_dims(np.zeros((3, 4)), one)),
+        (sr.moveaxis((2, 3, 4), zero, two), np.moveaxis(np.zeros((2, 3, 4)), zero, two)),
+        (sr.tensordot((2, 3), (3, 4), zero), np.tensordot(np.zeros((2, 3)), np.zeros((3, 4)), zero)),
+    ]
+    for answer, real in calls:
+        assert answer.unwrap() == np.shape(real)
+    assert sr.normalize_axes(one, 3) == (1,)
+    assert isinstance(sr.reduce_shape("nanmean", (), zero), sr.Unknown)
+    with pytest.raises(TypeError):
+        sr.reduce((3, 4), True)
+    assert sr.arg_reduce((3, 4), (0, 1)).refusal.kind == "axis-not-integer"  # type: ignore[union-attr]

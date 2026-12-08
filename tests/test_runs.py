@@ -22,6 +22,7 @@ from shaperules import ANY_RUN, Known, Refused, Run, Unknown
 from .oracle import (
     check_runs,
     empty,
+    integers,
     length_three,
     run_shapes,
     seen_runs,
@@ -32,7 +33,7 @@ from .oracle import (
 
 # Each example with a Known or Refused answer makes up to 1360 NumPy calls.
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_RUN_EXAMPLES", "150")), deadline=None)
-axes = st.integers(-4, 4)
+axes = integers(-4, 4)
 axis_lists = st.lists(axes, max_size=3).map(tuple)
 
 

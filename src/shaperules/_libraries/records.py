@@ -47,7 +47,10 @@ class IntRole(Enum):
     ADVANCED = "advanced"
     """An advanced index like the arrays, placed by NumPy's rule for where the advanced axes go."""
     APPLIED_FIRST = "applied-first"
-    """Applied before the arrays, which are then placed by that rule among the axes left."""
+    """Applied before the arrays, which are then placed by that rule among the axes left.
+
+    An index array of no axes is an integer here, as torch's 0-d index tensors are.
+    """
 
 
 class MaskAxis(Enum):
@@ -143,7 +146,11 @@ class Indexing:
     """The decisions of `index`."""
 
     int_needs: Callable[[int], int]
-    """The least axis size an integer index at a position needs: 0 for a library that does not check."""
+    """The least axis size an integer index at a position needs: 0 for a library that does not check.
+
+    At most NumPy's, `position + 1` or `-position`: the fast path takes an
+    integer NumPy takes without asking, and hands the rest to the rules.
+    """
     negative_step: Refusal | None
     """The refusal of a slice with a negative step, or None where it is allowed."""
     int_beside_arrays: IntRole

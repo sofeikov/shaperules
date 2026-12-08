@@ -11,6 +11,8 @@ from typing import Any, cast
 from . import _fast
 from ._assemble import assemble, check_only, meet
 from ._cases import Later, either, split, with_cases
+from ._context import LIBRARY
+from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
 from .cases import Case, Split, all_of, compare
 from .dims import (
     ANY,
@@ -144,14 +146,15 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     """`index` without the fast path for integer shapes; the same answer, slower."""
     entries = as_shape(shape)
     items = [_item(item) for item in (key if isinstance(key, tuple) else (key,))]
+    ix = LIBRARY.get().indexing
     at = run_at(entries)
     if at is not None:
-        return _with_run(entries, at, items)
+        return _with_run(entries, at, items, ix)
     operand = cast(Sizes, entries)
     if any(isinstance(item, (IntArray, Mask)) for item in items):
-        return _advanced(operand, items)
+        return _advanced(operand, items, ix)
     if sum(1 for item in items if item is Ellipsis) > 1:
-        return refused("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError")
+        return _several_ellipses(ix, items)
     consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
     if consuming > len(operand):
         return refused(
@@ -159,6 +162,8 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
             "IndexError",
         )
+    if ix.negative_step is not None and _backward_step(items):
+        return Refused(ix.negative_step)
     if not any(item is Ellipsis for item in items):
         items.append(Ellipsis)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
@@ -180,20 +185,50 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             pieces.append(partial(_slice_split, operand[axis], item) if isinstance(length, Unknown) else length)
             axis += 1
         else:
-            check = _integer(operand[axis], item, axis)
+            needed = ix.int_needs(item)
+            check = _integer(operand[axis], item, axis, needed)
             parts.append(check)
-            pieces.append(partial(_integer_split, operand[axis], item, axis) if isinstance(check, Unknown) else check)
+            pieces.append(
+                partial(_integer_split, operand[axis], item, axis, needed) if isinstance(check, Unknown) else check
+            )
             axis += 1
     return with_cases(assemble(parts), pieces)
 
 
-def _with_run(operand: Shape, at: int, items: list[Any]) -> Outcome[Shape]:
+def _several_ellipses(ix: Indexing, items: list[Any]) -> Outcome[Shape]:
+    """A key with more than one `...`: the library's refusal, or `Unknown` where it takes them.
+
+    A negative step the library refuses is refused there too: it does not
+    depend on which axes each `...` stands for.
+    """
+    if ix.several_ellipses is not None:
+        return Refused(ix.several_ellipses)
+    if ix.negative_step is not None and _backward_step(items):
+        return Refused(ix.negative_step)
+    return Unknown("an index with several '...' is taken, and which axes each stands for is not modelled")
+
+
+def _backward_step(items: list[Any]) -> bool:
+    """Whether a slice of the key has a negative step."""
+    for item in items:
+        if isinstance(item, slice):
+            step = _part(item.step)
+            if step is not None and step < 0:
+                return True
+    return False
+
+
+def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     """A basic index of a shape with a run: the items before `...` take axes from the front, the rest from the back."""
     if any(isinstance(item, (IntArray, Mask)) for item in items):
+        if ix.negative_step is not None and _backward_step(items):
+            return Refused(ix.negative_step)
         return Unknown(f"an index with arrays or masks does not take a run of axes yet: {fmt_shape(operand)}")
     ellipses = [i for i, item in enumerate(items) if item is Ellipsis]
     if len(ellipses) > 1:
-        return refused("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError")
+        return _several_ellipses(ix, items)
+    if ix.negative_step is not None and _backward_step(items):
+        return Refused(ix.negative_step)
     split = ellipses[0] if ellipses else len(items)
     before, after = items[:split], items[split + 1:]
     head, tail = cast(Sizes, operand[:at]), cast(Sizes, operand[at + 1:])
@@ -206,23 +241,23 @@ def _with_run(operand: Shape, at: int, items: list[Any]) -> Outcome[Shape]:
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
     axis = 0
     for item in before:
-        parts.append(1 if item is None else _basic(item, axis, head[axis]))
+        parts.append(1 if item is None else _basic(item, axis, head[axis], ix))
         axis += item is not None
     parts.extend(head[front:])
     parts.append(operand[at])
     parts.extend(tail[:len(tail) - back])
     axis = -back
     for item in after:
-        parts.append(1 if item is None else _basic(item, axis, tail[axis]))
+        parts.append(1 if item is None else _basic(item, axis, tail[axis], ix))
         axis += item is not None
     return assemble(parts)
 
 
-def _basic(item: int | slice, axis: int, size: Dim) -> Outcome[Dim] | Outcome[Shape]:
+def _basic(item: int | slice, axis: int, size: Dim, ix: Indexing) -> Outcome[Dim] | Outcome[Shape]:
     """What one integer or slice gives on one axis."""
     if isinstance(item, slice):
         return _slice_length(size, item)
-    return _integer(size, item, axis)
+    return _integer(size, item, axis, ix.int_needs(item))
 
 
 def _item(item: object) -> Any:
@@ -273,16 +308,19 @@ def _listed(items: list[Any]) -> IntArray | Mask:
     return IntArray(tuple(shape))
 
 
-def _advanced(operand: Sizes, items: list[Any]) -> Outcome[Shape]:
+def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     """An index with an `IntArray` or a `Mask`: NumPy's advanced indexing.
 
     The arrays, the masks (as the positions they select) and the integers
     broadcast together. Their result goes where they stand when they are
     next to each other in the key, and in front otherwise. Every refusal
-    is an `IndexError`, whichever NumPy checks first.
+    is an `IndexError`, whichever NumPy checks first. A library whose
+    integers are applied first (`IntRole.APPLIED_FIRST`) leaves them out,
+    and the arrays of no axes with them: each removes its axis, and the
+    rule places what is left.
     """
     if sum(1 for item in items if item is Ellipsis) > 1:
-        return refused("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError")
+        return _several_ellipses(ix, items)
     consuming = sum(len(item.shape) if isinstance(item, Mask) else item is not None and item is not Ellipsis
                     for item in items)
     if consuming > len(operand):
@@ -291,8 +329,12 @@ def _advanced(operand: Sizes, items: list[Any]) -> Outcome[Shape]:
             f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
             "IndexError",
         )
+    if ix.negative_step is not None and _backward_step(items):
+        return Refused(ix.negative_step)
     if not any(item is Ellipsis for item in items):
         items = [*items, Ellipsis]
+    ints_first = ix.int_beside_arrays is IntRole.APPLIED_FIRST
+    must_match = ix.mask_axis is MaskAxis.MUST_MATCH
     checks: list[Outcome[Shape]] = []
     shapes: list[Sizes] = []
     # The arrays of positions, checked once the size of the result is known.
@@ -302,7 +344,19 @@ def _advanced(operand: Sizes, items: list[Any]) -> Outcome[Shape]:
     kept: list[Dim | Outcome[Dim] | None] = []
     positions: list[int] = []
     axis = 0
-    for position, item in enumerate(items):
+    # Where each item stands in the key, counting no integer applied first.
+    position = -1
+    for item in items:
+        if ints_first and isinstance(item, int):
+            checks.append(_integer(operand[axis], item, axis, ix.int_needs(item)))
+            axis += 1
+            continue
+        if ints_first and isinstance(item, IntArray) and not item.shape:
+            # An array of no axes is an integer, applied first with them.
+            arrays.append((operand[axis], item, axis))
+            axis += 1
+            continue
+        position += 1
         if item is None:
             kept.append(1)
         elif item is Ellipsis:
@@ -319,7 +373,7 @@ def _advanced(operand: Sizes, items: list[Any]) -> Outcome[Shape]:
             if isinstance(item, Mask):
                 covered = operand[axis:axis + len(item.shape)]
                 for i, (want, have) in enumerate(zip(item.shape, covered, strict=True)):
-                    checks.append(_mask_axis(want, have, axis + i, item))
+                    checks.append(_mask_axis(want, have, axis + i, item, must_match))
                 shapes.append((item.length,))
                 axis += len(item.shape)
             elif isinstance(item, IntArray):
@@ -327,7 +381,7 @@ def _advanced(operand: Sizes, items: list[Any]) -> Outcome[Shape]:
                 shapes.append(item.shape)
                 axis += 1
             else:
-                checks.append(_integer(operand[axis], item, axis))
+                checks.append(_integer(operand[axis], item, axis, ix.int_needs(item)))
                 shapes.append(())
                 axis += 1
     joined = broadcast(*shapes)
@@ -350,13 +404,15 @@ def _advanced(operand: Sizes, items: list[Any]) -> Outcome[Shape]:
     answer = assemble(parts)
     if not arrays:
         return answer
-    return assemble([answer, *(_positions(size, item, axis, picked, answer) for size, item, axis in arrays)])
+    empty = ix.empty_axis_positions
+    return assemble([answer, *(_positions(size, item, axis, picked, answer, empty) for size, item, axis in arrays)])
 
 
-def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask) -> Outcome[Shape]:
+def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask, must_match: bool) -> Outcome[Shape]:
     """The check one axis of a mask needs: the array's size there, or 0.
 
-    NumPy takes a mask axis of size 0 against an axis of any size.
+    NumPy takes a mask axis of size 0 against an axis of any size; a
+    library where it `must_match` does not.
     """
     refusal = Refusal(
         "index-mask-shape",
@@ -365,7 +421,7 @@ def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask) -> Outcome[Shape]:
         axis=axis,
     )
     answer = check_only(meet([want, have], refusal, f"the mask and axis {axis}"))
-    if isinstance(answer, Known) or at_least(want, 1):
+    if must_match or isinstance(answer, Known) or at_least(want, 1):
         return answer
     if at_most(want, 0):
         return Known(())
@@ -375,7 +431,9 @@ def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask) -> Outcome[Shape]:
     )
 
 
-def _positions(size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcome[Shape]) -> Outcome[Shape]:
+def _positions(
+    size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcome[Shape], empty: Decision
+) -> Outcome[Shape]:
     """The check an array of positions needs: an element on the axis, unless nothing is picked.
 
     NumPy reads the positions only for the elements the advanced indices
@@ -384,7 +442,9 @@ def _positions(size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcom
     integer to NumPy, and is checked whatever is picked. NumPy before 2.3
     also lets the positions pass when the result has no elements, with a
     `DeprecationWarning`; there the answer is `Unknown`, and the likely
-    reading is the refusal of the newer versions.
+    reading is the refusal of the newer versions. That is `empty`,
+    `Decision.DEPENDS`; a library that always refuses there is `REFUSE`,
+    and one that always lets them pass is `ACCEPT`.
     """
     count = picked if item.shape else 1
     if (isinstance(count, int) and count == 0) or at_least(size, 1):
@@ -397,6 +457,14 @@ def _positions(size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcom
     if at_most(size, 0) and at_least(count, 1):
         if not item.shape or (isinstance(result, Known) and at_least(prod(cast(Sizes, result.value)), 1)):
             return refusal
+        if empty is Decision.REFUSE:
+            return refusal
+        if empty is Decision.ACCEPT:
+            if isinstance(result, Known) and at_most(prod(cast(Sizes, result.value)), 0):
+                return Known(())
+            return Unknown(
+                f"positions on axis {axis}, of size {fmt(size)}, pass only when the result has no elements", refusal
+            )
         return Unknown(
             f"positions on axis {axis}, of size {fmt(size)}, are an IndexError from NumPy 2.3, "
             "and pass before it when the result may have no elements",
@@ -453,9 +521,8 @@ def argwhere(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     return Known((mask.length, len(mask.shape)))
 
 
-def _integer(size: Dim, position: int, axis: int) -> Outcome[Shape]:
-    """An integer index: no axis in the result, and a bounds check."""
-    needed = position + 1 if position >= 0 else -position
+def _integer(size: Dim, position: int, axis: int, needed: int) -> Outcome[Shape]:
+    """An integer index: no axis in the result, and a bounds check that the axis has `needed` elements."""
     if at_least(size, needed):
         return Known(())
     refusal = refused(
@@ -468,11 +535,10 @@ def _integer(size: Dim, position: int, axis: int) -> Outcome[Shape]:
     return Unknown(f"index {position} needs {fmt(size)} to be at least {needed}", Known(()))
 
 
-def _integer_split(size: Dim, position: int, axis: int) -> Split | Known[Sizes] | Refused | None:
+def _integer_split(size: Dim, position: int, axis: int, needed: int) -> Split | Known[Sizes] | Refused | None:
     """The cases of an integer index: no axis where the size reaches it, an `IndexError` where it does not."""
     if isinstance(size, AnyDim):
         return None
-    needed = position + 1 if position >= 0 else -position
     refusal = refused(
         "index-out-of-bounds",
         f"index {position} is out of bounds for axis {axis} with size {fmt(size)}",

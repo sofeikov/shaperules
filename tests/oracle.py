@@ -97,6 +97,18 @@ def shapes(min_rank: int = 0, max_rank: int = 4) -> st.SearchStrategy[tuple[str,
     return st.lists(formulas(), min_size=min_rank, max_size=max_rank).map(tuple)
 
 
+# The kinds of integer an axis comes as: NumPy reads each with `operator.index`.
+INTEGER_KINDS: tuple[Callable[[int], Any], ...] = (int, np.int64, np.intp, np.int32, np.uint8)
+
+
+def integers(low: int, high: int) -> st.SearchStrategy[Any]:
+    """An integer from `low` to `high`, as an `int` or as a NumPy integer that holds it."""
+    def held(value: int, kind: Callable[[int], Any]) -> Any:
+        return value if value < 0 and kind is np.uint8 else kind(value)
+
+    return st.builds(held, st.integers(low, high), st.sampled_from(INTEGER_KINDS))
+
+
 def concrete_shapes(min_rank: int = 0, max_rank: int = 4) -> st.SearchStrategy[tuple[int, ...]]:
     """A shape of small known sizes."""
     return st.lists(st.integers(0, 4), min_size=min_rank, max_size=max_rank).map(tuple)
