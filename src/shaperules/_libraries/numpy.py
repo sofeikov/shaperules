@@ -1,9 +1,9 @@
 """NumPy's profile: the decisions the rules make today, written as data.
 
-No rule reads it yet. Each value is what the code does now, and
-`tests/test_library.py` checks each against the rules' own answers, so the
-steps that move a rule onto its profile start from values that are known to
-be NumPy's.
+`reduce_shape` reads its reductions; the other rules move onto it one
+concern at a time (#51). Each value is what the code did before it was
+moved, and `tests/test_library.py` checks each against the rules' own
+answers, while the golden capture holds those answers to what they were.
 """
 from __future__ import annotations
 
@@ -47,9 +47,9 @@ INDEXING = Indexing(
     empty_axis_positions=Decision.DEPENDS,
 )
 
-# The eight kinds of `axes._REDUCTIONS`, with strict split by `_SEVERAL_AXES_QUIRK`, as nine records.
+# Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.
 # A reduction of one axis refuses a tuple, so its `empty_tuple` and `several_axes_empty_kept` are
-# not read; nor is `several_axes_empty_kept` where the result must hold an element.
+# not read.
 _PLAIN = Reduction(
     axes=AxesTaken.ANY,
     empty=Empty.FINE,

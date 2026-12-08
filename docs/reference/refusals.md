@@ -36,6 +36,7 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
 | `average-empty` | `ZeroDivisionError` | `reduce_shape` for `average` | The result has no elements, and `np.average` divides by their number. |
 | `quantile-empty` | `IndexError` | `reduce_shape` for `quantile` and `percentile` | The axes reduced hold no element. |
+| `reduce-empty-kept` | `ValueError` | `reduce_shape`, under a library that refuses it; NumPy never does | Several axes, or none, are reduced and an axis kept has size 0. |
 | `transpose-count` | `ValueError` | `transpose` | The number of axes given is not the number of axes of the array. |
 | `moveaxis-count` | `ValueError` | `moveaxis` | `source` and `destination` name different numbers of axes. |
 | `squeeze-size` | `ValueError` | `squeeze` | An axis named for removal has a size that is never 1. |
