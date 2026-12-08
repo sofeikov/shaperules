@@ -45,8 +45,9 @@ def relabel(answer: Outcome[T], library: Library, rule: str) -> Outcome[T]:
 
     Returns:
         The answer, with the same refusals, each naming the library's
-        exception. The same answer where nothing is renamed, and always
-        under NumPy, whose names the rules already give.
+        exception. A `Known`, and a `Refused` whose name stays, are given
+        back as they are, and every answer under NumPy, whose names the
+        rules already give.
     """
     names = library.raises
     if names is None or isinstance(answer, Known):

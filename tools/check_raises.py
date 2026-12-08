@@ -13,7 +13,9 @@ relabelled with the library's map. Then the library makes the call:
 - it raises an instance of the class named: the map holds;
 - it raises something else: the map is wrong, and the call is printed;
 - it answers: the library takes a call NumPy refuses, which is a
-  difference of shapes, not of exceptions, and is counted apart.
+  difference of shapes, not of exceptions, and is counted apart, as is a
+  call the library has no counterpart for, such as a mode of `pad` that
+  torch's `F.pad` does not take.
 
 Run it where torch and JAX are installed, as `docs/contributing.md`,
 "Compare with torch and JAX", says:
@@ -78,7 +80,9 @@ def check_one(name: str) -> dict[str, Any]:
             class_name = relabelled.refusal.raises
             for call in calls:
                 answer = library.answer(case.function(call.function), case.operands())
-                if not isinstance(answer, BaseException):
+                if isinstance(answer, libraries.NoCounterpart):
+                    counts["no counterpart"] += 1
+                elif not isinstance(answer, BaseException):
                     counts["the library answers"] += 1
                 elif resolve(class_name, answer):
                     counts["raises the class named"] += 1
@@ -93,7 +97,9 @@ def check_one(name: str) -> dict[str, Any]:
 def report(name: str, found: dict[str, Any]) -> str:
     counts = found["counts"]
     lines = [f"{found['title']} {found['version']}:"]
-    for label in ("raises the class named", "raises another class", "the library answers", "the rules do not refuse"):
+    labels = ("raises the class named", "raises another class", "the library answers", "no counterpart",
+              "the rules do not refuse")
+    for label in labels:
         lines.append(f"  {label}: {counts.get(label, 0)}")
     named = ", ".join(f"{c} {n}" for c, n in sorted(found["named"].items(), key=lambda item: -item[1]))
     lines.append(f"  classes named where it raised: {named}")
