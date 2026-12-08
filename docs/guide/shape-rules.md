@@ -32,6 +32,7 @@ A shape rule takes the shapes of the operands of one NumPy operation and answers
 | [`diff`](#diff) | `np.diff` |
 | [`tile`, `repeat`](#tile-and-repeat) | `np.tile`, `np.repeat` |
 | [`searchsorted`](#searchsorted) | `np.searchsorted` |
+| [`partition`, `argpartition`](#partition-and-argpartition) | `np.partition`, `np.argpartition` |
 | [`index`](#index) | `a[key]`, with integers, slices, `None`, `...`, arrays and masks |
 | [`slice_length`](#slice_length) | The length of one sliced axis |
 | [`nonzero`, `flatnonzero`, `argwhere`](#nonzero-flatnonzero-argwhere) | `np.nonzero`, `np.flatnonzero`, `np.argwhere` |
@@ -726,6 +727,26 @@ A negative repetition or count is refused, except for an array, or an axis, that
 ### searchsorted
 
 [`searchsorted(a, v)`][shaperules.functions.searchsorted] has the shape of `v`, and the element type `int64`. The sorted array must have one axis.
+
+### partition and argpartition
+
+[`partition(shape, kth, axis=-1)`][shaperules.functions.partition] has the shape of the array, or, with `axis=None`, one axis holding every element. Each index of `kth` must fall in the axis, a negative one counted from its end; NumPy checks none of them for an array that holds no element. Where that depends on the sizes the answer is `Unknown`, and the facts can settle it. [`argpartition`][shaperules.functions.argpartition] is the same, except that it reads an array with no axes as one of one element.
+
+```python
+>>> text(sr.partition(("n", 5), 2))
+'(n, 5)'
+>>> text(sr.partition(("n", 5), 2, axis=None))
+'(5*n,)'
+>>> sr.partition((4, 5), 5).refusal.kind
+'kth-out-of-bounds'
+>>> sr.partition(("k",), 2).reason
+'partition: kth 2 needs k to be at least 3, or the array to be empty'
+>>> text(sr.partition(("k",), 2, facts=sr.Facts().at_least("k", 3)))
+'(k,)'
+>>> text(sr.argpartition((), 0))
+'(1,)'
+
+```
 
 ## Indexing
 

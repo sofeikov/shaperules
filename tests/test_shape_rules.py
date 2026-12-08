@@ -10,7 +10,7 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 
-from .oracle import assignments, at, call, check, concrete_shapes, empty, integers, seen, shapes, xp
+from .oracle import assignments, at, call, check, concrete_shapes, empty, integers, refused_as, seen, shapes, xp
 
 # SHAPERULES_EXAMPLES=20000 makes a long run; the default keeps the suite to seconds.
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "400")), deadline=None)
@@ -644,6 +644,70 @@ def test_repeat_of_known_sizes(shape: tuple[int, ...], repeats: object, axis: in
 def test_searchsorted(a: tuple[str, ...], v: tuple[str, ...]) -> None:
     answer = sr.searchsorted(seen(a), seen(v))
     check(answer, [a, v], lambda real: xp.searchsorted(empty(real[0]), empty(real[1])))
+
+
+kth_lists = st.lists(integers(-5, 5), max_size=3)
+kths = st.one_of(integers(-5, 5), kth_lists, kth_lists.map(tuple))
+partition_axes = st.one_of(st.none(), integers(-3, 2))
+
+
+@RUNS
+@given(st.sampled_from(["partition", "argpartition"]), shapes(max_rank=3), kths, partition_axes)
+def test_partition(name: str, shape: tuple[str, ...], kth: object, axis: int | None) -> None:
+    answer = getattr(sr, name)(seen(shape), kth, axis)
+    check(answer, [shape], lambda real: getattr(xp, name)(empty(real[0]), kth, axis=axis))
+
+
+@RUNS
+@given(st.sampled_from(["partition", "argpartition"]), concrete_shapes(max_rank=3), kths, partition_axes)
+def test_partition_of_known_sizes(name: str, shape: tuple[int, ...], kth: object, axis: int | None) -> None:
+    answer = getattr(sr, name)(shape, kth, axis)
+    check(answer, [shape], lambda real: getattr(xp, name)(empty(real[0]), kth, axis=axis))
+
+
+@pytest.mark.parametrize("name", ["partition", "argpartition"])
+@pytest.mark.parametrize(
+    "kth",
+    [
+        2, -5, 5, -6, (1, 3), [4, -1], [], [1, True], True, [True, False], 1.5, [1, 1.5], None, "a", [[1]], [(1,)],
+        np.int64(2), np.uint8(2), np.array(2), np.array([1, 2]), np.array([], int), np.array([1, 2.0]),
+        np.array([[1]]), np.True_, np.array([True]), 2**62, 2**63, 2**64 - 1, 2**64, -2**63, -2**63 - 1, 2**70,
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("shape", [(4, 5), (0, 5), (5, 0), (), (1,), (3,)])
+@pytest.mark.parametrize("axis", [-1, 0, 2, None])
+def test_partition_reads_kth_as_numpy_does(name: str, kth: object, shape: tuple[int, ...], axis: int | None) -> None:
+    answer = getattr(sr, name)(shape, kth, axis)
+    real = call(lambda: getattr(np, name)(np.zeros(shape), kth, axis=axis))
+    if isinstance(answer, sr.Unknown):
+        # A bool: refused by NumPy 2.3 and later, read as an integer before.
+        assert "NumPy 2.3" in answer.reason and answer.likely.refusal.kind == "kth-bool"  # type: ignore[union-attr]
+        new_numpy = tuple(int(p) for p in np.__version__.split(".")[:2]) >= (2, 3)
+        assert refused_as(real, "ValueError") if new_numpy else isinstance(real, tuple), (answer, real)
+    elif isinstance(answer, sr.Known):
+        assert real == answer.value, (answer, real)
+    else:
+        assert isinstance(answer, sr.Refused) and refused_as(real, answer.refusal.raises), (answer, real)
+
+
+def test_partition_of_named_sizes() -> None:
+    # The calls of issue #66.
+    assert sr.partition(("n", 5), 2) == sr.Known((sr.dim("n"), 5))
+    assert sr.argpartition(("n", 5), (1, 3)) == sr.Known((sr.dim("n"), 5))
+    assert sr.partition(("n", 5), 2, axis=None) == sr.Known((sr.dim("5*n"),))
+    unsure = sr.partition(("k",), 2)
+    assert isinstance(unsure, sr.Unknown) and unsure.likely == sr.Known((sr.dim("k"),))
+    assert sr.partition(("k",), 2, facts=sr.Facts().at_least("k", 3)) == sr.Known((sr.dim("k"),))
+    few = sr.Facts().at_least("k", 1).at_most("k", 2)
+    assert sr.partition(("k",), 2, facts=few).refusal.kind == "kth-out-of-bounds"  # type: ignore[union-attr]
+    # Out of bounds wherever the array holds an element.
+    assert sr.partition(("n", 5), 7).likely.refusal.kind == "kth-out-of-bounds"  # type: ignore[union-attr]
+    assert sr.partition(("n + 1", 5), 7).refusal.raises == "ValueError"  # type: ignore[union-attr]
+    assert sr.partition((), 0).refusal.raises == "AxisError"  # type: ignore[union-attr]
+    assert sr.argpartition((), 0) == sr.Known((1,))
+    with pytest.raises(TypeError):
+        sr.partition((4, 5), 2, axis=True)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("kind", [np.int64, np.intp, np.int32, np.uint8, np.array])

@@ -4,6 +4,10 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Added
+
+- `partition` and `argpartition`, the shapes of `numpy.partition` and `numpy.argpartition` ([#66](https://github.com/sofeikov/shaperules/issues/66)). The result has the array's shape, or one axis of every element with `axis=None`. Each index of `kth` is checked against the length of the axis, a negative one after adding it, and the check is skipped for an array that holds no element, as NumPy skips it: `partition(("k",), 2)` is `Unknown`, with cases, and `Known` given `Facts().at_least("k", 3)`. `kth` is read as NumPy reads it into `intp`: an integer of any kind, a sequence of them, a float or an empty list a `TypeError`. A bool is refused by NumPy 2.3 and later and read as an integer by 2.1 and 2.2, so it is `Unknown` where the two differ, with the refusal as the likely reading. `argpartition` reads an array with no axes as one of one element, where `partition` raises `AxisError`. The kinds of refusal are `kth-out-of-bounds`, `kth-not-integer`, `kth-bool` and `kth-nested`.
+
 ### Fixed
 
 - An axis given as a NumPy integer, or as an integer array with no axes, is read as one axis wherever a rule takes an axis, as NumPy reads it with `operator.index` ([#65](https://github.com/sofeikov/shaperules/issues/65)). `reduce`, `reduce_shape`, `squeeze`, `expand_dims`, `moveaxis`, `normalize_axes` and `tensordot` raised `TypeError` for `np.int64(1)`, and `arg_reduce` and `reduce_shape("argmax", ...)` refused it as `axis-not-integer`, a false proof that NumPy raises. `tensordot` with an unsigned NumPy integer count gives NumPy's answer, in which the negated count wraps around. A bool is still refused. The property tests draw each axis as an `int` or as `np.int64`, `np.intp`, `np.int32` or `np.uint8`.
