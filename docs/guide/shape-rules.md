@@ -208,6 +208,14 @@ True
 
 ```
 
+An operand with a run of axes has a number of elements that is a product over the run's sizes, which is no size shaperules writes. The answer is then `Unknown`, most likely two axes with `ANY` for that operand's:
+
+```python
+>>> text(sr.outer(("*B", 3), (4,)).likely)
+'(?, 4)'
+
+```
+
 ### tensordot
 
 [`tensordot(a, b, axes)`][shaperules.products.tensordot] sums over pairs of axes. `axes` is a count `n`, for the last `n` axes of `a` and the first `n` of `b`, or a pair of lists of axes. The result has the other axes of `a`, then those of `b`:
@@ -655,10 +663,16 @@ The stacks give each array enough axes and then concatenate it. `vstack` makes `
 '(m, n)'
 >>> sr.broadcast_to((3,), (1,)).refusal.kind
 'broadcast-to'
->>> sr.broadcast_to(("n",), ("m",)).reason
+>>> answer = sr.broadcast_to(("n",), ("m",))
+>>> answer.reason
 'size n at axis -1 must be m or 1'
+>>> doubt = answer.doubts[0]
+>>> doubt.kind, doubt.axis, [sr.fmt(size) for size in doubt.sizes]
+('broadcast-to', -1, ['n', 'm'])
 
 ```
+
+As `broadcast` does, an `Unknown` names each axis in doubt with a `Doubt` of the array's size and the target's, and gives the result with a `Doubt` at that axis in `partial`. Its likely reading is the target, or the refusal where the two sizes are never equal, so that the array's size fits only as a 1.
 
 ### where and clip
 

@@ -81,9 +81,9 @@ A `Known` or a `Refused` answer is held to the real NumPy call at every one of t
 
 These answer `Unknown` for a run, or raise for one, and follow later:
 
-- `reshape`, `outer`, and `cumulative` with `axis=None`: need the product of a run (question 3).
+- `reshape`, and `cumulative` with `axis=None`: need the product of a run (question 3). `outer` answers `Unknown` with the rank of its result, two, and `ANY` for an operand with a run.
 - `cumulative` along an axis: no new design. It is settled axes, as `dot`, `inner`, `tensordot` and `vecdot` now are.
-- `squeeze`, `broadcast_to`, `hstack`, `vstack`, `dstack`, `column_stack` and the functions of `shaperules.functions`. Most depend on the rank, as `np.atleast_2d` does, and want the cases of question 4.
+- `squeeze`, `hstack`, `vstack`, `dstack`, `column_stack` and the functions of `shaperules.functions`. Most depend on the rank, as `np.atleast_2d` does, and want the cases of question 4.
 - Layouts: the strides of a run's axes would be a run of strides.
 - Index arrays and masks in a key with a run.
 
@@ -91,8 +91,8 @@ These answer `Unknown` for a run, or raise for one, and follow later:
 
 In order of what the clients need:
 
-1. The product of a run (question 3), for `reshape`, `ravel`, `outer` and the reductions that need an element.
-2. `broadcast_to`, and `squeeze` with an axis.
+1. The product of a run (question 3), for `reshape`, `ravel`, the size `outer` leaves as `ANY`, and the reductions that need an element.
+2. `squeeze` with an axis.
 3. `einsum` with `...`, `numpy.linalg` and `numpy.fft`, written once, for any leading axes.
 4. Facts about the sizes in a run, and then splitting a run by cases (question 4).
 5. Layouts with a run.
