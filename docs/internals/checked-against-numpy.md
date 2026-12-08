@@ -183,7 +183,7 @@ The exhaustive comparison over triples says it is not. `np.result_type` of `int8
 
 ```
 
-NumPy works the answer out over all the operands at once, and so does `shaperules.dtypes.promote_all`, which `result_type` uses. Of the 2,744 ordered triples of array types, the fold is wrong for 14:
+NumPy works the answer out over all the operands at once. `shaperules.dtypes.promote_all`, which `result_type` uses, folds `promote` over the operands sorted by kind, complex first, then float, the integers and bool, and that equals NumPy's answer on every one of the 16,383 sets of the fourteen types; `tests/test_dtypes.py` checks each. Folded in the order given, of the 2,744 ordered triples of array types, the fold is wrong for 14:
 
 ```python
 >>> from itertools import product

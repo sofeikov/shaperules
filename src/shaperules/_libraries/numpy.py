@@ -1,8 +1,8 @@
 """NumPy's profile: the decisions the rules make today, written as data.
 
 `reduce_shape` reads its reductions, `index` its indexing, the axis
-rules their axes, `concatenate` its joins, the products theirs and the
-single functions theirs; the type rules move onto it next (#51). Each value is what
+rules their axes, `concatenate` its joins, the products theirs, the
+single functions theirs and `result_type` its promotion (#51). Each value is what
 the code did before it was moved, and `tests/test_library.py` checks each
 against the rules' own answers, while the golden capture holds those
 answers to what they were.
@@ -28,6 +28,7 @@ from .records import (
     MaskAxis,
     PadNegative,
     Products,
+    Promotion,
     Reduction,
     RepeatedAxisOrder,
     ScalarRepeat,
@@ -148,6 +149,7 @@ REDUCTIONS = MappingProxyType({
 NUMPY = Library(
     name="numpy",
     versions=Versions(oldest=(2, 1), newest=(2, 5)),
+    promotion=Promotion.KIND_ORDERED,
     indexing=INDEXING,
     reductions=REDUCTIONS,
     axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST),

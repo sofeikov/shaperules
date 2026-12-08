@@ -36,6 +36,8 @@ from functools import cache
 from typing import Any, TypeAlias
 
 from . import _tables
+from ._context import LIBRARY
+from ._libraries.records import Promotion
 from .outcome import Known, Outcome, Refused, Unknown, refused
 
 DTypeLike: TypeAlias = object
@@ -185,17 +187,23 @@ def promote(a: str, b: str) -> str | None:
     return NAME_OF_KIND_SIZE[("f", full)]
 
 
-_FLOAT_FOR_INTEGER = {1: 2, 2: 4, 4: 8, 8: 8}
+_KIND_ORDER = "cfiub"
+"""The kinds from the highest, the order `Promotion.KIND_ORDERED` folds them in."""
 
 
 def promote_all(names: Iterable[str]) -> str | None:
     """The element type several arrays promote to: `numpy.result_type` of their dtypes.
 
-    This is the smallest type every operand casts to safely, worked out
-    over all of them at once. Folding `promote` pair by pair gives a
-    different, wider answer for some mixes: `int8`, `uint8` and `float16`
-    promote to `float16`, while `int8` with `uint8` is already `int16`,
-    which with `float16` would be `float32`.
+    `promote` folded pair by pair over the types sorted by kind, complex
+    first, then float, the integers and bool. This is the smallest type
+    every operand casts to safely, and it equals NumPy's answer on every
+    set of the fourteen types. Folding in the order given gives a wider
+    answer for some mixes: `int8`, `uint8` and `float16` promote to
+    `float16`, while `int8` with `uint8` is already `int16`, which with
+    `float16` would be `float32`.
+
+    It is NumPy's whatever the library; `result_type` folds as the
+    library's `promotion` says.
 
     Args:
         names: The names of the element types, at least one.
@@ -203,35 +211,27 @@ def promote_all(names: Iterable[str]) -> str | None:
     Returns:
         The promoted name, or None when one is not covered or none is given.
     """
-    infos = []
-    for name in names:
-        info = DTYPE_INFO.get(name)
-        if info is None:
-            return None
-        infos.append(info)
-    if not infos:
+    return _promoted(names, Promotion.KIND_ORDERED)
+
+
+_RANK = {name: _KIND_ORDER.index(kind) for name, (kind, _) in DTYPE_INFO.items()}
+_PAIRS: dict[tuple[str, str], str] = {
+    (a, b): promoted for a in DTYPE_INFO for b in DTYPE_INFO if (promoted := promote(a, b)) is not None
+}
+"""`promote` of every two types, read by the fold."""
+
+
+def _promoted(names: Iterable[str], promotion: Promotion) -> str | None:
+    """`promote` folded over the types, in the order `promotion` says."""
+    listed = list(names)
+    if not listed or any(name not in _RANK for name in listed):
         return None
-    numbers = [(kind, size) for kind, size in infos if kind != "b"]
-    if not numbers:
-        return "bool"
-    if any(kind in "fc" for kind, _ in numbers):
-        # The width of the real part each operand needs to be held exactly.
-        width = max(
-            size if kind == "f" else size // 2 if kind == "c" else _FLOAT_FOR_INTEGER[size]
-            for kind, size in numbers
-        )
-        if any(kind == "c" for kind, _ in numbers):
-            return NAME_OF_KIND_SIZE[("c", 2 * width)]
-        return NAME_OF_KIND_SIZE[("f", width)]
-    signed = max((size for kind, size in numbers if kind == "i"), default=0)
-    unsigned = max((size for kind, size in numbers if kind == "u"), default=0)
-    if not signed:
-        return NAME_OF_KIND_SIZE[("u", unsigned)]
-    if not unsigned:
-        return NAME_OF_KIND_SIZE[("i", signed)]
-    # A signed type holds an unsigned one of half its width.
-    width = max(signed, 2 * unsigned)
-    return NAME_OF_KIND_SIZE[("i", width)] if width <= 8 else "float64"
+    if promotion is Promotion.KIND_ORDERED:
+        listed.sort(key=_RANK.__getitem__)
+    result = listed[0]
+    for name in listed[1:]:
+        result = _PAIRS[result, name]
+    return result
 
 
 def promote_weak(scalar: type, strong: str) -> str | None:
@@ -314,7 +314,7 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
     if not strong:
         top = max(weak, key=(int, float, complex).index)
         return Known(WEAK_DEFAULT[top])
-    result = promote_all(strong)
+    result = _promoted(strong, LIBRARY.get().promotion)
     assert result is not None
     for scalar in weak:
         lifted = promote_weak(scalar, result)

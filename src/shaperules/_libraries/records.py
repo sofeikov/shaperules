@@ -14,8 +14,8 @@ NumPy unseen.
 
 These records hold the decisions NumPy's profile can state today, each of
 which another library, or another NumPy version, makes differently.
-The records for element types, promotion, exceptions, the fast paths and
-`held` come with their own steps. See `docs/internals/other-libraries-design.md`,
+Each library's own element types and tables, its exceptions, the fast
+paths and `held` come with their own steps. See `docs/internals/other-libraries-design.md`,
 Part 2.
 """
 from __future__ import annotations
@@ -145,6 +145,19 @@ class EmptyOperand(Enum):
     """Joined like any other operand, so its rank must match theirs."""
     DROPPED = "dropped"
     """Left out, whatever its rank against the others, before the axis is checked; none left gives `(0,)`."""
+
+
+class Promotion(Enum):
+    """How several element types are promoted to one, from the promotion of two."""
+
+    KIND_ORDERED = "kind-ordered"
+    """Pair by pair over the types sorted by kind, as NumPy and JAX do.
+
+    Complex first, then float, the integers and bool. This is the smallest type every operand casts to safely: `int8`,
+    `uint8` and `float16` give `float16`.
+    """
+    LEFT_FOLD = "left-fold"
+    """Pair by pair in the order given, as torch does: `int8`, `uint8` and `float16` give `float32`."""
 
 
 class ScalarRepeat(Enum):
@@ -323,6 +336,11 @@ class Library:
 
     name: str
     versions: Versions
+    promotion: Promotion
+    """How `result_type` promotes several arrays' element types.
+
+    The promotion of two is NumPy's until each library has its own table.
+    """
     indexing: Indexing
     reductions: Mapping[str, Reduction]
     """By the reduction's NumPy name. A name missing here has no counterpart in the library."""
