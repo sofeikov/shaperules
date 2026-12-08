@@ -74,8 +74,8 @@ def test_the_two_modes_differ_only_in_their_element_types_and_exceptions() -> No
 def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "JAX, both modes", where they are not NumPy's.
     assert differing(NUMPY.indexing, JAX32.indexing) == {
-        "int_needs", "int_beside_arrays", "empty_axis_positions", "list_key", "masks_before_broadcast",
-        "empty_nested_list",
+        "int_needs", "int_beside_arrays", "empty_axis_positions", "list_key", "scalar_bool_adjacency",
+        "masks_before_broadcast", "empty_nested_list",
     }
     assert [JAX32.indexing.int_needs(p) for p in (-4, -1, 0, 5)] == [1, 1, 1, 1]
     assert JAX32.indexing.int_beside_arrays is IntRole.POSITION
@@ -180,6 +180,14 @@ MEASURED_KEYS: list[tuple[tuple[int, ...], tuple[Any, ...], str]] = [
     ((3,), ([],), "(0,)"),
     ((3, 4), (slice(None), []), "(3, 0)"),
     ((3,), ([[0], [1]],), "(2, 1)"),
+    # Whether the advanced indices stand together is decided without the boolean scalars.
+    ((4, 5, 6), (slice(None), sr.IntArray((2,)), slice(None), True), "(4, 2, 6)"),
+    ((4, 4, 4), (slice(None), sr.IntArray((1,)), Ellipsis, False), "(4, 0, 4)"),
+    ((3, 0, 2), (slice(None), False, Ellipsis, sr.IntArray((3, 0))), "(3, 3, 0, 0)"),
+    ((4, 5, 6), (slice(None), 0, True, sr.IntArray((2,))), "(2, 4)"),
+    ((4, 5, 6), (slice(None), True, slice(None), True), "(4, 1, 5, 6)"),
+    ((4, 5, 6), (Ellipsis, True, slice(None), True), "(4, 5, 1, 6)"),
+    ((4, 5, 6), (slice(None), sr.IntArray((2,)), True, slice(None)), "(4, 2, 6)"),
 ]
 
 
@@ -224,6 +232,16 @@ def test_a_reduction_brings_every_axis_into_range_first(
     assert _jax(name).reduce_shape(reduction, ("*B", 2), (-1, -1, 5)).__class__ is sr.Unknown
 
 
+def test_a_list_as_the_whole_key_and_tensordot_by_a_numpy_integer_are_refused() -> None:
+    """Both raise TypeError in JAX 0.12.1: `x[[0, 1]]`, and `tensordot` with `axes=np.int64(1)`."""
+    for name in PROFILES:
+        listed = _jax(name).index((3,), [0, 1])
+        assert isinstance(listed, sr.Refused) and _derives("TypeError", listed.refusal.raises), listed
+        product = _jax(name).tensordot((2, 3), (3, 4), np.int64(1))
+        assert isinstance(product, sr.Refused) and _derives("TypeError", product.refusal.raises), product
+        assert _jax(name).tensordot((2, 3), (3, 4), 1) == sr.Known((2, 4))
+
+
 def test_jax_moveaxis_with_a_destination_named_twice_is_unknown() -> None:
     """JAX does not look for it: `(1, 2)` from `(0, 1)` to `(0, 0)` is `(2, 1)`, and NumPy refuses."""
     jax = _jax()
@@ -234,6 +252,22 @@ def test_jax_moveaxis_with_a_destination_named_twice_is_unknown() -> None:
     assert jax.moveaxis((2, 3), (0, 1), (1, 0)) == sr.Known((3, 2))
     assert jax.moveaxis((2, 3, 4), 0, 2) == sr.Known((3, 4, 2))
     assert isinstance(jax.moveaxis((2, 3), (0, 0), (0, 1)), sr.Refused)
+
+
+def test_the_moveaxis_guard_leaves_every_other_refusal() -> None:
+    """A source out of range or named twice, or a destination out of range, is refused as NumPy refuses it."""
+    jax = _jax()
+    for call in [((2,), (-4, -4), (-1, -1)), ((2,), (-1, -1), (-1, -1)), ((2, 3, 4), (-2, -3, 2), (0, 0, -4)),
+                 ((2, 3), (0, 1), (0, 0, 1)), ((2, 3), (0, 5), (0, 0))]:
+        assert isinstance(jax.moveaxis(*call), sr.Refused), call
+
+
+def test_the_guards_leave_an_iterator_to_the_rule() -> None:
+    """A guard must not use up what the rule reads next."""
+    jax = _jax()
+    assert jax.moveaxis((2, 3, 4), (0, 1), iter([1, 2])) == sr.Known((4, 2, 3))
+    assert jax.moveaxis((2, 3, 4), iter([0, 1]), (1, 2)) == sr.Known((4, 2, 3))
+    assert jax.repeat((2,), iter([3, 1]), axis=0) == sr.Known((4,))
 
 
 def test_jax_repeat_with_a_negative_count_among_several_is_unknown() -> None:
@@ -272,3 +306,5 @@ def test_the_index_guard_lets_the_rule_refuse_a_numpy_array() -> None:
         _jax().index((2,), (np.array([0, 1]),))
     with pytest.raises(TypeError, match="not an index"):
         _jax().index((2,), (None, np.array([0, 1])))
+    with pytest.raises(TypeError, match="not an index"):
+        _jax().index((2,), (None, np.array([0, 1]), False))
