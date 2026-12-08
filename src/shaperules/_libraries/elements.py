@@ -25,31 +25,6 @@ PYTHON_TYPES: tuple[type, ...] = (bool, int, float, complex)
 """The Python numbers, in the order a weak table lists them."""
 
 
-def read_name(dtype: object) -> str | type | None:
-    """What a caller wrote for an element type: a name, a Python number type, or None.
-
-    A name with a leading `numpy.`, a NumPy dtype or scalar type, or
-    anything with a string `name`, reads as that name, `bool_` as `bool`.
-    Python's `bool` reads as `"bool"`, and `int`, `float` and `complex` as
-    themselves. Whether the library has the type is not asked here.
-    """
-    if dtype is bool:
-        return "bool"
-    if dtype is int or dtype is float or dtype is complex:
-        assert isinstance(dtype, type)
-        return dtype
-    if isinstance(dtype, str):
-        name = dtype.removeprefix("numpy.")
-    elif isinstance(dtype, type):
-        name = dtype.__name__
-    else:
-        found = getattr(dtype, "name", None)
-        if not isinstance(found, str):
-            return None
-        name = found
-    return "bool" if name == "bool_" else name
-
-
 class Dtypes:
     """One library's element types under numty's names.
 
@@ -59,8 +34,9 @@ class Dtypes:
     promotion the library refuses (torch's `uint16` with `int8`) is None,
     as a type it does not have is.
 
-    `pairs`, `casts`, `weak_of` and `rank` are the tables compiled, read
-    by the rules of `shaperules.dtypes`.
+    `pairs`, `casts`, `weak_of`, `rank` and `by_value` are the tables
+    compiled, read by the rules of `shaperules.dtypes`. They are plain
+    dictionaries, for speed: read them, never change them.
     """
 
     def __init__(self, types: ElementTypes, kind_ordered: bool) -> None:
@@ -76,28 +52,30 @@ class Dtypes:
         self.NAME_OF_KIND_SIZE: Mapping[tuple[str, int], str] = MappingProxyType(of_kind_size)
         """The first type of a kind and size in the registry's order: `float16` before `bfloat16`."""
         self.WEAK_DEFAULT: Mapping[type, str] = types.weak_default
-        self.pairs: Mapping[tuple[str, str], str] = MappingProxyType({
+        self.pairs: dict[tuple[str, str], str] = {
             (a, b): NAMES[code]
             for i, a in enumerate(names)
             for j, b in enumerate(names)
             if (code := types.promotion[i * count + j]) in NAMES
-        })
+        }
         """The promotion of two types, where the library promotes them to a registered type."""
         self.casts: frozenset[tuple[str, str]] = frozenset(
             (a, b) for i, a in enumerate(names) for j, b in enumerate(names) if types.can_cast[i * count + j] == "1"
         )
         """The pairs the library casts safely, from the first to the second."""
-        self.weak_of: Mapping[tuple[type, str], str] = MappingProxyType({
+        self.weak_of: dict[tuple[type, str], str] = {
             (scalar, strong): NAMES[code]
             for scalar, cells in types.weak.items()
             for strong, code in zip(names, cells, strict=True)
             if code in NAMES
-        })
+        }
         """An array of a type beside a Python number of a type, where the library promotes them."""
-        self.rank: Mapping[str, int] = MappingProxyType({
-            name: KIND_ORDER.index(kind) for name, (kind, _) in types.kinds.items()
-        })
-        spelled = {name: name for name in names} | {"bool_": "bool"} | dict(types.aliases)
+        self.rank: dict[str, int] = {name: KIND_ORDER.index(kind) for name, (kind, _) in types.kinds.items()}
+        self.by_value: bool = types.int_values is not None
+        """Whether what a Python int does by its value is tabulated."""
+        self._known: dict[str, tuple[str, int]] = dict(types.kinds)
+        self._aliases: dict[str, str] = dict(types.aliases)
+        spelled = {name: name for name in names} | {"bool_": "bool"} | self._aliases
         self._spelled: dict[str, str] = spelled | {"numpy." + text: name for text, name in spelled.items()}
         """Each name the library reads as one of its types, the fast path of `canonical`."""
 
@@ -111,14 +89,26 @@ class Dtypes:
         32-bit mode, reads as the one it makes.
         """
         if type(dtype) is str:
-            found = self._spelled.get(dtype)
-            if found is not None:
-                return found
-        name = read_name(dtype)
-        if name is None or isinstance(name, type):
-            return name
-        name = self.types.aliases.get(name, name)
-        return name if name in self.DTYPE_INFO else None
+            return self._spelled.get(dtype)
+        if dtype is bool:
+            return "bool"
+        if dtype is int or dtype is float or dtype is complex:
+            assert isinstance(dtype, type)
+            return dtype
+        if isinstance(dtype, str):
+            name = dtype.removeprefix("numpy.")
+        elif isinstance(dtype, type):
+            name = dtype.__name__
+        else:
+            found = getattr(dtype, "name", None)
+            if not isinstance(found, str):
+                return None
+            name = found
+        if name == "bool_":
+            name = "bool"
+        if self._aliases:
+            name = self._aliases.get(name, name)
+        return name if name in self._known else None
 
     def kind_bits_name(self, kind: str, bits: int) -> str | None:
         """The type of a kind and a width in bits, the first in the registry's order."""
@@ -138,7 +128,8 @@ class Dtypes:
         not have or a pair it refuses on the way.
         """
         listed = list(names)
-        if not listed or any(name not in self.rank for name in listed):
+        rank = self.rank
+        if not listed or any(name not in rank for name in listed):
             return None
         return self.fold(listed)
 
