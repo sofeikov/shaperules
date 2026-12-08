@@ -167,7 +167,19 @@ True
 
 ```
 
-An index array or a mask in a key with a run answers `Unknown`.
+Index arrays and masks take axes the same way, before the run or after it, and their result goes where it would without the run: in their place when they stand together, in front when anything separates them, `...` included:
+
+```python
+>>> sr.fmt_shape(sr.index((7, "*B"), sr.IntArray(("k",))).unwrap())
+'(k, *B)'
+>>> sr.fmt_shape(sr.index(("*B", 5, 5), (..., sr.IntArray((3,)), [0, 1, 2])).unwrap())
+'(*B, 3)'
+>>> isinstance(sr.index(("*B", 5, 5), (sr.IntArray((3,)), [0, 1, 2])), sr.Unknown)
+True
+
+```
+
+The last key has no `...`, so it takes its axes from the front of `(*B, 5, 5)`, which are in the run when the run is long enough: the answer depends on the run's length.
 
 **`swapaxes`, `moveaxis` and `expand_dims`** take settled axes, and put new or moved axes at settled places of the result. `transpose` reverses or reorders the run itself, which has no spelling, so it answers `Unknown`. It still refuses too few axes for the sizes written:
 

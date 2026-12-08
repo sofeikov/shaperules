@@ -206,7 +206,10 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
             axis += skipped
         elif isinstance(item, slice):
             size, stride = layout.shape[axis], layout.strides[axis]
-            step = 1 if item.step is None else int(item.step)
+            step = _indexing._part(item.step)
+            step = 1 if step is None else step
+            if not isinstance(step, int) and not at_least(step, 1):
+                return Unknown(f"a slice whose step is the size {fmt(step)} may not step forward", None)
             first = _first(size, item, step)
             strides.append(mul(stride, step))
             if isinstance(first, Unknown):
@@ -1087,34 +1090,47 @@ def _c_strides(shape: Sizes) -> tuple[Stride, ...]:
     return tuple(reversed(out))
 
 
-def _first(size: Dim, item: slice, step: int) -> Outcome[Stride]:
-    """Where along its axis the first element a slice selects lies, when it selects one."""
-    start = item.start
-    if step > 0:
+def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
+    """Where along its axis the first element a slice selects lies, when it selects one.
+
+    The start may be a size, as `k` or `n - 1`; a step that is not an
+    integer is known to be positive.
+    """
+    start = _indexing._part(item.start)
+    if isinstance(start, AnyDim):
+        return Unknown("the start of the slice is not known", None)
+    never_negative, never_positive = _indexing._never_negative, _indexing._never_positive
+    if not isinstance(step, int) or step > 0:
         if start is None:
             return Known(0)
-        start = int(start)
-        if start >= 0:
+        moved = add(size, start)
+        if never_negative(start):
             # A start past the end selects nothing, and nothing has a place.
             return Known(start)
-        if at_least(size, -start):
-            return Known(add(size, start))
-        if at_most(size, -start):
-            return Known(0)
+        if never_positive(add(start, 1)):
+            if never_negative(moved):
+                return Known(moved)
+            if never_positive(moved):
+                return Known(0)
+            return Unknown(f"the slice starts at {fmt(moved)} only when that is not negative", Known(moved))
         return Unknown(
-            f"the slice starts at {fmt(size)}{start} only when that is not negative", Known(add(size, start))
+            f"the slice starts at {fmt(start)} only when that is not negative",
+            Known(moved if never_positive(start) else start),
         )
     if start is None:
         return Known(add(size, -1))
-    start = int(start)
-    if start < 0:
+    if never_positive(add(start, 1)):
         # A start before the beginning selects nothing.
         return Known(add(size, start))
-    if at_least(size, start + 1):
-        return Known(start)
-    if at_most(size, start + 1):
-        return Known(add(size, -1))
-    return Unknown(f"the slice starts at {start} only when the axis, of size {fmt(size)}, is longer", Known(start))
+    if never_negative(start):
+        if never_negative(sub(size, add(start, 1))):
+            return Known(start)
+        if never_positive(sub(size, add(start, 1))):
+            return Known(add(size, -1))
+        return Unknown(
+            f"the slice starts at {fmt(start)} only when the axis, of size {fmt(size)}, is longer", Known(start)
+        )
+    return Unknown(f"the slice starts at {fmt(start)} only when that is not negative", Known(start))
 
 
 def _moved(layout: Layout, rule: Callable[[Sizes], Outcome[Shape]]) -> Outcome[Layout]:

@@ -279,3 +279,17 @@ def test_a_layout_needs_a_stride_per_axis() -> None:
     with pytest.raises(TypeError, match="basic indexing"):
         L.index(L.c_order((3,)), [0, 1])
     assert L.Layout(("n",), ("-1",) if False else (-1,), "n - 1").offset == sr.dims.sub(sr.sym("n"), 1)
+
+
+def test_a_view_by_a_slice_whose_bounds_are_sizes() -> None:
+    """Issue #93: a start that is a size places the first element; a step that is a size must be positive."""
+    a = L.c_order(("n", 4))
+    k = sr.dim("k")
+    view = L.index(a, slice(k, None))
+    assert isinstance(view, Unknown) and isinstance(view.likely, Known)
+    assert view.likely.value.offset == sr.dim("4*k") and view.likely.value.strides == (4, 1)
+    assert L.index(a, slice(None, k), facts=sr.Facts().at_most("k", "n")) == Known(L.Layout((k, 4), (4, 1), 0))
+    assert isinstance(L.index(a, (slice(None), slice(None, None, k))), Unknown)
+    stepped = L.index(a, (slice(None), slice(None, None, k)), facts=sr.Facts().at_least("k", 1))
+    assert isinstance(stepped, Unknown) and isinstance(stepped.likely, Known)
+    assert stepped.likely.value.strides == (4, k)
