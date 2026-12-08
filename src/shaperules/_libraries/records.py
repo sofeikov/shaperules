@@ -14,8 +14,8 @@ NumPy unseen.
 
 These records hold the decisions NumPy's profile can state today, each of
 which another library, or another NumPy version, makes differently.
-Each library's own element types and tables, its exceptions, the fast
-paths and `held` come with their own steps. See `docs/internals/other-libraries-design.md`,
+Each library's own element types and tables, the fast paths and `held`
+come with their own steps. See `docs/internals/other-libraries-design.md`,
 Part 2.
 """
 from __future__ import annotations
@@ -353,6 +353,18 @@ class Library:
     joins: Joins
     products: Products
     functions: Functions
+    raises: Mapping[tuple[str, str], str] | None
+    """The exception the library raises for a refusal, by the rule and the refusal's kind, or None for NumPy's own.
+
+    Inside the rules a refusal names NumPy's exception; the facade relabels
+    it from this map (`shaperules._raises.relabel`). A rule is named as it
+    is public, a reduction as `reduce_shape:` and its name. A pair the map
+    lacks, never measured, is relabelled `Exception`. None keeps the names
+    the rules give, which are NumPy's. The maps are generated:
+    `_libraries.raises`.
+    """
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
+        if self.raises is not None:
+            object.__setattr__(self, "raises", MappingProxyType(dict(self.raises)))

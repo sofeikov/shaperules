@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Internal
+
+- Each library's exceptions, by rule and refusal kind ([#53](https://github.com/sofeikov/shaperules/issues/53)). `tools/generate_raises.py` writes `src/shaperules/_libraries/raises.py` from the measurement in `tools/comparison.json`: for torch 2.15 and for JAX 0.12 in each mode, the class the library raised where it and NumPy refused the same call, keyed by the rule and the kind shaperules gives the refusal, and where several classes were raised the narrowest they all derive from, down to `Exception`. torch's map holds 114 pairs and each of JAX's 140; neither names `AxisError`. `Library` gains `raises`, one of those maps, or None for NumPy, whose names the rules already give. `shaperules._raises.relabel(answer, library, rule)` renames every refusal in an answer by the map, for the library facade to call once the rule has returned: a `Refused`, the likely reading of an `Unknown` and of each of its doubts, and the refusals among its cases, which are relabelled when first read and not written for it. A pair the map lacks names `Exception`, and a refusal stays a refusal. Inside, the rules keep NumPy's names, so no answer changes and the golden capture is the same.
+
 ## 0.11.0 (2026-12-08)
 
 ### Internal
