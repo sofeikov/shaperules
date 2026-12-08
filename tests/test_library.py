@@ -256,12 +256,19 @@ def measured_indexing() -> dict[str, object]:
     `int_needs` is the least size each position in `POSITIONS` is taken on, out of 0 to 8.
     """
     index = sr.index
-    needs = tuple(
-        next((size for size in range(9) if not isinstance(index((size,), p), sr.Refused)), 9) for p in POSITIONS
-    )
+
+    def least(answer: Callable[[int, int], sr.Outcome[Any]]) -> tuple[int, ...]:
+        return tuple(next((n for n in range(9) if not isinstance(answer(n, p), sr.Refused)), 9) for p in POSITIONS)
+
+    # The bound on each path that reads it: basic, a run, and beside an index array.
+    needs = least(lambda n, p: index((n,), p))
+    assert least(lambda n, p: index(("*B", n), (..., p))) == needs
+    assert least(lambda n, p: index((n, 2), (p, IntArray((1,))))) == needs
+    assert least(lambda n, p: index((2, n), (IntArray((1,)), p))) == needs
     backward = [
         index((3,), slice(None, None, -1)),
         index((3, 4), (0, slice(None, None, -2))),
+        index((3, 4), (slice(None), slice(None, None, -1))),
         index(("n",), slice(None, None, -1)),
         index(("*B", 3), (..., slice(None, None, -1))),
         index((3, 4), (IntArray((2,)), slice(None, None, -1))),
@@ -279,6 +286,11 @@ def measured_indexing() -> dict[str, object]:
     assert index((2, 3, 4, 5), (slice(None), 0, slice(None), IntArray((7,)))) == (
         sr.Known((7, 2, 4)) if role is IntRole.ADVANCED else sr.Known((2, 4, 7))
     )
+    # An array of no axes is an int; and an int between two arrays leaves them side by side either way.
+    assert index((2, 3, 4), (IntArray(()), slice(None), IntArray((2,)))) == (
+        sr.Known((2, 3)) if role is IntRole.ADVANCED else sr.Known((3, 2))
+    )
+    assert index((2, 3, 4, 5), (slice(None), IntArray((7,)), 0, IntArray((7,)))) == sr.Known((2, 7))
     mask = index((2, 3), Mask((0,), 0))
     mask_axis = MaskAxis.EMPTY_FITS_ANY if mask == sr.Known((0, 3)) else MaskAxis.MUST_MATCH
     if mask_axis is MaskAxis.MUST_MATCH:
@@ -352,6 +364,31 @@ def test_index_answers_by_its_record(ix: Indexing) -> None:
         assert measured_indexing() == stated(ix)
     finally:
         _context.LIBRARY.reset(token)
+
+
+def test_which_refusal_a_negative_step_meets_first() -> None:
+    """Too many indices is refused before the step, as torch counts first; several `...` taken do not hide it."""
+    step = dataclasses.replace(NUMPY.indexing, negative_step=TORCH_STEP)
+    backward = slice(None, None, -1)
+    taken = dataclasses.replace(step, several_ellipses=None)
+    for ix in (step, taken, dataclasses.replace(taken, int_needs=lambda p: 0)):
+        index = indexed(ix)
+        assert kind(index((3,), (backward, 0))) == "index-too-many"
+        assert kind(index((3, 4), (IntArray((2,)), backward, 0))) == "index-too-many"
+        several = "index-ellipsis" if ix.several_ellipses is not None else "index-negative-step"
+        assert kind(index((2, 3), (..., ..., backward))) == several
+        assert kind(index(("*B", 3), (..., ..., backward))) == several
+        assert kind(index((2, 3), (..., IntArray((2,)), ..., backward))) == several
+        assert kind(index(("*B", 3), (IntArray((2,)), backward))) == "index-negative-step"
+    assert kind(sr.index((2, 3), (..., ..., backward))) == "index-ellipsis"
+    assert isinstance(sr.index(("*B", 3), (IntArray((2,)), backward)), sr.Unknown)
+
+
+def test_an_integer_applied_first_is_still_checked() -> None:
+    index = indexed(dataclasses.replace(NUMPY.indexing, int_beside_arrays=IntRole.APPLIED_FIRST))
+    assert kind(index((2, 3, 4), (5, slice(None), IntArray((2,))))) == "index-out-of-bounds"
+    assert kind(index((0, 3, 4), (IntArray(()), slice(None), IntArray((2,))))) == "index-out-of-bounds"
+    assert index((2, 3, 4), (1, slice(None), IntArray((2,)))) == sr.Known((3, 2))
 
 
 def test_a_clamped_integer_needs_one_element() -> None:

@@ -3,7 +3,8 @@
 With integer sizes a shape rule is never `Unknown`, and most calls are
 valid. The functions here build the `Known` answer directly, with no forms
 and no per-axis answers, and return None for anything else: a size that is
-not a plain `int`, or a call NumPy refuses. The caller then takes the
+not a plain `int`, a call NumPy refuses, or a negative step in an index under
+a library that refuses one, the one place where libraries differ here. The caller then takes the
 general path, which gives the same answer for every input the fast path
 answers (the tests hold the two to each other) and builds the refusal with
 its message.

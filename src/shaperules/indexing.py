@@ -154,7 +154,7 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     if any(isinstance(item, (IntArray, Mask)) for item in items):
         return _advanced(operand, items, ix)
     if sum(1 for item in items if item is Ellipsis) > 1:
-        return _several_ellipses(ix)
+        return _several_ellipses(ix, items)
     consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
     if consuming > len(operand):
         return refused(
@@ -195,10 +195,16 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     return with_cases(assemble(parts), pieces)
 
 
-def _several_ellipses(ix: Indexing) -> Outcome[Shape]:
-    """A key with more than one `...`: the library's refusal, or `Unknown` where it takes one."""
+def _several_ellipses(ix: Indexing, items: list[Any]) -> Outcome[Shape]:
+    """A key with more than one `...`: the library's refusal, or `Unknown` where it takes them.
+
+    A negative step the library refuses is refused there too: it does not
+    depend on which axes each `...` stands for.
+    """
     if ix.several_ellipses is not None:
         return Refused(ix.several_ellipses)
+    if ix.negative_step is not None and _backward_step(items):
+        return Refused(ix.negative_step)
     return Unknown("an index with several '...' is taken, and which axes each stands for is not modelled")
 
 
@@ -215,10 +221,12 @@ def _backward_step(items: list[Any]) -> bool:
 def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     """A basic index of a shape with a run: the items before `...` take axes from the front, the rest from the back."""
     if any(isinstance(item, (IntArray, Mask)) for item in items):
+        if ix.negative_step is not None and _backward_step(items):
+            return Refused(ix.negative_step)
         return Unknown(f"an index with arrays or masks does not take a run of axes yet: {fmt_shape(operand)}")
     ellipses = [i for i, item in enumerate(items) if item is Ellipsis]
     if len(ellipses) > 1:
-        return _several_ellipses(ix)
+        return _several_ellipses(ix, items)
     if ix.negative_step is not None and _backward_step(items):
         return Refused(ix.negative_step)
     split = ellipses[0] if ellipses else len(items)
@@ -307,11 +315,12 @@ def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     broadcast together. Their result goes where they stand when they are
     next to each other in the key, and in front otherwise. Every refusal
     is an `IndexError`, whichever NumPy checks first. A library whose
-    integers are applied first (`IntRole.APPLIED_FIRST`) leaves them out:
-    each removes its axis, and the rule places what is left.
+    integers are applied first (`IntRole.APPLIED_FIRST`) leaves them out,
+    and the arrays of no axes with them: each removes its axis, and the
+    rule places what is left.
     """
     if sum(1 for item in items if item is Ellipsis) > 1:
-        return _several_ellipses(ix)
+        return _several_ellipses(ix, items)
     consuming = sum(len(item.shape) if isinstance(item, Mask) else item is not None and item is not Ellipsis
                     for item in items)
     if consuming > len(operand):
@@ -340,6 +349,11 @@ def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     for item in items:
         if ints_first and isinstance(item, int):
             checks.append(_integer(operand[axis], item, axis, ix.int_needs(item)))
+            axis += 1
+            continue
+        if ints_first and isinstance(item, IntArray) and not item.shape:
+            # An array of no axes is an integer, applied first with them.
+            arrays.append((operand[axis], item, axis))
             axis += 1
             continue
         position += 1
