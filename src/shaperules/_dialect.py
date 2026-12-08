@@ -20,12 +20,12 @@ from __future__ import annotations
 import functools
 import inspect
 from collections.abc import Callable, Iterable
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar, cast
 
 from . import axes, dtypes, elementwise, functions, indexing, products, reshaping
 from ._context import LIBRARY
 from ._libraries import NUMPY, Library
-from .outcome import Unknown
+from .outcome import Outcome, Refused, Unknown
 from .repairs import repairs as _repairs
 
 P = ParamSpec("P")
@@ -152,14 +152,32 @@ PLAIN: frozenset[str] = frozenset({"normalize_axis", "normalize_axes", "reduce_s
 """The rules that return a plain value, which cannot answer `Unknown`: every profile holds them."""
 
 
-def _relabel(rule: str, answer: R, profile: Library) -> R:
-    """The answer of `rule` with each refusal's `raises` named as `profile`'s library names it.
-
-    The one place a `Dialect` changes an answer after the rule returns.
-    NumPy's names are the rules' own, so this returns the answer as it is
-    until each library has its own exceptions (#53).
-    """
+def _same(answer: Outcome[Any], library: Library, rule: str) -> Outcome[Any]:
     return answer
+
+
+_RELABEL: Callable[[Outcome[Any], Library, str], Outcome[Any]] = _same
+"""What names each refusal's exception as a library raises it, by the rule's name.
+
+The identity until #53's `relabel(answer, library, rule)` is wired in
+here. NumPy's names are the rules' own, so NumPy's answers stay as they
+are either way.
+"""
+
+
+def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> R:
+    """The answer of `rule` with each refusal naming the exception `profile`'s library raises.
+
+    The one place a `Dialect` changes an answer after the rule returns. A
+    `Known` names no exception, nor do the values of the rules in `PLAIN`
+    that are not a `Refused`, so they pass as they are. A reduction is
+    named by its own name, the call's first argument: `reduce_shape:sum`.
+    """
+    if not isinstance(answer, Refused | Unknown):
+        return answer
+    if rule == "reduce_shape":
+        rule = f"reduce_shape:{args[0] if args else kwargs['name']}"
+    return cast(R, _RELABEL(answer, profile, rule))
 
 
 def _answering(name: str, rule: Callable[P, R], profile: Library) -> Callable[P, R]:
@@ -174,9 +192,10 @@ def _answering(name: str, rule: Callable[P, R], profile: Library) -> Callable[P,
     def answer(*args: P.args, **kwargs: P.kwargs) -> R:
         token = set_library(profile)
         try:
-            return _relabel(name, rule(*args, **kwargs), profile)
+            got = rule(*args, **kwargs)
         finally:
             reset(token)
+        return _relabel(got, profile, name, args, kwargs)
 
     return answer
 

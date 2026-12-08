@@ -221,6 +221,57 @@ def test_a_profile_holds_only_rules() -> None:
         Dialect(copy("few"), RULES | {"shape", "fmt"})
 
 
+# --- the exceptions' names ------------------------------------------------------------
+
+
+def spied(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The rule names the relabelling is given, with each `Refused` marked as relabelled."""
+    seen: list[str] = []
+
+    def relabel(answer: sr.Outcome[Any], library: Library, rule: str) -> sr.Outcome[Any]:
+        assert library.name == "copy"
+        seen.append(rule)
+        if isinstance(answer, sr.Refused):
+            return sr.Refused(dataclasses.replace(answer.refusal, raises="Relabelled"))
+        return answer
+
+    monkeypatch.setattr(_dialect, "_RELABEL", relabel)
+    return seen
+
+
+def test_each_refusal_is_relabelled_under_its_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = spied(monkeypatch)
+    rules = Dialect(copy(), RULES)
+    refused = rules.matmul((2, 3), (4, 5))
+    assert isinstance(refused, sr.Refused) and refused.refusal.raises == "Relabelled"
+    assert isinstance(rules.broadcast(("n",), (3,)), sr.Unknown)
+    assert seen == ["matmul", "broadcast"]
+
+
+def test_a_reduction_is_relabelled_under_its_own_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = spied(monkeypatch)
+    rules = Dialect(copy(), RULES)
+    rules.reduce_shape("sum", (2, 3), 5)
+    rules.reduce_shape(name="amax", shape=(0,), axis=0)
+    rules.reduce((2, 3), 5)
+    assert seen == ["reduce_shape:sum", "reduce_shape:amax", "reduce"]
+
+
+def test_a_known_answer_and_a_plain_value_are_not_relabelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a `Refused` or an `Unknown` names an exception; a plain rule's `Refused` is relabelled too."""
+    seen = spied(monkeypatch)
+    rules = Dialect(copy(), RULES)
+    assert rules.matmul((2, 3), (3, 4)) == sr.Known(sr.shape(2, 4))
+    assert rules.normalize_axis(0, 2) == 0
+    assert rules.normalize_axes((0, 1), 2) == (0, 1)
+    assert rules.reduce_shape_names() == sr.reduce_shape_names()
+    assert rules.repairs("broadcast", [(2,), (3,)]) == sr.repairs("broadcast", [(2,), (3,)])
+    assert seen == []
+    refused = rules.normalize_axis(5, 2)
+    assert isinstance(refused, sr.Refused) and refused.refusal.raises == "Relabelled"
+    assert seen == ["normalize_axis"]
+
+
 # --- choosing a library -------------------------------------------------------------
 
 

@@ -14,9 +14,10 @@ NumPy unseen.
 
 These records hold the decisions NumPy's profile can state today, each of
 which another library, or another NumPy version, makes differently.
-Each library's own element types and tables, its exceptions, the fast
-paths and `held` come with their own steps. See `docs/internals/other-libraries-design.md`,
-Part 2.
+Each library's own element types and tables, its exceptions and the fast
+paths come with their own steps. Which rules a library holds is not here:
+the facade keeps it, as `Dialect.held`. See
+`docs/internals/other-libraries-design.md`, Part 2.
 """
 from __future__ import annotations
 
