@@ -1,0 +1,332 @@
+"""Each library's element types: the code registry, NumPy's generated tables, and the rules over another library's."""
+from __future__ import annotations
+
+import dataclasses
+import importlib.util
+import itertools
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import shaperules as sr
+from shaperules import _context, _tables, dtypes
+from shaperules._libraries import NUMPY, codes, generated, numpy_types
+from shaperules._libraries.elements import Dtypes
+from shaperules._libraries.records import ElementTypes, Library, Promotion
+from shaperules.outcome import Known, Refused, Unknown
+
+ROOT = Path(__file__).resolve().parent.parent
+
+REGISTERED = (
+    "bool ? int8 b int16 h int32 i int64 q uint8 B uint16 H uint32 I uint64 Q float16 e float32 f float64 d "
+    "complex64 F complex128 D bfloat16 E complex32 c bcomplex32 C float8_e4m3fn 1 float8_e5m2 2 float8_e4m3fnuz 3 "
+    "float8_e5m2fnuz 4 float8_e4m3b11fnuz 5 float8_e3m4 6 float8_e4m3 7 float8_e5m3fnu 8 float8_e8m0fnu 9"
+)
+"""The registry as it was when each code was given. Codes are appended after it, never changed."""
+
+
+def load_generator() -> Any:
+    module = sys.modules.get("generate_tables")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("generate_tables", ROOT / "tools" / "generate_tables.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["generate_tables"] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+# --- the registry ----------------------------------------------------------
+
+
+def test_codes_are_only_appended() -> None:
+    words = REGISTERED.split()
+    given = dict(zip(words[::2], words[1::2], strict=True))
+    assert list(codes.CODES.items())[: len(given)] == list(given.items())
+
+
+def test_numpys_types_keep_numpys_codes() -> None:
+    assert list(codes.CODES.items())[:14] == list(_tables.CODES.items())
+    assert load_generator().CODES == _tables.CODES
+
+
+def test_each_code_is_one_character_of_its_own() -> None:
+    assert all(len(code) == 1 for code in codes.CODES.values())
+    assert len(set(codes.CODES.values())) == len(codes.CODES)
+    assert not set(codes.CODES.values()) & (codes.REFUSALS | {codes.OTHER, codes.NONE})
+    assert codes.NAMES == {code: name for name, code in codes.CODES.items()}
+
+
+# --- NumPy's types, generated ------------------------------------------------
+
+
+def test_numpys_types_are_what_this_numpy_answers() -> None:
+    generator = load_generator()
+    library = generator.load_libraries().numpy()
+    fresh = generator.type_tables(library)
+    record = NUMPY.types
+    assert fresh["names"] == record.names == numpy_types.NAMES
+    assert fresh["kinds"] == dict(record.kinds)
+    assert fresh["aliases"] == dict(record.aliases) == {}
+    assert fresh["weak_default"] == {scalar.__name__: name for scalar, name in record.weak_default.items()}
+    assert fresh["promotion"] == record.promotion
+    assert fresh["can_cast"] == record.can_cast
+    assert fresh["weak"] == {scalar.__name__: cells for scalar, cells in record.weak.items()}
+
+
+def test_the_file_is_what_the_numpy_that_made_it_writes() -> None:
+    if np.__version__ != numpy_types.VERSION:
+        return
+    generator = load_generator()
+    text = generator.render_types("numpy", generator.load_libraries().numpy())
+    assert text == (ROOT / "src" / "shaperules" / "_libraries" / "numpy_types.py").read_text()
+
+
+def test_the_kind_ordered_fold_is_numpys_on_every_set() -> None:
+    generator = load_generator()
+    library = generator.load_libraries().numpy()
+    proofs = generator.prove(library, generator.type_tables(library), kind_ordered=True)
+    assert proofs == {"sets": 2**14 - 14 - 1, "weak": 1080}
+
+
+def test_numpys_record_reads_the_shipped_tables() -> None:
+    types = NUMPY.types
+    assert types.inputs == _tables.INPUTS
+    assert types.unary == _tables.UNARY and types.binary == _tables.BINARY
+    assert types.reductions == _tables.REDUCTIONS and types.methods == _tables.UFUNC_METHODS
+    assert types.products == _tables.PRODUCTS
+    assert types.int_values is not None and types.int_values.cells == _tables.INT_CELLS
+    assert generated.load("numpy") is types
+
+
+def test_numpys_namespace_is_the_module() -> None:
+    space = NUMPY.dtypes
+    assert space.DTYPE_INFO == dtypes.DTYPE_INFO
+    assert space.DTYPES == dtypes.DTYPES
+    assert space.NAME_OF_KIND_SIZE == dtypes.NAME_OF_KIND_SIZE
+    assert space.WEAK_DEFAULT == dtypes.WEAK_DEFAULT
+    names = [*dtypes.DTYPES, "longdouble", "bfloat16"]
+    for a, b in itertools.product(names, repeat=2):
+        assert space.promote(a, b) == dtypes.promote(a, b)
+    for scalar, name in itertools.product((bool, int, float, complex, str), names):
+        assert space.promote_weak(scalar, name) == dtypes.promote_weak(scalar, name)
+    for kind, bits in itertools.product("biufc", (8, 12, 16, 32, 64, 128)):
+        assert space.kind_bits_name(kind, bits) == dtypes.kind_bits_name(kind, bits)
+    for written in ("int8", "numpy.float32", np.float16, np.dtype("c8"), np.bool_, bool, int, "datetime64", 3):
+        assert space.canonical(written) == dtypes.canonical(written)
+
+
+def test_can_cast_is_its_own_table() -> None:
+    # NumPy's safe casting is the promotion landing on the target; another library's need not be.
+    for a, b in itertools.product(dtypes.DTYPES, repeat=2):
+        assert ((a, b) in NUMPY.dtypes.casts) == (dtypes.promote(a, b) == b)
+
+
+# --- the record --------------------------------------------------------------
+
+
+def numpy_types_with(**changes: Any) -> ElementTypes:
+    """NumPy's element types with some fields changed."""
+    fields = {field.name: getattr(NUMPY.types, field.name) for field in dataclasses.fields(ElementTypes) if field.init}
+    return ElementTypes(**(fields | changes))
+
+
+def test_a_record_must_fit_its_types() -> None:
+    with pytest.raises(ValueError, match="kind"):
+        numpy_types_with(kinds={"bool": ("b", 1)})
+    with pytest.raises(ValueError, match="inputs"):
+        numpy_types_with(inputs=("py:int",))
+    with pytest.raises(ValueError, match="promotion"):
+        numpy_types_with(promotion="?")
+    with pytest.raises(ValueError, match="weak"):
+        numpy_types_with(weak={int: "q"})
+
+
+def test_a_record_cannot_be_changed() -> None:
+    with pytest.raises(TypeError):
+        NUMPY.types.binary["add"] = (1, "")  # type: ignore[index]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        NUMPY.types.names = ()  # type: ignore[misc]
+
+
+# --- the rules over another library's types ----------------------------------
+
+# A made-up library: NumPy's types and `bfloat16`, which promotes with the
+# floats as JAX's does (with `float16` to `float32`) and is refused with the
+# integers and a Python complex. Its own `can_cast`
+# lets every float go to `bfloat16`; it makes `float64` as `float32`; a
+# Python int is not tabulated by value; and it has `add` and `sum` only.
+NAMES = (*dtypes.DTYPES, "bfloat16")
+INPUTS = (*NAMES, "py:int", "py:float", "py:complex")
+
+
+def _pair(a: str, b: str) -> str:
+    if "bfloat16" not in (a, b):
+        return _tables.CODES[dtypes.promote(a, b)]  # type: ignore[index]
+    other = b if a == "bfloat16" else a
+    if other in ("bfloat16", "bool"):
+        return "E"
+    kind, size = dtypes.DTYPE_INFO[other]
+    if kind in "iu":
+        return "R"
+    return "f" if (kind, size) == ("f", 2) else codes.CODES[other]
+
+
+def _cell(a: str, b: str) -> str:
+    weak = {"py:int": int, "py:float": float, "py:complex": complex}
+    if a in weak and b in weak:
+        return "q"
+    if a in weak or b in weak:
+        scalar, strong = (weak[a], b) if a in weak else (weak[b], a)
+        if strong == "bfloat16":
+            return "E" if scalar is not complex else "R"
+        return _tables.CODES[dtypes.promote_weak(scalar, strong)]  # type: ignore[index]
+    return _pair(a, b)
+
+
+MADE_UP = ElementTypes(
+    version="0.0",
+    names=NAMES,
+    kinds={**dtypes.DTYPE_INFO, "bfloat16": ("f", 2)},
+    aliases={"float64": "float32"},
+    weak_default={bool: "bool", int: "int32", float: "float32", complex: "complex64"},
+    inputs=INPUTS,
+    promotion="".join(_pair(a, b) for a, b in itertools.product(NAMES, repeat=2)),
+    can_cast="".join(
+        "1" if dtypes.promote(a, b) == b or (b == "bfloat16" and a in ("bool", "float16", "float32")) else "0"
+        for a, b in itertools.product(NAMES, repeat=2)
+    ),
+    weak={
+        bool: "".join(codes.CODES[name] for name in NAMES),
+        int: "".join("q" if name == "bool" else codes.CODES[name] for name in NAMES),
+        float: "".join(codes.CODES[name] if dtypes.DTYPE_INFO.get(name, "f")[0] in "fc" else "f" for name in NAMES),
+        complex: "".join(
+            "R" if name == "bfloat16" else "F" if name in ("float16", "float32", "complex64") else "D" for name in NAMES
+        ),
+    },
+    unary={"negative": (1, "".join("!" if name == "bool" else codes.CODES.get(name, "-") for name in INPUTS))},
+    binary={"add": (1, "".join(_cell(a, b) for a, b in itertools.product(INPUTS, repeat=2)))},
+    reductions={
+        "sum": "".join("q" if name in ("bool", "int8") else "N" if name == "bfloat16" else "-" for name in NAMES),
+    },
+    methods={},
+    products={"matmul": "".join(_cell(a, b) for a, b in itertools.product(INPUTS, repeat=2))},
+    int_values=None,
+)
+
+
+@pytest.fixture(params=[Promotion.KIND_ORDERED, Promotion.LEFT_FOLD], ids=lambda p: p.value)
+def made_up(request: pytest.FixtureRequest) -> Iterator[Library]:
+    library = dataclasses.replace(NUMPY, name="made-up", promotion=request.param, types=MADE_UP)
+    token = _context.LIBRARY.set(library)
+    try:
+        yield library
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def test_the_namespace_reads_the_tables(made_up: Library) -> None:
+    space = made_up.dtypes
+    assert isinstance(space, Dtypes)
+    assert space.DTYPES == NAMES and space.DTYPE_INFO["bfloat16"] == ("f", 2)
+    assert space.kind_bits_name("f", 16) == "float16"  # the first of its kind and size
+    assert space.canonical("bfloat16") == "bfloat16" and space.canonical("float64") == "float32"
+    assert space.canonical("numpy.float64") == "float32" and space.canonical(np.dtype("float64")) == "float32"
+    assert space.promote("bfloat16", "float16") == "float32"
+    assert space.promote("bfloat16", "int8") is None
+    assert space.promote_weak(float, "bfloat16") == "bfloat16"
+    assert space.promote_weak(complex, "bfloat16") is None
+    assert space.WEAK_DEFAULT[int] == "int32"
+
+
+def test_result_type_folds_as_the_library_says(made_up: Library) -> None:
+    # `int8` with `uint8` is `int16`, which with `float16` is `float32`; by kind, `float16` comes first.
+    expected = "float16" if made_up.promotion is Promotion.KIND_ORDERED else "float32"
+    assert sr.result_type("int8", "uint8", "float16") == Known(expected)
+    assert made_up.dtypes.promote_all(["int8", "uint8", "float16"]) == expected
+    assert sr.result_type("bfloat16", "float32") == Known("float32")
+    assert sr.result_type("bfloat16", 1.5) == Known("bfloat16")
+    assert sr.result_type("float64", "float16") == Known("float32")
+
+
+def test_a_promotion_the_library_refuses(made_up: Library) -> None:
+    answer = sr.result_type("bfloat16", "int8")
+    assert isinstance(answer, Refused) and answer.refusal.kind == "no-promotion"
+    assert "made-up" in answer.refusal.message and "bfloat16, int8" in answer.refusal.message
+    assert isinstance(sr.result_type("bfloat16", 1j), Refused)
+    # By kind, `bfloat16` meets `float32` before `int8`; in the order given it meets `int8` first.
+    folded = "float32" if made_up.promotion is Promotion.KIND_ORDERED else None
+    assert made_up.dtypes.promote_all(["bfloat16", "int8", "float32"]) == folded
+
+
+def test_a_python_int_is_in_doubt_where_not_tabulated(made_up: Library) -> None:
+    for operands in (("int8", 5), ("int8", int), (5,), (int, 1.0)):
+        answer = sr.result_type(*operands)
+        assert isinstance(answer, Unknown) and "made-up" in answer.reason, operands
+    assert sr.result_type(5).likely == Known("int32")
+    assert sr.result_type("int8", 5).likely == Known("int8")
+    assert sr.ufunc_dtype("add", "int8", 300).likely == Known("int8")
+    assert sr.product_dtype("matmul", "int8", 3).likely == Known("int8")
+    assert sr.result_type(1.0, 1j) == Known("complex64")
+
+
+def test_can_cast_reads_the_library_table(made_up: Library) -> None:
+    assert sr.can_cast("float32", "bfloat16") == Known(True)
+    assert sr.can_cast("bfloat16", "float32") == Known(False)
+    assert sr.can_cast("int8", "int16") == Known(True)
+
+
+def test_a_ufunc_cell_of_the_library(made_up: Library) -> None:
+    assert sr.ufunc_dtype("add", "bfloat16", "float16") == Known("float32")
+    refusal = sr.ufunc_dtype("add", "bfloat16", "int8")
+    assert isinstance(refusal, Refused) and refusal.refusal.raises == "TypeError"
+    assert isinstance(sr.ufunc_dtype("negative", "bool"), Refused)
+    assert sr.ufunc_dtype("negative", "bfloat16") == Known("bfloat16")
+    assert isinstance(sr.ufunc_dtype("negative", int), Unknown)
+    assert isinstance(sr.ufunc_dtype("multiply", "int8", "int8"), Unknown)
+    assert dtypes.ufunc_arity("add") == (2, 1) and dtypes.ufunc_arity("multiply") is None
+    assert dtypes.ufunc_names() == ("add", "negative")
+
+
+def test_the_ufunc_cache_is_per_library(made_up: Library) -> None:
+    assert sr.ufunc_dtype("add", "float16", "float16") == Known("float16")
+    assert sr.ufunc_dtype("add", "bfloat16", "float16") == Known("float32")
+    token = _context.LIBRARY.set(NUMPY)
+    try:
+        assert isinstance(sr.ufunc_dtype("add", "bfloat16", "float16"), Unknown)
+        assert sr.ufunc_dtype("add", "float64", "float16") == Known("float64")
+    finally:
+        _context.LIBRARY.reset(token)
+    assert sr.ufunc_dtype("add", "float64", "float16") == Known("float32")
+
+
+def test_reductions_and_products_of_the_library(made_up: Library) -> None:
+    assert dtypes.reduction_names() == ("sum",)
+    assert sr.reduce_dtype("sum", "int8") == Known("int64")
+    assert isinstance(sr.reduce_dtype("sum", "bfloat16"), Refused)
+    unknown = sr.reduce_dtype("sum", "float32")
+    assert isinstance(unknown, Unknown) and "no counterpart" in unknown.reason
+    assert isinstance(sr.reduce_dtype("mean", "float32"), Unknown)
+    assert isinstance(dtypes.ufunc_method_dtype("add", "float32"), Unknown)
+    assert dtypes.product_names() == ("matmul",)
+    assert sr.product_dtype("matmul", "bfloat16", "float32") == Known("float32")
+    assert isinstance(sr.product_dtype("matmul", "bfloat16", "int8"), Refused)
+    assert sr.product_dtype("matmul", "float16", 1.0) == Known("float16")
+
+
+def test_a_registered_ufunc_answers_over_numpys_types_only(made_up: Library) -> None:
+    dtypes.register_ufunc("test.hypot", dtypes.ufunc_table(np.hypot))
+    try:
+        assert isinstance(sr.ufunc_dtype("test.hypot", "float32", "float32"), Unknown)
+        assert "test.hypot" not in dtypes.ufunc_names()
+        token = _context.LIBRARY.set(NUMPY)
+        try:
+            assert sr.ufunc_dtype("test.hypot", "float32", "float32") == Known("float32")
+        finally:
+            _context.LIBRARY.reset(token)
+    finally:
+        dtypes.unregister_ufunc("test.hypot")

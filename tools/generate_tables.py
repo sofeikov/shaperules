@@ -1,4 +1,4 @@
-"""Write `src/shaperules/_tables.py`: NumPy's result types, asked of NumPy itself.
+"""Write NumPy's result types, asked of NumPy itself, and each library's element types, asked of it.
 
 Which loop a ufunc picks for its operands, and so the element type of its
 result, is a table inside NumPy. This script asks the installed NumPy for
@@ -7,7 +7,18 @@ covers, and writes the answers down. `tests/test_tables.py` asks again on
 whatever NumPy the tests run with and fails on any difference, so a table
 that has drifted from NumPy cannot be released.
 
-Run it with `uv run python tools/generate_tables.py`.
+Run it with `uv run python tools/generate_tables.py`. It writes
+`src/shaperules/_tables.py` and NumPy's element types,
+`src/shaperules/_libraries/numpy_types.py`: its type list, the promotion of
+two types, `can_cast`, an array beside a Python number and the types of
+Python numbers alone. Each is asked of NumPy, and the promotion of several
+types, the fold the package makes of the promotion of two, is checked
+against NumPy on every set of the types before anything is written.
+
+`--library torch`, `jax32` or `jax64` writes that library's element types
+and its own tables over them, `src/shaperules/_libraries/<library>_types.py`,
+in an environment where it is installed (`docs/contributing.md`). `--check`
+asks again and compares with the file, without writing it.
 
 The askers below (`operand`, `cell`, `method_cell`, `product_cells`,
 `int_profile`, `tables`) take a library, an adapter of `tools/libraries.py`,
@@ -17,22 +28,30 @@ each library's own element types. `render()` stays NumPy's.
 """
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import itertools
+import sys
 import warnings
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-# One character per element type: NumPy's own type characters, with the
-# 64-bit integers written `q` and `Q` on every platform.
-CODES = {
-    "bool": "?", "int8": "b", "int16": "h", "int32": "i", "int64": "q",
-    "uint8": "B", "uint16": "H", "uint32": "I", "uint64": "Q",
-    "float16": "e", "float32": "f", "float64": "d",
-    "complex64": "F", "complex128": "D",
-}
-DTYPES = tuple(CODES)
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from shaperules._libraries import codes  # noqa: E402
+from shaperules._libraries.elements import PYTHON_TYPES, Dtypes  # noqa: E402
+from shaperules._libraries.records import ElementTypes  # noqa: E402
+
+# One character per element type, from the package's registry: NumPy's own
+# type characters, with the 64-bit integers written `q` and `Q` on every
+# platform, and after them the types NumPy does not have.
+ALL_CODES = dict(codes.CODES)
+DTYPES = tuple(ALL_CODES)[:14]
+CODES = {name: ALL_CODES[name] for name in DTYPES}
 # Python numbers as operands. Under NEP 50 they are "weak": they take the
 # element type of the array they meet, within their kind.
 WEAK = {"py:int": 1, "py:float": 1.0, "py:complex": 1j}
@@ -41,21 +60,11 @@ REFUSED = "!"  # NumPy raises TypeError: no loop for these element types.
 OTHER = "#"  # Anything else: an element type this library does not cover, or another error.
 
 # Asked of another library, a cell names every exception by its class, and
-# an element type NumPy does not have by a code of its own. NumPy's fourteen
-# keep NumPy's characters. Codes are only ever added, never changed.
-MORE_CODES = {
-    "bfloat16": "E", "complex32": "c", "bcomplex32": "C",
-    "float8_e4m3fn": "1", "float8_e5m2": "2", "float8_e4m3fnuz": "3", "float8_e5m2fnuz": "4",
-    "float8_e4m3b11fnuz": "5", "float8_e3m4": "6", "float8_e4m3": "7", "float8_e5m3fnu": "8",
-    "float8_e8m0fnu": "9",
-}
-ALL_CODES = {**CODES, **MORE_CODES}
-ERRORS = {
-    "TypeError": REFUSED, "OverflowError": "O", "ValueError": "V", "IndexError": "X",
-    "RuntimeError": "R", "NotImplementedError": "N",
-}
-OTHER_ERROR = "x"  # Any other exception, asked of a library.
-NONE = "-"  # The library has no counterpart for the call, or for one of its arguments.
+# an element type NumPy does not have by its code in the registry.
+MORE_CODES = {name: code for name, code in ALL_CODES.items() if name not in CODES}
+ERRORS = codes.ERRORS
+OTHER_ERROR = codes.OTHER_ERROR  # Any other exception, asked of a library.
+NONE = codes.NONE  # The library has no counterpart for the call, or for one of its arguments.
 
 # Python integers by value. NumPy raises for a Python int that does not fit
 # the type it is converted to, and a lone one sets its own type. Each ufunc
@@ -296,12 +305,13 @@ def _rows(name: str, library: Any) -> list[tuple[str, Any]]:
     return [(name if i == 0 else f"{name} ({call.label})", call.function) for i, call in enumerate(calls)]
 
 
-def tables(library: Any = None) -> Tables:
+def tables(library: Any = None, ints: bool = True) -> Tables:
     """Ask NumPy, or a library, for every table.
 
     Asked of a library, the cells are over its own element types
     (`inputs(library)`); a NumPy name with two calls in the library has a
-    row for each, and one with none a row of `-`.
+    row for each, and one with none a row of `-`. `ints=False` leaves out
+    what a Python int does by its value.
     """
     unary: dict[str, tuple[int, str]] = {}
     binary: dict[str, tuple[int, str]] = {}
@@ -333,7 +343,7 @@ def tables(library: Any = None) -> Tables:
         products = {
             row: product_cells(name, library, function) for name in PRODUCTS for row, function in _rows(name, library)
         }
-        int_profiles, int_cells = int_tables(ufuncs, library)
+        int_profiles, int_cells = int_tables(ufuncs, library) if ints else ((), {})
         return unary, binary, reductions, methods, products, int_profiles, int_cells
     for name in ufunc_names():
         function = getattr(np, name)
@@ -358,6 +368,284 @@ def tables(library: Any = None) -> Tables:
     products = {name: product_cells(name) for name in PRODUCTS}
     int_profiles, int_cells = int_tables([*unary, *binary])
     return unary, binary, reductions, methods, products, int_profiles, int_cells
+
+
+# Element types. Each library's own list, the promotion of two, `can_cast`,
+# an array beside a Python number, and the type of a Python number alone,
+# asked through the adapters of `tools/libraries.py`.
+
+PYTHON_VALUES = {"bool": True, "int": 1, "float": 1.0, "complex": 1j}
+"""The Python number of each type that stands for it."""
+
+TYPES_DIRECTORY = ROOT / "src" / "shaperules" / "_libraries"
+LIBRARIES = ("numpy", "torch", "jax32", "jax64")
+"""The libraries whose element types are written: JAX once per mode."""
+TITLES = {"numpy": "NumPy", "torch": "torch", "jax32": "JAX in its 32-bit mode", "jax64": "JAX in its 64-bit mode"}
+LEFT_FOLD = ("torch",)
+"""The libraries that promote several types in the order given, rather than by kind."""
+
+
+def load_libraries() -> Any:
+    """`tools/libraries.py`, loaded by path as `tools/compare_libraries.py` loads it."""
+    module = sys.modules.get("libraries")
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location("libraries", ROOT / "tools" / "libraries.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["libraries"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class Own:
+    """A library seen through its own types: one it makes as another (JAX 32-bit makes `int64` so) is left out."""
+
+    def __init__(self, library: Any) -> None:
+        self._library = library
+        self.types = tuple(name for name in library.types if name not in library.narrowed)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._library, name)
+
+
+def ask(question: Any, *args: Any) -> str:
+    """The code of the type a library answers, or the character of the exception it raises."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            name = question(*args)
+    except Exception as error:  # noqa: BLE001 - the exception is the answer
+        return error_code(error, None)
+    return ALL_CODES.get(name, OTHER)
+
+
+def type_tables(library: Any) -> dict[str, Any]:
+    """A library's own types, and its tables of promotion, casts and Python numbers."""
+    names = Own(library).types
+    return {
+        "version": library.version,
+        "names": names,
+        "kinds": {name: library.kind(name) for name in names},
+        "aliases": dict(library.narrowed),
+        "weak_default": {key: library.scalar_type(value) for key, value in PYTHON_VALUES.items()},
+        "promotion": "".join(ask(library.promote, a, b) for a, b in itertools.product(names, repeat=2)),
+        "can_cast": "".join("1" if library.can_cast(a, b) else "0" for a, b in itertools.product(names, repeat=2)),
+        "weak": {
+            key: "".join(ask(library.result_type, name, value) for name in names)
+            for key, value in PYTHON_VALUES.items()
+        },
+    }
+
+
+def namespace(types: dict[str, Any], kind_ordered: bool) -> Dtypes:
+    """The package's `Library.dtypes` over a library's type tables: what the proofs check."""
+    by_name = {scalar.__name__: scalar for scalar in PYTHON_TYPES}
+    record = ElementTypes(
+        version=types["version"], names=types["names"], kinds=types["kinds"], aliases=types["aliases"],
+        weak_default={by_name[key]: name for key, name in types["weak_default"].items()},
+        inputs=types["names"] + tuple(WEAK), promotion=types["promotion"], can_cast=types["can_cast"],
+        weak={by_name[key]: cells for key, cells in types["weak"].items()},
+        unary={}, binary={}, reductions={}, methods={}, products={}, int_values=None,
+    )
+    return Dtypes(record, kind_ordered)
+
+
+def _agrees(expected: str, got: str | None) -> bool:
+    """Whether the package's answer is the library's: the same type, or None where the library raises."""
+    if expected in codes.NAMES:
+        return got == codes.NAMES[expected]
+    return got is None and expected in codes.REFUSALS
+
+
+def prove(library: Any, types: dict[str, Any], kind_ordered: bool) -> dict[str, int]:
+    """Check the package's promotion of several operands against the library's own, and count the cases.
+
+    `sets`: every set of two or more of the types, in the registry's order,
+    and for a library that folds in the order given, reversed too. `weak`:
+    each type, and each pair, beside one or two Python numbers, and two
+    Python numbers alone; a library with no call that promotes them
+    together is not asked. Raises `AssertionError` with the first
+    counterexamples.
+    """
+    dtypes = namespace(types, kind_ordered)
+    names = types["names"]
+    wrong: list[str] = []
+    sets = 0
+    orders = (False,) if kind_ordered else (False, True)
+    for size in range(2, len(names) + 1):
+        for chosen in itertools.combinations(names, size):
+            for backwards in orders:
+                listed = chosen[::-1] if backwards else chosen
+                expected = ask(library.result_type, *listed)
+                sets += 1
+                if not _agrees(expected, dtypes.promote_all(listed)) and len(wrong) < 10:
+                    wrong.append(f"{listed}: the library gives {expected!r}")
+    weak = 0
+    values = tuple(PYTHON_VALUES.values())
+    mixes = [((name,), scalars) for name in names for n in (1, 2) for scalars in itertools.product(values, repeat=n)]
+    mixes += [(pair, (value,)) for pair in itertools.product(names, repeat=2) for value in values]
+    mixes += [((), scalars) for scalars in itertools.product(values, repeat=2)]
+    for strong, scalars in mixes:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                library.result_type(*strong, *scalars)
+        except load_libraries().NoCounterpart:
+            continue
+        except Exception:  # noqa: BLE001 - asked again below, where the exception is the answer
+            pass
+        expected = ask(library.result_type, *strong, *scalars)
+        weak += 1
+        if not _agrees(expected, combined(dtypes, strong, scalars)) and len(wrong) < 10:
+            wrong.append(f"{strong} with {scalars}: the library gives {expected!r}")
+    assert not wrong, f"{library.name}: the promotion of several differs from the library's\n" + "\n".join(wrong)
+    return {"sets": sets, "weak": weak}
+
+
+def combined(dtypes: Dtypes, strong: tuple[str, ...], scalars: tuple[object, ...]) -> str | None:
+    """What `shaperules.dtypes.result_type` does: the arrays folded, then each Python number in turn."""
+    if not strong:
+        top = max((type(value) for value in scalars), key=PYTHON_TYPES.index)
+        return dtypes.WEAK_DEFAULT[top]
+    result = dtypes.promote_all(strong)
+    for value in scalars:
+        if result is None:
+            return None
+        result = dtypes.promote_weak(type(value), result)
+    return result
+
+
+def library_tables(library: Any) -> Tables:
+    """A library's ufunc, reduction and product tables over its own types, as `_tables.py` lays out NumPy's.
+
+    A NumPy name with two calls in the library keeps the first; a row the
+    library has no counterpart for in any cell is left out. What a Python
+    int does by its value is not asked.
+    """
+    unary, binary, reductions, methods, products, _, _ = tables(Own(library), ints=False)
+
+    def kept(table: dict[str, Any]) -> dict[str, Any]:
+        out = {}
+        for row, value in table.items():
+            cells = value[1] if isinstance(value, tuple) else value
+            if " (" not in row and set(cells) != {NONE}:
+                out[row] = value
+        return out
+
+    return kept(unary), kept(binary), kept(reductions), kept(methods), kept(products), (), {}
+
+
+def render_types(name: str, library: Any) -> str:
+    """The text of `<name>_types.py`, after proving the promotion of several against the library."""
+    types = type_tables(library)
+    kind_ordered = name not in LEFT_FOLD
+    proofs = prove(library, types, kind_ordered)
+    count = len(types["names"])
+    fold = "the kind-ordered fold" if kind_ordered else "the left fold"
+    title = TITLES[name]
+    lines = [
+        f'"""The element types of {title} and its tables over them.',
+        "",
+        "Generated by `tools/generate_tables.py`: do not edit.",
+        "",
+        "A type is written by its code in `codes.CODES`. `PROMOTION` and `CAN_CAST`",
+        "hold a cell for each pair of `NAMES`, the first varying slowest; a",
+        "character of `codes.ERRORS` is a promotion the library raises for.",
+        "",
+        f"Checked against {library.version} before it was written: {fold} of",
+        f"`PROMOTION` equals the library's own on each of {proofs['sets']:,} sets of two or",
+        f"more types, and with Python numbers on {proofs['weak']:,} mixes.",
+        '"""',
+        "from __future__ import annotations",
+        "",
+    ]
+    if name == "numpy":
+        lines += [
+            "from .._tables import (",
+            "    BINARY,",
+            "    INPUTS,",
+            "    INT_CELLS,",
+            "    INT_PROBES,",
+            "    INT_PROFILES,",
+            "    PRODUCTS,",
+            "    PROFILE_CHARS,",
+            "    REDUCTIONS,",
+            "    UFUNC_METHODS,",
+            "    UNARY,",
+            ")",
+            "",
+            "__all__ = [",
+            '    "ALIASES", "BINARY", "CAN_CAST", "INPUTS", "INT_CELLS", "INT_PROBES", "INT_PROFILES", "KINDS",',
+            '    "NAMES", "PRODUCTS", "PROFILE_CHARS", "PROMOTION", "REDUCTIONS", "UFUNC_METHODS", "UNARY", "VERSION",',
+            '    "WEAK", "WEAK_DEFAULT",',
+            "]",
+            "",
+        ]
+    lines += [
+        f"VERSION = {types['version']!r}",
+        "",
+        f"NAMES: tuple[str, ...] = {types['names']!r}",
+        "",
+        "KINDS: dict[str, tuple[str, int]] = {",
+    ]
+    for type_name, kind in types["kinds"].items():
+        lines.append(f"    {type_name!r}: {kind!r},")
+    lines += ["}", "", f"ALIASES: dict[str, str] = {types['aliases']!r}", ""]
+    lines += [f"WEAK_DEFAULT: dict[str, str] = {types['weak_default']!r}", ""]
+    if name != "numpy":
+        lines += [f"INPUTS: tuple[str, ...] = NAMES + {tuple(WEAK)!r}", ""]
+    for table in ("promotion", "can_cast"):
+        lines.append(f"{table.upper()} = (")
+        cells = types[table]
+        for start in range(0, len(cells), count):
+            lines.append(f"    {cells[start:start + count]!r}")
+        lines += [")", ""]
+    lines.append("WEAK: dict[str, str] = {")
+    for key, cells in types["weak"].items():
+        lines.append(f"    {key!r}: {cells!r},")
+    lines += ["}", ""]
+    if name != "numpy":
+        unary, binary, reductions, methods, products, _, _ = library_tables(library)
+        width = count + len(WEAK)
+        lines += _render_ufunc_tables(unary, binary, reductions, methods, products, width)
+    return "\n".join(lines)
+
+
+def _render_ufunc_tables(
+    unary: dict[str, tuple[int, str]],
+    binary: dict[str, tuple[int, str]],
+    reductions: dict[str, str],
+    methods: dict[str, str],
+    products: dict[str, str],
+    width: int,
+) -> list[str]:
+    """The ufunc, reduction and product tables, laid out as `_tables.py` lays out NumPy's."""
+    lines = ["UNARY: dict[str, tuple[int, str]] = {"]
+    for name, (nout, cells) in unary.items():
+        lines.append(f"    {name!r}: ({nout}, {cells!r}),")
+    lines += ["}", "", "BINARY: dict[str, tuple[int, str]] = {"]
+    for name, (nout, cells) in binary.items():
+        lines.append(f"    {name!r}: ({nout},")
+        row = width * nout
+        for start in range(0, len(cells), row):
+            lines.append(f"        {cells[start:start + row]!r}")
+        lines.append("    ),")
+    lines += ["}", "", "REDUCTIONS: dict[str, str] = {"]
+    for name, cells in reductions.items():
+        lines.append(f"    {name!r}: {cells!r},")
+    lines += ["}", "", "UFUNC_METHODS: dict[str, str] = {"]
+    for name, cells in methods.items():
+        lines.append(f"    {name!r}: {cells!r},")
+    lines += ["}", "", "PRODUCTS: dict[str, str] = {"]
+    for name, cells in products.items():
+        lines.append(f"    {name!r}: (")
+        for start in range(0, len(cells), width):
+            lines.append(f"        {cells[start:start + width]!r}")
+        lines.append("    ),")
+    lines += ["}", ""]
+    return lines
+
 
 
 def render() -> str:
@@ -456,7 +744,29 @@ def _spell(value: int) -> str:
     return repr(value)
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--library", choices=LIBRARIES, default="numpy", help="whose element types to write")
+    parser.add_argument("--check", action="store_true", help="compare with the files instead of writing them")
+    options = parser.parse_args(argv)
+    if options.library == "numpy":
+        written = {ROOT / "src" / "shaperules" / "_tables.py": render(), TYPES_DIRECTORY / "numpy_types.py": None}
+        written[TYPES_DIRECTORY / "numpy_types.py"] = render_types("numpy", load_libraries().numpy())
+    else:
+        library = load_libraries().load(options.library)
+        written = {TYPES_DIRECTORY / f"{options.library}_types.py": render_types(options.library, library)}
+    different = []
+    for target, text in written.items():
+        if options.check:
+            if not target.exists() or target.read_text() != text:
+                different.append(target)
+        else:
+            target.write_text(text)
+            print(f"wrote {target}")
+    for target in different:
+        print(f"{target} differs from what {options.library} answers now", file=sys.stderr)
+    return 1 if different else 0
+
+
 if __name__ == "__main__":
-    target = Path(__file__).resolve().parent.parent / "src" / "shaperules" / "_tables.py"
-    target.write_text(render())
-    print(f"wrote {target}")
+    sys.exit(main())

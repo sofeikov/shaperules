@@ -71,7 +71,7 @@ RECORDS = [
 
 
 def test_the_records_are_found() -> None:
-    names = {"Library", "Indexing", "Reduction", "Axes", "Joins", "Products", "Functions"}
+    names = {"Library", "Indexing", "Reduction", "Axes", "Joins", "Products", "Functions", "ElementTypes", "IntValues"}
     assert {r.__name__ for r in RECORDS} >= names
 
 
