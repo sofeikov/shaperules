@@ -43,6 +43,18 @@ def test_result_type_of_four_arrays_is_numpys() -> None:
         assert dtypes.promote_all(operands) == expected, operands
 
 
+def test_promotion_is_numpys_on_every_set_of_types() -> None:
+    # The kind-ordered fold `promote_all` equals `np.result_type` on each of the 16,383 sets of the fourteen types.
+    count = 0
+    for size in range(1, len(sr.DTYPES) + 1):
+        for operands in itertools.combinations(sr.DTYPES, size):
+            expected = np.result_type(*[np.dtype(o) for o in operands]).name
+            assert dtypes.promote_all(operands) == expected, operands
+            assert dtypes.promote_all(reversed(operands)) == expected, operands
+            count += 1
+    assert count == 2 ** len(sr.DTYPES) - 1
+
+
 def test_promotion_is_not_a_pairwise_fold() -> None:
     assert sr.result_type("int8", "uint8", "float16") == Known("float16")
     assert dtypes.promote(dtypes.promote("int8", "uint8"), "float16") == "float32"  # type: ignore[arg-type]

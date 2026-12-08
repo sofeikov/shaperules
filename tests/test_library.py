@@ -39,6 +39,7 @@ from shaperules._libraries.records import (
     MaskAxis,
     PadNegative,
     Products,
+    Promotion,
     Reduction,
     RepeatedAxisOrder,
     ScalarRepeat,
@@ -1059,6 +1060,39 @@ def test_named_sizes_in_batched_searchsorted() -> None:
 def test_negative_counts_on_named_sizes() -> None:
     assert kind(functions_under(repeat_negative_refused=True)(lambda: sr.repeat(("n",), -1))) == "negative-size"
     assert kind(functions_under(tile_negative_refused=True)(lambda: sr.tile(("n", 2), (-1, 1)))) == "negative-size"
+
+
+def measured_promotion() -> Promotion:
+    """How `result_type` promotes several types, as it answers.
+
+    The promotion of two is NumPy's for every library until #52, so a left
+    fold over it gives `float32` here, which no library's own table gives.
+    """
+    mixed = sr.result_type("int8", "uint8", "float16")
+    if mixed == sr.Known("float16"):
+        promotion = Promotion.KIND_ORDERED
+        assert sr.result_type("float16", "uint8", "int8") == mixed
+    else:
+        promotion = Promotion.LEFT_FOLD
+        assert mixed == sr.Known("float32") and sr.result_type("float16", "uint8", "int8") == sr.Known("float16")
+    # Two types, a Python number beside them, and `promote_all` are the same whatever the library.
+    assert sr.result_type("int8", "uint8") == sr.Known("int16")
+    assert sr.result_type("int8", "uint8", float) == sr.Known("float64")
+    assert sr.dtypes.promote_all(["int8", "uint8", "float16"]) == "float16"
+    return promotion
+
+
+def test_promotion_is_as_result_type_answers() -> None:
+    assert measured_promotion() == NUMPY.promotion
+
+
+@pytest.mark.parametrize("promotion", list(Promotion), ids=lambda p: p.name)
+def test_result_type_answers_by_the_promotion(promotion: Promotion) -> None:
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, promotion=promotion))
+    try:
+        assert measured_promotion() == promotion
+    finally:
+        _context.LIBRARY.reset(token)
 
 
 # --- the carrier ----------------------------------------------------------
