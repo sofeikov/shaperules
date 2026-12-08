@@ -421,6 +421,8 @@ def _check_likely(
     if sum(int(np.prod(shape)) for shape in actual if shape is not None) > 200_000:
         return
     real = call(lambda: numpy_call(actual))  # type: ignore[arg-type]
+    if isinstance(real, TooLarge):
+        return
     where = f"likely reading at {LARGE}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
     likely = answer.likely
     if isinstance(likely, Refused):
@@ -431,6 +433,30 @@ def _check_likely(
 
 def _mentions_hidden(inputs: Sequence[Sequence[str | int]]) -> bool:
     return any(d in HIDDEN for shape in inputs for d in shape)
+
+
+MOST_ELEMENTS = 10**8
+"""The most elements a test lets the library make in one result.
+
+The likely reading is held at large sizes, where a product of two arrays
+of 200,000 elements, or a tile of one by large repetitions, holds billions:
+gigabytes that starved CI's runner. At the small sizes no result comes near.
+"""
+
+
+class TooLarge(Exception):
+    """The call would make more than `MOST_ELEMENTS` elements, and was not made.
+
+    The likely checks skip such a call. Anywhere else it fails the test, as
+    an exception where the rule answered a shape: the small sizes never
+    reach it, so no check there is weakened.
+    """
+
+
+def at_most_elements(*sizes: int) -> None:
+    """Raise `TooLarge` where a result of these sizes holds more than `MOST_ELEMENTS` elements."""
+    if int(np.prod([max(size, 0) for size in sizes], dtype=object)) > MOST_ELEMENTS:
+        raise TooLarge(f"a result of {sizes} would hold more than {MOST_ELEMENTS:,} elements")
 
 
 def empty(shape: tuple[int, ...], dtype: str = "int8") -> Any:
@@ -588,6 +614,8 @@ def check_runs(
     if sum(int(np.prod(shape)) for shape in actual if shape is not None) > 400_000:
         return
     real = call(lambda: numpy_call(actual))  # type: ignore[arg-type]
+    if isinstance(real, TooLarge):
+        return
     where = f"likely reading at {LARGE} {LONG_RUNS}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
     if isinstance(answer.likely, Refused):
         assert refused_as(real, answer.likely.refusal.raises), where

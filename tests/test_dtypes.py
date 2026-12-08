@@ -77,6 +77,24 @@ def test_can_cast_is_numpys_safe_casting() -> None:
         assert sr.can_cast(a, b) == Known(bool(np.can_cast(np.dtype(a), np.dtype(b), "safe"))), (a, b)
 
 
+@pytest.mark.parametrize("casting", dtypes.CASTINGS)
+def test_can_cast_is_numpys_under_every_casting_rule(casting: dtypes.Casting) -> None:
+    for a, b in itertools.product(sr.DTYPES, repeat=2):
+        expected = bool(np.can_cast(np.dtype(a), np.dtype(b), casting))
+        assert sr.can_cast(a, b, casting) == Known(expected), (a, b, casting)
+
+
+def test_can_cast_under_same_kind() -> None:
+    # The calls of issue #96: the rule of a ufunc's `out=` and of the in-place operators.
+    assert sr.can_cast("int64", "int8", "same_kind") == Known(True)
+    assert sr.can_cast("float64", "int64", "same_kind") == Known(False)
+    assert sr.can_cast("float64", "int64", "unsafe") == Known(True)
+    assert sr.can_cast("int8", "int8", "no") == Known(True)
+    assert sr.can_cast("int8", "int16", "equiv") == Known(False)
+    assert isinstance(sr.can_cast("int8", "int16", "nope"), Unknown)  # type: ignore[arg-type]
+    assert isinstance(sr.can_cast(int, "int8", "same_kind"), Unknown)
+
+
 def test_what_counts_as_an_element_type() -> None:
     assert sr.result_type(np.float32, np.dtype("int8")) == Known("float32")
     assert sr.result_type("numpy.float32") == Known("float32")

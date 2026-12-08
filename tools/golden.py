@@ -286,11 +286,13 @@ def reshaping_rules(shapes: Sequence[Any], named: bool) -> Iterator[Call]:
         yield call("diff", sr.diff, s, 1, -1, (), (), **extra)
         for new in (None, (2, 3), 3, (), "n"):
             yield call("like", sr.like, s, new, **extra)
-        for width in (0, 1, (1, 2), ((1, 2),), ((1, 2), (0, 0)), ((0, 1), (1, 0), (2, 2)), -1, ((1, 2, 3),)):
+        widths = (0, 1, (1, 2), ((1, 2),), ((1, 2), (0, 0)), ((0, 1), (1, 0), (2, 2)), -1, ((1, 2, 3),))
+        widths += ("k", ((0, "k"),))
+        for width in widths:
             yield call("pad", sr.pad, s, width, **extra)
         for mode in ("reflect", "wrap", "edge", "symmetric", "maximum", "nope"):
             yield call("pad", sr.pad, s, 1, mode, **extra)
-        for reps in (0, 2, -1, (1, 2), (1, 2, 3), ()):
+        for reps in (0, 2, -1, (1, 2), (1, 2, 3), (), "k", ("k", 2)):
             yield call("tile", sr.tile, s, reps, **extra)
             for axis in (None, 0, -1, 3):
                 yield call("repeat", sr.repeat, s, reps, axis, **extra)
@@ -389,6 +391,9 @@ def dtype_rules() -> Iterator[Call]:
         for b in OPERANDS:
             yield call("result_type", sr.result_type, a, b)
             yield call("can_cast", sr.can_cast, a, b)
+    for a, b in itertools.product(dtypes.DTYPES, repeat=2):
+        for casting in ("no", "equiv", "same_kind", "unsafe"):
+            yield call("can_cast", sr.can_cast, a, b, casting)
     yield call("result_type", sr.result_type)
     for a, b, c in itertools.product(dtypes.DTYPES, repeat=3):
         yield call("result_type", sr.result_type, a, b, c)

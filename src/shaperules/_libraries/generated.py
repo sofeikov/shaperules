@@ -37,6 +37,7 @@ def element_types(module: ModuleType) -> ElementTypes:
         inputs=module.INPUTS,
         promotion=module.PROMOTION,
         can_cast=module.CAN_CAST,
+        castings=module.CASTINGS,
         weak={by_name[name]: cells for name, cells in module.WEAK.items()},
         unary=module.UNARY,
         binary=module.BINARY,

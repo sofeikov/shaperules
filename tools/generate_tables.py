@@ -499,12 +499,24 @@ def type_tables(library: Any) -> dict[str, Any]:
         "aliases": dict(library.narrowed),
         "weak_default": {key: library.scalar_type(value) for key, value in PYTHON_VALUES.items()},
         "promotion": "".join(ask(library.promote, a, b) for a, b in itertools.product(names, repeat=2)),
-        "can_cast": "".join("1" if library.can_cast(a, b) else "0" for a, b in itertools.product(names, repeat=2)),
+        "castings": tuple(library.castings),
+        "can_cast": "".join(cast_cell(library, a, b) for a, b in itertools.product(names, repeat=2)),
         "weak": {
             key: "".join(ask(library.result_type, name, value) for name in names)
             for key, value in PYTHON_VALUES.items()
         },
     }
+
+
+def cast_cell(library: Any, a: str, b: str) -> str:
+    """The strictest of the library's casting rules under which it casts `a` to `b`, by its character, or `-`.
+
+    Each rule must allow every cast a stricter one does, or the cell could not say it: the generator stops.
+    """
+    allowed = [library.can_cast(a, b, casting) for casting in library.castings]
+    if any(stricter and not looser for stricter, looser in itertools.pairwise(allowed)):
+        raise SystemExit(f"{library.name} casts {a} to {b} under a stricter rule and not a looser one: {allowed}")
+    return next((codes.CASTINGS[c] for c, ok in zip(library.castings, allowed, strict=True) if ok), codes.NONE)
 
 
 def namespace(types: dict[str, Any], kind_ordered: bool) -> Dtypes:
@@ -514,6 +526,7 @@ def namespace(types: dict[str, Any], kind_ordered: bool) -> Dtypes:
         version=types["version"], names=types["names"], kinds=types["kinds"], aliases=types["aliases"],
         weak_default={by_name[key]: name for key, name in types["weak_default"].items()},
         inputs=types["names"] + tuple(WEAK), promotion=types["promotion"], can_cast=types["can_cast"],
+        castings=types["castings"],
         weak={by_name[key]: cells for key, cells in types["weak"].items()},
         unary={}, binary={}, reductions={}, methods={}, products={}, int_values=None,
     )
@@ -676,7 +689,10 @@ def render_types(name: str, library: Any) -> str:
         "",
         "A type is written by its code in `codes.CODES`. `PROMOTION` and `CAN_CAST`",
         "hold a cell for each pair of `NAMES`, the first varying slowest; a",
-        "character of `codes.ERRORS` is a promotion the library raises for.",
+        "character of `codes.ERRORS` is a promotion the library raises for. A cell",
+        "of `CAN_CAST` is the strictest of `CASTINGS`, the casting rules the",
+        "library's `can_cast` takes, under which it casts the first type to the",
+        "second, by its character in `codes.CASTINGS`; `-` where none allows it.",
         "",
         *_proven(library.version, fold, proofs),
         *(_asked_again() if name != "numpy" else []),
@@ -700,9 +716,9 @@ def render_types(name: str, library: Any) -> str:
             ")",
             "",
             "__all__ = [",
-            '    "ALIASES", "BINARY", "CAN_CAST", "INPUTS", "INT_CELLS", "INT_PROBES", "INT_PROFILES", "KINDS",',
-            '    "NAMES", "PRODUCTS", "PROFILE_CHARS", "PROMOTION", "REDUCTIONS", "UFUNC_METHODS", "UNARY", "VERSION",',
-            '    "WEAK", "WEAK_DEFAULT",',
+            '    "ALIASES", "BINARY", "CAN_CAST", "CASTINGS", "INPUTS", "INT_CELLS", "INT_PROBES", "INT_PROFILES",',
+            '    "KINDS", "NAMES", "PRODUCTS", "PROFILE_CHARS", "PROMOTION", "REDUCTIONS", "UFUNC_METHODS", "UNARY",',
+            '    "VERSION", "WEAK", "WEAK_DEFAULT",',
             "]",
             "",
         ]
@@ -719,6 +735,7 @@ def render_types(name: str, library: Any) -> str:
     lines += [f"WEAK_DEFAULT: dict[str, str] = {types['weak_default']!r}", ""]
     if name != "numpy":
         lines += [f"INPUTS: tuple[str, ...] = NAMES + {tuple(WEAK)!r}", ""]
+    lines += [f"CASTINGS: tuple[str, ...] = {types['castings']!r}", ""]
     for table in ("promotion", "can_cast"):
         lines.append(f"{table.upper()} = (")
         cells = types[table]

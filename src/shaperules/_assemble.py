@@ -5,10 +5,12 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from . import forms
 from ._cases import split
 from ._context import ACTIVE
 from .cases import Case, Condition, Split, all_of, any_of, compare, negate
-from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, unequal
+from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, sub, substitute, unequal
+from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
 
 
@@ -250,3 +252,74 @@ def _likely_one(distinct: Sequence[Dim]) -> Known[Dim] | None:
 
 def _listing(dims: Sequence[Dim]) -> str:
     return " and ".join(fmt(d) for d in dims)
+
+
+def forced(
+    equations: Sequence[tuple[int, int, Dim, Dim]], sizes: Sequence[Dim] = (), *, linear: bool = True
+) -> dict[str, int] | None:
+    """The values the equations force, and so on until no more are found.
+
+    An equation forces a value where its two sides differ by a multiple of
+    one name: `n + 1` against 2 makes `n` 1, and `2*n` against `m`, once
+    `m` is 4, makes `n` 2.
+
+    Args:
+        equations: The pairs of sizes that must be equal, each after two
+            labels, such as the axes it is at, which are not read.
+        sizes: Other sizes that must not be negative, as no shape has one.
+        linear: Whether a formula forces a value, or only a name alone
+            against an integer.
+
+    Returns:
+        The values, or None when they make a size negative: the equations
+        are then left alone.
+    """
+    values: dict[str, int] = {}
+    grown = True
+    while grown:
+        grown = False
+        for _, _, a, b in equations:
+            try:
+                found = solved(substitute(a, values), substitute(b, values), linear)
+            except ValueError:
+                return None
+            if found is not None:
+                values[found[0]] = found[1]
+                grown = True
+    try:
+        for size in [*sizes, *(d for _, _, a, b in equations for d in (a, b))]:
+            substitute(size, values)
+    except ValueError:
+        return None
+    return values
+
+
+def solved(a: Dim, b: Dim, linear: bool = True) -> tuple[str, int] | None:
+    """The one name and its value that make two sizes equal, where they differ by a multiple of that name.
+
+    None for any other difference, and where no size makes them equal:
+    a value that is negative or not a whole number. Unless `linear`, only
+    a name alone against an integer.
+    """
+    if isinstance(a, AnyDim) or isinstance(b, AnyDim):
+        return None
+    if not linear and not any(isinstance(x, int) and is_name(y) for x, y in ((a, b), (b, a))):
+        return None
+    difference = sub(a, b)
+    if not isinstance(difference, PolyForm):
+        return None
+    terms = [(mono, coefficient) for mono, coefficient in difference.terms if mono]
+    if len(terms) != 1 or len(terms[0][0]) != 1:
+        return None
+    ((name,), coefficient), constant = terms[0], forms.constant(difference)
+    if not isinstance(name, str) or constant % coefficient or -constant // coefficient < 0:
+        return None
+    return name, -constant // coefficient
+
+
+def is_name(value: Dim) -> bool:
+    """Whether a size is one name alone."""
+    if not isinstance(value, PolyForm) or len(value.terms) != 1:
+        return False
+    ((mono, coefficient),) = value.terms
+    return coefficient == 1 and len(mono) == 1 and isinstance(mono[0], str)

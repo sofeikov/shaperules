@@ -179,8 +179,14 @@ class Library:
         """
         raise NotImplementedError
 
-    def can_cast(self, a: str, b: str) -> bool:
-        """Whether the library says it casts the first type to the second safely."""
+    castings: tuple[str, ...] = ("safe",)
+    """The casting rules of NumPy's the library's `can_cast` takes, from the strictest.
+
+    A library whose `can_cast` takes none answers its own rule for the default, `"safe"`.
+    """
+
+    def can_cast(self, a: str, b: str, casting: str = "safe") -> bool:
+        """Whether the library says it casts the first type to the second under one of `castings`."""
         raise NotImplementedError
 
     def scalar_type(self, value: Any) -> str:
@@ -268,8 +274,10 @@ class _NumPy(Library):
     def result_type(self, *operands: Any) -> str:
         return np.result_type(*(self._operand(operand) for operand in operands)).name
 
-    def can_cast(self, a: str, b: str) -> bool:
-        return bool(np.can_cast(np.dtype(a), np.dtype(b)))
+    castings = ("no", "equiv", "safe", "same_kind", "unsafe")
+
+    def can_cast(self, a: str, b: str, casting: str = "safe") -> bool:
+        return bool(np.can_cast(np.dtype(a), np.dtype(b), casting))  # type: ignore[arg-type]
 
     def scalar_type(self, value: Any) -> str:
         return np.asarray(value).dtype.name
@@ -513,7 +521,9 @@ class _Torch(Library):
             raise NoCounterpart("torch promotes Python numbers with one other operand only")
         return self.type_name(torch.cat([self._operand(operand) for operand in operands]).dtype)
 
-    def can_cast(self, a: str, b: str) -> bool:
+    def can_cast(self, a: str, b: str, casting: str = "safe") -> bool:
+        # torch's `can_cast` takes no casting rule: its own is the one there is.
+        assert casting == "safe", casting
         return bool(self._torch.can_cast(self.dtype(a), self.dtype(b)))
 
     def scalar_type(self, value: Any) -> str:
@@ -668,8 +678,10 @@ class _Jax(Library):
             warnings.simplefilter("ignore")
             return self.type_name(self._jnp.result_type(*(self._operand(operand) for operand in operands)))
 
-    def can_cast(self, a: str, b: str) -> bool:
-        return bool(self._jnp.can_cast(self.dtype(a), self.dtype(b)))
+    castings = ("no", "equiv", "safe", "same_kind", "unsafe")
+
+    def can_cast(self, a: str, b: str, casting: str = "safe") -> bool:
+        return bool(self._jnp.can_cast(self.dtype(a), self.dtype(b), casting))
 
     def scalar_type(self, value: Any) -> str:
         return self.type_name(self._jnp.asarray(value).dtype)
