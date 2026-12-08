@@ -233,6 +233,16 @@ class Indexing:
 
     A list inside a tuple is an array whatever this says.
     """
+    scalar_bool_adjacency: bool
+    """Whether a boolean scalar counts when deciding if the advanced indices stand together.
+
+    NumPy counts it as an advanced index like any other. JAX decides with
+    the integers and arrays alone, and where they stand together puts the
+    result at the first advanced index, a boolean scalar included:
+    `a(4, 5, 6)[:, array([0, 1]), :, True]` is `(4, 2, 6)` in JAX and
+    `(2, 4, 6)` in NumPy, and `a(4, 5, 6)[:, 0, True, array([0, 1])]` is
+    `(2, 4)` in JAX and `(4, 2)` in NumPy.
+    """
     masks_before_broadcast: bool
     """Whether a mask that does not fit its axes is refused before index arrays that do not broadcast.
 
