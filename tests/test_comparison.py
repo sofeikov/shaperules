@@ -51,6 +51,15 @@ def test_the_comparison_is_of_this_grid() -> None:
             assert set(entry["shapes"]) == set(grid), name
 
 
+def test_the_parts_hold_every_measurement() -> None:
+    # CI checks the two parts of `--only` apart: what is in neither is compared with both.
+    parts = [key for keys in compare.PARTS.values() for key in keys]
+    assert len(parts) == len(set(parts))
+    for name, entry in DATA["libraries"].items():
+        assert set(entry) - set(parts) == {"title", "version", "types", "narrowed"}, name
+        assert set(parts) - set(entry) == ({"shapes"} if name == "numpy" else {"grid"}), name
+
+
 def test_the_page_has_no_examples_to_run() -> None:
     # The default suite runs every page as doctests, without torch or JAX.
     assert ">>>" not in compare.PAGE.read_text()

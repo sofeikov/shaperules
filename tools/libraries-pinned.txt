@@ -1,6 +1,7 @@
-# The versions tools/comparison.json was made with. The `libraries` job of
-# CI installs them, torch from its CPU index, beside this checkout, and
-# `python tools/compare_libraries.py --check` must match the file exactly.
+# The versions tools/comparison.json was made with. The `libraries` jobs of
+# CI install them, each job the ones it asks, torch from its CPU index,
+# beside this checkout, and `python tools/compare_libraries.py --check` must
+# match the file exactly.
 # They are not in pyproject.toml or uv.lock. Python 3.12.
 numpy==2.5.5
 torch==2.15.0
