@@ -93,6 +93,7 @@ The Raises column is NumPy's. Under torch or JAX ([#31](https://github.com/sofei
 | `no-loop` | `TypeError` | `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` | NumPy has no loop of the ufunc, or no definition of the reduction, for these element types. |
 | `int-overflow` | `OverflowError` | `ufunc_dtype`, `ufunc_dtypes`, `product_dtype` | A Python int given by its value does not fit the type NumPy casts it to: `np.uint8(1) + 300`. |
 | `negative-power` | `ValueError` | `ufunc_dtype`, `ufunc_dtypes` | An integer to a negative integer power, given by its value. |
+| `no-promotion` | `TypeError` | `result_type`, under a library whose promotion refuses some types; NumPy never does | The library promotes no type from these element types: torch refuses `uint16` with `int8`, JAX a `float8` type with `float16`. |
 
 ## Found rules
 

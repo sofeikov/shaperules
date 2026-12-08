@@ -364,13 +364,13 @@ def test_a_value_between_probes() -> None:
     probes = _tables.INT_PROBES
     assert probes[2] - probes[1] > 1 and probes[6] - probes[5] > 1
     profile = "aa" + "b" * (len(probes) - 3) + "c"
-    assert dtypes._cell_at(profile, 1, probes[0] - 5) == "a"
-    assert dtypes._cell_at(profile, 1, probes[-1] + 5) == "c"
-    assert dtypes._cell_at(profile, 1, probes[1]) == "a"
-    assert dtypes._cell_at(profile, 1, probes[2] - 1) is None  # between an "a" and a "b"
-    assert dtypes._cell_at(profile, 1, probes[5] + 1) == "b"
+    assert dtypes._cell_at(probes, profile, 1, probes[0] - 5) == "a"
+    assert dtypes._cell_at(probes, profile, 1, probes[-1] + 5) == "c"
+    assert dtypes._cell_at(probes, profile, 1, probes[1]) == "a"
+    assert dtypes._cell_at(probes, profile, 1, probes[2] - 1) is None  # between an "a" and a "b"
+    assert dtypes._cell_at(probes, profile, 1, probes[5] + 1) == "b"
     two = "".join(x + y for x, y in zip(profile, reversed(profile), strict=True))
-    assert dtypes._cell_at(two, 2, probes[1]) == "ab"
+    assert dtypes._cell_at(probes, two, 2, probes[1]) == "ab"
 
 
 def test_python_int_values_of_registered_ufuncs_are_not_tabulated() -> None:

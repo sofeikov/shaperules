@@ -55,13 +55,13 @@ mypy runs in strict mode on `src/shaperules`. CI runs both.
 
 ## Regenerate the tables
 
-`src/shaperules/_tables.py` holds the result types of NumPy's ufuncs and reductions. It is generated and must not be edited by hand:
+`src/shaperules/_tables.py` holds the result types of NumPy's ufuncs and reductions, and `src/shaperules/_libraries/numpy_types.py` NumPy's element types: the promotion of two, `can_cast`, an array beside a Python number and the type of a Python number alone. Both are generated and must not be edited by hand:
 
 ```sh
 uv run python tools/generate_tables.py
 ```
 
-The script asks the installed NumPy and rewrites the file. Regenerate when a new NumPy adds a ufunc or changes a result type, and commit the new file. The test in `tests/test_tables.py` fails when the shipped tables differ from the NumPy under test, so a stale file cannot pass CI.
+The script asks the installed NumPy and rewrites the files. Before it writes, it checks that the fold the package makes of the promotion of two equals NumPy's own promotion on every set of two or more of the fourteen types, and beside Python numbers, and stops with the counterexamples if not. Regenerate when a new NumPy adds a ufunc or changes a result type, and commit the new files. The tests in `tests/test_tables.py` and `tests/test_element_types.py` fail when the shipped tables differ from the NumPy under test, so a stale file cannot pass CI.
 
 Generate with the newest NumPy the project supports. A ufunc that an older NumPy lacks is skipped when the tables are tested there.
 
@@ -192,12 +192,12 @@ The workflow also runs on pull requests that touch the package, without the last
 | `src/shaperules/indexing.py` | `index`, `slice_length`. |
 | `src/shaperules/repairs.py` | `repairs`: the small edits after which a call is proven. |
 | `src/shaperules/dtypes.py` | Promotion, casting, and the lookups into the tables. |
-| `src/shaperules/_tables.py` | The generated tables. |
+| `src/shaperules/_tables.py` | The generated tables of NumPy's ufuncs, reductions and products. |
 | `tools/generate_tables.py` | The generator of the tables. |
 | `tools/libraries.py` | The adapters: what a NumPy call is in torch, JAX and array-api-strict. |
 | `tools/compare_libraries.py`, `tools/comparison.json` | The comparison of NumPy with those libraries, and its data. |
 | `tools/libraries-pinned.txt` | The versions the comparison was made with. |
-| `src/shaperules/_libraries/` | The libraries the rules answer for: `records.py`, the decisions every library makes, and `numpy.py`, NumPy's profile. `reduce_shape` reads its reductions, `index` its indexing, the axis rules their axes, `concatenate` its joins, the products theirs, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `clip` and `expand_dims` their functions, and `result_type` its promotion ([#51](https://github.com/sofeikov/shaperules/issues/51)). Each library's own element types and tables come with [#52](https://github.com/sofeikov/shaperules/issues/52). |
+| `src/shaperules/_libraries/` | The libraries the rules answer for: `records.py`, the decisions every library makes, and `numpy.py`, NumPy's profile. `reduce_shape` reads its reductions, `index` its indexing, the axis rules their axes, `concatenate` its joins, the products theirs, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `clip` and `expand_dims` their functions, and `result_type` its promotion ([#51](https://github.com/sofeikov/shaperules/issues/51)). The rules of `dtypes` read the library's `ElementTypes`: `codes.py` is the one registry of type codes, `numpy_types.py` NumPy's generated types, `generated.py` builds a record from such a file, and `elements.py` is `Library.dtypes`, the names `shaperules.dtypes` gives NumPy's, over a library's tables ([#52](https://github.com/sofeikov/shaperules/issues/52)). |
 | `src/shaperules/_context.py` | What a rule reads beyond its arguments: the facts it was given and, in `LIBRARY`, the library it answers for. |
 | `tests/test_library.py` | NumPy's profile against the rules, the rules answering by any record a profile holds, the cases written without reading the library, and no library module importing the engine. |
 | `src/shaperules/_fast.py` | The fast path for integer shapes. |
@@ -213,6 +213,7 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tests/test_dims.py` | Property tests of the size algebra. |
 | `tests/test_dtypes.py` | The exhaustive comparisons of element types. |
 | `tests/test_tables.py` | The shipped tables against the NumPy under test. |
+| `tests/test_element_types.py` | The code registry, NumPy's generated element types and their proofs, and the rules over another library's types. |
 | `tests/test_found.py` | The finder, the registry, and the shipped found rules against NumPy. |
 | `tests/test_outcome.py` | The three answers, `unwrap` and `best`. |
 | `tools/markdown_lines.py`, `tests/test_markdown.py` | Every Markdown file one line per paragraph: the joiner and the test. |

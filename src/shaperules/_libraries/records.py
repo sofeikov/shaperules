@@ -13,19 +13,22 @@ until every library's profile chooses a value, so nothing is taken from
 NumPy unseen.
 
 These records hold the decisions NumPy's profile can state today, each of
-which another library, or another NumPy version, makes differently.
-Each library's own element types and tables, the fast paths and `held`
-come with their own steps. See `docs/internals/other-libraries-design.md`,
-Part 2.
+which another library, or another NumPy version, makes differently, and
+each library's own element types with the tables generated from it
+(`ElementTypes`), and the exceptions it raises (`raises`). The fast paths
+come with their own step. Which rules a library holds is not here: the
+facade keeps it, as `Dialect.held`. See
+`docs/internals/other-libraries-design.md`, Part 2.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
 
 from ..outcome import Refusal
+from .elements import Dtypes
 
 
 class Decision(Enum):
@@ -331,6 +334,94 @@ class Functions:
 
 
 @dataclass(frozen=True, eq=False)
+class IntValues:
+    """What a library does with a Python int by its value, asked at the edges of every integer type.
+
+    A ufunc is asked at each of `probes` for each operand that is a Python
+    int, another Python int being 2. A profile holds the cells found, one
+    after another; `cells` names, for each ufunc, one profile per Python
+    int operand by its character in `profile_chars`. See `_tables.py`.
+    Compared and hashed by identity, and read-only, whatever mapping it
+    was given.
+    """
+
+    probes: tuple[int, ...]
+    profiles: tuple[str, ...]
+    profile_chars: str
+    cells: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
+
+
+@dataclass(frozen=True, eq=False)
+class ElementTypes:
+    """A library's own element types, and its tables over them, generated from the library itself.
+
+    Every cell is one code of `codes.CODES` per output, or a character of
+    `codes` for a call that raises (the exception's class), a result that
+    is not an array of a registered type (`#`), or a call the library has
+    no counterpart for (`-`). A table of two inputs is laid out over
+    `inputs`, the first input varying slowest.
+    """
+
+    version: str
+    """The version of the library the tables were generated from."""
+    names: tuple[str, ...]
+    """The library's types, those it can create, in the order of the registry."""
+    kinds: Mapping[str, tuple[str, int]]
+    """Each type's kind (`b`, `i`, `u`, `f`, `c`) and size in bytes."""
+    aliases: Mapping[str, str]
+    """A type the library makes as another when asked for it: JAX's 32-bit mode makes `int64` as `int32`."""
+    weak_default: Mapping[type, str]
+    """The type of a Python `bool`, `int`, `float` or `complex` with no array to decide it."""
+    inputs: tuple[str, ...]
+    """What the tables are laid out over: `names`, then `py:int`, `py:float` and `py:complex`."""
+    promotion: str
+    """The promotion of two arrays, one code for each pair of `names`, the first varying slowest."""
+    can_cast: str
+    """`1` where the library casts the first type to the second safely, `0` where not, laid out as `promotion`."""
+    weak: Mapping[type, str]
+    """An array beside a Python number of each type: one code for each of `names`."""
+    unary: Mapping[str, tuple[int, str]]
+    """The ufuncs of one input, by NumPy's name: the number of outputs, and the cells over `inputs`."""
+    binary: Mapping[str, tuple[int, str]]
+    """The ufuncs of two inputs, laid out as `unary`."""
+    reductions: Mapping[str, str]
+    """The reductions, by NumPy's name: one cell for each of `names`."""
+    methods: Mapping[str, str]
+    """`reduce`, `accumulate` and `reduceat` of a ufunc of two inputs, where all three agree.
+
+    One cell for each of `names`.
+    """
+    products: Mapping[str, str]
+    """The products, by NumPy's name: one cell for each pair of `inputs`."""
+    int_values: IntValues | None
+    """What a Python int does by its value; None where that is not tabulated yet, and a Python int is in doubt."""
+
+    index: Mapping[str, int] = field(init=False, repr=False)
+    """Each type's place in `names`."""
+    input_index: Mapping[str, int] = field(init=False, repr=False)
+    """Each input's place in `inputs`."""
+
+    def __post_init__(self) -> None:
+        count = len(self.names)
+        if set(self.kinds) != set(self.names):
+            raise ValueError("every type needs a kind and a size, and no other")
+        if self.inputs[:count] != self.names:
+            raise ValueError("the inputs start with the types")
+        if len(self.promotion) != count * count or len(self.can_cast) != count * count:
+            raise ValueError("the promotion and can_cast tables need one cell for each pair of types")
+        if any(len(cells) != count for cells in self.weak.values()):
+            raise ValueError("the weak table needs one cell for each type")
+        tables = ("kinds", "aliases", "weak_default", "weak", "unary", "binary", "reductions", "methods", "products")
+        for name in tables:
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+        object.__setattr__(self, "index", MappingProxyType({name: i for i, name in enumerate(self.names)}))
+        object.__setattr__(self, "input_index", MappingProxyType({name: i for i, name in enumerate(self.inputs)}))
+
+
+@dataclass(frozen=True, eq=False)
 class Library:
     """One library's answers to every decision the rules leave to a library.
 
@@ -342,10 +433,8 @@ class Library:
     name: str
     versions: Versions
     promotion: Promotion
-    """How `result_type` promotes several arrays' element types.
-
-    The promotion of two is NumPy's until each library has its own table.
-    """
+    """How `result_type` promotes several arrays' element types from the promotion of two, `types.promotion`."""
+    types: ElementTypes
     indexing: Indexing
     reductions: Mapping[str, Reduction]
     """By the reduction's NumPy name. A name missing here has no counterpart in the library."""
@@ -364,7 +453,11 @@ class Library:
     `_libraries.raises`.
     """
 
+    dtypes: Dtypes = field(init=False, repr=False)
+    """The library's element types under the names `shaperules.dtypes` gives NumPy's: `DTYPE_INFO`, `promote`, ..."""
+
     def __post_init__(self) -> None:
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
         if self.raises is not None:
             object.__setattr__(self, "raises", MappingProxyType(dict(self.raises)))
+        object.__setattr__(self, "dtypes", Dtypes(self.types, self.promotion is Promotion.KIND_ORDERED))
