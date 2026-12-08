@@ -179,7 +179,10 @@ class Doubt:
         kind: The check in doubt, named as the refusal it would be if
             the sizes turned out not to fit: `"broadcast"`,
             `"matmul-core"`, `"matmul-batch"`, `"join-mismatch"`,
-            `"stack-mismatch"`, `"mismatch"`, `"broadcast-to"`.
+            `"stack-mismatch"`, `"mismatch"`, `"broadcast-to"`,
+            `"index-mask-shape"`, `"index-broadcast"`. For
+            `"index-broadcast"` the axis is one of the shape the index
+            arrays broadcast to, counted from the end.
         sizes: The different sizes that met, in the order of the operands.
         axis: Where they met, as `Refusal.axis` counts it for this kind.
             None for a check that is not about one axis of the operands
