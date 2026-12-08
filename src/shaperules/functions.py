@@ -442,6 +442,7 @@ def argpartition(
 
 
 def _partition(name: str, operand: Sizes, kth: Kth, axis: int | None) -> Outcome[Shape]:
+    flattened = axis is None
     if axis is None:
         operand, axis = (prod(operand),), -1
     # NumPy makes an array of `kth` first, which fails for one nested, and checks the axis next.
@@ -451,15 +452,17 @@ def _partition(name: str, operand: Sizes, kth: Kth, axis: int | None) -> Outcome
     fixed = normalize_axis(_index(axis), len(operand))
     if isinstance(fixed, Refused):
         return fixed
+    # The axis as written, which a refusal of an index carries: None for the flattened array.
+    written = None if flattened else _index(axis)
     if isinstance(indices, Refused) and indices.refusal.kind == "kth-bool":
         # NumPy 2.1 and 2.2 read a bool as the integer it is, and refuse it only out of bounds.
-        older = _in_bounds(name, operand, fixed, _bools_as_integers(kth))
+        older = _in_bounds(name, operand, fixed, written, _bools_as_integers(kth))
         if isinstance(older, Refused):
             return indices
         return Unknown(f"{name}: a bool kth is refused by NumPy 2.3 and later and read as an integer before", indices)
     if isinstance(indices, Refused):
         return indices
-    return _in_bounds(name, operand, fixed, indices)
+    return _in_bounds(name, operand, fixed, written, indices)
 
 
 def _bools_as_integers(kth: object) -> list[int]:
@@ -467,7 +470,7 @@ def _bools_as_integers(kth: object) -> list[int]:
     return [int(bool(item)) for item in items]
 
 
-def _in_bounds(name: str, operand: Sizes, fixed: int, indices: list[int]) -> Outcome[Shape]:
+def _in_bounds(name: str, operand: Sizes, fixed: int, written: int | None, indices: list[int]) -> Outcome[Shape]:
     """The array's shape where each index falls in axis `fixed`, or the array is empty."""
     size = operand[fixed]
     out = Known(operand)
@@ -487,7 +490,7 @@ def _in_bounds(name: str, operand: Sizes, fixed: int, indices: list[int]) -> Out
             return out
     late = next(((k, need) for k, need in needs if at_most(size, need - 1)), None)
     if late is not None:
-        refusal = _out_of_bounds(name, late[0], size, fixed)
+        refusal = _out_of_bounds(name, late[0], size, fixed, written)
         if at_least(total, 1):
             return refusal
         answer: Unknown[Shape] = Unknown(f"{refusal.refusal.message}: refused unless the array is empty", refusal)
@@ -498,11 +501,21 @@ def _in_bounds(name: str, operand: Sizes, fixed: int, indices: list[int]) -> Out
     if fits is None:
         return answer
     held, first = fits, next(k for k, need in needs if need == most)
-    return with_cases(answer, [lambda: either(held, out, _out_of_bounds(name, first, size, fixed))])
+    return with_cases(answer, [lambda: either(held, out, _out_of_bounds(name, first, size, fixed, written))])
 
 
-def _out_of_bounds(name: str, k: int, size: Dim, axis: int) -> Refused:
-    return refused("kth-out-of-bounds", f"{name}: kth {k} is out of bounds for axis {axis} of size {fmt(size)}")
+def _out_of_bounds(name: str, k: int, size: Dim, axis: int, written: int | None) -> Refused:
+    """The refusal of an index `k` outside an axis, carrying the axis as written and `(size, k)`.
+
+    `k` is the first index, in the order written, outside the axis at every
+    size the refusal covers.
+    """
+    return refused(
+        "kth-out-of-bounds",
+        f"{name}: kth {k} is out of bounds for axis {axis} of size {fmt(size)}",
+        axis=written,
+        sizes=(size, k),
+    )
 
 
 def _kth(name: str, kth: object) -> list[int] | Refused:

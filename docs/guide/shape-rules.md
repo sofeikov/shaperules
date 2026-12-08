@@ -224,6 +224,14 @@ True
 
 ```
 
+The pairs are taken together. A name summed against two sizes must be both, which no value is, so NumPy raises whatever it is:
+
+```python
+>>> sr.tensordot(("n", "n"), (2, 3), 2).refusal.message
+'tensordot: shapes (n, n) and (2, 3) differ at axes -1 and 1, which are summed, once the other summed sizes make n = 2'
+
+```
+
 An axis out of range raises `IndexError` in NumPy, not `AxisError`, and the refusal says so.
 
 ### vecdot
@@ -739,6 +747,9 @@ A negative repetition or count is refused, except for an array, or an axis, that
 '(5*n,)'
 >>> sr.partition((4, 5), 5).refusal.kind
 'kth-out-of-bounds'
+>>> refusal = sr.partition((4, 5), 5).refusal
+>>> refusal.axis, refusal.sizes
+(-1, (5, 5))
 >>> sr.partition(("k",), 2).reason
 'partition: kth 2 needs k to be at least 3, or the array to be empty'
 >>> text(sr.partition(("k",), 2, facts=sr.Facts().at_least("k", 3)))

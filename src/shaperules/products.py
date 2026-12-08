@@ -5,13 +5,33 @@ import operator
 import warnings
 from collections.abc import Sequence
 
+from . import forms
 from ._assemble import assemble, check_only, meet, stretch
 from ._context import LIBRARY
 from ._libraries.records import RepeatedAxisOrder
+from ._runs import in_run, min_rank, settle
 from .axes import _index, _is_one_axis, _reduce, normalize_axis
-from .dims import Dim, Shape, ShapeLike, Sizes, fmt_shape, prod, ranked
-from .elementwise import batch
+from .dims import (
+    AnyDim,
+    Dim,
+    Run,
+    Shape,
+    ShapeLike,
+    any_run,
+    as_shape,
+    can_be,
+    equal,
+    fmt_shape,
+    prod,
+    ranked,
+    run_at,
+    sub,
+    substitute,
+    unequal,
+)
+from .elementwise import _with_runs, batch
 from .facts import Facts, uses_facts
+from .forms import PolyForm
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 TensordotAxes = int | tuple[int | Sequence[int], int | Sequence[int]] | Sequence[int | Sequence[int]]
@@ -29,6 +49,11 @@ def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -
     broadcasts. This differs from `matmul` for operands of three or more
     axes, and for an operand with none.
 
+    An operand with a run of axes is answered when the axis it sums comes
+    after the run: the last axis of `a`, and the last-but-one of `b`,
+    which must then have two axes after its run. A result that would hold
+    the runs of both operands is `Unknown`, once their summed sizes fit.
+
     Args:
         a: The shape of the first operand.
         b: The shape of the second.
@@ -43,23 +68,35 @@ def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -
         >>> from shaperules import dot, fmt_shape
         >>> fmt_shape(dot((2, 3, "n"), (5, "n", 6)).value)
         '(2, 3, 5, 6)'
+        >>> fmt_shape(dot(("*B", 3), (3, 5)).value)
+        '(*B, 5)'
     """
-    left, right = ranked(a), ranked(b)
-    if (len(left) != 1 or len(right) != 1) and LIBRARY.get().products.dot_vectors_only:
-        return _not_vectors("dot", left, right)
+    left, right = as_shape(a), as_shape(b)
+    if LIBRARY.get().products.dot_vectors_only:
+        vectors = _vectors(left, right)
+        if vectors is None:
+            return Unknown(
+                f"dot: takes operands of one axis each, and {fmt_shape(left)} and {fmt_shape(right)} have one "
+                "only for some lengths of their runs"
+            )
+        if not vectors:
+            return _not_vectors("dot", left, right)
     if not left:
         return Known(right)
     if not right:
         return Known(left)
+    for operand, after in ((left, 1), (right, 2)):
+        if not _summed_settled(operand, after):
+            return _summed_in_run("dot", operand)
     summed = right[-2] if len(right) >= 2 else right[-1]
     refusal = Refusal(
         "dot-core",
         f"dot: shapes {fmt_shape(left)} and {fmt_shape(right)} are not aligned: "
         f"the last axis of the first must equal the last-but-one of the second",
     )
-    core = meet([left[-1], summed], refusal, "the summed sizes of the product")
-    kept: Sizes = left[:-1] + (right[:-2] + right[-1:] if len(right) >= 2 else ())
-    return assemble([check_only(core), *kept])
+    core = meet([_size(left[-1]), _size(summed)], refusal, "the summed sizes of the product")
+    kept = left[:-1] + (right[:-2] + right[-1:] if len(right) >= 2 else ())
+    return _product("dot", left, right, [core], kept)
 
 
 @uses_facts
@@ -69,6 +106,10 @@ def inner(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
     With an operand that has no axes, `inner` multiplies. Otherwise it
     sums over the last axis of each, and the result has the other axes
     of `a` followed by those of `b`.
+
+    An operand with a run of axes is answered when its last axis comes
+    after the run. A result that would hold the runs of both operands is
+    `Unknown`, once their last sizes fit.
 
     Args:
         a: The shape of the first operand.
@@ -84,17 +125,20 @@ def inner(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
         >>> fmt_shape(inner((2, "n"), (4, 5, "n")).value)
         '(2, 4, 5)'
     """
-    left, right = ranked(a), ranked(b)
+    left, right = as_shape(a), as_shape(b)
     if not left:
         return Known(right)
     if not right:
         return Known(left)
+    for operand in (left, right):
+        if not _summed_settled(operand, 1):
+            return _summed_in_run("inner", operand)
     refusal = Refusal(
         "inner-core",
         f"inner: shapes {fmt_shape(left)} and {fmt_shape(right)} are not aligned: their last axes differ",
     )
-    core = meet([left[-1], right[-1]], refusal, "the last sizes of the product")
-    return assemble([check_only(core), *left[:-1], *right[:-1]])
+    core = meet([_size(left[-1]), _size(right[-1])], refusal, "the last sizes of the product")
+    return _product("inner", left, right, [core], left[:-1] + right[:-1])
 
 
 @uses_facts
@@ -157,54 +201,81 @@ def tensordot(
         >>> fmt_shape(tensordot((2, "n", "m"), ("m", "n", 5), ([1, 2], [1, 0])).value)
         '(2, 5)'
     """
-    left, right = ranked(a), ranked(b)
+    left, right = as_shape(a), as_shape(b)
     axes_a, axes_b = _tensordot_axes(axes)
+    products = LIBRARY.get().products
     # Only a count of 0 or less, or two empty lists, sums over nothing.
-    if not axes_a and not axes_b and LIBRARY.get().products.negative_count_refused and _negative(axes):
+    if not axes_a and not axes_b and products.negative_count_refused and _negative(axes):
         return refused("tensordot-axes", f"tensordot: the count of axes summed must not be negative, not {axes}")
     listing = f"{fmt_shape(left)} and {fmt_shape(right)}"
     duplicated = len(set(axes_a)) != len(axes_a) or len(set(axes_b)) != len(axes_b)
     if duplicated:
         message = f"tensordot: an axis is named twice in {axes!r}"
-        in_range = all(-len(left) <= x < len(left) for x in axes_a) and all(
-            -len(right) <= x < len(right) for x in axes_b
-        )
+        # In range at the fewest axes a run allows is in range at every length.
+        in_range = all(_in_range(x, left) for x in axes_a) and all(_in_range(x, right) for x in axes_b)
         if in_range or len(axes_a) != len(axes_b):
             return refused("tensordot-axes", message)
-        order = LIBRARY.get().products.repeated_axis_out_of_range
+        order = products.repeated_axis_out_of_range
         if order is RepeatedAxisOrder.REPEATED_FIRST:
             return refused("tensordot-axes", message)
         if order is RepeatedAxisOrder.DEPENDS:
             # NumPy 2.5 checks for a repeated axis first; 2.1 indexes the
             # shapes first and raises IndexError.
             return Unknown(f"{message}, and one is out of range: the exception depends on the NumPy version")
+        if all(_in_range_somewhere(x, left) for x in axes_a) and all(_in_range_somewhere(x, right) for x in axes_b):
+            # Each axis out of range is so only while a run is short: once it is long, every axis is in range
+            # and the repeat is refused, where a short run is walked as below.
+            return Unknown(
+                f"{message}, and one is out of range only while a run is short: the exception depends on the run's "
+                "length"
+            )
         # RANGE_FIRST: the pairs are walked below, and meet the axis out of range before the repeat is seen.
     if len(axes_a) != len(axes_b):
         return refused(
             "tensordot-axes", f"tensordot: {len(axes_a)} axes of the first operand and {len(axes_b)} of the second"
         )
-    broadcasts = LIBRARY.get().products.contracted_one_broadcasts
+    broadcasts = products.contracted_one_broadcasts
     summed, unless = (stretch, ", and neither is 1") if broadcasts else (meet, "")
     checks: list[Outcome[Dim]] = []
+    # The pairs of sizes in doubt, by their axes as written: the call is valid only where each pair fits.
+    pending: list[tuple[int, int, Dim, Dim]] = []
+    doubtful = False
+    in_runs: list[Unknown[Shape]] = []
     fixed_a: list[int] = []
     fixed_b: list[int] = []
     for x, y in zip(axes_a, axes_b, strict=True):
         found = [_tensordot_axis(x, left, "first"), _tensordot_axis(y, right, "second")]
         for one in found:
             if isinstance(one, Refused):
-                if any(isinstance(check, Unknown) for check in checks):
+                if doubtful:
                     # Sizes that turn out to differ raise ValueError first.
                     return Unknown(f"{one.refusal.message}, unless sizes summed before it differ")
                 return one
+            if isinstance(one, Unknown):
+                # Out of range for a short run: IndexError there, and the walk goes on for a long one.
+                return one
+        if any(one is None for one in found):
+            # In range at every length, so the walk goes on, but which sizes meet depends on the run.
+            in_runs.append(in_run("tensordot", x if found[0] is None else y, left if found[0] is None else right))
+            doubtful = True
+            continue
         i, j = found
         assert isinstance(i, int) and isinstance(j, int)
         refusal = Refusal(
             "tensordot-size",
             f"tensordot: shapes {listing} differ at axes {x} and {y}, which are summed{unless}",
         )
-        check = summed([left[i], right[j]], refusal, f"the sizes summed at axes {x} and {y}")
+        sizes = _size(left[i]), _size(right[j])
+        check = summed(list(sizes), refusal, f"the sizes summed at axes {x} and {y}")
         if isinstance(check, Refused):
             return check
+        if isinstance(check, Unknown):
+            doubtful = True
+            pending.append((x, y, *sizes))
+            # Each pair may fit on its own and no size fit them all: NumPy then raises at one of them, every time.
+            never = _never_all(pending, broadcasts, listing, unless, proof=True)
+            if never is not None:
+                return never
         checks.append(check)
         fixed_a.append(i)
         fixed_b.append(j)
@@ -212,8 +283,24 @@ def tensordot(
         # Two spellings of one axis, such as 1 and -1: the transposition
         # raises, and so would differing sizes.
         return refused("tensordot-axes", f"tensordot: an axis is named twice in {axes!r}")
+    if in_runs:
+        reasons = [c.reason for c in checks if isinstance(c, Unknown)] + [u.reason for u in in_runs]
+        doubts = tuple(d for c in checks if isinstance(c, Unknown) for d in c.doubts)
+        return Unknown("; ".join(dict.fromkeys(reasons)), None, doubts)
     kept = [d for i, d in enumerate(left) if i not in fixed_a] + [d for j, d in enumerate(right) if j not in fixed_b]
-    return assemble([*(check_only(c) for c in checks), *kept])
+    answer = _product("tensordot", left, right, checks, tuple(kept))
+    two_runs = sum(isinstance(d, Run) for d in kept) > 1
+    if not isinstance(answer, Unknown) or isinstance(answer.likely, Refused) or two_runs:
+        return answer
+    # The likely reading sets a 1 aside, so where a 1 broadcasts the pairs fit only if they are all equal.
+    never = _never_all(pending, broadcasts, listing, unless, proof=False)
+    if never is not None:
+        return Unknown(answer.reason, never, answer.doubts, answer.partial)
+    others = [d for d in (*left, *right) if not isinstance(d, Run)]
+    if answer.likely is None and _all_fit(pending, broadcasts, others):
+        # Two names summed, as `n` and `m`, have no likely size on their own; here another pair gives them one.
+        return Unknown(answer.reason, Known(tuple(kept)), answer.doubts, answer.partial)
+    return answer
 
 
 @uses_facts
@@ -223,6 +310,10 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
     The dot product of vectors along `axis`, which is removed. The two
     sizes there must be equal, with no stretching of a 1, and the other
     axes broadcast.
+
+    An operand with a run of axes is answered when `axis` falls before or
+    after the run at every length of it. The other axes broadcast as
+    `broadcast` broadcasts runs.
 
     Args:
         a: The shape of the first operand.
@@ -242,40 +333,52 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
         >>> from shaperules import fmt_shape, vecdot
         >>> fmt_shape(vecdot(("batch", "n", 3), ("n", 3)).value)
         '(batch, n)'
+        >>> fmt_shape(vecdot(("*B", 3), (3,)).value)
+        '(*B,)'
     """
-    left, right = ranked(a), ranked(b)
+    left, right = as_shape(a), as_shape(b)
     if LIBRARY.get().products.vecdot_broadcasts_first:
         return _vecdot_broadcast(left, right, axis)
     if not left or not right:
         which = 0 if not left else 1
         return refused("vecdot-scalar", f"vecdot: operand {which} has no axes")
-    i = normalize_axis(axis, len(left))
-    if isinstance(i, Refused):
+    for operand in (left, right):
+        if min_rank(operand) == 0:
+            # NumPy refuses an operand with no axes before it reads the axis.
+            return Unknown(f"vecdot: {fmt_shape(operand)} has no axes when its run is empty")
+    i, j = _entry("vecdot", axis, left), _entry("vecdot", axis, right)
+    # The axis is one number for both operands, so whichever NumPy finds out of range first, it raises
+    # the same AxisError: one operand that refuses it decides, even where the other's run hides the axis.
+    for found in (i, j):
+        if isinstance(found, Refused):
+            return found
+    if not isinstance(i, int):
         return i
-    j = normalize_axis(axis, len(right))
-    if isinstance(j, Refused):
+    if not isinstance(j, int):
         return j
     refusal = Refusal(
         "vecdot-core",
         f"vecdot: shapes {fmt_shape(left)} and {fmt_shape(right)} differ at the axis summed over",
     )
-    core = meet([left[i], right[j]], refusal, "the sizes summed over")
+    core = meet([_size(left[i]), _size(right[j])], refusal, "the sizes summed over")
     rest_a = left[:i] + left[i + 1:]
     rest_b = right[:j] + right[j + 1:]
     return assemble([check_only(core), batch(rest_a, rest_b, left, right, "vecdot")])
 
 
-def _vecdot_broadcast(left: Sizes, right: Sizes, axis: int) -> Outcome[Shape]:
+def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
     """`vecdot` as torch computes it: the operands broadcast whole, and the result summed over `axis`.
 
     Two operands of one axis each are `vdot`'s instead, whatever the axis.
     """
     axis = _index(axis)
+    if any_run((left, right)):
+        return _vecdot_broadcast_runs(left, right, axis)
     listing = f"{fmt_shape(left)} and {fmt_shape(right)}"
     if len(left) == 1 and len(right) == 1:
         # Two vectors go to vdot, which takes no axis and stretches no 1.
         refusal = Refusal("vecdot-core", f"vecdot: shapes {listing} differ at the axis summed over")
-        return check_only(meet([left[0], right[0]], refusal, "the sizes summed over"))
+        return check_only(meet([_size(left[0]), _size(right[0])], refusal, "the sizes summed over"))
     rank = max(len(left), len(right))
     if not rank:
         # The sum of an array with no axes, which the library's axis rules settle.
@@ -283,7 +386,7 @@ def _vecdot_broadcast(left: Sizes, right: Sizes, axis: int) -> Outcome[Shape]:
     parts: list[Outcome[Dim]] = []
     for t in range(rank):
         back = rank - t
-        column = [s[len(s) - back] for s in (left, right) if len(s) >= back]
+        column = [_size(s[len(s) - back]) for s in (left, right) if len(s) >= back]
         # Counted from the end of the result, as `broadcast` counts it.
         refusal = Refusal("vecdot-batch", f"vecdot: shapes {listing} do not broadcast", axis=t - rank)
         parts.append(stretch(column, refusal, "the sizes broadcast"))
@@ -300,7 +403,228 @@ def _vecdot_broadcast(left: Sizes, right: Sizes, axis: int) -> Outcome[Shape]:
     return assemble([check_only(part) if t == place else part for t, part in enumerate(parts)])
 
 
-def _not_vectors(name: str, left: Sizes, right: Sizes) -> Refused:
+def _vecdot_broadcast_runs(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
+    """`_vecdot_broadcast` for operands with a run of axes: settled where the axis falls before or after the run."""
+    listing = f"{fmt_shape(left)} and {fmt_shape(right)}"
+    if _vectors(left, right) is not False:
+        return Unknown(
+            f"vecdot: {listing} each have one axis for some lengths of their runs, and are then summed as vdot "
+            "sums them"
+        )
+    whole = _with_runs([left, right], "vecdot-batch", f"vecdot: shapes {listing}")
+    if isinstance(whole, Refused):
+        return whole
+    shape = whole.value if isinstance(whole, Known) else whole.best()
+    if shape is None:
+        return whole
+    at = run_at(shape)
+    place = normalize_axis(axis, len(shape)) if at is None else settle(axis, shape, at)
+    if place is None:
+        return in_run("vecdot", axis, shape)
+    if isinstance(place, Refused):
+        if isinstance(whole, Known):
+            return place
+        return Unknown(f"{place.refusal.message}, unless the shapes do not broadcast", place)
+    summed = shape[:place] + shape[place + 1:]
+    if isinstance(whole, Known):
+        return Known(summed)
+    partial = whole.partial
+    if partial is not None and len(partial) == len(shape):
+        partial = partial[:place] + partial[place + 1:]
+    else:
+        partial = None
+    return Unknown(whole.reason, Known(summed), whole.doubts, partial)
+
+
+def _vectors(left: Shape, right: Shape) -> bool | None:
+    """Whether both shapes have one axis: None when that depends on the length of a run."""
+    if any((min_rank(s) > 1) if run_at(s) is not None else len(s) != 1 for s in (left, right)):
+        return False
+    return None if any_run((left, right)) else True
+
+
+def _summed_settled(shape: Shape, after: int) -> bool:
+    """Whether a shape has no run, or `after` axes after its run, so that the axis summed is settled."""
+    at = run_at(shape)
+    return at is None or len(shape) - at - 1 >= after
+
+
+def _summed_in_run(rule: str, shape: Shape) -> Unknown[Shape]:
+    return Unknown(f"{rule}: the axis summed over in {fmt_shape(shape)} falls in its run, or moves with its length")
+
+
+def _size(entry: Dim | Run) -> Dim:
+    """An entry of a shape that is a size: one settled around a run, or of a shape without one."""
+    assert not isinstance(entry, Run)
+    return entry
+
+
+def _entry(rule: str, axis: int, shape: Shape) -> int | Refused | Unknown[Shape]:
+    """The entry of `shape` that `axis` names, as `normalize_axis` finds it, around a run where there is one."""
+    at = run_at(shape)
+    if at is None:
+        return normalize_axis(axis, len(shape))
+    found = settle(_index(axis), shape, at)
+    return in_run(rule, axis, shape) if found is None else found
+
+
+def _product(
+    rule: str, left: Shape, right: Shape, checks: Sequence[Outcome[Dim]], kept: Shape
+) -> Outcome[Shape]:
+    """The answer of a product whose summed sizes are `checks` and whose result is `kept`."""
+    for check in checks:
+        if isinstance(check, Refused):
+            return check
+    if sum(isinstance(d, Run) for d in kept) > 1:
+        doubts = tuple(d for c in checks if isinstance(c, Unknown) for d in c.doubts)
+        return Unknown(
+            f"{rule}: the result would hold the runs of both {fmt_shape(left)} and {fmt_shape(right)}, and a shape "
+            "holds one at most",
+            None,
+            doubts,
+        )
+    return assemble([*(check_only(c) for c in checks), *kept])
+
+
+def _in_range(axis: int, shape: Shape) -> bool:
+    """Whether an axis is in range for a shape at every length of its run."""
+    rank = min_rank(shape)
+    return -rank <= axis < rank
+
+
+def _in_range_somewhere(axis: int, shape: Shape) -> bool:
+    """Whether an axis is in range for a shape at some length of its run: any axis is, once the run is long."""
+    return run_at(shape) is not None or _in_range(axis, shape)
+
+
+def _never_all(
+    pending: Sequence[tuple[int, int, Dim, Dim]], broadcasts: bool, listing: str, unless: str, *, proof: bool
+) -> Refused | None:
+    """The refusal of `tensordot` when no value of the names fits every pair of summed sizes at once.
+
+    Each pair on its own may fit. Taken together, `(n, n)` summed against
+    `(2, 3)` needs `n` to be 2 and 3. A name met by an integer takes it in
+    every other pair, until no more are found, and a pair that then never
+    fits is refused.
+    """
+    equations = _equations(pending, broadcasts, proof)
+    values = _forced(equations)
+    if values is None:
+        return None
+    for x, y, a, b in equations:
+        if not unequal(substitute(a, values), substitute(b, values)):
+            continue
+        given = ", ".join(f"{name} = {value}" for name, value in values.items())
+        return refused(
+            "tensordot-size",
+            f"tensordot: shapes {listing} differ at axes {x} and {y}, which are summed{unless}, once the other "
+            f"summed sizes make {given}",
+            sizes=(a, b),
+        )
+    return None
+
+
+def _all_fit(pending: Sequence[tuple[int, int, Dim, Dim]], broadcasts: bool, sizes: Sequence[Dim]) -> bool:
+    """Whether every pair of summed sizes fits once the values the pairs force are given, a 1 set aside.
+
+    `sizes` are the operands' other sizes, which those values must not make negative. Only a name met
+    by an integer is fixed, as `meet` takes no formula's value for its likely size, and not to 0, as
+    the likely reading takes no name to be 0.
+    """
+    equations = _equations(pending, broadcasts, proof=False)
+    values = _forced(equations, sizes, linear=False)
+    if values is None or 0 in values.values():
+        return False
+    return all(equal(substitute(a, values), substitute(b, values)) for _, _, a, b in equations)
+
+
+def _equations(
+    pending: Sequence[tuple[int, int, Dim, Dim]], broadcasts: bool, proof: bool
+) -> list[tuple[int, int, Dim, Dim]]:
+    """The pairs of summed sizes that must be equal for the call to be valid.
+
+    Where a 1 broadcasts, a pair is an equation only when neither size can
+    be 1, for a proof; for the likely reading, which sets a 1 aside, when
+    neither is the integer 1.
+    """
+    if not broadcasts:
+        return list(pending)
+    if proof:
+        return [p for p in pending if not can_be(p[2], 1) and not can_be(p[3], 1)]
+    return [p for p in pending if 1 not in (p[2], p[3])]
+
+
+def _forced(
+    equations: Sequence[tuple[int, int, Dim, Dim]], sizes: Sequence[Dim] = (), *, linear: bool = True
+) -> dict[str, int] | None:
+    """The values the equations force, and so on until no more are found.
+
+    An equation forces a value where its two sides differ by a multiple of
+    one name: `n + 1` against 2 makes `n` 1, and `2*n` against `m`, once
+    `m` is 4, makes `n` 2.
+
+    Args:
+        equations: The pairs of summed sizes that must be equal.
+        sizes: Other sizes that must not be negative, as no shape has one.
+        linear: Whether a formula forces a value, or only a name alone
+            against an integer.
+
+    Returns:
+        The values, or None when they make a size negative: the equations
+        are then left alone.
+    """
+    values: dict[str, int] = {}
+    grown = True
+    while grown:
+        grown = False
+        for _, _, a, b in equations:
+            try:
+                solved = _solved(substitute(a, values), substitute(b, values), linear)
+            except ValueError:
+                return None
+            if solved is not None:
+                values[solved[0]] = solved[1]
+                grown = True
+    try:
+        for size in [*sizes, *(d for _, _, a, b in equations for d in (a, b))]:
+            substitute(size, values)
+    except ValueError:
+        return None
+    return values
+
+
+def _solved(a: Dim, b: Dim, linear: bool = True) -> tuple[str, int] | None:
+    """The one name and its value that make two sizes equal, where they differ by a multiple of that name.
+
+    None for any other difference, and where no size makes them equal:
+    a value that is negative or not a whole number. Unless `linear`, only
+    a name alone against an integer.
+    """
+    if isinstance(a, AnyDim) or isinstance(b, AnyDim):
+        return None
+    if not linear and not any(isinstance(x, int) and _is_name(y) for x, y in ((a, b), (b, a))):
+        return None
+    difference = sub(a, b)
+    if not isinstance(difference, PolyForm):
+        return None
+    terms = [(mono, coefficient) for mono, coefficient in difference.terms if mono]
+    if len(terms) != 1 or len(terms[0][0]) != 1:
+        return None
+    ((name,), coefficient), constant = terms[0], forms.constant(difference)
+    if not isinstance(name, str) or constant % coefficient or -constant // coefficient < 0:
+        return None
+    return name, -constant // coefficient
+
+
+def _is_name(value: Dim) -> bool:
+    """Whether a size is one name alone."""
+    if not isinstance(value, PolyForm) or len(value.terms) != 1:
+        return False
+    ((mono, coefficient),) = value.terms
+    return coefficient == 1 and len(mono) == 1 and isinstance(mono[0], str)
+
+
+def _not_vectors(name: str, left: Shape, right: Shape) -> Refused:
     return refused(
         f"{name}-vectors", f"{name}: takes operands of one axis each, not {fmt_shape(left)} and {fmt_shape(right)}"
     )
@@ -330,13 +654,25 @@ def _listed(value: object) -> list[int]:
     return [operator.index(value)]  # type: ignore[arg-type]
 
 
-def _tensordot_axis(axis: int, shape: Sizes, which: str) -> int | Refused:
-    rank = len(shape)
+def _tensordot_axis(axis: int, shape: Shape, which: str) -> int | Refused | Unknown[Shape] | None:
+    """The entry of `shape` that a summed axis names.
+
+    Returns:
+        The entry; the refusal for an axis out of range; `Unknown` for one
+        out of range only while the shape's run is short; None for one in
+        range at every length of the run that falls in it, or moves with
+        its length.
+    """
+    at = run_at(shape)
+    rank = len(shape) if at is None else min_rank(shape)
     if not -rank <= axis < rank:
-        return refused(
-            "axis-out-of-range",
-            f"tensordot: axis {axis} is out of range for the {which} operand, of {rank} dimensions",
-            "IndexError",
-            axis=axis,
-        )
-    return axis % rank
+        message = f"tensordot: axis {axis} is out of range for the {which} operand, of {rank} dimensions"
+        if at is not None:
+            return Unknown(
+                f"tensordot: axis {axis} is out of range for the {which} operand, {fmt_shape(shape)}, unless its run "
+                "is long enough"
+            )
+        return refused("axis-out-of-range", message, "IndexError", axis=axis)
+    if at is None:
+        return axis % rank
+    return settle(axis, shape, at)
