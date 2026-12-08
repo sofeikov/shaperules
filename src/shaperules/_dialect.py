@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, ParamSpec, TypeVar, cast
 
 from . import axes, elementwise, functions, indexing, products, reshaping
@@ -33,6 +33,53 @@ from .repairs import repairs as _repairs
 
 P = ParamSpec("P")
 R = TypeVar("R")
+
+
+class LibraryDtypes:
+    """One library's element types under the names `shaperules.dtypes` gives NumPy's, read-only.
+
+    `DTYPE_INFO`, `DTYPES`, `NAME_OF_KIND_SIZE` and `WEAK_DEFAULT` are as
+    in `shaperules.dtypes`, and so are `canonical`, `kind_bits_name`,
+    `promote`, `promote_all` and `promote_weak`, for this library. A
+    promotion the library refuses (torch's `uint16` with `int8`) is None,
+    as a type it does not have is. Nothing here can be set or changed:
+    the rules read the same tables.
+    """
+
+    __slots__ = (
+        "DTYPE_INFO",
+        "DTYPES",
+        "NAME_OF_KIND_SIZE",
+        "WEAK_DEFAULT",
+        "canonical",
+        "kind_bits_name",
+        "promote",
+        "promote_all",
+        "promote_weak",
+    )
+
+    DTYPE_INFO: Mapping[str, tuple[str, int]]
+    DTYPES: tuple[str, ...]
+    NAME_OF_KIND_SIZE: Mapping[tuple[str, int], str]
+    WEAK_DEFAULT: Mapping[type, str]
+    canonical: Callable[[object], str | type | None]
+    kind_bits_name: Callable[[str, int], str | None]
+    promote: Callable[[str, str], str | None]
+    promote_all: Callable[[Iterable[str]], str | None]
+    promote_weak: Callable[[type, str], str | None]
+
+    def __init__(self, dtypes: Dtypes) -> None:
+        for name in self.__slots__:
+            object.__setattr__(self, name, getattr(dtypes, name))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"the element types of a library cannot be changed: {name}")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"the element types of a library cannot be changed: {name}")
+
+    def __repr__(self) -> str:
+        return f"<element types: {len(self.DTYPES)}>"
 
 
 class Dialect:
@@ -53,9 +100,11 @@ class Dialect:
     here too: those exported at the top level, such as `result_type`, and
     `ufunc_names`, `ufunc_arity`, `ufunc_method_dtype`, `reduction_names`
     and `product_names`. The library's element types and their promotion
-    are `dtypes`. The size helpers (`shape`, `sym`, `fmt` and the rest)
-    and the functions of `shaperules.layout` are not here: read them from
-    the module. On the class itself each attribute is NumPy's rule; an
+    are `dtypes`, which cannot be changed. The size helpers (`shape`,
+    `sym`, `fmt` and the rest), the functions of `shaperules.layout` and
+    the registry of ufuncs outside NumPy (`shaperules.dtypes.ufunc_table`,
+    `register_ufunc`, `unregister_ufunc`), which is one for the process,
+    are not here: read them from the module. On the class itself each attribute is NumPy's rule; an
     object made by `library` holds its own.
 
     Attributes:
@@ -69,7 +118,7 @@ class Dialect:
 
     name: str
     held: frozenset[str]
-    dtypes: Dtypes
+    dtypes: LibraryDtypes
 
     # Axes.
     arg_reduce = staticmethod(axes.arg_reduce)
@@ -149,7 +198,7 @@ class Dialect:
             )
         self.name = profile.name
         self.held = kept
-        self.dtypes = profile.dtypes
+        self.dtypes = LibraryDtypes(profile.dtypes)
         # An object's own attributes come before the class's static methods.
         self.__dict__.update(
             {rule: (_answering if rule in kept else _not_held)(rule, _RULE_FUNCTIONS[rule], profile) for rule in RULES}

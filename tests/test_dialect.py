@@ -13,6 +13,7 @@ import inspect
 import sys
 import textwrap
 import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -307,6 +308,18 @@ def test_a_refusal_names_the_exception_its_library_raises() -> None:
     assert isinstance(module, sr.Refused) and module.refusal.raises == "ValueError"
 
 
+def test_the_likely_refusal_and_its_doubt_name_the_library_exception() -> None:
+    rules = Dialect(copy("torch-raises", raises=raises.TORCH), RULES)
+    answer = rules.broadcast(("n",), ("n+1",))
+    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
+    assert answer.likely.refusal.raises == "RuntimeError"
+    (doubt,) = answer.doubts
+    assert isinstance(doubt.likely, sr.Refused) and doubt.likely.refusal.raises == "RuntimeError"
+    module = sr.broadcast(("n",), ("n+1",))
+    assert isinstance(module, sr.Unknown) and isinstance(module.likely, sr.Refused)
+    assert module.likely.refusal.raises == "ValueError"
+
+
 def test_the_cases_name_the_library_exception() -> None:
     """The cases of an `Unknown`, written after the call, name the library's exception too."""
     rules = Dialect(copy("torch-raises", raises=raises.TORCH), RULES)
@@ -338,10 +351,55 @@ def fewer_types() -> Library:
     return copy("fewer", types=ElementTypes(**fields))
 
 
+NUMTYS_NAMES = (
+    "DTYPE_INFO",
+    "DTYPES",
+    "NAME_OF_KIND_SIZE",
+    "WEAK_DEFAULT",
+    "canonical",
+    "kind_bits_name",
+    "promote",
+    "promote_all",
+    "promote_weak",
+)
+
+
 def test_the_element_types_are_the_librarys() -> None:
-    assert sr.library("numpy").dtypes is NUMPY.dtypes
+    """`dtypes` holds the library's types under numty's names, and nothing else."""
+    numpy = sr.library("numpy").dtypes
+    assert numpy.DTYPE_INFO == sr.dtypes.DTYPE_INFO and numpy.DTYPES == sr.dtypes.DTYPES
+    assert numpy.WEAK_DEFAULT == sr.dtypes.WEAK_DEFAULT
+    assert numpy.NAME_OF_KIND_SIZE == sr.dtypes.NAME_OF_KIND_SIZE
+    for a in sr.dtypes.DTYPES:
+        assert numpy.canonical(a) == sr.dtypes.canonical(a)
+        assert numpy.promote_weak(int, a) == sr.dtypes.promote_weak(int, a)
+        for b in sr.dtypes.DTYPES:
+            assert numpy.promote(a, b) == sr.dtypes.promote(a, b)
+    assert numpy.promote_all(["int8", "uint8", "float16"]) == sr.dtypes.promote_all(["int8", "uint8", "float16"])
+    assert numpy.kind_bits_name("f", 32) == "float32"
+    assert {name for name in dir(numpy) if not name.startswith("_")} == set(NUMTYS_NAMES)
     library = fewer_types()
-    assert Dialect(library, RULES).dtypes is library.dtypes
+    assert Dialect(library, RULES).dtypes.promote == library.dtypes.promote
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda d: setattr(d, "promote", lambda a, b: "float64"),
+        lambda d: setattr(d, "pairs", {}),
+        lambda d: delattr(d, "DTYPES"),
+        lambda d: d.DTYPE_INFO.__setitem__("int8", ("f", 8)),
+        lambda d: d.WEAK_DEFAULT.__setitem__(int, "int8"),
+        lambda d: d.NAME_OF_KIND_SIZE.__setitem__(("f", 4), "float64"),
+    ],
+    ids=["method", "new-attribute", "delete", "DTYPE_INFO", "WEAK_DEFAULT", "NAME_OF_KIND_SIZE"],
+)
+def test_the_element_types_cannot_be_changed(write: Callable[[Any], object]) -> None:
+    """The rules read the same tables, so a write through `dtypes` would change every answer in the process."""
+    before = sr.result_type("int8", "int8"), sr.library("numpy").result_type(1, "int8")
+    with pytest.raises((AttributeError, TypeError)):
+        write(sr.library("numpy").dtypes)
+    assert (sr.result_type("int8", "int8"), sr.library("numpy").result_type(1, "int8")) == before
 
 
 def test_the_dtypes_functions_answer_for_the_library() -> None:
