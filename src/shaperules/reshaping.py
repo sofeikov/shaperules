@@ -10,7 +10,7 @@ from ._assemble import assemble, meet
 from ._cases import Later, either, with_cases
 from ._context import LIBRARY
 from ._libraries.records import CheckOrder
-from ._runs import in_run, place, settle
+from ._runs import in_run, min_rank, place, settle
 from .axes import _index, normalize_axis
 from .cases import Condition, Split, compare, divides
 from .dims import (
@@ -256,7 +256,7 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
             return fixed
     if any(run_at(s) is not None for s in every):
         answer = _stack_runs(every, axis)
-        if axis_first and isinstance(answer, Refused) and not _placed_in(head, axis):
+        if axis_first and isinstance(answer, Refused) and not _always_in_range(head, axis):
             return Unknown(
                 f"stack: axis {axis} may be out of range for {fmt_shape(head)}, which is checked before the shapes",
                 answer,
@@ -456,10 +456,13 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
     return assemble(parts)
 
 
-def _placed_in(shape: Shape, axis: int) -> bool:
-    """Whether a new axis at `axis` is in range for a shape with a run, whatever the run's length."""
-    at = run_at(shape)
-    return at is None or place(list(shape), at, [(_index(axis), 1)]) is not None
+def _always_in_range(shape: Shape, axis: int) -> bool:
+    """Whether a new axis at `axis` is in range for a shape with a run, whatever the run's length.
+
+    It is for every length when it is for the fewest axes the shape can have.
+    """
+    fewest = min_rank(shape) + 1
+    return -fewest <= _index(axis) < fewest
 
 
 def _stack_runs(operands: list[Shape], axis: int) -> Outcome[Shape]:

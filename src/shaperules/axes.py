@@ -508,7 +508,11 @@ def moveaxis(
         moved, places = _listed(source), _listed(destination)
         if len(moved) != len(places):
             return refused("moveaxis-count", "moveaxis: source and destination name different numbers of axes")
-        return _on_one_axis([*moved, *places])
+        for listed in (moved, places):
+            fixed = normalize_axes(listed, 1)
+            if isinstance(fixed, Refused):
+                return fixed
+        return Known(())
     at = run_at(operand)
     if at is not None:
         return _moveaxis_run(operand, at, _listed(source), _listed(destination))
@@ -673,7 +677,7 @@ def _no_axes(axis: Axis, taken: bool) -> Axis | Refused:
 
 
 def _on_one_axis(axes: list[int]) -> Outcome[Shape]:
-    """A function that moves axes, on an array with no axes read as having one: each axis must be 0 or -1."""
+    """`swapaxes` on an array with no axes read as having one: each axis must be 0 or -1."""
     for one in axes:
         fixed = normalize_axis(_index(one), 1)
         if isinstance(fixed, Refused):
