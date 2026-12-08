@@ -4,6 +4,10 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Fixed
+
+- An axis given as a NumPy integer, or as an integer array with no axes, is read as one axis wherever a rule takes an axis, as NumPy reads it with `operator.index` ([#65](https://github.com/sofeikov/shaperules/issues/65)). `reduce`, `reduce_shape`, `squeeze`, `expand_dims`, `moveaxis`, `normalize_axes` and `tensordot` raised `TypeError` for `np.int64(1)`, and `arg_reduce` and `reduce_shape("argmax", ...)` refused it as `axis-not-integer`, a false proof that NumPy raises. `tensordot` with an unsigned NumPy integer count gives NumPy's answer, in which the negated count wraps around. A bool is still refused. The property tests draw each axis as an `int` or as `np.int64`, `np.intp`, `np.int32` or `np.uint8`.
+
 ### Internal
 
 - `index` reads its decisions from the library's `Indexing` record (part of [#51](https://github.com/sofeikov/shaperules/issues/51)): the bound an integer needs, the refusal of a negative step and of several `...`, where an integer beside index arrays goes, whether a mask of size 0 fits any axis, and index arrays on an empty axis, whose NumPy-version branch becomes the record's `DEPENDS`. No answer changes, and the golden capture is the same. The rule follows every value the record can hold, those NumPy never takes included: an integer clamped as JAX does, which `(n, 3)[5]` makes depend on `n` being 0, integers applied before the arrays as torch does, a mask that must match its axis, and several `...` answered `Unknown`. The fast path hands a negative step on to the rules when the library refuses one, its only branch where libraries differ (a library's integer bound is at most NumPy's, so the fast path takes no integer the library refuses), and `tests/test_fast_path.py` holds it to the rules under such a library too.

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import operator
+import warnings
 from collections.abc import Sequence
 
 from ._assemble import assemble, check_only, meet
-from .axes import normalize_axis
+from .axes import _is_one_axis, normalize_axis
 from .dims import Dim, Shape, ShapeLike, Sizes, fmt_shape, prod, ranked
 from .elementwise import batch
 from .facts import Facts, uses_facts
@@ -238,8 +239,13 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
 
 def _tensordot_axes(axes: TensordotAxes) -> tuple[list[int], list[int]]:
     """The axes of each operand, as NumPy reads the `axes` argument, before they are brought into range."""
-    if isinstance(axes, int) and not isinstance(axes, bool):
-        return list(range(-axes, 0)), list(range(axes))
+    if not isinstance(axes, bool) and _is_one_axis(axes):
+        # NumPy negates the count as given: an unsigned NumPy integer wraps
+        # around, and the first operand then has no axes summed over.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            negated = operator.index(-axes)  # type: ignore[operator]
+        return list(range(negated, 0)), list(range(operator.index(axes)))  # type: ignore[arg-type]
     first, second = axes  # type: ignore[misc]
     return _listed(first), _listed(second)
 

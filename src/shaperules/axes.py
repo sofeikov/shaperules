@@ -55,7 +55,7 @@ def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
     """
     if axis is None:
         return tuple(range(rank))
-    wanted = (axis,) if isinstance(axis, int) else tuple(axis)
+    wanted = (axis,) if _is_one_axis(axis) else tuple(cast(Sequence[int], axis))
     out: list[int] = []
     for one in wanted:
         fixed = normalize_axis(_index(one), rank)
@@ -154,7 +154,7 @@ def arg_reduce(
         The shape of the result. NumPy raises `ValueError` for an empty
         search, and this answers `Refused` there.
     """
-    if axis is not None and not isinstance(axis, int):
+    if axis is not None and not _is_one_axis(axis):
         return refused("axis-not-integer", "argmax and argmin take one axis", "TypeError")
     return reduce(shape, axis, keepdims, needs_elements=True)
 
@@ -215,7 +215,7 @@ def reduce_shape(
     plan = (_plans(library) if plans is None else plans).get(name)
     if plan is None:
         return Unknown(f"reduction {name!r} is not covered")
-    if axis is not None and not isinstance(axis, int):
+    if axis is not None and not isinstance(axis, int) and not _is_one_axis(axis):
         if plan.one_axis is not None:
             return _one_axis(name, plan.one_axis, shape, axis)
         if plan.empty_tuple_all and not axis:
@@ -224,14 +224,13 @@ def reduce_shape(
     # the one library that has these values; a library that has them too brings its own words.
     if (
         plan.scalar_axis_depends
-        and isinstance(axis, int)
-        and not isinstance(axis, bool)
-        and axis in (0, -1)
+        and axis is not None
+        and _names_nothing(axis)
         and not as_shape(shape)
     ):
         taken = _after(name, plan, shape, axis, keepdims, _reduce(shape, axis, keepdims, plan.needs_elements, True))
         return Unknown(
-            f"{name} of an array with no axes takes axis={axis} for a float array "
+            f"{name} of an array with no axes takes axis={_index(axis)} for a float array "
             "and raises AxisError for an integer one",
             taken.likely if isinstance(taken, Unknown) else taken,
         )
@@ -330,7 +329,7 @@ def _several_axes_empty_kept(
     there is `REFUSE`: refused where a kept axis is 0, and `Unknown`
     where one may be.
     """
-    if isinstance(answer, Unknown) or axis is None or isinstance(axis, int):
+    if isinstance(answer, Unknown) or axis is None or _is_one_axis(axis):
         return answer
     operand = as_shape(shape)
     at = run_at(operand)
@@ -616,13 +615,36 @@ def _scalar_axis(operand: Shape, axis: Axis) -> Axis:
     NumPy lets a single axis of 0 or -1 through for a scalar, where it
     names nothing; the same axis inside a tuple is out of range.
     """
-    if not operand and isinstance(axis, int) and not isinstance(axis, bool) and axis in (0, -1):
+    if not operand and _names_nothing(axis):
         return ()
     return axis
 
 
+def _names_nothing(axis: Axis) -> bool:
+    """Whether `axis` is the one axis, 0 or -1, that NumPy lets through for a scalar."""
+    return _is_one_axis(axis) and not isinstance(axis, bool) and _index(axis) in (0, -1)
+
+
 def _listed(axis: int | Sequence[int]) -> tuple[int, ...]:
-    return (axis,) if isinstance(axis, int) else tuple(axis)
+    return (cast(int, axis),) if _is_one_axis(axis) else tuple(cast(Sequence[int], axis))
+
+
+def _is_one_axis(axis: object) -> bool:
+    """Whether an `axis` argument is one axis rather than several.
+
+    NumPy reads anything `operator.index` takes as one axis: an `int`, a
+    NumPy integer, an integer array with no axes. A bool counts as one
+    here, so that `_index` refuses it as it refuses it elsewhere.
+    """
+    if isinstance(axis, int):
+        return True
+    if isinstance(axis, (tuple, list)):
+        return False
+    try:
+        operator.index(axis)  # type: ignore[arg-type]
+    except TypeError:
+        return False
+    return True
 
 
 def _index(value: object) -> int:
@@ -655,7 +677,7 @@ def _settled_axes(
     """
     if axis is None:
         return Unknown(f"{rule}: every axis of {fmt_shape(operand)} is named, the run's too")
-    wanted = (axis,) if isinstance(axis, int) else tuple(axis)
+    wanted = _listed(axis)
     out: list[int] = []
     for one in wanted:
         fixed = settle(_index(one), operand, at)
