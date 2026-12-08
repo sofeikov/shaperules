@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from mypy import api as mypy_api
 
 import shaperules as sr
 from shaperules import _context, _dialect
@@ -265,8 +264,10 @@ def test_mypy_keeps_each_rules_signature(tmp_path: Path) -> None:
     Each rule of the dialect and of the module is assigned to the other,
     which mypy allows only where the parameters, their names and the
     return types agree. The revealed type shows the dialect's is no
-    signature that takes anything.
+    signature that takes anything. Skipped where mypy is not installed, as
+    in the test of the built wheel.
     """
+    mypy_api = pytest.importorskip("mypy.api")
     lines = ["import shaperules as sr", "rules = sr.library('numpy')"]
     for rule in sorted(RULES):
         lines += [
