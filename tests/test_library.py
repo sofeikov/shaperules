@@ -438,6 +438,9 @@ def test_which_refusal_a_negative_step_meets_first() -> None:
         assert kind(index(("*B", 3), (IntArray((2,)), backward))) == "index-negative-step"
     assert kind(sr.index((2, 3), (..., ..., backward))) == "index-ellipsis"
     assert isinstance(sr.index(("*B", 3), (IntArray((2,)), backward)), sr.Unknown)
+    # A step that is a size: refused where it is provably negative, as `-k - 1` is, and not where it may be 0.
+    assert kind(indexed(step)(("n",), slice(None, None, sr.dims.neg(sr.dim("k + 1"))))) == "index-negative-step"
+    assert isinstance(indexed(step)(("n",), slice(None, None, sr.dim("-k"))), sr.Unknown)
 
 
 def test_an_integer_applied_first_is_still_checked() -> None:

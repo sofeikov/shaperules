@@ -871,6 +871,22 @@ The values of an `IntArray` are taken to be valid positions, so an array of posi
 
 A mask axis of size 0 matches an axis of any size, as it does in NumPy.
 
+Where a mask meets an axis of another name, or index arrays meet sizes that may not broadcast, each place is a `Doubt`, as in `broadcast`: a mask's doubt is `index-mask-shape` with the mask's size and the axis's, and the arrays' is `index-broadcast`, at the axis of their broadcast shape counted from the back. The likely reading is the one where every pair of sizes is equal, so the mask fits and the arrays broadcast:
+
+```python
+>>> answer = sr.index(("n", 3), sr.Mask(("k",), "j"))
+>>> text(answer.likely)
+'(j, 3)'
+>>> [(d.kind, d.axis, [sr.fmt(s) for s in d.sizes]) for d in answer.doubts]
+[('index-mask-shape', 0, ['k', 'n'])]
+>>> answer = sr.index(("n", "m"), (sr.IntArray(("k",)), sr.IntArray(("p",))))
+>>> text(answer.likely)
+'(k,)'
+>>> [(d.kind, d.axis, [sr.fmt(s) for s in d.sizes]) for d in answer.doubts]
+[('index-broadcast', -1, ['k', 'p'])]
+
+```
+
 A key that holds a string, a float, or a NumPy array raises `TypeError`: an array is written `IntArray(shape)` or `Mask(shape)`.
 
 ### nonzero, flatnonzero, argwhere
@@ -924,6 +940,24 @@ Unknown(reason='the slice selects 3 elements only when the axis, of size n, is l
 ```
 
 A slice with a negative step and a bound has no formula for a symbolic size. Its likely reading is `ANY`.
+
+A bound may be a size too, as `a[:k]` with `k` of size `K`, or `a[:n - 1]`. Python clamps it to the axis as it clamps an integer, so `a[:k]` selects `k` elements where `k <= n` and `n` beyond, and the cases say so. A formula that may be negative, as `n - 1` at `n = 0`, counts from the end there, and its likely reading takes the sign it has where no name is 0:
+
+```python
+>>> k = sr.dim("k")
+>>> answer = sr.slice_length(n, slice(None, k))
+>>> sr.fmt(answer.likely.value)
+'k'
+>>> for case in sr.index((n,), slice(None, k)).cases.expanded():
+...     print(case.when, "->", sr.fmt_shape(case.then.value))
+k <= n -> (k,)
+k >= n+1 -> (n,)
+>>> sr.slice_length(n, slice(None, sr.dim("n + 1")))
+Known(value=PolyForm(terms=((('n',), 1),)))
+
+```
+
+A step that is a size has no formula, since `ceil(n / k)` is not one, and its likely reading is `ANY`.
 
 ## Axis helpers
 

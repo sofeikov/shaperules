@@ -30,6 +30,7 @@ from .oracle import (
     some_shapes,
     xp,
 )
+from .test_advanced_indexing import LENGTH, advanced_keys, real_key, rule_key
 
 # Each example with a Known or Refused answer makes up to 1360 NumPy calls.
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_RUN_EXAMPLES", "150")), deadline=None)
@@ -337,7 +338,6 @@ NOT_YET: list[tuple[str, Callable[[sr.Shape], Any]]] = [
     ("searchsorted", lambda s: sr.searchsorted((4,), s)),
     ("partition", lambda s: sr.partition(s, 1)),
     ("argpartition", lambda s: sr.argpartition(s, 1)),
-    ("advanced index", lambda s: sr.index(s, (..., sr.IntArray((2,))))),
 ]
 
 
@@ -497,6 +497,21 @@ keys = st.one_of(items, st.lists(items, max_size=4).map(tuple))
 def test_index(shape: tuple[str, ...], key: Any, long: dict[str, tuple[int, ...]]) -> None:
     answer = sr.index(seen_runs(shape), key)
     check_runs(answer, [shape], lambda real: xp.index(empty(real[0]), key), long, likely=False)
+
+
+@RUNS
+@given(run_shapes(most=3), advanced_keys(concrete=True), st.integers(0, 3), length_three())
+def test_index_by_arrays_and_masks(
+    shape: tuple[str, ...], spec: list[tuple[Any, ...]], length: int, long: dict[str, tuple[int, ...]]
+) -> None:
+    for entry in spec:
+        if entry[0] == "mask" and length > int(np.prod(entry[1])):
+            return
+    key = real_key(spec, {LENGTH: length})
+    answer = sr.index(seen_runs(shape), rule_key(spec, length))
+    if isinstance(answer, Unknown) and "from NumPy 2.3" in answer.reason:
+        return
+    check_runs(answer, [shape], lambda real: xp.index(empty(real[0]), key), long)
 
 
 @RUNS
