@@ -5,6 +5,7 @@ import operator
 import warnings
 from collections.abc import Sequence
 
+from . import forms
 from ._assemble import assemble, check_only, meet, stretch
 from ._context import LIBRARY
 from ._libraries.records import RepeatedAxisOrder
@@ -21,16 +22,16 @@ from .dims import (
     can_be,
     equal,
     fmt_shape,
-    names,
     prod,
     ranked,
     run_at,
+    sub,
     substitute,
-    sym,
     unequal,
 )
 from .elementwise import _with_runs, batch
 from .facts import Facts, uses_facts
+from .forms import PolyForm
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 TensordotAxes = int | tuple[int | Sequence[int], int | Sequence[int]] | Sequence[int | Sequence[int]]
@@ -221,6 +222,13 @@ def tensordot(
             # NumPy 2.5 checks for a repeated axis first; 2.1 indexes the
             # shapes first and raises IndexError.
             return Unknown(f"{message}, and one is out of range: the exception depends on the NumPy version")
+        if all(_in_range_somewhere(x, left) for x in axes_a) and all(_in_range_somewhere(x, right) for x in axes_b):
+            # Each axis out of range is so only while a run is short: once it is long, every axis is in range
+            # and the repeat is refused, where a short run is walked as below.
+            return Unknown(
+                f"{message}, and one is out of range only while a run is short: the exception depends on the run's "
+                "length"
+            )
         # RANGE_FIRST: the pairs are walked below, and meet the axis out of range before the repeat is seen.
     if len(axes_a) != len(axes_b):
         return refused(
@@ -288,7 +296,8 @@ def tensordot(
     never = _never_all(pending, broadcasts, listing, unless, proof=False)
     if never is not None:
         return Unknown(answer.reason, never, answer.doubts, answer.partial)
-    if answer.likely is None and _all_fit(pending, broadcasts):
+    others = [d for d in (*left, *right) if not isinstance(d, Run)]
+    if answer.likely is None and _all_fit(pending, broadcasts, others):
         # Two names summed, as `n` and `m`, have no likely size on their own; here another pair gives them one.
         return Unknown(answer.reason, Known(tuple(kept)), answer.doubts, answer.partial)
     return answer
@@ -483,6 +492,11 @@ def _in_range(axis: int, shape: Shape) -> bool:
     return -rank <= axis < rank
 
 
+def _in_range_somewhere(axis: int, shape: Shape) -> bool:
+    """Whether an axis is in range for a shape at some length of its run: any axis is, once the run is long."""
+    return run_at(shape) is not None or _in_range(axis, shape)
+
+
 def _never_all(
     pending: Sequence[tuple[int, int, Dim, Dim]], broadcasts: bool, listing: str, unless: str, *, proof: bool
 ) -> Refused | None:
@@ -510,11 +524,18 @@ def _never_all(
     return None
 
 
-def _all_fit(pending: Sequence[tuple[int, int, Dim, Dim]], broadcasts: bool) -> bool:
-    """Whether every pair of summed sizes fits once the values the pairs force are given, a 1 set aside."""
+def _all_fit(pending: Sequence[tuple[int, int, Dim, Dim]], broadcasts: bool, sizes: Sequence[Dim]) -> bool:
+    """Whether every pair of summed sizes fits once the values the pairs force are given, a 1 set aside.
+
+    `sizes` are the operands' other sizes, which those values must not make negative. Only a name met
+    by an integer is fixed, as `meet` takes no formula's value for its likely size, and not to 0, as
+    the likely reading takes no name to be 0.
+    """
     equations = _equations(pending, broadcasts, proof=False)
-    values = _forced(equations)
-    return values is not None and all(equal(substitute(a, values), substitute(b, values)) for _, _, a, b in equations)
+    values = _forced(equations, sizes, linear=False)
+    if values is None or 0 in values.values():
+        return False
+    return all(equal(substitute(a, values), substitute(b, values)) for _, _, a, b in equations)
 
 
 def _equations(
@@ -533,11 +554,24 @@ def _equations(
     return [p for p in pending if 1 not in (p[2], p[3])]
 
 
-def _forced(equations: Sequence[tuple[int, int, Dim, Dim]]) -> dict[str, int] | None:
-    """The values the equations force: a name equal to an integer, and so on until no more are found.
+def _forced(
+    equations: Sequence[tuple[int, int, Dim, Dim]], sizes: Sequence[Dim] = (), *, linear: bool = True
+) -> dict[str, int] | None:
+    """The values the equations force, and so on until no more are found.
 
-    None when a value makes a size negative, which no shape has: the
-    equations are then left alone.
+    An equation forces a value where its two sides differ by a multiple of
+    one name: `n + 1` against 2 makes `n` 1, and `2*n` against `m`, once
+    `m` is 4, makes `n` 2.
+
+    Args:
+        equations: The pairs of summed sizes that must be equal.
+        sizes: Other sizes that must not be negative, as no shape has one.
+        linear: Whether a formula forces a value, or only a name alone
+            against an integer.
+
+    Returns:
+        The values, or None when they make a size negative: the equations
+        are then left alone.
     """
     values: dict[str, int] = {}
     grown = True
@@ -545,28 +579,49 @@ def _forced(equations: Sequence[tuple[int, int, Dim, Dim]]) -> dict[str, int] | 
         grown = False
         for _, _, a, b in equations:
             try:
-                a, b = substitute(a, values), substitute(b, values)
+                solved = _solved(substitute(a, values), substitute(b, values), linear)
             except ValueError:
                 return None
-            for named, other in ((a, b), (b, a)):
-                name = _bare(named)
-                if name is not None and isinstance(other, int):
-                    values[name] = other
-                    grown = True
+            if solved is not None:
+                values[solved[0]] = solved[1]
+                grown = True
     try:
-        for _, _, a, b in equations:
-            substitute(a, values), substitute(b, values)
+        for size in [*sizes, *(d for _, _, a, b in equations for d in (a, b))]:
+            substitute(size, values)
     except ValueError:
         return None
     return values
 
 
-def _bare(value: Dim) -> str | None:
-    """The name a size is, when it is one name alone."""
-    if isinstance(value, (int, AnyDim)):
+def _solved(a: Dim, b: Dim, linear: bool = True) -> tuple[str, int] | None:
+    """The one name and its value that make two sizes equal, where they differ by a multiple of that name.
+
+    None for any other difference, and where no size makes them equal:
+    a value that is negative or not a whole number. Unless `linear`, only
+    a name alone against an integer.
+    """
+    if isinstance(a, AnyDim) or isinstance(b, AnyDim):
         return None
-    found = names(value)
-    return found[0] if len(found) == 1 and value == sym(found[0]) else None
+    if not linear and not any(isinstance(x, int) and _is_name(y) for x, y in ((a, b), (b, a))):
+        return None
+    difference = sub(a, b)
+    if not isinstance(difference, PolyForm):
+        return None
+    terms = [(mono, coefficient) for mono, coefficient in difference.terms if mono]
+    if len(terms) != 1 or len(terms[0][0]) != 1:
+        return None
+    ((name,), coefficient), constant = terms[0], forms.constant(difference)
+    if not isinstance(name, str) or constant % coefficient or -constant // coefficient < 0:
+        return None
+    return name, -constant // coefficient
+
+
+def _is_name(value: Dim) -> bool:
+    """Whether a size is one name alone."""
+    if not isinstance(value, PolyForm) or len(value.terms) != 1:
+        return False
+    ((mono, coefficient),) = value.terms
+    return coefficient == 1 and len(mono) == 1 and isinstance(mono[0], str)
 
 
 def _not_vectors(name: str, left: Shape, right: Shape) -> Refused:

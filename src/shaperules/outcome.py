@@ -62,7 +62,10 @@ class Refusal:
         sizes: The sizes that disagree, for a refusal about sizes that met
             and never fit, else empty. For `"kth-out-of-bounds"` it is the
             size of the axis, or of the flattened array, and then the index
-            of `kth` outside it, as written.
+            of `kth` outside it, as written: the first, in the order
+            written, that is outside it at every size the refusal covers.
+            With known sizes that is the one NumPy's message names; with a
+            named size, NumPy may name an earlier one at some sizes.
     """
 
     kind: str

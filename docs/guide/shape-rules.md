@@ -747,8 +747,8 @@ A negative repetition or count is refused, except for an array, or an axis, that
 '(5*n,)'
 >>> sr.partition((4, 5), 5).refusal.kind
 'kth-out-of-bounds'
->>> refusal = sr.partition((4, 5), 5)
->>> refusal.refusal.axis, refusal.refusal.sizes
+>>> refusal = sr.partition((4, 5), 5).refusal
+>>> refusal.axis, refusal.sizes
 (-1, (5, 5))
 >>> sr.partition(("k",), 2).reason
 'partition: kth 2 needs k to be at least 3, or the array to be empty'

@@ -908,6 +908,58 @@ def test_the_products_take_runs_under_every_product_record() -> None:
                 assert kind(answer) == expected, (order, answer)
 
 
+def _filled(shape: tuple[object, ...], fill: tuple[int, ...]) -> tuple[object, ...]:
+    """The shape with its run `*B` replaced by `fill`."""
+    out: list[object] = []
+    for d in shape:
+        out.extend(fill if d == "*B" else (d,))
+    return tuple(out)
+
+
+@pytest.mark.parametrize("order", list(RepeatedAxisOrder), ids=lambda order: order.name)
+def test_tensordot_with_a_run_answers_as_at_each_length_of_it(order: RepeatedAxisOrder) -> None:
+    # A Known or Refused answer for a shape with a run holds at every length of it, 0 to 3, under each order.
+    run = products_under(repeated_axis_out_of_range=order)
+    shapes: list[tuple[object, ...]] = [
+        (2,), (1, 3), (3, 3), (3, "*B"), ("*B", 2), (2, "*B"), ("*B", 3), (3, "*B", 3), ("*B",), ("n", "*B")
+    ]
+    axes_list: list[Any] = [
+        ([0, 0], [0, 1]), ([-1, -1], [0, 2]), ([-1, 1], [0, 0]), ([0, 1], [0, 0]), ([0], [0]), ([-1], [0]),
+        ([0, 0], [1, 1]), ([0, -1], [0, 1]), ([1, 1], [0, 5]), 0, 1, 2,
+    ]
+    fills = [(5, 6, 7), (3, 3, 3), (2, 2, 2), (1, 1, 1)]
+    settled = 0
+    for a in shapes:
+        for b in shapes:
+            for axes in axes_list:
+                answer = run(lambda a=a, b=b, axes=axes: sr.tensordot(a, b, axes))
+                if isinstance(answer, sr.Unknown):
+                    continue
+                settled += 1
+                for fill in fills:
+                    for length in range(4):
+                        part = fill[:length]
+                        got = run(lambda a=a, b=b, axes=axes, part=part: sr.tensordot(
+                            _filled(a, part), _filled(b, part), axes))
+                        where = (order, a, b, axes, part, answer, got)
+                        if isinstance(answer, sr.Known):
+                            expected = sr.substitute_shape(answer.value, {}, runs={"B": part})
+                            assert isinstance(got, sr.Known) and sr.substitute_shape(got.value, {}) == expected, where
+                        else:
+                            assert isinstance(got, sr.Refused), where
+                            assert (got.refusal.kind, got.refusal.raises) == (answer.refusal.kind,
+                                                                              answer.refusal.raises), where
+    assert settled > 100
+    # The calls of the review: a repeat beside an axis out of range only while the run is short.
+    for a, b, axes in [((2,), (3, "*B"), ([0, 0], [0, 1])), ((1, 3), (2, "*B"), ([-1, -1], [0, 2])),
+                       (("*B", 2), (3, 3), ([-1, 1], [0, 0]))]:
+        answer = run(lambda a=a, b=b, axes=axes: sr.tensordot(a, b, axes))
+        if order is RepeatedAxisOrder.REPEATED_FIRST:
+            assert kind(answer) == "tensordot-axes"
+        else:
+            assert isinstance(answer, sr.Unknown), (order, answer)
+
+
 def test_a_name_summed_against_two_sizes_where_a_one_broadcasts() -> None:
     # Issue #79 where a summed 1 broadcasts: n = 1 fits both pairs, so only the likely reading, which sets a 1
     # aside, is refused; facts that keep n from 1 make it a proof.

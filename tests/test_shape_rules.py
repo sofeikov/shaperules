@@ -738,6 +738,10 @@ def test_a_kth_out_of_bounds_carries_the_kth_the_axis_and_its_size() -> None:
     unsure = sr.partition(("n", 5), 7, 1)
     assert isinstance(unsure, sr.Unknown) and isinstance(unsure.likely, sr.Refused)
     assert (unsure.likely.refusal.axis, unsure.likely.refusal.sizes) == (1, (5, 7))
+    # Of several out of bounds, the first in the order written that is out at every size the refusal covers.
+    several = sr.partition(("n",), (1, 3)).cases  # type: ignore[union-attr]
+    assert several is not None and several.at({"n": 1}) == several.at({"n": 3})
+    assert several.at({"n": 1}).refusal.sizes == (sr.dim("n"), 3)  # type: ignore[union-attr]
     cases = sr.partition(("k",), 2).cases  # type: ignore[union-attr]
     assert cases is not None
     refused = cases.at({"k": 1})
@@ -764,6 +768,30 @@ def test_tensordot_of_one_name_summed_against_two_sizes() -> None:
     # Facts can make the sizes fit or not.
     bounded = sr.tensordot(("n", "m"), (2, 3), 2, facts=sr.Facts().at_least("m", 4))
     assert bounded.refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+
+
+def test_tensordot_of_a_formula_summed_against_two_sizes() -> None:
+    # A pair whose sizes differ by a multiple of one name fixes it: n + 1 against 2 makes n 1.
+    # Through a formula of two names too: 2*n against 4 makes n 2, then n + m against 5 makes m 3, not 2.
+    calls = [
+        (("n+1", "n+1"), (2, 3)), (("2*n", "2*n"), (2, 4)), (("n+1", "n+2"), (2, 2)), (("2*n", "n+m", "m"), (4, 5, 2))
+    ]
+    for a, b in calls:
+        answer = sr.tensordot(a, b, len(a))
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "tensordot-size", (a, b, answer)
+        for n in range(5):
+            for m in range(5):
+                sizes = {"n": n, "m": m}
+                with pytest.raises(ValueError):
+                    np.tensordot(np.zeros(at(a, sizes)), np.zeros(at(b, sizes)), len(a))  # type: ignore[arg-type]
+    # A whole value that fits them all: Unknown, with no likely reading taken from a formula's value, as `meet`
+    # takes none; or none that fits one pair.
+    fits = sr.tensordot(("2*n", "m"), (4, "n+1"), 2)
+    assert isinstance(fits, sr.Unknown) and fits.likely is None
+    assert sr.tensordot(("2*n", "2*n"), (3, 3), 2).refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+    # Values that make another size negative give no likely reading: m - 3 at m = 2.
+    negative = sr.tensordot(("m-3", "n", "n"), ("m", 2), 2)
+    assert isinstance(negative, sr.Unknown) and negative.likely is None
 
 
 def test_tensordot_of_names_that_some_size_fits() -> None:

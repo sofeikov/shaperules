@@ -505,7 +505,11 @@ def _in_bounds(name: str, operand: Sizes, fixed: int, written: int | None, indic
 
 
 def _out_of_bounds(name: str, k: int, size: Dim, axis: int, written: int | None) -> Refused:
-    """The refusal of an index `k` outside an axis, carrying the axis as written and `(size, k)`."""
+    """The refusal of an index `k` outside an axis, carrying the axis as written and `(size, k)`.
+
+    `k` is the first index, in the order written, outside the axis at every
+    size the refusal covers.
+    """
     return refused(
         "kth-out-of-bounds",
         f"{name}: kth {k} is out of bounds for axis {axis} of size {fmt(size)}",
