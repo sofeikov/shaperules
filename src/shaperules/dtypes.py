@@ -42,7 +42,7 @@ from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 from . import _tables
 from ._context import LIBRARY
@@ -308,27 +308,54 @@ def _lone_int(operand: object) -> Outcome[str]:
     return Unknown(f"NumPy holds {_the(operand)} in an object array, which is not covered")
 
 
-def can_cast(source: DTypeLike, target: DTypeLike) -> Outcome[bool]:
-    """Whether one element type casts to another without loss: `numpy.can_cast(..., "safe")`.
+Casting: TypeAlias = Literal["no", "equiv", "safe", "same_kind", "unsafe"]
+"""The `casting=` argument of `can_cast`: one of NumPy's casting rules."""
+
+CASTINGS: tuple[Casting, ...] = ("no", "equiv", "safe", "same_kind", "unsafe")
+"""NumPy's casting rules, from the strictest. Each allows every cast the stricter ones do."""
+
+
+def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") -> Outcome[bool]:
+    """Whether one element type casts to another under a casting rule: `numpy.can_cast(source, target, casting)`.
 
     Args:
         source: The element type cast from.
         target: The element type cast to.
+        casting: The rule, as NumPy names it. `"no"` casts a type only to
+            itself, and so does `"equiv"`, which differs from it only in
+            byte order, which is not covered. `"safe"` casts to the same
+            kind or a higher one, and no narrower. `"same_kind"` also
+            casts within a kind, or to a higher one, at any width: the rule
+            of a ufunc's `out=` and of the in-place operators, so `a += b`
+            with `a` of ints and `b` of floats raises. `"unsafe"` casts
+            anything.
 
     Returns:
-        True when NumPy casts `source` to `target` under its "safe" rule:
-        the same kind or a higher one, and no narrower. That is not exact
-        representability: `int64` casts safely to `float64`. `Unknown`
-        when either is not one of the types covered, or is a Python
-        number type. It is read from a table generated from NumPy's own
-        `can_cast`; another library's is its own, not a consequence of
-        its promotion.
+        True when NumPy casts `source` to `target` under the rule. "safe"
+        is not exact representability: `int64` casts safely to `float64`.
+        `Unknown` when either is not one of the types covered, or is a
+        Python number type, and for a rule that is not one of NumPy's. It
+        is read from a table generated from NumPy's own `can_cast`;
+        another library's is its own, not a consequence of its promotion.
+        torch's `can_cast` takes no rule, so under torch the default is
+        torch's own rule and the others answer `Unknown`.
+
+    Example:
+        >>> from shaperules import can_cast
+        >>> can_cast("int64", "int8", "same_kind").value, can_cast("float64", "int64", "same_kind").value
+        (True, False)
     """
-    dtypes = LIBRARY.get().dtypes
+    library = LIBRARY.get()
+    dtypes = library.dtypes
+    if casting not in CASTINGS:
+        return Unknown(f"can_cast: casting {casting!r} is not one of {', '.join(map(repr, CASTINGS))}")
+    if casting not in dtypes.castings:
+        return Unknown(f"can_cast: {library.name}'s can_cast takes no casting rule {casting!r}")
     a, b = dtypes.canonical(source), dtypes.canonical(target)
     if not isinstance(a, str) or not isinstance(b, str):
         return Unknown("element type is not covered")
-    return Known((a, b) in dtypes.casts)
+    rule = dtypes.cast_rule.get((a, b))
+    return Known(rule is not None and rule <= CASTINGS.index(casting))
 
 
 @dataclass(frozen=True)

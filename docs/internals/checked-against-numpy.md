@@ -107,7 +107,7 @@ There are few enough element types to try everything. `tests/test_dtypes.py` com
 |---|---|---|
 | `result_type` of one operand, of two, and of three different ones, drawn from the fourteen types and the Python types `int`, `float`, `complex`, `bool` | `np.result_type` | 18, 324 and 4,896 calls |
 | Promotion of four array types | `np.result_type` | 38,416 calls |
-| `can_cast` | `np.can_cast(a, b, "safe")` | 196 pairs |
+| `can_cast` under each of the five casting rules | `np.can_cast(a, b, casting)` | 196 pairs per rule, 980 in all |
 | `ufunc_dtypes`, every ufunc with every operand type, Python numbers included | The ufunc, called on arrays of one element | 13,702 calls on NumPy 2.5.5 |
 | `reduce_dtype`, every reduction with every element type | The reduction, called on an array | 224 calls |
 | `ufunc_dtypes` with a Python int by value: every ufunc, each place, beside each operand type, at 142 values at, between and beyond the edges of the types | The ufunc | 190,280 calls |

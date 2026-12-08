@@ -374,18 +374,19 @@ def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | Non
     JAX checks only their total: `repeat` of `(2,)` by `array([3, -1])`
     gives `(2,)`, whatever the axis, where NumPy refuses the negative
     count. One count alone is checked. JAX refuses a Python list of counts
-    as such; the rules read a list as the counts, as for every library.
+    as such; the rules read a list as the counts, as for every library. A
+    count that is a size, such as `k - 1`, may be the negative one.
     """
     repeats: Any = args[1] if len(args) > 1 else kwargs.get("repeats")
-    if not _several(repeats):
-        # One count, or an iterator the rule must have whole.
+    if not _several(repeats) or functions._one_count(repeats):
+        # One count (a size is a tuple, but one count), or an iterator the rule must have whole.
         return None
     try:
-        counts = [operator.index(count) for count in repeats]
-    except TypeError:
-        # One count, a 0-d array, or what the rule refuses as counts.
+        counts = functions._counts(repeats)
+    except (TypeError, ValueError):
+        # A 0-d array, or what the rule refuses as counts.
         return None
-    if any(count < 0 for count in counts):
+    if not all(functions._not_negative(count) for count in counts):
         return "checks only the total of several counts, not each one"
     return None
 

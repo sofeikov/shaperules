@@ -5,7 +5,7 @@ The element type of an array is what NumPy calls its dtype: `float32`, `int64`, 
 | Function | NumPy |
 |---|---|
 | [`result_type`](#result_type) | `np.result_type` |
-| [`can_cast`](#can_cast) | `np.can_cast` with safe casting |
+| [`can_cast`](#can_cast) | `np.can_cast`, under each casting rule |
 | [`ufunc_dtype`](#ufunc_dtype), [`ufunc_dtypes`](#ufunc_dtype) | The element type an element-wise ufunc returns |
 | [`reduce_dtype`](#reduce_dtype) | The element type a reduction returns |
 
@@ -145,7 +145,7 @@ So pass every operand to one call of `result_type`. The story of how this was fo
 
 ## can_cast
 
-[`can_cast(source, target)`][shaperules.dtypes.can_cast] is `np.can_cast(source, target, "safe")`: whether NumPy converts one element type to the other under its safe casting rule.
+[`can_cast(source, target, casting="safe")`][shaperules.dtypes.can_cast] is `np.can_cast(source, target, casting)`: whether NumPy converts one element type to the other under a casting rule, by default its safe one.
 
 ```python
 >>> sr.can_cast("int8", "int16")
@@ -164,6 +164,20 @@ The answer is NumPy's, and NumPy's safe rule lets some integers through to a flo
 Known(value=True)
 
 ```
+
+The other rules are NumPy's too. `"same_kind"` casts within a kind, or to a higher one, at any width: it is the rule of a ufunc's `out=` and of the in-place operators, so `a += b` raises `UFuncTypeError` for `a` of ints and `b` of floats. `"no"` and `"equiv"` cast a type only to itself, since byte order is not covered, and `"unsafe"` casts anything:
+
+```python
+>>> sr.can_cast("int64", "int8", "same_kind")
+Known(value=True)
+>>> sr.can_cast("float64", "int64", "same_kind")
+Known(value=False)
+>>> sr.can_cast("float64", "int64", "unsafe")
+Known(value=True)
+
+```
+
+Every rule is read from one table generated from NumPy's own `can_cast`, which holds for each pair of types the strictest rule that casts it. torch's `can_cast` takes no rule, so under torch the default is torch's own rule and the others answer `Unknown`.
 
 A Python number type answers `Unknown`. `np.can_cast` in NumPy 2 does not take a Python number either:
 

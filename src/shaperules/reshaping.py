@@ -7,7 +7,7 @@ from itertools import combinations
 from typing import Any, cast
 
 from . import forms
-from ._assemble import assemble, meet
+from ._assemble import assemble, forced, meet
 from ._cases import Later, either, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import CheckOrder, EmptyOperand
@@ -38,6 +38,7 @@ from .dims import (
     ranked,
     run_at,
     same_run,
+    substitute,
     unequal,
 )
 from .facts import Facts, uses_facts
@@ -190,7 +191,10 @@ def concatenate(
         The joined shape: the sizes along `axis` added, every other size
         as it is. NumPy raises `ValueError` where the other sizes differ,
         the ranks differ, an array has no axes, or no array is given, and
-        `AxisError` for an axis out of range.
+        `AxisError` for an axis out of range. Sizes that may each agree,
+        but agree at no value of their names at once, are refused: in
+        `(a, m, 3)` and `(b, 2, m)` joined along axis 0, axis 1 needs `m`
+        to be 2 and axis 2 needs it to be 3.
 
         Shapes with a run of axes are answered when each holds one run at
         the same axes and the axis joined falls before it, counted from
@@ -231,6 +235,7 @@ def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
         return fixed
     listing = " ".join(fmt_shape(s) for s in operands)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    columns: list[tuple[int, list[Dim]]] = []
     for i in range(rank):
         column = [s[i] for s in operands]
         if i == fixed:
@@ -242,6 +247,10 @@ def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
             axis=i,
         )
         parts.append(meet(column, refusal, f"sizes at axis {i}"))
+        columns.append((i, column))
+    never = _never_all(parts, columns)
+    if never is not None:
+        return _join_never(listing, *never)
     return assemble(parts)
 
 
@@ -256,11 +265,14 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
 
     Returns:
         The stacked shape: the common shape with a new axis holding the
-        number of arrays. Shapes with a run of axes are answered when each
-        holds one run at the same axes and the new axis falls before it,
-        counted from the front, or after it, counted from the back. Shapes
-        that each hold the same run with different numbers of other axes
-        are refused, since their ranks differ at every length of the run.
+        number of arrays. Shapes whose sizes may each agree, but agree at
+        no value of their names at once, are refused: `(m, 3)` and
+        `(2, m)` need `m` to be 2 and 3. Shapes with a run of axes are
+        answered when each holds one run at the same axes and the new axis
+        falls before it, counted from the front, or after it, counted from
+        the back. Shapes that each hold the same run with different numbers
+        of other axes are refused, since their ranks differ at every length
+        of the run.
     """
     every = [as_shape(s) for s in shapes]
     if not every:
@@ -297,6 +309,9 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     for part in parts:
         if isinstance(part, Refused):
             return part
+    never = _never_all(parts, [(i, [s[i] for s in operands]) for i in range(rank)])
+    if never is not None:
+        return _stack_never(listing, *never)
     fixed = normalize_axis(axis, rank + 1)
     if isinstance(fixed, Refused):
         if all(isinstance(part, Known) for part in parts):
@@ -393,6 +408,62 @@ def _at_least(shape: Sizes, rank: int) -> Sizes:
     return ((1,) + shape + (1,)) if len(shape) == 1 else (shape + (1,))
 
 
+def _never_all(
+    parts: Sequence[Dim | Run | Outcome[Dim] | Outcome[Shape]], columns: Sequence[tuple[int, Sequence[Dim]]]
+) -> tuple[int, Dim, Dim, str] | None:
+    """Where the sizes that must be equal at each axis fit no value of the names at once.
+
+    Each axis may fit on its own, and no size fit them all: `(M, 3)`
+    stacked with `(2, M)` needs `M` to be 2 at axis 0 and 3 at axis 1, so
+    NumPy raises for every `M`. A name met by an integer, or differing
+    from a size by a multiple of it, takes that value at every other axis,
+    as `tensordot` takes it for the sizes it sums, until no more are found.
+    The first axis whose sizes then never agree is returned, with its two
+    sizes as written and the values, written out; None where there is
+    none, where no part is in doubt, and where one is refused already.
+
+    Args:
+        parts: The answers of the axes, which `meet` gave.
+        columns: Each axis that must agree, as it is named, and its sizes
+            across the operands.
+    """
+    if any(isinstance(part, Refused) for part in parts) or not any(isinstance(part, Unknown) for part in parts):
+        return None
+    equations: list[tuple[int, int, Dim, Dim]] = []
+    for axis, column in columns:
+        named = [d for d in dict.fromkeys(column) if not isinstance(d, AnyDim)]
+        equations += [(axis, axis, named[0], d) for d in named[1:]]
+    values = forced(equations)
+    if not values:
+        return None
+    for axis, _, a, b in equations:
+        if unequal(substitute(a, values), substitute(b, values)):
+            return axis, a, b, ", ".join(f"{name} = {value}" for name, value in values.items())
+    return None
+
+
+def _join_never(listing: str, axis: int, a: Dim, b: Dim, given: str) -> Refused:
+    """`concatenate`'s refusal where the sizes of the axes not joined fit no value of the names at once."""
+    return refused(
+        "join-mismatch",
+        f"concatenate: shapes {listing} differ at axis {axis}, which is not the axis joined, once the other axes "
+        f"make {given}",
+        axis=axis,
+        sizes=(a, b),
+    )
+
+
+def _stack_never(listing: str, axis: int, a: Dim, b: Dim, given: str) -> Refused:
+    """`stack`'s refusal where the sizes of the shapes fit no value of the names at once."""
+    return refused(
+        "stack-mismatch",
+        f"stack: all arrays must have one shape: {listing}; they differ at axis {axis} once the other axes make "
+        f"{given}",
+        axis=axis,
+        sizes=(a, b),
+    )
+
+
 def _sum(dims: Iterable[Dim]) -> Dim:
     out: Dim = 0
     for d in dims:
@@ -456,6 +527,7 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
     if fixed is None:
         return in_run("concatenate", axis, first)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    columns: list[tuple[int, list[Dim]]] = []
     for i, entry in enumerate(first):
         if i == at:
             parts.append(entry)
@@ -471,6 +543,10 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
             axis=where,
         )
         parts.append(meet(column, refusal, f"sizes at axis {where}"))
+        columns.append((where, column))
+    never = _never_all(parts, columns)
+    if never is not None:
+        return _join_never(listing, *never)
     return assemble(parts)
 
 
@@ -583,20 +659,26 @@ def _stack_runs(operands: list[Shape], axis: int) -> Outcome[Shape]:
         return Unknown(f"stack: the shapes do not hold one run at the same axes: {listing}")
     first = operands[0]
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    columns: list[tuple[int, list[Dim]]] = []
     for i, entry in enumerate(first):
         if i == at:
             parts.append(entry)
             continue
         where = i if i < at else i - len(first)
+        column = [cast(Dim, s[i]) for s in operands]
         parts.append(meet(
-            [cast(Dim, s[i]) for s in operands],
+            column,
             Refusal("stack-mismatch", f"stack: all arrays must have one shape: {listing}", axis=where),
             f"sizes at axis {where}",
         ))
+        columns.append((where, column))
     # NumPy compares the shapes before it looks at the axis.
     for part in parts:
         if isinstance(part, Refused):
             return part
+    never = _never_all(parts, columns)
+    if never is not None:
+        return _stack_never(listing, *never)
     placed = place(parts, at, [(_index(axis), len(operands))])
     if placed is None:
         return Unknown(f"stack: axis {axis} of the result falls in the run of {fmt_shape(first)}, or past it")
