@@ -195,9 +195,9 @@ Decisions are written as parameters of the mechanism where they can be, not as n
 | `squeeze` of a size other than 1 | refused | refused | ignored | `Axes` |
 | a 1-D `(0,)` operand of `concatenate` | joined | joined | dropped, even when every operand is 1-D | `Joins` |
 | several `...` | refused | refused | accepted | `several_ellipses`: torch's answer is `Unknown` |
-| `x[None, False]` | `(1, 0, 2)` | `(1, 0, 1)`, a JAX bug | not measured | none: `index` with a boolean scalar key is not in JAX's `held` set |
+| `x[None, False]` | `(1, 0, 2)` | `(1, 0, 1)`, a JAX bug | not measured | none: under JAX the facade answers `Unknown` for a key with a boolean scalar and `None` before `index` is asked (`_dialect.JAX_BUGS`) |
 
-The last row is deliberate. A library bug gets no decision point. The narrow input it breaks stays `Unknown` for that library, and the page lists the bug. JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)) does this with the facade: `index` is held, and `Dialect` takes, beside `held`, the calls of a rule held where the library has a bug (`_dialect.JAX_BUGS`), which answer `Unknown` before the rule is asked. For `index` under JAX these are the keys with a boolean scalar and `None`.
+The last row is deliberate. A library bug gets no decision point. The narrow input it breaks stays `Unknown` for that library, and the page lists the bug. JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)) does this with the facade: `index` answers for JAX, and `Dialect` takes, beside `held`, the calls of a rule held where the library has a bug (`_dialect.JAX_BUGS`), which answer `Unknown` before the rule is asked. For `index` under JAX these are the keys with a boolean scalar and `None`; JAX's bugs in `moveaxis`, `pad` and `repeat` are kept out the same way.
 
 ### Element types: each library's own
 

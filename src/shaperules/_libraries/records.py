@@ -233,6 +233,20 @@ class Indexing:
 
     A list inside a tuple is an array whatever this says.
     """
+    masks_before_broadcast: bool
+    """Whether a mask that does not fit its axes is refused before index arrays that do not broadcast.
+
+    JAX checks the masks first: `a(2, 3)[array([0, 1, 1]), array([True, True])]`
+    raises its `IndexError` for the mask. NumPy does too, and its
+    profile says False, the order its rules have always checked in: both
+    refusals are an `IndexError` there, so only the kind differs.
+    """
+    empty_nested_list: Refusal | None
+    """The refusal of a list in a key nested two deep or more and holding no number, or None where it is an array.
+
+    JAX makes `[[], []]` a float array, which is no index; NumPy makes it
+    an integer array of shape `(2, 0)`. A flat `[]` is an array for both.
+    """
 
 
 @dataclass(frozen=True)
@@ -266,6 +280,16 @@ class Axes:
     zero_d: ZeroDAxis
     squeeze_other: SqueezeOther
     check_order: CheckOrder
+    reduce_repeated_axis: RepeatedAxisOrder
+    """In a reduction over several axes, which refusal comes first: the axis named twice, or one out of range.
+
+    `RANGE_FIRST` brings every axis into range before it looks for one named
+    twice, as JAX does: `mean` of `(2,)` over `(-1, 0, 1)` raises
+    `IndexError` there, for axis 1. NumPy's profile is `REPEATED_FIRST`, the
+    order its rules have always walked in; NumPy itself raises `AxisError`
+    for the axis out of range, which is a `ValueError` as well, so the class
+    its refusal names still holds. Not `DEPENDS`.
+    """
 
 
 @dataclass(frozen=True)

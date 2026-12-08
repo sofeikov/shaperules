@@ -148,7 +148,13 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     ix = LIBRARY.get().indexing
     if ix.list_key is not None and isinstance(key, list):
         return Refused(ix.list_key)
-    items = [_item(item) for item in (key if isinstance(key, tuple) else (key,))]
+    given = key if isinstance(key, tuple) else (key,)
+    items = [_item(item) for item in given]
+    if ix.empty_nested_list is not None and any(
+        isinstance(raw, list) and len(item.shape) > 1 and 0 in item.shape
+        for raw, item in zip(given, items, strict=True)
+    ):
+        return Refused(ix.empty_nested_list)
     at = run_at(entries)
     if at is not None:
         return _with_run(entries, at, items, ix)
@@ -339,6 +345,8 @@ def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     as_positions = ix.int_beside_arrays is IntRole.POSITION
     must_match = ix.mask_axis is MaskAxis.MUST_MATCH
     checks: list[Outcome[Shape]] = []
+    # The checks of the masks against their axes, which some libraries make before broadcasting.
+    masks: list[Outcome[Shape]] = []
     shapes: list[Sizes] = []
     # The arrays of positions, checked once the size of the result is known,
     # and under `IntRole.POSITION` the integers beside them.
@@ -378,6 +386,7 @@ def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
                 covered = operand[axis:axis + len(item.shape)]
                 for i, (want, have) in enumerate(zip(item.shape, covered, strict=True)):
                     checks.append(_mask_axis(want, have, axis + i, item, must_match))
+                    masks.append(checks[-1])
                 shapes.append((item.length,))
                 axis += len(item.shape)
             elif isinstance(item, IntArray):
@@ -395,7 +404,13 @@ def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     joined = broadcast(*shapes)
     if isinstance(joined, Refused):
         listing = " ".join(fmt_shape(s) for s in shapes)
-        return refused("index-broadcast", f"the index arrays do not broadcast: {listing}", "IndexError")
+        apart = refused("index-broadcast", f"the index arrays do not broadcast: {listing}", "IndexError")
+        unfit = next((check for check in masks if not isinstance(check, Known)), None)
+        if not ix.masks_before_broadcast or unfit is None:
+            return apart
+        if isinstance(unfit, Refused):
+            return unfit
+        return Unknown("a mask may not fit its axes, which is checked before the arrays are broadcast", apart)
     # When they broadcast, the advanced indices pick no element exactly when
     # one of their sizes is 0: the product of all of them is 0 just then.
     picked = prod(d for shape in shapes for d in shape)

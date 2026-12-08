@@ -121,7 +121,8 @@ def run(name: str) -> dict[str, Any]:
     """`check_one` in a process of its own."""
     command = [sys.executable, str(Path(__file__).resolve()), "--one", name]
     environment = {**os.environ, "JAX_PLATFORMS": os.environ.get("JAX_PLATFORMS", "cpu")}
-    done = subprocess.run(command, check=True, env=environment, capture_output=True, text=True)
+    # Only the answer is captured: the child's warnings and any traceback go to this process's stderr.
+    done = subprocess.run(command, check=True, env=environment, stdout=subprocess.PIPE, text=True)
     result: dict[str, Any] = json.loads(done.stdout)
     return result
 

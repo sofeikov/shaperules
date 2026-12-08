@@ -14,8 +14,9 @@ once every axis of an array with no axes is refused) it is NumPy's too, so
 that the two profiles differ only where JAX does.
 
 A JAX bug gets no value here. `x[None, False]` gives `(1, 0, 1)` where
-NumPy gives `(1, 0, 2)`; such a key is not held under JAX, by the facade
-(`shaperules._dialect`), and answers `Unknown`.
+NumPy gives `(1, 0, 2)`: under JAX the facade answers `Unknown` for a key
+with a boolean scalar and `None` before `index` is asked
+(`shaperules._dialect.JAX_BUGS`), and `index` answers every other key.
 """
 from __future__ import annotations
 
@@ -69,6 +70,14 @@ INDEXING = Indexing(
         "a list is not a key: index with a tuple, or with an array of the list's positions",
         "TypeError",
     ),
+    # JAX checks every mask against its axes before it broadcasts the index arrays.
+    masks_before_broadcast=True,
+    # JAX makes a list of empty lists a float array; a flat `[]` it takes as integers.
+    empty_nested_list=Refusal(
+        "index-float-list",
+        "a list of empty lists is an array of floats, which is not an index",
+        "TypeError",
+    ),
 )
 
 
@@ -92,7 +101,13 @@ QUANTILE_FAMILY = frozenset({"median", "nanmedian", "quantile", "nanquantile", "
 
 REDUCTIONS = MappingProxyType({name: _reduction(name) for name in NUMPY_REDUCTIONS})
 
-AXES = Axes(zero_d=ZeroDAxis.REFUSE, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.AXIS_FIRST)
+AXES = Axes(
+    zero_d=ZeroDAxis.REFUSE,
+    squeeze_other=SqueezeOther.REFUSE,
+    check_order=CheckOrder.AXIS_FIRST,
+    # `mean`, `std` and `var` raise IndexError for an axis out of range, the others ValueError.
+    reduce_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
+)
 
 JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED)
 

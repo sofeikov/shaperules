@@ -9,7 +9,17 @@ from typing import NamedTuple, cast
 from ._assemble import assemble
 from ._cases import Later, either, later
 from ._context import ACTIVE, LIBRARY, current
-from ._libraries.records import AxesTaken, Decision, Empty, EmptyTuple, Library, Reduction, SqueezeOther, ZeroDAxis
+from ._libraries.records import (
+    AxesTaken,
+    Decision,
+    Empty,
+    EmptyTuple,
+    Library,
+    Reduction,
+    RepeatedAxisOrder,
+    SqueezeOther,
+    ZeroDAxis,
+)
 from ._runs import in_run, min_rank, place, settle
 from .cases import FALSE, TRUE, Condition, compare
 from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, at_least, fmt, fmt_shape, prod, ranked, run_at
@@ -112,8 +122,9 @@ def _reduce(
 ) -> Outcome[Shape]:
     """`reduce`, for `reduce_shape` to call without the keywords and the facts again."""
     operand = as_shape(shape)
+    range_first = LIBRARY.get().axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
     if Run in map(type, operand):
-        found = _settled_axes("reduce", operand, cast(int, run_at(operand)), axis)
+        found = _settled_axes("reduce", operand, cast(int, run_at(operand)), axis, range_first=range_first)
         if not isinstance(found, tuple):
             if axis is None and not keepdims:
                 # Every axis goes, the run's too.
@@ -127,6 +138,11 @@ def _reduce(
         wanted = axis if operand else _no_axes(axis, scalar_axis)
         if isinstance(wanted, Refused):
             return wanted
+        if range_first and wanted is not None and not _is_one_axis(wanted):
+            for one in cast(Sequence[int], wanted):
+                ranged = normalize_axis(_index(one), len(operand))
+                if isinstance(ranged, Refused):
+                    return ranged
         axes_found = normalize_axes(wanted, len(operand))
         if isinstance(axes_found, Refused):
             return axes_found
@@ -737,7 +753,7 @@ def _as_refused(value: int | Refused) -> Refused:
 
 
 def _settled_axes(
-    rule: str, operand: Shape, at: int, axis: Axis, repeats: bool = False
+    rule: str, operand: Shape, at: int, axis: Axis, repeats: bool = False, *, range_first: bool = False
 ) -> tuple[int, ...] | Refused | Unknown[Shape]:
     """The entries an `axis` argument names in a shape whose run is at `at`.
 
@@ -747,6 +763,8 @@ def _settled_axes(
         at: The index of its run.
         axis: One axis, several, or None for all of them.
         repeats: Whether one axis may be named twice, as in `swapaxes`.
+        range_first: Whether every axis is placed before one named twice
+            is refused (`RepeatedAxisOrder.RANGE_FIRST`).
 
     Returns:
         The indices of the entries, never the run's. `Unknown` when an axis
@@ -756,6 +774,10 @@ def _settled_axes(
     if axis is None:
         return Unknown(f"{rule}: every axis of {fmt_shape(operand)} is named, the run's too")
     wanted = _listed(axis)
+    if range_first:
+        for one in wanted:
+            if settle(_index(one), operand, at) is None:
+                return in_run(rule, one, operand)
     out: list[int] = []
     for one in wanted:
         fixed = settle(_index(one), operand, at)

@@ -54,6 +54,8 @@ INDEXING = Indexing(
     # NumPy before 2.3 lets them pass when the result has no elements.
     empty_axis_positions=Decision.DEPENDS,
     list_key=None,
+    masks_before_broadcast=False,
+    empty_nested_list=None,
 )
 
 # Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.
@@ -156,7 +158,9 @@ NUMPY = Library(
     types=generated.load("numpy"),
     indexing=INDEXING,
     reductions=REDUCTIONS,
-    axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST),
+    axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST,
+        reduce_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
+    ),
     joins=Joins(empty_1d_operand=EmptyOperand.JOINED),
     # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.
     products=Products(

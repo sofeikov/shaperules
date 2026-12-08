@@ -64,6 +64,8 @@ OTHER = dataclasses.replace(
         several_ellipses=None,
         empty_axis_positions=Decision.REFUSE,
         list_key=sr.Refusal("index-list", "a list is not a key", "TypeError"),
+        masks_before_broadcast=True,
+        empty_nested_list=sr.Refusal("index-float-list", "a list of empty lists is floats", "TypeError"),
     ),
 )
 

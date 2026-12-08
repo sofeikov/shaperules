@@ -329,9 +329,24 @@ def measured_indexing() -> dict[str, object]:
     else:
         assert listed == sr.Known((2,))
         list_key = None
+    unfit = index((2, 3), (IntArray((3,)), Mask((2,), 2)))
+    masks_before_broadcast = kind(unfit) == "index-mask-shape"
+    if not masks_before_broadcast:
+        assert kind(unfit) == "index-broadcast"
+    assert kind(index((2, 3), (IntArray((3,)), Mask((3,), 2)))) == "index-broadcast"
+    nested = index((3,), ([[], []],))
+    assert index((3,), ([],)) == sr.Known((0,))
+    if isinstance(nested, sr.Refused):
+        assert index((3, 4), ([[]], 0)) == nested and index((3,), ([[[]]],)) == nested
+        assert index((3,), ([[0], [1]],)) == sr.Known((2, 1))
+        empty_nested_list: object = nested.refusal
+    else:
+        assert nested == sr.Known((2, 0)) and index((3,), ([[[]]],)) == sr.Known((1, 1, 0))
+        empty_nested_list = None
     return {
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
+        "masks_before_broadcast": masks_before_broadcast, "empty_nested_list": empty_nested_list,
     }
 
 
@@ -348,6 +363,7 @@ def test_the_indexing_decisions_are_as_the_rules_answer() -> None:
 
 TORCH_STEP = sr.Refusal("index-negative-step", "step must be greater than zero", "ValueError")
 JAX_LIST = sr.Refusal("index-list", "a list is not a key", "TypeError")
+JAX_FLOATS = sr.Refusal("index-float-list", "a list of empty lists is floats", "TypeError")
 
 
 def indexing_variants() -> Iterator[Indexing]:
@@ -360,6 +376,8 @@ def indexing_variants() -> Iterator[Indexing]:
         "several_ellipses": [None],
         "empty_axis_positions": [Decision.ACCEPT, Decision.REFUSE],
         "list_key": [JAX_LIST],
+        "masks_before_broadcast": [True],
+        "empty_nested_list": [JAX_FLOATS],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
     for field, options in values.items():
@@ -508,7 +526,18 @@ def measured_axes() -> Axes:
     else:
         assert kind(on_run) == "stack-mismatch"
     assert kind(sr.stack([("*B", 2), ("*B", 3)], axis=0)) == "stack-mismatch"
-    return Axes(zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order)
+    repeated = {"axis-repeated": RepeatedAxisOrder.REPEATED_FIRST, "axis-out-of-range": RepeatedAxisOrder.RANGE_FIRST}
+    reduce_repeated_axis = repeated[kind(sr.reduce_shape("mean", (2,), (-1, 0, 1)))]
+    assert repeated[kind(sr.reduce_shape("sum", (2, 3), (0, 0, 2)))] is reduce_repeated_axis
+    assert kind(sr.reduce_shape("sum", (2, 3), (0, 0))) == "axis-repeated"
+    on_run = sr.reduce_shape("sum", ("*B", 2), (-1, -1, 5))
+    if reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST:
+        assert isinstance(on_run, sr.Unknown)
+    else:
+        assert kind(on_run) == "axis-repeated"
+    return Axes(
+        zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order, reduce_repeated_axis=reduce_repeated_axis
+    )
 
 
 def test_the_axis_decisions_are_as_the_rules_answer() -> None:
@@ -519,6 +548,7 @@ def axes_variants() -> Iterator[Axes]:
     """NumPy's axis record with one field changed to each other value it can take."""
     values: dict[str, list[object]] = {
         "zero_d": list(ZeroDAxis), "squeeze_other": list(SqueezeOther), "check_order": list(CheckOrder),
+        "reduce_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Axes)}
     for field, options in values.items():

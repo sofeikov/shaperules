@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import operator
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, ParamSpec, TypeVar, cast
 
 from . import axes, elementwise, functions, indexing, products, reshaping
@@ -324,9 +325,10 @@ def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | 
     positions (`IntRole.POSITION`).
     """
     key = args[1] if len(args) > 1 else kwargs.get("key")
-    if not isinstance(key, tuple) or None not in key:
+    # By identity: an item may be a NumPy array, which the rule refuses, and whose == is elementwise.
+    if not isinstance(key, tuple) or not any(item is None for item in key):
         return None
-    if any(isinstance(item, bool) or (isinstance(item, Mask) and item.shape == ()) for item in key):
+    if any(type(item) is bool or (type(item) is Mask and item.shape == ()) for item in key):
         return "places a boolean scalar in a key with None wrongly"
     return None
 
@@ -356,20 +358,60 @@ def _statistic_of_nothing(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
 
 
 def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
-    """JAX's bug in `repeat`: a sequence of counts with a negative one.
+    """JAX's bug in `repeat`: counts, one per element, with a negative one.
 
     JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` gives
-    `(2,)`, where NumPy refuses the negative count.
+    `(2,)`, where NumPy refuses the negative count, and so does an array
+    of the same counts, whatever the axis. One count alone is checked.
     """
-    repeats = args[1] if len(args) > 1 else kwargs.get("repeats")
-    if not isinstance(repeats, Sequence) or isinstance(repeats, str):
+    repeats: Any = args[1] if len(args) > 1 else kwargs.get("repeats")
+    if isinstance(repeats, (str, bytes)):
         return None
-    if any(isinstance(count, int) and count < 0 for count in repeats):
-        return "checks only the total of a list of counts, not each one"
+    try:
+        counts = [operator.index(count) for count in repeats]
+    except TypeError:
+        # One count, a 0-d array, or what the rule refuses as counts.
+        return None
+    if any(count < 0 for count in counts):
+        return "checks only the total of several counts, not each one"
     return None
 
 
-JAX_BUGS: dict[str, Bug] = {"index": _boolean_scalar_key, "pad": _statistic_of_nothing, "repeat": _negative_counts}
+def _repeated_destination(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `moveaxis`: a destination that names one axis twice.
+
+    JAX never looks for it: `moveaxis` of `(1, 2)` from `(0, 1)` to
+    `(0, 0)` gives `(2, 1)`, and of `(2, 3, 4)` from `(0, 1)` to `(1, 1)`
+    gives `(4, 3, 2)`, where NumPy refuses the axis named twice. Where the
+    rank is not known, two axes of the destination may be one when they
+    are equal or of opposite signs.
+    """
+    destination: Any = args[2] if len(args) > 2 else kwargs.get("destination")
+    if isinstance(destination, (str, bytes)):
+        return None
+    try:
+        axes = [operator.index(axis) for axis in destination]
+    except TypeError:
+        return None
+    try:
+        sizes = as_shape(args[0] if args else kwargs["shape"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(isinstance(size, Run) for size in sizes):
+        same = len(set(axes)) < len(axes) or (any(a < 0 for a in axes) and any(a >= 0 for a in axes))
+    else:
+        rank = len(sizes)
+        placed = [a % rank for a in axes if -rank <= a < rank]
+        same = len(set(placed)) < len(placed)
+    return "does not look for an axis named twice in the destination" if same else None
+
+
+JAX_BUGS: dict[str, Bug] = {
+    "index": _boolean_scalar_key,
+    "moveaxis": _repeated_destination,
+    "pad": _statistic_of_nothing,
+    "repeat": _negative_counts,
+}
 """The calls where JAX has a bug: they answer `Unknown` under JAX, in both modes."""
 
 
