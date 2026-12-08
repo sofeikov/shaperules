@@ -14,6 +14,12 @@ relabels them, the first time they are read.
 A refusal stays a refusal whatever the library raises: where the map
 holds no class for a pair, which was never measured, it names
 `Exception`, which every class the library raises derives from.
+
+Where the map holds `AS_MEASURED` for a pair, the library raised
+different classes for different element types, and the rule read the
+class from the library's measured cell for these very types
+(`Refusal.measured`): the refusal keeps it. A refusal of that pair the
+rule gave another way, not read from a cell, names `Exception`.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ from functools import partial
 from typing import Any, TypeVar
 
 from ._libraries import Library
+from ._libraries.raises import AS_MEASURED
 from .cases import Case, Cases, Split
 from .outcome import Doubt, Known, Outcome, Refused, Unknown
 
@@ -72,7 +79,11 @@ def relabel(answer: Outcome[T], library: Library, rule: str) -> Outcome[T]:
 def _refused(answer: Refused, names: Names, rule: str) -> Refused:
     refusal = answer.refusal
     name = names.get((rule, refusal.kind), UNMEASURED)
-    return answer if name == refusal.raises else Refused(replace(refusal, raises=name))
+    if name == AS_MEASURED:
+        if refusal.measured:
+            return answer
+        name = UNMEASURED
+    return answer if name == refusal.raises else Refused(replace(refusal, raises=name, measured=False))
 
 
 def _doubt(doubt: Doubt, names: Names, rule: str) -> Doubt:

@@ -25,6 +25,16 @@ Run it where torch and JAX are installed, as `docs/contributing.md`,
 
     .libraries/bin/python tools/check_raises.py                  torch and JAX in both modes
     .libraries/bin/python tools/check_raises.py --library torch  one library
+    .libraries/bin/python tools/check_raises.py --types-only     the element-type rules alone
+
+The element-type rules are checked apart (`check_types`), cell by cell
+of the library's generated tables, `<library>_types.py`. Each cell the
+tables refuse is asked of the rule (`ufunc_dtypes`, `ufunc_dtype`,
+`reduce_dtype`, `product_dtype`, and `ufunc_method_dtype` by its
+`reduce`, `accumulate` and `reduceat`), relabelled, and made again on the
+library at each of `CHECK_SHAPES`: the two shapes the tables were made
+with and one more. Each refused promotion of two types, and of a type
+with a Python number, is asked of `result_type` and checked the same way.
 
 Each library runs in a process of its own, since JAX's 64-bit mode is
 global to a process. The exit status is 1 when any call is wrong.
@@ -39,6 +49,7 @@ import subprocess
 import sys
 import warnings
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -46,9 +57,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare_libraries as compare  # noqa: E402
 import generate_raises  # noqa: E402
+import generate_tables  # noqa: E402
 import libraries  # noqa: E402
 import shaperules as sr  # noqa: E402
-from shaperules._libraries import NUMPY, raises  # noqa: E402
+from shaperules import _context, dtypes  # noqa: E402
+from shaperules._libraries import NUMPY, codes, generated, raises  # noqa: E402
+from shaperules._libraries.records import Promotion  # noqa: E402
 from shaperules._raises import relabel  # noqa: E402
 
 MAPS = {"torch": raises.TORCH, "jax64": raises.JAX64, "jax32": raises.JAX32}
@@ -66,6 +80,133 @@ def standing_for(rule: str, kind: str) -> list[str]:
     name = rule.removeprefix(generate_raises.REDUCTION)
     return [derived for derived, (members, kinds) in generate_raises.STANDS_FOR.items()
             if kind in kinds and (name in members if members is not None else name not in generate_raises.SEARCHES)]
+
+
+CHECK_SHAPES = (*generate_tables.SHAPES, (2,))
+"""The shapes each refused cell is made at: those the tables were made with, and one more."""
+REDUCTION_SHAPES = ((2,), (3,), (4,))
+PYTHON = {"py:int": int, "py:float": float, "py:complex": complex}
+
+
+def types_profile(name: str) -> Any:
+    """The library as the rules answer for it: its element types and its exceptions."""
+    promotion = Promotion.LEFT_FOLD if name in generate_tables.LEFT_FOLD else Promotion.KIND_ORDERED
+    return dataclasses.replace(NUMPY, name=name, promotion=promotion, types=generated.load(name), raises=MAPS[name])
+
+
+def _refused(answer: Any) -> Any:
+    """The refusal of an answer, or of its likely reading where a Python int puts it in doubt."""
+    if isinstance(answer, sr.Unknown):
+        answer = answer.likely
+    return answer if isinstance(answer, sr.Refused) else None
+
+
+def check_types(name: str) -> dict[str, Any]:
+    """The counts for one library's element-type rules, and the calls where the class named is not raised."""
+    library = libraries.load(name)
+    own = generate_tables.Own(library)
+    profile = types_profile(name)
+    types = profile.types
+    counts: Counter[str] = Counter()
+    named: Counter[str] = Counter()
+    wrong: list[str] = []
+
+    def check(rules: list[str], question: Any, args: tuple[Any, ...], calls: list[Any], text: str) -> None:
+        token = _context.LIBRARY.set(profile)
+        try:
+            answer = _refused(question(*args))
+        finally:
+            _context.LIBRARY.reset(token)
+        if answer is None:
+            counts["the rules do not refuse"] += 1
+            wrong.append(f"{text}: the rules do not refuse")
+            return
+        names = {rule: relabel(answer, profile, rule).refusal.raises for rule in rules}
+        for call in calls:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    call()
+                except libraries.NoCounterpart:
+                    counts["no counterpart"] += 1
+                    continue
+                except Exception as error:  # noqa: BLE001 - the exception is the answer
+                    for rule, class_name in names.items():
+                        if resolve(class_name, error):
+                            counts[f"{rule}: raises the class named"] += 1
+                            named[class_name] += 1
+                        else:
+                            counts[f"{rule}: raises another class"] += 1
+                            wrong.append(f"{text} as {rule}: named {class_name}, raised {type(error).__name__}")
+                    continue
+            counts["the library answers"] += 1
+            wrong.append(f"{text}: the library answers")
+
+    def refused_at(cells: str, position: int, nout: int) -> bool:
+        return any(code in codes.REFUSALS for code in cells[position * nout:(position + 1) * nout])
+
+    def rows(names: Any) -> dict[str, Any]:
+        return {row: function for n in names for row, function in generate_tables._rows(n, own)}
+
+    width = len(types.inputs)
+    functions = rows([*types.unary, *types.binary])
+    for table in (types.unary, types.binary):
+        for row, (nout, cells) in table.items():
+            arity = 1 if table is types.unary else 2
+            rules = ["ufunc_dtypes", "ufunc_dtype"] if nout == 1 else ["ufunc_dtypes"]
+            for position in range(len(cells) // nout):
+                if not refused_at(cells, position, nout):
+                    continue
+                keys = (types.inputs[position],) if arity == 1 else (
+                    types.inputs[position // width], types.inputs[position % width])
+                shapes = CHECK_SHAPES if any(k not in PYTHON for k in keys) else CHECK_SHAPES[:1]
+                calls = [partial(functions[row], *(generate_tables.operand(k, own, shape) for k in keys))
+                         for shape in shapes]
+                check(rules, dtypes.ufunc_dtypes, (row, *(PYTHON.get(k, k) for k in keys)), calls, f"{row}{keys}")
+    functions = rows(types.reductions)
+    for row, cells in types.reductions.items():
+        for position, type_name in enumerate(types.names):
+            if cells[position] in codes.REFUSALS:
+                calls = [partial(functions[row], library.ones(shape, type_name)) for shape in REDUCTION_SHAPES]
+                check(["reduce_dtype"], dtypes.reduce_dtype, (row, type_name), calls, f"{row}({type_name})")
+    indices = library.native(generate_tables.np.array([0]))
+    for row, cells in types.methods.items():
+        for position, type_name in enumerate(types.names):
+            if cells[position] not in codes.REFUSALS:
+                continue
+            calls = []
+            for shape in REDUCTION_SHAPES:
+                array = library.ones(shape, type_name)
+                calls += [partial(library.call(f"{row}.reduce"), array),
+                          partial(library.call(f"{row}.accumulate"), array),
+                          partial(library.call(f"{row}.reduceat"), array, indices)]
+            check(["ufunc_method_dtype"], dtypes.ufunc_method_dtype, (row, type_name), calls,
+                  f"{row}.reduce({type_name})")
+    functions = rows(types.products)
+    for row, cells in types.products.items():
+        function = functions[row]
+        call = (lambda a, b, f=function: f(a, b, 0)) if row == "tensordot" else function
+        for position in range(len(cells)):
+            if cells[position] not in codes.REFUSALS:
+                continue
+            keys = (types.inputs[position // width], types.inputs[position % width])
+            calls = [partial(call, *(generate_tables.operand(k, own, shape) for k in keys)) for shape in CHECK_SHAPES]
+            check(["product_dtype"], dtypes.product_dtype, (row, *(PYTHON.get(k, k) for k in keys)), calls,
+                  f"{row}{keys}")
+    count = len(types.names)
+    for position, code in enumerate(types.promotion):
+        if code in codes.REFUSALS:
+            a, b = types.names[position // count], types.names[position % count]
+            check(["result_type"], sr.result_type, (a, b), [lambda a=a, b=b: library.promote(a, b)], f"promote{a, b}")
+    for scalar, cells in types.weak.items():
+        value = generate_tables.PYTHON_VALUES[scalar.__name__]
+        for position, code in enumerate(cells):
+            if code in codes.REFUSALS:
+                a = types.names[position]
+                check(["result_type"], sr.result_type, (a, scalar),
+                      [lambda a=a, v=value: library.result_type(a, v)], f"result_type({a}, {scalar.__name__})")
+    return {"title": library.title, "version": library.version, "counts": dict(counts), "named": dict(named),
+            "wrong": wrong}
 
 
 def check_one(name: str) -> dict[str, Any]:
@@ -132,26 +273,52 @@ def report(name: str, found: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def report_types(found: dict[str, Any]) -> str:
+    lines = [f"{found['title']} {found['version']}, element types:"]
+    lines += [f"  {label}: {count}" for label, count in sorted(found["counts"].items())]
+    named = ", ".join(f"{c} {n}" for c, n in sorted(found["named"].items(), key=lambda item: -item[1]))
+    lines.append(f"  classes named where it raised: {named}")
+    lines += [f"  wrong: {line}" for line in found["wrong"][:20]]
+    return "\n".join(lines)
+
+
+def check_library(name: str, types_only: bool) -> dict[str, Any]:
+    """Both checks of one library: the shape grid's (unless `types_only`) and the element types'."""
+    found = {"types": check_types(name)}
+    if not types_only:
+        found["shapes"] = check_one(name)
+    return found
+
+
+def show(name: str, found: dict[str, Any]) -> tuple[str, bool]:
+    parts = [report(name, found["shapes"])] if "shapes" in found else []
+    parts.append(report_types(found["types"]))
+    return "\n".join(parts), any(part["wrong"] for part in found.values())
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--library", choices=sorted(MAPS))
     parser.add_argument("--json", action="store_true", help="print the result of one library as JSON")
+    parser.add_argument("--types-only", action="store_true", help="check only the element-type rules")
     options = parser.parse_args()
     if options.library:
-        found = check_one(options.library)
-        print(json.dumps(found) if options.json else report(options.library, found))
-        return 1 if found["wrong"] else 0
+        found = check_library(options.library, options.types_only)
+        text, failed = show(options.library, found)
+        print(json.dumps(found) if options.json else text)
+        return 1 if failed else 0
     environment = {**os.environ, "JAX_PLATFORMS": os.environ.get("JAX_PLATFORMS", "cpu")}
     failed = False
+    extra = ["--types-only"] if options.types_only else []
     for name in MAPS:
-        done = subprocess.run([sys.executable, __file__, "--library", name, "--json"], check=False,
+        done = subprocess.run([sys.executable, __file__, "--library", name, "--json", *extra], check=False,
                               capture_output=True, text=True, env=environment)
         if done.returncode not in (0, 1):
             print(done.stderr, file=sys.stderr)
             return 2
-        found = json.loads(done.stdout)
-        failed |= bool(found["wrong"])
-        print(report(name, found))
+        text, wrong = show(name, json.loads(done.stdout))
+        failed |= wrong
+        print(text)
     return 1 if failed else 0
 
 

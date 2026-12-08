@@ -699,14 +699,14 @@ Cells compared with NumPy over the inputs both have: cells, cells that differ, c
 | unary | 867, 411, 153 | 1,003, 534, 17 | 1,003, 211, 17 | 736, 403, 224 |
 | binary | 12,427, 5,631, 578 | 13,005, 5,145, 0 | 13,005, 1,566, 0 | 8,704, 4,544, 2,816 |
 | reductions | 238, 91, 14 | 224, 143, 0 | 224, 46, 0 | 182, 47, 26 |
-| methods | 0, 0, 602 | 182, 118, 420 | 182, 90, 420 | 0, 0, 559 |
+| methods | 0, 0, 602 | 182, 103, 420 | 182, 75, 420 | 0, 0, 559 |
 | products | 1,734, 1,385, 0 | 1,734, 1,080, 0 | 1,734, 296, 0 | 1,024, 274, 512 |
 | ints | 49,929, 27,169, 0 | 52,437, 25,428, 0 | 52,437, 12,701, 0 | 37,422, 16,404, 0 |
 | result_type | 961, 394, 0 | 961, 589, 0 | 961, 112, 0 | 841, 469, 0 |
 | result_type3 | 0, 0, 4,913 | 4,913, 3,775, 0 | 4,913, 906, 0 | 4,096, 3,207, 0 |
 | can_cast | 196, 57, 0 | 196, 0, 0 | 196, 0, 0 | 169, 36, 0 |
 | operators | 5,376, 1,911, 0 | 5,376, 1,491, 0 | 5,376, 270, 0 | 4,745, 2,002, 0 |
-| all | 71,728, 37,049, 6,260 | 80,031, 38,303, 437 | 80,031, 16,198, 437 | 57,919, 27,386, 4,137 |
+| all | 71,728, 37,049, 6,260 | 80,031, 38,288, 437 | 80,031, 16,183, 437 | 57,919, 27,386, 4,137 |
 
 #### torch
 
@@ -744,7 +744,7 @@ By what changes: refused where NumPy answers 30,712, narrower 3,008, answers whe
 
 #### JAX, 32-bit
 
-By what changes: narrower 17,416, refused where NumPy answers 10,942, another type 5,178, answers where NumPy refuses 3,702, wider 1,065.
+By what changes: narrower 17,416, refused where NumPy answers 10,942, another type 5,178, answers where NumPy refuses 3,687, wider 1,065.
 
 | NumPy | JAX, 32-bit | Cells | Tables | Example |
 |---|---|---|---|---|
@@ -774,11 +774,11 @@ By what changes: narrower 17,416, refused where NumPy answers 10,942, another ty
 | not covered | refused | 102 | ints 102 | `abs(int -2**1024 - 2**970 (about))` |
 | uint32 | refused | 92 | ints 92 | `add(uint32, int 2147483648)` |
 
-30 more changes, of 265 cells, are in `tools/comparison.json`.
+29 more changes, of 250 cells, are in `tools/comparison.json`.
 
 #### JAX, 64-bit
 
-By what changes: answers where NumPy refuses 5,462, refused where NumPy answers 4,692, narrower 3,909, wider 1,307, another type 828.
+By what changes: answers where NumPy refuses 5,447, refused where NumPy answers 4,692, narrower 3,909, wider 1,307, another type 828.
 
 | NumPy | JAX, 64-bit | Cells | Tables | Example |
 |---|---|---|---|---|
@@ -808,7 +808,7 @@ By what changes: answers where NumPy refuses 5,462, refused where NumPy answers 
 | refused | float64 | 56 | ints 51, binary 5 | `ldexp(int64, uint64)` |
 | refused | float32 | 54 | ints 46, binary 8 | `ldexp(bool, uint64)` |
 
-35 more changes, of 318 cells, are in `tools/comparison.json`.
+34 more changes, of 303 cells, are in `tools/comparison.json`.
 
 #### array-api-strict
 

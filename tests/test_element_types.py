@@ -14,10 +14,11 @@ import pytest
 
 import shaperules as sr
 from shaperules import _context, _tables, dtypes
-from shaperules._libraries import NUMPY, codes, generated, numpy_types
+from shaperules._libraries import NUMPY, codes, generated, numpy_types, raises
 from shaperules._libraries.elements import Dtypes
 from shaperules._libraries.records import ElementTypes, Library, Promotion
-from shaperules.outcome import Known, Refused, Unknown
+from shaperules._raises import UNMEASURED, relabel
+from shaperules.outcome import Known, Refusal, Refused, Unknown
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -343,3 +344,182 @@ def test_a_registered_ufunc_answers_over_numpys_types_only(made_up: Library) -> 
             _context.LIBRARY.reset(token)
     finally:
         dtypes.unregister_ufunc("test.hypot")
+
+
+# --- torch's and JAX's types, generated --------------------------------------
+
+LIBRARIES = {"torch": Promotion.LEFT_FOLD, "jax32": Promotion.KIND_ORDERED, "jax64": Promotion.KIND_ORDERED}
+
+
+@pytest.mark.parametrize("name", LIBRARIES)
+def test_a_librarys_tables_fit_its_types(name: str) -> None:
+    types = generated.load(name)
+    assert generated.load(name) is types
+    count, width = len(types.names), len(types.inputs)
+    assert types.names == tuple(n for n in codes.CODES if n in types.names), "in the registry's order"
+    assert types.inputs == (*types.names, "py:int", "py:float", "py:complex")
+    assert set(types.weak_default.values()) <= set(types.names)
+    assert set(types.aliases.values()) <= set(types.names) and not set(types.aliases) & set(types.names)
+    known = set(codes.CODES.values()) | codes.REFUSALS | {codes.OTHER, codes.NONE}
+    for table, cells in [("promotion", types.promotion), *(("weak", c) for c in types.weak.values())]:
+        assert set(cells) <= known, table
+    assert set(types.can_cast) <= {"0", "1"}
+    for row, (nout, cells) in types.unary.items():
+        assert len(cells) == nout * width and set(cells) <= known, row
+    for row, (nout, cells) in types.binary.items():
+        assert len(cells) == nout * width**2 and set(cells) <= known, row
+    for row, cells in [*types.reductions.items(), *types.methods.items()]:
+        assert len(cells) == count and set(cells) <= known, row
+    for row, cells in types.products.items():
+        assert len(cells) == width**2 and set(cells) <= known, row
+    assert types.int_values is None
+    assert {"add", "true_divide", "sqrt"} <= set(types.binary) | set(types.unary)
+
+
+def answering_as(name: str) -> Library:
+    return dataclasses.replace(NUMPY, name=name, promotion=LIBRARIES[name], types=generated.load(name))
+
+
+def ask_as(name: str, rule: Any, *args: Any) -> Any:
+    token = _context.LIBRARY.set(answering_as(name))
+    try:
+        return rule(*args)
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def test_torch_by_example() -> None:
+    assert "bfloat16" in generated.load("torch").names and "complex32" in generated.load("torch").names
+    # An int with a float gives the float's type, and the fold is in the order given.
+    assert ask_as("torch", sr.result_type, "int8", "uint8", "float16") == Known("float16")
+    assert ask_as("torch", sr.result_type, "int32", "float16") == Known("float16")
+    assert ask_as("torch", sr.ufunc_dtype, "true_divide", "int32", "int32") == Known("float32")
+    assert ask_as("torch", sr.result_type, "bfloat16", "float16") == Known("float32")
+    # Promotion of the wide unsigned types is refused.
+    assert isinstance(ask_as("torch", sr.result_type, "uint16", "int8"), Refused)
+    # `can_cast` is torch's own: float64 to float32 is allowed, as NumPy's is not.
+    assert ask_as("torch", sr.can_cast, "float64", "float32") == Known(True)
+    assert sr.can_cast("float64", "float32") == Known(False)
+    assert ask_as("torch", sr.result_type, 1.5) == Known("float32")
+
+
+def test_jax_by_example() -> None:
+    narrow, wide = generated.load("jax32"), generated.load("jax64")
+    assert "int64" not in narrow.names and narrow.aliases["int64"] == "int32"
+    assert "int64" in wide.names and not wide.aliases
+    assert {"bfloat16", "float8_e4m3fn", "float8_e5m2"} <= set(narrow.names) & set(wide.names)
+    assert ask_as("jax32", sr.result_type, "int64", "float64") == Known("float32")
+    assert ask_as("jax64", sr.result_type, "int64", "float64") == Known("float64")
+    assert ask_as("jax32", sr.result_type, 1.5) == Known("float32")
+    assert ask_as("jax64", sr.result_type, 1.5) == Known("float64")
+    assert ask_as("jax64", sr.result_type, "int8", "float16") == Known("float16")
+    assert isinstance(ask_as("jax64", sr.result_type, "float8_e4m3fn", "float16"), Refused)
+    assert ask_as("jax64", sr.result_type, "float8_e4m3fn", "int8") == Known("float8_e4m3fn")
+
+
+# --- the exceptions a table's refusal names -----------------------------------
+
+MAPS = {"torch": raises.TORCH, "jax32": raises.JAX32, "jax64": raises.JAX64}
+
+
+def raising(name: str) -> Library:
+    """The library with its own exceptions, as the facade answers for it."""
+    return dataclasses.replace(answering_as(name), raises=MAPS[name])
+
+
+def first_refused(name: str, code: str) -> tuple[str, str, str]:
+    """A binary ufunc and two of the library's types whose cell holds `code`."""
+    types = generated.load(name)
+    width = len(types.inputs)
+    for row, (nout, cells) in types.binary.items():
+        position = cells.find(code)
+        if nout == 1 and position >= 0:
+            return row, types.inputs[position // width], types.inputs[position % width]
+    raise AssertionError(f"no cell of {name} holds {code!r}")
+
+
+@pytest.mark.parametrize(("name", "code", "raised"), [
+    ("torch", "R", "RuntimeError"), ("torch", "!", "TypeError"),
+    ("jax64", "V", "ValueError"), ("jax64", "!", "TypeError"), ("jax32", "R", "RuntimeError"),
+])
+def test_a_refused_cell_names_the_class_measured(name: str, code: str, raised: str) -> None:
+    row, a, b = first_refused(name, code)
+    library = raising(name)
+    token = _context.LIBRARY.set(library)
+    try:
+        python = {"py:int": int, "py:float": float, "py:complex": complex}
+        answer = sr.ufunc_dtype(row, *(python.get(x, x) for x in (a, b)))
+    finally:
+        _context.LIBRARY.reset(token)
+    if isinstance(answer, Unknown):  # a Python int, in doubt by its value
+        answer = answer.likely
+    assert isinstance(answer, Refused), (row, a, b, answer)
+    assert answer.refusal.raises == raised and answer.refusal.measured
+    for rule in ("ufunc_dtype", "ufunc_dtypes"):
+        assert MAPS[name][rule, "no-loop"] == raises.AS_MEASURED
+        assert relabel(answer, library, rule) is answer
+
+
+@pytest.mark.parametrize(("name", "code", "raised"), [
+    ("jax64", "x", "Exception"), ("jax64", "!", "TypeError"), ("jax32", "x", "Exception"), ("jax32", "!", "TypeError"),
+])
+def test_a_refused_method_cell_names_the_class_measured(name: str, code: str, raised: str) -> None:
+    types = generated.load(name)
+    row, position = next((row, cells.index(code)) for row, cells in types.methods.items() if code in cells)
+    library = raising(name)
+    token = _context.LIBRARY.set(library)
+    try:
+        answer = sr.dtypes.ufunc_method_dtype(row, types.names[position])
+    finally:
+        _context.LIBRARY.reset(token)
+    assert isinstance(answer, Refused) and answer.refusal.measured and answer.refusal.raises == raised
+    assert MAPS[name]["ufunc_method_dtype", "no-loop"] == raises.AS_MEASURED
+    assert relabel(answer, library, "ufunc_method_dtype") is answer
+
+
+@pytest.mark.parametrize("name", MAPS)
+def test_a_refusal_not_read_from_a_cell_names_the_maps_class(name: str) -> None:
+    # The same (rule, kind), given another way: the rules give none, so it is built here.
+    given = Refused(Refusal("no-loop", "add has no loop for these types", "TypeError"))
+    for rule in ("ufunc_dtype", "ufunc_method_dtype"):
+        got = relabel(given, raising(name), rule)
+        assert isinstance(got, Refused) and got.refusal.raises == UNMEASURED and not got.refusal.measured
+    # A measured refusal under a pair the map does not mark keeps no class it was not given there.
+    measured = Refused(Refusal("broadcast", "m", "TypeError", measured=True))
+    got = relabel(measured, raising(name), "broadcast")
+    assert isinstance(got, Refused) and got.refusal.raises == MAPS[name]["broadcast", "broadcast"]
+    assert not got.refusal.measured
+
+
+@pytest.mark.parametrize(("name", "a", "b", "raised"), [
+    ("torch", "uint16", "int8", "RuntimeError"), ("jax64", "float8_e4m3fn", "float16", "ValueError"),
+])
+def test_a_promotion_refused_names_the_maps_class(name: str, a: str, b: str, raised: str) -> None:
+    library = raising(name)
+    token = _context.LIBRARY.set(library)
+    try:
+        answer = sr.result_type(a, b)
+    finally:
+        _context.LIBRARY.reset(token)
+    assert isinstance(answer, Refused) and not answer.refusal.measured
+    got = relabel(answer, library, "result_type")
+    assert isinstance(got, Refused) and got.refusal.raises == raised
+
+
+def test_numpy_names_its_own_class() -> None:
+    for answer in (sr.ufunc_dtype("floor", "complex64"), sr.reduce_dtype("ptp", "bool"),
+                   sr.ufunc_dtype("subtract", "bool", "bool")):
+        assert isinstance(answer, Refused)
+        assert answer.refusal.raises == "TypeError" and not answer.refusal.measured
+    # Another library's tables without its own exceptions name NumPy's class too.
+    row, a, b = first_refused("torch", "R")
+    answer = ask_as("torch", sr.ufunc_dtype, row, a, b)
+    assert isinstance(answer, Refused) and answer.refusal.raises == "TypeError" and not answer.refusal.measured
+
+
+def test_where_the_name_came_from_is_not_part_of_the_refusal() -> None:
+    measured = Refusal("no-loop", "m", "RuntimeError", measured=True)
+    given = Refusal("no-loop", "m", "RuntimeError")
+    assert measured == given and hash(measured) == hash(given)
+    assert repr(measured) == repr(given) and "measured" not in repr(measured)
+
