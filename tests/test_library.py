@@ -1063,7 +1063,11 @@ def test_negative_counts_on_named_sizes() -> None:
 
 
 def measured_promotion() -> Promotion:
-    """How `result_type` promotes several types, as it answers."""
+    """How `result_type` promotes several types, as it answers.
+
+    The promotion of two is NumPy's for every library until #52, so a left
+    fold over it gives `float32` here, which no library's own table gives.
+    """
     mixed = sr.result_type("int8", "uint8", "float16")
     if mixed == sr.Known("float16"):
         promotion = Promotion.KIND_ORDERED

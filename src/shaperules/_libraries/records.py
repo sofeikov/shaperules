@@ -157,7 +157,12 @@ class Promotion(Enum):
     `uint8` and `float16` give `float16`.
     """
     LEFT_FOLD = "left-fold"
-    """Pair by pair in the order given, as torch does: `int8`, `uint8` and `float16` give `float32`."""
+    """Pair by pair in the order given, as torch does.
+
+    Over NumPy's promotion of two, `int8`, `uint8` and `float16` then give
+    `float32`; torch's own, where an integer with a float gives the
+    float's type, gives `float16` there.
+    """
 
 
 class ScalarRepeat(Enum):
