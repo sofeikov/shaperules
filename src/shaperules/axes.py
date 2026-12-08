@@ -644,9 +644,12 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
-        The expanded shape.
+        The expanded shape. A sequence of axes is refused, raising
+        `TypeError`, under a library whose `expand_dims` takes one axis.
     """
     operand = as_shape(shape)
+    if LIBRARY.get().functions.expand_dims_one_axis and not _is_one_axis(axis):
+        return refused("axis-not-integer", "expand_dims takes one axis", "TypeError")
     wanted = _listed(axis)
     at = run_at(operand)
     if at is not None:

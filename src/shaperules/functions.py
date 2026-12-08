@@ -15,8 +15,10 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from . import forms
-from ._assemble import assemble
+from ._assemble import assemble, check_only, meet
 from ._cases import either, with_cases
+from ._context import LIBRARY
+from ._libraries.records import PadNegative, ScalarRepeat
 from .axes import _index, normalize_axis
 from .cases import TRUE, Condition, compare
 from .dims import (
@@ -47,7 +49,7 @@ from .dims import (
 from .dims import names as dim_names
 from .facts import Facts, uses_facts
 from .forms import PolyForm
-from .outcome import Known, Outcome, Refused, Unknown, refused
+from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 from .reshaping import _concatenate
 
 PadWidth = int | Sequence[int] | Sequence[Sequence[int]]
@@ -110,7 +112,9 @@ def pad(
     Returns:
         The padded shape. NumPy raises `ValueError` where this answers
         `Refused`: a negative width, widths that do not fit the number of
-        axes, or an empty axis padded in a mode that reads the array.
+        axes, or an empty axis padded in a mode that reads the array. The
+        library's `Functions` record says which modes pad every axis, what
+        a negative width does and whether one-element sequences are taken.
 
     Example:
         >>> from shaperules import fmt_shape, pad
@@ -120,12 +124,21 @@ def pad(
     operand = ranked(shape)
     if mode not in PAD_MODES:
         return Unknown(f"pad: mode {mode!r} is not covered")
-    pairs = _pad_pairs(pad_width, len(operand))
+    functions = LIBRARY.get().functions
+    if mode != "constant" and functions.pad_constant_only:
+        return refused("pad-mode", f"pad: mode {mode!r} does not pad every axis; only 'constant' does")
+    refuse_negative = functions.pad_negative is PadNegative.REFUSED
+    pairs = _pad_pairs(pad_width, len(operand), refuse_negative, functions.pad_single_widths)
     if isinstance(pairs, Refused):
         return pairs
     parts: list[Dim | Outcome[Dim]] = []
     doubt: str | None = None
     for axis, (size, (before, after)) in enumerate(zip(operand, pairs, strict=True)):
+        if before < 0 or after < 0:
+            if functions.pad_negative is not PadNegative.CROPS or mode != "constant":
+                return refused("pad-width", f"pad: a negative width in {pad_width!r}")
+            parts.append(_cropped(size, before, after, axis))
+            continue
         parts.append(add(add(size, before), after))
         if mode in ("constant", "empty") or not (before or after) or not can_be(size, 0):
             continue
@@ -169,7 +182,8 @@ def diff(
     Returns:
         The shape. NumPy raises `ValueError` for a negative `n`, an array
         with no axes, or values to join that do not fit, and `AxisError`
-        for an axis out of range. With `n` 0 the array comes back as it is.
+        for an axis out of range. With `n` 0 the array comes back as it is,
+        unless the library's `diff` needs an axis.
 
     Example:
         >>> from shaperules import diff, fmt_shape
@@ -178,6 +192,8 @@ def diff(
     """
     operand = ranked(shape)
     if n == 0:
+        if not operand and LIBRARY.get().functions.diff_needs_an_axis:
+            return refused("diff-scalar", "diff: the array has no axes")
         return Known(operand)
     if n < 0:
         return refused("diff-order", f"diff: the order must be non-negative, not {n}")
@@ -222,7 +238,8 @@ def tile(shape: ShapeLike | str, reps: int | Sequence[int], *, facts: Facts | No
 
     Returns:
         The shape. `Refused`, raising `ValueError`, for a negative
-        repetition of an array that holds elements.
+        repetition of an array that holds elements, or of any array where
+        the library refuses one wherever it is written.
 
     Example:
         >>> from shaperules import fmt_shape, tile
@@ -238,6 +255,8 @@ def tile(shape: ShapeLike | str, reps: int | Sequence[int], *, facts: Facts | No
     if all(count >= 0 for count in counts):
         return Known(out)
     message = f"tile: a negative repetition in {tuple(counts)}"
+    if LIBRARY.get().functions.tile_negative_refused:
+        return refused("negative-size", message)
     total = prod(operand)
     if at_least(total, 1):
         return refused("negative-size", message)
@@ -271,7 +290,9 @@ def repeat(
     Returns:
         The shape. NumPy raises `ValueError` for a negative count and for
         a sequence whose length is neither 1 nor the size of the axis, and
-        `AxisError` for an axis out of range.
+        `AxisError` for an axis out of range. The library's `Functions`
+        record says how an array with no axes takes an axis, and whether a
+        negative count is refused on an empty axis too.
 
     Example:
         >>> from shaperules import fmt_shape, repeat
@@ -281,10 +302,15 @@ def repeat(
         '(n, 6)'
     """
     operand = ranked(shape)
+    functions = LIBRARY.get().functions
     if axis is None:
         operand, fixed = (prod(operand),), 0
+    elif not operand and functions.repeat_scalar_axis is ScalarRepeat.IGNORED:
+        _index(axis)
+        operand, fixed = (1,), 0
     else:
-        operand = operand or (1,)
+        if functions.repeat_scalar_axis is ScalarRepeat.ONE_AXIS:
+            operand = operand or (1,)
         found = normalize_axis(axis, len(operand))
         if isinstance(found, Refused):
             return found
@@ -294,6 +320,8 @@ def repeat(
     before, after = operand[:fixed], operand[fixed + 1:]
     negative = refused("negative-size", f"repeat: a negative count in {repeats!r}")
     if len(counts) == 1:
+        if counts[0] < 0 and functions.repeat_negative_refused:
+            return negative
         if counts[0] >= 0 or (isinstance(size, int) and size == 0):
             # A count is read once for each element repeated: none for an empty axis.
             return Known(before + (mul(size, counts[0]),) + after)
@@ -325,12 +353,26 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None 
 
     Returns:
         The shape of `v`. `Refused`, raising `ValueError`, when `a` does
-        not have exactly one axis.
+        not have exactly one axis. A library that takes a batch of sorted
+        arrays takes an `a` of several axes whose axes before the last are
+        those of `v`.
     """
     sorted_ = ranked(a)
-    if len(sorted_) != 1:
-        return refused("searchsorted-rank", f"searchsorted: the sorted array {fmt_shape(sorted_)} must have one axis")
-    return Known(ranked(v))
+    if len(sorted_) == 1:
+        return Known(ranked(v))
+    rank = refused("searchsorted-rank", f"searchsorted: the sorted array {fmt_shape(sorted_)} must have one axis")
+    if not sorted_ or not LIBRARY.get().functions.searchsorted_batched:
+        return rank
+    values = ranked(v)
+    if len(values) != len(sorted_):
+        return rank
+    refusal = Refusal(
+        "searchsorted-batch",
+        f"searchsorted: the axes before the last of {fmt_shape(sorted_)} and {fmt_shape(values)} differ",
+    )
+    pairs = zip(sorted_[:-1], values[:-1], strict=True)
+    checks = [check_only(meet([x, y], refusal, "the batch sizes of searchsorted")) for x, y in pairs]
+    return assemble([*checks, *values])
 
 
 @uses_facts
@@ -512,8 +554,15 @@ def _shorten(shape: Sizes, axis: int, n: int) -> Outcome[Shape]:
     return assemble([*shape[:axis], length, *shape[axis + 1:]])
 
 
-def _pad_pairs(pad_width: PadWidth, rank: int) -> list[tuple[int, int]] | Refused:
-    """The widths before and after each axis, read the way NumPy's `pad` reads them."""
+def _pad_pairs(
+    pad_width: PadWidth, rank: int, negative_refused: bool = True, single_widths: bool = True
+) -> list[tuple[int, int]] | Refused:
+    """The widths before and after each axis, read the way NumPy's `pad` reads them.
+
+    `negative_refused` refuses a negative width wherever it is written;
+    otherwise the pairs may hold one. `single_widths` takes a sequence of
+    one-element sequences.
+    """
     negative = refused("pad-width", f"pad: a negative width in {pad_width!r}")
     if isinstance(pad_width, int):
         rows: list[list[int]] = [[operator.index(pad_width)]]
@@ -530,8 +579,10 @@ def _pad_pairs(pad_width: PadWidth, rank: int) -> list[tuple[int, int]] | Refuse
             if len({len(row) for row in rows}) != 1:
                 return refused("pad-width", f"pad: pad_width {pad_width!r} is not rectangular")
             shape = (len(rows), len(rows[0]))
+            if shape[1] == 1 and not single_widths:
+                return refused("pad-width", f"pad: pad_width {pad_width!r} holds widths that are not pairs")
     flat = [x for row in rows for x in row]
-    if any(x < 0 for x in flat):
+    if negative_refused and any(x < 0 for x in flat):
         return negative
     if len(flat) == 1:
         return [(flat[0], flat[0])] * rank
@@ -548,6 +599,26 @@ def _pad_pairs(pad_width: PadWidth, rank: int) -> list[tuple[int, int]] | Refuse
         out.append((row[0], row[-1]))
     return out
 
+
+def _cropped(size: Dim, before: int, after: int, axis: int) -> Dim | Outcome[Dim]:
+    """An axis padded in constant mode by widths of which one is negative, as torch's `F.pad` crops it.
+
+    The negative widths cut the axis first, and must leave it at least 0
+    long; the others then pad it.
+    """
+    cut = -(min(before, 0) + min(after, 0))
+    out = add(add(size, before), after)
+    if at_least(size, cut):
+        return out
+    refusal = refused(
+        "pad-width", f"pad: the widths {(before, after)} cut axis {axis}, of size {fmt(size)}, below 0", axis=axis
+    )
+    if at_most(size, cut - 1):
+        return refusal
+    return Unknown(
+        f"pad: the widths {(before, after)} cut axis {axis}, of size {fmt(size)}, below 0 unless it is at least {cut}",
+        Known(out),
+    )
 
 
 # Rules found by asking the function.

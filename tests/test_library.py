@@ -32,17 +32,21 @@ from shaperules._libraries.records import (
     Empty,
     EmptyOperand,
     EmptyTuple,
+    Functions,
     Indexing,
     IntRole,
     Joins,
     MaskAxis,
+    PadNegative,
     Products,
     Reduction,
     RepeatedAxisOrder,
+    ScalarRepeat,
     SqueezeOther,
     ZeroDAxis,
 )
 from shaperules.dims import as_shape
+from shaperules.functions import PAD_MODES
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -66,7 +70,8 @@ RECORDS = [
 
 
 def test_the_records_are_found() -> None:
-    assert {r.__name__ for r in RECORDS} >= {"Library", "Indexing", "Reduction", "Axes", "Joins", "Products"}
+    names = {"Library", "Indexing", "Reduction", "Axes", "Joins", "Products", "Functions"}
+    assert {r.__name__ for r in RECORDS} >= names
 
 
 @pytest.mark.parametrize("record", RECORDS, ids=lambda r: r.__name__)
@@ -845,6 +850,212 @@ def test_vecdot_broadcasting_first() -> None:
         assert kind(sr.vecdot((), (), axis=0)) == "axis-out-of-range"
     finally:
         _context.LIBRARY.reset(token)
+
+
+def measured_functions() -> Functions:
+    """The decisions of the single functions as the rules answer for them, each checked where it is read."""
+    unbounded = sr.clip((2, 3), None, None)
+    needs_a_bound = isinstance(unbounded, sr.Refused)
+    if needs_a_bound:
+        assert kind(unbounded) == kind(sr.clip((), None, None)) == "clip-bounds"
+    else:
+        assert unbounded == sr.Known((2, 3)) and sr.clip((), None, None) == sr.Known(())
+    # One bound is enough whatever the library, and the bounds broadcast.
+    assert sr.clip((2, 3), (3,), None) == sr.clip((2, 3), None, (2, 1)) == sr.Known((2, 3))
+
+    several = sr.expand_dims((2,), (0, 1))
+    one_axis = isinstance(several, sr.Refused)
+    if one_axis:
+        for axis in ((0, 1), (0,), [], ()):
+            assert kind(sr.expand_dims((2,), axis)) == "axis-not-integer", axis
+            assert kind(sr.expand_dims(("*B", 2), axis)) == "axis-not-integer", axis
+        assert kind(layout.expand_dims(layout.c_order((2,)), (0,))) == "axis-not-integer"
+    else:
+        assert several == sr.Known((1, 1, 2)) and sr.expand_dims((2,), ()) == sr.Known((2,))
+        assert layout.expand_dims(layout.c_order((2,)), (0,)).value.shape == (1, 2)
+    assert sr.expand_dims((2,), 1) == sr.expand_dims((2,), -1) == sr.Known((2, 1))
+
+    scalar = sr.repeat((), 2, axis=3)
+    if isinstance(scalar, sr.Known):
+        scalar_axis = ScalarRepeat.IGNORED
+        assert scalar == sr.repeat((), 2, axis=0) == sr.repeat((), 2, axis=-7) == sr.Known((2,))
+    elif kind(sr.repeat((), 2, axis=0)) == "axis-out-of-range":
+        scalar_axis = ScalarRepeat.REFUSED
+        assert kind(scalar) == kind(sr.repeat((), 2, axis=-1)) == "axis-out-of-range"
+    else:
+        scalar_axis = ScalarRepeat.ONE_AXIS
+        assert kind(scalar) == "axis-out-of-range"
+        assert sr.repeat((), 2, axis=0) == sr.repeat((), 2, axis=-1) == sr.Known((2,))
+    # With no axis given, an array with no axes is one element whatever the library, and an axis is an integer.
+    assert sr.repeat((), 2) == sr.Known((2,))
+    with pytest.raises(TypeError):
+        sr.repeat((), 2, axis=True)
+
+    empty = sr.repeat((0, 3), -1, axis=0)
+    repeat_negative = isinstance(empty, sr.Refused)
+    if repeat_negative:
+        assert kind(empty) == kind(sr.repeat((0,), -1)) == kind(sr.repeat(("n",), -1)) == "negative-size"
+    else:
+        assert empty == sr.Known((0, 3)) and sr.repeat((0,), -1) == sr.Known((0,))
+        assert isinstance(sr.repeat(("n",), -1), sr.Unknown)
+    assert kind(sr.repeat((2,), -1)) == kind(sr.repeat((2,), [1, -1])) == "negative-size"
+
+    emptied = sr.tile((0, 3), (-1, 2))
+    tile_negative = isinstance(emptied, sr.Refused)
+    if tile_negative:
+        assert kind(emptied) == kind(sr.tile(("n",), -1)) == "negative-size"
+    else:
+        assert emptied == sr.Known((0, 6)) and isinstance(sr.tile(("n",), -1), sr.Unknown)
+    assert kind(sr.tile((2,), -1)) == "negative-size"
+
+    unchanged = sr.diff((), n=0)
+    diff_needs_an_axis = isinstance(unchanged, sr.Refused)
+    if diff_needs_an_axis:
+        assert kind(unchanged) == kind(sr.diff((), n=0, axis=5)) == "diff-scalar"
+    else:
+        assert unchanged == sr.diff((), n=0, axis=5) == sr.Known(())
+    # An array with axes comes back as it is at n 0 whatever the library, and none is refused at n 1.
+    assert sr.diff((2,), n=0, axis=3) == sr.Known((2,)) and kind(sr.diff((), n=1)) == "diff-scalar"
+
+    batched = sr.searchsorted((2, 3), (2, 5))
+    searchsorted_batched = isinstance(batched, sr.Known)
+    if searchsorted_batched:
+        assert batched == sr.Known((2, 5)) and sr.searchsorted((2, 0, 3), (2, 0, 4)) == sr.Known((2, 0, 4))
+        for a, v in (((2, 3), (1, 5)), ((2, 2, 3), (2, 3, 4))):
+            assert kind(sr.searchsorted(a, v)) == "searchsorted-batch", (a, v)
+        for a, v in (((2, 3), (5,)), ((2, 3), ()), ((2, 2, 3), (2, 4))):
+            assert kind(sr.searchsorted(a, v)) == "searchsorted-rank", (a, v)
+    else:
+        assert kind(batched) == kind(sr.searchsorted((2, 3), (5,))) == "searchsorted-rank"
+    assert kind(sr.searchsorted((), (2,))) == "searchsorted-rank"
+    assert sr.searchsorted((3,), ()) == sr.searchsorted((0,), ()) == sr.Known(())
+    assert sr.searchsorted((3,), (2, 5)) == sr.Known((2, 5))
+
+    edge = sr.pad((2, 3), 1, mode="edge")
+    constant_only = isinstance(edge, sr.Refused)
+    if constant_only:
+        for mode in PAD_MODES[1:]:
+            assert kind(sr.pad((2, 3), 1, mode=mode)) == kind(sr.pad((), 0, mode=mode)) == "pad-mode", mode
+    else:
+        assert edge == sr.Known((4, 5)) and sr.pad((), 0, mode="reflect") == sr.Known(())
+    assert sr.pad((2, 3), 1) == sr.Known((4, 5))
+    assert isinstance(sr.pad((2,), 1, mode="no-such-mode"), sr.Unknown)
+
+    on_scalar, cropped = sr.pad((), -1), sr.pad((3, 4), -1)
+    if isinstance(cropped, sr.Known):
+        pad_negative = PadNegative.CROPS
+        assert cropped == sr.Known((1, 2)) and on_scalar == sr.Known(())
+        assert sr.pad((3,), [(-3, 1)]) == sr.Known((1,)) and kind(sr.pad((3,), [(-4, 2)])) == "pad-width"
+        assert kind(sr.pad((2,), (-1, -2))) == kind(sr.pad((0,), (-1, 1))) == "pad-width"
+    elif isinstance(on_scalar, sr.Known):
+        pad_negative = PadNegative.ON_AXES
+        assert on_scalar == sr.pad((), [(-1, -1)]) == sr.Known(()) and kind(cropped) == "pad-width"
+    else:
+        pad_negative = PadNegative.REFUSED
+        assert kind(on_scalar) == kind(cropped) == "pad-width"
+    if not constant_only:
+        assert kind(sr.pad((3,), -1, mode="edge")) == "pad-width"
+
+    singles = sr.pad((2, 3), [(1,), (2,)])
+    single_widths = isinstance(singles, sr.Known)
+    if single_widths:
+        assert singles == sr.Known((4, 7)) and sr.pad((2,), [(1,)]) == sr.Known((4,))
+        assert sr.pad((), [[1]]) == sr.Known(())
+    else:
+        assert kind(singles) == kind(sr.pad((2,), [(1,)])) == kind(sr.pad((), [[1]])) == "pad-width"
+    # A pair, one width and a flat list of one are taken whatever the library.
+    assert sr.pad((2, 3), [(1, 2)]) == sr.pad((2, 3), (1, 2)) == sr.Known((5, 6))
+    assert sr.pad((2,), [1]) == sr.pad((2,), 1) == sr.Known((4,))
+    return Functions(
+        clip_needs_a_bound=needs_a_bound,
+        expand_dims_one_axis=one_axis,
+        repeat_scalar_axis=scalar_axis,
+        repeat_negative_refused=repeat_negative,
+        tile_negative_refused=tile_negative,
+        diff_needs_an_axis=diff_needs_an_axis,
+        searchsorted_batched=searchsorted_batched,
+        pad_constant_only=constant_only,
+        pad_negative=pad_negative,
+        pad_single_widths=single_widths,
+    )
+
+
+def test_the_function_decisions_are_as_the_rules_answer() -> None:
+    assert measured_functions() == NUMPY.functions
+
+
+def functions_variants() -> Iterator[Functions]:
+    """NumPy's function record with one field changed to each other value it can take."""
+    values: dict[str, list[object]] = {
+        "clip_needs_a_bound": [False, True],
+        "expand_dims_one_axis": [False, True],
+        "repeat_scalar_axis": list(ScalarRepeat),
+        "repeat_negative_refused": [False, True],
+        "tile_negative_refused": [False, True],
+        "diff_needs_an_axis": [False, True],
+        "searchsorted_batched": [False, True],
+        "pad_constant_only": [False, True],
+        "pad_negative": list(PadNegative),
+        "pad_single_widths": [False, True],
+    }
+    assert set(values) == {field.name for field in dataclasses.fields(Functions)}
+    for field, options in values.items():
+        for value in options:
+            if value != getattr(NUMPY.functions, field):
+                yield dataclasses.replace(NUMPY.functions, **{field: value})
+
+
+@pytest.mark.parametrize("functions", list(functions_variants()), ids=repr)
+def test_the_functions_answer_by_their_record(functions: Functions) -> None:
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, functions=functions))
+    try:
+        assert measured_functions() == functions
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def functions_under(**fields: object) -> Callable[[Callable[[], Any]], Any]:
+    """Run a call under a profile whose function record is NumPy's with these fields."""
+    profile = dataclasses.replace(NUMPY, functions=dataclasses.replace(NUMPY.functions, **fields))
+
+    def run(call: Callable[[], Any]) -> Any:
+        token = _context.LIBRARY.set(profile)
+        try:
+            return call()
+        finally:
+            _context.LIBRARY.reset(token)
+
+    return run
+
+
+def test_named_sizes_cropped_by_pad() -> None:
+    run = functions_under(pad_negative=PadNegative.CROPS)
+    # A named size may be too short for the cut: the likely answer is the cropped size.
+    maybe = run(lambda: sr.pad(("n",), -1))
+    assert isinstance(maybe, sr.Unknown) and maybe.reason.endswith("unless it is at least 2")
+    assert maybe.likely == sr.Known(as_shape(("n - 2",)))
+    assert run(lambda: sr.pad(("n + 2",), -1)) == sr.Known(as_shape(("n",)))
+    long = sr.Facts().at_least("n", 2)
+    assert run(lambda: sr.pad(("n",), -1, facts=long)) == sr.Known(as_shape(("n - 2",)))
+    assert kind(run(lambda: sr.pad(("n",), -1, facts=sr.Facts().at_most("n", 1)))) == "pad-width"
+    # A cut is only taken in constant mode; the other modes refuse it where it falls on an axis.
+    assert kind(run(lambda: sr.pad((3,), -1, mode="edge"))) == "pad-width"
+    assert run(lambda: sr.pad((), -1, mode="edge")) == sr.Known(())
+
+
+def test_named_sizes_in_batched_searchsorted() -> None:
+    run = functions_under(searchsorted_batched=True)
+    maybe = run(lambda: sr.searchsorted(("n", 3), ("m", 5)))
+    # Two names that must be one size are in doubt with no likely answer, as `meet` leaves them.
+    assert isinstance(maybe, sr.Unknown) and "must be equal: n and m" in maybe.reason and maybe.likely is None
+    assert run(lambda: sr.searchsorted(("n", 3), (2, 5))).likely == sr.Known((2, 5))
+    assert run(lambda: sr.searchsorted(("n", 3), ("n", 5))) == sr.Known(as_shape(("n", 5)))
+    assert kind(run(lambda: sr.searchsorted(("n", 3), ("n + 1", 5)))) == "searchsorted-batch"
+
+
+def test_negative_counts_on_named_sizes() -> None:
+    assert kind(functions_under(repeat_negative_refused=True)(lambda: sr.repeat(("n",), -1))) == "negative-size"
+    assert kind(functions_under(tile_negative_refused=True)(lambda: sr.tile(("n", 2), (-1, 1)))) == "negative-size"
 
 
 # --- the carrier ----------------------------------------------------------

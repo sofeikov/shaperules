@@ -96,7 +96,8 @@ class ZeroDAxis(Enum):
     Read by the reductions, `cumulative`, `squeeze`, `swapaxes` and
     `moveaxis`, where torch and JAX were measured to differ from NumPy for
     this reason. `repeat` and `diff` on such an array differ too, each in
-    its own way, and their step decides them.
+    its own way: `Functions.repeat_scalar_axis` and
+    `Functions.diff_needs_an_axis`.
     """
 
     PER_FUNCTION = "per-function"
@@ -144,6 +145,31 @@ class EmptyOperand(Enum):
     """Joined like any other operand, so its rank must match theirs."""
     DROPPED = "dropped"
     """Left out, whatever its rank against the others, before the axis is checked; none left gives `(0,)`."""
+
+
+class ScalarRepeat(Enum):
+    """How `repeat` takes an axis for an array with no axes."""
+
+    ONE_AXIS = "one-axis"
+    """As an array of one axis of one element, so 0 and -1 are taken and the result has one axis."""
+    REFUSED = "refused"
+    """Every axis refused."""
+    IGNORED = "ignored"
+    """Any integer taken, as if no axis were given."""
+
+
+class PadNegative(Enum):
+    """What `pad` does with a negative width."""
+
+    REFUSED = "refused"
+    """Refused wherever it is written, even for an array with no axes."""
+    ON_AXES = "on-axes"
+    """Refused where it falls on an axis, so an array with no axes takes it."""
+    CROPS = "crops"
+    """In mode `"constant"`, cuts the axis, and is refused where the cuts leave less than nothing.
+
+    In the other modes it is refused where it falls on an axis.
+    """
 
 
 @dataclass(frozen=True)
@@ -247,6 +273,41 @@ class Products:
     """Whether `tensordot` refuses a negative count of axes, as torch's does, rather than summing over none."""
 
 
+@dataclass(frozen=True)
+class Functions:
+    """The decisions of single functions: `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `clip` and `expand_dims`."""
+
+    clip_needs_a_bound: bool
+    """Whether `clip` refuses two bounds of None, as torch's `clamp` does, rather than returning the array."""
+    expand_dims_one_axis: bool
+    """Whether `expand_dims` takes one integer axis only, as torch's `unsqueeze` does, refusing any sequence."""
+    repeat_scalar_axis: ScalarRepeat
+    repeat_negative_refused: bool
+    """Whether `repeat` refuses a negative count even where no element reads it, on an empty axis."""
+    tile_negative_refused: bool
+    """Whether `tile` refuses a negative repetition even of an array that holds no element."""
+    diff_needs_an_axis: bool
+    """Whether `diff` refuses an array with no axes even when `n` is 0, rather than returning it."""
+    searchsorted_batched: bool
+    """Whether `searchsorted` takes a sorted array of several axes, as torch's does.
+
+    Its axes before the last must then be those of the values, which have
+    as many axes; a sorted array of one axis takes values of any shape.
+    """
+    pad_constant_only: bool
+    """Whether `pad` pads every axis only in mode `"constant"`, refusing the other modes.
+
+    torch's `F.pad` pads every axis in its constant mode only; its other
+    modes pad the last one to three axes of a batch of arrays.
+    """
+    pad_negative: PadNegative
+    pad_single_widths: bool
+    """Whether `pad` takes a sequence of one-element sequences, each one width for both sides of an axis.
+
+    JAX takes only pairs there; NumPy broadcasts any shape of widths.
+    """
+
+
 @dataclass(frozen=True, eq=False)
 class Library:
     """One library's answers to every decision the rules leave to a library.
@@ -264,6 +325,7 @@ class Library:
     axes: Axes
     joins: Joins
     products: Products
+    functions: Functions
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
