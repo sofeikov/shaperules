@@ -94,10 +94,16 @@ class ZeroDAxis(Enum):
     """How an array with no axes takes an axis argument."""
 
     PER_FUNCTION = "per-function"
-    """As each function decides: `Reduction.scalar_axis` for the reductions, a later record for the rest."""
+    """As each function decides, as NumPy does.
+
+    `Reduction.scalar_axis` for the reductions; `cumsum` takes 0 or -1 as
+    one element, `squeeze` takes one of them alone, and `swapaxes` and
+    `moveaxis` refuse them.
+    """
     RANK_ONE = "rank-one"
-    """As if it had one axis, so 0 and -1 are taken everywhere."""
+    """As if it had one axis, so 0 and -1 are taken everywhere, alone or in a tuple, and the result has no axes."""
     REFUSE = "refuse"
+    """Every axis refused, in every function."""
 
 
 class SqueezeOther(Enum):

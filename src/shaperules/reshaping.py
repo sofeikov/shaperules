@@ -8,6 +8,8 @@ from typing import Any, cast
 from . import forms
 from ._assemble import assemble, meet
 from ._cases import Later, either, with_cases
+from ._context import LIBRARY
+from ._libraries.records import CheckOrder
 from ._runs import in_run, place, settle
 from .axes import _index, normalize_axis
 from .cases import Condition, Split, compare, divides
@@ -245,8 +247,21 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "stack: need at least one array")
+    axis_first = LIBRARY.get().axes.check_order is CheckOrder.AXIS_FIRST
+    head = every[0]
+    if axis_first and run_at(head) is None:
+        # torch places the new axis among the first array's axes before it compares the shapes.
+        fixed = normalize_axis(axis, len(head) + 1)
+        if isinstance(fixed, Refused):
+            return fixed
     if any(run_at(s) is not None for s in every):
-        return _stack_runs(every, axis)
+        answer = _stack_runs(every, axis)
+        if axis_first and isinstance(answer, Refused) and not _placed_in(head, axis):
+            return Unknown(
+                f"stack: axis {axis} may be out of range for {fmt_shape(head)}, which is checked before the shapes",
+                answer,
+            )
+        return answer
     operands = cast("list[Sizes]", every)
     rank = len(operands[0])
     listing = " ".join(fmt_shape(s) for s in operands)
@@ -439,6 +454,12 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
         )
         parts.append(meet(column, refusal, f"sizes at axis {where}"))
     return assemble(parts)
+
+
+def _placed_in(shape: Shape, axis: int) -> bool:
+    """Whether a new axis at `axis` is in range for a shape with a run, whatever the run's length."""
+    at = run_at(shape)
+    return at is None or place(list(shape), at, [(_index(axis), 1)]) is not None
 
 
 def _stack_runs(operands: list[Shape], axis: int) -> Outcome[Shape]:

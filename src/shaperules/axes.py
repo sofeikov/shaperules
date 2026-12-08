@@ -9,7 +9,7 @@ from typing import NamedTuple, cast
 from ._assemble import assemble
 from ._cases import Later, either, later
 from ._context import ACTIVE, LIBRARY, current
-from ._libraries.records import AxesTaken, Decision, Empty, EmptyTuple, Library, Reduction
+from ._libraries.records import AxesTaken, Decision, Empty, EmptyTuple, Library, Reduction, SqueezeOther, ZeroDAxis
 from ._runs import in_run, min_rank, place, settle
 from .cases import FALSE, TRUE, Condition, compare
 from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, at_least, fmt, fmt_shape, prod, ranked, run_at
@@ -124,7 +124,10 @@ def _reduce(
             return found
         axes = found
     else:
-        axes_found = normalize_axes(_scalar_axis(operand, axis) if scalar_axis else axis, len(operand))
+        wanted = axis if operand else _no_axes(axis, scalar_axis)
+        if isinstance(wanted, Refused):
+            return wanted
+        axes_found = normalize_axes(wanted, len(operand))
         if isinstance(axes_found, Refused):
             return axes_found
         axes = axes_found
@@ -228,6 +231,7 @@ def reduce_shape(
         and not isinstance(axis, bool)
         and axis in (0, -1)
         and not as_shape(shape)
+        and library.axes.zero_d is ZeroDAxis.PER_FUNCTION
     ):
         taken = _after(name, plan, shape, axis, keepdims, _reduce(shape, axis, keepdims, plan.needs_elements, True))
         return Unknown(
@@ -394,8 +398,13 @@ def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts 
     if axis is None:
         return Known((prod(operand),))
     if not operand:
+        zero_d = LIBRARY.get().axes.zero_d
+        if zero_d is ZeroDAxis.RANK_ONE:
+            # torch reads the axis against one axis and keeps the scalar.
+            fixed = normalize_axis(_index(axis), 1)
+            return fixed if isinstance(fixed, Refused) else Known(())
         # NumPy treats a scalar as one element along axis 0 or -1.
-        if _index(axis) in (0, -1):
+        if zero_d is ZeroDAxis.PER_FUNCTION and _index(axis) in (0, -1):
             return Known((1,))
         return _as_refused(normalize_axis(axis, 0))
     fixed = normalize_axis(_index(axis), len(operand))
@@ -456,6 +465,8 @@ def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | N
         The shape with the two sizes exchanged.
     """
     operand = list(as_shape(shape))
+    if not operand and LIBRARY.get().axes.zero_d is ZeroDAxis.RANK_ONE:
+        return _on_one_axis([axis1, axis2])
     at = run_at(tuple(operand))
     if at is not None:
         found = _settled_axes("swapaxes", tuple(operand), at, (axis1, axis2), repeats=True)
@@ -493,6 +504,11 @@ def moveaxis(
         The shape with those axes moved and the others kept in order.
     """
     operand = as_shape(shape)
+    if not operand and LIBRARY.get().axes.zero_d is ZeroDAxis.RANK_ONE:
+        moved, places = _listed(source), _listed(destination)
+        if len(moved) != len(places):
+            return refused("moveaxis-count", "moveaxis: source and destination name different numbers of axes")
+        return _on_one_axis([*moved, *places])
     at = run_at(operand)
     if at is not None:
         return _moveaxis_run(operand, at, _listed(source), _listed(destination))
@@ -531,6 +547,7 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = 
     known = ACTIVE.get()
     operand = ranked(shape)
     if axis is None:
+        # `_squeezed` with every axis, written out: this is the common call.
         kept: list[Dim] = []
         pieces: list[Later] = []
         doubtful: list[Dim] = []
@@ -549,7 +566,10 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = 
         listing = ", ".join(fmt(d) for d in doubtful)
         answer = Unknown(f"an axis is removed only when its size is 1: {listing}", Known(tuple(kept)))
         return later(answer, pieces)
-    axes = normalize_axes(_scalar_axis(operand, axis), len(operand))
+    wanted = axis if operand else _no_axes(axis, True)
+    if isinstance(wanted, Refused):
+        return wanted
+    axes = normalize_axes(wanted, len(operand))
     if isinstance(axes, Refused):
         return axes
     parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = []
@@ -567,11 +587,36 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = 
         one = _is_one(d, known)
         if one is True:
             continue
+        if LIBRARY.get().axes.squeeze_other is SqueezeOther.IGNORE:
+            # The axes named go where their size is 1 and stay where it is not, as every axis does with no axis named.
+            return _squeezed(operand, known, set(axes))
         if one is False:
             return refusal
         parts.append(Unknown(f"squeeze: {fmt(d)} must be 1", Known(())))
         pieces.append(None if one is None else partial(either, one, Known(()), refusal))
     return later(assemble(parts), pieces)
+
+
+def _squeezed(operand: Sequence[Dim], known: Facts | None, axes: set[int]) -> Outcome[Shape]:
+    """The shape with those of these axes that have size 1 removed, and the others kept."""
+    kept: list[Dim] = []
+    pieces: list[Later] = []
+    doubtful: list[Dim] = []
+    for i, d in enumerate(operand):
+        one = _is_one(d, known) if i in axes else False
+        if one is True:
+            continue
+        kept.append(d)
+        if one is False:
+            pieces.append(d)
+            continue
+        doubtful.append(d)
+        pieces.append(None if one is None else partial(either, one, Known(()), Known((d,))))
+    if not doubtful:
+        return Known(tuple(kept))
+    listing = ", ".join(fmt(d) for d in doubtful)
+    answer = Unknown(f"an axis is removed only when its size is 1: {listing}", Known(tuple(kept)))
+    return later(answer, pieces)
 
 
 def _is_one(size: Dim, facts: Facts | None) -> Condition | bool | None:
@@ -608,6 +653,32 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
         return axes
     rest = iter(operand)
     return Known(tuple(1 if i in axes else next(rest) for i in range(len(operand) + len(wanted))))
+
+
+def _no_axes(axis: Axis, taken: bool) -> Axis | Refused:
+    """An `axis` argument to an array with no axes, as the library reads it.
+
+    Where each function decides, as in NumPy, `taken` says whether this one
+    lets a single 0 or -1 through. torch reads the array as having one axis,
+    in every function and inside a tuple too, and keeps it with none; JAX
+    refuses every axis.
+    """
+    zero_d = LIBRARY.get().axes.zero_d
+    if zero_d is ZeroDAxis.PER_FUNCTION:
+        return _scalar_axis((), axis) if taken else axis
+    if zero_d is ZeroDAxis.REFUSE or axis is None:
+        return axis
+    found = normalize_axes(axis, 1)
+    return found if isinstance(found, Refused) else ()
+
+
+def _on_one_axis(axes: list[int]) -> Outcome[Shape]:
+    """A function that moves axes, on an array with no axes read as having one: each axis must be 0 or -1."""
+    for one in axes:
+        fixed = normalize_axis(_index(one), 1)
+        if isinstance(fixed, Refused):
+            return fixed
+    return Known(())
 
 
 def _scalar_axis(operand: Shape, axis: Axis) -> Axis:
