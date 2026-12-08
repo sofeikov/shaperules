@@ -306,6 +306,10 @@ def _item(item: object) -> Any:
     raise TypeError(f"not an index: {item!r}; an array is written IntArray(shape) or Mask(shape)")
 
 
+read_item = _item
+"""One item of a key as `index` reads it, raising `TypeError` for what is not one: for the facade's guards."""
+
+
 def _listed(items: list[Any]) -> IntArray | Mask:
     """A list in an index: integers, or bools, nested to any depth."""
     shape: list[int] = []
@@ -381,6 +385,8 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     # the advanced indices go; and the position in the key of each of them.
     kept: list[Dim | Run | Outcome[Dim] | None] = []
     positions: list[int] = []
+    # The positions of the boolean scalars among them.
+    booleans: list[int] = []
     axis = 0
     # Where each item stands in the key, counting no integer applied first.
     position = -1
@@ -408,6 +414,8 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             if not positions or positions[-1] != position - 1:
                 kept.append(None)
             positions.append(position)
+            if isinstance(item, Mask) and not item.shape:
+                booleans.append(position)
             if isinstance(item, Mask):
                 covered = cast(Sizes, operand[axis:axis + len(item.shape)])
                 for i, (want, have) in enumerate(zip(item.shape, covered, strict=True)):
@@ -440,14 +448,21 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     # When they broadcast, the advanced indices pick no element exactly when
     # one of their sizes is 0: the product of all of them is 0 just then.
     picked = prod(d for shape in shapes for d in shape)
-    together = positions == list(range(positions[0], positions[0] + len(positions)))
+    # Whether the advanced indices stand together, so that their result goes
+    # where the first of them stands. A library that leaves the boolean
+    # scalars out of that question still puts the result at the first
+    # advanced index, a boolean scalar included.
+    counted = positions if ix.scalar_bool_adjacency else [p for p in positions if p not in booleans]
+    together = not counted or counted == list(range(counted[0], counted[0] + len(counted)))
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*checks]
     if not together:
         parts.append(joined)
+    placed = False
     for part in kept:
         if part is None:
-            if together:
+            if together and not placed:
                 parts.append(joined)
+                placed = True
         else:
             parts.append(part)
     answer = assemble(parts)

@@ -329,6 +329,15 @@ def measured_indexing() -> dict[str, object]:
     else:
         assert listed == sr.Known((2,))
         list_key = None
+    apart = index((4, 5, 6), (slice(None), IntArray((2,)), slice(None), True))
+    scalar_bool_adjacency = apart == sr.Known((2, 4, 6))
+    if scalar_bool_adjacency:
+        assert index((4, 5, 6), (slice(None), 0, True, IntArray((2,)))) == sr.Known((4, 2))
+    else:
+        assert apart == sr.Known((4, 2, 6))
+        assert index((4, 5, 6), (slice(None), 0, True, IntArray((2,)))) == sr.Known((2, 4))
+        assert index((3, 0, 2), (slice(None), False, Ellipsis, IntArray((3, 0)))) == sr.Known((3, 3, 0, 0))
+        assert index((4, 5, 6), (slice(None), True, slice(None), True)) == sr.Known((4, 1, 5, 6))
     unfit = index((2, 3), (IntArray((3,)), Mask((2,), 2)))
     masks_before_broadcast = kind(unfit) == "index-mask-shape"
     if not masks_before_broadcast:
@@ -346,7 +355,8 @@ def measured_indexing() -> dict[str, object]:
     return {
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
-        "masks_before_broadcast": masks_before_broadcast, "empty_nested_list": empty_nested_list,
+        "scalar_bool_adjacency": scalar_bool_adjacency, "masks_before_broadcast": masks_before_broadcast,
+        "empty_nested_list": empty_nested_list,
     }
 
 
@@ -376,6 +386,7 @@ def indexing_variants() -> Iterator[Indexing]:
         "several_ellipses": [None],
         "empty_axis_positions": [Decision.ACCEPT, Decision.REFUSE],
         "list_key": [JAX_LIST],
+        "scalar_bool_adjacency": [False],
         "masks_before_broadcast": [True],
         "empty_nested_list": [JAX_FLOATS],
     }

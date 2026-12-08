@@ -73,7 +73,7 @@ torch's and JAX's element types and tables, `src/shaperules/_libraries/torch_typ
 .libraries/bin/python tools/generate_tables.py --library jax64
 ```
 
-Each asks the library for its type list, the promotion of two, `can_cast` under each casting rule it takes, Python numbers, and its ufuncs, reductions and products over its own types, and checks the fold the package makes of the promotion of two against the library's own promotion of several before it writes. `--check` asks again and compares with the file, as the `libraries` job of CI does on the pinned versions. Regenerate after raising a pin, and commit the files.
+Each asks the library for its type list, the promotion of two, `can_cast` under each casting rule it takes, Python numbers, and its ufuncs, reductions and products over its own types, and checks the fold the package makes of the promotion of two against the library's own promotion of several before it writes. `--check` asks again and compares with the file, as the `libraries (element types)` job of CI does on the pinned versions. Regenerate after raising a pin, and commit the files.
 
 `src/shaperules/_found.py` holds the [found rules](guide/found-rules.md) shipped for NumPy functions. It is generated the same way:
 
@@ -126,7 +126,7 @@ A library's profile, the decisions the rules make for it (`src/shaperules/_libra
 .libraries/bin/python tools/check_profile.py
 ```
 
-It asks every call of the grid of the rules answering for the library, through `sr.library`'s facade, and of the library, JAX in both modes side by side, about six minutes, and fails where the rules answer `Known` or `Refused` and the library does otherwise, printing the smallest call of each kind. `--library jax32` checks one mode. The `JAX (profile)` job of CI runs it on every pull request, since a change to any rule may change what it answers for JAX.
+It asks every call of the grid of the rules answering for the library, through `sr.library`'s facade, and of the library, JAX in both modes side by side, about six minutes, and fails where the rules answer `Known` or `Refused` and the library does otherwise, printing the smallest call of each kind. It also counts the calls each of the library's bug guards (`_dialect.JAX_BUGS`) keeps from its rule, and fails for a guard that keeps none: a new guard needs a call of the grid it keeps, and so does a new decision. `--library jax32` checks one mode. The `JAX (profile)` job of CI runs it on every pull request, since a change to any rule may change what it answers for JAX.
 
 ## Time the questions
 

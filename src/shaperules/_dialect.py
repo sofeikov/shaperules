@@ -20,7 +20,7 @@ from __future__ import annotations
 import functools
 import inspect
 import operator
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, ParamSpec, TypeVar, cast
 
 from . import axes, elementwise, functions, indexing, products, reshaping
@@ -328,6 +328,12 @@ def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | 
     # By identity: an item may be a NumPy array, which the rule refuses, and whose == is elementwise.
     if not isinstance(key, tuple) or not any(item is None for item in key):
         return None
+    try:
+        for item in key:
+            indexing.read_item(item)
+    except TypeError:
+        # Not a key: the rule raises its TypeError, as under every library.
+        return None
     if any(type(item) is bool or (type(item) is Mask and item.shape == ()) for item in key):
         return "places a boolean scalar in a key with None wrongly"
     return None
@@ -357,16 +363,23 @@ def _statistic_of_nothing(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
     return f"pads in mode {mode!r} an array that may hold no element by a statistic of nothing"
 
 
+def _several(value: object) -> bool:
+    """Whether a guard may read `value` as several items without using it up: a sequence or an array."""
+    return (isinstance(value, Sequence) and not isinstance(value, (str, bytes))) or hasattr(value, "shape")
+
+
 def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
     """JAX's bug in `repeat`: counts, one per element, with a negative one.
 
-    JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` gives
-    `(2,)`, where NumPy refuses the negative count, and so does an array
-    of the same counts, whatever the axis. One count alone is checked. A
+    JAX checks only their total: `repeat` of `(2,)` by `array([3, -1])`
+    gives `(2,)`, whatever the axis, where NumPy refuses the negative
+    count. One count alone is checked. JAX refuses a Python list of counts
+    as such; the rules read a list as the counts, as for every library. A
     count that is a size, such as `k - 1`, may be the negative one.
     """
     repeats: Any = args[1] if len(args) > 1 else kwargs.get("repeats")
-    if isinstance(repeats, bytes) or functions._one_count(repeats):
+    if not _several(repeats) or functions._one_count(repeats):
+        # One count (a size is a tuple, but one count), or an iterator the rule must have whole.
         return None
     try:
         counts = functions._counts(repeats)
@@ -383,27 +396,33 @@ def _repeated_destination(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
 
     JAX never looks for it: `moveaxis` of `(1, 2)` from `(0, 1)` to
     `(0, 0)` gives `(2, 1)`, and of `(2, 3, 4)` from `(0, 1)` to `(1, 1)`
-    gives `(4, 3, 2)`, where NumPy refuses the axis named twice. Where the
-    rank is not known, two axes of the destination may be one when they
-    are equal or of opposite signs.
+    gives `(4, 3, 2)`, where NumPy refuses the axis named twice. Every
+    other refusal stands: the guard fires only where the source is valid,
+    as many axes as the destination, and every axis of the destination is
+    in range. Where the rank is not known, two axes of the destination may
+    be one when they are equal or of opposite signs, and the source must
+    name no axis twice as written.
     """
+    source: Any = args[1] if len(args) > 1 else kwargs.get("source")
     destination: Any = args[2] if len(args) > 2 else kwargs.get("destination")
-    if isinstance(destination, (str, bytes)):
+    if not _several(source) or not _several(destination):
+        # One axis each, or an iterator the rule must have whole.
         return None
     try:
+        sources = [operator.index(axis) for axis in source]
         axes = [operator.index(axis) for axis in destination]
-    except TypeError:
-        return None
-    try:
         sizes = as_shape(args[0] if args else kwargs["shape"])
     except (KeyError, TypeError, ValueError):
+        return None
+    if len(sources) != len(axes) or len(set(sources)) < len(sources):
         return None
     if any(isinstance(size, Run) for size in sizes):
         same = len(set(axes)) < len(axes) or (any(a < 0 for a in axes) and any(a >= 0 for a in axes))
     else:
         rank = len(sizes)
-        placed = [a % rank for a in axes if -rank <= a < rank]
-        same = len(set(placed)) < len(placed)
+        if not all(-rank <= a < rank for a in [*sources, *axes]):
+            return None
+        same = len({a % rank for a in sources}) == len(sources) and len({a % rank for a in axes}) < len(axes)
     return "does not look for an axis named twice in the destination" if same else None
 
 
