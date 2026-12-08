@@ -3,7 +3,8 @@
 With integer sizes a shape rule is never `Unknown`, and most calls are
 valid. The functions here build the `Known` answer directly, with no forms
 and no per-axis answers, and return None for anything else: a size that is
-not a plain `int`, or a call NumPy refuses. The caller then takes the
+not a plain `int`, a call NumPy refuses, or a negative step in an index under
+a library that refuses one, the one place where libraries differ here. The caller then takes the
 general path, which gives the same answer for every input the fast path
 answers (the tests hold the two to each other) and builds the refusal with
 its message.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._context import LIBRARY
 from .outcome import Known
 
 # The shapes NumPy refuses are left to the general path, so nothing here
@@ -118,6 +120,8 @@ def index(shape: object, key: object) -> Known[tuple[int, ...]] | None:
         if kind is slice:
             if not (_bound(item.start) and _bound(item.stop) and _bound(item.step)) or item.step == 0:
                 return None
+            if item.step is not None and item.step < 0 and LIBRARY.get().indexing.negative_step is not None:
+                return None
             consuming += 1
         elif kind is int:
             consuming += 1
@@ -182,6 +186,9 @@ def _index_in_one_pass(sizes: tuple[int, ...], items: tuple[Any, ...]) -> Known[
                 high = size if stop is None else (max(stop + size, 0) if stop < 0 else min(stop, size))
                 out.append(high - low if high > low else 0)
             elif type(step) is int and step != 0:
+                # The one branch where libraries differ: torch refuses every negative step.
+                if step < 0 and LIBRARY.get().indexing.negative_step is not None:
+                    return None
                 out.append(len(range(*item.indices(size))))
             else:
                 return None
