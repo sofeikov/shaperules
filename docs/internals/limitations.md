@@ -15,8 +15,8 @@ Most limits show as an `Unknown` answer, or as a question that has no function t
 
 A shape can hold a run of axes, `("*B", "n", 3)`, whose length is not known. [Runs of axes](../guide/runs.md) describes them. They are a trial, and what a run cannot do yet is this:
 
-- A shape holds one run at most. Where an answer would need two, as `broadcast` of `(*B, n)` and `(*C, n)`, it is `Unknown`.
-- Only `broadcast`, `matmul`, the reductions, `index`, `swapaxes`, `moveaxis`, `expand_dims`, `stack` and `concatenate` take runs. Every other rule answers `Unknown`, and `Layout`, `c_order`, `f_order`, `IntArray` and `Mask` raise `ValueError`.
+- A shape holds one run at most. Where an answer would need two, as `broadcast` of `(*B, n)` and `(*C, n)`, or `dot` of `(*B, 3)` and `(*B, 3, 5)`, it is `Unknown`.
+- Only `broadcast`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, the reductions, `index`, `swapaxes`, `moveaxis`, `expand_dims`, `stack` and `concatenate` take runs. Every other rule answers `Unknown`, and `Layout`, `c_order`, `f_order`, `IntArray` and `Mask` raise `ValueError`.
 - A rule never looks inside a run. An axis that is not settled, that is, not among the sizes written before the run counted from the front or after it counted from the back, gives `Unknown`. `matmul(("*B", "k"), ("k",))` is `(*B,)` at every rank and is `Unknown`.
 - A result that would drop one end of a run, reorder it or turn it into 1s has no spelling and is `Unknown`: `reduce(("*B", "n"), axis=0)`, `transpose(("*B", "n"))`, `reduce(("*B",), keepdims=True)`.
 - A run has no number of elements, so `reshape` and `ravel` of a shape with one have no answer.

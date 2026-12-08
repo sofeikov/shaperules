@@ -853,6 +853,74 @@ def test_vecdot_broadcasting_first() -> None:
         _context.LIBRARY.reset(token)
 
 
+def test_the_products_take_runs_under_every_product_record() -> None:
+    """Runs of axes (issue #80) under each value of the record that NumPy never takes."""
+    B = sr.Run("B")
+    numpy = products_under()
+    # dot taking vectors only: an operand with a run is one for some lengths of it, so either refusal may come.
+    vectors = products_under(dot_vectors_only=True)
+    assert numpy(lambda: sr.dot(("*B", 3), (3, 5))) == sr.Known((B, 5))
+    assert kind(vectors(lambda: sr.dot(("*B", 3), (3, 5)))) == "dot-vectors"
+    assert kind(vectors(lambda: sr.dot(("*B", 2, 3), (3,)))) == "dot-vectors"
+    for pair in [(("*B", 3), (3,)), (("*B", 3), (4,)), ((3,), ("*B",))]:
+        maybe = vectors(lambda pair=pair: sr.dot(*pair))
+        assert isinstance(maybe, sr.Unknown) and "some lengths of their runs" in maybe.reason
+    # vecdot broadcasting first: the operands broadcast whole, runs and all, and the axis is counted in the result.
+    first = products_under(vecdot_broadcasts_first=True)
+    assert first(lambda: sr.vecdot(("*B", 2, 3), (3,))) == numpy(lambda: sr.vecdot(("*B", 2, 3), (3,))) == sr.Known(
+        (B, 2))
+    assert first(lambda: sr.vecdot(("*B", 2, 3), (2, 1), axis=-1)) == sr.Known((B, 2))
+    assert kind(numpy(lambda: sr.vecdot(("*B", 2, 3), (2, 1), axis=-1))) == "vecdot-core"
+    assert first(lambda: sr.vecdot((5, "*B", 2, 3), ("*B", 1, 3), axis=0)) == sr.Known((B, 2, 3))
+    apart = first(lambda: sr.vecdot(("*B", 2, 3), (4,), axis=-1))
+    assert kind(apart) == "vecdot-batch" and (apart.refusal.axis, apart.refusal.sizes) == (-1, (3, 4))
+    # Counted in a result with a run, an axis past the sizes written falls in the run once it is long enough.
+    for pair, axis in [((("*B", 3), (3,)), -1), ((("*B", 2, 3), (3,)), 0), ((("*B", 2, 3), (3,)), 2)]:
+        unsure = first(lambda pair=pair, axis=axis: sr.vecdot(*pair, axis=axis))
+        assert isinstance(unsure, sr.Unknown), unsure
+    likely = first(lambda: sr.vecdot(("*B", 2, "n"), ("m",), axis=-2))
+    assert isinstance(likely, sr.Unknown) and likely.likely is None
+    named = first(lambda: sr.vecdot(("*B", 2, 3, "n"), (3, 4), axis=-2))
+    assert isinstance(named, sr.Unknown) and named.likely == sr.Known((B, 2, 4))
+    # A summed 1 broadcasting in tensordot.
+    one = products_under(contracted_one_broadcasts=True)
+    assert one(lambda: sr.tensordot(("*B", 1), (3, 4), 1)) == sr.Known((B, 4))
+    assert kind(numpy(lambda: sr.tensordot(("*B", 1), (3, 4), 1))) == "tensordot-size"
+    # A negative count refused.
+    negative = products_under(negative_count_refused=True)
+    assert numpy(lambda: sr.tensordot(("*B", 3), (3,), -1)) == sr.Known((B, 3, 3))
+    assert kind(negative(lambda: sr.tensordot(("*B", 3), (3,), -1))) == "tensordot-axes"
+    # An axis named twice with one out of range: the order the record states, and a run that may hold the axis.
+    for order, settled, short in [
+        (RepeatedAxisOrder.REPEATED_FIRST, "tensordot-axes", "tensordot-axes"),
+        (RepeatedAxisOrder.RANGE_FIRST, "axis-out-of-range", None),
+        (RepeatedAxisOrder.DEPENDS, None, None),
+    ]:
+        run = products_under(repeated_axis_out_of_range=order)
+        answers = [
+            run(lambda: sr.tensordot(("*B", 3), (3, 3), ([-1, -1], [0, 5]))),
+            run(lambda: sr.tensordot(("*B", 3), (3, 3), ([-2, -2], [0, 1]))),
+        ]
+        for answer, expected in zip(answers, (settled, short), strict=True):
+            if expected is None:
+                assert isinstance(answer, sr.Unknown), (order, answer)
+            else:
+                assert kind(answer) == expected, (order, answer)
+
+
+def test_a_name_summed_against_two_sizes_where_a_one_broadcasts() -> None:
+    # Issue #79 where a summed 1 broadcasts: n = 1 fits both pairs, so only the likely reading, which sets a 1
+    # aside, is refused; facts that keep n from 1 make it a proof.
+    one = products_under(contracted_one_broadcasts=True)
+    maybe = one(lambda: sr.tensordot(("n", "n"), (2, 3), 2))
+    assert isinstance(maybe, sr.Unknown) and kind(maybe.likely) == "tensordot-size"
+    proof = one(lambda: sr.tensordot(("n", "n"), (2, 3), 2, facts=sr.Facts().at_least("n", 2)))
+    assert kind(proof) == "tensordot-size" and proof.refusal.message.endswith("once the other summed sizes make n = 2")
+    # Against a literal 1 a pair always fits, and adds nothing.
+    fits = one(lambda: sr.tensordot(("n", "n"), (2, 1), 2))
+    assert isinstance(fits, sr.Unknown) and fits.likely == sr.Known(())
+
+
 def measured_functions() -> Functions:
     """The decisions of the single functions as the rules answer for them, each checked where it is read."""
     unbounded = sr.clip((2, 3), None, None)

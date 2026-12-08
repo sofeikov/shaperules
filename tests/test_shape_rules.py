@@ -663,6 +663,13 @@ def test_partition(name: str, shape: tuple[str, ...], kth: object, axis: int | N
 def test_partition_of_known_sizes(name: str, shape: tuple[int, ...], kth: object, axis: int | None) -> None:
     answer = getattr(sr, name)(shape, kth, axis)
     check(answer, [shape], lambda real: getattr(xp, name)(empty(real[0]), kth, axis=axis))
+    if isinstance(answer, sr.Refused) and answer.refusal.kind == "kth-out-of-bounds":
+        # The refusal carries what NumPy's message says: the kth, after adding the size to a negative one, and the size.
+        real = call(lambda: getattr(np, name)(np.zeros(shape or (1,)), kth, axis=axis))
+        assert isinstance(real, ValueError)
+        size, k = answer.refusal.sizes
+        assert str(real) == f"kth(={k + size if k < 0 else k}) out of bounds ({size})", (answer, real)
+        assert answer.refusal.axis == (None if axis is None else int(axis))
 
 
 @pytest.mark.parametrize("name", ["partition", "argpartition"])
@@ -708,6 +715,67 @@ def test_partition_of_named_sizes() -> None:
     assert sr.argpartition((), 0) == sr.Known((1,))
     with pytest.raises(TypeError):
         sr.partition((4, 5), 2, axis=True)  # type: ignore[arg-type]
+
+
+def test_a_kth_out_of_bounds_carries_the_kth_the_axis_and_its_size() -> None:
+    # The call of issue #81: the axis as written, and (size, kth) with the kth as written.
+    refusal = sr.partition((5,), 7, 0).refusal  # type: ignore[union-attr]
+    assert (refusal.kind, refusal.axis, refusal.sizes) == ("kth-out-of-bounds", 0, (5, 7))
+    refusal = sr.argpartition((4, 5), (1, -6, 9), -1).refusal  # type: ignore[union-attr]
+    assert (refusal.axis, refusal.sizes) == (-1, (5, -6))
+    refusal = sr.partition((4, 5), [3, 4], axis=np.int64(-2)).refusal  # type: ignore[union-attr]
+    assert (refusal.axis, refusal.sizes) == (-2, (4, 4))
+    assert type(refusal.axis) is int
+    # With axis=None, no axis, and the size of the flattened array.
+    refusal = sr.partition((3, 5), 19, None).refusal  # type: ignore[union-attr]
+    assert (refusal.axis, refusal.sizes) == (None, (15, 19))
+    refusal = sr.argpartition((), 1, None).refusal  # type: ignore[union-attr]
+    assert (refusal.axis, refusal.sizes) == (None, (1, 1))
+    # A named size, in a proof from the facts, in the likely reading and in the cases.
+    few = sr.Facts().at_least("k", 1).at_most("k", 2)
+    refusal = sr.partition(("n + 1", "k"), 2, facts=few).refusal  # type: ignore[union-attr]
+    assert (refusal.axis, refusal.sizes) == (-1, (sr.dim("k"), 2))
+    unsure = sr.partition(("n", 5), 7, 1)
+    assert isinstance(unsure, sr.Unknown) and isinstance(unsure.likely, sr.Refused)
+    assert (unsure.likely.refusal.axis, unsure.likely.refusal.sizes) == (1, (5, 7))
+    cases = sr.partition(("k",), 2).cases  # type: ignore[union-attr]
+    assert cases is not None
+    refused = cases.at({"k": 1})
+    assert isinstance(refused, sr.Refused)
+    assert (refused.refusal.axis, refused.refusal.sizes) == (-1, (sr.dim("k"), 2))
+
+
+def test_tensordot_of_one_name_summed_against_two_sizes() -> None:
+    n = sr.sym("n")
+    # The call of issue #79: n must be 2 and 3 at once, so NumPy raises whatever n is.
+    answer = sr.tensordot((n, n), (2, 3), ((0, 1), (0, 1)))
+    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "tensordot-size"
+    assert answer.refusal.sizes == (n, 3) and answer.refusal.message.endswith("make n = 2")
+    for value in range(6):
+        with pytest.raises(ValueError):
+            np.tensordot(np.zeros((value, value)), np.zeros((2, 3)), ((0, 1), (0, 1)))
+    # Through another name, through a formula, and either way round.
+    assert sr.tensordot(("n", "m", "m"), (2, "n", 3), 3).refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+    assert sr.tensordot(("n", "n+1"), (2, 4), 2).refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+    assert sr.tensordot((3, 2), ("n", "n"), 2).refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+    # The pair that cannot fit comes before an axis out of range: NumPy raises ValueError before it gets there.
+    beyond = sr.tensordot(("n", "n"), (2, 3, 4), ([0, 1, 5], [0, 1, 2]))
+    assert beyond.refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+    # Facts can make the sizes fit or not.
+    bounded = sr.tensordot(("n", "m"), (2, 3), 2, facts=sr.Facts().at_least("m", 4))
+    assert bounded.refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+
+
+def test_tensordot_of_names_that_some_size_fits() -> None:
+    # One value fits every pair: Unknown, and the likely reading is the result where it does.
+    for a, b in [(("n", "n"), (2, 2)), (("n", "m"), (2, 3)), (("n", "2*n"), (3, 6)), (("n", "n"), ("n+0", 2))]:
+        answer = sr.tensordot(a, b, 2)
+        assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known(()), (a, b, answer)
+    answer = sr.tensordot(("n", "n", 4), (2, "m"), ((0, 1), (0, 1)))
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known((4,))
+    # An axis out of range after the pairs that may fit: refused only if they fit, so Unknown.
+    late = sr.tensordot(("n", "n"), (2, 2, 4), ([0, 1, 5], [0, 1, 2]))
+    assert isinstance(late, sr.Unknown) and late.reason.endswith("unless sizes summed before it differ")
 
 
 @pytest.mark.parametrize("kind", [np.int64, np.intp, np.int32, np.uint8, np.array])

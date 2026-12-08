@@ -7,7 +7,7 @@ Most library code is written for any number of leading axes: a batch of matrices
 
 ```
 
-This is a trial. `broadcast`, `matmul`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs. Every other rule answers `Unknown` for now. The design and what comes next are in [Runs of axes: design](../internals/runs.md).
+This is a trial. `broadcast`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs. Every other rule answers `Unknown` for now. The design and what comes next are in [Runs of axes: design](../internals/runs.md).
 
 ## Writing a run
 
@@ -102,6 +102,30 @@ The sizes before a run line up only when the shapes hold the same run with as ma
 ```
 
 `matmul(("*B", "k"), ("k",))` is `(*B,)` for every length of `B`, but the proof needs a look inside the run, which this trial does not take. The answer is `Unknown`.
+
+**`dot`, `inner`, `vecdot` and `tensordot`.** Each is answered where the sizes it sums are settled: after the run, before it, or in an operand with none. Then they are summed at every length of the run, and refused if they never fit:
+
+```python
+>>> sr.dot(("*B", 3), (4, 5)).refusal.kind
+'dot-core'
+>>> sr.fmt_shape(sr.dot(("*B", 3), (3, 5)).unwrap())
+'(*B, 5)'
+>>> sr.fmt_shape(sr.vecdot(("*B", 3), (3,)).unwrap())
+'(*B,)'
+>>> sr.fmt_shape(sr.tensordot(("*B", 3), (3, 4), 1).unwrap())
+'(*B, 4)'
+
+```
+
+`dot` sums the last-but-one axis of `b`, which must then come after its run, as two axes after it settle. An axis summed that could fall in the run, or be out of range while the run is short, gives `Unknown`. `dot`, `inner` and `tensordot` keep the other axes of both operands, so with a run in each the result would hold two runs. It is `Unknown`, once the summed sizes fit. `vecdot` broadcasts the other axes, runs included, as `broadcast` does:
+
+```python
+>>> sr.dot(("*B", 3), ("*B", 3, 5)).reason
+'dot: the result would hold the runs of both (*B, 3) and (*B, 3, 5), and a shape holds one at most'
+>>> sr.fmt_shape(sr.vecdot(("*B", "n", 3), ("*B", 1, 3)).unwrap())
+'(*B, n)'
+
+```
 
 **The reductions.** `reduce`, `reduce_shape` and `arg_reduce` take settled axes, and `axis=None`, which leaves no axes. With `keepdims=True` the run is kept as it is when its own axes are not reduced:
 

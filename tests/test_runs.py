@@ -130,6 +130,71 @@ def test_matmul_of_stacks_of_matrices() -> None:
     assert sr.matmul(("*B", "n", 2), ("*B", 3, "m")).refusal.kind == "matmul-core"  # type: ignore[union-attr]
 
 
+def test_the_products_where_the_summed_sizes_are_settled() -> None:
+    # The calls of issue #80: the summed sizes come after the run, or in an operand with none.
+    refusal = sr.dot(("*B", 3), (4, 5))
+    assert isinstance(refusal, Refused) and (refusal.refusal.kind, refusal.refusal.sizes) == ("dot-core", (3, 4))
+    assert shown(sr.dot(("*B", 3), (3, 5))) == "(*B, 5)"
+    assert shown(sr.vecdot(("*B", 3), (3,))) == "(*B,)"
+    assert shown(sr.tensordot(("*B", 3), (3, 4), 1)) == "(*B, 4)"
+    assert shown(sr.inner(("*B", 3), (4, 3))) == "(*B, 4)"
+    # In the second operand, and before the run.
+    assert shown(sr.dot((2, 3), ("*B", 3, 5))) == "(2, *B, 5)"
+    assert shown(sr.inner((2, 3), ("k", "*B", 3))) == "(2, k, *B)"
+    assert shown(sr.tensordot((3, "*B"), (3, 4), ([0], [0]))) == "(*B, 4)"
+    assert shown(sr.tensordot(("*B", "n", 3), (3, "n", 5), ([-1, -2], [0, 1]))) == "(*B, 5)"
+    assert shown(sr.vecdot((2, "*B", 3), ("*B", 3), axis=-1)) == "(2, *B)"
+    assert shown(sr.vecdot(("k", "*B"), ("k",), axis=0)) == "(*B,)"
+    # An operand with no axes multiplies, whatever the other's run.
+    assert shown(sr.dot((), ("*B", 3))) == "(*B, 3)"
+    assert shown(sr.inner(("*B",), ())) == "(*B,)"
+    # Refused at every length of the run.
+    assert sr.inner(("*B", 3), (4,)).refusal.kind == "inner-core"  # type: ignore[union-attr]
+    assert sr.vecdot(("*B", 3), (4,)).refusal.kind == "vecdot-core"  # type: ignore[union-attr]
+    assert sr.vecdot(("*B", 3), ()).refusal.kind == "vecdot-scalar"  # type: ignore[union-attr]
+    assert sr.vecdot(("*B", 3), (3,), axis=2).refusal.kind == "axis-out-of-range"  # type: ignore[union-attr]
+    # An operand that has no axes when its run is empty is refused as such first.
+    assert isinstance(sr.vecdot(("*B",), (0,), axis=1), Unknown)
+    assert sr.vecdot(("*B", 2, 3), (4, 3)).refusal.kind == "vecdot-batch"  # type: ignore[union-attr]
+    assert sr.tensordot(("*B", 3), (4,), 1).refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+    assert sr.tensordot(("*B", 3), (3,), ([-1], [1])).refusal.kind == "axis-out-of-range"  # type: ignore[union-attr]
+    assert sr.tensordot(("*B", 3), (3,), ([-1, -1], [0, 0])).refusal.kind == "tensordot-axes"  # type: ignore[union-attr]
+    # One name summed against two sizes, beside a run (issue #79).
+    assert sr.tensordot(("*B", "n", "n"), (2, 3), 2).refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+
+
+def test_the_products_where_the_summed_axis_may_fall_in_the_run() -> None:
+    for answer in [
+        sr.dot(("*B",), (3,)),
+        sr.dot((3,), ("*B", 3)),
+        sr.inner(("*B",), (3,)),
+        sr.vecdot(("*B", 3), (3,), axis=0),
+        sr.vecdot(("*B",), (3,)),
+        sr.tensordot(("*B", 3), (3, 3), 2),
+        sr.tensordot(("*B", 3), (3,), ([0], [0])),
+        sr.tensordot((3,), (3, "*B"), ([0], [1])),
+    ]:
+        assert isinstance(answer, Unknown) and answer.likely is None, answer
+    # An axis in the run, in range at every length, does not hide a pair that never fits after it.
+    assert sr.tensordot((2, "*B", 3), (3, 4), ([1, -1], [0, 1])).refusal.kind == "tensordot-size"  # type: ignore[union-attr]
+    late = sr.tensordot(("*B", 3), (3, 4), ([-1, 0], [0, 1]))
+    assert isinstance(late, Unknown) and "falls in its run" in late.reason
+    # A rank fact settles nothing here: the axis then falls in the run itself.
+    assert isinstance(sr.dot(("*B",), (3,), facts=sr.Facts().rank_at_least("B", 1)), Unknown)
+
+
+def test_the_products_whose_result_would_hold_two_runs() -> None:
+    two = [sr.dot(("*B", 3), ("*B", 3, 5)), sr.inner(("*B", 3), ("*C", 3)), sr.tensordot(("*B", 3), (3, "*C"), 1)]
+    for answer in two:
+        assert isinstance(answer, Unknown) and answer.likely is None and "a shape holds one at most" in answer.reason
+    # Their summed sizes are still checked.
+    assert sr.dot(("*B", 3), ("*B", 4, 5)).refusal.kind == "dot-core"  # type: ignore[union-attr]
+    doubt = sr.inner(("*B", "n"), ("*C", 3))
+    assert isinstance(doubt, Unknown) and [d.kind for d in doubt.doubts] == ["inner-core"]
+    # vecdot broadcasts the runs instead, as `broadcast` does.
+    assert shown(sr.vecdot(("*B", 3), ("*B", 3))) == "(*B,)"
+
+
 def test_reduce_over_axes_on_either_side_of_the_run() -> None:
     assert shown(sr.reduce(("*B", "n"), axis=-1)) == "(*B,)"
     assert isinstance(sr.reduce(("*B", "n"), axis=0), Unknown)
@@ -223,11 +288,7 @@ NOT_YET: list[tuple[str, Callable[[sr.Shape], Any]]] = [
     ("vstack", lambda s: sr.vstack([s, s])),
     ("dstack", lambda s: sr.dstack([s, s])),
     ("column_stack", lambda s: sr.column_stack([s, s])),
-    ("dot", lambda s: sr.dot(s, s)),
-    ("inner", lambda s: sr.inner(s, s)),
     ("outer", lambda s: sr.outer(s, s)),
-    ("tensordot", lambda s: sr.tensordot(s, s, 1)),
-    ("vecdot", lambda s: sr.vecdot(s, s)),
     ("like", lambda s: sr.like(s)),
     ("pad", lambda s: sr.pad(s, 1)),
     ("diff", lambda s: sr.diff(s)),
@@ -485,3 +546,68 @@ def test_concatenate(joining: tuple[list[tuple[str, ...]], int | None], long: di
     operands, axis = joining
     answer = sr.concatenate([seen_runs(s) for s in operands], axis)
     check_runs(answer, operands, lambda real: xp.concatenate([empty(s) for s in real], axis=axis), long)
+
+
+@st.composite
+def summed_operands(draw: st.DrawFn) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Two operands of a product, most with a run, whose last two sizes often hold one shared size."""
+    inner = draw(st.sampled_from(["m", "n", "2", "m+1"]))
+    size = st.sampled_from(["m", "n", "1", "2", "n+1"])
+
+    def operand() -> tuple[str, ...]:
+        body = [inner, *draw(st.lists(size, max_size=1))]
+        if draw(st.booleans()):
+            body.reverse()
+        kind = draw(st.sampled_from(["run", "run", "run", "sizes", "scalar"]))
+        if kind == "scalar":
+            return ()
+        if kind == "sizes":
+            return (*draw(st.lists(size, max_size=1)), *body)
+        run = f"*{draw(st.sampled_from(['B', 'B', 'C', 'H']))}"
+        return (*draw(st.lists(size, max_size=1)), run, *draw(st.lists(size, max_size=1)), *body)
+
+    return operand(), operand()
+
+
+product_pairs = st.one_of(summed_operands(), st.tuples(some_shapes(3), some_shapes(3))).filter(
+    lambda pair: _has_run(pair[0]) or _has_run(pair[1])
+)
+tensordot_axes = st.one_of(
+    integers(-1, 3),
+    st.tuples(st.lists(st.integers(-3, 3), max_size=2), st.lists(st.integers(-3, 3), max_size=2)),
+    st.tuples(st.integers(-3, 2), st.integers(-3, 2)),
+)
+
+
+@RUNS
+@given(product_pairs, length_three())
+def test_dot(pair: tuple[tuple[str, ...], tuple[str, ...]], long: dict[str, tuple[int, ...]]) -> None:
+    a, b = pair
+    answer = sr.dot(seen_runs(a), seen_runs(b))
+    check_runs(answer, [a, b], lambda real: xp.dot(empty(real[0]), empty(real[1])), long)
+
+
+@RUNS
+@given(product_pairs, length_three())
+def test_inner(pair: tuple[tuple[str, ...], tuple[str, ...]], long: dict[str, tuple[int, ...]]) -> None:
+    a, b = pair
+    answer = sr.inner(seen_runs(a), seen_runs(b))
+    check_runs(answer, [a, b], lambda real: xp.inner(empty(real[0]), empty(real[1])), long)
+
+
+@RUNS
+@given(product_pairs, integers(-3, 2), length_three())
+def test_vecdot(pair: tuple[tuple[str, ...], tuple[str, ...]], axis: int, long: dict[str, tuple[int, ...]]) -> None:
+    a, b = pair
+    answer = sr.vecdot(seen_runs(a), seen_runs(b), axis)
+    check_runs(answer, [a, b], lambda real: xp.vecdot(empty(real[0]), empty(real[1]), axis=axis), long)
+
+
+@RUNS
+@given(product_pairs, tensordot_axes, length_three())
+def test_tensordot(pair: tuple[tuple[str, ...], tuple[str, ...]], axes: Any, long: dict[str, tuple[int, ...]]) -> None:
+    a, b = pair
+    answer = sr.tensordot(seen_runs(a), seen_runs(b), axes)
+    if isinstance(answer, Unknown) and "depends on the NumPy version" in answer.reason:
+        return
+    check_runs(answer, [a, b], lambda real: xp.tensordot(empty(real[0]), empty(real[1]), axes), long)

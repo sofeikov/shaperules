@@ -2,6 +2,17 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- `dot`, `inner`, `vecdot` and `tensordot` take runs of axes, as `matmul` does ([#80](https://github.com/sofeikov/shaperules/issues/80)). Each is answered where the sizes it sums are settled: after the run, before it, or in an operand with none, so that they are the same at every length of the run. `dot(("*B", 3), (4, 5))` is a `dot-core` refusal, `dot(("*B", 3), (3, 5))` is `(*B, 5)`, `vecdot(("*B", 3), (3,))` is `(*B,)` and `tensordot(("*B", 3), (3, 4), 1)` is `(*B, 4)`. An axis summed that could fall in the run, or be out of range while it is short, gives `Unknown`, and so does a result of `dot`, `inner` or `tensordot` that would hold the runs of both operands, once their summed sizes fit; `vecdot` broadcasts runs as `broadcast` does. The rules follow every value of the library's `Products` record: under a library whose `dot` takes only vectors, an operand with a run has one axis for some lengths of it, so the answer is `Unknown` unless the sizes written make two; under one whose `vecdot` broadcasts first, the operands broadcast whole with their runs and the axis summed must be settled in the result. `tests/test_runs.py` holds the four rules to NumPy at every length of each run up to three, and `tests/test_library.py` checks them under each value of the record. The golden capture changes for the 396 calls of `dot`, `inner` and `vecdot` with a run, each of which answered "does not take a run of axes yet"; its calls of `tensordot` hold no run.
+- A `kth-out-of-bounds` refusal from `partition` and `argpartition` carries the axis and the kth ([#81](https://github.com/sofeikov/shaperules/issues/81)), for a client that words its own error. `axis` is the axis as written, or None for `axis=None`, as `axis-out-of-range` carries it, and `sizes` is the size of that axis, or of the flattened array, then the index of `kth` that is out of bounds, as written: `partition((5,), 7, 0).refusal` has `axis=0, sizes=(5, 7)`. The kth goes in `sizes` rather than a new field of `Refusal`, since it is the second of the two numbers that never fit, as `matmul-core` gives its two sizes; a new field would change the repr of every refusal. The likely reading of an `Unknown` and its cases carry the same. The golden capture changes for the 1,200 calls that hold such a refusal, in those two fields only.
+
+### Fixed
+
+- `tensordot` refuses a name summed against sizes that no value of it fits at once ([#79](https://github.com/sofeikov/shaperules/issues/79)). `tensordot((n, n), (2, 3), ((0, 1), (0, 1)))` answered `Unknown`, likely `Known(())`, although NumPy raises `ValueError` for every `n`: it is now refused as `tensordot-size`. The pairs summed are taken together: a name met by an integer takes that value in the other pairs, through other names too, and a pair that then never fits is refused, before any axis out of range after it, which NumPy never reaches. Where a size of 1 summed broadcasts, a pair is an equation only when neither size can be 1, so `(n, n)` against `(2, 3)` there is `Unknown` with the refusal as its likely reading, which sets a 1 aside, and refused given `n >= 2`. Two names summed together, which had no likely reading, get one when another pair fixes them: `tensordot((n, 3), (m, n), 2)` is likely `()`. The golden capture changes for 24 calls of `tensordot`: 12 refused, and 12 whose likely reading was None.
+
 ## 0.12.0 (2026-12-08)
 
 ### Added

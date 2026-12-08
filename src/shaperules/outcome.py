@@ -56,9 +56,13 @@ class Refusal:
             `"join-mismatch"` and `"stack-mismatch"` it is the axis where
             the sizes disagree: counted from the end (-1 is the last) for
             the two that broadcast, an index into the shapes for the two
-            joins. A caller that writes its own message reads it here.
+            joins. For `"kth-out-of-bounds"` it is the axis as written, or
+            None for `axis=None`. A caller that writes its own message
+            reads it here.
         sizes: The sizes that disagree, for a refusal about sizes that met
-            and never fit, else empty.
+            and never fit, else empty. For `"kth-out-of-bounds"` it is the
+            size of the axis, or of the flattened array, and then the index
+            of `kth` outside it, as written.
     """
 
     kind: str
