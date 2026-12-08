@@ -24,6 +24,7 @@ How each rule in the trial applies it:
 
 - **`broadcast`** aligns shapes at the last axis, so the sizes after each run, as far as the shortest of them reaches, are compared as any sizes are. If every shape that holds a run holds the same named run with as many sizes after it, the runs line up, and the sizes before them broadcast against each other. A shape without a run that is longer than those sizes reaches into the run. When the part that reaches in is all 1s, it stretches to the run if the run, with the sizes before it, is at least as long. That is a proof when the [rank facts](#facts-about-a-run) say so, and otherwise `Unknown` with that reading as `likely`. Anything else that meets a run, such as a size other than 1, a second run, or the same run at other axes, leaves the rank of the result unknown. The answer is `Unknown` with no likely reading, and its `Doubt` names the first axis, from the back, where a size of the run meets something.
 - **`matmul`** needs each operand's last two axes after its run. Then the operand is a stack of matrices for every length of the run. The leading axes go through the same broadcasting with runs.
+- **`dot`, `inner`, `vecdot` and `tensordot`** need each axis summed to be settled: in an operand with no run, or before or after the run. `dot` sums the last-but-one axis of `b`, which is settled only with two sizes after the run. An axis summed that could be out of range while the run is short gives `Unknown`, as does one in range at every length that falls in the run, though a pair after it that never fits is still refused. The result keeps the other axes of both operands for `dot`, `inner` and `tensordot`, so with a run in each it would hold two runs and is `Unknown`; `vecdot` broadcasts them with runs. Under a library whose `dot` takes only vectors, an operand with a run has one axis for some lengths of it, so that is `Unknown` unless the sizes written already make two. Under one whose `vecdot` broadcasts first, the operands broadcast whole with runs and the axis summed must be settled in the result.
 - **The reductions** take settled axes. `axis=None` reduces the run too and leaves no axes. With `keepdims=True` and `axis=None`, the run would become as many 1s as it has axes, which has no spelling, so the answer is `Unknown`.
 - **`index`** gives the items before `...` the sizes before the run, and the items after it the sizes after the run, counted from the back. An item that would take an axis of the run gives `Unknown`. So does an index array or a mask, whose broadcast with the other arrays could land among the run's axes.
 - **`swapaxes`, `moveaxis`, `expand_dims`** take settled axes, and put new or moved axes at settled places of the result: an axis of the result counted from the front must land before the run, and one counted from the back after it. `transpose` reorders the run itself, so it answers `Unknown` but still refuses fewer axes than the sizes written.
@@ -80,8 +81,8 @@ A `Known` or a `Refused` answer is held to the real NumPy call at every one of t
 
 These answer `Unknown` for a run, or raise for one, and follow later:
 
-- `reshape`, and `cumulative` with `axis=None`: need the product of a run (question 3).
-- `cumulative` along an axis, `dot`, `inner`, `outer`, `tensordot` and `vecdot`: no new design. Each is settled axes and the broadcasting already here.
+- `reshape`, `outer`, and `cumulative` with `axis=None`: need the product of a run (question 3).
+- `cumulative` along an axis: no new design. It is settled axes, as `dot`, `inner`, `tensordot` and `vecdot` now are.
 - `squeeze`, `broadcast_to`, `hstack`, `vstack`, `dstack`, `column_stack` and the functions of `shaperules.functions`. Most depend on the rank, as `np.atleast_2d` does, and want the cases of question 4.
 - Layouts: the strides of a run's axes would be a run of strides.
 - Index arrays and masks in a key with a run.
@@ -90,8 +91,8 @@ These answer `Unknown` for a run, or raise for one, and follow later:
 
 In order of what the clients need:
 
-1. The product of a run (question 3), for `reshape`, `ravel` and the reductions that need an element.
-2. The products other than `matmul`, `broadcast_to`, and `squeeze` with an axis.
+1. The product of a run (question 3), for `reshape`, `ravel`, `outer` and the reductions that need an element.
+2. `broadcast_to`, and `squeeze` with an axis.
 3. `einsum` with `...`, `numpy.linalg` and `numpy.fft`, written once, for any leading axes.
 4. Facts about the sizes in a run, and then splitting a run by cases (question 4).
 5. Layouts with a run.
