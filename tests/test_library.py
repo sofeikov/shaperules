@@ -427,6 +427,9 @@ def test_which_refusal_a_negative_step_meets_first() -> None:
         assert kind(index(("*B", 3), (IntArray((2,)), backward))) == "index-negative-step"
     assert kind(sr.index((2, 3), (..., ..., backward))) == "index-ellipsis"
     assert isinstance(sr.index(("*B", 3), (IntArray((2,)), backward)), sr.Unknown)
+    # A step that is a size: refused where it is provably negative, as `-k - 1` is, and not where it may be 0.
+    assert kind(indexed(step)(("n",), slice(None, None, sr.dims.neg(sr.dim("k + 1"))))) == "index-negative-step"
+    assert isinstance(indexed(step)(("n",), slice(None, None, sr.dim("-k"))), sr.Unknown)
 
 
 def test_an_integer_applied_first_is_still_checked() -> None:
@@ -795,6 +798,13 @@ def measured_products() -> Products:
     else:
         assert flattened == sr.Known((6, 3)) and sr.outer((), ()) == sr.Known((1, 1))
     assert sr.outer((3,), (2,)) == sr.Known((3, 2))
+    # With a run: more than one axis at every length of it is refused, one at some lengths is in doubt.
+    stretched = sr.outer(("*B", 3), (4,))
+    if outer_vectors:
+        assert kind(sr.outer(("*B", 2, 3), (4,))) == "outer-vectors"
+        assert isinstance(stretched, sr.Unknown) and stretched.likely is None
+    else:
+        assert isinstance(stretched, sr.Unknown) and stretched.likely == sr.Known((sr.ANY, 4))
 
     below = sr.tensordot((2, 3), (3, 4), -1)
     negative = isinstance(below, sr.Refused)

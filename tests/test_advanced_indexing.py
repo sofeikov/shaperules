@@ -4,13 +4,14 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 import shaperules as sr
 from shaperules import Known, Refused, Unknown
 
-from .oracle import assignments, at, call, concrete_shapes, empty, matches, refused_as, seen, shapes, xp
+from .oracle import assignments, at, call, concrete_shapes, empty, formulas, matches, refused_as, seen, shapes, xp
 from .test_shape_rules import RUNS, items
 
 # The number of elements every mask of a key selects, a name of its own.
@@ -156,3 +157,124 @@ def test_nonzero_flatnonzero_argwhere() -> None:
     assert len(np.nonzero(real)) == 2 and np.nonzero(real)[0].shape == (5,)
     assert np.argwhere(real).shape == (5, 2) and np.flatnonzero(real).shape == (5,)
     assert sr.argwhere(sr.Mask((2, 3), 5)) == Known((5, 2))
+
+
+# Doubts where a mask or index arrays meet sizes that may differ (issue #94).
+
+
+def test_a_mask_that_may_not_fit_names_its_axis() -> None:
+    n, k = sr.sym("n"), sr.sym("k")
+    mask = sr.Mask((k,))
+    answer = sr.index((n, 3), mask)
+    assert isinstance(answer, Unknown)
+    assert answer.likely == Known((mask.length, 3))
+    (doubt,) = answer.doubts
+    assert (doubt.kind, doubt.axis, doubt.sizes, doubt.likely) == ("index-mask-shape", 0, (k, n), Known(n))
+    assert answer.partial == (mask.length, 3)
+    # An integer among the sizes is the likely size, as `meet` gives it.
+    (doubt,) = sr.index((n,), [True, False]).doubts  # type: ignore[union-attr]
+    assert doubt.likely == Known(2)
+    facts = sr.Facts().at_least("k", 1)
+    answer = sr.index((n, 3), mask, facts=facts)
+    assert isinstance(answer, Unknown) and answer.likely == Known((mask.length, 3)) and len(answer.doubts) == 1
+
+
+def test_index_arrays_that_may_not_broadcast_name_their_axes() -> None:
+    n, m, k, p = (sr.sym(x) for x in "nmkp")
+    answer = sr.index((n, m), (sr.IntArray((k,)), sr.IntArray((p,))))
+    assert isinstance(answer, Unknown)
+    assert answer.likely == Known((k,))
+    (doubt,) = answer.doubts
+    assert (doubt.kind, doubt.axis, doubt.sizes, doubt.likely) == ("index-broadcast", -1, (k, p), Known(k))
+    answer = sr.index((4, 5), (sr.IntArray((2, k)), sr.IntArray((p, 3))))
+    assert isinstance(answer, Unknown)
+    assert [(d.axis, d.sizes, d.likely) for d in answer.doubts] == [(-2, (2, p), Known(2)), (-1, (k, 3), Known(3))]
+    assert answer.likely == Known((2, 3))
+    assert answer.partial == answer.doubts
+    # Sizes never equal fit only where one is 1: the likely reading is the refusal.
+    answer = sr.index((n, m), (sr.IntArray((n,)), sr.IntArray((sr.dim("n + 1"),))))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused)
+    assert answer.doubts[0].kind == "index-broadcast"
+
+
+# Runs of axes beside index arrays and masks (issue #92).
+
+
+def test_index_arrays_beside_a_run() -> None:
+    run, k, n = sr.Run("B"), sr.sym("k"), sr.sym("n")
+    assert sr.index((7, run), (sr.IntArray((k,)),)) == Known((k, run))
+    answer = sr.index((run, n, n), (..., sr.IntArray((3,)), sr.IntArray((3,))))
+    assert isinstance(answer, Unknown) and answer.likely == Known((run, 3))
+    assert answer.reason == sr.index((n, n), (sr.IntArray((3,)), sr.IntArray((3,)))).reason.replace(  # type: ignore[union-attr]
+        "axis 0", "axis -2"
+    ).replace("axis 1", "axis -1")
+    assert sr.index((run, 5, 5), (..., sr.IntArray((3,)), [0, 1, 2])) == Known((run, 3))
+    # Separated by `...`, the arrays' result goes in front.
+    assert sr.index((4, run, 5), (sr.IntArray((3,)), ..., sr.IntArray((3,)))) == Known((3, run))
+    assert sr.index((4, run, 5), (sr.Mask((4,), 2), ..., 0)) == Known((2, run))
+    refusal = sr.index((run, 2), (..., sr.Mask((3,))))
+    assert isinstance(refusal, Refused) and refusal.refusal.axis == -1
+    # An array that takes an axis of the run depends on its length.
+    assert isinstance(sr.index((run, 5), (sr.IntArray((3,)), 0)), Unknown)
+    assert isinstance(sr.index((run,), sr.IntArray((3,))), Unknown)
+    assert sr.index((run,), True) == Known((1, run))
+
+
+# Slice bounds that are sizes (issue #93).
+
+
+def test_a_slice_bound_that_is_a_size() -> None:
+    n, k = sr.sym("n"), sr.sym("k")
+    answer = sr.index((n,), slice(None, k))
+    assert isinstance(answer, Unknown) and answer.likely == Known((k,))
+    assert answer.cases is not None and [str(c.when) for c in answer.cases.expanded()] == ["k <= n", "k >= n+1"]
+    facts = sr.Facts().at_most("k", "n")
+    assert sr.index((n,), slice(None, k), facts=facts) == Known((k,))
+    assert sr.index((n,), slice(None, sr.dim("n + 1"))) == Known((n,))
+    assert sr.index((n,), slice(sr.dim("n + 2"), None)) == Known((0,))
+    assert sr.slice_length(n, slice(None, sr.dim("n - 1"))).likely == Known(sr.dim("n - 1"))  # type: ignore[union-attr]
+    assert sr.slice_length(n, slice(None, sr.dims.neg(k))).likely == Known(sr.dim("n - k"))  # type: ignore[union-attr]
+    assert sr.slice_length(n, slice(None, None, k)).likely == Known(sr.ANY)  # type: ignore[union-attr]
+    assert sr.slice_length(10, slice(None, k)).likely == Known(k)  # type: ignore[union-attr]
+    for bad in ("k", 1.0):
+        with pytest.raises(TypeError):
+            sr.index((n,), slice(None, bad))
+
+
+def _bound_value(bound: Any, sizes: dict[str, int]) -> Any:
+    if bound is None or isinstance(bound, int):
+        return bound
+    return int(sr.forms.evaluate(bound, sizes))
+
+
+sized_bounds = st.one_of(
+    st.none(),
+    st.integers(-4, 4),
+    formulas(hidden=()).map(sr.dim),
+    formulas(hidden=()).map(lambda f: sr.dims.neg(sr.dim(f))),
+)
+
+
+@RUNS
+@given(
+    shapes(max_rank=2),
+    st.lists(st.tuples(sized_bounds, sized_bounds, st.sampled_from([None, 1, 2, 3, -1, -2])), min_size=1, max_size=2),
+)
+def test_slices_by_sizes(shape: tuple[str, ...], spec: list[tuple[Any, Any, Any]]) -> None:
+    key = tuple(slice(*parts) for parts in spec)
+    answer = sr.index(seen(shape), key)
+    cases = answer.cases if isinstance(answer, Unknown) else None
+    names = [tuple(sr.dims.names(b)) for parts in spec for b in parts[:2] if b is not None and not isinstance(b, int)]
+    for sizes in assignments(shape, *names):
+        real_shape = at(shape, sizes)
+        if real_shape is None:
+            continue
+        real_key = tuple(slice(*(_bound_value(b, sizes) for b in parts)) for parts in spec)
+        real = call(lambda real_shape=real_shape, real_key=real_key: xp.index(empty(real_shape), real_key))  # type: ignore[misc]
+        where = f"at {sizes}, shape {real_shape}, key {real_key}: numpy gave {real!r}, rule said {answer}"
+        claimed = cases.at(sizes) if cases is not None else answer
+        if isinstance(claimed, Known):
+            assert not isinstance(real, BaseException), where
+            assert matches(claimed.value, sizes, real), where
+        elif isinstance(claimed, Refused):
+            assert refused_as(real, claimed.refusal.raises), where

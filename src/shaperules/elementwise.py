@@ -10,6 +10,7 @@ from . import _fast
 from ._assemble import assemble, check_only, meet, stretch, stretch_split
 from ._cases import Later, with_cases
 from ._context import LIBRARY
+from ._runs import min_rank
 from .dims import (
     Dim,
     DimLike,
@@ -25,7 +26,6 @@ from .dims import (
     fmt,
     fmt_shape,
     rank_low,
-    ranked,
     run_at,
     same_run,
     unequal,
@@ -157,6 +157,14 @@ def broadcast_to(
     axis, each of its sizes must equal the target's or be 1, and it may not
     have more axes than the target.
 
+    The shape and the target may hold a run of axes. The sizes after a run
+    are counted from the back, so they meet as they do without one: a size
+    that never stretches there is refused at every length of the run. A
+    size of the array that meets the target's run fits only when it is 1;
+    the array's run fits the target when the target holds the same run with
+    as many axes after it. Elsewhere the answer is `Unknown`, most likely
+    the target.
+
     Args:
         shape: The shape of the array.
         target: The shape asked for. An integer is a shape of one axis.
@@ -165,7 +173,9 @@ def broadcast_to(
     Returns:
         The target shape. NumPy raises `ValueError` where this answers
         `Refused`: a size that never fits, too many axes, or a negative
-        size in the target.
+        size in the target. An `Unknown` for sizes that may not fit has a
+        `Doubt` of kind `broadcast-to` for each axis in doubt, with the
+        array's size and the target's.
 
     Example:
         >>> from shaperules import broadcast_to, fmt_shape
@@ -173,33 +183,124 @@ def broadcast_to(
         '(m, n)'
         >>> broadcast_to((2, 3), (3,)).refusal.kind
         'broadcast-to-rank'
+        >>> fmt_shape(broadcast_to((3,), ("*B", 3)).value)
+        '(*B, 3)'
     """
-    source = ranked(shape)
+    source = as_shape(shape)
     wanted = (target,) if isinstance(target, int) else target
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
         return refused("broadcast-to-negative", f"broadcast_to: the target {tuple(wanted)} has a negative size")
-    goal = ranked(wanted)
-    if len(source) > len(goal):
+    goal = as_shape(wanted)
+    at, goal_at = run_at(source), run_at(goal)
+    if (goal_at is None and min_rank(source) > len(goal)) or (_one_run(source, goal) and len(source) > len(goal)):
         return refused(
             "broadcast-to-rank",
             f"broadcast_to: {fmt_shape(source)} has more axes than the target {fmt_shape(goal)}",
         )
-    parts: list[Dim | Outcome[Dim]] = list(goal[: len(goal) - len(source)])
-    for axis, (have, want) in enumerate(zip(source, goal[len(goal) - len(source):], strict=True)):
-        where = axis - len(source)
-        if equal(have, want) or (isinstance(have, int) and have == 1):
-            parts.append(want)
-            continue
-        refusal = Refusal(
-            "broadcast-to",
-            f"broadcast_to: {fmt_shape(source)} does not stretch to {fmt_shape(goal)} at axis {where}",
-            axis=where,
-            sizes=(have, want),
+    tail = source if at is None else source[at + 1:]
+    goal_tail = goal if goal_at is None else goal[goal_at + 1:]
+    shared = min(len(tail), len(goal_tail))
+    back: list[Dim | Outcome[Dim]] = []
+    for p in range(shared, 0, -1):
+        part = _stretch_to(_size(tail[-p]), _size(goal_tail[-p]), source, goal, -p)
+        if isinstance(part, Refused):
+            return part
+        back.append(part)
+    if at is None and goal_at is None:
+        return assemble([*goal[: len(goal) - shared], *back])
+    return _broadcast_to_runs(source, goal, back)
+
+
+def _stretch_to(have: Dim, want: Dim, source: Shape, goal: Shape, where: int | None) -> Dim | Outcome[Dim]:
+    """One size of `broadcast_to`'s array against the target's.
+
+    `where` is the axis counted from the back, or None for a size before a
+    run, whose axis from the back depends on the run's length.
+    """
+    if equal(have, want) or (isinstance(have, int) and have == 1):
+        return want
+    place = f"at axis {where}" if where is not None else "before the run"
+    refusal = Refusal(
+        "broadcast-to",
+        f"broadcast_to: {fmt_shape(source)} does not stretch to {fmt_shape(goal)} {place}",
+        axis=where,
+        sizes=(have, want),
+    )
+    if unequal(have, want) and not can_be(have, 1):
+        return Refused(refusal)
+    reason = f"size {fmt(have)} {place} must be {fmt(want)} or 1"
+    # Sizes never equal fit only where the array's is 1: as for `broadcast`, the likely reading is the refusal.
+    likely: Known[Dim] | Refused = Refused(refusal) if unequal(have, want) else Known(want)
+    doubt = Doubt("broadcast-to", (have, want), where, likely)
+    return Unknown(reason, likely, (doubt,), (doubt,))
+
+
+def _one_run(source: Shape, goal: Shape) -> bool:
+    """Whether the array and the target each hold a run, and it is one run."""
+    at, goal_at = run_at(source), run_at(goal)
+    if at is None or goal_at is None:
+        return False
+    return same_run(cast(Run, source[at]), cast(Run, goal[goal_at]))
+
+
+def _broadcast_to_runs(source: Shape, goal: Shape, back: list[Dim | Outcome[Dim]]) -> Outcome[Shape]:
+    """`broadcast_to` where the array or the target holds a run, once the sizes after the runs fit or may.
+
+    Args:
+        source: The array's shape.
+        goal: The target.
+        back: The answer at each axis after the runs that both have,
+            counted from the back.
+    """
+    at, goal_at = run_at(source), run_at(goal)
+    shared = len(back)
+    likely = Known(goal)
+    doubts = [d for part in back if isinstance(part, Unknown) for d in part.doubts]
+    if at is None:
+        # The array's sizes before the target's sizes after its run meet the
+        # run, or the sizes before it: only a 1 fits them all.
+        run = cast(Run, goal[cast(int, goal_at)])
+        reaching = cast(Sizes, source[: len(source) - shared])
+        found = [
+            Doubt("broadcast-to", (have, run), i - len(source))
+            for i, have in enumerate(reaching)
+            if not (isinstance(have, int) and have == 1)
+        ]
+        if found:
+            listing = ", ".join(f"{fmt(d.sizes[0])} at axis {d.axis}" for d in found)
+            return Unknown(
+                f"broadcast_to: {listing} of {fmt_shape(source)} must be 1, or equal the sizes of the target that "
+                f"meet it in or before its run {fmt(run)}",
+                likely,
+                (*doubts, *found),
+            )
+        parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*goal[: len(goal) - shared], *back]
+        if len(source) > len(goal) - 1 + rank_low(run):
+            parts.append(Unknown(
+                f"broadcast_to: {fmt_shape(source)} has more axes than the target {fmt_shape(goal)} unless the run "
+                f"{fmt(run)} has at least {len(source) - len(goal) + 1} of them",
+                Known(()),
+            ))
+        return assemble(parts)
+    run = cast(Run, source[at])
+    tail = source[at + 1:]
+    if not _one_run(source, goal) or len(tail) != shared or len(goal) - cast(int, goal_at) - 1 != shared:
+        return Unknown(
+            f"broadcast_to: which sizes of the target {fmt_shape(goal)} the run {fmt(run)} of {fmt_shape(source)} "
+            "must stretch to depends on the lengths of the runs",
+            likely,
+            tuple(doubts),
         )
-        if unequal(have, want) and not can_be(have, 1):
-            return Refused(refusal)
-        parts.append(Unknown(f"size {fmt(have)} at axis {where} must be {fmt(want)} or 1", Known(want)))
-    return assemble(parts)
+    # One run, with as many axes after it in each: the sizes before it meet
+    # those of the target, counted back from the run.
+    head, goal_head = cast(Sizes, source[:at]), cast(Sizes, goal[: cast(int, goal_at)])
+    front: list[Dim | Outcome[Dim]] = list(goal_head[: len(goal_head) - len(head)])
+    for q in range(len(head), 0, -1):
+        part = _stretch_to(head[-q], goal_head[-q], source, goal, None)
+        if isinstance(part, Refused):
+            return part
+        front.append(part)
+    return assemble([*front, run, *back])
 
 
 @uses_facts

@@ -11,6 +11,7 @@ from ._libraries.records import RepeatedAxisOrder
 from ._runs import in_run, min_rank, settle
 from .axes import _index, _is_one_axis, _reduce, normalize_axis
 from .dims import (
+    ANY,
     Dim,
     Run,
     Shape,
@@ -21,7 +22,6 @@ from .dims import (
     equal,
     fmt_shape,
     prod,
-    ranked,
     run_at,
     substitute,
     unequal,
@@ -144,6 +144,11 @@ def outer(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
     Each operand is flattened first, so the result has two axes: the
     number of elements of `a`, then that of `b`. NumPy never refuses it.
 
+    An operand with a run of axes has as many elements as the product of
+    the run's sizes and its other sizes, which is no size that can be
+    written: the answer is `Unknown`, most likely of two axes with `ANY`
+    for that operand's, unless one of its other sizes is 0.
+
     Args:
         a: The shape of the first operand.
         b: The shape of the second.
@@ -157,11 +162,37 @@ def outer(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
         >>> from shaperules import fmt_shape, outer
         >>> fmt_shape(outer((2, "n"), ()).value)
         '(2*n, 1)'
+        >>> fmt_shape(outer(("*B", 3), (4,)).likely.value)
+        '(?, 4)'
     """
-    left, right = ranked(a), ranked(b)
-    if (len(left) != 1 or len(right) != 1) and LIBRARY.get().products.outer_vectors_only:
-        return _not_vectors("outer", left, right)
-    return Known((prod(left), prod(right)))
+    left, right = as_shape(a), as_shape(b)
+    if LIBRARY.get().products.outer_vectors_only:
+        vectors = _vectors(left, right)
+        if vectors is None:
+            return Unknown(
+                f"outer: takes operands of one axis each, and {fmt_shape(left)} and {fmt_shape(right)} have one "
+                "only for some lengths of their runs"
+            )
+        if not vectors:
+            return _not_vectors("outer", left, right)
+    counts = [_elements(left), _elements(right)]
+    if counts[0] is not None and counts[1] is not None:
+        return Known((counts[0], counts[1]))
+    held = " and ".join(fmt_shape(s) for s, count in zip((left, right), counts, strict=True) if count is None)
+    return Unknown(
+        f"outer: the number of elements of {held} is a product over the sizes of a run, which is not "
+        "written as a size",
+        Known(tuple(ANY if count is None else count for count in counts)),
+    )
+
+
+def _elements(shape: Shape) -> Dim | None:
+    """The number of elements of a shape: None when it holds a run and no size of it is 0."""
+    sizes = [d for d in shape if not isinstance(d, Run)]
+    count = prod(sizes)
+    if len(sizes) == len(shape) or (isinstance(count, int) and count == 0):
+        return count
+    return None
 
 
 @uses_facts

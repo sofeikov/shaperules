@@ -145,7 +145,7 @@ A `Doubt` has the kind of the refusal it would be if the sizes turned out not to
 
 ```
 
-`broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `concatenate` and `stack` give doubts. An `Unknown` of another sort, such as a size that may be 0, has none, and its `partial` is `None`. The doubts are not in the repr of an `Unknown`, which shows the reason and the likely reading.
+`broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `broadcast_to`, `concatenate`, `stack` and `index`, for its masks and index arrays, give doubts. An `Unknown` of another sort, such as a size that may be 0, has none, and its `partial` is `None`. The doubts are not in the repr of an `Unknown`, which shows the reason and the likely reading.
 
 ### The cases
 

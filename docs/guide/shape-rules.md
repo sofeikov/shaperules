@@ -208,6 +208,14 @@ True
 
 ```
 
+An operand with a run of axes has a number of elements that is a product over the run's sizes, which is no size shaperules writes. The answer is then `Unknown`, most likely two axes with `ANY` for that operand's:
+
+```python
+>>> text(sr.outer(("*B", 3), (4,)).likely)
+'(?, 4)'
+
+```
+
 ### tensordot
 
 [`tensordot(a, b, axes)`][shaperules.products.tensordot] sums over pairs of axes. `axes` is a count `n`, for the last `n` axes of `a` and the first `n` of `b`, or a pair of lists of axes. The result has the other axes of `a`, then those of `b`:
@@ -665,10 +673,16 @@ The stacks give each array enough axes and then concatenate it. `vstack` makes `
 '(m, n)'
 >>> sr.broadcast_to((3,), (1,)).refusal.kind
 'broadcast-to'
->>> sr.broadcast_to(("n",), ("m",)).reason
+>>> answer = sr.broadcast_to(("n",), ("m",))
+>>> answer.reason
 'size n at axis -1 must be m or 1'
+>>> doubt = answer.doubts[0]
+>>> doubt.kind, doubt.axis, [sr.fmt(size) for size in doubt.sizes]
+('broadcast-to', -1, ['n', 'm'])
 
 ```
+
+As `broadcast` does, an `Unknown` names each axis in doubt with a `Doubt` of the array's size and the target's, and gives the result with a `Doubt` at that axis in `partial`. Its likely reading is the target, or the refusal where the two sizes are never equal, so that the array's size fits only as a 1.
 
 ### where and clip
 
@@ -881,6 +895,22 @@ The values of an `IntArray` are taken to be valid positions, so an array of posi
 
 A mask axis of size 0 matches an axis of any size, as it does in NumPy.
 
+Where a mask meets an axis of another name, or index arrays meet sizes that may not broadcast, each place is a `Doubt`, as in `broadcast`: a mask's doubt is `index-mask-shape` with the mask's size and the axis's, and the arrays' is `index-broadcast`, at the axis of their broadcast shape counted from the back. The likely reading is the one where every pair of sizes is equal, so the mask fits and the arrays broadcast:
+
+```python
+>>> answer = sr.index(("n", 3), sr.Mask(("k",), "j"))
+>>> text(answer.likely)
+'(j, 3)'
+>>> [(d.kind, d.axis, [sr.fmt(s) for s in d.sizes]) for d in answer.doubts]
+[('index-mask-shape', 0, ['k', 'n'])]
+>>> answer = sr.index(("n", "m"), (sr.IntArray(("k",)), sr.IntArray(("p",))))
+>>> text(answer.likely)
+'(k,)'
+>>> [(d.kind, d.axis, [sr.fmt(s) for s in d.sizes]) for d in answer.doubts]
+[('index-broadcast', -1, ['k', 'p'])]
+
+```
+
 A key that holds a string, a float, or a NumPy array raises `TypeError`: an array is written `IntArray(shape)` or `Mask(shape)`.
 
 ### nonzero, flatnonzero, argwhere
@@ -934,6 +964,24 @@ Unknown(reason='the slice selects 3 elements only when the axis, of size n, is l
 ```
 
 A slice with a negative step and a bound has no formula for a symbolic size. Its likely reading is `ANY`.
+
+A bound may be a size too, as `a[:k]` with `k` of size `K`, or `a[:n - 1]`. Python clamps it to the axis as it clamps an integer, so `a[:k]` selects `k` elements where `k <= n` and `n` beyond, and the cases say so. A formula that may be negative, as `n - 1` at `n = 0`, counts from the end there, and its likely reading takes the sign it has where no name is 0:
+
+```python
+>>> k = sr.dim("k")
+>>> answer = sr.slice_length(n, slice(None, k))
+>>> sr.fmt(answer.likely.value)
+'k'
+>>> for case in sr.index((n,), slice(None, k)).cases.expanded():
+...     print(case.when, "->", sr.fmt_shape(case.then.value))
+k <= n -> (k,)
+k >= n+1 -> (n,)
+>>> sr.slice_length(n, slice(None, sr.dim("n + 1")))
+Known(value=PolyForm(terms=((('n',), 1),)))
+
+```
+
+A step that is a size has no formula, since `ceil(n / k)` is not one, and its likely reading is `ANY`.
 
 ## Axis helpers
 
