@@ -52,15 +52,17 @@ jobs:
 
   libraries:
     # NumPy beside torch, JAX in both modes and array-api-strict, call by
-    # call: tools/compare_libraries.py measures again on the versions in
-    # tools/libraries-pinned.txt and must match tools/comparison.json
-    # exactly, and tools/generate_tables.py asks torch and JAX again for
-    # their element types and must match src/shaperules/_libraries/*_types.py.
-    # Those versions are outside pyproject.toml and uv.lock, and torch comes
-    # from its CPU index. The job measures on pull requests that touch
-    # tools/, tests/oracle.py, the generated types or this file, and on
-    # main; on other pull requests it passes without measuring. The latest versions
-    # and the swapped property tests run weekly, in libraries-weekly.yml.
+    # call, in two jobs that run side by side, each on the versions in
+    # tools/libraries-pinned.txt: this one measures again with
+    # tools/compare_libraries.py and must match tools/comparison.json
+    # exactly, and library-types asks torch and JAX again for their element
+    # types with tools/generate_tables.py and must match
+    # src/shaperules/_libraries/*_types.py. Those versions are outside
+    # pyproject.toml and uv.lock, and torch comes from its CPU index. Each
+    # job checks on pull requests that touch tools/, tests/oracle.py, the
+    # generated types or this file, and on main; on other pull requests it
+    # passes without checking. The latest versions and the swapped property
+    # tests run weekly, in libraries-weekly.yml.
     name: libraries (pinned)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -92,6 +94,36 @@ jobs:
         env:
           JAX_PLATFORMS: cpu
         run: /tmp/libraries/bin/python tools/compare_libraries.py --check
+
+  library-types:
+    # torch and JAX in both modes asked again for their element types on the
+    # pinned versions, beside the libraries job; see its comment.
+    name: libraries (element types)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Does this change touch the comparison?
+        id: touched
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "measure=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+              | grep -qE '^(tools/|tests/oracle\.py$|src/shaperules/_libraries/[a-z0-9]+_types\.py$|\.github/workflows/ci\.yml$)'; then
+            echo "measure=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "measure=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: astral-sh/setup-uv@v5
+        if: steps.touched.outputs.measure == 'true'
+      - name: Install the pinned libraries beside this checkout
+        if: steps.touched.outputs.measure == 'true'
+        run: |
+          uv venv --python 3.12 /tmp/libraries
+          uv pip install --python /tmp/libraries/bin/python --torch-backend cpu -r tools/libraries-pinned.txt
+          uv pip install --python /tmp/libraries/bin/python -e .
       - name: Ask torch and JAX again for their element types
         if: steps.touched.outputs.measure == 'true'
         env:
