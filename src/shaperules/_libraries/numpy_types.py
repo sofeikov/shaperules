@@ -6,9 +6,10 @@ A type is written by its code in `codes.CODES`. `PROMOTION` and `CAN_CAST`
 hold a cell for each pair of `NAMES`, the first varying slowest; a
 character of `codes.ERRORS` is a promotion the library raises for.
 
-Checked against 2.5.5 before it was written: the kind-ordered fold of
-`PROMOTION` equals the library's own on each of 16,369 sets of two or
-more types, and with Python numbers on 1,080 mixes.
+Checked against 2.5.5 before it was written: the kind-ordered fold of `PROMOTION`
+equals the library's own on each of 16,369 sets of two or more types
+whose every pair it promotes,
+and with Python numbers on 1,080 mixes.
 """
 from __future__ import annotations
 

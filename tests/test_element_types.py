@@ -90,7 +90,7 @@ def test_the_kind_ordered_fold_is_numpys_on_every_set() -> None:
     generator = load_generator()
     library = generator.load_libraries().numpy()
     proofs = generator.prove(library, generator.type_tables(library), kind_ordered=True)
-    assert proofs == {"sets": 2**14 - 14 - 1, "weak": 1080}
+    assert proofs == {"sets": 2**14 - 14 - 1, "refused": 0, "folded": 0, "weak": 1080}
 
 
 def test_numpys_record_reads_the_shipped_tables() -> None:

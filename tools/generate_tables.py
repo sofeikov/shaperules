@@ -458,27 +458,80 @@ def _agrees(expected: str, got: str | None) -> bool:
     return got is None and expected in codes.REFUSALS
 
 
+def cliques(names: tuple[str, ...], dtypes: Dtypes) -> list[tuple[str, ...]]:
+    """Every set of two or more of the types, in the registry's order, each pair of which the library promotes."""
+    out: list[tuple[str, ...]] = []
+
+    def extend(chosen: tuple[str, ...], start: int) -> None:
+        for i in range(start, len(names)):
+            name = names[i]
+            if all(dtypes.promote(other, name) and dtypes.promote(name, other) for other in chosen):
+                grown = (*chosen, name)
+                if len(grown) >= 2:
+                    out.append(grown)
+                extend(grown, i + 1)
+
+    extend((), 0)
+    return out
+
+
+REFUSED_ASKED = 6
+"""The largest set with a pair the library refuses that the library is always asked about.
+
+Past it, the library is asked where the fold gives a type; where the fold
+refuses, it is not, since a library raises slowly: torch takes 10 minutes
+for the 4 million sets of its 21 types, which agree.
+"""
+
+
 def prove(library: Any, types: dict[str, Any], kind_ordered: bool) -> dict[str, int]:
     """Check the package's promotion of several operands against the library's own, and count the cases.
 
-    `sets`: every set of two or more of the types, in the registry's order,
-    and for a library that folds in the order given, reversed too. `weak`:
-    each type, and each pair, beside one or two Python numbers, and two
-    Python numbers alone; a library with no call that promotes them
-    together is not asked. Raises `AssertionError` with the first
-    counterexamples.
+    A set is in the registry's order and, for a library that folds in the
+    order given, reversed too. The library's answer must be the fold's on
+    `sets`, every set of two or more types each pair of which the library
+    promotes, and on `refused`, every set with a pair it refuses of up to
+    `REFUSED_ASKED` types, or larger where the fold gives a type: torch
+    folds `bfloat16`, `uint32`, `int16`, `int8` and `bool` to `bfloat16`
+    in that order, though it refuses `uint32` with `int16`. `folded`
+    counts the larger sets with such a pair that the fold refuses, which
+    the library is not asked. `weak`: each type, and
+    each pair, beside one or two Python numbers, and two Python numbers
+    alone; a library with no call that promotes them together is not
+    asked. Raises `AssertionError` with the first counterexamples.
     """
     dtypes = namespace(types, kind_ordered)
     names = types["names"]
     wrong: list[str] = []
-    sets = 0
     orders = (False,) if kind_ordered else (False, True)
+
+    def asked(chosen: tuple[str, ...]) -> None:
+        for backwards in orders:
+            listed = chosen[::-1] if backwards else chosen
+            expected = ask(library.result_type, *listed)
+            if not _agrees(expected, dtypes.promote_all(listed)) and len(wrong) < 10:
+                wrong.append(f"{listed}: the library gives {expected!r}")
+
+    promoted = cliques(names, dtypes)
+    for chosen in promoted:
+        asked(chosen)
+    whole = set(promoted)
+    refused = folded = 0
     for size in range(2, len(names) + 1):
         for chosen in itertools.combinations(names, size):
+            if chosen in whole:
+                continue
+            if size <= REFUSED_ASKED:
+                asked(chosen)
+                refused += len(orders)
+                continue
             for backwards in orders:
                 listed = chosen[::-1] if backwards else chosen
+                if dtypes.fold(list(listed)) is None:
+                    folded += 1
+                    continue
                 expected = ask(library.result_type, *listed)
-                sets += 1
+                refused += 1
                 if not _agrees(expected, dtypes.promote_all(listed)) and len(wrong) < 10:
                     wrong.append(f"{listed}: the library gives {expected!r}")
     weak = 0
@@ -500,7 +553,7 @@ def prove(library: Any, types: dict[str, Any], kind_ordered: bool) -> dict[str, 
         if not _agrees(expected, combined(dtypes, strong, scalars)) and len(wrong) < 10:
             wrong.append(f"{strong} with {scalars}: the library gives {expected!r}")
     assert not wrong, f"{library.name}: the promotion of several differs from the library's\n" + "\n".join(wrong)
-    return {"sets": sets, "weak": weak}
+    return {"sets": len(promoted) * len(orders), "refused": refused, "folded": folded, "weak": weak}
 
 
 def combined(dtypes: Dtypes, strong: tuple[str, ...], scalars: tuple[object, ...]) -> str | None:
@@ -553,9 +606,7 @@ def render_types(name: str, library: Any) -> str:
         "hold a cell for each pair of `NAMES`, the first varying slowest; a",
         "character of `codes.ERRORS` is a promotion the library raises for.",
         "",
-        f"Checked against {library.version} before it was written: {fold} of",
-        f"`PROMOTION` equals the library's own on each of {proofs['sets']:,} sets of two or",
-        f"more types, and with Python numbers on {proofs['weak']:,} mixes.",
+        *_proven(library.version, fold, proofs),
         '"""',
         "from __future__ import annotations",
         "",
@@ -610,6 +661,27 @@ def render_types(name: str, library: Any) -> str:
         width = count + len(WEAK)
         lines += _render_ufunc_tables(unary, binary, reductions, methods, products, width)
     return "\n".join(lines)
+
+
+def _proven(version: str, fold: str, proofs: dict[str, int]) -> list[str]:
+    """The lines of a generated module's docstring that say what was checked."""
+    lines = [
+        f"Checked against {version} before it was written: {fold} of `PROMOTION`",
+        f"equals the library's own on each of {proofs['sets']:,} sets of two or more types",
+        "whose every pair it promotes,",
+    ]
+    if proofs["refused"]:
+        lines += [
+            f"on each of {proofs['refused']:,} sets with a pair it refuses (all of up to",
+            f"{REFUSED_ASKED} types, and the larger ones the fold gives a type for),",
+        ]
+    lines.append(f"and with Python numbers on {proofs['weak']:,} mixes.")
+    if proofs["folded"]:
+        lines += [
+            f"The fold refuses the other {proofs['folded']:,} larger sets with a pair it",
+            "refuses, which the library was not asked.",
+        ]
+    return lines
 
 
 def _render_ufunc_tables(
