@@ -147,7 +147,7 @@ TORCH = MappingProxyType({
     ("where", "broadcast"): "RuntimeError",
 })
 
-# JAX, 64-bit, version 0.12.1: 151 (rule, kind) pairs.
+# JAX, 64-bit, version 0.12.1: 152 (rule, kind) pairs.
 JAX64 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -293,6 +293,7 @@ JAX64 = MappingProxyType({
     ("transpose", "transpose-count"): "Exception",
     ("ufunc_dtype", "no-loop"): "as measured",
     ("ufunc_dtypes", "no-loop"): "as measured",
+    ("ufunc_method_dtype", "no-loop"): "as measured",
     ("vecdot", "vecdot-batch"): "ValueError",
     ("vecdot", "vecdot-core"): "ValueError",
     ("vecdot", "vecdot-scalar"): "IndexError",
@@ -302,7 +303,7 @@ JAX64 = MappingProxyType({
     ("where", "broadcast"): "ValueError",
 })
 
-# JAX, 32-bit, version 0.12.1: 151 (rule, kind) pairs.
+# JAX, 32-bit, version 0.12.1: 152 (rule, kind) pairs.
 JAX32 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -448,6 +449,7 @@ JAX32 = MappingProxyType({
     ("transpose", "transpose-count"): "Exception",
     ("ufunc_dtype", "no-loop"): "as measured",
     ("ufunc_dtypes", "no-loop"): "as measured",
+    ("ufunc_method_dtype", "no-loop"): "as measured",
     ("vecdot", "vecdot-batch"): "ValueError",
     ("vecdot", "vecdot-core"): "ValueError",
     ("vecdot", "vecdot-scalar"): "IndexError",

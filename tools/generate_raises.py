@@ -23,7 +23,7 @@ library's tables in `src/shaperules/_libraries/<library>_types.py`. A
 promotion the library refuses (`result_type`, kind `no-promotion`) is
 named by the narrowest class its refused cells derive from. A table rule's
 refusal (`ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`,
-kind `no-loop`) is named `AS_MEASURED`: the rule reads the class from the
+`ufunc_method_dtype`, kind `no-loop`) is named `AS_MEASURED`: the rule reads the class from the
 cell itself, since the classes differ from one cell to the next.
 
 Run it with `uv run python tools/generate_raises.py`, after
@@ -82,6 +82,7 @@ TABLE_RULES: dict[str, tuple[str, ...]] = {
     "ufunc_dtypes": ("unary", "binary"),
     "reduce_dtype": ("reductions",),
     "product_dtype": ("products",),
+    "ufunc_method_dtype": ("methods",),
 }
 # The class each error character of a cell names (`codes.ERRORS`); any other class is `Exception`.
 CLASS_OF = {code: name for name, code in codes.ERRORS.items()} | {codes.OTHER_ERROR: "Exception"}

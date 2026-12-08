@@ -30,7 +30,8 @@ Run it where torch and JAX are installed, as `docs/contributing.md`,
 The element-type rules are checked apart (`check_types`), cell by cell
 of the library's generated tables, `<library>_types.py`. Each cell the
 tables refuse is asked of the rule (`ufunc_dtypes`, `ufunc_dtype`,
-`reduce_dtype`, `product_dtype`), relabelled, and made again on the
+`reduce_dtype`, `product_dtype`, and `ufunc_method_dtype` by its
+`reduce`, `accumulate` and `reduceat`), relabelled, and made again on the
 library at each of `CHECK_SHAPES`: the two shapes the tables were made
 with and one more. Each refused promotion of two types, and of a type
 with a Python number, is asked of `result_type` and checked the same way.
@@ -168,6 +169,19 @@ def check_types(name: str) -> dict[str, Any]:
             if cells[position] in codes.REFUSALS:
                 calls = [partial(functions[row], library.ones(shape, type_name)) for shape in REDUCTION_SHAPES]
                 check(["reduce_dtype"], dtypes.reduce_dtype, (row, type_name), calls, f"{row}({type_name})")
+    indices = library.native(generate_tables.np.array([0]))
+    for row, cells in types.methods.items():
+        for position, type_name in enumerate(types.names):
+            if cells[position] not in codes.REFUSALS:
+                continue
+            calls = []
+            for shape in REDUCTION_SHAPES:
+                array = library.ones(shape, type_name)
+                calls += [partial(library.call(f"{row}.reduce"), array),
+                          partial(library.call(f"{row}.accumulate"), array),
+                          partial(library.call(f"{row}.reduceat"), array, indices)]
+            check(["ufunc_method_dtype"], dtypes.ufunc_method_dtype, (row, type_name), calls,
+                  f"{row}.reduce({type_name})")
     functions = rows(types.products)
     for row, cells in types.products.items():
         function = functions[row]

@@ -460,12 +460,30 @@ def test_a_refused_cell_names_the_class_measured(name: str, code: str, raised: s
         assert relabel(answer, library, rule) is answer
 
 
+@pytest.mark.parametrize(("name", "code", "raised"), [
+    ("jax64", "x", "Exception"), ("jax64", "!", "TypeError"), ("jax32", "x", "Exception"), ("jax32", "!", "TypeError"),
+])
+def test_a_refused_method_cell_names_the_class_measured(name: str, code: str, raised: str) -> None:
+    types = generated.load(name)
+    row, position = next((row, cells.index(code)) for row, cells in types.methods.items() if code in cells)
+    library = raising(name)
+    token = _context.LIBRARY.set(library)
+    try:
+        answer = sr.dtypes.ufunc_method_dtype(row, types.names[position])
+    finally:
+        _context.LIBRARY.reset(token)
+    assert isinstance(answer, Refused) and answer.refusal.measured and answer.refusal.raises == raised
+    assert MAPS[name]["ufunc_method_dtype", "no-loop"] == raises.AS_MEASURED
+    assert relabel(answer, library, "ufunc_method_dtype") is answer
+
+
 @pytest.mark.parametrize("name", MAPS)
 def test_a_refusal_not_read_from_a_cell_names_the_maps_class(name: str) -> None:
     # The same (rule, kind), given another way: the rules give none, so it is built here.
     given = Refused(Refusal("no-loop", "add has no loop for these types", "TypeError"))
-    got = relabel(given, raising(name), "ufunc_dtype")
-    assert isinstance(got, Refused) and got.refusal.raises == UNMEASURED and not got.refusal.measured
+    for rule in ("ufunc_dtype", "ufunc_method_dtype"):
+        got = relabel(given, raising(name), rule)
+        assert isinstance(got, Refused) and got.refusal.raises == UNMEASURED and not got.refusal.measured
     # A measured refusal under a pair the map does not mark keeps no class it was not given there.
     measured = Refused(Refusal("broadcast", "m", "TypeError", measured=True))
     got = relabel(measured, raising(name), "broadcast")

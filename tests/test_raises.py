@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 import shaperules as sr
-from shaperules import _raises
+from shaperules import _dialect, _raises
 from shaperules._libraries import NUMPY, raises
 from shaperules._raises import UNMEASURED, relabel
 from shaperules.cases import Case, Cases, Split
@@ -84,7 +84,7 @@ def listed_kinds() -> set[str]:
 
 @pytest.mark.parametrize("library", MAPS)
 def test_each_entry_names_a_rule_a_kind_and_a_class(library: str) -> None:
-    rules = set(sr.__all__) | {f"reduce_shape:{name}" for name in sr.reduce_shape_names()}
+    rules = set(sr.__all__) | _dialect.RULES | {f"reduce_shape:{name}" for name in sr.reduce_shape_names()}
     kinds = listed_kinds()
     for (rule, kind), name in MAPS[library].items():
         assert rule in rules, rule
