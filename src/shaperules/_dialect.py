@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import operator
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, ParamSpec, TypeVar, cast
 
@@ -28,11 +29,20 @@ from ._context import LIBRARY
 from ._libraries import NUMPY, Library
 from ._libraries.elements import Dtypes
 from ._raises import relabel
+from .dims import Run, as_shape, at_least
+from .indexing import Mask
 from .outcome import Outcome, Refused, Unknown
 from .repairs import repairs as _repairs
 
 P = ParamSpec("P")
 R = TypeVar("R")
+
+Bug = Callable[[tuple[Any, ...], dict[str, Any]], "str | None"]
+"""What finds the calls of a rule where a library has a bug, from the call's arguments: the reason, or None.
+
+A library's bug gets no decision in its profile. The rule is held for
+the library, and the narrow input the bug breaks answers `Unknown`.
+"""
 
 
 class LibraryDtypes:
@@ -187,11 +197,18 @@ class Dialect:
     reduction_names = staticmethod(_dtypes.reduction_names)
     product_names = staticmethod(_dtypes.product_names)
 
-    def __init__(self, profile: Library, held: Iterable[str]) -> None:
-        """Answer for `profile`, holding the rules named in `held`; `library` makes these."""
+    def __init__(self, profile: Library, held: Iterable[str], bugs: Mapping[str, Bug] | None = None) -> None:
+        """Answer for `profile`, holding the rules named in `held`; `library` makes these.
+
+        `bugs` names, for a rule held, what finds the calls where the
+        library has a bug: those answer `Unknown`, with its reason.
+        """
         kept = frozenset(held)
+        bugs = dict(bugs or {})
         if unknown := kept - RULES:
             raise ValueError(f"{profile.name}: no rule named {', '.join(sorted(unknown))}")
+        if stray := set(bugs) - (RULES - PLAIN):
+            raise ValueError(f"{profile.name}: a bug is kept only from a rule that answers: {', '.join(sorted(stray))}")
         if missing := PLAIN - kept:
             raise ValueError(
                 f"{profile.name}: {', '.join(sorted(missing))} return a value, not an answer, so they must be held"
@@ -201,7 +218,12 @@ class Dialect:
         self.dtypes = LibraryDtypes(profile.dtypes)
         # An object's own attributes come before the class's static methods.
         self.__dict__.update(
-            {rule: (_answering if rule in kept else _not_held)(rule, _RULE_FUNCTIONS[rule], profile) for rule in RULES}
+            {
+                rule: _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule))
+                if rule in kept
+                else _not_held(rule, _RULE_FUNCTIONS[rule], profile)
+                for rule in RULES
+            }
         )
 
     def __repr__(self) -> str:
@@ -251,13 +273,24 @@ def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwar
     return cast(R, _RELABEL(answer, profile, rule))
 
 
-def _answering(name: str, rule: Callable[P, R], profile: Library) -> Callable[P, R]:
+def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | None = None) -> Callable[P, R]:
     """`rule`, answering for `profile`'s library: the library is set for the call alone.
 
     The cases of an `Unknown` are written after the call returns, with the
-    library no longer set; each rule binds what it needs into them.
+    library no longer set; each rule binds what it needs into them. A call
+    `bug` finds answers `Unknown`, with the reason it gives, before the
+    rule is asked.
     """
     set_library, reset = LIBRARY.set, LIBRARY.reset
+    if bug is not None:
+        plain = _answering(name, rule, profile)
+
+        @functools.wraps(rule)
+        def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+            reason = bug(args, kwargs)
+            return plain(*args, **kwargs) if reason is None else cast(R, Unknown(f"{profile.name} {reason}"))
+
+        return guarded
 
     @functools.wraps(rule)
     def answer(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -280,6 +313,106 @@ def _not_held(name: str, rule: Callable[P, Any], profile: Library) -> Callable[P
         return Unknown(reason)
 
     return answer
+
+
+def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `index`: a key with a boolean scalar and `None`.
+
+    JAX places the boolean's axis wrongly there: `x[None, False]` of `(2,)`
+    is `(1, 0, 1)`, where NumPy gives `(1, 0, 2)`, and it refuses
+    `x[None, True]` of an array with no axes. Beside integers and index
+    arrays alone, a boolean scalar is answered: JAX's integers there are
+    positions (`IntRole.POSITION`).
+    """
+    key = args[1] if len(args) > 1 else kwargs.get("key")
+    # By identity: an item may be a NumPy array, which the rule refuses, and whose == is elementwise.
+    if not isinstance(key, tuple) or not any(item is None for item in key):
+        return None
+    if any(type(item) is bool or (type(item) is Mask and item.shape == ()) for item in key):
+        return "places a boolean scalar in a key with None wrongly"
+    return None
+
+
+_STATISTICS = frozenset({"maximum", "minimum", "mean", "median", "linear_ramp"})
+
+
+def _statistic_of_nothing(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `pad`: a mode that reads a statistic of the axis, on an array that may hold no element.
+
+    JAX computes the statistic even where nothing is padded: `pad` of
+    `(0, 3)` by 0 in mode `"maximum"` raises `ValueError`, where NumPy
+    returns the array, and mode `"mean"` pads an empty axis with NaN, where
+    NumPy refuses to extend it.
+    """
+    mode = args[2] if len(args) > 2 else kwargs.get("mode", "constant")
+    if mode not in _STATISTICS:
+        return None
+    try:
+        sizes = as_shape(args[0] if args else kwargs["shape"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    facts = kwargs.get("facts")
+    if all(not isinstance(size, Run) and at_least(size, 1, facts) for size in sizes):
+        return None
+    return f"pads in mode {mode!r} an array that may hold no element by a statistic of nothing"
+
+
+def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `repeat`: counts, one per element, with a negative one.
+
+    JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` gives
+    `(2,)`, where NumPy refuses the negative count, and so does an array
+    of the same counts, whatever the axis. One count alone is checked.
+    """
+    repeats: Any = args[1] if len(args) > 1 else kwargs.get("repeats")
+    if isinstance(repeats, (str, bytes)):
+        return None
+    try:
+        counts = [operator.index(count) for count in repeats]
+    except TypeError:
+        # One count, a 0-d array, or what the rule refuses as counts.
+        return None
+    if any(count < 0 for count in counts):
+        return "checks only the total of several counts, not each one"
+    return None
+
+
+def _repeated_destination(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `moveaxis`: a destination that names one axis twice.
+
+    JAX never looks for it: `moveaxis` of `(1, 2)` from `(0, 1)` to
+    `(0, 0)` gives `(2, 1)`, and of `(2, 3, 4)` from `(0, 1)` to `(1, 1)`
+    gives `(4, 3, 2)`, where NumPy refuses the axis named twice. Where the
+    rank is not known, two axes of the destination may be one when they
+    are equal or of opposite signs.
+    """
+    destination: Any = args[2] if len(args) > 2 else kwargs.get("destination")
+    if isinstance(destination, (str, bytes)):
+        return None
+    try:
+        axes = [operator.index(axis) for axis in destination]
+    except TypeError:
+        return None
+    try:
+        sizes = as_shape(args[0] if args else kwargs["shape"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(isinstance(size, Run) for size in sizes):
+        same = len(set(axes)) < len(axes) or (any(a < 0 for a in axes) and any(a >= 0 for a in axes))
+    else:
+        rank = len(sizes)
+        placed = [a % rank for a in axes if -rank <= a < rank]
+        same = len(set(placed)) < len(placed)
+    return "does not look for an axis named twice in the destination" if same else None
+
+
+JAX_BUGS: dict[str, Bug] = {
+    "index": _boolean_scalar_key,
+    "moveaxis": _repeated_destination,
+    "pad": _statistic_of_nothing,
+    "repeat": _negative_counts,
+}
+"""The calls where JAX has a bug: they answer `Unknown` under JAX, in both modes."""
 
 
 @functools.cache

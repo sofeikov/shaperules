@@ -36,6 +36,7 @@ import warnings
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -242,7 +243,7 @@ def _reduction(name: str) -> Rule:
 
     def ask(case: Case) -> Any:
         keywords = dict(case.keywords)
-        return sr.reduce_shape(name, case.shapes[0], keywords["axis"], keywords["keepdims"])
+        return sr.reduce_shape(name, case.shapes[0], keywords.get("axis"), keywords.get("keepdims", False))
 
     return Rule(f"reduce_shape:{name}", name, _cases(_one(SHAPES), arguments), ask)
 
@@ -277,7 +278,7 @@ def _rules() -> list[Rule]:
         Rule("inner", "inner", _cases(PAIRS, [((), ())]), lambda c: sr.inner(*c.shapes)),
         Rule("outer", "outer", _cases(PAIRS, [((), ())]), lambda c: sr.outer(*c.shapes)),
         Rule("vecdot", "vecdot", _cases(PAIRS, [((), _kw(axis=axis)) for axis in (-1, 0)]),
-             lambda c: sr.vecdot(*c.shapes, dict(c.keywords)["axis"])),
+             lambda c: sr.vecdot(*c.shapes, dict(c.keywords).get("axis", -1))),
         Rule("tensordot", "tensordot",
              _cases(SMALL_PAIRS, [((axes,), ()) for axes in (0, 1, 2, ((1,), (0,)), ((0, 1), (0, 1)), ((-1,), (0,)))]),
              lambda c: sr.tensordot(*c.shapes, c.args[0])),
@@ -326,13 +327,13 @@ def _rules() -> list[Rule]:
              lambda c: sr.tile(c.shapes[0], c.args[0])),
         Rule("repeat", "repeat", _cases(_one(SHAPES), [((r,), _kw(axis=a)) for r in (
             0, 2, -1, [1, 2], [], [0, 1, 2], [2]) for a in (None, 0, -1, 3)]),
-             lambda c: sr.repeat(c.shapes[0], c.args[0], dict(c.keywords)["axis"])),
+             lambda c: sr.repeat(c.shapes[0], c.args[0], dict(c.keywords).get("axis"))),
         Rule("pad", "pad", _cases(_one(SHAPES), [((w,), _kw(mode=m)) for w in (
             0, 1, -1, (1, 2), [(1, 1)], [(0, 1), (1, 0)], [(1,)]) for m in ("constant", "edge", "reflect", "wrap")]),
              lambda c: sr.pad(c.shapes[0], c.args[0], dict(c.keywords)["mode"])),
         Rule("diff", "diff", _cases(_one(SHAPES), [((), _kw(n=n, axis=a)) for n in (0, 1, 2, 4, -1)
                                                    for a in (-1, 0, 3, -4)]),
-             lambda c: sr.diff(c.shapes[0], dict(c.keywords)["n"], dict(c.keywords)["axis"])),
+             lambda c: sr.diff(c.shapes[0], dict(c.keywords).get("n", 1), dict(c.keywords).get("axis", -1))),
         Rule("searchsorted", "searchsorted", _cases([(a, v) for a in SHAPES for v in ((), (2,), (2, 3), (0,))],
                                                     [((), ())]),
              lambda c: sr.searchsorted(*c.shapes)),
@@ -345,6 +346,30 @@ def _rules() -> list[Rule]:
 
 
 RULES = _rules()
+
+
+class _Answering:
+    """The module `shaperules` with a `Dialect`'s rules in place of its own."""
+
+    def __init__(self, rules: Any) -> None:
+        self._rules = rules
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._rules if name in self._rules.__dict__ else _module, name)
+
+
+_module = sr
+
+
+@contextmanager
+def answering(rules: Any) -> Iterator[None]:
+    """Ask the grid's rules of `rules`, a `shaperules.Dialect`, rather than of the module, for the block."""
+    global sr
+    sr = _Answering(rules)
+    try:
+        yield
+    finally:
+        sr = _module
 
 
 @dataclass(frozen=True)

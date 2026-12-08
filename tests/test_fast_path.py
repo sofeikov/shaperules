@@ -9,7 +9,8 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 from shaperules import _context, dtypes, elementwise, indexing
-from shaperules._libraries import NUMPY
+from shaperules._libraries import NUMPY, Library
+from shaperules._libraries.jax import JAX32
 from shaperules._libraries.records import Decision, Indexing, IntRole, MaskAxis
 
 from .oracle import concrete_shapes
@@ -62,14 +63,17 @@ OTHER = dataclasses.replace(
         mask_axis=MaskAxis.MUST_MATCH,
         several_ellipses=None,
         empty_axis_positions=Decision.REFUSE,
+        list_key=sr.Refusal("index-list", "a list is not a key", "TypeError"),
+        masks_before_broadcast=True,
+        empty_nested_list=sr.Refusal("index-float-list", "a list of empty lists is floats", "TypeError"),
     ),
 )
 
 
 @RUNS
-@given(st.one_of(concrete_shapes(), mixed_shapes), keys)
-def test_index_under_another_library(shape: tuple[object, ...], key: object) -> None:
-    token = _context.LIBRARY.set(OTHER)
+@given(st.one_of(concrete_shapes(), mixed_shapes), keys, st.sampled_from([OTHER, JAX32]))
+def test_index_under_another_library(shape: tuple[object, ...], key: object, profile: Library) -> None:
+    token = _context.LIBRARY.set(profile)
     try:
         same(outcome(sr.index, shape, key), outcome(indexing.general_index, shape, key))
     finally:

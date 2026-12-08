@@ -195,9 +195,9 @@ Decisions are written as parameters of the mechanism where they can be, not as n
 | `squeeze` of a size other than 1 | refused | refused | ignored | `Axes` |
 | a 1-D `(0,)` operand of `concatenate` | joined | joined | dropped, even when every operand is 1-D | `Joins` |
 | several `...` | refused | refused | accepted | `several_ellipses`: torch's answer is `Unknown` |
-| `x[None, False]` | `(1, 0, 2)` | `(1, 0, 1)`, a JAX bug | not measured | none: `index` with a boolean scalar key is not in JAX's `held` set |
+| `x[None, False]` | `(1, 0, 2)` | `(1, 0, 1)`, a JAX bug | not measured | none: under JAX the facade answers `Unknown` for a key with a boolean scalar and `None` before `index` is asked (`_dialect.JAX_BUGS`) |
 
-The last row is deliberate. A library bug gets no decision point. The narrow input it breaks stays `Unknown` for that library, and the page lists the bug.
+The last row is deliberate. A library bug gets no decision point. The narrow input it breaks stays `Unknown` for that library, and the page lists the bug. JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)) does this with the facade: `index` answers for JAX, and `Dialect` takes, beside `held`, the calls of a rule held where the library has a bug (`_dialect.JAX_BUGS`), which answer `Unknown` before the rule is asked. For `index` under JAX these are the keys with a boolean scalar and `None`; JAX's bugs in `moveaxis`, `pad` and `repeat` are kept out the same way.
 
 ### Element types: each library's own
 
@@ -228,7 +228,7 @@ This is done only as each version branch is touched. It is not a goal of its own
 
 A dialect may never say `Known` or `Refused` where its library does otherwise. Three things hold it:
 
-1. **The grid.** Each library's decision values are written by hand and checked on step 1's grid. A value that leaves a difference fails, with its smallest counterexample printed. The values are not searched for by machine (see below).
+1. **The grid.** Each library's decision values are written by hand and checked on step 1's grid. A value that leaves a difference fails, with its smallest counterexample printed. The values are not searched for by machine (see below). `tools/check_profile.py` is this check: it asks every call of the grid of the rules answering for the library, through the facade, and of the library itself, and fails where the rules answer `Known` or `Refused` and the library does otherwise, a class it does not raise included. JAX's profile is checked so in both modes, by the `JAX (profile)` job of CI on every pull request.
 2. **`held`.** A rule enters a library's `held` set only when its property tests pass with that library as the oracle, in CI. A rule outside `held` answers `Unknown`, with a reason that names the library.
 3. **Plain helpers.** The few rules that return a plain value rather than an `Outcome`, such as `normalize_axis` and `reduce_shape_names`, cannot answer `Unknown`. They must be in `held` before a dialect ships, and numty calls them.
 

@@ -1,0 +1,274 @@
+"""JAX's profile: its decisions, against what JAX answered when it was measured.
+
+The profile is checked against JAX itself, call by call on the comparison's
+grid, by `tools/check_profile.py` in the `JAX (profile)` job of CI. This file
+needs no JAX: it holds the profile to the named calls of
+`tools/comparison.json`, the witnesses of each decision, and to NumPy's
+profile everywhere JAX was not measured to differ.
+"""
+from __future__ import annotations
+
+import ast
+import builtins
+import dataclasses
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import shaperules as sr
+from shaperules import _dialect
+from shaperules._libraries import NUMPY, generated, raises
+from shaperules._libraries.jax import JAX32, JAX64, QUANTILE_FAMILY
+from shaperules._libraries.records import (
+    CheckOrder,
+    Decision,
+    Empty,
+    IntRole,
+    PadNegative,
+    RepeatedAxisOrder,
+    ScalarRepeat,
+    ZeroDAxis,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load() -> Any:
+    spec = importlib.util.spec_from_file_location("compare_libraries", ROOT / "tools" / "compare_libraries.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["compare_libraries"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+compare = load()
+DATA = json.loads(compare.JSON.read_text())
+PROFILES = {"jax32": JAX32, "jax64": JAX64}
+
+
+def fields(record: object) -> dict[str, object]:
+    return {f.name: getattr(record, f.name) for f in dataclasses.fields(record)}  # type: ignore[arg-type]
+
+
+def differing(a: object, b: object) -> set[str]:
+    return {name for name, value in fields(a).items() if fields(b)[name] != value}
+
+
+# --- the values ----------------------------------------------------------------------
+
+
+def test_the_two_modes_differ_only_in_their_element_types_and_exceptions() -> None:
+    # The two maps happen to be equal: the modes raise the same classes on the grid.
+    assert {"types", "dtypes"} <= differing(JAX32, JAX64) <= {"types", "raises", "dtypes"}
+    assert JAX32.types is generated.load("jax32") and JAX64.types is generated.load("jax64")
+    assert JAX32.raises == raises.JAX32 and JAX64.raises == raises.JAX64
+    assert JAX32.versions.newest == tuple(int(part) for part in JAX32.types.version.split(".")[:2])
+
+
+def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
+    # The decisions of the page's table, "JAX, both modes", where they are not NumPy's.
+    assert differing(NUMPY.indexing, JAX32.indexing) == {
+        "int_needs", "int_beside_arrays", "empty_axis_positions", "list_key", "masks_before_broadcast",
+        "empty_nested_list",
+    }
+    assert [JAX32.indexing.int_needs(p) for p in (-4, -1, 0, 5)] == [1, 1, 1, 1]
+    assert JAX32.indexing.int_beside_arrays is IntRole.POSITION
+    assert JAX32.indexing.list_key is not None and JAX32.indexing.list_key.raises == "TypeError"
+    assert JAX32.axes.zero_d is ZeroDAxis.REFUSE and JAX32.axes.check_order is CheckOrder.AXIS_FIRST
+    assert differing(NUMPY.axes, JAX32.axes) == {"zero_d", "check_order", "reduce_repeated_axis"}
+    assert JAX32.axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
+    assert JAX32.indexing.empty_nested_list is not None and JAX32.indexing.empty_nested_list.raises == "TypeError"
+    assert NUMPY.joins == JAX32.joins
+    assert differing(NUMPY.products, JAX32.products) == {"repeated_axis_out_of_range", "axes_python_ints"}
+    assert differing(NUMPY.functions, JAX32.functions) == {
+        "repeat_scalar_axis", "repeat_negative_refused", "tile_negative_refused", "pad_negative", "pad_single_widths",
+    }
+    assert JAX32.functions.repeat_scalar_axis is ScalarRepeat.IGNORED
+    assert JAX32.functions.pad_negative is PadNegative.ON_AXES
+
+
+def test_jax_has_every_reduction_numpy_has() -> None:
+    assert set(JAX32.reductions) == set(NUMPY.reductions)
+
+
+@pytest.mark.parametrize("name", sorted(NUMPY.reductions))
+def test_each_reduction_differs_where_it_was_measured_to(name: str) -> None:
+    jax, numpy = JAX32.reductions[name], NUMPY.reductions[name]
+    expected: set[str] = set()
+    if numpy.several_axes_empty_kept is not Decision.ACCEPT:
+        expected.add("several_axes_empty_kept")
+    if name in QUANTILE_FAMILY:
+        expected.add("keepdims_scalar_one")
+    if name in ("median", "average"):
+        expected.add("empty")
+    assert differing(numpy, jax) == expected
+    assert jax.several_axes_empty_kept is Decision.ACCEPT
+    assert jax.keepdims_scalar_one is (name in QUANTILE_FAMILY)
+    if name == "median":
+        assert jax.empty is Empty.REFUSE
+    if name == "average":
+        assert jax.empty is Empty.FINE
+
+
+# --- the named calls -------------------------------------------------------------------
+
+
+def _rule(numpy: str) -> Any:
+    """The rule of the comparison's grid that calls NumPy's `numpy`."""
+    return next(rule for rule in compare.RULES if rule.numpy == numpy)
+
+
+def _rows() -> list[tuple[str, int]]:
+    return [(name, i) for name in PROFILES for i in range(len(compare.ROWS))]
+
+
+def _derives(raised: str, named: str) -> bool:
+    """Whether a class JAX raised, by its name, is the class named or derives from it."""
+    found = getattr(builtins, raised, None)
+    if isinstance(found, type):
+        return named in {c.__name__ for c in found.__mro__}
+    return named == "Exception" or named == raised
+
+
+@pytest.mark.parametrize(("name", "at"), _rows(), ids=lambda value: str(value))
+def test_each_named_call_answers_as_jax_did(name: str, at: int) -> None:
+    """Each witness of a decision: the rules, answering for JAX, never claim what JAX did not do."""
+    row = compare.ROWS[at]
+    measured = DATA["libraries"][name]["rows"][at]
+    rules = _dialect.Dialect(PROFILES[name], _dialect.RULES, _dialect.JAX_BUGS)
+    with compare.answering(rules):
+        asked = _rule(row.numpy).ask(row.case)
+    call = row.case.text(row.numpy)
+    if isinstance(asked, sr.Known):
+        assert compare._shape_text(tuple(asked.value)) == measured, f"{call}: {asked}, JAX gave {measured}"
+    elif isinstance(asked, sr.Refused):
+        assert not measured.startswith("("), f"{call}: {asked}, JAX gave {measured}"
+        assert _derives(measured, asked.refusal.raises), f"{call}: named {asked.refusal.raises}, JAX raised {measured}"
+    else:
+        assert row.decision == "a boolean scalar beside `None`", f"{call}: {asked}, JAX gave {measured}"
+
+
+# Keys of integers and index arrays measured of JAX 0.12.1, in either mode,
+# with what it gives: a shape, or the class it raises.
+MEASURED_KEYS: list[tuple[tuple[int, ...], tuple[Any, ...], str]] = [
+    # Alone, an index array of no axes is an integer, refused on an empty axis.
+    ((0, 0), (sr.IntArray(()),), "IndexError"),
+    ((0, 0), (sr.IntArray(()), sr.IntArray(())), "IndexError"),
+    ((0, 0), (sr.IntArray(()), slice(None)), "IndexError"),
+    ((0, 0), (slice(None), sr.IntArray(())), "IndexError"),
+    # Clamped, as an integer is.
+    ((3,), (sr.IntArray(()),), "()"),
+    ((3, 0), (sr.IntArray(()),), "(0,)"),
+    # Beside an array of some axes, integers and arrays of no axes are positions like its own.
+    ((0, 0), (sr.IntArray(()), sr.IntArray((0,))), "(0,)"),
+    ((0, 0, 0), (0, slice(None), sr.IntArray((2,))), "(2, 0)"),
+    ((0, 0), (0, sr.IntArray((1,))), "TypeError"),
+    ((3, 0), (7, sr.IntArray((1,))), "TypeError"),
+    # A mask that does not fit is refused before arrays that do not broadcast.
+    ((2, 3), (sr.IntArray((3,)), sr.Mask((2,), 2)), "IndexError"),
+    ((2, 3), (sr.IntArray((3,)), sr.Mask((3,), 2)), "ValueError"),
+    # A list of empty lists is an array of floats; a flat empty list is not.
+    ((3,), ([[], []],), "TypeError"),
+    ((3, 4), ([[]], 0), "TypeError"),
+    ((3,), ([[[]]],), "TypeError"),
+    ((3,), ([],), "(0,)"),
+    ((3, 4), (slice(None), []), "(3, 0)"),
+    ((3,), ([[0], [1]],), "(2, 1)"),
+]
+
+
+@pytest.mark.parametrize(("shape", "key", "measured"), MEASURED_KEYS, ids=str)
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_integers_and_index_arrays_answer_as_jax_did(
+    name: str, shape: tuple[int, ...], key: tuple[Any, ...], measured: str
+) -> None:
+    """Keys measured apart from the grid: integers beside index arrays, masks that do not fit, lists of empty lists."""
+    asked = _dialect.Dialect(PROFILES[name], _dialect.RULES, _dialect.JAX_BUGS).index(shape, key)
+    if measured.startswith("("):
+        assert asked == sr.Known(ast.literal_eval(measured)), asked
+    else:
+        assert isinstance(asked, sr.Refused), asked
+        assert _derives(measured, asked.refusal.raises), asked
+
+
+def _jax(name: str = "jax32") -> Any:
+    return _dialect.Dialect(PROFILES[name], _dialect.RULES, _dialect.JAX_BUGS)
+
+
+# Reductions over several axes, one named twice before one out of range, with
+# the class JAX 0.12.1 raises in either mode: every axis is brought into range first.
+REPEATED_THEN_OUT: list[tuple[str, tuple[int, ...], tuple[int, ...], str]] = [
+    ("mean", (2,), (-1, 0, 1), "IndexError"),
+    ("std", (2,), (0, 0, 5), "IndexError"),
+    ("var", (2,), (5, 0, 0), "IndexError"),
+    ("mean", (2, 3), (0, 0, 2), "IndexError"),
+    ("sum", (2, 3), (0, 0, 2), "ValueError"),
+    ("median", (2,), (0, 0, 5), "ValueError"),
+]
+
+
+@pytest.mark.parametrize(("reduction", "shape", "axis", "measured"), REPEATED_THEN_OUT, ids=str)
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_a_reduction_brings_every_axis_into_range_first(
+    name: str, reduction: str, shape: tuple[int, ...], axis: tuple[int, ...], measured: str
+) -> None:
+    asked = _jax(name).reduce_shape(reduction, shape, axis)
+    assert isinstance(asked, sr.Refused) and asked.refusal.kind == "axis-out-of-range", asked
+    assert _derives(measured, asked.refusal.raises), asked
+    assert _jax(name).reduce_shape(reduction, ("*B", 2), (-1, -1, 5)).__class__ is sr.Unknown
+
+
+def test_jax_moveaxis_with_a_destination_named_twice_is_unknown() -> None:
+    """JAX does not look for it: `(1, 2)` from `(0, 1)` to `(0, 0)` is `(2, 1)`, and NumPy refuses."""
+    jax = _jax()
+    assert isinstance(jax.moveaxis((1, 2), (0, 1), (0, 0)), sr.Unknown)
+    assert isinstance(jax.moveaxis((2, 3, 4), (0, 1), (1, 1)), sr.Unknown)
+    assert isinstance(jax.moveaxis((2, 3, 4), (0, 1), (1, -2)), sr.Unknown)
+    assert isinstance(jax.moveaxis(("*B", 2), (0, 1), (0, -1)), sr.Unknown)
+    assert jax.moveaxis((2, 3), (0, 1), (1, 0)) == sr.Known((3, 2))
+    assert jax.moveaxis((2, 3, 4), 0, 2) == sr.Known((3, 4, 2))
+    assert isinstance(jax.moveaxis((2, 3), (0, 0), (0, 1)), sr.Refused)
+
+
+def test_jax_repeat_with_a_negative_count_among_several_is_unknown() -> None:
+    """JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` is `(2,)`, and NumPy refuses."""
+    jax = _jax()
+    for counts in ([3, -1], (3, -1), [3, np.int64(-1)], np.array([3, -1])):
+        assert isinstance(jax.repeat((2,), counts, axis=0), sr.Unknown), counts
+        assert isinstance(jax.repeat((2,), counts), sr.Unknown), counts
+    assert jax.repeat((2,), np.array([3, 1]), axis=0) == sr.Known((4,))
+    assert isinstance(jax.repeat((2,), -1), sr.Refused)
+
+
+def test_jax_pad_by_a_statistic_of_nothing_is_unknown() -> None:
+    """JAX computes the statistic at width 0: `pad` of `(0, 2)` in mode maximum raises, and NumPy gives `(0, 4)`."""
+    jax = _jax()
+    widths = ((0, 0), (1, 1))
+    for mode in ("maximum", "minimum", "mean", "median", "linear_ramp"):
+        assert isinstance(jax.pad((0, 2), widths, mode), sr.Unknown), mode
+        assert isinstance(jax.pad(("n", 2), widths, mode=mode), sr.Unknown), mode
+        assert jax.pad((2, 2), widths, mode) == sr.Known((2, 4)), mode
+    assert jax.pad((0, 2), widths, "constant") == sr.Known((0, 4))
+    assert jax.pad((0, 2), widths, "edge") == sr.Known((0, 4))
+
+
+def test_jax_index_with_a_boolean_scalar_and_none_is_unknown() -> None:
+    jax = _jax()
+    assert isinstance(jax.index((2,), (None, False)), sr.Unknown)
+    assert isinstance(jax.index((2,), (None, sr.Mask((), 1))), sr.Unknown)
+    assert jax.index((2,), (None, 0)) == sr.Known((1,))
+    assert jax.index((0,), (0, False)) == sr.Known((0,))
+
+
+def test_the_index_guard_lets_the_rule_refuse_a_numpy_array() -> None:
+    """The guard compares items by identity, so the rule's TypeError for a NumPy array reaches the caller."""
+    with pytest.raises(TypeError, match="not an index"):
+        _jax().index((2,), (np.array([0, 1]),))
+    with pytest.raises(TypeError, match="not an index"):
+        _jax().index((2,), (None, np.array([0, 1])))

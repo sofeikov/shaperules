@@ -58,15 +58,20 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | Decision | NumPy | torch | JAX, both modes | array-api-strict |
 |---|---|---|---|---|
 | an out-of-range integer | refused | refused | clamped, and refused on an empty axis | refused |
-| an out-of-range index array | refused | refused | clamped, and refused on an empty axis | refused |
+| an out-of-range index array | refused | refused | clamped, and refused on an empty axis only where the result holds an element | refused |
+| an int beside index arrays, on an empty axis | refused | not measured | a position like the arrays': refused only where the result holds an element; beside no index array of some axes, ints and arrays of no axes are integers, `a(0, 0)[array(0)]` refused | not measured |
+| a list as the whole key, `x[[0, 1]]` | an array of positions | not measured | refused, `TypeError`; a list inside a tuple is an array | not measured |
 | a negative step | allowed | refused, even where the result is empty | allowed | allowed |
 | an int beside index arrays | an advanced index | applied first, then NumPy's rule for where the advanced axes go: `(3, 2)` for NumPy's `(2, 3)` | an advanced index | refused |
 | a mask that does not match | an empty mask fits any axis, any other is refused | refused, an empty mask too | as NumPy | as NumPy |
+| a mask that does not match beside arrays that do not broadcast | the mask's `IndexError`; NumPy's profile names the broadcast's, also an `IndexError` | not measured | the mask's `IndexError`, where the broadcast's is `ValueError` | not measured |
+| a list of empty lists in a key, `x[[[], []],]` | an array of positions, `(2, 0)` | not measured | refused, `TypeError`: an array of floats; a flat `[]` is an array of positions | not measured |
 | several `...` | refused | accepted | refused | refused |
 | a boolean scalar beside `None` | `(1, 0, 2)` | as NumPy | `(1, 0, 1)`, a JAX bug | refused |
 | `axis=()` in a reduction | no axes | every axis for `sum`, `mean`, `amax` and others, no axes for `any` and `all` | no axes | no axes |
 | a 0-d array with axis 0 | depends on the function | taken as rank 1 in every function | refused in every function | as NumPy |
 | a tuple of axes | taken | refused by `torch.max`, `prod` and `median`, taken by `torch.amax` | taken | taken |
+| a reduction's axis named twice before one out of range, `mean` of `(2,)` over `(-1, 0, 1)` | the axis out of range, `AxisError`; NumPy's profile names the axis named twice, `ValueError`, a base of `AxisError` | not measured | the axis out of range: `IndexError` from `mean`, `std` and `var`, `ValueError` from the others | not measured |
 | an empty axis | refused by `max`, not by `median` or `average` | refused by `max` and `median` | refused by `max` and `median`, not by `average` | as NumPy where it has the function |
 | `keepdims` on a 0-d array, the quantile family | `()` | `()` | `(1,)` | no `quantile` |
 | `squeeze` of a size other than 1 | refused | ignored | refused | refused |
@@ -76,6 +81,21 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | a contracted size of 1 | refused | broadcast | refused | refused |
 | several axes at once in `expand_dims` | taken | refused, `unsqueeze` takes one int | taken | taken |
 | negative counts | refused | refused, as `RuntimeError` | refused, `tile` only when it compiles; `tile` of an empty array is refused where NumPy answers | as NumPy |
+| `tensordot`'s `axes` as a NumPy integer | read as the integer | not measured | refused, `TypeError`: a Python int, or a pair of ints or of lists | not measured |
+
+Six rows were measured apart, while writing JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)), and have no named call on the grid: an int beside index arrays on an empty axis, a list as the whole key, a mask that does not match beside arrays that do not broadcast, a list of empty lists in a key, a reduction's axis named twice before one out of range, and `tensordot`'s `axes` as a NumPy integer. `tests/test_jax.py` holds JAX's answers to them. For two of them NumPy's profile keeps the order NumPy's rules have always checked in, which names another refusal than NumPy raises but a class NumPy's exception derives from.
+
+### JAX's bugs
+
+A library's bug gets no decision. The facade answers `Unknown` for the calls a bug breaks, before the rule is asked (`shaperules._dialect.JAX_BUGS`), so that `index`, `moveaxis`, `pad` and `repeat` can answer for JAX everywhere else:
+
+- **A boolean scalar beside `None`.** `a(2,)[None, False]` is `(1, 0, 1)` in JAX, where NumPy gives `(1, 0, 2)`: the boolean's axis of size 0 or 1 takes the place of the array's own first axis. On an array with no axes `a()[None, True]` raises `ValueError`, where NumPy gives `(1, 1)`, and with two `None` the axes come out in another order: `a(2, 3)[None, None, False]` is `(1, 1, 0, 3, 1)`, not `(1, 1, 0, 2, 3)`.
+
+Any key with a boolean scalar and `None` is `Unknown` under JAX. Beside integers and index arrays a boolean scalar is answered: JAX takes `a(0,)[0, False]`, giving `(0,)`, where NumPy refuses the integer out of range, since with `False` the result holds no element and JAX's integers there are positions like the arrays', as the decisions above say.
+
+- **A statistic of nothing in `pad`.** In a mode that reads a statistic of the axis (`maximum`, `minimum`, `mean`, `median`, `linear_ramp`), JAX computes it even where the width is 0: `pad` of `(0, 2)` by `((0, 0), (1, 1))` in mode `"maximum"` raises `ValueError`, where NumPy gives `(0, 4)`, and in mode `"mean"` JAX pads an empty axis, `(2, 0)` to `(2, 2)`, where NumPy refuses to extend it. `pad` in those modes is `Unknown` under JAX for any shape that may hold no element.
+- **A negative count among several in `repeat`.** JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` gives `(2,)`, where NumPy refuses the negative count, and so does an array of the same counts. `repeat` by several counts with a negative one, in a list, a tuple or an array, is `Unknown` under JAX.
+- **A destination named twice in `moveaxis`.** JAX never looks for it: `moveaxis` of `(1, 2)` from `(0, 1)` to `(0, 0)` gives `(2, 1)`, and of `(2, 3, 4)` from `(0, 1)` to `(1, 1)` gives `(4, 3, 2)`, where NumPy refuses the axis named twice. `moveaxis` with a destination that names an axis twice, or may where the rank is not known, is `Unknown` under JAX.
 
 ## The swapped property tests
 
