@@ -330,3 +330,74 @@ def test_a_registered_ufunc_answers_over_numpys_types_only(made_up: Library) -> 
             _context.LIBRARY.reset(token)
     finally:
         dtypes.unregister_ufunc("test.hypot")
+
+
+# --- torch's and JAX's types, generated --------------------------------------
+
+LIBRARIES = {"torch": Promotion.LEFT_FOLD, "jax32": Promotion.KIND_ORDERED, "jax64": Promotion.KIND_ORDERED}
+
+
+@pytest.mark.parametrize("name", LIBRARIES)
+def test_a_librarys_tables_fit_its_types(name: str) -> None:
+    types = generated.load(name)
+    assert generated.load(name) is types
+    count, width = len(types.names), len(types.inputs)
+    assert types.names == tuple(n for n in codes.CODES if n in types.names), "in the registry's order"
+    assert types.inputs == (*types.names, "py:int", "py:float", "py:complex")
+    assert set(types.weak_default.values()) <= set(types.names)
+    assert set(types.aliases.values()) <= set(types.names) and not set(types.aliases) & set(types.names)
+    known = set(codes.CODES.values()) | codes.REFUSALS | {codes.OTHER, codes.NONE}
+    for table, cells in [("promotion", types.promotion), *(("weak", c) for c in types.weak.values())]:
+        assert set(cells) <= known, table
+    assert set(types.can_cast) <= {"0", "1"}
+    for row, (nout, cells) in types.unary.items():
+        assert len(cells) == nout * width and set(cells) <= known, row
+    for row, (nout, cells) in types.binary.items():
+        assert len(cells) == nout * width**2 and set(cells) <= known, row
+    for row, cells in [*types.reductions.items(), *types.methods.items()]:
+        assert len(cells) == count and set(cells) <= known, row
+    for row, cells in types.products.items():
+        assert len(cells) == width**2 and set(cells) <= known, row
+    assert types.int_values is None
+    assert {"add", "true_divide", "sqrt"} <= set(types.binary) | set(types.unary)
+
+
+def answering_as(name: str) -> Library:
+    return dataclasses.replace(NUMPY, name=name, promotion=LIBRARIES[name], types=generated.load(name))
+
+
+def ask_as(name: str, rule: Any, *args: Any) -> Any:
+    token = _context.LIBRARY.set(answering_as(name))
+    try:
+        return rule(*args)
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def test_torch_by_example() -> None:
+    assert "bfloat16" in generated.load("torch").names and "complex32" in generated.load("torch").names
+    # An int with a float gives the float's type, and the fold is in the order given.
+    assert ask_as("torch", sr.result_type, "int8", "uint8", "float16") == Known("float16")
+    assert ask_as("torch", sr.result_type, "int32", "float16") == Known("float16")
+    assert ask_as("torch", sr.ufunc_dtype, "true_divide", "int32", "int32") == Known("float32")
+    assert ask_as("torch", sr.result_type, "bfloat16", "float16") == Known("float32")
+    # Promotion of the wide unsigned types is refused.
+    assert isinstance(ask_as("torch", sr.result_type, "uint16", "int8"), Refused)
+    # `can_cast` is torch's own: float64 to float32 is allowed, as NumPy's is not.
+    assert ask_as("torch", sr.can_cast, "float64", "float32") == Known(True)
+    assert sr.can_cast("float64", "float32") == Known(False)
+    assert ask_as("torch", sr.result_type, 1.5) == Known("float32")
+
+
+def test_jax_by_example() -> None:
+    narrow, wide = generated.load("jax32"), generated.load("jax64")
+    assert "int64" not in narrow.names and narrow.aliases["int64"] == "int32"
+    assert "int64" in wide.names and not wide.aliases
+    assert {"bfloat16", "float8_e4m3fn", "float8_e5m2"} <= set(narrow.names) & set(wide.names)
+    assert ask_as("jax32", sr.result_type, "int64", "float64") == Known("float32")
+    assert ask_as("jax64", sr.result_type, "int64", "float64") == Known("float64")
+    assert ask_as("jax32", sr.result_type, 1.5) == Known("float32")
+    assert ask_as("jax64", sr.result_type, 1.5) == Known("float64")
+    assert ask_as("jax64", sr.result_type, "int8", "float16") == Known("float16")
+    assert isinstance(ask_as("jax64", sr.result_type, "float8_e4m3fn", "float16"), Refused)
+    assert ask_as("jax64", sr.result_type, "float8_e4m3fn", "int8") == Known("float8_e4m3fn")

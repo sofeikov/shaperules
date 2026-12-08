@@ -65,6 +65,16 @@ The script asks the installed NumPy and rewrites the files. Before it writes, it
 
 Generate with the newest NumPy the project supports. A ufunc that an older NumPy lacks is skipped when the tables are tested there.
 
+torch's and JAX's element types and tables, `src/shaperules/_libraries/torch_types.py`, `jax32_types.py` and `jax64_types.py`, are generated the same way, each in a process of its own, in the environment of [Compare with torch and JAX](#compare-with-torch-and-jax):
+
+```sh
+.libraries/bin/python tools/generate_tables.py --library torch
+.libraries/bin/python tools/generate_tables.py --library jax32
+.libraries/bin/python tools/generate_tables.py --library jax64
+```
+
+Each asks the library for its type list, the promotion of two, `can_cast`, Python numbers, and its ufuncs, reductions and products over its own types, and checks the fold the package makes of the promotion of two against the library's own promotion of several before it writes. `--check` asks again and compares with the file, as the `libraries` job of CI does on the pinned versions. Regenerate after raising a pin, and commit the files.
+
 `src/shaperules/_found.py` holds the [found rules](guide/found-rules.md) shipped for NumPy functions. It is generated the same way:
 
 ```sh
@@ -188,7 +198,7 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tools/libraries.py` | The adapters: what a NumPy call is in torch, JAX and array-api-strict. |
 | `tools/compare_libraries.py`, `tools/comparison.json` | The comparison of NumPy with those libraries, and its data. |
 | `tools/libraries-pinned.txt` | The versions the comparison was made with. |
-| `src/shaperules/_libraries/` | The libraries the rules answer for: `records.py`, the decisions every library makes, and `numpy.py`, NumPy's profile. `reduce_shape` reads its reductions, `index` its indexing, the axis rules their axes, `concatenate` its joins, the products theirs, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `clip` and `expand_dims` their functions, and `result_type` its promotion ([#51](https://github.com/sofeikov/shaperules/issues/51)). The rules of `dtypes` read the library's `ElementTypes`: `codes.py` is the one registry of type codes, `numpy_types.py` NumPy's generated types, `generated.py` builds a record from such a file, and `elements.py` is `Library.dtypes`, the names `shaperules.dtypes` gives NumPy's, over a library's tables ([#52](https://github.com/sofeikov/shaperules/issues/52)). |
+| `src/shaperules/_libraries/` | The libraries the rules answer for: `records.py`, the decisions every library makes, and `numpy.py`, NumPy's profile. `reduce_shape` reads its reductions, `index` its indexing, the axis rules their axes, `concatenate` its joins, the products theirs, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `clip` and `expand_dims` their functions, and `result_type` its promotion ([#51](https://github.com/sofeikov/shaperules/issues/51)). The rules of `dtypes` read the library's `ElementTypes`: `codes.py` is the one registry of type codes, `numpy_types.py` NumPy's generated types and `torch_types.py`, `jax32_types.py` and `jax64_types.py` torch's and JAX's, `generated.py` builds a record from such a file, and `elements.py` is `Library.dtypes`, the names `shaperules.dtypes` gives NumPy's, over a library's tables ([#52](https://github.com/sofeikov/shaperules/issues/52)). |
 | `src/shaperules/_context.py` | What a rule reads beyond its arguments: the facts it was given and, in `LIBRARY`, the library it answers for. |
 | `tests/test_library.py` | NumPy's profile against the rules, the rules answering by any record a profile holds, the cases written without reading the library, and no library module importing the engine. |
 | `src/shaperules/_fast.py` | The fast path for integer shapes. |
