@@ -89,7 +89,7 @@ def test_each_entry_names_a_rule_a_kind_and_a_class(library: str) -> None:
     for (rule, kind), name in MAPS[library].items():
         assert rule in rules, rule
         assert kind in kinds, kind
-        assert generate.ancestry(name)[-1] == "Exception"
+        assert name == raises.AS_MEASURED or generate.ancestry(name)[-1] == "Exception"
 
 
 @pytest.mark.parametrize("library", MAPS)
@@ -265,6 +265,10 @@ def renamed(value: Any, library: Any, rule: str) -> Any:
     """`value` with every refusal in it renamed, everything written: what `relabel` must give once read."""
     if isinstance(value, sr.Refused):
         name = library.raises.get((rule, value.refusal.kind), UNMEASURED)
+        if name == raises.AS_MEASURED:
+            # A refusal the rule gave under NumPy was not read from another library's cell.
+            assert not value.refusal.measured
+            name = UNMEASURED
         return sr.Refused(dataclasses.replace(value.refusal, raises=name))
     if isinstance(value, sr.Doubt):
         return dataclasses.replace(value, likely=renamed(value.likely, library, rule))

@@ -7,21 +7,26 @@ and kind raised several classes, the class named is the narrowest they all
 derive from, down to `Exception`. `arg_reduce` stands for `argmax` and
 `argmin`, and `reduce` for every other reduction the library has.
 `Library.raises` holds one of these maps; NumPy's holds none, since the
-rules' names are its own.
+rules' names are its own. The element-type rules' entries are made from
+the library's tables, `<library>_types.py`: `AS_MEASURED` where the
+class differs from one cell to the next and the rule reads it there.
 """
 from __future__ import annotations
 
 from types import MappingProxyType
 
-# torch, version 2.15.0: 120 (rule, kind) pairs.
+AS_MEASURED = "as measured"
+"""For a (rule, kind): the class the library raised for the element types, read from the cell."""
+
+# torch, version 2.15.0: 125 (rule, kind) pairs.
 TORCH = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
     ("arg_reduce", "reduce-empty"): "IndexError",
+    ("broadcast", "broadcast"): "RuntimeError",
     ("broadcast_arrays", "broadcast"): "RuntimeError",
     ("broadcast_to", "broadcast-to"): "RuntimeError",
     ("broadcast_to", "broadcast-to-rank"): "RuntimeError",
-    ("broadcast", "broadcast"): "RuntimeError",
     ("clip", "broadcast"): "RuntimeError",
     ("column_stack", "join-empty"): "RuntimeError",
     ("column_stack", "join-mismatch"): "RuntimeError",
@@ -57,6 +62,11 @@ TORCH = MappingProxyType({
     ("moveaxis", "moveaxis-count"): "RuntimeError",
     ("pad", "pad-empty-axis"): "NotImplementedError",
     ("pad", "pad-width"): "RuntimeError",
+    ("product_dtype", "no-loop"): "as measured",
+    ("reduce", "axis-out-of-range"): "Exception",
+    ("reduce", "axis-repeated"): "Exception",
+    ("reduce", "reduce-empty"): "Exception",
+    ("reduce_dtype", "no-loop"): "as measured",
     ("reduce_shape:all", "axis-out-of-range"): "Exception",
     ("reduce_shape:all", "axis-repeated"): "RuntimeError",
     ("reduce_shape:amax", "axis-out-of-range"): "Exception",
@@ -109,14 +119,12 @@ TORCH = MappingProxyType({
     ("reduce_shape:sum", "axis-repeated"): "RuntimeError",
     ("reduce_shape:var", "axis-out-of-range"): "Exception",
     ("reduce_shape:var", "axis-repeated"): "RuntimeError",
-    ("reduce", "axis-out-of-range"): "Exception",
-    ("reduce", "axis-repeated"): "Exception",
-    ("reduce", "reduce-empty"): "Exception",
     ("repeat", "axis-out-of-range"): "IndexError",
     ("repeat", "negative-size"): "RuntimeError",
     ("repeat", "repeat-count"): "Exception",
     ("reshape", "reshape-size"): "RuntimeError",
     ("reshape", "reshape-two-unknowns"): "RuntimeError",
+    ("result_type", "no-promotion"): "RuntimeError",
     ("searchsorted", "searchsorted-rank"): "RuntimeError",
     ("squeeze", "axis-out-of-range"): "Exception",
     ("squeeze", "axis-repeated"): "RuntimeError",
@@ -129,6 +137,8 @@ TORCH = MappingProxyType({
     ("tile", "negative-size"): "RuntimeError",
     ("transpose", "axis-repeated"): "RuntimeError",
     ("transpose", "transpose-count"): "RuntimeError",
+    ("ufunc_dtype", "no-loop"): "as measured",
+    ("ufunc_dtypes", "no-loop"): "as measured",
     ("vecdot", "vecdot-batch"): "RuntimeError",
     ("vecdot", "vecdot-core"): "RuntimeError",
     ("vstack", "join-empty"): "RuntimeError",
@@ -137,15 +147,15 @@ TORCH = MappingProxyType({
     ("where", "broadcast"): "RuntimeError",
 })
 
-# JAX, 64-bit, version 0.12.1: 146 (rule, kind) pairs.
+# JAX, 64-bit, version 0.12.1: 151 (rule, kind) pairs.
 JAX64 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
     ("arg_reduce", "reduce-empty"): "ValueError",
+    ("broadcast", "broadcast"): "ValueError",
     ("broadcast_arrays", "broadcast"): "ValueError",
     ("broadcast_to", "broadcast-to"): "ValueError",
     ("broadcast_to", "broadcast-to-rank"): "ValueError",
-    ("broadcast", "broadcast"): "ValueError",
     ("clip", "broadcast"): "Exception",
     ("column_stack", "join-empty"): "ValueError",
     ("column_stack", "join-mismatch"): "TypeError",
@@ -182,6 +192,11 @@ JAX64 = MappingProxyType({
     ("moveaxis", "moveaxis-count"): "ValueError",
     ("pad", "pad-empty-axis"): "ValueError",
     ("pad", "pad-width"): "ValueError",
+    ("product_dtype", "no-loop"): "as measured",
+    ("reduce", "axis-out-of-range"): "Exception",
+    ("reduce", "axis-repeated"): "ValueError",
+    ("reduce", "reduce-empty"): "ValueError",
+    ("reduce_dtype", "no-loop"): "as measured",
     ("reduce_shape:all", "axis-out-of-range"): "ValueError",
     ("reduce_shape:all", "axis-repeated"): "ValueError",
     ("reduce_shape:amax", "axis-out-of-range"): "ValueError",
@@ -257,14 +272,12 @@ JAX64 = MappingProxyType({
     ("reduce_shape:sum", "axis-repeated"): "ValueError",
     ("reduce_shape:var", "axis-out-of-range"): "IndexError",
     ("reduce_shape:var", "axis-repeated"): "ValueError",
-    ("reduce", "axis-out-of-range"): "Exception",
-    ("reduce", "axis-repeated"): "ValueError",
-    ("reduce", "reduce-empty"): "ValueError",
     ("repeat", "axis-out-of-range"): "Exception",
     ("repeat", "negative-size"): "TypeError",
     ("repeat", "repeat-count"): "ValueError",
     ("reshape", "reshape-size"): "Exception",
     ("reshape", "reshape-two-unknowns"): "TypeError",
+    ("result_type", "no-promotion"): "ValueError",
     ("searchsorted", "searchsorted-rank"): "ValueError",
     ("squeeze", "axis-out-of-range"): "ValueError",
     ("squeeze", "axis-repeated"): "ValueError",
@@ -278,6 +291,8 @@ JAX64 = MappingProxyType({
     ("tile", "negative-size"): "MLIRError",
     ("transpose", "axis-repeated"): "TypeError",
     ("transpose", "transpose-count"): "Exception",
+    ("ufunc_dtype", "no-loop"): "as measured",
+    ("ufunc_dtypes", "no-loop"): "as measured",
     ("vecdot", "vecdot-batch"): "ValueError",
     ("vecdot", "vecdot-core"): "ValueError",
     ("vecdot", "vecdot-scalar"): "IndexError",
@@ -287,15 +302,15 @@ JAX64 = MappingProxyType({
     ("where", "broadcast"): "ValueError",
 })
 
-# JAX, 32-bit, version 0.12.1: 146 (rule, kind) pairs.
+# JAX, 32-bit, version 0.12.1: 151 (rule, kind) pairs.
 JAX32 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
     ("arg_reduce", "reduce-empty"): "ValueError",
+    ("broadcast", "broadcast"): "ValueError",
     ("broadcast_arrays", "broadcast"): "ValueError",
     ("broadcast_to", "broadcast-to"): "ValueError",
     ("broadcast_to", "broadcast-to-rank"): "ValueError",
-    ("broadcast", "broadcast"): "ValueError",
     ("clip", "broadcast"): "Exception",
     ("column_stack", "join-empty"): "ValueError",
     ("column_stack", "join-mismatch"): "TypeError",
@@ -332,6 +347,11 @@ JAX32 = MappingProxyType({
     ("moveaxis", "moveaxis-count"): "ValueError",
     ("pad", "pad-empty-axis"): "ValueError",
     ("pad", "pad-width"): "ValueError",
+    ("product_dtype", "no-loop"): "as measured",
+    ("reduce", "axis-out-of-range"): "Exception",
+    ("reduce", "axis-repeated"): "ValueError",
+    ("reduce", "reduce-empty"): "ValueError",
+    ("reduce_dtype", "no-loop"): "as measured",
     ("reduce_shape:all", "axis-out-of-range"): "ValueError",
     ("reduce_shape:all", "axis-repeated"): "ValueError",
     ("reduce_shape:amax", "axis-out-of-range"): "ValueError",
@@ -407,14 +427,12 @@ JAX32 = MappingProxyType({
     ("reduce_shape:sum", "axis-repeated"): "ValueError",
     ("reduce_shape:var", "axis-out-of-range"): "IndexError",
     ("reduce_shape:var", "axis-repeated"): "ValueError",
-    ("reduce", "axis-out-of-range"): "Exception",
-    ("reduce", "axis-repeated"): "ValueError",
-    ("reduce", "reduce-empty"): "ValueError",
     ("repeat", "axis-out-of-range"): "Exception",
     ("repeat", "negative-size"): "TypeError",
     ("repeat", "repeat-count"): "ValueError",
     ("reshape", "reshape-size"): "Exception",
     ("reshape", "reshape-two-unknowns"): "TypeError",
+    ("result_type", "no-promotion"): "ValueError",
     ("searchsorted", "searchsorted-rank"): "ValueError",
     ("squeeze", "axis-out-of-range"): "ValueError",
     ("squeeze", "axis-repeated"): "ValueError",
@@ -428,6 +446,8 @@ JAX32 = MappingProxyType({
     ("tile", "negative-size"): "MLIRError",
     ("transpose", "axis-repeated"): "TypeError",
     ("transpose", "transpose-count"): "Exception",
+    ("ufunc_dtype", "no-loop"): "as measured",
+    ("ufunc_dtypes", "no-loop"): "as measured",
     ("vecdot", "vecdot-batch"): "ValueError",
     ("vecdot", "vecdot-core"): "ValueError",
     ("vecdot", "vecdot-scalar"): "IndexError",

@@ -59,6 +59,11 @@ class Refusal:
             joins. A caller that writes its own message reads it here.
         sizes: The sizes that disagree, for a refusal about sizes that met
             and never fit, else empty.
+        measured: True when `raises` was read from the library's measured
+            answer for these element types, a cell of its generated
+            tables, rather than given by the rule. Left out of the repr
+            and of equality: it says where the name came from, not what
+            the refusal is.
     """
 
     kind: str
@@ -66,6 +71,7 @@ class Refusal:
     raises: str = "ValueError"
     axis: int | None = None
     sizes: tuple[Any, ...] = ()
+    measured: bool = field(default=False, repr=False, compare=False, kw_only=True)
 
     def __str__(self) -> str:
         return self.message

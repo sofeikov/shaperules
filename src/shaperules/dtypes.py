@@ -49,7 +49,7 @@ from ._context import LIBRARY
 from ._libraries import NUMPY, Library, codes
 from ._libraries.elements import Dtypes
 from ._libraries.records import ElementTypes, IntValues
-from .outcome import Known, Outcome, Refused, Unknown, refused
+from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 DTypeLike: TypeAlias = object
 """What the functions of this module accept for an element type.
@@ -100,6 +100,7 @@ _NUMPY: Dtypes = NUMPY.dtypes
 # types: a subclass, as `np.float64` is of `float`, is not a Python number.
 _VALUE_KEYS: dict[type, str] = {bool: "bool", int: "py:int", float: "py:float", complex: "py:complex"}
 _PY_INT = "py:int"
+_CLASS_OF = {code: name for name, code in codes.ERRORS.items()}
 _OVERFLOW = "O"
 _NEGATIVE_POWER = "V"
 _INT64 = (-(2**63), 2**63)
@@ -912,7 +913,13 @@ def _input_key(operand: DTypeLike, dtypes: Dtypes) -> str | None:
 
 
 def _decode(cell: str, message: str, library: Library) -> Outcome[tuple[str, ...]]:
-    """A cell's answer. A call that raises is refused with NumPy's `TypeError`, whatever the library raised."""
+    """A cell's answer.
+
+    A call that raises is refused with `TypeError`, NumPy's class. Under a
+    library with its own exceptions (`Library.raises`) the refusal names
+    the class the library raised for these element types, as the cell
+    records it, and says so (`Refusal.measured`).
+    """
     if len(cell) == 1:
         name = codes.NAMES.get(cell)
         if name is not None:
@@ -921,10 +928,19 @@ def _decode(cell: str, message: str, library: Library) -> Outcome[tuple[str, ...
     if None not in names:
         return Known(names)  # type: ignore[arg-type]
     if any(code in codes.REFUSALS for code in cell):
-        return refused("no-loop", message, "TypeError")
+        if library.raises is None:
+            return refused("no-loop", message, "TypeError")
+        return Refused(Refusal("no-loop", message, _measured_class(cell), measured=True))
     if codes.NONE in cell:
         return Unknown(f"{library.name} has no counterpart for this call")
     return Unknown("the result is not one of the element types covered")
+
+
+def _measured_class(cell: str) -> str:
+    """The class a library raised, as a cell records it: `Exception` for one `codes.ERRORS` does not name."""
+    raised = {code for code in cell if code in codes.REFUSALS}
+    code = raised.pop() if len(raised) == 1 else codes.OTHER_ERROR
+    return _CLASS_OF.get(code, "Exception")
 
 
 def _spell(value: int) -> str:
