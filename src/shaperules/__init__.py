@@ -23,6 +23,7 @@ from __future__ import annotations
 from importlib.metadata import version as _installed_version
 
 from . import cases, dims, dtypes, facts, forms, functions, layout
+from ._dialect import Dialect, library
 from .axes import (
     arg_reduce,
     cumulative,
@@ -106,6 +107,7 @@ __all__ = [
     "Layout",
     "PolyForm",
     "Outcome",
+    "Dialect",
     "Doubt",
     "Edit",
     "Facts",
@@ -142,6 +144,7 @@ __all__ = [
     "fmt_shape",
     "forms",
     "layout",
+    "library",
     "fresh",
     "function_shape",
     "functions",
