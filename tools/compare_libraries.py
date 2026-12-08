@@ -269,6 +269,12 @@ KEYS: tuple[Any, ...] = (
     (slice(None), 0, np.array([0, 1])),
     np.ones((2,), bool), np.ones((3,), bool), np.zeros((0,), bool), np.ones((2, 3), bool),
     (slice(None), np.ones((3,), bool)), np.ones((), bool),
+    # Boolean scalars apart from the other advanced indices, a mask beside arrays that do not broadcast,
+    # and a list of empty lists: decisions measured while writing JAX's profile (#55).
+    (slice(None), np.zeros((2,), _intp), slice(None), True), (slice(None), 0, True, np.zeros((2,), _intp)),
+    (slice(None), True, slice(None), True), (Ellipsis, True, slice(None), True),
+    (slice(None), False, Ellipsis, np.zeros((2,), _intp)),
+    (np.zeros((3,), _intp), np.ones((2,), bool)), ([[], []],),
 )
 
 
@@ -304,7 +310,8 @@ def _rules() -> list[Rule]:
              _cases(_one(SHAPES), [((a, b), ()) for a in (0, 1, -1, 3, -4) for b in (0, -1, 3)]),
              lambda c: sr.swapaxes(c.shapes[0], *c.args)),
         Rule("moveaxis", "moveaxis", _cases(_one(SHAPES), [(pair, ()) for pair in (
-            (0, 1), (0, -1), (-1, 0), (3, 0), (0, 3), ((0, 1), (1, 0)), ((0,), (1, 2)), ((0, 0), (0, 1)), ((), ()))]),
+            (0, 1), (0, -1), (-1, 0), (3, 0), (0, 3), ((0, 1), (1, 0)), ((0,), (1, 2)), ((0, 0), (0, 1)), ((), ()),
+            ((0, 1), (0, 0)), ((0, 1), (-1, 2)))]),
              lambda c: sr.moveaxis(c.shapes[0], *c.args)),
         Rule("squeeze", "squeeze", _cases(_one(SHAPES), [((), _kw(axis=a)) for a in (
             None, 0, 1, -1, 3, -4, (), (0,), (0, 1), (0, 0))]),
@@ -333,10 +340,11 @@ def _rules() -> list[Rule]:
             0, 1, 2, -1, (), (2,), (0,), (1, 2), (2, 1, 1, 1), (-1,), (2, 0))]),
              lambda c: sr.tile(c.shapes[0], c.args[0])),
         Rule("repeat", "repeat", _cases(_one(SHAPES), [((r,), _kw(axis=a)) for r in (
-            0, 2, -1, [1, 2], [], [0, 1, 2], [2]) for a in (None, 0, -1, 3)]),
+            0, 2, -1, [1, 2], [], [0, 1, 2], [2], [3, -1]) for a in (None, 0, -1, 3)]),
              lambda c: sr.repeat(c.shapes[0], c.args[0], dict(c.keywords).get("axis"))),
         Rule("pad", "pad", _cases(_one(SHAPES), [((w,), _kw(mode=m)) for w in (
-            0, 1, -1, (1, 2), [(1, 1)], [(0, 1), (1, 0)], [(1,)]) for m in ("constant", "edge", "reflect", "wrap")]),
+            0, 1, -1, (1, 2), [(1, 1)], [(0, 1), (1, 0)], [(1,)])
+            for m in ("constant", "edge", "reflect", "wrap", "maximum", "mean")]),
              lambda c: sr.pad(c.shapes[0], c.args[0], dict(c.keywords)["mode"])),
         Rule("diff", "diff", _cases(_one(SHAPES), [((), _kw(n=n, axis=a)) for n in (0, 1, 2, 4, -1)
                                                    for a in (-1, 0, 3, -4)]),
