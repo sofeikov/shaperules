@@ -34,6 +34,7 @@ from shaperules._libraries.records import (
     EmptyTuple,
     Indexing,
     IntRole,
+    Joins,
     MaskAxis,
     Reduction,
     RepeatedAxisOrder,
@@ -568,10 +569,107 @@ def test_stack_checking_the_axis_first() -> None:
         assert run(lambda axis=axis, same=same: sr.stack(same, axis=axis)) == sr.stack(same, axis=axis), axis
 
 
-def test_the_join_and_product_decisions_are_as_the_rules_answer() -> None:
-    # Dropped, the (0,) operand would leave (2, 3) alone.
-    assert NUMPY.joins.empty_1d_operand is EmptyOperand.JOINED
-    assert kind(sr.concatenate([(0,), (2, 3)], axis=0)) == "join-rank"
+def measured_joins() -> Joins:
+    """The join decisions as the rules answer for them, each checked in every rule that reads it."""
+    alone = sr.concatenate([(0,), (2, 3)], axis=0)
+    if alone == sr.Known((2, 3)):
+        empty = EmptyOperand.DROPPED
+        # Left out wherever it falls, even with no other operand, and the axis is then not checked.
+        assert sr.concatenate([(2, 3), (0,), (2, 1)], axis=1) == sr.Known((2, 4))
+        assert sr.concatenate([(0,)], axis=1) == sr.concatenate([(0,), (0,)], axis=5) == sr.Known((0,))
+        assert sr.hstack([(0,), (0, 0)]) == sr.hstack([(0, 0), (0,)]) == sr.Known((0, 0))
+    else:
+        empty = EmptyOperand.JOINED
+        assert kind(alone) == kind(sr.concatenate([(2, 3), (0,), (2, 1)], axis=1)) == "join-rank"
+        assert kind(sr.concatenate([(0,)], axis=1)) == kind(sr.concatenate([(0,), (0,)], axis=5)) == "axis-out-of-range"
+        assert kind(sr.hstack([(0,), (0, 0)])) == kind(sr.hstack([(0, 0), (0,)])) == "join-rank"
+    # Whatever the library: an array with no axes, or an axis out of range for the others, is refused; with no
+    # axis every array is flattened; the stacks that give each array two axes or more see no (0,); and diff,
+    # which torch refuses a (0,) for, keeps NumPy's join.
+    assert kind(sr.concatenate([(), (0,)], axis=0)) == "join-scalar"
+    assert isinstance(sr.concatenate([(0,), (2, 3)], axis=5), sr.Refused)
+    assert sr.concatenate([(0,), (2,)], axis=None) == sr.Known((2,))
+    assert kind(sr.vstack([(0,), (2, 3)])) == kind(sr.column_stack([(0,), (2, 3)])) == "join-mismatch"
+    assert kind(sr.diff((2, 3), axis=0, prepend=(0,))) == "join-rank"
+    return Joins(empty_1d_operand=empty)
+
+
+def test_the_join_decisions_are_as_the_rules_answer() -> None:
+    assert measured_joins() == NUMPY.joins
+
+
+@pytest.mark.parametrize("empty", [e for e in EmptyOperand if e is not NUMPY.joins.empty_1d_operand], ids=repr)
+def test_the_joins_answer_by_their_record(empty: EmptyOperand) -> None:
+    assert [field.name for field in dataclasses.fields(Joins)] == ["empty_1d_operand"]
+    joins = Joins(empty_1d_operand=empty)
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, joins=joins))
+    try:
+        assert measured_joins() == joins
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def dropping(call: Callable[[], Any]) -> Any:
+    """Run a call under a profile that leaves out each operand of shape (0,)."""
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, joins=Joins(empty_1d_operand=EmptyOperand.DROPPED)))
+    try:
+        return call()
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def test_an_operand_that_may_be_left_out() -> None:
+    maybe = dropping(lambda: sr.concatenate([("n",), (2, 3)], axis=0))
+    assert isinstance(maybe, sr.Unknown) and kind(maybe.likely) == "join-rank"
+    written_unreadable([maybe])
+    assert maybe.cases.at({"n": 0}) == sr.Known((2, 3)) and kind(maybe.cases.at({"n": 2})) == "join-rank"
+    zero = sr.Facts().at_most("n", 0)
+    assert dropping(lambda: sr.concatenate([("n",), (2, 3)], axis=0, facts=zero)) == sr.Known((2, 3))
+    some = sr.Facts().at_least("n", 1)
+    assert kind(dropping(lambda: sr.concatenate([("n",), (2, 3)], axis=0, facts=some))) == "join-rank"
+    # Joined with its size 0, an operand gives what leaving it out gives, so its size does not matter.
+    assert dropping(lambda: sr.concatenate([(0,), ("n",)], axis=0)) == sr.Known(as_shape(("n",)))
+    for shapes in ([("n",), ("m",)], [("n",), (0,), ("m",)]):
+        assert dropping(lambda shapes=shapes: sr.concatenate(shapes, axis=0)) == sr.concatenate(shapes, axis=0), shapes
+    # A size settled without facts is settled here too; `ANY` may be 0, and no case can be written on it.
+    assert kind(dropping(lambda: sr.concatenate([("n + 1",), (2, 3)], axis=0))) == "join-rank"
+    for call in (lambda: sr.concatenate([("?",), (2, 3)], axis=0), lambda: sr.hstack([(2, 3), ("?",)])):
+        anything = dropping(call)
+        assert isinstance(anything, sr.Unknown) and kind(anything.likely) == "join-rank" and anything.cases is None
+    # With no axis every array is flattened, so none is left out and their number does not matter.
+    many = [("a",), ("b",), ("c",), ("d",)]
+    assert dropping(lambda: sr.concatenate(many, axis=None)) == sr.concatenate(many, axis=None)
+    # Two that may be left out on an axis one axis lacks: refused unless both are, and no cases are written.
+    both = dropping(lambda: sr.concatenate([("n",), ("m",)], axis=1))
+    assert isinstance(both, sr.Unknown) and kind(both.likely) == "axis-out-of-range" and both.cases is None
+    some = sr.Facts().at_least("n", 1).at_least("m", 1)
+    assert kind(dropping(lambda: sr.concatenate([("n",), ("m",)], axis=1, facts=some))) == "axis-out-of-range"
+    # Past three that may be left out, their readings are not compared.
+    assert dropping(lambda: sr.concatenate(many, axis=0)) == sr.Unknown(
+        "concatenate: (a,) (b,) (c,) (d,) may have shape (0,), and an operand of that shape is left out",
+        sr.concatenate(many, axis=0),
+    )
+    assert dropping(lambda: sr.concatenate(many[:3], axis=0)) == sr.concatenate(many[:3], axis=0)
+
+
+def test_a_run_that_may_be_left_out() -> None:
+    # A run makes a shape (0,) only where it may leave one axis that may be 0.
+    assert isinstance(dropping(lambda: sr.concatenate([("*B",), (2, 3)], axis=0)), sr.Unknown)
+    assert isinstance(dropping(lambda: sr.concatenate([("*B", "n"), (2, 3)], axis=0)), sr.Unknown)
+    for shapes in ([("*B", 3), ("*B", 3)], [("*B", 2, 3), (2, 3)], [("*B", 0, 0), ("*B", 0, 0)]):
+        answer = dropping(lambda shapes=shapes: sr.concatenate(shapes, axis=-1))
+        assert answer == sr.concatenate(shapes, axis=-1), shapes
+    # A case holds a shape of sizes, so none is written where a reading holds a run or is not settled.
+    for axis in (0, -1):
+        mixed = dropping(lambda axis=axis: sr.concatenate([("n",), ("*B", 3)], axis=axis))
+        assert isinstance(mixed, sr.Unknown) and mixed.cases is None, axis
+    # Read as (0,), a run loses its length, so a reading that would agree for every length is not seen to.
+    runs = [("*B", 0), ("*B", 2)]
+    maybe = dropping(lambda: sr.concatenate(runs, axis=-1))
+    assert isinstance(maybe, sr.Unknown) and maybe.likely == sr.concatenate(runs, axis=-1)
+
+
+def test_the_product_decisions_are_as_the_rules_answer() -> None:
     products = NUMPY.products
     assert products.contracted_one_broadcasts is False
     assert kind(sr.tensordot((2, 1), (3,), axes=([1], [0]))) == "tensordot-size"

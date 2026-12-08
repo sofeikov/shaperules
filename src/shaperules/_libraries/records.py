@@ -141,8 +141,9 @@ class EmptyOperand(Enum):
     """What a join does with an operand of shape `(0,)`."""
 
     JOINED = "joined"
+    """Joined like any other operand, so its rank must match theirs."""
     DROPPED = "dropped"
-    """Left out, whatever its rank against the others."""
+    """Left out, whatever its rank against the others, before the axis is checked; none left gives `(0,)`."""
 
 
 @dataclass(frozen=True)
@@ -208,7 +209,11 @@ class Axes:
 
 @dataclass(frozen=True)
 class Joins:
-    """The decisions of `concatenate` and the functions built on it."""
+    """The decisions of `concatenate` and the stacks built on it.
+
+    `diff` joins its `prepend` and `append` as NumPy does whatever the
+    library, since torch's `diff` refuses a `(0,)` there.
+    """
 
     empty_1d_operand: EmptyOperand
 

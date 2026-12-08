@@ -1,18 +1,19 @@
 """Rules that regroup elements: reshape, concatenate, stack, and the stacks built on concatenate."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import partial
+from itertools import combinations
 from typing import Any, cast
 
 from . import forms
 from ._assemble import assemble, meet
 from ._cases import Later, either, with_cases
-from ._context import LIBRARY
-from ._libraries.records import CheckOrder
+from ._context import ACTIVE, LIBRARY
+from ._libraries.records import CheckOrder, EmptyOperand
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, normalize_axis
-from .cases import Condition, Split, compare, divides
+from .cases import FALSE, TRUE, Condition, Split, compare, divides
 from .dims import (
     ANY,
     AnyDim,
@@ -171,6 +172,9 @@ def _never_divides(total: Dim, divisor: int) -> bool:
     return False
 
 
+_DROPPED = EmptyOperand.DROPPED
+
+
 @uses_facts
 def concatenate(
     shapes: Sequence[ShapeLike | str], axis: int | None = 0, *, facts: Facts | None = None
@@ -193,10 +197,24 @@ def concatenate(
         the front, or after it, counted from the back. Shapes that each
         hold the same run with different numbers of other axes are
         refused, since their ranks differ at every length of the run.
+
+        A library that leaves out each operand of shape `(0,)`, as torch
+        does, joins the others, and gives `(0,)` when none is left. An
+        operand that may have that shape is read both ways, for up to
+        three such operands. Where every reading gives one shape, or every
+        one refuses, that is the answer; otherwise it is `Unknown`, for
+        that reason even where the shapes leave it open for another.
     """
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "concatenate: need at least one array")
+    if axis is not None and LIBRARY.get().joins.empty_1d_operand is _DROPPED:
+        return _dropping(every, axis)
+    return _concatenate(every, axis)
+
+
+def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
+    """`concatenate` of one or more shapes, each joined, whatever the library."""
     if any(run_at(s) is not None for s in every):
         return _concatenate_runs(every, axis)
     operands = cast("list[Sizes]", every)
@@ -454,6 +472,92 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
         )
         parts.append(meet(column, refusal, f"sizes at axis {where}"))
     return assemble(parts)
+
+
+_MOST_DOUBTFUL = 3
+"""The most operands that may have shape `(0,)` whose readings `_dropping` compares."""
+
+
+def _dropping(every: list[Shape], axis: int) -> Outcome[Shape]:
+    """`concatenate` under a library that leaves out each operand of shape `(0,)`.
+
+    An operand that may have that shape is read both ways. Where the
+    answer that joins it, with its size 0, is the answer that leaves it
+    out, the answer that joins it holds whatever its size; otherwise, or
+    past `_MOST_DOUBTFUL` such operands, the answer is `Unknown`, most
+    likely the one that joins them, since a named size is seldom 0. An
+    answer that is itself `Unknown` agrees with none.
+    """
+    known = ACTIVE.get()
+    marks = [_empty_1d(s, known) for s in every]
+    doubtful = [i for i, mark in enumerate(marks) if mark is not True and mark is not False]
+
+    def reading(empty: Collection[int], joined: bool) -> Outcome[Shape]:
+        """The answer where the operands `empty` have shape `(0,)`, joined as they are or left out."""
+        kept: list[Shape] = []
+        for i, s in enumerate(every):
+            if marks[i] is True:
+                continue
+            if i in empty:
+                if joined:
+                    kept.append((0,))
+                continue
+            kept.append(s)
+        return _concatenate(kept, axis) if kept else Known((0,))
+
+    answer = reading((), True)
+    if not doubtful:
+        return answer
+    listing = " ".join(fmt_shape(every[i]) for i in doubtful)
+    reason = f"concatenate: {listing} may have shape (0,), and an operand of that shape is left out"
+    likely = answer if isinstance(answer, (Known, Refused)) else answer.likely
+    if len(doubtful) > _MOST_DOUBTFUL:
+        return Unknown(reason, likely)
+    empties = [empty for r in range(1, len(doubtful) + 1) for empty in combinations(doubtful, r)]
+    if all(_agree(reading(empty, True), reading(empty, False)) for empty in empties):
+        return answer
+    unknown = Unknown(reason, likely)
+    mark = marks[doubtful[0]]
+    left_out = reading(doubtful, False)
+    if len(doubtful) == 1 and isinstance(mark, Condition) and _settled(likely) and _settled(left_out):
+        then, otherwise = cast("Known[Sizes] | Refused", left_out), cast("Known[Sizes] | Refused", likely)
+        return with_cases(unknown, [partial(either, mark, then, otherwise)])
+    return unknown
+
+
+def _empty_1d(shape: Shape, known: Facts | None) -> Condition | bool | None:
+    """Whether a shape is `(0,)`: True or False when the facts settle it, else the condition.
+
+    None for a shape with a run, which is `(0,)` only at some lengths, or with `ANY`.
+    """
+    if run_at(shape) is None:
+        return len(shape) == 1 and _is_zero(cast(Dim, shape[0]), known)
+    if min_rank(shape) > 1 or any(not isinstance(d, Run) and _is_zero(d, known) is False for d in shape):
+        return False
+    return None
+
+
+def _is_zero(size: Dim, known: Facts | None) -> Condition | bool | None:
+    """Whether a size is 0: True or False when the facts settle it, else the condition, or None for `ANY`."""
+    if isinstance(size, int):
+        return size == 0
+    if isinstance(size, AnyDim):
+        return None
+    zero = compare(size, "==", 0)
+    verdict = zero.under(known) if known is not None else True if zero == TRUE else False if zero == FALSE else None
+    return zero if verdict is None else verdict
+
+
+def _settled(answer: Outcome[Shape] | None) -> bool:
+    """Whether an answer can be a case: refused, or a shape of sizes."""
+    return isinstance(answer, Refused) or isinstance(answer, Known) and run_at(answer.value) is None
+
+
+def _agree(one: Outcome[Shape], other: Outcome[Shape]) -> bool:
+    """Whether two answers are one: the same shape, or both refused."""
+    if isinstance(one, Known) and isinstance(other, Known):
+        return one.value == other.value
+    return isinstance(one, Refused) and isinstance(other, Refused)
 
 
 def _always_in_range(shape: Shape, axis: int) -> bool:
