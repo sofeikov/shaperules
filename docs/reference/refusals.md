@@ -65,7 +65,7 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 | `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis. |
 | `kth-out-of-bounds` | `ValueError` | `partition`, `argpartition` | An index of `kth` is outside the axis, for an array that holds an element. |
 | `kth-not-integer` | `TypeError` | `partition`, `argpartition` | `kth` is not an integer or a sequence of integers: a float, `None`, an empty list, or an integer too large for `intp`. |
-| `kth-bool` | `ValueError` | `partition`, `argpartition` | `kth` is a bool, or a sequence of bools only. |
+| `kth-bool` | `ValueError` | `partition`, `argpartition` | `kth` is a bool, or a sequence of bools only. NumPy 2.1 and 2.2 read a bool as an integer: the answer is this refusal only where that reading is out of bounds too, and otherwise `Unknown` with this as its likely reading. |
 | `kth-nested` | `ValueError` | `partition`, `argpartition` | `kth` holds a sequence where an integer goes. NumPy reads this before the axis. |
 
 ## Indexing

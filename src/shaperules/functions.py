@@ -404,8 +404,24 @@ def _partition(name: str, operand: Sizes, kth: Kth, axis: int | None) -> Outcome
     fixed = normalize_axis(_index(axis), len(operand))
     if isinstance(fixed, Refused):
         return fixed
+    if isinstance(indices, Refused) and indices.refusal.kind == "kth-bool":
+        # NumPy 2.1 and 2.2 read a bool as the integer it is, and refuse it only out of bounds.
+        older = _in_bounds(name, operand, fixed, _bools_as_integers(kth))
+        if isinstance(older, Refused):
+            return indices
+        return Unknown(f"{name}: a bool kth is refused by NumPy 2.3 and later and read as an integer before", indices)
     if isinstance(indices, Refused):
         return indices
+    return _in_bounds(name, operand, fixed, indices)
+
+
+def _bools_as_integers(kth: object) -> list[int]:
+    items = list(cast(Sequence[object], kth)) if hasattr(kth, "__iter__") else [kth]
+    return [int(bool(item)) for item in items]
+
+
+def _in_bounds(name: str, operand: Sizes, fixed: int, indices: list[int]) -> Outcome[Shape]:
+    """The array's shape where each index falls in axis `fixed`, or the array is empty."""
     size = operand[fixed]
     out = Known(operand)
     needs = [(k, k + 1 if k >= 0 else -k) for k in indices]

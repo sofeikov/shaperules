@@ -680,7 +680,12 @@ def test_partition_of_known_sizes(name: str, shape: tuple[int, ...], kth: object
 def test_partition_reads_kth_as_numpy_does(name: str, kth: object, shape: tuple[int, ...], axis: int | None) -> None:
     answer = getattr(sr, name)(shape, kth, axis)
     real = call(lambda: getattr(np, name)(np.zeros(shape), kth, axis=axis))
-    if isinstance(answer, sr.Known):
+    if isinstance(answer, sr.Unknown):
+        # A bool: refused by NumPy 2.3 and later, read as an integer before.
+        assert "NumPy 2.3" in answer.reason and answer.likely.refusal.kind == "kth-bool"  # type: ignore[union-attr]
+        new_numpy = tuple(int(p) for p in np.__version__.split(".")[:2]) >= (2, 3)
+        assert refused_as(real, "ValueError") if new_numpy else isinstance(real, tuple), (answer, real)
+    elif isinstance(answer, sr.Known):
         assert real == answer.value, (answer, real)
     else:
         assert isinstance(answer, sr.Refused) and refused_as(real, answer.refusal.raises), (answer, real)
