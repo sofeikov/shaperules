@@ -145,8 +145,10 @@ def index(
 def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) -> Outcome[Shape]:
     """`index` without the fast path for integer shapes; the same answer, slower."""
     entries = as_shape(shape)
-    items = [_item(item) for item in (key if isinstance(key, tuple) else (key,))]
     ix = LIBRARY.get().indexing
+    if ix.list_key is not None and isinstance(key, list):
+        return Refused(ix.list_key)
+    items = [_item(item) for item in (key if isinstance(key, tuple) else (key,))]
     at = run_at(entries)
     if at is not None:
         return _with_run(entries, at, items, ix)
@@ -334,11 +336,13 @@ def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     if not any(item is Ellipsis for item in items):
         items = [*items, Ellipsis]
     ints_first = ix.int_beside_arrays is IntRole.APPLIED_FIRST
+    as_positions = ix.int_beside_arrays is IntRole.POSITION
     must_match = ix.mask_axis is MaskAxis.MUST_MATCH
     checks: list[Outcome[Shape]] = []
     shapes: list[Sizes] = []
-    # The arrays of positions, checked once the size of the result is known.
-    arrays: list[tuple[Dim, IntArray, int]] = []
+    # The arrays of positions, checked once the size of the result is known,
+    # and under `IntRole.POSITION` the integers beside them.
+    arrays: list[tuple[Dim, IntArray | int, int]] = []
     # The result in order: a size, an answer about one size, or None where
     # the advanced indices go; and the position in the key of each of them.
     kept: list[Dim | Outcome[Dim] | None] = []
@@ -380,6 +384,10 @@ def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
                 arrays.append((operand[axis], item, axis))
                 shapes.append(item.shape)
                 axis += 1
+            elif as_positions:
+                arrays.append((operand[axis], item, axis))
+                shapes.append(())
+                axis += 1
             else:
                 checks.append(_integer(operand[axis], item, axis, ix.int_needs(item)))
                 shapes.append(())
@@ -405,7 +413,18 @@ def _advanced(operand: Sizes, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     if not arrays:
         return answer
     empty = ix.empty_axis_positions
-    return assemble([answer, *(_positions(size, item, axis, picked, answer, empty) for size, item, axis in arrays)])
+    # Under `IntRole.POSITION` integers and arrays of no axes are positions
+    # only beside an array of some axes; alone they are integers.
+    scalars = as_positions and any(shapes)
+    return assemble([
+        answer,
+        *(
+            _integer(size, item, axis, ix.int_needs(item))
+            if isinstance(item, int) and not scalars
+            else _positions(size, IntArray(()) if isinstance(item, int) else item, axis, picked, answer, empty, scalars)
+            for size, item, axis in arrays
+        ),
+    ])
 
 
 def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask, must_match: bool) -> Outcome[Shape]:
@@ -432,7 +451,7 @@ def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask, must_match: bool) ->
 
 
 def _positions(
-    size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcome[Shape], empty: Decision
+    size: Dim, item: IntArray, axis: int, picked: Dim, result: Outcome[Shape], empty: Decision, scalars: bool = False
 ) -> Outcome[Shape]:
     """The check an array of positions needs: an element on the axis, unless nothing is picked.
 
@@ -444,9 +463,12 @@ def _positions(
     `DeprecationWarning`; there the answer is `Unknown`, and the likely
     reading is the refusal of the newer versions. That is `empty`,
     `Decision.DEPENDS`; a library that always refuses there is `REFUSE`,
-    and one that always lets them pass is `ACCEPT`.
+    and one that always lets them pass is `ACCEPT`. Where `scalars`, an
+    array of no axes, or an integer, is positions like the others
+    (`IntRole.POSITION`).
     """
-    count = picked if item.shape else 1
+    array = bool(item.shape) or scalars
+    count = picked if array else 1
     if (isinstance(count, int) and count == 0) or at_least(size, 1):
         return Known(())
     refusal = refused(
@@ -455,7 +477,7 @@ def _positions(
         "IndexError",
     )
     if at_most(size, 0) and at_least(count, 1):
-        if not item.shape or (isinstance(result, Known) and at_least(prod(cast(Sizes, result.value)), 1)):
+        if not array or (isinstance(result, Known) and at_least(prod(cast(Sizes, result.value)), 1)):
             return refusal
         if empty is Decision.REFUSE:
             return refusal

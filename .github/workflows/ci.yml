@@ -101,6 +101,30 @@ jobs:
             /tmp/libraries/bin/python tools/generate_tables.py --check --library "$library"
           done
 
+  jax:
+    # The rules answering for JAX, held against JAX itself on the versions
+    # in tools/libraries-pinned.txt, on every pull request: a change to any
+    # rule may change what they answer for JAX. tools/check_profile.py asks
+    # every call of the comparison's grid of the rules and of JAX, in each
+    # mode, and fails where the rules answer Known or Refused and JAX does
+    # otherwise. Only JAX and what the check needs are installed, not torch.
+    name: JAX (profile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the pinned JAX beside this checkout
+        run: |
+          uv venv --python 3.12 /tmp/jax
+          grep -E '^(numpy|jax|jaxlib|ml_dtypes)==' tools/libraries-pinned.txt > /tmp/jax.txt
+          uv pip install --python /tmp/jax/bin/python -r /tmp/jax.txt
+          uv pip install --python /tmp/jax/bin/python -e .
+      - name: Check JAX's profile on the comparison's grid
+        env:
+          JAX_PLATFORMS: cpu
+        run: /tmp/jax/bin/python tools/check_profile.py
+
   wheel:
     # The wheel is pure Python with no dependencies: it must install and
     # answer in an environment that has no NumPy at all.

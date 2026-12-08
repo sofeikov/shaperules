@@ -202,8 +202,14 @@ def tensordot(
         '(2, 5)'
     """
     left, right = as_shape(a), as_shape(b)
-    axes_a, axes_b = _tensordot_axes(axes)
     products = LIBRARY.get().products
+    if products.axes_python_ints and not _python_axes(axes):
+        return refused(
+            "tensordot-axes",
+            f"tensordot: axes is a Python int, or a pair of ints or of lists of them, not {axes!r}",
+            "TypeError",
+        )
+    axes_a, axes_b = _tensordot_axes(axes)
     # Only a count of 0 or less, or two empty lists, sums over nothing.
     if not axes_a and not axes_b and products.negative_count_refused and _negative(axes):
         return refused("tensordot-axes", f"tensordot: the count of axes summed must not be negative, not {axes}")
@@ -641,6 +647,17 @@ def _tensordot_axes(axes: TensordotAxes) -> tuple[list[int], list[int]]:
         return list(range(negated, 0)), list(range(operator.index(axes)))  # type: ignore[arg-type]
     first, second = axes  # type: ignore[misc]
     return _listed(first), _listed(second)
+
+
+def _python_axes(axes: object) -> bool:
+    """Whether `axes` is a Python int, or a pair of two ints or of two lists or tuples: as JAX reads them."""
+    if type(axes) is int:
+        return True
+    if not isinstance(axes, (tuple, list)) or len(axes) != 2:
+        return False
+    first, second = axes
+    ints = isinstance(first, int) and isinstance(second, int)
+    return ints or (isinstance(first, (tuple, list)) and isinstance(second, (tuple, list)))
 
 
 def _negative(axes: TensordotAxes) -> bool:

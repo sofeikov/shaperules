@@ -292,13 +292,19 @@ def measured_indexing() -> dict[str, object]:
         negative_step = None
     beside = index((2, 3, 4), (0, slice(None), IntArray((2,))))
     role = {sr.Known((2, 3)): IntRole.ADVANCED, sr.Known((3, 2)): IntRole.APPLIED_FIRST}[beside]
+    # A position, on an empty axis where nothing is picked: taken, as the arrays' positions are.
+    if role is IntRole.ADVANCED and index((0, 3, 4), (IntArray(()), slice(None), IntArray((0,)))) == sr.Known((0, 3)):
+        role = IntRole.POSITION
+        assert index((0, 3, 4), (0, slice(None), IntArray((0,)))) == sr.Known((0, 3))
+        assert kind(index((0, 3, 4), (0, slice(None), IntArray((2,))))) == "index-out-of-bounds"
+        assert index((2, 3, 4), (5, slice(None), IntArray((2,)))) == sr.Known((2, 3))
     # Applied first, the int leaves one array, whose axis stays in place after the two slices.
     assert index((2, 3, 4, 5), (slice(None), 0, slice(None), IntArray((7,)))) == (
-        sr.Known((7, 2, 4)) if role is IntRole.ADVANCED else sr.Known((2, 4, 7))
+        sr.Known((2, 4, 7)) if role is IntRole.APPLIED_FIRST else sr.Known((7, 2, 4))
     )
     # An array of no axes is an int; and an int between two arrays leaves them side by side either way.
     assert index((2, 3, 4), (IntArray(()), slice(None), IntArray((2,)))) == (
-        sr.Known((2, 3)) if role is IntRole.ADVANCED else sr.Known((3, 2))
+        sr.Known((3, 2)) if role is IntRole.APPLIED_FIRST else sr.Known((2, 3))
     )
     assert index((2, 3, 4, 5), (slice(None), IntArray((7,)), 0, IntArray((7,)))) == sr.Known((2, 7))
     mask = index((2, 3), Mask((0,), 0))
@@ -316,9 +322,16 @@ def measured_indexing() -> dict[str, object]:
     # An empty result, and one that holds an element: only the first is a decision.
     assert isinstance(index((0, 3), IntArray((2,))), sr.Refused)
     empty = decided(index((0, 0), IntArray((2,))))
+    listed = index((3,), [0, 1])
+    if isinstance(listed, sr.Refused):
+        assert index((3,), ([0, 1],)) == sr.Known((2,)) and index((3,), [True, False, True]) == listed
+        list_key: object = listed.refusal
+    else:
+        assert listed == sr.Known((2,))
+        list_key = None
     return {
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
-        "several_ellipses": several, "empty_axis_positions": empty,
+        "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
     }
 
 
@@ -334,6 +347,7 @@ def test_the_indexing_decisions_are_as_the_rules_answer() -> None:
 
 
 TORCH_STEP = sr.Refusal("index-negative-step", "step must be greater than zero", "ValueError")
+JAX_LIST = sr.Refusal("index-list", "a list is not a key", "TypeError")
 
 
 def indexing_variants() -> Iterator[Indexing]:
@@ -345,11 +359,14 @@ def indexing_variants() -> Iterator[Indexing]:
         "mask_axis": [MaskAxis.MUST_MATCH],
         "several_ellipses": [None],
         "empty_axis_positions": [Decision.ACCEPT, Decision.REFUSE],
+        "list_key": [JAX_LIST],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
     for field, options in values.items():
         for value in options:
             yield dataclasses.replace(NUMPY.indexing, **{field: value})
+    # A position is clamped, so it goes with an integer alone needing one element.
+    yield dataclasses.replace(NUMPY.indexing, int_beside_arrays=IntRole.POSITION, int_needs=lambda p: 1)
 
 
 def indexed(ix: Indexing) -> Callable[..., sr.Outcome[Any]]:
@@ -676,6 +693,19 @@ def test_a_run_that_may_be_left_out() -> None:
     assert isinstance(maybe, sr.Unknown) and maybe.likely == sr.concatenate(runs, axis=-1)
 
 
+class Index:
+    """An integer that is not an `int`, as a NumPy integer is not."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __index__(self) -> int:
+        return self.value
+
+    def __neg__(self) -> Index:
+        return Index(-self.value)
+
+
 def measured_products() -> Products:
     """The product decisions as the rules answer for them, each checked in every rule that reads it."""
     one = sr.tensordot((2, 1), (3, 4), axes=([1], [0]))
@@ -744,6 +774,20 @@ def measured_products() -> Products:
         assert below == sr.Known((2, 3, 3, 4)) and sr.tensordot((), (), -5) == sr.Known(())
     # A count of 0, and two empty lists of axes, sum over nothing whatever the library.
     assert sr.tensordot((2, 3), (3, 4), 0) == sr.tensordot((2, 3), (3, 4), ([], [])) == sr.Known((2, 3, 3, 4))
+
+    one_kind = Index(1)
+    written = sr.tensordot((2, 3), (3, 4), one_kind)  # type: ignore[arg-type]
+    python_ints = isinstance(written, sr.Refused)
+    if python_ints:
+        assert kind(written) == "tensordot-axes" and cast(sr.Refused, written).refusal.raises == "TypeError"
+        for axes in ((Index(1), Index(0)), (1, [0]), [[1], [0], []], ([1],)):
+            assert kind(sr.tensordot((2, 3), (3, 4), axes)) == "tensordot-axes", axes  # type: ignore[arg-type]
+        assert sr.tensordot((2, 3), (3, 4), (True, False)) == sr.Known((2, 4))
+    else:
+        assert written == sr.Known((2, 4))
+        assert sr.tensordot((2, 3), (3, 4), (Index(1), Index(0))) == sr.Known((2, 4))  # type: ignore[arg-type]
+    for axes in (1, (1, 0), ([1], [0]), [(1,), (0,)]):
+        assert sr.tensordot((2, 3), (3, 4), axes) == sr.Known((2, 4)), axes  # type: ignore[arg-type]
     return Products(
         contracted_one_broadcasts=broadcasts,
         repeated_axis_out_of_range=order,
@@ -751,6 +795,7 @@ def measured_products() -> Products:
         dot_vectors_only=dot_vectors,
         outer_vectors_only=outer_vectors,
         negative_count_refused=negative,
+        axes_python_ints=python_ints,
     )
 
 
@@ -767,6 +812,7 @@ def products_variants() -> Iterator[Products]:
         "dot_vectors_only": [False, True],
         "outer_vectors_only": [False, True],
         "negative_count_refused": [False, True],
+        "axes_python_ints": [False, True],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Products)}
     for field, options in values.items():

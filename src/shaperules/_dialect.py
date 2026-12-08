@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, ParamSpec, TypeVar, cast
 
 from . import axes, elementwise, functions, indexing, products, reshaping
@@ -28,11 +28,20 @@ from ._context import LIBRARY
 from ._libraries import NUMPY, Library
 from ._libraries.elements import Dtypes
 from ._raises import relabel
+from .dims import Run, as_shape, at_least
+from .indexing import Mask
 from .outcome import Outcome, Refused, Unknown
 from .repairs import repairs as _repairs
 
 P = ParamSpec("P")
 R = TypeVar("R")
+
+Bug = Callable[[tuple[Any, ...], dict[str, Any]], "str | None"]
+"""What finds the calls of a rule where a library has a bug, from the call's arguments: the reason, or None.
+
+A library's bug gets no decision in its profile. The rule is held for
+the library, and the narrow input the bug breaks answers `Unknown`.
+"""
 
 
 class LibraryDtypes:
@@ -187,11 +196,18 @@ class Dialect:
     reduction_names = staticmethod(_dtypes.reduction_names)
     product_names = staticmethod(_dtypes.product_names)
 
-    def __init__(self, profile: Library, held: Iterable[str]) -> None:
-        """Answer for `profile`, holding the rules named in `held`; `library` makes these."""
+    def __init__(self, profile: Library, held: Iterable[str], bugs: Mapping[str, Bug] | None = None) -> None:
+        """Answer for `profile`, holding the rules named in `held`; `library` makes these.
+
+        `bugs` names, for a rule held, what finds the calls where the
+        library has a bug: those answer `Unknown`, with its reason.
+        """
         kept = frozenset(held)
+        bugs = dict(bugs or {})
         if unknown := kept - RULES:
             raise ValueError(f"{profile.name}: no rule named {', '.join(sorted(unknown))}")
+        if stray := set(bugs) - (RULES - PLAIN):
+            raise ValueError(f"{profile.name}: a bug is kept only from a rule that answers: {', '.join(sorted(stray))}")
         if missing := PLAIN - kept:
             raise ValueError(
                 f"{profile.name}: {', '.join(sorted(missing))} return a value, not an answer, so they must be held"
@@ -201,7 +217,12 @@ class Dialect:
         self.dtypes = LibraryDtypes(profile.dtypes)
         # An object's own attributes come before the class's static methods.
         self.__dict__.update(
-            {rule: (_answering if rule in kept else _not_held)(rule, _RULE_FUNCTIONS[rule], profile) for rule in RULES}
+            {
+                rule: _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule))
+                if rule in kept
+                else _not_held(rule, _RULE_FUNCTIONS[rule], profile)
+                for rule in RULES
+            }
         )
 
     def __repr__(self) -> str:
@@ -251,13 +272,24 @@ def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwar
     return cast(R, _RELABEL(answer, profile, rule))
 
 
-def _answering(name: str, rule: Callable[P, R], profile: Library) -> Callable[P, R]:
+def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | None = None) -> Callable[P, R]:
     """`rule`, answering for `profile`'s library: the library is set for the call alone.
 
     The cases of an `Unknown` are written after the call returns, with the
-    library no longer set; each rule binds what it needs into them.
+    library no longer set; each rule binds what it needs into them. A call
+    `bug` finds answers `Unknown`, with the reason it gives, before the
+    rule is asked.
     """
     set_library, reset = LIBRARY.set, LIBRARY.reset
+    if bug is not None:
+        plain = _answering(name, rule, profile)
+
+        @functools.wraps(rule)
+        def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+            reason = bug(args, kwargs)
+            return plain(*args, **kwargs) if reason is None else cast(R, Unknown(f"{profile.name} {reason}"))
+
+        return guarded
 
     @functools.wraps(rule)
     def answer(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -280,6 +312,65 @@ def _not_held(name: str, rule: Callable[P, Any], profile: Library) -> Callable[P
         return Unknown(reason)
 
     return answer
+
+
+def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `index`: a key with a boolean scalar and `None`.
+
+    JAX places the boolean's axis wrongly there: `x[None, False]` of `(2,)`
+    is `(1, 0, 1)`, where NumPy gives `(1, 0, 2)`, and it refuses
+    `x[None, True]` of an array with no axes. Beside integers and index
+    arrays alone, a boolean scalar is answered: JAX's integers there are
+    positions (`IntRole.POSITION`).
+    """
+    key = args[1] if len(args) > 1 else kwargs.get("key")
+    if not isinstance(key, tuple) or None not in key:
+        return None
+    if any(isinstance(item, bool) or (isinstance(item, Mask) and item.shape == ()) for item in key):
+        return "places a boolean scalar in a key with None wrongly"
+    return None
+
+
+_STATISTICS = frozenset({"maximum", "minimum", "mean", "median", "linear_ramp"})
+
+
+def _statistic_of_nothing(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `pad`: a mode that reads a statistic of the axis, on an array that may hold no element.
+
+    JAX computes the statistic even where nothing is padded: `pad` of
+    `(0, 3)` by 0 in mode `"maximum"` raises `ValueError`, where NumPy
+    returns the array, and mode `"mean"` pads an empty axis with NaN, where
+    NumPy refuses to extend it.
+    """
+    mode = args[2] if len(args) > 2 else kwargs.get("mode", "constant")
+    if mode not in _STATISTICS:
+        return None
+    try:
+        sizes = as_shape(args[0] if args else kwargs["shape"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    facts = kwargs.get("facts")
+    if all(not isinstance(size, Run) and at_least(size, 1, facts) for size in sizes):
+        return None
+    return f"pads in mode {mode!r} an array that may hold no element by a statistic of nothing"
+
+
+def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `repeat`: a sequence of counts with a negative one.
+
+    JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` gives
+    `(2,)`, where NumPy refuses the negative count.
+    """
+    repeats = args[1] if len(args) > 1 else kwargs.get("repeats")
+    if not isinstance(repeats, Sequence) or isinstance(repeats, str):
+        return None
+    if any(isinstance(count, int) and count < 0 for count in repeats):
+        return "checks only the total of a list of counts, not each one"
+    return None
+
+
+JAX_BUGS: dict[str, Bug] = {"index": _boolean_scalar_key, "pad": _statistic_of_nothing, "repeat": _negative_counts}
+"""The calls where JAX has a bug: they answer `Unknown` under JAX, in both modes."""
 
 
 @functools.cache

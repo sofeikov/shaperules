@@ -53,6 +53,7 @@ INDEXING = Indexing(
     several_ellipses=Refusal("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError"),
     # NumPy before 2.3 lets them pass when the result has no elements.
     empty_axis_positions=Decision.DEPENDS,
+    list_key=None,
 )
 
 # Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.
@@ -165,6 +166,7 @@ NUMPY = Library(
         dot_vectors_only=False,
         outer_vectors_only=False,
         negative_count_refused=False,
+        axes_python_ints=False,
     ),
     functions=Functions(
         clip_needs_a_bound=False,

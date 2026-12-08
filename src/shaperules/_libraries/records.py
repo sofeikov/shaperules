@@ -54,6 +54,15 @@ class IntRole(Enum):
 
     An index array of no axes is an integer here, as torch's 0-d index tensors are.
     """
+    POSITION = "position"
+    """An advanced index like the arrays, and a position like theirs, as JAX's integers are.
+
+    Clamped to its axis, as `int_needs` 1 clamps an integer alone, and
+    refused on an axis of size 0 only where the arrays' positions are
+    (`Indexing.empty_axis_positions`). An index array of no axes is one too.
+    Beside no array of some axes, an index array, a mask or a boolean
+    scalar, they are integers: `a(0, 0)[array(0)]` is refused as `a(0, 0)[0]`.
+    """
 
 
 class MaskAxis(Enum):
@@ -219,6 +228,11 @@ class Indexing:
     """The refusal of a key with more than one `...`, or None where it is taken."""
     empty_axis_positions: Decision
     """Index arrays on an axis of size 0 when the result may hold no element. `DEPENDS`: likely refused."""
+    list_key: Refusal | None
+    """The refusal of a key that is a list, not a tuple, or None where it is an array of positions or a mask.
+
+    A list inside a tuple is an array whatever this says.
+    """
 
 
 @dataclass(frozen=True)
@@ -292,6 +306,14 @@ class Products:
     """Whether `outer` takes only operands of one axis, as torch's does, rather than flattening each."""
     negative_count_refused: bool
     """Whether `tensordot` refuses a negative count of axes, as torch's does, rather than summing over none."""
+    axes_python_ints: bool
+    """Whether `tensordot` reads its `axes` as JAX's does, refusing what is not written with Python ints and lists.
+
+    A count must then be an `int`, not a bool or a NumPy integer, and a
+    pair either two ints or two lists or tuples; anything else is a
+    `TypeError`. NumPy reads any integer, and a pair of anything that
+    holds integers.
+    """
 
 
 @dataclass(frozen=True)

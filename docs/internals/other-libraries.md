@@ -58,7 +58,9 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | Decision | NumPy | torch | JAX, both modes | array-api-strict |
 |---|---|---|---|---|
 | an out-of-range integer | refused | refused | clamped, and refused on an empty axis | refused |
-| an out-of-range index array | refused | refused | clamped, and refused on an empty axis | refused |
+| an out-of-range index array | refused | refused | clamped, and refused on an empty axis only where the result holds an element | refused |
+| an int beside index arrays, on an empty axis | refused | not measured | a position like the arrays': refused only where the result holds an element; beside no index array of some axes, ints and arrays of no axes are integers, `a(0, 0)[array(0)]` refused | not measured |
+| a list as the whole key, `x[[0, 1]]` | an array of positions | not measured | refused, `TypeError`; a list inside a tuple is an array | not measured |
 | a negative step | allowed | refused, even where the result is empty | allowed | allowed |
 | an int beside index arrays | an advanced index | applied first, then NumPy's rule for where the advanced axes go: `(3, 2)` for NumPy's `(2, 3)` | an advanced index | refused |
 | a mask that does not match | an empty mask fits any axis, any other is refused | refused, an empty mask too | as NumPy | as NumPy |
@@ -76,6 +78,20 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | a contracted size of 1 | refused | broadcast | refused | refused |
 | several axes at once in `expand_dims` | taken | refused, `unsqueeze` takes one int | taken | taken |
 | negative counts | refused | refused, as `RuntimeError` | refused, `tile` only when it compiles; `tile` of an empty array is refused where NumPy answers | as NumPy |
+| `tensordot`'s `axes` as a NumPy integer | read as the integer | not measured | refused, `TypeError`: a Python int, or a pair of ints or of lists | not measured |
+
+The last three rows were measured apart, while writing JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)), and have no named call on the grid.
+
+### JAX's bugs
+
+A library's bug gets no decision. The facade answers `Unknown` for the calls a bug breaks, before the rule is asked (`shaperules._dialect.JAX_BUGS`), so that `index`, `pad` and `repeat` can answer for JAX everywhere else:
+
+- **A boolean scalar beside `None`.** `a(2,)[None, False]` is `(1, 0, 1)` in JAX, where NumPy gives `(1, 0, 2)`: the boolean's axis of size 0 or 1 takes the place of the array's own first axis. On an array with no axes `a()[None, True]` raises `ValueError`, where NumPy gives `(1, 1)`, and with two `None` the axes come out in another order: `a(2, 3)[None, None, False]` is `(1, 1, 0, 3, 1)`, not `(1, 1, 0, 2, 3)`.
+
+Any key with a boolean scalar and `None` is `Unknown` under JAX. Beside integers and index arrays a boolean scalar is answered: JAX takes `a(0,)[0, False]`, giving `(0,)`, where NumPy refuses the integer out of range, since with `False` the result holds no element and JAX's integers there are positions like the arrays', as the decisions above say.
+
+- **A statistic of nothing in `pad`.** In a mode that reads a statistic of the axis (`maximum`, `minimum`, `mean`, `median`, `linear_ramp`), JAX computes it even where the width is 0: `pad` of `(0, 2)` by `((0, 0), (1, 1))` in mode `"maximum"` raises `ValueError`, where NumPy gives `(0, 4)`, and in mode `"mean"` JAX pads an empty axis, `(2, 0)` to `(2, 2)`, where NumPy refuses to extend it. `pad` in those modes is `Unknown` under JAX for any shape that may hold no element.
+- **A negative count in a list of them in `repeat`.** JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` gives `(2,)`, where NumPy refuses the negative count. `repeat` by a list of counts with a negative one is `Unknown` under JAX.
 
 ## The swapped property tests
 
