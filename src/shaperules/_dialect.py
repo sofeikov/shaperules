@@ -28,6 +28,7 @@ from . import dtypes as _dtypes
 from ._context import LIBRARY
 from ._libraries import NUMPY, Library
 from ._libraries.elements import Dtypes
+from ._libraries.jax import JAX32, JAX64
 from ._raises import relabel
 from .dims import Run, as_shape, at_least
 from .indexing import Mask
@@ -433,6 +434,30 @@ JAX_BUGS: dict[str, Bug] = {
     "repeat": _negative_counts,
 }
 """The calls where JAX has a bug: they answer `Unknown` under JAX, in both modes."""
+
+JAX_HELD: frozenset[str] = PLAIN | frozenset({
+    # Their property tests pass with JAX as the oracle, in both modes.
+    "arg_reduce", "argwhere", "broadcast", "broadcast_arrays", "broadcast_to", "clip", "column_stack",
+    "concatenate", "cumulative", "diff", "dot", "dstack", "expand_dims", "flatnonzero", "hstack", "index", "inner",
+    "like", "matmul", "moveaxis", "nonzero", "outer", "pad", "reduce", "reduce_shape", "repeat", "reshape",
+    "searchsorted", "squeeze", "stack", "swapaxes", "tensordot", "tile", "transpose", "vecdot", "vstack", "where",
+    # JAX's generated tables, asked of JAX again in CI (`tools/generate_tables.py --check`).
+    "can_cast", "product_dtype", "reduce_dtype", "result_type", "ufunc_dtype", "ufunc_dtypes", "ufunc_method_dtype",
+})
+"""The rules that answer for JAX, in both modes.
+
+Those whose property tests pass with JAX as the oracle, and the element
+types. Not `partition` and `argpartition`, which JAX reads otherwise
+(`kth` must be one integer and `axis` not `None`), nor the rules no property
+test asks of JAX: `broadcast_pair`, `match_pair`, `slice_length` and
+`function_shape`.
+"""
+
+MEASURED: dict[str, tuple[Library, Mapping[str, Bug], frozenset[str]]] = {
+    "jax32": (JAX32, JAX_BUGS, JAX_HELD),
+    "jax64": (JAX64, JAX_BUGS, JAX_HELD),
+}
+"""Each profile, its bugs and its rules held, by the name the measurement gives the library (`tools/libraries.py`)."""
 
 
 @functools.cache

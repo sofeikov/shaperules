@@ -111,6 +111,14 @@ Every call these tests make goes through `xp` and `empty` in `tests/oracle.py`, 
 
 Hypothesis's draws change with any edit to a test, so this run is for exploring and feeds this page's prose, never `--check`.
 
+For a library with a profile, JAX in either mode, the tests without `SHAPERULES_RECORD` ask the rules answering for it rather than NumPy's: its profile, its bugs kept out, and the rules it holds (`shaperules._dialect.MEASURED`). A test that asks a rule the library does not hold is skipped, and a test that checks answers written out for NumPy is skipped too. Every rule JAX holds is one these tests pass for in both modes, or an element-type rule, whose tables CI asks of JAX again; `partition` and `argpartition` are not held, since JAX's `kth` must be one integer and its `axis` not `None`. A `JAX (property tests)` CI job runs them for each mode, side by side, with fewer examples than the suite against NumPy, on a pull request that touches a file they read, the package among them:
+
+```sh
+SHAPERULES_ORACLE=jax32 SHAPERULES_EXAMPLES=100 SHAPERULES_RUN_EXAMPLES=30 python -m pytest -n auto tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
+```
+
+To find which rules a library can hold, `SHAPERULES_HELD=all` holds every one, and `SHAPERULES_ASKED=<directory>` writes there the rules each test asked: the rules to hold are those asked only by tests that pass.
+
 ## What is not measured
 
 - Element types below a byte (`int4`, `float4_e2m1fn` and the others), quantized types, torch's `bcomplex32`, which it creates but cannot fill, and JAX's `complex32`, which it names but cannot create.
@@ -128,7 +136,7 @@ Part 1 of the design came from a prototype that drew shapes with Hypothesis. The
 - **`average` over an empty axis.** Part 1 said JAX gives a shape where NumPy raises. NumPy raises only where the result is empty, `ZeroDivisionError` for `average(a(3, 0), axis=0)`, and JAX answers there, 442 calls of the grid. Over an empty axis with a result that is not empty NumPy answers too, `(3,)` for `average(a(0, 3), axis=0)`, with a `RuntimeWarning`, and JAX agrees.
 - **Negative counts in JAX.** Part 1 said `tile` and `repeat` raise at negative counts where NumPy accepts them. NumPy accepts them only on an empty array or axis, `tile(a(0,), -1)` is `(0,)`, and refuses `tile(a(2,), -1)` as JAX does. JAX's `tile` refuses only when it compiles, since tracing lets a negative count through. `repeat` on a 0-d array takes an out-of-range axis, as Part 1 says.
 - **`repeat` with a list of counts in JAX.** `jnp.repeat` refuses a Python list as such, not the counts in it: an array of the same counts is taken. The adapter passes an array, as it does for torch and array-api-strict, so the comparison is of the counts.
-- **JAX's keys.** An out-of-range index array on an empty axis is refused, as an out-of-range integer is, not clamped. Beside `x[None, False]`, which Part 1 has, JAX refuses `None` with `True` on a 0-d array, `a()[None, True]`, where NumPy gives `(1, 1)`.
+- **JAX's keys.** An out-of-range index array on an empty axis is refused where the result holds an element, as an out-of-range integer is, not clamped. Beside `x[None, False]`, which Part 1 has, JAX refuses `None` with `True` on a 0-d array, `a()[None, True]`, where NumPy gives `(1, 1)`.
 - **torch's exceptions for an axis out of range.** Part 1 said `RuntimeError` in `concatenate`. On the grid it is `IndexError` there, as in `sum`; `sum` raises `RuntimeError` only for a 0-d tensor, and `moveaxis` raises `IndexError` and `RuntimeError`.
 - **`x[None, False]` in torch**, not measured in Part 1, is `(1, 0, 2)`, as NumPy.
 - **A mask that does not match.** torch refuses every one, as Part 1 says. NumPy and JAX take an empty mask on any axis, so `a(2, 3)[mask(0,)]` is the call where torch differs.

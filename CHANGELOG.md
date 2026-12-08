@@ -2,6 +2,13 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- The rules JAX holds, in both modes (part of [#55](https://github.com/sofeikov/shaperules/issues/55)): `_dialect.JAX_HELD`, every rule whose property tests pass with JAX as the oracle, and the element-type rules, whose tables CI asks of JAX again. All but `partition` and `argpartition`, where JAX's `kth` must be one integer and its `axis` not `None`, and `broadcast_pair`, `match_pair`, `slice_length` and `function_shape`, which no property test asks of JAX. `_dialect.MEASURED` holds each profile with its bugs and its rules held, by the measurement's name, `jax32` and `jax64`; `sr.library("jax")` is not available yet.
+- The swapped property tests hold the rules answering for JAX against JAX (part of [#55](https://github.com/sofeikov/shaperules/issues/55)): with `SHAPERULES_ORACLE` naming a library that has a profile, and no `SHAPERULES_RECORD`, `test_shape_rules.py`, `test_runs.py` and `test_advanced_indexing.py` ask its rules rather than NumPy's, skip a test that asks a rule it does not hold, and skip the tests that check answers written out for NumPy. `SHAPERULES_HELD=all` and `SHAPERULES_ASKED` find which rules a library can hold. A new `JAX (property tests)` CI job runs them for each mode, side by side, with 100 examples, 30 for runs of axes, under ten minutes a mode; as the `libraries` checks do, it runs on a pull request only when the change touches a file the tests read (the package, these tests, `tests/oracle.py`, `tools/libraries.py`, the pins, `pyproject.toml` or the workflow), and keeps a marker in the cache for a state that passed.
+
 ## 0.13.0 (2026-12-08)
 
 ### Added

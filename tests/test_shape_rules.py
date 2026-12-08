@@ -8,9 +8,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import shaperules as sr
-
 from .oracle import (
+    LIBRARY,
     assignments,
     at,
     at_most_elements,
@@ -20,11 +19,13 @@ from .oracle import (
     empty,
     formulas,
     integers,
+    numpy_only,
     refused_as,
     seen,
     shapes,
     xp,
 )
+from .oracle import rules as sr
 
 # SHAPERULES_EXAMPLES=20000 makes a long run; the default keeps the suite to seconds.
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "400")), deadline=None)
@@ -110,7 +111,7 @@ def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object
                     with pytest.raises((TypeError, ValueError)):
                         function(np.zeros(real, dtype), axis=axis, keepdims=keepdims)
         return
-    if name in ("nanmean", "nanstd", "nanvar") and shape == () and axis in (0, -1):
+    if name in ("nanmean", "nanstd", "nanvar") and shape == () and axis in (0, -1) and LIBRARY == "numpy":
         # The one case with no answer for known sizes: the element type
         # decides. NumPy takes the axis for floats and refuses it for integers.
         assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known(())
@@ -547,7 +548,7 @@ def test_broadcast_to_of_known_sizes(shape: tuple[int, ...], target: object) -> 
     if isinstance(answer, sr.Known):
         assert real == answer.value, (answer, real)
     else:
-        assert isinstance(answer, sr.Refused) and isinstance(real, ValueError), (answer, real)
+        assert isinstance(answer, sr.Refused) and refused_as(real, "ValueError"), (answer, real)
 
 
 @RUNS
@@ -765,6 +766,7 @@ def test_pad_by_sizes(shape: tuple[str, ...], pad_width: object, mode: str) -> N
     )
 
 
+@numpy_only
 def test_counts_that_are_sizes() -> None:
     # The calls of issue #95: a count of size K, as code passes one.
     n, k = sr.sym("N"), sr.sym("K")
@@ -959,6 +961,7 @@ def test_tensordot_of_names_that_some_size_fits() -> None:
     assert isinstance(late, sr.Unknown) and late.reason.endswith("unless sizes summed before it differ")
 
 
+@numpy_only
 def test_stack_of_one_name_equal_to_two_sizes() -> None:
     # The calls of issue #98: axis 0 needs M to be 2 and axis 1 needs it to be 3, so NumPy raises whatever M is.
     m, a, b = sr.sym("M"), sr.sym("A"), sr.sym("B")
@@ -989,6 +992,7 @@ def test_stack_of_one_name_equal_to_two_sizes() -> None:
     assert isinstance(own, sr.Refused) and "once" not in own.refusal.message
 
 
+@numpy_only
 @pytest.mark.parametrize("kind", [np.int64, np.intp, np.int32, np.uint8, np.array])
 def test_an_axis_of_any_integer_kind(kind: object) -> None:
     # NumPy reads an axis with `operator.index`; the calls of issue #65.
