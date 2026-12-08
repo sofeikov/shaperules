@@ -17,7 +17,10 @@ same call on the library:
 The rules are asked as `shaperules.library` gives them to a client, through
 the facade's `Dialect` with every rule held, so a refusal names the class
 the library's map gives it, and an input the facade keeps from a rule (a
-library's bug) answers `Unknown`.
+library's bug) answers `Unknown`. Each bug guard must keep at least one
+call of the grid from its rule, so that the grid holds the guard against
+the library; the script prints how many each keeps, and fails for a guard
+that keeps none.
 
 Run it where JAX is installed, as `docs/contributing.md`, "Compare with
 torch and JAX", says:
@@ -27,7 +30,7 @@ torch and JAX", says:
 
 Each library runs in a process of its own, side by side, since JAX's
 64-bit mode is global to a process. The exit status is 1 when any call is
-wrong. The `JAX (profile)` job of CI runs it on every pull request.
+wrong, or any guard keeps no call. The `JAX (profile)` job of CI runs it on every pull request.
 """
 from __future__ import annotations
 
@@ -60,9 +63,26 @@ ANSWERS = "wrong: the library answers where the rules refuse"
 OTHER_CLASS = "wrong: the library raises another class"
 
 
+# How many calls of the grid each bug guard kept from its rule, in this process.
+GUARDED: Counter[str] = Counter()
+
+
+def _counted(rule: str, bug: Any) -> Any:
+    """`bug`, counting in `GUARDED` the calls it keeps from `rule`."""
+
+    def guard(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+        reason = bug(args, kwargs)
+        if reason is not None:
+            GUARDED[rule] += 1
+        return reason
+
+    return guard
+
+
 def dialect(name: str) -> _dialect.Dialect:
-    """The rules answering for one library, every rule held."""
-    return _dialect.Dialect(PROFILES[name], _dialect.RULES, _dialect.JAX_BUGS)
+    """The rules answering for one library, every rule held, its bug guards counted."""
+    bugs = {rule: _counted(rule, bug) for rule, bug in _dialect.JAX_BUGS.items()}
+    return _dialect.Dialect(PROFILES[name], _dialect.RULES, bugs)
 
 
 def ask(rules: _dialect.Dialect, rule: Any, case: Any) -> Any:
@@ -114,6 +134,7 @@ def check_one(name: str) -> dict[str, Any]:
                     entry[1] = example
         counts[rule.name] = found
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
+            "guarded": {rule: GUARDED[rule] for rule in _dialect.JAX_BUGS},
             "wrong": {key: [count, example[1:]] for key, (count, example) in sorted(wrong.items())}}
 
 
@@ -133,7 +154,12 @@ def report(name: str, result: dict[str, Any]) -> int:
     for found in result["counts"].values():
         total.update(found)
     print(f"{result['title']} {result['version']}: " + ", ".join(f"{k} {v}" for k, v in sorted(total.items())))
-    bad = 0
+    guarded = result["guarded"]
+    print("  calls kept from a rule by a bug guard: " + ", ".join(f"{r} {n}" for r, n in sorted(guarded.items())))
+    # A guard the grid never fires is not checked against the library: the grid needs a call it keeps.
+    bad = sum(1 for n in guarded.values() if n == 0)
+    for rule in sorted(r for r, n in guarded.items() if n == 0):
+        print(f"  the guard of {rule} keeps no call of the grid: add one it keeps")
     for key, (count, (call, asked, answer)) in result["wrong"].items():
         rule, label, what = key.split("|")
         bad += count

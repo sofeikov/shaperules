@@ -126,7 +126,7 @@ A library's profile, the decisions the rules make for it (`src/shaperules/_libra
 .libraries/bin/python tools/check_profile.py
 ```
 
-It asks every call of the grid of the rules answering for the library, through `sr.library`'s facade, and of the library, JAX in both modes side by side, about six minutes, and fails where the rules answer `Known` or `Refused` and the library does otherwise, printing the smallest call of each kind. `--library jax32` checks one mode. The `JAX (profile)` job of CI runs it on every pull request, since a change to any rule may change what it answers for JAX.
+It asks every call of the grid of the rules answering for the library, through `sr.library`'s facade, and of the library, JAX in both modes side by side, about six minutes, and fails where the rules answer `Known` or `Refused` and the library does otherwise, printing the smallest call of each kind. It also counts the calls each of the library's bug guards (`_dialect.JAX_BUGS`) keeps from its rule, and fails for a guard that keeps none: a new guard needs a call of the grid it keeps, and so does a new decision. `--library jax32` checks one mode. The `JAX (profile)` job of CI runs it on every pull request, since a change to any rule may change what it answers for JAX.
 
 ## Time the questions
 

@@ -64,6 +64,7 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | a negative step | allowed | refused, even where the result is empty | allowed | allowed |
 | an int beside index arrays | an advanced index | applied first, then NumPy's rule for where the advanced axes go: `(3, 2)` for NumPy's `(2, 3)` | an advanced index | refused |
 | a mask that does not match | an empty mask fits any axis, any other is refused | refused, an empty mask too | as NumPy | as NumPy |
+| a boolean scalar apart from the other advanced indices, `x[:, array([0, 1]), :, True]` of `(4, 5, 6)` | an advanced index like the others: `(2, 4, 6)` | not measured | left out when deciding whether the others stand together, `(4, 2, 6)`; where they do, the result goes at the first advanced index, a boolean scalar included | not measured |
 | a mask that does not match beside arrays that do not broadcast | the mask's `IndexError`; NumPy's profile names the broadcast's, also an `IndexError` | not measured | the mask's `IndexError`, where the broadcast's is `ValueError` | not measured |
 | a list of empty lists in a key, `x[[[], []],]` | an array of positions, `(2, 0)` | not measured | refused, `TypeError`: an array of floats; a flat `[]` is an array of positions | not measured |
 | several `...` | refused | accepted | refused | refused |
@@ -83,7 +84,7 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | negative counts | refused | refused, as `RuntimeError` | refused, `tile` only when it compiles; `tile` of an empty array is refused where NumPy answers | as NumPy |
 | `tensordot`'s `axes` as a NumPy integer | read as the integer | not measured | refused, `TypeError`: a Python int, or a pair of ints or of lists | not measured |
 
-Six rows were measured apart, while writing JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)), and have no named call on the grid: an int beside index arrays on an empty axis, a list as the whole key, a mask that does not match beside arrays that do not broadcast, a list of empty lists in a key, a reduction's axis named twice before one out of range, and `tensordot`'s `axes` as a NumPy integer. `tests/test_jax.py` holds JAX's answers to them. For two of them NumPy's profile keeps the order NumPy's rules have always checked in, which names another refusal than NumPy raises but a class NumPy's exception derives from.
+Seven rows were measured while writing JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)) and have no named call: an int beside index arrays on an empty axis, a list as the whole key, a boolean scalar apart from the other advanced indices, a mask that does not match beside arrays that do not broadcast, a list of empty lists in a key, a reduction's axis named twice before one out of range, and `tensordot`'s `axes` as a NumPy integer. `tests/test_jax.py` holds JAX's answers to calls of each, and all but the last two have calls on the grid, which `tools/check_profile.py` asks. For the mask and the reduction NumPy's profile keeps the order NumPy's rules have always checked in, which names another refusal than NumPy raises but a class NumPy's exception derives from.
 
 ### JAX's bugs
 
@@ -91,10 +92,10 @@ A library's bug gets no decision. The facade answers `Unknown` for the calls a b
 
 - **A boolean scalar beside `None`.** `a(2,)[None, False]` is `(1, 0, 1)` in JAX, where NumPy gives `(1, 0, 2)`: the boolean's axis of size 0 or 1 takes the place of the array's own first axis. On an array with no axes `a()[None, True]` raises `ValueError`, where NumPy gives `(1, 1)`, and with two `None` the axes come out in another order: `a(2, 3)[None, None, False]` is `(1, 1, 0, 3, 1)`, not `(1, 1, 0, 2, 3)`.
 
-Any key with a boolean scalar and `None` is `Unknown` under JAX. Beside integers and index arrays a boolean scalar is answered: JAX takes `a(0,)[0, False]`, giving `(0,)`, where NumPy refuses the integer out of range, since with `False` the result holds no element and JAX's integers there are positions like the arrays', as the decisions above say.
+Any key with a boolean scalar and `None` is `Unknown` under JAX: JAX makes each boolean scalar an axis at its place in the key, counting `None` as a place, and `None` makes those places and the array's axes differ. Without `None` the boolean scalars are answered, by the decision on where the advanced indices go above. Beside integers and index arrays a boolean scalar is answered: JAX takes `a(0,)[0, False]`, giving `(0,)`, where NumPy refuses the integer out of range, since with `False` the result holds no element and JAX's integers there are positions like the arrays', as the decisions above say.
 
 - **A statistic of nothing in `pad`.** In a mode that reads a statistic of the axis (`maximum`, `minimum`, `mean`, `median`, `linear_ramp`), JAX computes it even where the width is 0: `pad` of `(0, 2)` by `((0, 0), (1, 1))` in mode `"maximum"` raises `ValueError`, where NumPy gives `(0, 4)`, and in mode `"mean"` JAX pads an empty axis, `(2, 0)` to `(2, 2)`, where NumPy refuses to extend it. `pad` in those modes is `Unknown` under JAX for any shape that may hold no element.
-- **A negative count among several in `repeat`.** JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` gives `(2,)`, where NumPy refuses the negative count, and so does an array of the same counts. `repeat` by several counts with a negative one, in a list, a tuple or an array, is `Unknown` under JAX.
+- **A negative count among several in `repeat`.** JAX checks only their total: `repeat` of `(2,)` by `array([3, -1])` gives `(2,)`, where NumPy refuses the negative count. JAX refuses a Python list of counts as such; the rules read a list as the counts, for every library, as the comparison's adapters pass an array. `repeat` by several counts with a negative one, in a list, a tuple or an array, is `Unknown` under JAX.
 - **A destination named twice in `moveaxis`.** JAX never looks for it: `moveaxis` of `(1, 2)` from `(0, 1)` to `(0, 0)` gives `(2, 1)`, and of `(2, 3, 4)` from `(0, 1)` to `(1, 1)` gives `(4, 3, 2)`, where NumPy refuses the axis named twice. `moveaxis` with a destination that names an axis twice, or may where the rank is not known, is `Unknown` under JAX.
 
 ## The swapped property tests
@@ -334,7 +335,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `cumulative` | 510 | 2 differ | 2 differ | 2 differ | agrees |
 | `transpose` | 850 | agrees | agrees | agrees | agrees |
 | `swapaxes` | 1275 | 4 differ | agrees | agrees | no counterpart |
-| `moveaxis` | 765 | 2 differ | agrees | agrees | agrees |
+| `moveaxis` | 935 | 2 differ | 144 differ | 144 differ | agrees |
 | `squeeze` | 850 | 325 differ | 2 differ | 2 differ | 0 differ, 85 none |
 | `expand_dims` | 1020 | 404 differ | agrees | agrees | agrees |
 | `reshape` | 1190 | agrees | agrees | agrees | agrees |
@@ -344,10 +345,10 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `vstack` | 1686 | agrees | agrees | agrees | no counterpart |
 | `dstack` | 1686 | agrees | agrees | agrees | no counterpart |
 | `column_stack` | 1686 | agrees | agrees | agrees | no counterpart |
-| `index` | 3825 | 456 differ | 664 differ | 664 differ | 1787 differ |
+| `index` | 4420 | 456 differ | 957 differ | 957 differ | 2119 differ |
 | `tile` | 935 | agrees | 42 differ | 42 differ | agrees |
-| `repeat` | 2380 | 93 differ | 90 differ | 90 differ | agrees |
-| `pad` | 2380 | 777 differ, 276 none | 209 differ | 209 differ | no counterpart |
+| `repeat` | 2720 | 93 differ | 138 differ | 138 differ | agrees |
+| `pad` | 3570 | 777 differ, 1466 none | 478 differ | 478 differ | no counterpart |
 | `diff` | 1700 | 4 differ | agrees | agrees | agrees |
 | `searchsorted` | 340 | 4 differ | agrees | agrees | agrees |
 | `like` | 510 | agrees | agrees | agrees | 0 differ, 425 none |
@@ -408,7 +409,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `repeat` | `torch.repeat_interleave` | refused where NumPy answers | 93 | `repeat(a(), 0, axis=0)` | (0,) | IndexError |
 | `pad` | `torch.nn.functional.pad` | refused where NumPy answers | 762 | `pad(a(), 0, mode='edge')` | () | NotImplementedError |
 | `pad` | `torch.nn.functional.pad` | answers where NumPy refuses | 15 | `pad(a(), -1, mode='constant')` | ValueError | () |
-| `pad` | `torch.nn.functional.pad` | no counterpart | 276 | `pad(a(), [(0, 1), (1, 0)], mode='edge')` | ValueError | no counterpart |
+| `pad` | `torch.nn.functional.pad` | no counterpart | 1466 | `pad(a(), 0, mode='mean')` | () | no counterpart |
 | `diff` | `torch.diff` | refused where NumPy answers | 4 | `diff(a(), n=0, axis=0)` | () | RuntimeError |
 | `searchsorted` | `torch.searchsorted` | answers where NumPy refuses | 4 | `searchsorted(a(2, 0), a(2, 3))` | ValueError | (2, 3) |
 | `reduce_shape:all` | `torch.all` | answers where NumPy refuses | 2 | `all(a(), axis=(0,), keepdims=True)` | AxisError | () |
@@ -461,15 +462,16 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | Rule | Call | Outcome | Count | Smallest call | NumPy | JAX, 32-bit |
 |---|---|---|---|---|---|---|
 | `cumulative` | `jnp.cumsum` | refused where NumPy answers | 2 | `cumsum(a(), axis=0)` | (1,) | ValueError |
+| `moveaxis` | `jnp.moveaxis` | answers where NumPy refuses | 144 | `moveaxis(a(0, 0), (0, 1), (0, 0))` | ValueError | (0, 0) |
 | `squeeze` | `jnp.squeeze` | refused where NumPy answers | 2 | `squeeze(a(), axis=0)` | () | ValueError |
-| `index` | `a[key]` | other shape | 113 | `a(0,)[None, False]` | (1, 0, 0) | (1, 0, 1) |
-| `index` | `a[key]` | refused where NumPy answers | 141 | `a()[None, True]` | (1, 1) | ValueError |
-| `index` | `a[key]` | answers where NumPy refuses | 410 | `a(1,)[2]` | IndexError | () |
+| `index` | `a[key]` | other shape | 308 | `a(0,)[None, False]` | (1, 0, 0) | (1, 0, 1) |
+| `index` | `a[key]` | refused where NumPy answers | 225 | `a()[None, True]` | (1, 1) | ValueError |
+| `index` | `a[key]` | answers where NumPy refuses | 424 | `a(1,)[2]` | IndexError | () |
 | `tile` | `jnp.tile` | refused where NumPy answers | 42 | `tile(a(0,), -1)` | (0,) | MLIRError |
 | `repeat` | `jnp.repeat` | refused where NumPy answers | 87 | `repeat(a(0,), -1, axis=0)` | (0,) | TypeError |
-| `repeat` | `jnp.repeat` | answers where NumPy refuses | 3 | `repeat(a(), 0, axis=3)` | AxisError | (0,) |
-| `pad` | `jnp.pad` | refused where NumPy answers | 205 | `pad(a(), [(1,)], mode='edge')` | () | ValueError |
-| `pad` | `jnp.pad` | answers where NumPy refuses | 4 | `pad(a(), -1, mode='edge')` | ValueError | () |
+| `repeat` | `jnp.repeat` | answers where NumPy refuses | 51 | `repeat(a(), 0, axis=3)` | AxisError | (0,) |
+| `pad` | `jnp.pad` | refused where NumPy answers | 330 | `pad(a(), [(1,)], mode='edge')` | () | ValueError |
+| `pad` | `jnp.pad` | answers where NumPy refuses | 148 | `pad(a(), -1, mode='edge')` | ValueError | () |
 | `reduce_shape:all` | `jnp.all` | refused where NumPy answers | 4 | `all(a(), axis=0, keepdims=True)` | () | ValueError |
 | `reduce_shape:amax` | `jnp.amax` | refused where NumPy answers | 4 | `amax(a(), axis=0, keepdims=True)` | () | ValueError |
 | `reduce_shape:amin` | `jnp.amin` | refused where NumPy answers | 4 | `amin(a(), axis=0, keepdims=True)` | () | ValueError |
@@ -505,15 +507,16 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | Rule | Call | Outcome | Count | Smallest call | NumPy | JAX, 64-bit |
 |---|---|---|---|---|---|---|
 | `cumulative` | `jnp.cumsum` | refused where NumPy answers | 2 | `cumsum(a(), axis=0)` | (1,) | ValueError |
+| `moveaxis` | `jnp.moveaxis` | answers where NumPy refuses | 144 | `moveaxis(a(0, 0), (0, 1), (0, 0))` | ValueError | (0, 0) |
 | `squeeze` | `jnp.squeeze` | refused where NumPy answers | 2 | `squeeze(a(), axis=0)` | () | ValueError |
-| `index` | `a[key]` | other shape | 113 | `a(0,)[None, False]` | (1, 0, 0) | (1, 0, 1) |
-| `index` | `a[key]` | refused where NumPy answers | 141 | `a()[None, True]` | (1, 1) | ValueError |
-| `index` | `a[key]` | answers where NumPy refuses | 410 | `a(1,)[2]` | IndexError | () |
+| `index` | `a[key]` | other shape | 308 | `a(0,)[None, False]` | (1, 0, 0) | (1, 0, 1) |
+| `index` | `a[key]` | refused where NumPy answers | 225 | `a()[None, True]` | (1, 1) | ValueError |
+| `index` | `a[key]` | answers where NumPy refuses | 424 | `a(1,)[2]` | IndexError | () |
 | `tile` | `jnp.tile` | refused where NumPy answers | 42 | `tile(a(0,), -1)` | (0,) | MLIRError |
 | `repeat` | `jnp.repeat` | refused where NumPy answers | 87 | `repeat(a(0,), -1, axis=0)` | (0,) | TypeError |
-| `repeat` | `jnp.repeat` | answers where NumPy refuses | 3 | `repeat(a(), 0, axis=3)` | AxisError | (0,) |
-| `pad` | `jnp.pad` | refused where NumPy answers | 205 | `pad(a(), [(1,)], mode='edge')` | () | ValueError |
-| `pad` | `jnp.pad` | answers where NumPy refuses | 4 | `pad(a(), -1, mode='edge')` | ValueError | () |
+| `repeat` | `jnp.repeat` | answers where NumPy refuses | 51 | `repeat(a(), 0, axis=3)` | AxisError | (0,) |
+| `pad` | `jnp.pad` | refused where NumPy answers | 330 | `pad(a(), [(1,)], mode='edge')` | () | ValueError |
+| `pad` | `jnp.pad` | answers where NumPy refuses | 148 | `pad(a(), -1, mode='edge')` | ValueError | () |
 | `reduce_shape:all` | `jnp.all` | refused where NumPy answers | 4 | `all(a(), axis=0, keepdims=True)` | () | ValueError |
 | `reduce_shape:amax` | `jnp.amax` | refused where NumPy answers | 4 | `amax(a(), axis=0, keepdims=True)` | () | ValueError |
 | `reduce_shape:amin` | `jnp.amin` | refused where NumPy answers | 4 | `amin(a(), axis=0, keepdims=True)` | () | ValueError |
@@ -552,7 +555,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `vecdot` | `xp.vecdot` | refused where NumPy answers | 924 | `vecdot(a(0,), a(0,), axis=0)` | () | ValueError |
 | `vecdot` | `xp.vecdot` | answers where NumPy refuses | 42 | `vecdot(a(), a(1,), axis=-1)` | ValueError | () |
 | `squeeze` | `xp.squeeze` | no counterpart | 85 | `squeeze(a(), axis=None)` | () | no counterpart |
-| `index` | `a[key]` | refused where NumPy answers | 1787 | `a()[True]` | (1,) | IndexError |
+| `index` | `a[key]` | refused where NumPy answers | 2119 | `a()[True]` | (1,) | IndexError |
 | `like` | `xp.zeros_like` | no counterpart | 425 | `zeros_like(a(), shape=2)` | (2,) | no counterpart |
 
 The shapes of JAX's two modes are the same in every cell.
@@ -588,7 +591,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `hstack` | `join-empty` | `ValueError` | `RuntimeError` | `IndexError` | `IndexError` | no counterpart |
 | `hstack` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
 | `hstack` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
-| `index` | `index-broadcast` | `IndexError` | `IndexError` | `ValueError` | `ValueError` | `IndexError` |
+| `index` | `index-broadcast` | `IndexError` | `IndexError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | `IndexError` |
 | `index` | `index-ellipsis` | `IndexError` | none | `IndexError` | `IndexError` | `IndexError` |
 | `index` | `index-mask-shape` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` |
 | `index` | `index-out-of-bounds` | `IndexError` | `IndexError` | `IndexError`, `TypeError` | `IndexError`, `TypeError` | `IndexError` |
@@ -685,7 +688,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:var` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `IndexError` | `IndexError` | `AxisError` |
 | `reduce_shape:var` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `repeat` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError`, `TypeError`, `ValueError` | `IndexError`, `TypeError`, `ValueError` | `AxisError` |
-| `repeat` | `negative-size` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |
+| `repeat` | `negative-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `repeat` | `repeat-count` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reshape` | `reshape-size` | `ValueError` | `RuntimeError` | `TypeError`, `ZeroDivisionError` | `TypeError`, `ZeroDivisionError` | `ValueError` |
 | `reshape` | `reshape-two-unknowns` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |

@@ -54,6 +54,7 @@ INDEXING = Indexing(
     # NumPy before 2.3 lets them pass when the result has no elements.
     empty_axis_positions=Decision.DEPENDS,
     list_key=None,
+    scalar_bool_adjacency=True,
     masks_before_broadcast=False,
     empty_nested_list=None,
 )
