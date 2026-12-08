@@ -31,6 +31,7 @@ from shaperules._libraries.records import (
     Empty,
     EmptyOperand,
     EmptyTuple,
+    Indexing,
     IntRole,
     MaskAxis,
     Reduction,
@@ -246,18 +247,139 @@ def test_the_integer_bound_is_as_the_rules_answer() -> None:
             assert refused == (size < needs(position)), (position, size)
 
 
+POSITIONS = range(-5, 5)
+
+
+def measured_indexing() -> dict[str, object]:
+    """The indexing decisions as the rules answer for them, each the same on every path that meets it.
+
+    `int_needs` is the least size each position in `POSITIONS` is taken on, out of 0 to 8.
+    """
+    index = sr.index
+    needs = tuple(
+        next((size for size in range(9) if not isinstance(index((size,), p), sr.Refused)), 9) for p in POSITIONS
+    )
+    backward = [
+        index((3,), slice(None, None, -1)),
+        index((3, 4), (0, slice(None, None, -2))),
+        index(("n",), slice(None, None, -1)),
+        index(("*B", 3), (..., slice(None, None, -1))),
+        index((3, 4), (IntArray((2,)), slice(None, None, -1))),
+    ]
+    if all(isinstance(answer, sr.Refused) for answer in backward):
+        refusals = {cast(sr.Refused, answer).refusal for answer in backward}
+        assert len(refusals) == 1
+        negative_step: object = refusals.pop()
+    else:
+        assert all(isinstance(answer, sr.Known) for answer in backward), backward
+        negative_step = None
+    beside = index((2, 3, 4), (0, slice(None), IntArray((2,))))
+    role = {sr.Known((2, 3)): IntRole.ADVANCED, sr.Known((3, 2)): IntRole.APPLIED_FIRST}[beside]
+    # Applied first, the int leaves one array, whose axis stays in place after the two slices.
+    assert index((2, 3, 4, 5), (slice(None), 0, slice(None), IntArray((7,)))) == (
+        sr.Known((7, 2, 4)) if role is IntRole.ADVANCED else sr.Known((2, 4, 7))
+    )
+    mask = index((2, 3), Mask((0,), 0))
+    mask_axis = MaskAxis.EMPTY_FITS_ANY if mask == sr.Known((0, 3)) else MaskAxis.MUST_MATCH
+    if mask_axis is MaskAxis.MUST_MATCH:
+        assert kind(mask) == "index-mask-shape"
+    ellipses = [index((2, 3), (..., ...)), index(("*B", 3), (..., 0, ...)), index((2, 3), (..., IntArray((1,)), ...))]
+    if all(isinstance(answer, sr.Refused) for answer in ellipses):
+        refusals = {cast(sr.Refused, answer).refusal for answer in ellipses}
+        assert len(refusals) == 1
+        several: object = refusals.pop()
+    else:
+        assert all(isinstance(answer, sr.Unknown) and answer.likely is None for answer in ellipses), ellipses
+        several = None
+    # An empty result, and one that holds an element: only the first is a decision.
+    assert isinstance(index((0, 3), IntArray((2,))), sr.Refused)
+    empty = decided(index((0, 0), IntArray((2,))))
+    return {
+        "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
+        "several_ellipses": several, "empty_axis_positions": empty,
+    }
+
+
+def stated(ix: Indexing) -> dict[str, object]:
+    """A record as `measured_indexing` reads one."""
+    fields = {field.name: getattr(ix, field.name) for field in dataclasses.fields(Indexing)}
+    fields["int_needs"] = tuple(ix.int_needs(p) for p in POSITIONS)
+    return fields
+
+
 def test_the_indexing_decisions_are_as_the_rules_answer() -> None:
-    ix = NUMPY.indexing
-    assert ix.negative_step is None and sr.index((3,), slice(None, None, -1)) == sr.Known((3,))
-    several = sr.index((2, 3), (..., ...))
-    assert isinstance(several, sr.Refused) and several.refusal == ix.several_ellipses
-    # The int and the array are apart, so NumPy puts the advanced axes first: (2, 3), not torch's (3, 2).
-    assert ix.int_beside_arrays is IntRole.ADVANCED
-    assert sr.index((2, 3, 4), (0, slice(None), IntArray((2,)))) == sr.Known((2, 3))
-    assert ix.mask_axis is MaskAxis.EMPTY_FITS_ANY and sr.index((2, 3), Mask((0,), 0)) == sr.Known((0, 3))
-    assert ix.empty_axis_positions is Decision.DEPENDS
-    assert isinstance(sr.index((0, 0), IntArray((2,))), sr.Unknown)
-    assert isinstance(sr.index((0, 3), IntArray((2,))), sr.Refused)
+    assert stated(NUMPY.indexing) == measured_indexing()
+
+
+TORCH_STEP = sr.Refusal("index-negative-step", "step must be greater than zero", "ValueError")
+
+
+def indexing_variants() -> Iterator[Indexing]:
+    """NumPy's indexing record with one field changed to each other value it can take."""
+    values: dict[str, list[object]] = {
+        "int_needs": [lambda p: 1, lambda p: 0],
+        "negative_step": [TORCH_STEP],
+        "int_beside_arrays": [IntRole.APPLIED_FIRST],
+        "mask_axis": [MaskAxis.MUST_MATCH],
+        "several_ellipses": [None],
+        "empty_axis_positions": [Decision.ACCEPT, Decision.REFUSE],
+    }
+    assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
+    for field, options in values.items():
+        for value in options:
+            yield dataclasses.replace(NUMPY.indexing, **{field: value})
+
+
+def indexed(ix: Indexing) -> Callable[..., sr.Outcome[Any]]:
+    """`index` under a profile with this indexing record."""
+    profile = dataclasses.replace(NUMPY, indexing=ix)
+
+    def answer(*args: Any) -> sr.Outcome[Any]:
+        token = _context.LIBRARY.set(profile)
+        try:
+            return sr.index(*args)
+        finally:
+            _context.LIBRARY.reset(token)
+
+    return answer
+
+
+@pytest.mark.parametrize("ix", list(indexing_variants()), ids=lambda ix: str(stated(ix)))
+def test_index_answers_by_its_record(ix: Indexing) -> None:
+    """Under a profile with the record, the rules answer as it says, values NumPy never takes included."""
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, indexing=ix))
+    try:
+        assert measured_indexing() == stated(ix)
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def test_a_clamped_integer_needs_one_element() -> None:
+    """JAX clamps an integer out of range, and refuses it on an empty axis: `(n, 3)[5]` depends on `n` being 0."""
+    index = indexed(dataclasses.replace(NUMPY.indexing, int_needs=lambda p: 1))
+    assert index((2, 3), 5) == sr.Known((3,))
+    answer = index(("n", 3), 5)
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known((3,))
+    assert sr.index(("n", 3), 5).cases != answer.cases
+    assert "op='>=', right=1)" in str(answer.cases) and "op='>=', right=6)" in str(sr.index(("n", 3), 5).cases)
+
+
+def test_positions_on_an_empty_axis_that_may_pick_nothing() -> None:
+    accept = indexed(dataclasses.replace(NUMPY.indexing, empty_axis_positions=Decision.ACCEPT))
+    assert accept((0, 0), IntArray((2,))) == sr.Known((2, 0))
+    maybe = accept((0, "n"), IntArray((2,)))
+    assert isinstance(maybe, sr.Unknown) and kind(cast(Any, maybe.likely)) == "index-out-of-bounds"
+    assert "pass only when the result has no elements" in maybe.reason
+    refuse = indexed(dataclasses.replace(NUMPY.indexing, empty_axis_positions=Decision.REFUSE))
+    assert kind(refuse((0, 0), IntArray((2,)))) == "index-out-of-bounds"
+    assert refuse((3, 0), (IntArray((0,)), IntArray((0,)))) == sr.Known((0,))
+
+
+def test_a_mask_that_must_match_an_axis_of_unknown_size() -> None:
+    index = indexed(dataclasses.replace(NUMPY.indexing, mask_axis=MaskAxis.MUST_MATCH))
+    assert sr.index(("n", 3), Mask((0,), 0)) == sr.Known((0, 3))
+    assert isinstance(index(("n", 3), Mask((0,), 0)), sr.Unknown)
+    assert index((0, 3), Mask((0,), 0)) == sr.Known((0, 3))
 
 
 def test_the_axis_decisions_are_as_the_rules_answer() -> None:
