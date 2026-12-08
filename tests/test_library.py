@@ -36,6 +36,7 @@ from shaperules._libraries.records import (
     IntRole,
     Joins,
     MaskAxis,
+    Products,
     Reduction,
     RepeatedAxisOrder,
     SqueezeOther,
@@ -669,12 +670,181 @@ def test_a_run_that_may_be_left_out() -> None:
     assert isinstance(maybe, sr.Unknown) and maybe.likely == sr.concatenate(runs, axis=-1)
 
 
+def measured_products() -> Products:
+    """The product decisions as the rules answer for them, each checked in every rule that reads it."""
+    one = sr.tensordot((2, 1), (3, 4), axes=([1], [0]))
+    broadcasts = one == sr.Known((2, 4))
+    if broadcasts:
+        assert sr.tensordot((0,), (1,), 1) == sr.tensordot((1, 1), (3, 4), 2) == sr.Known(())
+    else:
+        for answer in (one, sr.tensordot((0,), (1,), 1), sr.tensordot((1, 1), (3, 4), 2)):
+            assert kind(answer) == "tensordot-size", answer
+    # Sizes that are neither equal nor 1 are refused, and an axis named twice with every axis in range, whatever the
+    # library.
+    assert kind(sr.tensordot((2, 3), (4, 5), axes=([1], [0]))) == "tensordot-size"
+    assert kind(sr.tensordot((2, 2), (2, 2), axes=([0, 0], [1, 1]))) == "tensordot-axes"
+
+    repeated = sr.tensordot((2, 2), (2, 2), axes=([0, 0], [0, 5]))
+    if isinstance(repeated, sr.Unknown):
+        order = RepeatedAxisOrder.DEPENDS
+        assert repeated.likely is None
+    elif kind(repeated) == "tensordot-axes":
+        order = RepeatedAxisOrder.REPEATED_FIRST
+        assert kind(sr.tensordot((2, 3, 2), (2, 2, 2), axes=([0, 1, 0], [0, 1, 5]))) == "tensordot-axes"
+    else:
+        order = RepeatedAxisOrder.RANGE_FIRST
+        assert kind(repeated) == "axis-out-of-range"
+        # The pairs are walked in order, so sizes that differ before the axis out of range are met first.
+        assert kind(sr.tensordot((2, 3, 2), (2, 2, 2), axes=([0, 1, 0], [0, 1, 5]))) == "tensordot-size"
+
+    across = sr.vecdot((0,), (0, 1), axis=0)
+    first = across == sr.Known((0,))
+    if first:
+        assert sr.vecdot((2, 3), (3,), axis=0) == sr.vecdot((2, 3), (3,), axis=-2) == sr.Known((3,))
+        assert sr.vecdot((2, 1), (3,)) == sr.Known((2,))
+        assert kind(sr.vecdot((0,), (0, 2), axis=0)) == "vecdot-batch"
+        assert sr.vecdot((3,), (3,), axis=5) == sr.Known(())
+        assert sr.vecdot((), (), axis=0) == sr.reduce((), 0)
+    else:
+        assert across == sr.Known((1,))
+        assert kind(sr.vecdot((2, 3), (3,), axis=0)) == kind(sr.vecdot((2, 1), (3,))) == "vecdot-core"
+        assert kind(sr.vecdot((2, 3), (3,), axis=-2)) == kind(sr.vecdot((3,), (3,), axis=5)) == "axis-out-of-range"
+        assert sr.vecdot((0,), (0, 2), axis=0) == sr.Known((2,))
+        assert kind(sr.vecdot((), (), axis=0)) == "vecdot-scalar"
+    # Two vectors of different sizes are refused whatever the library, a 1 among them too.
+    assert kind(sr.vecdot((1,), (3,))) == kind(sr.vecdot((2,), (3,), axis=0)) == "vecdot-core"
+
+    matrix = sr.dot((2, 3), (3,))
+    dot_vectors = isinstance(matrix, sr.Refused)
+    if dot_vectors:
+        assert kind(matrix) == kind(sr.dot((), ())) == kind(sr.dot((3,), ())) == "dot-vectors"
+    else:
+        assert matrix == sr.Known((2,)) and sr.dot((), ()) == sr.Known(()) and sr.dot((3,), ()) == sr.Known((3,))
+    assert sr.dot((3,), (3,)) == sr.Known(()) and kind(sr.dot((1,), (3,))) == "dot-core"
+
+    flattened = sr.outer((2, 3), (3,))
+    outer_vectors = isinstance(flattened, sr.Refused)
+    if outer_vectors:
+        assert kind(flattened) == kind(sr.outer((), ())) == kind(sr.outer((3,), ())) == "outer-vectors"
+    else:
+        assert flattened == sr.Known((6, 3)) and sr.outer((), ()) == sr.Known((1, 1))
+    assert sr.outer((3,), (2,)) == sr.Known((3, 2))
+
+    below = sr.tensordot((2, 3), (3, 4), -1)
+    negative = isinstance(below, sr.Refused)
+    if negative:
+        assert kind(below) == kind(sr.tensordot((), (), -5)) == "tensordot-axes"
+    else:
+        assert below == sr.Known((2, 3, 3, 4)) and sr.tensordot((), (), -5) == sr.Known(())
+    # A count of 0, and two empty lists of axes, sum over nothing whatever the library.
+    assert sr.tensordot((2, 3), (3, 4), 0) == sr.tensordot((2, 3), (3, 4), ([], [])) == sr.Known((2, 3, 3, 4))
+    return Products(
+        contracted_one_broadcasts=broadcasts,
+        repeated_axis_out_of_range=order,
+        vecdot_broadcasts_first=first,
+        dot_vectors_only=dot_vectors,
+        outer_vectors_only=outer_vectors,
+        negative_count_refused=negative,
+    )
+
+
 def test_the_product_decisions_are_as_the_rules_answer() -> None:
-    products = NUMPY.products
-    assert products.contracted_one_broadcasts is False
-    assert kind(sr.tensordot((2, 1), (3,), axes=([1], [0]))) == "tensordot-size"
-    assert products.repeated_axis_out_of_range is RepeatedAxisOrder.DEPENDS
-    assert isinstance(sr.tensordot((2, 2), (2, 2), axes=([0, 0], [0, 5])), sr.Unknown)
+    assert measured_products() == NUMPY.products
+
+
+def products_variants() -> Iterator[Products]:
+    """NumPy's product record with one field changed to each other value it can take."""
+    values: dict[str, list[object]] = {
+        "contracted_one_broadcasts": [False, True],
+        "repeated_axis_out_of_range": list(RepeatedAxisOrder),
+        "vecdot_broadcasts_first": [False, True],
+        "dot_vectors_only": [False, True],
+        "outer_vectors_only": [False, True],
+        "negative_count_refused": [False, True],
+    }
+    assert set(values) == {field.name for field in dataclasses.fields(Products)}
+    for field, options in values.items():
+        for value in options:
+            if value != getattr(NUMPY.products, field):
+                yield dataclasses.replace(NUMPY.products, **{field: value})
+
+
+@pytest.mark.parametrize("products", list(products_variants()), ids=repr)
+def test_the_products_answer_by_their_record(products: Products) -> None:
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, products=products))
+    try:
+        assert measured_products() == products
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def products_under(**fields: object) -> Callable[[Callable[[], Any]], Any]:
+    """Run a call under a profile whose product record is NumPy's with these fields."""
+    profile = dataclasses.replace(NUMPY, products=dataclasses.replace(NUMPY.products, **fields))
+
+    def run(call: Callable[[], Any]) -> Any:
+        token = _context.LIBRARY.set(profile)
+        try:
+            return call()
+        finally:
+            _context.LIBRARY.reset(token)
+
+    return run
+
+
+def test_a_named_size_summed_where_a_one_broadcasts() -> None:
+    run = products_under(contracted_one_broadcasts=True)
+    maybe = run(lambda: sr.tensordot(("n",), ("m",), 1))
+    assert isinstance(maybe, sr.Unknown) and "equal or 1" in maybe.reason
+    # Against a 1, a named size fits whatever it is, where NumPy needs it to be 1.
+    assert run(lambda: sr.tensordot(("n", 2), (1,), axes=([0], [0]))) == sr.Known((2,))
+    assert isinstance(sr.tensordot(("n", 2), (1,), axes=([0], [0])), sr.Unknown)
+    never = run(lambda: sr.tensordot(("n", 3), (2,), 1))
+    assert kind(never) == "tensordot-size" and never.refusal.message.endswith("and neither is 1")
+
+
+def test_an_axis_out_of_range_met_after_sizes_in_doubt() -> None:
+    # Walked in order, the axis out of range is refused unless a size before it differs, whatever the repeat.
+    run = products_under(repeated_axis_out_of_range=RepeatedAxisOrder.RANGE_FIRST)
+    doubt = run(lambda: sr.tensordot(("n", 2), (3, 2), axes=([0, 0], [0, 5])))
+    assert isinstance(doubt, sr.Unknown) and doubt.reason.endswith("unless sizes summed before it differ")
+    assert kind(run(lambda: sr.tensordot((3, 2), (3, 2), axes=([0, 0], [5, 0])))) == "axis-out-of-range"
+    assert kind(products_under(repeated_axis_out_of_range=RepeatedAxisOrder.REPEATED_FIRST)(
+        lambda: sr.tensordot(("n", 2), (3, 2), axes=([0, 0], [0, 5])))) == "tensordot-axes"
+
+
+def test_vecdot_broadcasting_first() -> None:
+    run = products_under(vecdot_broadcasts_first=True)
+    # The axis is counted in the broadcast result, whose sizes may be in doubt.
+    assert run(lambda: sr.vecdot(("n", 3), (3,), axis=0)) == sr.Known((3,))
+    maybe = run(lambda: sr.vecdot(("n", 3), ("m", 3), axis=1))
+    assert isinstance(maybe, sr.Unknown) and "equal or 1" in maybe.reason
+    # An axis out of range is refused once the shapes are known to broadcast, and most likely refused before.
+    assert kind(run(lambda: sr.vecdot((2, 3), (3,), axis=5))) == "axis-out-of-range"
+    late = run(lambda: sr.vecdot(("n", 3), ("m", 3), axis=5))
+    assert isinstance(late, sr.Unknown) and kind(late.likely) == "axis-out-of-range"
+    assert kind(run(lambda: sr.vecdot((2, 3), (4, 3), axis=5))) == "vecdot-batch"
+    # Shapes that do not broadcast are refused nearest the last axis, counted from the end, as `broadcast` refuses them.
+    apart = run(lambda: sr.vecdot((2, 3), (4, 5), axis=0))
+    assert kind(apart) == "vecdot-batch" and (apart.refusal.axis, apart.refusal.sizes) == (-1, (3, 5))
+    assert (apart.refusal.axis, apart.refusal.sizes) == (sr.broadcast((2, 3), (4, 5)).refusal.axis,
+                                                         sr.broadcast((2, 3), (4, 5)).refusal.sizes)
+    # An axis that is not an integer is a malformed question at every rank, as it is under NumPy.
+    for shapes in (((3,), (3,)), ((), ()), ((2, 3), (3,))):
+        for axis in (None, (0,), True, 1.0):
+            with pytest.raises(TypeError):
+                run(lambda shapes=shapes, axis=axis: sr.vecdot(*shapes, axis=axis))
+    # Two vectors are summed whatever the axis, with sizes that must be equal.
+    vectors = run(lambda: sr.vecdot(("n",), ("m",), axis=3))
+    assert isinstance(vectors, sr.Unknown) and "must be equal:" in vectors.reason
+    # With no axes, the sum follows the library's axis rules.
+    rank_one = dataclasses.replace(NUMPY.axes, zero_d=ZeroDAxis.REFUSE)
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, axes=rank_one, products=dataclasses.replace(
+        NUMPY.products, vecdot_broadcasts_first=True)))
+    try:
+        assert kind(sr.vecdot((), (), axis=0)) == "axis-out-of-range"
+    finally:
+        _context.LIBRARY.reset(token)
 
 
 # --- the carrier ----------------------------------------------------------
