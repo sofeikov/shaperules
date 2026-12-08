@@ -1,0 +1,303 @@
+"""`sr.library(...)`: every rule, answering for one library, under NumPy's names and signatures.
+
+NumPy's dialect gives the module's answers on every call of the golden
+capture, with the library unreadable outside each call. A rule a profile
+does not hold answers `Unknown`, naming the library. mypy sees each rule
+with its own signature.
+"""
+from __future__ import annotations
+
+import dataclasses
+import importlib.util
+import inspect
+import sys
+import textwrap
+import types
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from mypy import api as mypy_api
+
+import shaperules as sr
+from shaperules import _context, _dialect
+from shaperules._dialect import PLAIN, RULES, Dialect
+from shaperules._libraries import NUMPY, Library
+from shaperules._libraries.records import EmptyOperand, Joins
+
+ROOT = Path(__file__).resolve().parent.parent
+
+RULE_MODULES = {
+    "shaperules.axes",
+    "shaperules.dtypes",
+    "shaperules.elementwise",
+    "shaperules.functions",
+    "shaperules.indexing",
+    "shaperules.products",
+    "shaperules.repairs",
+    "shaperules.reshaping",
+}
+
+
+def load_golden() -> Any:
+    spec = importlib.util.spec_from_file_location("golden", ROOT / "tools" / "golden.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["golden"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+golden = load_golden()
+HELD: dict[str, list[str]] = golden.load()
+
+
+class Unreadable:
+    """A library that fails when anything reads it: set outside each call of a dialect's rule."""
+
+    def __getattribute__(self, name: str) -> Any:
+        raise AssertionError(f"the library's {name!r} was read outside a dialect's call")
+
+
+class Through:
+    """The package as `tools/golden.py` reads it, with each rule taken from a dialect."""
+
+    def __init__(self, rules: Dialect) -> None:
+        self.rules = rules
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.rules if name in RULES else sr, name)
+
+
+def rule_of(label: str) -> str:
+    return label.partition("(")[0]
+
+
+def copy(name: str = "copy", **records: object) -> Library:
+    """NumPy's profile under another name, with these records in place of its own."""
+    return dataclasses.replace(NUMPY, name=name, **records)
+
+
+# --- the rules held ----------------------------------------------------------------
+
+
+def test_the_rules_are_the_public_rules() -> None:
+    """Every public function of a rule module is a rule of the dialect, and nothing else is."""
+    public = {
+        name
+        for name in sr.__all__
+        if isinstance(getattr(sr, name), types.FunctionType) and getattr(sr, name).__module__ in RULE_MODULES
+    }
+    assert public == RULES
+    assert PLAIN <= RULES
+
+
+@pytest.mark.parametrize("rule", sorted(RULES))
+def test_each_rule_keeps_its_name_and_signature(rule: str) -> None:
+    held = getattr(sr.library("numpy"), rule)
+    assert held.__name__ == rule
+    assert held.__doc__ == getattr(sr, rule).__doc__
+    assert inspect.signature(held) == inspect.signature(getattr(sr, rule))
+
+
+def test_the_plain_rules_return_values() -> None:
+    """The rules every profile must hold are those whose return type has no `Unknown` in it."""
+    plain = {rule for rule in RULES if "Outcome" not in str(inspect.signature(getattr(sr, rule)).return_annotation)}
+    assert plain == PLAIN
+
+
+def test_numpy_holds_every_rule() -> None:
+    rules = sr.library("numpy")
+    assert rules.name == "numpy" and rules.held == RULES
+    assert repr(rules) == "shaperules.library('numpy')"
+
+
+def test_the_same_library_is_the_same_object() -> None:
+    assert sr.library("numpy") is sr.library("numpy")
+    assert isinstance(sr.library("numpy"), sr.Dialect)
+
+
+# --- NumPy's answers -----------------------------------------------------------------
+
+
+def test_the_golden_calls_reach_every_rule() -> None:
+    reached = {rule_of(label) for group in golden.GROUPS.values() for label, _ in group()}
+    assert reached >= RULES, f"the golden capture makes no call of {sorted(RULES - reached)}"
+
+
+@pytest.mark.parametrize("group", sorted(golden.GROUPS))
+def test_numpy_answers_as_the_module(group: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`sr.library("numpy")` gives the golden capture's answers, down to the cases.
+
+    Each rule of the dialect is called, and its cases written, with the
+    library unreadable outside the call: so the dialect sets the library
+    for the call alone, and the cases of an `Unknown` never read it.
+    """
+    monkeypatch.setattr(golden, "sr", Through(sr.library("numpy")))
+    got: list[tuple[str, str]] = []
+    for made in golden.GROUPS[group]():
+        if rule_of(made[0]) not in RULES:
+            got.append(golden.run(made))
+            continue
+        token = _context.LIBRARY.set(cast(Library, Unreadable()))
+        try:
+            got.append(golden.run(made))
+        finally:
+            _context.LIBRARY.reset(token)
+    held = HELD[group]
+    if [answer for _, answer in got] != held:
+        found = golden.differences(group, held, got)
+        pytest.fail("the dialect answers differently from the module; the first:\n" + "\n".join(found), pytrace=False)
+
+
+# --- the library, for the call alone -------------------------------------------------
+
+
+def test_a_rule_answers_for_its_library() -> None:
+    """A profile whose `clip` needs a bound refuses where the module, NumPy's, does not."""
+    strict = Dialect(copy(functions=dataclasses.replace(NUMPY.functions, clip_needs_a_bound=True)), RULES)
+    assert isinstance(sr.clip((2, 3), None, None), sr.Known)
+    answer = strict.clip((2, 3), None, None)
+    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "clip-bounds"
+    assert _context.current() is NUMPY
+
+
+def test_a_nested_rule_answers_for_the_library() -> None:
+    """`hstack` joins through `concatenate`, which reads the library set by the outer call."""
+    left_out = Dialect(copy(joins=Joins(empty_1d_operand=EmptyOperand.DROPPED)), RULES)
+    assert isinstance(sr.hstack([(0,), (0, 0)]), sr.Refused)
+    assert left_out.hstack([(0,), (0, 0)]) == sr.Known(sr.shape(0, 0))
+
+
+def test_the_library_is_reset_when_a_rule_raises() -> None:
+    rules = Dialect(copy(), RULES)
+    with pytest.raises(TypeError):
+        rules.matmul((2, 3))  # type: ignore[call-arg]
+    assert _context.current() is NUMPY
+
+
+def test_the_library_is_restored_within_another() -> None:
+    """A dialect called while another library is set leaves that one set."""
+    outer, inner = copy("outer"), Dialect(copy("inner"), RULES)
+    token = _context.LIBRARY.set(outer)
+    try:
+        inner.broadcast((2,), (2,))
+        assert _context.current() is outer
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+# --- held ----------------------------------------------------------------------------
+
+
+def test_a_rule_not_held_answers_unknown_naming_the_library() -> None:
+    few = Dialect(copy("few"), PLAIN | {"matmul"})
+    assert few.held == PLAIN | {"matmul"}
+    assert few.matmul((2, 3), (3, 4)) == sr.Known(sr.shape(2, 4))
+    for rule in sorted(RULES - few.held):
+        answer = getattr(few, rule)
+        assert answer.__name__ == rule
+    answer = few.index((2, 3), 0)
+    assert isinstance(answer, sr.Unknown)
+    assert answer.reason == "index is not checked against few yet"
+    assert answer.likely is None and answer.cases is None and answer.doubts == () and answer.partial is None
+    assert few.result_type("int8", "int16") == sr.Unknown("result_type is not checked against few yet")
+
+
+def test_the_plain_rules_answer_under_any_profile() -> None:
+    few = Dialect(copy("few"), PLAIN)
+    assert few.normalize_axis(-1, 3) == 2
+    assert few.normalize_axes((0, -1), 3) == (0, 2)
+    assert few.reduce_shape_names() == sr.reduce_shape_names()
+    assert few.repairs("broadcast", [(2,), (3,)]) == sr.repairs("broadcast", [(2,), (3,)])
+
+
+def test_a_profile_must_hold_the_plain_rules() -> None:
+    with pytest.raises(ValueError, match="normalize_axis, reduce_shape_names return a value"):
+        Dialect(copy("few"), RULES - {"normalize_axis", "reduce_shape_names"})
+
+
+def test_a_profile_holds_only_rules() -> None:
+    with pytest.raises(ValueError, match="few: no rule named fmt, shape"):
+        Dialect(copy("few"), RULES | {"shape", "fmt"})
+
+
+# --- choosing a library -------------------------------------------------------------
+
+
+def test_a_library_not_answered_for() -> None:
+    with pytest.raises(ValueError, match="do not answer for 'torch'; they answer for 'numpy'"):
+        sr.library("torch")
+
+
+def test_numpy_takes_no_setting() -> None:
+    with pytest.raises(TypeError, match=r"library\('numpy'\) does not take the settings given: x64"):
+        sr.library("numpy", x64=False)
+
+
+def test_a_library_is_added_with_its_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A library's profile plugs in by name, made from its settings."""
+    made: dict[bool, Dialect] = {}
+
+    def make(*, x64: bool = False) -> Dialect:
+        if x64 not in made:
+            held = RULES - {"index"} if x64 else RULES
+            made[x64] = Dialect(copy("wide" if x64 else "narrow"), held)
+        return made[x64]
+
+    monkeypatch.setitem(_dialect._PROFILES, "test", make)
+    narrow, wide = sr.library("test"), sr.library("test", x64=True)
+    assert (narrow.name, wide.name) == ("narrow", "wide")
+    assert sr.library("test", x64=False) is narrow
+    assert isinstance(wide.index((2,), 0), sr.Unknown) and isinstance(narrow.index((2,), 0), sr.Known)
+    with pytest.raises(TypeError, match="does not take the settings given: bits"):
+        sr.library("test", bits=64)
+    with pytest.raises(ValueError, match="they answer for 'numpy', 'test'"):
+        sr.library("jax")
+
+
+# --- types -----------------------------------------------------------------------------
+
+
+def test_mypy_keeps_each_rules_signature(tmp_path: Path) -> None:
+    """mypy reads each of the dialect's rules as the module's, and checks calls against it.
+
+    Each rule of the dialect and of the module is assigned to the other,
+    which mypy allows only where the parameters, their names and the
+    return types agree. The revealed type shows the dialect's is no
+    signature that takes anything.
+    """
+    lines = ["import shaperules as sr", "rules = sr.library('numpy')"]
+    for rule in sorted(RULES):
+        lines += [
+            f"def same_{rule}() -> None:",
+            f"    module = sr.{rule}",
+            f"    dialect = rules.{rule}",
+            "    module = dialect",
+            "    dialect = module",
+            f"reveal_type(rules.{rule})",
+        ]
+    checked = """
+        from typing import assert_type
+
+        assert_type(rules.matmul((2, 3), (3, 4)), sr.Outcome[sr.Shape])
+        assert_type(rules.normalize_axis(0, 2), int | sr.Refused)
+        assert_type(rules.reduce_shape_names(), tuple[str, ...])
+        assert_type(rules.held, frozenset[str])
+        rules.matmul((2, 3))
+        rules.reduce((2, 3), axs=0)
+        rules.nothing
+    """
+    source = "\n".join(lines) + "\n" + textwrap.dedent(checked)
+    out, _, _ = mypy_api.run(
+        ["--strict", "--no-incremental", "--cache-dir", str(tmp_path), "--config-file", "", "-c", source]
+    )
+    revealed = [line.split("Revealed type is ", 1)[1] for line in out.splitlines() if "Revealed type is" in line]
+    assert len(revealed) == len(RULES), out
+    for rule, shown in zip(sorted(RULES), revealed, strict=True):
+        assert shown.startswith('"def (') and not shown.startswith('"def (*Any, **Any)'), f"{rule}: {shown}"
+    errors = [line for line in out.splitlines() if ": error:" in line]
+    assert len(errors) == 3, out
+    assert "Too few arguments" in errors[0]
+    assert 'Unexpected keyword argument "axs"' in errors[1]
+    assert '"Dialect" has no attribute "nothing"' in errors[2]
