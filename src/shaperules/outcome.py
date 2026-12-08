@@ -45,6 +45,9 @@ class Refusal:
         raises: The name of the exception NumPy raises: `"ValueError"`,
             `"IndexError"`, `"AxisError"`, `"TypeError"`. `AxisError` is
             `numpy.exceptions.AxisError`, a `ValueError` and an `IndexError` both.
+            Under another library, the class that library raises, or the
+            narrowest class all it raises there derive from, down to
+            `"Exception"`.
         axis: The axis at fault, for a refusal about one axis, else None.
             For `"axis-out-of-range"` and `"axis-repeated"` it is the
             axis as the caller wrote it (`-5`, not a normalised index).

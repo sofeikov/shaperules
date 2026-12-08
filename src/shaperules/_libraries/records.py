@@ -15,9 +15,10 @@ NumPy unseen.
 These records hold the decisions NumPy's profile can state today, each of
 which another library, or another NumPy version, makes differently, and
 each library's own element types with the tables generated from it
-(`ElementTypes`). Its exceptions and the fast paths come with their own
-steps. Which rules a library holds is not here: the facade keeps it, as
-`Dialect.held`. See `docs/internals/other-libraries-design.md`, Part 2.
+(`ElementTypes`), and the exceptions it raises (`raises`). The fast paths
+come with their own step. Which rules a library holds is not here: the
+facade keeps it, as `Dialect.held`. See
+`docs/internals/other-libraries-design.md`, Part 2.
 """
 from __future__ import annotations
 
@@ -441,10 +442,22 @@ class Library:
     joins: Joins
     products: Products
     functions: Functions
+    raises: Mapping[tuple[str, str], str] | None
+    """The exception the library raises for a refusal, by the rule and the refusal's kind, or None for NumPy's own.
+
+    Inside the rules a refusal names NumPy's exception; the facade relabels
+    it from this map (`shaperules._raises.relabel`). A rule is named as it
+    is public, a reduction as `reduce_shape:` and its name. A pair the map
+    lacks, never measured, is relabelled `Exception`. None keeps the names
+    the rules give, which are NumPy's. The maps are generated:
+    `_libraries.raises`.
+    """
 
     dtypes: Dtypes = field(init=False, repr=False)
     """The library's element types under the names `shaperules.dtypes` gives NumPy's: `DTYPE_INFO`, `promote`, ..."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
+        if self.raises is not None:
+            object.__setattr__(self, "raises", MappingProxyType(dict(self.raises)))
         object.__setattr__(self, "dtypes", Dtypes(self.types, self.promotion is Promotion.KIND_ORDERED))

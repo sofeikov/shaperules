@@ -6,6 +6,8 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 
 `AxisError` is `numpy.exceptions.AxisError`, a subclass of both `ValueError` and `IndexError`.
 
+The Raises column is NumPy's. Under torch or JAX ([#31](https://github.com/sofeikov/shaperules/issues/31)), `raises` names the class that library raises instead. Neither has `AxisError`, torch raises `RuntimeError` for most of what NumPy calls `ValueError`, and one kind raises different classes in different rules. The rules still refuse with NumPy's names inside, and the answer is relabelled once the rule returns, from a map generated from the measurement of each library and keyed by the rule and the kind: `concatenate`'s `axis-out-of-range` is `IndexError` under torch and `ValueError` under JAX. Where one rule and kind raised several classes, `raises` names the narrowest class they all derive from, down to `Exception`: torch's `sum` raises `IndexError` or `RuntimeError` for an axis out of range, so `reduce_shape("sum", ...)` names `Exception` there. A rule and kind that were never measured, such as a refusal NumPy never makes, name `Exception` too. A refusal stays a refusal whatever the class, since the call still raises.
+
 ## Broadcasting and the products
 
 | Kind | Raises | Answered by | Meaning |
