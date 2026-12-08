@@ -46,7 +46,7 @@ from .dims import names as dim_names
 from .facts import Facts, uses_facts
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown, refused
-from .reshaping import concatenate
+from .reshaping import _concatenate
 
 PadWidth = int | Sequence[int] | Sequence[Sequence[int]]
 """The `pad_width` argument of `pad`: one width, one pair, or one pair per axis."""
@@ -190,7 +190,8 @@ def diff(
         operands.append(operand)
         if append is not None:
             operands.append(ranked(append) or edge)
-        joined = concatenate(operands, fixed)
+        # torch's diff refuses a `(0,)` it would be given, so the join here is NumPy's whatever the library.
+        joined = _concatenate(list(operands), fixed)
     if isinstance(joined, Refused):
         return joined
     if isinstance(joined, Unknown):
