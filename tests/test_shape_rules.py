@@ -197,6 +197,13 @@ def test_concatenate_says_which_axes_are_in_doubt(operands: list[tuple[str, ...]
     _check_partial(answer, operands, lambda real: xp.concatenate([empty(s) for s in real], axis=axis))
 
 
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=4))
+def test_broadcast_to_says_which_axes_are_in_doubt(shape: tuple[str, ...], target: tuple[str, ...]) -> None:
+    answer = sr.broadcast_to(seen(shape), seen(target))
+    _check_partial(answer, [shape, target], lambda real: xp.broadcast_to(empty(real[0]), real[1]))
+
+
 def test_doubts_of_a_broadcast() -> None:
     answer = sr.broadcast(("m", 2), ("n + 1",), ("k", "n + 1"))
     assert isinstance(answer, sr.Unknown)
@@ -211,6 +218,28 @@ def test_doubts_of_a_broadcast() -> None:
     never = sr.broadcast(("n",), ("n - 1",))
     refusal = never.doubts[0].likely.refusal  # type: ignore[union-attr]
     assert refusal.kind == "broadcast" and refusal.axis == -1 and refusal.sizes == (sr.dim("n"), sr.dim("n - 1"))
+
+
+def test_doubts_of_a_broadcast_to() -> None:
+    # Issue #94: each axis in doubt names the array's size and the target's.
+    n, m = sr.sym("N"), sr.sym("M")
+    answer = sr.broadcast_to((n, 2), (m, 2))
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known((m, 2))
+    (doubt,) = answer.doubts
+    assert (doubt.kind, doubt.axis, doubt.sizes, doubt.likely) == ("broadcast-to", -2, (n, m), sr.Known(m))
+    assert answer.partial == (doubt, 2)
+    # One axis in doubt each, and the axes the array does not have are the target's.
+    answer = sr.broadcast_to(("a", 1, "b"), ("k", "c", 4, "d"))
+    assert isinstance(answer, sr.Unknown)
+    a, b, c, d = (sr.dim(name) for name in "abcd")
+    assert [(doubt.axis, doubt.sizes) for doubt in answer.doubts] == [(-3, (a, c)), (-1, (b, d))]
+    assert answer.partial == (sr.dim("k"), answer.doubts[0], 4, answer.doubts[1])
+    # Sizes that are never equal fit only where the array's is 1: the likely reading is the refusal.
+    never = sr.broadcast_to(("n",), ("n + 1",))
+    assert isinstance(never, sr.Unknown) and isinstance(never.likely, sr.Refused)
+    refusal = never.doubts[0].likely.refusal  # type: ignore[union-attr]
+    assert refusal.kind == "broadcast-to" and refusal.axis == -1 and refusal.sizes == (sr.dim("n"), sr.dim("n + 1"))
+    assert never.likely == never.doubts[0].likely
 
 
 def test_doubts_of_a_matmul() -> None:

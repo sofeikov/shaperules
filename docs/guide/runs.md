@@ -7,7 +7,7 @@ Most library code is written for any number of leading axes: a batch of matrices
 
 ```
 
-This is a trial. `broadcast`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs. Every other rule answers `Unknown` for now. The design and what comes next are in [Runs of axes: design](../internals/runs.md).
+This is a trial. `broadcast`, `broadcast_to`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs. Every other rule answers `Unknown` for now. The design and what comes next are in [Runs of axes: design](../internals/runs.md).
 
 ## Writing a run
 
@@ -126,6 +126,24 @@ The sizes before a run line up only when the shapes hold the same run with as ma
 '(*B, n)'
 
 ```
+
+**`broadcast_to`.** The sizes after a run are counted from the back, so the array's meet the target's as they do without one, and a size that never stretches there is refused at every length of the run. A size of the array that reaches the target's run fits it only as a 1, and the array's own run fits the target when the target holds the same run with as many axes after it:
+
+```python
+>>> sr.broadcast_to((4,), ("*Ts", 3)).refusal.kind
+'broadcast-to'
+>>> sr.fmt_shape(sr.broadcast_to((3,), ("*Ts", 3)).unwrap())
+'(*Ts, 3)'
+>>> sr.fmt_shape(sr.broadcast_to(("*B", 1), ("k", "*B", 3)).unwrap())
+'(k, *B, 3)'
+>>> [(d.axis, sr.fmt(d.sizes[0]), sr.fmt(d.sizes[1])) for d in sr.broadcast_to((2, 3), ("*Ts", 3)).doubts]
+[(-2, '2', '*Ts')]
+
+```
+
+Elsewhere, such as a run of the array that must stretch to sizes of the target, the answer is `Unknown`, most likely the target.
+
+**`outer`** flattens both operands. The number of elements of a shape with a run is a product over the run's sizes, which is no size, so the answer is `Unknown` with the rank: `outer(("*Ts", 3), (4,))` is most likely `(?, 4)`. A size of 0 beside the run makes it `Known`, as `(0, 4)`.
 
 **The reductions.** `reduce`, `reduce_shape` and `arg_reduce` take settled axes, and `axis=None`, which leaves no axes. With `keepdims=True` the run is kept as it is when its own axes are not reduced:
 

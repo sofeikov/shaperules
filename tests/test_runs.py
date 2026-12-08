@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
@@ -195,6 +195,48 @@ def test_the_products_whose_result_would_hold_two_runs() -> None:
     assert shown(sr.vecdot(("*B", 3), ("*B", 3))) == "(*B,)"
 
 
+def test_broadcast_to_with_runs() -> None:
+    # The calls of issue #99: the sizes after the target's run meet the array's from the back.
+    refusal = sr.broadcast_to((4,), ("*Ts", 3))
+    assert isinstance(refusal, Refused) and (refusal.refusal.kind, refusal.refusal.sizes) == ("broadcast-to", (4, 3))
+    assert shown(sr.broadcast_to((3,), ("*Ts", 3))) == "(*Ts, 3)"
+    # A 1 of the array meets the run, or the sizes before it: it fits, if the run is long enough to hold it.
+    reaching = sr.broadcast_to((1, 3), ("*Ts", 3))
+    assert isinstance(reaching, Unknown) and reaching.likely == Known((Run("Ts"), 3)) and reaching.doubts == ()
+    assert shown(sr.broadcast_to((1, 3), ("*Ts", 3), facts=sr.Facts().rank_at_least("Ts", 1))) == "(*Ts, 3)"
+    assert shown(sr.broadcast_to((1, 3), ("k", "*Ts", 3))) == "(k, *Ts, 3)"
+    # Any other size there meets a size of the run.
+    doubt = sr.broadcast_to((2, 3), ("*Ts", 3))
+    assert isinstance(doubt, Unknown) and doubt.likely == Known((Run("Ts"), 3))
+    assert [(d.kind, d.axis, d.sizes) for d in doubt.doubts] == [("broadcast-to", -2, (2, Run("Ts")))]
+    # The array's run fits the target's own, with as many axes after it.
+    assert shown(sr.broadcast_to(("*B", 1), ("k", "*B", 3))) == "(k, *B, 3)"
+    assert shown(sr.broadcast_to((1, "*B", "n"), ("k", "*B", "n"))) == "(k, *B, n)"
+    assert sr.broadcast_to((2, "*B", 1), (5, "*B", 3)).refusal.kind == "broadcast-to"  # type: ignore[union-attr]
+    # Too many axes at every length of the run.
+    assert sr.broadcast_to(("*B", 1, 1), ("*B", 3)).refusal.kind == "broadcast-to-rank"  # type: ignore[union-attr]
+    assert sr.broadcast_to(("*B", 3, 3), (4,)).refusal.kind == "broadcast-to-rank"  # type: ignore[union-attr]
+    # A run that must stretch to sizes of the target, or meets another run.
+    for answer in [
+        sr.broadcast_to(("*B", 3), (4, 3)),
+        sr.broadcast_to(("*B", 3), ("*C", 3)),
+        sr.broadcast_to(("*?", 3), ("*?", 3)),
+        sr.broadcast_to(("*B", 3), ("*B", 2, 3)),
+    ]:
+        assert isinstance(answer, Unknown) and answer.likely is not None, answer
+    assert sr.broadcast_to(("*B", 2), ("*C", 3)).refusal.kind == "broadcast-to"  # type: ignore[union-attr]
+
+
+def test_outer_flattens_a_run() -> None:
+    # Issue #99: the number of elements of a shape with a run has no size, but the rank is two.
+    answer = sr.outer(("*Ts", 3), (4,))
+    assert isinstance(answer, Unknown) and answer.likely == Known((sr.ANY, 4))
+    assert sr.fmt_shape(answer.likely.value) == "(?, 4)"
+    assert isinstance(sr.outer((2,), ("*Ts",)), Unknown)
+    # A size of 0 beside the run empties it at every length.
+    assert sr.outer(("*Ts", 0), (4,)) == Known((0, 4))
+
+
 def test_reduce_over_axes_on_either_side_of_the_run() -> None:
     assert shown(sr.reduce(("*B", "n"), axis=-1)) == "(*B,)"
     assert isinstance(sr.reduce(("*B", "n"), axis=0), Unknown)
@@ -279,7 +321,6 @@ def test_the_batch_axes_of_a_multinomial() -> None:
 # Every other rule answers Unknown, for now.
 
 NOT_YET: list[tuple[str, Callable[[sr.Shape], Any]]] = [
-    ("broadcast_to", lambda s: sr.broadcast_to(s, (2, 3))),
     ("cumulative", lambda s: sr.cumulative(s, -1)),
     ("squeeze", lambda s: sr.squeeze(s)),
     ("reshape", lambda s: sr.reshape(s, (-1,))),
@@ -288,7 +329,6 @@ NOT_YET: list[tuple[str, Callable[[sr.Shape], Any]]] = [
     ("vstack", lambda s: sr.vstack([s, s])),
     ("dstack", lambda s: sr.dstack([s, s])),
     ("column_stack", lambda s: sr.column_stack([s, s])),
-    ("outer", lambda s: sr.outer(s, s)),
     ("like", lambda s: sr.like(s)),
     ("pad", lambda s: sr.pad(s, 1)),
     ("diff", lambda s: sr.diff(s)),
@@ -577,6 +617,39 @@ tensordot_axes = st.one_of(
     st.tuples(st.lists(st.integers(-3, 3), max_size=2), st.lists(st.integers(-3, 3), max_size=2)),
     st.tuples(st.integers(-3, 2), st.integers(-3, 2)),
 )
+
+
+@st.composite
+def stretched(draw: st.DrawFn) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """An array and a target of `broadcast_to`, one with a run at least; the array is often an end of the target."""
+    target = draw(some_shapes(4))
+    if draw(st.booleans()):
+        shape = draw(some_shapes(3))
+    else:
+        end = list(target[len(target) - draw(st.integers(0, len(target))):])
+        shape = [d if d.startswith("*") or draw(st.booleans()) else "1" for d in end]
+        shape = [*draw(st.lists(st.sampled_from(["1", "2", "n"]), max_size=1)), *shape]
+    pair = (tuple(shape), target)
+    assume(_has_run(pair[0]) or _has_run(pair[1]))
+    return pair
+
+
+@RUNS
+@given(stretched(), length_three(), facts_about_runs)
+def test_broadcast_to(
+    pair: tuple[tuple[str, ...], tuple[str, ...]], long: dict[str, tuple[int, ...]], facts: sr.Facts | None
+) -> None:
+    shape, target = pair
+    answer = sr.broadcast_to(seen_runs(shape), seen_runs(target), facts=facts)
+    check_runs(answer, [shape, target], lambda real: xp.broadcast_to(empty(real[0]), real[1]), long, facts)
+
+
+@RUNS
+@given(product_pairs, length_three())
+def test_outer(pair: tuple[tuple[str, ...], tuple[str, ...]], long: dict[str, tuple[int, ...]]) -> None:
+    a, b = pair
+    answer = sr.outer(seen_runs(a), seen_runs(b))
+    check_runs(answer, [a, b], lambda real: xp.outer(empty(real[0]), empty(real[1])), long)
 
 
 @RUNS

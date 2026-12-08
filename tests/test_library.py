@@ -795,6 +795,13 @@ def measured_products() -> Products:
     else:
         assert flattened == sr.Known((6, 3)) and sr.outer((), ()) == sr.Known((1, 1))
     assert sr.outer((3,), (2,)) == sr.Known((3, 2))
+    # With a run: more than one axis at every length of it is refused, one at some lengths is in doubt.
+    stretched = sr.outer(("*B", 3), (4,))
+    if outer_vectors:
+        assert kind(sr.outer(("*B", 2, 3), (4,))) == "outer-vectors"
+        assert isinstance(stretched, sr.Unknown) and stretched.likely is None
+    else:
+        assert isinstance(stretched, sr.Unknown) and stretched.likely == sr.Known((sr.ANY, 4))
 
     below = sr.tensordot((2, 3), (3, 4), -1)
     negative = isinstance(below, sr.Refused)
