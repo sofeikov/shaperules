@@ -1,8 +1,9 @@
 """NumPy's profile: the decisions the rules make today, written as data.
 
-`reduce_shape` reads its reductions, `index` its indexing, and the axis
-rules its axes; the other rules move onto it one concern at a time (#51). Each value is what the code did before it was
-moved, and `tests/test_library.py` checks each against the rules' own
+`reduce_shape` reads its reductions, `index` its indexing, the axis
+rules their axes and `concatenate` its joins; the other rules move onto
+it one concern at a time (#51). Each value is what the code did before it
+was moved, and `tests/test_library.py` checks each against the rules' own
 answers, while the golden capture holds those answers to what they were.
 """
 from __future__ import annotations
