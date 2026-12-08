@@ -13,6 +13,7 @@ import shaperules as sr
 from .oracle import (
     assignments,
     at,
+    at_most_elements,
     call,
     check,
     concrete_shapes,
@@ -717,20 +718,9 @@ def _counts_at(counts: object, sizes: tuple[int, ...]) -> object:
     return replaced(counts)
 
 
-_MOST_TILED = 10**8
-"""The most elements `test_tile_by_sizes` lets NumPy make: about 36 million at the small sizes, and far more possible at
-the large ones of the likely reading, where the repetitions multiply an array of up to 200,000 elements."""
-
-
-class _TooLarge(Exception):
-    """The call would make more than `_MOST_TILED` elements, and is not made."""
-
-
 def _tiled(shape: tuple[int, ...], repetitions: object) -> object:
     counts = [repetitions] if isinstance(repetitions, int) else list(repetitions)  # type: ignore[call-overload]
-    if int(np.prod(shape, dtype=object)) * int(np.prod([max(c, 0) for c in counts], dtype=object)) > _MOST_TILED:
-        # A result of billions of elements would take the machine's memory: CI's runner was lost to one.
-        raise _TooLarge
+    at_most_elements(*shape, *counts)
     return xp.tile(empty(shape), repetitions)  # type: ignore[arg-type]
 
 

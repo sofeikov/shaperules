@@ -20,6 +20,7 @@ import shaperules as sr
 from shaperules import ANY_RUN, Known, Refused, Run, Unknown
 
 from .oracle import (
+    at_most_elements,
     check_runs,
     empty,
     integers,
@@ -664,7 +665,12 @@ def test_broadcast_to(
 def test_outer(pair: tuple[tuple[str, ...], tuple[str, ...]], long: dict[str, tuple[int, ...]]) -> None:
     a, b = pair
     answer = sr.outer(seen_runs(a), seen_runs(b))
-    check_runs(answer, [a, b], lambda real: xp.outer(empty(real[0]), empty(real[1])), long)
+
+    def outer(real: list[tuple[int, ...]]) -> object:
+        at_most_elements(*real[0], *real[1])
+        return xp.outer(empty(real[0]), empty(real[1]))
+
+    check_runs(answer, [a, b], outer, long)
 
 
 @RUNS
