@@ -14,6 +14,11 @@ on each of 132,494 sets with a pair it refuses (all of up to
 and with Python numbers on 2,592 mixes.
 The fold refuses the other 8,219,250 larger sets with a pair it
 refuses, which the library was not asked.
+
+Each refused cell of the ufunc, reduction and product tables was asked at a
+second shape, and a method's by `reduce`, `accumulate` and `reduceat`:
+13,846 cells. 42 raised different classes and hold the
+narrowest class they derive from; 18 answered at one, and are `#`.
 """
 from __future__ import annotations
 
@@ -1428,9 +1433,9 @@ REDUCTIONS: dict[str, str] = {
 
 UFUNC_METHODS: dict[str, str] = {
     'add': '####q###QefdFDE12345679',
-    'bitwise_and': '?bhiqBHIQ##############',
-    'bitwise_or': '?bhiqBHIQ##############',
-    'bitwise_xor': '?bhiqBHIQ##############',
+    'bitwise_and': '?bhiqBHIQxxxxxxxxxxxxxx',
+    'bitwise_or': '?bhiqBHIQxxxxxxxxxxxxxx',
+    'bitwise_xor': '?bhiqBHIQxxxxxxxxxxxxxx',
     'logaddexp': '#########efdFDE12345679',
     'logaddexp2': '#########efdFDE12345679',
     'logical_and': '?######################',

@@ -14,6 +14,11 @@ on each of 159,920 sets with a pair it refuses (all of up to
 and with Python numbers on 100 mixes.
 The fold refuses the other 4,017,894 larger sets with a pair it
 refuses, which the library was not asked.
+
+Each refused cell of the ufunc, reduction and product tables was asked at a
+second shape, and a method's by `reduce`, `accumulate` and `reduceat`:
+21,400 cells. 0 raised different classes and hold the
+narrowest class they derive from; 24 answered at one, and are `#`.
 """
 from __future__ import annotations
 
@@ -1061,13 +1066,13 @@ BINARY: dict[str, tuple[int, str]] = {
         'DDDDDDRRRDDDDDDDRRRRRDDD'
         'EEEEEEEEEffdFDEFRRRRREER'
         'ccccccRRRcFDFDFcRRRRRccc'
-        'RRRRRRRRRRRRRRRRRRRRRRRR'
-        'RRRRRRRRRRRRRRRRRRRRRRRR'
-        'RRRRRRRRRRRRRRRRRRRRRRRR'
-        'RRRRRRRRRRRRRRRRRRRRRRRR'
-        'RRRRRRRRRRRRRRRRRRRRRRRR'
-        'qbhiqBHIQefdFDEcRRRRRqfF'
-        'fffffffffefdFDEcRRRRRffF'
+        'RRRRRRRRRRRRRRRR#RRRRRRR'
+        'RRRRRRRRRRRRRRRRR#RRRRRR'
+        'RRRRRRRRRRRRRRRRRR#RRRRR'
+        'RRRRRRRRRRRRRRRRRRR#RRRR'
+        'RRRRRRRRRRRRRRRRRRRR#RRR'
+        'qbhiqBHIQefdFDEc#####qfF'
+        'fffffffffefdFDEc#####ffF'
         'FFFFFFFFFcFDFDRcRRRRRFFF'
     ),
     'nextafter': (1,
@@ -1397,11 +1402,11 @@ PRODUCTS: dict[str, str] = {
         'DDDDDDRRRDDDDDDDRRRRR!!!'
         'EEEEEEEEEffdFDEFRRRRR!!!'
         'ccccccRRRcFDFDFcRRRRR!!!'
-        'RRRRRRRRRRRRRRRRRRRRR!!!'
-        'RRRRRRRRRRRRRRRRRRRRR!!!'
-        'RRRRRRRRRRRRRRRRRRRRR!!!'
-        'RRRRRRRRRRRRRRRRRRRRR!!!'
-        'RRRRRRRRRRRRRRRRRRRRR!!!'
+        'RRRRRRRRRRRRRRRR#RRRR!!!'
+        'RRRRRRRRRRRRRRRRR#RRR!!!'
+        'RRRRRRRRRRRRRRRRRR#RR!!!'
+        'RRRRRRRRRRRRRRRRRRR#R!!!'
+        'RRRRRRRRRRRRRRRRRRRR#!!!'
         '!!!!!!!!!!!!!!!!!!!!!!!!'
         '!!!!!!!!!!!!!!!!!!!!!!!!'
         '!!!!!!!!!!!!!!!!!!!!!!!!'
@@ -1423,10 +1428,10 @@ PRODUCTS: dict[str, str] = {
         'RRRRRRRRRRRRRDRRRRRRRxxx'
         'RRRRRRRRRRRRRRERRRRRRxxx'
         'RRRRRRRRRRRRRRRRRRRRRxxx'
-        'RRRRRRRRRRRRRRRRRRRRRxxx'
-        'RRRRRRRRRRRRRRRRRRRRRxxx'
-        'RRRRRRRRRRRRRRRRRRRRRxxx'
-        'RRRRRRRRRRRRRRRRRRRRRxxx'
+        'RRRRRRRRRRRRRRRR#RRRRxxx'
+        'RRRRRRRRRRRRRRRRR#RRRxxx'
+        'RRRRRRRRRRRRRRRRRR#RRxxx'
+        'RRRRRRRRRRRRRRRRRRR#Rxxx'
         'RRRRRRRRRRRRRRRRRRRRRxxx'
         'xxxxxxxxxxxxxxxxxxxxxxxx'
         'xxxxxxxxxxxxxxxxxxxxxxxx'
