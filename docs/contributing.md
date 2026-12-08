@@ -111,6 +111,15 @@ The first command rewrites `tools/comparison.json`, one process per library, sid
 
 Regenerate after changing the grid or an adapter (`tools/compare_libraries.py`, `tools/libraries.py`), and after raising a pin. Commit the file and the page together.
 
+The exception each library raises, by rule and refusal kind, is generated from the same file. Write it again after the comparison, and check it against the libraries:
+
+```sh
+uv run python tools/generate_raises.py
+.libraries/bin/python tools/check_raises.py
+```
+
+The first rewrites `src/shaperules/_libraries/raises.py`, and `tests/test_raises.py` fails when it differs from `tools/comparison.json`. Where one rule and kind raised several classes, the map names the narrowest class they all derive from, down to `Exception`; a class that is neither Python's nor NumPy's, such as JAX's `MLIRError`, must be named with its bases in the script's `OWN_CLASSES`. The second makes every call of the grid that NumPy refuses on each library, relabels the rules' refusal by the map, and fails on any call where the library raises a class that is not the one named.
+
 ## Time the questions
 
 ```sh

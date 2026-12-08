@@ -1207,7 +1207,9 @@ def test_every_piece_writer_is_known() -> None:
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "partial":
                 first = node.args[0] if node.args else None
-                if isinstance(first, ast.Name) and first.id != "_written":
+                # `_written` joins the pieces; `_cases_relabelled` renames cases already written
+                # (`_raises.py`), and `tests/test_raises.py` writes them with the library unreadable.
+                if isinstance(first, ast.Name) and first.id not in {"_written", "_cases_relabelled"}:
                     found.add(first.id)
     assert found == PIECE_WRITERS
 

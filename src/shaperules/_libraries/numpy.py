@@ -178,4 +178,6 @@ NUMPY = Library(
         pad_negative=PadNegative.REFUSED,
         pad_single_widths=True,
     ),
+    # The rules name NumPy's exceptions.
+    raises=None,
 )
