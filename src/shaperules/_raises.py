@@ -37,11 +37,23 @@ Names = Mapping[tuple[str, str], str]
 def relabel(answer: Outcome[T], library: Library, rule: str) -> Outcome[T]:
     """The answer with each refusal naming the exception `library` raises.
 
+    The map is keyed by the rule as the caller names it, and the caller
+    builds that key:
+
+    - every rule but `reduce_shape` by its public name: `"concatenate"`,
+      `"arg_reduce"`, `"reduce"`, `"hstack"` (not the rule it calls);
+    - `reduce_shape` by `"reduce_shape:"` and the reduction's name, the
+      call's first argument, given by position or as `name=`:
+      `reduce_shape("sum", s, 0)` is keyed `"reduce_shape:sum"`. Bare
+      `"reduce_shape"` is in no map, so its refusals would name
+      `Exception`.
+
+    A key the map lacks names `Exception`, never a wrong class.
+
     Args:
         answer: What `rule` answered with `library` current.
         library: The library answered for.
-        rule: The rule's public name; a reduction's is `reduce_shape:` and
-            its name, `reduce_shape:sum`.
+        rule: The key of the rule, built as above.
 
     Returns:
         The answer, with the same refusals, each naming the library's

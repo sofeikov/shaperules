@@ -4,15 +4,20 @@ Written by `tools/generate_raises.py` from `tools/comparison.json`, where
 each library and NumPy refused the same call. A rule's name is its public
 name, and a reduction's is `reduce_shape:` and its name. Where one rule
 and kind raised several classes, the class named is the narrowest they all
-derive from, down to `Exception`. `Library.raises` holds one of these maps;
-NumPy's holds none, since the rules' names are its own.
+derive from, down to `Exception`. `arg_reduce` stands for `argmax` and
+`argmin`, and `reduce` for every other reduction the library has.
+`Library.raises` holds one of these maps; NumPy's holds none, since the
+rules' names are its own.
 """
 from __future__ import annotations
 
 from types import MappingProxyType
 
-# torch, version 2.15.0: 114 (rule, kind) pairs.
+# torch, version 2.15.0: 120 (rule, kind) pairs.
 TORCH = MappingProxyType({
+    ("arg_reduce", "axis-not-integer"): "TypeError",
+    ("arg_reduce", "axis-out-of-range"): "IndexError",
+    ("arg_reduce", "reduce-empty"): "IndexError",
     ("broadcast_arrays", "broadcast"): "RuntimeError",
     ("broadcast_to", "broadcast-to"): "RuntimeError",
     ("broadcast_to", "broadcast-to-rank"): "RuntimeError",
@@ -104,6 +109,9 @@ TORCH = MappingProxyType({
     ("reduce_shape:sum", "axis-repeated"): "RuntimeError",
     ("reduce_shape:var", "axis-out-of-range"): "Exception",
     ("reduce_shape:var", "axis-repeated"): "RuntimeError",
+    ("reduce", "axis-out-of-range"): "Exception",
+    ("reduce", "axis-repeated"): "Exception",
+    ("reduce", "reduce-empty"): "Exception",
     ("repeat", "axis-out-of-range"): "IndexError",
     ("repeat", "negative-size"): "RuntimeError",
     ("repeat", "repeat-count"): "Exception",
@@ -129,8 +137,11 @@ TORCH = MappingProxyType({
     ("where", "broadcast"): "RuntimeError",
 })
 
-# JAX, 64-bit, version 0.12.1: 140 (rule, kind) pairs.
+# JAX, 64-bit, version 0.12.1: 146 (rule, kind) pairs.
 JAX64 = MappingProxyType({
+    ("arg_reduce", "axis-not-integer"): "TypeError",
+    ("arg_reduce", "axis-out-of-range"): "IndexError",
+    ("arg_reduce", "reduce-empty"): "ValueError",
     ("broadcast_arrays", "broadcast"): "ValueError",
     ("broadcast_to", "broadcast-to"): "ValueError",
     ("broadcast_to", "broadcast-to-rank"): "ValueError",
@@ -246,6 +257,9 @@ JAX64 = MappingProxyType({
     ("reduce_shape:sum", "axis-repeated"): "ValueError",
     ("reduce_shape:var", "axis-out-of-range"): "IndexError",
     ("reduce_shape:var", "axis-repeated"): "ValueError",
+    ("reduce", "axis-out-of-range"): "Exception",
+    ("reduce", "axis-repeated"): "ValueError",
+    ("reduce", "reduce-empty"): "ValueError",
     ("repeat", "axis-out-of-range"): "Exception",
     ("repeat", "negative-size"): "TypeError",
     ("repeat", "repeat-count"): "ValueError",
@@ -273,8 +287,11 @@ JAX64 = MappingProxyType({
     ("where", "broadcast"): "ValueError",
 })
 
-# JAX, 32-bit, version 0.12.1: 140 (rule, kind) pairs.
+# JAX, 32-bit, version 0.12.1: 146 (rule, kind) pairs.
 JAX32 = MappingProxyType({
+    ("arg_reduce", "axis-not-integer"): "TypeError",
+    ("arg_reduce", "axis-out-of-range"): "IndexError",
+    ("arg_reduce", "reduce-empty"): "ValueError",
     ("broadcast_arrays", "broadcast"): "ValueError",
     ("broadcast_to", "broadcast-to"): "ValueError",
     ("broadcast_to", "broadcast-to-rank"): "ValueError",
@@ -390,6 +407,9 @@ JAX32 = MappingProxyType({
     ("reduce_shape:sum", "axis-repeated"): "ValueError",
     ("reduce_shape:var", "axis-out-of-range"): "IndexError",
     ("reduce_shape:var", "axis-repeated"): "ValueError",
+    ("reduce", "axis-out-of-range"): "Exception",
+    ("reduce", "axis-repeated"): "ValueError",
+    ("reduce", "reduce-empty"): "ValueError",
     ("repeat", "axis-out-of-range"): "Exception",
     ("repeat", "negative-size"): "TypeError",
     ("repeat", "repeat-count"): "ValueError",

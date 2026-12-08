@@ -11,6 +11,13 @@ per library, one class for each (rule, kind): the class itself where one
 was raised, and the narrowest class every one raised derives from where
 several were, down to `Exception`.
 
+`arg_reduce` and `reduce` were measured through `reduce_shape`'s grid, so
+their entries are made from the reductions each stands for: `arg_reduce`
+from `argmax` and `argmin`, and `reduce`, the reduction with no name,
+from every other one the library has, for the kinds `reduce` refuses
+with. Each names the narrowest class all the classes raised by those
+reductions derive from.
+
 Run it with `uv run python tools/generate_raises.py`, after
 `tools/comparison.json` was made again; `--check` compares without
 writing. It needs neither torch nor JAX: the classes they raise that are
@@ -45,6 +52,15 @@ OWN_CLASSES: dict[str, tuple[str, ...]] = {
 # `unclassified`. No refusal has that kind, so no entry is written for it.
 UNCLASSIFIED = "unclassified"
 
+# The rules measured through `reduce_shape`'s grid, each with the reductions it
+# stands for (None: every one but the searches) and the kinds it refuses with.
+SEARCHES = ("argmax", "argmin", "nanargmax", "nanargmin")
+STANDS_FOR: dict[str, tuple[tuple[str, ...] | None, tuple[str, ...]]] = {
+    "arg_reduce": (("argmax", "argmin"), ("axis-not-integer", "axis-out-of-range", "reduce-empty")),
+    "reduce": (None, ("axis-out-of-range", "axis-repeated", "reduce-empty")),
+}
+REDUCTION = "reduce_shape:"
+
 
 def ancestry(name: str) -> tuple[str, ...]:
     """The class and the classes it derives from, narrowest first, down to `Exception`."""
@@ -63,10 +79,24 @@ def common_base(names: list[str]) -> str:
     return next(name for name in lines[0] if all(name in line for line in lines[1:]))
 
 
+def stood_for(raised: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The classes raised by the reductions `arg_reduce` and `reduce` stand for, by `rule|kind`."""
+    out: dict[str, set[str]] = {}
+    for key, names in raised.items():
+        rule, kind = key.split("|")
+        if not rule.startswith(REDUCTION):
+            continue
+        name = rule.removeprefix(REDUCTION)
+        for derived, (members, kinds) in STANDS_FOR.items():
+            if kind in kinds and (name in members if members is not None else name not in SEARCHES):
+                out.setdefault(f"{derived}|{kind}", set()).update(names)
+    return {key: sorted(names) for key, names in out.items()}
+
+
 def mapping(raised: dict[str, list[str]]) -> dict[tuple[str, str], str]:
     """One library's map, from the classes it raised by `rule|kind`."""
     out = {}
-    for key, names in sorted(raised.items()):
+    for key, names in sorted({**raised, **stood_for(raised)}.items()):
         rule, kind = key.split("|")
         if kind != UNCLASSIFIED:
             out[(rule, kind)] = common_base(names)
@@ -82,8 +112,10 @@ def render(data: dict[str, Any]) -> str:
         "each library and NumPy refused the same call. A rule's name is its public",
         "name, and a reduction's is `reduce_shape:` and its name. Where one rule",
         "and kind raised several classes, the class named is the narrowest they all",
-        "derive from, down to `Exception`. `Library.raises` holds one of these maps;",
-        "NumPy's holds none, since the rules' names are its own.",
+        "derive from, down to `Exception`. `arg_reduce` stands for `argmax` and",
+        "`argmin`, and `reduce` for every other reduction the library has.",
+        "`Library.raises` holds one of these maps; NumPy's holds none, since the",
+        "rules' names are its own.",
         '"""',
         "from __future__ import annotations",
         "",

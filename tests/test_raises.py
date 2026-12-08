@@ -128,6 +128,54 @@ def test_a_refusal_names_the_library_class_and_keeps_the_rest() -> None:
     assert got == sr.Refused(dataclasses.replace(answer.refusal, raises="RuntimeError"))
 
 
+def test_a_reduction_is_keyed_by_its_name() -> None:
+    answer = sr.reduce_shape("sum", (2, 3), (0, 0))
+    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-repeated"
+    got = relabel(answer, TORCH, "reduce_shape:sum")
+    assert isinstance(got, sr.Refused) and got.refusal.raises == "RuntimeError"
+    # The bare name is in no map: the facade must build the key from the reduction's name.
+    bare = relabel(answer, TORCH, "reduce_shape")
+    assert isinstance(bare, sr.Refused) and bare.refusal.raises == UNMEASURED
+    assert all(rule != "reduce_shape" for library in MAPS.values() for rule, _ in library)
+
+
+def test_the_golden_key_of_a_reduction() -> None:
+    assert key("reduce_shape('sum', (2, 3), 0)") == "reduce_shape:sum"
+    assert key("reduce((2, 3), 0, False)") == "reduce"
+    assert key("arg_reduce((2, 3), 0, False)") == "arg_reduce"
+
+
+@pytest.mark.parametrize(("call", "rule", "torch", "jax"), [
+    (lambda: sr.arg_reduce((0,), 0), "arg_reduce", "IndexError", "ValueError"),
+    (lambda: sr.arg_reduce((2, 3), (0, 1)), "arg_reduce", "TypeError", "TypeError"),
+    (lambda: sr.arg_reduce((2, 3), 5), "arg_reduce", "IndexError", "IndexError"),
+    (lambda: sr.reduce((2, 3), (0, 0)), "reduce", "Exception", "ValueError"),
+    (lambda: sr.reduce((0,), 0, needs_elements=True), "reduce", "Exception", "ValueError"),
+    (lambda: sr.reduce((2, 3), 5), "reduce", "Exception", "Exception"),
+])
+def test_arg_reduce_and_reduce_have_entries(call: Any, rule: str, torch: str, jax: str) -> None:
+    answer = call()
+    assert isinstance(answer, sr.Refused)
+    for library, expected in ((TORCH, torch), (dataclasses.replace(NUMPY, raises=raises.JAX64), jax)):
+        got = relabel(answer, library, rule)
+        assert isinstance(got, sr.Refused) and got.refusal.raises == expected
+
+
+@pytest.mark.parametrize("library", MAPS)
+def test_arg_reduce_and_reduce_stand_for_their_reductions(library: str) -> None:
+    raised = json.loads(generate.COMPARISON.read_text())["libraries"][library]["raises"]
+    searches = {"argmax", "argmin"}
+    others = {name for name in sr.reduce_shape_names() if name not in generate.SEARCHES}
+    for rule, members in (("arg_reduce", searches), ("reduce", others)):
+        kinds = generate.STANDS_FOR[rule][1]
+        for kind in kinds:
+            classes = sorted({c for name in members for c in raised.get(f"reduce_shape:{name}|{kind}", [])})
+            if classes:
+                assert MAPS[library][rule, kind] == generate.common_base(classes)
+            else:
+                assert (rule, kind) not in MAPS[library]
+
+
 def test_a_refusal_never_measured_names_any_exception() -> None:
     answer = sr.broadcast((2,), (3,))
     got = relabel(answer, TORCH, "broadcast_pair")
@@ -203,7 +251,14 @@ def golden_answers(prefix: str) -> Iterator[tuple[str, sr.Outcome[Any]]]:
             except (ValueError, TypeError, IndexError, KeyError):
                 continue
             if isinstance(answer, (sr.Known, sr.Refused, sr.Unknown)):
-                yield text.split("(")[0], answer
+                yield key(text), answer
+
+
+def key(text: str) -> str:
+    """The facade's key for a call as the golden capture writes it: `reduce_shape` by its reduction's name."""
+    name = text.split("(")[0]
+    found = re.match(r"reduce_shape\('([a-z_]+)'", text)
+    return f"reduce_shape:{found.group(1)}" if name == "reduce_shape" and found else name
 
 
 def renamed(value: Any, library: Any, rule: str) -> Any:
@@ -252,6 +307,11 @@ def test_every_answer_is_relabelled_whole(prefix: str) -> None:
     for rule, answer, got, _ in relabelled:
         same(got, answer, TORCH, rule)
     assert any(got != answer for _, answer, got, _ in relabelled), "no refusal was reached"
+    if prefix != "dtypes/":
+        # A reduction's refusals are relabelled from its own entries, not as a pair never measured.
+        reduced = [got for rule, _, got, _ in relabelled
+                   if rule.startswith("reduce_shape:") and isinstance(got, sr.Refused)]
+        assert reduced and any(got.refusal.raises != UNMEASURED for got in reduced)
 
 
 def test_the_relabelling_reads_no_library() -> None:
