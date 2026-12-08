@@ -105,7 +105,7 @@ Two of these already have the shape the abstraction needs:
 - **`_REDUCTIONS` in `axes.py`.** It sorts 30 reductions into 9 behaviour kinds, and the rules read the kind, not the name.
 - **The version branches.** These are one library varying at named points. NumPy 2.1 and NumPy 2.5 are already, in effect, two dialects.
 
-The abstraction generalises both.
+The abstraction generalises both. The reductions step of [#51](https://github.com/sofeikov/shaperules/issues/51) has since replaced `_REDUCTIONS`, `_SEVERAL_AXES_QUIRK` and `_before_numpy_2_5` with NumPy's `Reduction` records.
 
 ### The principle: a library supplies decisions, never sizes
 

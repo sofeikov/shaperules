@@ -8,6 +8,10 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 - `partition` and `argpartition`, the shapes of `numpy.partition` and `numpy.argpartition` ([#66](https://github.com/sofeikov/shaperules/issues/66)). The result has the array's shape, or one axis of every element with `axis=None`. Each index of `kth` is checked against the length of the axis, a negative one after adding it, and the check is skipped for an array that holds no element, as NumPy skips it: `partition(("k",), 2)` is `Unknown`, with cases, and `Known` given `Facts().at_least("k", 3)`. `kth` is read as NumPy reads it into `intp`: an integer of any kind, a sequence of them, a bool refused, a float or an empty list a `TypeError`. `argpartition` reads an array with no axes as one of one element, where `partition` raises `AxisError`. The kinds of refusal are `kth-out-of-bounds`, `kth-not-integer`, `kth-bool` and `kth-nested`.
 
+### Internal
+
+- `reduce_shape` reads each reduction's decisions from the library's `Reduction` record instead of its own table of eight kinds and its list of NumPy 2.1 to 2.4's quirk (part of [#51](https://github.com/sofeikov/shaperules/issues/51)). No answer changes, and the golden capture is the same. The rule follows every value a record can hold, those NumPy never takes included: `axis=()` reducing every axis, `keepdims=True` on an array with no axes giving `(1,)`, and refusing several axes when a kept one is empty, as the new kind `reduce-empty-kept`. `tests/test_library.py` changes each field of each of NumPy's records in turn and reads the change back from the rule's answers.
+
 ## 0.9.0 (2026-12-07)
 
 ### Internal

@@ -4,11 +4,12 @@ from __future__ import annotations
 import operator
 from collections.abc import Sequence
 from functools import partial
-from typing import cast
+from typing import NamedTuple, cast
 
 from ._assemble import assemble
 from ._cases import Later, either, later
-from ._context import ACTIVE
+from ._context import ACTIVE, LIBRARY, current
+from ._libraries.records import AxesTaken, Decision, Empty, EmptyTuple, Library, Reduction
 from ._runs import in_run, min_rank, place, settle
 from .cases import FALSE, TRUE, Condition, compare
 from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, at_least, fmt, fmt_shape, prod, ranked, run_at
@@ -103,6 +104,13 @@ def reduce(
     Raises:
         TypeError: When an axis is not an integer. A bool is not one.
     """
+    return _reduce(shape, axis, keepdims, needs_elements, scalar_axis)
+
+
+def _reduce(
+    shape: ShapeLike | str, axis: Axis, keepdims: bool, needs_elements: bool, scalar_axis: bool
+) -> Outcome[Shape]:
+    """`reduce`, for `reduce_shape` to call without the keywords and the facts again."""
     operand = as_shape(shape)
     if Run in map(type, operand):
         found = _settled_axes("reduce", operand, cast(int, run_at(operand)), axis)
@@ -151,45 +159,13 @@ def arg_reduce(
     return reduce(shape, axis, keepdims, needs_elements=True)
 
 
-# How each reduction NumPy has by name treats the cases the others differ in.
-# "plain": any axes, an empty axis is fine, `axis=0` passes for a scalar.
-# "needs-elements": the same, and an empty reduction is a ValueError.
-# "strict": `axis=0` for a scalar is an AxisError.
-# "average": strict, and an empty result is a ZeroDivisionError.
-# "arg": one axis only, and an empty search is a ValueError.
-# "by-dtype": plain for a float array and strict for an integer one, which
-#   NumPy hands to `mean`, `std` or `var` as it holds no NaN.
-# "nanarg": arg, except that a tuple of axes that is not valid raises
-#   AxisError for a float array and TypeError for an integer one.
-# "quantile": strict, and an empty reduction is an IndexError. For one
-#   quantile: `q` a number, not an array of them.
-_REDUCTIONS: dict[str, str] = {
-    "sum": "plain", "prod": "plain", "nansum": "plain", "nanprod": "plain",
-    "any": "plain", "all": "plain", "count_nonzero": "plain",
-    "nanmean": "by-dtype", "nanstd": "by-dtype", "nanvar": "by-dtype",
-    "max": "needs-elements", "min": "needs-elements", "amax": "needs-elements", "amin": "needs-elements",
-    "nanmax": "needs-elements", "nanmin": "needs-elements", "ptp": "needs-elements",
-    "mean": "strict", "std": "strict", "var": "strict", "median": "strict", "nanmedian": "strict",
-    "average": "average",
-    "argmax": "arg", "argmin": "arg",
-    "nanargmax": "nanarg", "nanargmin": "nanarg",
-    "quantile": "quantile", "percentile": "quantile",
-    "nanquantile": "strict", "nanpercentile": "strict",
-}
-
-
-# The reductions NumPy 2.1 to 2.4 run through one helper that fails for
-# several axes, or none, when an axis that stays is empty.
-_SEVERAL_AXES_QUIRK = frozenset({"median", "quantile", "percentile", "nanquantile", "nanpercentile"})
-
-
 def reduce_shape_names() -> tuple[str, ...]:
     """The reductions `reduce_shape` knows, by their NumPy names.
 
     Returns:
         The names, sorted.
     """
-    return tuple(sorted(_REDUCTIONS))
+    return tuple(sorted(current().reductions))
 
 
 @uses_facts
@@ -234,61 +210,127 @@ def reduce_shape(
         >>> reduce_shape("max", (0, 3), axis=0).refusal.kind
         'reduce-empty'
     """
-    kind = _REDUCTIONS.get(name)
-    if kind is None:
+    library = LIBRARY.get()
+    plans = _PLANS.get(library)
+    plan = (_plans(library) if plans is None else plans).get(name)
+    if plan is None:
         return Unknown(f"reduction {name!r} is not covered")
-    if kind == "arg":
-        if axis is not None and not isinstance(axis, int):
-            return refused("axis-not-integer", f"{name} takes one axis", "TypeError")
-        return reduce(shape, axis, keepdims, needs_elements=True)
-    if kind == "nanarg":
-        if axis is None or isinstance(axis, int):
-            return reduce(shape, axis, keepdims, needs_elements=True)
-        several = refused("axis-not-integer", f"{name} takes one axis", "TypeError")
-        operand = as_shape(shape)
-        at = run_at(operand)
-        valid = normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
-        if not isinstance(valid, tuple):
-            # NumPy looks for NaN along the axes first, for a float array.
-            return Unknown(
-                f"{name} of axes that are not valid raises AxisError or ValueError for a float array "
-                "and TypeError for an integer one",
-                several,
-            )
+    if axis is not None and not isinstance(axis, int):
+        if plan.one_axis is not None:
+            return _one_axis(name, plan.one_axis, shape, axis)
+        if plan.empty_tuple_all and not axis:
+            axis = None
+    # The reasons given for `DEPENDS` here and in `_one_axis` and `_several_axes_empty_kept` are NumPy's,
+    # the one library that has these values; a library that has them too brings its own words.
+    if (
+        plan.scalar_axis_depends
+        and isinstance(axis, int)
+        and not isinstance(axis, bool)
+        and axis in (0, -1)
+        and not as_shape(shape)
+    ):
+        taken = _after(name, plan, shape, axis, keepdims, _reduce(shape, axis, keepdims, plan.needs_elements, True))
+        return Unknown(
+            f"{name} of an array with no axes takes axis={axis} for a float array "
+            "and raises AxisError for an integer one",
+            taken.likely if isinstance(taken, Unknown) else taken,
+        )
+    answer = _reduce(shape, axis, keepdims, plan.needs_elements, plan.scalar_axis)
+    return answer if plan.plain else _after(name, plan, shape, axis, keepdims, answer)
+
+
+class _Plan(NamedTuple):
+    """A `Reduction` record as the plain values `reduce_shape` tests, so a call pays no enum comparison."""
+
+    one_axis: AxesTaken | None
+    """None where any axes are taken."""
+    needs_elements: bool
+    index_empty: bool
+    zero_division: bool
+    scalar_axis: bool
+    """Whether `axis=0` on no axes is taken, where it does not depend."""
+    scalar_axis_depends: bool
+    empty_tuple_all: bool
+    keepdims_scalar_one: bool
+    several_axes_empty_kept: Decision | None
+    """None where it is taken."""
+    plain: bool
+    """Whether the answer of `reduce` stands as it is, with nothing for `_after` to change."""
+
+
+def _plan(rule: Reduction) -> _Plan:
+    several = rule.several_axes_empty_kept
+    return _Plan(
+        one_axis=None if rule.axes is AxesTaken.ANY else rule.axes,
+        needs_elements=rule.empty is Empty.REFUSE or rule.empty is Empty.REFUSE_INDEX,
+        index_empty=rule.empty is Empty.REFUSE_INDEX,
+        zero_division=rule.empty is Empty.RESULT_ZERO_DIVISION,
+        scalar_axis=rule.scalar_axis is not Decision.REFUSE,
+        scalar_axis_depends=rule.scalar_axis is Decision.DEPENDS,
+        empty_tuple_all=rule.empty_tuple is EmptyTuple.ALL,
+        keepdims_scalar_one=rule.keepdims_scalar_one,
+        several_axes_empty_kept=None if several is Decision.ACCEPT else several,
+        plain=rule.empty in (Empty.FINE, Empty.REFUSE) and not rule.keepdims_scalar_one and several is Decision.ACCEPT,
+    )
+
+
+# Each library's plans, by the library: a profile is hashed by identity, and there are few.
+_PLANS: dict[Library, dict[str, _Plan]] = {}
+
+
+def _plans(library: Library) -> dict[str, _Plan]:
+    plans = _PLANS.get(library)
+    if plans is None:
+        plans = _PLANS[library] = {name: _plan(rule) for name, rule in library.reductions.items()}
+    return plans
+
+
+def _one_axis(name: str, taken: AxesTaken, shape: ShapeLike | str, axis: Sequence[int]) -> Outcome[Shape]:
+    """A tuple of axes to a reduction that takes one: refused, for a reason that may depend on the element type."""
+    several = refused("axis-not-integer", f"{name} takes one axis", "TypeError")
+    if taken is AxesTaken.ONE:
         return several
-    if kind == "needs-elements":
-        return reduce(shape, axis, keepdims, needs_elements=True)
-    if kind == "quantile":
-        answer = reduce(shape, axis, keepdims, needs_elements=True, scalar_axis=False)
-        if isinstance(answer, Refused) and answer.refusal.kind == "reduce-empty":
-            answer = refused("quantile-empty", f"{name}: the axes reduced hold no element", "IndexError")
-        return _before_numpy_2_5(name, shape, axis, answer)
-    if kind == "plain":
-        return reduce(shape, axis, keepdims)
-    if kind == "by-dtype":
-        if not as_shape(shape) and isinstance(axis, int) and not isinstance(axis, bool) and axis in (0, -1):
-            return Unknown(
-                f"{name} of an array with no axes takes axis={axis} for a float array "
-                "and raises AxisError for an integer one",
-                Known(()),
-            )
-        return reduce(shape, axis, keepdims)
-    answer = reduce(shape, axis, keepdims, scalar_axis=False)
-    if kind == "average" and isinstance(answer, Known):
-        return _with_an_element(answer.value)
-    return _before_numpy_2_5(name, shape, axis, answer)
+    operand = as_shape(shape)
+    at = run_at(operand)
+    valid = normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
+    if not isinstance(valid, tuple):
+        # NumPy looks for NaN along the axes first, for a float array.
+        return Unknown(
+            f"{name} of axes that are not valid raises AxisError or ValueError for a float array "
+            "and TypeError for an integer one",
+            several,
+        )
+    return several
 
 
-def _before_numpy_2_5(name: str, shape: ShapeLike | str, axis: Axis, answer: Outcome[Shape]) -> Outcome[Shape]:
-    """An answer NumPy 2.1 to 2.4 do not give: `median` and the quantiles over several axes.
+def _after(
+    name: str, plan: _Plan, shape: ShapeLike | str, axis: Axis, keepdims: bool, answer: Outcome[Shape]
+) -> Outcome[Shape]:
+    """The answer of `reduce`, changed where the record says more of empty arrays and arrays with no axes."""
+    if plan.index_empty and isinstance(answer, Refused) and answer.refusal.kind == "reduce-empty":
+        answer = refused("quantile-empty", f"{name}: the axes reduced hold no element", "IndexError")
+    if plan.zero_division and isinstance(answer, Known):
+        answer = _with_an_element(name, answer.value)
+    if plan.keepdims_scalar_one and keepdims and isinstance(answer, Known) and not as_shape(shape):
+        answer = Known((1,))
+    if plan.several_axes_empty_kept is None:
+        return answer
+    return _several_axes_empty_kept(name, plan.several_axes_empty_kept, shape, axis, answer)
 
-    Those versions run these reductions through one helper that raises
-    `ValueError` for several axes, or none, when an axis that stays has
-    size 0. NumPy 2.5 gives the answer the other reductions give. Where
-    that can happen the answer is `Unknown`, and the likely reading is
-    the newer one.
+
+def _several_axes_empty_kept(
+    name: str, decision: Decision, shape: ShapeLike | str, axis: Axis, answer: Outcome[Shape]
+) -> Outcome[Shape]:
+    """A reduction over several axes, or none, that may keep an axis of size 0, where the library does not take it.
+
+    NumPy 2.1 to 2.4 run `median` and the quantiles through one helper
+    that raises `ValueError` there, and NumPy 2.5 gives the answer the
+    other reductions give: `DEPENDS`, where the answer is `Unknown` and
+    the likely reading is the newer one. A library that always raises
+    there is `REFUSE`: refused where a kept axis is 0, and `Unknown`
+    where one may be.
     """
-    if name not in _SEVERAL_AXES_QUIRK or isinstance(answer, Unknown) or axis is None or isinstance(axis, int):
+    if isinstance(answer, Unknown) or axis is None or isinstance(axis, int):
         return answer
     operand = as_shape(shape)
     at = run_at(operand)
@@ -298,18 +340,23 @@ def _before_numpy_2_5(name: str, shape: ShapeLike | str, axis: Axis, answer: Out
     kept = [d for i, d in enumerate(operand) if i not in axes]
     if len(axes) == 1 or all(not isinstance(d, Run) and at_least(d, 1) for d in kept):
         return answer
+    if decision is Decision.REFUSE:
+        message = f"{name} over several axes or none raises ValueError when an axis kept is empty"
+        if any(isinstance(d, int) and d == 0 for d in kept):
+            return refused("reduce-empty-kept", message, "ValueError")
+        return Unknown(message, answer)
     return Unknown(
         f"{name} over several axes or none, with an empty axis kept, is a ValueError before NumPy 2.5",
         answer,
     )
 
 
-def _with_an_element(out: Shape) -> Outcome[Shape]:
-    """`numpy.average` divides by the number of results: none is a ZeroDivisionError."""
+def _with_an_element(name: str, out: Shape) -> Outcome[Shape]:
+    """A reduction that divides by the number of results, as `numpy.average` does: none is a ZeroDivisionError."""
     sizes = [d for d in out if not isinstance(d, Run)]
     count = prod(sizes)
     if isinstance(count, int) and count == 0:
-        return refused("average-empty", "average: the result has no elements", "ZeroDivisionError")
+        return refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError")
     if len(sizes) == len(out) and all(at_least(d, 1) for d in sizes):
         return Known(out)
     listing = ", ".join(
@@ -317,7 +364,7 @@ def _with_an_element(out: Shape) -> Outcome[Shape]:
         for d in out
         if isinstance(d, Run) or not at_least(d, 1)
     )
-    return Unknown(f"average needs a result with an element: {listing} must not be 0", Known(out))
+    return Unknown(f"{name} needs a result with an element: {listing} must not be 0", Known(out))
 
 
 def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
