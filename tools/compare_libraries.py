@@ -19,6 +19,13 @@ process, and the processes run side by side (`--jobs`). `--eager` makes the
 JAX calls of the shape grid eagerly instead of tracing them with
 `jax.eval_shape`; the data must not change. The versions used are in
 `tools/libraries-pinned.txt`.
+
+`--check --only element-types` or `--only shapes` measures and compares one
+part of each library (`PARTS`). The element types are asked through
+`tools/generate_tables.py` and read nothing of the rules; the shape grid
+takes its reductions from the rules (`reduce_shape_names`) and names NumPy's
+refusals by them. CI measures the two apart, since only the second can
+change with a rule.
 """
 from __future__ import annotations
 
@@ -621,6 +628,18 @@ def measure_types(library: Any) -> dict[str, Any]:
 
 # One library. ------------------------------------------------------------
 
+PARTS = {
+    "element-types": ("element_types",),
+    "shapes": ("calls", "shapes", "grid", "raises", "rows"),
+}
+"""The parts of a library's entry that `--only` names, and the keys of each.
+
+What is in neither (the title, the version and the types) is measured and
+compared with either. `calls` is with the shapes: it lists the grid's
+functions, which come from the rules.
+"""
+
+
 def measured_names() -> list[str]:
     """Every NumPy name the comparison calls, in a fixed order."""
     names = [rule.numpy for rule in RULES] + [row.numpy for row in ROWS]
@@ -629,8 +648,8 @@ def measured_names() -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def measure(name: str, eager: bool = False) -> dict[str, Any]:
-    """Everything the comparison keeps for one library."""
+def measure(name: str, eager: bool = False, only: str | None = None) -> dict[str, Any]:
+    """Everything the comparison keeps for one library, or with `only` one of `PARTS` and what is in neither."""
     started = time.time()
     library = libraries.load(name, eager=eager)
     reference = library if name == "numpy" else libraries.numpy()
@@ -639,19 +658,24 @@ def measure(name: str, eager: bool = False) -> dict[str, Any]:
         "version": library.version,
         "types": list(library.types),
         "narrowed": library.narrowed,
-        "calls": {n: [[call.label, call.note] for call in library.calls(n)] for n in measured_names()},
     }
-    entry["element_types"] = measure_types(library)
+    took = []
+    if only != "element-types":
+        entry["calls"] = {n: [[call.label, call.note] for call in library.calls(n)] for n in measured_names()}
+    if only != "shapes":
+        entry["element_types"] = measure_types(library)
+        took.append(f"element types {time.time() - started:.0f} s")
     typed = time.time()
-    shapes, raises, counts = measure_shapes(library, reference)
-    if library is not reference:
-        entry["shapes"] = shapes
-    else:
-        entry["grid"] = counts
-    entry["raises"] = raises
-    entry["rows"] = measure_rows(library)
-    print(f"{name} {library.version}: element types {typed - started:.0f} s, shapes {time.time() - typed:.0f} s",
-          file=sys.stderr)
+    if only != "element-types":
+        shapes, raises, counts = measure_shapes(library, reference)
+        if library is not reference:
+            entry["shapes"] = shapes
+        else:
+            entry["grid"] = counts
+        entry["raises"] = raises
+        entry["rows"] = measure_rows(library)
+        took.append(f"shapes {time.time() - typed:.0f} s")
+    print(f"{name} {library.version}: {', '.join(took)}", file=sys.stderr)
     return entry
 
 
@@ -669,7 +693,7 @@ def made_with() -> dict[str, Any]:
     }
 
 
-def run_all(names: Sequence[str], jobs: int, eager: bool) -> dict[str, Any]:
+def run_all(names: Sequence[str], jobs: int, eager: bool, only: str | None = None) -> dict[str, Any]:
     """Measure each library in a process of its own, side by side, and gather the entries."""
 
     def one(name: str) -> tuple[str, dict[str, Any]]:
@@ -678,6 +702,8 @@ def run_all(names: Sequence[str], jobs: int, eager: bool) -> dict[str, Any]:
             command = [sys.executable, str(Path(__file__).resolve()), "--one", name, str(out)]
             if eager:
                 command.append("--eager")
+            if only:
+                command += ["--only", only]
             environment = {**os.environ, "JAX_PLATFORMS": os.environ.get("JAX_PLATFORMS", "cpu")}
             started = time.time()
             subprocess.run(command, check=True, env=environment)
@@ -716,9 +742,11 @@ def _shown(value: Any) -> str:
     return text[:120] + "..." if len(text) > 120 else text
 
 
-def check(names: Sequence[str], jobs: int, eager: bool, ignore_versions: bool) -> int:
+def check(names: Sequence[str], jobs: int, eager: bool, ignore_versions: bool, only: str | None = None) -> int:
+    """Measure again and compare with the file: every key of each library, or with `only` all but the other part's."""
     recorded = json.loads(JSON.read_text())
-    fresh = run_all(names, jobs, eager)
+    fresh = run_all(names, jobs, eager, only)
+    apart = {"version"} | {key for part, keys in PARTS.items() if only and part != only for key in keys}
     status = 0
     for name in names:
         old, new = recorded["libraries"].get(name), fresh["libraries"][name]
@@ -730,8 +758,8 @@ def check(names: Sequence[str], jobs: int, eager: bool, ignore_versions: bool) -
             print(f"{name}: {old['version']} recorded, {new['version']} installed")
             if not ignore_versions:
                 status = 1
-        found = differences({k: v for k, v in old.items() if k != "version"},
-                            {k: v for k, v in new.items() if k != "version"}, name)
+        found = differences({k: v for k, v in old.items() if k not in apart},
+                            {k: v for k, v in new.items() if k not in apart}, name)
         for line in found:
             print(line)
         if found:
@@ -740,7 +768,7 @@ def check(names: Sequence[str], jobs: int, eager: bool, ignore_versions: bool) -
         print(f"numpy: {recorded['made_with']['numpy']} recorded, {fresh['made_with']['numpy']} installed")
         if not ignore_versions:
             status = 1
-    print("the comparison matches" if status == 0 else "the comparison differs")
+    print(("the comparison matches" if status == 0 else "the comparison differs") + (f" ({only})" if only else ""))
     return status
 
 
@@ -1174,12 +1202,15 @@ def main() -> int:
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--ignore-versions", action="store_true")
+    parser.add_argument("--only", choices=tuple(PARTS), help="with --check: measure and compare this part alone")
     parser.add_argument("--one", nargs=2, metavar=("LIBRARY", "OUT"))
     parser.add_argument("--records", type=Path)
     options = parser.parse_args()
+    if options.only and not (options.check or options.one):
+        parser.error("--only goes with --check: the file holds every part")
     if options.one:
         name, out = options.one
-        Path(out).write_text(json.dumps(measure(name, options.eager)))
+        Path(out).write_text(json.dumps(measure(name, options.eager, options.only)))
         return 0
     if options.records:
         print(summarise_records(options.records), end="")
@@ -1192,7 +1223,7 @@ def main() -> int:
     if "numpy" not in names:
         names.insert(0, "numpy")
     if options.check:
-        return check(names, options.jobs, options.eager, options.ignore_versions)
+        return check(names, options.jobs, options.eager, options.ignore_versions, options.only)
     data = run_all(names, options.jobs, options.eager)
     if JSON.exists() and set(names) != set(libraries.NAMES):
         recorded = json.loads(JSON.read_text())

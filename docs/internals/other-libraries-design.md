@@ -339,7 +339,7 @@ A generated region between two markers follows. The page is checked in, like `_t
 
 A `libraries` job runs in an environment of its own, with torch from the CPU index. Nothing goes into `pyproject.toml` or `uv.lock`: torch in a dependency group would enter the lock for every platform, with the CUDA packages from PyPI on Linux. The NumPy matrix already installs its versions per job in the same way.
 
-- **pinned**: the versions `tools/comparison.json` was made with, listed in `tools/libraries-pinned.txt`. These are torch, JAX, array-api-strict, NumPy and Python, with `JAX_PLATFORMS=cpu`. `--check` must match exactly, and the job is required. It runs on pull requests that touch `tools/` or `tests/oracle.py`, and on main.
+- **pinned**: the versions `tools/comparison.json` was made with, listed in `tools/libraries-pinned.txt`. These are torch, JAX, array-api-strict, NumPy and Python, with `JAX_PLATFORMS=cpu`. `--check` must match exactly, and the job is required. It measures on pull requests that touch a file the check reads, and on main unless those files, and the rules for the shapes, are as they were in a run of main that passed ([Development](../contributing.md#compare-with-torch-and-jax)).
 - **latest**: compared against the pinned entry, and not required. A difference here is news about torch or JAX, and the fix is to raise the pin and regenerate. It runs weekly.
 - **explore**: the swapped property tests, weekly, not required. Its report is an artifact of the run.
 

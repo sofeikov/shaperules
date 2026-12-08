@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to a pull request cancels the run of the push before it. A
+# push to main is a group of its own, named by its commit, so nothing waits
+# for it or cancels it: every commit of main finishes its own run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     name: lint (ruff, mypy --strict)
@@ -52,86 +59,152 @@ jobs:
 
   libraries:
     # NumPy beside torch, JAX in both modes and array-api-strict, call by
-    # call, in two jobs that run side by side, each on the versions in
-    # tools/libraries-pinned.txt: this one measures again with
-    # tools/compare_libraries.py and must match tools/comparison.json
-    # exactly, and library-types asks torch and JAX again for their element
-    # types with tools/generate_tables.py and must match
-    # src/shaperules/_libraries/*_types.py. Those versions are outside
-    # pyproject.toml and uv.lock, and torch comes from its CPU index. Each
-    # job checks on pull requests that touch tools/, tests/oracle.py, the
-    # generated types or this file, and on main; on other pull requests it
-    # passes without checking. The latest versions and the swapped property
-    # tests run weekly, in libraries-weekly.yml.
-    name: libraries (pinned)
+    # call, on the versions in tools/libraries-pinned.txt. Those versions are
+    # outside pyproject.toml and uv.lock, and torch comes from its CPU index.
+    # tools/compare_libraries.py measures again and must match
+    # tools/comparison.json exactly, and tools/generate_tables.py asks torch
+    # and JAX again for their element types and must match
+    # src/shaperules/_libraries/*_types.py.
+    #
+    # Each check below has a runner of its own and installs only the
+    # libraries it asks. JAX's element types take far longer than everything
+    # else together, so the comparison measures each JAX mode in two parts
+    # (--only). The element types are asked through tools/generate_tables.py
+    # and read one file of the package, the registry of type codes. The
+    # shapes take their grid's reductions from the rules and name NumPy's
+    # refusals by them, so any rule may change them.
+    #
+    # A check measures only when it must. `reads` is every file that can
+    # change what it finds, with the three files every check reads added in
+    # the step below; `on_main` is more of the package that it reads, too
+    # wide or too often changed to measure for on a pull request, as it never
+    # was. On a pull request a check measures when the change touches a file
+    # of `reads`, and otherwise passes without measuring. A check that
+    # measures and passes keeps a marker in the cache, under a hash of the
+    # state of `reads` and `on_main`. A later run that finds the marker for
+    # its own state passes without measuring again. On main nothing goes by
+    # what a push touches: a check measures unless that state has passed on
+    # main before, so a change to a rule measures the shapes again and
+    # leaves JAX's element types alone. A marker kept on main is found by
+    # every pull request, and one kept on a pull request by that pull request
+    # only, so main never goes by a measurement made elsewhere. The key also
+    # holds the week, since the runner and the libraries' own dependencies
+    # are not pinned: no marker is trusted for longer than a week.
+    #
+    # The latest versions and the swapped property tests run weekly, in
+    # libraries-weekly.yml.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: numpy, array-api-strict, torch
+            pins: numpy|array-api-strict|torch
+            run: tools/compare_libraries.py --check --libraries numpy,array-api-strict,torch
+            reads: tools/compare_libraries.py tools/generate_tables.py tools/libraries.py tools/comparison.json
+            on_main: src/shaperules
+          - check: jax32 element types
+            pins: numpy|jax|jaxlib|ml_dtypes
+            run: tools/compare_libraries.py --check --libraries jax32 --only element-types
+            reads: tools/compare_libraries.py tools/generate_tables.py tools/libraries.py tools/comparison.json
+          - check: jax64 element types
+            pins: numpy|jax|jaxlib|ml_dtypes
+            run: tools/compare_libraries.py --check --libraries jax64 --only element-types
+            reads: tools/compare_libraries.py tools/generate_tables.py tools/libraries.py tools/comparison.json
+          - check: jax32 shapes
+            pins: numpy|jax|jaxlib|ml_dtypes
+            run: tools/compare_libraries.py --check --libraries jax32 --only shapes
+            reads: tools/compare_libraries.py tools/generate_tables.py tools/libraries.py tools/comparison.json
+            on_main: src/shaperules
+          - check: jax64 shapes
+            pins: numpy|jax|jaxlib|ml_dtypes
+            run: tools/compare_libraries.py --check --libraries jax64 --only shapes
+            reads: tools/compare_libraries.py tools/generate_tables.py tools/libraries.py tools/comparison.json
+            on_main: src/shaperules
+          - check: torch tables
+            pins: numpy|torch
+            run: tools/generate_tables.py --check --library torch
+            reads: tools/generate_tables.py tools/libraries.py src/shaperules/_libraries/elements.py src/shaperules/_libraries/torch_types.py
+            on_main: src/shaperules/_libraries/records.py
+          - check: jax32 tables
+            pins: numpy|jax|jaxlib|ml_dtypes
+            run: tools/generate_tables.py --check --library jax32
+            reads: tools/generate_tables.py tools/libraries.py src/shaperules/_libraries/elements.py src/shaperules/_libraries/jax32_types.py
+            on_main: src/shaperules/_libraries/records.py
+          - check: jax64 tables
+            pins: numpy|jax|jaxlib|ml_dtypes
+            run: tools/generate_tables.py --check --library jax64
+            reads: tools/generate_tables.py tools/libraries.py src/shaperules/_libraries/elements.py src/shaperules/_libraries/jax64_types.py
+            on_main: src/shaperules/_libraries/records.py
+    name: libraries (${{ matrix.check }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Does this change touch the comparison?
-        id: touched
-        run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "measure=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
-              | grep -qE '^(tools/|tests/oracle\.py$|src/shaperules/_libraries/[a-z0-9]+_types\.py$|\.github/workflows/ci\.yml$)'; then
-            echo "measure=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "measure=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: astral-sh/setup-uv@v5
-        if: steps.touched.outputs.measure == 'true'
-      - name: Install the pinned libraries beside this checkout
-        if: steps.touched.outputs.measure == 'true'
-        run: |
-          uv venv --python 3.12 /tmp/libraries
-          uv pip install --python /tmp/libraries/bin/python --torch-backend cpu -r tools/libraries-pinned.txt
-          uv pip install --python /tmp/libraries/bin/python -e .
-      - name: Measure again and compare with tools/comparison.json
-        if: steps.touched.outputs.measure == 'true'
+      - name: What does this check read, and does this change touch it?
+        id: reads
         env:
-          JAX_PLATFORMS: cpu
-        run: /tmp/libraries/bin/python tools/compare_libraries.py --check
-
-  library-types:
-    # torch and JAX in both modes asked again for their element types on the
-    # pinned versions, beside the libraries job; see its comment.
-    name: libraries (element types)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
+          CHECK: ${{ matrix.run }}
+          PINS: ${{ matrix.pins }}
+          READS: ${{ matrix.reads }}
+          ON_MAIN: ${{ matrix.on_main }}
+        run: |
+          # Every check reads the pins, the registry of type codes its
+          # tables are written in, and this file, which says how it runs.
+          reads="$READS tools/libraries-pinned.txt src/shaperules/_libraries/codes.py .github/workflows/ci.yml"
+          # The state: git's hash of each file's contents. A path that
+          # names no file fails here, so a renamed file cannot drop out.
+          state=$(git ls-files -s --error-unmatch -- $reads $ON_MAIN)
+          hash=$(printf '%s\n' "$CHECK" "$PINS" "$state" | sha256sum | cut -d ' ' -f 1)
+          echo "key=libraries-passed-$(date -u +%G-%V)-$hash" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "origin/$GITHUB_BASE_REF...HEAD" -- $reads; then
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Has this state passed before?
+        id: passed
+        if: steps.reads.outputs.touched == 'true'
+        uses: actions/cache/restore@v4
         with:
-          fetch-depth: 0
-      - name: Does this change touch the comparison?
-        id: touched
+          path: .passed
+          key: ${{ steps.reads.outputs.key }}
+          lookup-only: true
+      - name: Measure?
+        id: measure
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "measure=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
-              | grep -qE '^(tools/|tests/oracle\.py$|src/shaperules/_libraries/[a-z0-9]+_types\.py$|\.github/workflows/ci\.yml$)'; then
-            echo "measure=true" >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.reads.outputs.touched }}" != "true" ]; then
+            echo "This pull request touches nothing the check reads: it passes without measuring."
+          elif [ "${{ steps.passed.outputs.cache-hit }}" = "true" ]; then
+            echo "This state has passed before, as ${{ steps.reads.outputs.key }}: it passes without measuring again."
           else
-            echo "measure=false" >> "$GITHUB_OUTPUT"
+            echo "measure=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: astral-sh/setup-uv@v5
-        if: steps.touched.outputs.measure == 'true'
-      - name: Install the pinned libraries beside this checkout
-        if: steps.touched.outputs.measure == 'true'
+        if: steps.measure.outputs.measure == 'true'
+      - name: Install the pinned libraries this check asks, beside this checkout
+        if: steps.measure.outputs.measure == 'true'
         run: |
           uv venv --python 3.12 /tmp/libraries
-          uv pip install --python /tmp/libraries/bin/python --torch-backend cpu -r tools/libraries-pinned.txt
+          grep -E '^(${{ matrix.pins }})==' tools/libraries-pinned.txt > /tmp/pins.txt
+          uv pip install --python /tmp/libraries/bin/python --torch-backend cpu -r /tmp/pins.txt
           uv pip install --python /tmp/libraries/bin/python -e .
-      - name: Ask torch and JAX again for their element types
-        if: steps.touched.outputs.measure == 'true'
+      - name: Measure again and compare
+        if: steps.measure.outputs.measure == 'true'
         env:
           JAX_PLATFORMS: cpu
         run: |
-          for library in torch jax32 jax64; do
-            /tmp/libraries/bin/python tools/generate_tables.py --check --library "$library"
-          done
+          /tmp/libraries/bin/python ${{ matrix.run }}
+          echo "${{ steps.reads.outputs.key }}" > .passed
+      - name: Keep that this state passed
+        if: steps.measure.outputs.measure == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .passed
+          key: ${{ steps.reads.outputs.key }}
 
   jax:
     # The rules answering for JAX, held against JAX itself on the versions

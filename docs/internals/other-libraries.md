@@ -47,7 +47,7 @@ python tools/compare_libraries.py
 python tools/compare_libraries.py --render
 ```
 
-measure every library, each in a process of its own, and write `tools/comparison.json`, then this page from it. It needs torch, JAX, array-api-strict and NumPy at the versions of `tools/libraries-pinned.txt`, which are not in the project's lock file (see [Development](../contributing.md#compare-with-torch-and-jax)). `--check` measures again and compares the data with the file, not the page. The `libraries` job of CI runs it on those versions and must match exactly. A weekly job compares the latest versions with the file and is not required: a difference there is news about a library, and the fix is to raise the pins and regenerate.
+measure every library, each in a process of its own, and write `tools/comparison.json`, then this page from it. It needs torch, JAX, array-api-strict and NumPy at the versions of `tools/libraries-pinned.txt`, which are not in the project's lock file (see [Development](../contributing.md#compare-with-torch-and-jax)). `--check` measures again and compares the data with the file, not the page. The `libraries` jobs of CI run it on those versions, JAX's modes each on a runner of their own, and must match exactly. A weekly job compares the latest versions with the file and is not required: a difference there is news about a library, and the fix is to raise the pins and regenerate.
 
 A test in the default suite renders the generated part from the file and compares it with this page, and needs neither torch nor JAX.
 

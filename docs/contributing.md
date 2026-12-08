@@ -73,7 +73,7 @@ torch's and JAX's element types and tables, `src/shaperules/_libraries/torch_typ
 .libraries/bin/python tools/generate_tables.py --library jax64
 ```
 
-Each asks the library for its type list, the promotion of two, `can_cast` under each casting rule it takes, Python numbers, and its ufuncs, reductions and products over its own types, and checks the fold the package makes of the promotion of two against the library's own promotion of several before it writes. `--check` asks again and compares with the file, as the `libraries (element types)` job of CI does on the pinned versions. Regenerate after raising a pin, and commit the files.
+Each asks the library for its type list, the promotion of two, `can_cast` under each casting rule it takes, Python numbers, and its ufuncs, reductions and products over its own types, and checks the fold the package makes of the promotion of two against the library's own promotion of several before it writes. `--check` asks again and compares with the file, as the `libraries (torch tables)`, `libraries (jax32 tables)` and `libraries (jax64 tables)` jobs of CI do on the pinned versions. Regenerate after raising a pin, and commit the files.
 
 `src/shaperules/_found.py` holds the [found rules](guide/found-rules.md) shipped for NumPy functions. It is generated the same way:
 
@@ -107,9 +107,11 @@ uv pip install --python .libraries/bin/python -e .
 uv run python tools/compare_libraries.py --render
 ```
 
-The first command rewrites `tools/comparison.json`, one process per library, side by side; JAX takes the longest, since it compiles each operation for each element type. The second rewrites the generated part of the page from it, and needs no other library. `--check` measures again and compares with the file without writing it, as the `libraries` job of CI does, and `--libraries torch,jax32` measures some libraries only. `tests/test_comparison.py` fails when the page differs from the file.
+The first command rewrites `tools/comparison.json`, one process per library, side by side; JAX takes the longest, since it compiles each operation for each element type. The second rewrites the generated part of the page from it, and needs no other library. `--check` measures again and compares with the file without writing it, as the `libraries` jobs of CI do, `--libraries torch,jax32` measures some libraries only, and `--check --only element-types` or `--only shapes` measures and compares one part of each library. `tests/test_comparison.py` fails when the page differs from the file.
 
 Regenerate after changing the grid or an adapter (`tools/compare_libraries.py`, `tools/libraries.py`), and after raising a pin. Commit the file and the page together.
+
+CI makes these checks on the pinned versions in the `libraries` jobs of `.github/workflows/ci.yml`, each on a runner of its own with only its libraries installed: the comparison of NumPy, array-api-strict and torch whole, the comparison of each JAX mode in two parts, its element types and its shapes, and the tables of torch and of each JAX mode. JAX's element types take the longest by far, and nothing of the rules can change them: they are asked through `tools/generate_tables.py`, which reads only the registry of type codes, `_libraries/codes.py`. The shapes take their grid's reductions from the rules and name NumPy's refusals by them. On a pull request a job measures when the change touches a file its check reads: the tools it runs, the pins, the file it compares with, `codes.py`, for the tables `_libraries/elements.py`, and the workflow. Otherwise it passes without measuring. A job that measures and passes keeps a marker in the Actions cache under a hash of those files, with all of `src/shaperules` for the checks that ask the rules and `_libraries/records.py` for the tables, and of the week; a run that finds the marker for its own state passes without measuring again. On main a job measures unless that state has passed on main in the same week, so a change to a rule measures the shapes again and not JAX's element types. The matrix of the job lists what each check reads: add a file there when a tool starts to read it.
 
 The exception each library raises, by rule and refusal kind, is generated from the same file. Write it again after the comparison, and check it against the libraries:
 
