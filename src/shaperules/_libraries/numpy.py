@@ -1,8 +1,8 @@
 """NumPy's profile: the decisions the rules make today, written as data.
 
 `reduce_shape` reads its reductions, `index` its indexing, the axis
-rules their axes, `concatenate` its joins and the products theirs; the
-other rules move onto it one concern at a time (#51). Each value is what
+rules their axes, `concatenate` its joins, the products theirs and the
+single functions theirs; the type rules move onto it next (#51). Each value is what
 the code did before it was moved, and `tests/test_library.py` checks each
 against the rules' own answers, while the golden capture holds those
 answers to what they were.
@@ -20,14 +20,17 @@ from .records import (
     Empty,
     EmptyOperand,
     EmptyTuple,
+    Functions,
     Indexing,
     IntRole,
     Joins,
     Library,
     MaskAxis,
+    PadNegative,
     Products,
     Reduction,
     RepeatedAxisOrder,
+    ScalarRepeat,
     SqueezeOther,
     Versions,
     ZeroDAxis,
@@ -157,5 +160,17 @@ NUMPY = Library(
         dot_vectors_only=False,
         outer_vectors_only=False,
         negative_count_refused=False,
+    ),
+    functions=Functions(
+        clip_needs_a_bound=False,
+        expand_dims_one_axis=False,
+        repeat_scalar_axis=ScalarRepeat.ONE_AXIS,
+        repeat_negative_refused=False,
+        tile_negative_refused=False,
+        diff_needs_an_axis=False,
+        searchsorted_batched=False,
+        pad_constant_only=False,
+        pad_negative=PadNegative.REFUSED,
+        pad_single_widths=True,
     ),
 )

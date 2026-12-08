@@ -9,6 +9,7 @@ from typing import cast
 from . import _fast
 from ._assemble import assemble, check_only, meet, stretch, stretch_split
 from ._cases import Later, with_cases
+from ._context import LIBRARY
 from .dims import (
     Dim,
     DimLike,
@@ -238,8 +239,11 @@ def clip(
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
-        The broadcast shape, with `broadcast`'s answers.
+        The broadcast shape, with `broadcast`'s answers. Two bounds of None
+        are refused under a library whose `clip` needs a bound.
     """
+    if a_min is None and a_max is None and LIBRARY.get().functions.clip_needs_a_bound:
+        return refused("clip-bounds", "clip: a_min and a_max are both None")
     operands: Sequence[ShapeLike | str] = [s for s in (a, a_min, a_max) if s is not None]
     return broadcast(*operands)
 

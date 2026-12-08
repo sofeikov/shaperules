@@ -11,6 +11,7 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
 | `broadcast` | `ValueError` | `broadcast`, `broadcast_pair` | Along one axis, two sizes are never equal and neither can be 1. |
+| `clip-bounds` | `ValueError` | `clip`, under a library whose `clip` needs a bound; NumPy never does | Both bounds are None. |
 | `mismatch` | `ValueError` | `match_pair` | Two sizes that must be equal never are. |
 | `matmul-scalar` | `ValueError` | `matmul`, `product_dtype` | An operand has no axes. NumPy's matrix product takes no scalars. |
 | `matmul-core` | `ValueError` | `matmul` | The last axis of the first operand never equals the last-but-one of the second. |
@@ -34,7 +35,7 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 |---|---|---|---|
 | `axis-out-of-range` | `AxisError` | `diff`, `repeat`, `partition`, `argpartition`, `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `vecdot`, `tensordot`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
 | `axis-repeated` | `ValueError` | `reduce`, `reduce_shape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axes` | The same axis is named twice. |
-| `axis-not-integer` | `TypeError` | `arg_reduce`, `reduce_shape` | `argmax` and `argmin` were given a tuple of axes. They take one. |
+| `axis-not-integer` | `TypeError` | `arg_reduce`, `reduce_shape`; `expand_dims`, under a library whose `expand_dims` takes one axis | `argmax` and `argmin` were given a tuple of axes. They take one. Under such a library, `expand_dims` was given a sequence of axes. |
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
 | `average-empty` | `ZeroDivisionError` | `reduce_shape` for `average` | The result has no elements, and `np.average` divides by their number. |
 | `quantile-empty` | `IndexError` | `reduce_shape` for `quantile` and `percentile` | The axes reduced hold no element. |
@@ -58,13 +59,15 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 | `join-rank` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays have different numbers of axes. |
 | `join-mismatch` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays differ along an axis that is not the one joined. |
 | `stack-mismatch` | `ValueError` | `stack` | The arrays do not all have one shape. |
-| `negative-size` | `ValueError` | `like`, `tile`, `repeat` | A size, repetition or count is negative, where NumPy reads it. |
-| `pad-width` | `ValueError` | `pad` | A width is negative, or the widths do not fit the number of axes. `TypeError` for an empty `pad_width`. |
+| `negative-size` | `ValueError` | `like`, `tile`, `repeat` | A size, repetition or count is negative, where NumPy reads it; under a library that refuses one wherever it is written, for an empty array or axis too. |
+| `pad-width` | `ValueError` | `pad` | A width is negative, or the widths do not fit the number of axes. `TypeError` for an empty `pad_width`. Under a library that takes only pairs, a sequence of one-element sequences; under one that checks a width only on an axis, a negative width on an array with axes; under one whose constant mode crops, negative widths that cut an axis below 0. |
+| `pad-mode` | `ValueError` | `pad`, under a library whose `pad` pads every axis only in mode `"constant"`; NumPy never does | A mode other than `"constant"`. |
 | `pad-empty-axis` | `ValueError` | `pad` | An axis with no element is padded, in a mode other than `"constant"` and `"empty"`. |
 | `diff-order` | `ValueError` | `diff` | `n` is negative. |
-| `diff-scalar` | `ValueError` | `diff` | The array has no axes. |
+| `diff-scalar` | `ValueError` | `diff` | The array has no axes, and `n` is positive; under a library whose `diff` needs an axis, whatever `n` is, a negative `n` included. |
 | `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis. |
-| `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis. |
+| `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis; under a library that takes a batch of sorted arrays, it has none, or the values have another number of axes. |
+| `searchsorted-batch` | `ValueError` | `searchsorted`, under a library that takes a batch of sorted arrays; NumPy never does | An axis before the last of the sorted array is never the size of the values' axis there. |
 | `kth-out-of-bounds` | `ValueError` | `partition`, `argpartition` | An index of `kth` is outside the axis, for an array that holds an element. |
 | `kth-not-integer` | `TypeError` | `partition`, `argpartition` | `kth` is not an integer or a sequence of integers: a float, `None`, an empty list, or an integer too large for `intp`. |
 | `kth-bool` | `ValueError` | `partition`, `argpartition` | `kth` is a bool, or a sequence of bools only. NumPy 2.1 and 2.2 read a bool as an integer: the answer is this refusal only where that reading is out of bounds too, and otherwise `Unknown` with this as its likely reading. |
