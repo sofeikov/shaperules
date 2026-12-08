@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Internal
+
+- The products read the library's `Products` record (part of [#51](https://github.com/sofeikov/shaperules/issues/51)), which gains four decisions the measurement of torch found: `vecdot` broadcasting first, `dot` and `outer` taking only vectors, and `tensordot` refusing a negative count. `tensordot` also reads whether a size of 1 summed broadcasts against the other operand's and, with an axis named twice and one out of range, which it meets first, whose NumPy-version branch is the record's `DEPENDS`. No answer changes, and the golden capture is the same. The rules follow every value the record can hold, those NumPy never takes included: a summed 1 broadcasting, so `tensordot(a(2, 1), a(3, 4), ((1,), (0,)))` is `(2, 4)`; the pairs of axes walked in order, each in range and then its sizes, before a repeat is seen; `vecdot` broadcasting the operands whole and summing the axis of the result, with two vectors summed as `vdot` sums them, whatever the axis; `dot` and `outer` refusing an operand that does not have one axis, as the new kinds `dot-vectors` and `outer-vectors`; and a negative count refused. Under those values the rules gave torch 2.15's answer on every call of a grid: `dot`, `outer`, `vecdot` at axes -3 to 2 and `tensordot` with counts -1 to 2, on every pair of shapes of up to three axes of sizes 0 to 2, and `tensordot` with ten lists of axes, repeats and axes out of range among them, on shapes of up to two axes and a few of three. `tensordot` given a bare int for an operand's axes, which torch's signature refuses, is left to the adapter that calls torch.
+
 ## 0.10.0 (2026-12-08)
 
 ### Added

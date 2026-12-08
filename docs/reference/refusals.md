@@ -16,12 +16,14 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 | `matmul-core` | `ValueError` | `matmul` | The last axis of the first operand never equals the last-but-one of the second. |
 | `matmul-batch` | `ValueError` | `matmul` | The axes before the last two do not broadcast. |
 | `dot-core` | `ValueError` | `dot` | The last axis of the first operand never equals the last-but-one of the second, or the only axis of the second. |
+| `dot-vectors` | `ValueError` | `dot`, under a library whose `dot` takes only vectors; NumPy never does | An operand does not have exactly one axis. |
 | `inner-core` | `ValueError` | `inner` | The last axes of the two operands are never equal. |
-| `tensordot-size` | `ValueError` | `tensordot` | Two sizes summed together are never equal. |
-| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice. |
-| `vecdot-scalar` | `ValueError` | `vecdot`, `product_dtype` | An operand has no axes. |
-| `vecdot-core` | `ValueError` | `vecdot` | The two sizes summed over are never equal. |
-| `vecdot-batch` | `ValueError` | `vecdot` | The other axes do not broadcast. |
+| `outer-vectors` | `ValueError` | `outer`, under a library whose `outer` takes only vectors; NumPy never does | An operand does not have exactly one axis. |
+| `tensordot-size` | `ValueError` | `tensordot` | Two sizes summed together are never equal, and, under a library where a size of 1 summed broadcasts, neither is 1. |
+| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice; or, under a library that refuses one, the count is negative. |
+| `vecdot-scalar` | `ValueError` | `vecdot`, `product_dtype` | An operand has no axes. A library whose `vecdot` broadcasts first takes one. |
+| `vecdot-core` | `ValueError` | `vecdot` | The two sizes summed over are never equal. Under a library that broadcasts first, only two operands of one axis each are summed so. |
+| `vecdot-batch` | `ValueError` | `vecdot` | The other axes do not broadcast; under a library that broadcasts first, the operands do not. |
 | `broadcast-to` | `ValueError` | `broadcast_to` | A size of the array is never 1 and never the target's. |
 | `broadcast-to-rank` | `ValueError` | `broadcast_to` | The array has more axes than the target. |
 | `broadcast-to-negative` | `ValueError` | `broadcast_to` | The target has a negative size. |
@@ -194,7 +196,7 @@ squeeze: axis 1 of (1, 5) has size 5, not 1
 
 ```
 
-A refusal about one axis also carries that axis, for a caller that writes its own message. For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it. For `squeeze-size` it is the index of the axis whose size is not 1. For `broadcast`, `matmul-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes. For every other kind the axis is `None`.
+A refusal about one axis also carries that axis, for a caller that writes its own message. For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it. For `squeeze-size` it is the index of the axis whose size is not 1. For `broadcast`, `matmul-batch`, `vecdot-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes. For every other kind the axis is `None`.
 
 ```python
 >>> sr.reduce((4, 5), axis=(0, -3)).refusal.axis

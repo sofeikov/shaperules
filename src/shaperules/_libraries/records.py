@@ -132,7 +132,7 @@ class RepeatedAxisOrder(Enum):
     REPEATED_FIRST = "repeated-first"
     """Refused for the axis named twice."""
     RANGE_FIRST = "range-first"
-    """Refused for the axis out of range."""
+    """The pairs of axes walked in order, so refused for the axis out of range, or for sizes before it that differ."""
     DEPENDS = "depends"
     """On the library's version: `Unknown`, with no likely answer."""
 
@@ -223,9 +223,28 @@ class Products:
     """The decisions of the products: `tensordot` and its relatives."""
 
     contracted_one_broadcasts: bool
-    """Whether a contracted size of 1 broadcasts against the other operand's, rather than being refused."""
+    """Whether a size of 1 summed by `tensordot` broadcasts against the other operand's, rather than being refused."""
     repeated_axis_out_of_range: RepeatedAxisOrder
-    """`tensordot` with an axis named twice and one out of range."""
+    """`tensordot` with an axis named twice and one out of range.
+
+    `RANGE_FIRST` walks the pairs of axes as it would with no axis named
+    twice, each in range and then its sizes, as torch does, and so meets
+    the axis out of range, or sizes before it that differ.
+    """
+    vecdot_broadcasts_first: bool
+    """Whether `vecdot` broadcasts the operands whole and sums the axis of the result, as torch's does.
+
+    Two operands of one axis each are then summed as `vdot` sums them, with
+    their sizes equal whatever the axis. Otherwise it sums the axis of each
+    operand, whose sizes must be equal, and broadcasts the other axes, as
+    NumPy's does.
+    """
+    dot_vectors_only: bool
+    """Whether `dot` takes only operands of one axis, as torch's does, rather than those of any rank."""
+    outer_vectors_only: bool
+    """Whether `outer` takes only operands of one axis, as torch's does, rather than flattening each."""
+    negative_count_refused: bool
+    """Whether `tensordot` refuses a negative count of axes, as torch's does, rather than summing over none."""
 
 
 @dataclass(frozen=True, eq=False)

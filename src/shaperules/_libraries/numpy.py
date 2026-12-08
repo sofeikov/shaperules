@@ -1,10 +1,11 @@
 """NumPy's profile: the decisions the rules make today, written as data.
 
 `reduce_shape` reads its reductions, `index` its indexing, the axis
-rules their axes and `concatenate` its joins; the other rules move onto
-it one concern at a time (#51). Each value is what the code did before it
-was moved, and `tests/test_library.py` checks each against the rules' own
-answers, while the golden capture holds those answers to what they were.
+rules their axes, `concatenate` its joins and the products theirs; the
+other rules move onto it one concern at a time (#51). Each value is what
+the code did before it was moved, and `tests/test_library.py` checks each
+against the rules' own answers, while the golden capture holds those
+answers to what they were.
 """
 from __future__ import annotations
 
@@ -149,5 +150,12 @@ NUMPY = Library(
     axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST),
     joins=Joins(empty_1d_operand=EmptyOperand.JOINED),
     # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.
-    products=Products(contracted_one_broadcasts=False, repeated_axis_out_of_range=RepeatedAxisOrder.DEPENDS),
+    products=Products(
+        contracted_one_broadcasts=False,
+        repeated_axis_out_of_range=RepeatedAxisOrder.DEPENDS,
+        vecdot_broadcasts_first=False,
+        dot_vectors_only=False,
+        outer_vectors_only=False,
+        negative_count_refused=False,
+    ),
 )
