@@ -108,6 +108,21 @@ Described in [Element types](../guide/dtypes.md).
 
 ::: shaperules.dtypes
 
+## Libraries
+
+`library` and `Dialect`, at the top level. `sr.library("numpy")` returns a `Dialect`: every rule above, from `reduce` to `ufunc_dtypes`, under the same name and signature, answering for that library. NumPy's gives exactly the module functions' answers; the module functions stay NumPy's. A rule the library does not hold answers `Unknown`, with a reason that names the library, so a client such as numty never meets an `AttributeError`. The size helpers, `shaperules.layout` and the rest of `shaperules.dtypes` are read from the module. Only `"numpy"` is available yet; torch and JAX come as their profiles are checked against them.
+
+Described in [Other libraries: design](../internals/other-libraries-design.md#4-the-public-face).
+
+::: shaperules.library
+    options:
+      show_root_heading: true
+
+::: shaperules.Dialect
+    options:
+      show_root_heading: true
+      members: false
+
 ## Canonical forms
 
 Module `shaperules.forms`. The module itself is exported, as `sr.forms`. At the top level: `Form`, `PolyForm`, `Floor`.

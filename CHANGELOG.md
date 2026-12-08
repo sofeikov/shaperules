@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- `sr.library(name)`, the rules answering for one library ([#54](https://github.com/sofeikov/shaperules/issues/54)). It returns a `Dialect`, one object whose attributes are every public rule under NumPy's name and signature, each setting the library for the length of its call; mypy sees each with its own signature. A client keeps one per library and calls it as it calls the module. A rule the library does not hold answers `Unknown`, with a reason that names it, rather than raising `AttributeError`, and the four rules that return a plain value, `normalize_axis`, `normalize_axes`, `reduce_shape_names` and `repairs`, must be held by every library. Only `sr.library("numpy")` is available yet: it holds every rule and gives the module's answer on every call of the golden capture. The module functions stay NumPy's.
+
 ## 0.11.0 (2026-12-08)
 
 ### Internal
