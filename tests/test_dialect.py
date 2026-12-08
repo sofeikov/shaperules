@@ -21,8 +21,8 @@ import pytest
 import shaperules as sr
 from shaperules import _context, _dialect
 from shaperules._dialect import PLAIN, RULES, Dialect
-from shaperules._libraries import NUMPY, Library
-from shaperules._libraries.records import EmptyOperand, Joins
+from shaperules._libraries import NUMPY, Library, raises
+from shaperules._libraries.records import ElementTypes, EmptyOperand, Joins
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -58,18 +58,27 @@ class Unreadable:
         raise AssertionError(f"the library's {name!r} was read outside a dialect's call")
 
 
-class Through:
-    """The package as `tools/golden.py` reads it, with each rule taken from a dialect."""
+DTYPES_RULES = {"ufunc_method_dtype", "ufunc_names", "ufunc_arity", "reduction_names", "product_names"}
+"""The functions of `shaperules.dtypes` that read the library and are not exported at the top level."""
 
-    def __init__(self, rules: Dialect) -> None:
-        self.rules = rules
+
+class Through:
+    """A module as `tools/golden.py` reads it, with each rule taken from a dialect."""
+
+    def __init__(self, module: Any, rules: Dialect) -> None:
+        self.module, self.rules = module, rules
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self.rules if name in RULES else sr, name)
+        return getattr(self.rules if name in RULES else self.module, name)
 
 
 def rule_of(label: str) -> str:
-    return label.partition("(")[0]
+    return label.partition("(")[0].removeprefix("dtypes.")
+
+
+def module_rule(rule: str) -> Any:
+    """The module function a rule of the dialect is."""
+    return getattr(sr.dtypes, rule) if rule in DTYPES_RULES else getattr(sr, rule)
 
 
 def copy(name: str = "copy", **records: object) -> Library:
@@ -81,13 +90,22 @@ def copy(name: str = "copy", **records: object) -> Library:
 
 
 def test_the_rules_are_the_public_rules() -> None:
-    """Every public function of a rule module is a rule of the dialect, and nothing else is."""
+    """Every public function of a rule module is a rule of the dialect, with those of `dtypes` that read the library."""
     public = {
         name
         for name in sr.__all__
         if isinstance(getattr(sr, name), types.FunctionType) and getattr(sr, name).__module__ in RULE_MODULES
     }
-    assert public == RULES
+    assert public | DTYPES_RULES == RULES
+    reading = {
+        name
+        for name, function in vars(sr.dtypes).items()
+        if isinstance(function, types.FunctionType)
+        and function.__module__ == "shaperules.dtypes"
+        and not name.startswith("_")
+        and "LIBRARY" in inspect.getsource(function)
+    }
+    assert reading <= RULES, f"these read the library and are not on the dialect: {sorted(reading - RULES)}"
     assert PLAIN <= RULES
 
 
@@ -95,13 +113,13 @@ def test_the_rules_are_the_public_rules() -> None:
 def test_each_rule_keeps_its_name_and_signature(rule: str) -> None:
     held = getattr(sr.library("numpy"), rule)
     assert held.__name__ == rule
-    assert held.__doc__ == getattr(sr, rule).__doc__
-    assert inspect.signature(held) == inspect.signature(getattr(sr, rule))
+    assert held.__doc__ == module_rule(rule).__doc__
+    assert inspect.signature(held) == inspect.signature(module_rule(rule))
 
 
 def test_the_plain_rules_return_values() -> None:
     """The rules every profile must hold are those whose return type has no `Unknown` in it."""
-    plain = {rule for rule in RULES if "Outcome" not in str(inspect.signature(getattr(sr, rule)).return_annotation)}
+    plain = {rule for rule in RULES if "Outcome" not in str(inspect.signature(module_rule(rule)).return_annotation)}
     assert plain == PLAIN
 
 
@@ -132,7 +150,8 @@ def test_numpy_answers_as_the_module(group: str, monkeypatch: pytest.MonkeyPatch
     library unreadable outside the call: so the dialect sets the library
     for the call alone, and the cases of an `Unknown` never read it.
     """
-    monkeypatch.setattr(golden, "sr", Through(sr.library("numpy")))
+    monkeypatch.setattr(golden, "sr", Through(sr, sr.library("numpy")))
+    monkeypatch.setattr(golden, "dtypes", Through(sr.dtypes, sr.library("numpy")))
     got: list[tuple[str, str]] = []
     for made in golden.GROUPS[group]():
         if rule_of(made[0]) not in RULES:
@@ -272,6 +291,70 @@ def test_a_known_answer_and_a_plain_value_are_not_relabelled(monkeypatch: pytest
     assert seen == ["normalize_axis"]
 
 
+def test_a_refusal_names_the_exception_its_library_raises() -> None:
+    """Under a profile with torch's exceptions, a refusal names torch's; the module's stay NumPy's."""
+    rules = Dialect(copy("torch-raises", raises=raises.TORCH), RULES)
+    repeated = rules.reduce_shape("sum", (2, 3), (0, 0))
+    assert isinstance(repeated, sr.Refused) and repeated.refusal.kind == "axis-repeated"
+    assert repeated.refusal.raises == "RuntimeError"
+    out_of_range = rules.arg_reduce((2, 3), 5)
+    assert isinstance(out_of_range, sr.Refused) and out_of_range.refusal.raises == "IndexError"
+    product = rules.matmul((2, 3), (4, 5))
+    assert isinstance(product, sr.Refused) and product.refusal.raises == "RuntimeError"
+    axis = rules.normalize_axis(5, 2)
+    assert isinstance(axis, sr.Refused) and axis.refusal.raises == "Exception"
+    module = sr.reduce_shape("sum", (2, 3), (0, 0))
+    assert isinstance(module, sr.Refused) and module.refusal.raises == "ValueError"
+
+
+def test_the_cases_name_the_library_exception() -> None:
+    """The cases of an `Unknown`, written after the call, name the library's exception too."""
+    rules = Dialect(copy("torch-raises", raises=raises.TORCH), RULES)
+    answer = rules.broadcast(("n",), (3,))
+    assert isinstance(answer, sr.Unknown)
+    token = _context.LIBRARY.set(cast(Library, Unreadable()))
+    try:
+        written = str(answer.cases)
+    finally:
+        _context.LIBRARY.reset(token)
+    assert "RuntimeError" in written and "ValueError" not in written
+    assert "ValueError" in str(cast(sr.Unknown[Any], sr.broadcast(("n",), (3,))).cases)
+
+
+# --- element types ---------------------------------------------------------------------
+
+
+def fewer_types() -> Library:
+    """NumPy's profile whose tables hold `negative`, `add`, `sum` and `matmul` alone."""
+    held = NUMPY.types
+    fields = {field.name: getattr(held, field.name) for field in dataclasses.fields(ElementTypes) if field.init}
+    fields |= {
+        "unary": {"negative": held.unary["negative"]},
+        "binary": {"add": held.binary["add"]},
+        "reductions": {"sum": held.reductions["sum"]},
+        "methods": {"add": held.methods["add"]},
+        "products": {"matmul": held.products["matmul"]},
+    }
+    return copy("fewer", types=ElementTypes(**fields))
+
+
+def test_the_element_types_are_the_librarys() -> None:
+    assert sr.library("numpy").dtypes is NUMPY.dtypes
+    library = fewer_types()
+    assert Dialect(library, RULES).dtypes is library.dtypes
+
+
+def test_the_dtypes_functions_answer_for_the_library() -> None:
+    rules = Dialect(fewer_types(), RULES)
+    assert set(rules.ufunc_names()) <= {"negative", "add"} < set(sr.dtypes.ufunc_names())
+    assert rules.reduction_names() == ("sum",) != sr.dtypes.reduction_names()
+    assert rules.product_names() == ("matmul",) != sr.dtypes.product_names()
+    assert rules.ufunc_arity("sin") is None and sr.dtypes.ufunc_arity("sin") == (1, 1)
+    assert rules.ufunc_method_dtype("add", "int8") == sr.dtypes.ufunc_method_dtype("add", "int8")
+    assert not isinstance(rules.ufunc_method_dtype("multiply", "int8"), sr.Known)
+    assert isinstance(sr.dtypes.ufunc_method_dtype("multiply", "int8"), sr.Known)
+
+
 # --- choosing a library -------------------------------------------------------------
 
 
@@ -323,7 +406,7 @@ def test_mypy_keeps_each_rules_signature(tmp_path: Path) -> None:
     for rule in sorted(RULES):
         lines += [
             f"def same_{rule}() -> None:",
-            f"    module = sr.{rule}",
+            f"    module = sr.{'dtypes.' if rule in DTYPES_RULES else ''}{rule}",
             f"    dialect = rules.{rule}",
             "    module = dialect",
             "    dialect = module",
