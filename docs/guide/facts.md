@@ -26,6 +26,8 @@ With facts, `Known` and `Refused` hold for every assignment the facts allow. An 
 | `at_least(name, c)` | `name >= c`, for an integer `c` |
 | `at_most(name, c)` | `name <= c`, for an integer `c` |
 | `at_most(name, size)` | `name <= size`, for a size over other names, such as `"n"`, `"2*n"` or `"n - 1"` |
+| `equal(name, c)` | `name == c`, for an integer `c`: `at_least` and `at_most` it |
+| `equal(name, other)` | `name == other`, for another name: `at_most` it both ways |
 | `rank_at_least(run, c)` | the [run of axes](runs.md) `run` has at least `c` axes |
 
 A name is given as text or as the size `sym` or `fresh` returned. Its facts are about the name wherever it appears, in any formula:
@@ -61,6 +63,32 @@ Facts that contradict each other raise `ValueError` then, rather than give a rul
 Traceback (most recent call last):
     ...
 ValueError: the facts contradict each other: n would be at least 3 and at most 2
+
+```
+
+## A name fixed to a value
+
+Bounds alone do not see that `n*m` is `m` when `n` is 1: the interval of `n*m - m` is not `[0, 0]`. A name the facts fix, to an integer or to another name, is written as its value before any proof, so every rule uses it:
+
+```python
+>>> one = sr.Facts().at_least("n", 1).at_most("n", 1)
+>>> sr.dims.equal(sr.parse("n*m"), sr.sym("m"), facts=one)
+True
+>>> sr.fmt_shape(sr.broadcast(("n*m",), ("m",), facts=one).unwrap())
+'(m,)'
+>>> same = sr.Facts().equal("n", "m")
+>>> same
+Facts(n <= m, m <= n)
+>>> sr.fmt_shape(sr.reshape(("n", "k"), ("m*k",), facts=same).unwrap())
+'(k*m,)'
+
+```
+
+A name is fixed to an integer when its least and greatest size are that integer, however the facts said so, and to another name when each is at most the other; a condition `n == m` of a rule's [cases](answers.md#the-cases) gives those two facts. Names fixed to one another are written as the first of them in alphabetical order. Where two sizes are one size only by the facts, as `n*m` and `m` above, the answer gives the one written without a fixed name, the first where both have one; it is always one of the sizes given, and a size the facts were not needed for stays as it was written. `Facts.simplify(size)` writes a size as the proofs see it:
+
+```python
+>>> sr.fmt(same.simplify("n*k - m"))
+'k*m-m'
 
 ```
 

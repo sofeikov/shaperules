@@ -32,7 +32,7 @@ from typing import ParamSpec, TypeVar, cast
 
 from . import forms
 from ._context import ACTIVE
-from .dims import AnyDim, Dim, DimLike, Run, RunNotModelled, dim, fmt, fmt_shape, names, sym
+from .dims import AnyDim, Dim, DimLike, Run, RunNotModelled, dim, fmt, fmt_shape, names, normalize, sym
 from .forms import Floor, PolyForm
 from .outcome import Unknown
 
@@ -63,6 +63,11 @@ class Facts:
       elements a mask selects from an axis;
     - a run has at least `c` axes, for an integer `c`.
 
+    A name whose least and greatest size meet is fixed to that value, and
+    two names each at most the other are fixed to one another; `equal`
+    states either. The proofs write a fixed name as its value, as
+    `simplify` does, so with `n == 1` the size `n*m` is `m`.
+
     The bounds the facts imply are worked out when they are stated:
     `k >= 3` and `k <= n` give `n >= 3`. Facts that contradict each other
     raise `ValueError` then, so a rule is never given an empty set of
@@ -71,13 +76,14 @@ class Facts:
     A name with no fact may be any size, as without facts.
     """
 
-    __slots__ = ("_stated", "_low", "_high", "_within", "_rank")
+    __slots__ = ("_stated", "_low", "_high", "_within", "_rank", "_fixed")
 
     _stated: tuple[tuple[str, str, Dim], ...]
     _low: dict[str, int]
     _high: dict[str, int]
     _within: tuple[tuple[str, Dim], ...]
     _rank: dict[str, int]
+    _fixed: dict[str, int | PolyForm]
 
     def __init__(self) -> None:
         self._set(())
@@ -85,6 +91,9 @@ class Facts:
     def _set(self, stated: tuple[tuple[str, str, Dim], ...]) -> None:
         sizes = tuple(fact for fact in stated if fact[1] != _RANK)
         low, high, within = _derive(sizes)
+        fixed = _fixed(low, high, within)
+        if fixed:
+            within = _rewritten(within, fixed)
         rank: dict[str, int] = {}
         for who, relation, bound in stated:
             if relation == _RANK:
@@ -95,6 +104,7 @@ class Facts:
         object.__setattr__(self, "_high", high)
         object.__setattr__(self, "_within", within)
         object.__setattr__(self, "_rank", rank)
+        object.__setattr__(self, "_fixed", fixed)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("Facts are immutable: at_least and at_most return a new object")
@@ -144,6 +154,57 @@ class Facts:
         if isinstance(size, PolyForm) and who in names(size):
             raise ValueError(f"a fact cannot bound {who} by itself: {who} <= {fmt(size)}")
         return self._with((who, "<=", size))
+
+    def equal(self, name: DimLike, value: DimLike) -> Facts:
+        """These facts and `name == value`.
+
+        A name fixed to an integer is `at_least` and `at_most` it; a name
+        fixed to another name is `at_most` it both ways. Either way the
+        proofs use the value in the name's place, as `simplify` writes it:
+        with `n == 1`, `n*m` is `m`, and with `n == m`, `n - m` is 0.
+
+        Args:
+            name: A name, as text or as the size `sym` or `fresh` returns.
+            value: An integer, or another name.
+
+        Returns:
+            A new `Facts`.
+
+        Raises:
+            ValueError: When `name` or `value` is not one name or an
+                integer, or the facts contradict each other.
+        """
+        if isinstance(value, int) and not isinstance(value, bool):
+            return self.at_least(name, value).at_most(name, value)
+        who, other = _name(name), _name(value)
+        if who == other:
+            return self
+        return self.at_most(who, other).at_most(other, who)
+
+    def simplify(self, size: DimLike) -> Dim:
+        """A size with each name the facts fix written as its value.
+
+        A name is fixed to an integer when its least and greatest size are
+        that integer, `at_least(n, 1).at_most(n, 1)`, and to another name
+        when each is at most the other. Names fixed to one another are all
+        written as the first of them in alphabetical order.
+
+            >>> import shaperules as sr
+            >>> sr.fmt(sr.Facts().equal("n", 1).simplify("n*m + n"))
+            'm+1'
+            >>> sr.fmt(sr.Facts().equal("n", "m").simplify("n - m + k"))
+            'k'
+
+        Args:
+            size: A size or a formula.
+
+        Returns:
+            The size, an integer once no name is left.
+        """
+        value = dim(size) if not isinstance(size, int) or isinstance(size, bool) else size
+        if not self._fixed or not isinstance(value, PolyForm):
+            return value
+        return normalize(forms.substitute(value, self._fixed))
 
     def rank_at_least(self, run: str | Run, bound: int) -> Facts:
         """These facts and "the run has at least `bound` axes".
@@ -216,6 +277,10 @@ class Facts:
             be reached.
         """
         value = dim(size) if not isinstance(size, int) or isinstance(size, bool) else size
+        if self._fixed and isinstance(value, PolyForm):
+            # The names the facts fix are written as their values first:
+            # with n == 1 an interval cannot see that n*m - m is 0.
+            value = forms.substitute(value, self._fixed)
         low, high = _interval(value, self._low, self._high)
         if isinstance(value, PolyForm) and self._within:
             for swapped in _swaps(value, self._within, lower=True):
@@ -395,6 +460,65 @@ def _derive(
     else:
         raise ValueError("the facts contradict each other: the bounds they imply never settle")
     return low, high, tuple(within)
+
+
+def _fixed(
+    low: Mapping[str, int], high: Mapping[str, int], within: tuple[tuple[str, Dim], ...]
+) -> dict[str, int | PolyForm]:
+    """The value of each name the facts fix: an integer, or the first name of those fixed to one another.
+
+    A name is fixed to an integer when its bounds meet, and to another name
+    when each is at most the other, `n <= m` and `m <= n`. Names fixed to
+    one another share their bounds, so either all of them have an integer
+    or none has.
+    """
+    fixed: dict[str, int | PolyForm] = {who: least for who, least in low.items() if high.get(who) == least}
+    for who, most in high.items():
+        if most == 0:
+            fixed[who] = 0
+    plain = {(who, other) for who, bound in within if (other := _plain_name(bound)) is not None}
+    parent: dict[str, str] = {}
+
+    def root(who: str) -> str:
+        while parent.get(who, who) != who:
+            who = parent[who]
+        return who
+
+    for who, other in sorted(plain):
+        if (other, who) in plain and who not in fixed and other not in fixed:
+            a, b = root(who), root(other)
+            if a != b:
+                parent[max(a, b)] = min(a, b)
+    for who in list(parent):
+        first = root(who)
+        if first != who:
+            fixed[who] = forms.atom(first)
+    return fixed
+
+
+def _plain_name(bound: Dim) -> str | None:
+    """The name a bound is, when it is one name alone."""
+    return forms.as_name(bound) if isinstance(bound, PolyForm) else None
+
+
+def _rewritten(
+    within: tuple[tuple[str, Dim], ...], fixed: Mapping[str, int | PolyForm]
+) -> tuple[tuple[str, Dim], ...]:
+    """The facts `name <= size` over the names left once the fixed ones are written as their values."""
+    out: list[tuple[str, Dim]] = []
+    for who, bound in within:
+        value = fixed.get(who)
+        if isinstance(value, int):
+            continue
+        if value is not None:
+            who = _plain_name(value) or who
+        if isinstance(bound, PolyForm):
+            bound = forms.substitute(bound, fixed)
+            if who in forms.names(bound):
+                continue
+        if (who, bound) not in out:
+            out.append((who, bound))
+    return tuple(out)
 
 
 def _check(low: Mapping[str, int], high: Mapping[str, int]) -> None:

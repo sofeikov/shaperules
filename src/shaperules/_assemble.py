@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 from ._cases import split
+from ._context import ACTIVE
 from .cases import Case, Condition, Split, all_of, any_of, compare, negate
 from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, unequal
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
@@ -212,9 +213,27 @@ def stretch_split(dims: Sequence[Dim], refusal: Refusal) -> Split | Known[Sizes]
 def _distinct(dims: Sequence[Dim]) -> list[Dim]:
     out: list[Dim] = []
     for d in dims:
-        if not any(equal(d, seen) for seen in out):
+        for i, seen in enumerate(out):
+            if equal(d, seen):
+                if d != seen:
+                    out[i] = _plainer(seen, d)
+                break
+        else:
             out.append(d)
     return out
+
+
+def _plainer(a: Dim, b: Dim) -> Dim:
+    """Of two sizes the facts prove equal, the one written without a name they fix.
+
+    With `n == 1`, `n*m` and `m` are one size, and the answer says `m`.
+    When both hold such a name the first stays: the answer is written in
+    the sizes given, never in a name none of them has.
+    """
+    facts = ACTIVE.get()
+    if facts is None or facts.simplify(a) == a or facts.simplify(b) != b:
+        return a
+    return b
 
 
 def _likely_one(distinct: Sequence[Dim]) -> Known[Dim] | None:
