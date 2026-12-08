@@ -72,7 +72,7 @@ from .dtypes import (
 from .elementwise import broadcast, broadcast_arrays, broadcast_pair, broadcast_to, clip, match_pair, matmul, where
 from .facts import Facts
 from .forms import Floor, Form, PolyForm
-from .functions import FoundRule, diff, function_shape, like, pad, repeat, searchsorted, tile
+from .functions import FoundRule, argpartition, diff, function_shape, like, pad, partition, repeat, searchsorted, tile
 from .indexing import IntArray, Mask, argwhere, flatnonzero, index, nonzero, slice_length
 from .layout import Layout
 from .outcome import (
@@ -180,9 +180,11 @@ __all__ = [
     "broadcast_to",
     "clip",
     "where",
+    "argpartition",
     "diff",
     "like",
     "pad",
+    "partition",
     "repeat",
     "searchsorted",
     "tile",

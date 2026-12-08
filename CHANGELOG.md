@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- `partition` and `argpartition`, the shapes of `numpy.partition` and `numpy.argpartition` ([#66](https://github.com/sofeikov/shaperules/issues/66)). The result has the array's shape, or one axis of every element with `axis=None`. Each index of `kth` is checked against the length of the axis, a negative one after adding it, and the check is skipped for an array that holds no element, as NumPy skips it: `partition(("k",), 2)` is `Unknown`, with cases, and `Known` given `Facts().at_least("k", 3)`. `kth` is read as NumPy reads it into `intp`: an integer of any kind, a sequence of them, a bool refused, a float or an empty list a `TypeError`. `argpartition` reads an array with no axes as one of one element, where `partition` raises `AxisError`. The kinds of refusal are `kth-out-of-bounds`, `kth-not-integer`, `kth-bool` and `kth-nested`.
+
 ## 0.9.0 (2026-12-07)
 
 ### Internal

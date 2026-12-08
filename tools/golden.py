@@ -294,6 +294,10 @@ def reshaping_rules(shapes: Sequence[Any], named: bool) -> Iterator[Call]:
             yield call("tile", sr.tile, s, reps, **extra)
             for axis in (None, 0, -1, 3):
                 yield call("repeat", sr.repeat, s, reps, axis, **extra)
+        for kth in (0, 2, -1, -3, (0, 2), [], True, 1.5):
+            for axis in (-1, 0, None, 3):
+                yield call("partition", sr.partition, s, kth, axis, **extra)
+                yield call("argpartition", sr.argpartition, s, kth, axis, **extra)
 
 
 def keys(rank_hint: int) -> list[object]:

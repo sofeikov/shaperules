@@ -30,7 +30,7 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `axis-out-of-range` | `AxisError` | `diff`, `repeat`, `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `vecdot`, `tensordot`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
+| `axis-out-of-range` | `AxisError` | `diff`, `repeat`, `partition`, `argpartition`, `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `vecdot`, `tensordot`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
 | `axis-repeated` | `ValueError` | `reduce`, `reduce_shape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axes` | The same axis is named twice. |
 | `axis-not-integer` | `TypeError` | `arg_reduce`, `reduce_shape` | `argmax` and `argmin` were given a tuple of axes. They take one. |
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
@@ -62,6 +62,10 @@ This page lists every `kind` in version 0.1. A kind is safe to branch on. A mess
 | `diff-scalar` | `ValueError` | `diff` | The array has no axes. |
 | `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis. |
 | `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis. |
+| `kth-out-of-bounds` | `ValueError` | `partition`, `argpartition` | An index of `kth` is outside the axis, for an array that holds an element. |
+| `kth-not-integer` | `TypeError` | `partition`, `argpartition` | `kth` is not an integer or a sequence of integers: a float, `None`, an empty list, or an integer too large for `intp`. |
+| `kth-bool` | `ValueError` | `partition`, `argpartition` | `kth` is a bool, or a sequence of bools only. |
+| `kth-nested` | `ValueError` | `partition`, `argpartition` | `kth` holds a sequence where an integer goes. NumPy reads this before the axis. |
 
 ## Indexing
 

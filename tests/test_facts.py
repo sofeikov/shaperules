@@ -19,8 +19,8 @@ import shaperules as sr
 from shaperules import Known, Refused, Unknown
 from shaperules.dims import sub
 
-from .oracle import NAMES, SIZES, check, empty, formulas, seen, shapes
-from .test_shape_rules import RUNS, axis_arguments, keys, reshape_targets
+from .oracle import NAMES, SIZES, check, empty, formulas, seen, shapes, xp
+from .test_shape_rules import RUNS, axis_arguments, keys, kths, partition_axes, reshape_targets
 
 
 @st.composite
@@ -227,3 +227,10 @@ def test_no_facts_are_left_behind() -> None:
     assert isinstance(sr.index(("n",), 0), Unknown)
     assert not sr.dims.at_least(sr.sym("n"), 1)
     assert sr.dims.at_least(sr.sym("n"), 1, f)
+
+
+@RUNS
+@given(st.sampled_from(["partition", "argpartition"]), shapes(max_rank=3), kths, partition_axes, facts())
+def test_partition_given_facts(name: str, shape: tuple[str, ...], kth: object, axis: int | None, f: sr.Facts) -> None:
+    answer = getattr(sr, name)(seen(shape), kth, axis, facts=f)
+    check(answer, [shape], lambda real: getattr(xp, name)(empty(real[0]), kth, axis=axis), facts=f)

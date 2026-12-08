@@ -1,4 +1,4 @@
-"""Rules for single functions: `pad`, `diff`, `tile`, `repeat`, `searchsorted`, the `*_like` functions, and found rules.
+"""Rules for single functions: `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `partition`, `*_like`, and found rules.
 
 A found rule is one `find_rule` finds by calling a function on small
 shapes and fitting a formula to each axis of the result. It is data, as an
@@ -16,7 +16,9 @@ from typing import Any, cast
 
 from . import forms
 from ._assemble import assemble
-from .axes import normalize_axis
+from ._cases import either, with_cases
+from .axes import _index, normalize_axis
+from .cases import TRUE, Condition, compare
 from .dims import (
     ANY,
     AnyDim,
@@ -50,6 +52,9 @@ from .reshaping import concatenate
 
 PadWidth = int | Sequence[int] | Sequence[Sequence[int]]
 """The `pad_width` argument of `pad`: one width, one pair, or one pair per axis."""
+
+Kth = int | Sequence[int]
+"""The `kth` argument of `partition`: one index, or several."""
 
 PAD_MODES = (
     "constant", "edge", "linear_ramp", "maximum", "mean", "median", "minimum", "reflect", "symmetric", "wrap", "empty",
@@ -325,6 +330,156 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None 
     if len(sorted_) != 1:
         return refused("searchsorted-rank", f"searchsorted: the sorted array {fmt_shape(sorted_)} must have one axis")
     return Known(ranked(v))
+
+
+@uses_facts
+def partition(
+    shape: ShapeLike | str, kth: Kth, axis: int | None = -1, *, facts: Facts | None = None
+) -> Outcome[Shape]:
+    """The shape of `numpy.partition`: that of the array.
+
+    With `axis=None` the array is flattened first. Each index of `kth`
+    must fall in the axis, a negative one counted from its end, unless
+    the array holds no element, where NumPy checks none of them.
+
+    Args:
+        shape: The shape of the array.
+        kth: The index, or the indices, of the elements put in place.
+            An integer of any kind is read as NumPy reads it.
+        axis: The axis partitioned along, or None.
+        facts: Facts about the names, which the proofs use. None states none.
+
+    Returns:
+        The shape. NumPy raises `AxisError` for an axis out of range, an
+        array with no axes among them, `TypeError` for an index that is not
+        an integer, and `ValueError` for one out of bounds or a bool.
+        `Unknown` when an index is in bounds for some sizes only.
+
+    Raises:
+        TypeError: When the axis is not an integer. A bool is not one.
+
+    Example:
+        >>> from shaperules import Facts, fmt_shape, partition
+        >>> fmt_shape(partition(("n", 5), 2).value)
+        '(n, 5)'
+        >>> partition(("k",), 2).reason
+        'partition: kth 2 needs k to be at least 3, or the array to be empty'
+        >>> fmt_shape(partition(("k",), 2, facts=Facts().at_least("k", 3)).value)
+        '(k,)'
+    """
+    return _partition("partition", ranked(shape), kth, axis)
+
+
+@uses_facts
+def argpartition(
+    shape: ShapeLike | str, kth: Kth, axis: int | None = -1, *, facts: Facts | None = None
+) -> Outcome[Shape]:
+    """The shape of `numpy.argpartition`: that of the array.
+
+    As `partition`, except for an array with no axes, which NumPy reads as
+    one of one element whatever the axis: the result is `(1,)`.
+
+    Args:
+        shape: The shape of the array.
+        kth: The index, or the indices, of the elements put in place.
+        axis: The axis partitioned along, or None.
+        facts: Facts about the names, which the proofs use. None states none.
+
+    Returns:
+        The shape, as `partition` gives it.
+
+    Raises:
+        TypeError: When the axis is not an integer. A bool is not one.
+    """
+    return _partition("argpartition", ranked(shape) or (1,), kth, axis)
+
+
+def _partition(name: str, operand: Sizes, kth: Kth, axis: int | None) -> Outcome[Shape]:
+    if axis is None:
+        operand, axis = (prod(operand),), -1
+    # NumPy makes an array of `kth` first, which fails for one nested, and checks the axis next.
+    indices = _kth(name, kth)
+    if isinstance(indices, Refused) and indices.refusal.kind == "kth-nested":
+        return indices
+    fixed = normalize_axis(_index(axis), len(operand))
+    if isinstance(fixed, Refused):
+        return fixed
+    if isinstance(indices, Refused):
+        return indices
+    size = operand[fixed]
+    out = Known(operand)
+    needs = [(k, k + 1 if k >= 0 else -k) for k in indices]
+    most = max((need for _, need in needs), default=0)
+    total = prod(operand)
+    if at_least(size, most) or (isinstance(total, int) and total == 0):
+        # NumPy checks no index of an array that holds no element.
+        return out
+    fits: Condition | None = None
+    if not any(isinstance(d, AnyDim) for d in operand):
+        fits = compare(size, ">=", most)
+        for d in operand:
+            fits = fits | compare(d, "==", 0)
+        if fits == TRUE:
+            # As for `(5*n,)` and kth 2: either n is 0 or 5*n is at least 5.
+            return out
+    late = next(((k, need) for k, need in needs if at_most(size, need - 1)), None)
+    if late is not None:
+        refusal = _out_of_bounds(name, late[0], size, fixed)
+        if at_least(total, 1):
+            return refusal
+        answer: Unknown[Shape] = Unknown(f"{refusal.refusal.message}: refused unless the array is empty", refusal)
+    else:
+        k, need = next((k, need) for k, need in needs if not at_least(size, need))
+        unless = "" if at_least(total, 1) else ", or the array to be empty"
+        answer = Unknown(f"{name}: kth {k} needs {fmt(size)} to be at least {need}{unless}", out)
+    if fits is None:
+        return answer
+    held, first = fits, next(k for k, need in needs if need == most)
+    return with_cases(answer, [lambda: either(held, out, _out_of_bounds(name, first, size, fixed))])
+
+
+def _out_of_bounds(name: str, k: int, size: Dim, axis: int) -> Refused:
+    return refused("kth-out-of-bounds", f"{name}: kth {k} is out of bounds for axis {axis} of size {fmt(size)}")
+
+
+def _kth(name: str, kth: object) -> list[int] | Refused:
+    """The indices of a `kth` argument, as NumPy reads them into `intp`."""
+    not_integer = refused("kth-not-integer", f"{name}: kth must be an integer or a sequence of integers", "TypeError")
+    bools = refused("kth-bool", f"{name}: a bool is not a partition index")
+    if _is_bool(kth):
+        return bools
+    items: list[object]
+    if isinstance(kth, (tuple, list)) or getattr(kth, "ndim", None) or not hasattr(kth, "__index__"):
+        if isinstance(kth, (str, bytes)) or not hasattr(kth, "__iter__"):
+            return not_integer
+        items = list(cast(Sequence[object], kth))
+        if not items:
+            # An empty list is an array of floats; an empty array of integers is no index at all.
+            return [] if getattr(getattr(kth, "dtype", None), "kind", None) in ("i", "u") else not_integer
+        if any(isinstance(item, (tuple, list)) or getattr(item, "ndim", None) for item in items):
+            return refused("kth-nested", f"{name}: kth holds a sequence where an integer goes")
+        if all(_is_bool(item) for item in items):
+            return bools
+    else:
+        items = [kth]
+    out: list[int] = []
+    for item in items:
+        if _is_bool(item):
+            out.append(int(cast(int, item)))
+            continue
+        try:
+            k = operator.index(cast(int, item))
+        except TypeError:
+            return not_integer
+        if not -2**63 <= k < 2**64:
+            return not_integer
+        # NumPy reads an integer up to 2**64 into intp, where it wraps around.
+        out.append(k - 2**64 if k >= 2**63 else k)
+    return out
+
+
+def _is_bool(value: object) -> bool:
+    return isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b"
 
 
 def _shorten(shape: Sizes, axis: int, n: int) -> Outcome[Shape]:

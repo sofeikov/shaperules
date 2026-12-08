@@ -70,7 +70,7 @@ Described in [Shape rules](../guide/shape-rules.md#regrouping-elements).
 
 ## Other functions
 
-Module `shaperules.functions`. The module itself is exported, as `sr.functions`. At the top level: `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `function_shape`, `FoundRule`. The rest of the found rules is reached through the module: `find_rule`, `register`, `unregister`, `function_names`, `found_rules` and `RuleNotFound`.
+Module `shaperules.functions`. The module itself is exported, as `sr.functions`. At the top level: `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `partition`, `argpartition`, `function_shape`, `FoundRule`. The rest of the found rules is reached through the module: `find_rule`, `register`, `unregister`, `function_names`, `found_rules` and `RuleNotFound`.
 
 Described in [Shape rules](../guide/shape-rules.md#other-functions) and [Found rules](../guide/found-rules.md).
 

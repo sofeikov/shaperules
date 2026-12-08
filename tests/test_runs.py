@@ -233,6 +233,8 @@ NOT_YET: list[tuple[str, Callable[[sr.Shape], Any]]] = [
     ("tile", lambda s: sr.tile(s, 2)),
     ("repeat", lambda s: sr.repeat(s, 2)),
     ("searchsorted", lambda s: sr.searchsorted((4,), s)),
+    ("partition", lambda s: sr.partition(s, 1)),
+    ("argpartition", lambda s: sr.argpartition(s, 1)),
     ("advanced index", lambda s: sr.index(s, (..., sr.IntArray((2,))))),
 ]
 

@@ -176,7 +176,7 @@ The workflow also runs on pull requests that touch the package, without the last
 | `src/shaperules/products.py` | `dot`, `inner`, `outer`, `tensordot`, `vecdot`. |
 | `src/shaperules/axes.py` | Reductions, running totals, transposes, `squeeze`, `expand_dims`. |
 | `src/shaperules/reshaping.py` | `reshape`, `concatenate`, `stack` and the stacks built on `concatenate`. |
-| `src/shaperules/functions.py` | `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, and the registry of found rules. |
+| `src/shaperules/functions.py` | `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `partition`, `argpartition`, and the registry of found rules. |
 | `src/shaperules/_find.py` | `find_rule`'s search: the probes, the fit and the hold. |
 | `src/shaperules/_found.py` | The generated found rules for NumPy. |
 | `tools/find_rules.py` | The generator of the found rules. |
