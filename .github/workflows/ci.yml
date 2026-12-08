@@ -101,32 +101,6 @@ jobs:
             /tmp/libraries/bin/python tools/generate_tables.py --check --library "$library"
           done
 
-  numty:
-    # numty, the mypy plugin these rules were taken out of, decides its
-    # shapes and dtypes by calling this library. Its test suite runs here
-    # against this checkout, so a change that breaks it shows before a
-    # release and not after. The two tests that install shaperules from
-    # PyPI are left out: they would test the published version.
-    name: downstream (numty)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: shaperules
-      - uses: actions/checkout@v4
-        with:
-          repository: sofeikov/numty
-          path: numty
-      - uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-      - name: Run numty's tests on this shaperules
-        working-directory: numty
-        run: |
-          uv sync
-          uv pip install --reinstall ../shaperules
-          uv run --no-sync pytest -n auto --deselect tests/test_packaging.py
-
   wheel:
     # The wheel is pure Python with no dependencies: it must install and
     # answer in an environment that has no NumPy at all.

@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Internal
+
+- CI no longer runs numty's test suite. The `downstream (numty)` job, which ran numty's main against every change here, is removed, so a failure on numty's side no longer holds up a shaperules pull request.
+
 ## 0.12.2 (2026-12-08)
 
 ### Internal
