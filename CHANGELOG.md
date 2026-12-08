@@ -4,6 +4,10 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Fixed
+
+- An axis given as a NumPy integer, or as an integer array with no axes, is read as one axis wherever a rule takes an axis, as NumPy reads it with `operator.index` ([#65](https://github.com/sofeikov/shaperules/issues/65)). `reduce`, `reduce_shape`, `squeeze`, `expand_dims`, `moveaxis`, `normalize_axes` and `tensordot` raised `TypeError` for `np.int64(1)`, and `arg_reduce` and `reduce_shape("argmax", ...)` refused it as `axis-not-integer`, a false proof that NumPy raises. `tensordot` with an unsigned NumPy integer count gives NumPy's answer, in which the negated count wraps around. A bool is still refused. The property tests draw each axis as an `int` or as `np.int64`, `np.intp`, `np.int32` or `np.uint8`.
+
 ### Internal
 
 - `reduce_shape` reads each reduction's decisions from the library's `Reduction` record instead of its own table of eight kinds and its list of NumPy 2.1 to 2.4's quirk (part of [#51](https://github.com/sofeikov/shaperules/issues/51)). No answer changes, and the golden capture is the same. The rule follows every value a record can hold, those NumPy never takes included: `axis=()` reducing every axis, `keepdims=True` on an array with no axes giving `(1,)`, and refusing several axes when a kept one is empty, as the new kind `reduce-empty-kept`. `tests/test_library.py` changes each field of each of NumPy's records in turn and reads the change back from the rule's answers.
