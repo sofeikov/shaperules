@@ -18,8 +18,16 @@ from every other one the library has, for the kinds `reduce` refuses
 with. Each names the narrowest class all the classes raised by those
 reductions derive from.
 
+The element-type rules were measured apart, as the cells of each
+library's tables in `src/shaperules/_libraries/<library>_types.py`. A
+promotion the library refuses (`result_type`, kind `no-promotion`) is
+named by the narrowest class its refused cells derive from. A table rule's
+refusal (`ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`,
+`ufunc_method_dtype`, kind `no-loop`) is named `AS_MEASURED`: the rule reads the class from the
+cell itself, since the classes differ from one cell to the next.
+
 Run it with `uv run python tools/generate_raises.py`, after
-`tools/comparison.json` was made again; `--check` compares without
+`tools/comparison.json` or a library's tables were made again; `--check` compares without
 writing. It needs neither torch nor JAX: the classes they raise that are
 not Python's are named in `OWN_CLASSES` with their bases, and the script
 fails on a class it does not know. `tools/check_raises.py` checks the maps
@@ -36,6 +44,10 @@ from typing import Any
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from shaperules._libraries import codes, generated  # noqa: E402
+
 COMPARISON = ROOT / "tools" / "comparison.json"
 TARGET = ROOT / "src" / "shaperules" / "_libraries" / "raises.py"
 
@@ -60,6 +72,20 @@ STANDS_FOR: dict[str, tuple[tuple[str, ...] | None, tuple[str, ...]]] = {
     "reduce": (None, ("axis-out-of-range", "axis-repeated", "reduce-empty")),
 }
 REDUCTION = "reduce_shape:"
+
+AS_MEASURED = "as measured"
+"""The entry of a (rule, kind) whose class the rule reads from the library's measured cell."""
+
+# The element-type rules that read a library's tables, with the tables each reads.
+TABLE_RULES: dict[str, tuple[str, ...]] = {
+    "ufunc_dtype": ("unary", "binary"),
+    "ufunc_dtypes": ("unary", "binary"),
+    "reduce_dtype": ("reductions",),
+    "product_dtype": ("products",),
+    "ufunc_method_dtype": ("methods",),
+}
+# The class each error character of a cell names (`codes.ERRORS`); any other class is `Exception`.
+CLASS_OF = {code: name for name, code in codes.ERRORS.items()} | {codes.OTHER_ERROR: "Exception"}
 
 
 def ancestry(name: str) -> tuple[str, ...]:
@@ -103,6 +129,24 @@ def mapping(raised: dict[str, list[str]]) -> dict[tuple[str, str], str]:
     return out
 
 
+def _refusing(cells: str) -> set[str]:
+    return {code for code in cells if code in codes.REFUSALS}
+
+
+def type_entries(key: str) -> dict[tuple[str, str], str]:
+    """The element-type rules' entries of one library's map, from its generated tables."""
+    types = generated.load(key)
+    out: dict[tuple[str, str], str] = {}
+    promotion = _refusing(types.promotion).union(*(_refusing(cells) for cells in types.weak.values()))
+    if promotion:
+        out[("result_type", "no-promotion")] = common_base(sorted(CLASS_OF[code] for code in promotion))
+    for rule, names in TABLE_RULES.items():
+        rows = [row for name in names for row in getattr(types, name).values()]
+        if any(_refusing(row[1] if isinstance(row, tuple) else row) for row in rows):
+            out[(rule, "no-loop")] = AS_MEASURED
+    return out
+
+
 def render(data: dict[str, Any]) -> str:
     entries = data["libraries"]
     lines = [
@@ -115,15 +159,20 @@ def render(data: dict[str, Any]) -> str:
         "derive from, down to `Exception`. `arg_reduce` stands for `argmax` and",
         "`argmin`, and `reduce` for every other reduction the library has.",
         "`Library.raises` holds one of these maps; NumPy's holds none, since the",
-        "rules' names are its own.",
+        "rules' names are its own. The element-type rules' entries are made from",
+        "the library's tables, `<library>_types.py`: `AS_MEASURED` where the",
+        "class differs from one cell to the next and the rule reads it there.",
         '"""',
         "from __future__ import annotations",
         "",
         "from types import MappingProxyType",
+        "",
+        f"AS_MEASURED = {AS_MEASURED!r}".replace("'", '"'),
+        '"""For a (rule, kind): the class the library raised for the element types, read from the cell."""',
     ]
     for constant, key in LIBRARIES:
         entry = entries[key]
-        found = mapping(entry["raises"])
+        found = dict(sorted({**mapping(entry["raises"]), **type_entries(key)}.items()))
         lines += [
             "",
             f"# {entry['title']}, version {entry['version']}: {len(found)} (rule, kind) pairs.",

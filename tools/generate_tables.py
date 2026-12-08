@@ -29,10 +29,12 @@ each library's own element types. `render()` stays NumPy's.
 from __future__ import annotations
 
 import argparse
+import builtins
 import importlib.util
 import itertools
 import sys
 import warnings
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +125,49 @@ def result_code(out: object, library: Any) -> str:
     return ALL_CODES.get(name, OTHER) if name is not None else OTHER
 
 
+CLASS_OF = {code: name for name, code in ERRORS.items()} | {OTHER_ERROR: "Exception"}
+"""The class an error character names."""
+
+ASKED_AGAIN: Counter[str] = Counter()
+"""For one library's tables: the refused cells asked again, and how they answered."""
+
+
+def _ancestry(name: str) -> list[str]:
+    found = getattr(builtins, name)
+    mro = found.__mro__
+    return [c.__name__ for c in mro[: mro.index(Exception) + 1]]
+
+
+def common_error(found: set[str]) -> str:
+    """The error character of the narrowest class every class named by `found` derives from."""
+    lines = [_ancestry(CLASS_OF[code]) for code in sorted(found)]
+    base = next(name for name in lines[0] if all(name in line for line in lines[1:]))
+    return ERRORS.get(base, OTHER_ERROR)
+
+
+def library_cell(function: object, calls: list[tuple[object, ...]], nout: int, library: Any) -> str:
+    """A library's cell over several calls with the same element types, the first the table's own.
+
+    A cell the first call answers is that answer. One it refuses is asked
+    again with the others: where every call raises the same class it is
+    that class; where the classes differ, the narrowest class they all
+    derive from; and where some call answers, `#`, since the element types
+    do not decide it. `ASKED_AGAIN` counts them.
+    """
+    first = cell(function, calls[0], nout, library=library)
+    if not any(code in codes.REFUSALS for code in first) or len(calls) == 1:
+        return first
+    ASKED_AGAIN["asked"] += 1
+    found = [first, *(cell(function, args, nout, library=library) for args in calls[1:])]
+    if not all(code in codes.REFUSALS for answer in found for code in answer):
+        ASKED_AGAIN["answered"] += 1
+        return OTHER * nout
+    if len(set(found)) == 1:
+        return first
+    ASKED_AGAIN["differ"] += 1
+    return "".join(common_error({answer[i] for answer in found}) for i in range(nout))
+
+
 def cell(function: object, args: tuple[object, ...], nout: int, by_value: bool = False, library: Any = None) -> str:
     """The result types of one call, one character per output.
 
@@ -184,6 +229,14 @@ def method_cell(ufunc: np.ufunc, dtype: str, library: Any = None) -> str:
         indices = library.native(np.array([0]))
         asked = [(f"{name}.reduce", (array,)), (f"{name}.accumulate", (array,)), (f"{name}.reduceat", (array, indices))]
         cells = {cell(library.call(method), args, 1, library=library) for method, args in asked}
+        if any(code in codes.REFUSALS for answer in cells for code in answer):
+            ASKED_AGAIN["asked"] += 1
+            if not all(answer in codes.REFUSALS for answer in cells):
+                ASKED_AGAIN["answered"] += 1
+                return OTHER
+            if len(cells) > 1:
+                ASKED_AGAIN["differ"] += 1
+                return common_error(cells)
     else:
         array = np.ones(2, dtype=dtype)
         cells = {
@@ -222,7 +275,7 @@ def product_cells(name: str, library: Any = None, function: Any = None) -> str:
             def call(a: object, b: object) -> object:
                 return function(a, b, 0)
         return "".join(
-            cell(call, (operand(a, library, shape), operand(b, library, shape)), 1, library=library)
+            library_cell(call, [(operand(a, library, size), operand(b, library, size)) for size in SHAPES], 1, library)
             for a, b in itertools.product(inputs(library), repeat=2)
         )
     function = getattr(np, name)
@@ -297,6 +350,17 @@ def int_tables(names: list[str], library: Any = None) -> tuple[tuple[str, ...], 
     return tuple(profiles), cells
 
 
+SHAPES = ((1,), (3,))
+"""The shapes a library's refused cell is asked at: the table's own, then another."""
+
+
+def _calls(names: tuple[str, ...], library: Any) -> list[tuple[object, ...]]:
+    """The calls of one cell of a ufunc: its operands at each of `SHAPES`, once if all are Python numbers."""
+    if all(name in WEAK for name in names):
+        return [tuple(operand(name, library) for name in names)]
+    return [tuple(operand(name, library, size) for name in names) for size in SHAPES]
+
+
 def _rows(name: str, library: Any) -> list[tuple[str, Any]]:
     """The rows of one NumPy name: the library's calls, the first under the name, the others beside it."""
     calls = library.calls(name)
@@ -322,16 +386,21 @@ def tables(library: Any = None, ints: bool = True) -> Tables:
             ufunc = getattr(np, name)
             for row, function in _rows(name, library):
                 if ufunc.nin == 1:
-                    cells = "".join(cell(function, (operand(a, library),), ufunc.nout, library=library) for a in names)
+                    cells = "".join(
+                        library_cell(function, _calls((a,), library), ufunc.nout, library) for a in names
+                    )
                     unary[row] = (ufunc.nout, cells)
                 else:
                     cells = "".join(
-                        cell(function, (operand(a, library), operand(b, library)), ufunc.nout, library=library)
+                        library_cell(function, _calls((a, b), library), ufunc.nout, library)
                         for a, b in itertools.product(names, repeat=2)
                     )
                     binary[row] = (ufunc.nout, cells)
         reductions = {
-            row: "".join(cell(function, (library.ones((2,), a),), 1, library=library) for a in library.types)
+            row: "".join(
+                library_cell(function, [(library.ones((2,), a),), (library.ones((3,), a),)], 1, library)
+                for a in library.types
+            )
             for name in REDUCTIONS
             for row, function in _rows(name, library)
         }
@@ -576,6 +645,7 @@ def library_tables(library: Any) -> Tables:
     library has no counterpart for in any cell is left out. What a Python
     int does by its value is not asked.
     """
+    ASKED_AGAIN.clear()
     unary, binary, reductions, methods, products, _, _ = tables(Own(library), ints=False)
 
     def kept(table: dict[str, Any]) -> dict[str, Any]:
@@ -597,6 +667,8 @@ def render_types(name: str, library: Any) -> str:
     count = len(types["names"])
     fold = "the kind-ordered fold" if kind_ordered else "the left fold"
     title = TITLES[name]
+    if name != "numpy":
+        unary, binary, reductions, methods, products, _, _ = library_tables(library)
     lines = [
         f'"""The element types of {title} and its tables over them.',
         "",
@@ -607,6 +679,7 @@ def render_types(name: str, library: Any) -> str:
         "character of `codes.ERRORS` is a promotion the library raises for.",
         "",
         *_proven(library.version, fold, proofs),
+        *(_asked_again() if name != "numpy" else []),
         '"""',
         "from __future__ import annotations",
         "",
@@ -657,10 +730,20 @@ def render_types(name: str, library: Any) -> str:
         lines.append(f"    {key!r}: {cells!r},")
     lines += ["}", ""]
     if name != "numpy":
-        unary, binary, reductions, methods, products, _, _ = library_tables(library)
         width = count + len(WEAK)
         lines += _render_ufunc_tables(unary, binary, reductions, methods, products, width)
     return "\n".join(lines)
+
+
+def _asked_again() -> list[str]:
+    """The lines of a library's docstring on its refused cells, each asked by more than one call."""
+    return [
+        "",
+        "Each refused cell of the ufunc, reduction and product tables was asked at a",
+        "second shape, and a method's by `reduce`, `accumulate` and `reduceat`:",
+        f"{ASKED_AGAIN['asked']:,} cells. {ASKED_AGAIN['differ']:,} raised different classes and hold the",
+        f"narrowest class they derive from; {ASKED_AGAIN['answered']:,} answered at one, and are `#`.",
+    ]
 
 
 def _proven(version: str, fold: str, proofs: dict[str, int]) -> list[str]:

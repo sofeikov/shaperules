@@ -54,10 +54,12 @@ jobs:
     # NumPy beside torch, JAX in both modes and array-api-strict, call by
     # call: tools/compare_libraries.py measures again on the versions in
     # tools/libraries-pinned.txt and must match tools/comparison.json
-    # exactly. Those versions are outside pyproject.toml and uv.lock, and
-    # torch comes from its CPU index. The job measures on pull requests
-    # that touch tools/, tests/oracle.py or this file, and on main; on
-    # other pull requests it passes without measuring. The latest versions
+    # exactly, and tools/generate_tables.py asks torch and JAX again for
+    # their element types and must match src/shaperules/_libraries/*_types.py.
+    # Those versions are outside pyproject.toml and uv.lock, and torch comes
+    # from its CPU index. The job measures on pull requests that touch
+    # tools/, tests/oracle.py, the generated types or this file, and on
+    # main; on other pull requests it passes without measuring. The latest versions
     # and the swapped property tests run weekly, in libraries-weekly.yml.
     name: libraries (pinned)
     runs-on: ubuntu-latest
@@ -72,7 +74,7 @@ jobs:
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "measure=true" >> "$GITHUB_OUTPUT"
           elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
-              | grep -qE '^(tools/|tests/oracle\.py$|\.github/workflows/ci\.yml$)'; then
+              | grep -qE '^(tools/|tests/oracle\.py$|src/shaperules/_libraries/[a-z0-9]+_types\.py$|\.github/workflows/ci\.yml$)'; then
             echo "measure=true" >> "$GITHUB_OUTPUT"
           else
             echo "measure=false" >> "$GITHUB_OUTPUT"
@@ -90,6 +92,14 @@ jobs:
         env:
           JAX_PLATFORMS: cpu
         run: /tmp/libraries/bin/python tools/compare_libraries.py --check
+      - name: Ask torch and JAX again for their element types
+        if: steps.touched.outputs.measure == 'true'
+        env:
+          JAX_PLATFORMS: cpu
+        run: |
+          for library in torch jax32 jax64; do
+            /tmp/libraries/bin/python tools/generate_tables.py --check --library "$library"
+          done
 
   numty:
     # numty, the mypy plugin these rules were taken out of, decides its

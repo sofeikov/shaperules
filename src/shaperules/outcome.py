@@ -66,6 +66,11 @@ class Refusal:
             written, that is outside it at every size the refusal covers.
             With known sizes that is the one NumPy's message names; with a
             named size, NumPy may name an earlier one at some sizes.
+        measured: True when `raises` was read from the library's measured
+            answer for these element types, a cell of its generated
+            tables, rather than given by the rule. Left out of the repr
+            and of equality: it says where the name came from, not what
+            the refusal is.
     """
 
     kind: str
@@ -73,6 +78,7 @@ class Refusal:
     raises: str = "ValueError"
     axis: int | None = None
     sizes: tuple[Any, ...] = ()
+    measured: bool = field(default=False, repr=False, compare=False, kw_only=True)
 
     def __str__(self) -> str:
         return self.message
