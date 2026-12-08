@@ -33,7 +33,8 @@ from . import axes as _axes
 from . import forms
 from . import indexing as _indexing
 from . import reshaping as _reshaping
-from ._context import ACTIVE
+from ._context import ACTIVE, LIBRARY
+from ._libraries.records import SqueezeOther
 from .dims import (
     ANY,
     AnyDim,
@@ -324,6 +325,10 @@ def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: F
         found = _axes.normalize_axes(axis, rank) if rank else ()
         assert not isinstance(found, Refused)
         gone = list(found)
+        if LIBRARY.get().axes.squeeze_other is SqueezeOther.IGNORE:
+            # A library that keeps an axis named whose size is not 1 drops only those the shape rule drops.
+            known = ACTIVE.get()
+            gone = [i for i in gone if _axes._is_one(layout.shape[i], known) is True]
     kept = [i for i in range(rank) if i not in gone]
     out = Layout(tuple(layout.shape[i] for i in kept), [layout.strides[i] for i in kept], layout.offset)
     if isinstance(answer, Known):

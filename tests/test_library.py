@@ -21,10 +21,11 @@ from typing import Any, cast
 import pytest
 
 import shaperules as sr
-from shaperules import IntArray, Mask, _context, _libraries
+from shaperules import IntArray, Mask, _context, _libraries, layout
 from shaperules._cases import holding
 from shaperules._libraries import NUMPY, Library, records
 from shaperules._libraries.records import (
+    Axes,
     AxesTaken,
     CheckOrder,
     Decision,
@@ -39,6 +40,7 @@ from shaperules._libraries.records import (
     SqueezeOther,
     ZeroDAxis,
 )
+from shaperules.dims import as_shape
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -419,12 +421,151 @@ def test_a_mask_that_must_match_an_axis_of_unknown_size() -> None:
     assert index((0, 3), Mask((0,), 0)) == sr.Known((0, 3))
 
 
+def measured_axes() -> Axes:
+    """The axis decisions as the rules answer for them, each checked in every rule that reads it."""
+    zero = {
+        "sum": sr.reduce_shape("sum", (), axis=0),
+        "sum (0,)": sr.reduce_shape("sum", (), axis=(0,)),
+        "sum (-1,) keepdims": sr.reduce_shape("sum", (), axis=(-1,), keepdims=True),
+        "mean": sr.reduce_shape("mean", (), axis=0, keepdims=True),
+        "nanmean": sr.reduce_shape("nanmean", (), axis=-1),
+        "reduce": sr.reduce((), 0),
+        "argmax": sr.arg_reduce((), 0, keepdims=True),
+        "cumsum": sr.cumulative((), 0),
+        "squeeze": sr.squeeze((), 0),
+        "squeeze (0,)": sr.squeeze((), (0,)),
+        "swapaxes": sr.swapaxes((), 0, -1),
+        "moveaxis": sr.moveaxis((), 0, -1),
+        "moveaxis [0]": sr.moveaxis((), [0], [-1]),
+    }
+    if zero["mean"] == sr.Known(()):
+        zero_d = ZeroDAxis.RANK_ONE
+        assert all(answer == sr.Known(()) for answer in zero.values()), zero
+    elif kind(zero["sum"]) == "axis-out-of-range":
+        zero_d = ZeroDAxis.REFUSE
+        assert all(kind(answer) == "axis-out-of-range" for answer in zero.values()), zero
+    else:
+        zero_d = ZeroDAxis.PER_FUNCTION
+        assert {name: kind(answer) if isinstance(answer, sr.Refused) else answer for name, answer in zero.items()} == {
+            "sum": sr.Known(()), "sum (0,)": "axis-out-of-range", "sum (-1,) keepdims": "axis-out-of-range",
+            "mean": "axis-out-of-range", "nanmean": zero["nanmean"], "reduce": sr.Known(()), "argmax": sr.Known(()),
+            "cumsum": sr.Known((1,)), "squeeze": sr.Known(()), "squeeze (0,)": "axis-out-of-range",
+            "swapaxes": "axis-out-of-range", "moveaxis": "axis-out-of-range", "moveaxis [0]": "axis-out-of-range",
+        }
+        assert isinstance(zero["nanmean"], sr.Unknown)
+    # An axis that one axis does not have is refused whatever the library.
+    for answer in (sr.reduce_shape("sum", (), axis=1), sr.cumulative((), 1), sr.squeeze((), 1), sr.swapaxes((), 0, 1),
+                   sr.moveaxis((), 1, 0), sr.reduce_shape("sum", (), axis=(0, -1))):
+        assert isinstance(answer, sr.Refused), answer
+    # Read as one axis, the counts are compared first, as torch does; with none, the axes are out of range.
+    count = "moveaxis-count" if zero_d is ZeroDAxis.RANK_ONE else "axis-out-of-range"
+    assert kind(sr.moveaxis((), [0, 0], [0])) == count
+
+    other = sr.squeeze((2, 1), axis=(0, 1))
+    squeeze_other = {"squeeze-size": SqueezeOther.REFUSE, "Known": SqueezeOther.IGNORE}[kind(other)]
+    if squeeze_other is SqueezeOther.IGNORE:
+        assert other == sr.Known((2,))
+        maybe = sr.squeeze(("n", 3), axis=0)
+        assert isinstance(maybe, sr.Unknown) and maybe.likely == cast(Any, sr.squeeze(("n", 3))).likely
+    else:
+        maybe = sr.squeeze(("n", 3), axis=0)
+        assert isinstance(maybe, sr.Unknown) and maybe.likely == sr.Known((3,))
+        assert kind(sr.squeeze((2, "n"), axis=0)) == "squeeze-size"
+
+    order = {"stack-mismatch": CheckOrder.SHAPES_FIRST, "axis-out-of-range": CheckOrder.AXIS_FIRST}
+    check_order = order[kind(sr.stack([(2,), (3,)], axis=5))]
+    assert order[kind(sr.stack([(2,), (2, 3)], axis=5))] is check_order
+    beside_run = sr.stack([(2,), ("*B", 3)], axis=5)
+    assert kind(beside_run) == ("axis-out-of-range" if check_order is CheckOrder.AXIS_FIRST else "Unknown")
+    on_run = sr.stack([("*B", 2), ("*B", 3)], axis=5)
+    if check_order is CheckOrder.AXIS_FIRST:
+        assert isinstance(on_run, sr.Unknown) and kind(cast(Any, on_run.likely)) == "stack-mismatch"
+    else:
+        assert kind(on_run) == "stack-mismatch"
+    assert kind(sr.stack([("*B", 2), ("*B", 3)], axis=0)) == "stack-mismatch"
+    return Axes(zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order)
+
+
 def test_the_axis_decisions_are_as_the_rules_answer() -> None:
-    axes = NUMPY.axes
-    assert axes.zero_d is ZeroDAxis.PER_FUNCTION
-    assert sr.reduce_shape("sum", (), axis=0) == sr.Known(()) and kind(sr.reduce_shape("mean", (), axis=0)) != "Known"
-    assert axes.squeeze_other is SqueezeOther.REFUSE and kind(sr.squeeze((2,), axis=0)) == "squeeze-size"
-    assert axes.check_order is CheckOrder.SHAPES_FIRST and kind(sr.stack([(2,), (3,)], axis=5)) == "stack-mismatch"
+    assert NUMPY.axes == measured_axes()
+
+
+def axes_variants() -> Iterator[Axes]:
+    """NumPy's axis record with one field changed to each other value it can take."""
+    values: dict[str, list[object]] = {
+        "zero_d": list(ZeroDAxis), "squeeze_other": list(SqueezeOther), "check_order": list(CheckOrder),
+    }
+    assert set(values) == {field.name for field in dataclasses.fields(Axes)}
+    for field, options in values.items():
+        for value in options:
+            if value != getattr(NUMPY.axes, field):
+                yield dataclasses.replace(NUMPY.axes, **{field: value})
+
+
+@pytest.mark.parametrize("axes", list(axes_variants()), ids=repr)
+def test_the_axis_rules_answer_by_their_record(axes: Axes) -> None:
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, axes=axes))
+    try:
+        assert measured_axes() == axes
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def axes_under(**fields: object) -> Callable[[Callable[[], Any]], Any]:
+    """Run a call under a profile whose axis record is NumPy's with these fields."""
+    profile = dataclasses.replace(NUMPY, axes=dataclasses.replace(NUMPY.axes, **fields))
+
+    def run(call: Callable[[], Any]) -> Any:
+        token = _context.LIBRARY.set(profile)
+        try:
+            return call()
+        finally:
+            _context.LIBRARY.reset(token)
+
+    return run
+
+
+def test_an_array_with_no_axes_read_as_one_axis() -> None:
+    run = axes_under(zero_d=ZeroDAxis.RANK_ONE)
+    for call in (lambda: sr.swapaxes((), 1, 0), lambda: sr.moveaxis((), 0, 1), lambda: sr.moveaxis((), [0], [2])):
+        assert kind(run(call)) == "axis-out-of-range"
+    for call in (lambda: sr.moveaxis((), [0, -1], [0, -1]), lambda: sr.moveaxis((), [0, 1 - 1], [-1, 0])):
+        assert kind(run(call)) == "axis-repeated"
+    assert run(lambda: sr.swapaxes((), -1, -1)) == run(lambda: sr.moveaxis((), [-1], [0])) == sr.Known(())
+
+
+def test_squeeze_keeping_an_axis_whose_size_is_not_one() -> None:
+    run = axes_under(squeeze_other=SqueezeOther.IGNORE)
+    assert run(lambda: sr.squeeze((2, 1, 1), axis=(0, 1))) == sr.Known((2, 1))
+    maybe = run(lambda: sr.squeeze(("n", 3, 1), axis=0))
+    assert isinstance(maybe, sr.Unknown)
+    one = sr.Facts().at_most("n", 1).at_least("n", 1)
+    assert run(lambda: sr.squeeze(("n", 3, 1), axis=0, facts=one)) == sr.Known((3, 1))
+    two = sr.Facts().at_least("n", 2)
+    assert run(lambda: sr.squeeze(("n", 3, 1), axis=0, facts=two)) == sr.Known(as_shape(("n", 3, 1)))
+    assert maybe.cases.at({"n": 1}) == sr.Known((3, 1)) and maybe.cases.at({"n": 4}) == sr.Known((4, 3, 1))
+    # The layout drops the axes the shape rule drops, and no other.
+    view = run(lambda: layout.squeeze(layout.c_order((2, 1, 3)), axis=(0, 1)))
+    assert isinstance(view, sr.Known) and view.value.shape == (2, 3) and list(view.value.strides) == [3, 1]
+
+
+def test_stack_checking_the_axis_first() -> None:
+    run = axes_under(check_order=CheckOrder.AXIS_FIRST)
+    # The bound is the first array's rank and one more, counted from either end.
+    for axis, expected in ((1, "stack-mismatch"), (-2, "stack-mismatch"), (2, "axis-out-of-range"),
+                           (-3, "axis-out-of-range")):
+        assert kind(run(lambda axis=axis: sr.stack([(2,), (3,)], axis=axis))) == expected, axis
+    assert kind(run(lambda: sr.stack([(2, 3), (2,)], axis=2))) == "stack-mismatch"
+    assert kind(run(lambda: sr.stack([(2,), (2, 3)], axis=2))) == "axis-out-of-range"
+    # With a run, an axis in range for the fewest axes is in range for every length.
+    for axis in (0, 1, -1, -2):
+        assert kind(run(lambda axis=axis: sr.stack([("*B", 2), ("*B", 3)], axis=axis))) == "stack-mismatch", axis
+    for axis in (2, -3):
+        assert isinstance(run(lambda axis=axis: sr.stack([("*B", 2), ("*B", 3)], axis=axis)), sr.Unknown), axis
+    # Shapes that agree keep NumPy's answer, an axis that may fall in the run included.
+    for axis in (-1, 2, -4):
+        same = [("*B", 2), ("*B", 2)]
+        assert run(lambda axis=axis, same=same: sr.stack(same, axis=axis)) == sr.stack(same, axis=axis), axis
 
 
 def test_the_join_and_product_decisions_are_as_the_rules_answer() -> None:

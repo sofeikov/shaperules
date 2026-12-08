@@ -91,13 +91,25 @@ class EmptyTuple(Enum):
 
 
 class ZeroDAxis(Enum):
-    """How an array with no axes takes an axis argument."""
+    """How an array with no axes takes an axis argument.
+
+    Read by the reductions, `cumulative`, `squeeze`, `swapaxes` and
+    `moveaxis`, where torch and JAX were measured to differ from NumPy for
+    this reason. `repeat` and `diff` on such an array differ too, each in
+    its own way, and their step decides them.
+    """
 
     PER_FUNCTION = "per-function"
-    """As each function decides: `Reduction.scalar_axis` for the reductions, a later record for the rest."""
+    """As each function decides, as NumPy does.
+
+    `Reduction.scalar_axis` for the reductions; `cumsum` takes 0 or -1 as
+    one element, `squeeze` takes one of them alone, and `swapaxes` and
+    `moveaxis` refuse them.
+    """
     RANK_ONE = "rank-one"
-    """As if it had one axis, so 0 and -1 are taken everywhere."""
+    """As if it had one axis, so 0 and -1 are taken, alone or in a tuple, and the result has no axes."""
     REFUSE = "refuse"
+    """Every axis refused."""
 
 
 class SqueezeOther(Enum):
