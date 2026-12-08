@@ -118,7 +118,23 @@ def canonical(dtype: DTypeLike) -> str | type | None:
         else. Python's `bool` reads as `"bool"`: NumPy treats `True` as
         its own boolean.
     """
-    return _NUMPY.canonical(dtype)
+    if dtype is bool:
+        return "bool"
+    if dtype is int or dtype is float or dtype is complex:
+        assert isinstance(dtype, type)
+        return dtype
+    if isinstance(dtype, str):
+        name = dtype.removeprefix("numpy.")
+    elif isinstance(dtype, type):
+        name = dtype.__name__
+    else:
+        found = getattr(dtype, "name", None)
+        if not isinstance(found, str):
+            return None
+        name = found
+    if name == "bool_":
+        name = "bool"
+    return name if name in DTYPE_INFO else None
 
 
 def kind_bits_name(kind: str, bits: int) -> str | None:
@@ -148,7 +164,7 @@ def promote(a: str, b: str) -> str | None:
         and an unsigned integer of 64 bits promote to `float64`, as in NumPy.
         It is read from a table generated from NumPy's own `result_type`.
     """
-    return _NUMPY.promote(a, b)
+    return _PAIRS.get((a, b))
 
 
 def promote_all(names: Iterable[str]) -> str | None:
@@ -171,7 +187,20 @@ def promote_all(names: Iterable[str]) -> str | None:
     Returns:
         The promoted name, or None when one is not covered or none is given.
     """
-    return _NUMPY.promote_all(names)
+    listed = list(names)
+    if not listed or any(name not in _RANK for name in listed):
+        return None
+    listed.sort(key=_RANK.__getitem__)
+    result = listed[0]
+    for name in listed[1:]:
+        result = _PAIRS[result, name]
+    return result
+
+
+_PAIRS: dict[tuple[str, str], str] = dict(_NUMPY.pairs)
+"""NumPy's promotion of every two types, from its generated table: read by `promote` and the fold."""
+_RANK: dict[str, int] = dict(_NUMPY.rank)
+_WEAK_OF: dict[tuple[type, str], str] = dict(_NUMPY.weak_of)
 
 
 def promote_weak(scalar: type, strong: str) -> str | None:
@@ -188,7 +217,7 @@ def promote_weak(scalar: type, strong: str) -> str | None:
         Python float is `float64`). It is read from a table generated from
         NumPy's own `result_type`.
     """
-    return _NUMPY.promote_weak(scalar, strong)
+    return _WEAK_OF.get((scalar, strong))
 
 
 def result_type(*operands: DTypeLike) -> Outcome[str]:
@@ -226,8 +255,9 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
         raise ValueError("at least one element type is needed")
     library = LIBRARY.get()
     dtypes = library.dtypes
-    if len(operands) == 1 and _input_key(operands[0], dtypes) == _PY_INT:
-        return _lone_int(operands[0], library)
+    if len(operands) == 1 and (type(operands[0]) is int or operands[0] is int):
+        # A Python int alone, as itself or as its type.
+        return _lone_int(operands[0]) if dtypes.by_value else _lone_int_in_doubt(library)
     strong: list[str] = []
     weak: list[type] = []
     for operand in operands:
@@ -238,39 +268,36 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
             weak.append(name)
         else:
             strong.append(name)
+    answer: Known[str] | Refused
     if not strong:
         top = max(weak, key=(int, float, complex).index)
-        return _int_in_doubt(library, weak, Known(dtypes.WEAK_DEFAULT[top]))
-    result = dtypes.fold(strong)
-    for scalar in weak:
-        if result is None:
-            break
-        result = dtypes.promote_weak(scalar, result)
-    if result is None:
-        answer: Known[str] | Refused = refused(
-            "no-promotion", f"{library.name} promotes no type from {_listing(operands, dtypes)}", "TypeError"
-        )
+        answer = Known(dtypes.WEAK_DEFAULT[top])
     else:
-        answer = Known(result)
-    return _int_in_doubt(library, weak, answer)
-
-
-def _int_in_doubt(library: Library, weak: list[type], answer: Known[str] | Refused) -> Outcome[str]:
-    """The answer, in doubt where a Python int is among the operands of a library whose ints are not tabulated."""
-    if int in weak and library.types.int_values is None:
+        result = dtypes.fold(strong)
+        for scalar in weak:
+            if result is None:
+                break
+            result = dtypes.promote_weak(scalar, result)
+        if result is None:
+            answer = refused(
+                "no-promotion", f"{library.name} promotes no type from {_listing(operands, dtypes)}", "TypeError"
+            )
+        else:
+            answer = Known(result)
+    if weak and not dtypes.by_value and int in weak:
         return Unknown(f"what {library.name} does with a Python int by its value is not tabulated", answer)
     return answer
 
 
-def _lone_int(operand: object, library: Library) -> Outcome[str]:
-    """The element type of one Python int: `np.asarray(value).dtype`.
+def _lone_int_in_doubt(library: Library) -> Outcome[str]:
+    """One Python int, for a library whose ints are not tabulated by value: likely its default integer."""
+    default = library.dtypes.WEAK_DEFAULT[int]
+    reason = f"a small Python int alone is {default} in {library.name}; by its value it is not tabulated"
+    return Unknown(reason, Known(default))
 
-    For a library whose ints are not tabulated by value, in doubt, likely its default integer.
-    """
-    if library.types.int_values is None:
-        default = library.dtypes.WEAK_DEFAULT[int]
-        reason = f"a small Python int alone is {default} in {library.name}; by its value it is not tabulated"
-        return Unknown(reason, Known(default))
+
+def _lone_int(operand: object) -> Outcome[str]:
+    """The element type of one Python int: `np.asarray(value).dtype`."""
     if type(operand) is not int:
         return Unknown("a Python int alone is int64, or uint64 or an object from 2**63; pass the value", Known("int64"))
     if _INT64[0] <= operand < _INT64[1]:
@@ -852,7 +879,7 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     for i, operand in enumerate((a, b)):
         if keys[i] != _PY_INT:
             continue
-        lone = _lone_int(operand, library)
+        lone = _lone_int(operand)
         if isinstance(lone, Known):
             keys[i] = lone.value
         elif type(operand) is int:

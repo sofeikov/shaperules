@@ -99,7 +99,7 @@ def test_numpys_record_reads_the_shipped_tables() -> None:
     assert types.unary == _tables.UNARY and types.binary == _tables.BINARY
     assert types.reductions == _tables.REDUCTIONS and types.methods == _tables.UFUNC_METHODS
     assert types.products == _tables.PRODUCTS
-    assert types.int_values is not None and types.int_values.cells == _tables.INT_CELLS
+    assert types.int_values is not None and dict(types.int_values.cells) == _tables.INT_CELLS
     assert generated.load("numpy") is types
 
 
@@ -151,6 +151,19 @@ def test_a_record_cannot_be_changed() -> None:
         NUMPY.types.binary["add"] = (1, "")  # type: ignore[index]
     with pytest.raises(dataclasses.FrozenInstanceError):
         NUMPY.types.names = ()  # type: ignore[misc]
+    ints = NUMPY.types.int_values
+    assert ints is not None
+    with pytest.raises(TypeError):
+        ints.cells["add"] = ""  # type: ignore[index]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        ints.probes = ()  # type: ignore[misc]
+    assert ints.cells["add"] == _tables.INT_CELLS["add"]
+
+
+def test_a_record_is_compared_and_hashed_as_itself() -> None:
+    ints = NUMPY.types.int_values
+    assert {NUMPY.types: 1}[NUMPY.types] == 1 and {ints: 1}[ints] == 1
+    assert dataclasses.replace(ints) != ints  # type: ignore[type-var]
 
 
 # --- the rules over another library's types ----------------------------------

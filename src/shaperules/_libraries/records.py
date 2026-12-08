@@ -331,7 +331,7 @@ class Functions:
     """
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class IntValues:
     """What a library does with a Python int by its value, asked at the edges of every integer type.
 
@@ -339,12 +339,17 @@ class IntValues:
     int, another Python int being 2. A profile holds the cells found, one
     after another; `cells` names, for each ufunc, one profile per Python
     int operand by its character in `profile_chars`. See `_tables.py`.
+    Compared and hashed by identity, and read-only, whatever mapping it
+    was given.
     """
 
     probes: tuple[int, ...]
     profiles: tuple[str, ...]
     profile_chars: str
     cells: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
 
 
 @dataclass(frozen=True, eq=False)
