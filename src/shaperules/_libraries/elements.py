@@ -13,7 +13,7 @@ from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from .codes import NAMES
+from .codes import CASTINGS, NAMES
 
 if TYPE_CHECKING:
     from .records import ElementTypes
@@ -34,7 +34,7 @@ class Dtypes:
     promotion the library refuses (torch's `uint16` with `int8`) is None,
     as a type it does not have is.
 
-    `pairs`, `casts`, `weak_of`, `rank` and `by_value` are the tables
+    `pairs`, `cast_rule`, `casts`, `weak_of`, `rank` and `by_value` are the tables
     compiled, read by the rules of `shaperules.dtypes`. They are plain
     dictionaries, for speed: read them, never change them.
     """
@@ -59,8 +59,23 @@ class Dtypes:
             if (code := types.promotion[i * count + j]) in NAMES
         }
         """The promotion of two types, where the library promotes them to a registered type."""
+        order = {code: i for i, code in enumerate(CASTINGS.values())}
+        self.cast_rule: dict[tuple[str, str], int] = {
+            (a, b): order[cell]
+            for i, a in enumerate(names)
+            for j, b in enumerate(names)
+            if (cell := types.can_cast[i * count + j]) in order
+        }
+        """The strictest casting rule under which the library casts the first type to the second.
+
+        The rule is its place in `codes.CASTINGS`. A pair the library casts
+        under none of its rules is missing.
+        """
+        self.castings: tuple[str, ...] = types.castings
+        """The casting rules the library's `can_cast` takes."""
+        safe = list(CASTINGS).index("safe")
         self.casts: frozenset[tuple[str, str]] = frozenset(
-            (a, b) for i, a in enumerate(names) for j, b in enumerate(names) if types.can_cast[i * count + j] == "1"
+            pair for pair, rule in self.cast_rule.items() if rule <= safe
         )
         """The pairs the library casts safely, from the first to the second."""
         self.weak_of: dict[tuple[type, str], str] = {

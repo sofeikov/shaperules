@@ -44,3 +44,11 @@ NONE = "-"
 
 REFUSALS = frozenset(ERRORS.values()) | {OTHER_ERROR}
 """The characters of a cell whose call raises."""
+
+CASTINGS: dict[str, str] = {"no": "n", "equiv": "e", "safe": "s", "same_kind": "k", "unsafe": "u"}
+"""NumPy's casting rules, from the strictest, each with the character a cell of `can_cast` writes it by.
+
+Each rule allows every cast the stricter ones do. A cell holds the
+strictest rule the library casts under, or `NONE` where it casts under
+none of the rules it takes.
+"""

@@ -73,7 +73,7 @@ torch's and JAX's element types and tables, `src/shaperules/_libraries/torch_typ
 .libraries/bin/python tools/generate_tables.py --library jax64
 ```
 
-Each asks the library for its type list, the promotion of two, `can_cast`, Python numbers, and its ufuncs, reductions and products over its own types, and checks the fold the package makes of the promotion of two against the library's own promotion of several before it writes. `--check` asks again and compares with the file, as the `libraries` job of CI does on the pinned versions. Regenerate after raising a pin, and commit the files.
+Each asks the library for its type list, the promotion of two, `can_cast` under each casting rule it takes, Python numbers, and its ufuncs, reductions and products over its own types, and checks the fold the package makes of the promotion of two against the library's own promotion of several before it writes. `--check` asks again and compares with the file, as the `libraries` job of CI does on the pinned versions. Regenerate after raising a pin, and commit the files.
 
 `src/shaperules/_found.py` holds the [found rules](guide/found-rules.md) shipped for NumPy functions. It is generated the same way:
 

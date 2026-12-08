@@ -28,6 +28,7 @@ from enum import Enum
 from types import MappingProxyType
 
 from ..outcome import Refusal
+from .codes import CASTINGS, NONE
 from .elements import Dtypes
 
 
@@ -426,7 +427,17 @@ class ElementTypes:
     promotion: str
     """The promotion of two arrays, one code for each pair of `names`, the first varying slowest."""
     can_cast: str
-    """`1` where the library casts the first type to the second safely, `0` where not, laid out as `promotion`."""
+    """The strictest of `castings` under which the library casts the first type to the second, laid out as `promotion`.
+
+    Each cell is the rule's character in `codes.CASTINGS`, or `codes.NONE`
+    where the library casts under none of them.
+    """
+    castings: tuple[str, ...]
+    """The casting rules the library's `can_cast` takes, of NumPy's, from the strictest.
+
+    NumPy's and JAX's take all five. torch's `can_cast` takes no rule: its
+    one rule is read as the default, `"safe"`, and is torch's own.
+    """
     weak: Mapping[type, str]
     """An array beside a Python number of each type: one code for each of `names`."""
     unary: Mapping[str, tuple[int, str]]
@@ -458,6 +469,10 @@ class ElementTypes:
             raise ValueError("the inputs start with the types")
         if len(self.promotion) != count * count or len(self.can_cast) != count * count:
             raise ValueError("the promotion and can_cast tables need one cell for each pair of types")
+        if not self.castings or self.castings != tuple(c for c in CASTINGS if c in self.castings):
+            raise ValueError(f"the casting rules are some of {tuple(CASTINGS)}, in that order, not {self.castings}")
+        if not set(self.can_cast) <= {CASTINGS[c] for c in self.castings} | {NONE}:
+            raise ValueError("a cell of can_cast is one of the library's casting rules, or none")
         if any(len(cells) != count for cells in self.weak.values()):
             raise ValueError("the weak table needs one cell for each type")
         tables = ("kinds", "aliases", "weak_default", "weak", "unary", "binary", "reductions", "methods", "products")

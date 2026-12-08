@@ -628,6 +628,16 @@ The refusals:
 
 ```
 
+The axes are taken together, as `tensordot` takes the pairs it sums. Each may fit on its own while no value fits them all: here axis 0 needs `m` to be 2 and axis 1 needs it to be 3, so NumPy raises whatever `m` is. `concatenate` and the stacks built on it refuse the same way over the axes they do not join:
+
+```python
+>>> sr.stack([("m", 3), (2, "m")]).refusal.message
+'stack: all arrays must have one shape: (m, 3) (2, m); they differ at axis 1 once the other axes make m = 2'
+>>> sr.concatenate([("a", "m", 3), ("b", 2, "m")]).refusal.kind
+'join-mismatch'
+
+```
+
 ### hstack, vstack, dstack, column_stack
 
 The stacks give each array enough axes and then concatenate it. `vstack` makes `(n,)` a row `(1, n)` and joins along the first axis. `dstack` makes `(n,)` into `(1, n, 1)` and `(m, n)` into `(m, n, 1)`, and joins along the third. `column_stack` makes `(n,)` a column `(n, 1)` and joins along the second. `hstack` joins arrays of one axis along it, and others along the second. Their refusals are `concatenate`'s.
@@ -687,8 +697,12 @@ The stacks give each array enough axes and then concatenate it. `vstack` makes `
 '(b, h+2, w+2)'
 >>> text(sr.pad(("n",), 2))
 '(n+4,)'
+>>> text(sr.pad(("n",), "k"))
+'(2*k+n,)'
 
 ```
+
+A width may be a size, as code passes one: `np.pad(x, k)` for a count `k`. A width that may be negative, such as `k - 1`, answers `Unknown`, and one negative whatever its names are is refused as a negative integer is.
 
 Every mode but `"constant"` and `"empty"` reads the array, so NumPy refuses to pad an axis that holds no element in those modes:
 
@@ -730,7 +744,17 @@ Every mode but `"constant"` and `"empty"` reads the array, so NumPy refuses to p
 
 ```
 
-A negative repetition or count is refused, except for an array, or an axis, that holds no element: NumPy reads no count there.
+A repetition or a count may be a size, as code passes one:
+
+```python
+>>> text(sr.tile(("n",), "k"))
+'(k*n,)'
+>>> text(sr.repeat(("n",), "k", axis=0))
+'(k*n,)'
+
+```
+
+A negative repetition or count is refused, except for an array, or an axis, that holds no element: NumPy reads no count there. A size that may be negative, such as `k - 1`, answers `Unknown`, likely the shape where it is not.
 
 ### searchsorted
 

@@ -244,6 +244,12 @@ def test_jax_repeat_with_a_negative_count_among_several_is_unknown() -> None:
         assert isinstance(jax.repeat((2,), counts), sr.Unknown), counts
     assert jax.repeat((2,), np.array([3, 1]), axis=0) == sr.Known((4,))
     assert isinstance(jax.repeat((2,), -1), sr.Refused)
+    # Counts that are sizes: one negative whatever its names are, or one that may be.
+    k = sr.sym("k")
+    for counts in ([k, sr.dims.add(sr.dims.neg(k), -1)], [sr.dims.sub(k, 1), 1]):
+        assert isinstance(jax.repeat((2,), counts, axis=0), sr.Unknown), counts
+    assert jax.repeat((2,), [k, "k+1"], axis=0) == sr.Known((sr.dim("2*k+1"),))
+    assert jax.repeat(("n",), k, axis=0) == sr.Known((sr.dim("k*n"),))
 
 
 def test_jax_pad_by_a_statistic_of_nothing_is_unknown() -> None:

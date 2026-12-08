@@ -10,7 +10,20 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 
-from .oracle import assignments, at, call, check, concrete_shapes, empty, integers, refused_as, seen, shapes, xp
+from .oracle import (
+    assignments,
+    at,
+    call,
+    check,
+    concrete_shapes,
+    empty,
+    formulas,
+    integers,
+    refused_as,
+    seen,
+    shapes,
+    xp,
+)
 
 # SHAPERULES_EXAMPLES=20000 makes a long run; the default keeps the suite to seconds.
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "400")), deadline=None)
@@ -639,6 +652,114 @@ def test_repeat_of_known_sizes(shape: tuple[int, ...], repeats: object, axis: in
     check(answer, [shape], lambda real: xp.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
 
 
+# Counts that are sizes, of issue #95: a formula among integers, some negative.
+size_counts = st.one_of(formulas(), st.integers(-1, 3))
+
+
+def _counts_seen(counts: object) -> object:
+    """Counts as a rule is given them: each formula a size, each integer as it is."""
+    if isinstance(counts, str):
+        return seen([counts])[0]
+    if isinstance(counts, (list, tuple)):
+        return type(counts)(_counts_seen(c) for c in counts)
+    return counts
+
+
+def _formulas_in(counts: object) -> tuple[str, ...]:
+    """The formulas among counts, in order, as a shape the oracle assigns sizes to."""
+    if isinstance(counts, str):
+        return (counts,)
+    if isinstance(counts, (list, tuple)):
+        return tuple(f for c in counts for f in _formulas_in(c))
+    return ()
+
+
+def _counts_at(counts: object, sizes: tuple[int, ...]) -> object:
+    """Counts with each formula replaced by its value, taken from `sizes` in order."""
+    values = iter(sizes)
+
+    def replaced(value: object) -> object:
+        if isinstance(value, str):
+            return next(values)
+        if isinstance(value, (list, tuple)):
+            return type(value)(replaced(c) for c in value)
+        return value
+
+    return replaced(counts)
+
+
+@RUNS
+@given(shapes(max_rank=3), st.one_of(formulas(), st.lists(size_counts, max_size=4).map(tuple)))
+def test_tile_by_sizes(shape: tuple[str, ...], repetitions: object) -> None:
+    answer = sr.tile(seen(shape), _counts_seen(repetitions))  # type: ignore[arg-type]
+    check(
+        answer,
+        [shape, _formulas_in(repetitions)],
+        lambda real: xp.tile(empty(real[0]), _counts_at(repetitions, real[1])),  # type: ignore[arg-type]
+    )
+
+
+@RUNS
+@given(
+    shapes(max_rank=3),
+    st.one_of(formulas(), st.lists(size_counts, max_size=4)),
+    st.one_of(st.none(), integers(-3, 2)),
+)
+def test_repeat_by_sizes(shape: tuple[str, ...], repeats: object, axis: int | None) -> None:
+    answer = sr.repeat(seen(shape), _counts_seen(repeats), axis)  # type: ignore[arg-type]
+    check(
+        answer,
+        [shape, _formulas_in(repeats)],
+        lambda real: xp.repeat(empty(real[0]), _counts_at(repeats, real[1]), axis=axis),  # type: ignore[call-overload]
+    )
+
+
+size_widths = st.one_of(
+    formulas(),
+    st.tuples(size_counts, size_counts),
+    st.lists(st.tuples(size_counts, size_counts), min_size=1, max_size=4),
+    st.lists(st.tuples(size_counts), min_size=1, max_size=4),
+)
+
+
+@RUNS
+@given(shapes(max_rank=3), size_widths, st.sampled_from(["constant", "edge", "reflect", "wrap", "empty", "maximum"]))
+def test_pad_by_sizes(shape: tuple[str, ...], pad_width: object, mode: str) -> None:
+    answer = sr.pad(seen(shape), _counts_seen(pad_width), mode)  # type: ignore[arg-type]
+    check(
+        answer,
+        [shape, _formulas_in(pad_width)],
+        lambda real: xp.pad(empty(real[0]), _counts_at(pad_width, real[1]), mode=mode),  # type: ignore[call-overload]
+    )
+
+
+def test_counts_that_are_sizes() -> None:
+    # The calls of issue #95: a count of size K, as code passes one.
+    n, k = sr.sym("N"), sr.sym("K")
+    assert sr.tile((n,), k) == sr.Known((sr.dim("K*N"),))
+    assert sr.repeat((n,), k, 0) == sr.Known((sr.dim("K*N"),))
+    assert sr.pad((n,), k) == sr.Known((sr.dim("N + 2*K"),))
+    assert sr.tile(("n", 3), ("k", 2)) == sr.Known((sr.dim("k*n"), 6))
+    assert sr.repeat((2, 3), ["k", 1], 0) == sr.Known((sr.dim("k+1"), 3))
+    assert sr.pad(("h", "w"), ((0, 0), ("k", 1))) == sr.Known((sr.dim("h"), sr.dim("w+k+1")))
+    assert sr.tile((n,), sr.ANY) == sr.Known((sr.ANY,))
+    # A count that may be negative: Unknown, likely the answer where it is not.
+    km1 = sr.dims.sub(k, 1)
+    for answer in (sr.tile((n,), km1), sr.repeat((n,), km1, 0), sr.pad((n,), km1)):
+        assert isinstance(answer, sr.Unknown) and "may be negative" in answer.reason, answer
+        assert isinstance(answer.likely, sr.Known)
+    # Facts can settle it.
+    assert sr.tile((n,), km1, facts=sr.Facts().at_least("K", 1)) == sr.Known((sr.dim("K*N - N"),))
+    # A count negative whatever its names are is refused as a negative integer is.
+    negative = sr.dims.add(sr.dims.neg(k), -1)
+    assert sr.tile((3,), negative).refusal.kind == "negative-size"  # type: ignore[union-attr]
+    assert sr.repeat((3,), negative, 0).refusal.kind == "negative-size"  # type: ignore[union-attr]
+    assert sr.repeat((3,), [negative, 1, 2], 0).refusal.kind == "negative-size"  # type: ignore[union-attr]
+    assert sr.pad((3,), negative).refusal.kind == "pad-width"  # type: ignore[union-attr]
+    # On an empty array NumPy reads no repetition, as for an integer.
+    assert sr.tile((0,), negative) == sr.Known((0,))
+
+
 @RUNS
 @given(shapes(max_rank=2), shapes(max_rank=3))
 def test_searchsorted(a: tuple[str, ...], v: tuple[str, ...]) -> None:
@@ -804,6 +925,36 @@ def test_tensordot_of_names_that_some_size_fits() -> None:
     # An axis out of range after the pairs that may fit: refused only if they fit, so Unknown.
     late = sr.tensordot(("n", "n"), (2, 2, 4), ([0, 1, 5], [0, 1, 2]))
     assert isinstance(late, sr.Unknown) and late.reason.endswith("unless sizes summed before it differ")
+
+
+def test_stack_of_one_name_equal_to_two_sizes() -> None:
+    # The calls of issue #98: axis 0 needs M to be 2 and axis 1 needs it to be 3, so NumPy raises whatever M is.
+    m, a, b = sr.sym("M"), sr.sym("A"), sr.sym("B")
+    answer = sr.stack([(m, 3), (2, m)])
+    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "stack-mismatch"
+    assert answer.refusal.axis == 1 and answer.refusal.sizes == (3, m)
+    assert answer.refusal.message.endswith("make M = 2")
+    joined = sr.concatenate([(a, m, 3), (b, 2, m)])
+    assert isinstance(joined, sr.Refused) and joined.refusal.kind == "join-mismatch"
+    assert joined.refusal.axis == 2 and joined.refusal.sizes == (3, m)
+    for value in range(6):
+        with pytest.raises(ValueError):
+            np.stack([np.zeros((value, 3)), np.zeros((2, value))])
+        with pytest.raises(ValueError):
+            np.concatenate([np.zeros((1, value, 3)), np.zeros((1, 2, value))])
+    # The stacks built on concatenate, runs of axes, a formula, another name and a third operand.
+    assert isinstance(sr.vstack([(1, "m", 3), (1, 2, "m")]), sr.Refused)
+    assert isinstance(sr.stack([("*B", "m", 3), ("*B", 2, "m")]), sr.Refused)
+    assert isinstance(sr.concatenate([("*B", "a", "m", 3), ("*B", "b", 2, "m")], -3), sr.Refused)
+    assert isinstance(sr.stack([("m+1", 3), (2, "2*m")]), sr.Refused)
+    assert isinstance(sr.stack([("m", "n"), ("n", 2), (3, "k")]), sr.Refused)
+    # One value that fits every axis is no refusal, nor is an axis joined.
+    assert sr.stack([("m", 3), (3, "m")]).likely == sr.Known((2, 3, 3))  # type: ignore[union-attr]
+    assert isinstance(sr.concatenate([("m", 3), (2, "m")], 0), sr.Unknown)
+    assert isinstance(sr.stack([("m", "n"), (2, 3)]), sr.Unknown)
+    # A refusal of its own comes first, with its own message.
+    own = sr.stack([("m", "n+1"), (2, "n")])
+    assert isinstance(own, sr.Refused) and "once" not in own.refusal.message
 
 
 @pytest.mark.parametrize("kind", [np.int64, np.intp, np.int32, np.uint8, np.array])

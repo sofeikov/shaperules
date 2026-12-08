@@ -211,9 +211,10 @@ MADE_UP = ElementTypes(
     inputs=INPUTS,
     promotion="".join(_pair(a, b) for a, b in itertools.product(NAMES, repeat=2)),
     can_cast="".join(
-        "1" if dtypes.promote(a, b) == b or (b == "bfloat16" and a in ("bool", "float16", "float32")) else "0"
+        "s" if dtypes.promote(a, b) == b or (b == "bfloat16" and a in ("bool", "float16", "float32")) else "-"
         for a, b in itertools.product(NAMES, repeat=2)
     ),
+    castings=("safe",),
     weak={
         bool: "".join(codes.CODES[name] for name in NAMES),
         int: "".join("q" if name == "bool" else codes.CODES[name] for name in NAMES),
@@ -292,6 +293,8 @@ def test_can_cast_reads_the_library_table(made_up: Library) -> None:
     assert sr.can_cast("float32", "bfloat16") == Known(True)
     assert sr.can_cast("bfloat16", "float32") == Known(False)
     assert sr.can_cast("int8", "int16") == Known(True)
+    # Its `can_cast` takes only its own rule, the default.
+    assert isinstance(sr.can_cast("int8", "int16", "same_kind"), Unknown)
 
 
 def test_a_ufunc_cell_of_the_library(made_up: Library) -> None:
@@ -363,7 +366,8 @@ def test_a_librarys_tables_fit_its_types(name: str) -> None:
     known = set(codes.CODES.values()) | codes.REFUSALS | {codes.OTHER, codes.NONE}
     for table, cells in [("promotion", types.promotion), *(("weak", c) for c in types.weak.values())]:
         assert set(cells) <= known, table
-    assert set(types.can_cast) <= {"0", "1"}
+    assert set(types.can_cast) <= {codes.CASTINGS[c] for c in types.castings} | {codes.NONE}
+    assert types.castings == (("safe",) if name == "torch" else tuple(codes.CASTINGS))
     for row, (nout, cells) in types.unary.items():
         assert len(cells) == nout * width and set(cells) <= known, row
     for row, (nout, cells) in types.binary.items():
@@ -400,6 +404,8 @@ def test_torch_by_example() -> None:
     # `can_cast` is torch's own: float64 to float32 is allowed, as NumPy's is not.
     assert ask_as("torch", sr.can_cast, "float64", "float32") == Known(True)
     assert sr.can_cast("float64", "float32") == Known(False)
+    # torch's `can_cast` takes no casting rule: the others are not answered.
+    assert isinstance(ask_as("torch", sr.can_cast, "float64", "float32", "same_kind"), Unknown)
     assert ask_as("torch", sr.result_type, 1.5) == Known("float32")
 
 
