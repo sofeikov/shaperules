@@ -16,9 +16,11 @@ kept per rule and kind.
 `--libraries torch,jax32` measures some libraries only. Each library runs in
 a process of its own (`--one`), since JAX's 64-bit mode is global to a
 process, and the processes run side by side (`--jobs`). `--eager` makes the
-JAX calls of the shape grid eagerly instead of tracing them with
-`jax.eval_shape`; the data must not change. The versions used are in
-`tools/libraries-pinned.txt`.
+JAX calls eagerly: those of the shape grid instead of tracing them with
+`jax.eval_shape`, and those of the element-type cells instead of tracing and
+lowering them (`_Jax.result` in `tools/libraries.py`); eager, the element
+types of a JAX mode take about nine times as long, and the data must not
+change. The versions used are in `tools/libraries-pinned.txt`.
 
 `--check --only element-types` or `--only shapes` measures and compares one
 part of each library (`PARTS`). The element types are asked through
@@ -665,6 +667,10 @@ def measure(name: str, eager: bool = False, only: str | None = None) -> dict[str
     if only != "shapes":
         entry["element_types"] = measure_types(library)
         took.append(f"element types {time.time() - started:.0f} s")
+        asked = getattr(library, "asked", None)
+        if asked and not eager:
+            # JAX's cells are traced and lowered (`_Jax.result`): say how many were, and how many it had to run.
+            took.append(f"{asked['cells']:,} cells traced, {asked['eagerly']:,} of them made eagerly")
     typed = time.time()
     if only != "element-types":
         shapes, raises, counts = measure_shapes(library, reference)

@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import re
 import warnings
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -195,6 +196,10 @@ class Library:
 
     def _operand(self, operand: Any) -> Any:
         return self.ones((1,), operand) if isinstance(operand, str) else operand
+
+    def result(self, function: Callable[..., Any], args: tuple[Any, ...]) -> Any:
+        """What `function(*args)` returns, for a cell of the element-type tables; it raises what the call raises."""
+        return function(*args)
 
     def shape_of(self, result: Any) -> tuple[int, ...]:
         """The shape of a result: an array's, or a tuple of sizes."""
@@ -578,12 +583,19 @@ class _Jax(Library):
         import jax
 
         jax.config.update("jax_enable_x64", x64)
+        if "JAX_TRACEBACK_FILTERING" not in os.environ:
+            # JAX trims its own frames from the traceback of every exception:
+            # 2 to 3 ms a refusal, against 0.1 ms untrimmed. Only the class
+            # and the message are read here.
+            jax.config.update("jax_traceback_filtering", "off")
         import jax.numpy as jnp
 
         self._jax, self._jnp = jax, jnp
         self.name = "jax64" if x64 else "jax32"
         self.version = jax.__version__
         self.eager = eager
+        self.asked: Counter[str] = Counter()
+        self._ones: dict[tuple[tuple[int, ...], str], Any] = {}
         types = []
         for name in NUMPY_TYPES + MORE_TYPES:
             dtype = getattr(jnp, name, None)
@@ -639,9 +651,14 @@ class _Jax(Library):
         return np.dtype(getattr(self._jnp, name))
 
     def ones(self, shape: tuple[int, ...], dtype: str) -> Any:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            return self._jnp.asarray(np.ones(shape, dtype=self.dtype(dtype)))
+        # Made once per shape and type: the tables and the proofs ask for the
+        # same few arrays about a million times, and JAX's arrays do not change.
+        made = self._ones.get((shape, dtype))
+        if made is None:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                made = self._ones[shape, dtype] = self._jnp.asarray(np.ones(shape, dtype=self.dtype(dtype)))
+        return made
 
     def zeros(self, shape: tuple[int, ...], dtype: str = "float32") -> Any:
         # From host memory: no compiled computation per shape.
@@ -720,6 +737,58 @@ class _Jax(Library):
         if any(size < 0 for size in shape):
             return super().answer(function, operands)
         return shape
+
+    def result(self, function: Callable[..., Any], args: tuple[Any, ...]) -> Any:
+        """As `Library.result`, traced and lowered instead of run, unless `eager`.
+
+        Called eagerly, each of JAX's functions is compiled for its element
+        types and shape, and the compiling is most of the time a cell takes.
+        Here the call is traced and lowered to the program that would be
+        compiled, and no further. Each array among `args` is traced by its
+        shape and element type; a Python number stays the number it is, weak
+        and with its value. What is returned is what the function returned
+        while traced, whose arrays are tracers: they have an element type
+        and no value. What the function raises while traced is raised, and
+        so is what lowering raises: JAX makes some of its checks there, and
+        tracing alone answers a type for `argmax` and `argmin` of a complex
+        array, which lowering refuses as the eager call does.
+
+        A call with no array is traced too, and that takes it off a path
+        that depends on what ran before: eagerly, `isfinite` of a Python int
+        past int64 raises `OverflowError` in a new process, and answers
+        `bool` where `isfinite` was first called with an int that fits and
+        the compiled program of that call is still among the 8192 that JAX
+        keeps. Traced, it raises.
+
+        A call that needs a value while tracing is made eagerly; no cell of
+        the tables does on 0.12.1. `asked` counts the cells, and of them the
+        ones made eagerly.
+        """
+        self.asked["cells"] += 1
+        if self.eager:
+            return function(*args)
+        jax = self._jax
+        places = [i for i, arg in enumerate(args) if isinstance(arg, jax.Array)]
+        structs = [
+            jax.ShapeDtypeStruct(args[i].shape, args[i].dtype, weak_type=args[i].weak_type) for i in places
+        ]
+        returned = []
+
+        def traced(*arrays: Any) -> tuple[Any, ...]:
+            filled = list(args)
+            for place, array in zip(places, arrays, strict=True):
+                filled[place] = array
+            result = function(*filled)
+            returned.append(result)
+            # The arrays returned are the program's outputs: lowering leaves out what no output needs.
+            return tuple(out for out in (result if isinstance(result, tuple) else (result,)) if self.is_array(out))
+
+        try:
+            jax.jit(traced).trace(*structs).lower()
+        except self._tracing:
+            self.asked["eagerly"] += 1
+            return function(*args)
+        return returned[0]
 
 
 def jax(x64: bool = False, eager: bool = False) -> Library:
