@@ -147,6 +147,47 @@ def broadcast_arrays(*shapes: ShapeLike | str, facts: Facts | None = None) -> Ou
     return broadcast(*shapes)
 
 
+def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | tuple[object, ...]:
+    """A target with a negative size, where -1 keeps the array's size at its own axes, as torch's `expand` does.
+
+    The target with each such -1 written as the size, or the answer: a
+    -1 at a leading axis is refused, and any other negative size too,
+    except where the target, its -1s written as sizes, holds a 0 or a
+    name that may be one: torch then makes a tensor of the negative size
+    rather than refusing it, and the answer is `Unknown`. Too many axes
+    are refused first.
+    """
+    goal = as_shape(cast("list[DimLike]", [d for d in wanted if not (isinstance(d, int) and d < 0)]))
+    if run_at(source) is not None or run_at(goal) is not None:
+        return Unknown("broadcast_to: a negative size in the target beside a run of axes is not modelled")
+    lead = len(wanted) - len(source)
+    if lead < 0:
+        return refused(
+            "broadcast-to-rank",
+            f"broadcast_to: {fmt_shape(source)} has more axes than the target {tuple(wanted)}",
+        )
+    out: list[object] = []
+    for i, d in enumerate(wanted):
+        if not (isinstance(d, int) and d < 0):
+            out.append(d)
+        elif d == -1 and i >= lead:
+            out.append(source[i - lead])
+        elif d == -1 and source:
+            return refused(
+                "broadcast-to-negative", f"broadcast_to: -1 in the target {wanted} stands at an axis the array has not"
+            )
+        else:
+            out.append(d)
+    if not any(isinstance(d, int) and d < 0 for d in out):
+        return tuple(out)
+    # A size kept by -1 counts: torch makes `(-2, 0)` of `(0,)` and `(-2, -1)`. A name may be 0.
+    if any(not isinstance(d, int) or d == 0 for d in out):
+        return Unknown(f"broadcast_to: torch makes a tensor of a negative size for the target {wanted}, "
+                       "which holds a 0 or may, rather than refusing it")
+    return refused("broadcast-to-negative", f"broadcast_to: the target {wanted} has a negative size")
+    return tuple(out)
+
+
 @uses_facts
 def broadcast_to(
     shape: ShapeLike | str, target: ShapeLike | str | int, *, facts: Facts | None = None
@@ -167,7 +208,9 @@ def broadcast_to(
 
     Args:
         shape: The shape of the array.
-        target: The shape asked for. An integer is a shape of one axis.
+        target: The shape asked for. An integer is a shape of one axis,
+            where the library takes one. Where the library keeps a size
+            for -1, as torch does, -1 at an axis of the array is its size.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -187,9 +230,17 @@ def broadcast_to(
         '(*B, 3)'
     """
     source = as_shape(shape)
+    if isinstance(target, int) and not LIBRARY.get().functions.int_as_shape:
+        message = f"broadcast_to: the target {target!r} is one size, not a sequence"
+        return refused("shape-not-a-tuple", message, "TypeError")
     wanted = (target,) if isinstance(target, int) else target
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
-        return refused("broadcast-to-negative", f"broadcast_to: the target {tuple(wanted)} has a negative size")
+        if not LIBRARY.get().functions.broadcast_to_keeps_size:
+            return refused("broadcast-to-negative", f"broadcast_to: the target {tuple(wanted)} has a negative size")
+        kept = _sizes_kept(source, tuple(wanted))
+        if not isinstance(kept, tuple):
+            return kept
+        wanted = cast("tuple[DimLike, ...]", kept)
     goal = as_shape(wanted)
     at, goal_at = run_at(source), run_at(goal)
     if (goal_at is None and min_rank(source) > len(goal)) or (_one_run(source, goal) and len(source) > len(goal)):

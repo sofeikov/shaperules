@@ -7,7 +7,9 @@ classes in different rules. `tools/compare_libraries.py` made each call of
 its grid on NumPy and on each library, and kept in `tools/comparison.json`
 the classes a library raised where both refused, by the rule and by the
 kind shaperules gives NumPy's refusal, or for a library with a profile the
-kind its profile gives, the kind its rules look up. This script reads them and writes,
+kind its profile gives, the kind its rules look up; for such a library
+also where it refused alone and its profile refuses too, as torch's
+refusal of a negative step. This script reads them and writes,
 per library, one class for each (rule, kind): the class itself where one
 was raised, and the narrowest class every one raised derives from where
 several were, down to `Exception`.

@@ -230,7 +230,7 @@ jobs:
       - name: Check JAX's profile on the comparison's grid
         env:
           JAX_PLATFORMS: cpu
-        run: /tmp/jax/bin/python tools/check_profile.py
+        run: /tmp/jax/bin/python tools/check_profile.py --library jax32 --library jax64
 
   jax-properties:
     # The property tests of test_shape_rules.py, test_runs.py and

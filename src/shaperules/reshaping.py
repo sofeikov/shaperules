@@ -65,6 +65,8 @@ def reshape(
         -1, or -1 has no one value.
     """
     operand = ranked(shape)
+    if _one_size(newshape) and not LIBRARY.get().functions.int_as_shape:
+        return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is one size, not a sequence", "TypeError")
     asked = _asked(newshape)
     holes = [i for i, d in enumerate(asked) if d is None]
     if len(holes) > 1:
@@ -135,6 +137,13 @@ def _divided(total: Dim, rest: int, asked: Sequence[Dim | None], mismatch: Refus
     """The cases of -1 over a whole number of rows: `total // rest` where `rest` divides `total`."""
     shared = tuple(floordiv(total, rest) if d is None else d for d in asked)
     return either(divides(total, rest), Known(shared), mismatch)
+
+
+def _one_size(newshape: object) -> bool:
+    """Whether a new shape is written as one size rather than a sequence of them."""
+    if isinstance(newshape, str):
+        return "," not in newshape
+    return isinstance(newshape, (int, AnyDim)) or hasattr(newshape, "_fields")
 
 
 def _asked(newshape: Sequence[DimLike] | DimLike) -> list[Dim | None]:

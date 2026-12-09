@@ -87,7 +87,7 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert JAX32.axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
     assert JAX32.indexing.empty_nested_list is not None and JAX32.indexing.empty_nested_list.raises == "TypeError"
     assert NUMPY.joins == JAX32.joins
-    assert differing(NUMPY.products, JAX32.products) == {"repeated_axis_out_of_range", "axes_python_ints"}
+    assert differing(NUMPY.products, JAX32.products) == {"repeated_axis_out_of_range", "axes_spelling"}
     assert differing(NUMPY.functions, JAX32.functions) == {
         "repeat_scalar_axis", "repeat_negative_refused", "tile_negative_refused", "pad_negative", "pad_single_widths",
     }

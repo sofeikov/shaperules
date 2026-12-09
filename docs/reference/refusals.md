@@ -23,13 +23,13 @@ The Raises column is NumPy's, apart from `no-promotion`, a refusal NumPy never m
 | `inner-core` | `ValueError` | `inner` | The last axes of the two operands are never equal. |
 | `outer-vectors` | `ValueError` | `outer`, under a library whose `outer` takes only vectors; NumPy never does | An operand does not have exactly one axis. |
 | `tensordot-size` | `ValueError` | `tensordot` | Two sizes summed together are never equal, and, under a library where a size of 1 summed broadcasts, neither is 1; or no value of the names makes every pair summed equal at once, as for `(n, n)` summed against `(2, 3)`. |
-| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice; or, under a library that refuses one, the count is negative. |
+| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice; or, under a library that refuses one, the count is negative. Under a library that takes fewer spellings of `axes`, as torch and JAX do, `TypeError` for one it does not take. |
 | `vecdot-scalar` | `ValueError` | `vecdot`, `product_dtype` | An operand has no axes. A library whose `vecdot` broadcasts first takes one. |
 | `vecdot-core` | `ValueError` | `vecdot` | The two sizes summed over are never equal. Under a library that broadcasts first, only two operands of one axis each are summed so. |
 | `vecdot-batch` | `ValueError` | `vecdot` | The other axes do not broadcast; under a library that broadcasts first, the operands do not. |
 | `broadcast-to` | `ValueError` | `broadcast_to` | A size of the array is never 1 and never the target's. |
 | `broadcast-to-rank` | `ValueError` | `broadcast_to` | The array has more axes than the target. |
-| `broadcast-to-negative` | `ValueError` | `broadcast_to` | The target has a negative size. |
+| `broadcast-to-negative` | `ValueError` | `broadcast_to` | The target has a negative size. Under a library that keeps the array's size for `-1`, as torch's `expand` does, a `-1` at an axis the array has not, or another negative size. |
 
 ## Axes
 
@@ -41,9 +41,12 @@ The Raises column is NumPy's, apart from `no-promotion`, a refusal NumPy never m
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
 | `average-empty` | `ZeroDivisionError` | `reduce_shape` for `average` | The result has no elements, and `np.average` divides by their number. |
 | `quantile-empty` | `IndexError` | `reduce_shape` for `quantile` and `percentile` | The axes reduced hold no element. |
+| `reduce-empty-array` | `ValueError` | `reduce_shape`, under a library whose reduction needs an element whatever the axes; NumPy never does | The array holds no element: torch's `quantile` refuses an empty tensor over any axis. |
+| `keepdims-no-axis` | `TypeError` | `reduce_shape`, under a library whose reduction takes `keepdims` only beside an axis; NumPy never does | `keepdims=True` with no axis, which `torch.max(t, keepdim=True)` refuses. |
 | `reduce-empty-kept` | `ValueError` | `reduce_shape`, under a library that refuses it; NumPy never does | Several axes, or none, are reduced and an axis kept has size 0. |
 | `transpose-count` | `ValueError` | `transpose` | The number of axes given is not the number of axes of the array. |
 | `moveaxis-count` | `ValueError` | `moveaxis` | `source` and `destination` name different numbers of axes. |
+| `moveaxis-alike` | `TypeError` | `moveaxis`, under a library whose `moveaxis` takes one axis each or a sequence each; NumPy never does | One of `source` and `destination` is one axis and the other a sequence. |
 | `squeeze-size` | `ValueError` | `squeeze` | An axis named for removal has a size that is never 1. |
 
 `stack` has one case where `axis-out-of-range` carries `ValueError` in place of `AxisError`. NumPy compares the shapes of the arrays before it looks at the axis. When the axis is out of range and the shapes are not proven equal, NumPy raises either `ValueError` for the shapes or `AxisError` for the axis, depending on the sizes. `AxisError` is a `ValueError`, so `ValueError` is the class that is right for every assignment.
@@ -56,6 +59,7 @@ The Raises column is NumPy's, apart from `no-promotion`, a refusal NumPy never m
 |---|---|---|---|
 | `reshape-size` | `ValueError` | `reshape` | The number of elements never matches the shape asked for, or `-1` has no one value. |
 | `reshape-two-unknowns` | `ValueError` | `reshape` | More than one size of the new shape is `-1`. |
+| `shape-not-a-tuple` | `TypeError` | `tile`, `reshape`, `broadcast_to`, under a library that takes no integer as a shape; NumPy never does | The shape, or the repetitions, are one integer where a sequence is wanted: torch's `torch.tile(t, 3)`. |
 | `join-empty` | `ValueError` | `concatenate`, `stack`, the stacks, `diff` | No array was given. |
 | `join-scalar` | `ValueError` | `concatenate`, the stacks, `diff` | An array has no axes and so cannot be concatenated. |
 | `join-rank` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays have different numbers of axes. |
@@ -66,6 +70,7 @@ The Raises column is NumPy's, apart from `no-promotion`, a refusal NumPy never m
 | `pad-mode` | `ValueError` | `pad`, under a library whose `pad` pads every axis only in mode `"constant"`; NumPy never does | A mode other than `"constant"`. |
 | `pad-empty-axis` | `ValueError` | `pad` | An axis with no element is padded, in a mode other than `"constant"` and `"empty"`. |
 | `diff-order` | `ValueError` | `diff` | `n` is negative. |
+| `diff-ends` | `ValueError` | `diff`, under a library that takes `prepend` and `append` only with the array's axes; NumPy never does | `prepend` or `append` has another number of axes than the array, none included. |
 | `diff-scalar` | `ValueError` | `diff` | The array has no axes, and `n` is positive; under a library whose `diff` needs an axis, whatever `n` is, a negative `n` included. |
 | `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis. |
 | `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis; under a library that takes a batch of sorted arrays, it has none, or the values have another number of axes. |
@@ -85,6 +90,7 @@ The Raises column is NumPy's, apart from `no-promotion`, a refusal NumPy never m
 | `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
 | `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. |
 | `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. |
+| `index-negative-step` | `ValueError` | `index`, under a library that refuses a negative step; NumPy never does | A slice of the key has a negative step: torch's tensors take none, and `torch.flip` reverses an axis. |
 | `index-list` | `TypeError` | `index`, under a library that takes no list as a key; NumPy never does | The key is a list. Index with a tuple, or with an array of the list's positions. |
 | `index-float-list` | `TypeError` | `index`, under a library that reads a list of empty lists as floats; NumPy never does | The key holds a list of empty lists, which the library makes an array of floats, and floats are no index. A flat `[]` is still read as integers. |
 | `nonzero-scalar` | `ValueError` | `nonzero` | The mask has no axes. |

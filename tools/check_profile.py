@@ -25,12 +25,15 @@ that keeps none.
 Run it where JAX is installed, as `docs/contributing.md`, "Compare with
 torch and JAX", says:
 
-    .libraries/bin/python tools/check_profile.py                  JAX in both modes
-    .libraries/bin/python tools/check_profile.py --library jax32  one mode
+    .libraries/bin/python tools/check_profile.py                  every profile measured: JAX in both modes, torch
+    .libraries/bin/python tools/check_profile.py --library jax32  one of them, or several, each with --library
 
-Each library runs in a process of its own, side by side, since JAX's
-64-bit mode is global to a process. The exit status is 1 when any call is
-wrong, or any guard keeps no call. The `JAX (profile)` job of CI runs it on every pull request.
+The profiles are those of `_dialect.MEASURED`. Each library runs in a
+process of its own, side by side, since JAX's 64-bit mode is global to a
+process. A call whose refusal reads the values of an index array, which
+the rules never see, is counted as unseen rather than wrong. The exit
+status is 1 when any call is wrong, or any guard keeps no call. The
+`JAX (profile)` job of CI runs it on every pull request.
 """
 from __future__ import annotations
 
@@ -51,9 +54,8 @@ import compare_libraries as compare  # noqa: E402
 import libraries  # noqa: E402
 import shaperules as sr  # noqa: E402
 from shaperules import _dialect  # noqa: E402
-from shaperules._libraries import jax  # noqa: E402
 
-PROFILES = {"jax32": jax.JAX32, "jax64": jax.JAX64}
+PROFILES = {name: measured[0] for name, measured in _dialect.MEASURED.items()}
 """The profiles to check, by the libraries' names in `tools/libraries.py`."""
 
 AGREE, UNKNOWN, NO_COUNTERPART = "agrees", "Unknown", "no counterpart"
@@ -61,6 +63,7 @@ OTHER_SHAPE = "wrong: another shape"
 REFUSES = "wrong: the library refuses where the rules answer"
 ANSWERS = "wrong: the library answers where the rules refuse"
 OTHER_CLASS = "wrong: the library raises another class"
+UNSEEN = "an index array's values, unseen by the rules"
 
 
 # How many calls of the grid each bug guard kept from its rule, in this process.
@@ -81,7 +84,7 @@ def _counted(rule: str, bug: Any) -> Any:
 
 def dialect(name: str) -> _dialect.Dialect:
     """The rules answering for one library, every rule held, its bug guards counted."""
-    bugs = {rule: _counted(rule, bug) for rule, bug in _dialect.JAX_BUGS.items()}
+    bugs = {rule: _counted(rule, bug) for rule, bug in _dialect.MEASURED[name][1].items()}
     return _dialect.Dialect(PROFILES[name], _dialect.RULES, bugs)
 
 
@@ -109,20 +112,52 @@ def verdict(asked: Any, answer: Any) -> str:
     return AGREE if named in {c.__name__ for c in type(answer).__mro__} else OTHER_CLASS
 
 
+def meant(calls: list[libraries.Call], numpy: str) -> list[libraries.Call]:
+    """The library's calls a rule answers for: where several stand for one NumPy name, the one of that name.
+
+    torch's `max` is `torch.max` and `torch.amax`, which take different
+    arguments; the rules answer for `torch.max` under `max` and for
+    `torch.amax` under `amax`.
+    """
+    named = [call for call in calls if call.label.rsplit(".", 1)[-1] == numpy]
+    return named if len(calls) > 1 and named else calls
+
+
+def unseen_values(rule: Any, case: Any, reference: Any, numpy_call: Any) -> bool:
+    """Whether a call of `index` turns on an index array's values, which the rules do not see.
+
+    The rules take an index array by its shape (`IntArray`), and its
+    positions as within the axis. The grid also indexes with arrays of
+    positions out of range, `a(1,)[array([3])]`, which NumPy refuses where
+    its own rules answer; such a call says nothing of a profile.
+    """
+    if rule.name != "index":
+        return False
+    if not isinstance(reference.answer(case.function(numpy_call), case.operands()), BaseException):
+        return False
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return isinstance(rule.ask(case), sr.Known)
+
+
 def check_one(name: str) -> dict[str, Any]:
     """The counts for one library, per rule, and each kind of wrong call with its smallest example."""
     library = libraries.load(name)
+    reference = libraries.numpy()
     rules = dialect(name)
     counts: dict[str, Counter[str]] = {}
     wrong: dict[str, list[Any]] = {}
     for rule in compare.RULES:
-        calls = library.calls(rule.numpy)
+        calls = meant(library.calls(rule.numpy), rule.numpy)
+        numpy_call = reference.call(rule.numpy)
         found: Counter[str] = Counter()
         for case in rule.cases():
             asked = ask(rules, rule, case)
             for call in calls or [libraries.Call(NO_COUNTERPART, library.call(rule.numpy))]:
                 answer = library.answer(case.function(call.function), case.operands())
                 got = verdict(asked, answer)
+                if got.startswith("wrong") and unseen_values(rule, case, reference, numpy_call):
+                    got = UNSEEN
                 found[got] += 1
                 if not got.startswith("wrong"):
                     continue
@@ -134,7 +169,7 @@ def check_one(name: str) -> dict[str, Any]:
                     entry[1] = example
         counts[rule.name] = found
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
-            "guarded": {rule: GUARDED[rule] for rule in _dialect.JAX_BUGS},
+            "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},
             "wrong": {key: [count, example[1:]] for key, (count, example) in sorted(wrong.items())}}
 
 
@@ -155,7 +190,8 @@ def report(name: str, result: dict[str, Any]) -> int:
         total.update(found)
     print(f"{result['title']} {result['version']}: " + ", ".join(f"{k} {v}" for k, v in sorted(total.items())))
     guarded = result["guarded"]
-    print("  calls kept from a rule by a bug guard: " + ", ".join(f"{r} {n}" for r, n in sorted(guarded.items())))
+    if guarded:
+        print("  calls kept from a rule by a bug guard: " + ", ".join(f"{r} {n}" for r, n in sorted(guarded.items())))
     # A guard the grid never fires is not checked against the library: the grid needs a call it keeps.
     bad = sum(1 for n in guarded.values() if n == 0)
     for rule in sorted(r for r, n in guarded.items() if n == 0):
@@ -169,13 +205,13 @@ def report(name: str, result: dict[str, Any]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--library", choices=sorted(PROFILES))
+    parser.add_argument("--library", choices=sorted(PROFILES), action="append", help="one profile; may be repeated")
     parser.add_argument("--one", choices=sorted(PROFILES), help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.one:
         print(json.dumps(check_one(options.one)))
         return 0
-    names = [options.library] if options.library else list(PROFILES)
+    names = options.library or list(PROFILES)
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         results = list(pool.map(run, names))
     bad = sum(report(name, result) for name, result in zip(names, results, strict=True))

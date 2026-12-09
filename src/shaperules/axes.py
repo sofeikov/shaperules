@@ -109,20 +109,66 @@ def reduce(
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
-        The shape of the result.
+        The shape of the result. `Unknown`, with that shape as the likely
+        answer, where the library's reductions answer differently: under
+        torch, a tuple of axes, which `torch.max` refuses and `torch.amax`
+        takes; `axis=()`, every axis for `sum` and none for `any`; and
+        `keepdims=True` with no axis, which `torch.max` refuses. Ask
+        `reduce_shape` by name there.
 
     Raises:
         TypeError: When an axis is not an integer. A bool is not one.
     """
-    return _reduce(shape, axis, keepdims, needs_elements, scalar_axis)
+    answer = _reduce(shape, axis, keepdims, needs_elements, scalar_axis)
+    library = LIBRARY.get()
+    differ = _DIFFER.get(library)
+    if differ is None:
+        differ = _DIFFER[library] = _differing(library)
+    if not any(differ):
+        return answer
+    several, every, kept = differ
+    likely: Known[Shape] | Refused | None = answer.likely if isinstance(answer, Unknown) else answer
+    if every and axis is not None and not _is_one_axis(axis) and not axis:
+        reason = "axis=(), which is every axis for some and none for others"
+        likely = None
+    elif several and axis is not None and not _is_one_axis(axis):
+        reason = "a tuple of axes, which some take and some refuse"
+    elif kept and keepdims and axis is None:
+        reason = "keepdims=True with no axis, which some refuse"
+    else:
+        return answer
+    return Unknown(f"the reductions of {library.name} differ for {reason}: ask reduce_shape by name", likely)
+
+
+_ARG_REDUCTIONS = frozenset({"argmax", "argmin", "nanargmax", "nanargmin"})
+"""The reductions `arg_reduce` stands for; `reduce` stands for the others."""
+
+# Whether the reductions `reduce` stands for differ, by the library: over a tuple of axes, over `axis=()`, and
+# for `keepdims=True` with no axis.
+_DIFFER: dict[Library, tuple[bool, bool, bool]] = {}
+
+
+def _differing(library: Library) -> tuple[bool, bool, bool]:
+    rules = [rule for name, rule in library.reductions.items() if name not in _ARG_REDUCTIONS]
+    return (
+        len({rule.axes for rule in rules}) > 1
+        or len({rule.repeated_axis for rule in rules if rule.axes is AxesTaken.ANY}) > 1,
+        len({rule.empty_tuple for rule in rules if rule.axes is AxesTaken.ANY}) > 1,
+        len({rule.keepdims_needs_an_axis for rule in rules}) > 1,
+    )
 
 
 def _reduce(
-    shape: ShapeLike | str, axis: Axis, keepdims: bool, needs_elements: bool, scalar_axis: bool
+    shape: ShapeLike | str, axis: Axis, keepdims: bool, needs_elements: bool, scalar_axis: bool,
+    range_first: bool | None = None,
 ) -> Outcome[Shape]:
-    """`reduce`, for `reduce_shape` to call without the keywords and the facts again."""
+    """`reduce`, for `reduce_shape` to call without the keywords and the facts again.
+
+    `range_first` is the reduction's own order, None for the library's.
+    """
     operand = as_shape(shape)
-    range_first = LIBRARY.get().axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
+    if range_first is None:
+        range_first = LIBRARY.get().axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
     if Run in map(type, operand):
         found = _settled_axes("reduce", operand, cast(int, run_at(operand)), axis, range_first=range_first)
         if not isinstance(found, tuple):
@@ -135,7 +181,7 @@ def _reduce(
             return found
         axes = found
     else:
-        wanted = axis if operand else _no_axes(axis, scalar_axis)
+        wanted = axis if operand else _no_axes(axis, scalar_axis, range_first)
         if isinstance(wanted, Refused):
             return wanted
         if range_first and wanted is not None and not _is_one_axis(wanted):
@@ -234,6 +280,8 @@ def reduce_shape(
     plan = (_plans(library) if plans is None else plans).get(name)
     if plan is None:
         return Unknown(f"reduction {name!r} is not covered")
+    if keepdims and axis is None and plan.keepdims_needs_an_axis:
+        return refused("keepdims-no-axis", f"{name} keeps the dims only of an axis given", "TypeError")
     if axis is not None and not isinstance(axis, int) and not _is_one_axis(axis):
         if plan.one_axis is not None:
             return _one_axis(name, plan.one_axis, shape, axis)
@@ -248,13 +296,15 @@ def reduce_shape(
         and not as_shape(shape)
         and library.axes.zero_d is ZeroDAxis.PER_FUNCTION
     ):
-        taken = _after(name, plan, shape, axis, keepdims, _reduce(shape, axis, keepdims, plan.needs_elements, True))
+        reduced = _reduce(shape, axis, keepdims, plan.needs_elements, True, plan.range_first)
+        taken = _after(name, plan, shape, axis, keepdims, reduced)
         return Unknown(
             f"{name} of an array with no axes takes axis={_index(axis)} for a float array "
             "and raises AxisError for an integer one",
             taken.likely if isinstance(taken, Unknown) else taken,
         )
-    answer = _reduce(shape, axis, keepdims, plan.needs_elements, plan.scalar_axis)
+    needs_elements = plan.needs_elements or (plan.on_an_axis and axis is not None)
+    answer = _reduce(shape, axis, keepdims, needs_elements, plan.scalar_axis, plan.range_first)
     return answer if plan.plain else _after(name, plan, shape, axis, keepdims, answer)
 
 
@@ -266,6 +316,11 @@ class _Plan(NamedTuple):
     needs_elements: bool
     index_empty: bool
     zero_division: bool
+    on_an_axis: bool
+    """Whether the axes reduced must hold an element only where an axis is given."""
+    any_empty: bool
+    """Whether the array must hold an element, whatever the axes reduced."""
+    keepdims_needs_an_axis: bool
     scalar_axis: bool
     """Whether `axis=0` on no axes is taken, where it does not depend."""
     scalar_axis_depends: bool
@@ -273,6 +328,8 @@ class _Plan(NamedTuple):
     keepdims_scalar_one: bool
     several_axes_empty_kept: Decision | None
     """None where it is taken."""
+    range_first: bool | None
+    """The reduction's own order of an axis named twice and one out of range; None for the library's."""
     plain: bool
     """Whether the answer of `reduce` stands as it is, with nothing for `_after` to change."""
 
@@ -284,12 +341,18 @@ def _plan(rule: Reduction) -> _Plan:
         needs_elements=rule.empty is Empty.REFUSE or rule.empty is Empty.REFUSE_INDEX,
         index_empty=rule.empty is Empty.REFUSE_INDEX,
         zero_division=rule.empty is Empty.RESULT_ZERO_DIVISION,
+        on_an_axis=rule.empty is Empty.REFUSE_ON_AN_AXIS,
+        any_empty=rule.empty is Empty.REFUSE_ANY_EMPTY,
+        keepdims_needs_an_axis=rule.keepdims_needs_an_axis,
         scalar_axis=rule.scalar_axis is not Decision.REFUSE,
         scalar_axis_depends=rule.scalar_axis is Decision.DEPENDS,
         empty_tuple_all=rule.empty_tuple is EmptyTuple.ALL,
         keepdims_scalar_one=rule.keepdims_scalar_one,
         several_axes_empty_kept=None if several is Decision.ACCEPT else several,
-        plain=rule.empty in (Empty.FINE, Empty.REFUSE) and not rule.keepdims_scalar_one and several is Decision.ACCEPT,
+        range_first=None if rule.repeated_axis is None else rule.repeated_axis is RepeatedAxisOrder.RANGE_FIRST,
+        plain=rule.empty in (Empty.FINE, Empty.REFUSE, Empty.REFUSE_ON_AN_AXIS)
+        and not rule.keepdims_scalar_one
+        and several is Decision.ACCEPT,
     )
 
 
@@ -330,6 +393,8 @@ def _after(
         answer = refused("quantile-empty", f"{name}: the axes reduced hold no element", "IndexError")
     if plan.zero_division and isinstance(answer, Known):
         answer = _with_an_element(name, answer.value)
+    if plan.any_empty and not isinstance(answer, Refused):
+        answer = _holding_an_element(name, shape, answer)
     if plan.keepdims_scalar_one and keepdims and isinstance(answer, Known) and not as_shape(shape):
         answer = Known((1,))
     if plan.several_axes_empty_kept is None:
@@ -384,6 +449,25 @@ def _with_an_element(name: str, out: Shape) -> Outcome[Shape]:
         if isinstance(d, Run) or not at_least(d, 1)
     )
     return Unknown(f"{name} needs a result with an element: {listing} must not be 0", Known(out))
+
+
+def _holding_an_element(name: str, shape: ShapeLike | str, answer: Outcome[Shape]) -> Outcome[Shape]:
+    """A reduction of an array that must hold an element whatever its axes reduced, as torch's `quantile`."""
+    operand = as_shape(shape)
+    sizes = [d for d in operand if not isinstance(d, Run)]
+    count = prod(sizes)
+    message = f"{name}: the array holds no element"
+    if isinstance(count, int) and count == 0:
+        return refused("reduce-empty-array", message, "ValueError")
+    if len(sizes) == len(operand) and all(at_least(d, 1) for d in sizes):
+        return answer
+    listing = ", ".join(
+        f"the sizes of {fmt(d)}" if isinstance(d, Run) else fmt(d)
+        for d in operand
+        if isinstance(d, Run) or not at_least(d, 1)
+    )
+    likely = answer.likely if isinstance(answer, Unknown) else answer
+    return Unknown(f"{name} needs an array with an element: {listing} must not be 0", likely)
 
 
 def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
@@ -524,7 +608,12 @@ def moveaxis(
         The shape with those axes moved and the others kept in order.
     """
     operand = as_shape(shape)
-    if not operand and LIBRARY.get().axes.zero_d is ZeroDAxis.RANK_ONE:
+    library_axes = LIBRARY.get().axes
+    if library_axes.moveaxis_alike and _is_one_axis(source) != _is_one_axis(destination):
+        return refused(
+            "moveaxis-alike", "moveaxis: source and destination are both one axis or both sequences", "TypeError"
+        )
+    if not operand and library_axes.zero_d is ZeroDAxis.RANK_ONE:
         moved, places = _listed(source), _listed(destination)
         if len(moved) != len(places):
             return refused("moveaxis-count", "moveaxis: source and destination name different numbers of axes")
@@ -682,19 +771,25 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
     return Known(tuple(1 if i in axes else next(rest) for i in range(len(operand) + len(wanted))))
 
 
-def _no_axes(axis: Axis, taken: bool) -> Axis | Refused:
+def _no_axes(axis: Axis, taken: bool, range_first: bool = False) -> Axis | Refused:
     """An `axis` argument to an array with no axes, as the library reads it.
 
     Where each function decides, as in NumPy, `taken` says whether this one
     lets a single 0 or -1 through. torch reads the array as having one axis,
     in every function and inside a tuple too, and keeps it with none; JAX
-    refuses every axis.
+    refuses every axis. With `range_first`, the axes of a tuple are brought
+    into range before one named twice is looked for.
     """
     zero_d = LIBRARY.get().axes.zero_d
     if zero_d is ZeroDAxis.PER_FUNCTION:
         return _scalar_axis((), axis) if taken else axis
     if zero_d is ZeroDAxis.REFUSE or axis is None:
         return axis
+    if range_first and not _is_one_axis(axis):
+        for one in cast(Sequence[int], axis):
+            ranged = normalize_axis(_index(one), 1)
+            if isinstance(ranged, Refused):
+                return ranged
     found = normalize_axes(axis, 1)
     return found if isinstance(found, Refused) else ()
 

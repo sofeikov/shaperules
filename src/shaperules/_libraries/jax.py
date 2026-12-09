@@ -30,6 +30,7 @@ from .numpy import INDEXING as NUMPY_INDEXING
 from .numpy import REDUCTIONS as NUMPY_REDUCTIONS
 from .records import (
     Axes,
+    AxesSpelling,
     CheckOrder,
     Decision,
     Empty,
@@ -73,6 +74,7 @@ INDEXING = Indexing(
     # JAX decides whether the advanced indices stand together before it makes the boolean scalars arrays.
     scalar_bool_adjacency=False,
     # JAX checks every mask against its axes before it broadcasts the index arrays.
+    empty_ellipsis_separates=True,
     masks_before_broadcast=True,
     # JAX makes a list of empty lists a float array; a flat `[]` it takes as integers.
     empty_nested_list=Refusal(
@@ -109,6 +111,7 @@ AXES = Axes(
     check_order=CheckOrder.AXIS_FIRST,
     # `mean`, `std` and `var` raise IndexError for an axis out of range, the others ValueError.
     reduce_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
+    moveaxis_alike=False,
     # An axis out of range is ValueError, an axis named twice TypeError.
     transpose_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
 )
@@ -124,7 +127,7 @@ PRODUCTS = Products(
     dot_vectors_only=False,
     outer_vectors_only=False,
     negative_count_refused=False,
-    axes_python_ints=True,
+    axes_spelling=AxesSpelling.PYTHON_INT_OR_PAIR,
 )
 
 FUNCTIONS = Functions(
@@ -138,6 +141,9 @@ FUNCTIONS = Functions(
     pad_constant_only=False,
     pad_negative=PadNegative.ON_AXES,
     pad_single_widths=False,
+    diff_ends_strict=False,
+    broadcast_to_keeps_size=False,
+    int_as_shape=True,
 )
 
 VERSIONS = Versions(oldest=(0, 12), newest=(0, 12))

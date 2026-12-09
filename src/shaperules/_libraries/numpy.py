@@ -16,6 +16,7 @@ from ..outcome import Refusal
 from . import generated
 from .records import (
     Axes,
+    AxesSpelling,
     AxesTaken,
     CheckOrder,
     Decision,
@@ -55,6 +56,7 @@ INDEXING = Indexing(
     empty_axis_positions=Decision.DEPENDS,
     list_key=None,
     scalar_bool_adjacency=True,
+    empty_ellipsis_separates=True,
     masks_before_broadcast=False,
     empty_nested_list=None,
 )
@@ -68,7 +70,9 @@ _PLAIN = Reduction(
     scalar_axis=Decision.ACCEPT,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.ACCEPT,
+    repeated_axis=None,
 )
 _NEEDS_ELEMENTS = Reduction(
     axes=AxesTaken.ANY,
@@ -76,7 +80,9 @@ _NEEDS_ELEMENTS = Reduction(
     scalar_axis=Decision.ACCEPT,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.ACCEPT,
+    repeated_axis=None,
 )
 _STRICT = Reduction(
     axes=AxesTaken.ANY,
@@ -84,7 +90,9 @@ _STRICT = Reduction(
     scalar_axis=Decision.REFUSE,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.ACCEPT,
+    repeated_axis=None,
 )
 # NumPy 2.1 to 2.4 run these through one helper that raises for several
 # axes, or none, when an axis kept is empty; 2.5 does not.
@@ -94,7 +102,9 @@ _STRICT_BEFORE_2_5 = Reduction(
     scalar_axis=Decision.REFUSE,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.DEPENDS,
+    repeated_axis=None,
 )
 _AVERAGE = Reduction(
     axes=AxesTaken.ANY,
@@ -102,7 +112,9 @@ _AVERAGE = Reduction(
     scalar_axis=Decision.REFUSE,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.ACCEPT,
+    repeated_axis=None,
 )
 _ARG = Reduction(
     axes=AxesTaken.ONE,
@@ -110,7 +122,9 @@ _ARG = Reduction(
     scalar_axis=Decision.ACCEPT,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.ACCEPT,
+    repeated_axis=None,
 )
 # `axis=0` on no axes: taken for a float array, refused for an integer one.
 _BY_DTYPE = Reduction(
@@ -119,7 +133,9 @@ _BY_DTYPE = Reduction(
     scalar_axis=Decision.DEPENDS,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.ACCEPT,
+    repeated_axis=None,
 )
 _NANARG = Reduction(
     axes=AxesTaken.ONE_BY_DTYPE,
@@ -127,7 +143,9 @@ _NANARG = Reduction(
     scalar_axis=Decision.ACCEPT,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.ACCEPT,
+    repeated_axis=None,
 )
 _QUANTILE = Reduction(
     axes=AxesTaken.ANY,
@@ -135,7 +153,9 @@ _QUANTILE = Reduction(
     scalar_axis=Decision.REFUSE,
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
+    keepdims_needs_an_axis=False,
     several_axes_empty_kept=Decision.DEPENDS,
+    repeated_axis=None,
 )
 
 REDUCTIONS = MappingProxyType({
@@ -160,7 +180,8 @@ NUMPY = Library(
     indexing=INDEXING,
     reductions=REDUCTIONS,
     axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST,
-        reduce_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST, transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
+        reduce_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST, moveaxis_alike=False,
+        transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
     ),
     joins=Joins(empty_1d_operand=EmptyOperand.JOINED),
     # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.
@@ -171,7 +192,7 @@ NUMPY = Library(
         dot_vectors_only=False,
         outer_vectors_only=False,
         negative_count_refused=False,
-        axes_python_ints=False,
+        axes_spelling=AxesSpelling.ANY_INTEGERS,
     ),
     functions=Functions(
         clip_needs_a_bound=False,
@@ -184,6 +205,9 @@ NUMPY = Library(
         pad_constant_only=False,
         pad_negative=PadNegative.REFUSED,
         pad_single_widths=True,
+        diff_ends_strict=False,
+        broadcast_to_keeps_size=False,
+        int_as_shape=True,
     ),
     # The rules name NumPy's exceptions.
     raises=None,

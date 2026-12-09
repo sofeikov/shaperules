@@ -4522,6 +4522,9 @@
     "reduce_shape:median|axis-repeated": [
      "ValueError"
     ],
+    "reduce_shape:median|reduce-empty": [
+     "ValueError"
+    ],
     "reduce_shape:min|axis-out-of-range": [
      "ValueError"
     ],
@@ -8161,6 +8164,9 @@
      "ValueError"
     ],
     "reduce_shape:median|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:median|reduce-empty": [
      "ValueError"
     ],
     "reduce_shape:min|axis-out-of-range": [
@@ -12892,7 +12898,7 @@
     "reshape": [
      [
       "torch.reshape",
-      ""
+      "a shape as a tuple; one int as it is"
      ]
     ],
     "result_type": [
@@ -13013,7 +13019,7 @@
     "tile": [
      [
       "torch.tile",
-      "reps as a tuple"
+      "reps a sequence as a tuple"
      ]
     ],
     "transpose": [
@@ -13747,6 +13753,9 @@
     "clip|broadcast": [
      "RuntimeError"
     ],
+    "clip|clip-bounds": [
+     "RuntimeError"
+    ],
     "column_stack|join-empty": [
      "RuntimeError"
     ],
@@ -13787,18 +13796,20 @@
     "dot|dot-core": [
      "RuntimeError"
     ],
+    "dot|dot-vectors": [
+     "RuntimeError"
+    ],
     "dstack|join-empty": [
      "RuntimeError"
     ],
     "dstack|join-mismatch": [
      "RuntimeError"
     ],
-    "expand_dims|axis-out-of-range": [
-     "IndexError",
+    "expand_dims|axis-not-integer": [
      "TypeError"
     ],
-    "expand_dims|axis-repeated": [
-     "TypeError"
+    "expand_dims|axis-out-of-range": [
+     "IndexError"
     ],
     "hstack|join-empty": [
      "RuntimeError"
@@ -13815,12 +13826,14 @@
     "index|index-mask-shape": [
      "IndexError"
     ],
+    "index|index-negative-step": [
+     "ValueError"
+    ],
     "index|index-out-of-bounds": [
      "IndexError"
     ],
     "index|index-too-many": [
-     "IndexError",
-     "ValueError"
+     "IndexError"
     ],
     "index|unclassified": [
      "IndexError"
@@ -13851,23 +13864,23 @@
     "moveaxis|moveaxis-count": [
      "RuntimeError"
     ],
-    "pad|pad-empty-axis": [
+    "outer|outer-vectors": [
+     "RuntimeError"
+    ],
+    "pad|pad-mode": [
      "NotImplementedError"
     ],
     "pad|pad-width": [
-     "NotImplementedError",
      "RuntimeError"
     ],
     "reduce_shape:all|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:all|axis-repeated": [
      "RuntimeError"
     ],
     "reduce_shape:amax|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:amax|axis-repeated": [
      "IndexError",
@@ -13878,8 +13891,7 @@
      "RuntimeError"
     ],
     "reduce_shape:amin|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:amin|axis-repeated": [
      "IndexError",
@@ -13890,8 +13902,7 @@
      "RuntimeError"
     ],
     "reduce_shape:any|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:any|axis-repeated": [
      "RuntimeError"
@@ -13915,149 +13926,150 @@
      "IndexError"
     ],
     "reduce_shape:count_nonzero|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:count_nonzero|axis-repeated": [
      "RuntimeError"
     ],
-    "reduce_shape:max|axis-out-of-range": [
+    "reduce_shape:max|axis-not-integer": [
      "IndexError",
      "RuntimeError",
      "TypeError"
     ],
-    "reduce_shape:max|axis-repeated": [
-     "IndexError",
+    "reduce_shape:max|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:max|keepdims-no-axis": [
      "RuntimeError",
      "TypeError"
     ],
     "reduce_shape:max|reduce-empty": [
      "IndexError",
-     "RuntimeError",
-     "TypeError"
+     "RuntimeError"
     ],
     "reduce_shape:mean|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:mean|axis-repeated": [
      "RuntimeError"
     ],
+    "reduce_shape:median|axis-not-integer": [
+     "TypeError"
+    ],
     "reduce_shape:median|axis-out-of-range": [
-     "IndexError",
+     "IndexError"
+    ],
+    "reduce_shape:median|keepdims-no-axis": [
      "TypeError"
     ],
-    "reduce_shape:median|axis-repeated": [
-     "TypeError"
+    "reduce_shape:median|reduce-empty": [
+     "IndexError"
     ],
-    "reduce_shape:min|axis-out-of-range": [
+    "reduce_shape:min|axis-not-integer": [
      "IndexError",
      "RuntimeError",
      "TypeError"
     ],
-    "reduce_shape:min|axis-repeated": [
-     "IndexError",
+    "reduce_shape:min|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:min|keepdims-no-axis": [
      "RuntimeError",
      "TypeError"
     ],
     "reduce_shape:min|reduce-empty": [
      "IndexError",
-     "RuntimeError",
-     "TypeError"
+     "RuntimeError"
     ],
     "reduce_shape:nanmean|axis-out-of-range": [
      "IndexError",
-     "NotImplementedError",
-     "RuntimeError"
+     "NotImplementedError"
     ],
     "reduce_shape:nanmean|axis-repeated": [
      "NotImplementedError",
      "RuntimeError"
     ],
-    "reduce_shape:nanmedian|axis-out-of-range": [
-     "IndexError",
+    "reduce_shape:nanmedian|axis-not-integer": [
      "TypeError"
     ],
-    "reduce_shape:nanmedian|axis-repeated": [
+    "reduce_shape:nanmedian|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:nanmedian|keepdims-no-axis": [
+     "TypeError"
+    ],
+    "reduce_shape:nanmedian|reduce-empty": [
+     "IndexError"
+    ],
+    "reduce_shape:nanpercentile|axis-not-integer": [
      "TypeError"
     ],
     "reduce_shape:nanpercentile|axis-out-of-range": [
      "IndexError",
-     "RuntimeError",
-     "TypeError"
+     "RuntimeError"
     ],
-    "reduce_shape:nanpercentile|axis-repeated": [
+    "reduce_shape:nanpercentile|reduce-empty-array": [
+     "RuntimeError"
+    ],
+    "reduce_shape:nanquantile|axis-not-integer": [
      "TypeError"
     ],
     "reduce_shape:nanquantile|axis-out-of-range": [
      "IndexError",
-     "RuntimeError",
-     "TypeError"
+     "RuntimeError"
     ],
-    "reduce_shape:nanquantile|axis-repeated": [
-     "TypeError"
+    "reduce_shape:nanquantile|reduce-empty-array": [
+     "RuntimeError"
     ],
     "reduce_shape:nansum|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:nansum|axis-repeated": [
      "RuntimeError"
     ],
+    "reduce_shape:percentile|axis-not-integer": [
+     "TypeError"
+    ],
     "reduce_shape:percentile|axis-out-of-range": [
      "IndexError",
-     "RuntimeError",
-     "TypeError"
+     "RuntimeError"
     ],
-    "reduce_shape:percentile|axis-repeated": [
-     "TypeError"
+    "reduce_shape:percentile|reduce-empty-array": [
+     "RuntimeError"
     ],
-    "reduce_shape:percentile|quantile-empty": [
-     "RuntimeError",
-     "TypeError"
-    ],
-    "reduce_shape:percentile|unclassified": [
+    "reduce_shape:prod|axis-not-integer": [
      "TypeError"
     ],
     "reduce_shape:prod|axis-out-of-range": [
-     "IndexError",
+     "IndexError"
+    ],
+    "reduce_shape:prod|keepdims-no-axis": [
      "TypeError"
     ],
-    "reduce_shape:prod|axis-repeated": [
+    "reduce_shape:quantile|axis-not-integer": [
      "TypeError"
     ],
     "reduce_shape:quantile|axis-out-of-range": [
      "IndexError",
-     "RuntimeError",
-     "TypeError"
+     "RuntimeError"
     ],
-    "reduce_shape:quantile|axis-repeated": [
-     "TypeError"
-    ],
-    "reduce_shape:quantile|quantile-empty": [
-     "RuntimeError",
-     "TypeError"
-    ],
-    "reduce_shape:quantile|unclassified": [
-     "TypeError"
+    "reduce_shape:quantile|reduce-empty-array": [
+     "RuntimeError"
     ],
     "reduce_shape:std|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:std|axis-repeated": [
      "RuntimeError"
     ],
     "reduce_shape:sum|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:sum|axis-repeated": [
      "RuntimeError"
     ],
     "reduce_shape:var|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "reduce_shape:var|axis-repeated": [
      "RuntimeError"
@@ -14070,7 +14082,6 @@
      "RuntimeError"
     ],
     "repeat|repeat-count": [
-     "IndexError",
      "RuntimeError"
     ],
     "reshape|reshape-size": [
@@ -14079,12 +14090,14 @@
     "reshape|reshape-two-unknowns": [
      "RuntimeError"
     ],
+    "searchsorted|searchsorted-batch": [
+     "RuntimeError"
+    ],
     "searchsorted|searchsorted-rank": [
      "RuntimeError"
     ],
     "squeeze|axis-out-of-range": [
-     "IndexError",
-     "RuntimeError"
+     "IndexError"
     ],
     "squeeze|axis-repeated": [
      "RuntimeError"
@@ -14096,7 +14109,6 @@
      "RuntimeError"
     ],
     "stack|stack-mismatch": [
-     "IndexError",
      "RuntimeError"
     ],
     "swapaxes|axis-out-of-range": [
@@ -14107,11 +14119,13 @@
      "RuntimeError"
     ],
     "tensordot|tensordot-size": [
-     "IndexError",
      "RuntimeError"
     ],
     "tile|negative-size": [
      "RuntimeError"
+    ],
+    "tile|shape-not-a-tuple": [
+     "TypeError"
     ],
     "transpose|axis-repeated": [
      "RuntimeError"
@@ -14176,7 +14190,7 @@
     "(2, 4)",
     "(2,)",
     "TypeError",
-    "RuntimeError",
+    "TypeError",
     "RuntimeError",
     "(3,)",
     "(0,)"
@@ -15684,10 +15698,10 @@
      [
       "torch.tile",
       "same shape",
-      807,
-      "tile(a(), 0)",
-      "(0,)",
-      "(0,)"
+      531,
+      "tile(a(), ())",
+      "()",
+      "()"
      ],
      [
       "torch.tile",
@@ -15695,7 +15709,15 @@
       128,
       "tile(a(), -1)",
       "ValueError",
-      "RuntimeError"
+      "TypeError"
+     ],
+     [
+      "torch.tile",
+      "refused where NumPy answers",
+      276,
+      "tile(a(), 0)",
+      "(0,)",
+      "TypeError"
      ]
     ],
     "transpose": [

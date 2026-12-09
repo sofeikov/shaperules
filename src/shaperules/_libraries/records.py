@@ -94,6 +94,18 @@ class Empty(Enum):
     """The axes reduced must hold an element: an `IndexError`."""
     RESULT_ZERO_DIVISION = "result-zero-division"
     """The result must hold an element: a `ZeroDivisionError`."""
+    REFUSE_ON_AN_AXIS = "refuse-on-an-axis"
+    """The axes reduced must hold an element where an axis is given; over every axis, none gives NaN.
+
+    torch's `median` and `nanmedian`: `median` of an array of shape `(0,)`
+    is `()`, and over `dim=0` it is refused.
+    """
+    REFUSE_ANY_EMPTY = "refuse-any-empty"
+    """The array must hold an element, whatever the axes reduced, as torch's `quantile` and `nanquantile`.
+
+    `quantile` of `(0, 2)` over axis 1, which reduces two elements a row
+    for no row, is refused.
+    """
 
 
 class EmptyTuple(Enum):
@@ -158,6 +170,25 @@ class EmptyOperand(Enum):
     """Joined like any other operand, so its rank must match theirs."""
     DROPPED = "dropped"
     """Left out, whatever its rank against the others, before the axis is checked; none left gives `(0,)`."""
+
+
+class AxesSpelling(Enum):
+    """How `tensordot` reads its `axes`: which spellings of a count, or of a pair of axes, it takes."""
+
+    ANY_INTEGERS = "any-integers"
+    """Any integer as a count, and a pair of anything that holds integers, as NumPy reads them."""
+    PYTHON_INT_OR_PAIR = "python-int-or-pair"
+    """A count only as an `int`, not a bool or a NumPy integer, and a pair of two ints or of two lists or tuples.
+
+    As JAX reads them; anything else is a `TypeError`.
+    """
+    INT_OR_TWO_SEQUENCES = "int-or-two-sequences"
+    """A count as an `int` or a bool, not a NumPy integer, and a pair only of two lists or tuples, as torch reads them.
+
+    A pair of two ints, `(1, 0)`, is a `TypeError` in torch, which reads it
+    as a list and a count; a list or tuple may hold NumPy integers, and no
+    bool, which NumPy refuses too, and JAX takes.
+    """
 
 
 class Promotion(Enum):
@@ -244,6 +275,14 @@ class Indexing:
     `(2, 4, 6)` in NumPy, and `a(4, 5, 6)[:, 0, True, array([0, 1])]` is
     `(2, 4)` in JAX and `(4, 2)` in NumPy.
     """
+    empty_ellipsis_separates: bool
+    """Whether a `...` that stands for no axis keeps the advanced indices on either side of it apart.
+
+    NumPy and JAX decide by the places in the key, so it does:
+    `a(2, 3, 4)[:, i, ..., i]` is `(5, 2)` for `i` of 5 positions. torch
+    decides by the axes of the array, where such a `...` is nothing, and
+    gives `(2, 5)`.
+    """
     masks_before_broadcast: bool
     """Whether a mask that does not fit its axes is refused before index arrays that do not broadcast.
 
@@ -275,12 +314,25 @@ class Reduction:
     """Not read where `axes` refuses a tuple."""
     keepdims_scalar_one: bool
     """Whether `keepdims=True` on an array with no axes gives `(1,)` rather than `()`."""
+    keepdims_needs_an_axis: bool
+    """Whether `keepdims=True` is refused with no axis given, as torch's functions of one dim refuse it.
+
+    `torch.max`, `torch.median` and `torch.prod` take `keepdim` only
+    beside `dim`: `torch.max(t, dim=None, keepdim=True)` is a `TypeError`.
+    """
     several_axes_empty_kept: Decision
     """Several axes, or none, reduced while an axis kept may be empty. `DEPENDS`: likely taken.
 
     Not read where `axes` refuses a tuple. Where `empty` refuses a result
     with no element, `ACCEPT` leaves that refusal, `REFUSE` puts this one
     first and `DEPENDS` is `Unknown` between the two.
+    """
+    repeated_axis: RepeatedAxisOrder | None
+    """Which refusal comes first for this reduction, an axis named twice or one out of range; None: the library's.
+
+    The library's is `Axes.reduce_repeated_axis`. torch's `sum` of `(2, 3)`
+    over `(0, 0, 5)` raises for axis 5 and its `std` for axis 0 named
+    twice. Not read where `axes` refuses a tuple, nor `DEPENDS`.
     """
 
 
@@ -300,6 +352,13 @@ class Axes:
     order its rules have always walked in; NumPy itself raises `AxisError`
     for the axis out of range, which is a `ValueError` as well, so the class
     its refusal names still holds. Not `DEPENDS`.
+    """
+    moveaxis_alike: bool
+    """Whether `moveaxis` refuses a source and destination of which one is one axis and the other a sequence.
+
+    torch's `moveaxis` takes two ints or two sequences: `moveaxis(t, 0, (1,))`
+    is a `TypeError`, checked before anything else. NumPy reads one axis as
+    a sequence of one.
     """
     transpose_repeated_axis: RepeatedAxisOrder
     """In `transpose`, which refusal comes first: an axis named twice, or one out of range.
@@ -350,19 +409,13 @@ class Products:
     """Whether `outer` takes only operands of one axis, as torch's does, rather than flattening each."""
     negative_count_refused: bool
     """Whether `tensordot` refuses a negative count of axes, as torch's does, rather than summing over none."""
-    axes_python_ints: bool
-    """Whether `tensordot` reads its `axes` as JAX's does, refusing what is not written with Python ints and lists.
-
-    A count must then be an `int`, not a bool or a NumPy integer, and a
-    pair either two ints or two lists or tuples; anything else is a
-    `TypeError`. NumPy reads any integer, and a pair of anything that
-    holds integers.
-    """
+    axes_spelling: AxesSpelling
+    """The spellings of `axes` `tensordot` takes; any other is a `TypeError`."""
 
 
 @dataclass(frozen=True)
 class Functions:
-    """The decisions of single functions: `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `clip` and `expand_dims`."""
+    """The decisions of single functions, such as `pad`, `diff`, `tile`, `repeat`, `reshape` and `broadcast_to`."""
 
     clip_needs_a_bound: bool
     """Whether `clip` refuses two bounds of None, as torch's `clamp` does, rather than returning the array."""
@@ -370,7 +423,11 @@ class Functions:
     """Whether `expand_dims` takes one integer axis only, as torch's `unsqueeze` does, refusing any sequence."""
     repeat_scalar_axis: ScalarRepeat
     repeat_negative_refused: bool
-    """Whether `repeat` refuses a negative count even where no element reads it, on an empty axis."""
+    """Whether `repeat` refuses a negative count given alone even where no element reads it, on an empty axis.
+
+    A count alone is an integer, not a sequence of one: torch and JAX take
+    `[-1]` on an empty axis, as NumPy does, and refuse `-1` there.
+    """
     tile_negative_refused: bool
     """Whether `tile` refuses a negative repetition even of an array that holds no element."""
     diff_needs_an_axis: bool
@@ -396,6 +453,22 @@ class Functions:
     """Whether `pad` takes a sequence of one-element sequences, each one width for both sides of an axis.
 
     JAX takes only pairs there; NumPy broadcasts any shape of widths.
+    """
+    diff_ends_strict: bool
+    """Whether `diff` takes `prepend` and `append` only with the array's own axes, and checks them even at `n` 0.
+
+    torch does; NumPy and JAX broadcast one with no axes along the axis,
+    and with `n` 0 return the array without reading them.
+    """
+    broadcast_to_keeps_size: bool
+    """Whether -1 in `broadcast_to`'s target keeps the array's size at an axis it has, as torch's `expand` does.
+
+    NumPy and JAX refuse any negative size in the target.
+    """
+    int_as_shape: bool
+    """Whether `tile`, `reshape` and `broadcast_to` take one integer where a shape is wanted.
+
+    torch refuses it with `TypeError`: its shape is a sequence, `(3,)`.
     """
 
 

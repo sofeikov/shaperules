@@ -234,8 +234,9 @@ def diff(
     """The shape of `numpy.diff`.
 
     `prepend` and `append` are joined to the array along `axis` first; one
-    with no axes counts as one element there. Each of the `n` differences
-    then makes that axis one shorter, down to 0.
+    with no axes counts as one element there, unless the library takes
+    only ends with the array's axes, as torch does. Each of the `n`
+    differences then makes that axis one shorter, down to 0.
 
     Args:
         shape: The shape of the array.
@@ -257,10 +258,12 @@ def diff(
         '(m, n)'
     """
     operand = ranked(shape)
-    if not operand and LIBRARY.get().functions.diff_needs_an_axis:
+    functions = LIBRARY.get().functions
+    if not operand and functions.diff_needs_an_axis:
         # Such a library checks the array before the order, so a negative `n` is refused for it too.
         return refused("diff-scalar", "diff: the array has no axes")
-    if n == 0:
+    strict = functions.diff_ends_strict and (prepend is not None or append is not None)
+    if n == 0 and not strict:
         return Known(operand)
     if n < 0:
         return refused("diff-order", f"diff: the order must be non-negative, not {n}")
@@ -269,6 +272,16 @@ def diff(
     fixed = normalize_axis(axis, len(operand))
     if isinstance(fixed, Refused):
         return fixed
+    if strict:
+        # The axis, then the ends' axes, then their sizes, read even at `n` 0.
+        if any(end is not None and len(ranked(end)) != len(operand) for end in (prepend, append)):
+            return refused("diff-ends", "diff: prepend and append must have as many axes as the array")
+        if n == 0:
+            ends = [ranked(end) for end in (prepend, append) if end is not None]
+            fits = _concatenate([*ends, operand], fixed)
+            if isinstance(fits, Refused):
+                return fits
+            return Known(operand) if isinstance(fits, Known) else Unknown(fits.reason, Known(operand))
     joined: Outcome[Shape] = Known(operand)
     if prepend is not None or append is not None:
         edge = operand[:fixed] + (1,) + operand[fixed + 1:]
@@ -278,7 +291,8 @@ def diff(
         operands.append(operand)
         if append is not None:
             operands.append(ranked(append) or edge)
-        # torch's diff refuses a `(0,)` it would be given, so the join here is NumPy's whatever the library.
+        # torch's diff refuses a `(0,)` its `cat` would drop, so the join here is NumPy's whatever the
+        # library. A strict library has refused an end with no axes above, so `edge` is NumPy's and JAX's.
         joined = _concatenate(list(operands), fixed)
     if isinstance(joined, Refused):
         return joined
@@ -316,6 +330,9 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
         '(2, n, 6)'
     """
     operand = ranked(shape)
+    if _one_count(reps) and not LIBRARY.get().functions.int_as_shape:
+        message = f"tile: the repetitions {reps!r} are one count, not a sequence"
+        return refused("shape-not-a-tuple", message, "TypeError")
     counts = _counts(reps)
     rank = max(len(operand), len(counts))
     operand = (1,) * (rank - len(operand)) + operand
@@ -387,6 +404,9 @@ def repeat(
             operand = operand or (1,)
         found = normalize_axis(axis, len(operand))
         if isinstance(found, Refused):
+            if not operand and functions.repeat_negative_refused and _one_count(repeats) and _negative(_count(repeats)):
+                # A library that refuses every axis of an array with no axes checks the counts first, as torch does.
+                return refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
             return found
         fixed = found
     counts = _counts(repeats)
@@ -395,7 +415,7 @@ def repeat(
     negative = refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
     if len(counts) == 1:
         count = counts[0]
-        if _negative(count) and functions.repeat_negative_refused:
+        if _negative(count) and functions.repeat_negative_refused and _one_count(repeats):
             return negative
         answer: Known[Shape] = Known(before + (mul(size, count),) + after)
         if _not_negative(count) or (isinstance(size, int) and size == 0):
