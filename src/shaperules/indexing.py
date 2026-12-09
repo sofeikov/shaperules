@@ -239,11 +239,11 @@ def _several_ellipses(ix: Indexing, items: list[Any], operand: Shape) -> Outcome
     not depend on which axes each `...` stands for; on a shape with a run
     it depends on the run's length, and the answer is `Unknown`. Then a
     negative step the library refuses is refused where no integer, array
-    of positions of no axes or `None` comes before it: torch reads the
-    others without the axes they stand on. Every `...` moves torch on by
+    of positions of no axes, `None` or bool comes before it: torch reads
+    the others without the axes they stand on. Every `...` moves torch on by
     the axes it stands for, so one of those may meet an axis out of range
-    first: `a(2, 3, 4)[..., ..., None, ::-1]` raises `IndexError` for the
-    `None`.
+    first: `a(2, 3, 4)[..., ..., None, ::-1]` and `[..., ..., True, ::-1]`
+    raise `IndexError` for the `None` and the `True`.
     """
     if ix.several_ellipses is not None:
         return Refused(ix.several_ellipses)
@@ -260,7 +260,11 @@ def _several_ellipses(ix: Indexing, items: list[Any], operand: Shape) -> Outcome
             f"an index with several '...' takes {consuming} axes of {fmt_shape(operand)}, "
             "too many or not as the run's length decides"
         )
-    first = min(_first_integer(items), items.index(None) if None in items else len(items))
+    # None and a bool make an axis where they stand, which may be out of range.
+    made = next(
+        (i for i, item in enumerate(items) if item is None or (isinstance(item, Mask) and not item.shape)), len(items)
+    )
+    first = min(_first_integer(items), made)
     if ix.negative_step is not None and _backward_step(items[:first]):
         return Refused(ix.negative_step)
     return Unknown("an index with several '...' is taken, and which axes each stands for is not modelled")
