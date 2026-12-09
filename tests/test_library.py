@@ -549,8 +549,13 @@ def measured_axes() -> Axes:
         assert isinstance(on_run, sr.Unknown)
     else:
         assert kind(on_run) == "axis-repeated"
+    transpose_repeated_axis = repeated[kind(sr.transpose((3, 1, 2), (0, 0, 5)))]
+    assert repeated[kind(sr.transpose((3, 1, 2), (-2, -2, -4)))] is transpose_repeated_axis
+    assert kind(sr.transpose((3, 1, 2), (0, 0, 1))) == "axis-repeated"
+    assert kind(sr.transpose((3, 1, 2), (5, 0, 1))) == "axis-out-of-range"
     return Axes(
-        zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order, reduce_repeated_axis=reduce_repeated_axis
+        zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order, reduce_repeated_axis=reduce_repeated_axis,
+        transpose_repeated_axis=transpose_repeated_axis,
     )
 
 
@@ -563,6 +568,7 @@ def axes_variants() -> Iterator[Axes]:
     values: dict[str, list[object]] = {
         "zero_d": list(ZeroDAxis), "squeeze_other": list(SqueezeOther), "check_order": list(CheckOrder),
         "reduce_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
+        "transpose_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Axes)}
     for field, options in values.items():

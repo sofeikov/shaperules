@@ -22,10 +22,7 @@ For each NumPy call the test writes down which comparisons NumPy makes on the si
 
 A **piece** is a set of operand sizes on which every one of these comparisons comes out the same.
 
-> **Assumption.** On one piece, NumPy either raises one class of exception
-> throughout, or returns a shape of one rank whose every axis is one formula
-> `(a*s + b) // q` of one operand size `s`, with `q` that axis's divisor, or
-> a constant.
+> **Assumption.** On one piece, NumPy either raises one class of exception throughout, or returns a shape of one rank whose every axis is one formula `(a*s + b) // q` of one operand size `s`, with `q` that axis's divisor, or a constant.
 
 This is the one thing trusted about NumPy. For the calls of the trial:
 
@@ -84,10 +81,7 @@ The cost grows as the product, over the names, of `T + M*(d + 1 + E)`, and with 
 
 ## The theorem
 
-> **Theorem.** Take a question in the argument, and a `Known` or `Refused`
-> answer to it. Grant the assumption for its NumPy call. If the answer agrees
-> with NumPy at every assignment of the deciding set, it agrees with NumPy at
-> every assignment of non-negative integers to the names.
+> **Theorem.** Take a question in the argument, and a `Known` or `Refused` answer to it. Grant the assumption for its NumPy call. If the answer agrees with NumPy at every assignment of the deciding set, it agrees with NumPy at every assignment of non-negative integers to the names.
 
 "Agrees" means: for `Known`, NumPy returns that shape, `ANY` matching any size; for `Refused`, NumPy raises that class. An assignment at which a size is negative agrees by definition, since it is not a call.
 
@@ -97,8 +91,7 @@ Throughout, `x` is one name and every other name is held at a value, any value.
 
 **Lemma 1 (thresholds).** Let `f` be increasing. Either `f` does not change with `x`, or `f - c0 >= x // Q(f)` for every `x`. So once `x >= Q(f) * max(0, c - c0)`, whether `f < c` no longer changes as `x` grows.
 
-*Proof.* By the build of `f`. The name `x` itself is at least `x // 1`. A name held at a value does not change. A term is a positive coefficient times atoms. If an atom that does not change is 0, so is the term. If no atom changes with `x`, neither does the term. Otherwise, by induction each atom that changes is at least `x // Q(atom)`. When `x >= Q(term)`, every atom of the term is at least 1 and one is at least `x // Q(term)`, so the term is at least that. When `x < Q(term)`, `x // Q(term)` is 0 and the term is at least
-0. A sum of terms and a constant at least 0, which is how a dividend is kept, is at least the term that changes. A division `P // q` of such a `P` is at least `(x // Q(P)) // q = x // (q * Q(P))`. For the last part: if `f` changes with `x`, then `f >= c0 + (c - c0) = c` from that point on. ∎
+*Proof.* By the build of `f`. The name `x` itself is at least `x // 1`. A name held at a value does not change. A term is a positive coefficient times atoms. If an atom that does not change is 0, so is the term. If no atom changes with `x`, neither does the term. Otherwise, by induction each atom that changes is at least `x // Q(atom)`. When `x >= Q(term)`, every atom of the term is at least 1 and one is at least `x // Q(term)`, so the term is at least that. When `x < Q(term)`, `x // Q(term)` is 0 and the term is at least 0. A sum of terms and a constant at least 0, which is how a dividend is kept, is at least the term that changes. A division `P // q` of such a `P` is at least `(x // Q(P)) // q = x // (q * Q(P))`. For the last part: if `f` changes with `x`, then `f >= c0 + (c - c0) = c` from that point on. ∎
 
 **Lemma 2 (periods).** Let `f` be any size and `M` a multiple of `Q(f)`. For each remainder `r` from 0 to `M - 1`, `f` at `x = M*t + r` is a polynomial in `t` of degree at most the degree of `f` in `x`, and `f(M*t + r) - f(r)` is a multiple of `M / Q(f)`.
 

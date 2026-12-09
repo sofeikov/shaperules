@@ -103,6 +103,7 @@ nav:
       - Facts about names: guide/facts.md
       - Shape rules: guide/shape-rules.md
       - Element types: guide/dtypes.md
+      - JAX: guide/jax.md
       - Layouts: guide/layouts.md
       - Runs of axes: guide/runs.md
       - Repairs: guide/repairs.md

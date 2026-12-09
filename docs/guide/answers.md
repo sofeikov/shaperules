@@ -29,13 +29,15 @@ The product of a `(2, n)` matrix and an `(n, 5)` matrix is `(2, 5)` whatever `n`
 
 ## Refused
 
-`Refused.refusal` is a `Refusal` with three fields:
+`Refused.refusal` is a `Refusal`:
 
 | Field | Holds |
 |---|---|
 | `kind` | A stable identifier of the check that failed, such as `'broadcast'` or `'axis-out-of-range'`. Branch on this. |
 | `message` | The reason in words. `str(refusal)` gives the same text. |
-| `raises` | The name of the exception NumPy raises: `'ValueError'`, `'IndexError'`, `'AxisError'` or `'TypeError'`. |
+| `raises` | The name of the exception NumPy raises: `'ValueError'`, `'IndexError'`, `'AxisError'`, `'TypeError'`, `'OverflowError'` (a Python int that does not fit, `int-overflow`) or `'ZeroDivisionError'` (`average` of an empty result, `average-empty`). [Refusals](../reference/refusals.md) gives the exception of each kind. |
+| `axis` | The axis at fault, for a refusal about one axis, else `None`: the axis as written for `'axis-out-of-range'` and `'axis-repeated'`, and the axis where the sizes disagree for `'broadcast'` and the joins, counted from the end for the two that broadcast. A caller that writes its own message reads it here. |
+| `sizes` | The sizes that met and never fit, for a refusal about sizes, else `()`. |
 
 ```python
 >>> answer = sr.reduce((4, 5), axis=2)
@@ -145,7 +147,7 @@ A `Doubt` has the kind of the refusal it would be if the sizes turned out not to
 
 ```
 
-`broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `broadcast_to`, `concatenate`, `stack` and `index`, for its masks and index arrays, give doubts. An `Unknown` of another sort, such as a size that may be 0, has none, and its `partial` is `None`. The doubts are not in the repr of an `Unknown`, which shows the reason and the likely reading.
+Every rule whose answer turns on sizes that may not fit gives doubts: the broadcasts (`broadcast`, `broadcast_pair`, `match_pair`, `broadcast_arrays`, `broadcast_to`, `where`, `clip`), `matmul` and the products (`dot`, `inner`, `vecdot`, `tensordot`), the joins (`concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`), and `index`, for its masks and index arrays. Each doubt's kind is the refusal the rule would give, such as `dot-core`, `tensordot-size` or `join-mismatch`. An `Unknown` of another sort, such as a size that may be 0, has none, and its `partial` is `None`. The doubts are not in the repr of an `Unknown`, which shows the reason and the likely reading.
 
 ### The cases
 

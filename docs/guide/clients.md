@@ -216,8 +216,7 @@ The first line is a matrix product. The answer is a proof:
 
 ```
 
-The second line slices twice. Neither slice is a proof, because `time` may be
-0. Both have a likely shape, and the checker carries on with it:
+The second line slices twice. Neither slice is a proof, because `time` may be 0. Both have a likely shape, and the checker carries on with it:
 
 ```python
 >>> sr.index(x, (slice(None), slice(1, None))).reason

@@ -81,7 +81,9 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert JAX32.indexing.int_beside_arrays is IntRole.POSITION
     assert JAX32.indexing.list_key is not None and JAX32.indexing.list_key.raises == "TypeError"
     assert JAX32.axes.zero_d is ZeroDAxis.REFUSE and JAX32.axes.check_order is CheckOrder.AXIS_FIRST
-    assert differing(NUMPY.axes, JAX32.axes) == {"zero_d", "check_order", "reduce_repeated_axis"}
+    assert differing(NUMPY.axes, JAX32.axes) == {
+        "zero_d", "check_order", "reduce_repeated_axis", "transpose_repeated_axis"
+    }
     assert JAX32.axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
     assert JAX32.indexing.empty_nested_list is not None and JAX32.indexing.empty_nested_list.raises == "TypeError"
     assert NUMPY.joins == JAX32.joins
@@ -314,3 +316,125 @@ def test_the_index_guard_lets_the_rule_refuse_a_numpy_array() -> None:
         _jax().index((2,), (None, np.array([0, 1])))
     with pytest.raises(TypeError, match="not an index"):
         _jax().index((2,), (None, np.array([0, 1]), False))
+
+
+# nanmean over an int8 or bool array takes another path in JAX 0.12.1, in
+# either mode: an axis out of range raises IndexError there, ValueError for
+# a float array. The grid asks the reductions that skip NaNs of an int8
+# array too, so the class named is one both derive from.
+NAN_OUT_OF_RANGE: list[tuple[str, tuple[int, ...], object]] = [
+    ("nanmean", (2,), 3),
+    ("nanmean", (), 1),
+    ("nanmean", (2,), (0, 5)),
+]
+
+
+@pytest.mark.parametrize(("reduction", "shape", "axis"), NAN_OUT_OF_RANGE, ids=str)
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_nanmean_out_of_range_names_a_class_of_every_element_type(
+    name: str, reduction: str, shape: tuple[int, ...], axis: object
+) -> None:
+    asked = _jax(name).reduce_shape(reduction, shape, axis)
+    assert isinstance(asked, sr.Refused) and asked.refusal.kind == "axis-out-of-range", asked
+    assert _derives("IndexError", asked.refusal.raises) and _derives("ValueError", asked.refusal.raises), asked
+
+
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_transpose_brings_every_axis_into_range_first(name: str) -> None:
+    """JAX 0.12.1 raises ValueError for `transpose` of `(3, 1, 2)` by `(0, 0, 5)` and by `(-2, -2, -4)`."""
+    for order in ((0, 0, 5), (-2, -2, -4)):
+        asked = _jax(name).transpose((3, 1, 2), order)
+        assert isinstance(asked, sr.Refused) and asked.refusal.kind == "axis-out-of-range", asked
+        assert asked.refusal.raises == "ValueError", asked
+        # NumPy looks for the axis named twice first, and raises ValueError for it.
+        assert sr.transpose((3, 1, 2), order).refusal.kind == "axis-repeated"  # type: ignore[union-attr]
+    repeated = _jax(name).transpose((3, 1, 2), (0, 0, 1))
+    assert isinstance(repeated, sr.Refused) and repeated.refusal.kind == "axis-repeated", repeated
+    assert repeated.refusal.raises == "TypeError", repeated
+
+
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_matmul_and_vecdot_refuse_a_python_bool(name: str) -> None:
+    """`jnp.matmul(ones(2, int8), True)` raises ValueError in JAX 0.12.1, `jnp.vecdot` IndexError; NumPy ValueError."""
+    for product, measured in (("matmul", "ValueError"), ("vecdot", "IndexError")):
+        for operands in (("int8", True), (False, "float32")):
+            asked = _jax(name).product_dtype(product, *operands)
+            assert isinstance(asked, sr.Refused) and asked.refusal.kind == f"{product}-scalar", asked
+            assert _derives(measured, asked.refusal.raises), asked
+            # Through the facade, the class is the product's own: its entry for a value with no axes.
+            public = sr.library("jax", x64=name == "jax64").product_dtype(product, *operands)
+            assert isinstance(public, sr.Refused) and public.refusal.raises == measured, public
+            numpy = sr.product_dtype(product, *operands)
+            assert isinstance(numpy, sr.Refused) and numpy.refusal.raises == "ValueError", numpy
+        # The type bool is an array's element type.
+        assert _jax(name).product_dtype(product, "int8", bool) == sr.Known("int8")
+
+
+def test_can_cast_of_a_type_jax32_makes_as_another_is_unknown() -> None:
+    """JAX 0.12.1's `can_cast` reads `int64` as given in its 32-bit mode, where its arrays make it `int32`."""
+    for source, target, casting in (
+        ("int64", "int32", "safe"), ("float64", "float32", "safe"), ("int32", "int64", "equiv"),
+        ("uint32", "uint64", "no"), (np.int64, "int32", "safe"), (np.dtype("float64"), "float32", "safe"),
+    ):
+        assert isinstance(_jax("jax32").can_cast(source, target, casting), sr.Unknown), (source, target)
+        assert _jax("jax64").can_cast(source, target, casting) == sr.Known(False), (source, target)
+    assert _jax("jax32").can_cast("int32", "int16", "safe") == sr.Known(False)
+    assert _jax("jax32").can_cast("int16", "int32", "safe") == sr.Known(True)
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_the_public_dialect_answers_as_the_measured_profile(x64: bool) -> None:
+    """`sr.library("jax")` is JAX's 32-bit mode, its default, and `x64=True` its 64-bit mode, as measured."""
+    name = "jax64" if x64 else "jax32"
+    profile, bugs, held = _dialect.MEASURED[name]
+    public = sr.library("jax", x64=x64)
+    private = _dialect.Dialect(profile, held, bugs)
+    assert public is sr.library("jax", x64=x64) and isinstance(public, sr.Dialect)
+    assert public.name == "jax" and public.held == held == _dialect.JAX_HELD
+    assert dict(public.bugs) == dict(bugs) == _dialect.JAX_BUGS
+    assert public.dtypes.DTYPE_INFO == private.dtypes.DTYPE_INFO
+    assert repr(public) == ("shaperules.library('jax', x64=True)" if x64 else "shaperules.library('jax')")
+    calls: list[tuple[str, tuple[Any, ...]]] = [
+        ("broadcast", ((2, "n"), ("m", 1))),
+        ("matmul", ((32, "n", 64), (64, 10))),
+        ("index", ((2, 3), (None, False))),
+        ("index", ((5,), 7)),
+        ("moveaxis", ((1, 2), (0, 1), (0, 0))),
+        ("transpose", ((3, 1, 2), (0, 0, 5))),
+        ("reduce_shape", ("median", (0,), 0, False)),
+        ("stack", ([(2,), (2,)], 3)),
+        ("result_type", ("int64", "float64")),
+        ("ufunc_dtype", ("true_divide", "int32", "int32")),
+        ("can_cast", ("int64", "int32")),
+        ("slice_length", (5, slice(1, None))),
+    ]
+    for rule, args in calls:
+        assert getattr(public, rule)(*args) == getattr(private, rule)(*args), (rule, args)
+    assert sr.library("jax").result_type("int64", "float64") == sr.Known("float32")
+    assert sr.library("jax", x64=True).result_type("int64", "float64") == sr.Known("float64")
+
+
+def test_jax_takes_x64_as_a_bool() -> None:
+    assert sr.library("jax", x64=False) is sr.library("jax")
+    with pytest.raises(TypeError, match="takes x64=True or x64=False, not 1"):
+        sr.library("jax", x64=1)
+    with pytest.raises(TypeError, match=r"library\('jax'\) does not take the settings given: bits"):
+        sr.library("jax", bits=64)
+
+
+def test_a_rule_jax_does_not_hold_says_why() -> None:
+    jax = sr.library("jax")
+    for rule in ("partition", "argpartition"):
+        answer = getattr(jax, rule)((5,), 2)
+        assert isinstance(answer, sr.Unknown) and answer.likely is None
+        assert answer.reason.startswith(f"{rule} does not answer for jax: JAX's kth must be one integer"), answer
+    assert jax.slice_length(5, slice(1, None)) == sr.Unknown("slice_length is not checked against jax yet")
+    assert set(_dialect.RULES - jax.held) == {
+        "partition", "argpartition", "broadcast_pair", "match_pair", "slice_length", "function_shape",
+    }
+
+
+def test_a_bug_answers_unknown_naming_jax() -> None:
+    answer = sr.library("jax").moveaxis((1, 2), (0, 1), (0, 0))
+    assert answer == sr.Unknown("jax does not look for an axis named twice in the destination")
+    assert isinstance(sr.moveaxis((1, 2), (0, 1), (0, 0)), sr.Refused)

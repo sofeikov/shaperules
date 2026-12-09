@@ -147,7 +147,7 @@ TORCH = MappingProxyType({
     ("where", "broadcast"): "RuntimeError",
 })
 
-# JAX, 64-bit, version 0.12.1: 152 (rule, kind) pairs.
+# JAX, 64-bit, version 0.12.1: 155 (rule, kind) pairs.
 JAX64 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -177,11 +177,13 @@ JAX64 = MappingProxyType({
     ("hstack", "join-empty"): "IndexError",
     ("hstack", "join-mismatch"): "TypeError",
     ("hstack", "join-rank"): "TypeError",
-    ("index", "index-broadcast"): "Exception",
+    ("index", "index-broadcast"): "ValueError",
     ("index", "index-ellipsis"): "IndexError",
+    ("index", "index-float-list"): "TypeError",
+    ("index", "index-list"): "TypeError",
     ("index", "index-mask-shape"): "IndexError",
     ("index", "index-out-of-bounds"): "Exception",
-    ("index", "index-too-many"): "Exception",
+    ("index", "index-too-many"): "IndexError",
     ("inner", "inner-core"): "TypeError",
     ("like", "negative-size"): "TypeError",
     ("matmul", "matmul-batch"): "ValueError",
@@ -236,7 +238,7 @@ JAX64 = MappingProxyType({
     ("reduce_shape:nanmax", "axis-out-of-range"): "ValueError",
     ("reduce_shape:nanmax", "axis-repeated"): "ValueError",
     ("reduce_shape:nanmax", "reduce-empty"): "ValueError",
-    ("reduce_shape:nanmean", "axis-out-of-range"): "ValueError",
+    ("reduce_shape:nanmean", "axis-out-of-range"): "Exception",
     ("reduce_shape:nanmean", "axis-repeated"): "ValueError",
     ("reduce_shape:nanmedian", "axis-out-of-range"): "ValueError",
     ("reduce_shape:nanmedian", "axis-repeated"): "ValueError",
@@ -289,6 +291,7 @@ JAX64 = MappingProxyType({
     ("tensordot", "axis-out-of-range"): "Exception",
     ("tensordot", "tensordot-size"): "Exception",
     ("tile", "negative-size"): "MLIRError",
+    ("transpose", "axis-out-of-range"): "ValueError",
     ("transpose", "axis-repeated"): "TypeError",
     ("transpose", "transpose-count"): "Exception",
     ("ufunc_dtype", "no-loop"): "as measured",
@@ -303,7 +306,7 @@ JAX64 = MappingProxyType({
     ("where", "broadcast"): "ValueError",
 })
 
-# JAX, 32-bit, version 0.12.1: 152 (rule, kind) pairs.
+# JAX, 32-bit, version 0.12.1: 155 (rule, kind) pairs.
 JAX32 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -333,11 +336,13 @@ JAX32 = MappingProxyType({
     ("hstack", "join-empty"): "IndexError",
     ("hstack", "join-mismatch"): "TypeError",
     ("hstack", "join-rank"): "TypeError",
-    ("index", "index-broadcast"): "Exception",
+    ("index", "index-broadcast"): "ValueError",
     ("index", "index-ellipsis"): "IndexError",
+    ("index", "index-float-list"): "TypeError",
+    ("index", "index-list"): "TypeError",
     ("index", "index-mask-shape"): "IndexError",
     ("index", "index-out-of-bounds"): "Exception",
-    ("index", "index-too-many"): "Exception",
+    ("index", "index-too-many"): "IndexError",
     ("inner", "inner-core"): "TypeError",
     ("like", "negative-size"): "TypeError",
     ("matmul", "matmul-batch"): "ValueError",
@@ -392,7 +397,7 @@ JAX32 = MappingProxyType({
     ("reduce_shape:nanmax", "axis-out-of-range"): "ValueError",
     ("reduce_shape:nanmax", "axis-repeated"): "ValueError",
     ("reduce_shape:nanmax", "reduce-empty"): "ValueError",
-    ("reduce_shape:nanmean", "axis-out-of-range"): "ValueError",
+    ("reduce_shape:nanmean", "axis-out-of-range"): "Exception",
     ("reduce_shape:nanmean", "axis-repeated"): "ValueError",
     ("reduce_shape:nanmedian", "axis-out-of-range"): "ValueError",
     ("reduce_shape:nanmedian", "axis-repeated"): "ValueError",
@@ -445,6 +450,7 @@ JAX32 = MappingProxyType({
     ("tensordot", "axis-out-of-range"): "Exception",
     ("tensordot", "tensordot-size"): "Exception",
     ("tile", "negative-size"): "MLIRError",
+    ("transpose", "axis-out-of-range"): "ValueError",
     ("transpose", "axis-repeated"): "TypeError",
     ("transpose", "transpose-count"): "Exception",
     ("ufunc_dtype", "no-loop"): "as measured",

@@ -1,0 +1,120 @@
+# JAX
+
+The module functions answer for NumPy. `sr.library("jax")` returns the same rules, under the same names and signatures, answering for JAX: its shapes, its element types and the exceptions it raises. JAX need not be installed. The rules read what was measured of JAX 0.12.1, and CI holds them against JAX on every change.
+
+```python
+>>> import shaperules as sr
+>>> jax = sr.library("jax")
+>>> sr.fmt_shape(jax.matmul((32, "n", 64), (64, 10)).unwrap())
+'(32, n, 10)'
+>>> jax
+shaperules.library('jax')
+
+```
+
+Keep one per library and call it as you call the module. Asking again with the same settings returns the same object.
+
+## The two modes
+
+JAX works in 32 bits unless `jax_enable_x64` is set, and it narrows the operands as well as the result: an array asked for as `int64` is made as `int32`. `sr.library("jax")` is that default, 32-bit mode. `sr.library("jax", x64=True)` is the 64-bit mode, for code that runs with `jax.config.update("jax_enable_x64", True)` or `JAX_ENABLE_X64=1`.
+
+```python
+>>> jax.result_type("int64", "float64")
+Known(value='float32')
+>>> sr.library("jax", x64=True).result_type("int64", "float64")
+Known(value='float64')
+>>> sr.result_type("int64", "float64")
+Known(value='float64')
+>>> sr.library("jax", x64=True)
+shaperules.library('jax', x64=True)
+
+```
+
+The two modes make the same decisions about shapes. They differ in element types: each has its own tables, generated from JAX. `jax.dtypes` holds the element types of the mode, under the names `shaperules.dtypes` gives NumPy's: JAX adds `bfloat16` and its `float8` types to NumPy's, and its 32-bit mode has no 64-bit type of its own.
+
+```python
+>>> "bfloat16" in jax.dtypes.DTYPES, "int64" in jax.dtypes.DTYPES
+(True, False)
+
+```
+
+Under the 32-bit mode a 64-bit name is read as JAX reads it, as the 32-bit type, so `jax.result_type("int64", "int8")` is `int32`. `can_cast` is the one exception: JAX's own `can_cast` reads the name as given, which its tables do not hold, so `can_cast` of a 64-bit name answers `Unknown` there.
+
+## What it answers for
+
+`jax.held` names the rules that answer for JAX: 52 of the 58, every rule whose property tests pass with JAX as the oracle in both modes, the element-type rules, whose tables CI asks of JAX again, and the helpers that return a plain value, such as `normalize_axis`. A rule JAX does not hold answers `Unknown`, with a reason that says why, never an exception:
+
+```python
+>>> print(jax.partition((5,), 2).reason)
+partition does not answer for jax: JAX's kth must be one integer and its axis not None, which NumPy's rule does not ask
+>>> print(jax.slice_length(5, slice(1, None)).reason)
+slice_length is not checked against jax yet
+
+```
+
+- `partition` and `argpartition`: JAX's `kth` must be one integer and its `axis` not `None`, where NumPy's rule takes a sequence of `kth` and `axis=None`.
+- `broadcast_pair`, `match_pair`, `slice_length` and `function_shape`: no property test checks them against JAX yet. `function_shape` answers from rules found by calling NumPy.
+
+## Where JAX differs from NumPy
+
+The answer is JAX's wherever the two differ. The main differences, measured call by call on [Other libraries: measured](../internals/other-libraries.md#the-decisions):
+
+- **An integer out of range is clamped.** `x[7]` of an array of 5 elements is its last element, where NumPy raises. It is refused only on an empty axis. Index arrays are clamped too, and on an empty axis refused only where the result holds an element.
+- **A list as the whole key is refused**, `x[[0, 1]]`, with `TypeError`. A list inside a tuple is an array of positions.
+- **An axis of an array with no axes is refused in every function**, where NumPy takes axis 0 in `sum` and some others.
+- **The quantile family** (`quantile`, `percentile`, `median` and their `nan` forms) gives `(1,)` for `keepdims=True` on an array with no axes, and `median` refuses an empty axis.
+- **`stack` checks the axis first**, and `average` answers where its result is empty, where NumPy raises `ZeroDivisionError`.
+- **`repeat` and `tile`** refuse a negative count even on an empty array, and `repeat` on an array with no axes ignores the axis. `pad` refuses a sequence of one-element sequences of widths, `((1,), (2,))` of `(3, 4)`, with `ValueError`, where NumPy gives `(5, 8)`; one width, `1` or `(1,)`, and pairs are taken as NumPy takes them.
+- **`transpose` brings every axis into range first**: `(0, 0, 5)` of a 3-axis array is refused for axis 5, `ValueError`, where NumPy names the axis given twice. An axis given twice alone is JAX's `TypeError`.
+- **Element types.** An int with a float gives the float's type, so 8 to 32-bit ints go to `float32`, as does true division of two of them, in both modes. A Python int given by its value is not tabulated yet ([#57](https://github.com/sofeikov/shaperules/issues/57)): the answer is `Unknown`, with the table's type as its likely reading.
+
+```python
+>>> jax.index((5,), 7)
+Known(value=())
+>>> sr.index((5,), 7).refusal.kind
+'index-out-of-bounds'
+>>> jax.reduce_shape("quantile", (), None, True)
+Known(value=(1,))
+>>> jax.ufunc_dtype("true_divide", "int32", "int32")
+Known(value='float32')
+
+```
+
+## The exceptions
+
+A refusal names the class JAX raises for the call, not NumPy's. JAX has no `AxisError`, and one kind of refusal raises different classes in different functions: an axis out of range is `ValueError` from `concatenate`, where NumPy raises `AxisError`. Where the measured calls of one rule and kind raised several classes, the refusal names the narrowest class they all derive from, down to `Exception`, so catching the named class always catches what JAX raises.
+
+```python
+>>> jax.concatenate([(2, 3), (2, 3)], axis=2).refusal.raises
+'ValueError'
+>>> sr.concatenate([(2, 3), (2, 3)], axis=2).refusal.raises
+'AxisError'
+
+```
+
+[Refusals](../reference/refusals.md) lists every kind, and [Other libraries: measured](../internals/other-libraries.md#exceptions) the classes JAX raised for each rule and kind.
+
+## JAX's bugs
+
+Where JAX has a bug, the answer is `Unknown`, naming JAX and the bug, before the rule is asked; NumPy's answer would not be JAX's, and JAX's is not one to rely on. Every other call of the same rule answers.
+
+```python
+>>> print(jax.moveaxis((1, 2), (0, 1), (0, 0)).reason)
+jax does not look for an axis named twice in the destination
+
+```
+
+`jax.bugs` holds the four, each with the calls it finds:
+
+- **`index`**: a boolean scalar beside `None` in a key, whose axis JAX places wrongly: `x[None, False]` of `(2,)` is `(1, 0, 1)`, where NumPy gives `(1, 0, 2)`.
+- **`moveaxis`**: a destination that names one axis twice, which JAX never looks for.
+- **`pad`**: a mode that reads a statistic of the axis (`maximum`, `minimum`, `mean`, `median`, `linear_ramp`) on an array that may hold no element, which JAX computes even where nothing is padded.
+- **`repeat`**: several counts with a negative one, of which JAX checks only the total.
+
+## Not covered
+
+What is not modelled for NumPy is not modelled for JAX either ([Limitations](../internals/limitations.md)). Beyond that:
+
+- Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), and operators and 0-d arrays as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)), are not tabulated for JAX.
+- JAX's own functions with no NumPy counterpart, and its arguments that NumPy does not take, have no rule: the rules keep NumPy's names and keywords, and translating JAX's spelling is the caller's work.
+- The rules were measured against JAX 0.12.1 on the CPU. A later JAX is compared weekly, and a difference there is fixed by measuring again.

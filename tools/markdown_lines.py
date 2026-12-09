@@ -6,7 +6,9 @@
 A line continues the one before it when both hold text and neither starts a block of its own: a heading, a
 table row, a fence, a list item, a quote, a link definition, a thematic break or heading underline, or a `:::`
 directive of mkdocstrings and the indented options under it. Fenced code and YAML front matter are left as they
-are, so doctest sessions and their output keep their lines.
+are, so doctest sessions and their output keep their lines. Two lines of one quote continue in the same way,
+read after their `>`. A numbered line other than `1.` right after the text of a paragraph continues it, as
+CommonMark reads it: such a line cannot start a list there.
 
 Run `python tools/markdown_lines.py FILE...` to unwrap files in place.
 """
@@ -17,6 +19,8 @@ import sys
 from pathlib import Path
 
 _LIST_ITEM = re.compile(r"^\s*([-*+]|\d+[.)])\s")
+_NUMBERED = re.compile(r"^\s*(\d+)[.)]\s")
+_QUOTE = re.compile(r"^\s*>\s?")
 _LINK_DEFINITION = re.compile(r"^\s*\[[^\]]+\]:\s")
 _RULE = re.compile(r"^\s*([-=*_])\1{2,}\s*$")  # a thematic break, or the underline of a heading
 
@@ -42,6 +46,27 @@ def _ends_paragraph(line: str) -> bool:
     )
 
 
+def _quoted(line: str) -> str | None:
+    """The text of a quote line after its `>`, or None for a line that is not one."""
+    found = _QUOTE.match(line)
+    return line[found.end():] if found else None
+
+
+def _continues(before: str, line: str) -> bool:
+    """Whether `line` continues `before`, both outside fences and directives."""
+    if not before.strip() or not line.strip() or _ends_paragraph(before):
+        return False
+    inner, outer = _quoted(line), _quoted(before)
+    if inner is not None and outer is not None:
+        return _continues(outer, inner)
+    if inner is not None or outer is not None:
+        return False
+    numbered = _NUMBERED.match(line)
+    if numbered and int(numbered.group(1)) != 1 and not _starts_block(before) and not before.startswith(" "):
+        return True
+    return not _starts_block(line)
+
+
 def _continuations(lines: list[str]) -> list[bool]:
     """For each line, whether it continues the line before it."""
     # YAML front matter, between two `---` lines at the top, is left as it is.
@@ -65,13 +90,7 @@ def _continuations(lines: list[str]) -> list[bool]:
         else:
             if stripped.startswith(":::"):
                 directive = True
-            out.append(
-                not directive
-                and bool(before.strip())
-                and bool(line.strip())
-                and not _ends_paragraph(before)
-                and not _starts_block(line)
-            )
+            out.append(not directive and _continues(before, line))
         before = line
     return out
 
@@ -87,7 +106,8 @@ def unwrap(text: str) -> str:
     out: list[str] = []
     for line, wrapped in zip(lines, _continuations(lines), strict=True):
         if wrapped:
-            out[-1] = out[-1].rstrip() + " " + line.strip()
+            quoted = _quoted(line)
+            out[-1] = out[-1].rstrip() + " " + (line if quoted is None else quoted).strip()
         else:
             out.append(line)
     return "\n".join(out)

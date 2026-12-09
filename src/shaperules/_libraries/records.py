@@ -301,6 +301,15 @@ class Axes:
     for the axis out of range, which is a `ValueError` as well, so the class
     its refusal names still holds. Not `DEPENDS`.
     """
+    transpose_repeated_axis: RepeatedAxisOrder
+    """In `transpose`, which refusal comes first: an axis named twice, or one out of range.
+
+    `RANGE_FIRST` brings every axis into range before it looks for one named
+    twice, as JAX does: `transpose` of `(3, 1, 2)` by `(0, 0, 5)` raises its
+    `ValueError` for axis 5, where it raises `TypeError` for an axis named
+    twice. NumPy looks for the axis named twice first, `REPEATED_FIRST`, and
+    raises `ValueError` for it. Not `DEPENDS`.
+    """
 
 
 @dataclass(frozen=True)

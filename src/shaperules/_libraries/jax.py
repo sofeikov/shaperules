@@ -109,6 +109,8 @@ AXES = Axes(
     check_order=CheckOrder.AXIS_FIRST,
     # `mean`, `std` and `var` raise IndexError for an axis out of range, the others ValueError.
     reduce_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
+    # An axis out of range is ValueError, an axis named twice TypeError.
+    transpose_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
 )
 
 JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED)

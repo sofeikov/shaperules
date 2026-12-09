@@ -1,6 +1,6 @@
 # Shape rules
 
-A shape rule takes the shapes of the operands of one NumPy operation and answers with the shape of its result. This page goes through every rule in version 0.1, with the NumPy function it stands for.
+A shape rule takes the shapes of the operands of one NumPy operation and answers with the shape of its result. This page goes through every hand-written rule, with the NumPy function it stands for. A function with no rule here can get one found from its calls, which `function_shape` answers from: see [Found rules](found-rules.md).
 
 | Rule | NumPy |
 |---|---|
@@ -456,7 +456,7 @@ Known(value=(1, 5))
 
 ```
 
-These three rules never answer `Unknown`. Their result does not depend on any size, only on the number of axes.
+For a shape without a run of axes these three rules never answer `Unknown`: their result depends only on the number of axes, not on any size. A shape with a run, such as `(*B, n)`, is another matter: `transpose` would reorder the run itself, which has no spelling, so it answers `Unknown`, and `swapaxes` and `moveaxis` answer `Unknown` where an axis they name falls in the run or moves with its length (see [Runs of axes](runs.md)).
 
 ## Adding and removing axes
 
