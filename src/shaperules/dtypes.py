@@ -1137,8 +1137,6 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     for operand, key in zip((a, b), keys, strict=True):
         if key is None:
             return Unknown(f"element type {operand!r} is not covered")
-    if types is not NUMPY.types and bool in (type(a), type(b)):
-        return _bool_value(library)
     index, width = types.input_index, len(types.inputs)
     # A Python bool given as itself is a value with no axes, as a Python int
     # is: its key is the bool array's, which the tables answer for.
@@ -1146,6 +1144,9 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     if name in ("matmul", "vecdot") and any(values) and not any(key in _WEAK_NAMES.values() for key in keys):
         which = values.index(True)
         return refused(f"{name}-scalar", f"{name}: operand {which} is a Python bool, which has no axes")
+    if types is not NUMPY.types and any(values):
+        # But for that refusal, which each library was asked for, a Python bool is NumPy's reading alone.
+        return _bool_value(library)
     cell = cells[index[keys[0]] * width + index[keys[1]]]  # type: ignore[index]
     if name in ("matmul", "vecdot") and cell == codes.OTHER and any(key in _WEAK_NAMES.values() for key in keys):
         # NumPy's table does not hold the `ValueError` its matmul and vecdot raise for a Python number.
