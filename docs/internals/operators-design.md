@@ -23,13 +23,13 @@ torch has both, and they are its own:
 - **An operator with a Python number on the left** answers where the function does not: `torch.lt(1, t)` is a `TypeError`, `1 < t` is `t > 1`. Of the 265 cells, 264 are the function's cell with the operands swapped and, for a comparison, the comparison reflected. The other is `1j / t` of a `float16` tensor, which torch computes as `reciprocal(t) * 1j` and answers `complex32`, where `true_divide` refuses `complex` with `float16` either way round. With the number on the right, and with two tensors, every operator answers as its function.
 - **The unary operators** `-t`, `~t` and `abs(t)` refuse the same types as `neg`, `bitwise_not` and `abs`, but not always with the same class: `~` of a float tensor raises `TypeError`, where `bitwise_not` raises `NotImplementedError`.
 
-A 0-d operand of a product is refused where the product needs an axis: `matmul` and `vecdot` of a 0-d array and a vector raise `ValueError` in NumPy, `ValueError` and `IndexError` in JAX, and `RuntimeError` in torch.
+A 0-d operand of a product is refused where the product needs an axis: `matmul` of a 0-d array and a vector raises `ValueError` in NumPy and JAX and `RuntimeError` in torch, and `vecdot` raises `ValueError` in NumPy and `IndexError` in JAX. torch's `vecdot` broadcasts its operands first and takes a 0-d operand either way round, giving a 0-d result.
 
 ## The proposal
 
 ### Asking
 
-- **A 0-d operand** is written `sr.dtypes.ZeroD("int64")`, a frozen value accepted wherever two operands meet: `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype`. A reduction has one operand, which a 0-d array does not change. Under NumPy it reads as its type, so every NumPy answer and the golden capture stay the same. `product_dtype` refuses it for `matmul` and `vecdot`, as it refuses a Python number there (`matmul-scalar`), with each library's class.
+- **A 0-d operand** is written `sr.dtypes.ZeroD("int64")`, a frozen value accepted wherever two operands meet: `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype`. A reduction has one operand, which a 0-d array does not change. Under NumPy it reads as its type, so every NumPy answer and the golden capture stay the same. `product_dtype` refuses it for `matmul` under every library and for `vecdot` under NumPy and JAX, as it refuses a Python number there (`matmul-scalar`), with each library's class; torch's `vecdot` takes it.
 - **An operator form** is asked with a keyword, `ufunc_dtype("less", 1, "int8", operator=True)`, on `ufunc_dtype` and `ufunc_dtypes`, for a ufunc that has an operator, binary or unary; for any other the answer is `Unknown`, naming it. A keyword keeps NumPy's names and adds no second spelling of each ufunc, as `"__lt__"` or `"<"` would.
 
 ### Answering
