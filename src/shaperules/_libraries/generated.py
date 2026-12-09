@@ -11,7 +11,7 @@ from functools import cache
 from types import ModuleType
 
 from .elements import PYTHON_TYPES
-from .records import ElementTypes, IntValues
+from .records import ComplexValues, ElementTypes, FloatValues, IntValues
 
 MODULES = ("numpy", "torch", "jax32", "jax64")
 """The libraries whose types are generated: JAX once per mode."""
@@ -19,13 +19,24 @@ MODULES = ("numpy", "torch", "jax32", "jax64")
 
 def element_types(module: ModuleType) -> ElementTypes:
     """The `ElementTypes` of a generated module."""
-    int_values = None
-    if hasattr(module, "INT_CELLS"):
+    # A module written before a table was added has none of it: the generator must still import the package.
+    int_values = float_values = complex_values = None
+    if hasattr(module, "INT_PRODUCTS"):
         int_values = IntValues(
             probes=module.INT_PROBES,
             profiles=module.INT_PROFILES,
             profile_chars=module.PROFILE_CHARS,
             cells=module.INT_CELLS,
+            result_type=module.INT_RESULT_TYPE,
+            products=module.INT_PRODUCTS,
+        )
+    if hasattr(module, "FLOAT_CELLS"):
+        float_values = FloatValues(
+            module.FLOAT_PROBES, module.FLOAT_PROFILES, module.PROFILE_CHARS, module.FLOAT_CELLS
+        )
+    if hasattr(module, "COMPLEX_CELLS"):
+        complex_values = ComplexValues(
+            module.COMPLEX_PROBES, module.COMPLEX_PROFILES, module.PROFILE_CHARS, module.COMPLEX_CELLS
         )
     by_name = {scalar.__name__: scalar for scalar in PYTHON_TYPES}
     return ElementTypes(
@@ -45,6 +56,8 @@ def element_types(module: ModuleType) -> ElementTypes:
         methods=module.UFUNC_METHODS,
         products=module.PRODUCTS,
         int_values=int_values,
+        float_values=float_values,
+        complex_values=complex_values,
     )
 
 

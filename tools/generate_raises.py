@@ -27,7 +27,12 @@ promotion the library refuses (`result_type`, kind `no-promotion`) is
 named by the narrowest class its refused cells derive from. A table rule's
 refusal (`ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`,
 `ufunc_method_dtype`, kind `no-loop`) is named `AS_MEASURED`: the rule reads the class from the
-cell itself, since the classes differ from one cell to the next.
+cell itself, since the classes differ from one cell to the next. So is a
+refusal for the value of a Python number (`int-overflow`, `negative-power`,
+`int-value`, and `no-loop` by value), under each rule that reads the
+library's tables by value, `ufunc_dtype`, `ufunc_dtypes`, `result_type` and
+`product_dtype`, where the rule gives that kind at one of the probes
+(`value_cases`).
 
 Run it with `uv run python tools/generate_raises.py`, after
 `tools/comparison.json` or a library's tables were made again; `--check` compares without
@@ -39,8 +44,11 @@ against the libraries themselves.
 from __future__ import annotations
 
 import builtins
+import dataclasses
+import itertools
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +57,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from shaperules._libraries import codes, generated  # noqa: E402
+import shaperules as sr  # noqa: E402
+from shaperules import _context, dtypes  # noqa: E402
+from shaperules._libraries import NUMPY, codes, generated  # noqa: E402
+from shaperules._libraries.records import Promotion  # noqa: E402
 
 COMPARISON = ROOT / "tools" / "comparison.json"
 TARGET = ROOT / "src" / "shaperules" / "_libraries" / "raises.py"
@@ -150,6 +161,145 @@ def type_entries(key: str) -> dict[tuple[str, str], str]:
     return out
 
 
+LEFT_FOLD = ("torch",)
+"""The libraries that promote several types in the order given, as `tools/generate_tables.py` lists them."""
+PYTHON = {"py:int": int, "py:float": float, "py:complex": complex}
+# The Python numbers by value: each one's table in a library's types, and the value that stands for
+# another number beside the one probed, as the generator asked it.
+NUMBERS = {"py:int": "int_values", "py:float": "float_values", "py:complex": "complex_values"}
+BESIDE: dict[str, dict[str, Any]] = {
+    "py:int": {"py:int": 2, "py:float": 1.0, "py:complex": 1j},
+    "py:float": {"py:int": 1, "py:float": 1.0, "py:complex": 1j},
+    "py:complex": {"py:int": 1, "py:float": 1.0, "py:complex": 1j},
+}
+
+
+def types_profile(key: str, names: Any) -> Any:
+    """A library as the rules answer for its element types: its tables, and `names` as its exceptions."""
+    promotion = Promotion.LEFT_FOLD if key in LEFT_FOLD else Promotion.KIND_ORDERED
+    return dataclasses.replace(NUMPY, name=key, promotion=promotion, types=generated.load(key), raises=names)
+
+
+@dataclasses.dataclass(frozen=True)
+class ValueCase:
+    """One cell of a library's tables by value where the library refuses and the table's own cell differs.
+
+    `rule` is `ufunc_dtypes`, `result_type` or `product_dtype`, `row` the
+    function's name, `keys` the inputs, `place` the operand probed and
+    `value` the probe. `operands` are what the rule is asked: the value,
+    and beside it each element type, or the small Python number that stood
+    for another number when the library was asked.
+    """
+
+    rule: str
+    row: str
+    keys: tuple[str, ...]
+    place: int
+    value: Any
+    nout: int = 1
+
+    @property
+    def operands(self) -> tuple[Any, ...]:
+        kind = "py:int" if self.rule != "ufunc_dtypes" else self.keys[self.place]
+        return tuple(
+            self.value if i == self.place else BESIDE[kind].get(key, key) for i, key in enumerate(self.keys)
+        )
+
+    @property
+    def text(self) -> str:
+        shown = ", ".join(repr(operand) if not isinstance(operand, str) else operand for operand in self.operands)
+        return f"{self.row}({shown})"
+
+
+def value_cases(key: str) -> Iterator[ValueCase]:
+    """Every refusal by value of one library's generated tables: the cells that are not the table's own.
+
+    But for a call the table does not cover, `#`, as where the library's
+    answer differs from one shape to the next: the rule answers `Unknown`
+    for it before any value is read.
+    """
+    types = generated.load(key)
+    refusals = codes.REFUSALS
+    for table, arity in ((types.unary, 1), (types.binary, 2)):
+        for row, (nout, cells) in table.items():
+            for kind, field in NUMBERS.items():
+                values = getattr(types, field)
+                chars = None if values is None else values.cells.get(row)
+                if chars is None:
+                    continue
+                slot = 0
+                for position, keys in enumerate(itertools.product(types.inputs, repeat=arity)):
+                    own = cells[position * nout:(position + 1) * nout]
+                    for place, input_name in enumerate(keys):
+                        if input_name != kind:
+                            continue
+                        profile = values.profile(chars[slot])
+                        slot += 1
+                        if codes.OTHER in own:
+                            continue
+                        for at, probe in enumerate(values.probes):
+                            cell = profile[at * nout:(at + 1) * nout]
+                            if cell != own and cell[0] in refusals:
+                                yield ValueCase("ufunc_dtypes", row, keys, place, probe, nout)
+    ints = types.int_values
+    if ints is None:
+        return
+    for position, name in enumerate(types.inputs):
+        profile = ints.profile(ints.result_type[position])
+        for probe, cell in zip(ints.probes, profile, strict=True):
+            if cell in refusals and cell != profile[ints.probes.index(1)]:
+                yield ValueCase("result_type", "result_type", (name, "py:int"), 1, probe)
+    alone = ints.profile(ints.result_type[-1])
+    for probe, cell in zip(ints.probes, alone, strict=True):
+        if cell in refusals:
+            yield ValueCase("result_type", "result_type", ("py:int",), 0, probe)
+    for row, chars in ints.products.items():
+        cells = types.products[row]
+        slot = 0
+        for position, keys in enumerate(itertools.product(types.inputs, repeat=2)):
+            for place, input_name in enumerate(keys):
+                if input_name != "py:int":
+                    continue
+                profile = ints.profile(chars[slot])
+                slot += 1
+                if cells[position] == codes.OTHER:
+                    continue
+                for probe, cell in zip(ints.probes, profile, strict=True):
+                    if cell in refusals and cell != cells[position]:
+                        yield ValueCase("product_dtype", row, keys, place, probe)
+
+
+QUESTIONS = {"ufunc_dtypes": dtypes.ufunc_dtypes, "result_type": sr.result_type, "product_dtype": sr.product_dtype}
+
+
+def ask_value(case: ValueCase, profile: Any) -> Any:
+    """What the rule answers for a case, for the library `profile` answers for."""
+    token = _context.LIBRARY.set(profile)
+    try:
+        if case.rule == "result_type":
+            return sr.result_type(*case.operands)
+        return QUESTIONS[case.rule](case.row, *case.operands)
+    finally:
+        _context.LIBRARY.reset(token)
+
+
+def value_entries(key: str) -> dict[tuple[str, str], str]:
+    """The entries of one library's map for the refusals by value: the kinds its rules give at the probes.
+
+    Each is `AS_MEASURED`. A ufunc of one output is `ufunc_dtype`'s too.
+    """
+    profile = types_profile(key, {})
+    out: dict[tuple[str, str], str] = {}
+    for case in value_cases(key):
+        answer = ask_value(case, profile)
+        if not isinstance(answer, sr.Refused):
+            continue
+        out[(case.rule, answer.refusal.kind)] = AS_MEASURED
+        if case.rule == "ufunc_dtypes" and case.nout == 1:
+            out[("ufunc_dtype", answer.refusal.kind)] = AS_MEASURED
+    return out
+
+
 def render(data: dict[str, Any]) -> str:
     entries = data["libraries"]
     lines = [
@@ -164,7 +314,8 @@ def render(data: dict[str, Any]) -> str:
         "`Library.raises` holds one of these maps; NumPy's holds none, since the",
         "rules' names are its own. The element-type rules' entries are made from",
         "the library's tables, `<library>_types.py`: `AS_MEASURED` where the",
-        "class differs from one cell to the next and the rule reads it there.",
+        "class differs from one cell to the next and the rule reads it there,",
+        "as it does for a refusal by the value of a Python number.",
         '"""',
         "from __future__ import annotations",
         "",
@@ -175,7 +326,7 @@ def render(data: dict[str, Any]) -> str:
     ]
     for constant, key in LIBRARIES:
         entry = entries[key]
-        found = dict(sorted({**mapping(entry["raises"]), **type_entries(key)}.items()))
+        found = dict(sorted({**mapping(entry["raises"]), **type_entries(key), **value_entries(key)}.items()))
         lines += [
             "",
             f"# {entry['title']}, version {entry['version']}: {len(found)} (rule, kind) pairs.",

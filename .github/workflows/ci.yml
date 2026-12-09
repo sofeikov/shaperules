@@ -173,6 +173,27 @@ jobs:
                 "run": "tools/generate_tables.py --check --library jax64",
                 "reads": "tools/generate_tables.py tools/libraries.py src/shaperules/_libraries/elements.py src/shaperules/_libraries/jax64_types.py",
                 "on_main": "src/shaperules/_libraries/records.py"
+              },
+              {
+                "check": "torch element-type exceptions",
+                "pins": "numpy|torch",
+                "run": "tools/check_raises.py --types-only --library torch",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/torch_types.py",
+                "on_main": "src/shaperules"
+              },
+              {
+                "check": "jax32 element-type exceptions",
+                "pins": "numpy|jax|jaxlib|ml_dtypes",
+                "run": "tools/check_raises.py --types-only --library jax32",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/jax32_types.py",
+                "on_main": "src/shaperules"
+              },
+              {
+                "check": "jax64 element-type exceptions",
+                "pins": "numpy|jax|jaxlib|ml_dtypes",
+                "run": "tools/check_raises.py --types-only --library jax64",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/jax64_types.py",
+                "on_main": "src/shaperules"
               }
             ]
           PROPERTIES: |
@@ -271,7 +292,7 @@ jobs:
           done
           echo "libraries=$libraries" >> "$GITHUB_OUTPUT"
 
-          reads="src/shaperules tests/__init__.py tests/oracle.py tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tools/libraries.py tools/libraries-pinned.txt pyproject.toml .github/workflows/ci.yml"
+          reads="src/shaperules tests/__init__.py tests/oracle.py tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py tools/generate_tables.py tools/libraries.py tools/libraries-pinned.txt pyproject.toml .github/workflows/ci.yml"
           state=$(git ls-files -s --error-unmatch -- $reads)
           properties='[]'
           count=$(jq length <<< "$PROPERTIES")
@@ -300,7 +321,9 @@ jobs:
     # tools/compare_libraries.py measures again and must match
     # tools/comparison.json exactly, and tools/generate_tables.py asks torch
     # and JAX again for their element types and must match
-    # src/shaperules/_libraries/*_types.py.
+    # src/shaperules/_libraries/*_types.py. tools/check_raises.py --types-only
+    # makes each call the tables refuse again, a Python number by its value
+    # among them, and the class the rules name must be the one raised.
     #
     # Each check that the plan job says must measure has a runner of its own
     # and installs only the libraries it asks; the others start no job. The
@@ -324,7 +347,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.libraries) }}
     name: libraries (${{ matrix.check }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -388,7 +411,9 @@ jobs:
     # each mode and torch, each on a runner of its own: they ask the rules
     # answering for the library, its profile with the rules it holds
     # (shaperules._dialect.MEASURED), and fail where the library differs. A
-    # test asking a rule not held is skipped. Fewer examples than the suite
+    # test asking a rule not held is skipped. With them runs test_by_value.py,
+    # which holds the library's Python numbers by value between the probes of
+    # its generated tables, every call made on the library. Fewer examples than the suite
     # against NumPy keep each JAX mode under ten minutes, about 1,100
     # CPU-seconds over four workers; torch takes a few minutes.
     #
@@ -424,7 +449,7 @@ jobs:
           SHAPERULES_RUN_EXAMPLES: "30"
         run: |
           /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto \
-            tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
+            tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py
           echo "${{ matrix.key }}" > .passed
       - name: Keep that this state passed
         uses: actions/cache/save@v4

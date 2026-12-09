@@ -45,7 +45,9 @@ Bug = Callable[[tuple[Any, ...], dict[str, Any]], "str | None"]
 """What finds the calls of a rule where a library has a bug, from the call's arguments: the reason, or None.
 
 A library's bug gets no decision in its profile. The rule is held for
-the library, and the narrow input the bug breaks answers `Unknown`.
+the library, and the narrow input the bug breaks answers `Unknown`. The
+facade asks it with the library set (`_context.LIBRARY`), so that one
+finder serves both of JAX's modes where the bug depends on the mode.
 """
 
 
@@ -311,7 +313,7 @@ def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | Non
     The cases of an `Unknown` are written after the call returns, with the
     library no longer set; each rule binds what it needs into them. A call
     `bug` finds answers `Unknown`, with the reason it gives, before the
-    rule is asked.
+    rule is asked. `bug` is asked with the library set, as the rule is.
     """
     set_library, reset = LIBRARY.set, LIBRARY.reset
     if bug is not None:
@@ -319,7 +321,11 @@ def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | Non
 
         @functools.wraps(rule)
         def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
-            reason = bug(args, kwargs)
+            token = set_library(profile)
+            try:
+                reason = bug(args, kwargs)
+            finally:
+                reset(token)
             return plain(*args, **kwargs) if reason is None else cast(R, Unknown(f"{profile.name} {reason}"))
 
         return guarded
@@ -461,11 +467,40 @@ def _repeated_destination(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
     return "does not look for an axis named twice in the destination" if same else None
 
 
+_CACHED = frozenset({"isfinite", "isinf"})
+
+
+def _int_past_the_default(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bug in `isfinite` and `isinf`: a Python int outside its default integer's range.
+
+    Traced, and in a new process, `jnp.isfinite(2**40)` raises
+    `OverflowError` in 32-bit mode, as every function of JAX does for an
+    int outside its default integer. But JAX keeps the program it compiled
+    for an int that fits, and where it has one, after `jnp.isfinite(5)`,
+    the same call answers `bool`. So does `isinf`, in both modes, each
+    outside its own default integer: `int32`, or `int64` in 64-bit mode.
+    The tables hold the traced answer; the answer here is `Unknown`, so
+    that none depends on what ran before. The mode is read from the
+    library the facade set.
+    """
+    name = args[0] if args else kwargs.get("name")
+    if not isinstance(name, str) or name not in _CACHED or len(args) != 2 or type(args[1]) is not int:
+        return None
+    dtypes = LIBRARY.get().dtypes
+    bound = 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
+    if -bound <= args[1] < bound:
+        return None
+    return (f"answers {name} of a Python int outside its default integer by what ran before: "
+            "OverflowError, or bool where it has compiled the call for an int that fits")
+
+
 JAX_BUGS: dict[str, Bug] = {
     "index": _boolean_scalar_key,
     "moveaxis": _repeated_destination,
     "pad": _statistic_of_nothing,
     "repeat": _negative_counts,
+    "ufunc_dtype": _int_past_the_default,
+    "ufunc_dtypes": _int_past_the_default,
 }
 """The calls where JAX has a bug: they answer `Unknown` under JAX, in both modes."""
 

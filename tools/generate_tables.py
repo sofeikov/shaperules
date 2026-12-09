@@ -22,6 +22,12 @@ asks again and compares with the file, without writing it. JAX's cells are
 traced and lowered rather than run (`_Jax.result` in `tools/libraries.py`);
 `--eager` runs them, and the file must not change.
 
+What a Python number does by its value is asked of every library, NumPy
+included: each ufunc at each of `INT_PROBES` for each Python int operand,
+at `FLOAT_PROBES` for each Python float and at `COMPLEX_PROBES` for each
+Python complex, and `result_type` and the products at `INT_PROBES`
+(`value_tables`, `result_type_profiles`, `product_profiles`).
+
 The askers below (`operand`, `cell`, `method_cell`, `product_cells`,
 `int_profile`, `tables`) take a library, an adapter of `tools/libraries.py`,
 that defaults to NumPy asked as this file always has. `tools/compare_libraries.py`
@@ -90,6 +96,24 @@ OVERFLOW = "O"  # NumPy raises OverflowError: the Python int does not fit.
 NEGATIVE_POWER = "V"  # NumPy raises ValueError: an integer to a negative integer power.
 # The characters that name a profile in INT_CELLS.
 PROFILE_CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+# Python floats and complex numbers by value. torch checks the exponent of
+# `pow` against the base's type, so each ufunc is asked at these too: the
+# edges of float16 (65504, and 65520, which rounds to inf), of bfloat16 and
+# float32 (3.4e38 fits, 3.5e38 does not), a large and the smallest float64,
+# each finite one with its negative, both infinities and nan. They are in
+# order, -0.0 before 0.0 and nan last.
+_FLOATS = (0.0, 5e-324, 1e-50, 1.0, 65504.0, 65520.0, 7e4, 3.4e38, 3.5e38, 1e300)
+FLOAT_PROBES: tuple[float, ...] = (
+    float("-inf"), *(-value for value in reversed(_FLOATS)), *_FLOATS, float("inf"), float("nan"),
+)
+# A complex number has no order: a value is looked up only at a probe.
+COMPLEX_PROBES: tuple[complex, ...] = (
+    1j, 0j, complex(-0.0, -0.0), 1 + 0j, -1j, 2j, 1 + 1j, 7e4 + 0j, 1e300 + 0j,
+    complex(float("inf"), 0.0), complex(float("nan"), 0.0),
+)
+# The probes of each Python number, by its input.
+PROBES: dict[str, tuple[Any, ...]] = {"py:int": INT_PROBES, "py:float": FLOAT_PROBES, "py:complex": COMPLEX_PROBES}
 
 REDUCTIONS = (
     "sum", "prod", "cumsum", "cumprod", "mean", "std", "var", "max", "min", "ptp",
@@ -173,7 +197,7 @@ def library_cell(function: object, calls: list[tuple[object, ...]], nout: int, l
 def cell(function: object, args: tuple[object, ...], nout: int, by_value: bool = False, library: Any = None) -> str:
     """The result types of one call, one character per output.
 
-    `by_value` is for a Python int probed by its value: it names the errors
+    `by_value` is for a Python number probed by its value: it names the errors
     it raises (an OverflowError, a ValueError), and an object result is not
     covered. Elsewhere those errors are not covered either. Asked of a
     library, every exception is named (`ERRORS`).
@@ -301,6 +325,27 @@ Tables = tuple[
 ]
 
 
+def value_profile(
+    ufunc: np.ufunc, names: tuple[str, ...], position: int, library: Any = None, function: Any = None
+) -> str:
+    """The cells of a ufunc at each probe of the Python number at `position`: its `PROBES`.
+
+    For a Python int, another Python int among the operands is 2; every
+    other operand is as in the tables. Asked of a library, `function` is
+    the library's call.
+    """
+    call = ufunc if function is None else function
+    kind = names[position]
+    out = []
+    for value in PROBES[kind]:
+        args = tuple(
+            value if i == position else (2 if name == kind == "py:int" else operand(name, library))
+            for i, name in enumerate(names)
+        )
+        out.append(cell(call, args, ufunc.nout, by_value=True, library=library))
+    return "".join(out)
+
+
 def int_profile(
     ufunc: np.ufunc, names: tuple[str, ...], position: int, library: Any = None, function: Any = None
 ) -> str:
@@ -309,15 +354,8 @@ def int_profile(
     Another Python int among the operands is 2; every other operand is as
     in the tables. Asked of a library, `function` is the library's call.
     """
-    call = ufunc if function is None else function
-    out = []
-    for value in INT_PROBES:
-        args = tuple(
-            value if i == position else (2 if name == "py:int" else operand(name, library))
-            for i, name in enumerate(names)
-        )
-        out.append(cell(call, args, ufunc.nout, by_value=True, library=library))
-    return "".join(out)
+    assert names[position] == "py:int"
+    return value_profile(ufunc, names, position, library, function)
 
 
 def profile_char(index: int) -> str:
@@ -325,14 +363,17 @@ def profile_char(index: int) -> str:
     return PROFILE_CHARS[index] if index < len(PROFILE_CHARS) else chr(0x100 + index)
 
 
-def int_tables(names: list[str], library: Any = None) -> tuple[tuple[str, ...], dict[str, str]]:
-    """The distinct profiles, and for each ufunc one character per Python int operand.
+def value_tables(
+    names: list[str], library: Any = None, kind: str = "py:int", profiles: dict[str, int] | None = None
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """The distinct profiles, and for each ufunc one character per operand that is a Python number of `kind`.
 
     The characters follow the combinations of `INPUTS` in the order of the
     tables, and within one the operands from the first. A name the library
-    has no call for is left out.
+    has no call for is left out. `profiles` is the profiles named so far,
+    each with its place, and is added to.
     """
-    profiles: dict[str, int] = {}
+    profiles = {} if profiles is None else profiles
     cells: dict[str, str] = {}
     for name in names:
         ufunc = getattr(np, name)
@@ -344,12 +385,106 @@ def int_tables(names: list[str], library: Any = None) -> tuple[tuple[str, ...], 
         chars = []
         for combination in itertools.product(inputs(library), repeat=ufunc.nin):
             for position, input_name in enumerate(combination):
-                if input_name == "py:int":
-                    profile = int_profile(ufunc, combination, position, library, function)
+                if input_name == kind:
+                    profile = value_profile(ufunc, combination, position, library, function)
                     index = profiles.setdefault(profile, len(profiles))
                     chars.append(profile_char(index))
         cells[name] = "".join(chars)
     return tuple(profiles), cells
+
+
+def int_tables(names: list[str], library: Any = None) -> tuple[tuple[str, ...], dict[str, str]]:
+    """`value_tables` for the Python ints: what `tables` returns, and the comparison keeps."""
+    return value_tables(names, library)
+
+
+def result_type_profiles(library: Any, profiles: dict[str, int]) -> str:
+    """One character per input for `result_type(input, INT)` at each of `INT_PROBES`, then one for an int alone.
+
+    Another Python int is 2, as for a ufunc. The int alone is asked as the
+    type of the array the library makes of it (`scalar_type`: `np.asarray`,
+    `torch.tensor`, `jnp.asarray`), since torch's `result_type` takes no
+    lone number. `library` is an adapter, NumPy's for NumPy. The profiles
+    are named among `profiles`, which is added to.
+    """
+    chars = []
+    for name in (*library.types, *WEAK):
+        other = name if name not in WEAK else 2 if name == "py:int" else WEAK[name]
+        profile = "".join(ask(library.result_type, other, value) for value in INT_PROBES)
+        chars.append(profile_char(profiles.setdefault(profile, len(profiles))))
+    alone = "".join(ask(library.scalar_type, value) for value in INT_PROBES)
+    chars.append(profile_char(profiles.setdefault(alone, len(profiles))))
+    return "".join(chars)
+
+
+def product_profiles(
+    names: Any, profiles: dict[str, int], library: Any = None, functions: dict[str, Any] | None = None
+) -> dict[str, str]:
+    """For each product, one character per Python int operand, laid out as `value_tables` lays out a ufunc's.
+
+    Each names the profile of the product's cells at each of `INT_PROBES`,
+    another Python int being 2 and an array as in `product_cells`. Asked of
+    a library, `functions` holds its call for each product.
+    """
+    out: dict[str, str] = {}
+    for name in names:
+        if library is None:
+            shape = PRODUCTS[name]
+            call = getattr(np, name)
+        else:
+            assert functions is not None
+            shape = (1,)
+            call = functions[name]
+        if name == "tensordot":
+            def call(a: object, b: object, function: Any = call) -> object:
+                return function(a, b, 0)
+        chars = []
+        for combination in itertools.product(inputs(library), repeat=2):
+            for position, input_name in enumerate(combination):
+                if input_name != "py:int":
+                    continue
+                profile = ""
+                for value in INT_PROBES:
+                    args = tuple(
+                        value if i == position else 2 if n == "py:int"
+                        else product_operand(n, shape) if library is None else operand(n, library, shape)
+                        for i, n in enumerate(combination)
+                    )
+                    profile += cell(call, args, 1, by_value=True, library=library)
+                chars.append(profile_char(profiles.setdefault(profile, len(profiles))))
+        out[name] = "".join(chars)
+    return out
+
+
+ByValue = dict[str, Any]
+"""What Python numbers do by their value, as `by_value` gathers it.
+
+`int_profiles`, `int_cells`, `int_result_type` and `int_products`, and
+`float_profiles`, `float_cells`, `complex_profiles` and `complex_cells`.
+"""
+
+
+def by_value(
+    ufuncs: list[str], products: Any, adapter: Any, library: Any = None, functions: dict[str, Any] | None = None
+) -> ByValue:
+    """Every table of Python numbers by value, for NumPy or a library.
+
+    `adapter` answers `result_type` and the type of a lone number; for
+    NumPy the ufuncs and the products are asked of NumPy itself, as its
+    tables always were, and for a library through `library`, the adapter
+    seen through its own types.
+    """
+    profiles: dict[str, int] = {}
+    _, int_cells = value_tables(ufuncs, library, "py:int", profiles)
+    int_result_type = result_type_profiles(adapter, profiles)
+    int_products = product_profiles(products, profiles, library, functions)
+    float_profiles, float_cells = value_tables(ufuncs, library, "py:float")
+    complex_profiles, complex_cells = value_tables(ufuncs, library, "py:complex")
+    return {
+        "int_profiles": tuple(profiles), "int_cells": int_cells, "int_result_type": int_result_type,
+        "int_products": int_products, "float_profiles": float_profiles, "float_cells": float_cells,
+        "complex_profiles": complex_profiles, "complex_cells": complex_cells,
+    }
 
 
 SHAPES = ((1,), (3,))
@@ -437,7 +572,7 @@ def tables(library: Any = None, ints: bool = True) -> Tables:
         if nout == 1
     }
     products = {name: product_cells(name) for name in PRODUCTS}
-    int_profiles, int_cells = int_tables([*unary, *binary])
+    int_profiles, int_cells = int_tables([*unary, *binary]) if ints else ((), {})
     return unary, binary, reductions, methods, products, int_profiles, int_cells
 
 
@@ -530,7 +665,8 @@ def namespace(types: dict[str, Any], kind_ordered: bool) -> Dtypes:
         inputs=types["names"] + tuple(WEAK), promotion=types["promotion"], can_cast=types["can_cast"],
         castings=types["castings"],
         weak={by_name[key]: cells for key, cells in types["weak"].items()},
-        unary={}, binary={}, reductions={}, methods={}, products={}, int_values=None,
+        unary={}, binary={}, reductions={}, methods={}, products={}, int_values=None, float_values=None,
+        complex_values=None,
     )
     return Dtypes(record, kind_ordered)
 
@@ -658,7 +794,7 @@ def library_tables(library: Any) -> Tables:
 
     A NumPy name with two calls in the library keeps the first; a row the
     library has no counterpart for in any cell is left out. What a Python
-    int does by its value is not asked.
+    number does by its value is asked apart (`library_by_value`).
     """
     ASKED_AGAIN.clear()
     unary, binary, reductions, methods, products, _, _ = tables(Own(library), ints=False)
@@ -674,6 +810,14 @@ def library_tables(library: Any) -> Tables:
     return kept(unary), kept(binary), kept(reductions), kept(methods), kept(products), (), {}
 
 
+def library_by_value(library: Any, tables: Tables) -> ByValue:
+    """What Python numbers do by their value in a library, for the rows of its tables that were kept."""
+    own = Own(library)
+    unary, binary, _, _, products, _, _ = tables
+    functions = {name: _rows(name, own)[0][1] for name in products}
+    return by_value([*unary, *binary], list(products), own, own, functions)
+
+
 def render_types(name: str, library: Any) -> str:
     """The text of `<name>_types.py`, after proving the promotion of several against the library."""
     types = type_tables(library)
@@ -683,7 +827,9 @@ def render_types(name: str, library: Any) -> str:
     fold = "the kind-ordered fold" if kind_ordered else "the left fold"
     title = TITLES[name]
     if name != "numpy":
-        unary, binary, reductions, methods, products, _, _ = library_tables(library)
+        found = library_tables(library)
+        unary, binary, reductions, methods, products, _, _ = found
+        values = library_by_value(library, found)
     lines = [
         f'"""The element types of {title} and its tables over them.',
         "",
@@ -706,10 +852,18 @@ def render_types(name: str, library: Any) -> str:
         lines += [
             "from .._tables import (",
             "    BINARY,",
+            "    COMPLEX_CELLS,",
+            "    COMPLEX_PROBES,",
+            "    COMPLEX_PROFILES,",
+            "    FLOAT_CELLS,",
+            "    FLOAT_PROBES,",
+            "    FLOAT_PROFILES,",
             "    INPUTS,",
             "    INT_CELLS,",
             "    INT_PROBES,",
+            "    INT_PRODUCTS,",
             "    INT_PROFILES,",
+            "    INT_RESULT_TYPE,",
             "    PRODUCTS,",
             "    PROFILE_CHARS,",
             "    REDUCTIONS,",
@@ -718,9 +872,10 @@ def render_types(name: str, library: Any) -> str:
             ")",
             "",
             "__all__ = [",
-            '    "ALIASES", "BINARY", "CAN_CAST", "CASTINGS", "INPUTS", "INT_CELLS", "INT_PROBES", "INT_PROFILES",',
-            '    "KINDS", "NAMES", "PRODUCTS", "PROFILE_CHARS", "PROMOTION", "REDUCTIONS", "UFUNC_METHODS", "UNARY",',
-            '    "VERSION", "WEAK", "WEAK_DEFAULT",',
+            '    "ALIASES", "BINARY", "CAN_CAST", "CASTINGS", "COMPLEX_CELLS", "COMPLEX_PROBES", "COMPLEX_PROFILES",',
+            '    "FLOAT_CELLS", "FLOAT_PROBES", "FLOAT_PROFILES", "INPUTS", "INT_CELLS", "INT_PROBES", "INT_PRODUCTS",',
+            '    "INT_PROFILES", "INT_RESULT_TYPE", "KINDS", "NAMES", "PRODUCTS", "PROFILE_CHARS", "PROMOTION",',
+            '    "REDUCTIONS", "UFUNC_METHODS", "UNARY", "VERSION", "WEAK", "WEAK_DEFAULT",',
             "]",
             "",
         ]
@@ -751,6 +906,7 @@ def render_types(name: str, library: Any) -> str:
     if name != "numpy":
         width = count + len(WEAK)
         lines += _render_ufunc_tables(unary, binary, reductions, methods, products, width)
+        lines += _render_by_value(values)
     return "\n".join(lines)
 
 
@@ -824,7 +980,8 @@ def _render_ufunc_tables(
 
 def render() -> str:
     """The text of `_tables.py`."""
-    unary, binary, reductions, methods, products, int_profiles, int_cells = tables()
+    unary, binary, reductions, methods, products, _, _ = tables(ints=False)
+    values = by_value([*unary, *binary], PRODUCTS, load_libraries().numpy())
     lines = [
         '"""NumPy\'s result types, as tables. Generated by `tools/generate_tables.py`: do not edit.',
         "",
@@ -877,20 +1034,25 @@ def render() -> str:
         for start in range(0, len(cells), row):
             lines.append(f"        {cells[start:start + row]!r}")
         lines.append("    ),")
-    lines += [
-        "}",
-        "",
+    lines += ["}", "", *_render_by_value(values)]
+    return "\n".join(lines)
+
+
+def _render_by_value(values: ByValue) -> list[str]:
+    """The tables of Python numbers by value, as every generated module holds them."""
+    lines = [
         "# Python integers by value. A ufunc is asked at each of `INT_PROBES` for each",
         "# operand that is a Python int (another Python int is 2). A profile holds the",
         "# cells found, one after another: `O` is an OverflowError, the int does not",
-        "# fit; `V` a ValueError, an integer to a negative integer power. Between two",
-        "# probes the answer is that of both, where they agree.",
+        "# fit; `V` a ValueError, for NumPy an integer to a negative integer power; a",
+        "# library's refusal is the character of its class (`codes.ERRORS`). Between",
+        "# two probes the answer is that of both, where they agree.",
         "INT_PROBES: tuple[int, ...] = (",
     ]
     for value in INT_PROBES:
         lines.append(f"    {_spell(value)},")
     lines += [")", "", "INT_PROFILES: tuple[str, ...] = ("]
-    for profile in int_profiles:
+    for profile in values["int_profiles"]:
         lines.append(f"    {profile!r},")
     lines += [
         ")",
@@ -902,10 +1064,57 @@ def render() -> str:
         "",
         "INT_CELLS: dict[str, str] = {",
     ]
-    for name, chars in int_cells.items():
-        lines.append(f"    {name!r}: {chars!r},")
+    for name, chars in values["int_cells"].items():
+        lines.append(f"    {name!r}: {ascii(chars)},")
+    lines += [
+        "}",
+        "",
+        "# `result_type(input, INT)` for each of `INPUTS`, another Python int being 2,",
+        "# and last a Python int alone, as the type of the array the library makes of",
+        "# it: one character each, naming a profile of `INT_PROFILES`.",
+        f"INT_RESULT_TYPE = {ascii(values['int_result_type'])}",
+        "",
+        "# For each product, one character per Python int operand, laid out as",
+        "# `INT_CELLS` lays out a ufunc of two inputs.",
+        "INT_PRODUCTS: dict[str, str] = {",
+    ]
+    for name, chars in values["int_products"].items():
+        lines.append(f"    {name!r}: {ascii(chars)},")
+    lines += [
+        "}",
+        "",
+        "# Python floats by value: a ufunc is asked at each of `FLOAT_PROBES` for each",
+        "# operand that is a Python float, every other operand as in the tables.",
+        "FLOAT_PROBES: tuple[float, ...] = (",
+    ]
+    lines += [f"    {_spell_float(value)}," for value in FLOAT_PROBES]
+    lines += [")", "", "FLOAT_PROFILES: tuple[str, ...] = ("]
+    lines += [f"    {profile!r}," for profile in values["float_profiles"]]
+    lines += [")", "", "FLOAT_CELLS: dict[str, str] = {"]
+    lines += [f"    {name!r}: {ascii(chars)}," for name, chars in values["float_cells"].items()]
+    lines += [
+        "}",
+        "",
+        "# Python complex numbers by value, at each of `COMPLEX_PROBES`. They have no",
+        "# order: a value is looked up only at a probe.",
+        "COMPLEX_PROBES: tuple[complex, ...] = (",
+    ]
+    lines += [f"    complex({_spell_float(v.real)}, {_spell_float(v.imag)})," for v in COMPLEX_PROBES]
+    lines += [")", "", "COMPLEX_PROFILES: tuple[str, ...] = ("]
+    lines += [f"    {profile!r}," for profile in values["complex_profiles"]]
+    lines += [")", "", "COMPLEX_CELLS: dict[str, str] = {"]
+    lines += [f"    {name!r}: {ascii(chars)}," for name, chars in values["complex_cells"].items()]
     lines += ["}", ""]
-    return "\n".join(lines)
+    return lines
+
+
+def _spell_float(value: float) -> str:
+    """A float as Python source."""
+    if value != value:
+        return 'float("nan")'
+    if value in (float("inf"), float("-inf")):
+        return 'float("inf")' if value > 0 else 'float("-inf")'
+    return repr(value)
 
 
 def _spell(value: int) -> str:

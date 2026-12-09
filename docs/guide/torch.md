@@ -47,7 +47,7 @@ The answer is torch's wherever the two differ. The main differences, measured ca
 - **Reductions.** `max`, `min`, `prod`, `median`, the quantile family, `argmax` and `argmin` take one axis, not a tuple, and `max`, `min`, `median` and `prod` take `keepdims` only beside an axis. `axis=()` is every axis for `sum`, `mean`, `std`, `var` and a few more, and no axis for `any` and `all`; the reductions of one axis refuse it. `median` refuses an empty axis given, and the quantile family an empty tensor over any axis. The nameless `reduce` answers `Unknown` where the reductions differ: ask `reduce_shape` by name.
 - **Products.** `dot` and `outer` take vectors only; `tensordot` refuses a negative count of axes, and takes `axes` as an int or a pair of sequences; `vecdot` broadcasts its operands first.
 - **Single functions.** `clip` needs a bound; `expand_dims` takes one axis; `pad` pads every axis only in mode `"constant"`, and a negative width crops; `diff` needs an axis, and takes `prepend` and `append` only with the tensor's axes; `searchsorted` takes a batch of sorted arrays. `tile`, `reshape` and `broadcast_to` take a shape as a sequence, never one integer, and `-1` in `broadcast_to`'s target keeps the tensor's size at that axis, as `expand` does.
-- **Element types.** torch promotes by category first: an int with a float gives the float's type, so `int64` with `float16` is `float16`, where NumPy gives `float64`, and true division of two ints is `float32`, torch's default. A Python int given by its value is not tabulated yet ([#57](https://github.com/sofeikov/shaperules/issues/57)): the answer is `Unknown`, with the table's type as its likely reading.
+- **Element types.** torch promotes by category first: an int with a float gives the float's type, so `int64` with `float16` is `float16`, where NumPy gives `float64`, and true division of two ints is `float32`, torch's default. A Python number given by its value is judged as torch judges it. A Python int that fits `int64` wraps into an integer array's type, where NumPy raises; one from 2**64, or below -2**63, is refused, `int-overflow`. torch has refusals by value of its own too, of the kind `int-value`: `power` converts its exponent with a check, so an `int8` array to 128 is refused, and so is a `float16` array to the Python float `1e300`. A value between two of the measured ones that disagree answers `Unknown`, as does the type `int` wherever some value would change the answer.
 
 ```python
 >>> torch.index((5,), slice(None, None, -1)).refusal.kind
@@ -68,6 +68,16 @@ Known(value=(2, 3))
 Known(value='float16')
 >>> torch.ufunc_dtype("true_divide", "int32", "int32")
 Known(value='float32')
+>>> torch.ufunc_dtype("add", "int8", 1000)
+Known(value='int8')
+>>> torch.ufunc_dtype("add", "int8", 2**64).refusal.kind
+'int-overflow'
+>>> torch.ufunc_dtype("power", "int8", 128).refusal.kind
+'int-value'
+>>> torch.ufunc_dtype("power", "int8", 128).refusal.raises
+'RuntimeError'
+>>> torch.ufunc_dtype("add", "int8", int)
+Unknown(reason='add with a Python int depends on its value: some give OverflowError; pass the value', likely=Known(value='int8'))
 
 ```
 
@@ -101,6 +111,6 @@ A few calls answer `Unknown` for known sizes, by torch's own behaviour rather th
 
 What is not modelled for NumPy is not modelled for torch either ([Limitations](../internals/limitations.md)). Beyond that:
 
-- Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), and operators and 0-d tensors as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)), are not tabulated for torch.
+- Operators and 0-d tensors as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)) are not tabulated for torch.
 - torch's own functions with no NumPy counterpart, and its arguments that NumPy does not take, have no rule: the rules keep NumPy's names and keywords.
 - The rules were measured against torch 2.15 on the CPU, its arrays of `float32`. A later torch is compared weekly, and a difference there is fixed by measuring again.

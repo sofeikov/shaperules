@@ -66,7 +66,7 @@ The answer is JAX's wherever the two differ. The main differences, measured call
 - **`stack` checks the axis first**, and `average` answers where its result is empty, where NumPy raises `ZeroDivisionError`.
 - **`repeat` and `tile`** refuse a negative count even on an empty array, and `repeat` on an array with no axes ignores the axis. `pad` refuses a sequence of one-element sequences of widths, `((1,), (2,))` of `(3, 4)`, with `ValueError`, where NumPy gives `(5, 8)`; one width, `1` or `(1,)`, and pairs are taken as NumPy takes them.
 - **`transpose` brings every axis into range first**: `(0, 0, 5)` of a 3-axis array is refused for axis 5, `ValueError`, where NumPy names the axis given twice. An axis given twice alone is JAX's `TypeError`.
-- **Element types.** An int with a float gives the float's type, so 8 to 32-bit ints go to `float32`, as does true division of two of them, in both modes. A Python int given by its value is not tabulated yet ([#57](https://github.com/sofeikov/shaperules/issues/57)): the answer is `Unknown`, with the table's type as its likely reading.
+- **Element types.** An int with a float gives the float's type, so 8 to 32-bit ints go to `float32`, as does true division of two of them, in both modes. A Python int given by its value is judged as JAX judges it: beside an array it is refused, `int-overflow`, outside JAX's default integer, `int32` or `int64` by the mode, whatever the array's type, and inside it wraps into an integer array's type where NumPy raises. Given as the type `int`, the answer is `Unknown` wherever a value past that window would be refused, with the answer for one that fits as its likely reading.
 
 ```python
 >>> jax.index((5,), 7)
@@ -77,6 +77,16 @@ Known(value=())
 Known(value=(1,))
 >>> jax.ufunc_dtype("true_divide", "int32", "int32")
 Known(value='float32')
+>>> jax.ufunc_dtype("add", "int8", 1000)
+Known(value='int8')
+>>> sr.ufunc_dtype("add", "int8", 1000).refusal.kind
+'int-overflow'
+>>> jax.ufunc_dtype("add", "float32", 2**31).refusal.kind
+'int-overflow'
+>>> sr.library("jax", x64=True).ufunc_dtype("add", "float32", 2**31)
+Known(value='float32')
+>>> jax.ufunc_dtype("add", "float32", int)
+Unknown(reason='add with a Python int depends on its value: some give OverflowError; pass the value', likely=Known(value='float32'))
 
 ```
 
@@ -104,17 +114,18 @@ jax does not look for an axis named twice in the destination
 
 ```
 
-`jax.bugs` holds the four, each with the calls it finds:
+`jax.bugs` holds the five, each under the rule it is kept from, with the calls it finds:
 
 - **`index`**: a boolean scalar beside `None` in a key, whose axis JAX places wrongly: `x[None, False]` of `(2,)` is `(1, 0, 1)`, where NumPy gives `(1, 0, 2)`.
 - **`moveaxis`**: a destination that names one axis twice, which JAX never looks for.
 - **`pad`**: a mode that reads a statistic of the axis (`maximum`, `minimum`, `mean`, `median`, `linear_ramp`) on an array that may hold no element, which JAX computes even where nothing is padded.
 - **`repeat`**: several counts with a negative one, of which JAX checks only the total.
+- **`ufunc_dtype`** and **`ufunc_dtypes`**: `isfinite` and `isinf` of a Python int outside the mode's default integer. JAX raises `OverflowError` for it in a new process, and answers `bool` once it has compiled the same call for an int that fits, so the answer depends on what ran before.
 
 ## Not covered
 
 What is not modelled for NumPy is not modelled for JAX either ([Limitations](../internals/limitations.md)). Beyond that:
 
-- Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), and operators and 0-d arrays as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)), are not tabulated for JAX.
+- Operators and 0-d arrays as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)) are not tabulated for JAX.
 - JAX's own functions with no NumPy counterpart, and its arguments that NumPy does not take, have no rule: the rules keep NumPy's names and keywords, and translating JAX's spelling is the caller's work.
 - The rules were measured against JAX 0.12.1 on the CPU. A later JAX is compared weekly, and a difference there is fixed by measuring again.
