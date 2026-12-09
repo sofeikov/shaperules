@@ -307,6 +307,7 @@ def keys(rank_hint: int) -> list[object]:
     found: list[object] = [0, 1, -1, 3, -4, None, Ellipsis, True, False, *SLICES[:9]]
     found += [(0, 0), (0, ..., 0), (..., 0), (None, ...), (slice(1, 3), ..., None), (..., ...), (0, 0, 0, 0)]
     found += [(slice(None), None, 0), (None, None, None, 1)]
+    found += [slice(None, None, 0), (1, slice(None, None, 0)), (sr.IntArray((2,)), slice(None, None, 0))]
     found += [sr.Mask((2,), "k"), sr.Mask((2, 3), "k"), sr.Mask((), "k"), sr.Mask((3,), 2), (0, sr.Mask((3,), "k"))]
     found += [sr.IntArray((2,)), sr.IntArray((0,)), sr.IntArray((2, 3)), (sr.IntArray((2,)), sr.IntArray((3, 1)))]
     found += [(sr.IntArray((2,)), slice(None), sr.IntArray((2,))), (slice(None), sr.IntArray((4,)))]

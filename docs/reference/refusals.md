@@ -79,11 +79,12 @@ The Raises column is NumPy's, apart from `no-promotion`, a refusal NumPy never m
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `index-out-of-bounds` | `IndexError` | `index` | An integer index is outside its axis for every assignment, or an array of positions picks an element of an axis of size 0. |
+| `index-out-of-bounds` | `IndexError` | `index` | An integer index is outside its axis for every assignment, or an array of positions picks an element of an axis of size 0. `axis` is the axis as the message counts it, and `sizes` is the size of the axis, then the integer as written; for an array of positions, the size alone. |
 | `index-too-many` | `IndexError` | `index` | The key names more axes than the array has. |
 | `index-ellipsis` | `IndexError` | `index` | The key holds more than one `...`. |
 | `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
 | `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. |
+| `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. |
 | `index-list` | `TypeError` | `index`, under a library that takes no list as a key; NumPy never does | The key is a list. Index with a tuple, or with an array of the list's positions. |
 | `index-float-list` | `TypeError` | `index`, under a library that reads a list of empty lists as floats; NumPy never does | The key holds a list of empty lists, which the library makes an array of floats, and floats are no index. A flat `[]` is still read as integers. |
 | `nonzero-scalar` | `ValueError` | `nonzero` | The mask has no axes. |
@@ -139,6 +140,7 @@ Each call below gets the refusal named on its line. The test suite runs this blo
 ...     sr.index((3, 4), (..., ...)),
 ...     sr.index((3, 4), sr.Mask((3, 5))),
 ...     sr.index((3, 4), (sr.IntArray((2,)), sr.IntArray((3,)))),
+...     sr.index((3, 4), slice(None, None, 0)),
 ...     sr.nonzero(sr.Mask(())),
 ...     sr.ufunc_dtype("subtract", "bool", "bool"),
 ...     sr.ufunc_dtype("add", "uint8", 300),
@@ -173,6 +175,7 @@ index-too-many        IndexError
 index-ellipsis        IndexError
 index-mask-shape      IndexError
 index-broadcast       IndexError
+slice-step-zero       ValueError
 nonzero-scalar        ValueError
 no-loop               TypeError
 int-overflow          OverflowError
@@ -204,7 +207,7 @@ squeeze: axis 1 of (1, 5) has size 5, not 1
 
 ```
 
-A refusal about one axis also carries that axis, for a caller that writes its own message. For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it. For `squeeze-size` it is the index of the axis whose size is not 1. For `broadcast`, `matmul-batch`, `vecdot-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes. For `kth-out-of-bounds` it is the axis as written, or None for `axis=None`, and `sizes` holds the size of that axis, or of the flattened array, and the index of `kth` that falls outside it, as written: `(5, -6)` for a kth of -6, which NumPy's message gives as -1. With several out of bounds it is the first in the order written that is out of bounds at every size the refusal covers. With known sizes that is the index NumPy's message names. With a named size NumPy may name an earlier one at some sizes: the cases of `partition(("n",), (1, 3))` refuse `1 <= n <= 3` with kth 3, and NumPy names kth 1 at `n = 1`. For every other kind the axis is `None`.
+A refusal about one axis also carries that axis, for a caller that writes its own message. For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it. For `squeeze-size` it is the index of the axis whose size is not 1. For `broadcast`, `matmul-batch`, `vecdot-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes. For `kth-out-of-bounds` it is the axis as written, or None for `axis=None`, and `sizes` holds the size of that axis, or of the flattened array, and the index of `kth` that falls outside it, as written: `(5, -6)` for a kth of -6, which NumPy's message gives as -1. With several out of bounds it is the first in the order written that is out of bounds at every size the refusal covers. With known sizes that is the index NumPy's message names. With a named size NumPy may name an earlier one at some sizes: the cases of `partition(("n",), (1, 3))` refuse `1 <= n <= 3` with kth 3, and NumPy names kth 1 at `n = 1`. For `index-mask-shape` it is the axis the mask does not fit, and `sizes` holds the mask's size and the axis's. For `index-out-of-bounds` it is the axis as the message counts it: from the front, or from the back (-1 is the last) for an item after `...` on a shape with a run of axes. `sizes` holds the size of the axis and the integer as written, `(5, -6)` for an index of -6 on an axis of size 5, or the size alone for an array of positions on an axis of size 0, whose values are not known. For every other kind the axis is `None`.
 
 ```python
 >>> sr.reduce((4, 5), axis=(0, -3)).refusal.axis
@@ -224,6 +227,15 @@ A refusal about one axis also carries that axis, for a caller that writes its ow
 >>> refusal = sr.partition((4, 5), (1, 7)).refusal
 >>> refusal.axis, refusal.sizes
 (-1, (5, 7))
+>>> refusal = sr.index((3, 4, 5), (..., 7)).refusal
+>>> refusal.axis, refusal.sizes
+(2, (5, 7))
+>>> refusal = sr.index(("*B", 4), (..., -5)).refusal
+>>> refusal.axis, refusal.sizes
+(-1, (4, -5))
+>>> refusal = sr.index((0, 3), sr.IntArray((2,))).refusal
+>>> refusal.axis, refusal.sizes
+(0, (0,))
 >>> sr.reshape((6,), (4,)).refusal.axis is None
 True
 

@@ -133,7 +133,10 @@ def index(
     Returns:
         The shape selected. NumPy raises `IndexError` where this answers
         `Refused`: too many indices, an integer out of bounds, two `...`,
-        a mask that does not fit its axes, arrays that do not broadcast.
+        a mask that does not fit its axes, arrays that do not broadcast;
+        and `ValueError` for a slice whose step is 0. NumPy checks the
+        integers and the steps in the order written, after the masks and
+        before the arrays, and the refusal is the first it meets.
 
     Raises:
         TypeError: An item is not an index, such as a string, a float or
@@ -185,6 +188,9 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
     # The same parts as the cases read them: a Split where a part is Unknown.
     pieces: list[Later] = []
+    # The checks of the integers so far, and their pieces, for a step of 0 after them.
+    checks: list[Outcome[Shape]] = []
+    checked: list[Later] = []
     axis = 0
     for item in items:
         if item is None:
@@ -196,6 +202,8 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             pieces.extend(operand[axis:axis + skipped])
             axis += skipped
         elif isinstance(item, slice):
+            if _step_zero(item):
+                return _zero_step(checks, checked)
             length = _slice_length(operand[axis], item)
             parts.append(length)
             pieces.append(partial(_slice_split, operand[axis], item) if isinstance(length, Unknown) else length)
@@ -207,6 +215,8 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             pieces.append(
                 partial(_integer_split, operand[axis], item, axis, needed) if isinstance(check, Unknown) else check
             )
+            checks.append(check)
+            checked.append(pieces[-1])
             axis += 1
     return with_cases(assemble(parts), pieces)
 
@@ -258,16 +268,26 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
     if any(isinstance(item, (IntArray, Mask)) for item in items):
         return _advanced(operand, items, ix, at)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    # The checks of the integers so far, for a step of 0 after them.
+    checks: list[Outcome[Shape]] = []
     axis = 0
     for item in before:
+        if _step_zero(item):
+            return _zero_step(checks)
         parts.append(1 if item is None else _basic(item, axis, head[axis], ix))
+        if isinstance(item, int):
+            checks.append(cast(Outcome[Shape], parts[-1]))
         axis += item is not None
     parts.extend(head[front:])
     parts.append(operand[at])
     parts.extend(tail[:len(tail) - back])
     axis = -back
     for item in after:
+        if _step_zero(item):
+            return _zero_step(checks)
         parts.append(1 if item is None else _basic(item, axis, tail[axis], ix))
+        if isinstance(item, int):
+            checks.append(cast(Outcome[Shape], parts[-1]))
         axis += item is not None
     return assemble(parts)
 
@@ -277,6 +297,55 @@ def _basic(item: int | slice, axis: int, size: Dim, ix: Indexing) -> Outcome[Dim
     if isinstance(item, slice):
         return _slice_length(size, item)
     return _integer(size, item, axis, ix.int_needs(item))
+
+
+def _step_zero(item: object) -> bool:
+    """Whether an item of the key is a slice whose step is 0."""
+    return isinstance(item, slice) and _part(item.step) == 0
+
+
+def _zero_step(checks: Sequence[Outcome[Shape]], pieces: Sequence[Later] | None = None) -> Outcome[Shape]:
+    """A key with a slice of step 0: NumPy's `ValueError`, unless a check it makes first refuses.
+
+    `checks` are the checks NumPy makes before it reads the step: of the
+    masks, and of the integers written before the slice. Where one of them
+    refuses at every assignment, that is the answer. Where one may refuse,
+    the answer is `Unknown` and its likely reading the step's refusal, and
+    `pieces`, the cases of those checks in order, give its cases.
+    """
+    refusal = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
+    before = assemble(checks)
+    if isinstance(before, Refused):
+        return before
+    if isinstance(before, Known):
+        return refusal
+    likely = before.likely if isinstance(before.likely, Refused) else refusal
+    reason = f"{before.reason}, and where that holds the slice of step 0 raises ValueError"
+    answer: Unknown[Shape] = Unknown(reason, likely)
+    if pieces is None:
+        return answer
+    return with_cases(answer, [partial(_zero_step_cases, pieces, refusal)])
+
+
+def _zero_step_cases(pieces: Sequence[Later], refusal: Refused) -> Split | Known[Sizes] | Refused | None:
+    """The cases of a step of 0 after checks that may refuse, as one place.
+
+    Each check's refusal holds where the checks before it pass, and the
+    step's where they all pass. One place, rather than a place per check
+    and one for the step, so that facts that leave a check undecided
+    never leave the step's refusal alone.
+    """
+    cases: list[Case[Sizes]] = []
+    passed: Condition = TRUE
+    for later in pieces:
+        piece = later() if callable(later) else later
+        if isinstance(piece, Known):
+            continue
+        if not isinstance(piece, Split):
+            return None
+        cases.extend(Case(passed & case.when, case.then) for case in piece.cases if isinstance(case.then, Refused))
+        passed = passed & piece.valid
+    return split([*cases, Case(passed, refusal)])
 
 
 def _takes(item: Any) -> int:
@@ -387,17 +456,24 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     positions: list[int] = []
     # The positions of the boolean scalars among them.
     booleans: list[int] = []
+    # The checks NumPy makes in the order written, with the steps of the
+    # slices: of the integers, and of the arrays of no axes, which are
+    # integers to it. `zero` is how many come before the first step of 0.
+    ordered: list[Outcome[Shape]] = []
+    zero: int | None = None
     axis = 0
     # Where each item stands in the key, counting no integer applied first.
     position = -1
     for item in items:
         if ints_first and isinstance(item, int):
             checks.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
+            ordered.append(checks[-1])
             axis += 1
             continue
         if ints_first and isinstance(item, IntArray) and not item.shape:
             # An array of no axes is an integer, applied first with them.
             arrays.append((cast(Dim, operand[axis]), item, label(axis)))
+            ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
             axis += 1
             continue
         position += 1
@@ -408,7 +484,11 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             kept.extend(operand[axis:axis + skipped])
             axis += skipped
         elif isinstance(item, slice):
-            kept.append(_slice_length(cast(Dim, operand[axis]), item))
+            if _step_zero(item):
+                zero = len(ordered) if zero is None else zero
+                kept.append(1)
+            else:
+                kept.append(_slice_length(cast(Dim, operand[axis]), item))
             axis += 1
         else:
             if not positions or positions[-1] != position - 1:
@@ -425,16 +505,23 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 axis += len(item.shape)
             elif isinstance(item, IntArray):
                 arrays.append((cast(Dim, operand[axis]), item, label(axis)))
+                if not item.shape:
+                    ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
                 shapes.append(item.shape)
                 axis += 1
             elif as_positions:
                 arrays.append((cast(Dim, operand[axis]), item, label(axis)))
+                ordered.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
                 shapes.append(())
                 axis += 1
             else:
                 checks.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
+                ordered.append(checks[-1])
                 shapes.append(())
                 axis += 1
+    if zero is not None:
+        # NumPy reads the masks first, and the arrays of positions last.
+        return _zero_step([*masks, *ordered[:zero]])
     joined = _as_equal(broadcast(*shapes))
     if isinstance(joined, Refused):
         listing = " ".join(fmt_shape(s) for s in shapes)
@@ -564,6 +651,8 @@ def _positions(
         "index-out-of-bounds",
         f"an array of positions of shape {fmt_shape(item.shape)} indexes axis {axis}, of size {fmt(size)}",
         "IndexError",
+        axis=axis,
+        sizes=(size,),
     )
     if at_most(size, 0) and at_least(count, 1):
         if not array or (isinstance(result, Known) and _has_elements(result.value)):
@@ -582,6 +671,11 @@ def _positions(
             refusal,
         )
     return Unknown(f"positions on axis {axis} need its size {fmt(size)} to be at least 1", Known(()))
+
+
+def _one_position(size: Dim, axis: int, ix: Indexing) -> Outcome[Shape]:
+    """The check of an array of positions of no axes, which NumPy reads as an integer: an element on the axis."""
+    return _positions(size, IntArray(()), axis, 1, Known(()), ix.empty_axis_positions)
 
 
 def _has_elements(shape: Shape) -> bool:
@@ -650,6 +744,8 @@ def _integer(size: Dim, position: int, axis: int, needed: int) -> Outcome[Shape]
         "index-out-of-bounds",
         f"index {position} is out of bounds for axis {axis} with size {fmt(size)}",
         "IndexError",
+        axis=axis,
+        sizes=(size, position),
     )
     if at_most(size, needed - 1):
         return refusal
@@ -664,6 +760,8 @@ def _integer_split(size: Dim, position: int, axis: int, needed: int) -> Split | 
         "index-out-of-bounds",
         f"index {position} is out of bounds for axis {axis} with size {fmt(size)}",
         "IndexError",
+        axis=axis,
+        sizes=(size, position),
     )
     fits = compare(size, ">=", needed)
     return either(fits, Known(()), refusal)

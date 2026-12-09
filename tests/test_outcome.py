@@ -68,8 +68,6 @@ def test_bad_arguments_raise() -> None:
         sr.index((3,), "x")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         sr.index((3,), slice(1.5, None))
-    with pytest.raises(ValueError):
-        sr.index((3,), slice(None, None, 0))
     with pytest.raises(TypeError):
         sr.reduce((3,), axis=True)
 
