@@ -588,7 +588,8 @@ def at_most_elements(*sizes: int) -> None:
 ELEMENT = {"torch": "float32"}
 """The element type of `empty`'s arrays in a library whose functions refuse `int8` for its type, not for a shape.
 
-torch's `mean`, `median` and `quantile` refuse an integer tensor.
+torch's `mean`, `std` and `var` refuse an integer tensor with `NotImplementedError`,
+and `quantile` with `RuntimeError`; `median` takes one.
 """
 
 

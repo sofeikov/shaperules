@@ -586,6 +586,12 @@ def test_tensordot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axes: 
     _check_tensordot(sr.tensordot(a, b, axes), a, b, axes)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("axes", [True, False, ([True], [False]), ([1], [True])], ids=repr)
+def test_tensordot_of_a_bool(axes: object) -> None:
+    # A bool count is a count, True one axis; torch refuses a bool among the axes listed.
+    _check_tensordot(sr.tensordot((2, 3), (3, 2), axes), (2, 3), (3, 2), axes)  # type: ignore[arg-type]
+
+
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=3), integers(-4, 3))
 def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int) -> None:
