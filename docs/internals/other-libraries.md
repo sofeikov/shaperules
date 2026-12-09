@@ -72,7 +72,8 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | `axis=()` in a reduction | no axes | every axis for `sum`, `mean`, `amax` and others, no axes for `any` and `all` | no axes | no axes |
 | a 0-d array with axis 0 | depends on the function | taken as rank 1 in every function | refused in every function | as NumPy |
 | a tuple of axes | taken | refused by `torch.max`, `prod` and `median`, taken by `torch.amax` | taken | taken |
-| a reduction's axis named twice before one out of range, `mean` of `(2,)` over `(-1, 0, 1)` | the axis out of range, `AxisError`; NumPy's profile names the axis named twice, `ValueError`, a base of `AxisError` | not measured | the axis out of range: `IndexError` from `mean`, `std` and `var`, `ValueError` from the others | not measured |
+| a reduction's axis named twice before one out of range, `mean` of `(2,)` over `(-1, 0, 1)` | the axis out of range, `AxisError`; NumPy's profile names the axis named twice, `ValueError`, a base of `AxisError` | not measured | the axis out of range: `IndexError` from `mean`, `std` and `var`, `ValueError` from the others, and from `nanmean` `IndexError` for an array of ints or bools, which it reduces as `mean` does | not measured |
+| `transpose` by axes with one named twice and one out of range, `(0, 0, 5)` of `(3, 1, 2)` | the axis named twice, `ValueError` | not measured | the axis out of range, `ValueError`, where an axis named twice alone is `TypeError` | not measured |
 | an empty axis | refused by `max`, not by `median` or `average` | refused by `max` and `median` | refused by `max` and `median`, not by `average` | as NumPy where it has the function |
 | `keepdims` on a 0-d array, the quantile family | `()` | `()` | `(1,)` | no `quantile` |
 | `squeeze` of a size other than 1 | refused | ignored | refused | refused |
@@ -84,7 +85,7 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | negative counts | refused | refused, as `RuntimeError` | refused, `tile` only when it compiles; `tile` of an empty array is refused where NumPy answers | as NumPy |
 | `tensordot`'s `axes` as a NumPy integer | read as the integer | not measured | refused, `TypeError`: a Python int, or a pair of ints or of lists | not measured |
 
-Seven rows were measured while writing JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)) and have no named call: an int beside index arrays on an empty axis, a list as the whole key, a boolean scalar apart from the other advanced indices, a mask that does not match beside arrays that do not broadcast, a list of empty lists in a key, a reduction's axis named twice before one out of range, and `tensordot`'s `axes` as a NumPy integer. `tests/test_jax.py` holds JAX's answers to calls of each, and all but the last two have calls on the grid, which `tools/check_profile.py` asks. For the mask and the reduction NumPy's profile keeps the order NumPy's rules have always checked in, which names another refusal than NumPy raises but a class NumPy's exception derives from.
+Eight rows were measured while writing JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)) and have no named call: an int beside index arrays on an empty axis, a list as the whole key, a boolean scalar apart from the other advanced indices, a mask that does not match beside arrays that do not broadcast, a list of empty lists in a key, `transpose` by axes with one named twice and one out of range, a reduction's axis named twice before one out of range, and `tensordot`'s `axes` as a NumPy integer. `tests/test_jax.py` holds JAX's answers to calls of each, and all but the last two have calls on the grid, which `tools/check_profile.py` asks. The grid also asks the reductions that skip NaNs of an int8 array, at axes refused for every shape, since JAX's `nanmean` raises another class there. For the mask and the reduction NumPy's profile keeps the order NumPy's rules have always checked in, which names another refusal than NumPy raises but a class NumPy's exception derives from.
 
 ### JAX's bugs
 
@@ -126,6 +127,7 @@ To find which rules a library can hold, `SHAPERULES_HELD=all` holds every one, a
 - Ufunc methods other than `reduce`, `accumulate` and `reduceat`, and the `out=`, `where=`, `dtype=` and `casting=` arguments.
 - Shapes larger than the grid's, and runs of axes, except by the swapped property tests.
 - Python ints by value other than at the probes, and Python numbers other than `1`, `1.0` and `1j` elsewhere.
+- `can_cast` in JAX's 32-bit mode of a type it makes as another, such as `int64`: its arrays are `int32`, but its `can_cast` reads the name as given, so `can_cast("int64", "int32", "safe")` is False. The rules answer `Unknown` there.
 - Devices, gradients, in-place calls, `Tensor.view` and layouts.
 - Versions other than the pinned ones, except weekly.
 
@@ -341,7 +343,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `where` | 3200 | agrees | agrees | agrees | agrees |
 | `clip` | 6970 | 85 differ | agrees | agrees | agrees |
 | `cumulative` | 510 | 2 differ | 2 differ | 2 differ | agrees |
-| `transpose` | 850 | agrees | agrees | agrees | agrees |
+| `transpose` | 1020 | agrees | agrees | agrees | agrees |
 | `swapaxes` | 1275 | 4 differ | agrees | agrees | no counterpart |
 | `moveaxis` | 935 | 2 differ | 144 differ | 144 differ | agrees |
 | `squeeze` | 850 | 325 differ | 2 differ | 2 differ | 0 differ, 85 none |
@@ -372,18 +374,18 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `reduce_shape:mean` | 2040 | 171 differ | agrees | agrees | agrees |
 | `reduce_shape:median` | 2040 | 1031 differ | 468 differ | 468 differ | no counterpart |
 | `reduce_shape:min` | 2040 | 773 differ | 4 differ | 4 differ | agrees |
-| `reduce_shape:nanargmax` | 2040 | no counterpart | 4 differ | 4 differ | no counterpart |
-| `reduce_shape:nanargmin` | 2040 | no counterpart | 4 differ | 4 differ | no counterpart |
-| `reduce_shape:nanmax` | 2040 | no counterpart | 4 differ | 4 differ | no counterpart |
-| `reduce_shape:nanmean` | 2040 | 167 differ | 4 differ | 4 differ | no counterpart |
-| `reduce_shape:nanmedian` | 2040 | 1031 differ | 2 differ | 2 differ | no counterpart |
-| `reduce_shape:nanmin` | 2040 | no counterpart | 4 differ | 4 differ | no counterpart |
-| `reduce_shape:nanpercentile` | 2040 | 1180 differ | 2 differ | 2 differ | no counterpart |
-| `reduce_shape:nanprod` | 2040 | no counterpart | 4 differ | 4 differ | no counterpart |
-| `reduce_shape:nanquantile` | 2040 | 1180 differ | 2 differ | 2 differ | no counterpart |
-| `reduce_shape:nanstd` | 2040 | no counterpart | 4 differ | 4 differ | no counterpart |
-| `reduce_shape:nansum` | 2040 | 167 differ | 4 differ | 4 differ | no counterpart |
-| `reduce_shape:nanvar` | 2040 | no counterpart | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nanargmax` | 2380 | no counterpart | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nanargmin` | 2380 | no counterpart | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nanmax` | 2380 | no counterpart | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nanmean` | 2380 | 167 differ | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nanmedian` | 2380 | 1031 differ | 2 differ | 2 differ | no counterpart |
+| `reduce_shape:nanmin` | 2380 | no counterpart | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nanpercentile` | 2380 | 1180 differ | 2 differ | 2 differ | no counterpart |
+| `reduce_shape:nanprod` | 2380 | no counterpart | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nanquantile` | 2380 | 1180 differ | 2 differ | 2 differ | no counterpart |
+| `reduce_shape:nanstd` | 2380 | no counterpart | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nansum` | 2380 | 167 differ | 4 differ | 4 differ | no counterpart |
+| `reduce_shape:nanvar` | 2380 | no counterpart | 4 differ | 4 differ | no counterpart |
 | `reduce_shape:percentile` | 2040 | 714 differ | 2 differ | 2 differ | no counterpart |
 | `reduce_shape:prod` | 2040 | 903 differ | 4 differ | 4 differ | agrees |
 | `reduce_shape:ptp` | 2040 | no counterpart | 4 differ | 4 differ | no counterpart |
@@ -657,8 +659,8 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:nanmax` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmax` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmax` | `reduce-empty` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanmean` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanmean` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanmean` | `axis-out-of-range` | `AxisError` | `IndexError`, `NotImplementedError`, `RuntimeError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | no counterpart |
+| `reduce_shape:nanmean` | `axis-repeated` | `ValueError` | `NotImplementedError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmedian` | `axis-out-of-range` | `AxisError` | `IndexError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmedian` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmin` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
@@ -711,7 +713,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `tensordot` | `axis-out-of-range` | `IndexError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `IndexError` |
 | `tensordot` | `tensordot-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `tile` | `negative-size` | `ValueError` | `RuntimeError` | `MLIRError` | `MLIRError` | `ValueError` |
-| `transpose` | `axis-repeated` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |
+| `transpose` | `axis-repeated` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `transpose` | `transpose-count` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `vecdot` | `vecdot-batch` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `vecdot` | `vecdot-core` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |

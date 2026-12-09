@@ -460,6 +460,11 @@ def transpose(
             "transpose-count",
             f"transpose: {len(order)} axes given for an array of {len(operand)} dimensions",
         )
+    if LIBRARY.get().axes.transpose_repeated_axis is RepeatedAxisOrder.RANGE_FIRST:
+        for one in order:
+            ranged = normalize_axis(_index(one), len(operand))
+            if isinstance(ranged, Refused):
+                return ranged
     fixed = normalize_axes(order, len(operand))
     if isinstance(fixed, Refused):
         return fixed

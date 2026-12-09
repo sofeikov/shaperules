@@ -125,6 +125,18 @@ class Dtypes:
             name = self._aliases.get(name, name)
         return name if name in self._known else None
 
+    def made_as_another(self, dtype: object) -> bool:
+        """Whether the library makes `dtype` as another of its types, as JAX's 32-bit mode makes `int64` as `int32`."""
+        if not self._aliases:
+            return False
+        if isinstance(dtype, str):
+            name: object = dtype.removeprefix("numpy.")
+        elif isinstance(dtype, type):
+            name = dtype.__name__
+        else:
+            name = getattr(dtype, "name", None)
+        return name in self._aliases
+
     def kind_bits_name(self, kind: str, bits: int) -> str | None:
         """The type of a kind and a width in bits, the first in the registry's order."""
         if bits % 8:

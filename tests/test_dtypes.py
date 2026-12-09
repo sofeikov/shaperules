@@ -422,7 +422,8 @@ def test_product_of_python_values_is_numpys() -> None:
         function = getattr(np, name)
         call = (lambda a, b: np.tensordot(a, b, 0)) if name == "tensordot" else function
         values = INT_VALUES if name in ("matmul", "vecdot") else INT_VALUES[::4]
-        for other, value in itertools.product([*sr.DTYPES, 1.0, 1], [*values, 1.5, 1e300]):
+        # True and False are values with no axes, as the numbers are: matmul and vecdot refuse them.
+        for other, value in itertools.product([*sr.DTYPES, 1.0, 1], [*values, 1.5, 1e300, True, False]):
             array = np.ones(shapes.get(name, (2, 2)), dtype=other) if isinstance(other, str) else other
             for args, values in (((other, value), [array, value]), ((value, other), [value, array])):
                 answer = sr.product_dtype(name, *args)

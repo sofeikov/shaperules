@@ -81,7 +81,9 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert JAX32.indexing.int_beside_arrays is IntRole.POSITION
     assert JAX32.indexing.list_key is not None and JAX32.indexing.list_key.raises == "TypeError"
     assert JAX32.axes.zero_d is ZeroDAxis.REFUSE and JAX32.axes.check_order is CheckOrder.AXIS_FIRST
-    assert differing(NUMPY.axes, JAX32.axes) == {"zero_d", "check_order", "reduce_repeated_axis"}
+    assert differing(NUMPY.axes, JAX32.axes) == {
+        "zero_d", "check_order", "reduce_repeated_axis", "transpose_repeated_axis"
+    }
     assert JAX32.axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
     assert JAX32.indexing.empty_nested_list is not None and JAX32.indexing.empty_nested_list.raises == "TypeError"
     assert NUMPY.joins == JAX32.joins
@@ -314,3 +316,64 @@ def test_the_index_guard_lets_the_rule_refuse_a_numpy_array() -> None:
         _jax().index((2,), (None, np.array([0, 1])))
     with pytest.raises(TypeError, match="not an index"):
         _jax().index((2,), (None, np.array([0, 1]), False))
+
+
+# nanmean over an int8 or bool array takes another path in JAX 0.12.1, in
+# either mode: an axis out of range raises IndexError there, ValueError for
+# a float array. The grid asks the reductions that skip NaNs of an int8
+# array too, so the class named is one both derive from.
+NAN_OUT_OF_RANGE: list[tuple[str, tuple[int, ...], object]] = [
+    ("nanmean", (2,), 3),
+    ("nanmean", (), 1),
+    ("nanmean", (2,), (0, 5)),
+]
+
+
+@pytest.mark.parametrize(("reduction", "shape", "axis"), NAN_OUT_OF_RANGE, ids=str)
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_nanmean_out_of_range_names_a_class_of_every_element_type(
+    name: str, reduction: str, shape: tuple[int, ...], axis: object
+) -> None:
+    asked = _jax(name).reduce_shape(reduction, shape, axis)
+    assert isinstance(asked, sr.Refused) and asked.refusal.kind == "axis-out-of-range", asked
+    assert _derives("IndexError", asked.refusal.raises) and _derives("ValueError", asked.refusal.raises), asked
+
+
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_transpose_brings_every_axis_into_range_first(name: str) -> None:
+    """JAX 0.12.1 raises ValueError for `transpose` of `(3, 1, 2)` by `(0, 0, 5)` and by `(-2, -2, -4)`."""
+    for order in ((0, 0, 5), (-2, -2, -4)):
+        asked = _jax(name).transpose((3, 1, 2), order)
+        assert isinstance(asked, sr.Refused) and asked.refusal.kind == "axis-out-of-range", asked
+        assert _derives("ValueError", asked.refusal.raises), asked
+        # NumPy looks for the axis named twice first, and raises ValueError for it.
+        assert sr.transpose((3, 1, 2), order).refusal.kind == "axis-repeated"  # type: ignore[union-attr]
+    repeated = _jax(name).transpose((3, 1, 2), (0, 0, 1))
+    assert isinstance(repeated, sr.Refused) and repeated.refusal.kind == "axis-repeated", repeated
+    assert _derives("TypeError", repeated.refusal.raises), repeated
+
+
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_matmul_and_vecdot_refuse_a_python_bool(name: str) -> None:
+    """`jnp.matmul(ones(2, int8), True)` raises ValueError in JAX 0.12.1, `jnp.vecdot` IndexError; NumPy ValueError."""
+    for product, measured in (("matmul", "ValueError"), ("vecdot", "IndexError")):
+        for operands in (("int8", True), (False, "float32")):
+            asked = _jax(name).product_dtype(product, *operands)
+            assert isinstance(asked, sr.Refused) and asked.refusal.kind == f"{product}-scalar", asked
+            assert _derives(measured, asked.refusal.raises), asked
+            numpy = sr.product_dtype(product, *operands)
+            assert isinstance(numpy, sr.Refused) and numpy.refusal.raises == "ValueError", numpy
+        # The type bool is an array's element type.
+        assert _jax(name).product_dtype(product, "int8", bool) == sr.Known("int8")
+
+
+def test_can_cast_of_a_type_jax32_makes_as_another_is_unknown() -> None:
+    """JAX 0.12.1's `can_cast` reads `int64` as given in its 32-bit mode, where its arrays make it `int32`."""
+    for source, target, casting in (
+        ("int64", "int32", "safe"), ("float64", "float32", "safe"), ("int32", "int64", "equiv"),
+        ("uint32", "uint64", "no"), (np.int64, "int32", "safe"), (np.dtype("float64"), "float32", "safe"),
+    ):
+        assert isinstance(_jax("jax32").can_cast(source, target, casting), sr.Unknown), (source, target)
+        assert _jax("jax64").can_cast(source, target, casting) == sr.Known(False), (source, target)
+    assert _jax("jax32").can_cast("int32", "int16", "safe") == sr.Known(False)
+    assert _jax("jax32").can_cast("int16", "int32", "safe") == sr.Known(True)

@@ -548,7 +548,7 @@ def test_broadcast_to_of_known_sizes(shape: tuple[int, ...], target: object) -> 
     if isinstance(answer, sr.Known):
         assert real == answer.value, (answer, real)
     else:
-        assert isinstance(answer, sr.Refused) and refused_as(real, "ValueError"), (answer, real)
+        assert isinstance(answer, sr.Refused) and refused_as(real, answer.refusal.raises), (answer, real)
 
 
 @RUNS

@@ -338,7 +338,9 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
         is read from a table generated from NumPy's own `can_cast`;
         another library's is its own, not a consequence of its promotion.
         torch's `can_cast` takes no rule, so under torch the default is
-        torch's own rule and the others answer `Unknown`.
+        torch's own rule and the others answer `Unknown`. A type the
+        library makes as another, such as `int64` in JAX's 32-bit mode, is
+        `Unknown` too: its `can_cast` reads the name as given.
 
     Example:
         >>> from shaperules import can_cast
@@ -354,6 +356,11 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     a, b = dtypes.canonical(source), dtypes.canonical(target)
     if not isinstance(a, str) or not isinstance(b, str):
         return Unknown("element type is not covered")
+    for given in (source, target):
+        if dtypes.made_as_another(given):
+            # JAX's 32-bit mode makes int64 as int32, but its can_cast reads the name as given.
+            return Unknown(f"can_cast: {library.name} makes {given} as {dtypes.canonical(given)}, "
+                           "and its can_cast of that name is not tabulated")
     rule = dtypes.cast_rule.get((a, b))
     return Known(rule is not None and rule <= CASTINGS.index(casting))
 
@@ -857,8 +864,8 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
 
     Returns:
         The result type. `Refused`, raising `ValueError`, for a Python
-        number given to `matmul` or `vecdot`, which take no operand
-        without axes, and `OverflowError` before that for a Python int
+        number given to `matmul` or `vecdot`, `True` and `False` among
+        them, which take no operand without axes, and `OverflowError` before that for a Python int
         that does not fit the other's type, as for `ufunc_dtype("add")`.
         `Unknown` when the function or a type is not covered, and for the
         type `int`, likely the answer for an int that fits int64.
@@ -880,6 +887,12 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
         if key is None:
             return Unknown(f"element type {operand!r} is not covered")
     index, width = types.input_index, len(types.inputs)
+    # A Python bool given as itself is a value with no axes, as a Python int
+    # is: its key is the bool array's, which the tables answer for.
+    values = [type(operand) is bool for operand in (a, b)]
+    if name in ("matmul", "vecdot") and any(values) and not any(key in _WEAK_NAMES.values() for key in keys):
+        which = values.index(True)
+        return refused(f"{name}-scalar", f"{name}: operand {which} is a Python bool, which has no axes")
     if types.int_values is None:
         # Another library's table holds what it does with a Python number,
         # its refusals included; a Python int is in doubt by its value.

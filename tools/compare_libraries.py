@@ -244,15 +244,31 @@ AXES = (None, 0, 1, -1, 3, -4, (), (0,), (0, 1), (1, 0), (0, 0), (-1, 0))
 QUANTILES = {"quantile": 0.5, "percentile": 50.0, "nanquantile": 0.5, "nanpercentile": 50.0}
 
 
+INT_AXES = (3, -4, (0, 0), (0, 3))
+"""Axes refused on every shape of the grid, asked of an int8 array too in the reductions that skip NaNs.
+
+JAX's take another path for an array that holds no NaN: its `nanmean`
+raises `IndexError` there for an axis out of range, and `ValueError` for
+a float array (#55).
+"""
+
+
 def _reduction(name: str) -> Rule:
     q = (QUANTILES[name],) if name in QUANTILES else ()
     arguments = [(q, _kw(axis=axis, keepdims=keepdims)) for axis in AXES for keepdims in (False, True)]
+    floats = _cases(_one(SHAPES), arguments)
+    ints = _cases(_one(SHAPES), [(q, _kw(axis=axis, keepdims=False)) for axis in INT_AXES], dtypes=("int8",))
+
+    def cases() -> Iterator[Case]:
+        yield from floats()
+        if name.startswith("nan"):
+            yield from ints()
 
     def ask(case: Case) -> Any:
         keywords = dict(case.keywords)
         return sr.reduce_shape(name, case.shapes[0], keywords.get("axis"), keywords.get("keepdims", False))
 
-    return Rule(f"reduce_shape:{name}", name, _cases(_one(SHAPES), arguments), ask)
+    return Rule(f"reduce_shape:{name}", name, cases, ask)
 
 
 _intp = np.intp
@@ -304,7 +320,9 @@ def _rules() -> list[Rule]:
         Rule("cumulative", "cumsum", _cases(_one(SHAPES), [((), _kw(axis=a)) for a in (None, 0, 1, -1, 3, -4)]),
              lambda c: sr.cumulative(c.shapes[0], dict(c.keywords)["axis"])),
         Rule("transpose", "transpose", _cases(_one(SHAPES), [((order,), ()) for order in (
-            None, (), (0,), (1, 0), (0, 1), (0, 1, 2), (2, 1, 0), (0, 0), (0, -1), (3, 0, 1, 2))]),
+            None, (), (0,), (1, 0), (0, 1), (0, 1, 2), (2, 1, 0), (0, 0), (0, -1), (3, 0, 1, 2),
+            # An axis named twice beside one out of range: JAX brings every axis into range first (#55).
+            (0, 0, 5), (-2, -2, -4))]),
              lambda c: sr.transpose(c.shapes[0], c.args[0])),
         Rule("swapaxes", "swapaxes",
              _cases(_one(SHAPES), [((a, b), ()) for a in (0, 1, -1, 3, -4) for b in (0, -1, 3)]),

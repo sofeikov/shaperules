@@ -11,13 +11,13 @@ from hypothesis import strategies as st
 from shaperules import Known, Refused, Unknown
 
 from .oracle import (
-    LIBRARY,
     assignments,
     at,
     call,
     concrete_shapes,
     empty,
     formulas,
+    kept_by_guard,
     matches,
     numpy_only,
     refused_as,
@@ -132,8 +132,8 @@ def test_index_by_arrays_and_masks_of_known_sizes(
             real = call(lambda: xp.index(empty(shape), key))
             assert isinstance(real, IndexError), (shape, key, real)
         return
-    if LIBRARY == "numpy":
-        # Another library's rules may answer Unknown for known sizes, where it has a bug.
+    if not kept_by_guard(answer):
+        # Another library's rules answer Unknown for known sizes only where a guard keeps a bug of the library.
         assert not isinstance(answer, Unknown), answer
     check_advanced(shape, spec, length)
 

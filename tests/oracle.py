@@ -357,10 +357,18 @@ def _flush() -> None:
 
 
 def refused_as(real: object, name: str) -> bool:
-    """Whether `real` is the refusal named. Another library may raise any exception."""
-    if LIBRARY != "numpy" and not RECORD:
-        return isinstance(real, BaseException)
-    return isinstance(real, EXCEPTIONS[name])
+    """Whether `real` is the refusal named, as the rules answering for the oracle's library name it.
+
+    The name is a class `real` derives from: a library may raise a class of
+    its own, as JAX's `MLIRError`.
+    """
+    return isinstance(real, BaseException) and name in {cls.__name__ for cls in type(real).__mro__}
+
+
+def kept_by_guard(answer: object) -> bool:
+    """Whether `answer` is the `Unknown` a bug guard of the oracle's library gives, before the rule is asked."""
+    dialect = rules._dialect
+    return dialect is not None and isinstance(answer, Unknown) and answer.reason.startswith(f"{dialect.name} ")
 
 
 def matches(claimed: Shape, sizes: dict[str, int], real: tuple[int, ...]) -> bool:
@@ -395,8 +403,8 @@ def check(
             satisfy them are checked.
     """
     concrete = all(isinstance(sr.dim(d), int) for shape in inputs for d in shape)
-    if concrete and LIBRARY == "numpy":
-        # Another library's rules may answer Unknown for known sizes: a bug of the library, a Python int.
+    if concrete and not kept_by_guard(answer):
+        # Another library's rules answer Unknown for known sizes only where a guard keeps a bug of the library.
         assert not isinstance(answer, Unknown), f"no answer for known sizes: {answer}"
     if isinstance(answer, Unknown) and answer.cases is not None:
         check_cases(answer.cases, inputs, numpy_call, facts)
