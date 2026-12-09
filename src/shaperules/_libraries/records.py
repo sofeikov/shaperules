@@ -186,7 +186,8 @@ class AxesSpelling(Enum):
     """A count as an `int` or a bool, not a NumPy integer, and a pair only of two lists or tuples, as torch reads them.
 
     A pair of two ints, `(1, 0)`, is a `TypeError` in torch, which reads it
-    as a list and a count; a list or tuple may hold NumPy integers.
+    as a list and a count; a list or tuple may hold NumPy integers, and no
+    bool, which NumPy refuses too, and JAX takes.
     """
 
 
@@ -273,6 +274,14 @@ class Indexing:
     `a(4, 5, 6)[:, array([0, 1]), :, True]` is `(4, 2, 6)` in JAX and
     `(2, 4, 6)` in NumPy, and `a(4, 5, 6)[:, 0, True, array([0, 1])]` is
     `(2, 4)` in JAX and `(4, 2)` in NumPy.
+    """
+    empty_ellipsis_separates: bool
+    """Whether a `...` that stands for no axis keeps the advanced indices on either side of it apart.
+
+    NumPy and JAX decide by the places in the key, so it does:
+    `a(2, 3, 4)[:, i, ..., i]` is `(5, 2)` for `i` of 5 positions. torch
+    decides by the axes of the array, where such a `...` is nothing, and
+    gives `(2, 5)`.
     """
     masks_before_broadcast: bool
     """Whether a mask that does not fit its axes is refused before index arrays that do not broadcast.

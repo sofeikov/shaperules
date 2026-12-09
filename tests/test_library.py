@@ -357,6 +357,14 @@ def measured_indexing() -> dict[str, object]:
         assert index((4, 5, 6), (slice(None), 0, True, IntArray((2,)))) == sr.Known((2, 4))
         assert index((3, 0, 2), (slice(None), False, Ellipsis, IntArray((3, 0)))) == sr.Known((3, 3, 0, 0))
         assert index((4, 5, 6), (slice(None), True, slice(None), True)) == sr.Known((4, 1, 5, 6))
+    empty_apart = index((2, 3, 4), (slice(None), IntArray((5,)), Ellipsis, IntArray((5,))))
+    empty_ellipsis_separates = empty_apart == sr.Known((5, 2))
+    if not empty_ellipsis_separates:
+        assert empty_apart == sr.Known((2, 5))
+        assert index((1,), (slice(None), False, Ellipsis, True)) == sr.Known((1, 0))
+        assert isinstance(index((2, 3, "*B", 4), (slice(None), IntArray((5,)), Ellipsis, IntArray((5,)))), sr.Unknown)
+    # A `...` that stands for an axis keeps them apart either way.
+    assert index((2, 3, 4, 5), (slice(None), IntArray((5,)), Ellipsis, IntArray((5,)))) == sr.Known((5, 2, 4))
     unfit = index((2, 3), (IntArray((3,)), Mask((2,), 2)))
     masks_before_broadcast = kind(unfit) == "index-mask-shape"
     if not masks_before_broadcast:
@@ -374,7 +382,8 @@ def measured_indexing() -> dict[str, object]:
     return {
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
-        "scalar_bool_adjacency": scalar_bool_adjacency, "masks_before_broadcast": masks_before_broadcast,
+        "scalar_bool_adjacency": scalar_bool_adjacency, "empty_ellipsis_separates": empty_ellipsis_separates,
+        "masks_before_broadcast": masks_before_broadcast,
         "empty_nested_list": empty_nested_list,
     }
 
@@ -406,6 +415,7 @@ def indexing_variants() -> Iterator[Indexing]:
         "empty_axis_positions": [Decision.ACCEPT, Decision.REFUSE],
         "list_key": [JAX_LIST],
         "scalar_bool_adjacency": [False],
+        "empty_ellipsis_separates": [False],
         "masks_before_broadcast": [True],
         "empty_nested_list": [JAX_FLOATS],
     }

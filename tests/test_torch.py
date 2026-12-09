@@ -93,6 +93,7 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "torch", where they are not NumPy's.
     assert differing(NUMPY.indexing, TORCH.indexing) == {
         "negative_step", "int_beside_arrays", "mask_axis", "several_ellipses", "empty_axis_positions",
+        "empty_ellipsis_separates",
     }
     assert TORCH.indexing.int_needs is NUMPY.indexing.int_needs
     assert TORCH.indexing.negative_step is not None and TORCH.indexing.negative_step.raises == "ValueError"
@@ -254,6 +255,25 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     ("index", ((3,), (slice(None, None, -1), Ellipsis, Ellipsis)), {}, "ValueError"),
     ("index", ((), slice(None, None, -1)), {}, "ValueError"),
     ("index", ((), (slice(None, None, -1),)), {}, "IndexError"),
+    # Beside an index array, a bool or a mask, the items are read in order still.
+    ("index", ((2, 3, 4), (5, sr.IntArray((2,)), slice(None, None, -1))), {}, "IndexError"),
+    ("index", ((2, 3, 4), (sr.IntArray((2,)), 5, slice(None, None, -1))), {}, "IndexError"),
+    ("index", ((2, 3, 4), (5, slice(None, None, -1), sr.IntArray((2,)))), {}, "IndexError"),
+    ("index", ((2, 3), (5, True, slice(None, None, -1))), {}, "IndexError"),
+    ("index", ((2, 3), (True, -4, slice(None, None, -2))), {}, "IndexError"),
+    ("index", ((3, 4, 2), (sr.Mask((3,)), 5, slice(None, None, -1))), {}, "IndexError"),
+    ("index", ((2, 3, 4), (0, slice(None, None, -1), sr.IntArray((2,)))), {}, "ValueError"),
+    ("index", ((3, 2, 1), (slice(None, None, 0), sr.Mask((0,)))), {}, "ValueError"),
+    # A `...` that stands for no axis does not keep the advanced indices apart.
+    ("index", ((2, 3, 4), (slice(None), sr.IntArray((5,)), Ellipsis, sr.IntArray((5,)))), {}, "(2, 5)"),
+    ("index", ((2, 3, 4, 2), (slice(None), sr.IntArray((5,)), ..., sr.IntArray((5,)), slice(None))), {}, "(2, 5, 2)"),
+    ("index", ((1,), (slice(None), False, Ellipsis, True)), {}, "(1, 0)"),
+    ("index", ((2, 3, 4, 5), (slice(None), sr.IntArray((5,)), Ellipsis, sr.IntArray((5,)))), {}, "(5, 2, 4)"),
+    # A bool count of axes; a bool among the axes listed is refused.
+    ("tensordot", ((2, 3), (3, 2), True), {}, "(2, 2)"),
+    ("tensordot", ((2, 3), (3, 2), False), {}, "(2, 3, 3, 2)"),
+    ("tensordot", ((2, 3), (3, 2), ([True], [False])), {}, "TypeError"),
+    ("tensordot", ((2, 3), (3, 2), ([1], [False])), {}, "TypeError"),
 ]
 
 
@@ -265,6 +285,10 @@ def test_calls_answer_as_torch_did(rule: str, args: tuple[Any, ...], kwargs: dic
     else:
         assert isinstance(asked, sr.Refused), asked
         assert _derives(measured, asked.refusal.raises), asked
+
+
+def _kind(answer: sr.Outcome[Any]) -> str | None:
+    return answer.refusal.kind if isinstance(answer, sr.Refused) else None
 
 
 def test_quantile_of_an_array_that_may_be_empty_is_unknown() -> None:
@@ -284,3 +308,29 @@ def test_a_negative_size_beside_a_zero_is_unknown() -> None:
     # torch makes a tensor of shape (0, -1) here rather than refusing it.
     assert isinstance(_torch().broadcast_to((), (0, -1)), sr.Unknown)
     assert isinstance(_torch().broadcast_to((3,), (0, -2, 3)), sr.Unknown)
+    # A 0 that -1 keeps counts: torch gives (-2, 0), (-2, 1, 0) and (1, -2, 0).
+    for target in [(-2, -1), (-2, 1, -1), (1, -2, -1)]:
+        assert isinstance(_torch().broadcast_to((0,), target), sr.Unknown), target
+    assert isinstance(_torch().broadcast_to((2,), (-2, -1)), sr.Refused)
+
+
+def test_several_ellipses_refuse_a_negative_step_after_only_slices() -> None:
+    # Each `...` moves torch on, so an item between them may meet an axis out of range before the step.
+    assert isinstance(_torch().index((2, 3, 4), (Ellipsis, Ellipsis, None, slice(None, None, -1))), sr.Unknown)
+    assert isinstance(_torch().index((2, 3, 4), (Ellipsis, 0, Ellipsis, slice(None, None, -1))), sr.Unknown)
+    # A slice, an array or a bool is read before its axis: torch raises ValueError for these.
+    backward = slice(None, None, -1)
+    for key in [
+        (Ellipsis, Ellipsis, backward),
+        (Ellipsis, Ellipsis, slice(None, None, 2), backward),
+        (Ellipsis, sr.IntArray((2,)), Ellipsis, backward),
+        (Ellipsis, True, Ellipsis, backward),
+    ]:
+        assert _kind(_torch().index((2, "*B", 3), key)) == "index-negative-step", key
+        assert _kind(_torch().index((2, 3, 4), key)) == "index-negative-step", key
+
+
+def test_an_empty_ellipsis_over_a_run_is_unknown() -> None:
+    # Whether `...` stands for an axis depends on the run's length.
+    answer = _torch().index((2, 3, "*B", 4), (slice(None), sr.IntArray((5,)), Ellipsis, sr.IntArray((5,))))
+    assert isinstance(answer, sr.Unknown)

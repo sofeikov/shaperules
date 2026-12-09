@@ -74,6 +74,7 @@ INDEXING = Indexing(
     # JAX decides whether the advanced indices stand together before it makes the boolean scalars arrays.
     scalar_bool_adjacency=False,
     # JAX checks every mask against its axes before it broadcasts the index arrays.
+    empty_ellipsis_separates=True,
     masks_before_broadcast=True,
     # JAX makes a list of empty lists a float array; a flat `[]` it takes as integers.
     empty_nested_list=Refusal(

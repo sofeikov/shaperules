@@ -151,9 +151,11 @@ def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | t
     """A target with a negative size, where -1 keeps the array's size at its own axes, as torch's `expand` does.
 
     The target with each such -1 written as the size, or the answer: a
-    negative size elsewhere is refused, or `Unknown` where the target
-    holds a 0, since torch then makes a tensor of the negative size
-    rather than refusing it. Too many axes are refused first.
+    -1 at a leading axis is refused, and any other negative size too,
+    except where the target, its -1s written as sizes, holds a 0 or a
+    name that may be one: torch then makes a tensor of the negative size
+    rather than refusing it, and the answer is `Unknown`. Too many axes
+    are refused first.
     """
     goal = as_shape(cast("list[DimLike]", [d for d in wanted if not (isinstance(d, int) and d < 0)]))
     if run_at(source) is not None or run_at(goal) is not None:
@@ -174,11 +176,15 @@ def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | t
             return refused(
                 "broadcast-to-negative", f"broadcast_to: -1 in the target {wanted} stands at an axis the array has not"
             )
-        elif any(isinstance(size, int) and size == 0 for size in wanted):
-            return Unknown(f"broadcast_to: torch makes a tensor of a negative size for the target {wanted}, "
-                           "which holds a 0, rather than refusing it")
         else:
-            return refused("broadcast-to-negative", f"broadcast_to: the target {wanted} has a negative size")
+            out.append(d)
+    if not any(isinstance(d, int) and d < 0 for d in out):
+        return tuple(out)
+    # A size kept by -1 counts: torch makes `(-2, 0)` of `(0,)` and `(-2, -1)`. A name may be 0.
+    if any(not isinstance(d, int) or d == 0 for d in out):
+        return Unknown(f"broadcast_to: torch makes a tensor of a negative size for the target {wanted}, "
+                       "which holds a 0 or may, rather than refusing it")
+    return refused("broadcast-to-negative", f"broadcast_to: the target {wanted} has a negative size")
     return tuple(out)
 
 
