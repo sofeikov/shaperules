@@ -9,7 +9,8 @@ derive from, down to `Exception`. `arg_reduce` stands for `argmax` and
 `Library.raises` holds one of these maps; NumPy's holds none, since the
 rules' names are its own. The element-type rules' entries are made from
 the library's tables, `<library>_types.py`: `AS_MEASURED` where the
-class differs from one cell to the next and the rule reads it there.
+class differs from one cell to the next and the rule reads it there,
+as it does for a refusal by the value of a Python number.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from types import MappingProxyType
 AS_MEASURED = "as measured"
 """For a (rule, kind): the class the library raised for the element types, read from the cell."""
 
-# torch, version 2.15.0: 140 (rule, kind) pairs.
+# torch, version 2.15.0: 148 (rule, kind) pairs.
 TORCH = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -137,6 +138,8 @@ TORCH = MappingProxyType({
     ("repeat", "repeat-count"): "RuntimeError",
     ("reshape", "reshape-size"): "RuntimeError",
     ("reshape", "reshape-two-unknowns"): "RuntimeError",
+    ("result_type", "int-overflow"): "as measured",
+    ("result_type", "int-value"): "as measured",
     ("result_type", "no-promotion"): "RuntimeError",
     ("searchsorted", "searchsorted-batch"): "RuntimeError",
     ("searchsorted", "searchsorted-rank"): "RuntimeError",
@@ -152,7 +155,13 @@ TORCH = MappingProxyType({
     ("tile", "shape-not-a-tuple"): "TypeError",
     ("transpose", "axis-repeated"): "RuntimeError",
     ("transpose", "transpose-count"): "RuntimeError",
+    ("ufunc_dtype", "int-overflow"): "as measured",
+    ("ufunc_dtype", "int-value"): "as measured",
+    ("ufunc_dtype", "negative-power"): "as measured",
     ("ufunc_dtype", "no-loop"): "as measured",
+    ("ufunc_dtypes", "int-overflow"): "as measured",
+    ("ufunc_dtypes", "int-value"): "as measured",
+    ("ufunc_dtypes", "negative-power"): "as measured",
     ("ufunc_dtypes", "no-loop"): "as measured",
     ("vecdot", "vecdot-batch"): "RuntimeError",
     ("vecdot", "vecdot-core"): "RuntimeError",
@@ -162,7 +171,7 @@ TORCH = MappingProxyType({
     ("where", "broadcast"): "RuntimeError",
 })
 
-# JAX, 64-bit, version 0.12.1: 156 (rule, kind) pairs.
+# JAX, 64-bit, version 0.12.1: 162 (rule, kind) pairs.
 JAX64 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -209,6 +218,7 @@ JAX64 = MappingProxyType({
     ("moveaxis", "moveaxis-count"): "ValueError",
     ("pad", "pad-empty-axis"): "ValueError",
     ("pad", "pad-width"): "ValueError",
+    ("product_dtype", "int-overflow"): "as measured",
     ("product_dtype", "no-loop"): "as measured",
     ("reduce", "axis-out-of-range"): "Exception",
     ("reduce", "axis-repeated"): "ValueError",
@@ -295,6 +305,7 @@ JAX64 = MappingProxyType({
     ("repeat", "repeat-count"): "ValueError",
     ("reshape", "reshape-size"): "Exception",
     ("reshape", "reshape-two-unknowns"): "TypeError",
+    ("result_type", "int-overflow"): "as measured",
     ("result_type", "no-promotion"): "ValueError",
     ("searchsorted", "searchsorted-rank"): "ValueError",
     ("squeeze", "axis-out-of-range"): "ValueError",
@@ -310,7 +321,11 @@ JAX64 = MappingProxyType({
     ("transpose", "axis-out-of-range"): "ValueError",
     ("transpose", "axis-repeated"): "TypeError",
     ("transpose", "transpose-count"): "Exception",
+    ("ufunc_dtype", "int-overflow"): "as measured",
+    ("ufunc_dtype", "negative-power"): "as measured",
     ("ufunc_dtype", "no-loop"): "as measured",
+    ("ufunc_dtypes", "int-overflow"): "as measured",
+    ("ufunc_dtypes", "negative-power"): "as measured",
     ("ufunc_dtypes", "no-loop"): "as measured",
     ("ufunc_method_dtype", "no-loop"): "as measured",
     ("vecdot", "vecdot-batch"): "ValueError",
@@ -322,7 +337,7 @@ JAX64 = MappingProxyType({
     ("where", "broadcast"): "ValueError",
 })
 
-# JAX, 32-bit, version 0.12.1: 156 (rule, kind) pairs.
+# JAX, 32-bit, version 0.12.1: 162 (rule, kind) pairs.
 JAX32 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -369,6 +384,7 @@ JAX32 = MappingProxyType({
     ("moveaxis", "moveaxis-count"): "ValueError",
     ("pad", "pad-empty-axis"): "ValueError",
     ("pad", "pad-width"): "ValueError",
+    ("product_dtype", "int-overflow"): "as measured",
     ("product_dtype", "no-loop"): "as measured",
     ("reduce", "axis-out-of-range"): "Exception",
     ("reduce", "axis-repeated"): "ValueError",
@@ -455,6 +471,7 @@ JAX32 = MappingProxyType({
     ("repeat", "repeat-count"): "ValueError",
     ("reshape", "reshape-size"): "Exception",
     ("reshape", "reshape-two-unknowns"): "TypeError",
+    ("result_type", "int-overflow"): "as measured",
     ("result_type", "no-promotion"): "ValueError",
     ("searchsorted", "searchsorted-rank"): "ValueError",
     ("squeeze", "axis-out-of-range"): "ValueError",
@@ -470,7 +487,11 @@ JAX32 = MappingProxyType({
     ("transpose", "axis-out-of-range"): "ValueError",
     ("transpose", "axis-repeated"): "TypeError",
     ("transpose", "transpose-count"): "Exception",
+    ("ufunc_dtype", "int-overflow"): "as measured",
+    ("ufunc_dtype", "negative-power"): "as measured",
     ("ufunc_dtype", "no-loop"): "as measured",
+    ("ufunc_dtypes", "int-overflow"): "as measured",
+    ("ufunc_dtypes", "negative-power"): "as measured",
     ("ufunc_dtypes", "no-loop"): "as measured",
     ("ufunc_method_dtype", "no-loop"): "as measured",
     ("vecdot", "vecdot-batch"): "ValueError",

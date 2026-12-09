@@ -472,6 +472,12 @@ class Functions:
     """
 
 
+def _profile(profiles: tuple[str, ...], profile_chars: str, char: str) -> str:
+    """The profile a character names: by its place in `profile_chars`, and past them from U+0100 on."""
+    index = profile_chars.find(char)
+    return profiles[index if index >= 0 else ord(char) - 0x100]
+
+
 @dataclass(frozen=True, eq=False)
 class IntValues:
     """What a library does with a Python int by its value, asked at the edges of every integer type.
@@ -479,7 +485,8 @@ class IntValues:
     A ufunc is asked at each of `probes` for each operand that is a Python
     int, another Python int being 2. A profile holds the cells found, one
     after another; `cells` names, for each ufunc, one profile per Python
-    int operand by its character in `profile_chars`. See `_tables.py`.
+    int operand by its character in `profile_chars`, and past those by a
+    character from U+0100 on (`profile`). See `_tables.py`.
     Compared and hashed by identity, and read-only, whatever mapping it
     was given.
     """
@@ -488,9 +495,67 @@ class IntValues:
     profiles: tuple[str, ...]
     profile_chars: str
     cells: Mapping[str, str]
+    result_type: str
+    """`result_type(input, INT)`: one profile for each of the inputs, then one for a Python int alone.
+
+    The int alone is asked as the type of the array the library makes of
+    it: `np.asarray`, `torch.tensor`, `jnp.asarray`.
+    """
+    products: Mapping[str, str]
+    """For each product, one profile per Python int operand, laid out as `cells` lays out a ufunc of two inputs."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
+        object.__setattr__(self, "products", MappingProxyType(dict(self.products)))
+
+    def profile(self, char: str) -> str:
+        """The profile a character of `cells`, `result_type` or `products` names."""
+        return _profile(self.profiles, self.profile_chars, char)
+
+
+@dataclass(frozen=True, eq=False)
+class FloatValues:
+    """What a library does with a Python float by its value, of the same form as `IntValues`.
+
+    A ufunc is asked at each of `probes` for each operand that is a Python
+    float, every other operand as in the tables. The probes are in order,
+    -0.0 before 0.0, with nan last. Only torch's `pow` and `power` have a
+    profile that is not the same at every probe.
+    """
+
+    probes: tuple[float, ...]
+    profiles: tuple[str, ...]
+    profile_chars: str
+    cells: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
+
+    def profile(self, char: str) -> str:
+        """The profile a character of `cells` names."""
+        return _profile(self.profiles, self.profile_chars, char)
+
+
+@dataclass(frozen=True, eq=False)
+class ComplexValues:
+    """What a library does with a Python complex by its value, of the same form as `IntValues`.
+
+    A complex number has no order, so a value is looked up only at one of
+    `probes`; any other answers by its profile where that is the same at
+    every probe.
+    """
+
+    probes: tuple[complex, ...]
+    profiles: tuple[str, ...]
+    profile_chars: str
+    cells: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
+
+    def profile(self, char: str) -> str:
+        """The profile a character of `cells` names."""
+        return _profile(self.profiles, self.profile_chars, char)
 
 
 @dataclass(frozen=True, eq=False)
@@ -546,7 +611,11 @@ class ElementTypes:
     products: Mapping[str, str]
     """The products, by NumPy's name: one cell for each pair of `inputs`."""
     int_values: IntValues | None
-    """What a Python int does by its value; None where that is not tabulated yet, and a Python int is in doubt."""
+    """What a Python int does by its value; None where that is not tabulated, and a Python int is in doubt."""
+    float_values: FloatValues | None
+    """What a Python float does by its value; None where that is not tabulated, and a float answers as its type."""
+    complex_values: ComplexValues | None
+    """What a Python complex does by its value; None where that is not tabulated, and it answers as its type."""
 
     index: Mapping[str, int] = field(init=False, repr=False)
     """Each type's place in `names`."""

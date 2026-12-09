@@ -360,8 +360,11 @@ def where(
 ) -> Outcome[Shape]:
     """The shape of `numpy.where(condition, x, y)`: the three operands broadcast.
 
-    The element type is `result_type(x, y)`. With one operand, `np.where`
-    is `np.nonzero`, which is not this rule.
+    The element type is `result_type(x, y)`. That gives the type only: a
+    Python number among `x` and `y` that the library refuses by its value
+    is each library's own check, which `result_type` does not judge for
+    `where`. With one operand, `np.where` is `np.nonzero`, which is not
+    this rule.
 
     Args:
         condition: The shape of the condition.
@@ -383,6 +386,10 @@ def clip(
 
     A bound of None is left out. The element type is `result_type` of the
     array and the bounds given, a Python number among them as its type.
+    That gives the type only: a bound that the library refuses by its
+    value, as NumPy does a Python int that does not fit the array's type,
+    is each library's own check, which `result_type` does not judge for
+    `clip`.
 
     Args:
         a: The shape of the array.

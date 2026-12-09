@@ -1,6 +1,6 @@
 # Python ints by value: design
 
-This page is the design for [issue #57], part 9 of [Other libraries: design](other-libraries-design.md): how each library judges a Python int operand by its value. Nothing on it is built yet. Today only NumPy is judged by value, through the tables `INT_PROBES`, `INT_PROFILES` and `INT_CELLS` that `tools/generate_tables.py` writes into `_tables.py`. Under JAX, and under torch once its profile lands ([#56]), `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype` answer `Unknown` for a Python int operand, with the answer for a small int as the likely one.
+This page is the design for [issue #57], part 9 of [Other libraries: design](other-libraries-design.md): how each library judges a Python int operand by its value. It is built as Part 2 says, with the user's decisions at the end of the page. Part 1 is the measurement the design was made from, and reads as it was written, before the build: then only NumPy was judged by value, through the tables `INT_PROBES`, `INT_PROFILES` and `INT_CELLS` that `tools/generate_tables.py` writes into `_tables.py`, and under torch and JAX `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype` answered `Unknown` for a Python int operand, with the answer for a small int as the likely one.
 
 Part 1 measures what the three libraries do. Part 2 proposes how the rules learn it, and the page ends with the decisions left to the user.
 
@@ -161,7 +161,7 @@ The cost is the gaps between probes. A value between two probes that disagree an
 6. **Python floats and complex numbers by value.** The generator asks every Python float operand at `FLOAT_PROBES`: the 16 values above, with every finite one's negative beside it, so that a negative value such as -1.0 does not fall between -7e4 and -0.0. It writes `FLOAT_PROFILES` and `FLOAT_CELLS` beside the int tables, read into a `FloatValues` record of the same form as `IntValues`. A value is looked up the same way: at a probe, or between two finite probes that agree, and inf, -inf and nan only at themselves. NumPy's and JAX's profiles are each the same at every probe, so only torch's `pow` and `power` answer by value. Complex numbers are asked at `COMPLEX_PROBES`, the 11 values above, and tabulated the same way, but they have no order: a complex value is looked up only at a probe, and any other answers by its profile where that is the same at every probe and `Unknown` otherwise. Only torch's `pow` and `power` beside its three half-width types have such profiles. The decoding rule above applies, and torch's refusals here are `int-value` too, though the operand is a float or complex (question 2).
 7. **Messages.** "does not fit the type NumPy casts it to" names the library.
 8. **Exceptions.** `tools/generate_raises.py` maps `int-overflow`, `negative-power` and `int-value` for torch and JAX to `AS_MEASURED`, as it does `no-loop`, under `ufunc_dtype`, `ufunc_dtypes`, `product_dtype` and `result_type`. `docs/reference/refusals.md` adds `result_type` to the rules of `int-overflow`. The Raises column of `negative-power` becomes as measured: `ValueError` under NumPy, `RuntimeError` under torch and `TypeError` under JAX. It also gains a row for `int-value`: under torch, `ufunc_dtype`, `ufunc_dtypes` and `result_type`, `RuntimeError` or `ValueError` as measured; NumPy and JAX never raise it.
-9. **The probes.** `INT_PROBES` gains 3 once operator rows exist, for `bool ** 2`. NumPy's `_tables.py` is regenerated with it, and its answers stay the same.
+9. **The probes.** `INT_PROBES` gains 3 once operator rows exist, for `bool ** 2`. NumPy's `_tables.py` is regenerated with it, and its answers stay the same. This is left to [#58], which adds the operator rows: the probes are also those of `tools/comparison.json`, whose profiles of every library would change with it, and no row built here needs 3.
 
 The type `int` with no value keeps NumPy's rule: a profile that is the same at every probe answers, and any other is `Unknown` with the small int's answer as the likely one. Under JAX that is nearly every slot, since almost every slot refuses past the window: `ufunc_dtype("add", "float32", int)` is `Unknown`, likely `float32`. A client that passes the value gets the exact answer.
 
@@ -170,7 +170,7 @@ The type `int` with no value keeps NumPy's rule: a profile that is the same at e
 As NumPy's tables are held to NumPy, in two parts.
 
 - **At the probes.** CI's `libraries` jobs already run `python tools/generate_tables.py --check --library torch`, `jax32` and `jax64`, which ask the library again and fail on any difference from the generated file. Once the files hold the by-value rows, the same check holds every probe of every slot, `result_type`, the products and the Python floats included.
-- **Between the probes.** `tests/test_dtypes.py` holds NumPy's at every probe, one either side of it and values between, against NumPy itself: `test_two_python_int_values_are_numpys`, the tests over `INT_VALUES`, and `test_python_float_and_complex_values_are_their_types`, which becomes a test that a float answers as its tables say. A `Known` answer must be the library's, and a `Known` answer for the type `int` must be its answer at every value. These run again under each dialect, calling torch or JAX, in the `libraries` jobs. JAX is called eagerly there.
+- **Between the probes.** `tests/test_dtypes.py` holds NumPy's at every probe, one either side of it and values between, against NumPy itself: `test_two_python_int_values_are_numpys`, the tests over `INT_VALUES`, and `test_python_float_and_complex_values_are_their_types`, which becomes a test that a float answers as its tables say. A `Known` answer must be the library's, and a `Known` answer for the type `int` must be its answer at every value. As built, the tests that run under each library are `tests/test_by_value.py`, which takes its library from `SHAPERULES_ORACLE` as the property tests do, and CI runs it in the `torch (property tests)` and `JAX (property tests)` jobs rather than the `libraries` jobs, since those already install the library and pytest. JAX is called eagerly there.
 - **The classes.** `tools/check_raises.py` asks each by-value refusal again and checks the raised error is an instance of the class named.
 
 ### `held` and bugs
@@ -195,15 +195,17 @@ torch compares an array with a wrapped int: `torch.tensor([-24], dtype=torch.int
 
 One pull request, after this page is approved: the generator change and the regenerated files of all three libraries, Python floats included, the decoding and the new rows in `dtypes`, the JAX guard, the raises maps, the tests run under each dialect, and the docs (this page, the measured page, `docs/reference/refusals.md` for `int-value`, the CHANGELOG). NumPy's golden capture must not change.
 
-## Open questions for the user
+## The decisions
 
-1. **Tables or a callable.** The design generates a table per library and adds no code hook. A callable per library would answer exactly between probes, for torch's wrapped zero divisors, at the price of hand-written rules held only by tests. Tables?
-2. **The new refusal kind.** `int-value` for a refusal by value that is neither an overflow nor a negative power: torch's checked conversions, its wrapped zero divisors, its `uint64` reading and its partial types, and torch's `pow` of a Python float. The other choices are one kind for each cause, folding them into `int-overflow`, or a name that fits floats too, such as `scalar-value`.
-3. **NumPy onto the new rows.** `result_type` and the products of a Python int read generated rows under every library, NumPy's `_lone_int` included, with the golden capture unchanged. Or NumPy keeps its code and only torch and JAX get the rows.
-4. **The type `int` under JAX.** NumPy's rule makes JAX answer `Unknown` with a likely answer for nearly every operand given as the type `int`, because a value past its window raises. Keep that, or answer as if the int fits the window?
-5. **`where` and `clip`.** A docstring note now and an issue for a by-value rule, or nothing?
-6. **JAX's cache-dependent `isfinite` and `isinf`.** Guard them with `JAX_BUGS` so they answer `Unknown` outside the mode's window, or answer the traced `OverflowError`?
-7. **Python floats and complex numbers.** Tabulate them by value as ints are (proposed), which only torch's `pow` and `power` need. Or guard those under torch so they answer `Unknown` for a Python float or complex, and keep them judged by type?
+The page ended with seven questions for the user. They were answered as proposed, and the build follows them.
+
+1. **Tables, not a callable.** A table per library, generated, and no code hook.
+2. **The new refusal kind is `int-value`**, for a refusal by value that is neither an overflow nor a negative power, of a Python float or complex too.
+3. **NumPy is on the new rows.** `result_type` and the products of a Python int read generated rows under every library, and `_lone_int`'s rule is gone; NumPy's golden capture did not change.
+4. **The type `int` under JAX stays strict.** NumPy's rule: `Unknown`, with the likely answer, wherever a value past the window raises.
+5. **`where` and `clip` get a docstring note only.** No rule by value and no issue.
+6. **JAX's cache-dependent `isfinite` and `isinf` are guarded** by `JAX_BUGS`: `Unknown` for an int outside the mode's window.
+7. **Python floats and complex numbers are tabulated by value**, as ints are.
 
 [issue #57]: https://github.com/sofeikov/shaperules/issues/57
 [#56]: https://github.com/sofeikov/shaperules/issues/56

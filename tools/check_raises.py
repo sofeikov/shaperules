@@ -38,6 +38,11 @@ tables refuse is asked of the rule (`ufunc_dtypes`, `ufunc_dtype`,
 library at each of `CHECK_SHAPES`: the two shapes the tables were made
 with and one more. Each refused promotion of two types, and of a type
 with a Python number, is asked of `result_type` and checked the same way.
+So is each refusal by the value of a Python number: every cell of the
+tables by value that is a refusal and not the table's own
+(`generate_raises.value_cases`), asked with the value and made again with
+it. A call a bug guard of `shaperules._dialect` keeps from the rule is
+counted apart and not made.
 
 Each library runs in a process of its own, since JAX's 64-bit mode is
 global to a process. The exit status is 1 when any call is wrong.
@@ -64,8 +69,7 @@ import generate_tables  # noqa: E402
 import libraries  # noqa: E402
 import shaperules as sr  # noqa: E402
 from shaperules import _context, _dialect, dtypes  # noqa: E402
-from shaperules._libraries import NUMPY, codes, generated, raises  # noqa: E402
-from shaperules._libraries.records import Promotion  # noqa: E402
+from shaperules._libraries import NUMPY, codes, raises  # noqa: E402
 from shaperules._raises import relabel  # noqa: E402
 
 MAPS = {"torch": raises.TORCH, "jax64": raises.JAX64, "jax32": raises.JAX32}
@@ -93,8 +97,8 @@ PYTHON = {"py:int": int, "py:float": float, "py:complex": complex}
 
 def types_profile(name: str) -> Any:
     """The library as the rules answer for it: its element types and its exceptions."""
-    promotion = Promotion.LEFT_FOLD if name in generate_tables.LEFT_FOLD else Promotion.KIND_ORDERED
-    return dataclasses.replace(NUMPY, name=name, promotion=promotion, types=generated.load(name), raises=MAPS[name])
+    assert generate_raises.LEFT_FOLD == generate_tables.LEFT_FOLD
+    return generate_raises.types_profile(name, MAPS[name])
 
 
 def _refused(answer: Any) -> Any:
@@ -208,6 +212,32 @@ def check_types(name: str) -> dict[str, Any]:
                 a = types.names[position]
                 check(["result_type"], sr.result_type, (a, scalar),
                       [lambda a=a, v=value: library.result_type(a, v)], f"result_type({a}, {scalar.__name__})")
+    # The refusals by the value of a Python number: each cell of the tables by value that is a refusal.
+    bugs = _dialect.MEASURED[name][1] if name in _dialect.MEASURED else {}
+    ufuncs = rows([*types.unary, *types.binary])
+    for case in generate_raises.value_cases(name):
+        args = case.operands
+        if case.rule == "ufunc_dtypes":
+            token = _context.LIBRARY.set(profile)
+            try:
+                kept = "ufunc_dtypes" in bugs and bugs["ufunc_dtypes"]((case.row, *args), {}) is not None
+            finally:
+                _context.LIBRARY.reset(token)
+            if kept:
+                # A bug of the library's: the facade answers `Unknown` before the rule is asked.
+                counts["kept from the rule by a bug guard"] += 1
+                continue
+            rules = ["ufunc_dtypes", "ufunc_dtype"] if case.nout == 1 else ["ufunc_dtypes"]
+            given = [library.ones(CHECK_SHAPES[0], a) if isinstance(a, str) else a for a in args]
+            check(rules, dtypes.ufunc_dtypes, (case.row, *args), [partial(ufuncs[case.row], *given)], case.text)
+        elif case.rule == "result_type":
+            call = partial(library.scalar_type, args[0]) if len(args) == 1 else partial(library.result_type, *args)
+            check(["result_type"], sr.result_type, args, [call], case.text)
+        else:
+            function = functions[case.row]
+            product = (lambda a, b, f=function: f(a, b, 0)) if case.row == "tensordot" else function
+            given = [library.ones(CHECK_SHAPES[1], a) if isinstance(a, str) else a for a in args]
+            check(["product_dtype"], dtypes.product_dtype, (case.row, *args), [partial(product, *given)], case.text)
     return {"title": library.title, "version": library.version, "counts": dict(counts), "named": dict(named),
             "wrong": wrong}
 

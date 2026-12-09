@@ -253,6 +253,8 @@ MADE_UP = ElementTypes(
     methods={},
     products={"matmul": "".join(_cell(a, b) for a, b in itertools.product(INPUTS, repeat=2))},
     int_values=None,
+    float_values=None,
+    complex_values=None,
 )
 
 
@@ -398,7 +400,24 @@ def test_a_librarys_tables_fit_its_types(name: str) -> None:
         assert len(cells) == count and set(cells) <= known, row
     for row, cells in types.products.items():
         assert len(cells) == width**2 and set(cells) <= known, row
-    assert types.int_values is None
+    by_value = {"py:int": types.int_values, "py:float": types.float_values, "py:complex": types.complex_values}
+    for key, values in by_value.items():
+        # One character for each operand slot of the Python number, in the table's order.
+        assert values is not None and len(values.probes) == len(set(map(repr, values.probes))), key
+        for row, chars in values.cells.items():
+            arity, (nout, _) = (1, types.unary[row]) if row in types.unary else (2, types.binary[row])
+            slots = sum(keys.count(key) for keys in itertools.product(types.inputs, repeat=arity))
+            assert len(chars) == slots, (key, row)
+            for char in set(chars):
+                profile = values.profile(char)
+                assert len(profile) == nout * len(values.probes) and set(profile) <= known, (key, row)
+        assert set(values.cells) == set(types.unary) | set(types.binary), key
+    ints = types.int_values
+    assert ints is not None and len(ints.result_type) == width + 1
+    assert set(ints.products) == set(types.products)
+    assert all(len(chars) == 2 * width for chars in ints.products.values())
+    for char in {*ints.result_type, *"".join(ints.products.values())}:
+        assert len(ints.profile(char)) == len(ints.probes) and set(ints.profile(char)) <= known
     assert {"add", "true_divide", "sqrt"} <= set(types.binary) | set(types.unary)
 
 
@@ -551,3 +570,30 @@ def test_where_the_name_came_from_is_not_part_of_the_refusal() -> None:
     assert measured == given and hash(measured) == hash(given)
     assert repr(measured) == repr(given) and "measured" not in repr(measured)
 
+
+
+def test_numpys_refusals_by_value_are_an_overflow_or_a_negative_power() -> None:
+    """The decoding of a cell by value keeps NumPy's kinds: a `ValueError` is an integer to a negative power."""
+    types = NUMPY.types
+    ints, floats, complexes = types.int_values, types.float_values, types.complex_values
+    assert ints is not None and floats is not None and complexes is not None
+    integers = {name for name in types.names if dtypes.DTYPE_INFO[name][0] in "biu"} | {"py:int"}
+    for row, chars in ints.cells.items():
+        arity, (nout, _) = (1, types.unary[row]) if row in types.unary else (2, types.binary[row])
+        slot = 0
+        for keys in itertools.product(types.inputs, repeat=arity):
+            for place, key in enumerate(keys):
+                if key != "py:int":
+                    continue
+                profile = ints.profile(chars[slot])
+                slot += 1
+                for at, probe in enumerate(ints.probes):
+                    cell = profile[at * nout:(at + 1) * nout]
+                    if cell[0] == codes.ERRORS["ValueError"]:
+                        assert row in ("power", "float_power") and place == 1 and probe < 0 and keys[0] in integers
+                    assert cell[0] not in codes.REFUSALS - {"O", "V", "!"}, (row, keys, probe)
+    # A Python float or complex changes nothing under NumPy: every profile is one cell.
+    for values in (floats, complexes):
+        for row, chars in values.cells.items():
+            nout = (types.unary.get(row) or types.binary[row])[0]
+            assert all(values.profile(c) == values.profile(c)[:nout] * len(values.probes) for c in set(chars)), row

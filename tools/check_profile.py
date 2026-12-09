@@ -22,6 +22,13 @@ call of the grid from its rule, so that the grid holds the guard against
 the library; the script prints how many each keeps, and fails for a guard
 that keeps none.
 
+The grid is of shapes. The two rules of element types a bug guard can keep
+calls from, `ufunc_dtype` and `ufunc_dtypes`, are asked a few calls of
+their own beside it (`VALUE_CALLS`): a ufunc of one Python int, at values
+either side of each default integer's range. The tables by value are held
+whole elsewhere, by `tools/generate_tables.py --check` and
+`tests/test_by_value.py`.
+
 Run it where JAX is installed, as `docs/contributing.md`, "Compare with
 torch and JAX", says:
 
@@ -140,6 +147,40 @@ def unseen_values(rule: Any, case: Any, reference: Any, numpy_call: Any) -> bool
         return isinstance(rule.ask(case), sr.Known)
 
 
+VALUE_CALLS = tuple(
+    (name, value)
+    for name in ("isfinite", "isinf", "negative")
+    for value in (5, -1, 2**31 - 1, 2**31, -(2**31) - 1, 2**63 - 1, 2**63, -(2**63) - 1, 2**70)
+)
+"""The calls asked of `ufunc_dtype` and `ufunc_dtypes`: a ufunc of one Python int, by its value."""
+
+
+def check_values(name: str, library: Any, rules: _dialect.Dialect) -> tuple[dict[str, Counter[str]], dict[str, Any]]:
+    """`VALUE_CALLS` asked of the rules and made on the library: the counts per rule, and the wrong calls."""
+    counts: dict[str, Counter[str]] = {"ufunc_dtype": Counter(), "ufunc_dtypes": Counter()}
+    wrong: dict[str, Any] = {}
+    for ufunc, value in VALUE_CALLS:
+        function = library.call(ufunc)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                answer: Any = (library.dtype_name(function(value)),)
+        except libraries.NoCounterpart as error:
+            answer = error
+        except Exception as error:  # noqa: BLE001 - the exception is the answer
+            answer = error
+        for rule in counts:
+            asked = getattr(rules, rule)(ufunc, value)
+            if rule == "ufunc_dtype" and isinstance(asked, sr.Known):
+                asked = sr.Known((asked.value,))
+            got = verdict(asked, answer)
+            counts[rule][got] += 1
+            if got.startswith("wrong"):
+                shown = repr(answer) if isinstance(answer, BaseException) else answer[0]
+                wrong[f"{rule}|{ufunc}|{got}"] = [1, [f"{ufunc}({value})", str(asked), shown]]
+    return counts, wrong
+
+
 def check_one(name: str) -> dict[str, Any]:
     """The counts for one library, per rule, and each kind of wrong call with its smallest example."""
     library = libraries.load(name)
@@ -168,9 +209,12 @@ def check_one(name: str) -> dict[str, Any]:
                 if example[0] < entry[1][0]:
                     entry[1] = example
         counts[rule.name] = found
+    by_value, wrong_values = check_values(name, library, rules)
+    counts.update(by_value)
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
             "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},
-            "wrong": {key: [count, example[1:]] for key, (count, example) in sorted(wrong.items())}}
+            "wrong": {**{key: [count, example[1:]] for key, (count, example) in sorted(wrong.items())},
+                      **wrong_values}}
 
 
 def run(name: str) -> dict[str, Any]:
