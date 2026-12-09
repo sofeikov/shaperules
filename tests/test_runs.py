@@ -16,7 +16,6 @@ import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
-import shaperules as sr
 from shaperules import ANY_RUN, Known, Refused, Run, Unknown
 
 from .oracle import (
@@ -25,12 +24,14 @@ from .oracle import (
     empty,
     integers,
     length_three,
+    numpy_only,
     run_shapes,
     seen_runs,
     sized_shapes,
     some_shapes,
     xp,
 )
+from .oracle import rules as sr
 from .test_advanced_indexing import LENGTH, advanced_keys, real_key, rule_key
 
 # Each example with a Known or Refused answer makes up to 1360 NumPy calls.
@@ -248,6 +249,7 @@ def test_reduce_over_axes_on_either_side_of_the_run() -> None:
     assert sr.reduce(("*B", "n"), axis=(-1, 1 - 2)).refusal.kind == "axis-repeated"  # type: ignore[union-attr]
 
 
+@numpy_only
 def test_index_with_an_ellipsis() -> None:
     assert shown(sr.index(("*B", "n + 1"), (..., 0))) == "(*B,)"
     assert shown(sr.index(("*B",), (..., None))) == "(*B, 1)"
@@ -274,6 +276,7 @@ def test_stack_and_concatenate() -> None:
     assert isinstance(sr.concatenate([("*B", "n"), ("*B", "n")], None), Unknown)
 
 
+@numpy_only
 def test_one_run_beside_different_numbers_of_axes_is_refused() -> None:
     # The ranks differ at every length of the run, as they would without it.
     for operands in ([("*B", "k"), ("*B",)], [("*B", "k"), ("*B", "k", "j")], [("*B",), ("k", "*B")]):

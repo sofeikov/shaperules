@@ -1,10 +1,10 @@
 # Other libraries: design
 
-This page is the design for [issue #31]: the same rules for torch and JAX, first by measuring where they differ from NumPy, then by restructuring the rules so that a library is an implementation of one abstraction, with NumPy the first. Nothing on it is built yet. The measurement it rests on was run before writing it. A probe asked torch 2.15.0, JAX 0.12.1 (32-bit and 64-bit) and array-api-strict 2.6.1 every question the table generator asks NumPy 2.5.5. The shape-rule property tests were run with torch and JAX called beside NumPy at every call. A reviewer then checked the claims below against the raw data and by direct calls, and the critics of Part 2 corrected some of them against the libraries.
+This page is the design for [issue #31]: the same rules for torch and JAX, first by measuring where they differ from NumPy, then by restructuring the rules so that a library is an implementation of one abstraction, with NumPy the first. Most of it is built now: the measurement ([#49]), the golden capture ([#50]), NumPy as the first library ([#51]), element types ([#52]) and exceptions ([#53]) per library, the facade ([#54]), and JAX's profile in both modes ([#55]), which is measured and held against JAX in CI but not yet public: `sr.library("jax")` comes in the next pull request. torch ([#56]), Python ints by value ([#57]) and operators and 0-d tensors ([#58]) are open. Parts 1 and 2 are kept as the design was written, and say where the build differs. The measurement it rests on was run before writing it. A probe asked torch 2.15.0, JAX 0.12.1 (32-bit and 64-bit) and array-api-strict 2.6.1 every question the table generator asks NumPy 2.5.5. The shape-rule property tests were run with torch and JAX called beside NumPy at every call. A reviewer then checked the claims below against the raw data and by direct calls, and the critics of Part 2 corrected some of them against the libraries.
 
 Part 1 is what the measurement found. Part 2 is the library abstraction, the centre of the design. Part 3 is the measurement as it will be built. Part 4 is what a client sees. Part 5 lists the decisions and the sub-issues #31 splits into.
 
-The probe is a prototype of step 1 and is not in the repository; step 1 brings it in as the files Part 3 names. Run as the NumPy backend, its element-type half reproduces `src/shaperules/_tables.py` exactly, so it asks the same questions.
+The probe was a prototype of step 1; step 1 brought it into the repository as `tools/libraries.py` and `tools/compare_libraries.py`, the files Part 3 names. Run as the NumPy backend, its element-type half reproduces `src/shaperules/_tables.py` exactly, so it asks the same questions.
 
 ## 1. What the measurement found
 
@@ -16,7 +16,7 @@ The issue says that broadcasting, the matrix product, reductions and basic index
 
 ### Shapes
 
-These are the kinds of difference found. The counts the prototype logged overlap between runs, and some rows came from a harness bug fixed partway through, so they are not given here. Step 1 measures again on a fixed grid (Part 3).
+These are the kinds of difference found. The counts the prototype logged overlap between runs, and some rows came from a harness bug fixed partway through, so they are not given here. Step 1 measured again on a fixed grid (Part 3); see [Other libraries: measured](other-libraries.md).
 
 | Rule | torch | JAX |
 |---|---|---|
@@ -80,7 +80,7 @@ Not measured:
 
 This part answers the review's main question. Can the code be restructured so that supporting a new library comes down to implementing a well-defined abstraction, with NumPy as its first implementation? Or is it already at that point?
 
-It is not at that point today. It can get there, and the restructuring comes before any dialect.
+It was not at that point when this design was written. It could get there, and the restructuring came before any dialect: [#51] has since done it. NumPy is the first implementation of `Library` (`src/shaperules/_libraries/numpy.py`), and JAX's profile, in its 32-bit and 64-bit modes, is the second, not yet public through `sr.library`.
 
 The answer was worked out in a gauntlet. Three architects designed independently from three angles:
 
@@ -90,9 +90,9 @@ The answer was worked out in a gauntlet. Three architects designed independently
 
 Each design then met two critics. One checked it against the code: the lazy cases, facts, runs, the fast paths, mypy and numty. The other walked every measured difference through it and simulated a fourth library, CuPy and MLX. All three were judged sound with fixes, and they converged. This part keeps what survived. [What was rejected](#what-was-rejected) lists the rest.
 
-### Where library knowledge lives today
+### Where library knowledge lived before #51
 
-NumPy's behaviour sits in five forms, mixed into the rules:
+NumPy's behaviour sat in five forms, mixed into the rules:
 
 - **Tables.** `_tables.py`, read 22 times in `dtypes.py`.
 - **A hand-written promotion lattice.** `promote`, `promote_all`, `promote_weak`, `result_type`, `can_cast`, `DTYPE_INFO` and `WEAK_DEFAULT`.
@@ -100,12 +100,12 @@ NumPy's behaviour sits in five forms, mixed into the rules:
 - **Inline branches.** NumPy's choices taken as the only ones: refusing an out-of-range index, allowing a negative step, `axis=()` as no axes.
 - **Version branches.** `_SEVERAL_AXES_QUIRK` and `_before_numpy_2_5` in `axes.py`, the empty-axis positions in `indexing.py`, the out-of-range order in `products.py`.
 
-Two of these already have the shape the abstraction needs:
+Two of these already had the shape the abstraction needs:
 
-- **`_REDUCTIONS` in `axes.py`.** It sorts 30 reductions into 9 behaviour kinds, and the rules read the kind, not the name.
-- **The version branches.** These are one library varying at named points. NumPy 2.1 and NumPy 2.5 are already, in effect, two dialects.
+- **`_REDUCTIONS` in `axes.py`.** It sorted 30 reductions into 9 behaviour kinds, and the rules read the kind, not the name.
+- **The version branches.** These were one library varying at named points. NumPy 2.1 and NumPy 2.5 were already, in effect, two dialects.
 
-The abstraction generalises both. The reductions step of [#51](https://github.com/sofeikov/shaperules/issues/51) has since replaced `_REDUCTIONS`, `_SEVERAL_AXES_QUIRK` and `_before_numpy_2_5` with NumPy's `Reduction` records.
+The abstraction generalises both, and [#51] has since moved all five into NumPy's profile. The tables and the promotion are its generated element types (`dtypes.py` reads `_tables` only for its list of inputs, and the hand-written lattice is gone). The inline and version branches are the decisions of its `Indexing`, `Axes`, `Joins`, `Products` and `Functions` records, and `_REDUCTIONS`, `_SEVERAL_AXES_QUIRK` and `_before_numpy_2_5` its `Reduction` records. The rules still write NumPy's exception names, and `Library.raises` relabels them for another library ([#53]).
 
 ### The principle: a library supplies decisions, never sizes
 
@@ -229,7 +229,7 @@ This is done only as each version branch is touched. It is not a goal of its own
 A dialect may never say `Known` or `Refused` where its library does otherwise. Three things hold it:
 
 1. **The grid.** Each library's decision values are written by hand and checked on step 1's grid. A value that leaves a difference fails, with its smallest counterexample printed. The values are not searched for by machine (see below). `tools/check_profile.py` is this check: it asks every call of the grid of the rules answering for the library, through the facade, and of the library itself, and fails where the rules answer `Known` or `Refused` and the library does otherwise, a class it does not raise included. JAX's profile is checked so in both modes, by the `JAX (profile)` job of CI on every pull request.
-2. **`held`.** A rule enters a library's `held` set only when its property tests pass with that library as the oracle, in CI. A rule outside `held` answers `Unknown`, with a reason that names the library.
+2. **`held`.** A rule enters a library's `held` set only when CI checks it against that library. A shape rule enters when its property tests pass with that library as the oracle, the `JAX (property tests, jax32)` and `JAX (property tests, jax64)` jobs for JAX. An element-type rule (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `reduce_dtype`, `product_dtype`) enters when the library's generated tables are asked of the library again in CI (`tools/generate_tables.py --check`) and its element-type comparison passes. The plain helpers of item 3 are the only rules held without such a check. A rule outside `held` answers `Unknown`, with a reason that names the library.
 3. **Plain helpers.** The few rules that return a plain value rather than an `Outcome`, such as `normalize_axis` and `reduce_shape_names`, cannot answer `Unknown`. They must be in `held` before a dialect ships, and numty calls them.
 
 ### What a library costs
@@ -273,7 +273,7 @@ The restructuring comes before any dialect, and it must change nothing:
 
 ## 3. Step 1: measure
 
-One pull request, with no change under `src/`. It has two halves with different jobs. The **comparison** is exhaustive and deterministic and makes the page. The **swapped property tests** are a tool for exploring, and their result is not a check.
+One pull request, with no change under `src/`. It has two halves with different jobs. The **comparison** is exhaustive and deterministic and makes the page. The **swapped property tests** have two modes. Recording (`SHAPERULES_RECORD`) is a tool for exploring, and its result is not a check. With a library's profile as the oracle (`SHAPERULES_ORACLE=jax32` or `jax64`), they ask the rules answering for that library, fail where it differs, and decide its `held` set.
 
 ### The library adapter: `tools/libraries.py`
 
@@ -337,13 +337,15 @@ A generated region between two markers follows. The page is checked in, like `_t
 
 ### CI
 
-A `libraries` job runs in an environment of its own, with torch from the CPU index. Nothing goes into `pyproject.toml` or `uv.lock`: torch in a dependency group would enter the lock for every platform, with the CUDA packages from PyPI on Linux. The NumPy matrix already installs its versions per job in the same way.
+The comparison runs as eight `libraries (<check>)` jobs side by side, in an environment of their own: NumPy, array-api-strict and torch together; JAX's element types and JAX's shapes, each for jax32 and for jax64; and the generated tables of torch, jax32 and jax64. Each job installs only the pins its check asks for from `tools/libraries-pinned.txt`, torch from the CPU index, with Python 3.12 and `JAX_PLATFORMS=cpu`. Nothing goes into `pyproject.toml` or `uv.lock`: torch in a dependency group would enter the lock for every platform, with the CUDA packages from PyPI on Linux. The NumPy matrix already installs its versions per job in the same way.
 
-- **pinned**: the versions `tools/comparison.json` was made with, listed in `tools/libraries-pinned.txt`. These are torch, JAX, array-api-strict, NumPy and Python, with `JAX_PLATFORMS=cpu`. `--check` must match exactly, and the job is required. It measures on pull requests that touch a file the check reads, and on main unless those files, and the rules for the shapes, are as they were in a run of main that passed ([Development](../contributing.md#compare-with-torch-and-jax)).
+- **pinned**: the versions `tools/comparison.json` was made with: numpy, torch, jax, jaxlib, ml_dtypes and array-api-strict, and hypothesis, pytest and pytest-xdist for the tests. `--check` must match exactly. A job measures only on a pull request that touches a file its check reads, and on main only for a state of those files that has not passed before; a pass keeps a marker in the Actions cache, keyed by the week ([Development](../contributing.md#compare-with-torch-and-jax)). No check is a required status check.
 - **latest**: compared against the pinned entry, and not required. A difference here is news about torch or JAX, and the fix is to raise the pin and regenerate. It runs weekly.
-- **explore**: the swapped property tests, weekly, not required. Its report is an artifact of the run.
+- **JAX (profile)**: `tools/check_profile.py` asks every call of the grid of the rules answering for JAX, and of JAX, in both modes, on every pull request.
+- **JAX (property tests, jax32) and (property tests, jax64)**: the swapped property tests with JAX as the oracle (`SHAPERULES_ORACLE`), one job per mode, with fewer examples than the suite against NumPy. They run on a pull request that touches what they read, and on main for a state of those files not passed before. A rule JAX does not hold skips the tests that ask it.
+- **explore**: the swapped property tests in recording mode (`SHAPERULES_RECORD`) for torch, jax32 and jax64, weekly, in `libraries-weekly.yml`, not required. Its report is an artifact of the run.
 
-Runtime is not known yet. The prototype's timings (JAX 37 minutes, torch 74 seconds, at 200 examples) come from runs in which tests failed early, so they are a floor. JAX compiles each operation for each new shape. The grid should be sized against a measured run before the job is made required.
+The single `libraries` job, measured, took 51 to 56 minutes on one runner, nearly all of it JAX. That is why it was split ([#105](https://github.com/sofeikov/shaperules/pull/105)), and why JAX's element types, which no rule can change, are measured apart from its shapes.
 
 ## 4. The public face
 
@@ -371,17 +373,26 @@ Still open, each with the answer I would take:
 
 The sub-issues, filed under #31 in order. Each says what done means.
 
-1. **Measure ([#49](https://github.com/sofeikov/shaperules/issues/49)).** The adapter, the comparison on the fixed grid, the page organised by decision, and the CI job (Part 3). Done when the page is in the documentation and the pinned job regenerates it.
-2. **The golden capture ([#50](https://github.com/sofeikov/shaperules/issues/50)).** Every public rule's full answer on the step-1 grid and the symbolic grid, as a test. Done when it passes on main.
-3. **NumPy as the first library ([#51](https://github.com/sofeikov/shaperules/issues/51)).** The `Library` records and the carrier, then one concern per pull request (Part 2, NumPy first). Done when every rule reads its decisions from NumPy's profile, the golden capture is unchanged, and the benchmark shows no regression.
-4. **Element types per library ([#52](https://github.com/sofeikov/shaperules/issues/52)).** Each library's own type list with `bfloat16` and the `float8` types, the code registry, the pairwise tables and the proved combinators, `can_cast` tables, and `library.dtypes`. Done when JAX's and torch's tables are generated and checked, and NumPy's `_tables.py` is unchanged.
-5. **Exceptions per library ([#53](https://github.com/sofeikov/shaperules/issues/53)).** The generated (rule, kind) map, applied at the facade boundary, lazy cases included.
-6. **The facade ([#54](https://github.com/sofeikov/shaperules/issues/54)).** `sr.library(...)`, `held`, and the typed wrappers. Done when numty can hold one per head.
-7. **JAX ([#55](https://github.com/sofeikov/shaperules/issues/55)).** Its profile in both modes, its decision values, and its `held` set from the swapped property tests.
-8. **torch ([#56](https://github.com/sofeikov/shaperules/issues/56)).** Its profile, its decision values, and its `held` set.
-9. **Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)).** Each library acts its own way: NumPy raises, torch wraps, JAX checks its default integer's range. Until this is done, a dialect answers `Unknown` for a Python int operand.
-10. **Operators and 0-d tensors ([#58](https://github.com/sofeikov/shaperules/issues/58)).** As operands, in the tables of the libraries where they change a cell.
+1. **Measure ([#49](https://github.com/sofeikov/shaperules/issues/49)), done.** The adapter, the comparison on the fixed grid, the page organised by decision, and the CI job (Part 3). Done when the page is in the documentation and the pinned job regenerates it.
+2. **The golden capture ([#50](https://github.com/sofeikov/shaperules/issues/50)), done.** Every public rule's full answer on the step-1 grid and the symbolic grid, as a test. Done when it passes on main.
+3. **NumPy as the first library ([#51](https://github.com/sofeikov/shaperules/issues/51)), done.** The `Library` records and the carrier, then one concern per pull request (Part 2, NumPy first). Done when every rule reads its decisions from NumPy's profile, the golden capture is unchanged, and the benchmark shows no regression.
+4. **Element types per library ([#52](https://github.com/sofeikov/shaperules/issues/52)), done.** Each library's own type list with `bfloat16` and the `float8` types, the code registry, the pairwise tables and the proved combinators, `can_cast` tables, and `library.dtypes`. Done when JAX's and torch's tables are generated and checked, and NumPy's `_tables.py` is unchanged.
+5. **Exceptions per library ([#53](https://github.com/sofeikov/shaperules/issues/53)), done.** The generated (rule, kind) map, applied at the facade boundary, lazy cases included.
+6. **The facade ([#54](https://github.com/sofeikov/shaperules/issues/54)), done.** `sr.library(...)`, `held`, and the typed wrappers. Done when numty can hold one per head.
+7. **JAX ([#55](https://github.com/sofeikov/shaperules/issues/55)).** Its profile in both modes, its decision values, and its `held` set from the swapped property tests and its generated tables. Measured and held; `sr.library("jax")` is not public yet and comes in the next pull request.
+8. **torch ([#56](https://github.com/sofeikov/shaperules/issues/56)), open.** Its profile, its decision values, and its `held` set.
+9. **Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), open.** Each library acts its own way: NumPy raises, torch wraps, JAX checks its default integer's range. Until this is done, a dialect answers `Unknown` for a Python int operand.
+10. **Operators and 0-d tensors ([#58](https://github.com/sofeikov/shaperules/issues/58)), open.** As operands, in the tables of the libraries where they change a cell.
 
 [Checked against NumPy]: checked-against-numpy.md
 [issue #31]: https://github.com/sofeikov/shaperules/issues/31
 [#49]: https://github.com/sofeikov/shaperules/issues/49
+[#50]: https://github.com/sofeikov/shaperules/issues/50
+[#51]: https://github.com/sofeikov/shaperules/issues/51
+[#52]: https://github.com/sofeikov/shaperules/issues/52
+[#53]: https://github.com/sofeikov/shaperules/issues/53
+[#54]: https://github.com/sofeikov/shaperules/issues/54
+[#55]: https://github.com/sofeikov/shaperules/issues/55
+[#56]: https://github.com/sofeikov/shaperules/issues/56
+[#57]: https://github.com/sofeikov/shaperules/issues/57
+[#58]: https://github.com/sofeikov/shaperules/issues/58

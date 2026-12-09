@@ -7,7 +7,7 @@ Most library code is written for any number of leading axes: a batch of matrices
 
 ```
 
-This is a trial. `broadcast`, `broadcast_to`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs. Every other rule answers `Unknown` for now. The design and what comes next are in [Runs of axes: design](../internals/runs.md).
+This is a trial. `broadcast`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs. Every other rule answers `Unknown` for now. The design and what comes next are in [Runs of axes: design](../internals/runs.md).
 
 ## Writing a run
 

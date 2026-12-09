@@ -160,7 +160,7 @@ NUMPY = Library(
     indexing=INDEXING,
     reductions=REDUCTIONS,
     axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST,
-        reduce_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
+        reduce_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST, transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
     ),
     joins=Joins(empty_1d_operand=EmptyOperand.JOINED),
     # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.

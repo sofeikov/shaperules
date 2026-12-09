@@ -8,10 +8,24 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-import shaperules as sr
 from shaperules import Known, Refused, Unknown
 
-from .oracle import assignments, at, call, concrete_shapes, empty, formulas, matches, refused_as, seen, shapes, xp
+from .oracle import (
+    assignments,
+    at,
+    call,
+    concrete_shapes,
+    empty,
+    formulas,
+    kept_by_guard,
+    matches,
+    numpy_only,
+    refused_as,
+    seen,
+    shapes,
+    xp,
+)
+from .oracle import rules as sr
 from .test_shape_rules import RUNS, items
 
 # The number of elements every mask of a key selects, a name of its own.
@@ -118,7 +132,9 @@ def test_index_by_arrays_and_masks_of_known_sizes(
             real = call(lambda: xp.index(empty(shape), key))
             assert isinstance(real, IndexError), (shape, key, real)
         return
-    assert not isinstance(answer, Unknown), answer
+    if not kept_by_guard(answer):
+        # Another library's rules answer Unknown for known sizes only where a guard keeps a bug of the library.
+        assert not isinstance(answer, Unknown), answer
     check_advanced(shape, spec, length)
 
 
@@ -131,6 +147,7 @@ def test_one_mask_one_length() -> None:
     assert sr.index((n,), sr.Mask((n,))).unwrap() != y
 
 
+@numpy_only
 def test_where_the_advanced_axes_go() -> None:
     i = sr.IntArray((5,))
     assert sr.index((2, 3, 4), (0, slice(None), [0, 1])) == Known((2, 3))
@@ -162,6 +179,7 @@ def test_nonzero_flatnonzero_argwhere() -> None:
 # Doubts where a mask or index arrays meet sizes that may differ (issue #94).
 
 
+@numpy_only
 def test_a_mask_that_may_not_fit_names_its_axis() -> None:
     n, k = sr.sym("n"), sr.sym("k")
     mask = sr.Mask((k,))

@@ -1,8 +1,8 @@
 # Refusals
 
-A `Refused` answer carries a `Refusal` with three fields. `kind` is a stable identifier of the check that failed, `message` is the reason in words, and `raises` is the name of the exception NumPy raises for the call.
+A `Refused` answer carries a `Refusal`. `kind` is a stable identifier of the check that failed, `message` is the reason in words, and `raises` is the name of the exception the library raises for the call, NumPy's unless the rules answer for another library (below). A refusal about one axis also carries `axis`, and one about sizes that never fit carries them as `sizes` ([Reading a refusal](#reading-a-refusal)). `measured`, keyword-only, is True where `raises` was read from a cell of the library's measured tables rather than given by the rule; it is left out of the repr and of equality.
 
-This page lists every `kind` in version 0.1. A kind is safe to branch on. A message is written by shaperules, is not NumPy's message, and may be reworded between versions.
+This page lists every `kind` shaperules can return. A kind is safe to branch on. A message is written by shaperules, is not NumPy's message, and may be reworded between versions.
 
 `AxisError` is `numpy.exceptions.AxisError`, a subclass of both `ValueError` and `IndexError`.
 
@@ -12,7 +12,7 @@ The Raises column is NumPy's, apart from `no-promotion`, a refusal NumPy never m
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `broadcast` | `ValueError` | `broadcast`, `broadcast_pair` | Along one axis, two sizes are never equal and neither can be 1. |
+| `broadcast` | `ValueError` | `broadcast`, `broadcast_pair`, `broadcast_arrays`, `where`, `clip` | Along one axis, two sizes are never equal and neither can be 1. |
 | `clip-bounds` | `ValueError` | `clip`, under a library whose `clip` needs a bound; NumPy never does | Both bounds are None. |
 | `mismatch` | `ValueError` | `match_pair` | Two sizes that must be equal never are. |
 | `matmul-scalar` | `ValueError` | `matmul`, `product_dtype` | An operand has no axes. NumPy's matrix product takes no scalars. |
@@ -84,6 +84,8 @@ The Raises column is NumPy's, apart from `no-promotion`, a refusal NumPy never m
 | `index-ellipsis` | `IndexError` | `index` | The key holds more than one `...`. |
 | `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
 | `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. |
+| `index-list` | `TypeError` | `index`, under a library that takes no list as a key; NumPy never does | The key is a list. Index with a tuple, or with an array of the list's positions. |
+| `index-float-list` | `TypeError` | `index`, under a library that reads a list of empty lists as floats; NumPy never does | The key holds a list of empty lists, which the library makes an array of floats, and floats are no index. A flat `[]` is still read as integers. |
 | `nonzero-scalar` | `ValueError` | `nonzero` | The mask has no axes. |
 
 ## Element types

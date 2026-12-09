@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 from hypothesis import strategies as st
 
 import shaperules as sr
@@ -150,7 +151,53 @@ def _form(value: Dim) -> Any:
 LIBRARY = os.environ.get("SHAPERULES_ORACLE", "numpy")
 """The library the swapped tests call beside NumPy; NumPy alone by default."""
 RECORD = os.environ.get("SHAPERULES_RECORD")
+HELD = os.environ.get("SHAPERULES_HELD", "")
+"""`all` holds every rule for the library, to find which hold; otherwise its profile's `held` set."""
+ASKED = os.environ.get("SHAPERULES_ASKED")
+"""A directory: the rules each swapped test asks of the library are written there, to find the rules to hold."""
+_ASKED: dict[str, set[str]] = {}
 _state: dict[str, Any] = {"backend": "numpy", "library": None, "last": ""}
+
+
+def _dialect_of(name: str) -> Any:
+    """The rules answering for library `name`, or None where the rules have no profile of it."""
+    from shaperules import _dialect
+
+    made = _dialect.MEASURED.get(name)
+    if made is None:
+        return None
+    profile, bugs, held = made
+    return _dialect.Dialect(profile, _dialect.RULES if HELD == "all" else held, bugs)
+
+
+class _Rules:
+    """The module `shaperules`, its rules answering for the oracle's library: what the swapped tests ask.
+
+    With NumPy as the oracle, or while recording, it is the module. A rule
+    the library does not hold skips the test that asks it.
+    """
+
+    def __init__(self) -> None:
+        self._dialect = None if LIBRARY == "numpy" or RECORD else _dialect_of(LIBRARY)
+
+    def __getattr__(self, name: str) -> Any:
+        rules = self._dialect
+        if rules is None or name not in rules.__dict__ or name in ("name", "held", "dtypes"):
+            return getattr(sr_module, name)
+        if ASKED:
+            test = os.environ.get("PYTEST_CURRENT_TEST", "?").rsplit(" (", 1)[0]
+            _ASKED.setdefault(test, set()).add(name)
+        if name not in rules.held:
+            pytest.skip(f"{name} is not held for {LIBRARY}")
+        return getattr(rules, name)
+
+
+sr_module = sr
+rules: Any = _Rules()
+"""`shaperules` for the swapped tests: `from .oracle import rules as sr`."""
+
+numpy_only = pytest.mark.skipif(LIBRARY != "numpy", reason="NumPy's own answers, written out")
+"""For a test of the swapped files that checks answers written out for NumPy, rather than against the oracle."""
 
 
 def _library() -> Any:
@@ -288,6 +335,18 @@ def _write(line: dict[str, Any]) -> None:
 
 
 @atexit.register
+def _write_asked() -> None:
+    """Write the rules each test asked, one file per xdist worker."""
+    if not ASKED or not _ASKED:
+        return
+    directory = Path(ASKED)
+    directory.mkdir(parents=True, exist_ok=True)
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    with open(directory / f"{LIBRARY}-{worker}.json", "w") as out:
+        json.dump({test: sorted(names) for test, names in _ASKED.items()}, out)
+
+
+@atexit.register
 def _flush() -> None:
     """Write the counts of the calls not written out in full."""
     for entry in _RECORDS.values():
@@ -298,10 +357,18 @@ def _flush() -> None:
 
 
 def refused_as(real: object, name: str) -> bool:
-    """Whether `real` is the refusal named. Another library may raise any exception."""
-    if LIBRARY != "numpy" and not RECORD:
-        return isinstance(real, BaseException)
-    return isinstance(real, EXCEPTIONS[name])
+    """Whether `real` is the refusal named, as the rules answering for the oracle's library name it.
+
+    The name is a class `real` derives from: a library may raise a class of
+    its own, as JAX's `MLIRError`.
+    """
+    return isinstance(real, BaseException) and name in {cls.__name__ for cls in type(real).__mro__}
+
+
+def kept_by_guard(answer: object) -> bool:
+    """Whether `answer` is the `Unknown` a bug guard of the oracle's library gives, before the rule is asked."""
+    dialect = rules._dialect
+    return dialect is not None and isinstance(answer, Unknown) and answer.reason.startswith(f"{dialect.name} ")
 
 
 def matches(claimed: Shape, sizes: dict[str, int], real: tuple[int, ...]) -> bool:
@@ -336,7 +403,8 @@ def check(
             satisfy them are checked.
     """
     concrete = all(isinstance(sr.dim(d), int) for shape in inputs for d in shape)
-    if concrete:
+    if concrete and not kept_by_guard(answer):
+        # Another library's rules answer Unknown for known sizes only where a guard keeps a bug of the library.
         assert not isinstance(answer, Unknown), f"no answer for known sizes: {answer}"
     if isinstance(answer, Unknown) and answer.cases is not None:
         check_cases(answer.cases, inputs, numpy_call, facts)

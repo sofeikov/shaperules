@@ -1,7 +1,6 @@
 # Facts about names
 
-A name stands for any size, 0 included, and a proof holds for every one of them. So `a[0]` on an axis of size `n` is not proven: it fails when `n` is
-0. A client often knows more than that. An axis is never empty, a batch has at most 64 rows, a mask selects at most the elements of its axis. A `Facts` object holds that knowledge, and every rule takes it as `facts=`:
+A name stands for any size, 0 included, and a proof holds for every one of them. So `a[0]` on an axis of size `n` is not proven: it fails when `n` is 0. A client often knows more than that. An axis is never empty, a batch has at most 64 rows, a mask selects at most the elements of its axis. A `Facts` object holds that knowledge, and every shape rule takes it as `facts=`. The element-type rules (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`) do not, since an element type depends on no size:
 
 ```python
 >>> import shaperules as sr
@@ -15,7 +14,7 @@ Known(value=(3,))
 
 ```
 
-With facts, `Known` and `Refused` hold for every assignment the facts allow. An assignment that breaks them is not the rule's concern. Without facts every rule answers as it always has.
+With facts, `Known` and `Refused` hold for every assignment the facts allow. An assignment that breaks them is not the rule's concern. Without facts every shape rule answers as it always has.
 
 ## Stating facts
 

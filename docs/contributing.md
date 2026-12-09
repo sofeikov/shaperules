@@ -24,10 +24,10 @@ One command runs everything that is a test:
 
 The run is parallel and takes a few seconds.
 
-The property tests draw 400 examples per rule by default. A long run draws as many as you ask for:
+Most property tests draw 400 examples per rule by default, set by `SHAPERULES_EXAMPLES`; the tests of the size algebra in `tests/test_dims.py` draw 500 under the same variable. The tests of runs of axes in `tests/test_runs.py` draw 150 per rule, set by `SHAPERULES_RUN_EXAMPLES`, and `tests/test_repairs.py` draws a quarter of the first count and a third of the second. A long run raises both:
 
 ```sh
-SHAPERULES_EXAMPLES=20000 uv run pytest
+SHAPERULES_EXAMPLES=20000 SHAPERULES_RUN_EXAMPLES=5000 uv run pytest
 ```
 
 Do a long run after changing a rule or the size algebra.
@@ -85,7 +85,7 @@ The functions are listed in the script. `tests/test_found.py` finds each rule ag
 
 ## The golden capture
 
-`tests/golden/numpy.json.gz` records the full answer of every public rule on fixed grids of calls, about 258,000 of them: the repr, every field of a refusal, `doubts`, `partial` and the cases. `tests/test_golden.py` makes the calls again and fails on any difference, with the first few calls that changed. It guards the restructuring of the rules into libraries ([Other libraries](internals/other-libraries-design.md)), which must change nothing, down to the messages.
+`tests/golden/numpy.json.gz` records the full answer of every public rule on fixed grids of calls, about 272,000 of them: the repr, every field of a refusal, `doubts`, `partial` and the cases. `tests/test_golden.py` makes the calls again and fails on any difference, with the first few calls that changed. It guards the restructuring of the rules into libraries ([Other libraries](internals/other-libraries-design.md)), which must change nothing, down to the messages.
 
 A change to a message, a likely reading or the cases is meant to fail it. When the change is intended, write the file again and commit it with the change:
 
@@ -120,7 +120,7 @@ uv run python tools/generate_raises.py
 .libraries/bin/python tools/check_raises.py
 ```
 
-The first rewrites `src/shaperules/_libraries/raises.py`, and `tests/test_raises.py` fails when it differs from `tools/comparison.json`. Where one rule and kind raised several classes, the map names the narrowest class they all derive from, down to `Exception`; a class that is neither Python's nor NumPy's, such as JAX's `MLIRError`, must be named with its bases in the script's `OWN_CLASSES`. The second makes every call of the grid that NumPy refuses on each library, relabels the rules' refusal by the map, and fails on any call where the library raises a class that is not the one named.
+The first rewrites `src/shaperules/_libraries/raises.py`, and `tests/test_raises.py` fails when it differs from `tools/comparison.json`. Where one rule and kind raised several classes, the map names the narrowest class they all derive from, down to `Exception`; a class that is neither Python's nor NumPy's, such as JAX's `MLIRError`, must be named with its bases in the script's `OWN_CLASSES`. The second makes every call of the grid that NumPy refuses on each library, relabels the rules' refusal by the map, and fails on any call where the library raises a class that is not the one named. For JAX the refusal is the one its own profile gives, where that profile refuses the call, since the map of a library with a profile is keyed by the kind its rules give.
 
 A library's profile, the decisions the rules make for it (`src/shaperules/_libraries/jax.py` for JAX), is written by hand and checked against the library on the same grid:
 
@@ -129,6 +129,14 @@ A library's profile, the decisions the rules make for it (`src/shaperules/_libra
 ```
 
 It asks every call of the grid of the rules answering for the library, through `sr.library`'s facade, and of the library, JAX in both modes side by side, about six minutes, and fails where the rules answer `Known` or `Refused` and the library does otherwise, printing the smallest call of each kind. It also counts the calls each of the library's bug guards (`_dialect.JAX_BUGS`) keeps from its rule, and fails for a guard that keeps none: a new guard needs a call of the grid it keeps, and so does a new decision. `--library jax32` checks one mode. The `JAX (profile)` job of CI runs it on every pull request, since a change to any rule may change what it answers for JAX.
+
+The property tests of `tests/test_shape_rules.py`, `tests/test_runs.py` and `tests/test_advanced_indexing.py` also run with JAX as the oracle, in the `JAX (property tests, jax32)` and `JAX (property tests, jax64)` jobs of CI, each mode on a runner of its own, with 100 examples per rule and 30 for runs of axes. They ask the rules answering for JAX, its profile and the rules it holds (`_dialect.MEASURED`), and skip a test that asks a rule JAX does not hold. On a pull request they run when the change touches the package, those tests, `tests/oracle.py`, `tools/libraries.py`, the pins, `pyproject.toml` or the workflow, and a state that has passed in the same week passes without running again. To run them in the environment above, with `jax64` for the other mode:
+
+```sh
+JAX_PLATFORMS=cpu SHAPERULES_ORACLE=jax32 SHAPERULES_EXAMPLES=100 SHAPERULES_RUN_EXAMPLES=30 .libraries/bin/python -m pytest -n auto tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
+```
+
+[Other libraries: measured](internals/other-libraries.md#the-swapped-property-tests) describes the swapped tests with any library, and the weekly job that records them.
 
 ## Time the questions
 
@@ -217,14 +225,19 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tools/libraries.py` | The adapters: what a NumPy call is in torch, JAX and array-api-strict. |
 | `tools/compare_libraries.py`, `tools/comparison.json` | The comparison of NumPy with those libraries, and its data. |
 | `tools/libraries-pinned.txt` | The versions the comparison was made with. |
-| `src/shaperules/_libraries/` | The libraries the rules answer for: `records.py`, the decisions every library makes, and `numpy.py`, NumPy's profile. `reduce_shape` reads its reductions, `index` its indexing, the axis rules their axes, `concatenate` its joins, the products theirs, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `clip` and `expand_dims` their functions, and `result_type` its promotion ([#51](https://github.com/sofeikov/shaperules/issues/51)). The rules of `dtypes` read the library's `ElementTypes`: `codes.py` is the one registry of type codes, `numpy_types.py` NumPy's generated types and `torch_types.py`, `jax32_types.py` and `jax64_types.py` torch's and JAX's, `generated.py` builds a record from such a file, and `elements.py` is `Library.dtypes`, the names `shaperules.dtypes` gives NumPy's, over a library's tables ([#52](https://github.com/sofeikov/shaperules/issues/52)). |
+| `src/shaperules/_libraries/` | The libraries the rules answer for: `records.py`, the decisions every library makes, `numpy.py`, NumPy's profile, and `jax.py`, JAX's profile in its two modes (`JAX32`, `JAX64`), not yet public through `sr.library`. `raises.py` is the exception each library raises, by rule and refusal kind, generated by `tools/generate_raises.py` from `tools/comparison.json`. `reduce_shape` reads its reductions, `index` its indexing, the axis rules their axes, `concatenate` its joins, the products theirs, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `clip` and `expand_dims` their functions, and `result_type` its promotion ([#51](https://github.com/sofeikov/shaperules/issues/51)). The rules of `dtypes` read the library's `ElementTypes`: `codes.py` is the one registry of type codes, `numpy_types.py` NumPy's generated types and `torch_types.py`, `jax32_types.py` and `jax64_types.py` torch's and JAX's, `generated.py` builds a record from such a file, and `elements.py` is `Library.dtypes`, the names `shaperules.dtypes` gives NumPy's, over a library's tables ([#52](https://github.com/sofeikov/shaperules/issues/52)). |
+| `src/shaperules/_dialect.py` | `sr.library` and the `Dialect` that answers for one library; `JAX_BUGS`, the calls where JAX has a bug, which answer `Unknown`; `JAX_HELD` and `MEASURED`, the rules held for JAX and the profiles measured but not yet public. |
+| `src/shaperules/_raises.py` | The relabelling of a refusal's class by the library's map. |
+| `tools/check_profile.py` | The rules answering for a library held against the library on the comparison's grid. |
+| `tools/check_raises.py` | Each library's map of exceptions held against the library. |
+| `tests/test_dialect.py`, `tests/test_jax.py` | The facade, and JAX's profile and bug guards. |
 | `src/shaperules/_context.py` | What a rule reads beyond its arguments: the facts it was given and, in `LIBRARY`, the library it answers for. |
 | `tests/test_library.py` | NumPy's profile against the rules, the rules answering by any record a profile holds, the cases written without reading the library, and no library module importing the engine. |
 | `src/shaperules/_fast.py` | The fast path for integer shapes. |
 | `tools/benchmark.py` | The timings of [Performance](internals/performance.md). |
 | `tests/test_fast_path.py` | The fast path against the general one. |
 | `tools/golden.py`, `tests/test_golden.py` | The golden capture of every public rule's answers, and its test. |
-| `tests/oracle.py` | The comparison of a rule's answer with NumPy for every assignment. |
+| `tests/oracle.py` | The comparison of a rule's answer with the oracle library for every assignment: NumPy by default, or the one `SHAPERULES_ORACLE` names. Its `rules` are the rules answering for that library, so a swapped test asks JAX's rules and holds them against JAX; a rule the library does not hold skips its test, and `numpy_only` marks the tests of NumPy's own written answers. |
 | `tests/test_shape_rules.py` | One property test per shape rule. |
 | `tests/deciding.py` | Deciding sets: the assignments on which agreeing with NumPy is agreeing everywhere. |
 | `tests/test_deciding.py` | What `broadcast`, `index` and `reduce` compare, and their answers held on their deciding sets. |
@@ -244,9 +257,11 @@ The workflow also runs on pull requests that touch the package, without the last
 1. Write the rule in the module it belongs to. It takes shapes as `ShapeLike | str`, reads them with `as_shape`, and returns an `Outcome[Shape]`.
 2. Answer `Known` or `Refused` only for what holds for every assignment of the names, with 0, 1 and equal names in mind. Answer `Unknown` otherwise, with a reason, and with a likely reading where there is one.
 3. Give each new refusal a `kind` and the name of the exception NumPy raises.
-4. Add a property test to `tests/test_shape_rules.py` that passes the rule's answer and the real NumPy call to `check`. The oracle does the rest.
+4. Add a property test to `tests/test_shape_rules.py`, or `tests/test_runs.py` or `tests/test_advanced_indexing.py`, that asks the rule through `sr`, which there is `tests/oracle.py`'s `rules`, and passes its answer and the real call, written through `xp` and `empty` rather than `np`, to `check`. The oracle does the rest, and the same test runs with another library as the oracle under `SHAPERULES_ORACLE`.
 5. Do a long run. Read every failure as a fact about NumPy first.
-6. Export the rule from `shaperules/__init__.py`. Document it in `docs/guide/shape-rules.md`, add its refusals to `docs/reference/refusals.md`, and add a line to `CHANGELOG.md`.
+6. Export the rule from `shaperules/__init__.py` and add it to `Dialect` in `src/shaperules/_dialect.py` as a `staticmethod`: `tests/test_dialect.py` fails on a public rule the facade does not hold. Add it to the grids of `tools/golden.py` and write the capture again, and to the grid of `tools/compare_libraries.py`, so that its refusals are measured on the other libraries.
+7. The rule answers for JAX only once its test passes with `SHAPERULES_ORACLE=jax32` and `jax64` and it is in `_dialect.JAX_HELD`. Until then the JAX property-test jobs skip it.
+8. Document it in `docs/guide/shape-rules.md`, add its refusals to `docs/reference/refusals.md`, and add a line to `CHANGELOG.md`.
 
 ## Writing style
 

@@ -849,8 +849,8 @@ def find_rule(
     1. Every mix of the sizes 0 to 3. Two sizes that are equal wherever the
        function returns must be equal, as the inner sizes of a matrix
        product.
-    2. Every mix of the sizes 0 to 11, or a sample of them when there are
-       more than four sizes left. Where the function raises is described
+    2. Every mix of the sizes 0 to 11, or 4096 of them drawn at random when
+       there are more than three sizes left. Where the function raises is described
        by which sizes are 0, 1, or 2 and more. Each axis of each result is
        fitted with a polynomial of degree 2 at most in the sizes, with
        rational coefficients, plus floored divisions of one size by 2 or 3.

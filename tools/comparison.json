@@ -2163,7 +2163,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanargmax(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2173,7 +2173,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanargmin(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2183,7 +2183,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanmax(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2193,7 +2193,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanmean(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2203,7 +2203,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanmedian(a(), axis=0, keepdims=True)",
       "AxisError",
       "no counterpart"
@@ -2213,7 +2213,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanmin(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2223,7 +2223,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanpercentile(a(), 50.0, axis=0, keepdims=True)",
       "AxisError",
       "no counterpart"
@@ -2233,7 +2233,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanprod(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2243,7 +2243,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanquantile(a(), 0.5, axis=0, keepdims=True)",
       "AxisError",
       "no counterpart"
@@ -2253,7 +2253,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanstd(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2263,7 +2263,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nansum(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2273,7 +2273,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanvar(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -2537,7 +2537,7 @@
      [
       "xp.permute_dims",
       "refused",
-      584,
+      754,
       "transpose(a(), (0,))",
       "ValueError",
       "ValueError"
@@ -4388,11 +4388,16 @@
      "TypeError"
     ],
     "index|index-broadcast": [
-     "IndexError",
      "ValueError"
     ],
     "index|index-ellipsis": [
      "IndexError"
+    ],
+    "index|index-float-list": [
+     "TypeError"
+    ],
+    "index|index-list": [
+     "TypeError"
     ],
     "index|index-mask-shape": [
      "IndexError"
@@ -4402,11 +4407,7 @@
      "TypeError"
     ],
     "index|index-too-many": [
-     "IndexError",
-     "TypeError"
-    ],
-    "index|unclassified": [
-     "TypeError"
+     "IndexError"
     ],
     "inner|inner-core": [
      "TypeError"
@@ -4564,6 +4565,7 @@
      "ValueError"
     ],
     "reduce_shape:nanmean|axis-out-of-range": [
+     "IndexError",
      "ValueError"
     ],
     "reduce_shape:nanmean|axis-repeated": [
@@ -4629,9 +4631,6 @@
     "reduce_shape:percentile|quantile-empty": [
      "TypeError"
     ],
-    "reduce_shape:percentile|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:prod|axis-out-of-range": [
      "ValueError"
     ],
@@ -4656,9 +4655,6 @@
     "reduce_shape:quantile|quantile-empty": [
      "TypeError"
     ],
-    "reduce_shape:quantile|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:std|axis-out-of-range": [
      "IndexError"
     ],
@@ -4679,7 +4675,6 @@
     ],
     "repeat|axis-out-of-range": [
      "IndexError",
-     "TypeError",
      "ValueError"
     ],
     "repeat|negative-size": [
@@ -4730,6 +4725,9 @@
     ],
     "tile|negative-size": [
      "MLIRError"
+    ],
+    "transpose|axis-out-of-range": [
+     "ValueError"
     ],
     "transpose|axis-repeated": [
      "TypeError"
@@ -5518,7 +5516,7 @@
      [
       "jnp.nanargmax",
       "refused",
-      1584,
+      1924,
       "nanargmax(a(), axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -5544,7 +5542,7 @@
      [
       "jnp.nanargmin",
       "refused",
-      1584,
+      1924,
       "nanargmin(a(), axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -5570,7 +5568,7 @@
      [
       "jnp.nanmax",
       "refused",
-      1018,
+      1358,
       "nanmax(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5596,7 +5594,7 @@
      [
       "jnp.nanmean",
       "refused",
-      552,
+      892,
       "nanmean(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5622,7 +5620,7 @@
      [
       "jnp.nanmedian",
       "refused",
-      556,
+      896,
       "nanmedian(a(), axis=0, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5648,7 +5646,7 @@
      [
       "jnp.nanmin",
       "refused",
-      1018,
+      1358,
       "nanmin(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5674,7 +5672,7 @@
      [
       "jnp.nanpercentile",
       "refused",
-      556,
+      896,
       "nanpercentile(a(), 50.0, axis=0, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5700,7 +5698,7 @@
      [
       "jnp.nanprod",
       "refused",
-      552,
+      892,
       "nanprod(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5726,7 +5724,7 @@
      [
       "jnp.nanquantile",
       "refused",
-      556,
+      896,
       "nanquantile(a(), 0.5, axis=0, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5752,7 +5750,7 @@
      [
       "jnp.nanstd",
       "refused",
-      552,
+      892,
       "nanstd(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5778,7 +5776,7 @@
      [
       "jnp.nansum",
       "refused",
-      552,
+      892,
       "nansum(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -5804,7 +5802,7 @@
      [
       "jnp.nanvar",
       "refused",
-      552,
+      892,
       "nanvar(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -6172,7 +6170,7 @@
      [
       "jnp.transpose",
       "refused",
-      584,
+      754,
       "transpose(a(), (0,))",
       "ValueError",
       "ValueError"
@@ -8031,11 +8029,16 @@
      "TypeError"
     ],
     "index|index-broadcast": [
-     "IndexError",
      "ValueError"
     ],
     "index|index-ellipsis": [
      "IndexError"
+    ],
+    "index|index-float-list": [
+     "TypeError"
+    ],
+    "index|index-list": [
+     "TypeError"
     ],
     "index|index-mask-shape": [
      "IndexError"
@@ -8045,11 +8048,7 @@
      "TypeError"
     ],
     "index|index-too-many": [
-     "IndexError",
-     "TypeError"
-    ],
-    "index|unclassified": [
-     "TypeError"
+     "IndexError"
     ],
     "inner|inner-core": [
      "TypeError"
@@ -8207,6 +8206,7 @@
      "ValueError"
     ],
     "reduce_shape:nanmean|axis-out-of-range": [
+     "IndexError",
      "ValueError"
     ],
     "reduce_shape:nanmean|axis-repeated": [
@@ -8272,9 +8272,6 @@
     "reduce_shape:percentile|quantile-empty": [
      "TypeError"
     ],
-    "reduce_shape:percentile|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:prod|axis-out-of-range": [
      "ValueError"
     ],
@@ -8299,9 +8296,6 @@
     "reduce_shape:quantile|quantile-empty": [
      "TypeError"
     ],
-    "reduce_shape:quantile|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:std|axis-out-of-range": [
      "IndexError"
     ],
@@ -8322,7 +8316,6 @@
     ],
     "repeat|axis-out-of-range": [
      "IndexError",
-     "TypeError",
      "ValueError"
     ],
     "repeat|negative-size": [
@@ -8373,6 +8366,9 @@
     ],
     "tile|negative-size": [
      "MLIRError"
+    ],
+    "transpose|axis-out-of-range": [
+     "ValueError"
     ],
     "transpose|axis-repeated": [
      "TypeError"
@@ -9161,7 +9157,7 @@
      [
       "jnp.nanargmax",
       "refused",
-      1584,
+      1924,
       "nanargmax(a(), axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -9187,7 +9183,7 @@
      [
       "jnp.nanargmin",
       "refused",
-      1584,
+      1924,
       "nanargmin(a(), axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -9213,7 +9209,7 @@
      [
       "jnp.nanmax",
       "refused",
-      1018,
+      1358,
       "nanmax(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9239,7 +9235,7 @@
      [
       "jnp.nanmean",
       "refused",
-      552,
+      892,
       "nanmean(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9265,7 +9261,7 @@
      [
       "jnp.nanmedian",
       "refused",
-      556,
+      896,
       "nanmedian(a(), axis=0, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9291,7 +9287,7 @@
      [
       "jnp.nanmin",
       "refused",
-      1018,
+      1358,
       "nanmin(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9317,7 +9313,7 @@
      [
       "jnp.nanpercentile",
       "refused",
-      556,
+      896,
       "nanpercentile(a(), 50.0, axis=0, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9343,7 +9339,7 @@
      [
       "jnp.nanprod",
       "refused",
-      552,
+      892,
       "nanprod(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9369,7 +9365,7 @@
      [
       "jnp.nanquantile",
       "refused",
-      556,
+      896,
       "nanquantile(a(), 0.5, axis=0, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9395,7 +9391,7 @@
      [
       "jnp.nanstd",
       "refused",
-      552,
+      892,
       "nanstd(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9421,7 +9417,7 @@
      [
       "jnp.nansum",
       "refused",
-      552,
+      892,
       "nansum(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9447,7 +9443,7 @@
      [
       "jnp.nanvar",
       "refused",
-      552,
+      892,
       "nanvar(a(), axis=1, keepdims=True)",
       "AxisError",
       "ValueError"
@@ -9815,7 +9811,7 @@
      [
       "jnp.transpose",
       "refused",
-      584,
+      754,
       "transpose(a(), (0,))",
       "ValueError",
       "ValueError"
@@ -11605,18 +11601,18 @@
     "reduce_shape:mean": 2040,
     "reduce_shape:median": 2040,
     "reduce_shape:min": 2040,
-    "reduce_shape:nanargmax": 2040,
-    "reduce_shape:nanargmin": 2040,
-    "reduce_shape:nanmax": 2040,
-    "reduce_shape:nanmean": 2040,
-    "reduce_shape:nanmedian": 2040,
-    "reduce_shape:nanmin": 2040,
-    "reduce_shape:nanpercentile": 2040,
-    "reduce_shape:nanprod": 2040,
-    "reduce_shape:nanquantile": 2040,
-    "reduce_shape:nanstd": 2040,
-    "reduce_shape:nansum": 2040,
-    "reduce_shape:nanvar": 2040,
+    "reduce_shape:nanargmax": 2380,
+    "reduce_shape:nanargmin": 2380,
+    "reduce_shape:nanmax": 2380,
+    "reduce_shape:nanmean": 2380,
+    "reduce_shape:nanmedian": 2380,
+    "reduce_shape:nanmin": 2380,
+    "reduce_shape:nanpercentile": 2380,
+    "reduce_shape:nanprod": 2380,
+    "reduce_shape:nanquantile": 2380,
+    "reduce_shape:nanstd": 2380,
+    "reduce_shape:nansum": 2380,
+    "reduce_shape:nanvar": 2380,
     "reduce_shape:percentile": 2040,
     "reduce_shape:prod": 2040,
     "reduce_shape:ptp": 2040,
@@ -11632,7 +11628,7 @@
     "swapaxes": 1275,
     "tensordot": 9600,
     "tile": 935,
-    "transpose": 850,
+    "transpose": 1020,
     "vecdot": 14450,
     "vstack": 1686,
     "where": 3200
@@ -13971,9 +13967,11 @@
     ],
     "reduce_shape:nanmean|axis-out-of-range": [
      "IndexError",
+     "NotImplementedError",
      "RuntimeError"
     ],
     "reduce_shape:nanmean|axis-repeated": [
+     "NotImplementedError",
      "RuntimeError"
     ],
     "reduce_shape:nanmedian|axis-out-of-range": [
@@ -15074,7 +15072,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanargmax(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -15084,7 +15082,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanargmin(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -15094,7 +15092,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanmax(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -15112,7 +15110,7 @@
      [
       "torch.nanmean",
       "refused",
-      550,
+      890,
       "nanmean(a(), axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -15146,7 +15144,7 @@
      [
       "torch.nanmedian",
       "refused",
-      552,
+      892,
       "nanmedian(a(), axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -15172,7 +15170,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanmin(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -15190,7 +15188,7 @@
      [
       "torch.nanquantile",
       "refused",
-      552,
+      892,
       "nanpercentile(a(), 50.0, axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -15216,7 +15214,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanprod(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -15234,7 +15232,7 @@
      [
       "torch.nanquantile",
       "refused",
-      552,
+      892,
       "nanquantile(a(), 0.5, axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -15260,7 +15258,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanstd(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -15278,7 +15276,7 @@
      [
       "torch.nansum",
       "refused",
-      550,
+      890,
       "nansum(a(), axis=1, keepdims=True)",
       "AxisError",
       "IndexError"
@@ -15304,7 +15302,7 @@
      [
       "no counterpart",
       "no counterpart",
-      2040,
+      2380,
       "nanvar(a(), axis=0, keepdims=True)",
       "()",
       "no counterpart"
@@ -15712,7 +15710,7 @@
      [
       "torch.permute",
       "refused",
-      584,
+      754,
       "transpose(a(), (0,))",
       "ValueError",
       "RuntimeError"

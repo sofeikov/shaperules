@@ -8,6 +8,8 @@ The element type of an array is what NumPy calls its dtype: `float32`, `int64`, 
 | [`can_cast`](#can_cast) | `np.can_cast`, under each casting rule |
 | [`ufunc_dtype`](#ufunc_dtype), [`ufunc_dtypes`](#ufunc_dtype) | The element type an element-wise ufunc returns |
 | [`reduce_dtype`](#reduce_dtype) | The element type a reduction returns |
+| [`dtypes.ufunc_method_dtype`](#ufunc_method_dtype) | The element type `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat` return |
+| [`product_dtype`](#product_dtype) | The element type `matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot` return |
 
 ```python
 >>> import shaperules as sr
@@ -294,7 +296,7 @@ A ufunc from another library, such as `scipy.special.erf`, is not in the tables.
 
 With SciPy installed, `dtypes.register_ufunc("scipy.special.erf", dtypes.ufunc_table(scipy.special.erf))` makes `ufunc_dtype("scipy.special.erf", ...)` answer.
 
-[`ufunc_table(ufunc)`][shaperules.dtypes.ufunc_table] calls the ufunc on a one-element array of each of the fourteen types and on each Python number, and writes down the result types: `17 ** nin` calls, a few milliseconds for a ufunc of two inputs. It is the one function of the package that needs NumPy. The table it returns, an [`UfuncTable`][shaperules.dtypes.UfuncTable], holds only strings and integers, so a client can store its `repr` and register it later without asking again.
+[`ufunc_table(ufunc)`][shaperules.dtypes.ufunc_table] calls the ufunc on a one-element array of each of the fourteen types and on each Python number, and writes down the result types: `17 ** nin` calls, a few milliseconds for a ufunc of two inputs. It needs NumPy, as [`functions.find_rule`](found-rules.md) does; nothing else in the package does. The table it returns, an [`UfuncTable`][shaperules.dtypes.UfuncTable], holds only strings and integers, so a client can store its `repr` and register it later without asking again.
 
 [`register_ufunc(name, table)`][shaperules.dtypes.register_ufunc] makes `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and, for a ufunc of two inputs and one output, `ufunc_method_dtype` answer for it. The registry is one for the process. A name must have a dot, so that it never meets one of NumPy's names, and a name taken already is refused unless `replace=True` is passed:
 
