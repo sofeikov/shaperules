@@ -33,7 +33,7 @@ process of its own, side by side, since JAX's 64-bit mode is global to a
 process. A call whose refusal reads the values of an index array, which
 the rules never see, is counted as unseen rather than wrong. The exit
 status is 1 when any call is wrong, or any guard keeps no call. The
-`JAX (profile)` job of CI runs it on every pull request.
+`JAX (profile)` and `torch (profile)` jobs of CI run it on every pull request.
 """
 from __future__ import annotations
 
