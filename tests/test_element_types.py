@@ -590,7 +590,8 @@ def test_numpys_refusals_by_value_are_an_overflow_or_a_negative_power() -> None:
                 for at, probe in enumerate(ints.probes):
                     cell = profile[at * nout:(at + 1) * nout]
                     if cell[0] == codes.ERRORS["ValueError"]:
-                        assert row in ("power", "pow", "float_power") and place == 1 and probe < 0 and keys[0] in integers
+                        assert row in ("power", "pow", "float_power"), row
+                        assert place == 1 and probe < 0 and keys[0] in integers, (row, keys, probe)
                     assert cell[0] not in codes.REFUSALS - {"O", "V", "!"}, (row, keys, probe)
     # A Python float or complex changes nothing under NumPy: every profile is one cell.
     for values in (floats, complexes):
