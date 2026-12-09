@@ -368,7 +368,7 @@ The review settled these:
 Still open, each with the answer I would take:
 
 1. **The Array API standard (Q5).** A column on the page, not a library and not the reference. Where array-api-strict answers, it agrees with NumPy. JAX differs from it in 84 cells at 64 bits. torch differs in 1,583 of its 3,360 cells, mostly its unsigned types and products that need equal types.
-2. **Operators and 0-d tensors** are measured in step 1. A type checker sees `a + 1` more often than `torch.add`, and a 0-d torch tensor promotes like a Python number.
+2. **Operators and 0-d tensors** are measured in step 1. A type checker sees `a + 1` more often than `torch.add`, and a 0-d torch tensor promotes like a Python number. Measured since, on [Operators and 0-d operands: design](operators-design.md): step 1 measured `result_type` with 0-d inputs and the operator forms beside NumPy's, not a 0-d operand of a ufunc or product, and a 0-d torch tensor promotes like a Python number in 1,755 of 2,057 cells and otherwise in 302.
 3. **The order.** Measuring first, then NumPy as the first implementation, then JAX, then torch.
 
 The sub-issues, filed under #31 in order. Each says what done means.
@@ -382,7 +382,7 @@ The sub-issues, filed under #31 in order. Each says what done means.
 7. **JAX ([#55](https://github.com/sofeikov/shaperules/issues/55)).** Its profile in both modes, its decision values, and its `held` set from the swapped property tests and its generated tables. Measured, held and public, done: `sr.library("jax")` is the 32-bit mode, JAX's default, and `sr.library("jax", x64=True)` the 64-bit mode. The design wrote the setting as `x64=False`; the build takes `x64` as a bool, False by default, as `jax_enable_x64` is.
 8. **torch ([#56](https://github.com/sofeikov/shaperules/issues/56)), done.** Its profile, its decision values, and its `held` set from the swapped property tests and its generated tables. Measured, held and public: `sr.library("torch")`, which takes no setting. torch needed decisions NumPy and JAX did not: a negative step, `median` and the quantile family on empty tensors, `keepdims` only beside an axis, the order of an axis named twice and one out of range per reduction, `moveaxis` of one axis beside a sequence, one integer as a shape, the ends of `diff`, and `-1` in `broadcast_to`'s target.
 9. **Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), open.** Each library acts its own way: NumPy raises, torch wraps, JAX checks its default integer's range. Until this is done, a dialect answers `Unknown` for a Python int operand. The design, measured on all three, is [Python ints by value: design](int-values-design.md).
-10. **Operators and 0-d tensors ([#58](https://github.com/sofeikov/shaperules/issues/58)), open.** As operands, in the tables of the libraries where they change a cell.
+10. **Operators and 0-d tensors ([#58](https://github.com/sofeikov/shaperules/issues/58)), open.** As operands, in the tables of the libraries where they change a cell. Measured, with a proposal: [Operators and 0-d operands: design](operators-design.md).
 
 [Checked against NumPy]: checked-against-numpy.md
 [issue #31]: https://github.com/sofeikov/shaperules/issues/31

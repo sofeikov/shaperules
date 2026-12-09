@@ -123,6 +123,7 @@ nav:
       - "Other libraries: design": internals/other-libraries-design.md
       - "Other libraries: measured": internals/other-libraries.md
       - "Python ints by value: design": internals/int-values-design.md
+      - "Operators and 0-d operands: design": internals/operators-design.md
       - Performance: internals/performance.md
       - Limitations and roadmap: internals/limitations.md
       - Development: contributing.md
