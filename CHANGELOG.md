@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Internal
+
+- JAX's element-type cells are traced and lowered instead of run, in `tools/compare_libraries.py` and `tools/generate_tables.py`. Run eagerly, each of JAX's functions is compiled for its element types and shape, and the compiling was nine tenths of what the element types of a JAX mode took, the longest checks of CI. `_Jax.result` in `tools/libraries.py` asks a cell with `jax.jit(...).trace(...).lower()`, which stops at the program that would be compiled, and takes about a ninth of the CPU time. Lowering is needed: tracing alone answers a type for `argmax` and `argmin` of a complex array, which lowering refuses as the eager call does. A call that needs a value while tracing is made eagerly, which no cell needs on JAX 0.12.1, and both tools say on stderr how many cells were traced and how many made eagerly. The adapter also keeps one array of ones per shape and type, and turns off JAX's traceback filtering unless `JAX_TRACEBACK_FILTERING` is set, 2 to 3 ms a refusal against 0.1 ms, which the shape grid gains from too. `tools/comparison.json` and the generated types of both modes are the same, cell for cell. `--eager` of both tools makes every call eagerly, as a cross-check; `tools/generate_tables.py` gains the flag. Sixteen cells of each mode, `isfinite` and `isinf` of a Python int past int64, answer eagerly by what ran before in the process, and traced always raise `OverflowError`, as recorded. [Other libraries: measured](docs/internals/other-libraries.md) says how the cells are asked.
+
 ## 0.13.0 (2026-12-08)
 
 ### Added

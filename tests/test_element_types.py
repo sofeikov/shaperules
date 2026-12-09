@@ -127,6 +127,28 @@ def test_can_cast_is_its_own_table() -> None:
         assert ((a, b) in NUMPY.dtypes.casts) == (dtypes.promote(a, b) == b)
 
 
+def test_a_librarys_cell_is_asked_through_its_result() -> None:
+    # `Library.result` is the call of one cell. An adapter makes the call unless it says otherwise, as JAX's
+    # does, which traces and lowers it; `cell` reads the type or the exception from whatever `result` gives.
+    generator = load_generator()
+    numpy = generator.load_libraries().numpy()
+    assert numpy.result(np.add, (np.int8(1), 2.5)) == 3.5
+    with pytest.raises(TypeError):
+        numpy.result(np.bitwise_and, (1.0, 1.0))
+    asked = []
+
+    class Asked(type(numpy)):
+        def result(self, function: Any, args: tuple[Any, ...]) -> Any:
+            asked.append((function, args))
+            return super().result(function, args)
+
+    library = Asked()
+    args = (library.ones((1,), "int8"), 2.5)
+    assert generator.cell(np.add, args, 1, library=library) == codes.CODES["float64"]
+    assert generator.cell(np.bitwise_and, (1.0, 1.0), 1, library=library) == codes.ERRORS["TypeError"]
+    assert asked == [(np.add, args), (np.bitwise_and, (1.0, 1.0))]
+
+
 # --- the record --------------------------------------------------------------
 
 

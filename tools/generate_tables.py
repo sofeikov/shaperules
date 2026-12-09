@@ -18,7 +18,9 @@ against NumPy on every set of the types before anything is written.
 `--library torch`, `jax32` or `jax64` writes that library's element types
 and its own tables over them, `src/shaperules/_libraries/<library>_types.py`,
 in an environment where it is installed (`docs/contributing.md`). `--check`
-asks again and compares with the file, without writing it.
+asks again and compares with the file, without writing it. JAX's cells are
+traced and lowered rather than run (`_Jax.result` in `tools/libraries.py`);
+`--eager` runs them, and the file must not change.
 
 The askers below (`operand`, `cell`, `method_cell`, `product_cells`,
 `int_profile`, `tables`) take a library, an adapter of `tools/libraries.py`,
@@ -180,7 +182,7 @@ def cell(function: object, args: tuple[object, ...], nout: int, by_value: bool =
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                result = function(*args)  # type: ignore[operator]
+                result = library.result(function, args)
         except Exception as error:  # noqa: BLE001 - the exception is the answer
             return error_code(error, library) * nout
         outputs = result if isinstance(result, tuple) else (result,)
@@ -920,13 +922,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--library", choices=LIBRARIES, default="numpy", help="whose element types to write")
     parser.add_argument("--check", action="store_true", help="compare with the files instead of writing them")
+    parser.add_argument(
+        "--eager", action="store_true",
+        help="make JAX's calls of the tables eagerly instead of tracing them; the file must not change",
+    )
     options = parser.parse_args(argv)
     if options.library == "numpy":
         written = {ROOT / "src" / "shaperules" / "_tables.py": render(), TYPES_DIRECTORY / "numpy_types.py": None}
         written[TYPES_DIRECTORY / "numpy_types.py"] = render_types("numpy", load_libraries().numpy())
     else:
-        library = load_libraries().load(options.library)
+        library = load_libraries().load(options.library, eager=options.eager)
         written = {TYPES_DIRECTORY / f"{options.library}_types.py": render_types(options.library, library)}
+        asked = getattr(library, "asked", None)
+        if asked and not options.eager:
+            # JAX's cells are traced and lowered (`_Jax.result`): say how many were, and how many it had to run.
+            cells = f"{asked['cells']:,} cells traced, {asked['eagerly']:,} of them made eagerly"
+            print(f"{options.library} {library.version}: {cells}", file=sys.stderr)
     different = []
     for target, text in written.items():
         if options.check:
