@@ -170,7 +170,7 @@ The foundation of [#51](https://github.com/sofeikov/shaperules/issues/51) built 
 Code hooks exist only where an algorithm differs, not a choice:
 
 - **`Promotion`**: NumPy's and JAX's n-ary promotion is a fold of the pairwise table over the operands sorted by kind, highest first; torch's is a left fold.
-- **`IntValues`**: Python ints by value, its own sub-issue.
+- **`IntValues`**: Python ints by value, its own sub-issue. Its design, [Python ints by value: design](int-values-design.md), keeps it a generated table for every library rather than a hook.
 
 Decisions are written as parameters of the mechanism where they can be, not as named library modes. `int_needs(position) -> int` covers NumPy, JAX's clamping and MLX's unchecked indexing (0) without a new member. An enum per library would need one each.
 
@@ -362,7 +362,7 @@ The review settled these:
 
 - **#31 becomes sub-issues.** It closes when they are all resolved.
 - **Types.** Each library's own type list, with `bfloat16`; NumPy's set is not a gate.
-- **Python ints by value** get their own sub-issue.
+- **Python ints by value** get their own sub-issue, and their own design: [Python ints by value: design](int-values-design.md).
 - **torch** waits for the abstraction, which carries most of its cost.
 
 Still open, each with the answer I would take:
@@ -381,7 +381,7 @@ The sub-issues, filed under #31 in order. Each says what done means.
 6. **The facade ([#54](https://github.com/sofeikov/shaperules/issues/54)), done.** `sr.library(...)`, `held`, and the typed wrappers. Done when numty can hold one per head.
 7. **JAX ([#55](https://github.com/sofeikov/shaperules/issues/55)).** Its profile in both modes, its decision values, and its `held` set from the swapped property tests and its generated tables. Measured, held and public, done: `sr.library("jax")` is the 32-bit mode, JAX's default, and `sr.library("jax", x64=True)` the 64-bit mode. The design wrote the setting as `x64=False`; the build takes `x64` as a bool, False by default, as `jax_enable_x64` is.
 8. **torch ([#56](https://github.com/sofeikov/shaperules/issues/56)), open.** Its profile, its decision values, and its `held` set.
-9. **Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), open.** Each library acts its own way: NumPy raises, torch wraps, JAX checks its default integer's range. Until this is done, a dialect answers `Unknown` for a Python int operand.
+9. **Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), open.** Each library acts its own way: NumPy raises, torch wraps, JAX checks its default integer's range. Until this is done, a dialect answers `Unknown` for a Python int operand. The design, measured on all three, is [Python ints by value: design](int-values-design.md).
 10. **Operators and 0-d tensors ([#58](https://github.com/sofeikov/shaperules/issues/58)), open.** As operands, in the tables of the libraries where they change a cell.
 
 [Checked against NumPy]: checked-against-numpy.md
