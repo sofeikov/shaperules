@@ -90,7 +90,7 @@ These rules are covered. Each one takes shapes or element types and answers with
 | Indexing | `index`, `slice_length`, `IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere` | `a[key]` where the key holds integers, slices, `None`, `...`, index arrays, boolean masks, lists and bools; `np.nonzero`, `np.flatnonzero`, `np.argwhere` |
 | Element types | `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` | `np.result_type`, `np.can_cast`, the result type of every element-wise ufunc of one or two inputs, of sixteen reductions, and of `matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot` |
 
-Beyond the rules: `repairs` gives the edits that make a refused call answer, `layout` gives the strides of a result, its contiguity and whether `reshape` copies, and `library` gives every rule answering for one library. Only `"numpy"` is available yet.
+Beyond the rules: `repairs` gives the edits that make a refused call answer, `layout` gives the strides of a result, its contiguity and whether `reshape` copies, and `library` gives every rule answering for one library: `sr.library("jax")` answers for JAX in its default 32-bit mode, its shapes, element types and exceptions, and `sr.library("jax", x64=True)` for its 64-bit mode, without JAX installed. See [JAX](https://sofeikov.github.io/shaperules/guide/jax/).
 
 Fourteen element types are covered: `bool`, `int8` to `int64`, `uint8` to `uint64`, `float16` to `float64`, `complex64` and `complex128`. A Python `int`, `float` or `complex` among the operands is promoted the way NumPy 2 promotes a Python number (NEP 50). Given by its value, a Python int is checked as NumPy checks it: `np.uint8(1) + 300` is an `OverflowError`.
 
@@ -131,6 +131,7 @@ The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy
 - [The three answers](https://sofeikov.github.io/shaperules/guide/answers/)
 - [Repairs](https://sofeikov.github.io/shaperules/guide/repairs/): the edits after which a refused or doubtful call is proven
 - [Found rules](https://sofeikov.github.io/shaperules/guide/found-rules/): a rule for a function with none, found by calling it on small shapes
+- [JAX](https://sofeikov.github.io/shaperules/guide/jax/): the rules answering for JAX, in its 32-bit and 64-bit modes
 - [Writing a client](https://sofeikov.github.io/shaperules/guide/clients/): a run-time client and a static one
 - [API reference](https://sofeikov.github.io/shaperules/reference/api/) and [the list of refusals](https://sofeikov.github.io/shaperules/reference/refusals/)
 - [Design](https://sofeikov.github.io/shaperules/internals/design/)

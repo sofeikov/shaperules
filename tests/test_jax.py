@@ -361,6 +361,9 @@ def test_matmul_and_vecdot_refuse_a_python_bool(name: str) -> None:
             asked = _jax(name).product_dtype(product, *operands)
             assert isinstance(asked, sr.Refused) and asked.refusal.kind == f"{product}-scalar", asked
             assert _derives(measured, asked.refusal.raises), asked
+            # Through the facade, the class is the product's own: its entry for a value with no axes.
+            public = sr.library("jax", x64=name == "jax64").product_dtype(product, *operands)
+            assert isinstance(public, sr.Refused) and public.refusal.raises == measured, public
             numpy = sr.product_dtype(product, *operands)
             assert isinstance(numpy, sr.Refused) and numpy.refusal.raises == "ValueError", numpy
         # The type bool is an array's element type.
@@ -377,3 +380,61 @@ def test_can_cast_of_a_type_jax32_makes_as_another_is_unknown() -> None:
         assert _jax("jax64").can_cast(source, target, casting) == sr.Known(False), (source, target)
     assert _jax("jax32").can_cast("int32", "int16", "safe") == sr.Known(False)
     assert _jax("jax32").can_cast("int16", "int32", "safe") == sr.Known(True)
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_the_public_dialect_answers_as_the_measured_profile(x64: bool) -> None:
+    """`sr.library("jax")` is JAX's 32-bit mode, its default, and `x64=True` its 64-bit mode, as measured."""
+    name = "jax64" if x64 else "jax32"
+    profile, bugs, held = _dialect.MEASURED[name]
+    public = sr.library("jax", x64=x64)
+    private = _dialect.Dialect(profile, held, bugs)
+    assert public is sr.library("jax", x64=x64) and isinstance(public, sr.Dialect)
+    assert public.name == "jax" and public.held == held == _dialect.JAX_HELD
+    assert dict(public.bugs) == dict(bugs) == _dialect.JAX_BUGS
+    assert public.dtypes.DTYPE_INFO == private.dtypes.DTYPE_INFO
+    assert repr(public) == ("shaperules.library('jax', x64=True)" if x64 else "shaperules.library('jax')")
+    calls: list[tuple[str, tuple[Any, ...]]] = [
+        ("broadcast", ((2, "n"), ("m", 1))),
+        ("matmul", ((32, "n", 64), (64, 10))),
+        ("index", ((2, 3), (None, False))),
+        ("index", ((5,), 7)),
+        ("moveaxis", ((1, 2), (0, 1), (0, 0))),
+        ("transpose", ((3, 1, 2), (0, 0, 5))),
+        ("reduce_shape", ("median", (0,), 0, False)),
+        ("stack", ([(2,), (2,)], 3)),
+        ("result_type", ("int64", "float64")),
+        ("ufunc_dtype", ("true_divide", "int32", "int32")),
+        ("can_cast", ("int64", "int32")),
+        ("slice_length", (5, slice(1, None))),
+    ]
+    for rule, args in calls:
+        assert getattr(public, rule)(*args) == getattr(private, rule)(*args), (rule, args)
+    assert sr.library("jax").result_type("int64", "float64") == sr.Known("float32")
+    assert sr.library("jax", x64=True).result_type("int64", "float64") == sr.Known("float64")
+
+
+def test_jax_takes_x64_as_a_bool() -> None:
+    assert sr.library("jax", x64=False) is sr.library("jax")
+    with pytest.raises(TypeError, match="takes x64=True or x64=False, not 1"):
+        sr.library("jax", x64=1)
+    with pytest.raises(TypeError, match=r"library\('jax'\) does not take the settings given: bits"):
+        sr.library("jax", bits=64)
+
+
+def test_a_rule_jax_does_not_hold_says_why() -> None:
+    jax = sr.library("jax")
+    for rule in ("partition", "argpartition"):
+        answer = getattr(jax, rule)((5,), 2)
+        assert isinstance(answer, sr.Unknown) and answer.likely is None
+        assert answer.reason.startswith(f"{rule} does not answer for jax: JAX's kth must be one integer"), answer
+    assert jax.slice_length(5, slice(1, None)) == sr.Unknown("slice_length is not checked against jax yet")
+    assert set(_dialect.RULES - jax.held) == {
+        "partition", "argpartition", "broadcast_pair", "match_pair", "slice_length", "function_shape",
+    }
+
+
+def test_a_bug_answers_unknown_naming_jax() -> None:
+    answer = sr.library("jax").moveaxis((1, 2), (0, 1), (0, 0))
+    assert answer == sr.Unknown("jax does not look for an axis named twice in the destination")
+    assert isinstance(sr.moveaxis((1, 2), (0, 1), (0, 0)), sr.Refused)

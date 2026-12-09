@@ -189,7 +189,25 @@ class _Rules:
             _ASKED.setdefault(test, set()).add(name)
         if name not in rules.held:
             pytest.skip(f"{name} is not held for {LIBRARY}")
-        return getattr(rules, name)
+        rule = getattr(rules, name)
+        bug = rules.bugs.get(name)
+        if bug is None:
+            return rule
+
+        def asked(*args: Any, **kwargs: Any) -> Any:
+            answer = rule(*args, **kwargs)
+            if bug(args, kwargs) is not None:
+                # The guard answered, before the rule: kept by the answer itself, so its id is not reused.
+                if len(_KEPT) > 4096:
+                    _KEPT.clear()
+                _KEPT[id(answer)] = answer
+            return answer
+
+        return asked
+
+
+_KEPT: dict[int, Any] = {}
+"""The answers a bug guard of the oracle's library gave, by their id: what `kept_by_guard` reads."""
 
 
 sr_module = sr
@@ -366,9 +384,12 @@ def refused_as(real: object, name: str) -> bool:
 
 
 def kept_by_guard(answer: object) -> bool:
-    """Whether `answer` is the `Unknown` a bug guard of the oracle's library gives, before the rule is asked."""
-    dialect = rules._dialect
-    return dialect is not None and isinstance(answer, Unknown) and answer.reason.startswith(f"{dialect.name} ")
+    """Whether `answer` is the `Unknown` a bug guard of the oracle's library gave, before the rule was asked.
+
+    Exact: `rules` asks the guard of the dialect's `bugs` again for each
+    call of a guarded rule, and keeps the answers it found a bug for.
+    """
+    return isinstance(answer, Unknown) and _KEPT.get(id(answer)) is answer
 
 
 def matches(claimed: Shape, sizes: dict[str, int], real: tuple[int, ...]) -> bool:
