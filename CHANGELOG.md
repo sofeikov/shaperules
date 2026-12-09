@@ -12,6 +12,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 ### Changed
 
 - Under JAX, `ufunc_dtype` and `ufunc_dtypes` answer `Unknown` for `isfinite` and `isinf` of a Python int outside the mode's default integer, a fifth bug in `sr.library("jax").bugs`: JAX raises `OverflowError` for the call in a new process and answers `bool` once it has compiled it for an int that fits.
+- Under torch and JAX, `ufunc_dtype`, `ufunc_dtypes` and `product_dtype` answer `Unknown` for a Python bool given as itself, `True` or `False`, where they read it as an array of `bool`, which is NumPy's reading. torch refuses a Python bool where it takes a tensor of `bool`, in `torch.abs(True)` and in `torch.arctan2(x, True)`, so those answers were wrong under torch; JAX was measured to agree with the reading but for `power` of an int from 2**63 to `True`, and is `Unknown` too until a library's Python bools are tabulated. The type `bool` answers as before, and so does `result_type`.
 - A refusal's message for a Python int that does not fit names the library: "does not fit the type torch casts it to". NumPy's messages and answers are the same, and its golden capture did not change.
 - `where` and `clip` say in their docstrings that `result_type` gives their element type but not a library's refusal of a Python number by its value.
 

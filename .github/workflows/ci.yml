@@ -178,21 +178,21 @@ jobs:
                 "check": "torch element-type exceptions",
                 "pins": "numpy|torch",
                 "run": "tools/check_raises.py --types-only --library torch",
-                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/_libraries/torch_types.py",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/torch_types.py",
                 "on_main": "src/shaperules"
               },
               {
                 "check": "jax32 element-type exceptions",
                 "pins": "numpy|jax|jaxlib|ml_dtypes",
                 "run": "tools/check_raises.py --types-only --library jax32",
-                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/_libraries/jax32_types.py",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/jax32_types.py",
                 "on_main": "src/shaperules"
               },
               {
                 "check": "jax64 element-type exceptions",
                 "pins": "numpy|jax|jaxlib|ml_dtypes",
                 "run": "tools/check_raises.py --types-only --library jax64",
-                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/_libraries/jax64_types.py",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/jax64_types.py",
                 "on_main": "src/shaperules"
               }
             ]

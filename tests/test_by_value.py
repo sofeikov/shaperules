@@ -80,7 +80,7 @@ INT_VALUES = sorted(
         for sign in (1, -1)
         for d in (-1, 0, 1)
     }
-    | {3, -3, 100, -100, 200, 1000, -1000, 40_000, 3_000_000_000}
+    | {3, -3, 100, -100, 200, 1000, -1000, 40_000, 3_000_000_000, 2**70, -(2**70)}
 )
 PAIR_VALUES = [-(2**1030), -(2**64), -(2**63) - 1, -(2**63), -129, -1, 0, 1, 2, 255, 2**31, 2**63, 2**64, 2**1030]
 # Python floats at every probe, between each two and beyond the outermost.
@@ -156,11 +156,26 @@ def asked_here(name: str) -> Any:
 def costly(name: str, position: int, value: Any) -> bool:
     """A call JAX takes seconds to make: an int exponent of hundreds of bits, compiled to a multiplication a bit.
 
-    Such an exponent is asked beside a `float32` array only; up to 66 bits,
-    past each window's edge, it is asked beside every operand.
+    Up to 66 bits, past each window's edge, an exponent is asked beside
+    every operand. A longer one is asked beside a `float32` array, and
+    `PAST_THE_PROBES` beside three integer bases too (`skipped`).
     """
     return (LIBRARY.startswith("jax") and name in ("pow", "power") and position == 1
             and type(value) is int and value.bit_length() > 66)
+
+
+PAST_THE_PROBES = frozenset(
+    {2**70, -(2**70), 2**100, INTS.probes[-1], INTS.probes[-1] + 1, 2**1025, INTS.probes[0] - 1}
+)
+"""The long exponents asked of JAX beside an integer base: the last probe and values past it, and between."""
+INTEGER_BASES = ("bool", "int8", "uint32")
+
+
+def skipped(name: str, position: int, value: Any, other: Any) -> bool:
+    """Whether a costly call is left out: all but those beside `float32`, and a few beside an integer base."""
+    if not costly(name, position, value) or other == "float32":
+        return False
+    return not (other in INTEGER_BASES and value in PAST_THE_PROBES)
 
 
 @pytest.mark.parametrize("name", UFUNCS)
@@ -176,7 +191,7 @@ def test_every_python_value_is_the_librarys(name: str, scalar: type) -> None:
         typed = rules.ufunc_dtypes(name, *args)
         outcomes = []
         for value in VALUES[scalar]:
-            if costly(name, position, value) and other != "float32":
+            if skipped(name, position, value, other):
                 continue
             args[position] = value
             answer = rules.ufunc_dtypes(name, *args)
@@ -216,6 +231,28 @@ def test_a_python_int_beside_a_python_float_or_complex_is_the_librarys(name: str
             assert agrees(answer, got), (name, args, answer, got)
 
 
+BOOLS_BESIDE: list[Any] = [2, -1, 2**31, 2**63, 2**64, 1.5, 1j, True, False, int, float, complex]
+
+
+@pytest.mark.parametrize("name", UFUNCS)
+def test_a_python_bool_value_is_the_librarys(name: str) -> None:
+    """`True` and `False` given as themselves: alone, beside an array of each type, and beside Python numbers.
+
+    Under NumPy a Python bool is an array of `bool`. Under another library
+    the rules answer `Unknown`, which claims nothing, and this holds any
+    answer they come to give.
+    """
+    function = asked_here(name)
+    count = arity(name)
+    others: list[Any] = [*TYPES.names, *BOOLS_BESIDE] if count == 2 else [None]
+    for other, position, value in itertools.product(others, range(count), (True, False)):
+        args: list[Any] = [other] * count
+        args[position] = value
+        answer = rules.ufunc_dtypes(name, *args)
+        got = real(function, *(a if i == position else stand_in(a) for i, a in enumerate(args)))
+        assert agrees(answer, got), (name, args, answer, got)
+
+
 def promoted(*operands: Any) -> Any:
     """The library's own `result_type`, a type's name standing for an array of it; None where it has no such call."""
     try:
@@ -240,7 +277,8 @@ def alone(value: Any) -> Any:
 
 
 def test_result_type_of_python_int_values_is_the_librarys() -> None:
-    others: list[Any] = [*TYPES.names, 2, 1.5, 1j, True]
+    # Beside each type, a small Python number, and ints that change the answer under some library.
+    others: list[Any] = [*TYPES.names, 2, 1.5, 1j, True, 2**63, 2**64, -(2**63) - 1, 2**1030]
     library()
     for other in others:
         typed = rules.result_type(other, int)
@@ -253,6 +291,13 @@ def test_result_type_of_python_int_values_is_the_librarys() -> None:
                 assert agrees(answer, got), (operands, answer, got)
                 if not isinstance(typed, Unknown):
                     assert agrees(typed, got), (other, value, typed, got)
+    # Three operands, where the library has a call that promotes them together.
+    for value in PAIR_VALUES:
+        for operands in (("int8", value, 1.5), (value, 1.5, 1j), ("float32", "int8", value), (value, 2, "uint8")):
+            got = promoted(*operands)
+            if got is not None:
+                answer = rules.result_type(*operands)
+                assert agrees(answer, got), (operands, answer, got)
     typed = rules.result_type(int)
     assert isinstance(typed, Unknown) and typed.likely == Known(PROFILE.dtypes.WEAK_DEFAULT[int])
     for value in INT_VALUES:
@@ -284,6 +329,15 @@ def test_product_of_python_int_values_is_the_librarys(name: str) -> None:
         answer = rules.product_dtype(name, a, b)
         got = real(call, a, b)
         assert agrees(answer, got), (name, a, b, answer, got)
+        # A value beside the type `int`: an answer is a proof for every value of the other.
+        for claim in (rules.product_dtype(name, a, int), rules.product_dtype(name, int, b)):
+            if not isinstance(claim, Unknown):
+                assert agrees(claim, got), (name, a, b, claim, got)
+    for other, value in itertools.product([*TYPES.names, *BOOLS_BESIDE], (True, False)):
+        for args in ((other, value), (value, other)):
+            answer = rules.product_dtype(name, *args)
+            got = real(call, *(stand_in(x, (2,)) for x in args))
+            assert agrees(answer, got), (name, args, answer, got)
 
 
 def test_a_refusal_by_value_names_its_kind_and_class() -> None:

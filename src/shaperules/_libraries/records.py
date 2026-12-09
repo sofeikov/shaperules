@@ -475,7 +475,11 @@ class Functions:
 def _profile(profiles: tuple[str, ...], profile_chars: str, char: str) -> str:
     """The profile a character names: by its place in `profile_chars`, and past them from U+0100 on."""
     index = profile_chars.find(char)
-    return profiles[index if index >= 0 else ord(char) - 0x100]
+    if index < 0:
+        index = ord(char) - 0x100
+    if not 0 <= index < len(profiles):
+        raise ValueError(f"{char!r} names none of the {len(profiles)} profiles")
+    return profiles[index]
 
 
 @dataclass(frozen=True, eq=False)
