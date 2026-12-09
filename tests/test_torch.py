@@ -318,13 +318,14 @@ def test_several_ellipses_refuse_a_negative_step_after_only_slices() -> None:
     # Each `...` moves torch on, so an item between them may meet an axis out of range before the step.
     assert isinstance(_torch().index((2, 3, 4), (Ellipsis, Ellipsis, None, slice(None, None, -1))), sr.Unknown)
     assert isinstance(_torch().index((2, 3, 4), (Ellipsis, 0, Ellipsis, slice(None, None, -1))), sr.Unknown)
+    for key in [(..., ..., True), (..., ..., False), (..., ..., ..., True), (..., ..., True, ...)]:
+        assert isinstance(_torch().index((2, 3, 4), (*key, slice(None, None, -1))), sr.Unknown), key
     # A slice, an array or a bool is read before its axis: torch raises ValueError for these.
     backward = slice(None, None, -1)
     for key in [
         (Ellipsis, Ellipsis, backward),
         (Ellipsis, Ellipsis, slice(None, None, 2), backward),
         (Ellipsis, sr.IntArray((2,)), Ellipsis, backward),
-        (Ellipsis, True, Ellipsis, backward),
     ]:
         assert _kind(_torch().index((2, "*B", 3), key)) == "index-negative-step", key
         assert _kind(_torch().index((2, 3, 4), key)) == "index-negative-step", key
