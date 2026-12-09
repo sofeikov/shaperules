@@ -1143,6 +1143,10 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     values = [type(operand) is bool for operand in (a, b)]
     if name in ("matmul", "vecdot") and any(values) and not any(key in _WEAK_NAMES.values() for key in keys):
         which = values.index(True)
+        number = [_PY_INT if value else key for value, key in zip(values, keys, strict=True)]
+        if types is not NUMPY.types and cells[index[number[0]] * width + index[number[1]]] == codes.REFUSED:  # type: ignore[index]
+            # The library takes no Python number here at all, as torch, whose `TypeError` is not for the axes.
+            return _bool_value(library)
         return refused(f"{name}-scalar", f"{name}: operand {which} is a Python bool, which has no axes")
     if types is not NUMPY.types and any(values):
         # But for that refusal, which each library was asked for, a Python bool is NumPy's reading alone.
