@@ -550,11 +550,17 @@ def _jax(*, x64: bool = False) -> Dialect:
     return _jax_mode(x64)
 
 
-_PROFILES: dict[str, Callable[..., Dialect]] = {"numpy": _numpy, "jax": _jax}
+@functools.cache
+def _torch() -> Dialect:
+    """torch's rules. torch takes no setting the rules read."""
+    return Dialect(TORCH, TORCH_HELD, TORCH_BUGS, why_not=TORCH_NOT_HELD)
+
+
+_PROFILES: dict[str, Callable[..., Dialect]] = {"numpy": _numpy, "jax": _jax, "torch": _torch}
 """What makes each library's `Dialect`, by name, from its settings as keywords.
 
 A library is added here once its profile and its `held` set are checked
-against it: JAX in both modes (#55); torch is #56. Tests add their own.
+against it: JAX in both modes (#55), torch (#56). Tests add their own.
 """
 
 
@@ -565,8 +571,9 @@ def library(name: str, **settings: Any) -> Dialect:
     client can keep one per library or ask again. `"numpy"` takes no
     setting; its rules give exactly the module functions' answers.
     `"jax"` answers for JAX's 32-bit mode, its default, and `x64=True` for
-    its 64-bit mode, where JAX runs with `jax_enable_x64`. JAX need not be
-    installed: the rules read what was measured of it.
+    its 64-bit mode, where JAX runs with `jax_enable_x64`. `"torch"` takes
+    no setting. Neither library need be installed: the rules read what was
+    measured of it.
 
         >>> import shaperules as sr
         >>> np_rules = sr.library("numpy")
@@ -578,9 +585,11 @@ def library(name: str, **settings: Any) -> Dialect:
         Known(value='float32')
         >>> sr.library("jax", x64=True).result_type("int64", "float64")
         Known(value='float64')
+        >>> sr.library("torch").index((2, 3), (slice(None, None, -1),)).refusal.kind
+        'index-negative-step'
 
     Args:
-        name: The library, as its module is imported: `"numpy"` or `"jax"`.
+        name: The library, as its module is imported: `"numpy"`, `"jax"` or `"torch"`.
         **settings: The library's own settings. NumPy has none; JAX has
             `x64`, False by default, as `jax_enable_x64` is.
 

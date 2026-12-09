@@ -1,0 +1,106 @@
+# torch
+
+The module functions answer for NumPy. `sr.library("torch")` returns the same rules, under the same names and signatures, answering for torch: its shapes, its element types and the exceptions it raises. torch need not be installed. The rules read what was measured of torch 2.15 on the CPU, and CI holds them against torch on every change.
+
+```python
+>>> import shaperules as sr
+>>> torch = sr.library("torch")
+>>> sr.fmt_shape(torch.matmul((32, "n", 64), (64, 10)).unwrap())
+'(32, n, 10)'
+>>> torch
+shaperules.library('torch')
+
+```
+
+Keep one and call it as you call the module. Asking again returns the same object. torch takes no setting the rules read.
+
+## NumPy's names, torch's answers
+
+Each rule keeps NumPy's name and arguments: `concatenate`, not `cat`; `axis=`, not `dim=`; `expand_dims`, not `unsqueeze`; `clip`, not `clamp`; `repeat`, not `repeat_interleave`. The answer is what torch's counterpart does. Translating torch's spelling to NumPy's is the caller's work, as is reading a NumPy function that torch has under another meaning: torch's `nonzero` is NumPy's `argwhere`, so ask `argwhere`.
+
+## What it answers for
+
+`torch.held` names the rules that answer for torch: 50 of the 58, every rule whose property tests pass with torch as the oracle, the element-type rules, whose tables CI asks of torch again, and the helpers that return a plain value, such as `normalize_axis`. A rule torch does not hold answers `Unknown`, with a reason that says why, never an exception:
+
+```python
+>>> print(torch.partition((5,), 2).reason)
+partition does not answer for torch: torch has no partition
+>>> print(torch.slice_length(5, slice(1, None)).reason)
+slice_length is not checked against torch yet
+
+```
+
+- `partition`, `argpartition` and `flatnonzero`: torch has no such function.
+- `nonzero`: torch's `nonzero` is NumPy's `argwhere`, and its `nonzero(as_tuple=True)` takes a tensor with no axes, which NumPy refuses.
+- `broadcast_pair`, `match_pair`, `slice_length` and `function_shape`: no property test checks them against torch yet. `function_shape` answers from rules found by calling NumPy.
+
+Of NumPy's reductions, torch has no `average`, `ptp`, `nanmax`, `nanmin`, `nanargmax`, `nanargmin`, `nanprod`, `nanstd` or `nanvar`: `reduce_shape` answers `Unknown` for them.
+
+## Where torch differs from NumPy
+
+The answer is torch's wherever the two differ. The main differences, measured call by call on [Other libraries: measured](../internals/other-libraries.md#the-decisions):
+
+- **Indexing.** A slice with a negative step is refused, `ValueError`: torch's tensors take none, and `torch.flip` reverses an axis. An integer beside index arrays is applied first, so it removes its axis and takes no part in where the arrays' result goes. Several `...` are taken, and the answer is then `Unknown`. Whether index arrays stand together is decided by the tensor's axes, so a `...` that stands for no axis does not keep them apart: `(2, 3, 4)[:, i, ..., i]` is `(2, 5)` for `i` of 5 positions, where NumPy gives `(5, 2)`. A tuple key is counted before it is read, so too many indices are refused before a negative step.
+- **A tensor with no axes has one** for every `dim` argument: `dim` 0 or -1 is taken in every function, and the result keeps no axis.
+- **`squeeze` of an axis whose size is not 1 leaves it**, where NumPy refuses.
+- **`concatenate` drops an operand of shape `(0,)`**, whatever the others' axes, as `torch.cat` does.
+- **Reductions.** `max`, `min`, `prod`, `median`, the quantile family, `argmax` and `argmin` take one axis, not a tuple, and `max`, `min`, `median` and `prod` take `keepdims` only beside an axis. `axis=()` is every axis for `sum`, `mean`, `std`, `var` and a few more, and no axis for `any` and `all`; the reductions of one axis refuse it. `median` refuses an empty axis given, and the quantile family an empty tensor over any axis. The nameless `reduce` answers `Unknown` where the reductions differ: ask `reduce_shape` by name.
+- **Products.** `dot` and `outer` take vectors only; `tensordot` refuses a negative count of axes, and takes `axes` as an int or a pair of sequences; `vecdot` broadcasts its operands first.
+- **Single functions.** `clip` needs a bound; `expand_dims` takes one axis; `pad` pads every axis only in mode `"constant"`, and a negative width crops; `diff` needs an axis, and takes `prepend` and `append` only with the tensor's axes; `searchsorted` takes a batch of sorted arrays. `tile`, `reshape` and `broadcast_to` take a shape as a sequence, never one integer, and `-1` in `broadcast_to`'s target keeps the tensor's size at that axis, as `expand` does.
+- **Element types.** torch promotes by category first: an int with a float gives the float's type, so `int64` with `float16` is `float16`, where NumPy gives `float64`, and true division of two ints is `float32`, torch's default. A Python int given by its value is not tabulated yet ([#57](https://github.com/sofeikov/shaperules/issues/57)): the answer is `Unknown`, with the table's type as its likely reading.
+
+```python
+>>> torch.index((5,), slice(None, None, -1)).refusal.kind
+'index-negative-step'
+>>> torch.squeeze((2, 3), 1)
+Known(value=(2, 3))
+>>> sr.squeeze((2, 3), 1).refusal.kind
+'squeeze-size'
+>>> torch.concatenate([(0,), (2, 3)], axis=0)
+Known(value=(2, 3))
+>>> torch.reduce_shape("sum", (2, 3), ())
+Known(value=())
+>>> torch.reduce_shape("max", (2, 3), keepdims=True).refusal.kind
+'keepdims-no-axis'
+>>> torch.broadcast_to((2, 1), (-1, 3))
+Known(value=(2, 3))
+>>> torch.result_type("int64", "float16")
+Known(value='float16')
+>>> torch.ufunc_dtype("true_divide", "int32", "int32")
+Known(value='float32')
+
+```
+
+## The exceptions
+
+A refusal names the class torch raises for the call, not NumPy's. torch has no `AxisError`, raises `RuntimeError` for most of what NumPy calls `ValueError`, and one kind of refusal raises different classes in different functions: an axis out of range is `IndexError` from `concatenate`. Where the measured calls of one rule and kind raised several classes, the refusal names the narrowest class they all derive from, down to `Exception`, so catching the named class always catches what torch raises. A rule and kind never measured name `Exception` too.
+
+```python
+>>> torch.concatenate([(2, 3), (2, 3)], axis=2).refusal.raises
+'IndexError'
+>>> torch.broadcast((3, 4), (5,)).refusal.raises
+'RuntimeError'
+>>> sr.broadcast((3, 4), (5,)).refusal.raises
+'ValueError'
+
+```
+
+[Refusals](../reference/refusals.md) lists every kind, and [Other libraries: measured](../internals/other-libraries.md#exceptions) the classes torch raised for each rule and kind.
+
+## Answers left `Unknown` by design
+
+A few calls answer `Unknown` for known sizes, by torch's own behaviour rather than for want of a rule:
+
+- A key with several `...`, which torch takes: which axes each stands for is not modelled.
+- `broadcast_to` with a negative size in a target that holds a 0, where torch makes a tensor of the negative size rather than refusing it: `(0, -1)` of a tensor with no axes.
+- The nameless `reduce` over a tuple of axes, `axis=()` or `keepdims` with no axis, where torch's reductions differ.
+
+`torch.bugs` is empty: no call is kept from its rule.
+
+## Not covered
+
+What is not modelled for NumPy is not modelled for torch either ([Limitations](../internals/limitations.md)). Beyond that:
+
+- Python ints by value, per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), and operators and 0-d tensors as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)), are not tabulated for torch.
+- torch's own functions with no NumPy counterpart, and its arguments that NumPy does not take, have no rule: the rules keep NumPy's names and keywords.
+- The rules were measured against torch 2.15 on the CPU, its arrays of `float32`. A later torch is compared weekly, and a difference there is fixed by measuring again.
