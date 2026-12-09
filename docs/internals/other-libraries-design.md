@@ -368,7 +368,7 @@ The review settled these:
 Still open, each with the answer I would take:
 
 1. **The Array API standard (Q5).** A column on the page, not a library and not the reference. Where array-api-strict answers, it agrees with NumPy. JAX differs from it in 84 cells at 64 bits. torch differs in 1,583 of its 3,360 cells, mostly its unsigned types and products that need equal types.
-2. **Operators and 0-d tensors** are measured in step 1. A type checker sees `a + 1` more often than `torch.add`, and a 0-d torch tensor promotes like a Python number.
+2. **Operators and 0-d tensors** are measured in step 1. A type checker sees `a + 1` more often than `torch.add`, and a 0-d torch tensor promotes like a Python number. Measured since, on [Operators and 0-d operands: design](operators-design.md): step 1 measured `result_type` with 0-d inputs and the operator forms beside NumPy's, not a 0-d operand of a ufunc or product, and a 0-d torch tensor promotes like a Python number in 1,755 of 2,057 cells and otherwise in 302.
 3. **The order.** Measuring first, then NumPy as the first implementation, then JAX, then torch.
 
 The sub-issues, filed under #31 in order. Each says what done means.
