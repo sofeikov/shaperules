@@ -458,6 +458,7 @@ def _numpy_error(shape: tuple[int, ...], key: tuple[object, ...]) -> BaseExcepti
     raise AssertionError(f"NumPy takes {key} on {shape}")
 
 
+@numpy_only
 def test_a_slice_of_step_0_is_refused() -> None:
     # Issue #109: NumPy's ValueError, answered as `Refused` like its other index errors.
     zero = slice(None, None, 0)
@@ -495,6 +496,7 @@ def test_a_slice_of_step_0_is_refused() -> None:
         sr.slice_length(3, zero)
 
 
+@numpy_only
 def test_an_index_out_of_bounds_carries_its_axis_and_sizes() -> None:
     # Issue #110: the axis as the message counts it, then the size of the axis and the integer as written.
     for shape, key, axis, sizes in [
