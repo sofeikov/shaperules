@@ -255,7 +255,7 @@ class _Dispatch:
             shape, dtype = args[0], args[1] if len(args) > 1 else keywords.get("dtype", np.float64)
             return library.zeros(tuple(shape), np.dtype(dtype).name)
         if self.name == "empty":
-            return library.zeros(tuple(args[0]), "int8")
+            return library.zeros(tuple(args[0]), ELEMENT.get(LIBRARY, "int8"))
         return library.call(self.name)(*args, **keywords)
 
 
@@ -392,6 +392,37 @@ def kept_by_guard(answer: object) -> bool:
     return isinstance(answer, Unknown) and _KEPT.get(id(answer)) is answer
 
 
+UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
+    "torch": (
+        # torch takes several `...`, and which axes each stands for is not modelled.
+        "an index with several '...' is taken",
+        # torch's reductions differ over a tuple of axes, `axis=()` and keepdims with no axis: `reduce` has no name.
+        "the reductions of torch differ",
+        # torch's broadcast_to makes a tensor of a negative size where the target holds a 0.
+        "broadcast_to: torch makes a tensor of a negative size",
+    ),
+}
+"""The reasons a library's rules give `Unknown` for known sizes by its own decisions, not for want of a rule."""
+
+
+def by_design(answer: object) -> bool:
+    """Whether `answer` is an `Unknown` the oracle's library gives for known sizes by its profile's decisions."""
+    reasons = UNKNOWN_BY_DESIGN.get(LIBRARY, ())
+    return isinstance(answer, Unknown) and answer.reason.startswith(reasons)
+
+
+def unmeasured(real: object) -> bool:
+    """Whether the library has no counterpart of the call made, so that nothing is held against it.
+
+    torch has no `partition`, and its `F.pad` none of NumPy's modes but
+    four: the rules answer there for torch, and no call holds them.
+    """
+    if LIBRARY == "numpy" or not isinstance(real, BaseException):
+        return False
+    _library()
+    return isinstance(real, _state["module"].NoCounterpart)
+
+
 def matches(claimed: Shape, sizes: dict[str, int], real: tuple[int, ...]) -> bool:
     """Whether a claimed shape is the real one under an assignment; `ANY` matches any size."""
     if len(claimed) != len(real):
@@ -424,7 +455,7 @@ def check(
             satisfy them are checked.
     """
     concrete = all(isinstance(sr.dim(d), int) for shape in inputs for d in shape)
-    if concrete and not kept_by_guard(answer):
+    if concrete and not kept_by_guard(answer) and not by_design(answer):
         # Another library's rules answer Unknown for known sizes only where a guard keeps a bug of the library.
         assert not isinstance(answer, Unknown), f"no answer for known sizes: {answer}"
     if isinstance(answer, Unknown) and answer.cases is not None:
@@ -436,6 +467,8 @@ def check(
         if any(shape is None for shape in actual):
             continue
         real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc]
+        if unmeasured(real):
+            continue
         where = f"at {sizes}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
         if isinstance(answer, Known):
             assert not isinstance(real, BaseException), where
@@ -477,6 +510,8 @@ def check_cases(
             assert len(holding) == 1, f"at {sizes}: {len(holding)} cases of {split} hold"
         claimed = cases.at(sizes)
         real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc]
+        if unmeasured(real):
+            continue
         where = f"at {sizes}, shapes {actual}: numpy gave {real!r}, the cases said {claimed}"
         if isinstance(claimed, Known):
             assert not isinstance(real, BaseException), where
@@ -510,6 +545,8 @@ def _check_likely(
     if sum(int(np.prod(shape)) for shape in actual if shape is not None) > 200_000:
         return
     real = call(lambda: numpy_call(actual))  # type: ignore[arg-type]
+    if unmeasured(real):
+        return
     if isinstance(real, TooLarge):
         return
     where = f"likely reading at {LARGE}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
@@ -548,10 +585,21 @@ def at_most_elements(*sizes: int) -> None:
         raise TooLarge(f"a result of {sizes} would hold more than {MOST_ELEMENTS:,} elements")
 
 
+ELEMENT = {"torch": "float32"}
+"""The element type of `empty`'s arrays in a library whose functions refuse `int8` for its type, not for a shape.
+
+torch's `mean`, `median` and `quantile` refuse an integer tensor.
+"""
+
+
+REDUCED_TYPES: tuple[type, ...] = (np.float64,) if LIBRARY == "torch" else (np.float64, np.int8)
+"""The element types the named reductions are held at: torch's `mean`, `std` and others refuse an integer tensor."""
+
+
 def empty(shape: tuple[int, ...], dtype: str = "int8") -> Any:
     """An array of a shape, with nothing in it worth reading: of the library `call` is making the call on."""
     if _state["backend"] != "numpy":
-        return _library().zeros(tuple(shape), dtype)
+        return _library().zeros(tuple(shape), ELEMENT.get(LIBRARY, dtype) if dtype == "int8" else dtype)
     return np.zeros(shape, dtype=dtype)
 
 
@@ -686,6 +734,8 @@ def check_runs(
             if any(shape is None for shape in actual):
                 continue
             real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc]
+            if unmeasured(real):
+                continue
             where = f"at {sizes} {runs}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
             if isinstance(answer, Known):
                 assert not isinstance(real, BaseException), where
@@ -703,6 +753,8 @@ def check_runs(
     if sum(int(np.prod(shape)) for shape in actual if shape is not None) > 400_000:
         return
     real = call(lambda: numpy_call(actual))  # type: ignore[arg-type]
+    if unmeasured(real):
+        return
     if isinstance(real, TooLarge):
         return
     where = f"likely reading at {LARGE} {LONG_RUNS}, shapes {actual}: numpy gave {real!r}, rule said {answer}"

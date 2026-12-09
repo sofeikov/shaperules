@@ -535,7 +535,8 @@ def measure_shapes(
     """The grid's kinds per rule, the exception classes per (rule, refusal kind), and the calls made per rule.
 
     With `profile`, the library's profile, a class is kept by the kind that
-    profile gives the refusal (`own_kind`).
+    profile gives the refusal (`own_kind`), and kept too where the library
+    refuses a call NumPy answers and its profile refuses it.
     """
     shapes: dict[str, Any] = {}
     raises: dict[str, set[str]] = defaultdict(set)
@@ -559,6 +560,11 @@ def measure_shapes(
                 found = outcome(numpy_answer, answer)
                 if found == REFUSED:
                     raises[f"{rule.name}|{own_kind(rule, case, profile, kind)}"].add(library.classify(answer))
+                elif found == LIBRARY_REFUSES and profile is not None:
+                    # A refusal the library makes alone, as torch's of a negative step, keyed as its profile refuses.
+                    own = own_kind(rule, case, profile, "unclassified")
+                    if own != "unclassified":
+                        raises[f"{rule.name}|{own}"].add(library.classify(answer))
                 key = (call.label, found)
                 example = (case.size(), case.text(rule.numpy), answer_text(numpy_answer, reference),
                            answer_text(answer, library))

@@ -19,6 +19,7 @@ from hypothesis import strategies as st
 from shaperules import ANY_RUN, Known, Refused, Run, Unknown
 
 from .oracle import (
+    REDUCED_TYPES,
     at_most_elements,
     check_runs,
     empty,
@@ -133,6 +134,7 @@ def test_matmul_of_stacks_of_matrices() -> None:
     assert sr.matmul(("*B", "n", 2), ("*B", 3, "m")).refusal.kind == "matmul-core"  # type: ignore[union-attr]
 
 
+@numpy_only
 def test_the_products_where_the_summed_sizes_are_settled() -> None:
     # The calls of issue #80: the summed sizes come after the run, or in an operand with none.
     refusal = sr.dot(("*B", 3), (4, 5))
@@ -186,6 +188,7 @@ def test_the_products_where_the_summed_axis_may_fall_in_the_run() -> None:
     assert isinstance(sr.dot(("*B",), (3,), facts=sr.Facts().rank_at_least("B", 1)), Unknown)
 
 
+@numpy_only
 def test_the_products_whose_result_would_hold_two_runs() -> None:
     two = [sr.dot(("*B", 3), ("*B", 3, 5)), sr.inner(("*B", 3), ("*C", 3)), sr.tensordot(("*B", 3), (3, "*C"), 1)]
     for answer in two:
@@ -230,6 +233,7 @@ def test_broadcast_to_with_runs() -> None:
     assert sr.broadcast_to(("*B", 2), ("*C", 3)).refusal.kind == "broadcast-to"  # type: ignore[union-attr]
 
 
+@numpy_only
 def test_outer_flattens_a_run() -> None:
     # Issue #99: the number of elements of a shape with a run has no size, but the rank is two.
     answer = sr.outer(("*Ts", 3), (4,))
@@ -240,6 +244,7 @@ def test_outer_flattens_a_run() -> None:
     assert sr.outer(("*Ts", 0), (4,)) == Known((0, 4))
 
 
+@numpy_only
 def test_reduce_over_axes_on_either_side_of_the_run() -> None:
     assert shown(sr.reduce(("*B", "n"), axis=-1)) == "(*B,)"
     assert isinstance(sr.reduce(("*B", "n"), axis=0), Unknown)
@@ -259,6 +264,7 @@ def test_index_with_an_ellipsis() -> None:
     assert sr.index(("*B", 2), (..., 2)).refusal.kind == "index-out-of-bounds"  # type: ignore[union-attr]
 
 
+@numpy_only
 def test_axis_movers() -> None:
     assert shown(sr.moveaxis(("*B", "n"), -1, 0)) == "(n, *B)"
     assert shown(sr.swapaxes(("*B", "n", "k"), -1, -2)) == "(*B, k, n)"
@@ -268,6 +274,7 @@ def test_axis_movers() -> None:
     assert sr.transpose(("*B", "n", "k"), (0,)).refusal.kind == "transpose-count"  # type: ignore[union-attr]
 
 
+@numpy_only
 def test_stack_and_concatenate() -> None:
     assert shown(sr.stack([("*B", "n"), ("*B", "n")], 0)) == "(2, *B, n)"
     assert shown(sr.stack([("*B", "n"), ("*B", "n")], -1)) == "(*B, n, 2)"
@@ -482,7 +489,7 @@ def test_reduce_shape_by_name(
         return
     function = getattr(xp, name)
     extra = (_QUANTILES[name],) if name in _QUANTILES else ()
-    for dtype in (np.float64, np.int8):
+    for dtype in REDUCED_TYPES:
         check_runs(
             answer, [shape],
             lambda real, dtype=dtype: function(xp.zeros(real[0], dtype), *extra, axis=axis, keepdims=keepdims),

@@ -26,6 +26,7 @@ from shaperules._cases import holding
 from shaperules._libraries import NUMPY, Library, records
 from shaperules._libraries.records import (
     Axes,
+    AxesSpelling,
     AxesTaken,
     CheckOrder,
     Decision,
@@ -128,7 +129,12 @@ def measured_reduction(name: str) -> Reduction:
         axes = AxesTaken.ANY
     empty = {
         "reduce-empty": Empty.REFUSE, "quantile-empty": Empty.REFUSE_INDEX, "Known": Empty.FINE,
+        "reduce-empty-array": Empty.REFUSE_ANY_EMPTY,
     }[kind(reduce(name, (0, 3), axis=0))]
+    if empty is Empty.REFUSE and kind(reduce(name, (0, 3))) == "Known":
+        empty = Empty.REFUSE_ON_AN_AXIS
+    if empty is Empty.REFUSE_ANY_EMPTY:
+        assert kind(reduce(name, (0, 3), axis=1)) == "reduce-empty-array"
     if kind(reduce(name, (3, 0), axis=0)) == "average-empty":
         assert empty is Empty.FINE
         empty = Empty.RESULT_ZERO_DIVISION
@@ -141,18 +147,27 @@ def measured_reduction(name: str) -> Reduction:
     else:
         assert every in (sr.Known((2, 3)), sr.Known(()))
         empty_tuple = EmptyTuple.NONE if every == sr.Known((2, 3)) else EmptyTuple.ALL
-        if empty is Empty.RESULT_ZERO_DIVISION and kind(several_kept) == "average-empty":
+        if (empty, kind(several_kept)) in ((Empty.RESULT_ZERO_DIVISION, "average-empty"),
+                                           (Empty.REFUSE_ANY_EMPTY, "reduce-empty-array")):
             # An axis kept that is empty leaves no element, refused for that when this is taken.
             several = Decision.ACCEPT
         else:
             several = decided(several_kept)
+    repeated_axis = None
+    if axes is AxesTaken.ANY:
+        order = {"axis-repeated": RepeatedAxisOrder.REPEATED_FIRST, "axis-out-of-range": RepeatedAxisOrder.RANGE_FIRST}
+        found = order[kind(reduce(name, (2, 3), axis=(0, 0, 5)))]
+        if found is not _context.LIBRARY.get().axes.reduce_repeated_axis:
+            repeated_axis = found
     return Reduction(
         axes=axes,
         empty=empty,
         scalar_axis=decided(reduce(name, (), axis=0)),
         empty_tuple=empty_tuple,
         keepdims_scalar_one=reduce(name, (), keepdims=True) == sr.Known((1,)),
+        keepdims_needs_an_axis=kind(reduce(name, (2, 3), keepdims=True)) == "keepdims-no-axis",
         several_axes_empty_kept=several,
+        repeated_axis=repeated_axis,
     )
 
 
@@ -164,15 +179,19 @@ def test_each_reduction_is_as_the_rules_answer(name: str) -> None:
 def read(record: Reduction) -> bool:
     """Whether every field of a record changes an answer: a tuple refused leaves two unread."""
     if record.axes is not AxesTaken.ANY:
-        return record.empty_tuple is EmptyTuple.NONE and record.several_axes_empty_kept is Decision.ACCEPT
-    return True
+        return (record.empty_tuple is EmptyTuple.NONE and record.several_axes_empty_kept is Decision.ACCEPT
+                and record.repeated_axis is None)
+    # The library's own order, written out, is read as None is.
+    return record.repeated_axis is not NUMPY.axes.reduce_repeated_axis
 
 
 def variants() -> Iterator[Reduction]:
     """Each of NumPy's records with one field changed to each other value it can take."""
     values: dict[str, list[object]] = {
         "axes": list(AxesTaken), "empty": list(Empty), "scalar_axis": list(Decision), "empty_tuple": list(EmptyTuple),
-        "keepdims_scalar_one": [False, True], "several_axes_empty_kept": list(Decision),
+        "keepdims_scalar_one": [False, True], "keepdims_needs_an_axis": [False, True],
+        "several_axes_empty_kept": list(Decision),
+        "repeated_axis": [None, RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Reduction)}
     seen: set[Reduction] = set()
@@ -435,7 +454,18 @@ def test_which_refusal_a_negative_step_meets_first() -> None:
         assert kind(index((2, 3), (..., ..., backward))) == several
         assert kind(index(("*B", 3), (..., ..., backward))) == several
         assert kind(index((2, 3), (..., IntArray((2,)), ..., backward))) == several
-        assert kind(index(("*B", 3), (IntArray((2,)), backward))) == "index-negative-step"
+        # Too many where the run is empty, the step's otherwise.
+        assert isinstance(index(("*B", 3), (IntArray((2,)), backward)), sr.Unknown)
+        assert kind(index(("*B", 3, 4), (..., IntArray((2,)), backward))) == "index-negative-step"
+        if ix.several_ellipses is None:
+            too_many = index((), (backward, ..., ...))
+            assert kind(too_many) == kind(index((2,), (backward, 0, ..., ...))) == "index-too-many"
+            assert isinstance(index(("*B",), (backward, 0, ..., ...)), sr.Unknown)
+        # A slice alone, not in a tuple, is read before the array.
+        assert kind(index((), backward)) == "index-negative-step"
+        assert kind(index((), slice(None, None, 0))) == "slice-step-zero"
+        assert kind(index((), (backward,))) == "index-too-many"
+    assert kind(sr.index((), backward)) == kind(sr.index((), slice(None, None, 0))) == "index-too-many"
     assert kind(sr.index((2, 3), (..., ..., backward))) == "index-ellipsis"
     assert isinstance(sr.index(("*B", 3), (IntArray((2,)), backward)), sr.Unknown)
     # A step that is a size: refused where it is provably negative, as `-k - 1` is, and not where it may be 0.
@@ -549,13 +579,21 @@ def measured_axes() -> Axes:
         assert isinstance(on_run, sr.Unknown)
     else:
         assert kind(on_run) == "axis-repeated"
+    mixed = sr.moveaxis((2, 3, 4), 0, (1,))
+    moveaxis_alike = kind(mixed) == "moveaxis-alike"
+    if moveaxis_alike:
+        assert kind(sr.moveaxis((2, 3, 4), (0,), 1)) == kind(sr.moveaxis((), 0, ())) == "moveaxis-alike"
+        assert cast(sr.Refused, mixed).refusal.raises == "TypeError"
+    else:
+        assert mixed == sr.Known((3, 2, 4))
+    assert sr.moveaxis((2, 3, 4), (0,), [1]) == sr.moveaxis((2, 3, 4), 0, 1) == sr.Known((3, 2, 4))
     transpose_repeated_axis = repeated[kind(sr.transpose((3, 1, 2), (0, 0, 5)))]
     assert repeated[kind(sr.transpose((3, 1, 2), (-2, -2, -4)))] is transpose_repeated_axis
     assert kind(sr.transpose((3, 1, 2), (0, 0, 1))) == "axis-repeated"
     assert kind(sr.transpose((3, 1, 2), (5, 0, 1))) == "axis-out-of-range"
     return Axes(
         zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order, reduce_repeated_axis=reduce_repeated_axis,
-        transpose_repeated_axis=transpose_repeated_axis,
+        moveaxis_alike=moveaxis_alike, transpose_repeated_axis=transpose_repeated_axis,
     )
 
 
@@ -568,6 +606,7 @@ def axes_variants() -> Iterator[Axes]:
     values: dict[str, list[object]] = {
         "zero_d": list(ZeroDAxis), "squeeze_other": list(SqueezeOther), "check_order": list(CheckOrder),
         "reduce_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
+        "moveaxis_alike": [False, True],
         "transpose_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Axes)}
@@ -834,16 +873,24 @@ def measured_products() -> Products:
 
     one_kind = Index(1)
     written = sr.tensordot((2, 3), (3, 4), one_kind)  # type: ignore[arg-type]
-    python_ints = isinstance(written, sr.Refused)
-    if python_ints:
+    pair = sr.tensordot((2, 3), (3, 4), (1, 0))
+    if isinstance(written, sr.Refused):
         assert kind(written) == "tensordot-axes" and cast(sr.Refused, written).refusal.raises == "TypeError"
         for axes in ((Index(1), Index(0)), (1, [0]), [[1], [0], []], ([1],)):
             assert kind(sr.tensordot((2, 3), (3, 4), axes)) == "tensordot-axes", axes  # type: ignore[arg-type]
-        assert sr.tensordot((2, 3), (3, 4), (True, False)) == sr.Known((2, 4))
+        assert sr.tensordot((2, 3), (3, 4), ([Index(1)], [Index(0)])) == sr.Known((2, 4))  # type: ignore[arg-type]
+        if isinstance(pair, sr.Refused):
+            assert kind(pair) == kind(sr.tensordot((2, 3), (3, 4), (True, False))) == "tensordot-axes"
+            spelling = AxesSpelling.INT_OR_TWO_SEQUENCES
+        else:
+            assert pair == sr.tensordot((2, 3), (3, 4), (True, False)) == sr.Known((2, 4))
+            assert kind(sr.tensordot((2, 3), (3, 4), True)) == "tensordot-axes"
+            spelling = AxesSpelling.PYTHON_INT_OR_PAIR
     else:
-        assert written == sr.Known((2, 4))
+        assert written == pair == sr.Known((2, 4))
         assert sr.tensordot((2, 3), (3, 4), (Index(1), Index(0))) == sr.Known((2, 4))  # type: ignore[arg-type]
-    for axes in (1, (1, 0), ([1], [0]), [(1,), (0,)]):
+        spelling = AxesSpelling.ANY_INTEGERS
+    for axes in (1, ([1], [0]), [(1,), (0,)]):
         assert sr.tensordot((2, 3), (3, 4), axes) == sr.Known((2, 4)), axes  # type: ignore[arg-type]
     return Products(
         contracted_one_broadcasts=broadcasts,
@@ -852,7 +899,7 @@ def measured_products() -> Products:
         dot_vectors_only=dot_vectors,
         outer_vectors_only=outer_vectors,
         negative_count_refused=negative,
-        axes_python_ints=python_ints,
+        axes_spelling=spelling,
     )
 
 
@@ -869,7 +916,7 @@ def products_variants() -> Iterator[Products]:
         "dot_vectors_only": [False, True],
         "outer_vectors_only": [False, True],
         "negative_count_refused": [False, True],
-        "axes_python_ints": [False, True],
+        "axes_spelling": list(AxesSpelling),
     }
     assert set(values) == {field.name for field in dataclasses.fields(Products)}
     for field, options in values.items():
@@ -1124,13 +1171,34 @@ def measured_functions() -> Functions:
         assert isinstance(sr.repeat(("n",), -1), sr.Unknown)
     assert kind(sr.repeat((2,), -1)) == kind(sr.repeat((2,), [1, -1])) == "negative-size"
 
+    one_int = sr.tile((2, 3), 2)
+    int_as_shape = isinstance(one_int, sr.Known)
+    if int_as_shape:
+        assert one_int == sr.Known((2, 6)) and sr.reshape((2, 3), 6) == sr.Known((6,))
+        assert sr.broadcast_to((1,), 4) == sr.Known((4,)) and sr.tile((2,), "k") == sr.tile((2,), ("k",))
+    else:
+        assert kind(one_int) == kind(sr.reshape((2, 3), 6)) == kind(sr.broadcast_to((1,), 4)) == "shape-not-a-tuple"
+        assert kind(sr.tile((2,), "k")) == kind(sr.reshape(("n",), "n")) == "shape-not-a-tuple"
+    kept = sr.broadcast_to((2,), (3, -1))
+    keeps_size = isinstance(kept, sr.Known)
+    if keeps_size:
+        assert kept == sr.Known((3, 2)) and sr.broadcast_to(("n", 1), (-1, 4)) == sr.broadcast_to(("n", 1), ("n", 4))
+        assert kind(sr.broadcast_to((2,), (-1, 2))) == kind(sr.broadcast_to((1,), (-2,))) == "broadcast-to-negative"
+        assert kind(sr.broadcast_to((2, 3), (-1,))) == "broadcast-to-rank"
+        assert isinstance(sr.broadcast_to((), (0, -1)), sr.Unknown)
+    else:
+        assert kind(kept) == kind(sr.broadcast_to((), (0, -1))) == "broadcast-to-negative"
+    # A sequence of one is a shape whatever the library.
+    assert sr.tile((2, 3), (2,)) == sr.Known((2, 6)) and sr.reshape((2, 3), (6,)) == sr.Known((6,))
+    assert sr.broadcast_to((1,), (4,)) == sr.Known((4,))
+
     emptied = sr.tile((0, 3), (-1, 2))
     tile_negative = isinstance(emptied, sr.Refused)
     if tile_negative:
-        assert kind(emptied) == kind(sr.tile(("n",), -1)) == "negative-size"
+        assert kind(emptied) == kind(sr.tile(("n",), (-1,))) == "negative-size"
     else:
-        assert emptied == sr.Known((0, 6)) and isinstance(sr.tile(("n",), -1), sr.Unknown)
-    assert kind(sr.tile((2,), -1)) == "negative-size"
+        assert emptied == sr.Known((0, 6)) and isinstance(sr.tile(("n",), (-1,)), sr.Unknown)
+    assert kind(sr.tile((2,), (-1,))) == "negative-size"
 
     unchanged = sr.diff((), n=0)
     diff_needs_an_axis = isinstance(unchanged, sr.Refused)
@@ -1142,6 +1210,20 @@ def measured_functions() -> Functions:
     # An array with axes comes back as it is at n 0 whatever the library, and none is refused at n 1.
     assert sr.diff((2,), n=0, axis=3) == sr.Known((2,)) and kind(sr.diff((), n=1)) == "diff-scalar"
     assert kind(sr.diff((2,), n=-1)) == "diff-order"
+
+    with_scalar_end = sr.diff((3,), prepend=())
+    diff_ends_strict = isinstance(with_scalar_end, sr.Refused)
+    if diff_ends_strict:
+        assert kind(with_scalar_end) == kind(sr.diff((3,), n=0, append=())) == kind(sr.diff((3,), append=(1, 1)))
+        assert kind(with_scalar_end) == "diff-ends"
+        assert kind(sr.diff((3, 3), n=0, axis=0, prepend=(2, 4))) == "join-mismatch"
+        assert kind(sr.diff((3,), n=0, axis=5, prepend=())) == "axis-out-of-range"
+    else:
+        assert with_scalar_end == sr.Known((3,)) and sr.diff((3,), n=0, append=()) == sr.Known((3,))
+        assert sr.diff((3, 3), n=0, axis=0, prepend=(2, 4)) == sr.Known((3, 3))
+    # The ends with the array's axes are joined whatever the library.
+    assert sr.diff((3, 3), n=0, axis=0, prepend=(2, 3)) == sr.Known((3, 3))
+    assert sr.diff((3, 3), axis=0, prepend=(2, 3), append=(1, 3)) == sr.Known((5, 3))
 
     batched = sr.searchsorted((2, 3), (2, 5))
     searchsorted_batched = isinstance(batched, sr.Known)
@@ -1204,6 +1286,9 @@ def measured_functions() -> Functions:
         pad_constant_only=constant_only,
         pad_negative=pad_negative,
         pad_single_widths=single_widths,
+        diff_ends_strict=diff_ends_strict,
+        broadcast_to_keeps_size=keeps_size,
+        int_as_shape=int_as_shape,
     )
 
 
@@ -1224,6 +1309,9 @@ def functions_variants() -> Iterator[Functions]:
         "pad_constant_only": [False, True],
         "pad_negative": list(PadNegative),
         "pad_single_widths": [False, True],
+        "diff_ends_strict": [False, True],
+        "broadcast_to_keeps_size": [False, True],
+        "int_as_shape": [False, True],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Functions)}
     for field, options in values.items():

@@ -1,0 +1,286 @@
+"""torch's profile: its decisions, against what torch answered when it was measured.
+
+The profile is checked against torch itself, call by call on the
+comparison's grid, by `tools/check_profile.py` in the `torch (profile)` job
+of CI. This file needs no torch: it holds the profile to the named calls of
+`tools/comparison.json`, the witnesses of each decision, to calls measured
+of torch 2.15.0 apart from the grid, and to NumPy's profile everywhere torch
+was not measured to differ.
+"""
+from __future__ import annotations
+
+import ast
+import builtins
+import dataclasses
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import shaperules as sr
+from shaperules import _dialect
+from shaperules._libraries import NUMPY, generated, raises
+from shaperules._libraries.records import (
+    AxesSpelling,
+    AxesTaken,
+    CheckOrder,
+    Decision,
+    Empty,
+    EmptyOperand,
+    EmptyTuple,
+    IntRole,
+    MaskAxis,
+    PadNegative,
+    Promotion,
+    RepeatedAxisOrder,
+    ScalarRepeat,
+    SqueezeOther,
+    ZeroDAxis,
+)
+from shaperules._libraries.torch import TORCH
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load() -> Any:
+    spec = importlib.util.spec_from_file_location("compare_libraries", ROOT / "tools" / "compare_libraries.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["compare_libraries"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+compare = load()
+DATA = json.loads(compare.JSON.read_text())
+
+
+def fields(record: object) -> dict[str, object]:
+    return {f.name: getattr(record, f.name) for f in dataclasses.fields(record)}  # type: ignore[arg-type]
+
+
+def differing(a: object, b: object) -> set[str]:
+    return {name for name, value in fields(a).items() if fields(b)[name] != value}
+
+
+def _torch() -> _dialect.Dialect:
+    """The rules answering for torch, every rule held."""
+    return _dialect.Dialect(TORCH, _dialect.RULES, _dialect.TORCH_BUGS)
+
+
+def _derives(raised: str, named: str) -> bool:
+    """Whether a class torch raised, by its name, is the class named or derives from it."""
+    found = getattr(builtins, raised, None)
+    if isinstance(found, type):
+        return named in {c.__name__ for c in found.__mro__}
+    return named == "Exception" or named == raised
+
+
+# --- the values ----------------------------------------------------------------------
+
+
+def test_the_types_and_exceptions_are_torchs_own() -> None:
+    assert TORCH.types is generated.load("torch")
+    assert TORCH.raises == raises.TORCH
+    assert TORCH.promotion is Promotion.LEFT_FOLD
+    assert TORCH.versions.newest == tuple(int(part) for part in TORCH.types.version.split(".")[:2])
+
+
+def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
+    # The decisions of the page's table, "torch", where they are not NumPy's.
+    assert differing(NUMPY.indexing, TORCH.indexing) == {
+        "negative_step", "int_beside_arrays", "mask_axis", "several_ellipses", "empty_axis_positions",
+    }
+    assert TORCH.indexing.int_needs is NUMPY.indexing.int_needs
+    assert TORCH.indexing.negative_step is not None and TORCH.indexing.negative_step.raises == "ValueError"
+    assert TORCH.indexing.int_beside_arrays is IntRole.APPLIED_FIRST
+    assert TORCH.indexing.mask_axis is MaskAxis.MUST_MATCH
+    assert TORCH.indexing.several_ellipses is None
+    assert TORCH.indexing.empty_axis_positions is Decision.REFUSE
+    assert differing(NUMPY.axes, TORCH.axes) == {"zero_d", "squeeze_other", "check_order", "moveaxis_alike"}
+    assert TORCH.axes.zero_d is ZeroDAxis.RANK_ONE
+    assert TORCH.axes.squeeze_other is SqueezeOther.IGNORE
+    assert TORCH.axes.check_order is CheckOrder.AXIS_FIRST
+    assert TORCH.joins.empty_1d_operand is EmptyOperand.DROPPED
+    assert differing(NUMPY.products, TORCH.products) == {
+        "contracted_one_broadcasts", "repeated_axis_out_of_range", "vecdot_broadcasts_first", "dot_vectors_only",
+        "outer_vectors_only", "negative_count_refused", "axes_spelling",
+    }
+    assert TORCH.products.axes_spelling is AxesSpelling.INT_OR_TWO_SEQUENCES
+    assert TORCH.products.repeated_axis_out_of_range is RepeatedAxisOrder.RANGE_FIRST
+    assert differing(NUMPY.functions, TORCH.functions) == {
+        "clip_needs_a_bound", "expand_dims_one_axis", "repeat_scalar_axis", "repeat_negative_refused",
+        "diff_needs_an_axis", "searchsorted_batched", "pad_constant_only", "pad_negative", "diff_ends_strict",
+        "broadcast_to_keeps_size",
+        "int_as_shape",
+    }
+    assert TORCH.functions.repeat_scalar_axis is ScalarRepeat.REFUSED
+    assert TORCH.functions.pad_negative is PadNegative.CROPS
+
+
+NO_COUNTERPART = {"average", "nanargmax", "nanargmin", "nanmax", "nanmin", "nanprod", "nanstd", "nanvar", "ptp"}
+"""NumPy's reductions torch has none of: the adapter's table lists no call for them."""
+
+
+def test_torch_has_every_reduction_numpy_has_but_nine() -> None:
+    assert set(NUMPY.reductions) - set(TORCH.reductions) == NO_COUNTERPART
+    assert set(TORCH.reductions) <= set(NUMPY.reductions)
+    for name in NO_COUNTERPART:
+        assert DATA["libraries"]["torch"]["calls"][name] == [], name
+        assert isinstance(_torch().reduce_shape(name, (2,)), sr.Unknown), name
+
+
+ONE_DIM = {"max", "min", "prod", "median", "nanmedian", "quantile", "nanquantile", "percentile", "nanpercentile",
+           "argmax", "argmin"}
+EVERY_AXIS_FOR_NONE = {"sum", "nansum", "mean", "nanmean", "std", "var", "amax", "amin", "count_nonzero"}
+
+
+@pytest.mark.parametrize("name", sorted(set(NUMPY.reductions) - NO_COUNTERPART))
+def test_each_reduction_is_as_measured(name: str) -> None:
+    torch = TORCH.reductions[name]
+    assert torch.axes is (AxesTaken.ONE if name in ONE_DIM else AxesTaken.ANY)
+    assert torch.empty_tuple is (EmptyTuple.ALL if name in EVERY_AXIS_FOR_NONE else EmptyTuple.NONE)
+    assert torch.keepdims_needs_an_axis is (name in {"max", "min", "median", "nanmedian", "prod"})
+    assert torch.keepdims_scalar_one is False
+    assert torch.several_axes_empty_kept is Decision.ACCEPT
+    expected = {
+        "max": Empty.REFUSE, "min": Empty.REFUSE, "amax": Empty.REFUSE, "amin": Empty.REFUSE,
+        "argmax": Empty.REFUSE, "argmin": Empty.REFUSE, "median": Empty.REFUSE_ON_AN_AXIS,
+        "nanmedian": Empty.REFUSE_ON_AN_AXIS, "quantile": Empty.REFUSE_ANY_EMPTY,
+        "nanquantile": Empty.REFUSE_ANY_EMPTY, "percentile": Empty.REFUSE_ANY_EMPTY,
+        "nanpercentile": Empty.REFUSE_ANY_EMPTY,
+    }
+    assert torch.empty is expected.get(name, Empty.FINE)
+    # torch.sum of (2, 3) over (0, 0, 5) raises IndexError for axis 5, torch.std RuntimeError for axis 0 twice.
+    range_first = {"sum", "any", "all", "mean", "nanmean", "amax", "amin", "count_nonzero"}
+    assert torch.repeated_axis is (RepeatedAxisOrder.RANGE_FIRST if name in range_first else None)
+    if name in range_first:
+        assert _torch().reduce_shape(name, (2, 3), (0, 0, 5)).refusal.kind == "axis-out-of-range"
+    elif torch.axes is AxesTaken.ANY:
+        assert _torch().reduce_shape(name, (2, 3), (0, 0, 5)).refusal.kind == "axis-repeated"
+
+
+# --- the named calls -------------------------------------------------------------------
+
+
+def _rule(numpy: str) -> Any:
+    """The rule of the comparison's grid that calls NumPy's `numpy`."""
+    return next(rule for rule in compare.RULES if rule.numpy == numpy)
+
+
+def _row_id(at: int) -> str:
+    return str(compare.ROWS[at].case.text(compare.ROWS[at].numpy))
+
+
+@pytest.mark.parametrize("at", range(len(compare.ROWS)), ids=_row_id)
+def test_each_named_call_answers_as_torch_did(at: int) -> None:
+    """Each witness of a decision: the rules, answering for torch, never claim what torch did not do."""
+    row = compare.ROWS[at]
+    measured = DATA["libraries"]["torch"]["rows"][at]
+    with compare.answering(_torch()):
+        asked = _rule(row.numpy).ask(row.case)
+    call = row.case.text(row.numpy)
+    if isinstance(asked, sr.Known) and row.decision == "an out-of-range index array":
+        # The rules take an index array by its shape, its positions within the axis: NumPy refuses this one too.
+        assert _rule(row.numpy).ask(row.case) == asked
+        assert not measured.startswith("(")
+    elif isinstance(asked, sr.Known):
+        assert compare._shape_text(tuple(asked.value)) == measured, f"{call}: {asked}, torch gave {measured}"
+    elif isinstance(asked, sr.Refused):
+        assert not measured.startswith("("), f"{call}: {asked}, torch gave {measured}"
+        named = asked.refusal.raises
+        assert _derives(measured, named), f"{call}: named {named}, torch raised {measured}"
+
+
+# Calls measured of torch 2.15.0 apart from the grid, with what it gives: a shape, or the class it raises.
+MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
+    # torch reads a key's items in order: an integer out of range before a negative step is its IndexError.
+    ("index", ((0, 3), (0, slice(None, None, -1))), {}, "IndexError"),
+    ("index", ((2, 3), (slice(None, None, -1), 5)), {}, "ValueError"),
+    ("index", ((2, 3), (slice(None, None, -1),)), {}, "ValueError"),
+    # keepdim only beside a dim, for the functions of one dim.
+    ("reduce_shape", ("max", (2, 3)), {"keepdims": True}, "TypeError"),
+    ("reduce_shape", ("prod", (2, 3)), {"keepdims": True}, "TypeError"),
+    ("reduce_shape", ("amax", (2, 3)), {"keepdims": True}, "(1, 1)"),
+    ("reduce_shape", ("sum", (2, 3)), {"axis": ()}, "()"),
+    ("reduce_shape", ("any", (2, 3)), {"axis": ()}, "(2, 3)"),
+    # median gives NaN over every axis of an empty array, and refuses an empty axis given.
+    ("reduce_shape", ("median", (0, 3)), {}, "()"),
+    ("reduce_shape", ("median", (0, 3), 0), {}, "IndexError"),
+    ("reduce_shape", ("median", (0, 3), 1), {}, "(0,)"),
+    # quantile refuses an empty array, whatever its axis.
+    ("reduce_shape", ("quantile", (0, 2), 1), {}, "RuntimeError"),
+    ("reduce_shape", ("quantile", (2, 0)), {}, "RuntimeError"),
+    ("reduce_shape", ("quantile", (2, 3), 1), {}, "(2,)"),
+    # repeat on a 0-d tensor checks the count before the axis.
+    ("repeat", ((), -1), {"axis": 0}, "RuntimeError"),
+    ("repeat", ((), 2), {"axis": 0}, "IndexError"),
+    # moveaxis takes two ints or two sequences.
+    ("moveaxis", ((2, 3, 4), 0, (1,)), {}, "TypeError"),
+    ("moveaxis", ((2, 3, 4), (0,), [1]), {}, "(3, 2, 4)"),
+    # A negative count in a sequence is read only where an element is.
+    ("repeat", ((0,), [-1]), {"axis": 0}, "(0,)"),
+    ("repeat", ((0,), -1), {"axis": 0}, "RuntimeError"),
+    # tensordot's axes: an int or a bool, or two sequences.
+    ("tensordot", ((2, 3), (3, 2), (1, 0)), {}, "TypeError"),
+    ("tensordot", ((2, 3), (3, 2), ([1], [0])), {}, "(2, 2)"),
+    # tile takes a negative repetition of an empty tensor.
+    ("tile", ((0,), (-1,)), {}, "(0,)"),
+    ("tile", ((2,), (-1,)), {}, "RuntimeError"),
+    # A shape is a sequence: one integer is refused.
+    ("tile", ((2,), 3), {}, "TypeError"),
+    ("reshape", ((6,), 6), {}, "TypeError"),
+    ("broadcast_to", ((1,), 4), {}, "TypeError"),
+    # -1 at an axis of the tensor keeps its size, as expand's does; elsewhere it is refused.
+    ("broadcast_to", ((1,), (2, -1)), {}, "(2, 1)"),
+    ("broadcast_to", ((2, 1), (-1, 3)), {}, "(2, 3)"),
+    ("broadcast_to", ((3,), (-1, 3)), {}, "RuntimeError"),
+    ("broadcast_to", ((1,), (-2,)), {}, "RuntimeError"),
+    ("broadcast_to", ((2, 3), (-1,)), {}, "RuntimeError"),
+    # diff takes prepend and append only with the tensor's axes, read even at n 0, after the axis.
+    ("diff", ((3,),), {"prepend": ()}, "RuntimeError"),
+    ("diff", ((0,),), {"n": 0, "append": ()}, "RuntimeError"),
+    ("diff", ((3, 3),), {"n": 0, "axis": 0, "prepend": (2, 4)}, "RuntimeError"),
+    ("diff", ((3,),), {"n": 0, "axis": 5, "prepend": ()}, "IndexError"),
+    ("diff", ((3, 3),), {"axis": 0, "prepend": (2, 3)}, "(4, 3)"),
+    # The reductions differ in which of an axis named twice and one out of range they refuse first.
+    ("reduce_shape", ("all", (), (0, 0, 1)), {}, "IndexError"),
+    ("reduce_shape", ("std", (2, 3), (0, 0, 5)), {}, "RuntimeError"),
+    # A tuple key counts its items first; a slice alone is read before the tensor.
+    ("index", ((), (slice(None, None, -1), Ellipsis, Ellipsis)), {}, "IndexError"),
+    ("index", ((3,), (slice(None, None, -1), Ellipsis, Ellipsis)), {}, "ValueError"),
+    ("index", ((), slice(None, None, -1)), {}, "ValueError"),
+    ("index", ((), (slice(None, None, -1),)), {}, "IndexError"),
+]
+
+
+@pytest.mark.parametrize(("rule", "args", "kwargs", "measured"), MEASURED, ids=str)
+def test_calls_answer_as_torch_did(rule: str, args: tuple[Any, ...], kwargs: dict[str, Any], measured: str) -> None:
+    asked = getattr(_torch(), rule)(*args, **kwargs)
+    if measured.startswith("("):
+        assert asked == sr.Known(ast.literal_eval(measured)), asked
+    else:
+        assert isinstance(asked, sr.Refused), asked
+        assert _derives(measured, asked.refusal.raises), asked
+
+
+def test_quantile_of_an_array_that_may_be_empty_is_unknown() -> None:
+    answer = _torch().reduce_shape("quantile", ("n", 2), 1)
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known((sr.dim("n"),))
+    assert _torch().reduce_shape("quantile", ("n", 2), 1, facts=sr.Facts().at_least("n", 1)) == sr.Known((sr.dim("n"),))
+
+
+def test_a_negative_step_after_an_integer_that_may_be_out_of_range_is_unknown() -> None:
+    answer = _torch().index(("n", 3), (0, slice(None, None, -1)))
+    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
+    assert answer.likely.refusal.kind == "index-negative-step"
+    assert isinstance(_torch().index((2, 3), (0, slice(None, None, -1))), sr.Refused)
+
+
+def test_a_negative_size_beside_a_zero_is_unknown() -> None:
+    # torch makes a tensor of shape (0, -1) here rather than refusing it.
+    assert isinstance(_torch().broadcast_to((), (0, -1)), sr.Unknown)
+    assert isinstance(_torch().broadcast_to((3,), (0, -2, 3)), sr.Unknown)

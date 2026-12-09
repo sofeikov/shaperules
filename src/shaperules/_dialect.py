@@ -31,6 +31,7 @@ from ._context import LIBRARY
 from ._libraries import NUMPY, Library
 from ._libraries.elements import Dtypes
 from ._libraries.jax import JAX32, JAX64
+from ._libraries.torch import TORCH
 from ._raises import relabel
 from .dims import Run, as_shape, at_least
 from .indexing import Mask
@@ -486,9 +487,40 @@ no property test checks against JAX: `broadcast_pair`, `match_pair`,
 `slice_length` and `function_shape`.
 """
 
+TORCH_BUGS: dict[str, Bug] = {}
+"""The calls where torch has a bug: they answer `Unknown` under torch."""
+
+TORCH_HELD: frozenset[str] = PLAIN | frozenset({
+    # Their property tests pass with torch as the oracle.
+    "arg_reduce", "argwhere", "broadcast", "broadcast_arrays", "broadcast_to", "clip", "column_stack",
+    "concatenate", "cumulative", "diff", "dot", "dstack", "expand_dims", "hstack", "index", "inner",
+    "like", "matmul", "moveaxis", "outer", "pad", "reduce", "reduce_shape", "repeat", "reshape",
+    "searchsorted", "squeeze", "stack", "swapaxes", "tensordot", "tile", "transpose", "vecdot", "vstack", "where",
+    # torch's generated tables, asked of torch again in CI (`tools/generate_tables.py --check`).
+    "can_cast", "product_dtype", "reduce_dtype", "result_type", "ufunc_dtype", "ufunc_dtypes", "ufunc_method_dtype",
+})
+"""The rules that answer for torch: `sr.library("torch")`.
+
+The plain helpers, those whose property tests pass with torch as the
+oracle, and the element types. Not the rules of functions torch does not
+have (`partition`, `argpartition`, `flatnonzero`, and `nonzero`, whose
+torch function is NumPy's `argwhere`), nor the rules no property test
+checks against torch: `broadcast_pair`, `match_pair`, `slice_length` and
+`function_shape`.
+"""
+
+TORCH_NOT_HELD: dict[str, str] = {
+    "partition": "torch has no partition",
+    "argpartition": "torch has no argpartition",
+    "flatnonzero": "torch has no flatnonzero",
+    "nonzero": "torch's nonzero is NumPy's argwhere, and its nonzero(as_tuple=True) takes an array with no axes",
+}
+"""Why torch does not answer for a rule it does not hold, where there is more to say than that it is not checked."""
+
 MEASURED: dict[str, tuple[Library, Mapping[str, Bug], frozenset[str]]] = {
     "jax32": (JAX32, JAX_BUGS, JAX_HELD),
     "jax64": (JAX64, JAX_BUGS, JAX_HELD),
+    "torch": (TORCH, TORCH_BUGS, TORCH_HELD),
 }
 """Each profile, its bugs and its rules held, by the name the measurement gives the library (`tools/libraries.py`)."""
 

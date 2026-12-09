@@ -260,7 +260,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.rad2deg` | `torch.rad2deg` | `jnp.rad2deg` | `jnp.rad2deg` | none |
 | `np.radians` | none | `jnp.radians` | `jnp.radians` | none |
 | `np.repeat` | `torch.repeat_interleave` (dim=axis; a list of counts as a tensor) | `jnp.repeat` (a list of counts as an array) | `jnp.repeat` (a list of counts as an array) | `xp.repeat` (a list of counts as an int64 array) |
-| `np.reshape` | `torch.reshape` | `jnp.reshape` | `jnp.reshape` | `xp.reshape` |
+| `np.reshape` | `torch.reshape` (a shape as a tuple; one int as it is) | `jnp.reshape` | `jnp.reshape` | `xp.reshape` |
 | `np.result_type` | `torch.result_type` (two operands only) | `jnp.result_type` | `jnp.result_type` | `xp.result_type` |
 | `np.right_shift` | `torch.bitwise_right_shift` | `jnp.right_shift` | `jnp.right_shift` | `xp.bitwise_right_shift` |
 | `np.rint` | `torch.round` | `jnp.rint` | `jnp.rint` | `xp.round` |
@@ -272,7 +272,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.sum` | `torch.sum` (dim=axis, keepdim=keepdims) | `jnp.sum` | `jnp.sum` | `xp.sum` |
 | `np.swapaxes` | `torch.swapaxes` | `jnp.swapaxes` | `jnp.swapaxes` | none |
 | `np.tensordot` | `torch.tensordot` (dims=axes) | `jnp.tensordot` | `jnp.tensordot` | `xp.tensordot` (axes by keyword) |
-| `np.tile` | `torch.tile` (reps as a tuple) | `jnp.tile` (made eagerly when a count is negative) | `jnp.tile` (made eagerly when a count is negative) | `xp.tile` (reps as a tuple) |
+| `np.tile` | `torch.tile` (reps a sequence as a tuple) | `jnp.tile` (made eagerly when a count is negative) | `jnp.tile` (made eagerly when a count is negative) | `xp.tile` (reps as a tuple) |
 | `np.transpose` | `torch.permute` (axes=None: the axes reversed) | `jnp.transpose` | `jnp.transpose` | `xp.permute_dims` (axes=None: the axes reversed) |
 | `np.true_divide` | `torch.true_divide` | `jnp.true_divide` | `jnp.true_divide` | `xp.divide` |
 | `np.var` | `torch.var` (dim=axis, keepdim=keepdims, correction=0) | `jnp.var` | `jnp.var` | `xp.var` |
@@ -326,7 +326,7 @@ Each row is one call, kept by name. A shape is the result's; a class name is the
 | a contracted size of 1 | `tensordot(a(2, 1), a(3, 4), ((1,), (0,)))` | ValueError | (2, 4) | TypeError | TypeError | ValueError |
 | a contracted size of 1 | `vecdot(a(2, 1), a(3,))` | ValueError | (2,) | ValueError | ValueError | ValueError |
 | several axes at once | `expand_dims(a(2,), (0, 1))` | (1, 1, 2) | TypeError | (1, 1, 2) | (1, 1, 2) | (1, 1, 2) |
-| negative counts | `tile(a(2,), -1)` | ValueError | RuntimeError | MLIRError | MLIRError | ValueError |
+| negative counts | `tile(a(2,), -1)` | ValueError | TypeError | MLIRError | MLIRError | ValueError |
 | negative counts | `repeat(a(2,), -1)` | ValueError | RuntimeError | TypeError | TypeError | ValueError |
 | negative counts | `repeat(a(2,), [1, 2])` | (3,) | (3,) | (3,) | (3,) | (3,) |
 | negative counts | `diff(a(3,), n=5)` | (0,) | (0,) | (0,) | (0,) | (0,) |
@@ -362,7 +362,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `dstack` | 1686 | agrees | agrees | agrees | no counterpart |
 | `column_stack` | 1686 | agrees | agrees | agrees | no counterpart |
 | `index` | 4420 | 456 differ | 957 differ | 957 differ | 2119 differ |
-| `tile` | 935 | agrees | 42 differ | 42 differ | agrees |
+| `tile` | 935 | 276 differ | 42 differ | 42 differ | agrees |
 | `repeat` | 2720 | 93 differ | 138 differ | 138 differ | agrees |
 | `pad` | 3570 | 777 differ, 1466 none | 478 differ | 478 differ | no counterpart |
 | `diff` | 1700 | 4 differ | agrees | agrees | agrees |
@@ -422,6 +422,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `index` | `a[key]` | other shape | 18 | `a(1, 0, 2)[0, :, array([0, 1])]` | (2, 0) | (0, 2) |
 | `index` | `a[key]` | refused where NumPy answers | 291 | `a(0,)[::-1]` | (0,) | ValueError |
 | `index` | `a[key]` | answers where NumPy refuses | 147 | `a()[..., ...]` | IndexError | () |
+| `tile` | `torch.tile` | refused where NumPy answers | 276 | `tile(a(), 0)` | (0,) | TypeError |
 | `repeat` | `torch.repeat_interleave` | refused where NumPy answers | 93 | `repeat(a(), 0, axis=0)` | (0,) | IndexError |
 | `pad` | `torch.nn.functional.pad` | refused where NumPy answers | 762 | `pad(a(), 0, mode='edge')` | () | NotImplementedError |
 | `pad` | `torch.nn.functional.pad` | answers where NumPy refuses | 15 | `pad(a(), -1, mode='constant')` | ValueError | () |
@@ -587,6 +588,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `broadcast_to` | `broadcast-to-rank` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `broadcast` | `broadcast` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `clip` | `broadcast` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
+| `clip` | `clip-bounds` | none | `RuntimeError` | none | none | none |
 | `column_stack` | `join-empty` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
 | `column_stack` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
 | `column_stack` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
@@ -600,10 +602,12 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `diff` | `diff-order` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `diff` | `diff-scalar` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `dot` | `dot-core` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
+| `dot` | `dot-vectors` | none | `RuntimeError` | none | none | no counterpart |
 | `dstack` | `join-empty` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
 | `dstack` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
-| `expand_dims` | `axis-out-of-range` | `AxisError` | `IndexError`, `TypeError` | `ValueError` | `ValueError` | `AxisError` |
-| `expand_dims` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | `ValueError` |
+| `expand_dims` | `axis-not-integer` | none | `TypeError` | none | none | none |
+| `expand_dims` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
+| `expand_dims` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | `ValueError` |
 | `hstack` | `join-empty` | `ValueError` | `RuntimeError` | `IndexError` | `IndexError` | no counterpart |
 | `hstack` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
 | `hstack` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
@@ -612,8 +616,9 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `index` | `index-float-list` | none | none | `TypeError` | `TypeError` | none |
 | `index` | `index-list` | none | none | `TypeError` | `TypeError` | none |
 | `index` | `index-mask-shape` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` |
+| `index` | `index-negative-step` | none | `ValueError` | none | none | none |
 | `index` | `index-out-of-bounds` | `IndexError` | `IndexError` | `IndexError`, `TypeError` | `IndexError`, `TypeError` | `IndexError` |
-| `index` | `index-too-many` | `IndexError` | `IndexError`, `ValueError` | `IndexError` | `IndexError` | `IndexError` |
+| `index` | `index-too-many` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` |
 | `index` | `unclassified` | `IndexError` | `IndexError` | none | none | `IndexError` |
 | `inner` | `inner-core` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
 | `like` | `negative-size` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | none |
@@ -623,17 +628,19 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `moveaxis` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `AxisError` |
 | `moveaxis` | `axis-repeated` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `moveaxis` | `moveaxis-count` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `pad` | `pad-empty-axis` | `ValueError` | `NotImplementedError` | `ValueError` | `ValueError` | no counterpart |
-| `pad` | `pad-width` | `ValueError` | `NotImplementedError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:all` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `AxisError` |
+| `outer` | `outer-vectors` | none | `RuntimeError` | none | none | none |
+| `pad` | `pad-empty-axis` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart |
+| `pad` | `pad-mode` | none | `NotImplementedError` | none | none | no counterpart |
+| `pad` | `pad-width` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:all` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `reduce_shape:all` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `reduce_shape:amax` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:amax` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:amax` | `axis-repeated` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:amax` | `reduce-empty` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:amin` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:amin` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:amin` | `axis-repeated` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:amin` | `reduce-empty` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:any` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `AxisError` |
+| `reduce_shape:any` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `reduce_shape:any` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reduce_shape:argmax` | `axis-not-integer` | `TypeError` | `TypeError` | `TypeError` | `TypeError` | `TypeError` |
 | `reduce_shape:argmax` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError` | `IndexError` | `AxisError` |
@@ -644,18 +651,25 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:average` | `average-empty` | `ZeroDivisionError` | no counterpart | none | none | no counterpart |
 | `reduce_shape:average` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:average` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:count_nonzero` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `AxisError` |
+| `reduce_shape:count_nonzero` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `reduce_shape:count_nonzero` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `reduce_shape:max` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | `AxisError` |
-| `reduce_shape:max` | `axis-repeated` | `ValueError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | `ValueError` |
-| `reduce_shape:max` | `reduce-empty` | `ValueError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | `ValueError` |
-| `reduce_shape:mean` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `IndexError` | `IndexError` | `AxisError` |
+| `reduce_shape:max` | `axis-not-integer` | none | `IndexError`, `RuntimeError`, `TypeError` | none | none | none |
+| `reduce_shape:max` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
+| `reduce_shape:max` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | `ValueError` |
+| `reduce_shape:max` | `keepdims-no-axis` | none | `RuntimeError`, `TypeError` | none | none | none |
+| `reduce_shape:max` | `reduce-empty` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
+| `reduce_shape:mean` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError` | `IndexError` | `AxisError` |
 | `reduce_shape:mean` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `reduce_shape:median` | `axis-out-of-range` | `AxisError` | `IndexError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:median` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:min` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | `AxisError` |
-| `reduce_shape:min` | `axis-repeated` | `ValueError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | `ValueError` |
-| `reduce_shape:min` | `reduce-empty` | `ValueError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | `ValueError` |
+| `reduce_shape:median` | `axis-not-integer` | none | `TypeError` | none | none | no counterpart |
+| `reduce_shape:median` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:median` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:median` | `keepdims-no-axis` | none | `TypeError` | none | none | no counterpart |
+| `reduce_shape:median` | `reduce-empty` | none | `IndexError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:min` | `axis-not-integer` | none | `IndexError`, `RuntimeError`, `TypeError` | none | none | none |
+| `reduce_shape:min` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
+| `reduce_shape:min` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | `ValueError` |
+| `reduce_shape:min` | `keepdims-no-axis` | none | `RuntimeError`, `TypeError` | none | none | none |
+| `reduce_shape:min` | `reduce-empty` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reduce_shape:nanargmax` | `axis-not-integer` | `TypeError` | no counterpart | `TypeError` | `TypeError` | no counterpart |
 | `reduce_shape:nanargmax` | `axis-out-of-range` | `AxisError` | no counterpart | `IndexError` | `IndexError` | no counterpart |
 | `reduce_shape:nanargmax` | `reduce-empty` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
@@ -667,60 +681,75 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:nanmax` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmax` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmax` | `reduce-empty` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanmean` | `axis-out-of-range` | `AxisError` | `IndexError`, `NotImplementedError`, `RuntimeError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | no counterpart |
+| `reduce_shape:nanmean` | `axis-out-of-range` | `AxisError` | `IndexError`, `NotImplementedError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | no counterpart |
 | `reduce_shape:nanmean` | `axis-repeated` | `ValueError` | `NotImplementedError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanmedian` | `axis-out-of-range` | `AxisError` | `IndexError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanmedian` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanmedian` | `axis-not-integer` | none | `TypeError` | none | none | no counterpart |
+| `reduce_shape:nanmedian` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanmedian` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanmedian` | `keepdims-no-axis` | none | `TypeError` | none | none | no counterpart |
+| `reduce_shape:nanmedian` | `reduce-empty` | none | `IndexError` | none | none | no counterpart |
 | `reduce_shape:nanmin` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmin` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmin` | `reduce-empty` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanpercentile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanpercentile` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanpercentile` | `axis-not-integer` | none | `TypeError` | none | none | no counterpart |
+| `reduce_shape:nanpercentile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanpercentile` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanpercentile` | `reduce-empty-array` | none | `RuntimeError` | none | none | no counterpart |
 | `reduce_shape:nanprod` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanprod` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanquantile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanquantile` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanquantile` | `axis-not-integer` | none | `TypeError` | none | none | no counterpart |
+| `reduce_shape:nanquantile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanquantile` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nanquantile` | `reduce-empty-array` | none | `RuntimeError` | none | none | no counterpart |
 | `reduce_shape:nanstd` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanstd` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nansum` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:nansum` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nansum` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanvar` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanvar` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:percentile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:percentile` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:percentile` | `quantile-empty` | `IndexError` | `RuntimeError`, `TypeError` | `TypeError` | `TypeError` | no counterpart |
-| `reduce_shape:percentile` | `unclassified` | `IndexError` | `TypeError` | none | none | no counterpart |
-| `reduce_shape:prod` | `axis-out-of-range` | `AxisError` | `IndexError`, `TypeError` | `ValueError` | `ValueError` | `AxisError` |
-| `reduce_shape:prod` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | `ValueError` |
+| `reduce_shape:percentile` | `axis-not-integer` | none | `TypeError` | none | none | no counterpart |
+| `reduce_shape:percentile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:percentile` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:percentile` | `quantile-empty` | `IndexError` | none | `TypeError` | `TypeError` | no counterpart |
+| `reduce_shape:percentile` | `reduce-empty-array` | none | `RuntimeError` | none | none | no counterpart |
+| `reduce_shape:percentile` | `unclassified` | `IndexError` | none | none | none | no counterpart |
+| `reduce_shape:prod` | `axis-not-integer` | none | `TypeError` | none | none | none |
+| `reduce_shape:prod` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
+| `reduce_shape:prod` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | `ValueError` |
+| `reduce_shape:prod` | `keepdims-no-axis` | none | `TypeError` | none | none | none |
 | `reduce_shape:ptp` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:ptp` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:ptp` | `reduce-empty` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:quantile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:quantile` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:quantile` | `quantile-empty` | `IndexError` | `RuntimeError`, `TypeError` | `TypeError` | `TypeError` | no counterpart |
-| `reduce_shape:quantile` | `unclassified` | `IndexError` | `TypeError` | none | none | no counterpart |
-| `reduce_shape:std` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `IndexError` | `IndexError` | `AxisError` |
+| `reduce_shape:quantile` | `axis-not-integer` | none | `TypeError` | none | none | no counterpart |
+| `reduce_shape:quantile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:quantile` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart |
+| `reduce_shape:quantile` | `quantile-empty` | `IndexError` | none | `TypeError` | `TypeError` | no counterpart |
+| `reduce_shape:quantile` | `reduce-empty-array` | none | `RuntimeError` | none | none | no counterpart |
+| `reduce_shape:quantile` | `unclassified` | `IndexError` | none | none | none | no counterpart |
+| `reduce_shape:std` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError` | `IndexError` | `AxisError` |
 | `reduce_shape:std` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `reduce_shape:sum` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `AxisError` |
+| `reduce_shape:sum` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `reduce_shape:sum` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `reduce_shape:var` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `IndexError` | `IndexError` | `AxisError` |
+| `reduce_shape:var` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError` | `IndexError` | `AxisError` |
 | `reduce_shape:var` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `repeat` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | `AxisError` |
 | `repeat` | `negative-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
-| `repeat` | `repeat-count` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
+| `repeat` | `repeat-count` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reshape` | `reshape-size` | `ValueError` | `RuntimeError` | `TypeError`, `ZeroDivisionError` | `TypeError`, `ZeroDivisionError` | `ValueError` |
 | `reshape` | `reshape-two-unknowns` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |
+| `searchsorted` | `searchsorted-batch` | none | `RuntimeError` | none | none | none |
 | `searchsorted` | `searchsorted-rank` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `squeeze` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `AxisError` |
+| `squeeze` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `squeeze` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `squeeze` | `squeeze-size` | `ValueError` | none | `ValueError` | `ValueError` | `ValueError` |
 | `stack` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `stack` | `join-empty` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `stack` | `stack-mismatch` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
+| `stack` | `stack-mismatch` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `swapaxes` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError` | `IndexError` | no counterpart |
 | `tensordot` | `axis-out-of-range` | `IndexError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `IndexError` |
-| `tensordot` | `tensordot-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
+| `tensordot` | `tensordot-size` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `tile` | `negative-size` | `ValueError` | `RuntimeError` | `MLIRError` | `MLIRError` | `ValueError` |
+| `tile` | `shape-not-a-tuple` | none | `TypeError` | none | none | none |
 | `transpose` | `axis-out-of-range` | none | none | `ValueError` | `ValueError` | none |
 | `transpose` | `axis-repeated` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |
 | `transpose` | `transpose-count` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |

@@ -13,6 +13,7 @@ from shaperules import Known, Refused, Unknown
 from .oracle import (
     assignments,
     at,
+    by_design,
     call,
     concrete_shapes,
     empty,
@@ -132,8 +133,9 @@ def test_index_by_arrays_and_masks_of_known_sizes(
             real = call(lambda: xp.index(empty(shape), key))
             assert isinstance(real, IndexError), (shape, key, real)
         return
-    if not kept_by_guard(answer):
-        # Another library's rules answer Unknown for known sizes only where a guard keeps a bug of the library.
+    if not kept_by_guard(answer) and not by_design(answer):
+        # Another library's rules answer Unknown for known sizes only where a guard keeps a bug of the library,
+        # or where its profile leaves the answer open, as torch's several `...`.
         assert not isinstance(answer, Unknown), answer
     check_advanced(shape, spec, length)
 

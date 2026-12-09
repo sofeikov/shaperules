@@ -377,7 +377,10 @@ class _Torch(Library):
             return torch.cat(list(arrays), dim=axis)
 
         def tile(a: Any, reps: Any) -> Any:
-            return torch.tile(a, (reps,) if isinstance(reps, int) else tuple(reps))
+            return torch.tile(a, reps if isinstance(reps, int) else tuple(reps))
+
+        def reshape(a: Any, shape: Any) -> Any:
+            return torch.reshape(a, shape if isinstance(shape, int) else tuple(shape))
 
         def repeat(a: Any, repeats: Any, axis: Any = None) -> Any:
             counts = torch.tensor(repeats, dtype=torch.int64) if isinstance(repeats, list) else repeats
@@ -446,7 +449,7 @@ class _Torch(Library):
             "moveaxis": [Call("torch.moveaxis", torch.moveaxis)],
             "squeeze": [Call("torch.squeeze", squeeze, "dim=axis")],
             "expand_dims": [Call("torch.unsqueeze", lambda a, axis: torch.unsqueeze(a, axis), "dim=axis")],
-            "reshape": [Call("torch.reshape", lambda a, shape: torch.reshape(a, tuple(shape)))],
+            "reshape": [Call("torch.reshape", reshape, "a shape as a tuple; one int as it is")],
             "concatenate": [Call("torch.cat", concatenate, "dim=axis; no dim=None")],
             "stack": [Call("torch.stack", lambda arrays, axis=0: torch.stack(list(arrays), dim=axis), "dim=axis")],
             "hstack": [Call("torch.hstack", lambda arrays: torch.hstack(list(arrays)))],
@@ -461,8 +464,9 @@ class _Torch(Library):
             "zeros_like": [Call("torch.zeros_like", zeros_like, "shape=: a.new_zeros(shape)")],
             "pad": [Call("torch.nn.functional.pad", pad,
                          "pad_width as a flat list, last axis first; edge: replicate, wrap: circular")],
-            "diff": [Call("torch.diff", lambda a, n=1, axis=-1: torch.diff(a, n=n, dim=axis), "dim=axis")],
-            "tile": [Call("torch.tile", tile, "reps as a tuple")],
+            "diff": [Call("torch.diff", lambda a, n=1, axis=-1, prepend=None, append=None:
+                          torch.diff(a, n=n, dim=axis, prepend=prepend, append=append), "dim=axis")],
+            "tile": [Call("torch.tile", tile, "reps a sequence as a tuple")],
             "repeat": [Call("torch.repeat_interleave", repeat, "dim=axis; a list of counts as a tensor")],
             "result_type": [Call("torch.result_type", result_type, "two operands only")],
             "index": [Call("a[key]", index, "index arrays as tensors")],

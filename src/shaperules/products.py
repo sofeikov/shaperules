@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 from ._assemble import assemble, check_only, forced, meet, stretch
 from ._context import LIBRARY
-from ._libraries.records import RepeatedAxisOrder
+from ._libraries.records import AxesSpelling, RepeatedAxisOrder
 from ._runs import in_run, min_rank, settle
 from .axes import _index, _is_one_axis, _reduce, normalize_axis
 from .dims import (
@@ -230,12 +230,13 @@ def tensordot(
     """
     left, right = as_shape(a), as_shape(b)
     products = LIBRARY.get().products
-    if products.axes_python_ints and not _python_axes(axes):
-        return refused(
-            "tensordot-axes",
-            f"tensordot: axes is a Python int, or a pair of ints or of lists of them, not {axes!r}",
-            "TypeError",
+    spelling = products.axes_spelling
+    if spelling is not AxesSpelling.ANY_INTEGERS and not _spelled(axes, spelling):
+        written = (
+            "a Python int, or a pair of ints or of lists of them" if spelling is AxesSpelling.PYTHON_INT_OR_PAIR
+            else "a Python int, or a pair of lists of them"
         )
+        return refused("tensordot-axes", f"tensordot: axes is {written}, not {axes!r}", "TypeError")
     axes_a, axes_b = _tensordot_axes(axes)
     # Only a count of 0 or less, or two empty lists, sums over nothing.
     if not axes_a and not axes_b and products.negative_count_refused and _negative(axes):
@@ -606,14 +607,14 @@ def _tensordot_axes(axes: TensordotAxes) -> tuple[list[int], list[int]]:
     return _listed(first), _listed(second)
 
 
-def _python_axes(axes: object) -> bool:
-    """Whether `axes` is a Python int, or a pair of two ints or of two lists or tuples: as JAX reads them."""
-    if type(axes) is int:
+def _spelled(axes: object, spelling: AxesSpelling) -> bool:
+    """Whether `axes` is spelled as a library that reads only Python ints and lists takes it: JAX or torch."""
+    if type(axes) is int or (type(axes) is bool and spelling is AxesSpelling.INT_OR_TWO_SEQUENCES):
         return True
     if not isinstance(axes, (tuple, list)) or len(axes) != 2:
         return False
     first, second = axes
-    ints = isinstance(first, int) and isinstance(second, int)
+    ints = isinstance(first, int) and isinstance(second, int) and spelling is AxesSpelling.PYTHON_INT_OR_PAIR
     return ints or (isinstance(first, (tuple, list)) and isinstance(second, (tuple, list)))
 
 

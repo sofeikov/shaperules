@@ -10,9 +10,11 @@ from hypothesis import strategies as st
 
 from .oracle import (
     LIBRARY,
+    REDUCED_TYPES,
     assignments,
     at,
     at_most_elements,
+    by_design,
     call,
     check,
     concrete_shapes,
@@ -134,7 +136,7 @@ def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object
                     lambda real, dtype=dtype: function(xp.zeros(real[0], dtype), axis=axis, keepdims=keepdims),  # type: ignore[misc]
                 )
         return
-    for dtype in (np.float64, np.int8):
+    for dtype in REDUCED_TYPES:
         check(
             answer, [shape],
             lambda real, dtype=dtype: function(xp.zeros(real[0], dtype), axis=axis, keepdims=keepdims),  # type: ignore[misc]
@@ -321,6 +323,7 @@ def test_ufunc_arity() -> None:
     assert ufunc_arity("matmul") is None
 
 
+@numpy_only
 def test_refusal_names_the_axis_at_fault() -> None:
     out_of_range = sr.reduce((2, 3), axis=(0, -5))
     assert out_of_range.refusal.kind == "axis-out-of-range" and out_of_range.refusal.axis == -5
@@ -596,6 +599,7 @@ def test_vecdot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axis: int
     check(sr.vecdot(a, b, axis), [a, b], lambda real: xp.vecdot(empty(real[0]), empty(real[1]), axis=axis))
 
 
+@numpy_only
 def test_dot_differs_from_matmul() -> None:
     assert sr.dot((2, 3, 4), (5, 4, 6)) == sr.Known((2, 3, 5, 6))
     assert sr.matmul((2, 3, 4), (5, 4, 6)).refusal.kind == "matmul-batch"  # type: ignore[union-attr]
@@ -626,6 +630,8 @@ def test_broadcast_to(shape: tuple[str, ...], target: tuple[str, ...]) -> None:
 def test_broadcast_to_of_known_sizes(shape: tuple[int, ...], target: object) -> None:
     answer = sr.broadcast_to(shape, target)  # type: ignore[arg-type]
     real = call(lambda: xp.broadcast_to(empty(shape), target))  # type: ignore[call-overload]
+    if by_design(answer):
+        return
     if isinstance(answer, sr.Known):
         assert real == answer.value, (answer, real)
     else:
@@ -985,6 +991,7 @@ def test_a_kth_out_of_bounds_carries_the_kth_the_axis_and_its_size() -> None:
     assert (refused.refusal.axis, refused.refusal.sizes) == (-1, (sr.dim("k"), 2))
 
 
+@numpy_only
 def test_tensordot_of_one_name_summed_against_two_sizes() -> None:
     n = sr.sym("n")
     # The call of issue #79: n must be 2 and 3 at once, so NumPy raises whatever n is.
@@ -1006,6 +1013,7 @@ def test_tensordot_of_one_name_summed_against_two_sizes() -> None:
     assert bounded.refusal.kind == "tensordot-size"  # type: ignore[union-attr]
 
 
+@numpy_only
 def test_tensordot_of_a_formula_summed_against_two_sizes() -> None:
     # A pair whose sizes differ by a multiple of one name fixes it: n + 1 against 2 makes n 1.
     # Through a formula of two names too: 2*n against 4 makes n 2, then n + m against 5 makes m 3, not 2.

@@ -159,6 +159,12 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     ix = LIBRARY.get().indexing
     if ix.list_key is not None and isinstance(key, list):
         return Refused(ix.list_key)
+    if ix.negative_step is not None and isinstance(key, slice):
+        # A slice alone, not in a tuple, is read before the array is: torch refuses its step whatever the shape.
+        if _step_zero(key):
+            return _zero_step([])
+        if _backward_step([key]):
+            return Refused(ix.negative_step)
     given = key if isinstance(key, tuple) else (key,)
     items = [_item(item) for item in given]
     if ix.empty_nested_list is not None and any(
@@ -173,7 +179,7 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     if any(isinstance(item, (IntArray, Mask)) for item in items):
         return _advanced(operand, items, ix)
     if sum(1 for item in items if item is Ellipsis) > 1:
-        return _several_ellipses(ix, items)
+        return _several_ellipses(ix, items, operand)
     consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
     if consuming > len(operand):
         return refused(
@@ -181,8 +187,6 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
             "IndexError",
         )
-    if ix.negative_step is not None and _backward_step(items):
-        return Refused(ix.negative_step)
     if not any(item is Ellipsis for item in items):
         items.append(Ellipsis)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
@@ -204,6 +208,8 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         elif isinstance(item, slice):
             if _step_zero(item):
                 return _zero_step(checks, checked)
+            if ix.negative_step is not None and _backward_step([item]):
+                return _zero_step(checks, checked, Refused(ix.negative_step))
             length = _slice_length(operand[axis], item)
             parts.append(length)
             pieces.append(partial(_slice_split, operand[axis], item) if isinstance(length, Unknown) else length)
@@ -221,17 +227,37 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     return with_cases(assemble(parts), pieces)
 
 
-def _several_ellipses(ix: Indexing, items: list[Any]) -> Outcome[Shape]:
+def _several_ellipses(ix: Indexing, items: list[Any], operand: Shape) -> Outcome[Shape]:
     """A key with more than one `...`: the library's refusal, or `Unknown` where it takes them.
 
-    A negative step the library refuses is refused there too: it does not
-    depend on which axes each `...` stands for.
+    Where it takes them, too many indices are refused first, then a
+    negative step the library refuses: neither depends on which axes each
+    `...` stands for. On a shape with a run, too many indices depend on the
+    run's length, and the answer is `Unknown`.
     """
     if ix.several_ellipses is not None:
         return Refused(ix.several_ellipses)
-    if ix.negative_step is not None and _backward_step(items):
+    consuming = sum(_takes(item) for item in items)
+    fixed = sum(1 for entry in operand if not isinstance(entry, Run))
+    if consuming > fixed:
+        if fixed == len(operand):
+            return refused(
+                "index-too-many",
+                f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
+                "IndexError",
+            )
+        return Unknown(
+            f"an index with several '...' takes {consuming} axes of {fmt_shape(operand)}, "
+            "too many or not as the run's length decides"
+        )
+    if ix.negative_step is not None and _backward_step(items[:_first_integer(items)]):
         return Refused(ix.negative_step)
     return Unknown("an index with several '...' is taken, and which axes each stands for is not modelled")
+
+
+def _first_integer(items: list[Any]) -> int:
+    """The place of the key's first integer, or its length: a library that checks the items in order checks it first."""
+    return next((i for i, item in enumerate(items) if isinstance(item, int)), len(items))
 
 
 def _backward_step(items: list[Any]) -> bool:
@@ -253,9 +279,7 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
     """
     ellipses = [i for i, item in enumerate(items) if item is Ellipsis]
     if len(ellipses) > 1:
-        return _several_ellipses(ix, items)
-    if ix.negative_step is not None and _backward_step(items):
-        return Refused(ix.negative_step)
+        return _several_ellipses(ix, items, operand)
     split = ellipses[0] if ellipses else len(items)
     before, after = items[:split], items[split + 1:]
     head, tail = cast(Sizes, operand[:at]), cast(Sizes, operand[at + 1:])
@@ -265,6 +289,10 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
         return Unknown(
             f"the index takes axes of {fmt_shape(operand)} in its run, or as many as the run's length decides"
         )
+    if ix.negative_step is not None and _backward_step(items[:_first_integer(items)]):
+        # Too many indices are refused first, which the axes taken rule out above. Refused before any
+        # integer is checked; one after an integer is refused where it is met, below.
+        return Refused(ix.negative_step)
     if any(isinstance(item, (IntArray, Mask)) for item in items):
         return _advanced(operand, items, ix, at)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
@@ -274,6 +302,8 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
     for item in before:
         if _step_zero(item):
             return _zero_step(checks)
+        if ix.negative_step is not None and _backward_step([item]):
+            return _zero_step(checks, None, Refused(ix.negative_step))
         parts.append(1 if item is None else _basic(item, axis, head[axis], ix))
         if isinstance(item, int):
             checks.append(cast(Outcome[Shape], parts[-1]))
@@ -285,6 +315,8 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
     for item in after:
         if _step_zero(item):
             return _zero_step(checks)
+        if ix.negative_step is not None and _backward_step([item]):
+            return _zero_step(checks, None, Refused(ix.negative_step))
         parts.append(1 if item is None else _basic(item, axis, tail[axis], ix))
         if isinstance(item, int):
             checks.append(cast(Outcome[Shape], parts[-1]))
@@ -304,23 +336,28 @@ def _step_zero(item: object) -> bool:
     return isinstance(item, slice) and _part(item.step) == 0
 
 
-def _zero_step(checks: Sequence[Outcome[Shape]], pieces: Sequence[Later] | None = None) -> Outcome[Shape]:
+def _zero_step(
+    checks: Sequence[Outcome[Shape]], pieces: Sequence[Later] | None = None, step: Refused | None = None
+) -> Outcome[Shape]:
     """A key with a slice of step 0: NumPy's `ValueError`, unless a check it makes first refuses.
 
     `checks` are the checks NumPy makes before it reads the step: of the
     masks, and of the integers written before the slice. Where one of them
     refuses at every assignment, that is the answer. Where one may refuse,
     the answer is `Unknown` and its likely reading the step's refusal, and
-    `pieces`, the cases of those checks in order, give its cases.
+    `pieces`, the cases of those checks in order, give its cases. With
+    `step`, the slice's step is negative and that is its refusal: a library
+    that refuses one, as torch does, checks the integers before it too.
     """
-    refusal = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
+    refusal = refused("slice-step-zero", "slice step cannot be zero", "ValueError") if step is None else step
     before = assemble(checks)
     if isinstance(before, Refused):
         return before
     if isinstance(before, Known):
         return refusal
     likely = before.likely if isinstance(before.likely, Refused) else refusal
-    reason = f"{before.reason}, and where that holds the slice of step 0 raises ValueError"
+    written = "of step 0" if step is None else "of a negative step"
+    reason = f"{before.reason}, and where that holds the slice {written} raises {refusal.refusal.raises}"
     answer: Unknown[Shape] = Unknown(reason, likely)
     if pieces is None:
         return answer
@@ -424,7 +461,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     likely reading is the one where they are equal.
     """
     if sum(1 for item in items if item is Ellipsis) > 1:
-        return _several_ellipses(ix, items)
+        return _several_ellipses(ix, items, operand)
     consuming = sum(_takes(item) for item in items)
 
     def label(axis: int) -> int:

@@ -102,7 +102,8 @@ def test_the_maps_hold_what_was_measured() -> None:
     # range raising different classes from one function to the next, JAX's TypeError when tracing.
     assert raises.TORCH["broadcast", "broadcast"] == "RuntimeError"
     assert raises.TORCH["concatenate", "axis-out-of-range"] == "IndexError"
-    assert raises.TORCH["reduce_shape:sum", "axis-out-of-range"] == "Exception"
+    assert raises.TORCH["reduce_shape:sum", "axis-out-of-range"] == "IndexError"
+    assert raises.TORCH["reduce_shape:quantile", "axis-out-of-range"] == "Exception"
     assert raises.TORCH["pad", "pad-width"] == "RuntimeError"
     assert raises.JAX64["swapaxes", "axis-out-of-range"] == "IndexError"
     assert raises.JAX64["reduce_shape:sum", "axis-out-of-range"] == "ValueError"
