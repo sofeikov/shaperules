@@ -11,15 +11,20 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   build:
     # --strict turns a broken internal link or a page missing from the
     # nav into a failed build, on pull requests too.
+    #
+    # Each pull request is a group of its own, where a newer push cancels
+    # the build of the push before it, so no build waits for another pull
+    # request's or for main's. The builds of main are one group and none is
+    # cancelled while it runs: they finish in the order of their pushes, and
+    # so do the deployments after them.
     name: build (mkdocs --strict)
+    concurrency:
+      group: docs-build-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,9 +39,15 @@ jobs:
           path: site
 
   deploy:
+    # One deployment to Pages at a time, and none cancelled while it runs.
+    # A pull request never deploys, and the github-pages environment takes
+    # deployments from main only.
     name: deploy to GitHub Pages
     if: github.event_name != 'pull_request'
     needs: build
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       pages: write
