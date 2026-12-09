@@ -324,7 +324,28 @@ def _zero_step(checks: Sequence[Outcome[Shape]], pieces: Sequence[Later] | None 
     answer: Unknown[Shape] = Unknown(reason, likely)
     if pieces is None:
         return answer
-    return with_cases(answer, [*pieces, Split((Case(TRUE, refusal),))])
+    return with_cases(answer, [partial(_zero_step_cases, pieces, refusal)])
+
+
+def _zero_step_cases(pieces: Sequence[Later], refusal: Refused) -> Split | Known[Sizes] | Refused | None:
+    """The cases of a step of 0 after checks that may refuse, as one place.
+
+    Each check's refusal holds where the checks before it pass, and the
+    step's where they all pass. One place, rather than a place per check
+    and one for the step, so that facts that leave a check undecided
+    never leave the step's refusal alone.
+    """
+    cases: list[Case[Sizes]] = []
+    passed: Condition = TRUE
+    for later in pieces:
+        piece = later() if callable(later) else later
+        if isinstance(piece, Known):
+            continue
+        if not isinstance(piece, Split):
+            return None
+        cases.extend(Case(passed & case.when, case.then) for case in piece.cases if isinstance(case.then, Refused))
+        passed = passed & piece.valid
+    return split([*cases, Case(passed, refusal)])
 
 
 def _takes(item: Any) -> int:

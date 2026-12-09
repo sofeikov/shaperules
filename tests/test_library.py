@@ -1401,7 +1401,9 @@ def unwritten(groups: dict[str, Callable[[], Iterator[tuple[str, Callable[[], ob
 
 
 # What the rules hand `_cases.later` to write a piece of their cases with, in `partial`s.
-PIECE_WRITERS = {"either", "stretch_split", "_slice_split", "_integer_split", "_two_cases", "_divided"}
+PIECE_WRITERS = {
+    "either", "stretch_split", "_slice_split", "_integer_split", "_two_cases", "_divided", "_zero_step_cases",
+}
 
 
 def writers(answer: sr.Unknown[Any]) -> set[str]:
