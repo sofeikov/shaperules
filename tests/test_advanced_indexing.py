@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 from shaperules import Known, Refused, Unknown
 
 from .oracle import (
+    LIBRARY,
     assignments,
     at,
     by_design,
@@ -229,8 +230,10 @@ def test_index_arrays_beside_a_run() -> None:
         "axis 0", "axis -2"
     ).replace("axis 1", "axis -1")
     assert sr.index((run, 5, 5), (..., sr.IntArray((3,)), [0, 1, 2])) == Known((run, 3))
-    # Separated by `...`, the arrays' result goes in front.
-    assert sr.index((4, run, 5), (sr.IntArray((3,)), ..., sr.IntArray((3,)))) == Known((3, run))
+    # Separated by `...`, the arrays' result goes in front. torch keeps them together where the `...` stands for no
+    # axis, so where it stands for the run alone the answer depends on the run's length.
+    apart = sr.index((4, run, 5), (sr.IntArray((3,)), ..., sr.IntArray((3,))))
+    assert isinstance(apart, Unknown) if LIBRARY == "torch" else apart == Known((3, run))
     assert sr.index((4, run, 5), (sr.Mask((4,), 2), ..., 0)) == Known((2, run))
     refusal = sr.index((run, 2), (..., sr.Mask((3,))))
     assert isinstance(refusal, Refused) and refusal.refusal.axis == -1
