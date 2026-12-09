@@ -93,7 +93,7 @@ Fourteen element types are covered, from `bool` to `complex128`, along with Pyth
 - Indexing: `index` and `slice_length`, for integers, slices, `None` and `...`, index arrays (`IntArray`), boolean masks (`Mask`), lists and bools; `nonzero`, `flatnonzero`, `argwhere`.
 - Element types: `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`.
 - Memory layout: `Layout`, the strides of a result and whether `reshape` copies. Repairs: `repairs`, the edits that make a refused call answer.
-- Libraries: `sr.library("jax")` returns a `Dialect`, every rule answering for JAX, its shapes, element types and exceptions, in its default 32-bit mode, and `sr.library("jax", x64=True)` in its 64-bit mode; `sr.library("numpy")` gives the module functions' answers. See [JAX](guide/jax.md). torch is planned.
+- Libraries: `sr.library("jax")` returns a `Dialect`, every rule answering for JAX, its shapes, element types and exceptions, in its default 32-bit mode, and `sr.library("jax", x64=True)` in its 64-bit mode; `sr.library("torch")` answers for torch; `sr.library("numpy")` gives the module functions' answers. See [JAX](guide/jax.md) and [torch](guide/torch.md).
 
 [Shape rules](guide/shape-rules.md) goes through them one by one. What is not covered is listed in [Limitations and roadmap](internals/limitations.md).
 
