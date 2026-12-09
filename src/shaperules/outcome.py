@@ -57,15 +57,23 @@ class Refusal:
             the sizes disagree: counted from the end (-1 is the last) for
             the two that broadcast, an index into the shapes for the two
             joins. For `"kth-out-of-bounds"` it is the axis as written, or
-            None for `axis=None`. A caller that writes its own message
-            reads it here.
+            None for `axis=None`. For `"index-mask-shape"` it is the axis
+            the mask does not fit. For `"index-out-of-bounds"` it is the
+            axis as the message counts it: from the front, or from the
+            back (-1 is the last) for an item after `...` on a shape with
+            a run of axes. A caller that writes its own message reads it
+            here.
         sizes: The sizes that disagree, for a refusal about sizes that met
             and never fit, else empty. For `"kth-out-of-bounds"` it is the
             size of the axis, or of the flattened array, and then the index
             of `kth` outside it, as written: the first, in the order
             written, that is outside it at every size the refusal covers.
             With known sizes that is the one NumPy's message names; with a
-            named size, NumPy may name an earlier one at some sizes.
+            named size, NumPy may name an earlier one at some sizes. For
+            `"index-mask-shape"` it is the mask's size, then the axis's.
+            For `"index-out-of-bounds"` it is the size of the axis, then
+            the integer as written; for an array of positions on an axis
+            of size 0, whose values are not known, the size alone.
         measured: True when `raises` was read from the library's measured
             answer for these element types, a cell of its generated
             tables, rather than given by the rule. Left out of the repr

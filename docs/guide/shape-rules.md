@@ -822,7 +822,7 @@ Known(value=(3, 1))
 
 ```
 
-NumPy raises `IndexError` for the three refusals:
+NumPy raises `IndexError` for these three refusals, and `ValueError` for a slice whose step is 0:
 
 ```python
 >>> sr.index((3, 4), 5).refusal.kind
@@ -831,6 +831,17 @@ NumPy raises `IndexError` for the three refusals:
 'index-too-many'
 >>> sr.index((3, 4), (..., ...)).refusal.kind
 'index-ellipsis'
+>>> sr.index((3, 4), (slice(None), slice(None, None, 0))).refusal.kind
+'slice-step-zero'
+
+```
+
+NumPy checks the integers and the steps in the order the key writes them, so an integer out of bounds before a step of 0 is the refusal: `sr.index((3, 4), (5, slice(None, None, 0)))` is `index-out-of-bounds`. An `index-out-of-bounds` refusal carries the axis and, in `sizes`, the size of the axis and the integer, for a caller that writes its own message:
+
+```python
+>>> refusal = sr.index((3, 4), (0, 9)).refusal
+>>> refusal.axis, refusal.sizes
+(1, (4, 9))
 
 ```
 

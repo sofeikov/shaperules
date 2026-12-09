@@ -336,7 +336,7 @@ Traceback (most recent call last):
     ...
 TypeError: not an index: 'x'; an array is written IntArray(shape) or Mask(shape)
 
->>> sr.index((3,), slice(None, None, 0))
+>>> sr.slice_length(3, slice(None, None, 0))
 Traceback (most recent call last):
     ...
 ValueError: slice step cannot be zero

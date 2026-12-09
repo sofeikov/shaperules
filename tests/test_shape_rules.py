@@ -420,7 +420,8 @@ def test_stack(operands: list[tuple[str, ...]], axis: int) -> None:
 
 
 bounds = st.one_of(st.none(), st.integers(-6, 6))
-steps = st.one_of(st.none(), st.integers(-3, 3).filter(lambda s: s != 0))
+# A step of 0 is NumPy's ValueError, which `index` refuses as `slice-step-zero`.
+steps = st.one_of(st.none(), st.integers(-3, 3))
 items = st.one_of(
     st.integers(-5, 5),
     st.builds(slice, bounds, bounds, steps),
@@ -441,6 +442,84 @@ def test_index(shape: tuple[str, ...], key: object) -> None:
 @given(concrete_shapes(), keys)
 def test_index_of_known_sizes(shape: tuple[int, ...], key: object) -> None:
     check(sr.index(shape, key), [shape], lambda real: xp.index(empty(real[0]), key))  # type: ignore[arg-type, index]
+
+
+def _fields(answer: sr.Outcome[sr.Shape]) -> tuple[str, int | None, tuple[object, ...]]:
+    assert isinstance(answer, sr.Refused), answer
+    return answer.refusal.kind, answer.refusal.axis, answer.refusal.sizes
+
+
+def _numpy_error(shape: tuple[int, ...], key: tuple[object, ...]) -> BaseException:
+    try:
+        np.empty(shape)[key]  # type: ignore[index]
+    except (IndexError, ValueError) as error:
+        return error
+    raise AssertionError(f"NumPy takes {key} on {shape}")
+
+
+def test_a_slice_of_step_0_is_refused() -> None:
+    # Issue #109: NumPy's ValueError, answered as `Refused` like its other index errors.
+    zero = slice(None, None, 0)
+    for shape, key in [
+        ((3, 4), (zero,)),
+        ((3, 4), (slice(None), zero)),
+        (("N",), (zero,)),
+        (("N", 4), (zero, 5)),
+        ((3, 4, 5), (1, zero)),
+        (("*B", 4), (..., zero)),
+        ((3, 4), (sr.IntArray((2,)), zero)),
+        ((3, 4, 5), ([0, 1], zero, [0, 1, 2])),
+        ((0, 4), (sr.IntArray((2,)), zero)),
+    ]:
+        answer = sr.index(shape, key)  # type: ignore[arg-type]
+        assert _fields(answer) == ("slice-step-zero", None, ()), (shape, key)
+        assert answer.refusal.raises == "ValueError"  # type: ignore[union-attr]
+    # NumPy checks the masks first, then the integers and the steps in the order written.
+    assert _fields(sr.index((3, 4), (5, zero)))[0] == "index-out-of-bounds"
+    assert _fields(sr.index((3, 4), (zero, sr.Mask((5,)))))[0] == "index-mask-shape"
+    assert _fields(sr.index((0, 4), (sr.IntArray(()), zero)))[0] == "index-out-of-bounds"
+    assert _fields(sr.index((3, 4), (zero, 0, 0)))[0] == "index-too-many"
+    for shape, key in [
+        ((3, 4), (5, zero)), ((3, 4), (zero, 5)), ((3, 4), (zero, [True] * 5)), ((0, 4), (np.intp(0), zero)),
+    ]:
+        real = _numpy_error(shape, key)
+        assert sr.index(shape, key).refusal.raises == type(real).__name__, (shape, key, real)  # type: ignore[union-attr, arg-type]
+    # An integer before the step that may be out of bounds: NumPy's error depends on the size.
+    answer = sr.index(("n", 4), (5, zero))
+    assert isinstance(answer, sr.Unknown) and _fields(answer.likely)[0] == "slice-step-zero"  # type: ignore[arg-type]
+    assert answer.cases is not None
+    assert _fields(answer.cases.at({"n": 3}))[0] == "index-out-of-bounds"
+    assert _fields(answer.cases.at({"n": 6}))[0] == "slice-step-zero"
+    with pytest.raises(ValueError, match="slice step cannot be zero"):
+        sr.slice_length(3, zero)
+
+
+def test_an_index_out_of_bounds_carries_its_axis_and_sizes() -> None:
+    # Issue #110: the axis as the message counts it, then the size of the axis and the integer as written.
+    for shape, key, axis, sizes in [
+        ((3, 4), (5,), 0, (3, 5)),
+        ((3, 4), (0, -5), 1, (4, -5)),
+        ((3, 4, 5), (..., 7), 2, (5, 7)),
+        ((3, 4, 5), (..., -6, slice(None)), 1, (4, -6)),
+        ((2, 3, 4), (5, slice(None), [0, 1]), 0, (2, 5)),
+    ]:
+        assert _fields(sr.index(shape, key)) == ("index-out-of-bounds", axis, sizes)  # type: ignore[arg-type]
+        message = f"index {sizes[1]} is out of bounds for axis {axis} with size {sizes[0]}"
+        assert message in str(_numpy_error(shape, key))
+    # After `...` on a shape with a run, the axis is counted from the back; before it, from the front.
+    assert _fields(sr.index(("*B", 2), (..., 2))) == ("index-out-of-bounds", -1, (2, 2))
+    assert _fields(sr.index(("*B", 4, 2), (..., -5, slice(None)))) == ("index-out-of-bounds", -2, (4, -5))
+    assert _fields(sr.index((2, "*B", 4), (3, ...))) == ("index-out-of-bounds", 0, (2, 3))
+    # An array of positions on an axis of size 0: the size alone.
+    assert _fields(sr.index((0, 3), sr.IntArray((2,)))) == ("index-out-of-bounds", 0, (0,))
+    assert _fields(sr.index((3, 0), (slice(None), sr.IntArray((2,))))) == ("index-out-of-bounds", 1, (0,))
+    assert _fields(sr.index((3, 0), (slice(None), sr.IntArray(())))) == ("index-out-of-bounds", 1, (0,))
+    # A named size is given as written, in the cases and the likely reading.
+    n = sr.sym("n")
+    answer = sr.index((n, 4), 5)
+    assert isinstance(answer, sr.Unknown) and answer.cases is not None
+    assert _fields(answer.cases.at({"n": 2})) == ("index-out-of-bounds", 0, (n, 5))
+    assert _fields(sr.index((n, 4), (slice(None), 4))) == ("index-out-of-bounds", 1, (4, 4))
 
 
 @RUNS
