@@ -93,8 +93,8 @@ jobs:
     #
     # The latest versions, and the swapped property tests recording every
     # library beside NumPy, run weekly, in libraries-weekly.yml. The rules
-    # answering for JAX are held against JAX in the jobs below: the grid in
-    # jax, the property tests in jax-properties.
+    # answering for JAX and torch are held against them in the jobs below:
+    # the grid in profiles, the property tests in properties.
     strategy:
       fail-fast: false
       matrix:
@@ -208,38 +208,51 @@ jobs:
           path: .passed
           key: ${{ steps.reads.outputs.key }}
 
-  jax:
-    # The rules answering for JAX, held against JAX itself on the versions
-    # in tools/libraries-pinned.txt, on every pull request: a change to any
-    # rule may change what they answer for JAX. tools/check_profile.py asks
-    # every call of the comparison's grid of the rules and of JAX, in each
-    # mode, and fails where the rules answer Known or Refused and JAX does
-    # otherwise. Only JAX and what the check needs are installed, not torch.
-    name: JAX (profile)
+  profiles:
+    # The rules answering for each library with a profile, held against the
+    # library itself on the versions in tools/libraries-pinned.txt, on every
+    # pull request: a change to any rule may change what they answer for it.
+    # tools/check_profile.py asks every call of the comparison's grid of the
+    # rules and of the library, JAX in each mode, and fails where the rules
+    # answer Known or Refused and the library does otherwise. Each library
+    # runs on a runner of its own, with only it and what the check needs
+    # installed, torch from its CPU index.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - title: JAX
+            pins: numpy|jax|jaxlib|ml_dtypes
+            libraries: --library jax32 --library jax64
+          - title: torch
+            pins: numpy|torch
+            libraries: --library torch
+    name: ${{ matrix.title }} (profile)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: Install the pinned JAX beside this checkout
+      - name: Install the pinned ${{ matrix.title }} beside this checkout
         run: |
-          uv venv --python 3.12 /tmp/jax
-          grep -E '^(numpy|jax|jaxlib|ml_dtypes)==' tools/libraries-pinned.txt > /tmp/jax.txt
-          uv pip install --python /tmp/jax/bin/python -r /tmp/jax.txt
-          uv pip install --python /tmp/jax/bin/python -e .
-      - name: Check JAX's profile on the comparison's grid
+          uv venv --python 3.12 /tmp/library
+          grep -E '^(${{ matrix.pins }})==' tools/libraries-pinned.txt > /tmp/pins.txt
+          uv pip install --python /tmp/library/bin/python --torch-backend cpu -r /tmp/pins.txt
+          uv pip install --python /tmp/library/bin/python -e .
+      - name: Check ${{ matrix.title }}'s profile on the comparison's grid
         env:
           JAX_PLATFORMS: cpu
-        run: /tmp/jax/bin/python tools/check_profile.py --library jax32 --library jax64
+        run: /tmp/library/bin/python tools/check_profile.py ${{ matrix.libraries }}
 
-  jax-properties:
+  properties:
     # The property tests of test_shape_rules.py, test_runs.py and
-    # test_advanced_indexing.py with JAX as the oracle, each mode on a
-    # runner of its own: they ask the rules answering for JAX, its profile
-    # with the rules it holds (shaperules._dialect.MEASURED), and fail where
-    # JAX differs. A test asking a rule not held is skipped. Fewer examples
-    # than the suite against NumPy keep each mode under ten minutes, about
-    # 1,100 CPU-seconds over four workers.
+    # test_advanced_indexing.py with another library as the oracle, JAX in
+    # each mode and torch, each on a runner of its own: they ask the rules
+    # answering for the library, its profile with the rules it holds
+    # (shaperules._dialect.MEASURED), and fail where the library differs. A
+    # test asking a rule not held is skipped. Fewer examples than the suite
+    # against NumPy keep each JAX mode under ten minutes, about 1,100
+    # CPU-seconds over four workers; torch takes a few minutes.
     #
     # They run only when they must, as the libraries checks do (see the
     # comment there): on a pull request when the change touches a file that
@@ -250,8 +263,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        library: [jax32, jax64]
-    name: JAX (property tests, ${{ matrix.library }})
+        include:
+          - library: jax32
+            title: JAX (property tests, jax32)
+            pins: numpy|jax|jaxlib|ml_dtypes
+          - library: jax64
+            title: JAX (property tests, jax64)
+            pins: numpy|jax|jaxlib|ml_dtypes
+          - library: torch
+            title: torch (property tests)
+            pins: numpy|torch
+    name: ${{ matrix.title }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -266,7 +288,7 @@ jobs:
           reads="src/shaperules tests/__init__.py tests/oracle.py tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tools/libraries.py tools/libraries-pinned.txt pyproject.toml .github/workflows/ci.yml"
           state=$(git ls-files -s --error-unmatch -- $reads)
           hash=$(printf '%s\n' "$LIBRARY" "$state" | sha256sum | cut -d ' ' -f 1)
-          echo "key=jax-properties-passed-$(date -u +%G-%V)-$hash" >> "$GITHUB_OUTPUT"
+          echo "key=properties-passed-$(date -u +%G-%V)-$hash" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           elif git diff --quiet "origin/$GITHUB_BASE_REF...HEAD" -- $reads; then
@@ -294,13 +316,13 @@ jobs:
           fi
       - uses: astral-sh/setup-uv@v5
         if: steps.run.outputs.run == 'true'
-      - name: Install the pinned JAX and test tools beside this checkout
+      - name: Install the pinned library and test tools beside this checkout
         if: steps.run.outputs.run == 'true'
         run: |
-          uv venv --python 3.12 /tmp/jax
-          grep -E '^(numpy|jax|jaxlib|ml_dtypes|hypothesis|pytest|pytest-xdist)==' tools/libraries-pinned.txt > /tmp/jax.txt
-          uv pip install --python /tmp/jax/bin/python -r /tmp/jax.txt
-          uv pip install --python /tmp/jax/bin/python -e .
+          uv venv --python 3.12 /tmp/library
+          grep -E '^(${{ matrix.pins }}|hypothesis|pytest|pytest-xdist)==' tools/libraries-pinned.txt > /tmp/pins.txt
+          uv pip install --python /tmp/library/bin/python --torch-backend cpu -r /tmp/pins.txt
+          uv pip install --python /tmp/library/bin/python -e .
       - name: Run the shape property tests with ${{ matrix.library }} as the oracle
         if: steps.run.outputs.run == 'true'
         env:
@@ -309,7 +331,7 @@ jobs:
           SHAPERULES_EXAMPLES: "100"
           SHAPERULES_RUN_EXAMPLES: "30"
         run: |
-          /tmp/jax/bin/python -m pytest -p no:cacheprovider -q -n auto \
+          /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto \
             tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
           echo "${{ steps.reads.outputs.key }}" > .passed
       - name: Keep that this state passed
