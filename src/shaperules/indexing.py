@@ -227,13 +227,23 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     return with_cases(assemble(parts), pieces)
 
 
+def _together(positions: list[int]) -> bool:
+    """Whether the places of the advanced indices in the key follow one another."""
+    return not positions or positions == list(range(positions[0], positions[0] + len(positions)))
+
+
 def _several_ellipses(ix: Indexing, items: list[Any], operand: Shape) -> Outcome[Shape]:
     """A key with more than one `...`: the library's refusal, or `Unknown` where it takes them.
 
-    Where it takes them, too many indices are refused first, then a
-    negative step the library refuses: neither depends on which axes each
-    `...` stands for. On a shape with a run, too many indices depend on the
-    run's length, and the answer is `Unknown`.
+    Where it takes them, too many indices are refused first, which does
+    not depend on which axes each `...` stands for; on a shape with a run
+    it depends on the run's length, and the answer is `Unknown`. Then a
+    negative step the library refuses is refused where no integer, array
+    of positions of no axes or `None` comes before it: torch reads the
+    others without the axes they stand on. Every `...` moves torch on by
+    the axes it stands for, so one of those may meet an axis out of range
+    first: `a(2, 3, 4)[..., ..., None, ::-1]` raises `IndexError` for the
+    `None`.
     """
     if ix.several_ellipses is not None:
         return Refused(ix.several_ellipses)
@@ -250,14 +260,21 @@ def _several_ellipses(ix: Indexing, items: list[Any], operand: Shape) -> Outcome
             f"an index with several '...' takes {consuming} axes of {fmt_shape(operand)}, "
             "too many or not as the run's length decides"
         )
-    if ix.negative_step is not None and _backward_step(items[:_first_integer(items)]):
+    first = min(_first_integer(items), items.index(None) if None in items else len(items))
+    if ix.negative_step is not None and _backward_step(items[:first]):
         return Refused(ix.negative_step)
     return Unknown("an index with several '...' is taken, and which axes each stands for is not modelled")
 
 
 def _first_integer(items: list[Any]) -> int:
-    """The place of the key's first integer, or its length: a library that checks the items in order checks it first."""
-    return next((i for i, item in enumerate(items) if isinstance(item, int)), len(items))
+    """The place of the key's first integer, or its length: a library that checks the items in order checks it first.
+
+    An array of positions of no axes is an integer here, as torch reads it.
+    """
+    return next(
+        (i for i, item in enumerate(items) if isinstance(item, int) or (isinstance(item, IntArray) and not item.shape)),
+        len(items),
+    )
 
 
 def _backward_step(items: list[Any]) -> bool:
@@ -473,8 +490,6 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
             "IndexError",
         )
-    if ix.negative_step is not None and _backward_step(items):
-        return Refused(ix.negative_step)
     if not any(item is Ellipsis for item in items):
         items = [*items, Ellipsis]
     ints_first = ix.int_beside_arrays is IntRole.APPLIED_FIRST
@@ -495,9 +510,13 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     booleans: list[int] = []
     # The checks NumPy makes in the order written, with the steps of the
     # slices: of the integers, and of the arrays of no axes, which are
-    # integers to it. `zero` is how many come before the first step of 0.
+    # integers to it. `zero` is how many come before the first step of 0,
+    # or of a negative step the library refuses, `step` that refusal.
     ordered: list[Outcome[Shape]] = []
     zero: int | None = None
+    step: Refused | None = None
+    # Where a `...` that stands only for the run of axes is, which may be no axis at all.
+    run_ellipsis: int | None = None
     axis = 0
     # Where each item stands in the key, counting no integer applied first.
     position = -1
@@ -518,9 +537,17 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             kept.append(1)
         elif item is Ellipsis:
             skipped = len(operand) - consuming
+            if not ix.empty_ellipsis_separates:
+                if skipped == 0:
+                    # It stands for no axis, and so stands for nothing between the advanced indices.
+                    position -= 1
+                elif all(isinstance(entry, Run) for entry in operand[axis:axis + skipped]):
+                    run_ellipsis = position
             kept.extend(operand[axis:axis + skipped])
             axis += skipped
         elif isinstance(item, slice):
+            if zero is None and ix.negative_step is not None and _backward_step([item]):
+                zero, step = len(ordered), Refused(ix.negative_step)
             if _step_zero(item):
                 zero = len(ordered) if zero is None else zero
                 kept.append(1)
@@ -557,8 +584,10 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 shapes.append(())
                 axis += 1
     if zero is not None:
-        # NumPy reads the masks first, and the arrays of positions last.
-        return _zero_step([*masks, *ordered[:zero]])
+        # NumPy reads the masks first, and the arrays of positions last. A library that refuses a
+        # negative step, as torch does, reads the steps in order with the integers, and the masks later.
+        before = ordered[:zero] if ix.negative_step is not None else [*masks, *ordered[:zero]]
+        return _zero_step(before, None, step)
     joined = _as_equal(broadcast(*shapes))
     if isinstance(joined, Refused):
         listing = " ".join(fmt_shape(s) for s in shapes)
@@ -577,7 +606,12 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     # scalars out of that question still puts the result at the first
     # advanced index, a boolean scalar included.
     counted = positions if ix.scalar_bool_adjacency else [p for p in positions if p not in booleans]
-    together = not counted or counted == list(range(counted[0], counted[0] + len(counted)))
+    together = _together(counted)
+    if run_ellipsis is not None and together != _together([p - (p > run_ellipsis) for p in counted]):
+        return Unknown(
+            "whether the advanced indices stand together depends on whether the run of axes is empty: "
+            f"{fmt_shape(operand)} with a '...' that stands for its run alone"
+        )
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*checks]
     if not together:
         parts.append(joined)
