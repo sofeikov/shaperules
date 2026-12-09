@@ -80,12 +80,15 @@ jobs:
     # The files that will be uploaded, installed outside the checkout. First
     # the wheel alone, with no NumPy, which is the claim "no dependencies".
     # Then the test suite against the installed wheel, with NumPy as the oracle.
+    # A pull request tests on the oldest Python only: the wheel is one file
+    # for every Python, and ci.yml runs the suite on the oldest and the
+    # newest. Every other run, a tag's among them, tests on all four.
     needs: build
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13", "3.14"]
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.11"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

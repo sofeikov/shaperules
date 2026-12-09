@@ -4,6 +4,10 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Internal
+
+- CI starts fewer jobs for each push, since jobs waited ten minutes and more for a runner when several pull requests pushed at once. One job of `ci.yml`, `plan`, decides what the eight `libraries` checks and the three swapped property tests measure, as each decided in a job of its own before, by the same files, markers and week: a check with nothing to measure starts no job, where it took a runner for six seconds. `plan` looks the markers up through the REST API, by the run's own ref and main's, and lists in its summary what each check does and its key. On a pull request the suite runs on two pairs of Python and NumPy, the oldest and the newest, and `release.yml` tests the wheel on Python 3.11 only; a push to main still runs all six pairs and a tag all four Pythons. In `docs.yml` each pull request's build is a concurrency group of its own, and only the deployment keeps the `pages` group, so a build no longer waits for, or is replaced by, another pull request's. A pull request that touches none of the files the checks read starts 7 jobs of `ci.yml` where it started 21. The `libraries` jobs time out after 15 minutes, not 45.
+
 ## 0.15.0 (2026-12-09)
 
 ### Added
