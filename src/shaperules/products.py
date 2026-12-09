@@ -228,6 +228,28 @@ def tensordot(
         >>> fmt_shape(tensordot((2, "n", "m"), ("m", "n", 5), ([1, 2], [1, 0])).value)
         '(2, 5)'
     """
+    answer = _tensordot(a, b, axes)
+    if isinstance(answer, Refused) or LIBRARY.get().products.axes_spelling is not AxesSpelling.ANY_INTEGERS:
+        # JAX takes a bool among the axes listed; torch's spelling refuses it up front.
+        return answer
+    if not _bool_listed(axes):
+        return answer
+    # NumPy walks the sizes with a bool as its axis, and refuses it only when it transposes.
+    refusal = refused("tensordot-axes", f"tensordot: an axis listed in {axes!r} is a bool, not an integer", "TypeError")
+    return refusal if isinstance(answer, Known) else Unknown(answer.reason, refusal)
+
+
+def _bool_listed(axes: object) -> bool:
+    """Whether `axes` lists the axes of each operand and one of them is a bool."""
+    if isinstance(axes, bool) or not isinstance(axes, Sequence) or len(axes) != 2:
+        return False
+    return any(isinstance(x, bool) for part in axes if isinstance(part, Sequence) for x in part) or any(
+        isinstance(part, bool) for part in axes
+    )
+
+
+def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> Outcome[Shape]:
+    """`tensordot`, before a bool among the axes listed is refused."""
     left, right = as_shape(a), as_shape(b)
     products = LIBRARY.get().products
     spelling = products.axes_spelling
@@ -596,9 +618,9 @@ def _not_vectors(name: str, left: Shape, right: Shape) -> Refused:
 
 def _tensordot_axes(axes: TensordotAxes) -> tuple[list[int], list[int]]:
     """The axes of each operand, as NumPy reads the `axes` argument, before they are brought into range."""
-    if not isinstance(axes, bool) and _is_one_axis(axes):
-        # NumPy negates the count as given: an unsigned NumPy integer wraps
-        # around, and the first operand then has no axes summed over.
+    if isinstance(axes, bool) or _is_one_axis(axes):
+        # A bool is a count, as NumPy and torch read it: True sums one axis. NumPy negates the count as
+        # given: an unsigned NumPy integer wraps around, and the first operand then has no axes summed over.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             negated = operator.index(-axes)  # type: ignore[operator]
@@ -615,6 +637,10 @@ def _spelled(axes: object, spelling: AxesSpelling) -> bool:
         return False
     first, second = axes
     ints = isinstance(first, int) and isinstance(second, int) and spelling is AxesSpelling.PYTHON_INT_OR_PAIR
+    lists = isinstance(first, (tuple, list)) and isinstance(second, (tuple, list))
+    if spelling is AxesSpelling.INT_OR_TWO_SEQUENCES and lists:
+        # torch reads each axis of the lists as an int, and refuses a bool there.
+        return not any(isinstance(axis, bool) for axis in (*first, *second))
     return ints or (isinstance(first, (tuple, list)) and isinstance(second, (tuple, list)))
 
 

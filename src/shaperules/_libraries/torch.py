@@ -63,6 +63,7 @@ INDEXING = Indexing(
     empty_axis_positions=Decision.REFUSE,
     list_key=None,
     scalar_bool_adjacency=True,
+    empty_ellipsis_separates=False,
     masks_before_broadcast=False,
     empty_nested_list=None,
 )
