@@ -417,7 +417,7 @@ def test_the_dtypes_functions_answer_for_the_library() -> None:
 
 
 def test_a_library_not_answered_for() -> None:
-    with pytest.raises(ValueError, match="do not answer for 'torch'; they answer for 'numpy'"):
+    with pytest.raises(ValueError, match="do not answer for 'torch'; they answer for 'jax', 'numpy'"):
         sr.library("torch")
 
 
@@ -443,8 +443,8 @@ def test_a_library_is_added_with_its_settings(monkeypatch: pytest.MonkeyPatch) -
     assert isinstance(wide.index((2,), 0), sr.Unknown) and isinstance(narrow.index((2,), 0), sr.Known)
     with pytest.raises(TypeError, match="does not take the settings given: bits"):
         sr.library("test", bits=64)
-    with pytest.raises(ValueError, match="they answer for 'numpy', 'test'"):
-        sr.library("jax")
+    with pytest.raises(ValueError, match="they answer for 'jax', 'numpy', 'test'"):
+        sr.library("torch")
 
 
 # --- types -----------------------------------------------------------------------------

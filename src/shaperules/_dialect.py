@@ -1,7 +1,8 @@
 """The rules of one library, as one object: `sr.library(name)`.
 
-The module functions answer for NumPy. `library("numpy")` returns a
-`Dialect`, an object whose attributes are the same rules under the same
+The module functions answer for NumPy. `library("numpy")` and
+`library("jax")` (JAX's 32-bit mode, its default; `x64=True` for its
+64-bit mode) return a `Dialect`, an object whose attributes are the same rules under the same
 names and signatures, each answering for the library it was made for: it
 sets `_context.LIBRARY` to that library's profile for the length of the
 call. A client that checks code for several libraries keeps one `Dialect`
@@ -21,6 +22,7 @@ import functools
 import inspect
 import operator
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import MappingProxyType
 from typing import Any, ParamSpec, TypeVar, cast
 
 from . import axes, elementwise, functions, indexing, products, reshaping
@@ -102,8 +104,10 @@ class Dialect:
     caller's work.
 
     A rule not in `held` answers `Unknown`, with a reason that names the
-    library. A rule is held once its answers are checked against the
-    library itself. Every rule that returns a plain value, such as
+    library and says why. A rule is held once its answers are checked
+    against the library itself. A call where the library has a bug, which
+    `bugs` finds, answers `Unknown` too, with a reason that names the
+    library and the bug, before the rule is asked. Every rule that returns a plain value, such as
     `normalize_axis`, is held by every library. Each refusal names the
     exception the library raises, not NumPy's.
 
@@ -121,6 +125,9 @@ class Dialect:
     Attributes:
         name: The library, as `library` was given it.
         held: The names of the rules that answer for this library.
+        bugs: For each rule held where the library has a bug, what finds
+            the calls it answers `Unknown` for: given the call's
+            positional and keyword arguments, the bug in words, or None.
         dtypes: The library's element types under the names
             `shaperules.dtypes` gives NumPy's: `DTYPE_INFO`, `DTYPES`,
             `NAME_OF_KIND_SIZE`, `WEAK_DEFAULT`, `canonical`,
@@ -129,6 +136,7 @@ class Dialect:
 
     name: str
     held: frozenset[str]
+    bugs: Mapping[str, Bug]
     dtypes: LibraryDtypes
 
     # Axes.
@@ -198,11 +206,21 @@ class Dialect:
     reduction_names = staticmethod(_dtypes.reduction_names)
     product_names = staticmethod(_dtypes.product_names)
 
-    def __init__(self, profile: Library, held: Iterable[str], bugs: Mapping[str, Bug] | None = None) -> None:
+    def __init__(
+        self,
+        profile: Library,
+        held: Iterable[str],
+        bugs: Mapping[str, Bug] | None = None,
+        *,
+        why_not: Mapping[str, str] | None = None,
+        settings: Mapping[str, Any] | None = None,
+    ) -> None:
         """Answer for `profile`, holding the rules named in `held`; `library` makes these.
 
         `bugs` names, for a rule held, what finds the calls where the
         library has a bug: those answer `Unknown`, with its reason.
+        `why_not` says, for a rule not held, why it is not: its `Unknown`
+        says so. `settings` are those `library` was given, for the repr.
         """
         kept = frozenset(held)
         bugs = dict(bugs or {})
@@ -216,19 +234,23 @@ class Dialect:
             )
         self.name = profile.name
         self.held = kept
+        self.bugs = MappingProxyType(bugs)
+        self._settings = dict(settings or {})
+        why_not = dict(why_not or {})
         self.dtypes = LibraryDtypes(profile.dtypes)
         # An object's own attributes come before the class's static methods.
         self.__dict__.update(
             {
                 rule: _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule))
                 if rule in kept
-                else _not_held(rule, _RULE_FUNCTIONS[rule], profile)
+                else _not_held(rule, _RULE_FUNCTIONS[rule], profile, why_not.get(rule))
                 for rule in RULES
             }
         )
 
     def __repr__(self) -> str:
-        return f"shaperules.library({self.name!r})"
+        settings = "".join(f", {key}={value!r}" for key, value in sorted(self._settings.items()))
+        return f"shaperules.library({self.name!r}{settings})"
 
 
 _RULE_FUNCTIONS: dict[str, Callable[..., Any]] = {
@@ -269,9 +291,17 @@ def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwar
     """
     if not isinstance(answer, Refused | Unknown):
         return answer
+    outcome: Outcome[Any] = answer
     if rule == "reduce_shape":
         rule = f"reduce_shape:{args[0] if args else kwargs['name']}"
-    return cast(R, _RELABEL(answer, profile, rule))
+    elif rule == "product_dtype" and isinstance(outcome, Refused) and outcome.refusal.kind in _SCALAR_PRODUCTS:
+        # A Python number beside matmul or vecdot: the library raises what the product itself raises for it.
+        rule = _SCALAR_PRODUCTS[outcome.refusal.kind]
+    return cast(R, _RELABEL(outcome, profile, rule))
+
+
+_SCALAR_PRODUCTS = {"matmul-scalar": "matmul", "vecdot-scalar": "vecdot"}
+"""The refusals of `product_dtype` named by the product's own entry in a library's map: a value with no axes."""
 
 
 def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | None = None) -> Callable[P, R]:
@@ -305,9 +335,12 @@ def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | Non
     return answer
 
 
-def _not_held(name: str, rule: Callable[P, Any], profile: Library) -> Callable[P, Any]:
-    """`Unknown` for every call, naming the library: `rule` is not checked against it."""
-    reason = f"{name} is not checked against {profile.name} yet"
+def _not_held(name: str, rule: Callable[P, Any], profile: Library, why: str | None = None) -> Callable[P, Any]:
+    """`Unknown` for every call, naming the library: `rule` is not checked against it, or `why` it does not answer."""
+    if why is None:
+        reason = f"{name} is not checked against {profile.name} yet"
+    else:
+        reason = f"{name} does not answer for {profile.name}: {why}"
 
     @functools.wraps(rule)
     def answer(*args: P.args, **kwargs: P.kwargs) -> Unknown[Any]:
@@ -444,7 +477,7 @@ JAX_HELD: frozenset[str] = PLAIN | frozenset({
     # JAX's generated tables, asked of JAX again in CI (`tools/generate_tables.py --check`).
     "can_cast", "product_dtype", "reduce_dtype", "result_type", "ufunc_dtype", "ufunc_dtypes", "ufunc_method_dtype",
 })
-"""The rules that answer for JAX, in both modes.
+"""The rules that answer for JAX, in both modes: `sr.library("jax")` and `sr.library("jax", x64=True)`.
 
 The plain helpers, those whose property tests pass with JAX as the oracle,
 and the element types. Not `partition` and `argpartition`, which JAX reads
@@ -465,11 +498,31 @@ def _numpy() -> Dialect:
     return Dialect(NUMPY, RULES)
 
 
-_PROFILES: dict[str, Callable[..., Dialect]] = {"numpy": _numpy}
+JAX_NOT_HELD: dict[str, str] = {
+    "partition": "JAX's kth must be one integer and its axis not None, which NumPy's rule does not ask",
+    "argpartition": "JAX's kth must be one integer and its axis not None, which NumPy's rule does not ask",
+}
+"""Why JAX does not answer for a rule it does not hold, where there is more to say than that it is not checked."""
+
+
+@functools.cache
+def _jax_mode(x64: bool) -> Dialect:
+    profile = JAX64 if x64 else JAX32
+    return Dialect(profile, JAX_HELD, JAX_BUGS, why_not=JAX_NOT_HELD, settings={"x64": True} if x64 else None)
+
+
+def _jax(*, x64: bool = False) -> Dialect:
+    """JAX's rules: its 32-bit mode, JAX's default, or with `x64=True` its 64-bit mode (`jax_enable_x64`)."""
+    if type(x64) is not bool:
+        raise TypeError(f"library('jax') takes x64=True or x64=False, not {x64!r}")
+    return _jax_mode(x64)
+
+
+_PROFILES: dict[str, Callable[..., Dialect]] = {"numpy": _numpy, "jax": _jax}
 """What makes each library's `Dialect`, by name, from its settings as keywords.
 
-Private: a library is added here once its profile and its `held` set are
-checked against it (torch #56, JAX #55). Tests add their own.
+A library is added here once its profile and its `held` set are checked
+against it: JAX in both modes (#55); torch is #56. Tests add their own.
 """
 
 
@@ -477,9 +530,11 @@ def library(name: str, **settings: Any) -> Dialect:
     """The rules answering for library `name`, under NumPy's names and signatures.
 
     Each call with the same name and settings returns the same object, so a
-    client can keep one per library or ask again. Only `"numpy"` is
-    available yet, and it takes no setting; its rules give exactly the
-    module functions' answers.
+    client can keep one per library or ask again. `"numpy"` takes no
+    setting; its rules give exactly the module functions' answers.
+    `"jax"` answers for JAX's 32-bit mode, its default, and `x64=True` for
+    its 64-bit mode, where JAX runs with `jax_enable_x64`. JAX need not be
+    installed: the rules read what was measured of it.
 
         >>> import shaperules as sr
         >>> np_rules = sr.library("numpy")
@@ -487,10 +542,15 @@ def library(name: str, **settings: Any) -> Dialect:
         True
         >>> "index" in np_rules.held
         True
+        >>> sr.library("jax").result_type("int64", "float64")
+        Known(value='float32')
+        >>> sr.library("jax", x64=True).result_type("int64", "float64")
+        Known(value='float64')
 
     Args:
-        name: The library, as its module is imported: `"numpy"`.
-        **settings: The library's own settings. NumPy has none.
+        name: The library, as its module is imported: `"numpy"` or `"jax"`.
+        **settings: The library's own settings. NumPy has none; JAX has
+            `x64`, False by default, as `jax_enable_x64` is.
 
     Raises:
         ValueError: `name` is not a library the rules answer for.
