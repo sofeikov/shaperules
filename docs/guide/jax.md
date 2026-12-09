@@ -64,7 +64,7 @@ The answer is JAX's wherever the two differ. The main differences, measured call
 - **An axis of an array with no axes is refused in every function**, where NumPy takes axis 0 in `sum` and some others.
 - **The quantile family** (`quantile`, `percentile`, `median` and their `nan` forms) gives `(1,)` for `keepdims=True` on an array with no axes, and `median` refuses an empty axis.
 - **`stack` checks the axis first**, and `average` answers where its result is empty, where NumPy raises `ZeroDivisionError`.
-- **`repeat` and `tile`** refuse a negative count even on an empty array, and `repeat` on an array with no axes ignores the axis. `pad` takes only pairs of widths.
+- **`repeat` and `tile`** refuse a negative count even on an empty array, and `repeat` on an array with no axes ignores the axis. `pad` refuses a sequence of one-element sequences of widths, `((1,), (2,))` of `(3, 4)`, with `ValueError`, where NumPy gives `(5, 8)`; one width, `1` or `(1,)`, and pairs are taken as NumPy takes them.
 - **`transpose` brings every axis into range first**: `(0, 0, 5)` of a 3-axis array is refused for axis 5, `ValueError`, where NumPy names the axis given twice. An axis given twice alone is JAX's `TypeError`.
 - **Element types.** An int with a float gives the float's type, so 8 to 32-bit ints go to `float32`, as does true division of two of them, in both modes. A Python int given by its value is not tabulated yet ([#57](https://github.com/sofeikov/shaperules/issues/57)): the answer is `Unknown`, with the table's type as its likely reading.
 
