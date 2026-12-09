@@ -8,7 +8,10 @@ exception raised is an instance of the class named.
 
 Every call of `tools/compare_libraries.py`'s shape grid that NumPy refuses
 is asked of the rules, which refuse it with a kind, and the refusal is
-relabelled with the library's map. Then the library makes the call:
+relabelled with the library's map. For a library with a profile, JAX in
+either mode, the rules are asked under that profile first, and where they
+refuse the call its kind is the one relabelled, as the generator keys the
+map (`compare_libraries.own_kind`). Then the library makes the call:
 
 - it raises an instance of the class named: the map holds;
 - it raises something else: the map is wrong, and the call is printed;
@@ -60,7 +63,7 @@ import generate_raises  # noqa: E402
 import generate_tables  # noqa: E402
 import libraries  # noqa: E402
 import shaperules as sr  # noqa: E402
-from shaperules import _context, dtypes  # noqa: E402
+from shaperules import _context, _dialect, dtypes  # noqa: E402
 from shaperules._libraries import NUMPY, codes, generated, raises  # noqa: E402
 from shaperules._libraries.records import Promotion  # noqa: E402
 from shaperules._raises import relabel  # noqa: E402
@@ -213,7 +216,9 @@ def check_one(name: str) -> dict[str, Any]:
     """The counts for one library, and the calls where the map is wrong."""
     library = libraries.load(name)
     reference = libraries.numpy()
-    profile = dataclasses.replace(NUMPY, raises=MAPS[name])
+    numpy_rules = dataclasses.replace(NUMPY, raises=MAPS[name])
+    measured = _dialect.MEASURED.get(name)
+    own_profile = measured[0] if measured else None
     counts: Counter[str] = Counter()
     wrong: list[str] = []
     named: Counter[str] = Counter()
@@ -229,6 +234,17 @@ def check_one(name: str) -> dict[str, Any]:
             if not isinstance(asked, sr.Refused):
                 counts["the rules do not refuse"] += 1
                 continue
+            profile = numpy_rules
+            if own_profile is not None:
+                token = _context.LIBRARY.set(own_profile)
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        own = rule.ask(case)
+                finally:
+                    _context.LIBRARY.reset(token)
+                if isinstance(own, sr.Refused):
+                    asked, profile = own, own_profile
             relabelled = relabel(asked, profile, rule.name)
             assert isinstance(relabelled, sr.Refused) and relabelled.refusal.kind == asked.refusal.kind
             class_name = relabelled.refusal.raises

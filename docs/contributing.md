@@ -120,7 +120,7 @@ uv run python tools/generate_raises.py
 .libraries/bin/python tools/check_raises.py
 ```
 
-The first rewrites `src/shaperules/_libraries/raises.py`, and `tests/test_raises.py` fails when it differs from `tools/comparison.json`. Where one rule and kind raised several classes, the map names the narrowest class they all derive from, down to `Exception`; a class that is neither Python's nor NumPy's, such as JAX's `MLIRError`, must be named with its bases in the script's `OWN_CLASSES`. The second makes every call of the grid that NumPy refuses on each library, relabels the rules' refusal by the map, and fails on any call where the library raises a class that is not the one named.
+The first rewrites `src/shaperules/_libraries/raises.py`, and `tests/test_raises.py` fails when it differs from `tools/comparison.json`. Where one rule and kind raised several classes, the map names the narrowest class they all derive from, down to `Exception`; a class that is neither Python's nor NumPy's, such as JAX's `MLIRError`, must be named with its bases in the script's `OWN_CLASSES`. The second makes every call of the grid that NumPy refuses on each library, relabels the rules' refusal by the map, and fails on any call where the library raises a class that is not the one named. For JAX the refusal is the one its own profile gives, where that profile refuses the call, since the map of a library with a profile is keyed by the kind its rules give.
 
 A library's profile, the decisions the rules make for it (`src/shaperules/_libraries/jax.py` for JAX), is written by hand and checked against the library on the same grid:
 
