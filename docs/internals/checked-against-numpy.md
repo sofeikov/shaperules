@@ -56,9 +56,25 @@ Each rule is checked against this call:
 | `reshape` | `np.reshape(a, newshape)`, with no, one or two sizes of `-1` |
 | `concatenate` | `np.concatenate(arrays, axis=axis)` |
 | `stack` | `np.stack(arrays, axis=axis)` |
-| `index` | `a[key]`, for keys of integers, slices, `None` and `...` |
+| `hstack`, `vstack`, `dstack`, `column_stack` | The NumPy function of the same name |
+| `index` | `a[key]`, for keys of integers, slices, `None` and `...`; index arrays, masks, lists and bools are held in `tests/test_advanced_indexing.py` |
+| `dot`, `inner`, `outer` | `np.dot(a, b)`, `np.inner(a, b)`, `np.outer(a, b)` |
+| `tensordot` | `np.tensordot(a, b, axes)` |
+| `vecdot` | `np.vecdot(a, b, axis=axis)` |
+| `broadcast_to` | `np.broadcast_to(a, shape)` |
+| `broadcast_arrays` | `np.broadcast_arrays(*arrays)` |
+| `where` | `np.where(condition, x, y)` |
+| `clip` | `np.clip(a, low, high)` |
+| `like` | `np.zeros_like(a, shape=shape)` |
+| `pad` | `np.pad(a, pad_width, mode=mode)` |
+| `diff` | `np.diff(a, n=n, axis=axis)` |
+| `tile` | `np.tile(a, reps)` |
+| `repeat` | `np.repeat(a, repeats, axis=axis)` |
+| `searchsorted` | `np.searchsorted(a, v)` |
+| `partition` | `np.partition(a, kth, axis=axis)` and `np.argpartition(a, kth, axis=axis)` |
+| `reduce_shape(name, ...)` | The NumPy function of that name, each of `reduce_shape_names()`, on a float64 array and an int8 one |
 
-Axes are drawn from a range wider than any shape drawn, so many of them are out of range. Axis arguments are drawn as `None`, as one integer and as a tuple, wherever NumPy takes all three. `broadcast`, `matmul` and `index` have a second test each on shapes of plain integers.
+Axes are drawn from a range wider than any shape drawn, so many of them are out of range. Axis arguments are drawn as `None`, as one integer and as a tuple, wherever NumPy takes all three. `broadcast`, `matmul`, `dot`, `tensordot`, `vecdot`, `index`, `broadcast_to`, `pad`, `tile`, `repeat`, `partition` and `argpartition`, and `reduce_shape` by name, have a second test each on shapes of plain integers.
 
 By default each test draws 400 examples, which keeps the suite to seconds. A long run draws more:
 
@@ -114,9 +130,9 @@ There are few enough element types to try everything. `tests/test_dtypes.py` com
 | The same with two Python int values, 14 of each | The ufunc | 7,448 calls |
 | The type `int`, where the answer is `Known` or `Refused` | Every value above | |
 | `ufunc_dtypes` with a Python float or complex by value, against its type | The ufunc | 17,696 calls |
-| `result_type` and `product_dtype` with Python numbers by value | `np.result_type`, the product | 1,168 and 14,080 calls |
+| `result_type` and `product_dtype` with Python numbers and bools by value | `np.result_type`, the product | 1,168 and 14,464 calls |
 
-A refusal is checked like an answer: where the rule says `Refused`, NumPy must raise `TypeError`, and where NumPy raises `TypeError`, the rule must say `Refused`. With a Python int by value, `Refused` must be the exception NumPy raises (`TypeError`, `OverflowError` or `ValueError`), and an answer may be `Unknown` only where NumPy's result is a type that is not covered.
+A refusal is checked like an answer: where the rule says `Refused`, NumPy must raise, and the class the refusal names (`raises`) must be the one NumPy raises; where NumPy raises, the rule must say `Refused`. A ufunc's or `result_type`'s refusal is `TypeError`, and a Python int, float, complex or bool beside `matmul` or `vecdot` is refused with `ValueError` (`matmul-scalar`, `vecdot-scalar`), as NumPy raises. With a Python int by value, `Refused` must be the exception NumPy raises (`TypeError`, `OverflowError` or `ValueError`), and an answer may be `Unknown` only where NumPy's result is a type that is not covered.
 
 ## The tables
 
@@ -147,9 +163,9 @@ CI runs the whole suite on these combinations:
 
 NumPy 2.1 is the oldest version the tables describe, and the same tables have to agree with every version after it. NumPy 2.0 is left out for one difference the table test found on its first run in CI: there `np.floor`, `np.ceil` and `np.trunc` of an integer or boolean array return a float array, and from 2.1 on they return the array's own type.
 
-A separate job builds the wheel, installs it into an environment with no NumPy, and asks it two questions. That is the check behind "no dependencies".
+A separate job builds the wheel and installs it into an environment with no NumPy. It checks that importing shaperules does not import NumPy, then asks it a few questions: a `matmul` shape, a `result_type` and the found rule of `numpy.kron`. That is the check behind "no dependencies".
 
-CI also runs `ruff` and `mypy --strict` on the package.
+CI also runs `ruff` and `mypy --strict` on the package. The jobs that hold the rules against other libraries, the `libraries` comparison and JAX's profile and property tests, are described in [Other libraries: measured](other-libraries.md) and [Development](../contributing.md#compare-with-torch-and-jax).
 
 ## The examples
 

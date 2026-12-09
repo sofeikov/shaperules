@@ -446,11 +446,11 @@ JAX_HELD: frozenset[str] = PLAIN | frozenset({
 })
 """The rules that answer for JAX, in both modes.
 
-Those whose property tests pass with JAX as the oracle, and the element
-types. Not `partition` and `argpartition`, which JAX reads otherwise
-(`kth` must be one integer and `axis` not `None`), nor the rules no property
-test asks of JAX: `broadcast_pair`, `match_pair`, `slice_length` and
-`function_shape`.
+The plain helpers, those whose property tests pass with JAX as the oracle,
+and the element types. Not `partition` and `argpartition`, which JAX reads
+otherwise (`kth` must be one integer and `axis` not `None`), nor the rules
+no property test checks against JAX: `broadcast_pair`, `match_pair`,
+`slice_length` and `function_shape`.
 """
 
 MEASURED: dict[str, tuple[Library, Mapping[str, Bug], frozenset[str]]] = {

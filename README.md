@@ -83,9 +83,14 @@ These rules are covered. Each one takes shapes or element types and answers with
 | Reductions | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative` | `np.sum`, `np.prod`, `np.any`, `np.max`, `np.min`, `np.argmax`, `np.cumsum` and the like. `reduce_shape` takes the reduction's name and knows what each of 31 of them refuses |
 | Reordering axes | `transpose`, `swapaxes`, `moveaxis` | `a.T`, `np.transpose`, `np.swapaxes`, `np.moveaxis` |
 | Adding and removing axes | `squeeze`, `expand_dims` | `np.squeeze`, `np.expand_dims` |
-| Regrouping elements | `reshape` (with `-1`), `concatenate`, `stack` | `np.reshape`, `np.concatenate`, `np.stack` |
-| Basic indexing | `index`, `slice_length` | `a[key]` where the key holds integers, slices, `None` and `...` |
-| Element types | `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype` | `np.result_type`, `np.can_cast`, the result type of every element-wise ufunc of one or two inputs, and of sixteen reductions |
+| Regrouping elements | `reshape` (with `-1`), `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack` | `np.reshape`, `np.concatenate`, `np.stack`, `np.hstack`, `np.vstack`, `np.dstack`, `np.column_stack` |
+| Other products | `dot`, `inner`, `outer`, `tensordot`, `vecdot` | `np.dot`, `np.inner`, `np.outer`, `np.tensordot`, `np.vecdot` |
+| Broadcasting functions | `broadcast_to`, `broadcast_arrays`, `where`, `clip` | `np.broadcast_to`, `np.broadcast_arrays`, `np.where`, `np.clip` |
+| Other functions | `pad`, `tile`, `repeat`, `diff`, `partition`, `argpartition`, `searchsorted`, `like`, `function_shape` | `np.pad`, `np.tile`, `np.repeat`, `np.diff`, `np.partition`, `np.argpartition`, `np.searchsorted`, `np.zeros_like` and the other `_like` functions; `function_shape` answers for a function with no rule of its own, from a rule found by calling it |
+| Indexing | `index`, `slice_length`, `IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere` | `a[key]` where the key holds integers, slices, `None`, `...`, index arrays, boolean masks, lists and bools; `np.nonzero`, `np.flatnonzero`, `np.argwhere` |
+| Element types | `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` | `np.result_type`, `np.can_cast`, the result type of every element-wise ufunc of one or two inputs, of sixteen reductions, and of `matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot` |
+
+Beyond the rules: `repairs` gives the edits that make a refused call answer, `layout` gives the strides of a result, its contiguity and whether `reshape` copies, and `library` gives every rule answering for one library. Only `"numpy"` is available yet.
 
 Fourteen element types are covered: `bool`, `int8` to `int64`, `uint8` to `uint64`, `float16` to `float64`, `complex64` and `complex128`. A Python `int`, `float` or `complex` among the operands is promoted the way NumPy 2 promotes a Python number (NEP 50). Given by its value, a Python int is checked as NumPy checks it: `np.uint8(1) + 300` is an `OverflowError`.
 
@@ -111,13 +116,13 @@ The following are not modelled:
 - `einsum`, `numpy.linalg`, `numpy.fft` and the functions that build arrays.
 - Element types outside the fourteen, such as `datetime64`, `longdouble` and `object`. A rule given one answers `Unknown`.
 
-A shape can hold one run of axes of unknown length, `(*B, n, 3)`. That is a trial: `broadcast`, `matmul`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs, and the other rules answer `Unknown` for one.
+A shape can hold one run of axes of unknown length, `(*B, n, 3)`. That is a trial: `broadcast`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs, and the other rules answer `Unknown` for one.
 
 A refusal's message is written by shaperules and is not NumPy's message. The list with details is in [Limitations and roadmap](https://sofeikov.github.io/shaperules/internals/limitations/).
 
 ## Where it comes from
 
-The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy plugin that checks NumPy shapes statically, so that clients other than a type checker can use them. numty imports its size algebra and its dtype promotion from shaperules. A second intended client is the lazy layer of [hotkernels](https://github.com/sofeikov/hotkernels), which needs the shape and element type of a NumPy call at run time without computing it. hotkernels does not use shaperules yet.
+The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy plugin that checks NumPy shapes statically, so that clients other than a type checker can use them. numty imports its size algebra and its dtype promotion from shaperules. A second client is the lazy layer of [hotkernels](https://github.com/sofeikov/hotkernels), which needs the shape and element type of a NumPy call at run time without computing it. Its prototype, `prototypes/lazy/`, takes the shape of each call it defers from shaperules' rules; the lazy layer is not yet part of a released hotkernels.
 
 ## Documentation
 

@@ -47,7 +47,7 @@ python tools/compare_libraries.py
 python tools/compare_libraries.py --render
 ```
 
-measure every library, each in a process of its own, and write `tools/comparison.json`, then this page from it. It needs torch, JAX, array-api-strict and NumPy at the versions of `tools/libraries-pinned.txt`, which are not in the project's lock file (see [Development](../contributing.md#compare-with-torch-and-jax)). `--check` measures again and compares the data with the file, not the page. The `libraries` jobs of CI run it on those versions, JAX's modes each on a runner of their own, and must match exactly. A weekly job compares the latest versions with the file and is not required: a difference there is news about a library, and the fix is to raise the pins and regenerate.
+measure every library, each in a process of its own, and write `tools/comparison.json`, then this page from it. It needs torch, JAX, array-api-strict and NumPy at the versions of `tools/libraries-pinned.txt`, which are not in the project's lock file (see [Development](../contributing.md#compare-with-torch-and-jax)). `--check` measures again and compares the data with the file, not the page. The `libraries` jobs of CI run `--check` on those versions, each check on a runner of its own: NumPy, array-api-strict and torch together, and each JAX mode in two parts, its element types (`--only element-types`) and its shapes (`--only shapes`), beside jobs that check the generated tables of torch and of each JAX mode. A job that measures must match exactly. On a pull request a job measures only when the change touches a file its check reads, and on main only for a state of those files that has not passed in the same week; otherwise it passes without measuring ([Development](../contributing.md#compare-with-torch-and-jax)). A weekly job compares the latest versions with the file and is not required: a difference there is news about a library, and the fix is to raise the pins and regenerate.
 
 A test in the default suite renders the generated part from the file and compares it with this page, and needs neither torch nor JAX.
 
@@ -108,11 +108,11 @@ SHAPERULES_ORACLE=torch SHAPERULES_RECORD=records python -m pytest tests/test_sh
 python tools/compare_libraries.py --records records
 ```
 
-Every call these tests make goes through `xp` and `empty` in `tests/oracle.py`, and with `SHAPERULES_ORACLE` set, `call` makes it on NumPy and on the library. With `SHAPERULES_RECORD` it returns NumPy's answer, so the test carries on, and records both, keyed by the pytest node id, one file per xdist worker. The tests keep their own element types (`float64`, `int8`), and a refusal whose message is about the element type is recorded as such, apart from the shapes. Without `SHAPERULES_RECORD` the test holds the rule against the library, with any exception taken for a refusal, and fails where they differ. A weekly CI job runs them for torch and both JAX modes and keeps the report.
+Every call these tests make goes through `xp` and `empty` in `tests/oracle.py`, and with `SHAPERULES_ORACLE` set, `call` makes it on NumPy and on the library. With `SHAPERULES_RECORD` it returns NumPy's answer, so the test carries on, and records both, keyed by the pytest node id, one file per xdist worker. The tests keep their own element types (`float64`, `int8`), and a refusal whose message is about the element type is recorded as such, apart from the shapes. Without `SHAPERULES_RECORD` the test holds the rules against the library and fails where they differ: where one answers and the other refuses, in a shape, or in the class of a refusal, which must be the class the rule names or one derived from it, matched by name so that a class of the library's own, as JAX's `MLIRError`, counts. For a library without a profile, torch or array-api-strict, the rules are NumPy's and so are the classes they name, so such a run fails at each test where the library raises another class, as torch's `RuntimeError` where NumPy raises `ValueError`; it shows where torch differs, and the records show it better. A weekly CI job runs them with `SHAPERULES_RECORD` for torch and both JAX modes and keeps the report; recording, a test is held to NumPy's own answer, so the library's classes never fail it.
 
 Hypothesis's draws change with any edit to a test, so this run is for exploring and feeds this page's prose, never `--check`.
 
-For a library with a profile, JAX in either mode, the tests without `SHAPERULES_RECORD` ask the rules answering for it rather than NumPy's: its profile, its bugs kept out, and the rules it holds (`shaperules._dialect.MEASURED`). A test that asks a rule the library does not hold is skipped, and a test that checks answers written out for NumPy is skipped too. Every rule JAX holds is one these tests pass for in both modes, or an element-type rule, whose tables CI asks of JAX again; `partition` and `argpartition` are not held, since JAX's `kth` must be one integer and its `axis` not `None`. A `JAX (property tests)` CI job runs them for each mode, side by side, with fewer examples than the suite against NumPy, on a pull request that touches a file they read, the package among them:
+For a library with a profile, JAX in either mode, the tests without `SHAPERULES_RECORD` ask the rules answering for it rather than NumPy's: its profile, its bugs kept out, and the rules it holds (`shaperules._dialect.MEASURED`). A test that asks a rule the library does not hold is skipped, and a test that checks answers written out for NumPy is skipped too. A refusal must be of the class the library's map names (`Library.raises`), and an answer for known sizes may be `Unknown` only where a bug guard of the library gives it, a reason that begins with the library's name. JAX holds three kinds of rule: every rule these tests pass for in both modes; the element-type rules, whose tables CI asks of JAX again; and the plain helpers every profile holds (`normalize_axis`, `repairs`, `ufunc_names` and the others), which cannot answer `Unknown`. Six rules are not held. `partition` and `argpartition` are left out since JAX's `kth` must be one integer and its `axis` not `None`, and `broadcast_pair`, `match_pair`, `function_shape` and `slice_length` since no property test checks them against JAX; a test that asks `slice_length`, `test_a_slice_bound_that_is_a_size`, is skipped under JAX. Two CI jobs, `JAX (property tests, jax32)` and `JAX (property tests, jax64)`, run them, one per mode on a runner of its own, with fewer examples than the suite against NumPy. They run on a pull request that touches a file they read, the package among them, and on main for a state of those files not passed there before:
 
 ```sh
 SHAPERULES_ORACLE=jax32 SHAPERULES_EXAMPLES=100 SHAPERULES_RUN_EXAMPLES=30 python -m pytest -n auto tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
@@ -572,7 +572,7 @@ The shapes of JAX's two modes are the same in every cell.
 
 ### Exceptions
 
-The exception classes raised where NumPy refuses, by rule and by the kind shaperules gives NumPy's refusal. `none` is where the library never refuses a call that NumPy refuses with that kind, and `no counterpart` where it has no call for the rule.
+The exception classes raised where NumPy refuses, by rule and by the kind shaperules gives NumPy's refusal; for JAX, which has a profile, by the kind its profile gives where that profile refuses the call too. `none` is where the library never refuses a call that NumPy refuses with that kind, and `no counterpart` where it has no call for the rule.
 
 | Rule | Refusal kind | NumPy | torch | JAX, 32-bit | JAX, 64-bit | array-api-strict |
 |---|---|---|---|---|---|---|
@@ -601,12 +601,14 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `hstack` | `join-empty` | `ValueError` | `RuntimeError` | `IndexError` | `IndexError` | no counterpart |
 | `hstack` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
 | `hstack` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
-| `index` | `index-broadcast` | `IndexError` | `IndexError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | `IndexError` |
+| `index` | `index-broadcast` | `IndexError` | `IndexError` | `ValueError` | `ValueError` | `IndexError` |
 | `index` | `index-ellipsis` | `IndexError` | none | `IndexError` | `IndexError` | `IndexError` |
+| `index` | `index-float-list` | none | none | `TypeError` | `TypeError` | none |
+| `index` | `index-list` | none | none | `TypeError` | `TypeError` | none |
 | `index` | `index-mask-shape` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` |
 | `index` | `index-out-of-bounds` | `IndexError` | `IndexError` | `IndexError`, `TypeError` | `IndexError`, `TypeError` | `IndexError` |
-| `index` | `index-too-many` | `IndexError` | `IndexError`, `ValueError` | `IndexError`, `TypeError` | `IndexError`, `TypeError` | `IndexError` |
-| `index` | `unclassified` | `IndexError` | `IndexError` | `TypeError` | `TypeError` | `IndexError` |
+| `index` | `index-too-many` | `IndexError` | `IndexError`, `ValueError` | `IndexError` | `IndexError` | `IndexError` |
+| `index` | `unclassified` | `IndexError` | `IndexError` | none | none | `IndexError` |
 | `inner` | `inner-core` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
 | `like` | `negative-size` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | none |
 | `matmul` | `matmul-batch` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
@@ -681,7 +683,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:percentile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:percentile` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:percentile` | `quantile-empty` | `IndexError` | `RuntimeError`, `TypeError` | `TypeError` | `TypeError` | no counterpart |
-| `reduce_shape:percentile` | `unclassified` | `IndexError` | `TypeError` | `TypeError` | `TypeError` | no counterpart |
+| `reduce_shape:percentile` | `unclassified` | `IndexError` | `TypeError` | none | none | no counterpart |
 | `reduce_shape:prod` | `axis-out-of-range` | `AxisError` | `IndexError`, `TypeError` | `ValueError` | `ValueError` | `AxisError` |
 | `reduce_shape:prod` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reduce_shape:ptp` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
@@ -690,14 +692,14 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:quantile` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError`, `TypeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:quantile` | `axis-repeated` | `ValueError` | `TypeError` | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:quantile` | `quantile-empty` | `IndexError` | `RuntimeError`, `TypeError` | `TypeError` | `TypeError` | no counterpart |
-| `reduce_shape:quantile` | `unclassified` | `IndexError` | `TypeError` | `TypeError` | `TypeError` | no counterpart |
+| `reduce_shape:quantile` | `unclassified` | `IndexError` | `TypeError` | none | none | no counterpart |
 | `reduce_shape:std` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `IndexError` | `IndexError` | `AxisError` |
 | `reduce_shape:std` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reduce_shape:sum` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `AxisError` |
 | `reduce_shape:sum` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reduce_shape:var` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `IndexError` | `IndexError` | `AxisError` |
 | `reduce_shape:var` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
-| `repeat` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError`, `TypeError`, `ValueError` | `IndexError`, `TypeError`, `ValueError` | `AxisError` |
+| `repeat` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | `AxisError` |
 | `repeat` | `negative-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `repeat` | `repeat-count` | `ValueError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reshape` | `reshape-size` | `ValueError` | `RuntimeError` | `TypeError`, `ZeroDivisionError` | `TypeError`, `ZeroDivisionError` | `ValueError` |
@@ -713,7 +715,8 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `tensordot` | `axis-out-of-range` | `IndexError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `IndexError` |
 | `tensordot` | `tensordot-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `tile` | `negative-size` | `ValueError` | `RuntimeError` | `MLIRError` | `MLIRError` | `ValueError` |
-| `transpose` | `axis-repeated` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
+| `transpose` | `axis-out-of-range` | none | none | `ValueError` | `ValueError` | none |
+| `transpose` | `axis-repeated` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |
 | `transpose` | `transpose-count` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
 | `vecdot` | `vecdot-batch` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `vecdot` | `vecdot-core` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |

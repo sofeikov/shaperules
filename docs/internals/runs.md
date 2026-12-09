@@ -14,20 +14,20 @@ Most library code is written for any number of leading axes, and a static client
 
 One rule decides what can be proven:
 
-> An axis is settled when it falls in the sizes written before the run,
-> counted from the front, or in the sizes written after it, counted from the
-> back.
+> An axis is settled when it falls in the sizes written before the run, counted from the front, or in the sizes written after it, counted from the back.
 
 In `(m, *B, n)`, axis 0 is `m` and axis -1 is `n` at every length of `B`. Axis 1 is the first size of `B`, or `n` when `B` is empty, so it is not settled. A rule that needs only settled axes answers as it would without a run. A rule that needs one that is not settled answers `Unknown` and names the axis.
 
 How each rule in the trial applies it:
 
 - **`broadcast`** aligns shapes at the last axis, so the sizes after each run, as far as the shortest of them reaches, are compared as any sizes are. If every shape that holds a run holds the same named run with as many sizes after it, the runs line up, and the sizes before them broadcast against each other. A shape without a run that is longer than those sizes reaches into the run. When the part that reaches in is all 1s, it stretches to the run if the run, with the sizes before it, is at least as long. That is a proof when the [rank facts](#facts-about-a-run) say so, and otherwise `Unknown` with that reading as `likely`. Anything else that meets a run, such as a size other than 1, a second run, or the same run at other axes, leaves the rank of the result unknown. The answer is `Unknown` with no likely reading, and its `Doubt` names the first axis, from the back, where a size of the run meets something.
+- **`broadcast_to`** counts the sizes after a run from the back, as `broadcast` does. A size of the array that reaches the target's run fits it only as a 1, which is `Known` where the target has axes enough for the array at every length of the run. The array's own run fits a target that holds the same run with as many axes after it. Anything else is `Unknown`, most likely the target ([#99](https://github.com/sofeikov/shaperules/issues/99)). **`where`, `clip` and `broadcast_arrays`** broadcast their operands through `broadcast`, and take runs as it does.
 - **`matmul`** needs each operand's last two axes after its run. Then the operand is a stack of matrices for every length of the run. The leading axes go through the same broadcasting with runs.
 - **`dot`, `inner`, `vecdot` and `tensordot`** need each axis summed to be settled: in an operand with no run, or before or after the run. `dot` sums the last-but-one axis of `b`, which is settled only with two sizes after the run. An axis summed that could be out of range while the run is short gives `Unknown`, as does one in range at every length that falls in the run, though a pair after it that never fits is still refused. The result keeps the other axes of both operands for `dot`, `inner` and `tensordot`, so with a run in each it would hold two runs and is `Unknown`; `vecdot` broadcasts them with runs. Under a library whose `dot` takes only vectors, an operand with a run has one axis for some lengths of it, so that is `Unknown` unless the sizes written already make two. Under one whose `vecdot` broadcasts first, the operands broadcast whole with runs and the axis summed must be settled in the result.
 - **The reductions** take settled axes. `axis=None` reduces the run too and leaves no axes. With `keepdims=True` and `axis=None`, the run would become as many 1s as it has axes, which has no spelling, so the answer is `Unknown`.
-- **`index`** gives the items before `...` the sizes before the run, and the items after it the sizes after the run, counted from the back. An item that would take an axis of the run gives `Unknown`. So does an index array or a mask, whose broadcast with the other arrays could land among the run's axes.
+- **`index`** gives the items before `...` the sizes before the run, and the items after it the sizes after the run, counted from the back. Index arrays, masks, lists and bools take axes around the run as integers and slices do, and the run is among the axes `...` stands for, whatever its length. Their result goes where it would without the run: in their place when they stand together, and in front when anything separates them, `...` included, so `index((7, *Ts), IntArray((k,)))` is `(k, *Ts)`. An item or an array that would take an axis of the run gives `Unknown`, as an array in a key with no `...` on `(*B, 5)` does ([#92](https://github.com/sofeikov/shaperules/issues/92)). Positions on an empty axis are refused only where the result provably holds an element, which a run never proves.
 - **`swapaxes`, `moveaxis`, `expand_dims`** take settled axes, and put new or moved axes at settled places of the result: an axis of the result counted from the front must land before the run, and one counted from the back after it. `transpose` reorders the run itself, so it answers `Unknown` but still refuses fewer axes than the sizes written.
+- **`outer`** flattens both operands, and the number of elements of a shape with a run has no spelling, so it answers `Unknown` with the rank of its result, two, and `ANY` for an operand with a run, unless a size of 0 beside the run makes it `Known` ([#99](https://github.com/sofeikov/shaperules/issues/99)).
 - **`stack` and `concatenate`** take shapes that hold one named run at the same place, with as many sizes after it. The sizes are met column by column as without runs, and the joined axis is settled. Shapes that hold the same run with different numbers of other axes are refused: their ranks differ at every length of the run. A run in one shape and none, or another run, in the next can still give one rank, so those stay `Unknown`.
 
 ## The questions and the answers taken
@@ -85,7 +85,6 @@ These answer `Unknown` for a run, or raise for one, and follow later:
 - `cumulative` along an axis: no new design. It is settled axes, as `dot`, `inner`, `tensordot` and `vecdot` now are.
 - `squeeze`, `hstack`, `vstack`, `dstack`, `column_stack` and the functions of `shaperules.functions`. Most depend on the rank, as `np.atleast_2d` does, and want the cases of question 4.
 - Layouts: the strides of a run's axes would be a run of strides.
-- Index arrays and masks in a key with a run.
 
 ## Next
 

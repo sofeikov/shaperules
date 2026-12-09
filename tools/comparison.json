@@ -4388,11 +4388,16 @@
      "TypeError"
     ],
     "index|index-broadcast": [
-     "IndexError",
      "ValueError"
     ],
     "index|index-ellipsis": [
      "IndexError"
+    ],
+    "index|index-float-list": [
+     "TypeError"
+    ],
+    "index|index-list": [
+     "TypeError"
     ],
     "index|index-mask-shape": [
      "IndexError"
@@ -4402,11 +4407,7 @@
      "TypeError"
     ],
     "index|index-too-many": [
-     "IndexError",
-     "TypeError"
-    ],
-    "index|unclassified": [
-     "TypeError"
+     "IndexError"
     ],
     "inner|inner-core": [
      "TypeError"
@@ -4630,9 +4631,6 @@
     "reduce_shape:percentile|quantile-empty": [
      "TypeError"
     ],
-    "reduce_shape:percentile|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:prod|axis-out-of-range": [
      "ValueError"
     ],
@@ -4657,9 +4655,6 @@
     "reduce_shape:quantile|quantile-empty": [
      "TypeError"
     ],
-    "reduce_shape:quantile|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:std|axis-out-of-range": [
      "IndexError"
     ],
@@ -4680,7 +4675,6 @@
     ],
     "repeat|axis-out-of-range": [
      "IndexError",
-     "TypeError",
      "ValueError"
     ],
     "repeat|negative-size": [
@@ -4732,9 +4726,11 @@
     "tile|negative-size": [
      "MLIRError"
     ],
-    "transpose|axis-repeated": [
-     "TypeError",
+    "transpose|axis-out-of-range": [
      "ValueError"
+    ],
+    "transpose|axis-repeated": [
+     "TypeError"
     ],
     "transpose|transpose-count": [
      "TypeError",
@@ -8033,11 +8029,16 @@
      "TypeError"
     ],
     "index|index-broadcast": [
-     "IndexError",
      "ValueError"
     ],
     "index|index-ellipsis": [
      "IndexError"
+    ],
+    "index|index-float-list": [
+     "TypeError"
+    ],
+    "index|index-list": [
+     "TypeError"
     ],
     "index|index-mask-shape": [
      "IndexError"
@@ -8047,11 +8048,7 @@
      "TypeError"
     ],
     "index|index-too-many": [
-     "IndexError",
-     "TypeError"
-    ],
-    "index|unclassified": [
-     "TypeError"
+     "IndexError"
     ],
     "inner|inner-core": [
      "TypeError"
@@ -8275,9 +8272,6 @@
     "reduce_shape:percentile|quantile-empty": [
      "TypeError"
     ],
-    "reduce_shape:percentile|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:prod|axis-out-of-range": [
      "ValueError"
     ],
@@ -8302,9 +8296,6 @@
     "reduce_shape:quantile|quantile-empty": [
      "TypeError"
     ],
-    "reduce_shape:quantile|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:std|axis-out-of-range": [
      "IndexError"
     ],
@@ -8325,7 +8316,6 @@
     ],
     "repeat|axis-out-of-range": [
      "IndexError",
-     "TypeError",
      "ValueError"
     ],
     "repeat|negative-size": [
@@ -8377,9 +8367,11 @@
     "tile|negative-size": [
      "MLIRError"
     ],
-    "transpose|axis-repeated": [
-     "TypeError",
+    "transpose|axis-out-of-range": [
      "ValueError"
+    ],
+    "transpose|axis-repeated": [
+     "TypeError"
     ],
     "transpose|transpose-count": [
      "TypeError",

@@ -43,6 +43,9 @@ def test_a_wrapped_line_is_found() -> None:
     assert wrapped_lines("A paragraph\nwrapped.\n") == [2]
     assert wrapped_lines("- one, wrapped\n  over two lines\n- two\n") == [2]
     assert wrapped_lines("1. one\n   - nested\n     wrapped\n") == [3]
+    # A quote over two lines, and a number other than 1 after text, which CommonMark reads as text.
+    assert wrapped_lines("> A quote\n> wrapped.\n") == [2]
+    assert wrapped_lines("It fails when n is\n0. Next.\n") == [2]
 
 
 def test_what_is_not_a_wrapped_line() -> None:
@@ -53,12 +56,15 @@ def test_what_is_not_a_wrapped_line() -> None:
     assert wrapped_lines("::: shaperules.dims\n    options:\n      members: true\n") == []
     assert wrapped_lines("---\ntitle: A\ndescription: B\n---\n\nText.\n") == []
     assert wrapped_lines("Heading\n-------\nText.\n\n---\nMore.\n") == []
-    assert wrapped_lines("See [a].\n[a]: https://example.com\n> quoted\n> more\n") == []
+    assert wrapped_lines("See [a].\n[a]: https://example.com\n> quoted\n>\n> more\n") == []
+    assert wrapped_lines("> A quote:\n> - an item\n> - another\n") == []
+    assert wrapped_lines("Steps:\n1. one\n2. two\n") == []
 
 
 def test_unwrap_joins_what_is_wrapped() -> None:
     unwrap = markdown.unwrap  # type: ignore[attr-defined]
     wrapped = "A paragraph\nwrapped\n  over three.\n\n- one\n  two\n"
     assert unwrap(wrapped) == "A paragraph wrapped over three.\n\n- one two\n"
+    assert unwrap("> A quote\n> wrapped\n> over three.\n") == "> A quote wrapped over three.\n"
     text = "```\nkeep\nthese\n```\n"
     assert unwrap(text) == text

@@ -345,12 +345,12 @@ def test_transpose_brings_every_axis_into_range_first(name: str) -> None:
     for order in ((0, 0, 5), (-2, -2, -4)):
         asked = _jax(name).transpose((3, 1, 2), order)
         assert isinstance(asked, sr.Refused) and asked.refusal.kind == "axis-out-of-range", asked
-        assert _derives("ValueError", asked.refusal.raises), asked
+        assert asked.refusal.raises == "ValueError", asked
         # NumPy looks for the axis named twice first, and raises ValueError for it.
         assert sr.transpose((3, 1, 2), order).refusal.kind == "axis-repeated"  # type: ignore[union-attr]
     repeated = _jax(name).transpose((3, 1, 2), (0, 0, 1))
     assert isinstance(repeated, sr.Refused) and repeated.refusal.kind == "axis-repeated", repeated
-    assert _derives("TypeError", repeated.refusal.raises), repeated
+    assert repeated.refusal.raises == "TypeError", repeated
 
 
 @pytest.mark.parametrize("name", ["jax32", "jax64"])

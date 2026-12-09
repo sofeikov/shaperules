@@ -84,13 +84,16 @@ Fourteen element types are covered, from `bool` to `complex128`, along with Pyth
 
 ## What is covered
 
-- Broadcasting: `broadcast`, `broadcast_pair`, `match_pair`.
-- The matrix product: `matmul`.
-- Reductions and running totals: `reduce`, `arg_reduce`, `cumulative`.
+- Broadcasting: `broadcast`, `broadcast_pair`, `match_pair`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`.
+- Products: `matmul`, `dot`, `inner`, `outer`, `tensordot`, `vecdot`.
+- Reductions and running totals: `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`.
 - Axes: `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`.
-- Regrouping: `reshape` with `-1`, `concatenate`, `stack`.
-- Basic indexing: `index` and `slice_length`, for integers, slices, `None` and `...`.
-- Element types: `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`.
+- Regrouping: `reshape` with `-1`, `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`.
+- Other functions: `pad`, `tile`, `repeat`, `diff`, `partition`, `argpartition`, `searchsorted`, `like`, and `function_shape` for a function with no rule of its own, from a rule found by calling it.
+- Indexing: `index` and `slice_length`, for integers, slices, `None` and `...`, index arrays (`IntArray`), boolean masks (`Mask`), lists and bools; `nonzero`, `flatnonzero`, `argwhere`.
+- Element types: `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`.
+- Memory layout: `Layout`, the strides of a result and whether `reshape` copies. Repairs: `repairs`, the edits that make a refused call answer.
+- Libraries: `sr.library("numpy")` returns a `Dialect`, every rule answering for one library. Only NumPy is available; JAX's profile is measured and held against JAX in CI and becomes public in a coming version, and torch is planned.
 
 [Shape rules](guide/shape-rules.md) goes through them one by one. What is not covered is listed in [Limitations and roadmap](internals/limitations.md).
 
@@ -100,7 +103,7 @@ NumPy is not needed to use shaperules. It is the reference in the tests. Every s
 
 ## Where it comes from
 
-The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy plugin that checks NumPy shapes statically, so that clients other than a type checker can use them. numty imports its size algebra and its dtype promotion from shaperules. A second intended client is the lazy layer of [hotkernels](https://github.com/sofeikov/hotkernels), which needs the shape and element type of a NumPy call at run time without computing it. hotkernels does not use shaperules yet.
+The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy plugin that checks NumPy shapes statically, so that clients other than a type checker can use them. numty imports its size algebra and its dtype promotion from shaperules. A second client is the lazy layer of [hotkernels](https://github.com/sofeikov/hotkernels), which needs the shape and element type of a NumPy call at run time without computing it. Its prototype, `prototypes/lazy/`, takes the shape of each call it defers from shaperules' rules; the lazy layer is not yet part of a released hotkernels.
 
 ## Next
 

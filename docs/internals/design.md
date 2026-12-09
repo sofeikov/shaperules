@@ -177,11 +177,11 @@ True
 
 Axis -3 has a likely size, 4. Axis -2 has none, since `k` and `m` are two names. So the shape as a whole has no likely reading.
 
-## Promotion by rule
+## Promotion from a table, folded by kind
 
-`result_type` is computed. NumPy's promotion of the fourteen element types follows from each type's kind and width, and the rule fits in a page of code. Python numbers add one more step: under NEP 50 a Python `int`, `float` or `complex` takes the type of the array it meets, within its kind.
+`result_type` is not computed from each type's kind and width. The promotion of every two of the fourteen element types is read from a table asked of NumPy itself, `src/shaperules/_libraries/numpy_types.py`, written by `tools/generate_tables.py`. The same file holds `can_cast` and a Python number beside an array, which under NEP 50 takes the type of the array it meets, within its kind. Each library's profile has a table of its own (`jax32_types.py`, `jax64_types.py`, `torch_types.py`).
 
-The rule is small enough to check completely, and the tests do. The one surprise it held, that promoting several types is not a fold over pairs, is told in [Checked against NumPy](checked-against-numpy.md#promotion-is-not-a-pairwise-fold).
+The only code is how several types are promoted: the pairs are folded over the operands sorted by kind, complex first, then float, the integers and bool. The tests generate the table again on the NumPy they run with and compare it cell for cell, and they hold the fold to NumPy on every set of the fourteen types. Why the fold must be ordered by kind, since a fold in the order given is wrong for some mixes, is told in [Checked against NumPy](checked-against-numpy.md#promotion-is-not-a-pairwise-fold).
 
 ## Tables for what a ufunc returns
 

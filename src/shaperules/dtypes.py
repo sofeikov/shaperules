@@ -396,8 +396,8 @@ class UfuncTable:
 def ufunc_table(ufunc: Any) -> UfuncTable:
     """Ask a ufunc what it returns, for every mix of the element types covered.
 
-    This is the one function of the package that needs NumPy: it calls the
-    ufunc on a one-element array of each type, and on each Python number.
+    This needs NumPy, as `functions.find_rule` does: it calls the ufunc on
+    a one-element array of each type, and on each Python number.
     That is `17 ** nin` calls, so a few milliseconds for a ufunc of two
     inputs and about a second for one of four.
 

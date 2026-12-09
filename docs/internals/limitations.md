@@ -1,6 +1,6 @@
 # Limitations and roadmap
 
-This page lists what shaperules 0.1 does not do. The first part is what is not modelled at all. The second is the limits of what is modelled. The last is the roadmap.
+This page lists what shaperules does not do. The first part is what is not modelled at all. The second is the limits of what is modelled. The last is the roadmap.
 
 Most limits show as an `Unknown` answer, or as a question that has no function to ask. One can give an answer that differs from NumPy's, and it is described below: a platform whose default integer has 32 bits.
 
@@ -16,12 +16,12 @@ Most limits show as an `Unknown` answer, or as a question that has no function t
 A shape can hold a run of axes, `("*B", "n", 3)`, whose length is not known. [Runs of axes](../guide/runs.md) describes them. They are a trial, and what a run cannot do yet is this:
 
 - A shape holds one run at most. Where an answer would need two, as `broadcast` of `(*B, n)` and `(*C, n)`, or `dot` of `(*B, 3)` and `(*B, 3, 5)`, it is `Unknown`.
-- Only `broadcast`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, the reductions, `index`, `swapaxes`, `moveaxis`, `expand_dims`, `stack` and `concatenate` take runs. Every other rule answers `Unknown`, and `Layout`, `c_order`, `f_order`, `IntArray` and `Mask` raise `ValueError`.
+- Only `broadcast`, `broadcast_to`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index`, `swapaxes`, `moveaxis`, `expand_dims`, `stack` and `concatenate` take runs, as do the rules that broadcast through `broadcast` (`broadcast_arrays`, `where`, `clip`). Every other rule, such as `squeeze`, `diff`, `pad`, `tile`, `repeat`, `hstack`, `searchsorted` and `like`, answers `Unknown`, and `Layout`, `c_order`, `f_order`, `IntArray` and `Mask` raise `ValueError`.
 - A rule never looks inside a run. An axis that is not settled, that is, not among the sizes written before the run counted from the front or after it counted from the back, gives `Unknown`. `matmul(("*B", "k"), ("k",))` is `(*B,)` at every rank and is `Unknown`.
 - A result that would drop one end of a run, reorder it or turn it into 1s has no spelling and is `Unknown`: `reduce(("*B", "n"), axis=0)`, `transpose(("*B", "n"))`, `reduce(("*B",), keepdims=True)`.
 - A run has no number of elements, so `reshape` and `ravel` of a shape with one have no answer.
 - The one fact about a run is its least length, `rank_at_least`. Nothing can be stated about its sizes, so a reduction over a whole run that needs an element is `Unknown`.
-- An index array or a mask in a key with a run gives `Unknown`.
+- An index array or a mask is taken beside a run as an integer or a slice is: the items before `...` take axes before the run and those after it axes after it, so `index((7, "*Ts"), IntArray(("k",)))` is `(k, *Ts)`. An item that takes an axis of the run gives `Unknown`, since which axis it takes depends on the run's length, as an array in a key with no `...` on `(*B, 5)` does. Positions on an empty axis are refused only where the result provably holds an element, which a run never proves.
 
 The one place a rule's own result would need a run is `squeeze` with no axis on a size that may be 1. It answers `Unknown` there.
 
@@ -108,7 +108,7 @@ Known(value=(4,))
 
 It does not help `reshape` with `-1`, where the sum runs into the limit of the formula algebra described above. A fact does.
 
-Where no fact is at hand, the `Unknown` of each call above says what each size gives, in its [cases](../guide/answers.md#the-cases), and `cases.valid` is the guard that makes it work:
+Where no fact is at hand, the `Unknown` of the indexing, `reshape` and `squeeze` calls above says what each size gives, in its [cases](../guide/answers.md#the-cases), and `cases.valid` is the guard that makes it work. The reductions write no cases: their `Unknown` has a `reason` naming the size that must not be 0, and a `likely` reading.
 
 ```python
 >>> answer = sr.reshape(("batch", 3, 4), ("batch", -1))
@@ -197,15 +197,17 @@ A refusal's message is written by shaperules. It is not NumPy's message and it m
 
 ## Roadmap
 
-Version 0.1.0 is the first release. Nothing below has a date.
+Nothing below has a date.
 
-**hotkernels as a client.** The lazy layer of [hotkernels](https://github.com/sofeikov/hotkernels) is an intended client and does not use shaperules yet.
+**hotkernels as a client.** The prototype of the lazy layer of [hotkernels](https://github.com/sofeikov/hotkernels), `prototypes/lazy/`, takes the shape of each call it defers from shaperules; the lazy layer is not yet part of a released hotkernels.
 
-**More rules.** [numty](https://github.com/sofeikov/numty), where these rules came from, has rules for more of NumPy than shaperules 0.1 does. They are candidates to move here. The items on this page that are candidates for later versions:
+**Other libraries.** The rules are being extended to torch and JAX ([#31](https://github.com/sofeikov/shaperules/issues/31); see [Other libraries: measured](other-libraries.md)). Done: each rule reads its library's decisions, element types and exceptions are per library, and the facade `sr.library(...)` answers for NumPy. JAX's profile, in its 32-bit and 64-bit modes, is measured and held against JAX in CI, and becomes public as `sr.library("jax")` in a coming version. Open: torch ([#56](https://github.com/sofeikov/shaperules/issues/56)), Python ints by value per library ([#57](https://github.com/sofeikov/shaperules/issues/57)), and operators and 0-d tensors as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)).
+
+**More rules.** [numty](https://github.com/sofeikov/numty), where these rules came from, has rules for more of NumPy than shaperules does. They are candidates to move here. The items on this page that are candidates for later versions:
 
 - `max` and `min` of sizes in the formula algebra;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
-- found rules: an answer decided and not only tested (the sizes that suffice, as sofeikov/shaperules#32 describes), an axis as a parameter of the rule, a run of leading axes, where a function raises as the cases of an `Unknown`, and the element types of a function that is not a ufunc;
+- found rules: an answer decided and not only tested (the sizes that suffice, which [From tested to proven](deciding.md) computes for `broadcast`, `index` and `reduce`), an axis as a parameter of the rule, a run of leading axes, where a function raises as the cases of an `Unknown`, and the element types of a function that is not a ufunc;
 - layouts: more proofs that two views do not overlap, and that a loop in place is safe or not, loops in place in orders other than C order, the layout of an element-wise result, and reshaping in Fortran order (see [Layouts: design](layouts.md));
 - runs of axes in the rules outside the trial, and the number of elements of a run (see [Runs of axes: design](runs.md));
 - the cases of an `Unknown` in the rules outside the trial, and facts that hold a condition such as `n != 1` (see [Cases: design](cases.md)).

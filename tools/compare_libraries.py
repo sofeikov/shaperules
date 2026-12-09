@@ -6,7 +6,9 @@ fixed grid of shapes on NumPy and on the library. It never asks a rule of
 shaperules for an answer: what it keeps is NumPy's answer beside the
 library's. The one use of the rules is to name the kind of a refusal NumPy
 makes (`Refusal.kind`), so that the exception each library raises can be
-kept per rule and kind.
+kept per rule and kind; for a library with a profile, JAX in either mode,
+a refusal both make is kept by the kind its own profile gives, where that
+profile refuses the call too.
 
     python tools/compare_libraries.py             measure every library, write tools/comparison.json
     python tools/compare_libraries.py --render    write the generated part of docs/internals/other-libraries.md
@@ -55,6 +57,8 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 import shaperules as sr  # noqa: E402
+from shaperules import _dialect  # noqa: E402
+from shaperules._context import LIBRARY  # noqa: E402
 
 JSON = ROOT / "tools" / "comparison.json"
 PAGE = ROOT / "docs" / "internals" / "other-libraries.md"
@@ -504,8 +508,33 @@ def refusal_kind(rule: Rule, case: Case) -> str:
     return asked.refusal.kind if isinstance(asked, sr.Refused) else "unclassified"
 
 
-def measure_shapes(library: Any, reference: Any) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, int]]:
-    """The grid's kinds per rule, the exception classes per (rule, refusal kind), and the calls made per rule."""
+def own_kind(rule: Rule, case: Case, profile: Any, numpy_kind: str) -> str:
+    """The kind a library's profile gives a call both refuse: NumPy's where it has none, or its rules do not refuse.
+
+    `Library.raises` is read by the kind the library's own rules give, which
+    is not NumPy's where the library checks in another order: JAX's
+    `transpose` brings every axis into range before it looks for one named
+    twice, so `(0, 0, 5)` is its `axis-out-of-range` and NumPy's
+    `axis-repeated`.
+    """
+    if profile is None:
+        return numpy_kind
+    token = LIBRARY.set(profile)
+    try:
+        own = refusal_kind(rule, case)
+    finally:
+        LIBRARY.reset(token)
+    return numpy_kind if own == "unclassified" else own
+
+
+def measure_shapes(
+    library: Any, reference: Any, profile: Any = None,
+) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, int]]:
+    """The grid's kinds per rule, the exception classes per (rule, refusal kind), and the calls made per rule.
+
+    With `profile`, the library's profile, a class is kept by the kind that
+    profile gives the refusal (`own_kind`).
+    """
     shapes: dict[str, Any] = {}
     raises: dict[str, set[str]] = defaultdict(set)
     counts: dict[str, int] = {}
@@ -527,7 +556,7 @@ def measure_shapes(library: Any, reference: Any) -> tuple[dict[str, Any], dict[s
                 made += 1
                 found = outcome(numpy_answer, answer)
                 if found == REFUSED:
-                    raises[f"{rule.name}|{kind}"].add(library.classify(answer))
+                    raises[f"{rule.name}|{own_kind(rule, case, profile, kind)}"].add(library.classify(answer))
                 key = (call.label, found)
                 example = (case.size(), case.text(rule.numpy), answer_text(numpy_answer, reference),
                            answer_text(answer, library))
@@ -685,7 +714,8 @@ def measure(name: str, eager: bool = False, only: str | None = None) -> dict[str
         took.append(f"element types {time.time() - started:.0f} s")
     typed = time.time()
     if only != "element-types":
-        shapes, raises, counts = measure_shapes(library, reference)
+        measured = _dialect.MEASURED.get(name)
+        shapes, raises, counts = measure_shapes(library, reference, measured[0] if measured else None)
         if library is not reference:
             entry["shapes"] = shapes
         else:
@@ -1166,7 +1196,8 @@ def render(data: dict[str, Any]) -> str:
     lines += _shapes_tables(data)
     lines += ["", "### Exceptions", "",
               "The exception classes raised where NumPy refuses, by rule and by the kind shaperules gives NumPy's "
-              "refusal. `none` is where the library never refuses a call that NumPy refuses with that kind, and "
+              "refusal; for JAX, which has a profile, by the kind its profile gives where that profile refuses the "
+              "call too. `none` is where the library never refuses a call that NumPy refuses with that kind, and "
               "`no counterpart` where it has no call for the rule.", ""]
     lines += _raises_table(data)
     lines += ["", "### Element types", "",
