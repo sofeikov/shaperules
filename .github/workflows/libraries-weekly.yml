@@ -65,7 +65,7 @@ jobs:
           SHAPERULES_ORACLE_EAGER: "1"
           SHAPERULES_RECORD: records
         run: |
-          /tmp/libraries/bin/python -m pytest -p no:cacheprovider -q \
+          /tmp/libraries/bin/python -m pytest -p no:cacheprovider -q -n auto --dist worksteal \
             tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py || true
           /tmp/libraries/bin/python tools/compare_libraries.py --records records > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
@@ -114,4 +114,6 @@ jobs:
           SHAPERULES_RUN_EXAMPLES: "30"
         run: |
           /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto --dist worksteal \
-            tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py
+            tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
+          /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto --dist loadgroup \
+            tests/test_by_value.py

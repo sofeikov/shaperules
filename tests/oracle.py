@@ -305,13 +305,14 @@ def call(function: Callable[[], Any]) -> tuple[int, ...] | BaseException:
     """
     if LIBRARY == "numpy":
         return _run(function)
-    reference = _run(function)
+    reference = _run(function) if RECORD else None
     _state["backend"] = LIBRARY
     try:
         answer = _run(function)
     finally:
         _state["backend"] = "numpy"
     if RECORD:
+        assert reference is not None
         _record(reference, answer)
         return reference
     return answer

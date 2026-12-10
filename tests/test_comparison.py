@@ -70,3 +70,13 @@ def test_every_public_name_is_classed() -> None:
 
     classed = compare.public_names()
     assert sorted(name for names in classed.values() for name in names) == sorted(sr.__all__)
+
+
+def test_rule_shards_partition_the_grid() -> None:
+    names = [rule.name for rule in compare.RULES]
+    for count in (1, 2, 4, 8):
+        shards = compare.rule_shards(count)
+        assert len(shards) == count
+        combined = [rule.name for shard in shards for rule in shard]
+        assert sorted(combined) == sorted(names)
+        assert len(combined) == len(names)

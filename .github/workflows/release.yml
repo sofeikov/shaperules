@@ -118,9 +118,9 @@ jobs:
       - name: The test suite passes against the installed wheel
         run: |
           uv venv --python ${{ matrix.python }} /tmp/tested
-          uv pip install --python /tmp/tested/bin/python dist/*.whl numpy pytest hypothesis
+          uv pip install --python /tmp/tested/bin/python dist/*.whl numpy pytest pytest-xdist hypothesis
           /tmp/tested/bin/python -c "import shaperules; assert '/tmp/tested/' in shaperules.__file__, shaperules.__file__"
-          /tmp/tested/bin/python -m pytest -o addopts="" tests
+          /tmp/tested/bin/python -m pytest -o addopts="-n auto --dist worksteal" tests
 
   pypi:
     if: github.ref_type == 'tag'

@@ -529,8 +529,22 @@ def own_kind(rule: Rule, case: Case, profile: Any, numpy_kind: str) -> str:
     return numpy_kind if own == "unclassified" else own
 
 
+def rule_shards(shards: int) -> list[list[Rule]]:
+    """Partition `RULES` into `shards` lists balanced by number of grid calls."""
+    if shards <= 1:
+        return [list(RULES)]
+    weighted = sorted(((sum(1 for _ in rule.cases()), i, rule) for i, rule in enumerate(RULES)), reverse=True)
+    buckets: list[tuple[int, int, list[Rule]]] = [(0, index, []) for index in range(shards)]
+    for weight, _, rule in weighted:
+        buckets.sort(key=lambda item: (item[0], item[1]))
+        total, index, items = buckets[0]
+        items.append(rule)
+        buckets[0] = (total + weight, index, items)
+    return [items for _, _, items in sorted(buckets, key=lambda item: item[1]) if items]
+
+
 def measure_shapes(
-    library: Any, reference: Any, profile: Any = None,
+    library: Any, reference: Any, profile: Any = None, rules: Sequence[Rule] = RULES,
 ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, int]]:
     """The grid's kinds per rule, the exception classes per (rule, refusal kind), and the calls made per rule.
 
@@ -541,7 +555,7 @@ def measure_shapes(
     shapes: dict[str, Any] = {}
     raises: dict[str, set[str]] = defaultdict(set)
     counts: dict[str, int] = {}
-    for rule in RULES:
+    for rule in rules:
         calls = library.calls(rule.numpy)
         numpy_call = reference.call(rule.numpy)
         kinds: dict[tuple[str, str], list[Any]] = {}
@@ -735,12 +749,36 @@ def measured_names() -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def measure(name: str, eager: bool = False, only: str | None = None) -> dict[str, Any]:
+def measure(
+    name: str, eager: bool = False, only: str | None = None, shard: tuple[int, int] | None = None,
+) -> dict[str, Any]:
     """Everything the comparison keeps for one library, or with `only` one of `PARTS` and what is in neither."""
     started = time.time()
     library = libraries.load(name, eager=eager)
     reference = library if name == "numpy" else libraries.numpy()
-    entry: dict[str, Any] = {
+    if shard is not None:
+        index, total = shard
+        selected = rule_shards(total)[index]
+        measured = _dialect.MEASURED.get(name)
+        shapes, raises, counts = measure_shapes(library, reference, measured[0] if measured else None, rules=selected)
+        entry: dict[str, Any] = {}
+        if index == 0:
+            entry.update({
+                "title": library.title,
+                "version": library.version,
+                "types": list(library.types),
+                "narrowed": library.narrowed,
+                "calls": {n: [[call.label, call.note] for call in library.calls(n)] for n in measured_names()},
+                "rows": measure_rows(library),
+            })
+        if library is not reference:
+            entry["shapes"] = shapes
+        else:
+            entry["grid"] = counts
+        entry["raises"] = raises
+        print(f"{name} {library.version} [{index + 1}/{total}]: shapes {time.time() - started:.0f} s", file=sys.stderr)
+        return entry
+    entry = {
         "title": library.title,
         "version": library.version,
         "types": list(library.types),
@@ -771,6 +809,22 @@ def measure(name: str, eager: bool = False, only: str | None = None) -> dict[str
     return entry
 
 
+def _merge_shape_shards(parts: Sequence[dict[str, Any]], is_reference: bool) -> dict[str, Any]:
+    """Combine shape shards of one library into the exact entry `measure` produces in one process."""
+    entry = dict(parts[0])
+    key = "grid" if is_reference else "shapes"
+    combined: dict[str, Any] = {}
+    for part in parts:
+        combined.update(part[key])
+    entry[key] = {rule.name: combined[rule.name] for rule in RULES if rule.name in combined}
+    raises: dict[str, set[str]] = defaultdict(set)
+    for part in parts:
+        for raise_key, classes in part["raises"].items():
+            raises[raise_key].update(classes)
+    entry["raises"] = {raise_key: sorted(classes) for raise_key, classes in sorted(raises.items())}
+    return entry
+
+
 def made_with() -> dict[str, Any]:
     try:
         import hypothesis
@@ -787,8 +841,11 @@ def made_with() -> dict[str, Any]:
 
 def run_all(names: Sequence[str], jobs: int, eager: bool, only: str | None = None) -> dict[str, Any]:
     """Measure each library in a process of its own, side by side, and gather the entries."""
+    jax_count = sum(1 for name in names if name.startswith("jax"))
+    jax_shards = min(jobs, max(1, (os.cpu_count() or 1) // max(1, jax_count))) if only == "shapes" and jax_count else 1
 
-    def one(name: str) -> tuple[str, dict[str, Any]]:
+    def one(task: tuple[str, tuple[int, int] | None]) -> tuple[str, int, dict[str, Any]]:
+        name, shard = task
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "entry.json"
             command = [sys.executable, str(Path(__file__).resolve()), "--one", name, str(out)]
@@ -796,14 +853,34 @@ def run_all(names: Sequence[str], jobs: int, eager: bool, only: str | None = Non
                 command.append("--eager")
             if only:
                 command += ["--only", only]
+            if shard is not None:
+                command += ["--shard", str(shard[0]), str(shard[1])]
             environment = {**os.environ, "JAX_PLATFORMS": os.environ.get("JAX_PLATFORMS", "cpu")}
             started = time.time()
             subprocess.run(command, check=True, env=environment)
-            print(f"{name}: {time.time() - started:.0f} s", file=sys.stderr)
-            return name, json.loads(out.read_text())
+            if shard is None:
+                print(f"{name}: {time.time() - started:.0f} s", file=sys.stderr)
+            return name, 0 if shard is None else shard[0], json.loads(out.read_text())
 
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        entries = dict(pool.map(one, names))
+    tasks: list[tuple[str, tuple[int, int] | None]] = []
+    for name in names:
+        if name.startswith("jax") and jax_shards > 1:
+            tasks.extend((name, (index, jax_shards)) for index in range(jax_shards))
+        else:
+            tasks.append((name, None))
+
+    grouped: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
+    with ThreadPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
+        for name, index, part in pool.map(one, tasks):
+            grouped[name][index] = part
+    entries = {
+        name: (
+            grouped[name][0]
+            if len(grouped[name]) == 1
+            else _merge_shape_shards([grouped[name][i] for i in sorted(grouped[name])], name == "numpy")
+        )
+        for name in names
+    }
     return {"made_with": made_with(), "libraries": {name: entries[name] for name in names}}
 
 
@@ -1356,20 +1433,24 @@ def summarise_records(directory: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--libraries", default=",".join(libraries.NAMES))
-    parser.add_argument("--jobs", type=int, default=len(libraries.NAMES))
+    parser.add_argument("--jobs", type=int, default=max(len(libraries.NAMES), os.cpu_count() or 1))
     parser.add_argument("--eager", action="store_true")
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--ignore-versions", action="store_true")
     parser.add_argument("--only", choices=tuple(PARTS), help="with --check: measure and compare this part alone")
     parser.add_argument("--one", nargs=2, metavar=("LIBRARY", "OUT"))
+    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"), help=argparse.SUPPRESS)
     parser.add_argument("--records", type=Path)
     options = parser.parse_args()
     if options.only and not (options.check or options.one):
         parser.error("--only goes with --check: the file holds every part")
+    if options.shard and (not options.one or options.only != "shapes"):
+        parser.error("--shard goes with --one and --only shapes")
     if options.one:
         name, out = options.one
-        Path(out).write_text(json.dumps(measure(name, options.eager, options.only)))
+        shard = tuple(options.shard) if options.shard else None
+        Path(out).write_text(json.dumps(measure(name, options.eager, options.only, shard)))
         return 0
     if options.records:
         print(summarise_records(options.records), end="")

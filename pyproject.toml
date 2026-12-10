@@ -52,7 +52,7 @@ packages = ["src/shaperules"]
 [tool.pytest.ini_options]
 # The examples in the docstrings, the README and the documentation are tests too.
 testpaths = ["tests", "src", "docs", "README.md"]
-addopts = "-n auto --doctest-modules --doctest-glob='*.md'"
+addopts = "-n auto --dist worksteal --doctest-modules --doctest-glob='*.md'"
 doctest_optionflags = ["ELLIPSIS", "NORMALIZE_WHITESPACE"]
 
 [tool.ruff]
