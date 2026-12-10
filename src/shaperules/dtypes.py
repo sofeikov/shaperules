@@ -63,7 +63,7 @@ from typing import Any, Literal, TypeAlias
 from . import _tables
 from ._context import LIBRARY
 from ._libraries import NUMPY, Library, codes
-from ._libraries.elements import Dtypes
+from ._libraries.elements import SWAPPED, Dtypes, numpy_scalar_name
 from ._libraries.records import ComplexValues, ElementTypes, FloatValues, IntValues
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
@@ -180,7 +180,10 @@ def canonical(dtype: DTypeLike) -> str | type | None:
         The NumPy name for one of the fourteen types covered; the Python
         type itself for `int`, `float` and `complex`; None for anything
         else. Python's `bool` reads as `"bool"`: NumPy treats `True` as
-        its own boolean.
+        its own boolean. A NumPy scalar type reads as the dtype NumPy
+        makes of it, so `np.longlong` is `"int64"`. A dtype not in the
+        machine's byte order, `np.dtype(">i4")` on a little-endian
+        machine, is None: byte order is not covered.
     """
     if dtype is bool:
         return "bool"
@@ -191,7 +194,11 @@ def canonical(dtype: DTypeLike) -> str | type | None:
         name = dtype.removeprefix("numpy.")
     elif isinstance(dtype, type):
         name = dtype.__name__
+        if name not in DTYPE_INFO:
+            name = numpy_scalar_name(dtype) or name
     else:
+        if getattr(dtype, "byteorder", None) in SWAPPED:
+            return None
         found = getattr(dtype, "name", None)
         if not isinstance(found, str):
             return None
@@ -551,8 +558,13 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     Returns:
         True when NumPy casts `source` to `target` under the rule. "safe"
         is not exact representability: `int64` casts safely to `float64`.
+        `Refused` where NumPy raises: `ValueError` for a rule that is not
+        one of NumPy's five (`TypeError` for one that is not a string), of
+        the kind `casting-rule`, and `TypeError` for a Python number given
+        as itself, `1` or `True`, of the kind `cast-python-number`.
         `Unknown` when either is not one of the types covered, or is a
-        Python number type, and for a rule that is not one of NumPy's. It
+        Python number type, and under another library for a rule that is
+        not one of NumPy's or a Python number given as itself. It
         is read from a table generated from NumPy's own `can_cast`;
         another library's is its own, not a consequence of its promotion.
         torch's `can_cast` takes no rule, so under torch the default is
@@ -567,8 +579,21 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     """
     library = LIBRARY.get()
     dtypes = library.dtypes
+    numpys = library.types is NUMPY.types
     if casting not in CASTINGS:
+        if numpys:
+            # NumPy reads the rule before the types.
+            if not isinstance(casting, str):
+                return refused("casting-rule", f"can_cast: casting must be a str, not {type(casting).__name__}",
+                               "TypeError")
+            return refused("casting-rule", f"can_cast: casting {casting!r} is not one of "
+                           f"{', '.join(map(repr, CASTINGS))}")
         return Unknown(f"can_cast: casting {casting!r} is not one of {', '.join(map(repr, CASTINGS))}")
+    if numpys:
+        for given, role in ((source, "source"), (target, "target")):
+            if type(given) in _VALUE_KEYS:
+                return refused("cast-python-number", f"can_cast: the {role} is {_the_number(given)}, "
+                               "and NumPy 2 casts no Python number", "TypeError")
     if casting not in dtypes.castings:
         return Unknown(f"can_cast: {library.name}'s can_cast takes no casting rule {casting!r}")
     a, b = dtypes.canonical(source), dtypes.canonical(target)
@@ -893,6 +918,9 @@ def _by_value(
     own probes. One whose cell is the table's own, `table`, changes
     nothing, as every one of NumPy's and JAX's is.
 
+    Under NumPy an int that does not fit is the answer whatever the
+    others: NumPy converts each before it runs the loop.
+
     `operator` reads the profiles of the ufunc's operator, which the
     library was asked apart, `table` being the operator's own cell.
     """
@@ -937,6 +965,12 @@ def _by_value(
             continue
         if key == _PY_INT or cell != table:
             found.append(cell)
+    if types is NUMPY.types:
+        overflow = next((cell for cell in found if cell[0] == _OVERFLOW), None)
+        if overflow is not None:
+            # NumPy converts every Python int before its loop runs, so one that does not fit raises
+            # `OverflowError` whatever the others are: `np.power(2**63, -1)` never reaches the negative power.
+            return _value_answer(name, overflow, table, answer, operands, given, library)
     if not doubts:
         if not found:
             return answer
@@ -1639,13 +1673,21 @@ def _the(value: int | float | complex) -> str:
     return f"a {'negative ' if value < 0 else ''}Python int of {value.bit_length()} bits"
 
 
+def _the_number(value: object) -> str:
+    """A Python number of any of the four types in a sentence."""
+    if type(value) is bool:
+        return f"the Python bool {value!r}"
+    assert isinstance(value, int | float | complex)
+    return _the(value)
+
+
 def _listing(operands: Iterable[DTypeLike], dtypes: Dtypes = _NUMPY) -> str:
     out = []
     for operand in operands:
         if type(operand) is int:
             out.append(_spell(operand))
             continue
-        if type(operand) in (float, complex):
+        if type(operand) in (bool, float, complex):
             out.append(repr(operand))
             continue
         if isinstance(operand, ZeroD):

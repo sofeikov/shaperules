@@ -104,6 +104,8 @@ The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusal
 | `negative-power` | `ValueError`; `RuntimeError` under torch, `TypeError` under JAX | `ufunc_dtype`, `ufunc_dtypes` | An integer to a negative integer power, given by its value. |
 | `int-value` | the class measured for the value (`AS_MEASURED`): `RuntimeError` under torch, `ValueError` for a Python int alone | `ufunc_dtype`, `ufunc_dtypes`, `result_type`, under a library that refuses a Python number by its value in some other way; NumPy never does, nor JAX | The library refuses the call for the value of a Python number, and not as one of the kinds above: torch's `power` of an `int8` array to 128, of a `float16` array to the Python float `1e300`, and its sum of a `bool` array and 2**63. |
 | `no-promotion` | `RuntimeError` under torch, `ValueError` under JAX | `result_type`, under a library whose promotion refuses some types; NumPy never does | The library promotes no type from these element types: torch refuses `uint16` with `int8`, JAX a `float8` type with `float16`. |
+| `casting-rule` | `ValueError`; `TypeError` for a rule that is not a string | `can_cast`, under NumPy | The casting rule is not one of NumPy's five, `"no"`, `"equiv"`, `"safe"`, `"same_kind"` and `"unsafe"`. Under another library the answer is `Unknown`. |
+| `cast-python-number` | `TypeError` | `can_cast`, under NumPy | The source or the target is a Python number given as itself, `1`, `1.5` or `True`: NumPy 2's `can_cast` takes none, since its answer used to depend on the value. Under another library the answer is `Unknown`. |
 
 ## Found rules
 

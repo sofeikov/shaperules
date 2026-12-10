@@ -38,7 +38,7 @@ A function on this page accepts an element type in any of these ways:
 - a NumPy dtype or scalar type, `np.dtype("float32")` or `np.float32`, when NumPy is installed;
 - one of the Python types `int`, `float`, `complex` or `bool`, which stands for a Python number among the operands.
 
-NumPy objects are recognised by their name, so shaperules does not import NumPy to read them. Short codes and aliases such as `"f4"` and `"double"` are not read.
+NumPy objects are recognised by their name, so shaperules does not import NumPy to read them. A NumPy scalar type whose name is not a type's, such as `np.longlong`, reads as the dtype NumPy makes of it, `int64`. Short codes and aliases such as `"f4"` and `"double"` are not read, and neither is a dtype not in the machine's byte order, `np.dtype(">i4")` on a little-endian machine: byte order is not covered, so every answer for one is `Unknown`.
 
 ```python
 >>> import numpy as np
@@ -181,11 +181,15 @@ Known(value=True)
 
 Every rule is read from one table generated from NumPy's own `can_cast`, which holds for each pair of types the strictest rule that casts it. torch's `can_cast` takes no rule, so under torch the default is torch's own rule and the others answer `Unknown`.
 
-A Python number type answers `Unknown`. `np.can_cast` in NumPy 2 does not take a Python number either:
+A Python number type answers `Unknown`. A Python number given as itself is refused, as `np.can_cast` in NumPy 2 refuses it, and so is a casting rule NumPy does not have:
 
 ```python
 >>> sr.can_cast(int, "int8")
 Unknown(reason='element type is not covered', likely=None)
+>>> sr.can_cast(1, "int8").refusal.raises
+'TypeError'
+>>> sr.can_cast("int8", "int16", "nope").refusal.raises
+'ValueError'
 
 ```
 

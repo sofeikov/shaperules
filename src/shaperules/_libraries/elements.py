@@ -9,6 +9,7 @@ the order the library folds them.
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -23,6 +24,45 @@ KIND_ORDER = "cfiub"
 
 PYTHON_TYPES: tuple[type, ...] = (bool, int, float, complex)
 """The Python numbers, in the order a weak table lists them."""
+
+SWAPPED = frozenset({"<", ">"})
+"""The `byteorder` of a NumPy dtype not in the machine's order: NumPy writes the machine's own as `=`."""
+
+
+def numpy_scalar_name(dtype: type) -> str | None:
+    """The name of the dtype NumPy makes of a scalar type, where it is not the type's own: `np.longlong` is `int64`.
+
+    NumPy is not imported here: a NumPy scalar type comes only from a NumPy already imported.
+    """
+    numpy = sys.modules.get("numpy")
+    if numpy is None or not issubclass(dtype, numpy.generic):
+        return None
+    try:
+        name = numpy.dtype(dtype).name
+    except TypeError:
+        return None
+    return name if isinstance(name, str) else None
+
+
+def given_name(dtype: object, known: Mapping[str, object]) -> str | None:
+    """The name a caller wrote for an element type, before any alias.
+
+    None for no name, or for a byte order not the machine's.
+
+    A NumPy scalar type whose own name is not one of `known` reads as the
+    dtype NumPy makes of it.
+    """
+    if isinstance(dtype, str):
+        return dtype.removeprefix("numpy.")
+    if isinstance(dtype, type):
+        name = dtype.__name__
+        if name not in known:
+            name = numpy_scalar_name(dtype) or name
+        return name
+    if getattr(dtype, "byteorder", None) in SWAPPED:
+        return None
+    found = getattr(dtype, "name", None)
+    return found if isinstance(found, str) else None
 
 
 class Dtypes:
@@ -110,15 +150,9 @@ class Dtypes:
         if dtype is int or dtype is float or dtype is complex:
             assert isinstance(dtype, type)
             return dtype
-        if isinstance(dtype, str):
-            name = dtype.removeprefix("numpy.")
-        elif isinstance(dtype, type):
-            name = dtype.__name__
-        else:
-            found = getattr(dtype, "name", None)
-            if not isinstance(found, str):
-                return None
-            name = found
+        name = given_name(dtype, self._spelled)
+        if name is None:
+            return None
         if name == "bool_":
             name = "bool"
         if self._aliases:
@@ -129,13 +163,7 @@ class Dtypes:
         """Whether the library makes `dtype` as another of its types, as JAX's 32-bit mode makes `int64` as `int32`."""
         if not self._aliases:
             return False
-        if isinstance(dtype, str):
-            name: object = dtype.removeprefix("numpy.")
-        elif isinstance(dtype, type):
-            name = dtype.__name__
-        else:
-            name = getattr(dtype, "name", None)
-        return name in self._aliases
+        return given_name(dtype, self._spelled) in self._aliases
 
     def kind_bits_name(self, kind: str, bits: int) -> str | None:
         """The type of a kind and a width in bits, the first in the registry's order."""

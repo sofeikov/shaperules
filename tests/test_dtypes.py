@@ -91,8 +91,48 @@ def test_can_cast_under_same_kind() -> None:
     assert sr.can_cast("float64", "int64", "unsafe") == Known(True)
     assert sr.can_cast("int8", "int8", "no") == Known(True)
     assert sr.can_cast("int8", "int16", "equiv") == Known(False)
-    assert isinstance(sr.can_cast("int8", "int16", "nope"), Unknown)  # type: ignore[arg-type]
     assert isinstance(sr.can_cast(int, "int8", "same_kind"), Unknown)
+
+
+@pytest.mark.parametrize(("source", "target", "casting"), [
+    ("int8", "int16", "nope"),
+    ("int8", "int16", None),
+    (1, "int16", "nope"),
+    (1, "int16", "safe"),
+    (1.5, "float64", "safe"),
+    (1j, "complex128", "unsafe"),
+    (True, "bool", "safe"),
+    (2**70, "int64", "safe"),
+    ("int16", 1, "safe"),
+    ("int16", True, "safe"),
+])
+def test_can_cast_refuses_what_numpy_refuses(source: object, target: object, casting: object) -> None:
+    # Issue #128: NumPy 2 takes no Python number in `can_cast`, and only its five casting rules.
+    with pytest.raises(Exception) as raised:
+        np.can_cast(source, target, casting)  # type: ignore[arg-type, call-overload]
+    answer = sr.can_cast(source, target, casting)  # type: ignore[arg-type]
+    assert isinstance(answer, Refused), answer
+    assert answer.refusal.raises == type(raised.value).__name__
+    assert answer.refusal.kind == ("casting-rule" if casting not in dtypes.CASTINGS else "cast-python-number")
+
+
+def test_can_cast_of_another_byte_order_is_unknown() -> None:
+    # Issue #128: byte order is not covered, and `np.can_cast(<i4, >i4, "no")` is False.
+    swapped = np.dtype("int32").newbyteorder()
+    assert dtypes.canonical(swapped) is None
+    assert isinstance(sr.can_cast(np.dtype("int32"), swapped, "no"), Unknown)
+    assert isinstance(sr.result_type(swapped), Unknown)
+    assert dtypes.canonical(np.dtype("=i4")) == "int32"
+    assert dtypes.canonical(np.dtype("|b1")) == "bool"
+
+
+def test_a_numpy_scalar_type_reads_as_its_dtype() -> None:
+    # Issue #128: `np.longlong` is not `np.int64` on every platform, but its dtype is `int64`.
+    for scalar in (np.longlong, np.ulonglong, np.intc, np.uintc, np.short, np.byte, np.single, np.double):
+        name = np.dtype(scalar).name
+        assert dtypes.canonical(scalar) == name, scalar
+        assert sr.result_type(scalar) == Known(name), scalar
+        assert sr.library("jax").dtypes.canonical(scalar) == sr.library("jax").dtypes.canonical(name)
 
 
 def test_what_counts_as_an_element_type() -> None:
@@ -101,7 +141,12 @@ def test_what_counts_as_an_element_type() -> None:
     assert sr.result_type(np.bool_) == Known("bool")
     assert sr.result_type(np.intp) == Known(np.dtype(np.intp).name)
     assert isinstance(sr.result_type("float32", "datetime64"), Unknown)
-    assert isinstance(sr.result_type(np.longdouble), Unknown)
+    # `longdouble` is `float64` on some platforms and `float128`, not covered, on others.
+    longdouble = np.dtype(np.longdouble).name
+    if longdouble in sr.DTYPES:
+        assert sr.result_type(np.longdouble) == Known(longdouble)
+    else:
+        assert isinstance(sr.result_type(np.longdouble), Unknown)
     assert isinstance(sr.result_type(object), Unknown)
     assert isinstance(sr.can_cast(int, "int8"), Unknown)
     with pytest.raises(ValueError):
@@ -462,3 +507,22 @@ def test_clip_and_where_promote_as_result_type() -> None:
         real = np.where(np.ones(2, bool), value(x) if x is not bool else True, value(y) if y is not bool else True)
         assert sr.result_type(x, y) == Known(np.asarray(real).dtype.name), (x, y)
     assert np.searchsorted(np.ones(3), np.ones(2)).dtype.name == "int64"
+
+
+def test_an_int_that_does_not_fit_raises_first_in_numpy() -> None:
+    # Issue #128: NumPy converts the Python ints before the loop, so `np.power(2**63, e)` raises
+    # `OverflowError` for every `e`, a negative one included.
+    for exponent in (-1, 2, 2**63, int):
+        answer = sr.ufunc_dtype("power", 2**63, exponent)
+        assert isinstance(answer, Refused) and answer.refusal.kind == "int-overflow", (exponent, answer)
+        assert answer.refusal.raises == "OverflowError"
+    for value in (-1, 2):
+        with pytest.raises(OverflowError):
+            np.power(2**63, value)
+
+
+def test_a_python_bool_is_named_in_a_message() -> None:
+    # Issue #128: `canonical(True)` is None, and the message printed it.
+    answer = sr.ufunc_dtype("left_shift", "float32", True)
+    assert isinstance(answer, Refused)
+    assert answer.refusal.message == "left_shift has no loop for float32, True"
