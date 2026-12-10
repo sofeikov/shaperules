@@ -8,6 +8,7 @@ from typing import NamedTuple, cast
 from ._assemble import apart_when_large, assemble, below_when_large
 from ._cases import Later, either, later
 from ._context import ACTIVE, LIBRARY, current
+from ._gate import gated, ungated
 from ._libraries.records import (
     AxesTaken,
     Decision,
@@ -45,6 +46,7 @@ Axis = int | Sequence[int] | None
 """An `axis` argument: one axis, several, or None."""
 
 
+@gated
 def normalize_axis(axis: int, rank: int) -> int | Refused:
     """Bring one axis into `range(rank)`, the way NumPy counts from the end.
 
@@ -77,6 +79,7 @@ def _normalize_axis(axis: int, rank: int) -> int | Refused:
     return axis % rank if rank else 0
 
 
+@gated
 def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
     """Bring an `axis` argument to a tuple of distinct non-negative axes.
 
@@ -100,7 +103,7 @@ def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
         return tuple(range(rank))
     wanted = (axis,) if _is_one_axis(axis) else tuple(cast(Sequence[int], axis))
     for one in wanted:
-        fixed = normalize_axis(_index(one), rank)
+        fixed = _normalize_axis_rule(_index(one), rank)
         if isinstance(fixed, Refused):
             return fixed
     return _in_turn(axis, rank)
@@ -126,6 +129,7 @@ def _in_turn(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
     return tuple(out)
 
 
+@gated
 @uses_facts
 def reduce(
     shape: ShapeLike | str,
@@ -256,7 +260,7 @@ def _reduce(
         wanted = axis if operand else _no_axes(axis, scalar_axis, range_first)
         if isinstance(wanted, Refused):
             return wanted
-        axes_found = (normalize_axes if range_first else _in_turn)(wanted, len(operand))
+        axes_found = (_normalize_axes if range_first else _in_turn)(wanted, len(operand))
         if isinstance(axes_found, Refused):
             return axes_found
         axes = axes_found
@@ -270,6 +274,7 @@ def _reduce(
     return _needing_elements(cast("list[Dim]", [operand[i] for i in axes]), out)
 
 
+@gated
 @uses_facts
 def arg_reduce(
     shape: ShapeLike | str, axis: int | None = None, keepdims: bool = False, *, facts: Facts | None = None
@@ -326,6 +331,7 @@ def reduce_shape_names() -> tuple[str, ...]:
     return tuple(sorted(current().reductions))
 
 
+@gated
 @uses_facts
 def reduce_shape(
     name: str, shape: ShapeLike | str, axis: Axis = None, keepdims: bool = False, *, facts: Facts | None = None
@@ -572,7 +578,7 @@ def _one_axis(name: str, taken: AxesTaken, shape: ShapeLike | str, axis: Sequenc
         return several
     operand = as_shape(shape)
     at = run_at(operand)
-    valid = normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
+    valid = _normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
     if not isinstance(valid, tuple):
         # NumPy looks for NaN along the axes first, for a float array.
         return Unknown(
@@ -616,7 +622,7 @@ def _several_axes_empty_kept(
         return answer
     operand = as_shape(shape)
     at = run_at(operand)
-    axes = normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
+    axes = _normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
     if not isinstance(axes, tuple):
         return answer
     kept = [d for i, d in enumerate(operand) if i not in axes]
@@ -690,6 +696,7 @@ def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
     return Unknown(reason, Known(out))
 
 
+@gated
 @uses_facts
 def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of a running total: `cumsum`, `cumprod`.
@@ -727,6 +734,7 @@ def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts 
     return Known(operand)
 
 
+@gated
 @uses_facts
 def transpose(
     shape: ShapeLike | str, axes: Sequence[int] | None = None, *, facts: Facts | None = None
@@ -777,12 +785,13 @@ def transpose(
             f"transpose: {len(order)} axes given for an array of {len(operand)} dimensions",
         )
     range_first = LIBRARY.get().axes.transpose_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
-    fixed = (normalize_axes if range_first else _in_turn)(order, len(operand))
+    fixed = (_normalize_axes if range_first else _in_turn)(order, len(operand))
     if isinstance(fixed, Refused):
         return fixed
     return Known(tuple(operand[i] for i in fixed))
 
 
+@gated
 @uses_facts
 def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape after two axes change places: `numpy.swapaxes`.
@@ -833,6 +842,7 @@ def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | N
     return Known(tuple(operand))
 
 
+@gated
 @uses_facts
 def moveaxis(
     shape: ShapeLike | str,
@@ -879,10 +889,10 @@ def moveaxis(
         return _moveaxis_run(operand, at, _listed(source), _listed(destination))
     # NumPy converts every source and brings it into range before it looks for one named twice, then the
     # destinations.
-    sources = wide_axes("moveaxis", source, len(operand)) or normalize_axes(_listed(source), len(operand))
+    sources = wide_axes("moveaxis", source, len(operand)) or _normalize_axes(_listed(source), len(operand))
     if isinstance(sources, Refused):
         return sources
-    targets = wide_axes("moveaxis", destination, len(operand)) or normalize_axes(_listed(destination), len(operand))
+    targets = wide_axes("moveaxis", destination, len(operand)) or _normalize_axes(_listed(destination), len(operand))
     if isinstance(targets, Refused):
         return targets
     if len(sources) != len(targets):
@@ -893,6 +903,7 @@ def moveaxis(
     return Known(tuple(operand[i] for i in order))
 
 
+@gated
 @uses_facts
 def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape with axes of size 1 removed: `numpy.squeeze`.
@@ -1002,6 +1013,7 @@ def _is_one(size: Dim, facts: Facts | None) -> Condition | bool | None:
     return one if verdict is None else verdict
 
 
+@gated
 @uses_facts
 def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape with new axes of size 1: `numpy.expand_dims`.
@@ -1039,7 +1051,7 @@ def _expand_dims(operand: Shape, axis: int | Sequence[int]) -> Outcome[Shape]:
     at = run_at(operand)
     if at is not None:
         return _placed("expand_dims", operand, at, [(_index(a), 1) for a in wanted])
-    axes = normalize_axes(wanted, len(operand) + len(wanted))
+    axes = _normalize_axes(wanted, len(operand) + len(wanted))
     if isinstance(axes, Refused):
         return axes
     rest = iter(operand)
@@ -1060,7 +1072,7 @@ def _no_axes(axis: Axis, taken: bool, range_first: bool = False) -> Axis | Refus
         return _scalar_axis((), axis) if taken else axis
     if zero_d is ZeroDAxis.REFUSE or axis is None:
         return axis
-    found = (normalize_axes if range_first else _in_turn)(axis, 1)
+    found = (_normalize_axes if range_first else _in_turn)(axis, 1)
     return found if isinstance(found, Refused) else ()
 
 
@@ -1295,3 +1307,8 @@ def _doubtful_axes(axes: Sequence[int], least: int) -> str | None:
             if a >= 0 > b and a - b >= least:
                 return f"axes {a} and {b} name one axis at some length of the run"
     return None
+
+
+_normalize_axis_rule = ungated(normalize_axis)
+_normalize_axes = ungated(normalize_axes)
+"""The two rules, called from the others, whose arguments the gate has read."""

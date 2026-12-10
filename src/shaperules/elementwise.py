@@ -21,6 +21,7 @@ from ._assemble import (
 )
 from ._cases import Later, with_cases
 from ._context import LIBRARY
+from ._gate import gated, ungated
 from ._read import as_integer, is_bool, not_integral, past_intp_in, shape_argument
 from ._read import is_one as is_integer
 from ._runs import min_rank
@@ -49,6 +50,7 @@ from .facts import Facts, _given, uses_facts
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
 
 
+@gated
 @uses_facts
 def broadcast_pair(a: DimLike, b: DimLike, *, facts: Facts | None = None) -> Outcome[Dim]:
     """The size two sizes broadcast to along one axis.
@@ -68,6 +70,7 @@ def broadcast_pair(a: DimLike, b: DimLike, *, facts: Facts | None = None) -> Out
     return stretch([x, y], refusal, "sizes")
 
 
+@gated
 @uses_facts
 def match_pair(a: DimLike, b: DimLike, *, facts: Facts | None = None) -> Outcome[Dim]:
     """The size of two sizes that must be equal.
@@ -89,6 +92,7 @@ def match_pair(a: DimLike, b: DimLike, *, facts: Facts | None = None) -> Outcome
     return meet([x, y], refusal, "sizes")
 
 
+@gated
 def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape several shapes broadcast to: `numpy.broadcast_shapes`.
 
@@ -165,6 +169,7 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
     return with_cases(assemble(_last_refusal_first(parts)), pieces)
 
 
+@gated
 @uses_facts
 def broadcast_arrays(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of every array `numpy.broadcast_arrays` returns.
@@ -178,7 +183,7 @@ def broadcast_arrays(*shapes: ShapeLike | str, facts: Facts | None = None) -> Ou
     Returns:
         The common shape, with `broadcast`'s answers.
     """
-    return broadcast(*shapes)
+    return _broadcast(*shapes)
 
 
 def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | tuple[object, ...]:
@@ -235,6 +240,7 @@ def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | t
     return tuple(out)
 
 
+@gated
 @uses_facts
 def broadcast_to(
     shape: ShapeLike | str, target: ShapeLike | str | int, *, facts: Facts | None = None
@@ -486,6 +492,7 @@ def _broadcast_to_runs(source: Shape, goal: Shape, back: list[Dim | Outcome[Dim]
     return assemble([*front, run, *back])
 
 
+@gated
 @uses_facts
 def where(
     condition: ShapeLike | str, x: ShapeLike | str, y: ShapeLike | str, *, facts: Facts | None = None
@@ -507,9 +514,10 @@ def where(
     Returns:
         The broadcast shape, with `broadcast`'s answers.
     """
-    return broadcast(condition, x, y)
+    return _broadcast(condition, x, y)
 
 
+@gated
 @uses_facts
 def clip(
     a: ShapeLike | str, a_min: ShapeLike | str | None, a_max: ShapeLike | str | None, *, facts: Facts | None = None
@@ -536,9 +544,10 @@ def clip(
     if a_min is None and a_max is None and LIBRARY.get().functions.clip_needs_a_bound:
         return refused("clip-bounds", "clip: a_min and a_max are both None")
     operands: Sequence[ShapeLike | str] = [s for s in (a, a_min, a_max) if s is not None]
-    return broadcast(*operands)
+    return _broadcast(*operands)
 
 
+@gated
 def matmul(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of a matrix product: `a @ b`, `numpy.matmul`.
 
@@ -788,3 +797,7 @@ def _first_doubt(runs: Sequence[Run | None], tails: Sequence[Sizes], start: int,
 
 def _meeting(doubt: Doubt) -> str:
     return " and ".join(f"a size of {fmt(d)}" if isinstance(d, Run) else fmt(d) for d in doubt.sizes)
+
+
+_broadcast = ungated(broadcast)
+"""`broadcast`, called from the other rules, whose arguments the gate has read."""

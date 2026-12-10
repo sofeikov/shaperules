@@ -83,7 +83,7 @@ Known(value=(2, 1, 4))
 - **A tensor with no axes has one** for every `dim` argument: `dim` 0 or -1 is taken in every function but `repeat_interleave` and `tensordot`, which refuse it as the rules do, and the result keeps no axis.
 - **`squeeze` of an axis whose size is not 1 leaves it**, where NumPy refuses.
 - **`concatenate` drops an operand of shape `(0,)`**, whatever the others' axes, as `torch.cat` does. `axis=None` has no counterpart in `torch.cat` and answers `Unknown`.
-- **Arguments read by their declared type.** One axis is a Python int, a NumPy integer or a 0-d tensor: an object with `__index__` or a NumPy array is refused with `TypeError`, and so is a sequence where one axis is taken. Several axes are a tuple or a list, never a range or an array. `keepdims` is a Python bool, and a count of `repeat` or `tile` is not a bool. `tensordot` takes a subclass of int, an `IntEnum` included, as its count.
+- **Arguments read by their declared type.** One axis is a Python int or a NumPy integer: a NumPy array is refused with `TypeError`, and so is a sequence where one axis is taken. Several axes are a tuple or a list, never an array. `keepdims` is a Python bool, not a NumPy one.
 
 ```python
 >>> torch.reduce_shape("mean", (), 0)

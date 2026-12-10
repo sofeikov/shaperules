@@ -290,12 +290,13 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     ("index", ((5, 4), [[], []]), {}, "(0,)"),
     ("index", ((5, 4), [[0, 1], [1, 2]]), {}, "(2,)"),
     ("index", ((5, 4), [[0, 1]]), {}, "(2, 4)"),
-    ("index", ((5, 4), [0, slice(None)]), {}, "(4,)"),
-    ("index", ((5, 4), [0, None]), {}, "(1, 4)"),
-    ("index", ((5, 4), [0, Ellipsis]), {}, "(4,)"),
+    # A list that holds a slice, `None`, `...` or an `IntArray` is no index item the rules support (#186).
+    ("index", ((5, 4), [0, slice(None)]), {}, "UnsupportedArgument"),
+    ("index", ((5, 4), [0, None]), {}, "UnsupportedArgument"),
+    ("index", ((5, 4), [0, Ellipsis]), {}, "UnsupportedArgument"),
     ("index", ((5, 4), [[0], 1]), {}, "(1,)"),
     ("index", ((2, 3, 4), [[0, 1], [[0], [1]]]), {}, "(2, 2, 4)"),
-    ("index", ((5, 4), [sr.IntArray(()), 1]), {}, "()"),
+    ("index", ((5, 4), [sr.IntArray(()), 1]), {}, "UnsupportedArgument"),
     ("index", ((5, 4), [[[]]]), {}, "(1, 0, 4)"),
     ("index", ((5,), [[0]] * 31), {}, "IndexError"),
     # Of 32 items or more, or of integers or bools alone, it is an array; in a tuple, a list is an array.
@@ -307,16 +308,21 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     # argmax takes keepdim with no dim, where max refuses it.
     ("arg_reduce", ((2, 3), None, True), {}, "(1, 1)"),
     ("reduce_shape", ("argmax", (2, 3), None, True), {}, "(1, 1)"),
-    # A bool count of axes; a bool among the axes listed is refused.
-    ("tensordot", ((2, 3), (3, 2), True), {}, "(2, 2)"),
-    ("tensordot", ((2, 3), (3, 2), False), {}, "(2, 3, 3, 2)"),
-    ("tensordot", ((2, 3), (3, 2), ([True], [False])), {}, "TypeError"),
-    ("tensordot", ((2, 3), (3, 2), ([1], [False])), {}, "TypeError"),
+    # A bool count of axes, and a bool among the axes listed, are no axes the rules support (#186).
+    ("tensordot", ((2, 3), (3, 2), True), {}, "UnsupportedArgument"),
+    ("tensordot", ((2, 3), (3, 2), False), {}, "UnsupportedArgument"),
+    ("tensordot", ((2, 3), (3, 2), ([True], [False])), {}, "UnsupportedArgument"),
+    ("tensordot", ((2, 3), (3, 2), ([1], [False])), {}, "UnsupportedArgument"),
 ]
 
 
 @pytest.mark.parametrize(("rule", "args", "kwargs", "measured"), MEASURED, ids=str)
 def test_calls_answer_as_torch_did(rule: str, args: tuple[Any, ...], kwargs: dict[str, Any], measured: str) -> None:
+    if measured == "UnsupportedArgument":
+        # torch answered; the form is not one the rules support, and the gate refuses it under every library.
+        with pytest.raises(sr.UnsupportedArgument):
+            getattr(_torch(), rule)(*args, **kwargs)
+        return
     asked = getattr(_torch(), rule)(*args, **kwargs)
     if measured.startswith("("):
         assert asked == sr.Known(ast.literal_eval(measured)), asked
@@ -496,9 +502,21 @@ class _Count(enum.IntEnum):
     ONE = 1
 
 
-@pytest.mark.parametrize("axis", [0.0, 0j, "", range(0), frozenset(), np.array([0]), np.array([0, 1]), range(1)])
+@pytest.mark.parametrize("axis", [0.0, 0j, "", range(0), frozenset(), range(1)])
+def test_an_axis_of_no_supported_form_is_unsupported_under_torch(axis: object) -> None:
+    """A float, text, a range or a set is no axis the rules support, under torch as under every library (#186)."""
+    torch = _torch()
+    for call in (
+        lambda: torch.reduce_shape("sum", (3, 2), axis), lambda: torch.reduce((3, 2), axis),
+        lambda: torch.squeeze((1, 3, 1), axis),
+    ):
+        with pytest.raises(sr.UnsupportedArgument):
+            call()
+
+
+@pytest.mark.parametrize("axis", [np.array([0]), np.array([0, 1])])
 def test_an_axis_torch_does_not_take_is_refused_in_a_reduction(axis: object) -> None:
-    """torch's `dim` is an int, or a tuple or list of them: a falsy float is not `axis=()`, an array not axes."""
+    """torch's `dim` is an int, or a tuple or list of them: an array is not axes."""
     torch = _torch()
     for name in ("sum", "amax", "count_nonzero", "mean"):
         answer = torch.reduce_shape(name, (3, 2), axis)
@@ -513,16 +531,18 @@ def test_torch_takes_an_axis_as_an_int_a_numpy_integer_or_a_tuple_or_list() -> N
     torch = _torch()
     assert torch.reduce_shape("sum", (3, 2), np.int64(0)) == torch.reduce_shape("sum", (3, 2), 0) == sr.Known((2,))
     assert torch.reduce_shape("sum", (3, 2), [0, 1]) == torch.reduce_shape("sum", (3, 2), (0, 1)) == sr.Known(())
-    # Inside a tuple or a list an object with only `__index__` and a 0-d array are taken.
-    assert torch.reduce_shape("sum", (3, 2), (_OnlyIndex(),)) == sr.Known((2,))
+    # Inside a tuple or a list a 0-d array is taken; an object with only `__index__` is no axis the rules support.
+    assert torch.reduce_shape("sum", (3, 2), (np.array(0),)) == sr.Known((2,))
+    with pytest.raises(sr.UnsupportedArgument):
+        torch.reduce_shape("sum", (3, 2), (_OnlyIndex(),))
     assert torch.squeeze((1, 3, 1), [0, 2]) == sr.Known((3,))
     assert torch.expand_dims((3, 2), np.int64(0)) == sr.Known((1, 3, 2))
 
 
-@pytest.mark.parametrize("value", [_OnlyIndex(), np.array(0)])
-def test_one_axis_torch_does_not_take_is_refused_everywhere(value: object) -> None:
-    """An object with only `__index__` or a 0-d NumPy array, wherever torch's `dim` is one int."""
+def test_one_axis_torch_does_not_take_is_refused_everywhere() -> None:
+    """A 0-d NumPy array, wherever torch's `dim` is one int. An object with only `__index__` is unsupported (#186)."""
     torch = _torch()
+    value = np.array(0)
     for answer in (
         torch.expand_dims((3, 2), value),
         torch.concatenate([(3, 2), (3, 2)], value),
@@ -539,13 +559,27 @@ def test_one_axis_torch_does_not_take_is_refused_everywhere(value: object) -> No
         torch.reduce_shape("max", (3, 2), value),
     ):
         assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", answer
-    assert torch.diff((3,), _OnlyIndex()).refusal.kind == "argument-type"  # type: ignore[union-attr]
+    for call in (lambda: torch.diff((3,), _OnlyIndex()), lambda: torch.expand_dims((3, 2), _OnlyIndex())):
+        with pytest.raises(sr.UnsupportedArgument):
+            call()
     assert torch.diff((3,), np.int64(1)) == sr.Known((2,))
 
 
-@pytest.mark.parametrize("keepdims", [1, 0, np.True_, None])
-def test_keepdims_that_is_not_a_python_bool_is_refused(keepdims: object) -> None:
+@pytest.mark.parametrize("keepdims", [1, 0, None])
+def test_keepdims_that_is_not_a_bool_is_unsupported(keepdims: object) -> None:
+    # An int or None is no bool the rules support, under torch as under every library (#186).
     torch = _torch()
+    for call in (
+        lambda: torch.reduce_shape("sum", (3, 2), 0, keepdims), lambda: torch.reduce((3, 2), 0, keepdims),
+        lambda: torch.arg_reduce((3, 2), 0, keepdims),
+    ):
+        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a bool"):
+            call()
+
+
+def test_keepdims_that_is_a_numpy_bool_is_refused() -> None:
+    torch = _torch()
+    keepdims = np.True_
     for answer in (
         torch.reduce_shape("sum", (3, 2), 0, keepdims),
         torch.reduce_shape("median", (3, 2), 0, keepdims),
@@ -556,12 +590,14 @@ def test_keepdims_that_is_not_a_python_bool_is_refused(keepdims: object) -> None
     assert torch.arg_reduce((3, 2), 0, True) == sr.Known((1, 2))
 
 
-def test_a_bool_count_is_refused() -> None:
+def test_a_bool_count_is_unsupported() -> None:
+    # A bool is no count the rules support, alone or in a list, under torch as under every library (#186).
     torch = _torch()
-    for answer in (torch.tile((3,), (True, 2)), torch.repeat((3,), True), torch.repeat((3,), np.True_)):
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-type", answer
-    # Counts in a list are made a tensor, which takes a bool.
-    assert torch.repeat((3,), [True, 2, 1]) == sr.Known((4,))
+    for counts in ((True, 2), True, np.True_, [True, 2, 1]):
+        with pytest.raises(sr.UnsupportedArgument):
+            torch.repeat((3,), counts)
+    with pytest.raises(sr.UnsupportedArgument):
+        torch.tile((3,), (True, 2))
     assert torch.tile((3,), (1, 2)) == sr.Known((1, 6))
 
 
@@ -576,12 +612,16 @@ def test_calls_torch_has_no_counterpart_for_are_unknown() -> None:
     assert TORCH.joins.flat_axis is False and TORCH.reductions["count_nonzero"].keepdims_taken is False
 
 
-def test_tensordot_by_an_int_subclass_is_a_count() -> None:
+def test_tensordot_by_an_int_subclass_is_unsupported() -> None:
     class MyInt(int):
         pass
 
     torch = _torch()
-    assert torch.tensordot((2, 2), (2, 2), MyInt(1)) == torch.tensordot((2, 2), (2, 2), _Count.ONE) == sr.Known((2, 2))
+    # A subclass of int, an `IntEnum` among them, is no integer the rules support (#186).
+    for count in (MyInt(1), _Count.ONE):
+        with pytest.raises(sr.UnsupportedArgument):
+            torch.tensordot((2, 2), (2, 2), count)
+    assert torch.tensordot((2, 2), (2, 2), 1) == sr.Known((2, 2))
     refused = torch.tensordot((2, 3), (3, 4), np.int64(1))
     assert isinstance(refused, sr.Refused) and refused.refusal.raises == "Exception"
 

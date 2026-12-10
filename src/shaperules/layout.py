@@ -344,7 +344,7 @@ def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: F
         gone = [i for i in range(rank) if equal(layout.shape[i], 1)]
     else:
         # A scalar takes axis 0 or -1 and keeps its no axes.
-        found = _axes.normalize_axes(axis, rank) if rank else ()
+        found = _axes._normalize_axes(axis, rank) if rank else ()
         assert not isinstance(found, Refused)
         gone = list(found)
         if LIBRARY.get().axes.squeeze_other is SqueezeOther.IGNORE:

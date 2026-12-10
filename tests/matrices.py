@@ -263,6 +263,13 @@ def rule_answer(rule: Callable[[], Any]) -> Any:
             return error
 
 
+def unsupported(answer: Any) -> str | None:
+    """Why the rule's answer to a form it does not support is not `UnsupportedArgument`, or None where it is (#186)."""
+    if isinstance(answer, sr.UnsupportedArgument):
+        return None
+    return f"a form the rules do not support, answered {shown(answer)} rather than refused with UnsupportedArgument"
+
+
 def compare(answer: Any, real: tuple[int, ...] | BaseException) -> str | None:
     """Why the rule's answer is not NumPy's, or None where it is.
 
@@ -272,6 +279,8 @@ def compare(answer: Any, real: tuple[int, ...] | BaseException) -> str | None:
     is not an index. That is allowed where NumPy raises too. A rule that raises where NumPy answers, or raises any
     other class, fails.
     """
+    if isinstance(answer, sr.UnsupportedArgument):
+        return f"a form the rules support refused: {shown(answer)}; NumPy {shown(real)}"
     if isinstance(answer, BaseException):
         if isinstance(real, BaseException) and type(answer) in (TypeError, ValueError):
             return None

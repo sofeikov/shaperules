@@ -100,9 +100,12 @@ def test_an_index_of_another_integer_type_is_an_integer() -> None:
 
     assert sr.index((3, 4), np.int64(1)).unwrap() == (4,)
     assert sr.index((3, 4), (np.array(1), slice(None))).unwrap() == (4,)
-    for key in (np.array([0, 1]), 1.5, [[0], [1, 2]]):
-        with pytest.raises(TypeError, match="not an index"):
+    # An array with axes and a float are no index items the rules support (#186); a ragged list is not an index.
+    for key in (np.array([0, 1]), 1.5):
+        with pytest.raises(sr.UnsupportedArgument, match="index: key must be"):
             sr.index((3, 4), key)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="not an index"):
+        sr.index((3, 4), [[0], [1, 2]])
     # Bools beside integers are integers, as in the array NumPy makes of them (#146).
     assert sr.index((3, 4), [0, True]) == sr.index((3, 4), [0, 1]) == sr.Known((2, 4))
 

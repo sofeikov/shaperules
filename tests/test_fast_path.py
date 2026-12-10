@@ -17,8 +17,9 @@ from .oracle import concrete_shapes
 from .test_shape_rules import RUNS, keys
 
 # Sizes around the edges: 0, 1, equal and unequal sizes, and sizes that are
-# not plain non-negative ints, which the fast path must hand on.
-odd_sizes = st.sampled_from([True, -1, "n", sr.ANY])
+# not plain non-negative ints, which the fast path must hand on. A bool is no
+# size the rules support: the gate refuses it before either path (#186).
+odd_sizes = st.sampled_from([-1, "n", sr.ANY])
 mixed_shapes = st.lists(st.one_of(st.integers(0, 4), odd_sizes), max_size=4).map(tuple)
 
 

@@ -86,6 +86,7 @@ from .outcome import (
     ShapeRefused,
     ShapeUnknown,
     Unknown,
+    UnsupportedArgument,
 )
 from .products import dot, inner, outer, tensordot, vecdot
 from .repairs import Edit, Repair, repairs
@@ -122,6 +123,7 @@ __all__ = [
     "ShapeRefused",
     "ShapeUnknown",
     "Unknown",
+    "UnsupportedArgument",
     "arg_reduce",
     "as_shape",
     "broadcast",

@@ -10,6 +10,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from . import supported
 from .oracle import (
     LIBRARY,
     REDUCED_TYPES,
@@ -910,8 +911,9 @@ def test_tensordot_of_known_sizes(a: tuple[int, ...], b: tuple[int, ...], axes: 
 
 @pytest.mark.parametrize("axes", [True, False, ([True], [False]), ([1], [True])], ids=repr)
 def test_tensordot_of_a_bool(axes: object) -> None:
-    # A bool count is a count, True one axis; torch refuses a bool among the axes listed.
-    _check_tensordot(sr.tensordot((2, 3), (3, 2), axes), (2, 3), (3, 2), axes)  # type: ignore[arg-type]
+    # A bool is not an integer the rules support, as a count or among the axes listed (#186).
+    with pytest.raises(sr.UnsupportedArgument, match="tensordot: axes must be"):
+        sr.tensordot((2, 3), (3, 2), axes)  # type: ignore[arg-type]
 
 
 @RUNS
@@ -1358,6 +1360,11 @@ def test_partition_of_known_sizes(name: str, shape: tuple[int, ...], kth: object
 @pytest.mark.parametrize("shape", [(4, 5), (0, 5), (5, 0), (), (1,), (3,)])
 @pytest.mark.parametrize("axis", [-1, 0, 2, None])
 def test_partition_reads_kth_as_numpy_does(name: str, kth: object, shape: tuple[int, ...], axis: int | None) -> None:
+    if not supported.kth(kth):
+        # A bool, a float, text, None, nested positions or a float array: no form of kth the rules support (#186).
+        with pytest.raises(sr.UnsupportedArgument, match="kth must be"):
+            getattr(sr, name)(shape, kth, axis)
+        return
     answer = getattr(sr, name)(shape, kth, axis)
     real = call(lambda: getattr(np, name)(np.zeros(shape), kth, axis=axis))
     if isinstance(answer, sr.Unknown):

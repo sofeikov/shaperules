@@ -1253,7 +1253,7 @@ NEUTRAL = frozenset({
     "Unknown", "Doubt", "Edit", "Facts", "Refusal", "Repair", "RuleError", "Run", "Shape", "ShapeLike", "Sizes",
     "ShapeRefused", "ShapeUnknown", "Case", "Cases", "cases", "Condition", "Split", "as_shape", "dim", "dims",
     "facts", "fmt", "fmt_shape", "forms", "fresh", "is_known", "parse", "shape", "substitute", "substitute_shape",
-    "sym", "IntArray", "Mask",
+    "sym", "IntArray", "Mask", "UnsupportedArgument",
 })
 
 

@@ -43,13 +43,13 @@ Every rule accepts a shape as a tuple or list of sizes, or as one string such as
 
 !!! note "The other arguments are read as NumPy reads them"
 
-    Axes, counts, widths, positions and the shapes asked for:
+    Each argument is first checked for its form: [Supported arguments](../reference/arguments.md) lists the forms, and any other raises `sr.UnsupportedArgument`. Axes, counts, widths, positions and the shapes asked for, in those forms:
 
     - A NumPy integer or an array of no axes is an integer, and a shape asked for may be one integer or an array.
-    - Several axes are a tuple where NumPy takes only a tuple, as `np.sum` does: a list, a `range` or `bytes` there is refused as `axis-not-integer`, with the `TypeError` NumPy raises.
-    - A bool is not an integer, but `np.True_` in an index key is a mask, as in NumPy.
+    - Several axes are a tuple where NumPy takes only a tuple, as `np.sum` does: a list or an array there is refused as `axis-not-integer`, with the `TypeError` NumPy raises.
+    - A bool is not an integer, but a bool in an index key is a mask, as in NumPy.
     - An integer too large for the C type NumPy converts it to is refused as `argument-overflow`.
-    - A count, a `keepdims` or an index list NumPy converts another way is read as it converts it: `repeat` truncates a float count, the axis -2**31 is `axis=None` where NumPy reads it so, and a `keepdims` that is not an integer is refused as `argument-type` by the reductions written in C.
+    - A count or an index list NumPy converts another way is read as it converts it: a `uint64` count wraps around into `intp`, and the axis -2**31 is `axis=None` where NumPy reads it so. A NumPy bool `keepdims` is refused by the reductions written in C from NumPy 2.3 and read as an integer before: `Unknown`.
 
     [Refusals](../reference/refusals.md) gives each. torch and JAX read several of them their own ways: `np.True_` and integers past `int64` are read there as the rules read them before; torch reads each argument by the type its function declares; and under JAX a list of axes is taken by `sum`, `var` and most reductions but refused by those that hash their axes, such as `nansum`, `count_nonzero` and the quantile family.
 

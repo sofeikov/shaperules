@@ -4,9 +4,21 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Added
+
+- `sr.UnsupportedArgument`, a `TypeError` and never a `Refused`, raised for an argument of a form the rules do not support, with a message that names the rule, the argument, the forms it takes and the type given, and a reference page, *Supported arguments*, that lists the forms of each kind of argument ([#186](https://github.com/sofeikov/shaperules/issues/186)).
+
+### Changed
+
+- Every rule checks the form of each argument before it reads any, and raises `sr.UnsupportedArgument` for a form outside the list ([#186](https://github.com/sofeikov/shaperules/issues/186)): a bool, a float, a `Fraction`, an `IntEnum` member or an object that has only `__index__` where an integer goes, a generator, a set, a dict, a `range`, `bytes` or a namedtuple where a sequence goes, a `keepdims` that is not a bool, nested counts or positions, a list in an index key that holds a slice or `None`, and NumPy arrays other than integer arrays of the axes an argument takes, where they were read one library's way, refused, or answered wrongly. Answers for the supported forms are unchanged. `ShapeLike` is a `Sequence` of sizes, where it was an `Iterable`.
+
 ### Fixed
 
 - A size shifted where no name is 0 or 1, and a condition past the term limit ([#187](https://github.com/sofeikov/shaperules/issues/187)). The likely readings of `reshape`, `arg_reduce` and the other rules that read a size where no name is 0 or 1 wrote out a product of names, each 2 more, in a number of terms that doubled with each name, before reading it as `ANY`: `reshape` of 17 names into `("m",)` took 0.7 s and of 24 several minutes, and now takes under a millisecond. One `forms.shifted` writes the shift term by term and stops past `forms.MAX_TERMS`, for these readings and for the proofs of `layout`, which counted the terms first. A condition whose sides differ by more than `forms.MAX_TERMS` terms is negated and joined: `~c`, `c | d` and `cases.any_of(c, d)` of `c = cases.compare("n", "<=", "x0 + ... + x63")` raised `ValueError`, as its negation `n >= x0 + ... + x63 + 1` was read as `ANY`. `Facts.bounds` takes a form of any number of terms as it is, and `dims.equal`, `dims.unequal` and a comparison under facts bound such a difference, where it bounded nothing.
+
+### Internal
+
+- `tests/test_gate.py` holds the gate: every rule and parameter has a kind, every gated parameter refuses a catalogue of unsupported forms, each kind takes its forms, and the round-4 examples of #186 are turned away. The matrices of #170 and the argument tests expect `UnsupportedArgument` for an unsupported spelling, checked against `tests/supported.py`, and drop the known families those spellings made; the NumPy golden capture is re-recorded.
 
 ## 0.17.0 (2026-12-10)
 

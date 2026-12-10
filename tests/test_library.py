@@ -392,13 +392,14 @@ def measured_indexing() -> dict[str, object]:
     if list_as_tuple:
         # torch's reading: as the tuple `([0], [1])`, of a list of fewer than 32 items that holds one.
         assert kind(index((5,), [[], []])) == "index-too-many"
-        assert index((5, 4), [0, slice(None)]) == sr.Known((4,))
-        assert index((5, 4), [0, None]) == sr.Known((1, 4))
-        assert index((5, 4), [IntArray(()), 1]) == sr.Known(())
         assert index((5,), [[0]] * 32) == sr.Known((32, 1))
         assert kind(index((5,), [[0]] * 31)) == "index-too-many"
     elif list_key is None:
         assert sequences == sr.Known((2, 1, 4)) and index((5,), [[0, 1]]) == sr.Known((1, 2))
+    # A list that holds a slice, `None`, `...` or an `IntArray` is no index item the rules support (#186).
+    for key in ([0, slice(None)], [0, None], [0, Ellipsis], [IntArray(()), 1]):
+        with pytest.raises(sr.UnsupportedArgument):
+            index((5, 4), key)
     # Integers and bools alone are an array or a mask either way, and a list in a tuple an array.
     assert index((5, 4), ([[0], [1]],)) == sr.Known((2, 1, 4))
     if list_key is None:
@@ -428,22 +429,13 @@ def measured_indexing() -> dict[str, object]:
         assert index((5,), slice(bound, None)) == sr.Known((0,))
         for edge in (bound - 1, -bound, np.int64(bound - 1)):
             assert kind(index((5,), edge)) != "argument-overflow", edge
-    # A range in a tuple key: positions, as a list, or refused.
-    ranged = index((5,), (range(2),))
-    range_item: object = None
-    if isinstance(ranged, sr.Refused):
-        range_item = ranged.refusal
-        assert index((5, 3), (0, range(2))) == ranged
-    else:
-        assert ranged == index((5,), ([0, 1],)) == sr.Known((2,))
+    # A range in a key, and a bool in a slice, are no index items the rules support (#186): no call reaches
+    # `range_item` now, which is read as the record holds it.
+    for key in ((range(2),), (0, range(2)), slice(np.True_, None), slice(True, None)):
+        with pytest.raises(sr.UnsupportedArgument):
+            index((5, 3), key)
+    range_item = _context.LIBRARY.get().indexing.range_item
     assert index((3,), [np.True_, np.False_, np.True_]) == index((3,), [True, False, True])
-    if _context.LIBRARY.get().arguments.numpy_casts:
-        # NumPy 2.1 and 2.2 read a NumPy bool in a slice as an integer, and 2.3 refuses it (#146).
-        bound = index((3,), slice(np.True_, None))
-        assert isinstance(bound, sr.Unknown) and cast(sr.Refused, bound.likely).refusal.raises == "TypeError"
-    else:
-        with pytest.raises(TypeError):
-            index((3,), slice(np.True_, None))
     # Written positions out of bounds of an axis with elements, where the result has none; unseen where they clamp.
     beyond = index((1, 0), ([0, 1],))
     written: Decision | None
@@ -1024,29 +1016,26 @@ def measured_products() -> Products:
     # A count of 0, and two empty lists of axes, sum over nothing whatever the library.
     assert sr.tensordot((2, 3), (3, 4), 0) == sr.tensordot((2, 3), (3, 4), ([], [])) == sr.Known((2, 3, 3, 4))
 
-    one_kind = Index(1)
-    written = sr.tensordot((2, 3), (3, 4), one_kind)  # type: ignore[arg-type]
+    # A NumPy integer as the count tells the spellings apart; an object with only `__index__` and a bool are no
+    # axes the rules support (#186).
+    for axes in (Index(1), True, (True, False), ([Index(1)], [Index(0)]), (Index(1), Index(0))):
+        with pytest.raises(sr.UnsupportedArgument):
+            sr.tensordot((2, 3), (3, 4), axes)  # type: ignore[arg-type]
+    written = sr.tensordot((2, 3), (3, 4), np.int64(1))
     pair = sr.tensordot((2, 3), (3, 4), (1, 0))
-    if isinstance(written, sr.Refused) and kind(written) != "argument-type":
-        assert kind(written) == "tensordot-axes" and cast(sr.Refused, written).refusal.raises == "TypeError"
-        for axes in ((Index(1), Index(0)), (1, [0]), [[1], [0], []], ([1],)):
+    if isinstance(written, sr.Refused):
+        assert kind(written) == "tensordot-axes" and written.refusal.raises == "TypeError"
+        for axes in ((1, [0]), [[1], [0], []], ([1],)):
             assert kind(sr.tensordot((2, 3), (3, 4), axes)) == "tensordot-axes", axes  # type: ignore[arg-type]
-        assert sr.tensordot((2, 3), (3, 4), ([Index(1)], [Index(0)])) == sr.Known((2, 4))  # type: ignore[arg-type]
+        assert sr.tensordot((2, 3), (3, 4), ([np.int64(1)], [np.int64(0)])) == sr.Known((2, 4))
         if isinstance(pair, sr.Refused):
-            assert kind(pair) == kind(sr.tensordot((2, 3), (3, 4), (True, False))) == "tensordot-axes"
+            assert kind(pair) == "tensordot-axes"
             spelling = AxesSpelling.INT_OR_TWO_SEQUENCES
         else:
-            assert pair == sr.tensordot((2, 3), (3, 4), (True, False)) == sr.Known((2, 4))
-            assert kind(sr.tensordot((2, 3), (3, 4), True)) == "tensordot-axes"
+            assert pair == sr.Known((2, 4))
             spelling = AxesSpelling.PYTHON_INT_OR_PAIR
     else:
-        # NumPy negates a count in Python, which an object with only `__index__` does not allow (#146).
-        assert written == pair == sr.Known((2, 4)) or kind(written) == "argument-type"
-        listed = sr.tensordot((2, 3), (3, 4), (Index(1), Index(0)))  # type: ignore[arg-type]
-        # And compares each axis listed with 0 (#161).
-        assert listed == sr.Known((2, 4)) or kind(written) == kind(listed) == "argument-type" or (
-            kind(written) == "argument-type" and kind(listed) == "tensordot-axes"
-        )
+        assert written == pair == sr.tensordot((2, 3), (3, 4), (np.int64(1), np.int64(0))) == sr.Known((2, 4))
         spelling = AxesSpelling.ANY_INTEGERS
     for axes in (1, ([1], [0]), [(1,), (0,)]):
         assert sr.tensordot((2, 3), (3, 4), axes) == sr.Known((2, 4)), axes  # type: ignore[arg-type]
@@ -1319,7 +1308,7 @@ def measured_functions() -> Functions:
         assert sr.repeat((), 2, axis=0) == sr.repeat((), 2, axis=-1) == sr.Known((2,))
     # With no axis given, an array with no axes is one element whatever the library, and an axis is an integer.
     assert sr.repeat((), 2) == sr.Known((2,))
-    with pytest.raises(TypeError):
+    with pytest.raises(sr.UnsupportedArgument):
         sr.repeat((), 2, axis=True)
 
     empty = sr.repeat((0, 3), -1, axis=0)
@@ -1441,14 +1430,12 @@ def measured_functions() -> Functions:
     assert sr.pad((2, 3), [(1, 2)]) == sr.pad((2, 3), (1, 2)) == sr.Known((5, 6))
     assert sr.pad((2,), [1]) == sr.pad((2,), 1) == sr.Known((4,))
 
-    # Counts in an array of two axes: read flat, or refused as nested. A nested list is refused either way.
-    flat = sr.repeat((3,), np.array([[1, 2, 3]]))
-    ravels = isinstance(flat, sr.Known)
-    if ravels:
-        assert flat == sr.repeat((3,), np.array([[1], [2], [3]])) == sr.Known((6,))
-    else:
-        assert kind(flat) == "repeat-count"
-    assert kind(sr.repeat((3,), [[1, 2, 3]])) == "repeat-count"
+    # Counts in an array of two axes, or in a nested list, are no counts the rules support (#186): no call reaches
+    # `repeat_ravels_counts` now, which is read as the record holds it.
+    for counts in (np.array([[1, 2, 3]]), np.array([[1], [2], [3]]), [[1, 2, 3]]):
+        with pytest.raises(sr.UnsupportedArgument):
+            sr.repeat((3,), counts)
+    ravels = _context.LIBRARY.get().functions.repeat_ravels_counts
     return Functions(
         clip_needs_a_bound=needs_a_bound,
         expand_dims_one_axis=one_axis,
@@ -1596,35 +1583,28 @@ class OnlyIndex:
 
 
 def measured_keepdims(declared: bool) -> frozenset[str]:
-    """The rules that refuse a `keepdims` that is not an integer, and how they read the rest.
+    """The rules that convert `keepdims` to an integer, and how they read the rest.
 
-    Where the library reads arguments by their declared type, a rule that
-    does not convert `keepdims` to an integer takes a Python bool alone.
+    `keepdims` is a bool or a NumPy bool (#186): a rule that converts it to an integer reads a NumPy bool as NumPy 2.1
+    does and 2.3 refuses it, `Unknown`; one that does not reads it by its truth, or, where the library reads
+    arguments by their declared type, takes a Python bool alone.
     """
     found: set[str] = set()
     for rule, call in KEEPDIMS_CALLS.items():
-        if kind(call(None)) != "argument-type":
-            assert not declared and call(None) == call(False), rule
-            continue
-        if kind(call(2)) == "argument-type":
-            assert declared, rule
-            for value in (1, np.True_, np.array(True), OnlyIndex(1)):
-                assert kind(call(value)) == "argument-type", (rule, value)
-            assert not isinstance(call(True), sr.Refused) and not isinstance(call(False), sr.Refused), rule
-            continue
-        found.add(rule)
-        for value in (np.array(True), 1.0, "yes"):
-            assert kind(call(value)) == "argument-type", (rule, value)
         newer = call(np.True_)
-        assert isinstance(newer, sr.Unknown) and kind(cast(Any, newer.likely)) == "argument-type", rule
-        assert call(np.array(1)) == call(2) == call(OnlyIndex(1)) == call(True), rule
-        assert call(np.int64(0)) == call(OnlyIndex(0)) == call(False), rule
-        # An integer is converted to a C int.
-        for value in (2**31, -(2**31) - 1, 2**63, np.uint64(2**63), OnlyIndex(2**31)):
-            assert cast(sr.Refused, call(value)).refusal.raises == "OverflowError", (rule, value)
-    for rule in set(KEEPDIMS_CALLS) - found:
-        # A rule that does not convert `keepdims` reads an integer past a C int by its truth, or refuses it as no bool.
-        assert call_of(rule)(2**31) == call_of(rule)(True) or declared, rule
+        if isinstance(newer, sr.Unknown):
+            found.add(rule)
+            assert kind(cast(Any, newer.likely)) == "argument-type", rule
+            assert isinstance(call(np.False_), sr.Unknown), rule
+        elif kind(newer) == "argument-type":
+            assert declared and kind(call(np.False_)) == "argument-type", rule
+        else:
+            assert newer == call(True) and call(np.False_) == call(False), rule
+        assert not isinstance(call(True), sr.Refused) and not isinstance(call(False), sr.Refused), rule
+    for value in (None, 1, 0, 2**31, 1.0, "yes", np.array(True), np.array(1), OnlyIndex(1)):
+        # No bool the rules support, whatever the rule.
+        with pytest.raises(sr.UnsupportedArgument):
+            KEEPDIMS_CALLS["reduce"](value)
     return frozenset(found)
 
 
@@ -1642,15 +1622,15 @@ WHOLE_CALLS: dict[str, Callable[[Any], sr.Outcome[Any]]] = {
 
 
 def measured_keepdims_whole_unread(integer: frozenset[str]) -> frozenset[str]:
-    """The rules of `integer` that, with no axis, take a false `keepdims` they refuse over an axis."""
+    """The rules of `integer` that, with no axis, take a false `keepdims` they refuse over an axis: `np.False_`."""
     found: set[str] = set()
     for rule in integer:
         call = WHOLE_CALLS[rule]
-        if kind(call(None)) == "argument-type":
+        if isinstance(call(np.False_), sr.Unknown):
             continue
         found.add(rule)
-        assert call(None) == call(0.0) == call("") == call(False), rule
-        assert kind(call(1.0)) == "argument-type", rule
+        assert call(np.False_) == call(False), rule
+        assert isinstance(call(np.True_), sr.Unknown), rule
     return frozenset(found)
 
 
@@ -1662,17 +1642,15 @@ def measured_keepdims_after_axes(integer: frozenset[str]) -> tuple[frozenset[str
         call = AXIS_KEEPDIMS_CALLS.get(rule)
         if call is None:
             continue
-        for keepdims in (None, np.True_, 1.0):
-            if kind(call(5, keepdims)) != "axis-out-of-range":
-                assert kind(call(5, keepdims)) == kind(call(0, keepdims)), (rule, keepdims)
-                break
-            # An axis past a C int is refused before `keepdims` too, or found out of range where it fits.
-            assert kind(call(2**70, keepdims)) in ("argument-overflow", "axis-out-of-range"), rule
-        else:
-            in_range.add(rule)
-            if kind(call((0, 0), None)) == "axis-repeated":
-                assert kind(call((0, 0), np.True_)) == "axis-repeated", rule
-                repeated.add(rule)
+        # A NumPy bool, the one `keepdims` the rules support that such a rule refuses (#186).
+        if kind(call(5, np.True_)) != "axis-out-of-range":
+            assert kind(call(5, np.True_)) == kind(call(0, np.True_)), rule
+            continue
+        # An axis past a C int is refused before `keepdims` too, or found out of range where it fits.
+        assert kind(call(2**70, np.True_)) in ("argument-overflow", "axis-out-of-range"), rule
+        in_range.add(rule)
+        if kind(call((0, 0), np.True_)) == "axis-repeated":
+            repeated.add(rule)
     return frozenset(in_range), frozenset(repeated)
 
 
@@ -1696,12 +1674,16 @@ def measured_empty_in_c() -> frozenset[str]:
             return sr.reduce_shape(name, (2, 3), axis, keepdims)
 
         def otherwise(axis: Any, keepdims: Any) -> bool:
-            # Refused for the spelling of an argument on the empty array alone.
-            read = kind(empty(axis, keepdims))
-            spelling = ("axis-not-integer", "argument-type", "argument-overflow")
-            return read in spelling and read != kind(full(axis, keepdims))
+            # Refused for the spelling of an argument on the empty array alone, or likely so where NumPy's version
+            # decides, as for a NumPy bool `keepdims`.
+            def likely(answer: sr.Outcome[Any]) -> str:
+                return kind(cast(Any, answer.likely) if isinstance(answer, sr.Unknown) and answer.likely else answer)
 
-        spellings = (([0], True), (0, None), (2**31, True))
+            read = likely(empty(axis, keepdims))
+            spelling = ("axis-not-integer", "argument-type", "argument-overflow")
+            return read in spelling and read != likely(full(axis, keepdims))
+
+        spellings = (([0], True), (0, np.True_), (2**31, True))
         if not any(otherwise(*spelling) for spelling in spellings):
             continue
         found.add(f"reduce_shape:{name}")
@@ -1727,41 +1709,32 @@ def measured_ravel_axis() -> frozenset[str]:
 
 
 def measured_numpy_casts() -> bool:
-    """Whether the counts, shapes and keys are read through NumPy's conversions, each reading tried."""
-    try:
-        truncated = sr.repeat((3,), 2.7)
-    except TypeError:
-        assert kind(sr.tile((3,), OnlyIndex(2))) == "Known"
-        with pytest.raises(TypeError):
-            sr.reshape((2, 3), None)
-        assert sr.index((3,), [1, np.uint64(1)]) == sr.Known((2,))
-        assert sr.reshape((1,), {1}) == sr.Known((1,))
+    """Whether the counts, shapes and keys are read through NumPy's conversions, each reading tried.
+
+    Floats, bytes, sets, objects with only `__index__` and bools among integers are no arguments the rules support
+    (#186): the readings are told apart by the forms they support.
+    """
+    for call in (
+        lambda: sr.repeat((3,), 2.7), lambda: sr.repeat((3,), b"2"), lambda: sr.tile((3,), OnlyIndex(2)),
+        lambda: sr.reshape((2, 3), None), lambda: sr.reshape((1,), {1}), lambda: sr.index((3,), [OnlyIndex(1)]),
+        lambda: sr.tile((3,), np.array(1.0)), lambda: sr.tensordot((2, 2), (2, 2), ({1}, {0})),
+        lambda: sr.index((3,), slice(np.True_, None)), lambda: sr.repeat((3,), np.array([])),
+    ):
+        with pytest.raises(sr.UnsupportedArgument):
+            call()
+    mixed = sr.index((3,), [1, np.uint64(1)])
+    if mixed == sr.Known((2,)):
         return False
-    assert truncated == sr.repeat((3,), b"2") == sr.repeat((3,), [2.0, 2, 2]) == sr.Known((6,))
-    assert kind(sr.repeat((3,), np.array([2], np.uint64))) == kind(sr.repeat((3,), np.array([]))) == "argument-type"
+    # NumPy makes an array of floats of an int beside a uint64, and indexes with no such array.
+    assert kind(mixed) == "index-not-integer"
+    assert kind(sr.repeat((3,), np.array([2], np.uint64))) == "argument-type"
     assert sr.repeat((0,), np.uint64(2**63)) == sr.Known((0,))
     assert kind(sr.repeat((3,), np.uint64(2**64 - 1))) == "negative-size"
-    assert sr.tile((3,), np.array(1.0)) == sr.tile((3,), [1.0]) == sr.Known((3,))
-    assert kind(sr.tile((3,), 2.0)) == "argument-type"
-    for answer in (
-        sr.tile((3,), OnlyIndex(2)), sr.diff((3,), OnlyIndex(1)), sr.broadcast_to((1,), (OnlyIndex(2),)),
-        sr.tensordot((2, 2), (2, 2), OnlyIndex(1)),
-    ):
-        assert kind(answer) == "argument-type", answer
-    # NumPy 2.5 returns the array for the shape None, and 2.1 refuses it (#161).
-    newer = sr.reshape((2, 3), None)
-    assert isinstance(newer, sr.Unknown) and newer.likely == sr.Known((2, 3))
-    assert kind(sr.index((3,), [1, np.uint64(1)])) == kind(sr.index((3,), [OnlyIndex(1)])) == "index-not-integer"
-    # A set is not a sequence, a list of uint64 positions wraps around, and repeat converts each count with int().
-    assert kind(sr.reshape((1,), {1})) == kind(sr.repeat((1,), {1})) == "argument-type"
+    # A list of uint64 positions wraps around, and repeat converts each count of a list on its own.
     assert sr.index((3,), [2**64 - 1]) == sr.Known((1,))
     assert sr.repeat((3,), [np.uint64(2**63)]) != sr.repeat((3,), np.uint64(2**63))
-    assert sr.repeat((1,), [b"2"]) == sr.Known((2,)) and sr.repeat((3,), bytearray(b"1")) == sr.Known((147,))
-    assert kind(sr.tensordot((2, 2), (2, 2), (OnlyIndex(1), OnlyIndex(0)))) == "tensordot-axes"
-    assert sr.tensordot((2, 2), (2, 2), ({1}, {0})) == sr.Known((2, 2))
-    assert kind(sr.tile((0,), (-1, 2**70))) == "negative-size" and sr.tile((3,), np.array([[1]])) == sr.Known((3,))
+    assert kind(sr.tile((0,), (-1, 2**70))) == "negative-size"
     assert sr.diff((2,), 0, 2**40) == sr.Known((2,))
-    assert isinstance(sr.index((3,), slice(np.True_, None)), sr.Unknown)
     assert isinstance(sr.tensordot((2, 2), (2, 2), (np.array(1), np.array(0))), sr.Unknown)
     return True
 
@@ -1777,12 +1750,13 @@ def measured_arguments() -> Arguments:
             # The reductions `reduce` stands for differ for a list: some hash the axis.
             assert rule == "reduce" and isinstance(arrayed, sr.Unknown) and listed.likely == call((0,)), rule
         elif kind(listed) == "axis-not-integer" and cast(sr.Refused, listed).refusal.raises == "ValueError":
-            # Hashed: a list or an array has no hash, and a range is several axes or not taken.
+            # Hashed: a list or an array has no hash. A range told `STATIC` from `STATIC_TUPLE`; it is no form of
+            # axes the rules support (#186), so the two are read as the record holds them.
             assert kind(arrayed) == "axis-not-integer", rule
-            ranged = call(range(1))
-            several[rule] = SeveralAxes.STATIC if ranged == call((0,)) else SeveralAxes.STATIC_TUPLE
-            if several[rule] is SeveralAxes.STATIC_TUPLE:
-                assert cast(sr.Refused, ranged).refusal.raises == "TypeError", rule
+            with pytest.raises(sr.UnsupportedArgument):
+                call(range(1))
+            stated = _context.LIBRARY.get().arguments.several_axes.get(rule)
+            several[rule] = SeveralAxes.STATIC_TUPLE if stated is SeveralAxes.STATIC_TUPLE else SeveralAxes.STATIC
         elif kind(listed) == "axis-not-integer":
             assert kind(arrayed) == "axis-not-integer", rule
             several[rule] = SeveralAxes.TUPLE
@@ -1827,35 +1801,33 @@ def measured_arguments() -> Arguments:
         # Only -1 is the size to work out; any other negative size is refused.
         assert kind(filled) == "reshape-size" and sr.reshape((6,), (-1, 3)) == sr.Known((2, 3))
         assert kind(sr.reshape((6,), (-2, -1))) == "reshape-size"
-    pad_width_bool = kind(sr.pad((3,), True)) == "argument-type"
-    if pad_width_bool:
-        for width in (True, np.True_, [True], np.array(True), [[True, False]], np.array([True, False])):
-            assert kind(sr.pad((3,), width)) == "argument-type", width
+    # A bool is no width the rules support, alone or beside integers (#186): no call reaches `pad_width_bool` now,
+    # which is read as the record holds it.
+    for width in (True, np.True_, [True], np.array(True), [[True, False]], np.array([True, False]), (True, 1), 1.0):
+        with pytest.raises(sr.UnsupportedArgument):
+            sr.pad((3,), width)
+    pad_width_bool = _context.LIBRARY.get().arguments.pad_width_bool
     typed = sr.pad((3,), np.uint8(1))
     pad_width_signed = isinstance(typed, sr.Refused)
     if pad_width_signed:
-        widths = (np.uint8(1), 2**63, [], [[]], 1.0, [np.uint64(1), 1], *(() if pad_width_bool else (True, np.True_)))
+        widths = (np.uint8(1), 2**63, [], [[]], [np.uint64(1), 1])
         for width in widths:
             assert kind(sr.pad((3,), width)) == "pad-width", width
             assert sr.pad((3,), width).refusal.raises == "TypeError", width  # type: ignore[union-attr]
-        assert sr.pad((3, 4), [[[1, 2]], [[3, 4]]]).refusal.raises == "ValueError"  # type: ignore[union-attr]
+        assert sr.pad((3, 4), np.array([[1, 2], [3, 4], [5, 6]])).refusal.raises == "ValueError"  # type: ignore[union-attr]
         assert kind(sr.pad((3,), 1, "foo")) == "pad-mode"
     else:
         assert typed == sr.Known((5,))
         assert isinstance(sr.pad((3,), 1, "foo"), sr.Unknown)
-    # Whatever the record, a bool among integers is an integer, as NumPy makes an integer array of them.
-    assert sr.pad((3,), (True, 1)) == sr.pad((3,), np.array([1, 1])) == sr.Known((5,))
-    # One axis read by its declared type: an int, a NumPy integer, never an object with only `__index__` or an array.
-    declared = kind(sr.expand_dims((2,), OnlyIndex(0))) == "axis-not-integer"
+    assert sr.pad((3,), (1, 1)) == sr.pad((3,), np.array([1, 1])) == sr.Known((5,))
+    # One axis read by its declared type: an int, a NumPy integer, never a NumPy array.
+    declared = kind(sr.cumulative((2, 3), np.array(0))) == "axis-not-integer"
     if declared:
-        assert kind(sr.cumulative((2, 3), np.array(0))) == kind(sr.cumulative((2, 3), (0,))) == "axis-not-integer"
-        assert kind(sr.arg_reduce((2, 3), OnlyIndex(0))) == kind(sr.diff((3,), 1, np.array(0))) == "axis-not-integer"
+        assert kind(sr.cumulative((2, 3), (0,))) == kind(sr.expand_dims((2,), np.array(0))) == "axis-not-integer"
+        assert kind(sr.arg_reduce((2, 3), np.array(0))) == kind(sr.diff((3,), 1, np.array(0))) == "axis-not-integer"
         assert sr.expand_dims((2,), np.int64(0)) == sr.Known((1, 2))
-        if not _context.LIBRARY.get().arguments.numpy_casts:
-            assert kind(sr.repeat((3,), True)) == kind(sr.tile((3,), (True, 2))) == "argument-type"
-            assert kind(sr.diff((3,), OnlyIndex(1))) == "argument-type"
     else:
-        assert sr.expand_dims((2,), OnlyIndex(0)) == sr.Known((1, 2))
+        assert sr.expand_dims((2,), np.array(0)) == sr.Known((1, 2))
         assert sr.cumulative((2, 3), np.array(0)) == sr.Known((2, 3))
     return Arguments(
         several_axes=several,

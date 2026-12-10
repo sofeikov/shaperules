@@ -11,6 +11,7 @@ from . import forms
 from ._assemble import apart_when_large, assemble, between, checked_first, first_doubt, forced, large, meet
 from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
+from ._gate import gated, ungated
 from ._libraries.records import CheckOrder, EmptyOperand
 from ._read import INTP, as_integer, casts, checks_intp, is_one, not_a_sequence, one_axis, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
@@ -52,6 +53,7 @@ from .forms import PolyForm
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
 
+@gated
 @uses_facts
 def reshape(
     shape: ShapeLike | str, newshape: Sequence[DimLike] | DimLike, *, facts: Facts | None = None
@@ -393,6 +395,7 @@ def _never_divides(total: Dim, divisor: int) -> bool:
 _DROPPED = EmptyOperand.DROPPED
 
 
+@gated
 @uses_facts
 def concatenate(
     shapes: Sequence[ShapeLike | str], axis: int | None = 0, *, facts: Facts | None = None
@@ -537,6 +540,7 @@ def _first_apart(
     return certain
 
 
+@gated
 @uses_facts
 def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.stack`.
@@ -610,6 +614,7 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     return assemble(parts)
 
 
+@gated
 @uses_facts
 def hstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.hstack`.
@@ -627,9 +632,10 @@ def hstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> 
     operands = [_at_least(ranked(s), 1) for s in shapes]
     if not operands:
         return refused("join-empty", "hstack: need at least one array")
-    return concatenate(operands, 0 if len(operands[0]) == 1 else 1)
+    return _concatenate_rule(operands, 0 if len(operands[0]) == 1 else 1)
 
 
+@gated
 @uses_facts
 def vstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.vstack`: each array gets at least two axes, and they are joined along the first.
@@ -643,9 +649,10 @@ def vstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> 
     Returns:
         The joined shape, with `concatenate`'s refusals.
     """
-    return concatenate([_at_least(ranked(s), 2) for s in shapes], 0)
+    return _concatenate_rule([_at_least(ranked(s), 2) for s in shapes], 0)
 
 
+@gated
 @uses_facts
 def dstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.dstack`: each array gets at least three axes, and they are joined along the third.
@@ -659,9 +666,10 @@ def dstack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> 
     Returns:
         The joined shape, with `concatenate`'s refusals.
     """
-    return concatenate([_at_least(ranked(s), 3) for s in shapes], 2)
+    return _concatenate_rule([_at_least(ranked(s), 3) for s in shapes], 2)
 
 
+@gated
 @uses_facts
 def column_stack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.column_stack`.
@@ -682,7 +690,7 @@ def column_stack(shapes: Sequence[ShapeLike | str], *, facts: Facts | None = Non
         operands.append(operand if len(operand) >= 2 else (operand or (1,)) + (1,))
     if not operands:
         return refused("join-empty", "column_stack: need at least one array")
-    return concatenate(operands, 1)
+    return _concatenate_rule(operands, 1)
 
 
 def _at_least(shape: Sizes, rank: int) -> Sizes:
@@ -1062,3 +1070,7 @@ def _stack_runs(operands: list[Shape], axis: int) -> Outcome[Shape]:
     if placed is None:
         return Unknown(f"stack: axis {axis} of the result falls in the run of {fmt_shape(first)}, or past it")
     return assemble(placed)
+
+
+_concatenate_rule = ungated(concatenate)
+"""`concatenate`, called from the stacks, whose arguments the gate has read."""

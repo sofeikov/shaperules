@@ -14,6 +14,7 @@ from . import _fast, forms
 from ._assemble import assemble, below_when_large, between, check_only, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
+from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
 from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, is_numpy_scalar
 from .cases import TRUE, Case, Condition, Split, all_of, compare
@@ -44,7 +45,7 @@ from .dims import (
     sub,
     unequal,
 )
-from .elementwise import broadcast
+from .elementwise import _broadcast
 from .facts import Facts, _given, uses_facts
 from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
@@ -122,6 +123,7 @@ IndexItem = int | slice | None | EllipsisType | IntArray | Mask | list[Any] | bo
 """One item of an index: a basic item, an `IntArray`, a `Mask`, a list, or a bool."""
 
 
+@gated
 def index(
     shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem], *, facts: Facts | None = None
 ) -> Outcome[Shape]:
@@ -1108,13 +1110,13 @@ def _scalar_masks_read(shapes: list[Sizes], scalars: list[int]) -> Outcome[Shape
     arrays broadcast to one shape at each, that is the answer, as `(0,)`
     beside a bool is `(0,)` either way.
     """
-    joined = broadcast(*shapes)
+    joined = _broadcast(*shapes)
     if isinstance(joined, Known) or not scalars or len(scalars) > 3:
         return joined
     readings = set()
     for lengths in itertools.product((0, 1), repeat=len(scalars)):
         given = dict(zip(scalars, lengths, strict=True))
-        reading = broadcast(*((given[i],) if i in given else shape for i, shape in enumerate(shapes)))
+        reading = _broadcast(*((given[i],) if i in given else shape for i, shape in enumerate(shapes)))
         if not isinstance(reading, Known):
             return joined
         readings.add(reading.value)
@@ -1263,6 +1265,7 @@ def _no_elements(shape: Shape) -> bool:
     return at_most(prod(d for d in shape if not isinstance(d, Run)), 0)
 
 
+@gated
 @uses_facts
 def nonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of each array `numpy.nonzero` returns: `(length,)`.
@@ -1287,6 +1290,7 @@ def nonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     return Known((mask.length,))
 
 
+@gated
 @uses_facts
 def flatnonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.flatnonzero`: `(mask.length,)`.
@@ -1305,6 +1309,7 @@ def flatnonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     return Known((mask.length,))
 
 
+@gated
 @uses_facts
 def argwhere(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.argwhere`: `(mask.length, number of axes)`.
@@ -1588,6 +1593,7 @@ def _end(length: int, bound: int | None, stride: int, is_start: bool) -> tuple[i
     return upper if bound > length + upper[1] else (0, bound)
 
 
+@gated
 @uses_facts
 def slice_length(size: DimLike, item: slice, *, facts: Facts | None = None) -> Outcome[Dim]:
     """How many elements a slice selects from an axis.

@@ -92,6 +92,32 @@ class Refusal:
         return self.message
 
 
+class UnsupportedArgument(TypeError):
+    """An argument given to a rule in a form shaperules does not support: a `TypeError`, not a `Refused`.
+
+    Every rule checks each argument against the forms its kind takes, by
+    exact type, before it reads any of them: an axis is an `int`, a NumPy
+    integer or a 0-d integer array, a shape a tuple, a list or a text, and
+    so on (`docs/reference/arguments.md`). Any other form raises this,
+    whatever the library would do with it: the error is about the call to
+    shaperules, not a claim that the library raises. The message names the
+    rule, the argument, the forms it takes and the type given.
+
+    Attributes:
+        rule: The rule called, as `"repeat"`.
+        argument: The name of the argument, as `"repeats"`.
+    """
+
+    def __init__(self, rule: str, argument: str, message: str) -> None:
+        super().__init__(message)
+        self.rule = rule
+        self.argument = argument
+
+    def __reduce__(self) -> tuple[type[UnsupportedArgument], tuple[str, str, str]]:
+        # Pickled and copied with the rule and the argument, not from `args` alone.
+        return (type(self), (self.rule, self.argument, str(self)))
+
+
 class RuleError(Exception):
     """Base of the two exceptions `unwrap` raises."""
 

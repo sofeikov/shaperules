@@ -28,6 +28,7 @@ from typing import Any, ParamSpec, TypeVar, cast
 from . import axes, elementwise, functions, indexing, products, reshaping
 from . import dtypes as _dtypes
 from ._context import ACTIVE, LIBRARY
+from ._gate import gate_of
 from ._libraries import NUMPY, Library
 from ._libraries.elements import Dtypes
 from ._libraries.jax import JAX32, JAX64
@@ -351,9 +352,13 @@ def _answering(
     set_library, reset = LIBRARY.set, LIBRARY.reset
     if bug is not None:
         plain = _answering(name, rule, profile, limits=limits)
+        gate = gate_of(rule)
 
         @functools.wraps(rule)
         def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+            if gate is not None:
+                # The guard reads the arguments: the gate checks them first, as it does for the rule.
+                gate(args, kwargs)
             token = set_library(profile)
             try:
                 reason = bug(args, kwargs)
@@ -567,9 +572,13 @@ def _not_held(name: str, rule: Callable[P, Any], profile: Library, why: str | No
         reason = f"{name} is not checked against {profile.name} yet"
     else:
         reason = f"{name} does not answer for {profile.name}: {why}"
+    gate = gate_of(rule)
 
     @functools.wraps(rule)
     def answer(*args: P.args, **kwargs: P.kwargs) -> Unknown[Any]:
+        if gate is not None:
+            # An argument of a form no rule takes raises under every library, held or not.
+            gate(args, kwargs)
         return Unknown(reason)
 
     return answer

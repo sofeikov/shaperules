@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import forms
+from ._gate import gated
 from .dims import AnyDim, Run, Shape, ShapeLike, as_shape, equal, names, run_at, run_names
 from .elementwise import broadcast, matmul
 from .facts import Facts
@@ -111,6 +112,7 @@ class Repair:
         return "; ".join(str(edit) for edit in self.edits) or "no edit"
 
 
+@gated
 def repairs(
     rule: str | Callable[..., Outcome[Shape]],
     operands: Sequence[ShapeLike | str],

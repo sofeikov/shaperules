@@ -381,7 +381,7 @@ def test_register_and_function_shape_refuse_arguments_of_the_wrong_kind() -> Non
     with pytest.raises(TypeError, match="FoundRule"):
         functions.register("a.b", "rule")  # type: ignore[arg-type]
     for name in (3, [], None):
-        with pytest.raises(TypeError, match="name is text"):
+        with pytest.raises(sr.UnsupportedArgument, match="function_shape: name must be a str"):
             sr.function_shape(name, (2,))  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="name is text"):
             functions.found_rules(name)  # type: ignore[arg-type]
