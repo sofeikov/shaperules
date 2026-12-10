@@ -398,11 +398,10 @@ class Axes:
     """In a reduction over several axes, which refusal comes first: the axis named twice, or one out of range.
 
     `RANGE_FIRST` brings every axis into range before it looks for one named
-    twice, as JAX does: `mean` of `(2,)` over `(-1, 0, 1)` raises
-    `IndexError` there, for axis 1. NumPy's profile is `REPEATED_FIRST`, the
-    order its rules have always walked in; NumPy itself raises `AxisError`
-    for the axis out of range, which is a `ValueError` as well, so the class
-    its refusal names still holds. Not `DEPENDS`.
+    twice, as NumPy and JAX do: `mean` of `(2,)` over `(-1, 0, 1)` raises
+    `AxisError` in NumPy and `IndexError` in JAX there, for axis 1. torch
+    walks the axes in turn, `REPEATED_FIRST`, for most reductions. Not
+    `DEPENDS`.
     """
     moveaxis_alike: bool
     """Whether `moveaxis` refuses a source and destination of which one is one axis and the other a sequence.
@@ -578,6 +577,41 @@ class Arguments:
     for widths nested three deep and for a mode it does not have. Where
     False, the rule reads the widths as integers and answers `Unknown` for
     a mode it does not cover, as it did before.
+    """
+    keepdims_integer: frozenset[str]
+    """The rules, keyed as `several_axes` keys them, whose `keepdims` the library converts to an integer.
+
+    NumPy's reductions written in C, and those that pass `keepdims` on to
+    them (`mean`, `std`, `var`, `average`, the `nan` ones but `nanmedian`
+    and the quantiles), raise `TypeError` for `None`, a float, a text or a
+    bool array with no axes, and from NumPy 2.3 for `np.True_`. `median`,
+    the quantiles and `argmax` read it by its truth. torch and JAX: none.
+    """
+    ravel_axis: frozenset[str]
+    """The rules, keyed as `several_axes` keys them, that read the axis -2**31 as no axis, the array flattened.
+
+    -2**31 is NumPy's `NPY_RAVEL_AXIS`: `argmax`, `argmin`, `cumsum`,
+    `repeat`, `concatenate` and `argpartition` read it as `axis=None`;
+    the rest find it out of range. torch and JAX: none.
+    """
+    numpy_casts: bool
+    """Whether the counts, shapes, positions and keys are read through NumPy's own conversions.
+
+    - `repeat` makes an `intp` array of its counts: a float is truncated,
+      a NumPy `uint64` wraps around into `intp`, `bytes` are read as the
+      text of an integer, and an array refuses (`TypeError`) unless its type
+      casts safely to `intp`: a `uint64` or a float array does not.
+    - `tile` takes a float repetition only where every one is 1.
+    - `tile`, `diff`'s `n`, `broadcast_to`, `pad`, `partition`'s `kth` and
+      `tensordot`'s count are computed with in Python: an object that has
+      only `__index__` is refused with `TypeError`.
+    - `reshape(None)` returns the array as it is.
+    - A list in an index key is the array NumPy makes of it: integers beside
+      a `uint64` make floats, which raise `IndexError`; a NumPy bool as a
+      slice bound is read as an integer only before NumPy 2.3.
+    - The 0-d arrays among `tensordot`'s axes are unhashable from NumPy 2.5.
+
+    Where False, the rules read these as they did before: torch and JAX.
     """
 
 

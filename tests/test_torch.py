@@ -104,7 +104,10 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     assert TORCH.indexing.several_ellipses is None
     assert TORCH.indexing.empty_axis_positions is Decision.REFUSE
     assert TORCH.indexing.list_as_tuple is True
-    assert differing(NUMPY.axes, TORCH.axes) == {"zero_d", "squeeze_other", "check_order", "moveaxis_alike"}
+    assert differing(NUMPY.axes, TORCH.axes) == {
+        "zero_d", "squeeze_other", "check_order", "moveaxis_alike", "reduce_repeated_axis"
+    }
+    assert TORCH.axes.reduce_repeated_axis is RepeatedAxisOrder.REPEATED_FIRST
     assert TORCH.axes.zero_d is ZeroDAxis.RANK_ONE
     assert TORCH.axes.squeeze_other is SqueezeOther.IGNORE
     assert TORCH.axes.check_order is CheckOrder.AXIS_FIRST

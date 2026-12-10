@@ -7,10 +7,21 @@ from functools import partial
 from typing import Any, cast
 
 from . import _fast
-from ._assemble import apart_when_large, assemble, check_only, fits_pinned, is_one, meet, stretch, stretch_split
+from ._assemble import (
+    apart_when_large,
+    assemble,
+    between,
+    check_only,
+    checked_first,
+    fits_pinned,
+    is_one,
+    meet,
+    stretch,
+    stretch_split,
+)
 from ._cases import Later, with_cases
 from ._context import LIBRARY
-from ._read import as_integer, is_bool, past_intp_in, shape_argument
+from ._read import as_integer, is_bool, not_integral, past_intp_in, shape_argument
 from ._read import is_one as is_integer
 from ._runs import min_rank
 from .dims import (
@@ -271,6 +282,11 @@ def broadcast_to(
     if is_integer(target) and not LIBRARY.get().functions.int_as_shape:
         message = f"broadcast_to: the target {target!r} is one size, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
+    for size in [target] if is_integer(target) else target if isinstance(target, (tuple, list)) else []:
+        # NumPy compares each size with 0 in Python before it makes the shape.
+        typed = not_integral("broadcast_to", "the size", size)
+        if typed is not None:
+            return typed
     wanted: Any = shape_argument(target)
     too_large = past_intp_in("broadcast_to", wanted)
     if too_large is not None:
@@ -539,13 +555,14 @@ def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     rows = (1,) + left if left_vector else left
     columns = right + (1,) if right_vector else right
     core = meet([_size(rows[-1]), _size(columns[-2])], refusal, "the inner sizes of the product")
-    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [check_only(core)]
-    parts.append(batch(rows[:-2], columns[:-2], left, right))
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [batch(rows[:-2], columns[:-2], left, right)]
     if not left_vector:
         parts.append(rows[-2])
     if not right_vector:
         parts.append(columns[-1])
-    return assemble(parts)
+    # The sizes multiplied are checked before the leading axes, which may refuse where they are in doubt.
+    apart = between(refusal, _size(rows[-1]), _size(columns[-2]))
+    return checked_first(check_only(core), assemble(parts), apart)
 
 
 def _multiplied(left: Shape, right: Shape) -> tuple[Dim, Dim] | None:

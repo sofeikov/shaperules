@@ -199,13 +199,20 @@ ARGUMENTS = Arguments(
     c_integers=MappingProxyType({
         name: "ValueError"
         for name in (
-            "reduce", "arg_reduce", "cumulative", "squeeze", "concatenate", "repeat", "vecdot",
+            "reduce", "arg_reduce", "cumulative", "squeeze", "concatenate", "repeat", "vecdot", "argpartition",
             *(f"reduce_shape:{name}" for name in (*_IN_C, *_ONE_AXIS_IN_C)),
         )
     }),
     int_as_axes=True,
     negative_size=True,
     pad_width_signed=True,
+    # `average` passes `keepdims` on to `mean`, which passes it to the C reduction.
+    keepdims_integer=frozenset({"reduce", *(f"reduce_shape:{name}" for name in (*_TUPLE_ONLY, "average"))}),
+    ravel_axis=frozenset({
+        "arg_reduce", "reduce_shape:argmax", "reduce_shape:argmin", "cumulative", "repeat", "concatenate",
+        "argpartition",
+    }),
+    numpy_casts=True,
 )
 
 NUMPY = Library(
@@ -216,7 +223,7 @@ NUMPY = Library(
     indexing=INDEXING,
     reductions=REDUCTIONS,
     axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST,
-        reduce_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST, moveaxis_alike=False,
+        reduce_repeated_axis=RepeatedAxisOrder.RANGE_FIRST, moveaxis_alike=False,
         transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
     ),
     joins=Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False),

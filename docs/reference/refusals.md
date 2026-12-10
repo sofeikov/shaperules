@@ -35,7 +35,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `inner-core` | `ValueError` | `inner` | The last axes of the two operands are never equal. |
 | `outer-vectors` | `ValueError` | `outer`, under a library whose `outer` takes only vectors; NumPy never does | An operand does not have exactly one axis. |
 | `tensordot-size` | `ValueError` | `tensordot` | Two sizes summed together are never equal, and, under a library where a size of 1 summed broadcasts, neither is 1; or no value of the names makes every pair summed equal at once, as for `(n, n)` summed against `(2, 3)`. |
-| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice; or, under a library that refuses one, the count is negative. Under a library that takes fewer spellings of `axes`, as torch and JAX do, `TypeError` for one it does not take. |
+| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice; or, under a library that refuses one, the count is negative. `TypeError` for a bool among the axes listed, Python's or NumPy's. Under a library that takes fewer spellings of `axes`, as torch and JAX do, `TypeError` for one it does not take. |
 | `vecdot-scalar` | `ValueError` | `vecdot`, `product_dtype` | An operand has no axes. A library whose `vecdot` broadcasts first takes one. |
 | `vecdot-core` | `ValueError` | `vecdot` | The two sizes summed over are never equal. Under a library that broadcasts first, only two operands of one axis each are summed so. |
 | `vecdot-batch` | `ValueError` | `vecdot` | The other axes do not broadcast; under a library that broadcasts first, the operands do not. |
@@ -49,8 +49,9 @@ A refusal stays a refusal whatever the class, since the call still raises.
 |---|---|---|---|
 | `axis-out-of-range` | `AxisError` | `diff`, `repeat`, `partition`, `argpartition`, `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `vecdot`, `tensordot`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
 | `axis-repeated` | `ValueError` | `reduce`, `reduce_shape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axes` | The same axis is named twice. |
-| `argument-overflow` | `OverflowError` | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `diff`, `repeat`, `tile`, `partition`, `argpartition`, `tensordot`, `vecdot`, `reshape`, `broadcast_to`, `like`, `index`; never under torch or JAX | An integer does not fit the C type NumPy converts it to. An axis must fit a C `int`: one from 2**31 is `ValueError` where the function is written in C, the reductions `sum`, `prod`, `max`, `min`, `any`, `all`, `count_nonzero`, `ptp`, the `nan` ones but `nanmedian` and the quantiles, `argmax` and `argmin`, `reduce`, `arg_reduce`, `cumulative`, `squeeze`, `concatenate`, the axis of `repeat` and `vecdot`, and `OverflowError` elsewhere; `transpose` wraps it into a C `int` as NumPy does. An axis from 2**63 is `OverflowError` everywhere. A count of `repeat`, `tile` or `tensordot` from 2**63 is `OverflowError`, but `tile` of an empty array answers its shape; a size of `reshape`, `broadcast_to` or `like` from 2**63 is `ValueError`. An integer index from 2**63 to 2**64 is `OverflowError`, and one past that `IndexError`. |
-| `axis-not-integer` | `TypeError` | `reduce`, `reduce_shape`, `arg_reduce`, `squeeze`, `expand_dims` | `argmax` and `argmin` were given a tuple of axes. They take one. Several axes were given as a list or an array where NumPy takes only a tuple: `reduce`, `squeeze` and 20 of the reductions of `reduce_shape`, `sum`, `prod`, `max`, `min`, `any`, `all`, `mean`, `std`, `var`, `ptp`, `count_nonzero` and their `nan` variants. `expand_dims` takes a tuple or a list, not an array; `median`, `quantile`, `percentile`, `average`, `moveaxis` and `transpose` take any of them. Under a library whose `expand_dims` takes one axis, `expand_dims` was given a sequence of axes. |
+| `argument-overflow` | `OverflowError` | `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `diff`, `repeat`, `tile`, `partition`, `argpartition`, `tensordot`, `vecdot`, `reshape`, `broadcast_to`, `like`, `index`, `normalize_axis`; never under torch or JAX | An integer does not fit the C type NumPy converts it to. An axis must fit a C `int`: one from 2**31 is `ValueError` where the function is written in C, the reductions `sum`, `prod`, `max`, `min`, `any`, `all`, `count_nonzero`, `ptp`, the `nan` ones but `nanmedian` and the quantiles, `argmax` and `argmin`, `reduce`, `arg_reduce`, `cumulative`, `squeeze`, `concatenate`, the axis of `repeat`, `argpartition` and `vecdot`, and `OverflowError` elsewhere, as in `partition` and `normalize_axis`; `transpose` wraps it into a C `int` as NumPy does. An axis from 2**63 is `OverflowError` everywhere. A count of `repeat`, `tile` or `tensordot` from 2**63 is `OverflowError`, but `tile` of an empty array answers its shape; a size of `reshape`, `broadcast_to` or `like` from 2**63 is `ValueError`. An integer index from 2**63 to 2**64 is `OverflowError`, and one past that `IndexError`. |
+| `axis-not-integer` | `TypeError` | `reduce`, `reduce_shape`, `arg_reduce`, `squeeze`, `expand_dims`; under NumPy `cumulative`, `swapaxes`, `concatenate`, `stack`, `diff`, `repeat`, `partition`, `argpartition` and `vecdot` too | `argmax` and `argmin` were given a tuple of axes. They take one. Several axes were given as a list, an array, a `range`, the keys of a dict or `bytes` where NumPy takes only a tuple: `reduce`, `squeeze` and 20 of the reductions of `reduce_shape`, `sum`, `prod`, `max`, `min`, `any`, `all`, `mean`, `std`, `var`, `ptp`, `count_nonzero` and their `nan` variants. `expand_dims` takes a tuple or a list, nothing else; `median`, `quantile`, `percentile`, `average`, `moveaxis` and `transpose` take any of them. A function that converts its one axis to a C `int`, as `np.cumsum` does, was given a list, a tuple or an array, whatever axes it holds. Under a library whose `expand_dims` takes one axis, `expand_dims` was given a sequence of axes. |
+| `argument-type` | `TypeError` | `reduce`, `reduce_shape`, `tile`, `repeat`, `diff`, `broadcast_to`, `tensordot`, `index`; never under torch or JAX | An argument is of a type NumPy does not convert there. `keepdims` that is not an integer, as `None`, a float or `np.array(True)`, in the reductions written in C and those that pass it on to them (`sum`, `mean`, `average` and the rest; not `median`, the quantiles or `argmax`); `np.True_` there is refused from NumPy 2.3 and read as 1 before, so the answer is `Unknown`, likely this refusal. A count of `repeat` given as an array whose type does not cast safely to `intp`: `uint64`, or floats, an empty float array too. A float repetition of `tile` other than 1. An object that has only `__index__` where NumPy computes with the value in Python: the repetitions of `tile`, `n` of `diff`, a size of `broadcast_to`, the count of `tensordot`. A 0-d array among the axes of `tensordot`, which NumPy 2.5 cannot hash and 2.1 reads, and a NumPy bool as a slice bound, which NumPy 2.3 refuses and 2.1 reads: `Unknown`, likely this refusal. |
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
 | `average-empty` | `ZeroDivisionError` | `reduce_shape` for `average` | The result has no elements, and `np.average` divides by their number. |
 | `quantile-empty` | `IndexError` | `reduce_shape` for `quantile` and `percentile` | The axes reduced hold no element. |
@@ -62,7 +63,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `moveaxis-alike` | `TypeError` | `moveaxis`, under a library whose `moveaxis` takes one axis each or a sequence each; NumPy never does | One of `source` and `destination` is one axis and the other a sequence. |
 | `squeeze-size` | `ValueError` | `squeeze` | An axis named for removal has a size that is never 1. |
 
-`stack` has one case where `axis-out-of-range` carries `ValueError` in place of `AxisError`. NumPy compares the shapes of the arrays before it looks at the axis. When the axis is out of range and the shapes are not proven equal, NumPy raises either `ValueError` for the shapes or `AxisError` for the axis, depending on the sizes. `AxisError` is a `ValueError`, so `ValueError` is the class that is right for every assignment.
+NumPy compares the shapes of the arrays of `stack` before it looks at the axis. When the axis is out of range and the shapes are not proven equal, NumPy raises either `ValueError` for the shapes or `AxisError` for the axis, depending on the sizes, and the answer is `Unknown`. Its likely reading is the refusal of the shapes, which NumPy raises wherever the sizes in doubt differ.
 
 `tensordot` raises `IndexError` for an axis out of range, not `AxisError`: it indexes the shape with the axis. Its `axis-out-of-range` carries `IndexError`.
 
@@ -74,22 +75,22 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `reshape-two-unknowns` | `ValueError` | `reshape` | More than one size of the new shape is `-1`. |
 | `shape-not-a-tuple` | `TypeError` | `tile`, `reshape`, `broadcast_to`, under a library that takes no integer as a shape; NumPy never does | The shape, or the repetitions, are one integer where a sequence is wanted: torch's `torch.tile(t, 3)`. |
 | `join-empty` | `ValueError` | `concatenate`, `stack`, the stacks, `diff` | No array was given. |
-| `join-scalar` | `ValueError` | `concatenate`, the stacks, `diff` | The first array has no axes and so cannot be concatenated; under torch, any array. A later array with no axes under NumPy or JAX has another rank than the first, `join-rank`. |
+| `join-scalar` | `ValueError` | `concatenate` | The first array has no axes and so cannot be concatenated; under torch, any array. A later array with no axes under NumPy or JAX has another rank than the first, `join-rank`. |
 | `join-rank` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays have different numbers of axes. |
 | `join-mismatch` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays differ along an axis that is not the one joined. |
 | `stack-mismatch` | `ValueError` | `stack` | The arrays do not all have one shape. |
 | `negative-size` | `ValueError` | `like`, `tile`, `repeat` | A size, repetition or count is negative, where NumPy reads it; under a library that refuses one wherever it is written, for an empty array or axis too. |
-| `pad-width` | `ValueError` | `pad` | A width is negative, or the widths do not fit the number of axes, or they are nested more than two deep. `TypeError` where the array NumPy makes of the widths is not of a signed integer type: a bool, an unsigned integer, an integer from 2**63, or an empty `pad_width`. Under a library that takes only pairs, a sequence of one-element sequences; under one that checks a width only on an axis, a negative width on an array with axes; under one whose constant mode crops, negative widths that cut an axis below 0. |
+| `pad-width` | `ValueError` | `pad` | A width is negative, or the widths do not fit the number of axes, or they are nested more than two deep, or ragged, as `([1], 1)`, which NumPy makes no regular array of, or an empty array of integers. `TypeError` where the array NumPy makes of the widths is not of a signed integer type: a bool, an unsigned integer, an integer from 2**63 (of a subclass of `int` too), `bytes`, an object that has only `__index__`, or an empty list. Under a library that takes only pairs, a sequence of one-element sequences; under one that checks a width only on an axis, a negative width on an array with axes; under one whose constant mode crops, negative widths that cut an axis below 0. |
 | `pad-mode` | `ValueError` | `pad` | A mode NumPy's `pad` does not have, such as `"foo"`; under torch and JAX such a mode is `Unknown`. Under a library whose `pad` pads every axis only in mode `"constant"`, a mode other than `"constant"`. |
 | `pad-empty-axis` | `ValueError` | `pad` | An axis with no element is padded, in a mode other than `"constant"` and `"empty"`. |
 | `diff-order` | `ValueError` | `diff` | `n` is negative. |
 | `diff-ends` | `ValueError` | `diff`, under a library that takes `prepend` and `append` only with the array's axes; NumPy never does | `prepend` or `append` has another number of axes than the array, none included. |
 | `diff-scalar` | `ValueError` | `diff` | The array has no axes, and `n` is positive; under a library whose `diff` needs an axis, whatever `n` is, a negative `n` included. |
-| `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis, or the counts are nested, as in `[[2]]`. |
+| `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis, or the counts are nested, as in `[[2]]`. Under NumPy, a count NumPy cannot make an integer of: `bytes` that are not the text of one, as `b"x"`, or a float `nan`. NumPy reads `b"2"` as 2, truncates a float count toward 0, and wraps a NumPy `uint64` count around into `intp`, so `np.uint64(2**64 - 1)` is the count -1. NumPy compares the number of counts with the axis before it looks for a negative count, so this comes before `negative-size`. |
 | `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis; under a library that takes a batch of sorted arrays, it has none, or the values have another number of axes. |
 | `searchsorted-batch` | `ValueError` | `searchsorted`, under a library that takes a batch of sorted arrays; NumPy never does | An axis before the last of the sorted array is never the size of the values' axis there. |
 | `kth-out-of-bounds` | `ValueError` | `partition`, `argpartition` | An index of `kth` is outside the axis, for an array that holds an element. `axis` is the axis as written, None for `axis=None`, and `sizes` is the size of the axis, or of the flattened array, then the index, as written: the first, in the order written, outside the axis at every size the refusal covers. |
-| `kth-not-integer` | `TypeError` | `partition`, `argpartition` | `kth` is not an integer or a sequence of integers: a float, `None`, an empty list, or an integer too large for `intp`. |
+| `kth-not-integer` | `TypeError` | `partition`, `argpartition` | `kth` is not an integer or a sequence of integers: a float, `None`, an empty list, an object that has only `__index__`, or an integer from 2**64, which NumPy makes an object array of. One from 2**63 to 2**64 - 1 wraps around into `intp`, as NumPy reads it: `partition((3,), 2**64 - 1)` is the index -1. |
 | `kth-bool` | `ValueError` | `partition`, `argpartition` | `kth` is a bool, or a sequence of bools only. NumPy 2.1 and 2.2 read a bool as an integer: the answer is this refusal only where that reading is out of bounds too, and otherwise `Unknown` with this as its likely reading. |
 | `kth-nested` | `ValueError` | `partition`, `argpartition` | `kth` holds a sequence where an integer goes. NumPy reads this before the axis. |
 
@@ -103,9 +104,10 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `index-ellipsis` | `IndexError` | `index` | The key holds more than one `...`. |
 | `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
 | `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. |
-| `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. |
+| `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. A step that is a size, such as `k`, is 0 at one size only: before a refusal it makes the answer `Unknown`, likely that refusal, with this one where `k == 0`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. |
 | `index-negative-step` | `ValueError` | `index`, under a library that refuses a negative step; NumPy never does | A slice of the key has a negative step: torch's tensors take none, and `torch.flip` reverses an axis. |
 | `index-list` | `TypeError` | `index`, under a library that takes no list as a key; NumPy never does | The key is a list. Index with a tuple, or with an array of the list's positions. |
+| `index-not-integer` | `IndexError` | `index`, under NumPy | A list written in the key makes an array NumPy does not index with: integers beside a NumPy `uint64`, which promote to floats, as `[1, np.uint64(1)]`, or an object that has only `__index__`, which makes an object array. |
 | `index-float-list` | `TypeError` | `index`, under a library that reads a list of empty lists as floats; NumPy never does | The key holds a list of empty lists, which the library makes an array of floats, and floats are no index. A flat `[]` is still read as integers. |
 | `nonzero-scalar` | `ValueError` | `nonzero` | The mask has no axes. |
 
@@ -240,8 +242,8 @@ The case of `stack` described above:
 ```python
 >>> sr.stack([("n", 3), ("n", 3)], axis=5).refusal.raises
 'AxisError'
->>> sr.stack([("n", 3), ("m", 3)], axis=5).refusal.raises
-'ValueError'
+>>> sr.stack([("n", 3), ("m", 3)], axis=5).likely.refusal.kind
+'stack-mismatch'
 
 ```
 
@@ -260,7 +262,10 @@ A refusal about one axis also carries that axis, for a caller that writes its ow
 
 - For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it.
 - For `squeeze-size` it is the index of the axis whose size is not 1.
-- For `broadcast`, `matmul-batch`, `vecdot-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes.
+- For `broadcast`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes.
+- For `matmul-batch` and `vecdot-batch` it is the axis where the sizes disagree, counted from the end of the leading axes, the ones that broadcast: -1 is the last of them, not the last axis of an operand, which is a core axis. `sizes` holds the two sizes. Under a library whose `vecdot` broadcasts first, `vecdot-batch` counts from the end of the operands. Where the sizes disagree before a run of axes the axis is None.
+- For `broadcast-to` it is the axis of the target, counted from its end, and `sizes` holds the array's size there and the target's.
+- For `pad-empty-axis` it is the axis with no element, and for `pad-width` under a library whose constant mode crops, the axis cut below 0.
 - For `kth-out-of-bounds` it is the axis as written, or None for `axis=None`, and `sizes` holds the size of that axis, or of the flattened array, and the index of `kth` that falls outside it, as written: `(5, -6)` for a kth of -6, which NumPy's message gives as -1. With several out of bounds it is the first in the order written that is out of bounds at every size the refusal covers. With known sizes that is the index NumPy's message names. With a named size NumPy may name an earlier one at some sizes: the cases of `partition(("n",), (1, 3))` refuse `1 <= n <= 3` with kth 3, and NumPy names kth 1 at `n = 1`.
 - For `index-mask-shape` it is the axis the mask does not fit, and `sizes` holds the mask's size and the axis's.
 - For `index-out-of-bounds` it is the axis as the message counts it: from the front, or from the back (-1 is the last) for an item after `...` on a shape with a run of axes. `sizes` holds the size of the axis and the integer as written, `(5, -6)` for an index of -6 on an axis of size 5, or the size alone for an array of positions on an axis of size 0, whose values are not known.
@@ -282,6 +287,14 @@ For every other kind the axis is `None`.
 (1, (3, 4))
 >>> sr.matmul((2, 3), (4, 5)).refusal.sizes
 (3, 4)
+>>> refusal = sr.matmul((2, 2, 4, 5), (3, 5, 6)).refusal
+>>> refusal.kind, refusal.axis, refusal.sizes
+('matmul-batch', -1, (2, 3))
+>>> refusal = sr.broadcast_to((3,), (1,)).refusal
+>>> refusal.axis, refusal.sizes
+(-1, (3, 1))
+>>> sr.pad((0, 3), 1, mode="edge").refusal.axis
+0
 >>> refusal = sr.partition((4, 5), (1, 7)).refusal
 >>> refusal.axis, refusal.sizes
 (-1, (5, 7))

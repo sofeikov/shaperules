@@ -46,9 +46,10 @@ Every rule accepts a shape as a tuple or list of sizes, or as one string such as
     Axes, counts, widths, positions and the shapes asked for:
 
     - A NumPy integer or an array of no axes is an integer, and a shape asked for may be one integer or an array.
-    - Several axes are a tuple where NumPy takes only a tuple, as `np.sum` does: a list there is refused as `axis-not-integer`, with the `TypeError` NumPy raises.
+    - Several axes are a tuple where NumPy takes only a tuple, as `np.sum` does: a list, a `range` or `bytes` there is refused as `axis-not-integer`, with the `TypeError` NumPy raises.
     - A bool is not an integer, but `np.True_` in an index key is a mask, as in NumPy.
     - An integer too large for the C type NumPy converts it to is refused as `argument-overflow`.
+    - A count, a `keepdims` or an index list NumPy converts another way is read as it converts it: `repeat` truncates a float count, the axis -2**31 is `axis=None` where NumPy reads it so, and a `keepdims` that is not an integer is refused as `argument-type` by the reductions written in C.
 
     [Refusals](../reference/refusals.md) gives each. torch and JAX read several of them their own ways: a list of axes, `np.True_` and integers past `int64` are read there as the rules read them before.
 
@@ -322,7 +323,7 @@ The second call reduces the axis of size 3, which holds elements, so NumPy retur
 
 ```
 
-For an array with no axes, `reduce` follows `np.sum` and `np.max`: a single axis of 0 or -1 is accepted and names nothing, and the same axis inside a tuple is out of range. `np.mean`, `np.std`, `np.var`, `np.median` and `np.average` differ from `np.sum` on this one point and raise `AxisError` for a single axis of 0 or -1 as well. Pass `scalar_axis=False` for those:
+For an array with no axes, `reduce` follows `np.sum` and `np.max`: a single axis of 0 or -1 is accepted and names nothing, and the same axis inside a tuple is out of range. `np.mean`, `np.std`, `np.var`, `np.median`, `np.average`, `np.nanmedian` and the quantiles differ from `np.sum` on this one point and raise `AxisError` for a single axis of 0 or -1 as well; `reduce_shape` refuses it for each by its name. Pass `scalar_axis=False` to `reduce` for those:
 
 ```python
 >>> sr.reduce((), axis=0)
@@ -471,10 +472,14 @@ Known(value=(1, 5))
 
 ```
 
-Where an axis is named twice and another is out of range, the refusal is the one NumPy raises. `moveaxis` and `expand_dims` bring every axis into range before they look for one named twice, the sources before the destinations, so they raise `AxisError`; `transpose` and `squeeze` meet the axes in turn, as NumPy does:
+Where an axis is named twice and another is out of range, the refusal is the one NumPy raises. `moveaxis` checks the sources fully first, every one brought into range and then compared for one named twice, and then the destinations, so a source named twice comes before a destination out of range, and a source out of range before a source named twice. `expand_dims` and the reductions bring every axis into range before they look for one named twice, so they raise `AxisError`. `transpose` and `squeeze` meet the axes in turn, as NumPy does:
 
 ```python
 >>> sr.moveaxis((2, 3, 4), (0, 0, 5), (0, 1, 2)).refusal.kind
+'axis-out-of-range'
+>>> sr.moveaxis((2, 3, 4), (0, 0), (1, 5)).refusal.kind
+'axis-repeated'
+>>> sr.reduce((3, 4), axis=(0, 0, 5)).refusal.kind
 'axis-out-of-range'
 >>> sr.transpose((2, 3, 4), (0, 0, 5)).refusal.kind
 'axis-repeated'

@@ -7,13 +7,13 @@ from itertools import combinations, product
 from typing import Any, cast
 
 from . import forms
-from ._assemble import apart_when_large, assemble, forced, large, meet
+from ._assemble import apart_when_large, assemble, checked_first, first_doubt, forced, large, meet
 from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import CheckOrder, EmptyOperand
-from ._read import INTP, as_integer, is_one, wide_axes
+from ._read import INTP, as_integer, casts, is_one, one_axis, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
-from .axes import _index, normalize_axis
+from .axes import _index, _normalize_axis
 from .cases import FALSE, TRUE, Case, Condition, Split, all_of, compare, divides
 from .dims import (
     ANY,
@@ -74,6 +74,9 @@ def reshape(
         the signs of the sizes.
     """
     operand = ranked(shape)
+    if newshape is None and casts():
+        # `ndarray.reshape(None)` returns the array as it is; `numpy.reshape(a, None)` does on NumPy 2.5, not 2.1.
+        return Known(operand)
     if _one_size(newshape) and not LIBRARY.get().functions.int_as_shape:
         return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is one size, not a sequence", "TypeError")
     arguments = LIBRARY.get().arguments
@@ -196,6 +199,14 @@ def _items(newshape: object) -> Sequence[object]:
     return list(cast("Iterable[object]", newshape))
 
 
+def _text_integer(item: str) -> object:
+    """A size written as text: the integer it spells, such as `"-2"`, or the text, to be read as a size."""
+    try:
+        return int(item.strip())
+    except ValueError:
+        return item
+
+
 def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) -> list[Dim | None]:
     """The sizes asked for, with None where the caller wrote -1, or any negative size with `any_negative`.
 
@@ -206,7 +217,7 @@ def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) ->
     for item in _items(newshape):
         if isinstance(item, Run) or (isinstance(item, str) and item.strip().startswith("*")):
             raise RunNotModelled(as_shape([item]))
-        value = as_integer(item)
+        value = _text_integer(item) if isinstance(item, str) else as_integer(item)
         if (type(value) is int and (value == -1 or (any_negative and value < 0))) or item == "-1":
             out.append(None)
         elif type(value) is int and value < 0:
@@ -374,7 +385,9 @@ def concatenate(
         keeps, so an axis out of range for an operand that may be `(0,)`
         is in doubt.
     """
-    wide = wide_axes("concatenate", axis)
+    if ravelled("concatenate", axis):
+        axis = None
+    wide = one_axis("concatenate", axis) or wide_axes("concatenate", axis)
     if wide is not None:
         return wide
     every = [as_shape(s) for s in shapes]
@@ -398,7 +411,7 @@ def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
     if axis is None:
         return Known((_sum(prod(s) for s in operands),))
     rank = len(operands[0])
-    fixed = normalize_axis(axis, rank)
+    fixed = _normalize_axis(axis, rank)
     if isinstance(fixed, Refused):
         return fixed
     listing = " ".join(fmt_shape(s) for s in operands)
@@ -406,9 +419,12 @@ def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
     if apart is not None:
         # The arrays before it are compared first: sizes that differ there are refused for that.
         before = _joined(operands[:apart], fixed, listing)
-        if isinstance(before, Refused):
-            return before
-        return refused("join-rank", f"concatenate: the arrays have different numbers of dimensions: {listing}")
+        ranks = refused("join-rank", f"concatenate: the arrays have different numbers of dimensions: {listing}")
+        # Where the sizes of the arrays before it may differ, NumPy names them at every value but one.
+        sizes = first_doubt(
+            before, lambda i: f"concatenate: shapes {listing} differ at axis {i}, which is not the axis joined"
+        )
+        return checked_first(before, ranks, sizes)
     return _joined(operands, fixed, listing)
 
 
@@ -479,7 +495,7 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
         differ at every length of it: by their ranks, or by a size before
         the run or after it.
     """
-    wide = wide_axes("stack", axis)
+    wide = one_axis("stack", axis) or wide_axes("stack", axis)
     if wide is not None:
         return wide
     every = [as_shape(s) for s in shapes]
@@ -489,7 +505,7 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     head = every[0]
     if axis_first and run_at(head) is None:
         # torch places the new axis among the first array's axes before it compares the shapes.
-        fixed = normalize_axis(axis, len(head) + 1)
+        fixed = _normalize_axis(axis, len(head) + 1)
         if isinstance(fixed, Refused):
             return fixed
     if any(run_at(s) is not None for s in every):
@@ -520,12 +536,11 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     never = _never_all(parts, [(i, [s[i] for s in operands]) for i in range(rank)])
     if never is not None:
         return _stack_never(listing, *never)
-    fixed = normalize_axis(axis, rank + 1)
+    fixed = _normalize_axis(axis, rank + 1)
     if isinstance(fixed, Refused):
-        if all(isinstance(part, Known) for part in parts):
-            return fixed
-        # Shapes that turn out to differ raise ValueError first; AxisError is one too.
-        return refused(fixed.refusal.kind, fixed.refusal.message, "ValueError")
+        # Shapes that turn out to differ are refused first, for that: which refusal holds depends on the sizes.
+        apart = first_doubt(assemble(parts), lambda _: f"stack: all arrays must have one shape: {listing}")
+        return checked_first(assemble(parts), fixed, apart)
     parts.insert(fixed, len(operands))
     return assemble(parts)
 
@@ -775,7 +790,7 @@ def _rank_never_first(operands: Sequence[Shape], axis: int, listing: str) -> Ref
     if run_at(first) is not None:
         return None
     rank = len(first)
-    fixed = normalize_axis(axis, rank)
+    fixed = _normalize_axis(axis, rank)
     if isinstance(fixed, Refused):
         return fixed
     for k, s in enumerate(operands):
