@@ -712,6 +712,48 @@ def test_operators_and_operands_with_no_axes_by_example() -> None:
         assert not TYPES.operators_reflect and not any(name.startswith("0d:") for name in TYPES.inputs)
 
 
+@pytest.mark.skipif(LIBRARY != "numpy", reason="NumPy's own versions")
+@pytest.mark.parametrize("name", ["power", "pow"])
+def test_numpys_power_operator_is_unknown_where_its_versions_differ(name: str) -> None:
+    """Before 2.3 `**` read the value of a float or of a 0-d exponent; the answer there is `Unknown`, on every version.
+
+    The tests above hold what is answered against the NumPy under test,
+    2.1 in CI as well as the latest; this one holds that the doubt is
+    kept to the cells where the two differ, and that its likely reading
+    is the newer NumPy's.
+    """
+    numpy = generator.np
+    new = numpy.lib.NumpyVersion(numpy.__version__) >= "2.3.0"
+
+    def ask(*operands: Any) -> Any:
+        return rules.ufunc_dtype(name, *operands, operator=True)
+
+    def made(base: Any, exponent: Any) -> Any:
+        return real(lambda a, b: a ** b, given(base), given(exponent))
+
+    doubted: list[tuple[Any, Any]] = [
+        ("bool", 2.0), ("bool", float), (ZeroD("bool"), 2.0), ("float16", ZeroD("int16")), ("int8", ZeroD("int16")),
+        ("int8", ZeroD("float32")), ("bool", ZeroD("int64")), ("uint64", ZeroD("int8")),
+        (ZeroD("float16"), ZeroD("float32")),
+    ]
+    for base, exponent in doubted:
+        answer = ask(base, exponent)
+        assert isinstance(answer, Unknown) and "2.3" in answer.reason and answer.likely is not None, (base, exponent)
+        if new and not isinstance(exponent, type):
+            assert made(base, exponent) == (answer.likely.value,), (base, exponent, answer)
+        # The function has no such doubt.
+        assert isinstance(rules.ufunc_dtype(name, base, exponent), Known), (base, exponent)
+    decided: list[tuple[Any, Any, str]] = [
+        ("bool", 2, "int8"), ("bool", 2.5, "float64"), ("int8", 2.0, "float64"), ("float16", 2.0, "float16"),
+        ("float64", ZeroD("int16"), "float64"), ("int64", ZeroD("int8"), "int64"), ("int8", ZeroD("bool"), "int8"),
+        ("int8", ZeroD("float64"), "float64"), ("float32", ZeroD("complex64"), "complex64"), (2, ZeroD("int8"), "int8"),
+        ("int8", "int16", "int16"),
+    ]
+    for base, exponent, expected in decided:
+        assert ask(base, exponent) == Known(expected), (base, exponent)
+        assert made(base, exponent) == (expected,), (base, exponent)
+
+
 @pytest.mark.skipif(not LIBRARY.startswith("jax"), reason="JAX's bug")
 @pytest.mark.parametrize("name", ["power", "pow"])
 def test_jax_answers_an_integer_exponent_with_no_axes_by_whether_it_is_traced(name: str) -> None:

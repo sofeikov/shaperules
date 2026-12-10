@@ -55,7 +55,7 @@ from __future__ import annotations
 import itertools
 import math
 from bisect import bisect_left
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache
 from typing import Any, Literal, TypeAlias
@@ -745,8 +745,9 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
             rather than `less(a, 1)`. The answer is then read from the
             operator's own row of the library's tables, by value too: under
             NumPy a `bool` array `** 2` is `int8`, where `power` gives
-            `int64`; under torch `1 < t` answers where `torch.lt(1, t)`
-            raises. The ufuncs with an operator are those of `+ - * / //
+            `int64`, and `Unknown` where NumPy 2.1 and 2.2 read more
+            exponents by value than the later versions do; under torch
+            `1 < t` answers where `torch.lt(1, t)` raises. The ufuncs with an operator are those of `+ - * / //
             % ** & | ^ << >> < <= > >= == !=`, of the unary `-`, `+` and
             `~`, and of `abs()`. `Unknown` for any other ufunc, naming
             it, and where every operand is a Python number: the operator
@@ -806,9 +807,58 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
         position = position * width + index[key]
     cell = cells[position * nout:(position + 1) * nout]
     answer = _decode(cell, f"{name} has no loop for {_listing(operands, library.dtypes)}", library)
-    if not numbers or isinstance(answer, Unknown):
+    if numbers and not isinstance(answer, Unknown):
+        answer = _by_value(name, nout, position, cell, operands, answer, library, operator)
+    if operator and types is NUMPY.types and name in _POWERS:
+        return _power_before_2_3(name, operands, answer, library)
+    return answer
+
+
+_POWERS = frozenset({"power", "pow"})
+
+
+def _power_before_2_3(
+    name: str, operands: Sequence[Any], answer: Outcome[tuple[str, ...]], library: Library,
+) -> Outcome[tuple[str, ...]]:
+    """NumPy's `**` where NumPy 2.1 and 2.2 answer by the exponent's value and later versions do not.
+
+    The tables are those of the newest NumPy, and describe every version
+    from 2.1 on. Before 2.3, `**` read the value of an exponent that is a
+    Python number or an array with no axes of an integer or float type,
+    and sent 2 to `square`, and for a float or complex base 1, 0, -1 and
+    0.5 to `positive`, `ones_like`, `reciprocal` and `sqrt`, which keep
+    the base's type where `power` promotes the two: a `float16` array to
+    a 0-d `int16` was `float16` there and is `float32` since. An integer
+    base to a float exponent of 2 was cast to `float64` first, and a
+    `bool` base to 2 or 2.0 is `int8`, `square`'s answer. From 2.3 on only
+    the Python int 2 on a `bool` base is left, which the tables hold.
+    Where the two differ the answer is `Unknown`, likely the newer one.
+    """
+    if not isinstance(answer, Known):
         return answer
-    return _by_value(name, nout, position, cell, operands, answer, library, operator)
+    base, exponent = operands
+    key = _input_key(base, library.dtypes)
+    if key is None or key in _NUMBERS:
+        return answer
+    name_of = key.removeprefix(_ZERO_D)
+    kind = library.dtypes.DTYPE_INFO[name_of][0]
+    if isinstance(exponent, ZeroD):
+        found = library.dtypes.canonical(exponent.dtype)
+        of = library.dtypes.DTYPE_INFO[found][0] if isinstance(found, str) else ""
+        if of not in "iuf" or not of:
+            return answer
+        before = name_of if kind in "fc" or (kind in "iu" and of in "iu") else "int8" if kind == "b" else "float64"
+    elif kind == "b" and (exponent is float or (type(exponent) is float and exponent == 2.0)):
+        before = "int8"
+    else:
+        return answer
+    if answer.value == (before,):
+        return answer
+    return Unknown(
+        f"NumPy before 2.3 reads this exponent's value in the operator of {name}, and gives {before} for some: "
+        f"{answer.value[0]} is NumPy's from 2.3 on",
+        likely=answer,
+    )
 
 
 def _by_value(

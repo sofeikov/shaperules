@@ -491,6 +491,18 @@ Known(value='int64')
 
 ```
 
+NumPy 2.1 and 2.2 read more exponents by their value: a float, and an array with no axes of an integer or float type, went to `square`, `sqrt` and the others too, which keep the base's type where `power` promotes the two. Where those versions and the later ones differ the answer is `Unknown`, likely the later one:
+
+```python
+>>> sr.ufunc_dtype("power", "bool", 2.0, operator=True).likely
+Known(value='float64')
+>>> sr.ufunc_dtype("power", "float16", sr.dtypes.ZeroD("int16"), operator=True).likely
+Known(value='float32')
+>>> sr.ufunc_dtype("power", "float64", sr.dtypes.ZeroD("int16"), operator=True)
+Known(value='float64')
+
+```
+
 Under another library they differ more: torch's functions refuse a Python number in first place, and its operators take one ([torch](torch.md)).
 
 A ufunc with no operator, and an operator of Python numbers alone, which is Python's own, answer `Unknown`:

@@ -259,6 +259,10 @@ MADE_UP = ElementTypes(
     int_values=None,
     float_values=None,
     complex_values=None,
+    operators={},
+    operators_reflect=False,
+    operators_apart={},
+    result_type_pairs="",
 )
 
 

@@ -836,7 +836,7 @@ def namespace(types: dict[str, Any], kind_ordered: bool) -> Dtypes:
         castings=types["castings"],
         weak={by_name[key]: cells for key, cells in types["weak"].items()},
         unary={}, binary={}, reductions={}, methods={}, products={}, int_values=None, float_values=None,
-        complex_values=None,
+        complex_values=None, operators={}, operators_reflect=False, operators_apart={}, result_type_pairs="",
     )
     return Dtypes(record, kind_ordered)
 

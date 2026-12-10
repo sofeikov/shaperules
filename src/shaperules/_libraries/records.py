@@ -507,7 +507,7 @@ class IntValues:
     """
     products: Mapping[str, str]
     """For each product, one profile per Python int operand, laid out as `cells` lays out a ufunc of two inputs."""
-    operators: Mapping[str, str] = field(default_factory=dict)
+    operators: Mapping[str, str]
     """For each ufunc that has an operator, the operator's own row, laid out as the ufunc's in `cells`.
 
     `a ** 2` rather than `power(a, 2)`. A profile of `-` is an operator of
@@ -538,7 +538,7 @@ class FloatValues:
     profiles: tuple[str, ...]
     profile_chars: str
     cells: Mapping[str, str]
-    operators: Mapping[str, str] = field(default_factory=dict)
+    operators: Mapping[str, str]
     """The operators' own rows, as `IntValues.operators`."""
 
     def __post_init__(self) -> None:
@@ -563,7 +563,7 @@ class ComplexValues:
     profiles: tuple[str, ...]
     profile_chars: str
     cells: Mapping[str, str]
-    operators: Mapping[str, str] = field(default_factory=dict)
+    operators: Mapping[str, str]
     """The operators' own rows, as `IntValues.operators`."""
 
     def __post_init__(self) -> None:
@@ -640,7 +640,7 @@ class ElementTypes:
     """What a Python float does by its value; None where that is not tabulated, and a float answers as its type."""
     complex_values: ComplexValues | None
     """What a Python complex does by its value; None where that is not tabulated, and it answers as its type."""
-    operators: Mapping[str, str] = field(default_factory=dict)
+    operators: Mapping[str, str]
     """The operator of each ufunc that has one, `a + b` rather than `add(a, b)`, by the ufunc's NumPy name.
 
     One cell for each combination of `inputs`, laid out as the ufunc's own
@@ -648,7 +648,7 @@ class ElementTypes:
     operator is then Python's own. A ufunc with no row here has no operator
     that was asked.
     """
-    operators_reflect: bool = False
+    operators_reflect: bool
     """Whether an operator with a Python number on the left answers as its function of the operands swapped.
 
     Where the function refuses the number there, and a comparison as its
@@ -656,14 +656,14 @@ class ElementTypes:
     raises. It says how `operators` stands to `binary`; the rules read
     `operators` itself.
     """
-    operators_apart: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    operators_apart: Mapping[str, Mapping[str, str]]
     """The cells of `operators` that neither the function nor, under `operators_reflect`, the swapped function gives.
 
     By the ufunc's name and the operands' inputs, `"py:complex, float16"`:
     torch's `1j / t` of a `float16` tensor, and its `~t` of a float tensor,
     a `TypeError` where `bitwise_not` raises `NotImplementedError`.
     """
-    result_type_pairs: str = ""
+    result_type_pairs: str
     """`result_type` of two operands, one cell for each pair of `inputs`; empty where there is no 0-d input.
 
     Read for a 0-d operand, which `promotion` and `weak` do not hold.
