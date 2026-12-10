@@ -8,7 +8,16 @@ from math import gcd
 from typing import Any, cast
 
 from . import forms
-from ._assemble import apart_when_large, assemble, between, checked_first, first_doubt, forced, large, meet
+from ._assemble import (
+    apart_when_large,
+    assemble,
+    at_least_when_large,
+    between,
+    checked_first,
+    first_doubt,
+    forced,
+    meet,
+)
 from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
@@ -264,15 +273,7 @@ def _never_fits(total: Dim, rest: Dim) -> bool:
 
 def _fewer_when_large(total: Dim, rest: Dim) -> bool:
     """Whether `0 < total < rest` wherever no name is 0 or 1, so that `rest` never divides `total` there."""
-    return _least(large(total)) >= 1 and _least(large(sub(rest, total))) >= 1
-
-
-def _least(value: Dim) -> int:
-    """The least value of a size over names from 0 up, or -1 where none is proven."""
-    if isinstance(value, int):
-        return value
-    low = forms.lower_bound(value) if isinstance(value, PolyForm) else None
-    return -1 if low is None else low
+    return at_least_when_large(total, 1) and at_least_when_large(sub(rest, total), 1)
 
 
 _SIGNED_MOST = 3

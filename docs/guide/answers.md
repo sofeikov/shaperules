@@ -117,6 +117,20 @@ A call that fits only where a name is 0 or 1 is likely refused for the same reas
 
 ```
 
+A check that refuses unless the array is empty reads the other way. `repeat` and `tile` refuse a negative count only for an array with an element, so on an axis of `2 - m` the likely reading is the result, and on an axis of `n` it is the refusal. Under [facts](facts.md), a name they fix is read as its value, and a name they hold below 2 cannot be read as 2 or more, so the likely reading takes nothing from it. One element into `(-1, k)` fits only at `k = 1`, so it is likely refused, but with `k <= 1` it is likely the result:
+
+```python
+>>> sr.repeat(("2 - m",), -1, axis=0).likely
+Known(value=(0,))
+>>> sr.repeat(("n",), -1, axis=0).likely.refusal.kind
+'negative-size'
+>>> sr.reshape((1,), (-1, "k")).likely.refusal.kind
+'reshape-size'
+>>> sr.fmt_shape(sr.reshape((1,), (-1, "k"), facts=sr.Facts().at_most("k", 1)).likely.value)
+'(?, k)'
+
+```
+
 Sizes that are never equal at any assignment are refused outright where neither can be 1, as `2*n` and `2*m + 1` are, one even and the other odd:
 
 ```python

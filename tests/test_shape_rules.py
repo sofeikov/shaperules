@@ -305,6 +305,53 @@ def test_more_checks_that_fit_only_where_a_name_is_0_or_1_are_likely_refused() -
 
 
 @numpy_only
+def test_every_check_of_an_empty_size_reads_2_minus_m_alike() -> None:
+    # Issue #187: an axis of `2 - m` is empty at `m = 2`, the one size where no name is 0 or 1, whichever rule reads it.
+    # A check that needs an element is likely refused, beside a run too, as NumPy refuses at `m = 2`.
+    for answer, made in [
+        (sr.reduce_shape("max", ("2 - m",)), lambda: np.max(np.zeros(0))),
+        (sr.reduce_shape("max", ("*B", "2 - m")), lambda: np.max(np.zeros((3, 0)))),
+        (sr.reduce_shape("nanmedian", ("2 - m",), axis=[0]), lambda: np.nanmedian(np.zeros(0), axis=[0])),
+    ]:
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
+        with pytest.raises((ValueError, TypeError)):
+            made()
+    assert sr.reduce_shape("nanmedian", ("n",), axis=[0]).likely == sr.Known(())
+    # A check that refuses unless the array is empty reads it the other way: a negative count of `repeat` and
+    # `tile` is likely taken, beside an axis of `2 - m`, and NumPy gives the likely shape at `m = 2`.
+    for answer, made in [
+        (sr.repeat(("2 - m",), -1, axis=0), lambda n: np.repeat(np.zeros(0), -1, axis=0)),
+        (sr.tile(("2 - m",), -1), lambda n: np.tile(np.zeros(0), -1)),
+        (sr.tile(("n", "2 - m"), (1, -1)), lambda n: np.tile(np.zeros((n, 0)), (1, -1))),
+    ]:
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Known), answer
+        for n in range(2, 5):
+            likely = tuple(sr.dims.substitute(d, {"n": n, "m": 2}) for d in answer.likely.value)
+            assert made(n).shape == likely
+    # Beside an axis of `n`, a negative count is likely refused.
+    for answer, made in [
+        (sr.repeat(("n",), -1, axis=0), lambda n: np.repeat(np.zeros(n), -1, axis=0)),
+        (sr.tile(("n",), -1), lambda n: np.tile(np.zeros(n), -1)),
+        (sr.tile(("2 - m", "n"), (1, -1)), lambda n: np.tile(np.zeros((0, n)), (1, -1))),
+    ]:
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
+        for n in range(2, 5):
+            with pytest.raises(ValueError):
+                made(n)
+
+
+@numpy_only
+def test_facts_that_hold_a_name_below_2_leave_no_likely_proof() -> None:
+    # Issue #187: the likely reading takes no name to be 0 or 1, which a name the facts hold below 2 must be.
+    held = sr.Facts().at_most("k", 1)
+    assert sr.reshape((1,), (-1, "k")).likely.refusal.kind == "reshape-size"  # type: ignore[union-attr]
+    assert sr.reshape((1,), (-1, "k"), facts=held).likely == sr.Known((sr.ANY, sr.dim("k")))
+    assert sr.reshape((1,), (-1, "k"), facts=sr.Facts().at_least("k", 2)).likely.refusal.kind == "reshape-size"  # type: ignore[union-attr]
+    # A name the facts fix is read as its value: with `k == 3`, `2 - m + k` is not empty wherever `m` is 2.
+    assert sr.reduce_shape("max", ("2 - m + k",), facts=sr.Facts().equal("k", 3)).likely == sr.Known(())
+
+
+@numpy_only
 def test_sizes_of_another_parity_never_fit() -> None:
     # Issue #166: `2*n` is never `2*m + 1`, and neither of `2*n` and `2*m + 3` can be 1.
     assert sr.dims.unequal("2*n", "2*m+1") and sr.dims.unequal("n + 1", "n//2") and not sr.dims.unequal("n", "n//2")

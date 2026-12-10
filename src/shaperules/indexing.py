@@ -10,7 +10,7 @@ from types import EllipsisType
 from typing import Any, cast
 
 from . import _fast, forms
-from ._assemble import assemble, below_when_large, between, check_only, meet
+from ._assemble import assemble, below_when_large, between, check_only, doubted_empty, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._gate import gated
@@ -1244,11 +1244,9 @@ def _positions(
             "and pass before it when the result may have no elements",
             refusal,
         )
-    reason = f"positions on axis {axis} need its size {fmt(size)} to be at least 1"
-    if below_when_large(size, 1):
-        # Empty wherever no name is 0 or 1, as an axis of `2 - m` is: the likely reading is the refusal.
-        return Unknown(reason, refusal)
-    return Unknown(reason, Known(()))
+    return doubted_empty(
+        (size,), refusal, Known(()), f"positions on axis {axis} need its size {fmt(size)} to be at least 1"
+    )
 
 
 def _one_position(size: Dim, axis: int, ix: Indexing) -> Outcome[Shape]:
