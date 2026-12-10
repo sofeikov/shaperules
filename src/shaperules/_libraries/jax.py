@@ -48,6 +48,7 @@ from .records import (
     Reduction,
     RepeatedAxisOrder,
     ScalarRepeat,
+    SeveralAxes,
     SqueezeOther,
     Versions,
     ZeroDAxis,
@@ -90,6 +91,8 @@ INDEXING = Indexing(
     numpy_bool=False,
     max_key=None,
     max_index_arrays=None,
+    default_int_key=True,
+    range_item=Refusal("argument-type", "a range in the key is not an array JAX makes: write a list", "TypeError"),
 )
 
 
@@ -127,7 +130,7 @@ AXES = Axes(
     transpose_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
 )
 
-JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False)
+JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True)
 
 PRODUCTS = Products(
     contracted_one_broadcasts=False,
@@ -155,14 +158,22 @@ FUNCTIONS = Functions(
     diff_ends_strict=False,
     broadcast_to_keeps_size=False,
     int_as_shape=True,
+    repeat_ravels_counts=True,
 )
 
 VERSIONS = Versions(oldest=(0, 12), newest=(0, 12))
 
 
-# The arguments as the rules read them before NumPy's own readings were written down (#125).
+STATIC_AXES = frozenset({"nansum", "nanmean", "nanmax", "nanmin", "nanprod", "count_nonzero"})
+"""The reductions JAX compiles with the axis as a static argument, hashed: a list or an array of axes is refused."""
+
+# The arguments as the rules read them before NumPy's own readings were written down (#125), but for the axes of
+# the reductions JAX hashes (#162).
 ARGUMENTS = Arguments(
-    several_axes=MappingProxyType({}),
+    several_axes=MappingProxyType({
+        **{f"reduce_shape:{name}": SeveralAxes.STATIC for name in STATIC_AXES},
+        **{f"reduce_shape:{name}": SeveralAxes.STATIC_TUPLE for name in QUANTILE_FAMILY},
+    }),
     c_integers=None,
     int_as_axes=False,
     negative_size=False,
@@ -172,7 +183,10 @@ ARGUMENTS = Arguments(
     empty_in_c=frozenset(),
     ravel_axis=frozenset(),
     numpy_casts=False,
+    declared_types=False,
+    pad_width_bool=True,
 )
+
 
 def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
     return Library(

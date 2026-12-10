@@ -726,7 +726,8 @@ def _only_index(axes: object) -> bool:
 
 def _spelled(axes: object, spelling: AxesSpelling) -> bool:
     """Whether `axes` is spelled as a library that reads only Python ints and lists takes it: JAX or torch."""
-    if type(axes) is int or (type(axes) is bool and spelling is AxesSpelling.INT_OR_TWO_SEQUENCES):
+    if type(axes) is int or (isinstance(axes, int) and spelling is AxesSpelling.INT_OR_TWO_SEQUENCES):
+        # torch takes a subclass of int, a bool and an `IntEnum` too; JAX only an int itself.
         return True
     if not isinstance(axes, (tuple, list)) or len(axes) != 2:
         return False

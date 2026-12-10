@@ -82,7 +82,8 @@ Known(value=(2, 1, 4))
 
 - **A tensor with no axes has one** for every `dim` argument: `dim` 0 or -1 is taken in every function but `repeat_interleave` and `tensordot`, which refuse it as the rules do, and the result keeps no axis.
 - **`squeeze` of an axis whose size is not 1 leaves it**, where NumPy refuses.
-- **`concatenate` drops an operand of shape `(0,)`**, whatever the others' axes, as `torch.cat` does.
+- **`concatenate` drops an operand of shape `(0,)`**, whatever the others' axes, as `torch.cat` does. `axis=None` has no counterpart in `torch.cat` and answers `Unknown`.
+- **Arguments read by their declared type.** One axis is a Python int, a NumPy integer or a 0-d tensor: an object with `__index__` or a NumPy array is refused with `TypeError`, and so is a sequence where one axis is taken. Several axes are a tuple or a list, never a range or an array. `keepdims` is a Python bool, and a count of `repeat` or `tile` is not a bool. `tensordot` takes a subclass of int, an `IntEnum` included, as its count.
 
 ```python
 >>> torch.reduce_shape("mean", (), 0)
@@ -100,7 +101,7 @@ Known(value=(2, 3))
 
 ### Reductions
 
-- **One axis, not a tuple**, for `max`, `min`, `prod`, `median`, the quantile family, `argmax` and `argmin`. `max`, `min`, `median` and `prod` take `keepdims` only beside an axis.
+- **One axis, not a tuple**, for `max`, `min`, `prod`, `median`, the quantile family, `argmax` and `argmin`. `max`, `min`, `median` and `prod` take `keepdims` only beside an axis, and `count_nonzero` takes no `keepdims`: `keepdims=True` answers `Unknown`.
 - **`axis=()`** is every axis for `sum`, `mean`, `std`, `var` and a few more, and no axis for `any` and `all`; the reductions of one axis refuse it.
 - **Empty input.** `median` refuses an empty axis given, and the quantile family an empty tensor over any axis.
 - **The nameless `reduce`** answers `Unknown` where the reductions differ: ask `reduce_shape` by name.
@@ -243,6 +244,7 @@ A few calls answer `Unknown` for known sizes, by torch's own behaviour rather th
 - A key with several `...`, which torch takes: which axes each stands for is not modelled.
 - `broadcast_to` with a negative size in a target that holds a 0, where torch makes a tensor of the negative size rather than refusing it: `(0, -1)` of a tensor with no axes.
 - The nameless `reduce` over a tuple of axes, `axis=()` or `keepdims` with no axis, where torch's reductions differ. `arg_reduce` stands for `argmax` and `argmin` alone, which take `keepdims` with no axis.
+- `concatenate` with `axis=None` and `count_nonzero` with `keepdims=True`, which have no counterpart in torch: `torch.cat` takes no `dim=None`, and `torch.count_nonzero` no `keepdim`.
 - `reduce_dtype` of `count_nonzero` of a `uint16`, `uint32`, `uint64` or `float8` tensor, which torch refuses with no axis and counts over one.
 
 `torch.bugs` is empty: no call is kept from its rule.

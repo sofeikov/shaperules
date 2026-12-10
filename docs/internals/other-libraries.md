@@ -87,7 +87,7 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | a key of more than 128 items, or more than 64 index arrays, 63 where the axes left hold one element | refused, `IndexError` | taken | taken | not measured |
 | a boolean scalar beside `None` | `(1, 0, 2)` | as NumPy | `(1, 0, 1)`, a JAX bug | refused |
 | `axis=()` in a reduction | no axes | every axis for `sum`, `mean`, `amax` and others, no axes for `any` and `all` | no axes | no axes |
-| a 0-d array with axis 0 | depends on the function | taken as rank 1 in every function but `repeat` and `tensordot`, which refuse it | refused in every function | as NumPy |
+| a 0-d array with axis 0 | depends on the function | taken as rank 1 in every function but `repeat` and `tensordot`, which refuse it | refused in every function but `repeat` | as NumPy |
 | a tuple of axes | taken | refused by `torch.max`, `prod` and `median`, taken by `torch.amax` | taken | taken |
 | a reduction's axis named twice before one out of range, `mean` of `(2,)` over `(-1, 0, 1)` | the axis out of range, `AxisError` | not measured | the axis out of range: `IndexError` from `mean`, `std` and `var`, `ValueError` from the others, and from `nanmean` `IndexError` for an array of ints or bools, which it reduces as `mean` does | not measured |
 | `transpose` by axes with one named twice and one out of range, `(0, 0, 5)` of `(3, 1, 2)` | the axis named twice, `ValueError` | not measured | the axis out of range, `ValueError`, where an axis named twice alone is `TypeError` | not measured |

@@ -14,7 +14,7 @@ from ._assemble import assemble, below_when_large, check_only, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral
+from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, is_numpy_scalar
 from .cases import TRUE, Case, Condition, Split, all_of, compare
 from .dims import (
     ANY,
@@ -196,6 +196,12 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         bound = _numpy_bool_bound(given)
         if bound is not None:
             return bound
+    if ix.range_item is not None and isinstance(key, tuple) and any(isinstance(item, range) for item in given):
+        return Refused(ix.range_item)
+    if ix.default_int_key:
+        past = _past_the_default(given)
+        if past is not None:
+            return past
     items = [_item(item) for item in given]
     floats = next((item for item in items if isinstance(item, _Written) and item.kind not in ("i", "u", "b")), None)
     if floats is not None and casts():
@@ -645,8 +651,9 @@ def _item(item: object) -> Any:
     if isinstance(item, bool):
         return Mask((), int(item))
     if is_bool(item):
-        if not LIBRARY.get().indexing.numpy_bool:
+        if is_numpy_scalar(item) and not LIBRARY.get().indexing.numpy_bool:
             raise TypeError(f"not an index: {item!r}; a NumPy bool is not an index under this library")
+        # A bool array with no axes is a mask with no axes under every library.
         return Mask((), int(bool(item)))
     if isinstance(item, (list, tuple, range)):
         return _listed(item)
@@ -693,6 +700,31 @@ def _listed(items: list[Any] | tuple[Any, ...] | range) -> IntArray | Mask:
         # An array of `uint64`, which NumPy casts to intp for indexing: from 2**63 the positions wrap around.
         values = [value - 2 * INTP if value >= INTP else value for value in values]
     return _Written(tuple(shape), tuple(values), kind)
+
+
+def _past_the_default(given: Sequence[object]) -> Refused | None:
+    """The refusal of a Python int of the key outside the library's default integer, alone or in a list, or None.
+
+    JAX makes each an array of its default integer, `int32`, or `int64` in
+    its 64-bit mode, before it reads it (`Indexing.default_int_key`). A
+    slice's bounds are not made arrays.
+    """
+    dtypes = LIBRARY.get().dtypes
+    bound = 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
+
+    def past(value: object) -> int | None:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return None if -bound <= value < bound else value
+        if isinstance(value, (list, tuple)):
+            return next((found for found in map(past, value) if found is not None), None)
+        return None
+
+    for item in given:
+        found = past(item)
+        if found is not None:
+            message = f"index {found} does not fit the default integer, of {bound.bit_length()} bits"
+            return refused("argument-overflow", message, "OverflowError")
+    return None
 
 
 def _numpy_bool_bound(given: Sequence[object]) -> Unknown[Shape] | None:
@@ -905,13 +937,20 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         # Under `IntRole.POSITION` integers and arrays of no axes are positions
         # only beside an array of some axes; alone they are integers.
         scalars = as_positions and any(shapes)
+        # An axis the key keeps whole, or a slice of known length, that is 0: the result holds no element in
+        # any reading of the parts in doubt, such as a slice whose length is not known.
+        nothing = any(
+            part is not None and not isinstance(part, (Run, Known, Unknown, Refused)) and at_most(part, 0)
+            for part in kept
+        )
+        held: Outcome[Shape] = Known((0,)) if nothing and not isinstance(answer, Refused) else answer
         return assemble([
             answer,
             *(
                 _integer(size, item, axis, ix.int_needs(item))
                 if isinstance(item, int) and not scalars
                 else _positions(
-                    size, IntArray(()) if isinstance(item, int) else item, axis, picked, answer, empty, scalars
+                    size, IntArray(()) if isinstance(item, int) else item, axis, picked, held, empty, scalars
                 )
                 for size, item, axis in arrays
             ),

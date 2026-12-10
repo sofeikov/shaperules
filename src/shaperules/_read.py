@@ -180,13 +180,61 @@ def one_axis(rule: str, axis: object) -> Refused | None:
     """The refusal of a sequence given where the library converts one axis to a C `int`, or None.
 
     NumPy raises `TypeError`: a list or a tuple is not an integer. Only
-    under a library that converts axes so (`Arguments.c_integers`).
+    under a library that converts axes so (`Arguments.c_integers`), or
+    that reads each argument by its declared type, where one axis must be
+    an integer it takes (`declared_axis`).
     """
-    if axis is None or is_one(axis) or not isinstance(axis, (list, tuple)) and not is_array(axis):
+    if axis is None:
         return None
-    if LIBRARY.get().arguments.c_integers is None:
+    arguments = LIBRARY.get().arguments
+    if arguments.declared_types:
+        if is_one(axis):
+            return declared_axis(rule, axis)
+        if is_bool(axis):
+            return None
+        return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
+    if is_one(axis) or not isinstance(axis, (list, tuple)) and not is_array(axis):
+        return None
+    if arguments.c_integers is None:
         return None
     return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
+
+
+def declared_int(value: object) -> bool:
+    """Whether a library that reads arguments by their declared type takes `value` as an `int`.
+
+    A Python int and a subclass of it, a NumPy integer, and an integer
+    array with no axes that is not NumPy's, such as a tensor: not a bool,
+    an object that has only `__index__` or a NumPy array.
+    """
+    if is_bool(value):
+        return False
+    if isinstance(value, int) or is_numpy_scalar(value):
+        return True
+    dtype = getattr(value, "dtype", None)
+    if getattr(value, "ndim", None) != 0 or getattr(dtype, "kind", None) not in ("i", "u"):
+        return False
+    return type(value).__module__.partition(".")[0] != "numpy"
+
+
+def declared_axis(rule: str, axis: object, what: str = "axis") -> Refused | None:
+    """The refusal of one integer argument the library does not take as an `int` (`Arguments.declared_types`), or None.
+
+    A bool is left to the rule, which raises `TypeError` for it as under
+    every library.
+    """
+    if axis is None or is_bool(axis) or not LIBRARY.get().arguments.declared_types or declared_int(axis):
+        return None
+    name = rule.removeprefix("reduce_shape:")
+    kind = "axis-not-integer" if what == "axis" else "argument-type"
+    return refused(kind, f"{name}: {what} {axis!r} is not an int, a NumPy integer or a tensor", "TypeError")
+
+
+def declared_bool(rule: str, what: str, value: object) -> Refused | None:
+    """The refusal of a bool given as a count, where the library reads it by its declared type, or None."""
+    if not is_bool(value) or not LIBRARY.get().arguments.declared_types:
+        return None
+    return refused("argument-type", f"{rule}: {what} {value!r} is a bool, not an int", "TypeError")
 
 
 def keepdims_read(rule: str, keepdims: object, whole: bool = False) -> object:
@@ -197,12 +245,20 @@ def keepdims_read(rule: str, keepdims: object, whole: bool = False) -> object:
     a bool array refused with `TypeError`, and an integer that does not fit
     a C `int` with `OverflowError`. A NumPy bool is `Unknown`: NumPy
     refuses it from 2.3, and reads it as an integer before. Elsewhere it is
-    read by its truth, as it is written. `whole` says no axis is given:
-    a rule of `Arguments.keepdims_whole_unread` then reads a false
-    `keepdims` by its truth, never converting it.
+    read by its truth, as it is written, but under a library that reads
+    each argument by its declared type (`Arguments.declared_types`), where
+    anything but a Python bool is refused with `TypeError`. `whole` says
+    no axis is given: a rule of `Arguments.keepdims_whole_unread` then
+    reads a false `keepdims` by its truth, never converting it.
     """
     arguments = LIBRARY.get().arguments
-    if rule not in arguments.keepdims_integer or isinstance(keepdims, bool):
+    if rule not in arguments.keepdims_integer:
+        if arguments.declared_types and type(keepdims) is not bool:
+            # torch's `keepdim` is a bool, and takes nothing else.
+            name = rule.removeprefix("reduce_shape:")
+            return refused("argument-type", f"{name}: keepdims={keepdims!r} is not a bool", "TypeError")
+        return keepdims
+    if isinstance(keepdims, bool):
         return keepdims
     if whole and rule in arguments.keepdims_whole_unread:
         try:
@@ -237,13 +293,28 @@ def several_axes(rule: str, axis: object) -> Refused | None:
 
     NumPy's reductions written in C and `squeeze` take several axes only
     as a tuple, and `expand_dims` and `moveaxis` a tuple or a list: each
-    raises `TypeError` for the spelling it does not take.
+    raises `TypeError` for the spelling it does not take. JAX's reductions
+    that hash their axes refuse a list or an array with `ValueError`
+    (`SeveralAxes.STATIC`, `STATIC_TUPLE`), and a library that reads one
+    axis by its declared type (torch's) refuses one axis it does not take
+    as `declared_axis` says.
     """
-    if axis is None or isinstance(axis, tuple) or is_one(axis):
+    if axis is None or isinstance(axis, tuple):
         return None
-    spelling = LIBRARY.get().arguments.several_axes.get(rule, SeveralAxes.ANY)
+    arguments = LIBRARY.get().arguments
+    if is_one(axis):
+        return declared_axis(rule, axis)
+    name = rule.removeprefix("reduce_shape:")
+    spelling = arguments.several_axes.get(rule, SeveralAxes.ANY)
     if spelling is SeveralAxes.ANY:
         return None
+    if spelling in (SeveralAxes.STATIC, SeveralAxes.STATIC_TUPLE):
+        if isinstance(axis, list) or is_array(axis):
+            message = f"{name} hashes its axis, and {'a list' if isinstance(axis, list) else 'an array'} has no hash"
+            return refused("axis-not-integer", message, "ValueError")
+        if spelling is SeveralAxes.STATIC or is_bool(axis):
+            return None
+        return refused("axis-not-integer", f"{name} takes several axes as a tuple, not {axis!r}", "TypeError")
     if isinstance(axis, list):
         if spelling is SeveralAxes.LIST:
             return None
@@ -253,7 +324,6 @@ def several_axes(rule: str, axis: object) -> Refused | None:
     else:
         # A range, the keys of a dict or `bytes`: NumPy reads it as one axis, and it is not an integer.
         written = type(axis).__name__
-    name = rule.removeprefix("reduce_shape:")
     taken = "a tuple" if spelling is SeveralAxes.TUPLE else "a tuple or a list"
     return refused("axis-not-integer", f"{name} takes several axes as {taken}, not {written}", "TypeError")
 

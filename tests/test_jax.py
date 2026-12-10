@@ -77,7 +77,7 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.indexing, JAX32.indexing) == {
         "int_needs", "int_beside_arrays", "empty_axis_positions", "list_key", "scalar_bool_adjacency",
         "masks_before_broadcast", "empty_nested_list", "numpy_bool", "written_positions", "max_key",
-        "max_index_arrays",
+        "max_index_arrays", "default_int_key", "range_item",
     }
     # JAX takes a key of any length and any number of index arrays (#147).
     assert JAX32.indexing.max_key is None and JAX32.indexing.max_index_arrays is None
@@ -93,6 +93,7 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.products, JAX32.products) == {"repeated_axis_out_of_range", "axes_spelling"}
     assert differing(NUMPY.functions, JAX32.functions) == {
         "repeat_scalar_axis", "repeat_negative_refused", "tile_negative_refused", "pad_negative", "pad_single_widths",
+        "repeat_ravels_counts",
     }
     assert JAX32.functions.repeat_scalar_axis is ScalarRepeat.IGNORED
     assert JAX32.functions.pad_negative is PadNegative.ON_AXES
@@ -509,6 +510,126 @@ def test_a_bug_answers_unknown_naming_jax() -> None:
     answer = sr.library("jax").moveaxis((1, 2), (0, 1), (0, 0))
     assert answer == sr.Unknown("jax does not look for an axis named twice in the destination")
     assert isinstance(sr.moveaxis((1, 2), (0, 1), (0, 0)), sr.Refused)
+
+
+# --- arguments JAX refuses, and its index, pad and repeat (#162) -----------------------
+
+
+@pytest.mark.parametrize("name", ["median", "nanmedian", "quantile", "nanquantile", "percentile", "nanpercentile"])
+def test_a_quantile_takes_several_axes_only_as_a_tuple(name: str) -> None:
+    """Hashed as a static argument: a list or an array has no hash, and a range is read as one integer."""
+    jax = _jax()
+    for axis in ([0], np.array([0]), range(1)):
+        answer = jax.reduce_shape(name, (2, 3), axis)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", (name, axis)
+    assert jax.reduce_shape(name, (2, 3), (0,)) == sr.Known((3,))
+
+
+@pytest.mark.parametrize("name", ["nansum", "nanmean", "nanmax", "nanmin", "nanprod", "count_nonzero"])
+def test_a_reduction_that_hashes_its_axis_refuses_a_list(name: str) -> None:
+    jax = _jax()
+    for axis in ([0], np.array([0])):
+        answer = jax.reduce_shape(name, (2, 3), axis)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", (name, axis)
+    assert jax.reduce_shape(name, (2, 3), range(1)) == jax.reduce_shape(name, (2, 3), (0,)) == sr.Known((3,))
+
+
+def test_sum_and_var_take_a_list_of_axes_and_reduce_says_they_differ() -> None:
+    jax = _jax()
+    assert jax.reduce_shape("sum", (2, 3), [0]) == jax.reduce_shape("var", (2, 3), [0]) == sr.Known((3,))
+    answer = jax.reduce((2, 3), [0])
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known((3,))
+    assert jax.reduce((2, 3), (0,)) == sr.Known((3,))
+
+
+@pytest.mark.parametrize(("name", "bound"), [("jax32", 2**31), ("jax64", 2**63)])
+def test_an_index_past_the_default_integer_is_refused(name: str, bound: int) -> None:
+    """JAX makes the key's Python ints arrays of its default integer first: one past it is an OverflowError."""
+    jax = _jax(name)
+    for key in (bound, -bound - 1, (bound, sr.IntArray((2,))), ([bound],), (slice(None), [0, -bound - 1])):
+        answer = jax.index((5, 3), key)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-overflow", key
+    assert jax.index((5,), bound - 1) == jax.index((5,), -bound) == jax.index((5,), np.int64(bound - 1)) == sr.Known(())
+    assert jax.index((5,), slice(bound, None)) == sr.Known((0,))
+
+
+def test_jax32_takes_a_numpy_integer_past_int32() -> None:
+    assert _jax().index((5,), np.int64(2**31)) == sr.Known(())
+    assert sr.library("jax").index((5,), 2**31).refusal.kind == "argument-overflow"  # type: ignore[union-attr]
+
+
+def test_a_range_in_a_tuple_key_is_refused_and_a_bool_array_is_a_mask() -> None:
+    jax = _jax()
+    for key in ((range(2),), (0, range(2))):
+        answer = jax.index((5, 3), key)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-type", key
+    assert jax.index((3,), np.array(True)) == sr.Known((1, 3))
+    assert jax.index((3,), np.array(False)) == sr.Known((0, 3))
+    assert jax.index((3, 4), (np.array(True), 0)) == sr.Known((1, 4))
+    # A NumPy bool scalar is still no index: JAX fails inside.
+    with pytest.raises(TypeError, match="not an index"):
+        jax.index((3,), np.True_)
+
+
+def test_pad_widths_that_are_all_bools_are_refused() -> None:
+    jax = _jax()
+    for width in (True, np.True_, [True], np.array(True), [[True, False]], np.array([True, False])):
+        answer = jax.pad((2, 3), width)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-type", width
+    # Beside an integer they are an integer array, which JAX takes.
+    assert jax.pad((2, 3), [True, 2]) == sr.Known((5, 6))
+    assert jax.pad((2, 3), ((True, 1), (0, 2))) == sr.Known((4, 5))
+
+
+def test_repeat_reads_counts_of_several_axes_flat() -> None:
+    jax = _jax()
+    assert jax.repeat((3,), np.array([[1, 2, 3]])) == jax.repeat((3,), np.array([[1], [2], [3]])) == sr.Known((6,))
+    assert isinstance(jax.repeat((2,), np.array([[3, -1]])), sr.Unknown)
+    # A nested list is still refused, as JAX refuses any list.
+    assert jax.repeat((3,), [[1, 2, 3]]).refusal.kind == "repeat-count"  # type: ignore[union-attr]
+
+
+def test_the_repeat_guard_reads_the_facts() -> None:
+    """With `k >= 1` stated, every count of `[k - 1, 2]` is not negative, and JAX's bug is not met."""
+    jax = _jax()
+    facts = sr.Facts().at_least("k", 1)
+    assert jax.repeat((2,), ["k-1", 2], facts=facts) == sr.repeat((2,), ["k-1", 2], facts=facts)
+    assert jax.repeat((2,), ["k-1", 2], facts=facts) == sr.Known((sr.dim("k+1"),))
+    assert isinstance(jax.repeat((2,), ["k-1", 2]), sr.Unknown)
+
+
+def test_the_index_guard_leaves_keys_refused_wherever_the_boolean_goes() -> None:
+    """A mask that does not fit, arrays that do not broadcast: refused before the boolean's place matters."""
+    jax = _jax()
+    assert jax.index((3,), (None, False, sr.Mask((2,), 1))).refusal.kind == "index-mask-shape"  # type: ignore[union-attr]
+    unfit = jax.index((3, 4), (None, True, sr.IntArray((2,)), sr.IntArray((3,))))
+    assert unfit.refusal.kind == "index-broadcast"  # type: ignore[union-attr]
+    # A bool array with no axes is a boolean scalar too.
+    assert isinstance(jax.index((2,), (None, np.array(False))), sr.Unknown)
+
+
+def test_positions_on_an_empty_axis_pass_where_the_result_never_holds_an_element() -> None:
+    """The last axis is 0 at every `n`, so JAX takes the positions whatever the slice selects."""
+    jax = _jax()
+    answer = jax.index(("n", 0, 0), (slice(1, None), [0]))
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known((sr.dim("n-1"), 1, 0))
+    assert jax.index((5, 0, 0), (slice(1, None), [0])) == sr.Known((4, 1, 0))
+    # Where the result may hold an element, the positions are likely refused, as before.
+    maybe = jax.index(("n", 0, 2), (slice(1, None), [0]))
+    assert isinstance(maybe, sr.Unknown) and isinstance(maybe.likely, sr.Refused)
+
+
+def test_a_signed_reshape_case_below_minus_one_is_a_negative_size() -> None:
+    jax = _jax()
+    cases = jax.reshape((3, 0), ("n-1", 0, "n-2")).cases  # type: ignore[union-attr]
+    assert cases is not None
+    written = jax.reshape((3, 0), (-1, 0, -2))
+    assert cases.at({"n": 0}).refusal.kind == written.refusal.kind == "reshape-size"  # type: ignore[union-attr]
+
+
+def test_repeat_of_an_array_with_no_axes_ignores_the_axis() -> None:
+    """The one function where JAX takes an axis of an array with no axes."""
+    assert _jax().repeat((), 2, 0) == sr.Known((2,))
 
 
 def test_jax_refuses_the_methods_of_negative() -> None:

@@ -183,11 +183,12 @@ class AxesSpelling(Enum):
     As JAX reads them; anything else is a `TypeError`.
     """
     INT_OR_TWO_SEQUENCES = "int-or-two-sequences"
-    """A count as an `int` or a bool, not a NumPy integer, and a pair only of two lists or tuples, as torch reads them.
+    """A count as an `int`, a subclass of it or a bool, not a NumPy integer, and a pair only of two lists or tuples.
 
-    A pair of two ints, `(1, 0)`, is a `TypeError` in torch, which reads it
-    as a list and a count; a list or tuple may hold NumPy integers, and no
-    bool, which NumPy refuses too, and JAX takes.
+    As torch reads them: an `IntEnum` is a count. A pair of two ints,
+    `(1, 0)`, is a `TypeError` in torch, which reads it as a list and a
+    count; a list or tuple may hold NumPy integers, and no bool, which
+    NumPy refuses too, and JAX takes.
     """
 
 
@@ -243,6 +244,19 @@ class SeveralAxes(Enum):
     """As a tuple or a list, as NumPy's `normalize_axis_tuple` reads them: an array of axes raises `TypeError`."""
     ANY = "any"
     """As any sequence of integers, an array of them too."""
+    STATIC = "static"
+    """As any sequence that can be hashed: a list or an array raises `ValueError`.
+
+    JAX's reductions that it compiles with the axis as a static argument,
+    `nansum` and `count_nonzero` among them, hash it first; a `range` is
+    taken.
+    """
+    STATIC_TUPLE = "static-tuple"
+    """As a tuple only, hashed as `STATIC` is: a list or an array raises `ValueError`, and any other `TypeError`.
+
+    JAX's `median`, `nanmedian` and quantiles read a hashable axis that is
+    not a tuple as one integer: a `range` raises `TypeError`.
+    """
 
 
 @dataclass(frozen=True)
@@ -329,7 +343,8 @@ class Indexing:
 
     NumPy reads `np.True_` as `True`. torch refuses it with `IndexError` and
     JAX fails inside, so there the rule raises `TypeError`, as for any item
-    that is not an index.
+    that is not an index. A bool array with no axes, `np.array(True)`, is
+    a mask with no axes in all three.
     """
     max_key: int | None
     """The most items a tuple key may hold, or None for any number.
@@ -347,6 +362,20 @@ class Indexing:
     axes the index leaves besides them, its subspace, hold one element
     between them, as they do when there are none: `index-arrays`, an
     `IndexError`. torch and JAX take any number.
+    """
+    default_int_key: bool
+    """Whether each Python int of the key, alone or in a list, is made an array of the default integer first.
+
+    JAX does, before it clamps the integers into their axes: one outside
+    the range of `int32`, or of `int64` in its 64-bit mode, raises
+    `OverflowError`, refused as `argument-overflow`. A NumPy integer
+    keeps its own type, and a slice's bounds are read as they are.
+    """
+    range_item: Refusal | None
+    """The refusal of a `range` inside a tuple key, or None where it is an array of its positions, as a list is.
+
+    JAX makes an array of an item of the key with `asarray`, which takes
+    no `range`: `TypeError`. A `range` as the whole key is `list_key`.
     """
 
 
@@ -370,6 +399,11 @@ class Reduction:
 
     `torch.max`, `torch.median` and `torch.prod` take `keepdim` only
     beside `dim`: `torch.max(t, dim=None, keepdim=True)` is a `TypeError`.
+    """
+    keepdims_taken: bool
+    """Whether the function takes `keepdims` at all. Where it does not, `keepdims=True` has no counterpart: `Unknown`.
+
+    torch's `count_nonzero` has no `keepdim`.
     """
     several_axes_empty_kept: Decision
     """Several axes, or none, reduced while an axis kept may be empty. `DEPENDS`: likely taken.
@@ -437,6 +471,11 @@ class Joins:
     the first alone, then bring the axis into range for it, so in
     `concatenate([(3,), ()], 5)` they refuse the axis, and with an axis in
     range the later operand's rank, which differs from the first's.
+    """
+    flat_axis: bool
+    """Whether `concatenate` takes `axis=None`, its operands flattened. Where not, it has no counterpart: `Unknown`.
+
+    torch's `cat` has no `dim=None`.
     """
 
 
@@ -527,6 +566,12 @@ class Functions:
     """Whether `tile`, `reshape` and `broadcast_to` take one integer where a shape is wanted.
 
     torch refuses it with `TypeError`: its shape is a sequence, `(3,)`.
+    """
+    repeat_ravels_counts: bool
+    """Whether `repeat` takes counts of two or more axes, read flat, rather than refusing them as nested.
+
+    JAX ravels them: `repeat` of `(3,)` by an array of shape `(1, 3)` is
+    `(6,)`. NumPy and torch refuse them, `repeat-count`.
     """
 
 
@@ -639,6 +684,26 @@ class Arguments:
     - The 0-d arrays among `tensordot`'s axes are unhashable from NumPy 2.5.
 
     Where False, the rules read these as they did before: torch and JAX.
+    """
+    declared_types: bool
+    """Whether each argument is read by the type the library's function declares for it, as torch's parser does.
+
+    One axis, and `n` of `diff`, is a Python int, a NumPy integer or a
+    tensor of the library's own with no axes: an object that has only
+    `__index__` and a NumPy array are refused, and where one axis is
+    taken any sequence too, `axis-not-integer` or `argument-type`,
+    `TypeError`. Where several axes are taken, `several_axes` says how. A
+    `keepdims` the library does not convert to an integer
+    (`keepdims_integer`) is a Python bool only, and a count of `repeat` or
+    `tile` is not a bool: `argument-type`. A bool given as an axis raises
+    the rules' own `TypeError`, as under every library. torch: True.
+    """
+    pad_width_bool: bool
+    """Whether `pad` refuses widths that are all bools, as `argument-type`, `TypeError`.
+
+    JAX makes an array of the widths and takes only an integer one; bools
+    beside an integer make an integer array, which it takes. NumPy refuses
+    every width that is not of a signed integer type (`pad_width_signed`).
     """
 
 

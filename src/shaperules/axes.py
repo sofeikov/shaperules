@@ -23,6 +23,7 @@ from ._read import (
     C_INT,
     INTP,
     casts,
+    declared_axis,
     integer,
     is_bool,
     is_one,
@@ -171,6 +172,17 @@ def reduce(
     keepdims = cast(bool, kept)
     answer = _reduce(shape, axis, keepdims, needs_elements, scalar_axis)
     library = LIBRARY.get()
+    if axis is not None and not isinstance(axis, tuple) and not _is_one_axis(axis):
+        # Several axes not as a tuple, which JAX's reductions that hash the axis refuse and the others take.
+        refusals = [
+            several_axes(f"reduce_shape:{name}", axis) for name in library.reductions if name not in _ARG_REDUCTIONS
+        ]
+        if any(refusal is None for refusal in refusals) and any(refusal is not None for refusal in refusals):
+            reason = f"axes written as {type(axis).__name__}, which some take and some refuse"
+            return Unknown(
+                f"the reductions of {library.name} differ for {reason}: ask reduce_shape by name",
+                answer.likely if isinstance(answer, Unknown) else answer,
+            )
     differ = _DIFFER.get(library)
     if differ is None:
         differ = _DIFFER[library] = _differing(library)
@@ -268,9 +280,13 @@ def arg_reduce(
         return refused("axis-not-integer", "argmax and argmin take one axis", "TypeError")
     if ravelled("arg_reduce", axis):
         axis = None
-    wide = wide_axes("arg_reduce", axis)
+    wide = declared_axis("arg_reduce", axis) or wide_axes("arg_reduce", axis)
     if wide is not None:
         return wide
+    kept = keepdims_read("arg_reduce", keepdims)
+    if isinstance(kept, (Refused, Unknown)):
+        return kept
+    keepdims = cast(bool, kept)
     # Not `reduce`, whose doubts are of the other reductions: torch's `max` refuses `keepdims=True` with no
     # axis, and its `argmax` takes it.
     answer = _reduce(shape, axis, keepdims, True, True)
@@ -376,6 +392,8 @@ def _reduce_shape(
     if isinstance(kept, (Refused, Unknown)):
         return kept
     keepdims = cast(bool, kept)
+    if keepdims and not plan.keepdims_taken:
+        return Unknown(f"{library.name}'s {name} takes no keepdims: keepdims=True has no counterpart")
     if keepdims and axis is None and plan.keepdims_needs_an_axis:
         return refused("keepdims-no-axis", f"{name} keeps the dims only of an axis given", "TypeError")
     if axis is not None and not isinstance(axis, int) and not _is_one_axis(axis):
@@ -467,6 +485,7 @@ class _Plan(NamedTuple):
     any_empty: bool
     """Whether the array must hold an element, whatever the axes reduced."""
     keepdims_needs_an_axis: bool
+    keepdims_taken: bool
     scalar_axis: bool
     """Whether `axis=0` on no axes is taken, where it does not depend."""
     scalar_axis_depends: bool
@@ -490,6 +509,7 @@ def _plan(rule: Reduction) -> _Plan:
         on_an_axis=rule.empty is Empty.REFUSE_ON_AN_AXIS,
         any_empty=rule.empty is Empty.REFUSE_ANY_EMPTY,
         keepdims_needs_an_axis=rule.keepdims_needs_an_axis,
+        keepdims_taken=rule.keepdims_taken,
         scalar_axis=rule.scalar_axis is not Decision.REFUSE,
         scalar_axis_depends=rule.scalar_axis is Decision.DEPENDS,
         empty_tuple_all=rule.empty_tuple is EmptyTuple.ALL,
