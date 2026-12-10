@@ -103,11 +103,11 @@ So `facts=` can go through the cases. Done everywhere, it would give up those fe
 
 ## What they cost
 
-Writing the cases costs more than the rule. A broadcast of `(n, m)` with `(3, 4)` takes about 15 µs, and 60 µs with its cases; four operands of one named size each take about 25 µs, and 0.9 ms with the cases, which grow with the square of the number of operands. Most callers never read them.
+Writing the cases costs more than the rule. A broadcast of `(n, m)` with `(3, 4)` takes about 16 µs, and 45 µs with its cases; four operands of one named size each take about 28 µs, and 0.16 ms with the cases, which grow with the square of the number of operands. Most callers never read them.
 
 So an `Unknown` holds what writes its cases, and writes them the first time `cases` is read; a pickle holds the cases themselves. Without facts, a rule in the trial costs about 1 µs more than before. They are written with no facts set, as the rule would have written them, wherever they are read.
 
-Given facts, a rule writes its cases at once, since it reads them to answer: the same broadcast takes about 110 µs with `facts=`, where it took 22 µs before the cases. Only a call that ends `Unknown` pays it; the integer fast paths and the answers proven before the cases are reached are unchanged.
+Given facts, a rule writes its cases at once, since it reads them to answer: the same broadcast takes about 80 µs with `facts=`, where it took 22 µs before the cases. Only a call that ends `Unknown` pays it; the integer fast paths and the answers proven before the cases are reached are unchanged.
 
 ## How it is checked
 

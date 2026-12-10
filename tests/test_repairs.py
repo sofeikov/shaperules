@@ -8,6 +8,7 @@ repair states, and the call must succeed with its result.
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -210,6 +211,38 @@ def test_the_edit_that_was_removed_is_found(data: st.DataObject, runs: bool) -> 
     assert isinstance(answer, Known)
     found = sr.repairs(rule, operands, expect=answer.value, axis=axis)
     assert any(r.operands == tuple(valid) for r in found) or (found and found[0].edits == ()), (valid, found)
+
+
+
+FACTS = st.sampled_from(
+    [
+        None,
+        sr.Facts().at_least("n", 2),
+        sr.Facts().at_most("m", 1),
+        sr.Facts().equal("m", "n"),
+        sr.Facts().at_least("n", 1).at_most("n", 1),
+    ]
+)
+
+
+@RUNS
+@given(st.one_of(calls(), calls(runs=True)), FACTS)
+def test_the_quick_check_drops_no_repair(
+    drawn: tuple[str, list[tuple[str, ...]], int | None], facts: sr.Facts | None
+) -> None:
+    # The check `repairs` makes before asking the rule turns away only calls
+    # the rule would not prove: with it and without it, the repairs are the same.
+    rule, operands, axis = drawn
+    shapes = [seen(s) for s in operands]
+    module = sys.modules["shaperules.repairs"]
+    quick = sr.repairs(rule, shapes, axis=axis, facts=facts)
+    check = module._never_known
+    module._never_known = lambda *args: False
+    try:
+        slow = sr.repairs(rule, shapes, axis=axis, facts=facts)
+    finally:
+        module._never_known = check
+    assert quick == slow
 
 
 # The examples of the issue.

@@ -484,15 +484,12 @@ def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -
         )
     rank = max(len(a), len(b))
     parts: list[Outcome[Dim]] = []
+    message = f"{name}: the leading axes of {fmt_shape(left)} and {fmt_shape(right)} do not broadcast"
     for axis in range(rank):
         back = rank - axis
         column = [_size(s[len(s) - back]) for s in (a, b) if len(s) >= back]
-        refusal = Refusal(
-            f"{name}-batch",
-            f"{name}: the leading axes of {fmt_shape(left)} and {fmt_shape(right)} do not broadcast",
-            # Counted from the end of the leading axes: -1 is the last of them.
-            axis=axis - rank,
-        )
+        # Counted from the end of the leading axes: -1 is the last of them.
+        refusal = Refusal(f"{name}-batch", message, axis=axis - rank)
         parts.append(stretch(column, refusal, "leading sizes"))
     return assemble(_last_refusal_first(parts))
 

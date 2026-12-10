@@ -33,6 +33,7 @@ size is `ANY` or a run of axes is involved, leave `cases` as None.
 """
 from __future__ import annotations
 
+import functools
 import itertools
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -572,6 +573,9 @@ def compare(left: DimLike | int, op: str, right: DimLike | int) -> Condition:
         name = _single_name(left)
         if name is not None:
             return _on_one_name(name, 1, -right, op)
+    elif left != right and _single_name(left) is not None and _single_name(right) is not None:
+        # Two names: nothing about either decides it. The cases of a broadcast hold many.
+        return Compare(left, op, right)
     difference = sub(left, right)
     if isinstance(difference, int):
         return TRUE if Compare(difference, op, 0).holds({}) else FALSE
@@ -622,6 +626,13 @@ def negate(condition: Condition) -> Condition:
     Returns:
         A condition that holds exactly where this one does not.
     """
+    return _negated(condition)
+
+
+@functools.lru_cache(maxsize=1 << 14)
+def _negated(condition: Condition) -> Condition:
+    # Kept: `any_of` turns every part it is given, and the parts of the
+    # cases of one call recur across their conditions.
     if isinstance(condition, Compare):
         left, right = condition.left, condition.right
         if condition.op == "==":
@@ -652,13 +663,13 @@ def all_of(*conditions: Condition) -> Condition:
     Returns:
         The condition: `TRUE` for none.
     """
-    flat: list[Condition] = []
+    # A dict keeps the first of equal parts, in order, and finds one in constant time.
+    flat: dict[Condition, None] = {}
     for condition in conditions:
         for part in condition.parts if isinstance(condition, AllOf) else (condition,):
             if part == FALSE:
                 return FALSE
-            if part not in flat:
-                flat.append(part)
+            flat[part] = None
     # A name's comparisons are merged, and spelled where the first of them stood.
     out: list[Condition | str] = []
     ranges: dict[str, _Range] = {}
@@ -694,16 +705,16 @@ def any_of(*conditions: Condition) -> Condition:
         The condition: `FALSE` for none, `TRUE` when a condition and its
         opposite are both among them.
     """
-    flat: list[Condition] = []
+    flat: dict[Condition, None] = {}
     for condition in conditions:
         for part in condition.parts if isinstance(condition, AnyOf) else (condition,):
             if part == TRUE:
                 return TRUE
-            if part not in flat:
-                flat.append(part)
+            flat[part] = None
     if any(negate(part) in flat for part in flat):
         return TRUE
-    return flat[0] if len(flat) == 1 else AnyOf(tuple(flat))
+    parts = tuple(flat)
+    return parts[0] if len(parts) == 1 else AnyOf(parts)
 
 
 def _pins(condition: Condition) -> dict[str, int]:
@@ -834,13 +845,17 @@ def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
 
 def _reduce(condition: Condition, facts: Facts) -> Condition:
     """The condition with what the facts settle taken out."""
+    # From the parts up, so that each comparison is asked once: "and" is
+    # decided where its parts are, as `AllOf.under` decides it, and "or" too.
+    # A condition the facts leave as it was is kept, not built again.
+    if isinstance(condition, (AllOf, AnyOf)):
+        parts = [_reduce(part, facts) for part in condition.parts]
+        if all(new is old for new, old in zip(parts, condition.parts, strict=True)):
+            return condition
+        return all_of(*parts) if isinstance(condition, AllOf) else any_of(*parts)
     verdict = condition.under(facts)
     if verdict is not None:
         return TRUE if verdict else FALSE
-    if isinstance(condition, AllOf):
-        return all_of(*(_reduce(part, facts) for part in condition.parts))
-    if isinstance(condition, AnyOf):
-        return any_of(*(_reduce(part, facts) for part in condition.parts))
     return condition
 
 
@@ -851,7 +866,9 @@ def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:
     the size 3), cases that never hold are dropped, and cases with the
     same answer are joined by "or".
     """
-    out: list[Case[Sizes]] = []
+    # The conditions of each answer, in the order the answers first come;
+    # each answer's are joined once, at the end, so the join is linear.
+    whens: dict[Known[Sizes] | Refused, list[Condition]] = {}
     for case in cases:
         if case.when == FALSE:
             continue
@@ -863,10 +880,8 @@ def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:
             except ValueError:
                 # A size below 0: the case holds only where the operands are not sizes.
                 continue
-        for i, seen in enumerate(out):
-            if seen.then == then:
-                out[i] = Case(any_of(seen.when, case.when), then)
-                break
-        else:
-            out.append(Case(case.when, then))
-    return out
+        whens.setdefault(then, []).append(case.when)
+    return [
+        Case(conditions[0] if len(conditions) == 1 else any_of(*conditions), then)
+        for then, conditions in whens.items()
+    ]
