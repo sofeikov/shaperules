@@ -587,6 +587,23 @@ class Arguments:
     bool array with no axes, and from NumPy 2.3 for `np.True_`. `median`,
     the quantiles and `argmax` read it by its truth. torch and JAX: none.
     """
+    keepdims_whole_unread: frozenset[str]
+    """The rules of `keepdims_integer` that, given no axis and a false `keepdims`, return before converting it.
+
+    NumPy's `count_nonzero` counts the whole array where `axis is None and
+    not keepdims`, so `keepdims=None` is taken there and refused over an
+    axis. torch and JAX: none.
+    """
+    empty_in_c: frozenset[str]
+    """The rules, keyed as `several_axes` keys them, that hand their axis and `keepdims` to a reduction written in C
+    where the array holds no element.
+
+    NumPy's `nanmedian`, `nanquantile` and `nanpercentile` return
+    `np.nanmean(a, axis, keepdims=keepdims)` for an empty array, which
+    reads both as `sum` does: several axes only as a tuple, an axis from
+    2**31 a `ValueError`, and `keepdims` as an integer. Elsewhere they
+    read them as `median` does. torch and JAX: none.
+    """
     ravel_axis: frozenset[str]
     """The rules, keyed as `several_axes` keys them, that read the axis -2**31 as no axis, the array flattened.
 
