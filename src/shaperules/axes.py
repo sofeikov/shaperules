@@ -269,6 +269,11 @@ def reduce_shape(
     before 2.5 raises there. This rule knows which is which, so a
     caller does not pass the flags of `reduce` itself.
 
+    The shape assumes an element type the reduction accepts: `numpy.ptp`
+    of a `bool` array and `numpy.quantile` of a `bool` or complex array
+    raise `TypeError` whatever the shape. `reduce_dtype` is the check for
+    the element type.
+
     Args:
         name: The reduction's NumPy name: `"sum"`, `"nanmax"`, `"median"`.
             `reduce_shape_names` lists them.

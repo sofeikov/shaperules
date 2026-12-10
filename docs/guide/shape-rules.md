@@ -321,7 +321,7 @@ For every other input their shapes are the ones `reduce` gives either way.
 
 ### reduce_shape
 
-[`reduce_shape(name, shape, axis=None, keepdims=False)`][shaperules.axes.reduce_shape] is the shape of a reduction by the name NumPy gives it. It knows which reductions need an element, which refuse `axis=0` for an array with no axes and which take one axis only, so the caller passes no flags.
+[`reduce_shape(name, shape, axis=None, keepdims=False)`][shaperules.axes.reduce_shape] is the shape of a reduction by the name NumPy gives it. It knows which reductions need an element, which refuse `axis=0` for an array with no axes and which take one axis only, so the caller passes no flags. The shape assumes an element type the reduction accepts: `np.ptp` of a `bool` array and `np.quantile` of a `bool` or complex array raise `TypeError` whatever the shape, and [`reduce_dtype`](dtypes.md#reduce_dtype) is the check for that.
 
 ```python
 >>> sr.reduce_shape("sum", (0, 3), axis=0)
