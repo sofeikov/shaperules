@@ -409,6 +409,9 @@ UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
         "the reductions of torch differ",
         # torch's broadcast_to makes a tensor of a negative size where the target holds a 0.
         "broadcast_to: torch makes a tensor of a negative size",
+        # torch.cat has no dim=None and torch.count_nonzero no keepdim: no call stands for them (#162).
+        "torch's concatenate takes no axis=None",
+        "torch's count_nonzero takes no keepdims",
     ),
 }
 """The reasons a library's rules give `Unknown` for known sizes by its own decisions, not for want of a rule."""

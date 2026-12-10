@@ -244,6 +244,7 @@ A few calls answer `Unknown` for known sizes, by torch's own behaviour rather th
 - A key with several `...`, which torch takes: which axes each stands for is not modelled.
 - `broadcast_to` with a negative size in a target that holds a 0, where torch makes a tensor of the negative size rather than refusing it: `(0, -1)` of a tensor with no axes.
 - The nameless `reduce` over a tuple of axes, `axis=()` or `keepdims` with no axis, where torch's reductions differ. `arg_reduce` stands for `argmax` and `argmin` alone, which take `keepdims` with no axis.
+- `concatenate` with `axis=None` and `count_nonzero` with `keepdims=True`, which have no counterpart in torch: `torch.cat` takes no `dim=None`, and `torch.count_nonzero` no `keepdim`.
 - `reduce_dtype` of `count_nonzero` of a `uint16`, `uint32`, `uint64` or `float8` tensor, which torch refuses with no axis and counts over one.
 
 `torch.bugs` is empty: no call is kept from its rule.
