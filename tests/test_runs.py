@@ -312,6 +312,25 @@ def test_stack_and_concatenate() -> None:
     assert shown(sr.concatenate([("*B", "n"), ("*B", "m")], -1)) == "(*B, m+n)"
     assert isinstance(sr.concatenate([("*B", "n"), ("*C", "n")], -1), Unknown)
     assert isinstance(sr.concatenate([("*B", "n"), ("*B", "n")], None), Unknown)
+    # Issue #152: refused at every length of the run, as NumPy raises at each.
+    assert sr.concatenate([(), ("*B",)]).refusal.kind == "join-scalar"  # type: ignore[union-attr]
+    assert sr.concatenate([(2, 3), ("*B", 3, 4, 5)]).refusal.kind == "join-rank"  # type: ignore[union-attr]
+    assert sr.concatenate([(2, 3), ("*B", 3, 4, 5)], 5).refusal.kind == "axis-out-of-range"  # type: ignore[union-attr]
+    assert sr.stack([(2,), ("*B", 3)]).refusal.kind == "stack-mismatch"  # type: ignore[union-attr]
+    assert sr.stack([(2,), ("*B", 4, 5)]).refusal.kind == "stack-mismatch"  # type: ignore[union-attr]
+    for length in range(4):
+        run = (2,) * length
+        with pytest.raises(ValueError):
+            np.concatenate([np.zeros(()), np.zeros(run)])
+        with pytest.raises(ValueError):
+            np.concatenate([np.zeros((2, 3)), np.zeros((*run, 3, 4, 5))])
+        for other in ((*run, 3), (*run, 4, 5)):
+            with pytest.raises(ValueError):
+                np.stack([np.zeros(2), np.zeros(other)])
+    # Shapes that are one at some length of the run are not refused.
+    assert isinstance(sr.stack([(), ("*B",)]), Unknown)
+    assert isinstance(sr.stack([(2,), ("*B", 2)]), Unknown)
+    assert isinstance(sr.concatenate([(2,), ("*B", 3)]), Unknown)
 
 
 @numpy_only

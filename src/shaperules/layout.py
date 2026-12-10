@@ -339,6 +339,9 @@ def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: F
     out = Layout(tuple(layout.shape[i] for i in kept), [layout.strides[i] for i in kept], layout.offset)
     if isinstance(answer, Known):
         return Known(out)
+    if isinstance(answer.likely, Refused):
+        # An axis named that is 1 only where a name is 0 or 1: likely refused, as the shape is.
+        return Unknown(answer.reason, answer.likely)
     likely = answer.best()
     if likely is not None and len(likely) != len(kept):
         kept = [i for i in range(rank) if not (isinstance(layout.shape[i], int) and layout.shape[i] == 1)]

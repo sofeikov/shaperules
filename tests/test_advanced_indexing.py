@@ -325,6 +325,9 @@ def _length(size: str, item: slice, sizes: dict[str, int]) -> int:
         ("n", slice(sr.dim("k"), sr.dim("k")), 0),
         ("n", slice(sr.dim("k"), sr.dim("k + 2"), -1), 0),
         ("n + m", slice(sr.dim("m // 2"), None), "n + m - m // 2"),
+        ("0", slice(None, sr.dim("n - 1")), 0),
+        ("0", slice(sr.dims.neg(sr.dim("k")), sr.dim("n")), 0),
+        ("0", slice(sr.dim("k"), None, -1), 0),
     ],
 )
 def test_a_slice_with_one_length_is_known(size: str, item: slice, length: int | str) -> None:
@@ -346,6 +349,9 @@ def test_a_slice_with_one_length_is_known(size: str, item: slice, length: int | 
         (slice(5, None, -1), 6),
         (slice(-7, 2, -1), "n - 9"),
         (slice(1, None), "n - 1"),
+        (slice(sr.dim("1 - k"), None), "k - 1"),
+        (slice(sr.dim("k - n"), None), "n - k"),
+        (slice(None, sr.dim("n + 1 - k")), "n + 1 - k"),
     ],
 )
 def test_a_likely_length_is_the_length_on_a_long_axis(item: slice, likely: int | str) -> None:
@@ -353,6 +359,15 @@ def test_a_likely_length_is_the_length_on_a_long_axis(item: slice, likely: int |
     assert isinstance(answer, Unknown) and answer.likely == Known(sr.dim(likely)), answer
     sizes = {"n": 1000, "k": 37}
     assert _length("n", item, sizes) == _bound_value(sr.dim(likely), sizes)
+
+
+@numpy_only
+def test_a_likely_length_counts_from_no_start_before_the_axis() -> None:
+    # Issue #152: `(n-1)[-n:2]` starts at 0, not at -1.
+    answer = sr.slice_length("n - 1", slice(sr.dim("-n"), 2))
+    assert isinstance(answer, Unknown) and answer.likely == Known(2), answer
+    for n in range(3, 12):
+        assert _length("n - 1", slice(sr.dim("-n"), 2), {"n": n}) == 2
 
 
 @numpy_only

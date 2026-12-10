@@ -7,7 +7,7 @@ from itertools import combinations, product
 from typing import Any, cast
 
 from . import forms
-from ._assemble import assemble, forced, meet
+from ._assemble import apart_when_large, assemble, forced, large, meet
 from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import CheckOrder, EmptyOperand
@@ -40,6 +40,7 @@ from .dims import (
     ranked,
     run_at,
     same_run,
+    sub,
     substitute,
     unequal,
 )
@@ -120,9 +121,9 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             fits: Later = None
         else:
             fits = partial(_two_cases, compare, (total, "==", rest), Known(target), Refused(mismatch))
-        if forms.provably_ne(total, rest, nonzero=True):
-            # Equal only where a name is 0: `2*n` elements into `(n,)`,
-            # `(n + 1)*m` into `n*m`.
+        if forms.provably_ne(total, rest, nonzero=True) or apart_when_large(total, rest):
+            # Equal only where a name is 0 or 1: `2*n` elements into `(n,)`,
+            # `(n + 1)*m` into `n*m`, `n` into `(n, n)`.
             return with_cases(Unknown(reason, Refused(mismatch)), [fits])
         return with_cases(Unknown(reason, Known(target)), [fits])
 
@@ -134,6 +135,10 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         return Refused(mismatch)
     if isinstance(total, AnyDim) or isinstance(rest, AnyDim):
         return Unknown("reshape: the number of elements is not known", Known(filled(ANY)))
+    known = ACTIVE.get()
+    if known is not None and known._fixed and _never_fits(known.simplify(total), known.simplify(rest)):
+        # A name the facts fix is written as its value: with `k == 4`, 1 element into `(-1, k)` never divides.
+        return Refused(mismatch)
     quotient = 0 if isinstance(total, int) and total == 0 else exact_div(total, rest)
     if quotient is not None:
         if at_least(rest, 1):
@@ -149,7 +154,13 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         # where `p` is 0 the other sizes multiply to 0, so -1 has no one
         # value. NumPy raises either way.
         return Refused(mismatch)
-    answer = Unknown(f"reshape: {fmt(total)} elements must divide by {fmt(rest)}", Known(filled(ANY)))
+    reason = f"reshape: {fmt(total)} elements must divide by {fmt(rest)}"
+    if _fewer_when_large(total, rest):
+        # Fewer elements than the other sizes hold, and some, wherever no name is 0 or 1: 1 element into
+        # `(-1, k)`. -1 has no value there, so the likely reading is the refusal.
+        answer: Unknown[Shape] = Unknown(reason, Refused(mismatch))
+    else:
+        answer = Unknown(reason, Known(filled(ANY)))
     if not isinstance(rest, int):
         # `n` elements into `(m, -1)` gives `n / m`, which is not a size formula.
         return answer
@@ -203,6 +214,26 @@ def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) ->
         else:
             out.append(dim(value))  # type: ignore[arg-type]
     return out
+
+
+def _never_fits(total: Dim, rest: Dim) -> bool:
+    """Whether -1 has no value for any assignment: the other sizes hold 0, never divide, or are a multiple."""
+    if isinstance(rest, int):
+        return rest == 0 or _never_divides(total, rest)
+    return _a_multiple_of(rest, total)
+
+
+def _fewer_when_large(total: Dim, rest: Dim) -> bool:
+    """Whether `0 < total < rest` wherever no name is 0 or 1, so that `rest` never divides `total` there."""
+    return _least(large(total)) >= 1 and _least(large(sub(rest, total))) >= 1
+
+
+def _least(value: Dim) -> int:
+    """The least value of a size over names from 0 up, or -1 where none is proven."""
+    if isinstance(value, int):
+        return value
+    low = forms.lower_bound(value) if isinstance(value, PolyForm) else None
+    return -1 if low is None else low
 
 
 def _not_negative(size: Dim) -> bool:
@@ -328,7 +359,10 @@ def concatenate(
         the same axes and the axis joined falls before it, counted from
         the front, or after it, counted from the back. Shapes that each
         hold the same run with different numbers of other axes are
-        refused, since their ranks differ at every length of the run.
+        refused, since their ranks differ at every length of the run, and
+        so is a first shape with no run beside a shape with a run that
+        always has more axes. A first array with no axes is refused
+        whatever the others hold.
 
         A library that leaves out each operand of shape `(0,)`, as torch
         does, joins the others, and gives `(0,)` when none is left. An
@@ -350,15 +384,16 @@ def concatenate(
 
 def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
     """`concatenate` of one or more shapes, each joined, whatever the library."""
+    # NumPy looks at the first array for no axes and brings the axis into range for it, then compares each
+    # other array with it in turn, its rank and then its sizes. torch looks at every array for no axes first.
+    # An array with no axes is refused so at every length of another's run.
+    if axis is not None and (not every[0] or (LIBRARY.get().joins.scalars_first and any(not s for s in every))):
+        return refused("join-scalar", "concatenate: an array with no axes cannot be concatenated")
     if any(run_at(s) is not None for s in every):
         return _concatenate_runs(every, axis)
     operands = cast("list[Sizes]", every)
     if axis is None:
         return Known((_sum(prod(s) for s in operands),))
-    # NumPy looks at the first array for no axes and brings the axis into range for it, then compares each
-    # other array with it in turn, its rank and then its sizes. torch looks at every array for no axes first.
-    if not operands[0] or (LIBRARY.get().joins.scalars_first and any(not s for s in operands)):
-        return refused("join-scalar", "concatenate: an array with no axes cannot be concatenated")
     rank = len(operands[0])
     fixed = normalize_axis(axis, rank)
     if isinstance(fixed, Refused):
@@ -437,7 +472,9 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
         falls before it, counted from the front, or after it, counted from
         the back. Shapes that each hold the same run with different numbers
         of other axes are refused, since their ranks differ at every length
-        of the run.
+        of the run, and so are a shape with no run and one with a run that
+        differ at every length of it: by their ranks, or by a size before
+        the run or after it.
     """
     wide = wide_axes("stack", axis)
     if wide is not None:
@@ -689,6 +726,9 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
         )
     at = _lined_up(operands)
     if at is None:
+        apart = _rank_never_first(operands, axis, listing)
+        if apart is not None:
+            return apart
         return Unknown(f"concatenate: the shapes do not hold one run at the same axes: {listing}")
     first = operands[0]
     fixed = settle(_index(axis), first, at)
@@ -716,6 +756,54 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
     if never is not None:
         return _join_never(listing, *never)
     return assemble(parts)
+
+
+def _rank_never_first(operands: Sequence[Shape], axis: int, listing: str) -> Refused | None:
+    """`concatenate`'s refusal where the first shape has no run and a later one never has its rank.
+
+    NumPy brings the axis into range for the first array, then compares
+    each other array with it in turn, its rank and then its sizes. A shape
+    with a run whose fewest axes are more than the first's has another rank
+    at every length of the run. Where every array before it has no run,
+    the refusal is the one those arrays give, or the ranks'. None where
+    the first shape holds a run, or an array with a run comes first.
+    """
+    first = operands[0]
+    if run_at(first) is not None:
+        return None
+    rank = len(first)
+    fixed = normalize_axis(axis, rank)
+    if isinstance(fixed, Refused):
+        return fixed
+    for k, s in enumerate(operands):
+        if run_at(s) is None and len(s) == rank:
+            continue
+        if run_at(s) is not None and min_rank(s) <= rank:
+            return None
+        before = _joined(cast("list[Sizes]", operands[:k]), fixed, listing)
+        if isinstance(before, Refused):
+            return before
+        return refused("join-rank", f"concatenate: the arrays have different numbers of dimensions: {listing}")
+    return None
+
+
+def _never_one_shape(a: Shape, b: Shape) -> bool:
+    """Whether two shapes, one with a run and one without, differ at every length of the run.
+
+    The shape without a run has fewer axes than the other can have, or a
+    size before the run or after it never equals the size it stands
+    against.
+    """
+    if run_at(a) is None:
+        a, b = b, a
+    at = run_at(a)
+    if at is None or run_at(b) is not None:
+        return False
+    if len(b) < min_rank(a):
+        return True
+    head, tail = cast("Sizes", a[:at]), cast("Sizes", a[at + 1:])
+    pairs = [*zip(head, b[:len(head)], strict=True), *zip(tail, b[len(b) - len(tail):], strict=True)]
+    return any(unequal(x, cast(Dim, y)) for x, y in pairs)
 
 
 _MOST_DOUBTFUL = 3
@@ -824,6 +912,10 @@ def _stack_runs(operands: list[Shape], axis: int) -> Outcome[Shape]:
         )
     at = _lined_up(operands)
     if at is None:
+        if any(_never_one_shape(a, b) for a, b in combinations(operands, 2)):
+            # NumPy refuses shapes that differ before it looks at the axis: these differ at every length.
+            return refused("stack-mismatch", f"stack: all arrays must have one shape at every length of a run: "
+                           f"{listing}")
         return Unknown(f"stack: the shapes do not hold one run at the same axes: {listing}")
     first = operands[0]
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []

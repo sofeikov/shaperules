@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from . import forms
-from ._assemble import assemble, check_only, meet
+from ._assemble import assemble, check_only, large, meet
 from ._cases import either, with_cases
 from ._context import LIBRARY
 from ._libraries.records import PadNegative, ScalarRepeat
@@ -415,24 +415,33 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
     operand = (1,) * (rank - len(operand)) + operand
     counts = [1] * (rank - len(counts)) + counts
     out = tuple(mul(size, count) for size, count in zip(operand, counts, strict=True))
+    # The result where every size the facts hold to 0 is written as 0: the product of any repetition.
+    emptied = tuple(0 if at_most(size, 0) else d for size, d in zip(operand, out, strict=True))
     wide = next((count for count in counts if type(count) is int and not -INTP <= count < INTP), None)
     if wide is not None and checks_intp():
         # NumPy repeats the elements by each count, which it reads into intp; an empty array it only reshapes.
         refusal = refused("argument-overflow", f"tile: the repetition {wide} does not fit intp", "OverflowError")
         total = prod(operand)
-        if isinstance(total, int) and total == 0:
-            return Known(out)
+        if at_most(total, 0):
+            return Known(emptied)
         if at_least(total, 1):
             return refusal
         return Unknown(f"tile: the repetition {wide} does not fit intp, which is refused unless the array is empty",
                        refusal)
     if all(_not_negative(count) for count in counts):
         return Known(out)
+    refuses = LIBRARY.get().functions.tile_negative_refused
+    # An empty array is only reshaped: a repetition of either sign of a size that is 0 makes 0.
+    unread = not refuses and all(
+        at_most(size, 0) for size, count in zip(operand, counts, strict=True) if not _not_negative(count)
+    )
     if not any(_negative(count) for count in counts):
+        if unread:
+            return Known(emptied)
         # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
         return Unknown(f"tile: a repetition in {_written(tuple(counts))} may be negative", Known(out))
     message = f"tile: a negative repetition in {_written(tuple(counts))}"
-    if LIBRARY.get().functions.tile_negative_refused:
+    if refuses:
         return refused("negative-size", message)
     total = prod(operand)
     if at_least(total, 1):
@@ -442,9 +451,8 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
     # repetition of a size that is not 0.
     if any(at_least(size, 1) for size, count in zip(operand, counts, strict=True) if _negative(count)):
         return refused("negative-size", message)
-    sizes = [size for size, count in zip(operand, counts, strict=True) if not _not_negative(count)]
-    if all(isinstance(size, int) and size == 0 for size in sizes):
-        return Known(out)
+    if unread:
+        return Known(emptied)
     return Unknown(f"{message}: refused unless the array is empty", refused("negative-size", message))
 
 
@@ -525,9 +533,12 @@ def repeat(
         answer: Known[Shape] = Known(before + (mul(size, count),) + after)
         # NumPy reads a count once for each element repeated: none for an empty axis. A library
         # that refuses a negative count given alone wherever it is written reads it there too.
-        unread = isinstance(size, int) and size == 0 and not (functions.repeat_negative_refused and _one_count(repeats))
-        if _not_negative(count) or unread:
+        unread = at_most(size, 0) and not (functions.repeat_negative_refused and _one_count(repeats))
+        if _not_negative(count):
             return answer
+        if unread:
+            # The facts may hold a size to 0 that is a name: the result is 0 whatever the count.
+            return Known(before + (0,) + after)
         if not _negative(count):
             # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
             return Unknown(f"repeat: the count {fmt(count)} may be negative", answer)
@@ -1191,17 +1202,25 @@ def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
             return Unknown(reason, refused("found", message, exception, sizes=(a, b)))
         if not equal(a, b):
             doubts.append(f"raises {exception} unless {fmt(a)} == {fmt(b)}")
+    likely_raises: Refused | None = None
     for pattern, exception in rule.raises:
         held = [_maybe_in_class(ch, size) for ch, size in zip(pattern, sizes, strict=True)]
         if False in held:
             continue
+        at = ", ".join(f"{n}={fmt(s)}" for ch, n, s in zip(pattern, names, sizes, strict=True) if ch != "*")
         if all(held):
             where = " and ".join(_class_text(ch, n) for ch, n in zip(pattern, names, strict=True) if ch != "*")
-            at = ", ".join(f"{n}={fmt(s)}" for ch, n, s in zip(pattern, names, sizes, strict=True) if ch != "*")
             message = f"{name}: the function raised {exception} where {where}, as at {at}"
             return Unknown(reason, refused("found", message, exception))
         where = " and ".join(_class_text(ch, fmt(s)) for ch, s in zip(pattern, sizes, strict=True) if ch != "*")
         doubts.append(f"raises {exception} where {where}")
+        if likely_raises is None and all(
+            h or _in_class_when_large(ch, s) for h, ch, s in zip(held, pattern, sizes, strict=True)
+        ):
+            # It raises wherever no name is 0 or 1, as `numpy.take` of `k` positions from no rows does.
+            where = " and ".join(_class_text(ch, n) for ch, n in zip(pattern, names, strict=True) if ch != "*")
+            likely_raises = refused("found", f"{name}: the function raised {exception} where {where}, as at {at}",
+                                    exception)
     values = {n: s for n, s in named.items() if not isinstance(s, AnyDim)}
     shapes: list[Shape] = []
     for result in rule.results:
@@ -1221,6 +1240,8 @@ def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
         shapes.append(tuple(out))
     if doubts:
         reason += "; it " + "; it ".join(doubts)
+    if likely_raises is not None:
+        return Unknown(reason, likely_raises)
     return Unknown(reason, Known(tuple(shapes) if rule.many else shapes[0]))
 
 
@@ -1243,6 +1264,15 @@ def _maybe_in_class(ch: str, size: Dim) -> bool | None:
     if (high is not None and at_least(size, high + 1)) or (low > 0 and at_most(size, low - 1)):
         return False
     return None
+
+
+def _in_class_when_large(ch: str, size: Dim) -> bool:
+    """Whether a size is in a class wherever no name is 0 or 1: `k` is 1 or more, and 2 or more, there."""
+    if ch not in "+2" or isinstance(size, AnyDim):
+        return False
+    shifted = large(size)
+    low = shifted if isinstance(shifted, int) else forms.lower_bound(shifted) if isinstance(shifted, PolyForm) else None
+    return low is not None and low >= {"+": 1, "2": 2}[ch]
 
 
 def _class_text(ch: str, size: str) -> str:

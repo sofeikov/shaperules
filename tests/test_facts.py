@@ -411,3 +411,33 @@ def test_facts_contradict_only_where_nothing_satisfies_them(stated: list[tuple[s
             for name in NAMES:
                 low, high = f.bounds(name)
                 assert (low is None or sizes[name] >= low) and (high is None or sizes[name] <= high), (stated, sizes)
+
+
+def test_a_size_the_facts_fix_settles_the_answer() -> None:
+    # Issue #152: with `k == 4`, 1 element never fills `(-1, 4, 1)`, as NumPy says.
+    four = sr.Facts().equal("k", 4)
+    answer = sr.reshape((), (-1, "k", 1), facts=four)
+    assert isinstance(answer, Refused) and answer.refusal.kind == "reshape-size"
+    with pytest.raises(ValueError):
+        np.empty(()).reshape(-1, 4, 1)
+    # Without the fact, 1 element fills `(-1, k, 1)` only at `k == 1`: likely refused.
+    assert isinstance(sr.reshape((), (-1, "k", 1)).likely, Refused)
+    # With `n <= 0` the axis is empty: a reduction with no identity is refused, and a negative count or
+    # repetition of nothing makes nothing.
+    empty_n = sr.Facts().at_most("n", 0)
+    for answer in (
+        sr.reduce(("n",), None, needs_elements=True, facts=empty_n),
+        sr.reduce(("n", 3), 0, needs_elements=True, facts=empty_n),
+        sr.reduce_shape("max", ("n", 3), 0, facts=empty_n),
+        sr.arg_reduce(("n", 3), 0, facts=empty_n),
+        sr.reduce(("*B", "n"), None, needs_elements=True, facts=empty_n),
+    ):
+        assert isinstance(answer, Refused) and answer.refusal.kind == "reduce-empty", answer
+    with pytest.raises(ValueError):
+        np.max(np.empty((0, 3)), axis=0)
+    assert sr.repeat(("n",), -1, facts=empty_n) == Known((0,))
+    assert sr.repeat(("n", 3), "k - 1", axis=0, facts=empty_n) == Known((0, 3))
+    assert sr.tile(("n",), (-1,), facts=empty_n) == Known((0,))
+    assert sr.tile(("n", 2), ("k - 1", 1), facts=empty_n) == Known((0, 2))
+    assert np.repeat(np.empty(0), -1).shape == (0,)
+    assert np.tile(np.empty((0, 2)), (-1, 1)).shape == (0, 2)

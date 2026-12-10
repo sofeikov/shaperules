@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from functools import partial
 from typing import NamedTuple, cast
 
-from ._assemble import assemble
+from ._assemble import apart_when_large, assemble
 from ._cases import Later, either, later
 from ._context import ACTIVE, LIBRARY, current
 from ._libraries.records import (
@@ -22,7 +22,7 @@ from ._libraries.records import (
 from ._read import C_INT, INTP, integer, is_bool, is_one, several_axes, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .cases import FALSE, TRUE, Condition, compare
-from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, at_least, fmt, fmt_shape, prod, ranked, run_at
+from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, at_least, at_most, fmt, fmt_shape, prod, ranked, run_at
 from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refused, Unknown, refused
 
@@ -461,7 +461,7 @@ def _several_axes_empty_kept(
         return answer
     if decision is Decision.REFUSE:
         message = f"{name} over several axes or none raises ValueError when an axis kept is empty"
-        if any(isinstance(d, int) and d == 0 for d in kept):
+        if any(not isinstance(d, Run) and at_most(d, 0) for d in kept):
             return refused("reduce-empty-kept", message, "ValueError")
         return Unknown(message, answer)
     return Unknown(
@@ -474,7 +474,7 @@ def _with_an_element(name: str, out: Shape) -> Outcome[Shape]:
     """A reduction that divides by the number of results, as `numpy.average` does: none is a ZeroDivisionError."""
     sizes = [d for d in out if not isinstance(d, Run)]
     count = prod(sizes)
-    if isinstance(count, int) and count == 0:
+    if at_most(count, 0):
         return refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError")
     if len(sizes) == len(out) and all(at_least(d, 1) for d in sizes):
         return Known(out)
@@ -492,7 +492,7 @@ def _holding_an_element(name: str, shape: ShapeLike | str, answer: Outcome[Shape
     sizes = [d for d in operand if not isinstance(d, Run)]
     count = prod(sizes)
     message = f"{name}: the array holds no element"
-    if isinstance(count, int) and count == 0:
+    if at_most(count, 0):
         return refused("reduce-empty-array", message, "ValueError")
     if len(sizes) == len(operand) and all(at_least(d, 1) for d in sizes):
         return answer
@@ -507,7 +507,8 @@ def _holding_an_element(name: str, shape: ShapeLike | str, answer: Outcome[Shape
 
 def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
     count = prod(reduced)
-    if isinstance(count, int) and count == 0:
+    if at_most(count, 0):
+        # No element at every size the facts allow, as with `n <= 0`.
         return refused("reduce-empty", "the reduction has no identity and its axes hold no element")
     if all(at_least(d, 1) for d in reduced):
         return Known(out)
@@ -770,7 +771,8 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = 
             return _squeezed(operand, known, set(axes))
         if one is False:
             return refusal
-        parts.append(Unknown(f"squeeze: {fmt(d)} must be 1", Known(())))
+        # A size that is 1 only where a name is 0 or 1, as `n` is: the likely reading is the refusal.
+        parts.append(Unknown(f"squeeze: {fmt(d)} must be 1", refusal if apart_when_large(d, 1) else Known(())))
         pieces.append(None if one is None else partial(either, one, Known(()), refusal))
     return later(assemble(parts), pieces)
 
@@ -969,7 +971,7 @@ def _with_run_reduced(operand: Shape, needs_elements: bool) -> Outcome[Shape]:
         return Known(())
     sizes = [d for d in operand if not isinstance(d, Run)]
     count = prod(sizes)
-    if isinstance(count, int) and count == 0:
+    if at_most(count, 0):
         return refused("reduce-empty", "the reduction has no identity and its axes hold no element")
     return Unknown(
         f"the reduction needs an element: the sizes of the run of {fmt_shape(operand)} must not be 0", Known(())
