@@ -140,7 +140,9 @@ JAX_PLATFORMS=cpu SHAPERULES_ORACLE=jax32 SHAPERULES_EXAMPLES=100 SHAPERULES_RUN
 
 The same jobs run `tests/test_by_value.py`, which holds each library's Python numbers by value between the probes of its tables: every value is asked of the rules and made on the library. It takes its library from `SHAPERULES_ORACLE` too, and with none it is held against NumPy in the suite.
 
-[Other libraries: measured](internals/other-libraries.md#the-swapped-property-tests) describes the swapped tests with any library, and the weekly job that records them.
+With JAX as the oracle the calls of the three files are traced, not run, since a call that is run is first compiled for its shapes: `_Jax.made` in `tools/libraries.py` traces the call, and makes it eagerly where tracing cannot answer, `repeat` by a list of counts and `tile` by a negative count. `SHAPERULES_ORACLE_EAGER=1` before the command runs every call, which takes those files several times as long, and the tests must pass either way. Tracing cannot see a refusal JAX makes only when it lowers or compiles a call, so the `JAX (property tests, eager, jax32)` and `JAX (property tests, eager, jax64)` jobs of `.github/workflows/libraries-weekly.yml` run the same command so once a week; run it so after changing `_Jax.made` or `_Jax.operand`. The calls of `tests/test_by_value.py` are run either way.
+
+[Other libraries: measured](internals/other-libraries.md#the-swapped-property-tests) describes the swapped tests with any library, [the tracing of JAX's calls](internals/other-libraries.md#jaxs-calls-are-traced), and the weekly jobs that record the tests and run JAX's eagerly.
 
 ## Time the questions
 

@@ -5,7 +5,9 @@ name: Libraries (weekly)
 # property tests with each library as the oracle. A difference in the first
 # is news about a library: raise the pins in tools/libraries-pinned.txt and
 # regenerate tools/comparison.json. The second is for exploring; its report
-# is an artifact of the run.
+# is an artifact of the run. And the property tests ci.yml holds JAX's rules
+# by, with every call of JAX run where ci.yml traces it: a failure there
+# alone is a call JAX answers one way traced and another way run.
 
 on:
   schedule:
@@ -38,7 +40,9 @@ jobs:
     # The property tests of test_shape_rules.py, test_runs.py and
     # test_advanced_indexing.py, with each library called beside NumPy at
     # every call and both answers recorded (SHAPERULES_ORACLE and
-    # SHAPERULES_RECORD, see tests/oracle.py).
+    # SHAPERULES_RECORD, see tests/oracle.py). JAX's calls are made eagerly
+    # (SHAPERULES_ORACLE_EAGER), as they were before the oracle traced them:
+    # the records are of what JAX does when the call is run.
     name: libraries (swapped property tests)
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -58,6 +62,7 @@ jobs:
         env:
           JAX_PLATFORMS: cpu
           SHAPERULES_ORACLE: ${{ matrix.library }}
+          SHAPERULES_ORACLE_EAGER: "1"
           SHAPERULES_RECORD: records
         run: |
           /tmp/libraries/bin/python -m pytest -p no:cacheprovider -q \
@@ -70,3 +75,43 @@ jobs:
           path: |
             records
             report.md
+
+  eager:
+    # The properties job of ci.yml for JAX, each mode, with one difference:
+    # every call of the oracle is run (SHAPERULES_ORACLE_EAGER), compiled
+    # for its shapes as JAX compiles an eager call. ci.yml traces the calls
+    # of the three swapped files instead (_Jax.made in tools/libraries.py),
+    # which takes a sixth of the CPU time and gave the same answer for every
+    # call compared, but cannot see a refusal JAX makes only when it lowers
+    # or compiles a call. The rules answering for JAX are held against the
+    # traced answers on every pull request and against the eager ones here,
+    # so a call the two paths answer differently fails one of the two.
+    # Unlike the recording above, this job fails where the rules and JAX
+    # differ. About twenty minutes a mode, as the job of ci.yml took when it
+    # ran every call.
+    name: JAX (property tests, eager, ${{ matrix.library }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        library: [jax32, jax64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the pinned JAX and test tools beside this checkout
+        run: |
+          uv venv --python 3.12 /tmp/library
+          grep -E '^(numpy|jax|jaxlib|ml_dtypes|hypothesis|pytest|pytest-xdist)==' tools/libraries-pinned.txt > /tmp/pins.txt
+          uv pip install --python /tmp/library/bin/python -r /tmp/pins.txt
+          uv pip install --python /tmp/library/bin/python -e .
+      - name: Run the shape property tests with ${{ matrix.library }} as the oracle, every call run
+        env:
+          JAX_PLATFORMS: cpu
+          SHAPERULES_ORACLE: ${{ matrix.library }}
+          SHAPERULES_ORACLE_EAGER: "1"
+          SHAPERULES_EXAMPLES: "100"
+          SHAPERULES_RUN_EXAMPLES: "30"
+        run: |
+          /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto --dist worksteal \
+            tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py

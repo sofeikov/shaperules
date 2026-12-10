@@ -206,6 +206,14 @@ class Library:
         """What `function(*args)` returns, for a cell of the element-type tables; it raises what the call raises."""
         return function(*args)
 
+    def operand(self, shape: tuple[int, ...], dtype: str = "float32") -> Any:
+        """An operand of the oracle's calls, for `made`: an array of zeros."""
+        return self.zeros(shape, dtype)
+
+    def made(self, name: str, args: tuple[Any, ...], keywords: dict[str, Any]) -> Any:
+        """What the call for NumPy's `name` returns, for the oracle of the tests; it raises what the call raises."""
+        return self.call(name)(*args, **keywords)
+
     def shape_of(self, result: Any) -> tuple[int, ...]:
         """The shape of a result: an array's, or a tuple of sizes."""
         if hasattr(result, "shape"):
@@ -748,6 +756,79 @@ class _Jax(Library):
         if any(size < 0 for size in shape):
             return super().answer(function, operands)
         return shape
+
+    def operand(self, shape: tuple[int, ...], dtype: str = "float32") -> Any:
+        """As `Library.operand`, but a shape and an element type with no array behind them, unless `eager`.
+
+        `made` traces the call with it, and makes the array of zeros only
+        for a call it must make eagerly. JAX compiles a program for each
+        new shape even to make an array from NumPy's (`jnp.asarray`, 3 ms).
+        """
+        if self.eager:
+            return self.zeros(shape, dtype)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return self._jax.ShapeDtypeStruct(tuple(shape), self._jax.dtypes.canonicalize_dtype(np.dtype(dtype)))
+
+    def _filled(self, value: Any, fill: Callable[[Any], Any]) -> Any:
+        """`value` with each operand in it, also in a list, a tuple or a dict, replaced by `fill` of it."""
+        if isinstance(value, self._jax.ShapeDtypeStruct):
+            return fill(value)
+        if type(value) in (list, tuple):
+            return type(value)(self._filled(item, fill) for item in value)
+        if type(value) is dict:
+            return {key: self._filled(item, fill) for key, item in value.items()}
+        return value
+
+    def made(self, name: str, args: tuple[Any, ...], keywords: dict[str, Any]) -> Any:
+        """As `Library.made`, traced instead of run, unless `eager`.
+
+        Called eagerly, JAX compiles each operation for each new shape, and
+        that is most of what the property tests spend. Here the call is
+        traced, each operand of `operand` by its shape and element type, and
+        every other argument as it is: an axis stays the number it is, and
+        the arrays of an index key, made before tracing, keep their values,
+        which a mask is read by. Every check on a shape is made while
+        tracing. What is returned is what the call returned while traced,
+        whose arrays are tracers: they have a shape and no value. What the
+        call raises while traced is raised.
+
+        A call that needs an operand's values while tracing is made eagerly,
+        on arrays of zeros (`repeat` by a list of counts), and so is one
+        whose traced shape has a negative size, which tracing lets through
+        and compiling refuses (`tile(a, -1)`). `asked` counts the calls, and
+        of them the ones made eagerly.
+        """
+        function = self.call(name)
+        if self.eager:
+            return function(*args, **keywords)
+        if name == "index":
+            args = (args[0], self.native(args[1]), *args[2:])
+        operands: list[Any] = []
+        self._filled((args, keywords), operands.append)
+        if not operands:
+            return function(*args, **keywords)
+        self.asked["made"] += 1
+        returned: list[Any] = []
+
+        def traced(*arrays: Any) -> tuple[()]:
+            given = iter(arrays)
+            filled_args, filled_keywords = self._filled((args, keywords), lambda operand: next(given))
+            returned.append(function(*filled_args, **filled_keywords))
+            return ()
+
+        try:
+            self._jax.jit(traced).trace(*operands)
+            eagerly = any(size < 0 for size in self.shape_of(returned[0]))
+        except self._tracing:
+            eagerly = True
+        if eagerly:
+            self.asked["made eagerly"] += 1
+            filled_args, filled_keywords = self._filled(
+                (args, keywords), lambda operand: self.zeros(operand.shape, operand.dtype.name)
+            )
+            return function(*filled_args, **filled_keywords)
+        return returned[0]
 
     def result(self, function: Callable[..., Any], args: tuple[Any, ...]) -> Any:
         """As `Library.result`, traced and lowered instead of run, unless `eager`.
