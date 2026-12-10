@@ -443,3 +443,20 @@ def test_a_size_the_facts_fix_settles_the_answer() -> None:
     assert sr.tile(("n", 2), ("k - 1", 1), facts=empty_n) == Known((0, 2))
     assert np.repeat(np.empty(0), -1).shape == (0,)
     assert np.tile(np.empty((0, 2)), (-1, 1)).shape == (0, 2)
+
+
+def test_a_size_the_facts_fix_settles_a_call_that_fits() -> None:
+    # Issue #166: with `k == 3`, 6 elements fill `(k, -1)` as `(k, 2)`; with `k == 4` they fill nothing.
+    three = sr.Facts().equal("k", 3)
+    assert sr.reshape((6,), ("k", -1), facts=three) == Known((sr.dim("k"), 2))
+    assert np.zeros(6).reshape(3, -1).shape == (3, 2)
+    assert isinstance(sr.reshape((6,), ("k", -1), facts=sr.Facts().equal("k", 4)), Refused)
+    assert sr.reshape(("2*n",), ("k", -1), facts=sr.Facts().equal("k", 2)) == Known((sr.dim("k"), sr.dim("n")))
+    # `pad` reflects no axis the facts make empty, whatever the widths.
+    answer = sr.pad(("n",), 2, mode="reflect", facts=sr.Facts().equal("n", 0))
+    assert isinstance(answer, Refused) and answer.refusal.kind == "pad-empty-axis"
+    with pytest.raises(ValueError):
+        np.pad(np.zeros(0), 2, mode="reflect")
+    assert isinstance(sr.pad(("n",), ("k", 1), mode="reflect", facts=sr.Facts().at_most("n", 0)), Refused)
+    assert isinstance(sr.pad(("n",), "k", mode="reflect", facts=sr.Facts().equal("n", 0)), Unknown)
+    assert np.pad(np.zeros(0), 0, mode="reflect").shape == (0,)

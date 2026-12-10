@@ -1,6 +1,7 @@
 """Every shape rule, held against NumPy for every assignment of small sizes."""
 from __future__ import annotations
 
+import itertools
 import os
 from typing import Any
 
@@ -266,6 +267,75 @@ def test_a_call_that_fits_only_where_a_name_is_0_or_1_is_likely_refused() -> Non
     assert sr.squeeze(("n - 1", 3), 0).likely == sr.Known((3,))
     assert sr.broadcast((0,), ("n - 2",)).likely == sr.Known((0,))
     assert sr.reshape(("n",), ("m", "k")).likely == sr.Known((sr.dim("m"), sr.dim("k")))
+
+
+@numpy_only
+def test_more_checks_that_fit_only_where_a_name_is_0_or_1_are_likely_refused() -> None:
+    # Issue #166: an axis of `2 - m` is a size where no name is 0 or 1 only at `m = 2`, where it is empty.
+    for answer, made in [
+        (sr.reduce(("2 - m",), None, needs_elements=True), lambda m: np.max(np.zeros(2 - m))),
+        (sr.arg_reduce(("2 - m",), 0), lambda m: np.argmax(np.zeros(2 - m), axis=0)),
+        (sr.index(("2 - m",), 0), lambda m: np.zeros(2 - m)[0]),
+        (sr.index(("2 - m",), sr.IntArray((3,))), lambda m: np.zeros(2 - m)[np.zeros(3, np.intp)]),
+        (sr.pad(("2 - m",), 2, mode="reflect"), lambda m: np.pad(np.zeros(2 - m), 2, mode="reflect")),
+    ]:
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
+        with pytest.raises((ValueError, IndexError)):
+            made(2)
+    assert sr.squeeze(("2 - m",), 0).likely.refusal.kind == "squeeze-size"  # type: ignore[union-attr]
+    # No counts fit an axis of `n` only at `n = 0`, and `n*m` is 7 only where `n` or `m` is 1.
+    for answer, made in [
+        (sr.repeat(("n",), []), lambda n: np.repeat(np.zeros(n), [], axis=0)),
+        (sr.repeat(("2*n",), [1, 2]), lambda n: np.repeat(np.zeros(2 * n), [1, 2], axis=0)),
+    ]:
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
+        for n in range(2, 6):
+            with pytest.raises(ValueError):
+                made(n)
+    answer = sr.broadcast(("n*m",), (7,))
+    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
+    for n, m in itertools.product(range(2, 8), repeat=2):
+        with pytest.raises(ValueError):
+            np.broadcast_shapes((n * m,), (7,))
+    # Where the check holds at a size of 2 or more, the call is taken to fit.
+    assert sr.reduce(("n - 2",), None, needs_elements=True).likely == sr.Known(())
+    assert sr.broadcast(("n*m",), (8,)).likely == sr.Known((8,))
+    assert sr.repeat(("n",), [1, 2]).likely == sr.Known((3,))
+
+
+@numpy_only
+def test_sizes_of_another_parity_never_fit() -> None:
+    # Issue #166: `2*n` is never `2*m + 1`, and neither of `2*n` and `2*m + 3` can be 1.
+    assert sr.dims.unequal("2*n", "2*m+1") and sr.dims.unequal("n + 1", "n//2") and not sr.dims.unequal("n", "n//2")
+    a, b = "2*n", "2*m + 1"
+    for answer, made in [
+        (sr.broadcast((a,), ("2*m + 3",)), lambda n, m: np.broadcast_shapes((2 * n,), (2 * m + 3,))),
+        (sr.matmul((3, a), (b, 4)), lambda n, m: np.zeros((3, 2 * n)) @ np.zeros((2 * m + 1, 4))),
+        (sr.stack([(a,), (b,)]), lambda n, m: np.stack([np.zeros(2 * n), np.zeros(2 * m + 1)])),
+        (sr.concatenate([(a, 2), (b, 3)], 1), lambda n, m: np.concatenate([np.zeros((2 * n, 2)),
+                                                                            np.zeros((2 * m + 1, 3))], 1)),
+        (sr.dot((3, a), (b, 4)), lambda n, m: np.dot(np.zeros((3, 2 * n)), np.zeros((2 * m + 1, 4)))),
+        (sr.inner((a,), (b,)), lambda n, m: np.inner(np.zeros(2 * n), np.zeros(2 * m + 1))),
+        (sr.vecdot((a,), (b,)), lambda n, m: np.vecdot(np.zeros(2 * n), np.zeros(2 * m + 1))),
+        (sr.tensordot((a,), (b,), 1), lambda n, m: np.tensordot(np.zeros(2 * n), np.zeros(2 * m + 1), 1)),
+        (sr.broadcast_to((a,), (b,)), lambda n, m: np.broadcast_to(np.zeros(2 * n), (2 * m + 1,))),
+        (sr.reshape((a,), (b,)), lambda n, m: np.zeros(2 * n).reshape(2 * m + 1)),
+        (sr.index((a,), sr.Mask((b,))), lambda n, m: np.zeros(2 * n)[np.zeros(2 * m + 1, bool)]),
+        (sr.reshape((3,), ("n - 1", 2, -1)), lambda n, m: np.zeros(3).reshape(n - 1, 2, -1)),
+    ]:
+        assert isinstance(answer, sr.Refused), answer
+        for n, m in itertools.product(range(5), repeat=2):
+            with pytest.raises((ValueError, IndexError)):
+                made(n, m)
+    # `2*m + 1` is 1 at `m = 0`, where it broadcasts: likely refused.
+    for answer in (sr.broadcast((a,), (b,)), sr.where((a,), (b,), (1,))):
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
+    # `n//2` is `n` only at `n = 0`.
+    answer = sr.reshape(("n",), ("n//2",))
+    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
+    for n in range(1, 8):
+        with pytest.raises(ValueError):
+            np.zeros(n).reshape(n // 2)
 
 
 def test_doubts_of_a_broadcast_to() -> None:

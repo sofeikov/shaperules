@@ -10,7 +10,7 @@ from types import EllipsisType
 from typing import Any, cast
 
 from . import _fast, forms
-from ._assemble import assemble, check_only, meet
+from ._assemble import assemble, below_when_large, check_only, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
@@ -1064,7 +1064,11 @@ def _positions(
             "and pass before it when the result may have no elements",
             refusal,
         )
-    return Unknown(f"positions on axis {axis} need its size {fmt(size)} to be at least 1", Known(()))
+    reason = f"positions on axis {axis} need its size {fmt(size)} to be at least 1"
+    if below_when_large(size, 1):
+        # Empty wherever no name is 0 or 1, as an axis of `2 - m` is: the likely reading is the refusal.
+        return Unknown(reason, refusal)
+    return Unknown(reason, Known(()))
 
 
 def _one_position(size: Dim, axis: int, ix: Indexing) -> Outcome[Shape]:
@@ -1160,7 +1164,11 @@ def _integer(size: Dim, position: int, axis: int, needed: int) -> Outcome[Shape]
     )
     if at_most(size, needed - 1):
         return refusal
-    return Unknown(f"index {position} needs {fmt(size)} to be at least {needed}", Known(()))
+    reason = f"index {position} needs {fmt(size)} to be at least {needed}"
+    if below_when_large(size, needed):
+        # Too short wherever no name is 0 or 1, as an axis of `2 - m` is for index 0: likely refused.
+        return Unknown(reason, refusal)
+    return Unknown(reason, Known(()))
 
 
 def _integer_split(size: Dim, position: int, axis: int, needed: int) -> Split | Known[Sizes] | Refused | None:
@@ -1449,6 +1457,9 @@ def _slice_length(size: Dim, item: slice) -> Outcome[Dim]:
     # holds for every assignment; `sure` records whether it does.
     low, low_sure = _forward_bound(size, start, default=0)
     high, high_sure = _forward_bound(size, stop, default=None)
+    if low_sure and low == size:
+        # The start is at the end of the axis at every size, as `a` of at least 1 is for an axis of 1.
+        return Known(0)
     span = sub(high, low)
     if isinstance(span, AnyDim):
         return Unknown(f"the slice of an axis of size {fmt(size)} has no formula", Known(ANY))
@@ -1457,7 +1468,8 @@ def _slice_length(size: Dim, item: slice) -> Outcome[Dim]:
     else:
         count = _ceil_div(span, stride)
     if low_sure and high_sure:
-        if isinstance(span, int) or _never_negative(span):
+        if isinstance(span, int) or _never_negative(span) or span == size:
+            # A span of the whole axis is never negative, as `(n - m)[-n:]` is.
             return Known(count)
         if _never_positive(span):
             return Known(0)
@@ -1515,8 +1527,12 @@ def _forward_bound(size: Dim, bound: Dim | None, default: int | None) -> tuple[D
             return bound, True
         if _never_positive(sub(size, bound)):
             return size, True
-        return bound, False
+        # Past the end of the axis where the bound's names are large beside it, as `m` is for an axis of 3.
+        return (size if _on_a_long_axis(sub(size, bound), size) < 0 else bound), False
     moved = add(size, bound)
+    if _never_positive(bound) and _never_positive(moved):
+        # At 0, or before the start of the axis, as `-2*n` is for `n`: clamped to 0 either way.
+        return 0, True
     either = not _never_positive(add(bound, 1))
     if either and _on_a_long_axis(bound, size) >= 0:
         # Of either sign, and not negative on a long axis, `k - 1`: read as it is there, clamped to the axis.
@@ -1552,7 +1568,12 @@ def _never_negative(value: Dim) -> bool:
     if low is not None and low >= 0:
         return True
     relaxed = _floors_relaxed(value) if isinstance(value, PolyForm) else None
-    return relaxed is not None and _never_negative(relaxed)
+    if relaxed is None:
+        return False
+    # `d` times the value is at least the relaxed form, and the value is an integer: above `-d` is enough.
+    form, divisor = relaxed
+    low = bounds(form)[0] if not isinstance(form, AnyDim) else None
+    return low is not None and low > -divisor
 
 
 def _never_positive(value: Dim) -> bool:
@@ -1562,12 +1583,11 @@ def _never_positive(value: Dim) -> bool:
     high = bounds(value)[1]
     if high is not None and high <= 0:
         return True
-    relaxed = _floors_relaxed(forms.neg(value)) if isinstance(value, PolyForm) else None
-    return relaxed is not None and _never_negative(relaxed)
+    return isinstance(value, PolyForm) and _never_negative(forms.neg(value))
 
 
-def _floors_relaxed(value: PolyForm) -> Dim | None:
-    """A form at most `d` times this one, for a `d` of 1 or more, with no floored division subtracted.
+def _floors_relaxed(value: PolyForm) -> tuple[Dim, int] | None:
+    """A form at most `d` times this one, for a `d` of 1 or more, with no floored division subtracted, and `d`.
 
     A floored division with a negative coefficient, alone in its term, is
     at most its dividend over its divisor, so `n - m//2` is at least half
@@ -1585,7 +1605,7 @@ def _floors_relaxed(value: PolyForm) -> Dim | None:
             relaxed = forms.add(relaxed, forms.scale(floor.inner, c * (divisor // floor.div)))
         else:
             relaxed = forms.add(relaxed, PolyForm(((mono, c * divisor),)))
-    return normalize(relaxed)
+    return normalize(relaxed), divisor
 
 
 def _part(value: object) -> Dim | None:

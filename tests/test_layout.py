@@ -409,6 +409,40 @@ def test_reshape_of_a_reversed_run_is_a_view_at_every_size() -> None:
     assert not np.shares_memory(base.reshape(4, 3)[::-1].reshape(2, 6), base)
 
 
+def test_reshape_merging_a_reversed_array_is_a_view_at_every_size() -> None:
+    """Issue #166: `4*m` is 2 times `2*m`, never 1 time, so the old axes are merged; at `m = 0` the array is empty."""
+    rev = L.index(L.c_order((2, "2*m")), (slice(None, None, -1), slice(None, None, -1))).unwrap()
+    for target in (("4*m",), ("4*m", 1), (1, "4*m"), (4, "m"), (2, "2*m")):
+        answer = L.reshape(rev, target)
+        assert isinstance(answer, Known) and answer.value.view, (target, answer)
+        for m in range(6):
+            base = np.arange(4 * m, dtype=np.int64)
+            real = base.reshape(2, 2 * m)[::-1, ::-1].reshape([value(sr.dim(d), {"m": m}) for d in target])
+            assert np.shares_memory(real, base) or real.size == 0, (target, m)
+            assert not lies_as(real, answer.value.layout, base, {"m": m}), (target, m)
+    assert L.reshape(rev, ("4*m",), facts=sr.Facts().at_least("m", 1)) == L.reshape(rev, ("4*m",))
+    # An F-ordered array merged is a copy, unless it is empty.
+    answer = L.reshape(L.f_order((3, "2*n")), (-1,))
+    assert isinstance(answer, Unknown)
+    assert answer.reason == "reshape copies unless the array has no elements: 2*n must not be 0"
+
+
+def test_the_likely_start_of_a_slice_is_clamped_to_the_axis() -> None:
+    """Issue #166: `x[-n::-1]` starts at 0, not at `-n`."""
+    for step in (-1, 1, -2):
+        answer = L.index(L.c_order(("n",)), slice(sr.dim("-n"), None, step))
+        layout = answer.best()
+        assert layout is not None and layout.offset == 0, (step, answer)
+        for n in range(1, 8):
+            x = np.arange(n, dtype=np.int64)
+            assert (x[-n::step].ctypes.data - x.ctypes.data) // ITEM == 0
+    answer = L.index(L.c_order(("n",)), slice(sr.dim("k - n"), None, -1))
+    assert isinstance(answer, Unknown) and answer.best() is not None and answer.best().offset == sr.dim("k")
+    for n in range(2, 8):
+        x = np.arange(n, dtype=np.int64)
+        assert (x[1 - n::-1].ctypes.data - x.ctypes.data) // ITEM == 1
+
+
 def test_contiguity_that_holds_at_one_small_size_is_likely_false() -> None:
     """Issue #148: a stride that is the running product only where a name is 0 or 1 is likely not contiguous."""
     v = L.index(L.c_order((3, "k+3")), (slice(None), slice(None, 3))).unwrap()

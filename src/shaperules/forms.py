@@ -29,7 +29,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
-from math import gcd
+from math import gcd, lcm
 from typing import NamedTuple, NoReturn, TypeAlias
 
 MAX_TERMS = 64
@@ -621,8 +621,9 @@ def can_equal(form: PolyForm, value: int) -> bool:
 
     Returns:
         False when the form provably never has this value: it is out of
-        the form's bounds, or the form less its constant is a multiple of
-        an integer that `value` less the constant is not.
+        the form's bounds, the form less its constant is a multiple of an
+        integer that `value` less the constant is not, or it is one power,
+        as `b*b` is, of which that is no multiple: `b*b` is never 5.
     """
     low = lower_bound(form)
     if low is not None and value < low:
@@ -635,7 +636,32 @@ def can_equal(form: PolyForm, value: int) -> bool:
         if m:
             step = gcd(step, c)
     rest = value - constant(form)
-    return rest == 0 if step == 0 else rest % step == 0
+    if step == 0 or rest % step != 0:
+        return rest == 0
+    named = [(m, c) for m, c in form.terms if m]
+    if len(named) == 1:
+        ((mono, c),) = named
+        power = 0
+        for a in set(mono):
+            power = gcd(power, mono.count(a))
+        # `c * x**power` for an integer `x` of 0 or more: `rest / c` must be a power of one.
+        return power < 2 or is_power(rest // c, power)
+    return True
+
+
+def is_power(value: int, power: int) -> bool:
+    """Whether a non-negative integer is some integer to the given power."""
+    if value < 0:
+        return False
+    low, high = 0, 1 << (value.bit_length() // power + 1)
+    while low < high:
+        # The least root whose power is not below the value.
+        mid = (low + high) // 2
+        if pow(mid, power) < value:
+            low = mid + 1
+        else:
+            high = mid
+    return bool(pow(low, power) == value)
 
 
 def provably_ne(
@@ -648,8 +674,10 @@ def provably_ne(
     """Whether two sizes differ for every assignment of their names.
 
     The test is on the difference: it is never 0 when its bounds exclude
-    0. `n + 1` against `n` differ by 1, `(h + 2)*(w + 2)` against `h*w` by
-    `2*h + 2*w + 4`, which is at least 4.
+    0, or when its terms over names are all multiples of an integer that
+    its constant is not. `n + 1` against `n` differ by 1, `(h + 2)*(w + 2)`
+    against `h*w` by `2*h + 2*w + 4`, which is at least 4, and `2*n`
+    against `2*m + 1` by `2*n - 2*m - 1`, which is odd.
 
     A difference in coefficients alone is another matter: `2*n` and `n` are
     equal exactly when `n` is 0, and an empty axis is a legal size. Under
@@ -676,13 +704,53 @@ def provably_ne(
     if is_wild is not None and any(is_wild(n) for n in (*names(pa), *names(pb))):
         return False
     difference = sub(pa, pb)
-    low, high = lower_bound(difference), upper_bound(difference)
-    if (low is not None and low > 0) or (high is not None and high < 0):
+    if not can_equal(difference, 0):
+        # Its bounds exclude 0, or its terms over names are multiples of an
+        # integer its constant is not: `2*n` against `2*m + 1`.
+        return True
+    low, high = _floored_least(difference), _floored_least(neg(difference))
+    if (low is not None and low > 0) or (high is not None and high > 0):
+        # With each division read as its quotient: `n + 2` against `(n + 2)//2`.
         return True
     if nonzero and _names_only(difference):
         signs = {c > 0 for _, c in difference.terms}
         return len(signs) == 1
     return False
+
+
+def _floored_least(form: PolyForm) -> int | None:
+    """A least value of a form with divisions, over non-negative names, where one is proven.
+
+    A division `x // d` lies between `(x - d + 1) / d` and `x / d`. Each
+    term with one division beside names is read at the end of that range
+    that makes it least, and the whole is scaled by the divisors so that
+    it stays a polynomial with integer coefficients: `n - n//2` is at
+    least `(2*n - n) / 2`, so 0. None for a form with no division, or one
+    with a term of two divisions.
+    """
+    floors = [a.div for m, _ in form.terms for a in m if isinstance(a, Floor)]
+    if not floors:
+        return None
+    scale_by = lcm(*floors)
+    terms: dict[Monomial, int] = {}
+    for m, c in form.terms:
+        divisions = [a for a in m if isinstance(a, Floor)]
+        if not divisions:
+            terms[m] = terms.get(m, 0) + c * scale_by
+            continue
+        if len(divisions) > 1:
+            return None
+        (division,) = divisions
+        beside = tuple(a for a in m if a != division)
+        times = c * (scale_by // division.div)
+        for inner, coefficient in division.inner.terms:
+            mono = _sorted_atoms((*beside, *inner))
+            terms[mono] = terms.get(mono, 0) + times * coefficient
+        if c > 0:
+            # The least quotient is `(x - d + 1) / d`.
+            terms[beside] = terms.get(beside, 0) - times * (division.div - 1)
+    low = lower_bound(_build(terms))
+    return None if low is None else -(-low // scale_by)
 
 
 def _as_form(value: object) -> PolyForm | None:
