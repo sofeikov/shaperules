@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import itertools
-import math
 import operator
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -38,6 +37,8 @@ from .dims import (
     fmt,
     fmt_shape,
     fresh,
+    never_negative,
+    never_positive,
     normalize,
     prod,
     ranked,
@@ -487,7 +488,7 @@ def _backward_step(items: list[Any]) -> bool:
     for item in items:
         if isinstance(item, slice):
             step = _part(item.step)
-            if step is not None and _never_positive(add(step, 1)):
+            if step is not None and never_positive(add(step, 1)):
                 return True
     return False
 
@@ -1527,9 +1528,9 @@ def _sized_split(size: Dim, start: Dim | None, stop: Dim | None, stride: int) ->
             if isinstance(span, AnyDim) or isinstance(count, AnyDim):
                 # Past `forms.MAX_TERMS` terms, which a condition cannot mention: no cases.
                 return None
-            if _never_negative(span):
+            if never_negative(span):
                 cases.append(Case(when, Known((count,))))
-            elif _never_positive(span):
+            elif never_positive(span):
                 cases.append(Case(when, Known((0,))))
             else:
                 cases.append(Case(all_of(when, compare(span, ">=", 1)), Known((count,))))
@@ -1550,9 +1551,9 @@ def _clamped(size: Dim, bound: Dim | None, default: Dim) -> list[tuple[Condition
         return None
     ahead: list[tuple[Condition, Dim]] = [(compare(bound, "<=", size), bound), (compare(bound, ">=", past), size)]
     behind: list[tuple[Condition, Dim]] = [(compare(moved, ">=", 0), moved), (compare(moved, "<=", -1), 0)]
-    if _never_negative(bound):
+    if never_negative(bound):
         return ahead
-    if _never_positive(add(bound, 1)):
+    if never_positive(add(bound, 1)):
         return behind
     return [
         (all_of(compare(bound, ">=", 0), ahead[0][0]), bound),
@@ -1664,10 +1665,10 @@ def _slice_length(size: Dim, item: slice) -> Outcome[Dim]:
     else:
         count = _ceil_div(span, stride)
     if low_sure and high_sure:
-        if isinstance(span, int) or _never_negative(span) or span == size:
+        if isinstance(span, int) or never_negative(span) or span == size:
             # A span of the whole axis is never negative, as `(n - m)[-n:]` is.
             return Known(count)
-        if _never_positive(span):
+        if never_positive(span):
             return Known(0)
     crossed = _on_a_long_axis(span, size) <= 0
     if crossed or isinstance(count, int):
@@ -1692,11 +1693,11 @@ def _crossed(start: Dim | None, stop: Dim | None, stride: int) -> bool:
     """
     if start is None or stop is None:
         return False
-    if not _never_positive(sub(stop, start) if stride > 0 else sub(start, stop)):
+    if not never_positive(sub(stop, start) if stride > 0 else sub(start, stop)):
         return False
-    if _never_negative(start) and _never_negative(stop):
+    if never_negative(start) and never_negative(stop):
         return True
-    return _never_positive(add(start, 1)) and _never_positive(add(stop, 1))
+    return never_positive(add(start, 1)) and never_positive(add(stop, 1))
 
 
 def _on_a_long_axis(value: Dim, size: Dim) -> int:
@@ -1718,25 +1719,25 @@ def _forward_bound(size: Dim, bound: Dim | None, default: int | None) -> tuple[D
     """
     if bound is None:
         return (size, True) if default is None else (default, True)
-    if _never_negative(bound):
-        if _never_negative(sub(size, bound)):
+    if never_negative(bound):
+        if never_negative(sub(size, bound)):
             return bound, True
-        if _never_positive(sub(size, bound)):
+        if never_positive(sub(size, bound)):
             return size, True
         # Past the end of the axis where the bound's names are large beside it, as `m` is for an axis of 3.
         return (size if _on_a_long_axis(sub(size, bound), size) < 0 else bound), False
     moved = add(size, bound)
-    if _never_positive(bound) and _never_positive(moved):
+    if never_positive(bound) and never_positive(moved):
         # At 0, or before the start of the axis, as `-2*n` is for `n`: clamped to 0 either way.
         return 0, True
-    either = not _never_positive(add(bound, 1))
+    either = not never_positive(add(bound, 1))
     if either and _on_a_long_axis(bound, size) >= 0:
         # Of either sign, and not negative on a long axis, `k - 1`: read as it is there, clamped to the axis.
         return (size if _on_a_long_axis(sub(size, bound), size) < 0 else bound), False
     # Negative, or of either sign and negative on a long axis, `-k` or `1 - k`: counted from the end.
-    if _never_negative(moved):
+    if never_negative(moved):
         return moved, not either
-    if _never_positive(moved):
+    if never_positive(moved):
         return 0, not either
     # Before the start of a long axis, as `-n` of `n - 1` is, the bound is clamped to 0.
     return (0 if _on_a_long_axis(moved, size) < 0 else moved), False
@@ -1754,54 +1755,6 @@ def _ceil_div(value: Dim, stride: int) -> Dim:
     if stride == 1:
         return value
     return floordiv(add(value, stride - 1), stride)
-
-
-def _never_negative(value: Dim) -> bool:
-    """Whether a difference of positions is at least 0 for every assignment."""
-    if isinstance(value, AnyDim):
-        return False
-    low = bounds(value)[0]
-    if low is not None and low >= 0:
-        return True
-    relaxed = _floors_relaxed(value) if isinstance(value, PolyForm) else None
-    if relaxed is None:
-        return False
-    # `d` times the value is at least the relaxed form, and the value is an integer: above `-d` is enough.
-    form, divisor = relaxed
-    low = bounds(form)[0] if not isinstance(form, AnyDim) else None
-    return low is not None and low > -divisor
-
-
-def _never_positive(value: Dim) -> bool:
-    """Whether a difference of positions is at most 0 for every assignment."""
-    if isinstance(value, AnyDim):
-        return False
-    high = bounds(value)[1]
-    if high is not None and high <= 0:
-        return True
-    return isinstance(value, PolyForm) and _never_negative(forms.neg(value))
-
-
-def _floors_relaxed(value: PolyForm) -> tuple[Dim, int] | None:
-    """A form at most `d` times this one, for a `d` of 1 or more, with no floored division subtracted, and `d`.
-
-    A floored division with a negative coefficient, alone in its term, is
-    at most its dividend over its divisor, so `n - m//2` is at least half
-    of `2*n - m`, which `bounds` reads. None where no floored division is
-    subtracted, or where one in a product is.
-    """
-    floors = [mono for mono, c in value.terms if c < 0 and any(isinstance(a, forms.Floor) for a in mono)]
-    if not floors or any(len(mono) != 1 for mono in floors):
-        return None
-    divisor = math.lcm(*(cast(forms.Floor, mono[0]).div for mono in floors))
-    relaxed = forms.ZERO
-    for mono, c in value.terms:
-        if mono in floors:
-            floor = cast(forms.Floor, mono[0])
-            relaxed = forms.add(relaxed, forms.scale(floor.inner, c * (divisor // floor.div)))
-        else:
-            relaxed = forms.add(relaxed, PolyForm(((mono, c * divisor),)))
-    return normalize(relaxed), divisor
 
 
 def _part(value: object) -> Dim | None:

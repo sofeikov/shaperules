@@ -180,6 +180,31 @@ def test_bounds_hold_for_every_assignment(text: str, f: sr.Facts) -> None:
         assert high is None or value <= high, (size, f, sizes, high)
 
 
+@RUNS
+@given(formulas(), formulas(), st.integers(1, 3), facts())
+def test_the_bounds_and_signs_of_a_difference_hold_for_every_assignment(
+    left: str, right: str, divisor: int, f: sr.Facts
+) -> None:
+    # Issue #187: a division relaxed to its range, and each name written as its least size plus a new name.
+    a, b = seen([left, right])
+    assume(not isinstance(a, sr.AnyDim) and not isinstance(b, sr.AnyDim))
+    for difference in (sub(a, b), sub(a, sr.dims.floordiv(b, divisor)), sub(sr.dims.floordiv(a, divisor), b)):
+        if isinstance(difference, sr.AnyDim):
+            continue
+        low, high = sr.dims.bounds(difference, f)
+        above, below = sr.dims.never_negative(difference, f), sr.dims.never_positive(difference, f)
+        names = sorted(set(sr.forms.names(difference)) | set(NAMES))
+        for values in itertools.product(SIZES, repeat=len(names)):
+            sizes = dict(zip(names, values, strict=True))
+            if not f.holds(sizes):
+                continue
+            value = difference if isinstance(difference, int) else sr.forms.evaluate(difference, sizes)
+            assert low is None or value >= low, (difference, f, sizes, low)
+            assert high is None or value <= high, (difference, f, sizes, high)
+            assert not above or value >= 0, (difference, f, sizes)
+            assert not below or value <= 0, (difference, f, sizes)
+
+
 def test_a_lower_bound_proves_what_names_can_be_zero_did_not() -> None:
     f = sr.Facts().at_least("n", 1)
     assert isinstance(sr.index(("n", 4), 0), Unknown)

@@ -35,12 +35,13 @@ from .dims import (
     Sizes,
     any_run,
     as_shape,
-    bounds,
+    at_most,
     can_be,
     dim,
     equal,
     fmt,
     fmt_shape,
+    never_negative,
     rank_low,
     run_at,
     same_run,
@@ -310,10 +311,10 @@ def broadcast_to(
         wanted = cast("tuple[DimLike, ...]", kept)
     goal = as_shape(wanted)
     sizes = [size for size in goal if not isinstance(size, Run)]
-    if not LIBRARY.get().functions.broadcast_to_keeps_size and any(_negative(size) for size in sizes):
+    if not LIBRARY.get().functions.broadcast_to_keeps_size and any(at_most(size, -1) for size in sizes):
         return refused("broadcast-to-negative", f"broadcast_to: the target {fmt_shape(goal)} has a negative size")
     answer = _broadcast_to(source, goal)
-    doubtful = [size for size in sizes if not _not_negative(size)]
+    doubtful = [size for size in sizes if not isinstance(size, AnyDim) and not never_negative(size)]
     if not doubtful:
         return answer
     if isinstance(answer, Refused) and not LIBRARY.get().functions.broadcast_to_keeps_size:
@@ -324,22 +325,6 @@ def broadcast_to(
     if isinstance(answer, Unknown):
         return Unknown(reason, answer.likely, answer.doubts, answer.partial)
     return Unknown(reason, answer)
-
-
-def _negative(size: Dim) -> bool:
-    """Whether a size of a shape argument is negative whatever its names are, under the facts of the rule."""
-    if isinstance(size, AnyDim):
-        return False
-    high = bounds(size)[1]
-    return high is not None and high < 0
-
-
-def _not_negative(size: Dim) -> bool:
-    """Whether a size of a shape argument is 0 or more whatever its names are: `n - 1` is not known to be."""
-    if isinstance(size, AnyDim):
-        return True
-    low = bounds(size)[0]
-    return low is not None and low >= 0
 
 
 def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:

@@ -35,7 +35,7 @@ from ._libraries.jax import JAX32, JAX64
 from ._libraries.torch import TORCH
 from ._raises import relabel
 from ._read import is_bool
-from .dims import AnyDim, Dim, Run, as_shape, at_least, bounds, fmt, fmt_shape
+from .dims import AnyDim, Dim, Run, as_shape, at_least, bounds, fmt, fmt_shape, never_negative
 from .facts import Facts
 from .indexing import Mask
 from .outcome import Known, Outcome, Refused, Unknown, refused
@@ -702,7 +702,7 @@ def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | Non
             repeats = functions._leaves(repeats)[0]
         counts = functions._counts(repeats)
         # Not negative under the facts, so that `k - 1` with `k >= 1` stated is not in doubt.
-        kept = [count if functions._not_negative(count) else 0 for count in counts]
+        kept = [count if isinstance(count, AnyDim) or never_negative(count) else 0 for count in counts]
     except (TypeError, ValueError):
         # A 0-d array, or what the rule refuses as counts.
         return None

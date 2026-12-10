@@ -58,13 +58,13 @@ from .dims import (
     as_shape,
     at_least,
     at_most,
-    bounds,
     can_be,
     dim,
     equal,
     fmt,
     fmt_shape,
     mul,
+    never_negative,
     normalize,
     parse,
     prod,
@@ -127,9 +127,9 @@ def like(
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):  # type: ignore[attr-defined]
         return refused("negative-size", f"the shape {tuple(wanted)} has a negative size")  # type: ignore[arg-type]
     out = ranked(wanted)  # type: ignore[arg-type]
-    if any(_negative(size) for size in out):
+    if any(at_most(size, -1) for size in out):
         return refused("negative-size", f"the shape {fmt_shape(out)} has a negative size")
-    doubtful = [size for size in out if not _not_negative(size)]
+    doubtful = [size for size in out if not isinstance(size, AnyDim) and not never_negative(size)]
     if doubtful:
         # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
         return Unknown(f"like: the size {fmt(doubtful[0])} in {fmt_shape(out)} may be negative", Known(out))
@@ -191,7 +191,7 @@ def pad(
     # NumPy refuses a negative width before it looks up the mode or reads the array: one that may be negative
     # leaves the refusal that follows in doubt.
     maybe_negative: str | None = None
-    if refuse_negative and not all(_not_negative(width) for width in widths):
+    if refuse_negative and not all(isinstance(width, AnyDim) or never_negative(width) for width in widths):
         maybe_negative = f"pad: a width in {_written(pad_width)} may be negative, which is refused first"
     if mode not in PAD_MODES:
         unsupported = refused("pad-mode", f"pad: mode {mode!r} is not supported")
@@ -203,13 +203,13 @@ def pad(
         # Refused wherever it is written, so on an array with no axes too.
         doubt = f"pad: a width in {_written(pad_width)} may be negative, which is refused"
     for axis, (size, (before, after)) in enumerate(zip(operand, pairs, strict=True)):
-        if _negative(before) or _negative(after):
+        if at_most(before, -1) or at_most(after, -1):
             if functions.pad_negative is not PadNegative.CROPS or mode != "constant":
                 return refused("pad-width", f"pad: a negative width in {_written(pad_width)}")
             parts.append(_cropped(size, before, after, axis))
             continue
         parts.append(add(add(size, before), after))
-        if not (_not_negative(before) and _not_negative(after)):
+        if not all(isinstance(width, AnyDim) or never_negative(width) for width in (before, after)):
             doubt = doubt or f"pad: the widths {_written((before, after))} of axis {axis} may be negative"
         if mode in ("constant", "empty") or (before == 0 and after == 0) or not can_be(size, 0):
             continue
@@ -349,22 +349,6 @@ def _counts(value: object) -> list[Dim]:
     if _one_count(value):
         return [_count(value)]
     return [_count(item) for item in cast("Iterable[object]", value)]
-
-
-def _negative(count: Dim) -> bool:
-    """Whether a count is negative whatever its names are, under the facts of the rule."""
-    if isinstance(count, AnyDim):
-        return False
-    high = bounds(count)[1]
-    return high is not None and high < 0
-
-
-def _not_negative(count: Dim) -> bool:
-    """Whether a count is 0 or more whatever its names are: every size is, and `n - 1` is not known to be."""
-    if isinstance(count, AnyDim):
-        return True
-    low = bounds(count)[0]
-    return low is not None and low >= 0
 
 
 def _written(value: object) -> str:
@@ -574,14 +558,16 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
             return refusal
         return Unknown(f"tile: the repetition {wide} does not fit intp, which is refused unless the array is empty",
                        refusal)
-    if all(_not_negative(count) for count in counts):
+    if all(isinstance(count, AnyDim) or never_negative(count) for count in counts):
         return Known(out)
     refuses = LIBRARY.get().functions.tile_negative_refused
     # An empty array is only reshaped: a repetition of either sign of a size that is 0 makes 0.
     unread = not refuses and all(
-        at_most(size, 0) for size, count in zip(operand, counts, strict=True) if not _not_negative(count)
+        at_most(size, 0)
+        for size, count in zip(operand, counts, strict=True)
+        if not isinstance(count, AnyDim) and not never_negative(count)
     )
-    if not any(_negative(count) for count in counts):
+    if not any(at_most(count, -1) for count in counts):
         if unread:
             return Known(emptied)
         # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
@@ -595,12 +581,12 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
     # An empty array is only reshaped to the sizes times the repetitions,
     # which is refused where one of them is negative: a negative
     # repetition of a size that is not 0.
-    if any(at_least(size, 1) for size, count in zip(operand, counts, strict=True) if _negative(count)):
+    if any(at_least(size, 1) for size, count in zip(operand, counts, strict=True) if at_most(count, -1)):
         return refused("negative-size", message)
     if unread:
         return Known(emptied)
     if at_most(total, 0) and all(
-        at_most(size, 0) for size, count in zip(operand, counts, strict=True) if _negative(count)
+        at_most(size, 0) for size, count in zip(operand, counts, strict=True) if at_most(count, -1)
     ):
         # Empty at every size, and each repetition negative at every size is of a size that may be 0: refused only
         # where a repetition that may be negative, such as `k - 1`, is negative beside a size that is not 0.
@@ -708,10 +694,10 @@ def _numpy_tile(operand: Sizes, reps: _Reps, written: str, answer: Outcome[Shape
                 full = negative
                 break
             continue
-        if _negative(cast(Dim, count)):
+        if at_most(cast(Dim, count), -1):
             full = negative
             break
-        if not _not_negative(cast(Dim, count)):
+        if not isinstance(count, AnyDim) and not never_negative(cast(Dim, count)):
             # A size such as `k - 1`: the rule's answer says what follows from it.
             full = floats if inexact else None
             break
@@ -726,7 +712,7 @@ def _numpy_tile(operand: Sizes, reps: _Reps, written: str, answer: Outcome[Shape
             empty = refused("argument-overflow", f"tile: the size {size * count} does not fit intp")
             break
     if empty is None and any(
-        _negative(cast(Dim, count)) and at_least(size, 1) for size, count in zip(sizes, shaped, strict=True)
+        at_most(cast(Dim, count), -1) and at_least(size, 1) for size, count in zip(sizes, shaped, strict=True)
     ):
         empty = negative
     if LIBRARY.get().functions.tile_negative_refused:
@@ -920,9 +906,9 @@ def repeat(
             if not operand and functions.repeat_negative_refused and _one_count(repeats):
                 # A library that refuses every axis of an array with no axes checks the counts first, as torch does.
                 count = _count(repeats)
-                if _negative(count):
+                if at_most(count, -1):
                     return refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
-                if not _not_negative(count):
+                if not isinstance(count, AnyDim) and not never_negative(count):
                     return Unknown(f"repeat: the count {fmt(count)} may be negative", found)
             return found
         fixed = found
@@ -932,18 +918,18 @@ def repeat(
     negative = refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
     if len(counts) == 1:
         count = counts[0]
-        if _negative(count) and functions.repeat_negative_refused and _one_count(repeats):
+        if at_most(count, -1) and functions.repeat_negative_refused and _one_count(repeats):
             return negative
         answer: Known[Shape] = Known(before + (mul(size, count),) + after)
         # NumPy reads a count once for each element repeated: none for an empty axis. A library
         # that refuses a negative count given alone wherever it is written reads it there too.
         unread = at_most(size, 0) and not (functions.repeat_negative_refused and _one_count(repeats))
-        if _not_negative(count):
+        if isinstance(count, AnyDim) or never_negative(count):
             return answer
         if unread:
             # The facts may hold a size to 0 that is a name: the result is 0 whatever the count.
             return Known(before + (0,) + after)
-        if not _negative(count):
+        if not at_most(count, -1):
             # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
             return Unknown(f"repeat: the count {fmt(count)} may be negative", answer)
         if at_least(size, 1):
@@ -953,7 +939,7 @@ def repeat(
     # NumPy broadcasts the counts against the axis before it reads them for a negative one.
     if unequal(size, len(counts)):
         return refused("repeat-count", message, sizes=(size, len(counts)))
-    if any(_negative(count) for count in counts):
+    if any(at_most(count, -1) for count in counts):
         if equal(size, len(counts)):
             return negative
         # Refused for the number of counts at every size but one.
@@ -966,7 +952,7 @@ def repeat(
     if apart_when_large(size, len(counts)):
         # The counts fit the axis only where a name is 0 or 1, as no counts fit `n`: likely refused.
         likely = refused("repeat-count", message, sizes=(size, len(counts)))
-    doubtful = [count for count in counts if not _not_negative(count)]
+    doubtful = [count for count in counts if not isinstance(count, AnyDim) and not never_negative(count)]
     if doubtful:
         message = f"repeat: the count {fmt(doubtful[0])} may be negative" + (
             "" if equal(size, len(counts)) else f"; {message}"
@@ -1261,7 +1247,7 @@ def _pad_pairs(
             if shape[1] == 1 and not single_widths:
                 return refused("pad-width", f"pad: pad_width {written} holds widths that are not pairs")
     flat = [x for row in rows for x in row]
-    if negative_refused and any(_negative(x) for x in flat):
+    if negative_refused and any(at_most(x, -1) for x in flat):
         return negative
     if len(flat) == 1:
         return [(flat[0], flat[0])] * rank, flat
@@ -1288,7 +1274,7 @@ def _cropped(size: Dim, before: Dim, after: Dim, axis: int) -> Dim | Outcome[Dim
     """
     cut: Dim = 0
     for width in (before, after):
-        if _negative(width):
+        if at_most(width, -1):
             cut = sub(cut, width)
     out = add(add(size, before), after)
     widths = _written((before, after))
@@ -1300,10 +1286,14 @@ def _cropped(size: Dim, before: Dim, after: Dim, axis: int) -> Dim | Outcome[Dim
             fits = False if at_most(size, cut - 1) else None
     else:
         rest = sub(size, cut)
-        fits = None if isinstance(rest, AnyDim) else True if _not_negative(rest) else False if _negative(rest) else None
+        fits = True if never_negative(rest) else False if at_most(rest, -1) else None
     if fits is False:
         return refusal
-    unsure = [width for width in (before, after) if not _negative(width) and not _not_negative(width)]
+    unsure = [
+        width
+        for width in (before, after)
+        if not at_most(width, -1) and not isinstance(width, AnyDim) and not never_negative(width)
+    ]
     if fits is None:
         return Unknown(
             f"pad: the widths {widths} cut axis {axis}, of size {fmt(size)}, below 0 unless it is at least {fmt(cut)}",

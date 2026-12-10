@@ -305,6 +305,8 @@ The comparisons in `shaperules.dims` are proofs, like the answers of the rules. 
 | `can_be(a, k)` | False only when the size provably never has the value `k`. |
 | `at_least(a, k)` | The size is at least `k` for every assignment. |
 | `at_most(a, k)` | The size is at most `k` for every assignment. |
+| `never_negative(a)` | A difference of sizes, which may be negative, is at least 0 for every assignment. |
+| `never_positive(a)` | A difference of sizes is at most 0 for every assignment. |
 
 Each reads its sizes as `dim` does, so `dims.equal("n + m", "m + n")` is `True`. `bounds(a)` gives the least and greatest value the proofs find, either `None` where there is none.
 
@@ -315,6 +317,16 @@ Each reads its sizes as `dim` does, so `dims.equal("n + m", "m + n")` is `True`.
 (True, False)
 >>> dims.unequal(n, sr.dim("n + 1")), dims.unequal(n, m)
 (True, False)
+
+```
+
+`at_least(a, 0)` holds for every size, which is never negative. `never_negative` and `never_positive` read a difference of sizes, which may be: `n - n//2` is at least 0, with the division read at the end of its range the sign needs, `n - 1` is not known to be, and `ANY`, whose sign is not known, proves nothing:
+
+```python
+>>> dims.never_negative(dims.sub(n, "n//2")), dims.never_negative(dims.sub(n, 1)), dims.never_negative(sr.ANY)
+(True, False, False)
+>>> dims.bounds(dims.sub(n, "n//2"))
+(0, None)
 
 ```
 

@@ -312,6 +312,60 @@ def test_a_shift_is_the_substitution(a: Dim, step: int) -> None:
     assert forms.shifted(a, by) == written, (a, step)
 
 
+@RUNS
+@given(sizes, sizes, st.integers(1, 3), st.integers(-2, 2))
+def test_the_bounds_and_signs_of_a_difference_are_proofs(a: Dim, b: Dim, divisor: int, c: int) -> None:
+    # Issue #187: a division subtracted, or beside the name it divides, is read at the end of its range the sign needs.
+    for difference in (
+        dims.sub(a, dims.floordiv(b, divisor)),
+        dims.sub(dims.floordiv(a, divisor), b),
+        dims.add(dims.sub(a, b), c),
+    ):
+        if difference is ANY:
+            continue
+        values = [value(difference, at) for at in ASSIGNMENTS]
+        least, most = min(values), max(values)  # type: ignore[type-var]
+        low, high = dims.bounds(difference)
+        assert low is None or least >= low, (difference, low)  # type: ignore[operator]
+        assert high is None or most <= high, (difference, high)  # type: ignore[operator]
+        if dims.never_negative(difference):
+            assert least >= 0, difference  # type: ignore[operator]
+        if dims.never_positive(difference):
+            assert most <= 0, difference  # type: ignore[operator]
+        if isinstance(difference, sr.PolyForm) and forms.never_size(difference):
+            assert most < 0, difference  # type: ignore[operator]
+
+
+def test_a_division_beside_the_name_it_divides_is_bounded() -> None:
+    # Issue #187: `bounds` read `n` and `n//2` each on its own, and found no bound for `n - n//2`.
+    assert forms.relaxed(form("n - n//2"), upper=False) == (form("n"), 2)
+    assert forms.relaxed(form("n - n//2"), upper=True) == (form("n + 1"), 2)
+    assert forms.relaxed(form("n + m"), upper=False) is None
+    assert dims.bounds("n - n//2") == (0, None) and dims.bounds("n//2 - n") == (None, 0)
+    assert dims.bounds("n - 2*(n//2)") == (0, 1) and dims.bounds("m*(n//2) - m*n + 3") == (None, 3)
+    assert sr.Facts().at_least("n", 2).bounds(sr.dim("n - n//2")) == (1, None)
+    assert dims.unequal("n - n//2 + 1", 0) and dims.unequal("n + 1", "n//2")
+    assert sr.broadcast_to((1,), ("n - n//2",)) == sr.Known((sr.dim("n - n//2"),))
+    assert sr.like((3,), ("n - n//2",)) == sr.Known((sr.dim("n - n//2"),))
+    # Below 0 whatever `n` and `m` are: a size never is.
+    with pytest.raises(ValueError, match="always is"):
+        sr.parse("m*(n//2) - m*n - 1")
+
+
+def test_the_sign_of_a_difference() -> None:
+    # Issue #187: one sign test, for a difference of sizes, where `at_least(value, 0)` holds for every size.
+    n = sr.dim("n")
+    assert dims.never_negative(0) and dims.never_positive(0) and not dims.never_negative(-1) and dims.never_positive(-1)
+    assert dims.at_least(ANY, 0) and not dims.never_negative(ANY) and not dims.never_positive(ANY)
+    assert not dims.never_negative(dims.sub(n, 1)) and dims.never_negative(dims.sub(n, 1), sr.Facts().at_least("n", 1))
+    assert dims.never_positive(dims.neg(n)) and not dims.never_positive(dims.sub(1, n))
+    # `-2*m` alone has no least value; with each name written as its least size plus a new name, `m*q + 1` has.
+    rows, two = sr.dim("m*n - 2*m + 1"), sr.Facts().at_least("n", 2)
+    assert dims.bounds(rows, two) == (None, None)
+    assert dims.never_negative(rows, two) and dims.never_positive(dims.neg(rows), two)
+    assert not dims.never_negative(rows) and not dims.never_negative(rows, sr.Facts().at_least("n", 1))
+
+
 def test_a_product_of_many_names_is_answered_at_once() -> None:
     # Issue #187: the likely reading wrote out a product of d names, each 2 more, in 2**d terms: 0.7 s at 17 names.
     names = tuple(f"a{i}" for i in range(24))
