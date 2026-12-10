@@ -12,7 +12,7 @@ shaperules.library('jax')
 
 ```
 
-Keep one per library and call it as you call the module. Asking again with the same settings returns the same object.
+Keep one per library and call it as you call the module. Asking again with the same settings returns the same object, and so does unpickling one, so it can be sent to a worker process.
 
 ## The two modes
 

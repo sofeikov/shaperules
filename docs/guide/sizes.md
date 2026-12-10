@@ -248,6 +248,16 @@ True
 
 ```
 
+A size object has no operators of its own: a formula is a tuple of terms, and Python's operators would act on the tuple. `+`, `*`, `<` and the rest raise `TypeError`, and `==` compares two sizes:
+
+```python
+>>> sr.sym("n") * 2
+Traceback (most recent call last):
+    ...
+TypeError: a size has no operators: its arithmetic is shaperules.dims.add, sub, mul, floordiv and prod, or a formula as text, as dim('2*n + 1')
+
+```
+
 Two details are worth knowing:
 
 - `sub` returns a formula, and a formula can go below zero. `n-1` is -1 when `n` is 0. A rule that subtracts checks the bounds itself.
@@ -264,6 +274,8 @@ The comparisons in `shaperules.dims` are proofs, like the answers of the rules. 
 | `can_be(a, k)` | False only when the size provably never has the value `k`. |
 | `at_least(a, k)` | The size is at least `k` for every assignment. |
 | `at_most(a, k)` | The size is at most `k` for every assignment. |
+
+Each reads its sizes as `dim` does, so `dims.equal("n + m", "m + n")` is `True`. `bounds(a)` gives the least and greatest value the proofs find, either `None` where there is none.
 
 ```python
 >>> n, m = sr.dim("n"), sr.dim("m")
@@ -345,7 +357,7 @@ Both take a `display` function that maps a name to the text shown for it. A clie
 
 ```
 
-Values that make a size negative are an error, since no array has that size:
+Each value given is an integer that is not negative: a float or a bool raises `TypeError`, and a negative integer `ValueError`. Values that make a size negative are an error too, since no array has that size:
 
 ```python
 >>> sr.substitute(sr.dim("n - 1"), {"n": 0})
