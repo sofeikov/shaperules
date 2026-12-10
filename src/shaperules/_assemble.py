@@ -81,7 +81,8 @@ def checked_first(check: Outcome[Shape], answer: Outcome[Shape], apart: Refused 
     depends on the sizes: the answer is `Unknown`, likely the check's
     refusal, `apart`, which NumPy raises wherever the sizes in doubt
     differ, at every value but one. Otherwise the two are assembled, the
-    check's axes, if any, first.
+    check's axes, if any, first; where `answer` is likely refused, so is
+    the call, and its likely reading is `apart` all the same.
 
     Args:
         check: The check NumPy makes first.
@@ -93,7 +94,15 @@ def checked_first(check: Outcome[Shape], answer: Outcome[Shape], apart: Refused 
         The answer.
     """
     if isinstance(check, Refused) or not isinstance(answer, Refused) or not isinstance(check, Unknown):
-        return assemble([check, answer])
+        both = assemble([check, answer])
+        if (
+            isinstance(both, Unknown) and isinstance(check, Unknown) and isinstance(answer, Unknown)
+            and isinstance(answer.likely, Refused) and not isinstance(check.likely, Refused) and apart is not None
+        ):
+            # The call is likely refused for the later check, and NumPy makes the check first, which refuses
+            # wherever its sizes differ.
+            return Unknown(both.reason, apart, both.doubts, both.partial)
+        return both
     likely = check.likely if isinstance(check.likely, Refused) else apart or answer
     return Unknown(f"{check.reason}, and where that holds: {answer.refusal.message}", likely)
 

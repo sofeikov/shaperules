@@ -328,26 +328,43 @@ def several_axes(rule: str, axis: object) -> Refused | None:
     return refused("axis-not-integer", f"{name} takes several axes as {taken}, not {written}", "TypeError")
 
 
-def wide_axes(rule: str, axis: object) -> Refused | None:
+def wide_axes(rule: str, axis: object, rank: int | None = None, in_turn: bool = False) -> Refused | None:
     """The refusal of an axis that does not fit a C `int`, where the library converts it to one, or None.
 
     `rule` is keyed as `Library.raises` is. The library's map names the
     class raised for an axis that fits `intp`; past it, NumPy raises
     `OverflowError` everywhere.
+
+    NumPy converts the axes in turn and brings each into range before it
+    converts the next, so with the `rank` given, an axis before the wide
+    one that is not an integer or out of range is left to the rule, which
+    refuses it: `sum` of a 1-d array over `(5, 2**70)` raises `AxisError`.
+    `in_turn` leaves the rule an axis named twice before the wide one too,
+    as `squeeze` compares each axis with those before it as it goes.
     """
     if axis is None or type(axis) is int and -C_INT <= axis < C_INT:
         return None
     widths = LIBRARY.get().arguments.c_integers
     if widths is None:
         return None
+    seen: set[int] = set()
     for one in axes_listed(axis):
-        if type(one) is int and -C_INT <= one < C_INT:
+        value = one if type(one) is int else as_integer(one)
+        if type(value) is not int:
+            if rank is not None:
+                return None
             continue
-        value = as_integer(one)
-        if type(value) is not int or -C_INT <= value < C_INT:
+        if not -C_INT <= value < C_INT:
+            raises = widths.get(rule, "OverflowError") if -INTP <= value < INTP else "OverflowError"
+            return refused("argument-overflow", f"axis {value} does not fit a C int", raises)
+        if rank is None:
             continue
-        raises = widths.get(rule, "OverflowError") if -INTP <= value < INTP else "OverflowError"
-        return refused("argument-overflow", f"axis {value} does not fit a C int", raises)
+        if not -rank <= value < rank:
+            return None
+        if in_turn:
+            if value % rank in seen:
+                return None
+            seen.add(value % rank)
     return None
 
 

@@ -297,7 +297,7 @@ Known(value=(2305843009213693952,))
 
 ```
 
-A size that is a formula is held by its least value, `n + 11` at least 11, and a size that may be 0 counts as 1 in the product. A run of axes counts as no axis for `max_axes`: a `Known` with one holds where the run is short enough, and is not proved where its rank may pass the limit, as with a run beside 64 other axes.
+A size that is a formula is held by its least value, `n + 11` at least 11, and a size that may be 0 counts as 1 in the product. A run of axes counts as no axis for `max_axes`: a `Known` with one holds where the run is short enough, and is not proved where its rank may pass the limit, as with a run beside 64 other axes. With `max_axes` set, NumPy's profile also refuses an operand of more than 32 axes to `dot`, `inner`, `broadcast` and `broadcast_arrays`, which NumPy refuses as `RuntimeError` whatever the result.
 
 ## Choosing
 

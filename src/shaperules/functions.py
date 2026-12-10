@@ -175,22 +175,28 @@ def pad(
         typed = _pad_width_typed(pad_width)
         if typed is not None:
             return typed
-        if mode not in PAD_MODES:
-            return refused("pad-mode", f"pad: mode {mode!r} is not supported")
-    if mode not in PAD_MODES:
+    elif mode not in PAD_MODES:
         return Unknown(f"pad: mode {mode!r} is not covered")
     functions = library.functions
-    if mode != "constant" and functions.pad_constant_only:
+    if mode in PAD_MODES and mode != "constant" and functions.pad_constant_only:
         return refused("pad-mode", f"pad: mode {mode!r} does not pad every axis; only 'constant' does")
     refuse_negative = functions.pad_negative is PadNegative.REFUSED
     read = _pad_pairs(pad_width, len(operand), refuse_negative, functions.pad_single_widths)
     if isinstance(read, Refused):
         return read
     pairs, widths = read
+    # NumPy refuses a negative width before it looks up the mode or reads the array: one that may be negative
+    # leaves the refusal that follows in doubt.
+    maybe_negative: str | None = None
+    if refuse_negative and not all(_not_negative(width) for width in widths):
+        maybe_negative = f"pad: a width in {_written(pad_width)} may be negative, which is refused first"
+    if mode not in PAD_MODES:
+        unsupported = refused("pad-mode", f"pad: mode {mode!r} is not supported")
+        return unsupported if maybe_negative is None else Unknown(maybe_negative, unsupported)
     parts: list[Dim | Outcome[Dim]] = []
     doubt: str | None = None
     likely_refused: Refused | None = None
-    if refuse_negative and not operand and not all(_not_negative(width) for width in widths):
+    if maybe_negative is not None and not operand:
         # Refused wherever it is written, so on an array with no axes too.
         doubt = f"pad: a width in {_written(pad_width)} may be negative, which is refused"
     for axis, (size, (before, after)) in enumerate(zip(operand, pairs, strict=True)):
@@ -223,7 +229,7 @@ def pad(
             )
         else:
             # An axis of size 0, or one the facts hold to 0.
-            return refusal
+            return refusal if maybe_negative is None else Unknown(maybe_negative, refusal)
     answer = assemble(parts)
     if doubt is not None and isinstance(answer, Known):
         return Unknown(doubt, answer if likely_refused is None else likely_refused)

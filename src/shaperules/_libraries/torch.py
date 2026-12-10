@@ -205,6 +205,8 @@ ARGUMENTS = Arguments(
     pad_width_signed=False,
     keepdims_integer=frozenset(),
     keepdims_whole_unread=frozenset(),
+    keepdims_after_range=frozenset(),
+    keepdims_after_repeated=frozenset(),
     empty_in_c=frozenset(),
     ravel_axis=frozenset(),
     numpy_casts=False,
@@ -227,6 +229,7 @@ TORCH = Library(
     reduce_over_an_axis=REDUCE_OVER_AN_AXIS,
     vector_products=VECTOR_PRODUCTS,
     methods_refused=frozenset(),
+    operand_axes={},
     arguments=ARGUMENTS,
     raises=raises.TORCH,
 )

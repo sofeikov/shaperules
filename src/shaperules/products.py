@@ -327,6 +327,9 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
     # The pairs of sizes in doubt, by their axes as written: the call is valid only where each pair fits.
     pending: list[tuple[int, int, Dim, Dim]] = []
     doubtful = False
+    # The refusal of the first pair of sizes in doubt, which NumPy raises wherever they differ; None where the
+    # first doubt is which sizes a run puts there.
+    first_apart: Refused | None = None
     in_runs: list[Unknown[Shape]] = []
     fixed_a: list[int] = []
     fixed_b: list[int] = []
@@ -337,8 +340,8 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
         for one in found:
             if isinstance(one, Refused):
                 if doubtful:
-                    # Sizes that turn out to differ raise ValueError first.
-                    return Unknown(f"{one.refusal.message}, unless sizes summed before it differ")
+                    # Sizes that turn out to differ raise ValueError first, as they do wherever they differ.
+                    return Unknown(f"{one.refusal.message}, unless sizes summed before it differ", first_apart)
                 return one
         for one in found:
             if isinstance(one, Unknown):
@@ -360,6 +363,8 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
         if isinstance(check, Refused):
             return check
         if isinstance(check, Unknown):
+            if not doubtful:
+                first_apart = between(refusal, *sizes)
             doubtful = True
             pending.append((x, y, *sizes))
             # Each pair may fit on its own and no size fit them all: NumPy then raises at one of them, every time.
@@ -427,14 +432,16 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
         '(*B,)'
     """
     left, right = as_shape(a), as_shape(b)
+    broadcasts_first = LIBRARY.get().products.vecdot_broadcasts_first
+    if not broadcasts_first and (not left or not right):
+        # NumPy refuses an operand with no axes before it reads the axis: a sequence, or one past a C int, too.
+        which = 0 if not left else 1
+        return refused("vecdot-scalar", f"vecdot: operand {which} has no axes")
     wide = one_axis("vecdot", axis) or wide_axes("vecdot", axis)
     if wide is not None:
         return wide
-    if LIBRARY.get().products.vecdot_broadcasts_first:
+    if broadcasts_first:
         return _vecdot_broadcast(left, right, axis)
-    if not left or not right:
-        which = 0 if not left else 1
-        return refused("vecdot-scalar", f"vecdot: operand {which} has no axes")
     for operand in (left, right):
         if min_rank(operand) == 0:
             # NumPy refuses an operand with no axes before it reads the axis.

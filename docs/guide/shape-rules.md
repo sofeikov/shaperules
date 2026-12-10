@@ -789,7 +789,7 @@ Known(value=(2, 2))
 
 ```
 
-A width may be a size, as code passes one: `np.pad(x, k)` for a count `k`. A width that may be negative, such as `k - 1`, answers `Unknown`, and one negative whatever its names are is refused as a negative integer is.
+A width may be a size, as code passes one: `np.pad(x, k)` for a count `k`. A width that may be negative, such as `k - 1`, answers `Unknown`, and one negative whatever its names are is refused as a negative integer is. NumPy reads the widths first: a negative width is refused before a mode it does not have and before an empty axis, and one that may be negative leaves those refusals in doubt, `Unknown` and likely refused.
 
 Every mode but `"constant"` and `"empty"` reads the array, so NumPy refuses to pad an axis that holds no element in those modes:
 
@@ -1001,6 +1001,25 @@ The values of an `IntArray` are not shown. They are taken to be valid positions,
 
 A mask axis of size 0 matches an axis of any size, as it does in NumPy.
 
+A key with several faults is refused for the one NumPy meets first. It reads the masks, then the integers and the steps of the slices in the order written, then broadcasts the arrays, and reads the positions of each array last, one array after another in the order written. Where a size in doubt comes before a fault that holds at every size, the answer is `Unknown`: NumPy raises the earlier fault where the sizes differ, and that is the likely reading, since sizes in doubt that must be equal differ at most sizes:
+
+```python
+>>> sr.index((2, 2), (-5, sr.Mask((1,)))).refusal.kind
+'index-mask-shape'
+>>> sr.index((1, 1, 1), (sr.IntArray((3,)), 4, sr.IntArray((2,)))).refusal.kind
+'index-out-of-bounds'
+>>> sr.index((1, 0), ([5, 0], [0])).refusal.axis
+0
+>>> answer = sr.index((3, 3), (sr.Mask(("n",)), 7))
+>>> answer.likely.refusal.kind
+'index-mask-shape'
+>>> answer.reason
+"the mask's size n on axis 0 must be 0 or the axis's size 3, and where that holds: index 7 is out of bounds for axis 1 with size 3"
+
+```
+
+A mask alone in the key, with as many axes and as many elements as the array, is one index to NumPy, not an index array per axis, so the limit of 64 index arrays does not hold it: `index((1,) * 64, Mask((1,) * 64))` is `(k,)`, and the same mask beside `...` is refused.
+
 Where a mask meets an axis of another name, or index arrays meet sizes that may not broadcast, each place is a `Doubt`, as in `broadcast`: a mask's doubt is `index-mask-shape` with the mask's size and the axis's, and the arrays' is `index-broadcast`, at the axis of their broadcast shape counted from the back. The likely reading is the one where every pair of sizes is equal, so the mask fits and the arrays broadcast:
 
 ```python
@@ -1105,7 +1124,7 @@ A step that is a size has no formula, since $\lceil n / k \rceil$ is not one, an
 
 ## Axis helpers
 
-[`normalize_axis(axis, rank)`][shaperules.axes.normalize_axis] brings one axis into `range(rank)`, counting a negative axis from the end, where `rank` is the number of axes. [`normalize_axes(axis, rank)`][shaperules.axes.normalize_axes] does the same for an `axis` argument that may be one axis, several, or `None`. Both return a `Refused` for an axis out of range or named twice. They are the checks the rules above use, exported for a client that writes its own rule.
+[`normalize_axis(axis, rank)`][shaperules.axes.normalize_axis] brings one axis into `range(rank)`, counting a negative axis from the end, where `rank` is the number of axes. [`normalize_axes(axis, rank)`][shaperules.axes.normalize_axes] does the same for an `axis` argument that may be one axis, several, or `None`. Both return a `Refused` for an axis out of range or named twice, and for an axis past a C `int` as NumPy's `normalize_axis_index` and `normalize_axis_tuple` do, `argument-overflow` with `OverflowError`, reached in turn: `normalize_axes((5, 2**70), 1)` is refused for axis 5. They are the checks the rules above use, exported for a client that writes its own rule.
 
 ```python
 >>> sr.normalize_axis(-1, 3)

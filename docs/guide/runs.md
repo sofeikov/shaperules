@@ -248,6 +248,8 @@ Shapes that hold the same run with a different number of other axes differ in ra
 
 ```
 
+NumPy reads the first array's axes before it compares the ranks, so where the first array has no axes while its run is empty, or the axis is out of range for it while its run is short, NumPy raises another error there, and the answer is `Unknown`, most likely the refusal of the ranks: `concatenate([("*B", 3), ("*B", 3, 1)], axis=1)` is out of range at an empty run. The axis movers and `broadcast_to` answer the same way where the run's length decides which of two refusals is raised: `expand_dims(("*B", 3), (0, 0, 9))` is out of range for a run of up to 5 axes and names axis 0 twice beyond it, and `broadcast_to(("*B", 0, 5), (1, 1))` has more axes than the target at every run that is not empty and a size that never stretches at an empty one. An axis named twice in `moveaxis`'s `source` is refused for that first, at every length of the run.
+
 ## A run can be empty
 
 A run can have no axes, as a name can be 0. So `broadcast(("*B",), (1,))` is `(*B,)` only when `B` has an axis, and `(1,)` when it has none: not a proof, for the same kind of reason `a[0]` is not. The fact `rank_at_least` makes it one:

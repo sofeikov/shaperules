@@ -371,32 +371,47 @@ def _answering(
             token = set_library(profile)
             try:
                 found = cast("tuple[Repair, ...]", rule(*args, **kwargs))
+                # A repair is a call this `Dialect` proves: its result is held to the limits, as the rule's is,
+                # and its operands to the library's limit on them.
+                asked = _repaired_rule(cast(Any, args[0] if args else kwargs["rule"]))
+                most = profile.operand_axes.get(asked) if max_axes is not None else None
+                facts = kwargs.get("facts")
+                stated = facts if isinstance(facts, Facts) else None
+                kept = tuple(
+                    repair for repair in found
+                    if isinstance(_within(Known(repair.result), asked, max_axes, max_size, stated), Known)
+                    and (
+                        most is None
+                        or _operands_within(asked, Known(repair.result), repair.operands, {}, most, max_axes) is None
+                    )
+                )
             finally:
                 reset(token)
-            # A repair is a call this `Dialect` proves: its result is held to the limits, as the rule's is.
-            asked = _repaired_rule(cast(Any, args[0] if args else kwargs["rule"]))
-            facts = kwargs.get("facts")
-            stated = facts if isinstance(facts, Facts) else None
-            return cast(R, tuple(
-                repair for repair in found
-                if isinstance(_within(Known(repair.result), asked, max_axes, max_size, stated), Known)
-            ))
+            return cast(R, kept)
 
         return repaired
 
     if limits != (None, None) and (name in SHAPED or name in SIZED):
         max_axes, max_size = limits
+        # The library's limit on the axes of an operand of this rule, held with the limit on a result's.
+        most = profile.operand_axes.get(name) if max_axes is not None else None
 
         @functools.wraps(rule)
         def limited(*args: P.args, **kwargs: P.kwargs) -> R:
             token = set_library(profile)
             try:
                 got = rule(*args, **kwargs)
+                past = None if most is None else _operands_within(name, got, args, kwargs, most, max_axes)
             finally:
                 reset(token)
             if isinstance(got, Known):
                 facts = kwargs.get("facts")
                 got = cast(R, _within(got, name, max_axes, max_size, facts if isinstance(facts, Facts) else None))
+                # A result past the limits is refused first, as NumPy makes the result before it iterates.
+                if isinstance(got, Known) and past is not None:
+                    got = cast(R, past)
+            elif past is not None:
+                got = cast(R, past)
             return _relabel(got, profile, name, args, kwargs)
 
         return limited
@@ -427,6 +442,40 @@ SIZED: frozenset[str] = frozenset({"broadcast_pair", "match_pair", "slice_length
 
 _INDEXING_AXES = frozenset({"index", "stack"})
 """The rules for which NumPy raises `IndexError` for too many axes, as indexing does; the rest raise `ValueError`."""
+
+
+def _operands_within(
+    rule: str, answer: object, args: tuple[Any, ...], kwargs: dict[str, Any], most: int, max_axes: int | None
+) -> Refused | None:
+    """The refusal of an operand with more axes than the library's `rule` takes, `most`, or None.
+
+    NumPy's `dot`, `inner`, `broadcast_shapes` and `broadcast_arrays` take
+    32 axes an operand (`Library.operand_axes`), and raise `RuntimeError`
+    past them. `dot` and `inner` compare the sizes they sum first, and
+    multiply by an operand with no axes, so only a `Known` answer of
+    operands that each have an axis is refused. `broadcast` counts the
+    axes before it compares the sizes, so its `Known`, `Unknown` and
+    `broadcast` refusal are all refused. A run of axes counts as none, and
+    an operand with more axes than `max_axes`, which the library cannot
+    make, is left to the rule. Asked with the library set.
+    """
+    if rule in ("dot", "inner"):
+        if not isinstance(answer, Known):
+            return None
+        written = [*args[:2], *(kwargs[key] for key in ("a", "b") if key in kwargs)]
+        operands = [as_shape(shape) for shape in written]
+        if any(not shape for shape in operands):
+            return None
+    else:
+        if isinstance(answer, Refused) and answer.refusal.kind != "broadcast":
+            return None
+        operands = [as_shape(elementwise._one_axis(shape)) for shape in args]  # type: ignore[arg-type]
+    counts = [sum(1 for size in shape if not isinstance(size, Run)) for shape in operands]
+    over = next((count for count in counts if count > most), None)
+    if over is None or max_axes is not None and max(counts) > max_axes:
+        return None
+    message = f"{rule}: this function supports up to {most} dimensions an operand, but an operand has {over}"
+    return refused("too-many-axes", message, "RuntimeError")
 
 
 def _limit(setting: str, value: object) -> int | None:

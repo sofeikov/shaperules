@@ -8,11 +8,11 @@ from math import gcd
 from typing import Any, cast
 
 from . import forms
-from ._assemble import apart_when_large, assemble, checked_first, first_doubt, forced, large, meet
+from ._assemble import apart_when_large, assemble, between, checked_first, first_doubt, forced, large, meet
 from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import CheckOrder, EmptyOperand
-from ._read import INTP, as_integer, casts, is_one, not_a_sequence, one_axis, ravelled, wide_axes
+from ._read import INTP, as_integer, casts, checks_intp, is_one, not_a_sequence, one_axis, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
 from .cases import FALSE, TRUE, Case, Condition, Split, all_of, compare, divides
@@ -440,6 +440,9 @@ def concatenate(
     library = LIBRARY.get()
     if axis is None and not library.joins.flat_axis:
         return Unknown(f"{library.name}'s concatenate takes no axis=None: it has no counterpart")
+    if axis is not None and checks_intp():
+        # NumPy converts the axis to a C int before it looks at the arrays: a float is a TypeError first.
+        _index(axis)
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "concatenate: need at least one array")
@@ -496,9 +499,7 @@ def _joined(operands: Sequence[Sizes], fixed: int, listing: str) -> Outcome[Shap
         parts.append(meet(column, refusal, f"sizes at axis {i}"))
         columns.append((i, column))
     if any(isinstance(part, Refused) for part in parts):
-        first = _first_apart(operands, fixed, parts)
-        if first is not None:
-            return first
+        return _first_apart(operands, fixed, parts, listing)
     never = _never_all(parts, columns)
     if never is not None:
         return _join_never(listing, *never)
@@ -506,21 +507,34 @@ def _joined(operands: Sequence[Sizes], fixed: int, listing: str) -> Outcome[Shap
 
 
 def _first_apart(
-    operands: Sequence[Sizes], fixed: int, parts: Sequence[Dim | Run | Outcome[Dim] | Outcome[Shape]]
-) -> Refused | None:
-    """The refusal of the axis NumPy names: the first that differs, array by array, each against the first.
+    operands: Sequence[Sizes], fixed: int, parts: Sequence[Dim | Run | Outcome[Dim] | Outcome[Shape]], listing: str
+) -> Refused:
+    """The refusal of the axis NumPy names, where an axis not joined differs at every size: the call is refused.
 
-    None where a pair of sizes may or may not be equal before the first
-    pair that differs, so that which axis is named depends on the sizes.
+    NumPy compares each array with the first in turn, axis by axis, and
+    names the first pair that differs. Where a pair before every pair that
+    differs at every size may or may not be equal, NumPy names it wherever
+    its sizes differ, at all but the sizes where they are equal, and a
+    later axis there: the refusal names that pair, as the likely reading
+    would, and its message the axis that differs at every size.
     """
+    certain = assemble(list(parts))
+    assert isinstance(certain, Refused)
     head = operands[0]
     for s in operands[1:]:
         for i, (a, b) in enumerate(zip(head, s, strict=True)):
             if i == fixed or equal(a, b):
                 continue
             part = parts[i]
-            return part if unequal(a, b) and isinstance(part, Refused) else None
-    return None
+            if unequal(a, b) and isinstance(part, Refused) or certain.refusal.axis == i:
+                return part if isinstance(part, Refused) else certain
+            later = f"axis {certain.refusal.axis}" if certain.refusal.axis is not None else "a later axis"
+            message = (
+                f"concatenate: shapes {listing} differ at axis {i}, which is not the axis joined, wherever {fmt(a)} "
+                f"and {fmt(b)} differ; where they are equal, at {later}, where the sizes differ at every value"
+            )
+            return between(Refusal("join-mismatch", message, axis=i), a, b)
+    return certain
 
 
 @uses_facts
@@ -545,13 +559,13 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
         differ at every length of it: by their ranks, or by a size before
         the run or after it.
     """
-    wide = one_axis("stack", axis) or wide_axes("stack", axis)
-    if wide is not None:
-        return wide
+    spelled = one_axis("stack", axis) or wide_axes("stack", axis)
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "stack: need at least one array")
     axis_first = LIBRARY.get().axes.check_order is CheckOrder.AXIS_FIRST
+    if spelled is not None and (axis_first or any(run_at(s) is not None for s in every)):
+        return spelled
     head = every[0]
     if axis_first and run_at(head) is None:
         # torch places the new axis among the first array's axes before it compares the shapes.
@@ -586,7 +600,8 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     never = _never_all(parts, [(i, [s[i] for s in operands]) for i in range(rank)])
     if never is not None:
         return _stack_never(listing, *never)
-    fixed = _normalize_axis(axis, rank + 1)
+    # NumPy compares the shapes before it converts the axis too: a sequence or an axis past a C int is refused here.
+    fixed = spelled if spelled is not None else _normalize_axis(axis, rank + 1)
     if isinstance(fixed, Refused):
         # Shapes that turn out to differ are refused first, for that: which refusal holds depends on the sizes.
         apart = first_doubt(assemble(parts), lambda _: f"stack: all arrays must have one shape: {listing}")
@@ -788,10 +803,7 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
         return Unknown(f"concatenate with no axis: the number of elements of a run is not a size yet: {listing}")
     run = _rank_apart(operands)
     if run is not None:
-        return refused(
-            "join-rank",
-            f"concatenate: the arrays have different numbers of dimensions at every length of {fmt(run)}: {listing}",
-        )
+        return _ranks_apart(operands, axis, listing, run)
     at = _lined_up(operands)
     if at is None:
         apart = _rank_never_first(operands, axis, listing)
@@ -824,6 +836,45 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
     if never is not None:
         return _join_never(listing, *never)
     return assemble(parts)
+
+
+def _ranks_apart(operands: list[Shape], axis: int, listing: str, run: Run) -> Outcome[Shape]:
+    """`concatenate` of shapes that hold one run beside different numbers of other axes: their ranks always differ.
+
+    The ranks are compared once the first array is read: NumPy looks at
+    it for no axes and brings the axis into range for it, and torch looks
+    at every array for no axes first. A shape that is its run alone has no
+    axes where the run is empty, and an axis may be in range for the first
+    array only once its run is long enough, so the ranks are refused at
+    every length only where neither can happen. Otherwise NumPy raises
+    another refusal while the run is short, and the answer is `Unknown`,
+    likely the refusal of long runs. The arrays before the first of
+    another rank are compared first, as they are without a run.
+    """
+    ranks = refused(
+        "join-rank",
+        f"concatenate: the arrays have different numbers of dimensions at every length of {fmt(run)}: {listing}",
+    )
+    first = operands[0]
+    other = next(k for k, s in enumerate(operands) if len(s) != len(first))
+    answer: Outcome[Shape] = ranks
+    if other > 1:
+        before = _concatenate_runs(operands[:other], axis)
+        sizes = first_doubt(
+            before, lambda i: f"concatenate: shapes {listing} differ at axis {i}, which is not the axis joined"
+        )
+        answer = checked_first(before, ranks, sizes)
+    looked_at = operands if LIBRARY.get().joins.scalars_first else operands[:1]
+    scalar = next((s for s in looked_at if min_rank(s) == 0), None)
+    least = min_rank(first)
+    if scalar is not None:
+        reason = f"concatenate: {fmt_shape(scalar)} has no axes where its run is empty"
+    elif not -least <= _index(axis) < least:
+        reason = f"concatenate: axis {axis} is out of range for {fmt_shape(first)} while its run is short"
+    else:
+        return answer
+    likely = answer.likely if isinstance(answer, Unknown) else answer
+    return Unknown(f"{reason}, and the ranks of {listing} differ at every length of {fmt(run)}", likely)
 
 
 def _rank_never_first(operands: Sequence[Shape], axis: int, listing: str) -> Refused | None:

@@ -1,6 +1,7 @@
 """Indexing: integers, slices, `None` and `...`, and arrays of integers and boolean masks."""
 from __future__ import annotations
 
+import itertools
 import math
 import operator
 from collections.abc import Sequence
@@ -10,7 +11,7 @@ from types import EllipsisType
 from typing import Any, cast
 
 from . import _fast, forms
-from ._assemble import assemble, below_when_large, check_only, meet
+from ._assemble import assemble, below_when_large, between, check_only, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
@@ -143,7 +144,9 @@ def index(
     Where a mask meets an axis, or index arrays meet sizes, that may differ,
     the `Unknown` names each place as a `Doubt` (`"index-mask-shape"`,
     `"index-broadcast"`), and its likely reading is the one where the sizes
-    are equal.
+    are equal. Where a later check refuses at every size, the sizes are
+    read as different, as they are at most sizes, and the likely reading
+    is the earlier refusal NumPy raises there.
 
     Args:
         shape: The shape of the array.
@@ -155,8 +158,11 @@ def index(
         `Refused`: too many indices, an integer out of bounds, two `...`,
         a mask that does not fit its axes, arrays that do not broadcast;
         and `ValueError` for a slice whose step is 0. NumPy checks the
-        integers and the steps in the order written, after the masks and
-        before the arrays, and the refusal is the first it meets.
+        masks first, then the integers and the steps in the order written,
+        then broadcasts the arrays, and reads the positions of each array
+        last, and the refusal is the first it meets. A mask alone in the
+        key with as many axes and elements as the array is one index, which
+        NumPy's limit of 64 index arrays does not count.
 
     Raises:
         TypeError: An item is not an index, such as a string, a float or
@@ -228,7 +234,38 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     count = sum(_arrays(item) for item in items)
     if count < ix.max_index_arrays:
         return answer
-    return _too_many_arrays(answer, entries, items, count, ix.max_index_arrays)
+    limited = _too_many_arrays(answer, entries, items, count, ix.max_index_arrays)
+    whole = _whole_mask(entries, items)
+    if whole is None or isinstance(answer, Refused):
+        return limited
+    if equal(*whole):
+        return answer
+    if unequal(*whole):
+        return limited
+    reason = (
+        f"index: a mask is one index where it has as many elements as the array, {fmt(whole[1])}, and "
+        f"{count} index arrays otherwise, too many"
+    )
+    if isinstance(answer, Unknown):
+        # Likely the mask fits, with the array's sizes and so its elements.
+        return Unknown(reason, answer.likely)
+    # The mask fits at every size: the elements differ only where an axis of the mask is 0 and the array's not.
+    return Unknown(reason, limited.likely if isinstance(limited, Unknown) else limited)
+
+
+def _whole_mask(operand: Shape, items: list[Any]) -> tuple[Dim, Dim] | None:
+    """The elements of the mask and of the array, for a key that is one mask of as many axes as the array.
+
+    NumPy reads such a mask as one index, not as an index array per axis,
+    where it holds as many elements as the array: `max_index_arrays` does
+    not hold it then. None for any other key, or an array with a run.
+    """
+    if len(items) != 1 or not isinstance(items[0], Mask) or run_at(operand) is not None:
+        return None
+    mask = items[0]
+    if len(mask.shape) != len(operand):
+        return None
+    return prod(mask.shape), prod(cast(Sizes, operand))
 
 
 def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
@@ -750,7 +787,10 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     The arrays, the masks (as the positions they select) and the integers
     broadcast together. Their result goes where they stand when they are
     next to each other in the key, and in front otherwise. Every refusal
-    is an `IndexError`, whichever NumPy checks first. A library whose
+    is an `IndexError`. Under `Indexing.masks_before_broadcast` the checks
+    are made in NumPy's order: the masks, the integers, the broadcast, and
+    the positions of each array in turn; a check in doubt before one that
+    refuses at every size makes the answer `Unknown`. A library whose
     integers are applied first (`IntRole.APPLIED_FIRST`) leaves them out,
     and the arrays of no axes with them: each removes its axis, and the
     rule places what is left.
@@ -778,10 +818,14 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     ints_first = ix.int_beside_arrays is IntRole.APPLIED_FIRST
     as_positions = ix.int_beside_arrays is IntRole.POSITION
     must_match = ix.mask_axis is MaskAxis.MUST_MATCH
-    checks: list[Outcome[Shape]] = []
-    # The checks of the masks against their axes, which some libraries make before broadcasting.
+    # The checks made before the arrays are broadcast, in the order written: each as the rule
+    # reads it, as it reads where the call is refused anyway (`_anyway`), and whether it is a mask's.
+    checks: list[tuple[Outcome[Shape], Outcome[Shape], bool]] = []
+    # The checks of the masks against their axes, read where the call is refused anyway.
     masks: list[Outcome[Shape]] = []
     shapes: list[Sizes] = []
+    # Where among `shapes` a boolean scalar whose length is a name stands: it selects one element or none.
+    scalar_masks: list[int] = []
     # The arrays of positions, checked once the size of the result is known,
     # and under `IntRole.POSITION` the integers beside them.
     arrays: list[tuple[Dim, IntArray | int, int]] = []
@@ -807,8 +851,8 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     position = -1
     for item in items:
         if ints_first and isinstance(item, int):
-            checks.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
-            ordered.append(checks[-1])
+            ordered.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
+            checks.append((ordered[-1], ordered[-1], False))
             met.append((ordered[-1], None, False))
             axis += 1
             continue
@@ -856,15 +900,18 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             if isinstance(item, Mask):
                 covered = cast(Sizes, operand[axis:axis + len(item.shape)])
                 for i, (want, have) in enumerate(zip(item.shape, covered, strict=True)):
-                    checks.append(_mask_axis(want, have, label(axis + i), item, must_match))
-                    masks.append(checks[-1])
+                    fits = _mask_axis(want, have, label(axis + i), item, must_match)
+                    masks.append(_anyway(fits, between(_mask_refusal(have, label(axis + i), item), want, have)))
+                    checks.append((fits, masks[-1], True))
+                if not item.shape and not isinstance(item.length, int):
+                    scalar_masks.append(len(shapes))
                 shapes.append((item.length,))
                 axis += len(item.shape)
             elif isinstance(item, IntArray):
                 if not item.shape and not as_positions:
                     # An array of no axes is an integer, checked where it is written with the integers.
-                    checks.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
-                    ordered.append(checks[-1])
+                    ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
+                    checks.append((ordered[-1], ordered[-1], False))
                     met.append((ordered[-1], None, False))
                 else:
                     arrays.append((cast(Dim, operand[axis]), item, label(axis)))
@@ -880,8 +927,8 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 shapes.append(())
                 axis += 1
             else:
-                checks.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
-                ordered.append(checks[-1])
+                ordered.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
+                checks.append((ordered[-1], ordered[-1], False))
                 met.append((ordered[-1], None, False))
                 shapes.append(())
                 axis += 1
@@ -892,19 +939,19 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     if zero is not None:
         before = ordered[:zero] if ix.negative_step is not None else [*masks, *ordered[:zero]]
         return _with_steps(_zero_step(before, None, step), met, cased=False)
+    in_order = ix.masks_before_broadcast
+    if in_order:
+        # The masks first, then the integers in the order written, as NumPy and JAX check them.
+        checks = [entry for entry in checks if entry[2]] + [entry for entry in checks if not entry[2]]
 
     def placed_arrays() -> Outcome[Shape]:
         """The arrays broadcast and put in place, with the checks of their positions."""
-        joined = _as_equal(broadcast(*shapes))
+        apart = _apart(shapes)
+        joined = _as_equal(_scalar_masks_read(shapes, scalar_masks), apart)
         if isinstance(joined, Refused):
-            listing = " ".join(fmt_shape(s) for s in shapes)
-            apart = refused("index-broadcast", f"the index arrays do not broadcast: {listing}", "IndexError")
-            unfit = next((check for check in masks if not isinstance(check, Known)), None)
-            if not ix.masks_before_broadcast or unfit is None:
+            if not in_order:
                 return apart
-            if isinstance(unfit, Refused):
-                return unfit
-            return Unknown("a mask may not fit its axes, which is checked before the arrays are broadcast", apart)
+            return _first_fault([*(anyway for _, anyway, _ in checks), apart])
         # When they broadcast, the advanced indices pick no element exactly when
         # one of their sizes is 0: the product of all of them is 0 just then.
         picked = prod(d for shape in shapes for d in shape)
@@ -919,7 +966,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 "whether the advanced indices stand together depends on whether the run of axes is empty: "
                 f"{fmt_shape(operand)} with a '...' that stands for its run alone"
             )
-        parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*checks]
+        parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [plain for plain, _, _ in checks]
         if not together:
             parts.append(joined)
         placed = False
@@ -931,8 +978,6 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             else:
                 parts.append(part)
         answer = assemble(parts)
-        if not arrays:
-            return answer
         empty = ix.empty_axis_positions
         # Under `IntRole.POSITION` integers and arrays of no axes are positions
         # only beside an array of some axes; alone they are integers.
@@ -944,23 +989,23 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             for part in kept
         )
         held: Outcome[Shape] = Known((0,)) if nothing and not isinstance(answer, Refused) else answer
-        return assemble([
-            answer,
-            *(
-                _integer(size, item, axis, ix.int_needs(item))
-                if isinstance(item, int) and not scalars
-                else _positions(
+        # The positions of each array in the order written, as NumPy reads them: those on an axis of
+        # size 0, and those of a list, which are known and checked as integers are where the arrays
+        # pick an element.
+        positioned: list[Outcome[Shape]] = []
+        for size, item, axis in arrays:
+            if isinstance(item, int) and not scalars:
+                positioned.append(_integer(size, item, axis, ix.int_needs(item)))
+            else:
+                positioned.append(_positions(
                     size, IntArray(()) if isinstance(item, int) else item, axis, picked, held, empty, scalars
-                )
-                for size, item, axis in arrays
-            ),
-            # The positions of a list are known, and checked as integers are where the arrays pick an element.
-            *(
-                _written(size, item, axis, picked, answer, ix)
-                for size, item, axis in arrays
-                if isinstance(item, _Written) and item.values and not as_positions
-            ),
-        ])
+                ))
+            if isinstance(item, _Written) and item.values and not as_positions:
+                positioned.append(_written(size, item, axis, picked, answer, ix))
+        whole = assemble([answer, *positioned]) if positioned else answer
+        if not in_order:
+            return whole
+        return _in_order(whole, [*(anyway for _, anyway, _ in checks), _anyway(joined, apart), *positioned])
 
     return _with_steps(placed_arrays(), met, cased=False)
 
@@ -1008,12 +1053,7 @@ def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask, must_match: bool) ->
     NumPy takes a mask axis of size 0 against an axis of any size; a
     library where it `must_match` does not.
     """
-    refusal = Refusal(
-        "index-mask-shape",
-        f"a boolean index of shape {fmt_shape(mask.shape)} does not match axis {axis}, of size {fmt(have)}",
-        "IndexError",
-        axis=axis,
-    )
+    refusal = _mask_refusal(have, axis, mask)
     answer = check_only(meet([want, have], refusal, f"the mask and axis {axis}"))
     if isinstance(answer, Known):
         return answer
@@ -1030,28 +1070,119 @@ def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask, must_match: bool) ->
     return Unknown(reason if zero else answer.reason, likely, doubts, ())
 
 
-def _as_equal(joined: Outcome[Shape]) -> Outcome[Shape]:
+def _mask_refusal(have: Dim, axis: int, mask: Mask) -> Refusal:
+    """The refusal of a mask that does not fit axis `axis`, of size `have`."""
+    return Refusal(
+        "index-mask-shape",
+        f"a boolean index of shape {fmt_shape(mask.shape)} does not match axis {axis}, of size {fmt(have)}",
+        "IndexError",
+        axis=axis,
+    )
+
+
+def _anyway(check: Outcome[Shape], refusal: Refused) -> Outcome[Shape]:
+    """A check of sizes that must be equal, read where the call is refused whatever it says.
+
+    The likely reading of sizes that may differ is that they are equal,
+    since the call is taken to be valid. Where a later check refuses at
+    every size, the call is not valid, and the sizes are taken to be what
+    they are at most sizes: not equal, so this check's `refusal` comes
+    first. A mask of `n` on an axis of 3 before an integer out of bounds is
+    refused for the mask at every `n` but 0 and 3.
+    """
+    if isinstance(check, Unknown) and isinstance(check.likely, Known):
+        return Unknown(check.reason, refusal, check.doubts, check.partial)
+    return check
+
+
+def _apart(shapes: Sequence[Sizes]) -> Refused:
+    """The refusal of index arrays of these shapes, which do not broadcast."""
+    listing = " ".join(fmt_shape(s) for s in shapes)
+    return refused("index-broadcast", f"the index arrays do not broadcast: {listing}", "IndexError")
+
+
+def _scalar_masks_read(shapes: list[Sizes], scalars: list[int]) -> Outcome[Shape]:
+    """The broadcast of the index arrays, where the boolean scalars at `scalars` select one element or none.
+
+    A boolean scalar's length is a name, but only 0 or 1: where the
+    arrays broadcast to one shape at each, that is the answer, as `(0,)`
+    beside a bool is `(0,)` either way.
+    """
+    joined = broadcast(*shapes)
+    if isinstance(joined, Known) or not scalars or len(scalars) > 3:
+        return joined
+    readings = set()
+    for lengths in itertools.product((0, 1), repeat=len(scalars)):
+        given = dict(zip(scalars, lengths, strict=True))
+        reading = broadcast(*((given[i],) if i in given else shape for i, shape in enumerate(shapes)))
+        if not isinstance(reading, Known):
+            return joined
+        readings.add(reading.value)
+    return Known(readings.pop()) if len(readings) == 1 else joined
+
+
+def _first_fault(checks: Sequence[Outcome[Shape]]) -> Outcome[Shape]:
+    """The checks in the order NumPy makes them, the last of which, at least, refuses at every size.
+
+    The first refusal stands where every check before it passes. Where one
+    of those may refuse, the answer is `Unknown`, likely the first of them
+    likely to refuse; else the refusal.
+    """
+    first = next(i for i, check in enumerate(checks) if isinstance(check, Refused))
+    refusal = cast(Refused, checks[first])
+    return _zero_step(checks[:first], None, refusal, refusal.refusal.message)
+
+
+def _in_order(answer: Outcome[Shape], checks: Sequence[Outcome[Shape]]) -> Outcome[Shape]:
+    """`answer`, with its refusal the first that `checks`, in the order NumPy makes them, meet.
+
+    `answer` is the rule's, the checks assembled with the shape. Where a
+    check refuses at every size after one that may, NumPy raises the
+    earlier one where it does, and `_first_fault` says so; where the
+    answer is likely a refusal, it is the first check's that is.
+    """
+    if any(isinstance(check, Refused) for check in checks):
+        return _first_fault(checks)
+    if isinstance(answer, Unknown) and isinstance(answer.likely, Refused):
+        likely = next(
+            (check.likely for check in checks if isinstance(check, Unknown) and isinstance(check.likely, Refused)),
+            answer.likely,
+        )
+        return Unknown(answer.reason, likely, answer.doubts, answer.partial)
+    return answer
+
+
+def _as_equal(joined: Outcome[Shape], apart: Refused) -> Outcome[Shape]:
     """The broadcast of the index arrays, read where the sizes that met are equal.
 
     Each doubt is named `"index-broadcast"`, the refusal it would be, and
     one that `broadcast` left with no likely size (two names) takes the
     first of them. The likely shape is then the partial shape with each
     doubt's size, unless a doubt is likely a refusal: sizes never equal,
-    which fit only if one of them is 1.
+    which fit only if one of them is 1. That refusal is `apart`, NumPy's
+    `IndexError`, not the `ValueError` of `broadcast`.
     """
-    if not isinstance(joined, Unknown) or joined.partial is None:
+    if isinstance(joined, Refused):
+        return apart
+    if not isinstance(joined, Unknown):
         return joined
+    if joined.partial is None:
+        return Unknown(joined.reason, apart if isinstance(joined.likely, Refused) else joined.likely, joined.doubts)
 
     def settled(doubt: Doubt) -> Doubt:
         likely = doubt.likely
         if likely is None:
             likely = Known(next((d for d in doubt.sizes if not isinstance(d, AnyDim)), ANY))
+        elif isinstance(likely, Refused):
+            likely = apart
         return Doubt("index-broadcast", doubt.sizes, doubt.axis, likely)
 
     partial = tuple(settled(d) if isinstance(d, Doubt) else d for d in joined.partial)
     doubts = tuple(settled(d) for d in joined.doubts)
     likely: Known[Shape] | Refused | None = joined.likely
-    if not isinstance(likely, Refused):
+    if isinstance(likely, Refused):
+        likely = apart
+    else:
         readings = [d.likely for d in partial if isinstance(d, Doubt)]
         if all(isinstance(d, Known) for d in readings):
             likely = Known(tuple(

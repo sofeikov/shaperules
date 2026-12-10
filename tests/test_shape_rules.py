@@ -639,6 +639,50 @@ def test_a_size_in_doubt_decides_which_refusal(
 
 
 @numpy_only
+@pytest.mark.parametrize(("rule", "numpy_call", "shapes", "likely"), [
+    # The summed size and the leading axes are both in doubt: NumPy checks the summed size first, and raises for it
+    # wherever it differs (#163).
+    (lambda s: sr.vecdot(*s), lambda s: np.vecdot(empty(s[0]), empty(s[1])), [(2, 3), ("n+2", "m")], "vecdot-core"),
+    (lambda s: sr.matmul(*s), lambda s: np.matmul(empty(s[0]), empty(s[1])), [(2, 2, 3), ("n+2", "m", 4)],
+     "matmul-core"),
+    # A summed size in doubt before an axis out of range: NumPy compares the sizes of each pair in turn.
+    (lambda s: sr.tensordot(*s, ([0, 1], [0, 5])), lambda s: np.tensordot(empty(s[0]), empty(s[1]), ([0, 1], [0, 5])),
+     [("n", 3), (3, 4)], "tensordot-size"),
+    # The sizes at axis 0 are in doubt, those at axis 2 differ at every size: NumPy names axis 0 wherever n is not 2.
+    (lambda s: sr.concatenate(s, axis=1), lambda s: np.concatenate([empty(x) for x in s], axis=1),
+     [("n", 1, 0), (2, 1, 1)], "join-mismatch"),
+])
+def test_the_likely_refusal_is_the_one_numpy_raises_at_large_sizes(
+    rule: Any, numpy_call: Any, shapes: list[tuple[Any, ...]], likely: str,
+) -> None:
+    answer = rule(shapes)
+    found = answer.likely if isinstance(answer, sr.Unknown) else answer
+    assert isinstance(found, sr.Refused) and found.refusal.kind == likely, answer
+    real = [tuple(sr.substitute(sr.dim(d), {"n": 9, "m": 8}) for d in s) for s in shapes]
+    known = rule(real)
+    assert isinstance(known, sr.Refused) and known.refusal.kind == likely, (real, known)
+    raised = call(lambda: numpy_call(real))
+    assert refused_as(raised, known.refusal.raises), (real, raised)
+    assert _SAID.get(likely, "shape-mismatch for sum") in str(raised), (real, raised)
+    check(answer, shapes, numpy_call)
+
+
+@numpy_only
+def test_concatenate_names_the_axis_numpy_names_at_most_sizes() -> None:
+    # Issue #163: refused at every n, at axis 0 wherever n is not 2 and at axis 2 where it is.
+    answer = sr.concatenate([("n", 1, 0), (2, 1, 1)], axis=1)
+    assert isinstance(answer, sr.Refused) and (answer.refusal.axis, answer.refusal.sizes) == (0, (sr.dim("n"), 2))
+    assert "axis 2" in answer.refusal.message
+    for n, axis in ((3, 0), (2, 2)):
+        assert sr.concatenate([(n, 1, 0), (2, 1, 1)], axis=1).refusal.axis == axis  # type: ignore[union-attr]
+        with pytest.raises(ValueError, match=f"along dimension {axis},"):
+            np.concatenate([empty((n, 1, 0)), empty((2, 1, 1))], axis=1)
+    # Sizes that differ at every size before it are named as they were.
+    assert sr.concatenate([(3, 1, 0), (2, "n", 1)], axis=2).refusal.axis == 0  # type: ignore[union-attr]
+    assert sr.concatenate([(2, 3), ("n", 4), (2,)]).refusal.axis == 1  # type: ignore[union-attr]
+
+
+@numpy_only
 def test_tensordot_with_an_axis_named_twice_and_one_out_of_range() -> None:
     # NumPy 2.5 refuses the axis named twice first and 2.1 indexes the shapes first, so the answer is likely the
     # newest version's.
@@ -1184,12 +1228,10 @@ def test_like_with_a_size_that_may_be_negative() -> None:
 @numpy_only
 def test_broadcast_to_a_size_that_may_be_negative() -> None:
     # Issue #147: as `like` does, NumPy refuses `broadcast_to(a, (-1,))`, so `(n-1,)` holds only where n is at least 1.
-    for shape, target in [((1,), ("n-1",)), ((), ("n-m", 2)), ((2, 3), ("n-1",)), (("*B", 1), ("*B", "n-1"))]:
+    for shape, target in [((1,), ("n-1",)), ((), ("n-m", 2)), (("*B", 1), ("*B", "n-1"))]:
         answer = sr.broadcast_to(shape, target)
         assert isinstance(answer, sr.Unknown) and "may be negative" in answer.reason, answer
     assert sr.broadcast_to((1,), ("n-1",)).likely == sr.Known((sr.dim("n-1"),))  # type: ignore[union-attr]
-    # The answer where the size is not negative is the likely reading, a refusal included.
-    assert sr.broadcast_to((2, 3), ("n-1",)).likely.refusal.kind == "broadcast-to-rank"  # type: ignore[union-attr]
     with pytest.raises(ValueError, match="non-negative"):
         np.broadcast_to(np.zeros(1), (-1,))
     assert sr.broadcast_to((1,), ("n-1",), facts=sr.Facts().at_least("n", 1)) == sr.Known((sr.dim("n-1"),))
@@ -1197,6 +1239,22 @@ def test_broadcast_to_a_size_that_may_be_negative() -> None:
     # A size negative whatever its names are is refused as -1 is.
     negative = sr.dims.add(sr.dims.neg(sr.dim("k")), -1)
     assert sr.broadcast_to((1,), (negative,)).refusal.kind == "broadcast-to-negative"  # type: ignore[union-attr]
+
+
+@numpy_only
+@pytest.mark.parametrize(("shape", "target", "kind"), [
+    ((0, 0), ("n-1",), "broadcast-to-rank"),
+    ((2, 3), ("n-1",), "broadcast-to-rank"),
+    ((3,), ("n-1", 2), "broadcast-to"),
+])
+def test_broadcast_to_refused_whatever_the_sign_of_a_size(
+    shape: tuple[int, ...], target: tuple[str, ...], kind: str
+) -> None:
+    # Issue #163: refused where the size is a size, and where it is negative, as `reshape` proves for the same doubt.
+    answer = sr.broadcast_to(shape, target)
+    assert isinstance(answer, sr.Refused) and answer.refusal.kind == kind, answer
+    check(answer, [shape, target], lambda real: np.broadcast_to(np.zeros(real[0]), real[1]))
+    assert sr.reshape((5,), ("n-1", 2)).refusal.kind == "reshape-size"  # type: ignore[union-attr]
 
 
 RESHAPED_NEGATIVE = [

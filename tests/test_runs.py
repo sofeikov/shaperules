@@ -261,7 +261,11 @@ def test_broadcast_to_with_runs() -> None:
         sr.broadcast_to(("*B", 3), ("*B", 2, 3)),
     ]:
         assert isinstance(answer, Unknown) and answer.likely is not None, answer
-    assert sr.broadcast_to(("*B", 2), ("*C", 3)).refusal.kind == "broadcast-to"  # type: ignore[union-attr]
+    # Sizes that never stretch, where the runs may give the array more axes than the target, refused for that
+    # first (#163): the likely reading is the refusal of long runs.
+    apart = sr.broadcast_to(("*B", 2), ("*C", 3))
+    assert isinstance(apart, Unknown) and apart.likely.refusal.kind == "broadcast-to"  # type: ignore[union-attr]
+    assert sr.broadcast_to(("*B", 2), ("*B", 3)).refusal.kind == "broadcast-to"  # type: ignore[union-attr]
 
 
 @numpy_only
@@ -339,13 +343,118 @@ def test_one_run_beside_different_numbers_of_axes_is_refused() -> None:
     for operands in ([("*B", "k"), ("*B",)], [("*B", "k"), ("*B", "k", "j")], [("*B",), ("k", "*B")]):
         for axis in (0, -1, 5):
             answer = sr.concatenate(operands, axis)
-            assert isinstance(answer, Refused) and answer.refusal.kind == "join-rank", answer
+            if axis == 5 or operands[0] == ("*B",):
+                # NumPy brings the axis into range for the first array, and refuses one with no axes, before it
+                # compares the ranks: out of range while the run is short, or no axes where it is empty (#163).
+                assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+                assert answer.likely.refusal.kind == "join-rank"  # type: ignore[union-attr]
+            else:
+                assert isinstance(answer, Refused) and answer.refusal.kind == "join-rank", answer
             answer = sr.stack(operands, axis)
             assert isinstance(answer, Refused) and answer.refusal.kind == "stack-mismatch", answer
     assert sr.concatenate([("n", "k"), ("n",)], -1).refusal.kind == "join-rank"  # type: ignore[union-attr]
     assert sr.stack([("n", "k"), ("n",)], -1).refusal.kind == "stack-mismatch"  # type: ignore[union-attr]
     # Flattened first, arrays of any rank join.
     assert isinstance(sr.concatenate([("*B", "k"), ("*B",)], None), Unknown)
+
+
+def _filled(shape: tuple[Any, ...], length: int) -> tuple[int, ...]:
+    """A shape with its run written as `length` axes of size 2."""
+    return tuple(d for entry in shape for d in ((2,) * length if str(entry).startswith("*") else (entry,)))
+
+
+# What NumPy's message says for each refusal of the calls below, to tell its ValueErrors apart.
+_NUMPY_SAYS = {
+    "join-scalar": "zero-dimensional", "join-rank": "same number of dimensions", "axis-out-of-range": "out of bounds",
+    "join-mismatch": "must match exactly", "axis-repeated": "repeated axis", "moveaxis-count": "same number",
+    "broadcast-to": "could not be broadcast", "broadcast-to-rank": "more dimensions",
+}
+
+
+def _refused_at_each_length(
+    call: Callable[[list[tuple[Any, ...]]], sr.Outcome[sr.Shape]],
+    numpy_call: Callable[[list[tuple[int, ...]]], object],
+    shapes: list[tuple[Any, ...]],
+) -> list[str]:
+    """The kind the rule refuses with at each length of the run, 0 to 6, each held to what NumPy raises there."""
+    kinds = []
+    for length in range(7):
+        real = [_filled(shape, length) for shape in shapes]
+        concrete = call(real)
+        assert isinstance(concrete, Refused), (real, concrete)
+        with pytest.raises(Exception) as raised:  # noqa: PT011
+            numpy_call(real)
+        assert concrete.refusal.raises in {cls.__name__ for cls in type(raised.value).__mro__}, (real, raised.value)
+        assert _NUMPY_SAYS[concrete.refusal.kind] in str(raised.value), (real, concrete, raised.value)
+        kinds.append(concrete.refusal.kind)
+    return kinds
+
+
+def _zeros(shapes: list[tuple[int, ...]]) -> list[np.ndarray[Any, Any]]:
+    return [np.zeros(shape) for shape in shapes]
+
+
+@numpy_only
+@pytest.mark.parametrize(("call", "numpy_call", "shapes", "likely"), [
+    # No axes at an empty run, the axis out of range at a run of one, the ranks beyond.
+    (lambda s: sr.concatenate(s, axis=1), lambda s: np.concatenate(_zeros(s), axis=1), [("*B",), (2, "*B")],
+     "join-rank"),
+    (lambda s: sr.concatenate(s, axis=1), lambda s: np.concatenate(_zeros(s), axis=1), [("*B", 3), ("*B", 3, 1)],
+     "join-rank"),
+    # Axis 9 is out of range for runs of up to 5 axes, and axis 0 is named twice beyond.
+    (lambda s: sr.expand_dims(s[0], (0, 0, 9)), lambda s: np.expand_dims(*_zeros(s), (0, 0, 9)), [("*B", 3)],
+     "axis-repeated"),
+    # The sizes never stretch, and the array has more axes than the target at every run that is not empty.
+    (lambda s: sr.broadcast_to(s[0], (1, 1)), lambda s: np.broadcast_to(*_zeros(s), (1, 1)), [("*B", 0, 5)],
+     "broadcast-to-rank"),
+    (lambda s: sr.broadcast_to(s[0], (3, 1, 1)), lambda s: np.broadcast_to(*_zeros(s), (3, 1, 1)), [("*B", 0, 5)],
+     "broadcast-to-rank"),
+    # The target's run: too many axes for a short one, sizes that never stretch for a long one.
+    (lambda s: sr.broadcast_to(s[0], s[1]), lambda s: np.broadcast_to(np.zeros(s[0]), s[1]), [(5, 2), ("*T", 3)],
+     "broadcast-to"),
+    # The counts differ, and the destination is out of range while the run is short.
+    (lambda s: sr.moveaxis(s[0], (0, 1), 5), lambda s: np.moveaxis(*_zeros(s), (0, 1), 5), [("*B", 3)],
+     "moveaxis-count"),
+])
+def test_a_refusal_that_changes_with_the_length_of_the_run_is_unknown(
+    call: Callable[[list[tuple[Any, ...]]], sr.Outcome[sr.Shape]],
+    numpy_call: Callable[[list[tuple[int, ...]]], object],
+    shapes: list[tuple[Any, ...]],
+    likely: str,
+) -> None:
+    # Issue #163: the concrete rule and NumPy name another fault at some lengths, the likely one at long runs.
+    answer = call(shapes)
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert answer.likely.refusal.kind == likely, answer
+    kinds = _refused_at_each_length(call, numpy_call, shapes)
+    assert kinds[-1] == likely and len(set(kinds)) > 1, kinds
+
+
+@numpy_only
+@pytest.mark.parametrize(("call", "numpy_call", "shapes", "kind"), [
+    # A source named twice is refused for that at every length, before the counts are compared (#163).
+    (lambda s: sr.moveaxis(s[0], (0, 0), 5), lambda s: np.moveaxis(*_zeros(s), (0, 0), 5), [("*B", 3)],
+     "axis-repeated"),
+    (lambda s: sr.moveaxis(s[0], 0, (1, 1)), lambda s: np.moveaxis(*_zeros(s), 0, (1, 1)), [("*B", 3, 4)],
+     "axis-repeated"),
+    (lambda s: sr.expand_dims(s[0], (0, 0, 1)), lambda s: np.expand_dims(*_zeros(s), (0, 0, 1)), [("*B", 3)],
+     "axis-repeated"),
+    # In range for the first array at every length, the ranks are refused at every length.
+    (lambda s: sr.concatenate(s, axis=0), lambda s: np.concatenate(_zeros(s), axis=0), [("*B", 3), ("*B", 3, 1)],
+     "join-rank"),
+    # One run in both: the ranks fit at every length, and the sizes never do.
+    (lambda s: sr.broadcast_to(s[0], s[1]), lambda s: np.broadcast_to(np.zeros(s[0]), s[1]),
+     [("*B", 0, 5), ("*B", 1, 1)], "broadcast-to"),
+])
+def test_a_refusal_at_every_length_of_the_run_is_the_one_numpy_raises(
+    call: Callable[[list[tuple[Any, ...]]], sr.Outcome[sr.Shape]],
+    numpy_call: Callable[[list[tuple[int, ...]]], object],
+    shapes: list[tuple[Any, ...]],
+    kind: str,
+) -> None:
+    answer = call(shapes)
+    assert isinstance(answer, Refused) and answer.refusal.kind == kind, answer
+    assert set(_refused_at_each_length(call, numpy_call, shapes)) == {kind}
 
 
 def test_different_runs_beside_different_numbers_of_axes_may_have_one_rank() -> None:

@@ -484,3 +484,162 @@ def test_index_arrays_where_the_axes_left_may_hold_one_element() -> None:
     assert sr.index((), (None,) * 129).refusal.kind == "index-too-many"  # type: ignore[union-attr]
     # NumPy reads the steps of the slices first.
     assert sr.index((2,), (True,) * 65 + (slice(None, None, 0),)).refusal.kind == "slice-step-zero"  # type: ignore[union-attr]
+
+
+# The fault NumPy meets first: masks, then integers, then the broadcast, then each array's positions (issue #163).
+
+
+def numpy_key(key: tuple[Any, ...]) -> tuple[Any, ...]:
+    """The key NumPy is given for a key of the rule: an array of zeros, a mask of as many true elements as given."""
+    real: list[Any] = []
+    for item in key:
+        if isinstance(item, sr.Mask):
+            count = item.length if isinstance(item.length, int) else 0
+            real.append(np.arange(int(np.prod(item.shape))).reshape(item.shape) < count)
+        elif isinstance(item, sr.IntArray):
+            real.append(np.zeros(item.shape, np.intp))
+        else:
+            real.append(item)
+    return tuple(real)
+
+
+def numpy_answer(shape: tuple[int, ...], key: tuple[Any, ...]) -> object:
+    try:
+        return np.zeros(shape)[numpy_key(key)].shape
+    except (IndexError, ValueError) as error:
+        return error
+
+
+ONE_MASK = sr.Mask((1,) * 64, 1)
+
+
+@numpy_only
+@pytest.mark.parametrize(
+    ("shape", "key", "expected"),
+    [
+        # A mask alone, of all the array's axes and elements, is one index: no limit of index arrays.
+        ((1,) * 64, (ONE_MASK,), (1,)),
+        ((2,) + (1,) * 63, (sr.Mask((2,) + (1,) * 63, 2),), (2,)),
+        ((0,) + (1,) * 63, (sr.Mask((0,) + (1,) * 63),), (0,)),
+        # Anything beside it, or another number of elements, makes it an index array per axis.
+        ((1,) * 64, (ONE_MASK, Ellipsis), "index-arrays"),
+        ((1,) * 64, (ONE_MASK, None), "index-arrays"),
+        ((2,) + (1,) * 63, (sr.Mask((0,) + (1,) * 63),), "index-arrays"),
+        # A mask that does not fit is refused for that first.
+        ((2,) + (1,) * 63, (ONE_MASK,), "index-mask-shape"),
+    ],
+)
+def test_a_mask_of_every_element_is_one_index(shape: tuple[int, ...], key: tuple[Any, ...], expected: object) -> None:
+    answer = sr.index(shape, key)
+    real = numpy_answer(shape, key)
+    if isinstance(expected, tuple):
+        assert answer == Known(expected) and real == expected, (answer, real)
+    else:
+        assert isinstance(answer, Refused) and answer.refusal.kind == expected, answer
+        assert isinstance(real, IndexError), real
+    assert sr.index((1,) * 64, ONE_MASK) == Known((1,))
+
+
+@numpy_only
+def test_a_mask_of_every_element_with_sizes_in_doubt() -> None:
+    n = sr.sym("n")
+    assert sr.index((n,) + (1,) * 63, sr.Mask((n,) + (1,) * 63, "j")) == Known((sr.dim("j"),))
+    # Equal elements only at n = 0: likely an index array per axis, 64 of them.
+    answer = sr.index((n,) + (1,) * 63, sr.Mask((0,) + (1,) * 63))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert answer.likely.refusal.kind == "index-arrays"
+
+
+@numpy_only
+@pytest.mark.parametrize(
+    ("shape", "key", "kind", "axis"),
+    [
+        # The masks before the integers, wherever they stand.
+        ((2, 2), (-5, sr.Mask((1,))), "index-mask-shape", 1),
+        ((0, 0), (0, sr.Mask((3,))), "index-mask-shape", 1),
+        ((3, 3), (sr.Mask((2,)), sr.Mask((4,))), "index-mask-shape", 0),
+        # The integers before the broadcast, wherever they stand.
+        ((1, 1, 1), (sr.IntArray((3,)), 4, sr.IntArray((2,))), "index-out-of-bounds", 1),
+        ((3, 3, 3), (sr.IntArray((2,)), sr.IntArray((3,)), 7), "index-out-of-bounds", 2),
+        ((0, 2, 2), (sr.IntArray(()), sr.IntArray((2,)), sr.IntArray((3,))), "index-out-of-bounds", 0),
+        # The masks before the broadcast.
+        ((2, 2, 3), (sr.IntArray((2,)), sr.IntArray((3,)), sr.Mask((2,))), "index-mask-shape", 2),
+        # The masks before a step of 0, and the integers and steps in the order written.
+        ((3, 3), (sr.Mask((5,)), slice(None, None, 0)), "index-mask-shape", 0),
+        ((3, 3, 3), (slice(None, None, 0), sr.Mask((5,))), "index-mask-shape", 1),
+        ((3, 3, 3), (7, slice(None, None, 0), sr.IntArray((2,))), "index-out-of-bounds", 0),
+        ((3, 3, 3), (slice(None, None, 0), 7), "slice-step-zero", None),
+        # The positions of each array in turn, in the order written.
+        ((1, 0), ([5, 0], [0]), "index-out-of-bounds", 0),
+        ((0, 1), ([0], [5, 0]), "index-out-of-bounds", 0),
+        ((2, 2), ([0, 5], [7, 0]), "index-out-of-bounds", 0),
+        ((1, 0), ([0, 5], sr.IntArray((2,))), "index-out-of-bounds", 0),
+    ],
+)
+def test_index_names_the_fault_numpy_meets_first(
+    shape: tuple[int, ...], key: tuple[Any, ...], kind: str, axis: int | None
+) -> None:
+    answer = sr.index(shape, key)
+    assert isinstance(answer, Refused) and (answer.refusal.kind, answer.refusal.axis) == (kind, axis), answer
+    real = numpy_answer(shape, key)
+    assert type(real).__name__ == answer.refusal.raises, real
+    if kind == "index-mask-shape":
+        assert f"along axis {axis};" in str(real), real
+    elif kind == "index-out-of-bounds":
+        assert f"for axis {axis} " in str(real), real
+
+
+@numpy_only
+def test_a_size_in_doubt_before_a_fault_at_every_size() -> None:
+    # NumPy reads the mask first: it does not fit at every n but 0 and 3, where the integer is out of bounds.
+    answer = sr.index((3, 3), (sr.Mask(("n",)), 7))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert (answer.likely.refusal.kind, answer.likely.refusal.axis) == ("index-mask-shape", 0)
+    for n in range(6):
+        concrete = sr.index((3, 3), (sr.Mask((n,)), 7))
+        real = numpy_answer((3, 3), (sr.Mask((n,)), 7))
+        assert isinstance(concrete, Refused) and isinstance(real, IndexError)
+        assert concrete.refusal.kind == ("index-out-of-bounds" if n in (0, 3) else "index-mask-shape")
+        assert ("boolean index" in str(real)) == (concrete.refusal.kind == "index-mask-shape"), (n, real)
+    # A mask in doubt before a step of 0 is likely the mask's refusal, as NumPy reads it first.
+    answer = sr.index((3, 3), (sr.Mask(("n",)), slice(None, None, 0)))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert answer.likely.refusal.kind == "index-mask-shape"
+    assert isinstance(numpy_answer((3, 3), (sr.Mask((5,)), slice(None, None, 0))), IndexError)
+    assert isinstance(numpy_answer((3, 3), (sr.Mask((3,)), slice(None, None, 0))), ValueError)
+    # The axes of one mask in turn: axis 0 in doubt, axis 1 never fits.
+    answer = sr.index(("n", 1), sr.Mask((2, 3)))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert (answer.likely.refusal.kind, answer.likely.refusal.axis) == ("index-mask-shape", 0)
+    assert "along axis 0;" in str(numpy_answer((5, 1), (sr.Mask((2, 3)),)))
+    assert "along axis 1;" in str(numpy_answer((2, 1), (sr.Mask((2, 3)),)))
+    # An integer that is in bounds on a long axis, before arrays that never broadcast: likely their refusal.
+    answer = sr.index((1, "n", 1), (sr.IntArray((3,)), 4, sr.IntArray((2,))))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert answer.likely.refusal.kind == "index-broadcast"
+    assert "shape mismatch" in str(numpy_answer((1, 9, 1), (sr.IntArray((3,)), 4, sr.IntArray((2,)))))
+    assert "index 4" in str(numpy_answer((1, 2, 1), (sr.IntArray((3,)), 4, sr.IntArray((2,)))))
+
+
+@numpy_only
+def test_index_arrays_in_doubt_are_likely_numpys_index_error() -> None:
+    answer = sr.index((5, 5), (sr.IntArray(("n",)), sr.IntArray(("n+1",))))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert (answer.likely.refusal.kind, answer.likely.refusal.raises) == ("index-broadcast", "IndexError")
+    (doubt,) = answer.doubts
+    assert isinstance(doubt.likely, Refused) and doubt.likely.refusal.raises == "IndexError"
+    assert isinstance(numpy_answer((5, 5), (sr.IntArray((2,)), sr.IntArray((3,)))), IndexError)
+
+
+@numpy_only
+def test_a_bool_selects_one_element_or_none_beside_index_arrays() -> None:
+    # An empty array of positions beside a bool is empty for either bool.
+    assert sr.index((5, 5), (sr.IntArray((0,)), sr.Mask(()))) == Known((0, 5))
+    assert sr.index((5, 5), (sr.IntArray((0,)), True)) == sr.index((5, 5), (sr.IntArray((0,)), False)) == Known((0, 5))
+    for length in (0, 1):
+        assert numpy_answer((5, 5), (sr.IntArray((0,)), sr.Mask((), length))) == (0, 5)
+    # Two positions beside it are taken by True alone.
+    answer = sr.index((5, 5), (sr.IntArray((2,)), sr.Mask(())))
+    assert isinstance(answer, Unknown) and answer.likely == Known((2, 5)), answer
+    assert numpy_answer((5, 5), (sr.IntArray((2,)), sr.Mask((), 1))) == (2, 5)
+    assert isinstance(numpy_answer((5, 5), (sr.IntArray((2,)), sr.Mask((), 0))), IndexError)
