@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from numpy.lib.stride_tricks import as_strided
 
@@ -112,6 +112,8 @@ def held(
 
 @RUNS
 @given(shapes(min_rank=1, max_rank=3), st.lists(operations, max_size=3), st.lists(operations, max_size=3), lows)
+# A size that may be negative, k-2, beside a broadcast: it once raised AssertionError (#157).
+@example(("0", "k-2", "k"), [("transpose", None), ("index", 0)], [], {"k": 1, "m": 0, "n": 0})
 def test_in_place_of_views(
     base: tuple[str, ...], ops_t: list[tuple[Any, ...]], ops_o: list[tuple[Any, ...]], low: dict[str, int]
 ) -> None:
