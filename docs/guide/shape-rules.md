@@ -878,7 +878,7 @@ Known(value=(2, 4))
 
 ```
 
-How many elements a mask selects is not known before it is computed. A `Mask` carries that number as a new name of its own, unless it is given. The same `Mask` object gives the same name wherever it is used, and `~mask` selects the rest, so the two pieces of an array split by a mask join back to its length:
+How many elements a mask selects is not known before it is computed. A `Mask` carries that number as a new name of its own, unless it is given or the mask's shape holds a 0, where it is 0. The same `Mask` object gives the same name wherever it is used, and `~mask` selects the rest, so the two pieces of an array split by a mask join back to its length:
 
 ```python
 >>> n = sr.sym("n")
@@ -892,7 +892,7 @@ Known(value=(2, 4))
 
 ```
 
-The values of an `IntArray` are taken to be valid positions, so an array of positions is refused only where every position is out of bounds: on an axis of size 0, when the arrays pick an element. NumPy raises `IndexError` for each refusal:
+The values of an `IntArray` are taken to be valid positions, so an array of positions is refused only where every position is out of bounds: on an axis of size 0, when the arrays pick an element. Where they may pick none, as an array of shape `(n,)`, the answer is `Unknown` and the refusal is its likely reading. NumPy raises `IndexError` for each refusal:
 
 ```python
 >>> sr.index((3, 4), sr.Mask((3, 5))).refusal.kind
@@ -900,6 +900,8 @@ The values of an `IntArray` are taken to be valid positions, so an array of posi
 >>> sr.index((3, 4), (sr.IntArray((2,)), sr.IntArray((3,)))).refusal.kind
 'index-broadcast'
 >>> sr.index((0, 4), sr.IntArray((2,))).refusal.kind
+'index-out-of-bounds'
+>>> sr.index((0, 4), sr.IntArray(("n",))).likely.refusal.kind
 'index-out-of-bounds'
 
 ```
@@ -974,7 +976,21 @@ Unknown(reason='the slice selects 3 elements only when the axis, of size n, is l
 
 ```
 
-A slice with a negative step and a bound has no formula for a symbolic size. Its likely reading is `ANY`.
+A slice with integer bounds that gives one length at every size is `Known`, as `a[5:2]` is 0 and `a[::-1]` is `n`. Where the length depends on the size, the likely reading is the length on a long axis, and is never negative: `a[5::-1]` is likely 6, `a[-2:5]` likely 0.
+
+```python
+>>> sr.index((n,), slice(5, 2))
+Known(value=(0,))
+>>> sr.fmt(sr.slice_length(n, slice(-1, None, -1)).unwrap())
+'n'
+>>> sr.slice_length(n, slice(5, None, -1)).likely
+Known(value=6)
+>>> sr.slice_length(n, slice(-2, 5)).likely
+Known(value=0)
+
+```
+
+A slice with a negative step and a bound that is a size has no formula for a symbolic size, unless it selects nothing at every size. Its likely reading is `ANY`.
 
 A bound may be a size too, as `a[:k]` with `k` of size `K`, or `a[:n - 1]`. Python clamps it to the axis as it clamps an integer, so `a[:k]` selects `k` elements where `k <= n` and `n` beyond, and the cases say so. A formula that may be negative, as `n - 1` at `n = 0`, counts from the end there, and its likely reading takes the sign it has where no name is 0:
 

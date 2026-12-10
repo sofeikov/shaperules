@@ -1,6 +1,7 @@
 """Indexing: integers, slices, `None` and `...`, and arrays of integers and boolean masks."""
 from __future__ import annotations
 
+import math
 import operator
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -8,7 +9,7 @@ from functools import partial
 from types import EllipsisType
 from typing import Any, cast
 
-from . import _fast
+from . import _fast, forms
 from ._assemble import assemble, check_only, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
@@ -69,7 +70,8 @@ class IntArray:
 class Mask:
     """A boolean mask in an index, known by its shape and the number of elements it selects.
 
-    The number is a name made with `fresh` unless it is given. Using one
+    The number is a name made with `fresh` unless it is given, or 0 for
+    a mask with a 0 in its shape. Using one
     `Mask` object twice gives the same number twice, so `x[m]` and `y[m]`
     have the same length. `~m` selects the rest: `prod(shape) - length`.
     A shape with a run of axes is not taken yet: it raises
@@ -85,8 +87,9 @@ class Mask:
 
     def __init__(self, shape: ShapeLike | str, length: DimLike | None = None) -> None:
         sizes = ranked(shape)
-        count = fresh("k") if length is None else dim(length)
         total = prod(sizes)
+        # A mask with no elements selects none: no name is made for that count.
+        count = (0 if total == 0 else fresh("k")) if length is None else dim(length)
         if isinstance(count, int) and isinstance(total, int) and count > total:
             raise ValueError(f"a mask of shape {fmt_shape(sizes)} selects at most {total} elements, not {count}")
         object.__setattr__(self, "shape", sizes)
@@ -729,7 +732,13 @@ def _positions(
         axis=axis,
         sizes=(size,),
     )
-    if at_most(size, 0) and at_least(count, 1):
+    if at_most(size, 0) and not at_least(count, 1):
+        # Every position is out of bounds, and the advanced indices may pick none.
+        return Unknown(
+            f"positions on axis {axis}, of size {fmt(size)}, are out of bounds unless the index arrays are empty",
+            refusal,
+        )
+    if at_most(size, 0):
         if not array or (isinstance(result, Known) and _has_elements(result.value)):
             return refusal
         if empty is Decision.REFUSE:
@@ -862,31 +871,7 @@ def _slice_split(size: Dim, item: slice) -> Split | Known[Sizes] | Refused | Non
         return _sized_split(size, start, stop, stride)
     if isinstance(size, int):
         return Known((len(range(*slice(start, stop, stride).indices(size))),))
-    marks = {0}
-    for bound in (start, stop):
-        if bound is not None:
-            marks.update(v for v in (bound, bound + 1, -bound, -bound - 1) if v >= 0)
-    # Where the span crosses the point below which the length is 0.
-    k = abs(stride)
-    for low, _ in _stretches(marks):
-        alpha, beta = _span(low, start, stop, stride)
-        if alpha == 1:
-            marks.add(max(0, 1 - k - beta))
-        elif alpha == -1:
-            marks.add(max(0, beta + k))
-    found: list[tuple[int, int | None, Dim]] = []
-    for low, high in _stretches(marks):
-        alpha, beta = _span(low, start, stop, stride)
-        if alpha == 0 or alpha * low + beta <= -k:
-            length: Dim = max(0, -(-(alpha * low + beta) // k))
-        elif alpha == 1:
-            length = floordiv(add(size, beta + k - 1), k)
-        else:
-            length = floordiv(sub(beta + k - 1, size), k)
-        if found and found[-1][2] == length:
-            found[-1] = (found[-1][0], high, length)
-        else:
-            found.append((low, high, length))
+    found = _stretch_lengths(size, start, stop, stride)
     cases: list[Case[Sizes]] = []
     for low, high, length in reversed(found):
         when = compare(size, ">=", low)
@@ -894,6 +879,113 @@ def _slice_split(size: Dim, item: slice) -> Split | Known[Sizes] | Refused | Non
             when = all_of(when, compare(size, "<=", high))
         cases.append(Case(when, Known((length,))))
     return split(cases)
+
+
+Stretch = tuple[int, int | None, Dim, tuple[int, int] | None]
+"""Sizes from `low` to `high` (None: no end), the slice's length there, and its rate `(a, b)`, where the
+length is `ceil((a*size + b) / k)`, or None where it is a constant."""
+
+
+def _stretch_lengths(
+    size: Dim, start: int | None, stop: int | None, stride: int, least: int = 0, most: int | None = None
+) -> list[tuple[int, int | None, Dim]]:
+    """The length of a slice with integer bounds on each stretch of sizes, as `(low, high, length)`.
+
+    The stretches run from size `least` up to `most`, or with no end, and
+    two next to each other never have the same length.
+    """
+    marks = {least}
+    for bound in (start, stop):
+        if bound is not None:
+            marks.update(v for v in (bound, bound + 1, -bound, -bound - 1) if v >= least)
+    # Where the span crosses the point below which the length is 0.
+    k = abs(stride)
+    for low, _ in _stretches(marks):
+        alpha, beta = _span(low, start, stop, stride)
+        if alpha == 1:
+            marks.add(max(least, 1 - k - beta))
+        elif alpha == -1:
+            marks.add(max(least, beta + k))
+    found: list[Stretch] = []
+    for low, high in _stretches(marks):
+        if most is not None:
+            if low > most:
+                break
+            high = most if high is None else min(high, most)
+        alpha, beta = _span(low, start, stop, stride)
+        entry: Stretch
+        if alpha == 0 or alpha * low + beta <= -k:
+            entry = (low, high, max(0, -(-(alpha * low + beta) // k)), None)
+        elif alpha == 1:
+            entry = (low, high, floordiv(add(size, beta + k - 1), k), (alpha, beta))
+        else:
+            entry = (low, high, floordiv(sub(beta + k - 1, size), k), (alpha, beta))
+        if found and found[-1][2] == entry[2]:
+            found[-1] = (found[-1][0], high, entry[2], entry[3])
+        else:
+            found.append(entry)
+    joined: list[Stretch] = []
+    for entry in found:
+        while joined:
+            both = _joined(joined[-1], entry, k)
+            if both is None:
+                break
+            joined.pop()
+            entry = both
+        joined.append(entry)
+    return [(low, high, length) for low, high, length, _ in joined]
+
+
+def _joined(before: Stretch, after: Stretch, k: int) -> Stretch | None:
+    """Two stretches next to each other as one, where one length holds on both, or None.
+
+    A formula that is one integer on its stretch, as `2 - n` is 0 where
+    `n` is 2, is that integer. A formula that also gives the integer of
+    the stretch beside it, as `n // 2` gives 0 at size 0, holds on both.
+    """
+    one, other = _constant(before, k), _constant(after, k)
+    if one is not None and one == other:
+        return (before[0], after[1], one, None)
+    for value, ends, formula in ((one, before, after), (other, after, before)):
+        rate = formula[3]
+        if value is not None and rate is not None and ends[1] is not None:
+            if all(-(-(rate[0] * v + rate[1]) // k) == value for v in (ends[0], ends[1])):
+                return (before[0], after[1], formula[2], rate)
+    return None
+
+
+def _constant(stretch: Stretch, k: int) -> int | None:
+    """The length on a stretch where it is one integer: a constant, or a rate equal at both ends of the stretch.
+
+    A rate never falls or never rises, so equal at both ends it is equal on all of it.
+    """
+    low, high, length, rate = stretch
+    if rate is None:
+        return cast(int, length)
+    if high is None:
+        return None
+    first, last = (-(-(rate[0] * v + rate[1]) // k) for v in (low, high))
+    return first if first == last else None
+
+
+def _integer_bounds(size: Dim, start: int | None, stop: int | None, stride: int) -> Outcome[Dim]:
+    """A slice with integer bounds of an axis whose size is a formula, by its stretches of sizes.
+
+    Only the sizes the axis can take, by its bounds, are read. One length
+    on all of them is the answer. Otherwise the likely reading is the
+    length on a long axis, the last stretch, which is never negative.
+    """
+    low, high = bounds(size)
+    least = 0 if low is None else max(0, low)
+    found = _stretch_lengths(size, start, stop, stride, least, None if high is None or high < least else high)
+    if len(found) == 1:
+        return Known(found[0][2])
+    likely = found[-1][2]
+    if stride < 0 and (start is not None or stop is not None):
+        reason = f"a backward slice with bounds over an axis of size {fmt(size)} has no one formula"
+    else:
+        reason = f"the slice selects {fmt(likely)} elements only when the axis, of size {fmt(size)}, is long enough"
+    return Unknown(reason, Known(likely))
 
 
 def _sized_split(size: Dim, start: Dim | None, stop: Dim | None, stride: int) -> Split | Known[Sizes] | Refused | None:
@@ -977,8 +1069,10 @@ def slice_length(size: DimLike, item: slice, *, facts: Facts | None = None) -> O
 
     For a known size this is `len(range(*item.indices(size)))`. For a
     formula the answer is `Known` where one formula holds for every
-    assignment (`n[::2]` is `(n+1)//2`, `n[:]` is `n`) and `Unknown`
-    with the usual reading otherwise (`n[1:]` is `n-1` unless `n` is 0).
+    assignment (`n[::2]` is `(n+1)//2`, `n[:]` is `n`, `n[5:2]` is 0)
+    and `Unknown` otherwise, likely the length on a long axis, which is
+    never negative (`n[1:]` is `n-1` unless `n` is 0, `n[-2:5]` is 0
+    from `n` of 7 up).
 
     Args:
         size: The size of the axis.
@@ -1012,6 +1106,10 @@ def _slice_length(size: Dim, item: slice) -> Outcome[Dim]:
         if start is None and stop is None and abs(stride) == 1:
             return Known(ANY)
         return Unknown("the size of the axis sliced is not known", Known(ANY))
+    if isinstance(start, (int, type(None))) and isinstance(stop, (int, type(None))):
+        return _integer_bounds(size, start, stop, stride)
+    if _crossed(start, stop, stride):
+        return Known(0)
     if stride < 0:
         return _backward(size, start, stop, -stride)
     # Where each end falls, as a formula over the size, when one formula
@@ -1030,10 +1128,42 @@ def _slice_length(size: Dim, item: slice) -> Outcome[Dim]:
             return Known(count)
         if _never_positive(span):
             return Known(0)
+    crossed = _on_a_long_axis(span, size) <= 0
+    if crossed or isinstance(count, int):
+        # One length at every size is likely here, as for a start past the end: the cases say whether.
+        one = _sized_split(size, start, stop, stride)
+        if isinstance(one, Known):
+            return Known(one.value[0])
+    if crossed:
+        # The ends cross on a long axis: no element is selected.
+        count = 0
     return Unknown(
         f"the slice selects {fmt(count)} elements only when the axis, of size {fmt(size)}, is long enough",
         Known(count),
     )
+
+
+def _crossed(start: Dim | None, stop: Dim | None, stride: int) -> bool:
+    """Whether a slice selects nothing at every size: two bounds of one sign, the stop not past the start.
+
+    Python clamps a bound of either sign to the axis without changing the
+    order of two bounds of the same sign.
+    """
+    if start is None or stop is None:
+        return False
+    if not _never_positive(sub(stop, start) if stride > 0 else sub(start, stop)):
+        return False
+    if _never_negative(start) and _never_negative(stop):
+        return True
+    return _never_positive(add(start, 1)) and _never_positive(add(stop, 1))
+
+
+def _on_a_long_axis(value: Dim, size: Dim) -> int:
+    """The value of a formula where the axis is long: its size's names far larger than the other names."""
+    if not isinstance(value, PolyForm):
+        return value if isinstance(value, int) else 1
+    axis = set(forms.names(size))
+    return forms.evaluate(value, {name: 1 << 20 if name in axis else 1 << 10 for name in forms.names(value)})
 
 
 def _forward_bound(size: Dim, bound: Dim | None, default: int | None) -> tuple[Dim, bool]:
@@ -1065,9 +1195,7 @@ def _forward_bound(size: Dim, bound: Dim | None, default: int | None) -> tuple[D
 
 
 def _backward(size: Dim, start: Dim | None, stop: Dim | None, stride: int) -> Outcome[Dim]:
-    """A slice with a negative step: only the whole axis has one formula."""
-    if start is None and stop is None:
-        return Known(_ceil_div(size, stride))
+    """A slice with a negative step and a bound that is a size: no one formula is written."""
     return Unknown(
         f"a backward slice with bounds over an axis of size {fmt(size)} has no one formula",
         Known(ANY),
@@ -1085,7 +1213,10 @@ def _never_negative(value: Dim) -> bool:
     if isinstance(value, AnyDim):
         return False
     low = bounds(value)[0]
-    return low is not None and low >= 0
+    if low is not None and low >= 0:
+        return True
+    relaxed = _floors_relaxed(value) if isinstance(value, PolyForm) else None
+    return relaxed is not None and _never_negative(relaxed)
 
 
 def _never_positive(value: Dim) -> bool:
@@ -1093,7 +1224,32 @@ def _never_positive(value: Dim) -> bool:
     if isinstance(value, AnyDim):
         return False
     high = bounds(value)[1]
-    return high is not None and high <= 0
+    if high is not None and high <= 0:
+        return True
+    relaxed = _floors_relaxed(forms.neg(value)) if isinstance(value, PolyForm) else None
+    return relaxed is not None and _never_negative(relaxed)
+
+
+def _floors_relaxed(value: PolyForm) -> Dim | None:
+    """A form at most `d` times this one, for a `d` of 1 or more, with no floored division subtracted.
+
+    A floored division with a negative coefficient, alone in its term, is
+    at most its dividend over its divisor, so `n - m//2` is at least half
+    of `2*n - m`, which `bounds` reads. None where no floored division is
+    subtracted, or where one in a product is.
+    """
+    floors = [mono for mono, c in value.terms if c < 0 and any(isinstance(a, forms.Floor) for a in mono)]
+    if not floors or any(len(mono) != 1 for mono in floors):
+        return None
+    divisor = math.lcm(*(cast(forms.Floor, mono[0]).div for mono in floors))
+    relaxed = forms.ZERO
+    for mono, c in value.terms:
+        if mono in floors:
+            floor = cast(forms.Floor, mono[0])
+            relaxed = forms.add(relaxed, forms.scale(floor.inner, c * (divisor // floor.div)))
+        else:
+            relaxed = forms.add(relaxed, PolyForm(((mono, c * divisor),)))
+    return normalize(relaxed)
 
 
 def _part(value: object) -> Dim | None:
