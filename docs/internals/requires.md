@@ -18,12 +18,14 @@ This page records how the guard of a chain of calls is found, why, what must be 
 The rules answer one call at a time. A function is a chain of calls, and its author asks the other question: what must hold of `a`, `b` and `c` for none of these ten calls to raise? The answer is a guard, printed as Python, that a function can check at its top.
 
 ```python
-chain = sr.Chain(
+from shaperules.chains import Chain, Ref, Step
+
+chain = Chain(
     inputs={"x": ("n", "d"), "w": ("e", "h"), "bias": ("g",)},
     steps=[
-        sr.Step("matmul", sr.Ref("x"), sr.Ref("w")),
-        sr.Step("broadcast", sr.Ref(0), sr.Ref("bias")),
-        sr.Step("reduce_shape", "max", sr.Ref(1), axis=-1),
+        Step("matmul", Ref("x"), Ref("w")),
+        Step("broadcast", Ref(0), Ref("bias")),
+        Step("reduce_shape", "max", Ref(1), axis=-1),
     ],
 )
 pre = sr.requires(chain)
@@ -70,6 +72,8 @@ n != 2 and k != 1 and k != n-1 -> broadcast
 
 **Answer taken: as data, a list of steps over named inputs, as the issue proposed. A tracer over a Python function is a client's, numty's ([numty#551](https://github.com/sofeikov/numty/issues/551)).**
 
+Only `requires` is at the top level, `sr.requires`. The types below live in the module `shaperules.chains`, which defines `requires` too, and are imported from there. The module is not named `shaperules.requires`: `__init__` imports the function under that name, which makes the package's attribute `requires` the function, not the module, so `import shaperules.requires as m` would give the function. That is how `shaperules.repairs` stands today (`import shaperules.repairs as m` gives the function `repairs`); `from shaperules.repairs import Repair` works, but the two meanings of one name are worth not repeating.
+
 ```python
 @dataclass(frozen=True)
 class Ref:
@@ -108,14 +112,17 @@ class Open:
 
 @dataclass(frozen=True)
 class Precondition:
-    guard: Condition                # the "or" of the paths that reach the end
+    guard: Condition                # the "or" of the paths that reach the end: where it holds, the chain runs
+    necessary: Condition            # guard "or" each open path's condition: where it fails, the chain raises
     paths: tuple[Path, ...]
     open: tuple[Open, ...]
     complete: bool                  # no path is open
     def parts(self) -> GuardParts   # for a client that unifies names: see "A second client"
 ```
 
-`guard` is the "or" of the paths that reach the end. Where `complete` is False it is still a proof in one direction: wherever it holds, the chain runs, since each path in it has been followed to the end. It is not the weakest such condition: an open path may run too. `open` lists, for each path stopped, the step and the reason, which is what the issue asks the result to say ("which call left it open"). `sr.requires(chain, facts=..., expect=..., no_copy=...)` takes the caller's facts, a shape the last step must have, and whether every `reshape` and `ravel` must keep the buffer.
+`guard` is the "or" of the paths that reach the end. Where `complete` is False it is still a proof in one direction: wherever it holds, the chain runs, since each path in it has been followed to the end. It is not the weakest such condition: an open path may run too. `necessary` is `guard` "or" the condition of each open path: it fails only where the chain certainly raises, since every path that could run is in it. Where `complete` is True the two are equal. A client that raises when the guard fails, as numty's codemod does ([numty#551](https://github.com/sofeikov/numty/issues/551)), raises on `necessary`, so that it never rejects a call that would run; a client that wants a proof uses `guard`. `open` lists, for each path stopped, the step and the reason, which is what the issue asks the result to say ("which call left it open").
+
+`sr.requires(chain, facts=..., expect=..., no_copy=..., max_paths=256)` takes the caller's facts, a shape the last step must have, whether every `reshape` and `ravel` must keep the buffer, and the most paths the pass follows (section 6).
 
 `expect=` adds to each path, at the end, that the last shape equals the shape expected: a path of another rank is dropped, and one of the same rank gets `compare(a, "==", b)` for each axis. It needs nothing new.
 
@@ -162,14 +169,14 @@ Facts(n >= 1)
 ```python
 >>> sr.reduce_shape("max", ("n", "m"), axis=0).reason
 'the reduction needs an element: n must not be 0'
->>> sr.reduce_shape("max", ("n", "m"), axis=0, facts=sr.Facts().at_least("n", 1))
-Known(value=(PolyForm(terms=((('m',), 1),)),))
+>>> sr.fmt_shape(sr.reduce_shape("max", ("n", "m"), axis=0, facts=sr.Facts().at_least("n", 1)).unwrap())
+'(m,)'
 
 ```
 
 In the prototype the chain `x[0]`, then `max(x, axis=0)`, has the guard `n >= 1` and is complete with the facts, and is open at `max` without them.
 
-Extending `Facts` with `!=`, divisibility and equalities of formulas would make more calls decide, the `_is_one` of `squeeze` reading `n != 1` for one. That is the issue's prerequisite as it was written, and it is still worth doing for `facts=` in general, where numty's `_guards.py` meets `if n != 1:`; but `requires` does not wait for it. What `requires` needs from `cases.py` is smaller:
+Extending `Facts` with `!=`, divisibility and equalities of formulas would make more calls decide, the `_is_one` of `squeeze` reading `n != 1` for one. That is the issue's prerequisite as it was written, and it is still worth doing for `facts=` in general, where numty's `_guards.py` meets `if n != 1:`; but `requires` does not wait for it. It is filed as [#176](https://github.com/sofeikov/shaperules/issues/176). What `requires` needs from `cases.py` is smaller:
 
 - `Condition.substitute(pins)`: the condition with integers put in for names, rebuilt with `compare` and `divides` so that it simplifies, formulas below 0 allowed;
 - `Condition.facts_part(facts)`: the facts of the bound parts of an "and", the rest left out, where `as_facts` returns None for the whole when one part is not a bound;
@@ -263,7 +270,7 @@ Many of those paths differ only in a shape no later step reads. The MLP splits o
 
 Every merged guard agreed with NumPy where it was checked: the 300 random chains, and the four chains of six names or fewer. Merging every shape, not only those still read, never fired: two paths always differed in the shape of some step. A merged path's condition is an "or", so its facts are those of the parts the paths share, often none; all 300 random chains were still complete.
 
-**Answer taken: split along `expanded()`, drop refusals and `FALSE` at once, merge paths whose shapes still to be read agree, and cap the paths.** Over a cap, 256 paths, the pass stops and the paths it holds are open at that step, with the reason "too many cases"; `complete` is False. A cap keeps a client such as numty, which runs inside mypy, from a guard of megabytes. A `Path` then holds the last shape, not every step's, since a merged path has one shape only where it is still read.
+**Answer taken: split along `expanded()`, drop refusals and `FALSE` at once, merge paths whose shapes still to be read agree, and cap the paths.** Over the cap, `max_paths`, 256 unless the caller gives another, the pass stops and the paths it holds are open at that step, with the reason "too many cases"; `complete` is False, and `necessary` holds wherever those paths do. A cap keeps a client such as numty, which runs inside mypy, from a guard of megabytes. A `Path` then holds the last shape, not every step's, since a merged path has one shape only where it is still read.
 
 ## 7. Exact and minimal
 
@@ -325,6 +332,7 @@ As the cases are, one level up. A property test in `tests/test_requires.py` draw
 - the guard, printed as Python and evaluated, gives `guard.holds`;
 - where `complete` is True, the guard holds exactly where the chain runs in NumPy without raising, on arrays of zeros of those shapes;
 - where `complete` is False, the guard holds only where the chain runs: it stays a proof in that direction;
+- `necessary` holds wherever the chain runs, and equals the guard where `complete` is True;
 - on the path that holds, the last shape is the shape NumPy gives;
 - with `expect=`, the guard holds exactly where the chain runs and the last shape is the one expected; with `no_copy=True`, also where `np.shares_memory` says each `reshape` and `ravel` kept the buffer, or the array has no element.
 
@@ -332,12 +340,14 @@ The prototype's checks are this test without Hypothesis: 300 chains, 11,226 assi
 
 The JAX and torch guards are checked later, and their cost given before. The cheap path for JAX is to trace the whole chain once per assignment with `jax.eval_shape`, which `answer` of `_Jax` in `tools/libraries.py` already uses: about 51,000 traces for 200 chains, too many for a pull request at a few ms each. It goes into `libraries-weekly.yml`, or into the `JAX (property tests)` jobs with fewer examples, decided with the numbers from CI in that pull request.
 
-## Questions for the maintainer
+## Decisions
 
-1. **What `guard` is where `complete` is False.** Proposed: the "or" of the closed paths, a sufficient condition, with the open paths in `open`. A function guarded by it never runs a call that raises, but refuses every input that takes an open path, even one that would run. The other choice puts each open path's condition in too: a necessary condition, which lets through every input that runs and some that raise. numty's codemod inserts the guard as `raise ValueError`, so the first can reject working calls. Which should `guard` be, with the other offered beside it?
-2. **The cap.** 256 paths, then open. Or no cap and the caller's own limit, as `sr.library` has `max_axes`.
-3. **Names.** `requires`, `Chain`, `Step`, `Ref`, `Precondition`, `GuardParts`: `Ref` and `Step` are generic words to export at the top level. They could live in `shaperules.requires` only, with `sr.requires` the one name at the top.
-4. **Facts with `!=` and divisibility.** Not needed for `requires` (question 3); worth doing on its own for `facts=` and numty's branches. File it, or leave it in Cases: design's Next?
+The maintainer answered the four questions this page left open.
+
+1. **The guard where the chain is not complete.** `guard` stays the sufficient condition, the "or" of the closed paths, and `necessary` is beside it, `guard` "or" each open path's condition. A client that raises on a guard raises on `necessary`; one that wants a proof uses `guard` (section 1).
+2. **The cap.** 256 paths by default, and `max_paths=` on `requires` for the caller to change it (section 6).
+3. **Names.** Only `requires` at the top level. `Chain`, `Step`, `Ref`, `Precondition`, `Path`, `Open` and `GuardParts` live in `shaperules.chains` (section 1).
+4. **Facts that are not bounds.** `!=`, divisibility and a name equal to a formula are [#176](https://github.com/sofeikov/shaperules/issues/176), apart from `requires`, which does not need them (section 3).
 
 ## Sub-issues
 
@@ -347,7 +357,7 @@ In this order. Each is its own pull request, NumPy only, adding no CI job.
 2. **Cases for the joins and `broadcast_to`.** `concatenate`, `stack`, `hstack`, `vstack`, `column_stack` and `dstack`: the sizes off the joined axis are equal, column by column, through `meet_split`; `broadcast_to`: each size is the target's or 1. Held as the cases of every rule are.
 3. **Cases for the reductions that need an element.** Every reduction whose `Reduction.empty` is not `Empty.FINE` writes `size >= 1`, or the array's number of elements `>= 1` for `axis=None`, and the case where it raises. Then the other small ones: `diff`'s `n` within the axis, negative counts of `tile` and `repeat`, negative widths of `pad`.
 4. **Path conditions.** `Condition.substitute(pins)`, which puts integers in for names and simplifies, a formula below 0 allowed; `Condition.pins()`, public; `Condition.facts_part(facts)`, the facts of the bound parts of an "and". Property tests: each agrees with `holds` at every small assignment.
-5. **`sr.requires` over data.** `Chain`, `Step`, `Ref`, `Precondition`, `Path`, `Open`; the forward pass of this page with the cap and the two rewrites of the guard; `expect=`; `Dialect.requires` through the dialect's own rules. `tests/test_requires.py` holds the guard to NumPy as above. A guide page, with the MLP above as its example, and the API reference.
+5. **`sr.requires` over data.** `shaperules.chains` with `Chain`, `Step`, `Ref`, `Precondition`, `Path`, `Open`; the forward pass of this page with `max_paths`, `guard` and `necessary`, and the two rewrites of the guard; `expect=`; `Dialect.requires` through the dialect's own rules. `tests/test_requires.py` holds the guard to NumPy as above. A guide page, with the MLP above as its example, and the API reference.
 6. **The guard's parts.** `GuardParts`, `Precondition.parts()` and `Path.parts(generic=...)`, for numty#27: names that must be one size, names solved as formulas, bounds, divisibility, and the rest. Tested by rebuilding the condition from its parts and holding it to the original at every small assignment.
 7. **Cases for a copy, and `no_copy=True`.** `layout.reshape`, `layout.ravel`, `c_contiguous` and `layout.index` write cases, a copy as the refusal `reshape-copies`, at the four places listed above; `requires` carries a layout beside each shape and drops a path that copies. Held to `np.shares_memory` on NumPy.
 8. **`reshape` with names in the other sizes, and the advanced index.** `(b*s*d)` into `(b, s, 4, -1)` writes the cases `b*s >= 1 and d % 4 == 0`, `b*s == 0`, and the refusal, by taking the common factor out of the quotient; `index` with an `IntArray` writes "the axis has an element", and with a `Mask` "the mask's size is the axis's".
