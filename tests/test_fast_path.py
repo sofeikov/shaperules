@@ -71,6 +71,8 @@ OTHER = dataclasses.replace(
         empty_nested_list=sr.Refusal("index-float-list", "a list of empty lists is floats", "TypeError"),
         list_as_tuple=True,
         numpy_bool=False,
+        max_key=None,
+        max_index_arrays=None,
     ),
 )
 

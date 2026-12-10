@@ -64,6 +64,9 @@ INDEXING = Indexing(
     empty_nested_list=None,
     list_as_tuple=False,
     numpy_bool=True,
+    # Twice NumPy's most axes, 64; and 63 index arrays where the subspace holds one element.
+    max_key=128,
+    max_index_arrays=64,
 )
 
 # Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.

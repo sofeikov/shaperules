@@ -2,7 +2,7 @@
 
 A run-time client asks a question for every call it records, so the cost of one question matters. A rule over integer sizes takes a fast path: when every size of every operand is a plain `int`, the answer is built directly, with no formulas and no answer per axis. `broadcast`, `matmul` and `index` have one. `ufunc_dtype` keeps its answer for operands written as names, so a repeated question is one lookup.
 
-The fast path answers only what is valid. A call NumPy refuses, a size that is a name, and a size that is not a plain `int` (a NumPy integer, a bool) go the general way, which gives the same answer for every input the fast path answers. `tests/test_fast_path.py` holds the two to each other. A shape with a [run of axes](runs.md) always goes the general way.
+The fast path answers only what is valid. A call NumPy refuses, a size that is a name, a size that is not a plain `int` (a NumPy integer, a bool) and an index key of more than 64 items go the general way, which gives the same answer for every input the fast path answers. `tests/test_fast_path.py` holds the two to each other. A shape with a [run of axes](runs.md) always goes the general way.
 
 ## Timings
 

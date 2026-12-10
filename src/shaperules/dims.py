@@ -724,6 +724,7 @@ def equal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     Returns:
         True when they are provably equal. False means "not proven": `n`
         and `m` may be equal, and `ANY` is not known to equal anything.
+
     Raises:
         TypeError: When `facts` is neither a `Facts` nor None.
     """
@@ -755,6 +756,7 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     Returns:
         True when no assignment makes them equal: `3` and `4`, `n` and
         `n + 1`, `2*n` and `2*n + 1`. False means "not proven".
+
     Raises:
         TypeError: When `facts` is neither a `Facts` nor None.
     """
@@ -793,6 +795,7 @@ def can_be(value: DimLike, target: int, facts: Facts | None = None) -> bool:
     Returns:
         False only when the size provably never has this value. `ANY` may
         be anything.
+
     Raises:
         TypeError: When `target` is not an integer, a bool or a float among
             them, or `facts` is neither a `Facts` nor None.
@@ -831,6 +834,7 @@ def at_least(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
 
     Returns:
         True when the size is at least `bound` for every assignment.
+
     Raises:
         TypeError: When `bound` is not an integer, a bool or a float among
             them, or `facts` is neither a `Facts` nor None.
@@ -859,6 +863,7 @@ def at_most(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
 
     Returns:
         True when the size is at most `bound` for every assignment.
+
     Raises:
         TypeError: When `bound` is not an integer, a bool or a float among
             them, or `facts` is neither a `Facts` nor None.
@@ -888,6 +893,7 @@ def bounds(value: DimLike, facts: Facts | None = None) -> tuple[int | None, int 
 
     Returns:
         `(least, greatest)`, either None where there is no bound.
+
     Raises:
         TypeError: When `facts` is neither a `Facts` nor None.
     """
