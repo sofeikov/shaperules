@@ -208,7 +208,15 @@ def test_every_ufunc_method_answer_is_numpys() -> None:
     for name in dtypes.ufunc_names():
         arity = dtypes.ufunc_arity(name)
         if arity != (2, 1):
-            assert isinstance(dtypes.ufunc_method_dtype(name, "int8"), Unknown), name
+            # Issue #149: NumPy refuses the methods of any other ufunc, whatever the array.
+            ufunc = getattr(np, name)
+            for method in ("reduce", "accumulate"):
+                with pytest.raises(ValueError, match="only supported for"):
+                    getattr(ufunc, method)(np.zeros(3, np.int8))
+            for dtype in sr.DTYPES:
+                answer = dtypes.ufunc_method_dtype(name, dtype)
+                assert isinstance(answer, Refused) and answer.refusal.kind == "ufunc-method", (name, dtype)
+                assert answer.refusal.raises == "ValueError"
             continue
         ufunc = getattr(np, name)
         for dtype in sr.DTYPES:
@@ -526,3 +534,46 @@ def test_a_python_bool_is_named_in_a_message() -> None:
     answer = sr.ufunc_dtype("left_shift", "float32", True)
     assert isinstance(answer, Refused)
     assert answer.refusal.message == "left_shift has no loop for float32, True"
+
+
+@pytest.mark.parametrize(("source", "target", "casting"), [
+    ("int8", "int16", b"nope"),
+    ("int8", "int16", b"\xff"),
+    ("int8", "int16", bytearray(b"safe")),
+    ("int8", 1, "nope"),
+    ("int8", 1.0, b"safe"),
+    ("int8", True, 3),
+    (1, "int8", b"same_kind"),
+])
+def test_can_cast_reads_the_target_then_the_rule_then_the_source(
+    source: object, target: object, casting: object
+) -> None:
+    # Issue #149: NumPy reads a rule given as bytes, and a target that is no type before the rule.
+    with pytest.raises(Exception) as raised:
+        np.can_cast(source, target, casting)  # type: ignore[arg-type, call-overload]
+    answer = sr.can_cast(source, target, casting)  # type: ignore[arg-type]
+    assert isinstance(answer, Refused), answer
+    assert answer.refusal.raises == type(raised.value).__name__
+
+
+def test_can_cast_takes_a_rule_given_as_bytes() -> None:
+    for casting in dtypes.CASTINGS:
+        expected = bool(np.can_cast("int64", "int8", casting.encode()))  # type: ignore[call-overload]
+        assert sr.can_cast("int64", "int8", casting.encode()) == Known(expected), casting  # type: ignore[arg-type]
+    # A target NumPy may not understand is read before the rule: `np.can_cast("int8", "foo", "nope")` is a TypeError.
+    assert isinstance(sr.can_cast("int8", "complex256", "nope"), Unknown)  # type: ignore[arg-type]
+
+
+def test_an_int_too_long_to_print_is_named_by_its_size() -> None:
+    # Issue #149: Python refuses to print an int past 4300 digits; NumPy holds it in an object array.
+    big = 10**5000
+    assert type(np.sum(big)) is int
+    for answer in (
+        sr.reduce_dtype("sum", big),  # type: ignore[arg-type]
+        dtypes.ufunc_method_dtype("add", big),  # type: ignore[arg-type]
+        sr.result_type(dtypes.ZeroD(big)),  # type: ignore[arg-type]
+        sr.ufunc_dtype("add", dtypes.ZeroD(big), "int8"),  # type: ignore[arg-type]
+        sr.product_dtype("dot", dtypes.ZeroD(big), "int8"),  # type: ignore[arg-type]
+    ):
+        assert isinstance(answer, Unknown) and "int of 16610 bits" in answer.reason, answer
+    assert repr(dtypes.ZeroD("int8")) == "ZeroD(dtype='int8')"

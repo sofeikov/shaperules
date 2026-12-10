@@ -428,3 +428,49 @@ def test_a_size_that_may_be_negative_under_torch() -> None:
     assert isinstance(widened, sr.Unknown) and "may be negative" in widened.reason
     # torch takes a key of any length and any number of index arrays.
     assert torch.index((), (True,) * 64) == sr.Known((1,))
+
+
+def test_a_float8_product_refused_for_vectors_alone_is_unknown() -> None:
+    """torch's `matmul` and `inner` of two `float8_e4m3fn` vectors raise, and of two matrices answer."""
+    torch = _torch()
+    for name in ("matmul", "inner"):
+        for kind in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz"):
+            assert (name, kind) in TORCH.vector_products
+            answer = torch.product_dtype(name, kind, kind)
+            assert isinstance(answer, sr.Unknown) and "one axis" in answer.reason, (name, kind)
+        # Refused at every rank: `float8_e8m0fnu`, and two float8 types of which neither promotes to the other.
+        assert _kind(torch.product_dtype(name, "float8_e8m0fnu", "float8_e8m0fnu")) == "no-loop"
+        assert _kind(torch.product_dtype(name, "float8_e4m3fn", "float8_e5m2")) == "no-loop"
+    for name in ("dot", "vecdot"):
+        assert _kind(torch.product_dtype(name, "float8_e4m3fn", "float8_e4m3fn")) == "no-loop"
+    assert NUMPY.vector_products == frozenset()
+
+
+def test_a_0d_tensor_beside_a_python_bool_is_its_own_type() -> None:
+    """`torch.result_type(torch.ones((), dtype=torch.int8), True)` is `int8`, for each of torch's 21 types."""
+    torch = _torch()
+    for name in TORCH.types.names:
+        zero = sr.dtypes.ZeroD(name)
+        assert torch.result_type(zero, True) == torch.result_type(False, zero) == sr.Known(name), name
+    assert isinstance(torch.result_type(sr.dtypes.ZeroD("int8"), "int16", True), sr.Unknown)
+
+
+def test_power_of_a_float8_tensor_by_a_float_between_probes_is_likely_refused() -> None:
+    """torch short-cuts the exponent 1.0 of a `float8` tensor, and raises for every other but 0."""
+    torch = _torch()
+    for value in (2.0, 0.5, 1.5):
+        answer = torch.ufunc_dtype("power", "float8_e5m2", value)
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), value
+    assert torch.ufunc_dtype("power", "float8_e5m2", 1.0) == sr.Known("float8_e5m2")
+    assert torch.ufunc_dtype("power", "float16", 2.0) == sr.Known("float16")
+
+
+def test_concatenate_out_of_range_beside_an_operand_that_may_be_empty_is_unknown() -> None:
+    """torch leaves out `(0,)` and brings the axis into range for the first tensor it keeps."""
+    torch = _torch()
+    answer = torch.concatenate([("b",), (2, 2), (2,)], axis=1)
+    assert isinstance(answer, sr.Unknown) and _kind(answer.likely) == "axis-out-of-range"  # type: ignore[arg-type]
+    assert _kind(torch.concatenate([(0,), (2, 2), (2,)], axis=1)) == "join-rank"
+    assert _kind(torch.concatenate([(3,), (2, 2), (2,)], axis=1)) == "axis-out-of-range"
+    # Refused for one reason either way.
+    assert _kind(torch.concatenate([("b",), (2, 2), (3,)], axis=0)) == "join-rank"

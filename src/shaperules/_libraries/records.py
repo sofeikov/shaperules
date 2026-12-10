@@ -849,6 +849,14 @@ class Library:
     torch's `count_nonzero` of a `uint16` tensor is refused with no axis
     and is `int64` over one.
     """
+    vector_products: frozenset[tuple[str, str]]
+    """The products and element types the library refuses for operands of one axis and takes for more.
+
+    By the product and the element type of both operands. The tables
+    measure the products at one axis, and `product_dtype` has no ranks, so
+    their refusal is `Unknown` here: torch's `matmul` and `inner` of two
+    `float8_e4m3fn` tensors raise for vectors and answer for matrices.
+    """
     arguments: Arguments
     raises: Mapping[tuple[str, str], str] | None
     """The exception the library raises for a refusal, by the rule and the refusal's kind, or None for NumPy's own.

@@ -353,6 +353,25 @@ def test_jax_pad_by_a_statistic_of_nothing_is_unknown() -> None:
     assert jax.pad((0, 2), widths, "edge") == sr.Known((0, 4))
 
 
+def test_the_pad_guard_leaves_widths_refused_in_every_mode() -> None:
+    """Issue #149: a negative width is refused before JAX reads any statistic."""
+    jax = _jax()
+    for mode in ("maximum", "minimum", "mean", "median", "linear_ramp"):
+        assert jax.pad((0,), -1, mode).refusal.kind == "pad-width", mode  # type: ignore[union-attr]
+    assert jax.pad((0,), -1, "constant").refusal.kind == "pad-width"  # type: ignore[union-attr]
+
+
+def test_the_index_guard_leaves_keys_refused_for_themselves() -> None:
+    """Issue #149: two ellipses, a step of 0 or too many indices are refused, a boolean scalar beside None or not."""
+    jax = _jax()
+    assert jax.index((3,), (None, False, ..., ...)).refusal.kind == "index-ellipsis"  # type: ignore[union-attr]
+    assert jax.index((3,), (None, True, 0, 0)).refusal.kind == "index-too-many"  # type: ignore[union-attr]
+    assert jax.index((3,), (None, True, slice(None, None, 0))).refusal.kind == "slice-step-zero"  # type: ignore[union-attr]
+    # JAX gives `(1, 0)` for this one, where NumPy refuses the 5.
+    assert isinstance(jax.index((3,), (None, False, 5)), sr.Unknown)
+    assert isinstance(jax.index((), (None, True)), sr.Unknown)
+
+
 def test_jax_index_with_a_boolean_scalar_and_none_is_unknown() -> None:
     jax = _jax()
     assert isinstance(jax.index((2,), (None, False)), sr.Unknown)

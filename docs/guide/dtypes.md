@@ -481,7 +481,7 @@ The answers come from tables like the others. For each ufunc and each place a Py
 
 A Python float or complex never raises by its value: its type is enough, and the value gives the same answer.
 
-`result_type` is `np.result_type`, which does not look at a value beside an array type: `result_type("uint8", 300)` is `uint8`. `np.clip` and `np.where` with that value raise as `np.add` does. Their element type is `result_type`'s for a value that fits; ask `ufunc_dtype("add", ...)` whether it does.
+`result_type` is `np.result_type`, which does not look at a value beside an array type: `result_type("uint8", 300)` is `uint8`. `np.where` with that value raises as `np.add` does in NumPy 2.5, and gives `uint8` in 2.1; `np.clip` gives `uint8` and never raises for it. Their element type is `result_type`'s for a value that fits; ask `ufunc_dtype("add", ...)` whether it does.
 
 A ufunc registered with `register_ufunc` has no table by value: a Python int there gives `Unknown`, likely the answer for a small one.
 

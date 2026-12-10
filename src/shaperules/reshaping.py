@@ -368,8 +368,11 @@ def concatenate(
         does, joins the others, and gives `(0,)` when none is left. An
         operand that may have that shape is read both ways, for up to
         three such operands. Where every reading gives one shape, or every
-        one refuses, that is the answer; otherwise it is `Unknown`, for
-        that reason even where the shapes leave it open for another.
+        one refuses for one reason, that is the answer; otherwise it is
+        `Unknown`, for that reason even where the shapes leave it open for
+        another. torch brings the axis into range for the first operand it
+        keeps, so an axis out of range for an operand that may be `(0,)`
+        is in doubt.
     """
     wide = wide_axes("concatenate", axis)
     if wide is not None:
@@ -886,10 +889,10 @@ def _settled(answer: Outcome[Shape] | None) -> bool:
 
 
 def _agree(one: Outcome[Shape], other: Outcome[Shape]) -> bool:
-    """Whether two answers are one: the same shape, or both refused."""
+    """Whether two answers are one: the same shape, or both refused for one reason, as an axis out of range."""
     if isinstance(one, Known) and isinstance(other, Known):
         return one.value == other.value
-    return isinstance(one, Refused) and isinstance(other, Refused)
+    return isinstance(one, Refused) and isinstance(other, Refused) and one.refusal.kind == other.refusal.kind
 
 
 def _always_in_range(shape: Shape, axis: int) -> bool:

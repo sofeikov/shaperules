@@ -80,7 +80,7 @@ Known(value=(2, 1, 4))
 
 ### Axes
 
-- **A tensor with no axes has one** for every `dim` argument: `dim` 0 or -1 is taken in every function, and the result keeps no axis.
+- **A tensor with no axes has one** for every `dim` argument: `dim` 0 or -1 is taken in every function but `repeat_interleave` and `tensordot`, which refuse it as the rules do, and the result keeps no axis.
 - **`squeeze` of an axis whose size is not 1 leaves it**, where NumPy refuses.
 - **`concatenate` drops an operand of shape `(0,)`**, whatever the others' axes, as `torch.cat` does.
 
@@ -184,7 +184,9 @@ Known(value='uint16')
 
 ```
 
-**Reductions.** `reduce_dtype` answers for a reduction with no axis, as its cells were asked. Where torch answers otherwise over an axis, the answer says so: `count_nonzero` of `uint16`, `uint32`, `uint64` and the `float8` types, refused with no axis and `int64` over one, is `Unknown`, likely the refusal, and `max` and `min` of a complex tensor, `NotImplementedError` with no axis and `TypeError` over one, name `Exception`.
+**Reductions.** `reduce_dtype` answers for a reduction with no axis, as its cells were asked. Where torch answers otherwise over an axis, the answer says so: `count_nonzero` of `uint16`, `uint32`, `uint64` and the `float8` types, refused with no axis and `int64` over one, is `Unknown`, likely the refusal, and `max` and `min` of a complex tensor, `NotImplementedError` with no axis and `TypeError` over one, name `Exception`. torch skips the element-type check of a reduction over an empty tensor: `sum` of a `float8_e5m2` tensor of shape `(0, 3)` is `float8_e5m2`, where `reduce_dtype`, which has no sizes, refuses it as torch does a tensor with elements.
+
+**Products.** `product_dtype` has no ranks either, and torch's tables ask the products of vectors. `matmul` and `inner` of two tensors of one `float8` type, other than `float8_e8m0fnu`, raise `NotImplementedError` for two vectors and answer where an operand has two axes or more, so the answer is `Unknown` (`Library.vector_products`).
 
 ### Operators
 

@@ -532,7 +532,9 @@ def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | 
     is `(1, 0, 1)`, where NumPy gives `(1, 0, 2)`, and it refuses
     `x[None, True]` of an array with no axes. Beside integers and index
     arrays alone, a boolean scalar is answered: JAX's integers there are
-    positions (`IntRole.POSITION`).
+    positions (`IntRole.POSITION`). A key the rule refuses for itself,
+    with two `...`, a slice of step 0 or more indices than axes, is
+    refused by JAX too, and is answered.
     """
     key = args[1] if len(args) > 1 else kwargs.get("key")
     # By identity: an item may be a NumPy array, which the rule refuses, and whose == is elementwise.
@@ -544,9 +546,21 @@ def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | 
     except TypeError:
         # Not a key: the rule raises its TypeError, as under every library.
         return None
-    if any(type(item) is bool or (type(item) is Mask and item.shape == ()) for item in key):
-        return "places a boolean scalar in a key with None wrongly"
-    return None
+    if not any(type(item) is bool or (type(item) is Mask and item.shape == ()) for item in key):
+        return None
+    try:
+        anyway = indexing.index(args[0] if args else kwargs["shape"], key, facts=kwargs.get("facts"))
+    except (KeyError, TypeError, ValueError):
+        # What the rule raises for, as under every library.
+        return None
+    if isinstance(anyway, Refused) and anyway.refusal.kind in _KEY_REFUSALS:
+        # Refused for the key alone, wherever the boolean's axis goes.
+        return None
+    return "places a boolean scalar in a key with None wrongly"
+
+
+_KEY_REFUSALS = frozenset({"index-ellipsis", "index-too-many", "slice-step-zero"})
+"""The refusals of `index` JAX makes for the key alone, a boolean scalar beside `None` or not."""
 
 
 _STATISTICS = frozenset({"maximum", "minimum", "mean", "median", "linear_ramp"})
@@ -558,7 +572,9 @@ def _statistic_of_nothing(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
     JAX computes the statistic even where nothing is padded: `pad` of
     `(0, 3)` by 0 in mode `"maximum"` raises `ValueError`, where NumPy
     returns the array, and mode `"mean"` pads an empty axis with NaN, where
-    NumPy refuses to extend it.
+    NumPy refuses to extend it. Widths refused in every mode, such as a
+    negative one, are refused before any statistic is read, and are
+    answered.
     """
     mode = args[2] if len(args) > 2 else kwargs.get("mode", "constant")
     if mode not in _STATISTICS:
@@ -569,6 +585,16 @@ def _statistic_of_nothing(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
         return None
     facts = kwargs.get("facts")
     if all(not isinstance(size, Run) and at_least(size, 1, facts) for size in sizes):
+        return None
+    width: Any = args[1] if len(args) > 1 else kwargs.get("pad_width")
+    try:
+        anyway = functions.pad(sizes, width, "constant", facts=facts)
+        answer = functions.pad(sizes, width, mode, facts=facts)
+    except (TypeError, ValueError):
+        # What the rule raises for, as under every library.
+        return None
+    if isinstance(anyway, Refused) and isinstance(answer, Refused) and anyway.refusal.kind == answer.refusal.kind:
+        # Refused for the widths, in every mode, before any statistic is read.
         return None
     return f"pads in mode {mode!r} an array that may hold no element by a statistic of nothing"
 
