@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- A size shifted where no name is 0 or 1, and a condition past the term limit ([#187](https://github.com/sofeikov/shaperules/issues/187)). The likely readings of `reshape`, `arg_reduce` and the other rules that read a size where no name is 0 or 1 wrote out a product of names, each 2 more, in a number of terms that doubled with each name, before reading it as `ANY`: `reshape` of 17 names into `("m",)` took 0.7 s and of 24 several minutes, and now takes under a millisecond. One `forms.shifted` writes the shift term by term and stops past `forms.MAX_TERMS`, for these readings and for the proofs of `layout`, which counted the terms first. A condition whose sides differ by more than `forms.MAX_TERMS` terms is negated and joined: `~c`, `c | d` and `cases.any_of(c, d)` of `c = cases.compare("n", "<=", "x0 + ... + x63")` raised `ValueError`, as its negation `n >= x0 + ... + x63 + 1` was read as `ANY`. `Facts.bounds` takes a form of any number of terms as it is, and `dims.equal`, `dims.unequal` and a comparison under facts bound such a difference, where it bounded nothing.
+
 ## 0.17.0 (2026-12-10)
 
 ### Added

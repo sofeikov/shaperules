@@ -595,6 +595,22 @@ def sub(a: DimLike, b: DimLike) -> Dim:
     return normalize(forms.sub(_poly(x), _poly(y)))
 
 
+def _difference(a: Dim | int, b: Dim | int) -> int | PolyForm:
+    """`a - b` of two sizes that are not `ANY`, kept whole: never `ANY`, however many terms it holds.
+
+    `sub` reads a difference of more than `forms.MAX_TERMS` terms as `ANY`,
+    as it does any size. A comparison and its bounds read the difference
+    itself: `n <= x0 + ... + x63` holds 64 terms on the right, and both
+    its negation, `n >= x0 + ... + x63 + 1`, and the difference of its
+    sides hold 65.
+    """
+    if isinstance(a, int) and isinstance(b, int):
+        return a - b
+    difference = forms.sub(_poly(a), _poly(b))
+    value = forms.as_constant(difference)
+    return difference if value is None else value
+
+
 def mul(a: DimLike, b: DimLike) -> Dim:
     """The product of two sizes, expanded: `(n + 1)*m` is `m*n + m`.
 
@@ -744,7 +760,7 @@ def equal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         return True
     if known is None:
         return False
-    if known.bounds(sub(a, b)) == (0, 0):
+    if known.bounds(_difference(a, b)) == (0, 0):
         return True
     # The bounds of a difference can be looser than those of each side:
     # the facts pin both to one value.
@@ -782,7 +798,7 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         return True
     if known is None:
         return False
-    low, high = known.bounds(sub(a, b))
+    low, high = known.bounds(_difference(a, b))
     if (low is not None and low > 0) or (high is not None and high < 0):
         return True
     (low_a, high_a), (low_b, high_b) = known.bounds(a), known.bounds(b)

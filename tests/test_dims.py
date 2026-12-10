@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import os
 import pickle
+import time
 
 import numpy as np
 import pytest
@@ -276,6 +277,50 @@ def test_a_form_too_large_is_any() -> None:
     total = dims.prod(f"{x} + 1" for x in names)
     assert total is ANY  # 2**7 terms
     assert isinstance(dims.prod(f"{x} + 1" for x in names[:6]), sr.PolyForm)
+
+
+def form(text: str) -> sr.PolyForm:
+    out = sr.dim(text)
+    assert isinstance(out, sr.PolyForm)
+    return out
+
+
+def test_a_shift_stops_at_the_term_limit() -> None:
+    # Issue #187: each name of a term written as `x + 2` doubles the term; past `forms.MAX_TERMS` the shift gives up.
+    two = {"n": 2, "m": 2}
+    assert forms.shifted(form("n*m"), two) == form("(n + 2)*(m + 2)")
+    assert forms.shifted(form("(n + 1)//2 + m"), two) == form("(n + 3)//2 + m + 2")
+    untouched = form("n*m")
+    assert forms.shifted(untouched, {"k": 2}) is untouched
+    names = [f"a{i}" for i in range(24)]
+    six = forms.shifted(form("*".join(names[:6])), dict.fromkeys(names, 2))
+    assert six is not None and len(six.terms) == 64
+    for count in (7, 24):
+        assert forms.shifted(form("*".join(names[:count])), dict.fromkeys(names, 2)) is None
+    # Like terms merge as they are written: 40 names, each 2 more, are 41 terms, not 80.
+    wide = [f"x{i}" for i in range(40)]
+    assert forms.shifted(form("+".join(wide)), dict.fromkeys(wide, 2)) == form("+".join(wide) + " + 80")
+
+
+@RUNS
+@given(sizes, st.integers(1, 3))
+def test_a_shift_is_the_substitution(a: Dim, step: int) -> None:
+    if not isinstance(a, sr.PolyForm):
+        return
+    by = dict.fromkeys(forms.names(a), step)
+    written = forms.substitute(a, {x: forms.add(forms.atom(x), forms.const(step)) for x in by})
+    assert forms.shifted(a, by) == written, (a, step)
+
+
+def test_a_product_of_many_names_is_answered_at_once() -> None:
+    # Issue #187: the likely reading wrote out a product of d names, each 2 more, in 2**d terms: 0.7 s at 17 names.
+    names = tuple(f"a{i}" for i in range(24))
+    start = time.perf_counter()
+    reshaped = sr.reshape(names, ("m",))
+    reduced = sr.arg_reduce(("*".join(names),), 0)
+    assert time.perf_counter() - start < 1
+    assert isinstance(reshaped, sr.Unknown) and reshaped.likely == sr.Known((sr.dim("m"),))
+    assert isinstance(reduced, sr.Unknown) and reduced.likely == sr.Known(())
 
 
 @st.composite

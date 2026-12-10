@@ -466,11 +466,15 @@ def _factors(value: int, powers: Sequence[int], divisors: Sequence[int]) -> bool
 
 
 def large(size: Dim) -> Dim:
-    """A size with each name written as 2 more than itself: the size where no name is 0 or 1, over names from 0 up."""
+    """A size with each name written as 2 more than itself: the size where no name is 0 or 1, over names from 0 up.
+
+    `ANY` past `forms.MAX_TERMS` terms, as a product of 7 names is: it is
+    not written out, which would take a time that doubles with each name.
+    """
     if not isinstance(size, PolyForm):
         return size
-    shifted = {name: forms.add(forms.atom(name), forms.const(2)) for name in forms.names(size)}
-    return normalize(forms.substitute(size, shifted))
+    shifted = forms.shifted(size, dict.fromkeys(forms.names(size), 2))
+    return ANY if shifted is None else normalize(shifted)
 
 
 def _apart_when_large(distinct: Sequence[Dim], ones: bool = False) -> tuple[Dim, Dim] | None:

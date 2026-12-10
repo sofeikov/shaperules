@@ -621,9 +621,9 @@ def _at_least(value: Stride, bound: int) -> bool:
     standing for `n - 2`, and that is at least 1.
 
     A term of `d` names so written becomes `2**d` terms. Past
-    `forms.MAX_TERMS` in all, counted before writing them, this gives up,
-    as a size of more terms is `ANY`: a stride of a C-order array of rank
-    24 is a product of 23 names.
+    `forms.MAX_TERMS`, where `forms.shifted` stops writing them, this gives
+    up, as a size of more terms is `ANY`: a stride of a C-order array of
+    rank 24 is a product of 23 names.
     """
     least = bounds(value)[0]
     if least is not None and least >= bound:
@@ -633,18 +633,8 @@ def _at_least(value: Stride, bound: int) -> bool:
         return False
     if any(isinstance(a, forms.Floor) for m, _ in value.terms for a in m):
         return False
-    lows = {x: low for x in forms.names(value) if (low := known.low(sym(x)))}
-    count = 0
-    for m, _ in value.terms:
-        terms = 1
-        for x in set(m):
-            if x in lows:
-                terms *= m.count(x) + 1
-        count += terms
-        if count > forms.MAX_TERMS:
-            return False
-    moved = forms.substitute(value, {x: forms.add(forms.atom(x), forms.const(low)) for x, low in lows.items()})
-    least = forms.lower_bound(moved)
+    moved = forms.shifted(value, {x: low for x in forms.names(value) if (low := known.low(sym(x)))})
+    least = None if moved is None else forms.lower_bound(moved)
     return least is not None and least >= bound
 
 
