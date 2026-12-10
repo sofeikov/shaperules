@@ -161,6 +161,7 @@ nav:
           - Layouts: internals/layouts.md
           - Runs of axes: internals/runs.md
           - Cases: internals/cases.md
+          - Preconditions of a chain: internals/requires.md
           - Other libraries: internals/other-libraries-design.md
           - Python ints by value: internals/int-values-design.md
           - Operators and 0-d operands: internals/operators-design.md
