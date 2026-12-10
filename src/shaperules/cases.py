@@ -28,10 +28,11 @@ five axes in doubt has five places of two or three cases each.
 `Cases.expanded` multiplies them out for a caller that wants one list.
 
 The cases are a trial. `broadcast` (and `where`, `clip` and
-`broadcast_arrays`), `matmul`, `dot`, `inner`, `vecdot`, `tensordot`,
-`index` with integers and slices, `squeeze`, `reshape`, and `partition`
-and `argpartition` write them. Every other rule, and these where a size
-is `ANY` or a run of axes is involved, leave `cases` as None.
+`broadcast_arrays`), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`,
+`tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`,
+`dstack`, `index` with integers and slices, `squeeze`, `reshape`, and
+`partition` and `argpartition` write them. Every other rule, and these
+where a size is `ANY` or a run of axes is involved, leave `cases` as None.
 """
 from __future__ import annotations
 
