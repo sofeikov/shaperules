@@ -101,7 +101,7 @@ True
 
 In the first, the call is valid only when `n` is 3 or 1, and the result is `(3,)` both times. In the second, the call is valid when the two are equal or when one of them is 1, and the result is `(n,)` in some of those cases and `(m,)` in others, so there is no one reading. In the third, the sizes are never equal, and the call works only when `n` is 1 or 2. For any other `n` it raises, so the likely reading is a refusal.
 
-A call that fits only where a name is 0 or 1 is likely refused for the same reason, whichever rule makes the check: an axis of 0 against one of `n`, an inner size 1 against `n`, `squeeze` of an axis of size `n`, `n` elements into `(n, n)`:
+A call that fits only where a name is 0 or 1 is likely refused for the same reason, whichever rule makes the check: an axis of 0 against one of `n`, an inner size 1 against `n`, `squeeze` of an axis of size `n`, `n` elements into `(n, n)`, an axis of `n*m` against one of 7, a reduction with no identity over an axis of `2 - m`, which is empty at `m = 2`, the one size where neither name is 0 or 1:
 
 ```python
 >>> sr.broadcast((0,), ("n",)).likely.refusal.kind
@@ -110,6 +110,18 @@ A call that fits only where a name is 0 or 1 is likely refused for the same reas
 'squeeze-size'
 >>> sr.reshape(("n",), ("n", "n")).likely.refusal.kind
 'reshape-size'
+>>> sr.broadcast(("n*m",), (7,)).likely.refusal.kind
+'broadcast'
+>>> sr.reduce(("2 - m",), None, needs_elements=True).likely.refusal.kind
+'reduce-empty'
+
+```
+
+Sizes that are never equal at any assignment are refused outright where neither can be 1, as `2*n` and `2*m + 1` are, one even and the other odd:
+
+```python
+>>> sr.broadcast(("2*n",), ("2*m + 3",)).refusal.kind
+'broadcast'
 
 ```
 
@@ -153,11 +165,13 @@ Both axes are in doubt here. In a matrix product the inner sizes leave no axis i
 
 ```
 
-A `Doubt` has the kind of the refusal it would be if the sizes turned out not to fit, the sizes that met, the axis as that refusal counts it, and its own likely reading. Sizes that are never equal fit only when one of them is 1, and the likely reading of that axis is the refusal:
+A `Doubt` has the kind of the refusal it would be if the sizes turned out not to fit, the sizes that met, the axis as that refusal counts it, and its own likely reading. That reading follows the policy above: where the sizes fit only where one of them is 1, as `n` and `n - 1` do, or only where a name is 0 or 1, as `0` and `n` do, the likely reading of that axis is the refusal:
 
 ```python
 >>> doubt = sr.broadcast(("n",), ("n - 1",)).doubts[0]
 >>> doubt.likely.refusal.kind
+'broadcast'
+>>> sr.broadcast((0,), ("n",)).doubts[0].likely.refusal.kind
 'broadcast'
 
 ```

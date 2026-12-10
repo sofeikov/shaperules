@@ -1270,6 +1270,11 @@ def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
     if isinstance(start, AnyDim):
         return Unknown("the start of the slice is not known", None)
     never_negative, never_positive = _indexing._never_negative, _indexing._never_positive
+    if start is not None and never_positive(start) and not never_positive(add(start, 1)) and never_positive(
+        add(size, start)
+    ):
+        # At 0, or at or before the start of the axis, as `-n` is for `n`: the first element, if any, is at 0.
+        return Known(0)
     if not isinstance(step, int) or step > 0:
         if start is None:
             return Known(0)
@@ -1282,10 +1287,11 @@ def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
                 return Known(moved)
             if never_positive(moved):
                 return Known(0)
-            return Unknown(f"the slice starts at {fmt(moved)} only when that is not negative", Known(moved))
+            return Unknown(
+                f"the slice starts at {fmt(moved)} only when that is not negative", Known(_likely_first(size, start, 1))
+            )
         return Unknown(
-            f"the slice starts at {fmt(start)} only when that is not negative",
-            Known(moved if never_positive(start) else start),
+            f"the slice starts at {fmt(start)} only when that is not negative", Known(_likely_first(size, start, 1))
         )
     if start is None:
         return Known(add(size, -1))
@@ -1300,7 +1306,25 @@ def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
         return Unknown(
             f"the slice starts at {fmt(start)} only when the axis, of size {fmt(size)}, is longer", Known(start)
         )
-    return Unknown(f"the slice starts at {fmt(start)} only when that is not negative", Known(start))
+    return Unknown(
+        f"the slice starts at {fmt(start)} only when that is not negative", Known(_likely_first(size, start, -1))
+    )
+
+
+def _likely_first(size: Dim, start: Dim, step: int) -> Dim:
+    """Where a slice likely starts: the start read with the sign it has on a long axis, clamped to the axis.
+
+    A negative start counts from the end, and one before the start of
+    the axis is 0, as `-n` is for an axis of `n` read backward; a start
+    past the end is the last element for a negative step and the end for
+    a positive one. Never negative.
+    """
+    on_long = _indexing._on_a_long_axis
+    if on_long(start, size) < 0:
+        moved = add(size, start)
+        return 0 if on_long(moved, size) < 0 or _indexing._never_positive(moved) else moved
+    last = size if step > 0 else add(size, -1)
+    return last if on_long(sub(last, start), size) < 0 else start
 
 
 def _moved(layout: Layout, rule: Callable[[Sizes], Outcome[Shape]]) -> Outcome[Layout]:
@@ -1416,13 +1440,20 @@ def _split(kept: list[tuple[Dim, Stride]], target: Sizes, offset: Stride) -> Kno
         # the new side. If the size is 1, the new axes it then takes in are all 1: NumPy ends the group
         # before them and they open the next one, which changes no stride that is used. Growing the old
         # side too would not be so, and gives up.
+        # The mirror: where the new product is the old one times a size that is never 1, the group grows on
+        # the old side. That size is 2 or more, or 0, where the array is empty and NumPy's reshape is a view.
         doubt: str | None = None
+        merged = False
         while True:
             order = _compare(np_, op)
+            times = exact_div(np_, op) if order is None else None
             if order is None and exact_div(op, np_) is not None:
                 doubt = doubt or f"reshape depends on which of {fmt(np_)} and {fmt(op)} is larger"
                 order = -1
-            if order is None or (order > 0 and doubt is not None):
+            elif times is not None and not can_be(times, 1):
+                merged = True
+                order = 1
+            if order is None or (order > 0 and doubt is not None) or (order < 0 and merged):
                 return Unknown(doubt or f"reshape depends on which of {fmt(np_)} and {fmt(op)} is larger")
             if order == 0:
                 break

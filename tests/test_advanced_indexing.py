@@ -258,7 +258,8 @@ def test_a_slice_bound_that_is_a_size() -> None:
     assert sr.slice_length(n, slice(None, sr.dim("n - 1"))).likely == Known(sr.dim("n - 1"))  # type: ignore[union-attr]
     assert sr.slice_length(n, slice(None, sr.dims.neg(k))).likely == Known(sr.dim("n - k"))  # type: ignore[union-attr]
     assert sr.slice_length(n, slice(None, None, k)).likely == Known(sr.ANY)  # type: ignore[union-attr]
-    assert sr.slice_length(10, slice(None, k)).likely == Known(k)  # type: ignore[union-attr]
+    # A name is large beside an axis of known size, so the stop is likely past its end (issue #166).
+    assert sr.slice_length(10, slice(None, k)).likely == Known(10)  # type: ignore[union-attr]
     for bad in ("k", 1.0):
         with pytest.raises(TypeError):
             sr.index((n,), slice(None, bad))
@@ -368,6 +369,46 @@ def test_a_likely_length_counts_from_no_start_before_the_axis() -> None:
     assert isinstance(answer, Unknown) and answer.likely == Known(2), answer
     for n in range(3, 12):
         assert _length("n - 1", slice(sr.dim("-n"), 2), {"n": n}) == 2
+
+
+@numpy_only
+def test_a_slice_whose_bound_is_a_size_reads_it_as_numpy_does() -> None:
+    # Issue #166: one formula at every size is Known, and a likely length holds wherever no name is 0 or 1.
+    n, m = sr.dim("n"), sr.dim("m")
+    known = [
+        ("n - m", slice(sr.dims.neg(n), None), "n - m"),
+        ("(m + 2)//3", slice(None, m), "(m + 2)//3"),
+        ("n", slice(sr.dims.neg(sr.dim("2*n")), None), "n"),
+        ("n", slice(sr.dims.neg(sr.dim("n + 1")), None), "n"),
+    ]
+    for size, item, length in known:
+        assert sr.slice_length(size, item) == Known(sr.dim(length)), (size, item)
+        for sizes in ({"n": a, "m": b} for a in range(8) for b in range(8)):
+            if _bound_value(sr.dim(size), sizes) >= 0:
+                assert _length(size, item, sizes) == _bound_value(sr.dim(length), sizes), (size, item, sizes)
+    answer = sr.slice_length(3, slice(None, m))
+    assert isinstance(answer, Unknown) and answer.likely == Known(3), answer
+    for value in range(3, 9):
+        assert _length("3", slice(None, m), {"m": value}) == 3
+    # With `a >= 1` the slice starts at the end of an axis of 1: nothing is selected.
+    a, b = sr.dim("a"), sr.dim("b")
+    assert sr.slice_length(1, slice(a, b), facts=sr.Facts().at_least("a", 1)) == Known(0)
+    assert sr.slice_length(1, slice(a, b)).likely == Known(0)  # type: ignore[union-attr]
+    for start in range(1, 4):
+        for stop in range(4):
+            assert np.empty(1)[start:stop].shape == (0,)
+
+
+@numpy_only
+def test_a_bound_past_intp_is_likely_refused() -> None:
+    # Issue #166: no axis is long enough for kth `2**63`, which NumPy reads into intp as `-2**63`.
+    answer = sr.partition(("n",), 2**63)
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert answer.likely.refusal.kind == "kth-out-of-bounds"
+    for n in range(1, 4):
+        with pytest.raises(ValueError):
+            np.partition(np.zeros(n), 2**63)
+    assert sr.partition(("n",), 2).likely == Known((sr.dim("n"),))  # type: ignore[union-attr]
 
 
 @numpy_only

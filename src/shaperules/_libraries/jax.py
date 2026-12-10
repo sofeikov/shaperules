@@ -202,6 +202,8 @@ def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
         lone_int_by_value=False,
         reduce_over_an_axis={},
         vector_products=frozenset(),
+        # `jnp.negative` is the one `jnp.ufunc` of one input; JAX's other functions of one input are not ufuncs.
+        methods_refused=frozenset({"negative"}),
         arguments=ARGUMENTS,
         raises=exceptions,
     )

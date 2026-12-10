@@ -735,7 +735,7 @@ The stacks give each array enough axes and then concatenate it. `vstack` makes `
 
 ```
 
-As `broadcast` does, an `Unknown` names each axis in doubt with a `Doubt` of the array's size and the target's, and gives the result with a `Doubt` at that axis in `partial`. Its likely reading is the target, or the refusal where the two sizes are never equal, so that the array's size fits only as a 1.
+As `broadcast` does, an `Unknown` names each axis in doubt with a `Doubt` of the array's size and the target's, and gives the result with a `Doubt` at that axis in `partial`. Its likely reading is the target, or the refusal where the array's size fits only as a 1, the two sizes never being equal, or only where a name is 0 or 1, as `n` against 0 does.
 
 A negative size in the target is refused, and a size that may be negative, such as `n - 1`, answers `Unknown`, likely the answer where it is not, as `like` does:
 

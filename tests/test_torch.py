@@ -442,7 +442,7 @@ def test_a_float8_product_refused_for_vectors_alone_is_unknown() -> None:
         for kind in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz"):
             assert (name, kind) in TORCH.vector_products
             answer = torch.product_dtype(name, kind, kind)
-            assert isinstance(answer, sr.Unknown) and "one axis" in answer.reason, (name, kind)
+            assert isinstance(answer, sr.Unknown) and "some ranks" in answer.reason, (name, kind)
         # Refused at every rank: `float8_e8m0fnu`, and two float8 types of which neither promotes to the other.
         assert _kind(torch.product_dtype(name, "float8_e8m0fnu", "float8_e8m0fnu")) == "no-loop"
         assert _kind(torch.product_dtype(name, "float8_e4m3fn", "float8_e5m2")) == "no-loop"
@@ -592,3 +592,60 @@ def test_a_signed_reshape_case_below_minus_one_is_a_negative_size() -> None:
     assert cases is not None
     written = torch.reshape((0, 0), (-1, -2))
     assert cases.at({"n": 0}).refusal.kind == written.refusal.kind == "reshape-size"  # type: ignore[union-attr]
+
+
+def test_a_0d_tensor_beside_the_type_bool_is_its_own_type() -> None:
+    """Issue #165: the type `bool` is a Python bool in `result_type`, as `True` is, beside a 0-d tensor too."""
+    torch = _torch()
+    for name in TORCH.types.names:
+        zero = sr.dtypes.ZeroD(name)
+        assert torch.result_type(zero, bool) == torch.result_type(bool, zero) == sr.Known(name), name
+    # A 0-d `bool` tensor is a tensor, which torch does not promote with a 0-d `uint16` one.
+    assert _kind(torch.result_type(sr.dtypes.ZeroD("uint16"), sr.dtypes.ZeroD("bool"))) == "no-promotion"
+
+
+def test_power_by_a_finite_float_past_the_outermost_probe() -> None:
+    """Issue #165: torch refuses `1e300` and every larger float for a `float16` tensor."""
+    torch = _torch()
+    for kind in ("float16", "bfloat16", "float8_e5m2", "complex32"):
+        for value in (1e301, -1e301, 1.7976931348623157e308):
+            assert _kind(torch.ufunc_dtype("power", kind, value)) == "int-value", (kind, value)
+    for value in (1e301, -1.7976931348623157e308):
+        assert torch.ufunc_dtype("power", "float32", value) == sr.Known("float32")
+    # An infinity is looked up at itself alone.
+    assert torch.ufunc_dtype("power", "float16", float("inf")) == sr.Known("float16")
+
+
+def test_a_python_bool_where_torch_takes_no_python_number() -> None:
+    """Issue #165: where torch refuses 1, 1.0 and 1j in a place, it refuses `True` there too."""
+    torch = _torch()
+    answer = torch.ufunc_dtype("arctan2", "float32", True)
+    assert _kind(answer) == "no-loop" and answer.refusal.raises == "TypeError"  # type: ignore[union-attr]
+    assert _kind(torch.ufunc_dtype("arctan2", "float32", 1)) == "no-loop"
+    # The class measured for 1, of which torch's `NotImplementedError` for `True` is a subclass.
+    answer = torch.ufunc_dtype("add", "float8_e4m3fn", True)
+    assert _kind(answer) == "no-loop" and answer.refusal.raises == "RuntimeError"  # type: ignore[union-attr]
+    # Where torch takes some Python number there, a bool is still not tabulated.
+    assert isinstance(torch.ufunc_dtype("add", "float32", True), sr.Unknown)
+    assert isinstance(torch.ufunc_dtype("add", "uint16", True), sr.Unknown)
+
+
+def test_two_python_ints_from_2_63_under_torch() -> None:
+    """Issue #165: torch reads each as a `uint64` tensor, and refuses an int it cannot hold first."""
+    torch = _torch()
+    big = 2**63
+    assert torch.result_type(big, big) == torch.result_type(big, 2**64 - 1) == sr.Known("uint64")
+    for pair in ((big, 2**64), (2**64, big), (big, -(2**63) - 1)):
+        answer = torch.result_type(*pair)
+        assert _kind(answer) == "int-overflow" and answer.refusal.raises == "OverflowError", pair  # type: ignore[union-attr]
+    for pair in ((big, 1), (-1, big)):
+        assert _kind(torch.result_type(*pair)) == "int-value", pair
+    assert torch.result_type(1, 2) == sr.Known("int64")
+
+
+def test_a_cell_torch_answers_at_some_sizes_says_so() -> None:
+    """Issue #165: torch multiplies two `float8` tensors of shape `(3,)` and refuses two of shape `(1,)`."""
+    torch = _torch()
+    answer = torch.ufunc_dtype("multiply", "float8_e4m3fn", "float8_e4m3fn")
+    assert isinstance(answer, sr.Unknown) and "at some sizes" in answer.reason
+    assert sr.ufunc_dtype("multiply", "float32", "float32") == sr.Known("float32")

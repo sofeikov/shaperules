@@ -630,3 +630,50 @@ def test_a_signed_reshape_case_below_minus_one_is_a_negative_size() -> None:
 def test_repeat_of_an_array_with_no_axes_ignores_the_axis() -> None:
     """The one function where JAX takes an axis of an array with no axes."""
     assert _jax().repeat((), 2, 0) == sr.Known((2,))
+
+
+def test_jax_refuses_the_methods_of_negative() -> None:
+    """Issue #165: `jnp.negative.reduce` raises `ValueError`; JAX's other functions of one input are not ufuncs."""
+    for name in ("jax32", "jax64"):
+        jax = _jax(name)
+        answer = jax.ufunc_method_dtype("negative", "float32")
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "ufunc-method", name
+        assert isinstance(jax.ufunc_method_dtype("sqrt", "float32"), sr.Unknown)
+        assert jax.ufunc_method_dtype("add", "float32") == sr.Known("float32")
+
+
+def test_jax_can_cast_reads_its_arguments_as_numpy() -> None:
+    """Issue #165: JAX reads a rule given as bytes, and refuses a bad rule and a Python number, as NumPy does."""
+    jax = _jax()
+    assert jax.can_cast("int8", "int16", b"safe") == sr.Known(True)
+    for args, kind in (
+        (("int8", "int16", "nope"), "casting-rule"),
+        (("int8", "int16", 5), "casting-rule"),
+        ((1, "int8", "safe"), "cast-python-number"),
+        (("int8", 1, "nope"), "cast-python-number"),
+        ((True, "int8", "safe"), "cast-python-number"),
+    ):
+        assert _kind(jax.can_cast(*args)) == kind, args
+    # The target is read before the rule, and one that is not covered may not be understood.
+    assert isinstance(jax.can_cast("int8", "foo", "nope"), sr.Unknown)
+    # torch's `can_cast` takes no rule.
+    assert isinstance(sr.library("torch").can_cast("int8", "int16", b"safe"), sr.Unknown)
+
+
+def test_jax_matmul_and_vecdot_refuse_an_operand_with_no_axes_beside_anything() -> None:
+    """Issue #165: beside a Python number, a Python bool, or a pair with no loop, but first an int it cannot make."""
+    zero = sr.dtypes.ZeroD("int8")
+    for name in ("jax32", "jax64"):
+        jax = _jax(name)
+        for other in (0, 1.5, 1j, True, "int8", sr.dtypes.ZeroD("complex64")):
+            for pair in ((zero, other), (other, zero)):
+                assert _kind(jax.product_dtype("matmul", *pair)) == "matmul-scalar", (name, pair)
+                assert _kind(jax.product_dtype("vecdot", *pair)) == "vecdot-scalar", (name, pair)
+        assert _kind(jax.product_dtype("matmul", zero, 2**70)) == "int-overflow"
+        assert isinstance(jax.product_dtype("matmul", zero, int), sr.Unknown)
+    assert _kind(_jax("jax32").product_dtype("matmul", sr.dtypes.ZeroD("float32"), 2**40)) == "int-overflow"
+    assert _kind(_jax("jax64").product_dtype("matmul", sr.dtypes.ZeroD("float32"), 2**40)) == "matmul-scalar"
+
+
+def _kind(answer: sr.Outcome[Any]) -> str | None:
+    return answer.refusal.kind if isinstance(answer, sr.Refused) else None

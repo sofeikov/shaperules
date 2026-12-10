@@ -161,7 +161,7 @@ Known(value='float32')
 
 ```
 
-**Python numbers by value.** A Python number given by its value is judged as torch judges it. A Python int that fits `int64` wraps into an integer array's type, where NumPy raises; one from $2^{64}$, or below $-2^{63}$, is refused, `int-overflow`. torch has refusals by value of its own too, of the kind `int-value`: `power` converts its exponent with a check, so an `int8` array to 128 is refused, and so is a `float16` array to the Python float `1e300`. A value between two of the measured ones that disagree answers `Unknown`, as does the type `int` wherever some value would change the answer.
+**Python numbers by value.** A Python number given by its value is judged as torch judges it. A Python int that fits `int64` wraps into an integer array's type, where NumPy raises; one from $2^{64}$, or below $-2^{63}$, is refused, `int-overflow`. torch has refusals by value of its own too, of the kind `int-value`: `power` converts its exponent with a check, so an `int8` array to 128 is refused, and so is a `float16` array to the Python float `1e300`, and to any finite float past it, since no type has a limit between `1e300` and the largest float. A value between two of the measured ones that disagree answers `Unknown`, as does the type `int` wherever some value would change the answer. Two Python ints alone are each the tensor torch makes of it: `result_type(2**63, 2**63)` is `uint64`, `result_type(2**63, 1)` is refused, `int-value`, and an int out of range refuses the call beside any other, `int-overflow`.
 
 ```python
 >>> torch.ufunc_dtype("add", "int8", 1000)
@@ -177,7 +177,7 @@ Unknown(reason='add with a Python int depends on its value: some give OverflowEr
 
 ```
 
-**Python bools.** A Python bool beside a tensor is a number of the lowest kind, so `result_type` of a `uint16` tensor and `True` is `uint16`, where torch promotes no type from a `uint16` tensor and a `bool` one; among Python numbers alone it is a `bool` tensor.
+**Python bools.** A Python bool beside a tensor is a number of the lowest kind, so `result_type` of a `uint16` tensor and `True` is `uint16`, where torch promotes no type from a `uint16` tensor and a `bool` one; among Python numbers alone it is a `bool` tensor. The type `bool` is read the same way, and so is a Python bool beside a 0-d tensor: `result_type` of `ZeroD("uint16")` and `bool` is `uint16`. Where torch takes no Python number in a place, refusing 1, 1.0 and 1j there beside the same operands, a Python bool is refused too, `no-loop`, as `atan2` of a tensor and `True` raises `TypeError`, with the class measured for 1; elsewhere a Python bool given as itself to a ufunc is `Unknown`, since torch's answer for it was not tabulated.
 
 ```python
 >>> torch.result_type("uint16", True)
@@ -185,9 +185,11 @@ Known(value='uint16')
 
 ```
 
-**Reductions.** `reduce_dtype` answers for a reduction with no axis, as its cells were asked. Where torch answers otherwise over an axis, the answer says so: `count_nonzero` of `uint16`, `uint32`, `uint64` and the `float8` types, refused with no axis and `int64` over one, is `Unknown`, likely the refusal, and `max` and `min` of a complex tensor, `NotImplementedError` with no axis and `TypeError` over one, name `Exception`. torch skips the element-type check of a reduction over an empty tensor: `sum` of a `float8_e5m2` tensor of shape `(0, 3)` is `float8_e5m2`, where `reduce_dtype`, which has no sizes, refuses it as torch does a tensor with elements.
+**Reductions.** `reduce_dtype` answers for a reduction with no axis, as its cells were asked. Where torch answers otherwise over an axis, the answer says so: `count_nonzero` of `uint16`, `uint32`, `uint64` and the `float8` types, refused with no axis and `int64` over one, is `Unknown`, likely the refusal, and `max` and `min` of a complex tensor, `NotImplementedError` with no axis and `TypeError` over one, name `Exception`. torch skips the element-type check of a reduction over an empty tensor: `sum` of a `float8_e5m2` tensor of shape `(0, 3)` is `float8_e5m2`, where `reduce_dtype`, which has no sizes, refuses it as torch does a tensor with elements. `argmax` and `argmin` skip it over an axis of length 1 too: of a `uint16`, `uint32`, `uint64` or `float8` tensor of shape `(1, 3)` over axis 0 they are `int64`, and they refuse it over an axis of length 2 or more, or with no axis.
 
-**Products.** `product_dtype` has no ranks either, and torch's tables ask the products of vectors. `matmul` and `inner` of two tensors of one `float8` type, other than `float8_e8m0fnu`, raise `NotImplementedError` for two vectors and answer where an operand has two axes or more, so the answer is `Unknown` (`Library.vector_products`).
+**Products.** `product_dtype` has no ranks either, and torch's tables ask the products of vectors. `matmul` and `inner` of two tensors of one `float8` type, other than `float8_e8m0fnu`, raise `NotImplementedError` for two vectors and answer at some other ranks, so the answer is `Unknown` (`Library.vector_products`). `inner` answers where an operand has two axes or more. `matmul` answers only where the second operand has two axes and the first one or two: `(2,) @ (2, 2)` and `(2, 2) @ (2, 2)` answer, and `(2, 2) @ (2,)` and a batch of three axes raise.
+
+**Sizes.** The tables ask each cell at two sizes, `(1,)` and `(3,)`. Where torch refuses at one and answers at the other the answer is `Unknown`, and the reason says so: torch multiplies two `float8_e4m3fn` tensors of shape `(3,)` and refuses two of shape `(1,)`.
 
 ### Operators
 

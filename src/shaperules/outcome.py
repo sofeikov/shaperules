@@ -202,8 +202,9 @@ class Doubt:
             for sizes before a run, where an axis counted from the back
             depends on the run's length.
         likely: The best reading of this one place: the size of the
-            result there, a refusal when the sizes are never equal and
-            fit only if one of them is 1, or None when there is none.
+            result there; a refusal where the sizes fit only where one
+            of them is 1, as `n` and `n - 1` do, or only where a name is
+            0 or 1, as `0` and `n` do; or None when there is none.
     """
 
     kind: str

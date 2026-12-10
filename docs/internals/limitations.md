@@ -70,7 +70,7 @@ A rule that meets the two answers `Unknown`.
 
 Division is by a positive integer only: `n // m` is not a formula, and neither is `max` or `min` of two sizes.
 
-Proving that two sizes differ is incomplete too. The proof is that their difference keeps one sign: `(h + 2)*(w + 2)` against `h*w`. A difference whose terms have both signs proves nothing: `n*n` and `2*n + 1` are never equal, since `n*n - 2*n - 1` has no integer root, and `unequal` does not prove it.
+Proving that two sizes differ is incomplete too. The proof is that their difference keeps one sign, `(h + 2)*(w + 2)` against `h*w`, also with each division read as its quotient, `n + 1` against `n//2`; or that its terms over names are multiples of an integer that its constant is not, `2*n` against `2*m + 1`; or that one size is a power, `b*b`, of which the other, 5, is none. A difference whose terms have both signs proves nothing: `n*n` and `2*n + 1` are never equal, since `n*n - 2*n - 1` has no integer root, and `unequal` does not prove it.
 
 A formula of more than 64 terms is `ANY`.
 
@@ -171,7 +171,7 @@ The limits of that rule:
 - A ufunc registered with `register_ufunc` has no table by value. A Python int there gives `Unknown`, likely the answer for a small one.
 - An int NumPy holds in an object array gives `Unknown`: from `2**64`, or below `-2**63`, where nothing beside it decides its type.
 - `result_type` is `np.result_type`, which does not look at a value beside an array type: `result_type("uint8", 300)` is `uint8`. `np.where` raises for that value as `np.add` does in NumPy 2.5, and gives `uint8` in 2.1; `np.clip` never raises for it.
-- Under torch and JAX a Python bool given as itself, `True` or `False`, gives `Unknown` in `ufunc_dtype`, `ufunc_dtypes` and `product_dtype`: only NumPy's reading of it, an array of `bool`, is in the tables. The type `bool` answers.
+- Under torch and JAX a Python bool given as itself, `True` or `False`, gives `Unknown` in `ufunc_dtype`, `ufunc_dtypes` and `product_dtype`: only NumPy's reading of it, an array of `bool`, is in the tables. The type `bool` answers. Where torch refuses 1, 1.0 and 1j in the bool's place, the bool is refused too, and JAX's `matmul` and `vecdot` refuse it beside a 0-d array, as they refuse every operand there.
 - `result_type` of three or more operands with a Python int among them gives `Unknown` under a library whose answer depends on the int's value, as torch's does: the tables hold the int beside one operand, and torch's `result_type` takes two.
 - With two Python ints, an `OverflowError` one of them meets with the other at 2 is taken to be the answer whatever the other is, and so is any error where the other changes nothing. Two that each change the answer otherwise give `Unknown`, unless they agree on the types. The tests check it for pairs of values at the edges.
 
