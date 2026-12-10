@@ -80,7 +80,9 @@ def like(
 
     Args:
         shape: The shape of the operand.
-        new_shape: The `shape=` argument. An integer is a shape of one axis.
+        new_shape: The `shape=` argument. An integer is a shape of one
+            axis. A size that may be negative, such as `n - 1`, answers
+            `Unknown`.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -92,7 +94,14 @@ def like(
     wanted = (new_shape,) if isinstance(new_shape, int) else new_shape
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
         return refused("negative-size", f"the shape {tuple(wanted)} has a negative size")
-    return Known(ranked(wanted))
+    out = ranked(wanted)
+    if any(_negative(size) for size in out):
+        return refused("negative-size", f"the shape {fmt_shape(out)} has a negative size")
+    doubtful = [size for size in out if not _not_negative(size)]
+    if doubtful:
+        # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
+        return Unknown(f"like: the size {fmt(doubtful[0])} in {fmt_shape(out)} may be negative", Known(out))
+    return Known(out)
 
 
 @uses_facts
@@ -406,9 +415,13 @@ def repeat(
             operand = operand or (1,)
         found = normalize_axis(axis, len(operand))
         if isinstance(found, Refused):
-            if not operand and functions.repeat_negative_refused and _one_count(repeats) and _negative(_count(repeats)):
+            if not operand and functions.repeat_negative_refused and _one_count(repeats):
                 # A library that refuses every axis of an array with no axes checks the counts first, as torch does.
-                return refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
+                count = _count(repeats)
+                if _negative(count):
+                    return refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
+                if not _not_negative(count):
+                    return Unknown(f"repeat: the count {fmt(count)} may be negative", found)
             return found
         fixed = found
     counts = _counts(repeats)
@@ -420,8 +433,10 @@ def repeat(
         if _negative(count) and functions.repeat_negative_refused and _one_count(repeats):
             return negative
         answer: Known[Shape] = Known(before + (mul(size, count),) + after)
-        if _not_negative(count) or (isinstance(size, int) and size == 0):
-            # A count is read once for each element repeated: none for an empty axis.
+        # NumPy reads a count once for each element repeated: none for an empty axis. A library
+        # that refuses a negative count given alone wherever it is written reads it there too.
+        unread = isinstance(size, int) and size == 0 and not (functions.repeat_negative_refused and _one_count(repeats))
+        if _not_negative(count) or unread:
             return answer
         if not _negative(count):
             # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.

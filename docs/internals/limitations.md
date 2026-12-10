@@ -187,6 +187,10 @@ The element-type rules are NumPy 2's. NumPy 1 promoted Python numbers by their v
 
 The tables hold the results of a 64-bit platform, where NumPy's default integer has 64 bits. `reduce_dtype("sum", "int8")` is `int64` everywhere. On a platform where NumPy's default integer has 32 bits, NumPy's own answer differs. CI runs on 64-bit Linux only.
 
+### Results past a library's limits
+
+NumPy refuses an array of more than 64 axes, and a size or a number of elements past its index type, `2**63 - 1` on a 64-bit platform. By default the rules answer such a result as they prove it: `sr.expand_dims((1,) * 64, 0)` is `Known` with 65 axes, and `sr.broadcast((2**62,), (2**62, 1))` is `Known`, where NumPy raises `ValueError`. Such shapes are practically never met. A client that wants them refused makes its `Dialect` with the library's limits, `sr.library("numpy", max_axes=64, max_size=2**63 - 1)`, and gets `too-many-axes` and `size-too-large` ([Refusals](../reference/refusals.md#limits)). The limits hold a `Known` shape or size; a size that is a name is not checked against `max_size`, nor is the likely reading of an `Unknown`. Under torch and JAX the class of these refusals was not measured, and names `Exception`.
+
 ### Messages
 
 A refusal's message is written by shaperules. It is not NumPy's message and it may change between versions. Branch on `refusal.kind`, which is stable.

@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import inspect
+import pickle
 import sys
 import textwrap
 import types
@@ -17,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pytest
 
 import shaperules as sr
@@ -451,6 +453,131 @@ def test_a_library_is_added_with_its_settings(monkeypatch: pytest.MonkeyPatch) -
         sr.library("test", bits=64)
     with pytest.raises(ValueError, match="they answer for 'jax', 'numpy', 'test', 'torch'"):
         sr.library("mlx")
+
+
+# --- limits (#126) -------------------------------------------------------------------
+
+
+def test_by_default_a_result_past_numpys_limits_is_answered() -> None:
+    for rules in (sr, sr.library("numpy")):
+        assert rules.expand_dims((1,) * 64, 0) == sr.Known((1,) * 65)
+        assert rules.index((1,) * 64, None) == sr.Known((1,) * 65)
+        assert rules.broadcast((2**62,), (2**62, 1)) == sr.Known((2**62, 2**62))
+
+
+def test_too_many_axes_is_refused_with_max_axes() -> None:
+    rules = sr.library("numpy", max_axes=64)
+    assert rules.max_axes == 64 and rules.max_size is None
+    for answer, named in (
+        (rules.expand_dims((1,) * 64, 0), "ValueError"),
+        (rules.reshape((1,), (1,) * 65), "ValueError"),
+        (rules.broadcast((1,) * 65, (1,)), "ValueError"),
+        (rules.tensordot((1,) * 40, (1,) * 40, 0), "ValueError"),
+        (rules.index((1,) * 64, None), "IndexError"),
+        (rules.stack([(1,) * 64, (1,) * 64]), "IndexError"),
+    ):
+        assert isinstance(answer, sr.Refused), answer
+        assert (answer.refusal.kind, answer.refusal.raises) == ("too-many-axes", named)
+    assert "maximum supported dimension" in str(rules.expand_dims((1,) * 64, 0).refusal)  # type: ignore[union-attr]
+    # At the limit, below it, and where the rule refuses or does not know, the answer is the rule's.
+    assert rules.expand_dims((1,) * 63, 0) == sr.Known((1,) * 64)
+    assert rules.expand_dims((2, 3), 5).refusal.kind == "axis-out-of-range"  # type: ignore[union-attr]
+    assert isinstance(rules.broadcast(("n",) * 65, ("m",)), sr.Unknown)
+    # A run of axes counts as none: the axes beside it are counted.
+    assert rules.expand_dims(("*B", *(1,) * 64), 0).refusal.kind == "too-many-axes"  # type: ignore[union-attr]
+    assert isinstance(rules.expand_dims(("*B", *(1,) * 63), 0), sr.Known)
+    # Values that are not shapes are not held to it.
+    assert rules.result_type("int8", "int16") == sr.Known("int16")
+    assert rules.normalize_axis(70, 80) == 70
+
+
+def test_a_size_past_max_size_is_refused() -> None:
+    rules = sr.library("numpy", max_size=2**63 - 1)
+    for answer in (
+        rules.broadcast((2**62,), (2**62, 1)),
+        rules.broadcast((2**62,), (2, 1)),
+        rules.broadcast((2**63,), (1,)),
+        rules.broadcast_to((1,), (2**62, 2**62)),
+        rules.broadcast_pair(2**63, 1),
+        rules.slice_length(2**63, slice(None)),
+    ):
+        assert isinstance(answer, sr.Refused), answer
+        assert (answer.refusal.kind, answer.refusal.raises) == ("size-too-large", "ValueError")
+    assert rules.broadcast((2**63 - 1,), (1,)) == sr.Known((2**63 - 1,))
+    assert rules.slice_length(2**63, slice(1, None)) == sr.Known(2**63 - 1)
+    # A size that is a name is not held to it, nor an element count with one.
+    assert rules.broadcast((2**62,), ("n", 1)) == sr.Known((sr.dim("n"), 2**62))
+    assert rules.broadcast((2**62, 0), (4, 1, 1)) == sr.Known((4, 2**62, 0))
+    small = sr.library("numpy", max_size=10)
+    assert small.matmul((3, 4), (4, 2)) == sr.Known((3, 2))
+    assert small.matmul((3, 4), (4, 4)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
+    assert small.reshape((11,), (-1,)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
+
+
+def test_the_limits_hold_under_every_library() -> None:
+    limited = [sr.library("jax", max_axes=64), sr.library("jax", x64=True, max_axes=64)]
+    limited.append(sr.library("torch", max_axes=64))
+    for rules in limited:
+        answer = rules.expand_dims((1,) * 64, 0)
+        # Not measured of torch or JAX: the class every one they raise derives from.
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "too-many-axes", answer
+        assert answer.refusal.raises == "Exception"
+        assert rules.expand_dims((1,) * 63, 0) == sr.Known((1,) * 64)
+    # A bug's guard still answers first.
+    assert isinstance(sr.library("jax", max_axes=0).repeat((2,), [3, -1], 0), sr.Unknown)
+
+
+def test_the_limits_are_settings_of_each_library() -> None:
+    for name in ("numpy", "jax", "torch"):
+        assert sr.library(name, max_axes=None, max_size=None) is sr.library(name)
+        limited = sr.library(name, max_axes=64, max_size=2**63 - 1)
+        assert limited is sr.library(name, max_size=2**63 - 1, max_axes=64)
+        assert limited is not sr.library(name) and limited is not sr.library(name, max_axes=64)
+        assert repr(limited) == f"shaperules.library({name!r}, max_axes=64, max_size={2**63 - 1})"
+        assert pickle.loads(pickle.dumps(limited)) is limited
+        with pytest.raises(TypeError, match="max_axes is an integer or None, not True"):
+            sr.library(name, max_axes=True)
+        with pytest.raises(TypeError, match="max_size is an integer or None, not 1.5"):
+            sr.library(name, max_size=1.5)
+        with pytest.raises(TypeError, match="max_axes is an integer or None, not '64'"):
+            sr.library(name, max_axes="64")
+        with pytest.raises(ValueError, match="max_size cannot be negative: -1"):
+            sr.library(name, max_size=-1)
+    wide = sr.library("jax", x64=True, max_axes=3)
+    assert repr(wide) == "shaperules.library('jax', max_axes=3, x64=True)"
+    assert pickle.loads(pickle.dumps(wide)) is wide and wide is not sr.library("jax", max_axes=3)
+    assert sr.library("numpy", max_axes=np.int64(3)) is sr.library("numpy", max_axes=3)
+
+
+def test_every_rule_that_answers_a_shape_or_a_size_is_held_to_the_limits() -> None:
+    """A new rule is classed here: its `Known` is a shape or a size, held to the limits, or another value."""
+    other = {
+        "can_cast", "product_dtype", "reduce_dtype", "result_type", "ufunc_dtype", "ufunc_dtypes",
+        "ufunc_method_dtype", "function_shape",
+    }
+    assert _dialect.SHAPED | _dialect.SIZED | other | PLAIN == RULES
+    assert not _dialect.SHAPED & _dialect.SIZED
+
+
+# --- sizes that may be negative (#126) --------------------------------------------------
+
+
+def test_a_count_that_may_be_negative_on_an_empty_axis() -> None:
+    """torch and JAX refuse a negative count given alone even on an empty axis: one that may be is Unknown there."""
+    k = sr.dims.sub(sr.sym("k"), 1)
+    assert sr.library("numpy").repeat((0,), "k-1", 0) == sr.Known((0,))
+    assert sr.library("numpy").repeat((0, 3), k) == sr.Known((0,))
+    for rules in (sr.library("torch"), sr.library("jax"), sr.library("jax", x64=True)):
+        for answer in (rules.repeat((0,), "k-1", 0), rules.repeat((0, 3), k), rules.repeat((2, 0), k, 1)):
+            assert isinstance(answer, sr.Unknown) and "may be negative" in answer.reason, (rules, answer)
+            assert isinstance(answer.likely, sr.Known)
+        assert rules.repeat((0,), "k", 0) == sr.Known((0,))
+        assert rules.repeat((0,), "k-1", 0, facts=sr.Facts().at_least("k", 1)) == sr.Known((0,))
+    # torch reads the count of an array with no axes before refusing the axis.
+    answer = sr.library("torch").repeat((), "a-4", 0)
+    assert isinstance(answer, sr.Unknown) and "may be negative" in answer.reason, answer
+    assert isinstance(answer.likely, sr.Refused) and answer.likely.refusal.raises == "IndexError"
+    assert sr.library("torch").repeat((), "a", 0).refusal.raises == "IndexError"  # type: ignore[union-attr]
 
 
 # --- types -----------------------------------------------------------------------------

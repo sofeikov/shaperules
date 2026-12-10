@@ -937,6 +937,20 @@ def test_counts_that_are_sizes() -> None:
     assert sr.pad((3,), negative).refusal.kind == "pad-width"  # type: ignore[union-attr]
     # On an empty array NumPy reads no repetition, as for an integer.
     assert sr.tile((0,), negative) == sr.Known((0,))
+    assert sr.repeat((0,), km1, 0) == sr.Known((0,))
+
+
+@numpy_only
+def test_like_with_a_size_that_may_be_negative() -> None:
+    # Issue #126: NumPy refuses `zeros_like(a, shape=(-1,))`, so `(n-1,)` holds only where n is at least 1.
+    answer = sr.like((3,), ("n-1",))
+    assert isinstance(answer, sr.Unknown) and "may be negative" in answer.reason, answer
+    assert answer.likely == sr.Known((sr.dim("n-1"),))
+    assert isinstance(sr.like((3,), "2, n-1"), sr.Unknown)
+    assert sr.like((3,), ("n-1",), facts=sr.Facts().at_least("n", 1)) == sr.Known((sr.dim("n-1"),))
+    assert sr.like((3,), ("n-1",), facts=sr.Facts().at_most("n", 0)).refusal.kind == "negative-size"  # type: ignore[union-attr]
+    assert sr.like((3,), ("n", "k+1")) == sr.Known((sr.dim("n"), sr.dim("k+1")))
+    assert sr.like((3,), -1).refusal.kind == "negative-size"  # type: ignore[union-attr]
 
 
 @RUNS
