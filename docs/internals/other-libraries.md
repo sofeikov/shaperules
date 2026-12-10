@@ -694,11 +694,11 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:nanargmax` | `axis-not-integer` | `TypeError` | no counterpart | `TypeError` | `TypeError` | no counterpart |
 | `reduce_shape:nanargmax` | `axis-out-of-range` | `AxisError` | no counterpart | `IndexError` | `IndexError` | no counterpart |
 | `reduce_shape:nanargmax` | `reduce-empty` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanargmax` | `unclassified` | `AxisError`, `TypeError`, `ValueError` | no counterpart | `TypeError` | `TypeError` | no counterpart |
+| `reduce_shape:nanargmax` | `unclassified` | `AxisError`, `TypeError`, `ValueError` | no counterpart | none | none | no counterpart |
 | `reduce_shape:nanargmin` | `axis-not-integer` | `TypeError` | no counterpart | `TypeError` | `TypeError` | no counterpart |
 | `reduce_shape:nanargmin` | `axis-out-of-range` | `AxisError` | no counterpart | `IndexError` | `IndexError` | no counterpart |
 | `reduce_shape:nanargmin` | `reduce-empty` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
-| `reduce_shape:nanargmin` | `unclassified` | `AxisError`, `TypeError`, `ValueError` | no counterpart | `TypeError` | `TypeError` | no counterpart |
+| `reduce_shape:nanargmin` | `unclassified` | `AxisError`, `TypeError`, `ValueError` | no counterpart | none | none | no counterpart |
 | `reduce_shape:nanmax` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmax` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
 | `reduce_shape:nanmax` | `reduce-empty` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart |
@@ -754,7 +754,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:var` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError` | `IndexError` | `AxisError` |
 | `reduce_shape:var` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `repeat` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | `AxisError` |
-| `repeat` | `negative-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` |
+| `repeat` | `negative-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |
 | `repeat` | `repeat-count` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `reshape` | `reshape-size` | `ValueError` | `RuntimeError` | `TypeError`, `ZeroDivisionError` | `TypeError`, `ZeroDivisionError` | `ValueError` |
 | `reshape` | `reshape-two-unknowns` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |

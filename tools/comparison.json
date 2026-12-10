@@ -4603,9 +4603,6 @@
     "reduce_shape:nanargmax|reduce-empty": [
      "ValueError"
     ],
-    "reduce_shape:nanargmax|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:nanargmin|axis-not-integer": [
      "TypeError"
     ],
@@ -4614,9 +4611,6 @@
     ],
     "reduce_shape:nanargmin|reduce-empty": [
      "ValueError"
-    ],
-    "reduce_shape:nanargmin|unclassified": [
-     "TypeError"
     ],
     "reduce_shape:nanmax|axis-out-of-range": [
      "ValueError"
@@ -4741,8 +4735,7 @@
      "ValueError"
     ],
     "repeat|negative-size": [
-     "TypeError",
-     "ValueError"
+     "TypeError"
     ],
     "repeat|repeat-count": [
      "ValueError"
@@ -8277,9 +8270,6 @@
     "reduce_shape:nanargmax|reduce-empty": [
      "ValueError"
     ],
-    "reduce_shape:nanargmax|unclassified": [
-     "TypeError"
-    ],
     "reduce_shape:nanargmin|axis-not-integer": [
      "TypeError"
     ],
@@ -8288,9 +8278,6 @@
     ],
     "reduce_shape:nanargmin|reduce-empty": [
      "ValueError"
-    ],
-    "reduce_shape:nanargmin|unclassified": [
-     "TypeError"
     ],
     "reduce_shape:nanmax|axis-out-of-range": [
      "ValueError"
@@ -8415,8 +8402,7 @@
      "ValueError"
     ],
     "repeat|negative-size": [
-     "TypeError",
-     "ValueError"
+     "TypeError"
     ],
     "repeat|repeat-count": [
      "ValueError"
