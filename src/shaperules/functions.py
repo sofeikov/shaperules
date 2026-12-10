@@ -9,6 +9,7 @@ hand-written rule (`function_names`).
 from __future__ import annotations
 
 import functools
+import math
 import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,15 +23,20 @@ from ._libraries.records import PadNegative, ScalarRepeat
 from ._read import (
     INTP,
     as_integer,
+    casts,
     checks_intp,
     element_kind,
     is_bool,
+    is_numpy_scalar,
     is_one,
+    not_integral,
+    one_axis,
     past_intp_in,
+    ravelled,
     shape_argument,
     wide_axes,
 )
-from .axes import _index, normalize_axis
+from .axes import _index, _normalize_axis
 from .cases import TRUE, Condition, compare
 from .dims import (
     ANY,
@@ -242,20 +248,52 @@ def _leaves(value: object, depth: int = 0) -> tuple[list[object], int]:
 
 
 def _pad_width_typed(pad_width: object) -> Refused | None:
-    """NumPy's checks of `pad_width` as the array it makes of it: of a signed integer type, and two deep at most.
+    """NumPy's checks of `pad_width` as the array it makes of it: regular, of a signed integer type, two deep at most.
 
-    NumPy raises `TypeError` for an array of another type, which a bool,
-    an unsigned integer, an integer past `int64` and an empty sequence
-    make, and `ValueError` for one of more than two axes, which no shape of
-    pairs is broadcast from.
+    NumPy raises `ValueError` for widths it cannot make a regular array of,
+    such as `([1], 1)`; `TypeError` for an array of a type other than a
+    signed integer, which a bool, an unsigned integer, an integer past
+    `int64`, `bytes`, an object with only `__index__` and an empty sequence
+    make; and `ValueError` for one of more than two axes, which no shape of
+    pairs is broadcast from, and for an empty array of integers, whose
+    least width it cannot find.
     """
-    leaves, depth = _leaves(pad_width)
-    if element_kind(leaves) != "i":
+    if hasattr(pad_width, "dtype") and not is_numpy_scalar(pad_width):
+        dtype: Any = cast(Any, pad_width).dtype
+        kind = "f" if dtype.kind == "u" and dtype.itemsize == 8 else dtype.kind
+        depth, size = int(cast(Any, pad_width).ndim), int(cast(Any, pad_width).size)
+    else:
+        nested = _regular(pad_width)
+        if nested is None:
+            return refused("pad-width", f"pad: pad_width {_written(pad_width)} is not a regular array")
+        leaves, sizes = nested
+        kind, depth, size = element_kind(leaves), len(sizes), len(leaves)
+    if kind != "i":
         message = f"pad: pad_width {_written(pad_width)} is not of a signed integer type"
         return refused("pad-width", message, "TypeError")
     if depth > 2:
         return refused("pad-width", f"pad: pad_width {_written(pad_width)} is nested more than two deep")
+    if size == 0:
+        return refused("pad-width", f"pad: pad_width {_written(pad_width)} holds no width")
     return None
+
+
+def _regular(value: object) -> tuple[list[object], tuple[int, ...]] | None:
+    """The items of a value nested in sequences and the shape NumPy makes of them, or None where it is ragged."""
+    if _one_count(value) or isinstance(value, (bytes, bytearray)) or getattr(value, "ndim", None) == 0:
+        return [value], ()
+    leaves: list[object] = []
+    shapes: set[tuple[int, ...]] = set()
+    items = list(cast("Iterable[object]", value))
+    for item in items:
+        found = _regular(item)
+        if found is None:
+            return None
+        leaves.extend(found[0])
+        shapes.add(found[1])
+    if len(shapes) > 1:
+        return None
+    return leaves, (len(items), *next(iter(shapes), ()))
 
 
 def _counts(value: object) -> list[Dim]:
@@ -331,10 +369,10 @@ def diff(
     operand = ranked(shape)
     if is_bool(n):
         raise TypeError("diff: n is an integer, not bool")
-    n = as_integer(n)  # type: ignore[assignment]
-    wide = wide_axes("diff", axis)
+    wide = not_integral("diff", "n", n) or one_axis("diff", axis) or wide_axes("diff", axis)
     if wide is not None:
         return wide
+    n = as_integer(n)  # type: ignore[assignment]
     functions = LIBRARY.get().functions
     if not operand and functions.diff_needs_an_axis:
         # Such a library checks the array before the order, so a negative `n` is refused for it too.
@@ -346,7 +384,7 @@ def diff(
         return refused("diff-order", f"diff: the order must be non-negative, not {n}")
     if not operand:
         return refused("diff-scalar", "diff: the array has no axes")
-    fixed = normalize_axis(axis, len(operand))
+    fixed = _normalize_axis(axis, len(operand))
     if isinstance(fixed, Refused):
         return fixed
     if strict:
@@ -410,6 +448,11 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
     if _one_count(reps) and not LIBRARY.get().functions.int_as_shape:
         message = f"tile: the repetitions {reps!r} are one count, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
+    if casts():
+        read = _numpy_reps(reps)
+        if isinstance(read, Refused):
+            return read
+        reps = read  # type: ignore[assignment]
     counts = _counts(reps)
     rank = max(len(operand), len(counts))
     operand = (1,) * (rank - len(operand)) + operand
@@ -456,6 +499,86 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
     return Unknown(f"{message}: refused unless the array is empty", refused("negative-size", message))
 
 
+def _numpy_reps(reps: object) -> object:
+    """`reps` as NumPy's `tile` reads them, in Python, or the refusal of one it cannot compute with.
+
+    NumPy makes a tuple of `reps`, or a tuple of one where it is not a
+    sequence, and returns the array as it is where every repetition is 1:
+    a float is taken there, `1.0` or `np.array(1.0)`, and refused elsewhere.
+    It multiplies the sizes by each, so an object with only `__index__` is
+    refused.
+    """
+    if isinstance(reps, (str, PolyForm, AnyDim)):
+        return reps
+    one = _one_count(reps) or getattr(reps, "ndim", None) == 0
+    items = [reps] if one else list(cast("Iterable[object]", reps))
+    if any(_is_float(item) for item in items):
+        if not all(not isinstance(item, (str, PolyForm, AnyDim)) and item == 1 for item in items):
+            return refused("argument-type", f"tile: a repetition in {_written(reps)} is a float", "TypeError")
+        items = [1] * len(items)
+    for item in items:
+        refusal = not_integral("tile", "the repetition", item)
+        if refusal is not None:
+            return refusal
+    if one:
+        return items[0]
+    return items if isinstance(reps, list) else tuple(items)
+
+
+def _is_float(value: object) -> bool:
+    """Whether a value is a float: Python's, a NumPy float, or an array with no axes of one."""
+    if isinstance(value, float):
+        return True
+    dtype = getattr(value, "dtype", None)
+    return getattr(dtype, "kind", None) in ("f", "c") and getattr(value, "ndim", None) == 0
+
+
+def _numpy_repeats(repeats: object) -> object:
+    """`repeats` as NumPy's `repeat` reads them into an `intp` array, or the refusal of what it cannot.
+
+    An array is cast safely: one of a type that does not cast to `intp`,
+    a `uint64` or a float array, an empty one too, raises `TypeError`.
+    One count, or each of a sequence, is converted: a float truncated
+    toward 0, a NumPy `uint64` wrapped around into `intp`. `bytes` are the
+    text of an integer.
+    """
+    if isinstance(repeats, (str, PolyForm, AnyDim)):
+        return repeats
+    if isinstance(repeats, (bytes, bytearray)):
+        try:
+            return int(repeats)
+        except ValueError:
+            return refused("repeat-count", f"repeat: the count {repeats!r} is not the text of an integer")
+    if hasattr(repeats, "dtype") and not is_numpy_scalar(repeats):
+        dtype: Any = cast(Any, repeats).dtype
+        if dtype.kind not in ("b", "i") and not (dtype.kind == "u" and dtype.itemsize < 8):
+            return refused("argument-type", f"repeat: counts of type {dtype} do not cast safely to intp", "TypeError")
+        return repeats
+    if isinstance(repeats, (list, tuple)):
+        items = [_numpy_count(item) for item in repeats]
+        refusal = next((item for item in items if isinstance(item, Refused)), None)
+        return refusal if refusal is not None else type(repeats)(items)
+    return _numpy_count(repeats)
+
+
+def _numpy_count(value: object) -> object:
+    """One count as NumPy converts it to `intp`: a float truncated toward 0, a NumPy `uint64` wrapped around."""
+    if isinstance(value, float) or (is_numpy_scalar(value) and getattr(cast(Any, value).dtype, "kind", "") == "f"):
+        number = float(cast(Any, value))
+        if math.isnan(number):
+            return refused("repeat-count", "repeat: the count nan is not an integer")
+        whole = int(number) if math.isfinite(number) else None
+        if whole is None or not -INTP <= whole < INTP:
+            return refused("argument-overflow", f"repeat: the count {number!r} does not fit intp", "OverflowError")
+        return whole
+    if is_numpy_scalar(value) and not is_bool(value):
+        dtype: Any = cast(Any, value).dtype
+        if dtype.kind == "u" and dtype.itemsize == 8:
+            whole = int(cast(Any, value))
+            return whole - 2 * INTP if whole >= INTP else whole
+    return value
+
+
 @uses_facts
 def repeat(
     shape: ShapeLike | str, repeats: Count | Sequence[Count], axis: int | None = None, *, facts: Facts | None = None
@@ -489,12 +612,19 @@ def repeat(
         '(n, 6)'
     """
     operand = ranked(shape)
-    wide = wide_axes("repeat", axis)
+    if ravelled("repeat", axis):
+        axis = None
+    wide = one_axis("repeat", axis) or wide_axes("repeat", axis)
     if wide is not None:
         return wide
     if isinstance(repeats, Iterator):
         # An iterator is read once: the checks below and the rule read the same counts.
         repeats = list(repeats)
+    if casts():
+        read = _numpy_repeats(repeats)
+        if isinstance(read, Refused):
+            return read
+        repeats = read  # type: ignore[assignment]
     if not _one_count(repeats) and _leaves(repeats)[1] > 1:
         return refused("repeat-count", f"repeat: the counts {_written(repeats)} are nested; one count or a sequence")
     if checks_intp():
@@ -511,7 +641,7 @@ def repeat(
     else:
         if functions.repeat_scalar_axis is ScalarRepeat.ONE_AXIS:
             operand = operand or (1,)
-        found = normalize_axis(axis, len(operand))
+        found = _normalize_axis(axis, len(operand))
         if isinstance(found, Refused):
             if not operand and functions.repeat_negative_refused and _one_count(repeats):
                 # A library that refuses every axis of an array with no axes checks the counts first, as torch does.
@@ -666,6 +796,11 @@ def argpartition(
 
 
 def _partition(name: str, operand: Sizes, kth: Kth, axis: int | None) -> Outcome[Shape]:
+    wide = one_axis(name, axis)
+    if wide is not None:
+        return wide
+    if ravelled(name, axis):
+        axis = None
     wide = wide_axes(name, axis)
     if wide is not None:
         return wide
@@ -676,7 +811,7 @@ def _partition(name: str, operand: Sizes, kth: Kth, axis: int | None) -> Outcome
     indices = _kth(name, kth)
     if isinstance(indices, Refused) and indices.refusal.kind == "kth-nested":
         return indices
-    fixed = normalize_axis(_index(axis), len(operand))
+    fixed = _normalize_axis(_index(axis), len(operand))
     if isinstance(fixed, Refused):
         return fixed
     # The axis as written, which a refusal of an index carries: None for the flattened array.
@@ -1153,7 +1288,7 @@ def function_shape(
     if settings is not None and not isinstance(settings, Mapping):
         raise TypeError(f"settings is a mapping from argument names to values, not {type(settings).__name__}")
     wanted = tuple(sorted((settings or {}).items()))
-    rules = [rule for rule in found_rules(name) if rule.settings == wanted]
+    rules = [rule for rule in found_rules(name) if _same_settings(rule.settings, wanted)]
     if not rules:
         if not found_rules(name):
             return Unknown(f"{name} has no rule")
@@ -1163,6 +1298,32 @@ def function_shape(
         if sizes is not None:
             return _answer(name, rule, sizes)
     return Unknown(f"{name} has no rule found for {len(operands)} operands of these ranks")
+
+
+def _same_settings(found: Sequence[tuple[str, Any]], given: Sequence[tuple[str, Any]]) -> bool:
+    """Whether settings given are those a rule was found with: the same names, each value of the same kind.
+
+    An integer matches an integer of any type, not a float or a bool, which
+    NumPy refuses where it reads an integer: `axis=0.0` and `axis=False`
+    are not `axis=0`.
+    """
+    return len(found) == len(given) and all(
+        name == other and _same_value(value, wanted)
+        for (name, value), (other, wanted) in zip(found, given, strict=True)
+    )
+
+
+def _same_value(found: object, given: object) -> bool:
+    if isinstance(found, (tuple, list)):
+        return (
+            isinstance(given, (tuple, list)) and len(found) == len(given)
+            and all(_same_value(a, b) for a, b in zip(found, given, strict=True))
+        )
+    if is_bool(found) or is_bool(given):
+        return is_bool(found) and is_bool(given) and bool(found) == bool(given)
+    if isinstance(found, int):
+        return is_one(given) and as_integer(given) == found
+    return bool(found == given)
 
 
 def _rule_names(ranks: Sequence[int | None]) -> tuple[str, ...]:

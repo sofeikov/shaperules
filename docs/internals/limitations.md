@@ -137,7 +137,7 @@ n <= 5 -> (n,)
 
 `reduce` is tested against `np.sum` and `np.max`. `np.prod`, `np.any`, `np.all`, `np.min` and `np.ptp` follow the same shape rule.
 
-`np.mean`, `np.std`, `np.var`, `np.median` and `np.average` differ on one input. For an array with no axes they raise `AxisError` for `axis=0` and `axis=-1`, where `np.sum` accepts both. `reduce` follows `np.sum` unless it is told otherwise, so a client that models one of these passes `scalar_axis=False`, which is tested against `np.mean`:
+`np.mean`, `np.std`, `np.var`, `np.median`, `np.average`, the quantiles (`np.quantile`, `np.percentile`, `np.nanquantile`, `np.nanpercentile`) and `np.nanmedian` differ on one input. For an array with no axes they raise `AxisError` for `axis=0` and `axis=-1`, where `np.sum` accepts both; `reduce_shape` refuses it for each of them. `reduce` follows `np.sum` unless it is told otherwise, so a client that models one of these passes `scalar_axis=False`, which is tested against `np.mean`:
 
 ```python
 >>> sr.reduce((), axis=0)
@@ -151,7 +151,7 @@ For arrays with at least one axis the shapes are the same either way.
 
 `reduce_shape` takes the reduction's name and applies these differences itself. Each of its 31 names is tested against the NumPy function of that name. The quantile reductions are read for one quantile, `q` a number: an array of quantiles adds an axis in front, which is not modelled.
 
-An axis is an integer. A bool is refused with `TypeError` by every rule, also by the four where NumPy lets one through as 0 or 1 (`np.stack`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`).
+An axis is an integer. A bool is refused with `TypeError` by every rule, also where NumPy lets one through as 0 or 1: `np.stack`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`, `np.median`, `np.quantile`, `np.percentile`, `np.average`, `np.nanmedian`, `np.partition` and `np.diff`, which takes a bool as its `n` too.
 
 ### Python integers that do not fit
 

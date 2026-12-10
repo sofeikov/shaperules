@@ -16,19 +16,23 @@ Nothing here imports NumPy: an array is known by its `ndim` and its `dtype`.
 from __future__ import annotations
 
 import operator
+import sys
 from collections.abc import Iterable
 from typing import Any, cast
 
 from ._context import LIBRARY
 from ._libraries.records import SeveralAxes
 from .forms import PolyForm
-from .outcome import Refused, refused
+from .outcome import Refused, Unknown, refused
 
 C_INT = 2**31
 """An axis fits a C `int`: from -2**31 to 2**31 - 1."""
 
 INTP = 2**63
 """A count, a size or a position fits `intp`: from -2**63 to 2**63 - 1."""
+
+RAVEL_AXIS = -C_INT
+"""NumPy's `NPY_RAVEL_AXIS`: the axis some functions read as `axis=None` (`Arguments.ravel_axis`)."""
 
 
 def is_bool(value: object) -> bool:
@@ -39,6 +43,48 @@ def is_bool(value: object) -> bool:
         return False
     dtype = getattr(value, "dtype", None)
     return getattr(dtype, "kind", None) == "b" and getattr(value, "ndim", None) == 0
+
+
+def is_numpy_scalar(value: object) -> bool:
+    """Whether a value is a NumPy scalar, such as `np.uint64(2)`, rather than an array: NumPy converts them otherwise.
+
+    NumPy is not imported: a value that is one was made with NumPy loaded.
+    """
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and isinstance(value, numpy.generic)
+
+
+def is_integral(value: object) -> bool:
+    """Whether a value is an integer NumPy's Python code computes with: not a bool, nor an object with only `__index__`.
+
+    An `int`, a subclass of it, a NumPy integer or an integer array with no
+    axes: what `tile`, `diff`, `broadcast_to` and `tensordot` multiply,
+    compare or negate (`Arguments.numpy_casts`).
+    """
+    if is_bool(value):
+        return False
+    if isinstance(value, int):
+        return True
+    dtype = getattr(value, "dtype", None)
+    return getattr(dtype, "kind", None) in ("i", "u") and getattr(value, "ndim", None) == 0
+
+
+def casts() -> bool:
+    """Whether the library reads counts, shapes and keys through NumPy's conversions (`Arguments.numpy_casts`)."""
+    return LIBRARY.get().arguments.numpy_casts
+
+
+def not_integral(rule: str, what: str, value: object) -> Refused | None:
+    """The refusal of `value` where NumPy computes with it in Python and it is not an integer it can, or None.
+
+    Only under a library that reads arguments as NumPy does; a bool, a
+    text and a size such as `"k"` are left to the rule.
+    """
+    if not casts() or isinstance(value, (str, PolyForm)) or is_bool(value) or is_integral(value):
+        return None
+    if getattr(type(value), "__index__", None) is None:
+        return None
+    return refused("argument-type", f"{rule}: {what} {value!r} has only __index__; NumPy computes with it", "TypeError")
 
 
 def is_array(value: object) -> bool:
@@ -102,6 +148,47 @@ def as_integer(value: object) -> object:
         return value
 
 
+def ravelled(rule: str, axis: object) -> bool:
+    """Whether the library's `rule` reads `axis` as no axis at all: NumPy's -2**31, `NPY_RAVEL_AXIS`."""
+    if axis is None or is_bool(axis) or rule not in LIBRARY.get().arguments.ravel_axis or not is_one(axis):
+        return False
+    return as_integer(axis) == RAVEL_AXIS
+
+
+def one_axis(rule: str, axis: object) -> Refused | None:
+    """The refusal of a sequence given where the library converts one axis to a C `int`, or None.
+
+    NumPy raises `TypeError`: a list or a tuple is not an integer. Only
+    under a library that converts axes so (`Arguments.c_integers`).
+    """
+    if axis is None or is_one(axis) or not isinstance(axis, (list, tuple)) and not is_array(axis):
+        return None
+    if LIBRARY.get().arguments.c_integers is None:
+        return None
+    return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
+
+
+def keepdims_read(rule: str, keepdims: object) -> object:
+    """`keepdims` as the library's `rule` reads it: its truth, or the refusal of one it does not take.
+
+    Where the library converts it to an integer (`Arguments.keepdims_integer`),
+    a Python bool and an integer are read, and `None`, a float, a text or
+    a bool array refused with `TypeError`. A NumPy bool is `Unknown`: NumPy
+    refuses it from 2.3, and reads it as an integer before. Elsewhere it is
+    read by its truth, as it is written.
+    """
+    if rule not in LIBRARY.get().arguments.keepdims_integer or isinstance(keepdims, bool):
+        return keepdims
+    refusal = refused(
+        "argument-type", f"{rule.removeprefix('reduce_shape:')}: keepdims={keepdims!r} is not an integer", "TypeError"
+    )
+    if is_numpy_scalar(keepdims) and is_bool(keepdims):
+        return Unknown("keepdims is a NumPy bool, which NumPy refuses from 2.3 and reads as an integer before", refusal)
+    if is_bool(keepdims) or not is_one(keepdims):
+        return refusal
+    return operator.index(keepdims) != 0  # type: ignore[arg-type]
+
+
 def axes_listed(axis: object) -> list[object]:
     """The axes of an `axis` argument: one, or each of a sequence, as written."""
     if is_one(axis):
@@ -130,7 +217,8 @@ def several_axes(rule: str, axis: object) -> Refused | None:
     elif is_array(axis):
         written = "an array"
     else:
-        return None
+        # A range, the keys of a dict or `bytes`: NumPy reads it as one axis, and it is not an integer.
+        written = type(axis).__name__
     name = rule.removeprefix("reduce_shape:")
     taken = "a tuple" if spelling is SeveralAxes.TUPLE else "a tuple or a list"
     return refused("axis-not-integer", f"{name} takes several axes as {taken}, not {written}", "TypeError")
@@ -170,10 +258,11 @@ def past_intp(value: object) -> bool:
 
 
 def element_kind(values: Iterable[object]) -> str:
-    """The kind of the array NumPy makes of these values: `"i"`, `"u"`, `"b"`, `"f"` or `"O"`.
+    """The kind of the array NumPy makes of these values: `"i"`, `"u"`, `"b"`, `"f"`, `"c"`, `"S"` or `"O"`.
 
     NumPy 2 gives a Python int `int64`, or `uint64` from 2**63 to 2**64,
-    or `object` past either; a Python bool `bool`; and promotes the rest:
+    or `object` past either; a Python bool `bool`; `bytes` a text `"S"`;
+    `None` and an object that has only `__index__` `object`; and promotes the rest:
     a bool with an integer is the integer, an unsigned integer with a
     signed one the signed one, unless the unsigned one is 64 bits, which
     makes a float. No value at all is a float. A size written as a name,
@@ -184,7 +273,8 @@ def element_kind(values: Iterable[object]) -> str:
     for value in values:
         if is_bool(value):
             kinds.add("b")
-        elif type(value) is int:
+        elif isinstance(value, int):
+            # A subclass of `int` too: NumPy reads it by its value.
             if -INTP <= value < INTP:
                 kinds.add("i")
             elif INTP <= value < 2 * INTP:
@@ -192,16 +282,25 @@ def element_kind(values: Iterable[object]) -> str:
                 wide_unsigned = True
             else:
                 kinds.add("O")
-        elif not hasattr(value, "dtype"):
-            # A size such as `"k"` or a form is a count the rules read; a float or a complex is not.
-            kinds.add("f" if isinstance(value, float) else "c" if isinstance(value, complex) else "i")
-        else:
+        elif isinstance(value, (bytes, bytearray)):
+            kinds.add("S")
+        elif hasattr(value, "dtype"):
             dtype: Any = value.dtype
             kind = getattr(dtype, "kind", "O")
             kinds.add(kind)
             if kind == "u" and getattr(dtype, "itemsize", 0) == 8:
                 wide_unsigned = True
-    for kind in ("O", "c", "f"):
+        elif isinstance(value, float):
+            kinds.add("f")
+        elif isinstance(value, complex):
+            kinds.add("c")
+        elif value is None or getattr(type(value), "__index__", None) is not None:
+            # NumPy makes an object array of `None` and of an object that has only `__index__`.
+            kinds.add("O")
+        else:
+            # A size such as `"k"` or a form is a count the rules read.
+            kinds.add("i")
+    for kind in ("O", "S", "c", "f"):
         if kind in kinds:
             return kind
     if "i" in kinds:

@@ -579,6 +579,41 @@ class Arguments:
     False, the rule reads the widths as integers and answers `Unknown` for
     a mode it does not cover, as it did before.
     """
+    keepdims_integer: frozenset[str]
+    """The rules, keyed as `several_axes` keys them, whose `keepdims` the library converts to an integer.
+
+    NumPy's reductions written in C, and those that pass `keepdims` on to
+    them (`mean`, `std`, `var`, `average`, the `nan` ones but `nanmedian`
+    and the quantiles), raise `TypeError` for `None`, a float, a text or a
+    bool array with no axes, and from NumPy 2.3 for `np.True_`. `median`,
+    the quantiles and `argmax` read it by its truth. torch and JAX: none.
+    """
+    ravel_axis: frozenset[str]
+    """The rules, keyed as `several_axes` keys them, that read the axis -2**31 as no axis, the array flattened.
+
+    -2**31 is NumPy's `NPY_RAVEL_AXIS`: `argmax`, `argmin`, `cumsum`,
+    `repeat`, `concatenate` and `argpartition` read it as `axis=None`;
+    the rest find it out of range. torch and JAX: none.
+    """
+    numpy_casts: bool
+    """Whether the counts, shapes, positions and keys are read through NumPy's own conversions.
+
+    - `repeat` makes an `intp` array of its counts: a float is truncated,
+      a NumPy `uint64` wraps around into `intp`, `bytes` are read as the
+      text of an integer, and an array refuses (`TypeError`) unless its type
+      casts safely to `intp`: a `uint64` or a float array does not.
+    - `tile` takes a float repetition only where every one is 1.
+    - `tile`, `diff`'s `n`, `broadcast_to`, `pad`, `partition`'s `kth` and
+      `tensordot`'s count are computed with in Python: an object that has
+      only `__index__` is refused with `TypeError`.
+    - `reshape(None)` returns the array as it is.
+    - A list in an index key is the array NumPy makes of it: integers beside
+      a `uint64` make floats, which raise `IndexError`; a NumPy bool as a
+      slice bound is read as an integer only before NumPy 2.3.
+    - The 0-d arrays among `tensordot`'s axes are unhashable from NumPy 2.5.
+
+    Where False, the rules read these as they did before: torch and JAX.
+    """
 
 
 def _profile(profiles: tuple[str, ...], profile_chars: str, char: str) -> str:

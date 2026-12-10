@@ -1,4 +1,4 @@
-"""Arguments NumPy refuses or reads another way: the rules answer each as NumPy does (#125).
+"""Arguments NumPy refuses or reads another way: the rules answer each as NumPy does (#125, #146).
 
 Each case calls a rule and the NumPy function it models on the same arguments, and holds the rule's answer to
 NumPy's: the shape NumPy gives, or a refusal of the class NumPy raises. An argument of a kind no rule reads raises
@@ -11,15 +11,32 @@ from typing import Any
 
 import numpy as np
 import pytest
+from numpy.lib.array_utils import normalize_axis_index
 
 import shaperules as sr
 from shaperules import dims
 
 NEWEST = tuple(int(part) for part in np.__version__.split(".")[:2]) >= (2, 5)
+RAVEL = -(2**31)
+"""NumPy's `NPY_RAVEL_AXIS`, which some functions read as `axis=None`."""
 
 
 def z(*shape: int) -> np.ndarray[Any, Any]:
     return np.zeros(shape)
+
+
+class OnlyIndex:
+    """An integer only through `__index__`: NumPy's C code reads it, and its Python code cannot compute with it."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __index__(self) -> int:
+        return self.value
+
+
+class MyInt(int):
+    """A subclass of `int`, which NumPy reads by its value."""
 
 
 # (rule, NumPy, whether NumPy before 2.5 answers otherwise)
@@ -147,6 +164,176 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[], object], bool]] = {
     # reshape with a negative size other than -1.
     "reshape, -2": (lambda: sr.reshape((6,), (-2, 3)), lambda: z(6).reshape(-2, 3), False),
     "reshape, two negatives": (lambda: sr.reshape((6,), (-2, -1)), lambda: z(6).reshape(-2, -1), False),
+    # #146: several axes as another iterable, and bytes.
+    "sum, axes as a range": (
+        lambda: sr.reduce_shape("sum", (2, 3), range(1)), lambda: np.sum(z(2, 3), axis=range(1)), False,
+    ),
+    "median, axes as a range": (
+        lambda: sr.reduce_shape("median", (2, 3), range(1)), lambda: np.median(z(2, 3), axis=range(1)), False,
+    ),
+    "squeeze, axes as the keys of a dict": (
+        lambda: sr.squeeze((1, 3), {0: None}.keys()), lambda: np.squeeze(z(1, 3), {0: None}.keys()), False,
+    ),
+    "expand_dims, axes as bytes": (lambda: sr.expand_dims((2,), b"\x00"), lambda: np.expand_dims(z(2), b"\x00"), False),
+    "repeat, bytes": (lambda: sr.repeat((3,), b"2"), lambda: np.repeat(z(3), b"2"), False),
+    "repeat, bytes that are no integer": (lambda: sr.repeat((3,), b"x"), lambda: np.repeat(z(3), b"x"), False),
+    "pad, bytes": (lambda: sr.pad((3,), b"2"), lambda: np.pad(z(3), b"2"), False),
+    # keepdims, which NumPy's reductions written in C convert to an integer.
+    "sum, keepdims None": (
+        lambda: sr.reduce_shape("sum", (2, 3), 0, None), lambda: np.sum(z(2, 3), 0, keepdims=None), False,
+    ),
+    "mean, keepdims a 0-d bool array": (
+        lambda: sr.reduce_shape("mean", (2, 3), 0, np.array(True)),
+        lambda: np.mean(z(2, 3), 0, keepdims=np.array(True)), False,
+    ),
+    "average, keepdims None": (
+        lambda: sr.reduce_shape("average", (2, 3), 0, None), lambda: np.average(z(2, 3), 0, keepdims=None), False,
+    ),
+    "sum, keepdims np.True_": (
+        lambda: sr.reduce_shape("sum", (2, 3), 0, np.True_), lambda: np.sum(z(2, 3), 0, keepdims=np.True_), True,
+    ),
+    "sum, keepdims a 0-d integer array": (
+        lambda: sr.reduce_shape("sum", (2, 3), 0, np.array(1)), lambda: np.sum(z(2, 3), 0, keepdims=np.array(1)), False,
+    ),
+    "median, keepdims None": (
+        lambda: sr.reduce_shape("median", (2, 3), 0, None), lambda: np.median(z(2, 3), 0, keepdims=None), False,
+    ),
+    "argmax, keepdims None": (
+        lambda: sr.reduce_shape("argmax", (2, 3), 0, None), lambda: np.argmax(z(2, 3), 0, keepdims=None), False,
+    ),
+    # Integers NumPy computes with in Python.
+    "tile, only __index__": (lambda: sr.tile((3,), OnlyIndex(2)), lambda: np.tile(z(3), OnlyIndex(2)), False),
+    "diff, n with only __index__": (lambda: sr.diff((3,), OnlyIndex(1)), lambda: np.diff(z(3), OnlyIndex(1)), False),
+    "diff, an axis with only __index__": (
+        lambda: sr.diff((3, 3), 1, OnlyIndex(0)), lambda: np.diff(z(3, 3), 1, OnlyIndex(0)), False,
+    ),
+    "broadcast_to, only __index__": (
+        lambda: sr.broadcast_to((1,), (OnlyIndex(2),)), lambda: np.broadcast_to(z(1), (OnlyIndex(2),)), False,
+    ),
+    "pad, only __index__": (lambda: sr.pad((3,), OnlyIndex(2)), lambda: np.pad(z(3), OnlyIndex(2)), False),
+    "partition, only __index__": (
+        lambda: sr.partition((3,), OnlyIndex(1)), lambda: np.partition(z(3), OnlyIndex(1)), False,
+    ),
+    "tensordot, a count with only __index__": (
+        lambda: sr.tensordot((2, 2), (2, 2), OnlyIndex(1)),
+        lambda: np.tensordot(z(2, 2), z(2, 2), OnlyIndex(1)), False,
+    ),
+    "repeat, only __index__": (lambda: sr.repeat((3,), OnlyIndex(2)), lambda: np.repeat(z(3), OnlyIndex(2)), False),
+    "index, a list with only __index__": (lambda: sr.index((3,), [OnlyIndex(1)]), lambda: z(3)[[OnlyIndex(1)]], False),
+    "pad, an int subclass past int64": (lambda: sr.pad((3,), MyInt(2**63)), lambda: np.pad(z(3), MyInt(2**63)), False),
+    "index, an int beside a uint64": (
+        lambda: sr.index((3,), [1, np.uint64(1)]), lambda: z(3)[[1, np.uint64(1)]], False,
+    ),
+    "index, uint64s": (
+        lambda: sr.index((3,), [np.uint64(1), np.uint64(2)]), lambda: z(3)[[np.uint64(1), np.uint64(2)]], False,
+    ),
+    "repeat, a uint64 array": (
+        lambda: sr.repeat((3,), np.array([2], np.uint64)), lambda: np.repeat(z(3), np.array([2], np.uint64)), False,
+    ),
+    "repeat, a uint32 array": (
+        lambda: sr.repeat((3,), np.array([2], np.uint32)), lambda: np.repeat(z(3), np.array([2], np.uint32)), False,
+    ),
+    "repeat, an empty float array": (
+        lambda: sr.repeat((0,), np.array([])), lambda: np.repeat(z(0), np.array([])), False,
+    ),
+    "repeat, a 0-d float array": (
+        lambda: sr.repeat((3,), np.array(2.0)), lambda: np.repeat(z(3), np.array(2.0)), False,
+    ),
+    "tensordot, 0-d arrays among the axes": (
+        lambda: sr.tensordot((2, 2), (2, 2), (np.array(1), np.array(0))),
+        lambda: np.tensordot(z(2, 2), z(2, 2), (np.array(1), np.array(0))), True,
+    ),
+    "tensordot, NumPy bools among the axes": (
+        lambda: sr.tensordot((2, 2), (2, 2), (np.True_, np.False_)),
+        lambda: np.tensordot(z(2, 2), z(2, 2), (np.True_, np.False_)), False,
+    ),
+    "tensordot, NumPy bools in lists": (
+        lambda: sr.tensordot((2, 2), (2, 2), ([np.True_], [np.False_])),
+        lambda: np.tensordot(z(2, 2), z(2, 2), ([np.True_], [np.False_])), False,
+    ),
+    # Arguments NumPy takes.
+    "repeat, a float": (lambda: sr.repeat((3,), 2.7), lambda: np.repeat(z(3), 2.7), False),
+    "repeat, a negative float above -1": (lambda: sr.repeat((3,), -0.5), lambda: np.repeat(z(3), -0.5), False),
+    "repeat, floats in a list": (
+        lambda: sr.repeat((3,), [2.0, 1.5, 0.0]), lambda: np.repeat(z(3), [2.0, 1.5, 0.0]), False,
+    ),
+    "repeat, nan": (lambda: sr.repeat((3,), float("nan")), lambda: np.repeat(z(3), float("nan")), False),
+    "repeat, inf": (lambda: sr.repeat((3,), float("inf")), lambda: np.repeat(z(3), float("inf")), False),
+    "tile, a 0-d float array of 1": (lambda: sr.tile((3,), np.array(1.0)), lambda: np.tile(z(3), np.array(1.0)), False),
+    "tile, a float 1": (lambda: sr.tile((2, 3), 1.0), lambda: np.tile(z(2, 3), 1.0), False),
+    "tile, floats of 1 and an int": (lambda: sr.tile((3,), (1.0, 1)), lambda: np.tile(z(3), (1.0, 1)), False),
+    "tile, a float 2": (lambda: sr.tile((3,), 2.0), lambda: np.tile(z(3), 2.0), False),
+    "tile, bytes": (lambda: sr.tile((3,), b"\x02"), lambda: np.tile(z(3), b"\x02"), False),
+    "reshape, None": (lambda: sr.reshape((2, 3), None), lambda: z(2, 3).reshape(None), False),
+    "index, integers and bools": (lambda: sr.index((3, 4, 5), [2, True]), lambda: z(3, 4, 5)[[2, True]], False),
+    "index, a range": (lambda: sr.index((3, 4, 5), range(2)), lambda: z(3, 4, 5)[range(2)], False),
+    "index, a range in a tuple": (lambda: sr.index((3, 4), (range(2),)), lambda: z(3, 4)[(range(2),)], False),
+    "index, a range in a list": (lambda: sr.index((3, 4), [range(2)]), lambda: z(3, 4)[[range(2)]], False),
+    "index, a range out of bounds": (lambda: sr.index((3,), range(5)), lambda: z(3)[range(5)], False),
+    "reshape, -2 written as text": (lambda: sr.reshape((4,), "-2,2"), lambda: z(4).reshape(-2, 2), False),
+    "index, np.True_ in a slice": (
+        lambda: sr.index((3,), slice(np.True_, None)), lambda: z(3)[slice(np.True_, None)], True,
+    ),
+    # The axis -2**31, NumPy's NPY_RAVEL_AXIS.
+    "cumsum, the ravel axis": (lambda: sr.cumulative((2, 3, 4), RAVEL), lambda: np.cumsum(z(2, 3, 4), RAVEL), False),
+    "argmax, the ravel axis": (
+        lambda: sr.reduce_shape("argmax", (2, 3), RAVEL, True), lambda: np.argmax(z(2, 3), RAVEL, keepdims=True), False,
+    ),
+    "arg_reduce, the ravel axis": (lambda: sr.arg_reduce((2, 3), RAVEL), lambda: np.argmin(z(2, 3), RAVEL), False),
+    "repeat, the ravel axis": (lambda: sr.repeat((2, 3), 2, RAVEL), lambda: np.repeat(z(2, 3), 2, RAVEL), False),
+    "concatenate, the ravel axis": (
+        lambda: sr.concatenate([(2, 3), (4,)], RAVEL), lambda: np.concatenate([z(2, 3), z(4)], RAVEL), False,
+    ),
+    "argpartition, the ravel axis": (
+        lambda: sr.argpartition((2, 3), 0, RAVEL), lambda: np.argpartition(z(2, 3), 0, RAVEL), False,
+    ),
+    "sum, the ravel axis": (lambda: sr.reduce_shape("sum", (2, 3), RAVEL), lambda: np.sum(z(2, 3), RAVEL), False),
+    "nanargmax, the ravel axis": (
+        lambda: sr.reduce_shape("nanargmax", (2, 3), RAVEL), lambda: np.nanargmax(z(2, 3), RAVEL), False,
+    ),
+    "partition, the ravel axis": (
+        lambda: sr.partition((2, 3), 0, RAVEL), lambda: np.partition(z(2, 3), 0, RAVEL), False,
+    ),
+    "stack, the ravel axis": (lambda: sr.stack([(2,), (2,)], RAVEL), lambda: np.stack([z(2), z(2)], RAVEL), False),
+    # A NumPy uint64 count, cast to intp.
+    "repeat, a uint64 of 2**63 on an empty array": (
+        lambda: sr.repeat((0,), np.uint64(2**63)), lambda: np.repeat(z(0), np.uint64(2**63)), False,
+    ),
+    "repeat, a uint64 of 2**64 - 1": (
+        lambda: sr.repeat((3,), np.uint64(2**64 - 1)), lambda: np.repeat(z(3), np.uint64(2**64 - 1)), False,
+    ),
+    "repeat, a uint64 that fits": (lambda: sr.repeat((3,), np.uint64(2)), lambda: np.repeat(z(3), np.uint64(2)), False),
+    # The exception classes.
+    "cumsum, a list of one axis past a C int": (
+        lambda: sr.cumulative((3,), [2**31]), lambda: np.cumsum(z(3), axis=[2**31]), False,
+    ),
+    "cumsum, a list of one axis": (lambda: sr.cumulative((3,), [0]), lambda: np.cumsum(z(3), axis=[0]), False),
+    "repeat, a tuple as the axis": (lambda: sr.repeat((3,), 2, (0,)), lambda: np.repeat(z(3), 2, (0,)), False),
+    "concatenate, a list as the axis": (
+        lambda: sr.concatenate([(3,), (3,)], [0]), lambda: np.concatenate([z(3), z(3)], [0]), False,
+    ),
+    "argpartition, an axis past a C int": (
+        lambda: sr.argpartition((3,), 0, 2**31), lambda: np.argpartition(z(3), 0, 2**31), False,
+    ),
+    "partition, an axis past a C int": (
+        lambda: sr.partition((3,), 0, 2**31), lambda: np.partition(z(3), 0, 2**31), False,
+    ),
+    "normalize_axis, an axis past a C int": (
+        lambda: sr.normalize_axis(2**31, 3), lambda: normalize_axis_index(2**31, 3), False,
+    ),
+    "normalize_axis, an axis past intp": (
+        lambda: sr.normalize_axis(2**63, 3), lambda: normalize_axis_index(2**63, 3), False,
+    ),
+    "pad, an empty integer array": (
+        lambda: sr.pad((3,), np.array([], np.int64)), lambda: np.pad(z(3), np.array([], np.int64)), False,
+    ),
+    "pad, ragged widths": (lambda: sr.pad((3,), ([1], 1)), lambda: np.pad(z(3), ([1], 1)), False),
+    "pad, ragged pairs": (lambda: sr.pad((3,), [(1, 2), (3,)]), lambda: np.pad(z(3), [(1, 2), (3,)]), False),
+    "pad, an empty list in a list": (lambda: sr.pad((3,), [[]]), lambda: np.pad(z(3), [[]]), False),
+    # tensordot with a large count.
+    "tensordot, a count of 10**6": (
+        lambda: sr.tensordot((2, 2), (2, 2), 10**6), lambda: np.tensordot(z(2, 2), z(2, 2), 10**6), False,
+    ),
 }
 
 
@@ -198,3 +385,28 @@ def test_the_size_helpers_read_numpy_integers_as_ints() -> None:
     assert "int64" not in repr(form)
     with pytest.raises(TypeError):
         dims.floordiv("n", np.True_)
+
+
+def test_a_large_count_of_tensordot_builds_no_lists() -> None:
+    # A rule is asked before any array exists: a count past either rank is refused at once (#146).
+    answer = sr.tensordot((2, 2), (2, 2), 2**62)
+    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-out-of-range"
+    assert answer.refusal.axis == -(2**62) and "first operand" in answer.refusal.message
+
+
+def test_function_shape_matches_an_integer_setting_only_with_an_integer() -> None:
+    # NumPy raises TypeError for `axis=0.0` and `axis=False`: neither is the rule found with `axis=0` (#146).
+    taken = sr.function_shape("numpy.take", (3, 4), (2,), settings={"axis": 0})
+    assert taken.likely == sr.Known((2, 4))
+    assert sr.function_shape("numpy.take", (3, 4), (2,), settings={"axis": np.int64(0)}) == taken
+    for axis in (0.0, False, np.False_):
+        answer = sr.function_shape("numpy.take", (3, 4), (2,), settings={"axis": axis})
+        assert isinstance(answer, sr.Unknown) and answer.likely is None, axis
+
+
+def test_a_numpy_bool_keepdims_depends_on_the_version() -> None:
+    # NumPy 2.1 and 2.2 read np.True_ as an integer where they convert keepdims to one; 2.3 refuses it.
+    answer = sr.reduce_shape("sum", (2, 3), 0, np.True_)
+    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
+    assert answer.likely.refusal.raises == "TypeError"
+    assert sr.reduce_shape("median", (2, 3), 0, np.True_) == sr.Known((1, 3))
