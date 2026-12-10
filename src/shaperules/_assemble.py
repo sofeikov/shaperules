@@ -4,13 +4,31 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from math import isqrt
-from typing import Any
+from typing import Any, Literal
 
 from . import forms
 from ._cases import split
 from ._context import ACTIVE
 from .cases import Case, Condition, Split, all_of, any_of, compare, negate
-from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, normalize, sub, substitute, sym, unequal
+from .dims import (
+    ANY,
+    AnyDim,
+    Dim,
+    Run,
+    Shape,
+    Sizes,
+    at_least,
+    at_most,
+    can_be,
+    equal,
+    fmt,
+    normalize,
+    prod,
+    sub,
+    substitute,
+    sym,
+    unequal,
+)
 from .facts import Facts
 from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
@@ -378,23 +396,39 @@ def _plainer(a: Dim, b: Dim) -> Dim:
     return b
 
 
+def _under_facts(*sizes: Dim) -> tuple[Dim, ...] | None:
+    """The sizes as the likely reading takes them under the facts of the rule, or None where it cannot.
+
+    A name the facts fix is written as its value. The likely reading takes
+    no name to be 0 or 1, so a name the facts hold below 2 cannot be read
+    so, and the sizes prove nothing: None.
+    """
+    facts = ACTIVE.get()
+    if facts is None:
+        return sizes
+    sizes = tuple(facts.simplify(size) for size in sizes)
+    for size in sizes:
+        for name in forms.names(size):
+            high = facts.high(sym(name))
+            if high is not None and high < 2:
+                return None
+    return sizes
+
+
 def apart_when_large(a: Dim, b: Dim) -> bool:
     """Whether two sizes differ wherever no name is 0 or 1, at every assignment the facts of the rule allow.
 
     The likely reading of an `Unknown` takes no name to be 0 or 1, so a
     check that holds only where one is, `n` against 0 or `n*n` against
     `n`, is likely refused. Each name is read as 2 more than a name that
-    may be 0, and the two sizes must then differ at every assignment. A
-    name the facts fix is written as its value first; a name they hold
-    below 2 cannot be read so, and proves nothing.
+    may be 0, and the two sizes must then differ at every assignment.
     """
     if isinstance(a, AnyDim) or isinstance(b, AnyDim):
         return False
-    facts = ACTIVE.get()
-    if facts is not None:
-        a, b = facts.simplify(a), facts.simplify(b)
-        if any((high := facts.high(sym(name))) is not None and high < 2 for name in (*forms.names(a), *forms.names(b))):
-            return False
+    read = _under_facts(a, b)
+    if read is None:
+        return False
+    a, b = read
     if isinstance(a, int) and isinstance(b, int):
         return a != b
     if forms.provably_ne(large(a), large(b)):
@@ -410,21 +444,111 @@ def below_when_large(size: Dim, bound: int) -> bool:
 
     An axis of size `2 - m` is empty wherever it is a size and `m` is
     neither 0 nor 1, at `m = 2`: a check that it holds an element is
-    likely refused, as `squeeze` of it is. A name the facts fix is
-    written as its value first; a name they hold below 2 proves nothing.
+    likely refused, as `squeeze` of it is.
     """
     if isinstance(size, AnyDim):
         return False
-    facts = ACTIVE.get()
-    if facts is not None:
-        size = facts.simplify(size)
-        if any((high := facts.high(sym(name))) is not None and high < 2 for name in forms.names(size)):
-            return False
+    read = _under_facts(size)
+    if read is None:
+        return False
+    (size,) = read
+    if isinstance(size, PolyForm) and all(c > 0 for m, c in size.terms if m):
+        # Every term grows with its names, shifted or not, as `n` and `n*m` do: no bound above.
+        return False
     shifted = large(size)
     if isinstance(shifted, int):
         return shifted < bound
     high = forms.upper_bound(shifted) if isinstance(shifted, PolyForm) else None
     return high is not None and high < bound
+
+
+def at_least_when_large(size: Dim, bound: int) -> bool:
+    """Whether a size is at least `bound` wherever no name is 0 or 1, at every assignment the facts of the rule allow.
+
+    `k` is at least 2 there, and `k - 2` and `k//3` at least 0; `2 - k`
+    is at most 0. `size` may be a difference of sizes.
+    """
+    if isinstance(size, AnyDim):
+        return False
+    read = _under_facts(size)
+    if read is None:
+        return False
+    shifted = large(read[0])
+    if isinstance(shifted, int):
+        return shifted >= bound
+    low = forms.lower_bound(shifted) if isinstance(shifted, PolyForm) else None
+    return low is not None and low >= bound
+
+
+def guarded(
+    shape: Sequence[Dim | Run],
+    refusal: Outcome[Shape],
+    answer: Outcome[Shape],
+    reason: str | Callable[[str], str],
+    refused_when: Literal["empty", "nonempty"] = "empty",
+) -> Outcome[Shape]:
+    """A check that refuses an empty array of `shape`, or, with `refused_when="nonempty"`, one with an element.
+
+    A reduction with no identity is refused where its axes hold no
+    element; a negative count of `repeat` is refused unless its axis is
+    empty. The facts of the rule decide it where they prove the array
+    empty or not, and otherwise the answer is `doubted_empty`'s.
+
+    Args:
+        shape: The shape of the array, runs and all.
+        refusal: The answer where the check fails, a `Refused` or an
+            `Unknown` whose likely reading is the refusal.
+        answer: The answer where it passes.
+        reason: The reason of an `Unknown`, or a function that makes it
+            from the sizes that may be 0.
+        refused_when: Whether the check fails for an empty array or for
+            one with an element.
+
+    Returns:
+        The answer, the refusal, or an `Unknown` between them.
+    """
+    sizes = [d for d in shape if not isinstance(d, Run)]
+    empty, full = (refusal, answer) if refused_when == "empty" else (answer, refusal)
+    if len(sizes) == len(shape) and all(at_least(d, 1) for d in sizes):
+        return full
+    if at_most(prod(sizes), 0):
+        return empty
+    return doubted_empty(shape, refusal, answer, reason, refused_when)
+
+
+def doubted_empty(
+    shape: Sequence[Dim | Run],
+    refusal: Outcome[Shape],
+    answer: Outcome[Shape],
+    reason: str | Callable[[str], str],
+    refused_when: Literal["empty", "nonempty"] = "empty",
+) -> Unknown[Shape]:
+    """The `Unknown` of `guarded`, where the facts prove the array neither empty nor holding an element.
+
+    The likely reading takes the array to be empty where one of its sizes
+    is below 1 wherever no name is 0 or 1, as `2 - m` is, and to hold an
+    element otherwise, as `n` and a run do. Where that reading is an empty
+    array that the check refuses, it is the refusal only in place of a
+    `Known`: another refusal the answer is likely to be stays. A `reason`
+    that is a function is given the sizes that may be 0, `the sizes of
+    *B` for a run. The arguments are `guarded`'s.
+    """
+    sizes = [d for d in shape if not isinstance(d, Run)]
+    empty, full = (refusal, answer) if refused_when == "empty" else (answer, refusal)
+    likely = full.likely if isinstance(full, Unknown) else full
+    if any(below_when_large(d, 1) for d in sizes):
+        # Empty wherever no name is 0 or 1, as an axis of `2 - m` is.
+        held = empty.likely if isinstance(empty, Unknown) else empty
+        if refused_when == "nonempty" or isinstance(likely, Known):
+            likely = held
+    if isinstance(reason, str):
+        return Unknown(reason, likely)
+    listing = ", ".join(
+        f"the sizes of {fmt(d)}" if isinstance(d, Run) else fmt(d)
+        for d in shape
+        if isinstance(d, Run) or not at_least(d, 1)
+    )
+    return Unknown(reason(listing), likely)
 
 
 _MOST_FACTORED = 1 << 20

@@ -17,7 +17,16 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
 from . import forms
-from ._assemble import apart_when_large, assemble, below_when_large, check_only, large, meet
+from ._assemble import (
+    apart_when_large,
+    assemble,
+    at_least_when_large,
+    below_when_large,
+    check_only,
+    doubted_empty,
+    guarded,
+    meet,
+)
 from ._cases import either, with_cases
 from ._context import LIBRARY
 from ._gate import gated
@@ -550,14 +559,13 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
     wide = next((count for count in counts if type(count) is int and not -INTP <= count < INTP), None)
     if wide is not None and checks_intp():
         # NumPy repeats the elements by each count, which it reads into intp; an empty array it only reshapes.
-        refusal = refused("argument-overflow", f"tile: the repetition {wide} does not fit intp", "OverflowError")
-        total = prod(operand)
-        if at_most(total, 0):
-            return Known(emptied)
-        if at_least(total, 1):
-            return refusal
-        return Unknown(f"tile: the repetition {wide} does not fit intp, which is refused unless the array is empty",
-                       refusal)
+        return guarded(
+            operand,
+            refused("argument-overflow", f"tile: the repetition {wide} does not fit intp", "OverflowError"),
+            Known(emptied),
+            f"tile: the repetition {wide} does not fit intp, which is refused unless the array is empty",
+            refused_when="nonempty",
+        )
     if all(isinstance(count, AnyDim) or never_negative(count) for count in counts):
         return Known(out)
     refuses = LIBRARY.get().functions.tile_negative_refused
@@ -592,7 +600,12 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
         # where a repetition that may be negative, such as `k - 1`, is negative beside a size that is not 0.
         return Unknown(f"{message}: refused where one that may be negative is, beside a size that is not 0",
                        Known(emptied))
-    return Unknown(f"{message}: refused unless the array is empty", refused("negative-size", message))
+    likely: Known[Shape] | Refused = refused("negative-size", message)
+    if all(below_when_large(size, 1) for size, count in zip(operand, counts, strict=True) if at_most(count, -1)):
+        # Each negative repetition is of a size that is 0 wherever no name is 0 or 1, as `2 - m` is: the empty
+        # array is only reshaped, and each axis repeated a negative number of times is 0 wherever it fits.
+        likely = Known(tuple(0 if at_most(count, -1) else d for d, count in zip(emptied, counts, strict=True)))
+    return Unknown(f"{message}: refused unless the array is empty", likely)
 
 
 class _Reps(NamedTuple):
@@ -725,7 +738,11 @@ def _numpy_tile(operand: Sizes, reps: _Reps, written: str, answer: Outcome[Shape
         return _kept(empty, answer)
     if full == empty:
         return _kept(full, answer)
-    likely = full if full is not None else answer.likely if isinstance(answer, Unknown) else answer
+    # The array is likely empty where a size is below 1 wherever no name is 0 or 1, as `2 - m` is.
+    reading = empty if any(below_when_large(size, 1) for size in sizes) else full
+    if reading is None:
+        reading = answer
+    likely = reading.likely if isinstance(reading, Unknown) else reading
     if isinstance(answer, Unknown) and (answer.likely == likely or _alike(likely, answer.likely)):
         return answer
     reason = f"tile: the repetitions {written} are read one way where the array holds an element and another where "
@@ -934,7 +951,13 @@ def repeat(
             return Unknown(f"repeat: the count {fmt(count)} may be negative", answer)
         if at_least(size, 1):
             return negative
-        return Unknown(f"repeat: a negative count, refused unless axis {fixed} is empty", negative)
+        return doubted_empty(
+            (size,),
+            negative,
+            Known(before + (0,) + after),
+            f"repeat: a negative count, refused unless axis {fixed} is empty",
+            refused_when="nonempty",
+        )
     message = f"repeat: {len(counts)} counts for an axis of size {fmt(size)}"
     # NumPy broadcasts the counts against the axis before it reads them for a negative one.
     if unequal(size, len(counts)):
@@ -1813,16 +1836,14 @@ def _in_class_when_large(ch: str, size: Dim) -> bool:
     `k` is 1 or more, and 2 or more, where no name is 0 or 1. A size that
     may be 1 or more there, `k - 2` or `k//3`, is likely 1 or more, as an
     array of positions is likely not empty for `index`; `2 - k` is at most
-    0 there, and is not.
+    0 there, and is not. A name the facts of the rule hold below 2 proves
+    nothing, as for `below_when_large` and `at_least_when_large`.
     """
     if ch not in "+2" or isinstance(size, AnyDim):
         return False
-    shifted = large(size)
-    if ch == "+" and not isinstance(shifted, int):
-        high = forms.upper_bound(shifted) if isinstance(shifted, PolyForm) else None
-        return high is None or high >= 1
-    low = shifted if isinstance(shifted, int) else forms.lower_bound(shifted) if isinstance(shifted, PolyForm) else None
-    return low is not None and low >= {"+": 1, "2": 2}[ch]
+    if ch == "+":
+        return not below_when_large(size, 1)
+    return at_least_when_large(size, 2)
 
 
 def _class_text(ch: str, size: str) -> str:

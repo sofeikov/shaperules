@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from functools import partial
 from typing import NamedTuple, cast
 
-from ._assemble import apart_when_large, assemble, below_when_large
+from ._assemble import apart_when_large, assemble, guarded
 from ._cases import Later, either, later
 from ._context import ACTIVE, LIBRARY, current
 from ._gate import gated, ungated
@@ -499,15 +499,7 @@ def _empty_in_c(
     if isinstance(found, Refused):
         text = found.refusal.message.removeprefix("nanmean: ")
         found = refused(found.refusal.kind, f"{message}: {text}", found.refusal.raises)
-    if at_most(prod(sizes), 0):
-        return found
-    listing = ", ".join(
-        f"the sizes of {fmt(d)}" if isinstance(d, Run) else fmt(d)
-        for d in operand
-        if isinstance(d, Run) or not at_least(d, 1)
-    )
-    likely = answer.likely if isinstance(answer, Unknown) else answer
-    return Unknown(f"{message}, and {listing} may be 0", likely)
+    return guarded(operand, found, answer, lambda listing: f"{message}, and {listing} may be 0")
 
 
 class _Plan(NamedTuple):
@@ -641,59 +633,32 @@ def _several_axes_empty_kept(
 
 def _with_an_element(name: str, out: Shape) -> Outcome[Shape]:
     """A reduction that divides by the number of results, as `numpy.average` does: none is a ZeroDivisionError."""
-    sizes = [d for d in out if not isinstance(d, Run)]
-    count = prod(sizes)
-    if at_most(count, 0):
-        return refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError")
-    if len(sizes) == len(out) and all(at_least(d, 1) for d in sizes):
-        return Known(out)
-    listing = ", ".join(
-        f"the sizes of {fmt(d)}" if isinstance(d, Run) else fmt(d)
-        for d in out
-        if isinstance(d, Run) or not at_least(d, 1)
+    return guarded(
+        out,
+        refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError"),
+        Known(out),
+        lambda listing: f"{name} needs a result with an element: {listing} must not be 0",
     )
-    reason = f"{name} needs a result with an element: {listing} must not be 0"
-    if any(below_when_large(d, 1) for d in sizes):
-        # Empty wherever no name is 0 or 1, as `2 - m` is: the likely reading is the refusal.
-        return Unknown(reason, refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError"))
-    return Unknown(reason, Known(out))
 
 
 def _holding_an_element(name: str, shape: ShapeLike | str, answer: Outcome[Shape]) -> Outcome[Shape]:
     """A reduction of an array that must hold an element whatever its axes reduced, as torch's `quantile`."""
-    operand = as_shape(shape)
-    sizes = [d for d in operand if not isinstance(d, Run)]
-    count = prod(sizes)
-    message = f"{name}: the array holds no element"
-    if at_most(count, 0):
-        return refused("reduce-empty-array", message, "ValueError")
-    if len(sizes) == len(operand) and all(at_least(d, 1) for d in sizes):
-        return answer
-    listing = ", ".join(
-        f"the sizes of {fmt(d)}" if isinstance(d, Run) else fmt(d)
-        for d in operand
-        if isinstance(d, Run) or not at_least(d, 1)
+    return guarded(
+        as_shape(shape),
+        refused("reduce-empty-array", f"{name}: the array holds no element", "ValueError"),
+        answer,
+        lambda listing: f"{name} needs an array with an element: {listing} must not be 0",
     )
-    likely = answer.likely if isinstance(answer, Unknown) else answer
-    if isinstance(likely, Known) and any(below_when_large(d, 1) for d in sizes):
-        # Empty wherever no name is 0 or 1, as `2 - m` is: the likely reading is the refusal.
-        likely = refused("reduce-empty-array", message, "ValueError")
-    return Unknown(f"{name} needs an array with an element: {listing} must not be 0", likely)
 
 
 def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
-    count = prod(reduced)
-    if at_most(count, 0):
-        # No element at every size the facts allow, as with `n <= 0`.
-        return refused("reduce-empty", "the reduction has no identity and its axes hold no element")
-    if all(at_least(d, 1) for d in reduced):
-        return Known(out)
-    listing = ", ".join(fmt(d) for d in reduced if not at_least(d, 1))
-    reason = f"the reduction needs an element: {listing} must not be 0"
-    if any(below_when_large(d, 1) for d in reduced):
-        # Empty wherever no name is 0 or 1, as `2 - m` is: the likely reading is the refusal.
-        return Unknown(reason, refused("reduce-empty", "the reduction has no identity and its axes hold no element"))
-    return Unknown(reason, Known(out))
+    """A reduction with no identity: refused where the axes reduced hold no element."""
+    return guarded(
+        reduced,
+        refused("reduce-empty", "the reduction has no identity and its axes hold no element"),
+        Known(out),
+        lambda listing: f"the reduction needs an element: {listing} must not be 0",
+    )
 
 
 @gated
@@ -1189,12 +1154,11 @@ def _with_run_reduced(operand: Shape, needs_elements: bool) -> Outcome[Shape]:
     """A reduction over every axis of a shape with a run: no axes left."""
     if not needs_elements:
         return Known(())
-    sizes = [d for d in operand if not isinstance(d, Run)]
-    count = prod(sizes)
-    if at_most(count, 0):
-        return refused("reduce-empty", "the reduction has no identity and its axes hold no element")
-    return Unknown(
-        f"the reduction needs an element: the sizes of the run of {fmt_shape(operand)} must not be 0", Known(())
+    return guarded(
+        operand,
+        refused("reduce-empty", "the reduction has no identity and its axes hold no element"),
+        Known(()),
+        f"the reduction needs an element: the sizes of the run of {fmt_shape(operand)} must not be 0",
     )
 
 
