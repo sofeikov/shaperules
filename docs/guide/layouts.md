@@ -170,7 +170,7 @@ The likely reading of an `Unknown` here is always `True`. It is the safe one for
 
 ## Loops in place
 
-When a target and an operand do overlap, a client may still fuse the write, if the loop never reads an element after writing it. [`in_place(target, operand)`][shaperules.layout.in_place] answers that for a loop in C order over the target: one step per element of the target, each reading the operand's element and then writing the target's. That loop gives NumPy's result unless some step reads what an earlier step wrote. It is the dependence test of a loop compiler.
+When a target and an operand do overlap, a client may still fuse the write, if the loop never reads an element after writing it. [`in_place(target, operand)`][shaperules.layout.in_place] answers that for a loop in C order over the target: one step per element of the target, each reading the operand's element and then writing the target's. That loop gives NumPy's result unless some step reads what an earlier step wrote. It is the dependence test of a loop compiler. A target that holds an element twice, as `as_strided` can make, also breaks it when the two steps that write the element read two different ones: NumPy's assignment walks such a target in the order of its addresses, so the write it leaves need not be the loop's.
 
 | Over a buffer `u` of `n` elements, `n >= 3` | Answer | Why |
 |---|---|---|
@@ -203,9 +203,9 @@ The operand is broadcast to the target's shape as an assignment broadcasts its r
 
 ```
 
-`Known(True)` has these proofs. The loop has at most one step. The two share no element, as `overlap` proves. Each step reads the element it writes. The target's elements rise in the buffer in C order, and each step reads at or past the element it writes, as for `u[:-1] = u[1:]`; or they fall, and it reads at or before. Or the operand's strides are the target's, and the first axis on which a step and the step that writes what it reads differ says the reader comes first; that covers views whose axes run in opposite directions, such as rows reversed and columns not.
+`Known(True)` has these proofs. The loop has at most one step. The two share no element, as `overlap` proves, and the target holds each element once, or two steps that write one element read one element. Each step reads the element it writes. The target's elements rise in the buffer in C order, and each step reads at or past the element it writes, as for `u[:-1] = u[1:]`; or they fall, and it reads at or before. Or the operand's strides are the target's, and the first axis on which a step and the step that writes what it reads differ says the reader comes first; that covers views whose axes run in opposite directions, such as rows reversed and columns not.
 
-`Known(False)` needs a step named that reads what an earlier step wrote, for every assignment. Anything else is `Unknown`, and the reason names the pair of steps that would settle it:
+`Known(False)` needs a step named that reads what an earlier step wrote, or two steps named that write one element from two, for every assignment. Anything else is `Unknown`, and the reason names the pair of steps that would settle it:
 
 ```python
 >>> two = sr.Facts().at_least("n", 2)

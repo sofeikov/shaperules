@@ -34,6 +34,7 @@ from . import axes as _axes
 from . import forms
 from . import indexing as _indexing
 from . import reshaping as _reshaping
+from ._assemble import apart_when_large
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import SqueezeOther
 from .dims import (
@@ -827,6 +828,10 @@ def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> 
     then writes the target's. It gives NumPy's result unless a step reads
     an element that an earlier step wrote. This says whether one does: the
     dependence test of a loop compiler, for two layouts over one buffer.
+    A target that holds an element twice also breaks the loop when the two
+    steps that write the element read two elements: NumPy's assignment
+    walks the target in the order of its addresses, not in C order, so the
+    write it leaves need not be the loop's.
 
     `u[:-1] = u[1:] + 1` is safe going forward: each step reads the element
     after the one it writes, which no step has written yet. `u[1:] = u[:-1] + 1`
@@ -855,14 +860,18 @@ def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> 
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
-        `Known(True)` when no step is proven to read an element an earlier
-        step wrote: the loop has at most one step; or the two share no
-        element; or each step reads the element it writes; or the target's
+        `Known(True)` when the loop is proven to give NumPy's result: it
+        has at most one step; or the two share no element, and the target
+        holds each element once or the two steps that write one element
+        read one; or each step reads the element it writes, and the target
+        holds each element once; or the target's
         elements rise in the buffer in C order and each step reads at or
         past the element it writes (or they fall, and it reads at or
         before); or the strides are equal and each step reads only what a
         later step writes. `Known(False)` when a step that reads an earlier
-        step's element is named, for every assignment. `Refused` where the operand's shape never broadcasts to
+        step's element is named, or two steps that write one element of the
+        target from two elements of the operand, for every assignment.
+        `Refused` where the operand's shape never broadcasts to
         the target's, and NumPy's assignment raises `ValueError`, with the
         refusal of `broadcast_to`. `Unknown` otherwise, and its likely reading
         is `False`: the safe one for a client deciding whether to fuse, not
@@ -873,8 +882,10 @@ def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> 
         return reader
     if any(_is_zero(d) for d in target.shape) or all(at_most(d, 1) for d in target.shape):
         return Known(True)
-    if overlap(target, reader) == Known(False):
+    once = _once(target)
+    if overlap(target, reader) == Known(False) and (once or _same_reads(target, reader)):
         return Known(True)
+    # Each of these proves that the target holds each element once.
     if (
         _reads_own(target, reader)
         or _ahead(target, reader)
@@ -883,6 +894,14 @@ def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> 
     ):
         return Known(True)
     doubts: list[str] = []
+    if not once:
+        for first, second, left in _written_twice(target, reader):
+            if not left:
+                return Known(False)
+            doubts.append(
+                f"the steps at {_index_text(first)} and {_index_text(second)} write one element"
+                " from two different elements if " + " and ".join(left)
+            )
     for step in _steps(target, reader):
         found = _written_before(target, reader, step)
         if found is None:
@@ -902,6 +921,66 @@ def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> 
     return Unknown(reason, Known(False))
 
 
+def _same_reads(target: Layout, reader: Layout) -> bool:
+    """Whether two steps that write one element of the target read one element: the strides are the target's, or all 0.
+
+    Steps `i` and `j` write one element when `(i - j)` times the target's
+    strides is 0, and then `(i - j)` times the reader's is 0 too.
+    """
+    long = [(s, t) for d, s, t in zip(target.shape, reader.strides, target.strides, strict=True) if not at_most(d, 1)]
+    return all(sub(s, t) == 0 for s, t in long) or all(equal(s, 0) for s, _ in long)
+
+
+def _written_twice(target: Layout, reader: Layout) -> list[tuple[list[Stride], list[Stride], list[str]]]:
+    """Pairs of steps that write one element of the target and read two elements, with the conditions not proven.
+
+    NumPy's assignment walks a target that holds an element twice in an
+    order of its own, the order of the addresses, so which of the two
+    writes is left need not be the one a loop in C order leaves. The pairs
+    tried: one step along an axis of stride 0, and `q` steps along one
+    axis against one along another whose stride is `q` times its stride.
+    A pair is left out when a condition never holds, or the two reads are
+    not proven apart.
+    """
+    rank = len(target.shape)
+    axes = [k for k in range(rank) if not at_most(target.shape[k], 1)]
+    out: list[tuple[list[Stride], list[Stride], list[str]]] = []
+
+    def unit(k: int, x: Stride, base: list[Stride] | None = None) -> list[Stride]:
+        index: list[Stride] = list(base) if base is not None else [0] * rank
+        index[k] = add(index[k], x)
+        return index
+
+    def tried(first: list[Stride], second: list[Stride]) -> None:
+        gap: Stride = 0
+        for s, x, y in zip(reader.strides, first, second, strict=True):
+            gap = add(gap, mul(s, sub(x, y)))
+        if not _differ(gap, 0):
+            return
+        # Each axis is 0 in one of the two, and the other is not negative: both are in bounds when this is.
+        reach = [y if x == 0 else x for x, y in zip(first, second, strict=True)]
+        left = _unproven(_in_bounds(target.shape, reach))
+        if left is not None:
+            out.append((first, second, left))
+
+    for a in axes:
+        if equal(target.strides[a], 0):
+            tried([0] * rank, unit(a, 1))
+            continue
+        for b in axes:
+            if b == a or equal(target.strides[b], 0):
+                continue
+            q = _quotient(target.strides[b], target.strides[a])
+            if q == 0 or sub(target.strides[b], mul(q, target.strides[a])) != 0:
+                continue
+            # q steps along a reach what one step along b does.
+            if _at_least(q, 0):
+                tried(unit(b, 1), unit(a, q))
+            elif _at_least(neg(q), 0):
+                tried([0] * rank, unit(b, 1, unit(a, neg(q))))
+    return out
+
+
 def _stretched(operand: Layout, shape: Sizes) -> Layout | Refused | Unknown[bool]:
     """The operand as an assignment into a target of a shape reads it: stride 0 along each axis it is stretched over.
 
@@ -914,6 +993,9 @@ def _stretched(operand: Layout, shape: Sizes) -> Layout | Refused | Unknown[bool
         lead = sizes[:extra]
         if any(not can_be(d, 1) for d in lead):
             refusal = _broadcast_to(sizes, shape)
+            if isinstance(refusal, Unknown):
+                # A size of the target that may be negative: no shape, and no assignment, at those sizes.
+                return Unknown(refusal.reason, Known(False))
             assert isinstance(refusal, Refused)
             return refusal
         if not all(equal(d, 1) for d in lead):
@@ -953,9 +1035,10 @@ def _once(layout: Layout) -> bool:
     for d, s in zip(layout.shape, layout.strides, strict=True):
         if at_most(d, 1):
             continue
-        if _positive(s):
+        # A stride that may be 0 is let through: `_rising` then needs it above the reach after it.
+        if _at_least(s, 0):
             axes.append((d, s))
-        elif _positive(neg(s)):
+        elif _at_least(neg(s), 0):
             axes.append((d, neg(s)))
         else:
             return False
@@ -1247,7 +1330,8 @@ def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcom
         else:
             holds = False
             reasons.append(f"the stride {_show(s)} must be {_show(step)} or the size {fmt(d)} must be 1")
-            if not isinstance(d, int):
+            if not isinstance(d, int) or _apart_when_large(s, step):
+                # The size is likely not 1, and the stride likely not the product: equal only where a name is 0 or 1.
                 likely = False
         step = mul(step, d)
     may_be_empty = [d for d in shape if not at_least(d, 1)]
@@ -1260,6 +1344,15 @@ def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcom
     if holds:
         return Known(True)
     return Unknown("; ".join(reasons), Known(likely))
+
+
+def _apart_when_large(a: Stride, b: Stride) -> bool:
+    """`apart_when_large` for strides, which may be negative: whether they differ wherever no name is 0 or 1."""
+    if isinstance(a, int) and isinstance(b, int):
+        return a != b
+    if isinstance(a, AnyDim) or isinstance(b, AnyDim):
+        return False
+    return apart_when_large(sub(a, b), 0)
 
 
 def _without_ones(layout: Layout) -> list[tuple[Dim, Stride]] | Unknown[Any]:
@@ -1304,10 +1397,18 @@ def _split(kept: list[tuple[Dim, Stride]], target: Sizes, offset: Stride) -> Kno
     while ni < len(newdims) and oi < len(olddims):
         np_: Dim = newdims[ni]
         op: Dim = olddims[oi]
+        # Where the old product is the new one times a size that may be 1, the group is taken to grow on
+        # the new side. If the size is 1, the new axes it then takes in are all 1: NumPy ends the group
+        # before them and they open the next one, which changes no stride that is used. Growing the old
+        # side too would not be so, and gives up.
+        doubt: str | None = None
         while True:
             order = _compare(np_, op)
-            if order is None:
-                return Unknown(f"reshape depends on which of {fmt(np_)} and {fmt(op)} is larger")
+            if order is None and exact_div(op, np_) is not None:
+                doubt = doubt or f"reshape depends on which of {fmt(np_)} and {fmt(op)} is larger"
+                order = -1
+            if order is None or (order > 0 and doubt is not None):
+                return Unknown(doubt or f"reshape depends on which of {fmt(np_)} and {fmt(op)} is larger")
             if order == 0:
                 break
             if order < 0:

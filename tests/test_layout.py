@@ -386,3 +386,38 @@ def test_reshape_guesses_strides_apart_by_terms_of_both_signs() -> None:
         for m in (2, 3):
             real = np.asfortranarray(np.zeros((n, m, m)))
             assert not np.shares_memory(real.reshape(n, m * m), real)
+
+
+def test_reshape_of_a_reversed_run_is_a_view_at_every_size() -> None:
+    """Issue #148: `2*n` is 2 times `n`, so larger or equal; where equal, the new axis taken in is 1."""
+    rev = L.index(L.c_order(("2*n",)), slice(None, None, -1)).unwrap()
+    for target in ((2, "n"), ("n", 2), (2, "n", 1), (1, 2, 1, "n")):
+        answer = L.reshape(rev, target)
+        assert isinstance(answer, Known) and answer.value.view, (target, answer)
+        for n in range(6):
+            base = np.arange(2 * n, dtype=np.int64)
+            real = base[::-1].reshape([n if d == "n" else d for d in target])
+            assert np.shares_memory(real, base) or real.size == 0, (target, n)
+            assert not lies_as(real, answer.value.layout, base, {"n": n}), (target, n)
+    # Where the old side grows too, the group depends on the size: a view at n = 1 and a copy above.
+    rows = L.index(L.c_order(("2*n", 3)), slice(None, None, -1)).unwrap()
+    answer = L.reshape(rows, (2, "3*n"))
+    assert isinstance(answer, Unknown) and answer.reason == "reshape depends on which of 2 and 2*n is larger"
+    base = np.arange(6, dtype=np.int64)
+    assert np.shares_memory(base.reshape(2, 3)[::-1].reshape(2, 3), base)
+    base = np.arange(12, dtype=np.int64)
+    assert not np.shares_memory(base.reshape(4, 3)[::-1].reshape(2, 6), base)
+
+
+def test_contiguity_that_holds_at_one_small_size_is_likely_false() -> None:
+    """Issue #148: a stride that is the running product only where a name is 0 or 1 is likely not contiguous."""
+    v = L.index(L.c_order((3, "k+3")), (slice(None), slice(None, 3))).unwrap()
+    assert L.c_contiguous(v) == Unknown("the stride k+3 must be 3 or the size 3 must be 1", Known(False))
+    assert L.c_contiguous(v, facts=sr.Facts().at_least("k", 1)) == Known(False)
+    assert not np.arange(3 * 5).reshape(3, 5)[:, :3].flags.c_contiguous
+    assert np.arange(3 * 3).reshape(3, 3)[:, :3].flags.c_contiguous
+    assert L.ravel(v).likely == Known(L.Reshaped(False, L.c_order((9,))))
+    k = L.Layout((2,), ("k",))
+    assert L.f_contiguous(k) == Unknown("the stride k must be 1 or the size 2 must be 1", Known(False))
+    assert L.c_contiguous(L.Layout((2,), ("-k",))) == Known(False)
+    assert not np.arange(6)[::3].flags.f_contiguous and np.arange(6)[:2].flags.f_contiguous
