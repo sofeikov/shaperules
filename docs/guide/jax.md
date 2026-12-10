@@ -184,7 +184,9 @@ logical_or.reduce, .accumulate and .reduceat of int8 do not agree: one gives ano
 
 ### Operators and arrays with no axes
 
-JAX's operators are its functions, and a 0-d array promotes as any array of its type, as in NumPy, but for `power` with an integer 0-d exponent, a [bug below](#jaxs-bugs). `operator=True` and `sr.dtypes.ZeroD` answer from the same tables as the functions and the types: JAX's `**` does not send an exponent to `square` as NumPy's does, so a `bool` array to the Python int 2 is `int32` either way, in both modes: in 64-bit mode that is not the default integer. `matmul` and `vecdot` refuse a 0-d operand, with `ValueError` and `IndexError`.
+JAX's operators are its functions, and a 0-d array promotes as any array of its type, as in NumPy, but for `power` with an integer 0-d exponent, a [bug below](#jaxs-bugs). `operator=True` and `sr.dtypes.ZeroD` answer from the same tables as the functions and the types: JAX's `**` does not send an exponent to `square` as NumPy's does, so a `bool` array to the Python int 2 is `int32` either way, in both modes: in 64-bit mode that is not the default integer. `matmul` and `vecdot` refuse a 0-d operand, with `ValueError` and `IndexError`, beside any other: an array of any type, another 0-d array, a Python number or a Python bool. The one refusal before it is of a Python int outside JAX's default integer, `OverflowError`, as `matmul` of a 0-d `float32` array and `2**40` in 32-bit mode.
+
+`can_cast` reads its arguments as NumPy's does: a rule given as `bytes` is read as its text, and a rule that is not one of the five, or a Python number given as the source or the target, is refused as under NumPy, `casting-rule` and `cast-python-number`, naming `Exception`, since JAX's classes for them were not measured. `ufunc_method_dtype` of `negative`, JAX's one ufunc of one input, is refused, `ufunc-method`, as `jnp.negative.reduce` raises `ValueError`; JAX's other functions of one input are not ufuncs, and are `Unknown`.
 
 ```python
 >>> jax.ufunc_dtype("power", "bool", 2, operator=True)

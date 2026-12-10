@@ -40,6 +40,10 @@ def cell(function: Any, args: tuple[object, ...], nout: int) -> str:
     except Exception:
         return OTHER * nout
     outputs = result if isinstance(result, tuple) else (result,)
+    if not all(isinstance(out, (np.generic, np.ndarray)) for out in outputs):
+        # An object loop, as `np.frompyfunc` makes, gives back plain Python objects for Python numbers
+        # alone, whose type follows the value: `np.asarray` would read one call's as the type of all.
+        return OTHER * nout
     return "".join(_tables.CODES.get(np.asarray(out).dtype.name, OTHER) for out in outputs)
 
 

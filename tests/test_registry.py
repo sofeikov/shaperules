@@ -61,7 +61,11 @@ def test_a_ufunc_of_three_inputs() -> None:
     assert sr.ufunc_dtype("test.clip", "int8", "int16", "float32") == Known(
         clip(np.ones(1, "int8"), np.ones(1, "int16"), np.ones(1, "float32")).dtype.name
     )
-    assert isinstance(dtypes.ufunc_method_dtype("test.clip", "int8"), Unknown)
+    # NumPy refuses `reduce` of a ufunc that is not of two inputs, whatever the array (#165).
+    method = dtypes.ufunc_method_dtype("test.clip", "int8")
+    assert isinstance(method, Refused) and method.refusal.kind == "ufunc-method"
+    with pytest.raises(ValueError, match=method.refusal.message.split(": ", 1)[1]):
+        clip.reduce(np.ones(2, "int8"))
 
 
 def test_what_register_refuses() -> None:
@@ -111,3 +115,33 @@ def test_scipy_special() -> None:
                 continue
             if expected in sr.DTYPES:
                 assert answer == Known(expected), (name, args)
+
+
+def test_an_object_ufunc_of_python_numbers_alone_is_not_known_by_one_call() -> None:
+    """Issue #165: `np.frompyfunc` has object loops alone, whose type follows the value."""
+    import math
+
+    floor = np.frompyfunc(math.floor, 1, 1)
+    dtypes.register_ufunc("test.floor", dtypes.ufunc_table(floor))
+    assert np.asarray(floor(1e300)).dtype == np.dtype("O")
+    for operand in (1e300, 1.0, 1, float, "float64"):
+        assert isinstance(dtypes.ufunc_dtype("test.floor", operand), Unknown), operand
+    # A ufunc of NumPy's own still answers for Python numbers alone.
+    dtypes.register_ufunc("test.sqrt", dtypes.ufunc_table(np.sqrt))
+    assert dtypes.ufunc_dtype("test.sqrt", 2.0) == Known("float64")
+
+
+def test_the_methods_of_a_registered_ufunc_not_of_two_inputs_and_one_output_are_refused() -> None:
+    """Issue #165: as `np.sqrt.reduce` and `np.divmod.reduce` raise `ValueError` for any array."""
+    dtypes.register_ufunc("test.sqrt", dtypes.ufunc_table(np.sqrt))
+    dtypes.register_ufunc("test.divmod", dtypes.ufunc_table(np.divmod))
+    for name, ufunc in (("test.sqrt", np.sqrt), ("test.divmod", np.divmod)):
+        answer = dtypes.ufunc_method_dtype(name, "float64")
+        assert isinstance(answer, Refused) and answer.refusal.kind == "ufunc-method", name
+        assert answer.refusal.raises == "ValueError"
+        with pytest.raises(ValueError, match=answer.refusal.message.split(": ", 1)[1]):
+            ufunc.reduce(np.ones(2))
+    # A table of two inputs and one output built without its methods says nothing of them.
+    bare = dtypes.UfuncTable(2, 1, dtypes.ufunc_table(np.add).cells)
+    dtypes.register_ufunc("test.bare", bare)
+    assert isinstance(dtypes.ufunc_method_dtype("test.bare", "int8"), Unknown)

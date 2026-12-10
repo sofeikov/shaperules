@@ -302,7 +302,7 @@ With SciPy installed, `dtypes.register_ufunc("scipy.special.erf", dtypes.ufunc_t
 
 [`ufunc_table(ufunc)`][shaperules.dtypes.ufunc_table] calls the ufunc on a one-element array of each of the fourteen types and on each Python number, and writes down the result types: `17 ** nin` calls, a few milliseconds for a ufunc of two inputs. It needs NumPy, as [`functions.find_rule`](found-rules.md) does; nothing else in the package does. The table it returns, an [`UfuncTable`][shaperules.dtypes.UfuncTable], holds only strings and integers, so a client can store its `repr` and register it later without asking again.
 
-[`register_ufunc(name, table)`][shaperules.dtypes.register_ufunc] makes `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and, for a ufunc of two inputs and one output, `ufunc_method_dtype` answer for it. The registry is one for the process. A name must have a dot, so that it never meets one of NumPy's names, and a name taken already is refused unless `replace=True` is passed:
+[`register_ufunc(name, table)`][shaperules.dtypes.register_ufunc] makes `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and `ufunc_method_dtype` answer for it: for a ufunc that is not of two inputs and one output the methods are refused, `ufunc-method`, as NumPy refuses them. A ufunc with object loops alone, as `np.frompyfunc` makes, gives back plain Python objects for Python numbers alone, whose type follows the value, so those cells are `Unknown`. The registry is one for the process. A name must have a dot, so that it never meets one of NumPy's names, and a name taken already is refused unless `replace=True` is passed:
 
 ```python
 >>> dtypes.register_ufunc("logaddexp", table)

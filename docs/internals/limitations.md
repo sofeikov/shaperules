@@ -171,7 +171,7 @@ The limits of that rule:
 - A ufunc registered with `register_ufunc` has no table by value. A Python int there gives `Unknown`, likely the answer for a small one.
 - An int NumPy holds in an object array gives `Unknown`: from `2**64`, or below `-2**63`, where nothing beside it decides its type.
 - `result_type` is `np.result_type`, which does not look at a value beside an array type: `result_type("uint8", 300)` is `uint8`. `np.where` raises for that value as `np.add` does in NumPy 2.5, and gives `uint8` in 2.1; `np.clip` never raises for it.
-- Under torch and JAX a Python bool given as itself, `True` or `False`, gives `Unknown` in `ufunc_dtype`, `ufunc_dtypes` and `product_dtype`: only NumPy's reading of it, an array of `bool`, is in the tables. The type `bool` answers.
+- Under torch and JAX a Python bool given as itself, `True` or `False`, gives `Unknown` in `ufunc_dtype`, `ufunc_dtypes` and `product_dtype`: only NumPy's reading of it, an array of `bool`, is in the tables. The type `bool` answers. Where torch refuses 1, 1.0 and 1j in the bool's place, the bool is refused too, and JAX's `matmul` and `vecdot` refuse it beside a 0-d array, as they refuse every operand there.
 - `result_type` of three or more operands with a Python int among them gives `Unknown` under a library whose answer depends on the int's value, as torch's does: the tables hold the int beside one operand, and torch's `result_type` takes two.
 - With two Python ints, an `OverflowError` one of them meets with the other at 2 is taken to be the answer whatever the other is, and so is any error where the other changes nothing. Two that each change the answer otherwise give `Unknown`, unless they agree on the types. The tests check it for pairs of values at the edges.
 

@@ -308,7 +308,7 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
     value. JAX's `result_type` never looks at the value either. torch's
     refuses an int outside `-2**63` to `2**64 - 1` (`int-overflow`), and one
     from `2**63` beside `bool` or another Python number, which it reads as
-    a `uint64` (`int-value`). One Python int alone is the type of the array
+    a `uint64` (`int-value`), but two of them, which are `uint64`. One Python int alone is the type of the array
     the library makes of it, where its `result_type` reads the value
     (`Library.lone_int_by_value`): under torch `int-value` outside
     `int64`, from `torch.tensor`. JAX's `result_type` makes no array, and
@@ -428,12 +428,12 @@ def _result_type_zero_d(operands: tuple[DTypeLike, ...], library: Library) -> Ou
     if len(operands) != 2 or not types.result_type_pairs:
         return Unknown(f"what {_title(library)} promotes an operand with no axes to among {len(operands)} operands "
                        "is not tabulated")
-    if any(type(operand) is bool for operand in operands):
-        other = operands[1] if type(operands[0]) is bool else operands[0]
-        if type(other) is bool or not isinstance(other, ZeroD):
+    if any(type(operand) is bool or operand is bool for operand in operands):
+        other = operands[1] if type(operands[0]) is bool or operands[0] is bool else operands[0]
+        if not isinstance(other, ZeroD):
             return _bool_value(library)
-        # Beside a 0-d tensor, as beside one with axes, a Python bool is a number of the lowest kind: torch gives
-        # the tensor's own type, for each of its 21.
+        # Beside a 0-d tensor, as beside one with axes, a Python bool, as itself or as the type `bool`, is a
+        # number of the lowest kind: torch gives the tensor's own type, for each of its 21.
         name = dtypes.canonical(other.dtype)
         assert isinstance(name, str)
         found = dtypes.promote_weak(bool, name)
@@ -519,6 +519,10 @@ def _result_type_by_value(
         # the answer beside another that changes the cell, or may, only where it is an `OverflowError`.
         theirs = {cell for cell in profile if cell in codes.REFUSALS} if doubt else set()
         alone = len(changed) == 1 and not doubt
+        if not doubt and all(type(operand) is int for operand in operands):
+            both = _python_ints(operands, changed, library, ints)
+            if both is not None:
+                return both
         if len(errors) > 1 or not (alone or (errors == {_OVERFLOW} and theirs <= errors)):
             reason = f"what result_type does with the Python ints {_listing(operands, library.dtypes)} is not tabulated"
             return Unknown(reason)
@@ -529,6 +533,33 @@ def _result_type_by_value(
         some = ", ".join(sorted({_describe(cell) for cell in profile} - {_describe(small)}))
         return Unknown(f"result_type with a Python int depends on its value: some give {some}; pass the value", found)
     return found
+
+
+def _python_ints(
+    operands: tuple[DTypeLike, ...], changed: list[tuple[int, str]], library: Library, ints: IntValues,
+) -> Outcome[str] | None:
+    """`result_type` of two Python ints, each given by its value, where some value changes the answer, or None.
+
+    The library makes a tensor of each before it promotes them, as torch
+    does: an int it cannot hold refuses the call whatever the other,
+    `OverflowError`, and two ints it holds only in its unsigned 64-bit
+    type promote to it. That each is read so is in the tables: beside a
+    small int its cell is a refusal, and beside an array of that type it
+    is that type. torch's `result_type(2**63, 2**64 - 1)` is `uint64`,
+    and `result_type(2**63, 2**64)` raises `OverflowError`.
+    """
+    overflows = [value for value, cell in changed if cell == _OVERFLOW]
+    if overflows:
+        return Refused(_value_refusal("result_type", _OVERFLOW, operands, overflows, library))
+    if len(changed) != len(operands):
+        return None
+    wide = library.dtypes.kind_bits_name("u", 64)
+    if wide is None or wide not in library.types.input_index:
+        return None
+    beside = ints.profile(ints.result_type[library.types.input_index[wide]])
+    if all(_cell_at(ints.probes, beside, 1, value) == codes.CODES.get(wide) for value, _ in changed):
+        return Known(wide)
+    return None
 
 
 def _lone_int_in_doubt(library: Library) -> Outcome[str]:
@@ -602,9 +633,12 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
         reads the target first, then the rule, then the source: a rule
         that is not one of the five beside a target that is not covered is
         `Unknown`, since NumPy may not understand the target.
+        JAX's `can_cast` reads its arguments as NumPy's does, and its
+        refusals are these, naming `Exception`, since JAX's classes for
+        them were not measured.
         `Unknown` when either is not one of the types covered, or is a
-        Python number type, and under another library for a rule that is
-        not one of NumPy's or a Python number given as itself. It
+        Python number type, and under torch for a rule that is not one
+        of NumPy's or a Python number given as itself. It
         is read from a table generated from NumPy's own `can_cast`;
         another library's is its own, not a consequence of its promotion.
         torch's `can_cast` takes no rule, so under torch the default is
@@ -619,7 +653,8 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     """
     library = LIBRARY.get()
     dtypes = library.dtypes
-    numpys = library.types is NUMPY.types
+    # A library whose `can_cast` takes NumPy's five rules reads its arguments as NumPy does: JAX's.
+    numpys = dtypes.castings == CASTINGS
     if numpys and isinstance(casting, bytes):
         # NumPy reads a rule given as bytes as its ASCII text.
         try:
@@ -634,7 +669,7 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
                                "which is not an element type", "TypeError")
             if not isinstance(dtypes.canonical(target), str):
                 return Unknown(f"can_cast: casting {casting!r} is not one of {', '.join(map(repr, CASTINGS))}, "
-                               "but NumPy reads the target first, and the target is not covered")
+                               f"but {_title(library)} reads the target first, and the target is not covered")
             if not isinstance(casting, (str, bytes)):
                 return refused("casting-rule", f"can_cast: casting must be a str, not {type(casting).__name__}",
                                "TypeError")
@@ -646,7 +681,8 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
             if type(given) in _VALUE_KEYS:
                 return refused("cast-python-number", f"can_cast: the {role} is {_the_number(given)}, "
                                + ("which is not an element type" if role == "target"
-                                  else "and NumPy 2 casts no Python number"), "TypeError")
+                                  else f"and {'NumPy 2' if library.types is NUMPY.types else _title(library)} "
+                                  "casts no Python number"), "TypeError")
     if casting not in dtypes.castings:
         return Unknown(f"can_cast: {library.name}'s can_cast takes no casting rule {casting!r}")
     a, b = dtypes.canonical(source), dtypes.canonical(target)
@@ -880,7 +916,8 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
     if operator and all(_is_number(operand) for operand in operands):
         return Unknown(f"{name} of Python numbers alone is Python's own operator: no array is among the operands")
     if types is not NUMPY.types and any(type(operand) is bool for operand in operands):
-        return _bool_value(library)
+        refusal = _no_number_taken(name, nout, cells, operands, library)
+        return _bool_value(library) if refusal is None else refusal
     position = 0
     numbers = False
     width = len(types.inputs)
@@ -1184,8 +1221,11 @@ def _float_cell_at(probes: tuple[float, ...], profile: str, nout: int, value: fl
     """The cell of a profile for a Python float: at a probe, or between two finite probes that agree.
 
     The probes are in order. An infinity and nan are looked up only at
-    themselves, and a finite value beyond the outermost finite probe is
-    between a probe and an infinity, so it has no cell.
+    themselves. A finite value beyond the outermost finite probe, `1e300`
+    or `-1e300`, has its cell where that probe and the one inside it agree:
+    no type covered has a limit between `1e300` and the largest float, so
+    torch's `power` of a `float16` tensor refuses `1e301` as it refuses
+    `1e300` and `3.5e38`.
     """
     below = above = None
     for i, probe in enumerate(probes):
@@ -1197,10 +1237,18 @@ def _float_cell_at(probes: tuple[float, ...], profile: str, nout: int, value: fl
             below = i
         elif probe > value and above is None:
             above = i
-    if below is None or above is None:
+
+    def at(i: int) -> str:
+        return profile[i * nout:(i + 1) * nout]
+
+    if below is None and above is None:
         return None
-    low, high = profile[below * nout:(below + 1) * nout], profile[above * nout:(above + 1) * nout]
-    return low if low == high else None
+    if below is None or above is None:
+        edge, inner = (above, above + 1) if below is None else (below, below - 1)  # type: ignore[operator]
+        if not 0 <= inner < len(probes) or not math.isfinite(probes[inner]):
+            return None
+        return at(edge) if at(edge) == at(inner) else None  # type: ignore[arg-type]
+    return at(below) if at(below) == at(above) else None
 
 
 def _float_cell_near(probes: tuple[float, ...], profile: str, nout: int, value: float) -> str | None:
@@ -1393,7 +1441,8 @@ def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
         `dtype=`). `Refused`, raising `TypeError`, where NumPy has no
         such reduction, and `ValueError`, of the kind `ufunc-method`, for
         a ufunc that is not of two inputs and one output, such as `divmod`
-        or `negative`, whatever the type. `Unknown` where the three do not agree: NumPy's
+        or `negative`, whatever the type: NumPy's, a registered one, and
+        JAX's `negative` (`Library.methods_refused`). `Unknown` where the three do not agree: NumPy's
         `ldexp.reduce` of an integer array is `float16` and its
         `accumulate` refuses, and JAX's `add.reduce` of `int8` is its
         default integer where `accumulate` keeps `int8`.
@@ -1413,12 +1462,17 @@ def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     if cells is None and name in _registered(types):
         cells = _REGISTERED[name].methods or None
     if cells is None:
-        unary, binary = types.unary.get(name), types.binary.get(name)
-        if types is not NUMPY.types or (unary is None and (binary is None or binary[0] == 1)):
+        registered = _registered(types).get(name)
+        if registered is not None and (registered.nin, registered.nout) != (2, 1):
+            # A NumPy ufunc, whose methods NumPy refuses as it refuses its own.
+            binary = registered.nin == 2
+        elif registered is None and name in library.methods_refused:
+            binary = name in types.binary
+        else:
             return Unknown(f"ufunc {name!r} has no reduction that is covered")
-        # NumPy refuses the methods of a ufunc that is not of two inputs and one output, whatever the array.
+        # The methods of a ufunc that is not of two inputs and one output are refused whatever the array.
         return refused("ufunc-method", f"{name}.reduce: reduce only supported for "
-                       + ("binary functions" if binary is None else "functions returning a single value"))
+                       + ("functions returning a single value" if binary else "binary functions"))
     key = library.dtypes.canonical(dtype)
     if not isinstance(key, str):
         return Unknown(f"element type {_shown(dtype)} is not covered")
@@ -1458,6 +1512,8 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     An array with no axes, `ZeroD`, is refused by `matmul` and `vecdot`,
     which need an axis, where the library refuses it: every library's
     `matmul`, and NumPy's and JAX's `vecdot`. torch's `vecdot` takes it.
+    JAX's refuse it beside any operand, a Python number or bool included,
+    but for a Python int JAX cannot make, which is `int-overflow` first.
 
     Args:
         name: The NumPy function: one of `product_names()`.
@@ -1493,6 +1549,11 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     # is: its key is the bool array's, which the tables answer for.
     values = [type(operand) is bool for operand in (a, b)]
     zero = [isinstance(operand, ZeroD) for operand in (a, b)]
+    if (
+        name in _AXES_NEEDED and any(zero) and types is not NUMPY.types
+        and not any(key.startswith(_ZERO_D) for key in keys)  # type: ignore[union-attr]
+    ):
+        return _product_no_axes_anyway(name, (a, b), keys, values, zero, library)  # type: ignore[arg-type]
     if any(zero) and any(values) and types is not NUMPY.types:
         return _bool_value(library)
     if name in _AXES_NEEDED and any(zero):
@@ -1527,8 +1588,8 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     # The table holds what the library does with a Python number, its refusals included.
     found = _one(_decode(cell, f"{name} has no loop for {_listing((a, b), library.dtypes)}", library))
     if isinstance(found, Refused) and keys[0] == keys[1] and (name, keys[0]) in library.vector_products:
-        return Unknown(f"{library.name}'s {name} refuses two {keys[0]} arrays of one axis and takes them where "
-                       "one has more, and the element types do not say how many")
+        return Unknown(f"{_title(library)}'s {name} refuses two {keys[0]} arrays at some ranks and takes them at "
+                       "others, and the element types do not say which")
     if _PY_INT not in keys or isinstance(found, Unknown):
         return found
     ints = types.int_values
@@ -1585,6 +1646,37 @@ def _product_no_axes(
         return Unknown(f"{name} has no loop for {_listing(operands, library.dtypes)}, and operand {which} has no axes: "
                        "which the library raises for is not tabulated")
     return refused(f"{name}-scalar", message)
+
+
+def _product_no_axes_anyway(
+    name: str,
+    operands: tuple[DTypeLike, DTypeLike],
+    keys: list[str],
+    values: list[bool],
+    zero: list[bool],
+    library: Library,
+) -> Outcome[str]:
+    """`matmul` or `vecdot` of an operand with no axes, under a library that reads it as an array of its type.
+
+    JAX's tables have no 0-d input, and JAX was asked that its `matmul`
+    and `vecdot` refuse every 0-d operand, with `ValueError` and
+    `IndexError`: beside an array of any type, another 0-d array, a Python
+    number or a Python bool, and for element types it has no loop for.
+    The one refusal before it is of a Python int JAX cannot make, as
+    `OverflowError`: the same product of arrays with axes says which.
+    """
+    numbers = [key in _WEAK_NAMES.values() or value for key, value in zip(keys, values, strict=True)]
+    which = next(i for i in (0, 1) if zero[i] or numbers[i])
+    scalar = refused(f"{name}-scalar", f"{name}: operand {which} has no axes")
+    if _PY_INT not in keys or any(values):
+        return scalar
+    with_axes = product_dtype(name, *(o.dtype if isinstance(o, ZeroD) else o for o in operands))
+    if isinstance(with_axes, Refused) and with_axes.refusal.kind == "int-overflow":
+        return with_axes
+    if isinstance(with_axes, Unknown):
+        return Unknown(f"{_title(library)}'s {name} refuses an operand with no axes, but first a Python int it "
+                       "cannot make, and the value is not given", scalar)
+    return scalar
 
 
 def _product_by_value(
@@ -1699,6 +1791,44 @@ def _as_arrays(
                         f"{name} has no loop for {_listing(operands, library.dtypes)}", library))
 
 
+def _no_number_taken(
+    name: str, nout: int, cells: str, operands: tuple[DTypeLike, ...], library: Library,
+) -> Refused | None:
+    """The refusal of a Python bool where the library refuses every Python number, or None.
+
+    A Python bool given as itself is not tabulated under a library other
+    than NumPy. But where the library refuses a Python int, a float and a
+    complex in its place beside the same operands, it refuses the bool
+    too: torch, asked for every ufunc and every input beside a bool, did
+    so in each such place, as `atan2(t, True)` raises `TypeError` where
+    `atan2(t, 1)` does. The class is the one measured for a Python int in
+    that place, of which the bool's is the same or a subclass: `add` of a
+    `float8_e4m3fn` tensor raises `RuntimeError` for 1 and
+    `NotImplementedError` for `True`. Another bool among the operands is
+    read as a Python int.
+    """
+    types = library.types
+    index, width = types.input_index, len(types.inputs)
+    keys = [_PY_INT if type(operand) is bool else _input_key(operand, library.dtypes) for operand in operands]
+    if None in keys:
+        return None
+
+    def cell(at: Sequence[str]) -> str:
+        position = 0
+        for key in at:
+            position = position * width + index[key]
+        return cells[position * nout:(position + 1) * nout]
+
+    for place, operand in enumerate(operands):
+        if type(operand) is not bool:
+            continue
+        found = [cell([*keys[:place], number, *keys[place + 1:]]) for number in _NUMBERS]  # type: ignore[list-item]
+        if all(any(code in codes.REFUSALS for code in each) for each in found):
+            message = f"{name} takes no Python number as operand {place}: {_listing(operands, library.dtypes)}"
+            return Refused(Refusal("no-loop", message, _measured_class(found[0]), measured=library.raises is not None))
+    return None
+
+
 def _bool_value(library: Library) -> Unknown[Any]:
     """The answer for a Python bool given as itself under a library other than NumPy.
 
@@ -1759,7 +1889,9 @@ def _decode(cell: str, message: str, library: Library) -> Outcome[tuple[str, ...
     A call that raises is refused with `TypeError`, NumPy's class. Under a
     library with its own exceptions (`Library.raises`) the refusal names
     the class the library raised for these element types, as the cell
-    records it, and says so (`Refusal.measured`).
+    records it, and says so (`Refusal.measured`). Its `#` is a call it
+    answered at one size and refused at another: torch multiplies two
+    `float8_e4m3fn` tensors of shape `(3,)` and refuses two of shape `(1,)`.
     """
     if len(cell) == 1:
         name = codes.NAMES.get(cell)
@@ -1774,6 +1906,11 @@ def _decode(cell: str, message: str, library: Library) -> Outcome[tuple[str, ...
         return Refused(Refusal("no-loop", message, _measured_class(cell), measured=True))
     if codes.NONE in cell:
         return Unknown(f"{library.name} has no counterpart for this call")
+    if library.raises is not None:
+        # Asked of a library, a cell is `#` where it answered at one of the sizes asked and refused at another:
+        # every type it gives is one of those covered.
+        return Unknown(f"{_title(library)} answers these element types at some sizes and refuses them at others, "
+                       "and the element types do not say which")
     return Unknown("the result is not one of the element types covered")
 
 
