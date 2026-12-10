@@ -38,10 +38,12 @@ As everywhere in the library, an answer is `Known` only when it holds for every 
 1. An array with no elements, or one proven C-contiguous, gives a view in C order. NumPy does not call the procedure for those.
 2. The axes of length 1 are dropped. An axis that may be 1 leaves the answer `Unknown`, since it would change the groups.
 3. Old and new axes are matched in groups with equal products of sizes. With formulas, one product is proven smaller than another when the other is it times a quotient proven to be at least 2.
-4. The old axes of each group must lie as in C order: each stride is the next size times the next stride. If one provably does not, the result is a copy.
+4. The old axes of each group must lie as in C order: each stride is the next size times the next stride. If one provably does not, the result is a copy. The two may differ by a formula with terms of both signs, `m*m*n - n` in a Fortran-order `(n, m, m)` array reshaped to `(n, m*m)`, which the overlap rule's bounds of a difference (below) prove apart.
 5. The new axes of the group take the last old stride, multiplied up.
 
 A copy is laid out in C order in a new buffer, at offset 0.
+
+**Ravel** is not reshape to `(-1,)`: NumPy's `PyArray_Ravel` in C order views the array only when its C-contiguous flag is set, and otherwise copies, even where `_attempt_nocopy_reshape` would find a view, as for every other element of a vector. So `ravel` asks `c_contiguous`, and its likely reading is the answer when every name is at least 2, or else the likely reading of `c_contiguous`.
 
 ## Overlap
 
@@ -60,7 +62,7 @@ An array with no elements shares nothing, so neither proof needs a fact that the
 
 Anything else is `Unknown`, with `True` as the likely reading. That breaks the rule that `likely` is the answer when no name is small: the proofs miss pairs that are apart however large the sizes. `True` is the safe reading for a client deciding whether to copy, and the reason names the element, and the conditions, that would make it a proof.
 
-**Bounds of a difference.** The difference of two offsets often has terms of both signs. The first and the last row of an `(n, m)` array are `m*n - 2*m + 1` apart, and `bounds` finds no least value for it: it adds up the least value of each term, and `-2*m` has none. So the proofs also write each name as its least size under the facts plus a new name, which for `n >= 2` gives `m*q + 1`, and read the least value from that. A formula with a floored division in it is left to `bounds`. This step is local to the overlap rule for now; `Facts.bounds` could take it, which would prove more for every rule.
+**Bounds of a difference.** The difference of two offsets often has terms of both signs. The first and the last row of an `(n, m)` array are `m*n - 2*m + 1` apart, and `bounds` finds no least value for it: it adds up the least value of each term, and `-2*m` has none. So the proofs also write each name as its least size under the facts plus a new name, which for `n >= 2` gives `m*q + 1`, and read the least value from that. A formula with a floored division in it is left to `bounds`. A term of `d` names so written becomes `2**d` terms, so the step counts them first and gives up past `forms.MAX_TERMS` in all, as a size of more terms is `ANY`: a stride of a C-order array of rank 24 is a product of 23 names, and writing it out took seconds and gigabytes. This step is local to the overlap rule for now; `Facts.bounds` could take it, which would prove more for every rule.
 
 The tests draw a base shape and two chains of views, ask the rules, and compare every `Known` with `np.shares_memory` on real arrays, for every assignment of small sizes the facts allow: in general, for known sizes, and on axes long enough that every slice of a few elements has a layout.
 
