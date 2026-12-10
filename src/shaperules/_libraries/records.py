@@ -661,7 +661,8 @@ class ElementTypes:
 
     By the ufunc's name and the operands' inputs, `"py:complex, float16"`:
     torch's `1j / t` of a `float16` tensor, and its `~t` of a float tensor,
-    a `TypeError` where `bitwise_not` raises `NotImplementedError`.
+    a `TypeError` where `bitwise_not` raises `NotImplementedError`, a
+    `RuntimeError`, the class its refusal names.
     """
     result_type_pairs: str
     """`result_type` of two operands, one cell for each pair of `inputs`; empty where there is no 0-d input.

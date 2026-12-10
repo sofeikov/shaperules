@@ -540,6 +540,8 @@ Known(value='int64')
 
 ```
 
+A NumPy scalar, `np.float32(1)` or `np.True_`, is not an array with no axes, and has no spelling: it mostly promotes as an array of its type, but `np.float64` is also a Python `float`, so `1j + np.float64(1)` is a Python `complex`, and `**` with the Python int 2 is `power` for a scalar where it is `square` for a 0-d array, so `np.True_ ** 2` is `int64` and `np.array(True) ** 2` is `int8`.
+
 The spelling exists for the libraries where it matters: torch reads a 0-d tensor below every tensor with axes ([torch](torch.md)).
 
 ## The platform

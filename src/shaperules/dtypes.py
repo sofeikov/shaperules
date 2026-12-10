@@ -81,7 +81,7 @@ number itself (`300`, `1.5`, `True`) where the function looks at values:
 
 @dataclass(frozen=True)
 class ZeroD:
-    """An operand that is an array with no axes, known by its element type: `np.float32(1)`, `torch.tensor(2)`.
+    """An operand that is an array with no axes, known by its element type: `np.array(3)`, `torch.tensor(2)`.
 
     `result_type`, `ufunc_dtype`, `ufunc_dtypes` and `product_dtype` take
     one wherever they take an element type. NumPy promotes an array with no
@@ -94,6 +94,14 @@ class ZeroD:
 
     It is not judged by its value, as a Python number is: the value was
     judged when the array was made.
+
+    A NumPy scalar, `np.float32(1)` or `np.True_`, is not one, and has no
+    spelling here. It mostly promotes as an array of its type, but not
+    everywhere: `np.float64` is a subclass of Python's `float`, so `1j +
+    np.float64(1)` is a Python `complex` and not an array of `complex128`,
+    and `**` with the Python int 2 is `square` for a 0-d array and `power`
+    for a scalar, so `np.array(True) ** 2` is `int8` and `np.True_ ** 2`
+    is `int64`.
 
     Attributes:
         dtype: The element type of the array, as any function here takes one.
@@ -784,13 +792,13 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
         arity, nout, cells = registered.nin, registered.nout, registered.cells
     else:
         return Unknown(f"ufunc {name!r} is not covered")
+    if len(operands) != arity:
+        raise ValueError(f"{name} takes {arity} operand{'s' if arity > 1 else ''}, {len(operands)} given")
     if operator:
         row = types.operators.get(name)
         if row is None:
             return Unknown(f"ufunc {name!r} has no operator that is tabulated")
         nout, cells = 1, row
-    if len(operands) != arity:
-        raise ValueError(f"{name} takes {arity} operand{'s' if arity > 1 else ''}, {len(operands)} given")
     if operator and all(_is_number(operand) for operand in operands):
         return Unknown(f"{name} of Python numbers alone is Python's own operator: no array is among the operands")
     if types is not NUMPY.types and any(type(operand) is bool for operand in operands):
@@ -809,12 +817,13 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
     answer = _decode(cell, f"{name} has no loop for {_listing(operands, library.dtypes)}", library)
     if numbers and not isinstance(answer, Unknown):
         answer = _by_value(name, nout, position, cell, operands, answer, library, operator)
-    if operator and types is NUMPY.types and name in _POWERS:
+    if operator and types is NUMPY.types and name in _POWER_OPERATOR:
         return _power_before_2_3(name, operands, answer, library)
     return answer
 
 
-_POWERS = frozenset({"power", "pow"})
+# The names of the ufunc that `**` is.
+_POWER_OPERATOR = frozenset({"power", "pow"})
 
 
 def _power_before_2_3(
@@ -838,7 +847,8 @@ def _power_before_2_3(
         return answer
     base, exponent = operands
     key = _input_key(base, library.dtypes)
-    if key is None or key in _NUMBERS:
+    if key is None or _is_number(base):
+        # A Python number to an array is the array's reflected `**`, which never read a value.
         return answer
     name_of = key.removeprefix(_ZERO_D)
     kind = library.dtypes.DTYPE_INFO[name_of][0]
@@ -1376,9 +1386,14 @@ def _product_no_axes(
     """`matmul` or `vecdot` of an operand with no axes, or None where the tables' own cell is the answer.
 
     Under a library whose tables hold the 0-d operand as an input of its
-    own, as torch's do, the cell is what the library did: a refusal there
+    own, as torch's do, the cell is what the library did. A refusal there
     is the product's refusal of a value with no axes, with the class
-    measured, and a type is the answer, as for torch's `vecdot`. Elsewhere
+    measured, where the same call of arrays with axes answers: torch's
+    `matmul` of two `float32` tensors. Where that call is refused too, the
+    refusal is for the element types, and the cell is read as any other:
+    torch's `vecdot` takes a 0-d operand, and refuses two `bool` tensors
+    with axes or without. A type is the answer, as for torch's `vecdot`
+    of two floats. Elsewhere
     a 0-d operand is read as an array of its type, and the product refuses
     it for having no axes: the library was asked that each such call
     raises, when its tables were made. Beside a Python number NumPy's own
@@ -1392,6 +1407,9 @@ def _product_no_axes(
     message = f"{name}: operand {which} has no axes"
     if any(key.startswith(_ZERO_D) for key in keys):
         if any(numbers) or cell not in codes.REFUSALS:
+            return None
+        with_axes = cells[index[keys[0].removeprefix(_ZERO_D)] * width + index[keys[1].removeprefix(_ZERO_D)]]
+        if with_axes in codes.REFUSALS:
             return None
         return Refused(Refusal(f"{name}-scalar", message, _measured_class(cell), measured=library.raises is not None))
     if any(numbers):
