@@ -7,7 +7,7 @@ from itertools import combinations, product
 from typing import Any, cast
 
 from . import forms
-from ._assemble import apart_when_large, assemble, forced, large, meet
+from ._assemble import apart_when_large, assemble, checked_first, first_doubt, forced, large, meet
 from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import CheckOrder, EmptyOperand
@@ -416,9 +416,12 @@ def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
     if apart is not None:
         # The arrays before it are compared first: sizes that differ there are refused for that.
         before = _joined(operands[:apart], fixed, listing)
-        if isinstance(before, Refused):
-            return before
-        return refused("join-rank", f"concatenate: the arrays have different numbers of dimensions: {listing}")
+        ranks = refused("join-rank", f"concatenate: the arrays have different numbers of dimensions: {listing}")
+        # Where the sizes of the arrays before it may differ, NumPy names them at every value but one.
+        sizes = first_doubt(
+            before, lambda i: f"concatenate: shapes {listing} differ at axis {i}, which is not the axis joined"
+        )
+        return checked_first(before, ranks, sizes)
     return _joined(operands, fixed, listing)
 
 
@@ -532,10 +535,9 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
         return _stack_never(listing, *never)
     fixed = _normalize_axis(axis, rank + 1)
     if isinstance(fixed, Refused):
-        if all(isinstance(part, Known) for part in parts):
-            return fixed
-        # Shapes that turn out to differ raise ValueError first; AxisError is one too.
-        return refused(fixed.refusal.kind, fixed.refusal.message, "ValueError")
+        # Shapes that turn out to differ are refused first, for that: which refusal holds depends on the sizes.
+        apart = first_doubt(assemble(parts), lambda _: f"stack: all arrays must have one shape: {listing}")
+        return checked_first(assemble(parts), fixed, apart)
     parts.insert(fixed, len(operands))
     return assemble(parts)
 

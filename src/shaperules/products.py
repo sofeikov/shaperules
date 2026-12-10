@@ -5,7 +5,7 @@ import operator
 import warnings
 from collections.abc import Sequence
 
-from ._assemble import assemble, check_only, forced, meet, stretch
+from ._assemble import assemble, between, check_only, checked_first, forced, meet, stretch
 from ._context import LIBRARY
 from ._libraries.records import AxesSpelling, RepeatedAxisOrder
 from ._read import INTP, casts, checks_intp, is_array, is_bool, is_numpy_scalar, not_integral, one_axis, wide_axes
@@ -438,7 +438,9 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
     core = meet([_size(left[i]), _size(right[j])], refusal, "the sizes summed over")
     rest_a = left[:i] + left[i + 1:]
     rest_b = right[:j] + right[j + 1:]
-    return assemble([check_only(core), batch(rest_a, rest_b, left, right, "vecdot")])
+    # NumPy's gufunc checks the sizes summed over before the leading axes, as with integer sizes.
+    apart = between(refusal, _size(left[i]), _size(right[j]))
+    return checked_first(check_only(core), batch(rest_a, rest_b, left, right, "vecdot"), apart)
 
 
 def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:

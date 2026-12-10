@@ -85,10 +85,9 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert JAX32.indexing.int_beside_arrays is IntRole.POSITION
     assert JAX32.indexing.list_key is not None and JAX32.indexing.list_key.raises == "TypeError"
     assert JAX32.axes.zero_d is ZeroDAxis.REFUSE and JAX32.axes.check_order is CheckOrder.AXIS_FIRST
-    assert differing(NUMPY.axes, JAX32.axes) == {
-        "zero_d", "check_order", "reduce_repeated_axis", "transpose_repeated_axis"
-    }
-    assert JAX32.axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
+    assert differing(NUMPY.axes, JAX32.axes) == {"zero_d", "check_order", "transpose_repeated_axis"}
+    # NumPy's reductions bring every axis into range first too (#150).
+    assert JAX32.axes.reduce_repeated_axis is NUMPY.axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
     assert JAX32.indexing.empty_nested_list is not None and JAX32.indexing.empty_nested_list.raises == "TypeError"
     assert NUMPY.joins == JAX32.joins
     assert differing(NUMPY.products, JAX32.products) == {"repeated_axis_out_of_range", "axes_spelling"}

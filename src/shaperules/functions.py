@@ -675,15 +675,19 @@ def repeat(
         if at_least(size, 1):
             return negative
         return Unknown(f"repeat: a negative count, refused unless axis {fixed} is empty", negative)
+    message = f"repeat: {len(counts)} counts for an axis of size {fmt(size)}"
+    # NumPy broadcasts the counts against the axis before it reads them for a negative one.
+    if unequal(size, len(counts)):
+        return refused("repeat-count", message, sizes=(size, len(counts)))
     if any(_negative(count) for count in counts):
-        # Refused either way: the counts do not fit the axis, or one is negative.
-        return negative
+        if equal(size, len(counts)):
+            return negative
+        # Refused for the number of counts at every size but one.
+        mismatch = refused("repeat-count", message, sizes=(size, len(counts)))
+        return Unknown(f"{message}, and where they fit, one is negative", mismatch)
     total: Dim = 0
     for count in counts:
         total = add(total, count)
-    message = f"repeat: {len(counts)} counts for an axis of size {fmt(size)}"
-    if unequal(size, len(counts)):
-        return refused("repeat-count", message, sizes=(size, len(counts)))
     doubtful = [count for count in counts if not _not_negative(count)]
     if doubtful:
         message = f"repeat: the count {fmt(doubtful[0])} may be negative" + (

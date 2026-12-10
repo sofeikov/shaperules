@@ -398,11 +398,10 @@ class Axes:
     """In a reduction over several axes, which refusal comes first: the axis named twice, or one out of range.
 
     `RANGE_FIRST` brings every axis into range before it looks for one named
-    twice, as JAX does: `mean` of `(2,)` over `(-1, 0, 1)` raises
-    `IndexError` there, for axis 1. NumPy's profile is `REPEATED_FIRST`, the
-    order its rules have always walked in; NumPy itself raises `AxisError`
-    for the axis out of range, which is a `ValueError` as well, so the class
-    its refusal names still holds. Not `DEPENDS`.
+    twice, as NumPy and JAX do: `mean` of `(2,)` over `(-1, 0, 1)` raises
+    `AxisError` in NumPy and `IndexError` in JAX there, for axis 1. torch
+    walks the axes in turn, `REPEATED_FIRST`, for most reductions. Not
+    `DEPENDS`.
     """
     moveaxis_alike: bool
     """Whether `moveaxis` refuses a source and destination of which one is one axis and the other a sequence.

@@ -192,6 +192,9 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
     answer = _indexing.index(layout.shape, key)
     if isinstance(answer, Refused):
         return answer
+    if isinstance(answer, Unknown) and isinstance(answer.likely, Refused):
+        # NumPy likely raises, as for a step that is a size before an integer out of bounds: no view is likely.
+        return Unknown(answer.reason, answer.likely)
     rank = len(layout.shape)
     consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
     if not any(item is Ellipsis for item in items):
