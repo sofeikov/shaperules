@@ -706,25 +706,44 @@ def measured_joins() -> Joins:
         assert kind(alone) == kind(sr.concatenate([(2, 3), (0,), (2, 1)], axis=1)) == "join-rank"
         assert kind(sr.concatenate([(0,)], axis=1)) == kind(sr.concatenate([(0,), (0,)], axis=5)) == "axis-out-of-range"
         assert kind(sr.hstack([(0,), (0, 0)])) == kind(sr.hstack([(0, 0), (0,)])) == "join-rank"
-    # Whatever the library: an array with no axes, or an axis out of range for the others, is refused; with no
-    # axis every array is flattened; the stacks that give each array two axes or more see no (0,); and diff,
-    # which torch refuses a (0,) for, keeps NumPy's join.
+    # An array with no axes after the first: refused for that before the axis is read, or the axis read for the
+    # first array, and then the later one's rank.
+    scalars_first = kind(sr.concatenate([(2,), ()], axis=5)) == "join-scalar"
+    if scalars_first:
+        assert kind(sr.concatenate([(2,), (2, 3), ()], axis=0)) == "join-scalar"
+    else:
+        assert kind(sr.concatenate([(2,), ()], axis=5)) == "axis-out-of-range"
+        assert kind(sr.concatenate([(2,), (2, 3), ()], axis=0)) == "join-rank"
+    # Whatever the library: a first array with no axes, or an axis out of range for the first, is refused before
+    # the ranks are compared, and each later array is compared with the first in turn, its rank and then its
+    # sizes; with no axis every array is flattened; the stacks that give each array two axes or more see no (0,);
+    # and diff, which torch refuses a (0,) for, keeps NumPy's join.
     assert kind(sr.concatenate([(), (0,)], axis=0)) == "join-scalar"
+    assert kind(sr.concatenate([(3,), (3, 4)], axis=5)) == "axis-out-of-range"
+    assert kind(sr.concatenate([(2, 3), (2, 4), (2,)], axis=0)) == "join-mismatch"
     assert isinstance(sr.concatenate([(0,), (2, 3)], axis=5), sr.Refused)
     assert sr.concatenate([(0,), (2,)], axis=None) == sr.Known((2,))
     assert kind(sr.vstack([(0,), (2, 3)])) == kind(sr.column_stack([(0,), (2, 3)])) == "join-mismatch"
     assert kind(sr.diff((2, 3), axis=0, prepend=(0,))) == "join-rank"
-    return Joins(empty_1d_operand=empty)
+    return Joins(empty_1d_operand=empty, scalars_first=scalars_first)
 
 
 def test_the_join_decisions_are_as_the_rules_answer() -> None:
     assert measured_joins() == NUMPY.joins
 
 
-@pytest.mark.parametrize("empty", [e for e in EmptyOperand if e is not NUMPY.joins.empty_1d_operand], ids=repr)
-def test_the_joins_answer_by_their_record(empty: EmptyOperand) -> None:
-    assert [field.name for field in dataclasses.fields(Joins)] == ["empty_1d_operand"]
-    joins = Joins(empty_1d_operand=empty)
+def joins_variants() -> Iterator[Joins]:
+    """NumPy's join record with one field changed to each other value it can take."""
+    values: dict[str, list[object]] = {"empty_1d_operand": list(EmptyOperand), "scalars_first": [False, True]}
+    assert set(values) == {field.name for field in dataclasses.fields(Joins)}
+    for field, options in values.items():
+        for value in options:
+            if value != getattr(NUMPY.joins, field):
+                yield dataclasses.replace(NUMPY.joins, **{field: value})
+
+
+@pytest.mark.parametrize("joins", list(joins_variants()), ids=repr)
+def test_the_joins_answer_by_their_record(joins: Joins) -> None:
     token = _context.LIBRARY.set(dataclasses.replace(NUMPY, joins=joins))
     try:
         assert measured_joins() == joins
@@ -734,7 +753,8 @@ def test_the_joins_answer_by_their_record(empty: EmptyOperand) -> None:
 
 def dropping(call: Callable[[], Any]) -> Any:
     """Run a call under a profile that leaves out each operand of shape (0,)."""
-    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, joins=Joins(empty_1d_operand=EmptyOperand.DROPPED)))
+    joins = dataclasses.replace(NUMPY.joins, empty_1d_operand=EmptyOperand.DROPPED)
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, joins=joins))
     try:
         return call()
     finally:
@@ -822,7 +842,8 @@ def measured_products() -> Products:
     repeated = sr.tensordot((2, 2), (2, 2), axes=([0, 0], [0, 5]))
     if isinstance(repeated, sr.Unknown):
         order = RepeatedAxisOrder.DEPENDS
-        assert repeated.likely is None
+        # Likely the newest NumPy's refusal, for the axis named twice.
+        assert kind(cast(Any, repeated.likely)) == "tensordot-axes"
     elif kind(repeated) == "tensordot-axes":
         order = RepeatedAxisOrder.REPEATED_FIRST
         assert kind(sr.tensordot((2, 3, 2), (2, 2, 2), axes=([0, 1, 0], [0, 1, 5]))) == "tensordot-axes"

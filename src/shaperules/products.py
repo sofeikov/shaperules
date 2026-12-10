@@ -275,9 +275,12 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
         if order is RepeatedAxisOrder.REPEATED_FIRST:
             return refused("tensordot-axes", message)
         if order is RepeatedAxisOrder.DEPENDS:
-            # NumPy 2.5 checks for a repeated axis first; 2.1 indexes the
-            # shapes first and raises IndexError.
-            return Unknown(f"{message}, and one is out of range: the exception depends on the NumPy version")
+            # NumPy 2.5 checks for a repeated axis first; 2.1 indexes the shapes first and raises IndexError, or
+            # ValueError for sizes that differ before it. The likely reading is the newest version's.
+            return Unknown(
+                f"{message}, and one is out of range: the exception depends on the NumPy version",
+                refused("tensordot-axes", message),
+            )
         if all(_in_range_somewhere(x, left) for x in axes_a) and all(_in_range_somewhere(x, right) for x in axes_b):
             # Each axis out of range is so only while a run is short: once it is long, every axis is in range
             # and the repeat is refused, where a short run is walked as below.
@@ -301,12 +304,15 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
     fixed_b: list[int] = []
     for x, y in zip(axes_a, axes_b, strict=True):
         found = [_tensordot_axis(x, left, "first"), _tensordot_axis(y, right, "second")]
+        # Both axes of the pair are read before their sizes are compared: one out of range at every length
+        # is refused, even where the other is out of range only while its run is short.
         for one in found:
             if isinstance(one, Refused):
                 if doubtful:
                     # Sizes that turn out to differ raise ValueError first.
                     return Unknown(f"{one.refusal.message}, unless sizes summed before it differ")
                 return one
+        for one in found:
             if isinstance(one, Unknown):
                 # Out of range for a short run: IndexError there, and the walk goes on for a long one.
                 return one

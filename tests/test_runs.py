@@ -135,6 +135,37 @@ def test_matmul_of_stacks_of_matrices() -> None:
 
 
 @numpy_only
+@pytest.mark.parametrize(("name", "a", "b", "kind"), [
+    # An operand with no axes is refused before the sizes multiplied are read, whatever the run of the other.
+    ("matmul", ("*B", 3), (), "matmul-scalar"),
+    ("matmul", (), ("*B", 3), "matmul-scalar"),
+    ("matmul", ("*B",), (), "matmul-scalar"),
+    # The sizes multiplied are settled around the runs, and differ.
+    ("matmul", ("*B", 1), (2,), "matmul-core"),
+    ("matmul", ("*B", 3), (2, 4), "matmul-core"),
+    ("matmul", ("*B", 3), ("*B", 2, 4), "matmul-core"),
+    ("matmul", ("*B", 3), ("*C", 2, 4), "matmul-core"),
+    # The second operand's axis is out of range at every length, the first's only while its run is short.
+    ("tensordot", ("*B",), (), "axis-out-of-range"),
+    ("tensordot", ("*B", 1), (), "axis-out-of-range"),
+])
+def test_refused_at_every_length_of_the_run(
+    name: str, a: tuple[object, ...], b: tuple[object, ...], kind: str
+) -> None:
+    rule, numpy_call = {
+        "matmul": (sr.matmul, np.matmul),
+        "tensordot": (lambda x, y: sr.tensordot(x, y, len(x)), lambda x, y: np.tensordot(x, y, len(a))),
+    }[name]
+    answer = rule(a, b)
+    assert isinstance(answer, Refused) and answer.refusal.kind == kind, answer
+    for fill in [(), (3,), (2, 1), (1, 2, 3)]:
+        operands = [tuple(d for entry in s for d in (fill if entry in ("*B", "*C") else (entry,))) for s in (a, b)]
+        with pytest.raises(Exception) as raised:  # noqa: PT011
+            numpy_call(np.zeros(operands[0]), np.zeros(operands[1]))
+        assert answer.refusal.raises in {cls.__name__ for cls in type(raised.value).__mro__}, (fill, raised.value)
+
+
+@numpy_only
 def test_the_products_where_the_summed_sizes_are_settled() -> None:
     # The calls of issue #80: the summed sizes come after the run, or in an operand with none.
     refusal = sr.dot(("*B", 3), (4, 5))

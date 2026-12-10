@@ -101,7 +101,15 @@ The sizes before a run line up only when the shapes hold the same run with as ma
 
 ```
 
-`matmul(("*B", "k"), ("k",))` is `(*B,)` for every length of `B`, but the proof needs a look inside the run, which this trial does not take. The answer is `Unknown`.
+`matmul(("*B", "k"), ("k",))` is `(*B,)` for every length of `B`, but the proof needs a look inside the run, which this trial does not take. The answer is `Unknown`. NumPy checks that each operand has an axis, and then the sizes multiplied, before it reads the leading axes, so an operand with no axes, or a last axis of `a` and a last-but-one of `b` that are settled around the runs and never equal, is refused at every length:
+
+```python
+>>> sr.matmul(("*B", 3), ()).refusal.kind
+'matmul-scalar'
+>>> sr.matmul(("*B", 1), (2,)).refusal.kind
+'matmul-core'
+
+```
 
 **`dot`, `inner`, `vecdot` and `tensordot`.** Each is answered where the sizes it sums are settled: after the run, before it, or in an operand with none. Then they are summed at every length of the run, and refused if they never fit:
 
@@ -117,7 +125,7 @@ The sizes before a run line up only when the shapes hold the same run with as ma
 
 ```
 
-`dot` sums the last-but-one axis of `b`, which must then come after its run, as two axes after it settle. An axis summed that could fall in the run, or be out of range while the run is short, gives `Unknown`. `dot`, `inner` and `tensordot` keep the other axes of both operands, so with a run in each the result would hold two runs. It is `Unknown`, once the summed sizes fit. `vecdot` broadcasts the other axes, runs included, as `broadcast` does:
+`dot` sums the last-but-one axis of `b`, which must then come after its run, as two axes after it settle. An axis summed that could fall in the run, or be out of range while the run is short, gives `Unknown`, unless the other axis of the same pair is out of range at every length: `tensordot(("*B",), (), 1)` is refused, `IndexError` whatever the run. `dot`, `inner` and `tensordot` keep the other axes of both operands, so with a run in each the result would hold two runs. It is `Unknown`, once the summed sizes fit. `vecdot` broadcasts the other axes, runs included, as `broadcast` does:
 
 ```python
 >>> sr.dot(("*B", 3), ("*B", 3, 5)).reason

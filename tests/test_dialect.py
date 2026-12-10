@@ -183,7 +183,7 @@ def test_a_rule_answers_for_its_library() -> None:
 
 def test_a_nested_rule_answers_for_the_library() -> None:
     """`hstack` joins through `concatenate`, which reads the library set by the outer call."""
-    left_out = Dialect(copy(joins=Joins(empty_1d_operand=EmptyOperand.DROPPED)), RULES)
+    left_out = Dialect(copy(joins=Joins(empty_1d_operand=EmptyOperand.DROPPED, scalars_first=False)), RULES)
     assert isinstance(sr.hstack([(0,), (0, 0)]), sr.Refused)
     assert left_out.hstack([(0,), (0, 0)]) == sr.Known(sr.shape(0, 0))
 

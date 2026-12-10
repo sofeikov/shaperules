@@ -61,7 +61,7 @@ The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusal
 | `reshape-two-unknowns` | `ValueError` | `reshape` | More than one size of the new shape is `-1`. |
 | `shape-not-a-tuple` | `TypeError` | `tile`, `reshape`, `broadcast_to`, under a library that takes no integer as a shape; NumPy never does | The shape, or the repetitions, are one integer where a sequence is wanted: torch's `torch.tile(t, 3)`. |
 | `join-empty` | `ValueError` | `concatenate`, `stack`, the stacks, `diff` | No array was given. |
-| `join-scalar` | `ValueError` | `concatenate`, the stacks, `diff` | An array has no axes and so cannot be concatenated. |
+| `join-scalar` | `ValueError` | `concatenate`, the stacks, `diff` | The first array has no axes and so cannot be concatenated; under torch, any array. A later array with no axes under NumPy or JAX has another rank than the first, `join-rank`. |
 | `join-rank` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays have different numbers of axes. |
 | `join-mismatch` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays differ along an axis that is not the one joined. |
 | `stack-mismatch` | `ValueError` | `stack` | The arrays do not all have one shape. |

@@ -456,6 +456,16 @@ Known(value=(1, 5))
 
 ```
 
+Where an axis is named twice and another is out of range, the refusal is the one NumPy raises. `moveaxis` and `expand_dims` bring every axis into range before they look for one named twice, the sources before the destinations, so they raise `AxisError`; `transpose` and `squeeze` meet the axes in turn, as NumPy does:
+
+```python
+>>> sr.moveaxis((2, 3, 4), (0, 0, 5), (0, 1, 2)).refusal.kind
+'axis-out-of-range'
+>>> sr.transpose((2, 3, 4), (0, 0, 5)).refusal.kind
+'axis-repeated'
+
+```
+
 For a shape without a run of axes these three rules never answer `Unknown`: their result depends only on the number of axes, not on any size. A shape with a run, such as `(*B, n)`, is another matter: `transpose` would reorder the run itself, which has no spelling, so it answers `Unknown`, and `swapaxes` and `moveaxis` answer `Unknown` where an axis they name falls in the run or moves with its length (see [Runs of axes](runs.md)).
 
 ## Adding and removing axes
@@ -617,6 +627,18 @@ The refusals:
 'join-scalar'
 >>> sr.concatenate([]).refusal.kind
 'join-empty'
+
+```
+
+A call with two faults is refused for the one NumPy raises. It looks at the first array for no axes and brings the axis into range for it, and then compares each other array with the first in turn, its rank and then its sizes:
+
+```python
+>>> sr.concatenate([(3,), (3, 4)], 5).refusal.kind
+'axis-out-of-range'
+>>> sr.concatenate([(3,), ()]).refusal.kind
+'join-rank'
+>>> sr.concatenate([(2, 3), (2, 4), (2,)]).refusal.axis
+1
 
 ```
 

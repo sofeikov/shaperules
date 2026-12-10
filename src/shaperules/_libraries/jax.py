@@ -116,7 +116,7 @@ AXES = Axes(
     transpose_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
 )
 
-JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED)
+JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False)
 
 PRODUCTS = Products(
     contracted_one_broadcasts=False,
