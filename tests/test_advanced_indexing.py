@@ -301,3 +301,77 @@ def test_slices_by_sizes(shape: tuple[str, ...], spec: list[tuple[Any, Any, Any]
             assert matches(claimed.value, sizes, real), where
         elif isinstance(claimed, Refused):
             assert refused_as(real, claimed.refusal.raises), where
+
+
+# Slices with one length at every size, and likely lengths that are never negative (issue #130).
+
+
+def _length(size: str, item: slice, sizes: dict[str, int]) -> int:
+    """The length NumPy gives a slice of an axis, at one assignment of the names."""
+    start, stop = (_bound_value(b, sizes) for b in (item.start, item.stop))
+    return int(np.empty(_bound_value(sr.dim(size), sizes))[start:stop:item.step].shape[0])
+
+
+@numpy_only
+@pytest.mark.parametrize(
+    ("size", "item", "length"),
+    [
+        ("n", slice(5, 2), 0),
+        ("n", slice(-1, None, -1), "n"),
+        ("n", slice(-1, None, -2), "(n+1)//2"),
+        ("n", slice(None, -1, 2), "n//2"),
+        ("n + 2", slice(None, 3, 3), 1),
+        ("n", slice(sr.dim("n + 1"), 6), 0),
+        ("n", slice(sr.dim("k"), sr.dim("k")), 0),
+        ("n", slice(sr.dim("k"), sr.dim("k + 2"), -1), 0),
+        ("n + m", slice(sr.dim("m // 2"), None), "n + m - m // 2"),
+    ],
+)
+def test_a_slice_with_one_length_is_known(size: str, item: slice, length: int | str) -> None:
+    assert sr.slice_length(size, item) == Known(sr.dim(length))
+    assert sr.index((size,), item) == Known((sr.dim(length),))
+    for n in range(12):
+        for other in range(6):
+            sizes = {"n": n, "m": other, "k": other}
+            assert _length(size, item, sizes) == _bound_value(sr.dim(length), sizes), (sizes, item)
+
+
+@numpy_only
+@pytest.mark.parametrize(
+    ("item", "likely"),
+    [
+        (slice(-2, 5), 0),
+        (slice(sr.dims.neg(sr.dim("k")), 5), 0),
+        (slice(sr.dim("k"), 2), 0),
+        (slice(5, None, -1), 6),
+        (slice(-7, 2, -1), "n - 9"),
+        (slice(1, None), "n - 1"),
+    ],
+)
+def test_a_likely_length_is_the_length_on_a_long_axis(item: slice, likely: int | str) -> None:
+    answer = sr.slice_length("n", item)
+    assert isinstance(answer, Unknown) and answer.likely == Known(sr.dim(likely)), answer
+    sizes = {"n": 1000, "k": 37}
+    assert _length("n", item, sizes) == _bound_value(sr.dim(likely), sizes)
+
+
+@numpy_only
+def test_positions_on_an_empty_axis_are_likely_refused() -> None:
+    answer = sr.index((0,), sr.IntArray(("n",)))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
+    assert answer.likely.refusal.raises == "IndexError"
+    assert np.empty(0)[np.zeros(0, int)].shape == (0,)
+    for n in range(1, 4):
+        with pytest.raises(IndexError):
+            np.empty(0)[np.zeros(n, int)]
+    # An axis that may be empty is likely not.
+    assert sr.index(("p",), sr.IntArray(("n",))).likely == Known((sr.dim("n"),))  # type: ignore[union-attr]
+
+
+@numpy_only
+def test_a_mask_with_no_elements_selects_none() -> None:
+    assert sr.Mask((0,)).length == 0 and sr.Mask(("n", 0)).length == 0
+    assert sr.index((4, 3), sr.Mask((0,))) == Known((0, 3))
+    assert np.empty((4, 3))[np.zeros(0, bool)].shape == (0, 3)
+    assert sr.nonzero(sr.Mask((0, 3))) == Known((0,))
+    assert sr.argwhere(sr.Mask((2, 0))) == Known((0, 2))

@@ -194,6 +194,7 @@ Decisions are written as parameters of the mechanism where they can be, not as n
 | a 0-d array with axis 0 | depends on the function | refused | taken as rank 1, everywhere | `Axes`, library-wide |
 | `squeeze` of a size other than 1 | refused | refused | ignored | `Axes` |
 | a 1-D `(0,)` operand of `concatenate` | joined | joined | dropped, even when every operand is 1-D | `Joins` |
+| an operand of `concatenate` with no axes after the first | the axis read, then the rank | the axis read, then the rank | refused first | `Joins.scalars_first` |
 | several `...` | refused | refused | accepted | `several_ellipses`: torch's answer is `Unknown` |
 | `x[None, False]` | `(1, 0, 2)` | `(1, 0, 1)`, a JAX bug | not measured | none: under JAX the facade answers `Unknown` for a key with a boolean scalar and `None` before `index` is asked (`_dialect.JAX_BUGS`) |
 

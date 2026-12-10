@@ -7,7 +7,7 @@ from functools import partial
 from typing import cast
 
 from . import _fast
-from ._assemble import assemble, check_only, meet, stretch, stretch_split
+from ._assemble import assemble, check_only, fits_pinned, is_one, meet, stretch, stretch_split
 from ._cases import Later, with_cases
 from ._context import LIBRARY
 from ._runs import min_rank
@@ -268,7 +268,7 @@ def _stretch_to(have: Dim, want: Dim, source: Shape, goal: Shape, where: int | N
     `where` is the axis counted from the back, or None for a size before a
     run, whose axis from the back depends on the run's length.
     """
-    if equal(have, want) or (isinstance(have, int) and have == 1):
+    if equal(have, want) or is_one(have) or fits_pinned(have, want):
         return want
     place = f"at axis {where}" if where is not None else "before the run"
     refusal = Refusal(
@@ -315,7 +315,7 @@ def _broadcast_to_runs(source: Shape, goal: Shape, back: list[Dim | Outcome[Dim]
         found = [
             Doubt("broadcast-to", (have, run), i - len(source))
             for i, have in enumerate(reaching)
-            if not (isinstance(have, int) and have == 1)
+            if not is_one(have)
         ]
         if found:
             listing = ", ".join(f"{fmt(d.sizes[0])} at axis {d.axis}" for d in found)
@@ -437,24 +437,32 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None
 def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     """`matmul` without the fast path for integer shapes; the same answer, slower."""
     left, right = as_shape(a), as_shape(b)
-    for operand in (left, right):
-        at = run_at(operand)
-        if at is not None and len(operand) - at < 3:
-            return Unknown(
-                f"matmul: the last two axes of {fmt_shape(operand)} are not both after its run, so which sizes "
-                "are multiplied depends on the run's length"
-            )
+    # NumPy checks that each operand has an axis, then the sizes multiplied, then the leading axes. The first
+    # two may be settled where a run leaves the rest to its length: an operand with no axes, or sizes
+    # multiplied that are settled around the runs and never equal, are refused at every length.
     if not left or not right:
         which = 0 if not left else 1
         return refused("matmul-scalar", f"matmul: operand {which} has no axes; use * for a scalar")
-    left_vector, right_vector = len(left) == 1, len(right) == 1
-    rows = (1,) + left if left_vector else left
-    columns = right + (1,) if right_vector else right
     refusal = Refusal(
         "matmul-core",
         f"matmul: shapes {fmt_shape(left)} and {fmt_shape(right)} do not align: "
         f"the last axis of the first must equal the last-but-one of the second",
     )
+    for operand in (left, right):
+        at = run_at(operand)
+        if at is not None and len(operand) - at < 3:
+            multiplied = _multiplied(left, right)
+            if multiplied is not None:
+                settled = meet(list(multiplied), refusal, "the inner sizes of the product")
+                if isinstance(settled, Refused):
+                    return settled
+            return Unknown(
+                f"matmul: the last two axes of {fmt_shape(operand)} are not both after its run, so which sizes "
+                "are multiplied depends on the run's length"
+            )
+    left_vector, right_vector = len(left) == 1, len(right) == 1
+    rows = (1,) + left if left_vector else left
+    columns = right + (1,) if right_vector else right
     core = meet([_size(rows[-1]), _size(columns[-2])], refusal, "the inner sizes of the product")
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [check_only(core)]
     parts.append(batch(rows[:-2], columns[:-2], left, right))
@@ -463,6 +471,23 @@ def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     if not right_vector:
         parts.append(columns[-1])
     return assemble(parts)
+
+
+def _multiplied(left: Shape, right: Shape) -> tuple[Dim, Dim] | None:
+    """The two sizes `matmul` multiplies, where they are the same entries at every length of the runs.
+
+    The last axis of `left`, and the last-but-one of `right`, or its one
+    axis, must each be a size rather than its run, at every length: after
+    the run, or in a shape without one. None where either is not.
+    """
+    if isinstance(left[-1], Run):
+        return None
+    at = run_at(right)
+    if at is None:
+        return _size(left[-1]), _size(right[-2] if len(right) > 1 else right[-1])
+    if len(right) - at < 3:
+        return None
+    return _size(left[-1]), _size(right[-2])
 
 
 def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -> Outcome[Shape]:
@@ -614,7 +639,7 @@ def _first_doubt(runs: Sequence[Run | None], tails: Sequence[Sizes], start: int,
                 column.append(tail[-p])
             elif run is not None:
                 column.append(_InRun(run, p - len(tail)))
-        rest = [e for e in column if not (isinstance(e, int) and e == 1)]
+        rest = [e for e in column if not is_one(e)]
         first = rest[0] if rest else None
         if len(rest) <= 1 or (isinstance(first, _InRun) and all(first.fits(e) for e in rest)):
             continue

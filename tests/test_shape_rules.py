@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import numpy as np
 import pytest
@@ -414,6 +415,57 @@ def test_reshape(shape: tuple[str, ...], target: tuple[str | int, ...]) -> None:
 def test_concatenate(operands: list[tuple[str, ...]], axis: int | None) -> None:
     answer = sr.concatenate([seen(s) for s in operands], axis)
     check(answer, operands, lambda real: xp.concatenate([empty(s) for s in real], axis=axis))
+
+
+@numpy_only
+@pytest.mark.parametrize(("name", "rule", "numpy_call", "kind", "axis"), [
+    # An axis out of range is found before one named twice, in the sources and then in the destinations.
+    ("moveaxis", lambda: sr.moveaxis((2, 3, 4), (0, 0, 5), (0, 1, 2)),
+     lambda: np.moveaxis(empty((2, 3, 4)), (0, 0, 5), (0, 1, 2)), "axis-out-of-range", 5),
+    ("moveaxis", lambda: sr.moveaxis((2, 3, 4), (1, -2, 5), (0, 1, 2)),
+     lambda: np.moveaxis(empty((2, 3, 4)), (1, -2, 5), (0, 1, 2)), "axis-out-of-range", 5),
+    ("moveaxis", lambda: sr.moveaxis((2, 3, 4), (0, 1, 2), (0, 0, -4)),
+     lambda: np.moveaxis(empty((2, 3, 4)), (0, 1, 2), (0, 0, -4)), "axis-out-of-range", -4),
+    ("moveaxis", lambda: sr.moveaxis((2, 3, 4), (0, 0, 1), (0, 1, 5)),
+     lambda: np.moveaxis(empty((2, 3, 4)), (0, 0, 1), (0, 1, 5)), "axis-repeated", 0),
+    ("expand_dims", lambda: sr.expand_dims((2, 3), (0, 0, 5)),
+     lambda: np.expand_dims(empty((2, 3)), (0, 0, 5)), "axis-out-of-range", 5),
+    # concatenate brings the axis into range for the first array, then compares each other array with it in
+    # turn, its rank and then its sizes; an array with no axes after the first has another rank.
+    ("concatenate", lambda: sr.concatenate([(3,), (3, 4)], 5),
+     lambda: np.concatenate([empty((3,)), empty((3, 4))], 5), "axis-out-of-range", 5),
+    ("concatenate", lambda: sr.concatenate([(3,), ()], 1),
+     lambda: np.concatenate([empty((3,)), empty(())], 1), "axis-out-of-range", 1),
+    ("concatenate", lambda: sr.concatenate([(3,), ()], 0),
+     lambda: np.concatenate([empty((3,)), empty(())], 0), "join-rank", None),
+    ("concatenate", lambda: sr.concatenate([(2, 3), (2, 4), (2,)], 0),
+     lambda: np.concatenate([empty((2, 3)), empty((2, 4)), empty((2,))], 0), "join-mismatch", 1),
+    ("concatenate", lambda: sr.concatenate([(1, 1, 1), (1, 1, 2), (2, 1, 1)], 1),
+     lambda: np.concatenate([empty((1, 1, 1)), empty((1, 1, 2)), empty((2, 1, 1))], 1), "join-mismatch", 2),
+    ("hstack", lambda: sr.hstack([(1, 1), (2, 1), ()]),
+     lambda: np.hstack([empty((1, 1)), empty((2, 1)), empty(())]), "join-mismatch", 0),
+])
+def test_a_call_with_two_errors_is_refused_for_numpys(
+    name: str, rule: Any, numpy_call: Any, kind: str, axis: int | None
+) -> None:
+    answer = rule()
+    assert isinstance(answer, sr.Refused), answer
+    assert (answer.refusal.kind, answer.refusal.axis) == (kind, axis), answer
+    raised = call(numpy_call)
+    assert refused_as(raised, answer.refusal.raises), raised
+    # NumPy's AxisError for the axis out of range, and ValueError, not AxisError, for the others.
+    assert (type(raised).__name__ == "AxisError") == (kind == "axis-out-of-range"), raised
+
+
+@numpy_only
+def test_tensordot_with_an_axis_named_twice_and_one_out_of_range() -> None:
+    # NumPy 2.5 refuses the axis named twice first and 2.1 indexes the shapes first, so the answer is likely the
+    # newest version's.
+    answer = sr.tensordot((2, 3), (2, 3), ([0, 0], [0, 5]))
+    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
+    assert answer.likely.refusal.kind == "tensordot-axes"
+    with pytest.raises((ValueError, IndexError)):
+        np.tensordot(empty((2, 3)), empty((2, 3)), ([0, 0], [0, 5]))
 
 
 @RUNS

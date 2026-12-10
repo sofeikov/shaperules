@@ -1451,11 +1451,9 @@
      "ValueError"
     ],
     "concatenate|join-rank": [
-     "AxisError",
      "ValueError"
     ],
     "concatenate|join-scalar": [
-     "AxisError",
      "ValueError"
     ],
     "cumulative|axis-out-of-range": [
@@ -4408,11 +4406,9 @@
      "TypeError"
     ],
     "concatenate|join-rank": [
-     "TypeError",
-     "ValueError"
+     "TypeError"
     ],
     "concatenate|join-scalar": [
-     "TypeError",
      "ValueError"
     ],
     "cumulative|axis-out-of-range": [
@@ -8084,11 +8080,9 @@
      "TypeError"
     ],
     "concatenate|join-rank": [
-     "TypeError",
-     "ValueError"
+     "TypeError"
     ],
     "concatenate|join-scalar": [
-     "TypeError",
      "ValueError"
     ],
     "cumulative|axis-out-of-range": [
@@ -11803,11 +11797,9 @@
      "ValueError"
     ],
     "concatenate|join-rank": [
-     "AxisError",
      "ValueError"
     ],
     "concatenate|join-scalar": [
-     "AxisError",
      "ValueError"
     ],
     "cumulative|axis-out-of-range": [
@@ -13935,7 +13927,6 @@
      "RuntimeError"
     ],
     "concatenate|join-rank": [
-     "IndexError",
      "RuntimeError"
     ],
     "concatenate|join-scalar": [

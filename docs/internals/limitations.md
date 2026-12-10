@@ -29,9 +29,9 @@ The one place a rule's own result would need a run is `squeeze` with no axis on 
 
 `index` takes an array of positions as `IntArray(shape)` and a mask as `Mask(shape, length)`, and never sees their values. Two things follow.
 
-The values of an `IntArray` are taken to be valid positions. An index that is out of bounds is refused only on an axis of size 0, where every position is. NumPy before 2.3 lets such positions pass, with a `DeprecationWarning`, when the result has no elements; there the answer is `Unknown`, and the likely reading is the `IndexError` of the newer versions.
+The values of an `IntArray` are taken to be valid positions. An index that is out of bounds is refused only on an axis of size 0, where every position is. NumPy before 2.3 lets such positions pass, with a `DeprecationWarning`, when the result has no elements; there the answer is `Unknown`, and the likely reading is the `IndexError` of the newer versions. Where the arrays may pick no element, as `IntArray(("n",))` on an axis of size 0, the answer is `Unknown` with the `IndexError` as its likely reading too: NumPy raises at every `n` from 1.
 
-How many elements a mask selects is a name the rule makes up, unless it is given. Nothing ties it to the values of an array that was computed, and two `Mask` objects get two names even when they are the same mask: use the same object to say so.
+How many elements a mask selects is a name the rule makes up, unless it is given or the mask's shape holds a 0, where it is 0. Nothing ties it to the values of an array that was computed, and two `Mask` objects get two names even when they are the same mask: use the same object to say so.
 
 ### Functions with no rule
 
@@ -119,9 +119,9 @@ batch >= 1
 
 ### Slices
 
-A slice with a negative step and a bound, such as `a[5::-1]`, has no formula over a symbolic size. The answer is `Unknown` with `ANY` as the likely length. With integer sizes every slice is exact.
+A slice with integer bounds is `Known` where it has one length at every size the axis can take, as `a[5:2]` (0) and `a[-1::-1]` (`n`) do. Where its length depends on the size, as `a[5::-1]`'s does, the answer is `Unknown` with the length on a long axis as the likely one, 6 there, never a negative formula. The sizes the axis can take are read from its bounds only, so `a[-1:1]` on an axis of `2*n`, 0 at every even size, is `Unknown`. A slice with a negative step and a bound that is a size has `ANY` as the likely length, unless it selects nothing at every size. With integer sizes every slice is exact.
 
-`slice_length` is precise only where one formula holds for every assignment. It does not answer with a `min` or a `max` of two formulas, so a slice whose length depends on which of two sizes is smaller is `Unknown`.
+`slice_length` is precise only where one formula holds for every assignment. It does not answer with a `min` or a `max` of two formulas, so a slice whose length depends on which of two sizes is smaller is `Unknown`. Where a bound is a size, its likely length is the one on a long axis, with the axis's names far larger than the others, and 0 where the ends cross there.
 
 The cases of such an `Unknown` give the length on each stretch of sizes, backward slices included:
 

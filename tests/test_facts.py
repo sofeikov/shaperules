@@ -84,6 +84,32 @@ def test_broadcast(operands: list[tuple[str, ...]], f: sr.Facts) -> None:
 
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=3), facts())
+def test_broadcast_to(shape: tuple[str, ...], target: tuple[str, ...], f: sr.Facts) -> None:
+    held(lambda **kw: sr.broadcast_to(seen(shape), seen(target), **kw), f, [shape, target],
+         lambda real: np.broadcast_to(empty(real[0]), real[1]))
+
+
+@RUNS
+@given(st.sampled_from(NAMES), st.sampled_from([*NAMES, 0, 1, 2, 3]), facts())
+def test_broadcast_pair(a: str, b: str | int, f: sr.Facts) -> None:
+    answer = sr.broadcast_pair(a, b, facts=f)
+    plain = sr.broadcast_pair(a, b)
+    if not isinstance(plain, Unknown):
+        assert type(answer) is type(plain), (plain, answer)
+    for sizes in itertools.product(SIZES, repeat=len(NAMES)):
+        values = dict(zip(NAMES, sizes, strict=True))
+        if not f.holds(values):
+            continue
+        x, y = values[a], b if isinstance(b, int) else values[b]
+        fits = x == y or 1 in (x, y)
+        if isinstance(answer, Known):
+            assert fits and sr.dims.substitute(answer.value, values) == (y if x == 1 else x), (a, b, f, values)
+        elif isinstance(answer, Refused):
+            assert not fits, (a, b, f, values)
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), facts())
 def test_matmul(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
     held(lambda **kw: sr.matmul(seen(a), seen(b), **kw), f, [a, b],
          lambda real: np.matmul(empty(real[0]), empty(real[1])))
@@ -300,3 +326,88 @@ def test_a_name_fixed_twice() -> None:
         sr.Facts().equal("n", "m").at_least("n", 3).at_most("m", 2)
     with pytest.raises(ValueError, match="one name"):
         sr.Facts().equal("n", "m + 1")
+
+
+def test_a_size_the_facts_pin_to_one_stretches() -> None:
+    # sofeikov/shaperules#130: broadcast_to and broadcast_pair checked a 1 as it was written.
+    one = sr.Facts().equal("n", 1)
+    assert np.broadcast_to(np.zeros(1), (3,)).shape == (3,)
+    assert sr.broadcast(("n",), (3,), facts=one) == Known((3,))
+    assert sr.broadcast_to(("n",), (3,), facts=one) == Known((3,))
+    assert sr.broadcast_pair("n", 3, facts=one) == Known(3)
+    assert sr.matmul(("n", 2, 3), (4, 3, 5), facts=one) == Known((4, 2, 5))
+    assert sr.broadcast_to(("n", 3), ("*B", 3), facts=one.rank_at_least("B", 1)) == Known((sr.Run("B"), 3))
+    # A size the facts keep from 1 and from the target is still refused.
+    other = sr.broadcast_to(("n",), (3,), facts=sr.Facts().equal("n", 2))
+    assert isinstance(other, Refused) and other.refusal.kind == "broadcast-to"
+
+
+def test_bounds_that_leave_only_sizes_that_stretch() -> None:
+    n = sr.sym("n")
+    zero = sr.Facts().equal("n", 0).at_most("m", 1)
+    assert {np.broadcast_shapes((0,), (m,)) for m in (0, 1)} == {(0,)}
+    assert sr.broadcast(("n",), ("m",), facts=zero) == Known((n,))
+    assert sr.broadcast_pair("n", "m", facts=zero) == Known(n)
+    assert sr.broadcast_to(("m",), ("n",), facts=zero) == Known((n,))
+    two = sr.Facts().at_least("m", 1).at_most("m", 2)
+    assert sr.broadcast(("m",), (2,), facts=two) == Known((2,))
+    assert sr.broadcast_to(("m", 3), (2, 3), facts=two) == Known((2, 3))
+    # A third size within the bounds may not stretch.
+    assert isinstance(sr.broadcast(("m",), (2,), facts=sr.Facts().at_least("m", 1).at_most("m", 3)), Unknown)
+    assert isinstance(sr.broadcast_to(("m",), (0,), facts=sr.Facts().at_most("m", 2)), Unknown)
+
+
+def test_a_contradiction_through_a_difference_of_names() -> None:
+    # sofeikov/shaperules#130: n <= m - k and m <= k make n at most 0.
+    with pytest.raises(ValueError, match="n would be at least 1 and at most 0"):
+        sr.Facts().at_least("n", 1).at_most("n", "m - k").at_most("m", "k")
+    with pytest.raises(ValueError, match="contradict"):
+        sr.Facts().at_least("n", 5).at_most("n", "m + k").at_most("m", 2).at_most("k", "n - 4")
+    f = sr.Facts().at_most("n", "m - k").at_most("m", "k")
+    assert f.bounds("n") == (0, 0)
+    assert sr.index(("n",), 0, facts=f).refusal.kind == "index-out-of-bounds"  # type: ignore[union-attr]
+
+
+@st.composite
+def stated_facts(draw: st.DrawFn) -> list[tuple[str, str, str | int]]:
+    """Facts as stated, some of them bounds over a sum or a difference of two other names."""
+    out: list[tuple[str, str, str | int]] = []
+    for name in NAMES:
+        for _ in range(draw(st.integers(0, 2))):
+            kind = draw(st.sampled_from([">=", "<=", "within"]))
+            if kind != "within":
+                out.append((name, kind, draw(st.integers(0, 3))))
+                continue
+            a, b = draw(st.permutations([n for n in NAMES if n != name]))
+            shape = draw(st.sampled_from(["{a}", "{a} - 1", "{a} + {b}", "{a} - {b}", "{a} - {b} + 1", "2*{a} - {b}"]))
+            out.append((name, "<=", shape.format(a=a, b=b)))
+    return out
+
+
+@RUNS
+@given(stated_facts())
+def test_facts_contradict_only_where_nothing_satisfies_them(stated: list[tuple[str, str, str | int]]) -> None:
+    def satisfied(sizes: dict[str, int]) -> bool:
+        for who, relation, bound in stated:
+            value = bound if isinstance(bound, int) else sr.forms.evaluate(sr.parse(bound), sizes)
+            if (sizes[who] < value) if relation == ">=" else (sizes[who] > value):
+                return False
+        return True
+
+    every = [dict(zip(NAMES, values, strict=True)) for values in itertools.product(range(9), repeat=len(NAMES))]
+    f = sr.Facts()
+    try:
+        for who, relation, bound in stated:
+            f = f.at_least(who, bound) if relation == ">=" else f.at_most(who, bound)  # type: ignore[arg-type]
+    except ValueError:
+        # Sizes up to 8 satisfy any of these facts that some sizes satisfy.
+        assert not any(satisfied(sizes) for sizes in every), stated
+        return
+    for name in NAMES:
+        low, high = f.bounds(name)
+        assert low is None or high is None or low <= high, (stated, name, low, high)
+    for sizes in every:
+        if satisfied(sizes):
+            for name in NAMES:
+                low, high = f.bounds(name)
+                assert (low is None or sizes[name] >= low) and (high is None or sizes[name] <= high), (stated, sizes)
