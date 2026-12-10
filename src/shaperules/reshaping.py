@@ -22,7 +22,7 @@ from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._libraries.records import CheckOrder, EmptyOperand
-from ._read import INTP, as_integer, casts, checks_intp, is_one, not_a_sequence, one_axis, ravelled, wide_axes
+from ._read import INTP, as_integer, casts, checks_intp, is_one, one_axis, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
 from .cases import FALSE, TRUE, Case, Condition, Split, all_of, compare, divides
@@ -91,9 +91,6 @@ def reshape(
     if newshape is None and casts():
         # `ndarray.reshape(None)` returns the array as it is; `numpy.reshape(a, None)` does on NumPy 2.5, not 2.1.
         return Unknown("reshape: NumPy 2.5 returns the array for the shape None, and 2.1 refuses it", Known(operand))
-    unordered = not_a_sequence("reshape", "the shape", newshape)
-    if unordered is not None:
-        return unordered
     if _one_size(newshape) and not LIBRARY.get().functions.int_as_shape:
         return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is one size, not a sequence", "TypeError")
     arguments = LIBRARY.get().arguments

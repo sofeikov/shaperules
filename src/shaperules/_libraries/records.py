@@ -371,12 +371,6 @@ class Indexing:
     `OverflowError`, refused as `argument-overflow`. A NumPy integer
     keeps its own type, and a slice's bounds are read as they are.
     """
-    range_item: Refusal | None
-    """The refusal of a `range` inside a tuple key, or None where it is an array of its positions, as a list is.
-
-    JAX makes an array of an item of the key with `asarray`, which takes
-    no `range`: `TypeError`. A `range` as the whole key is `list_key`.
-    """
 
 
 @dataclass(frozen=True)
@@ -567,12 +561,6 @@ class Functions:
 
     torch refuses it with `TypeError`: its shape is a sequence, `(3,)`.
     """
-    repeat_ravels_counts: bool
-    """Whether `repeat` takes counts of two or more axes, read flat, rather than refusing them as nested.
-
-    JAX ravels them: `repeat` of `(3,)` by an array of shape `(1, 3)` is
-    `(6,)`. NumPy and torch refuse them, `repeat-count`.
-    """
 
 
 @dataclass(frozen=True)
@@ -676,50 +664,34 @@ class Arguments:
     numpy_casts: bool
     """Whether the counts, shapes, positions and keys are read through NumPy's own conversions.
 
-    - `repeat` makes an `intp` array of its counts: each is converted as
-      Python's `int` converts it, so a float is truncated and `bytes` are
-      read as the text of an integer; a NumPy `uint64` given alone wraps
-      around into `intp`; a `bytearray` is a buffer of byte counts; and an
-      array refuses (`TypeError`) unless its type casts safely to `intp`:
-      a `uint64` or a float array does not.
+    - `repeat` makes an `intp` array of its counts: a NumPy `uint64` given
+      alone wraps around into `intp`, and an array refuses (`TypeError`)
+      unless its type casts safely to `intp`: a `uint64` array does not.
     - `tile` returns the array where every repetition compares equal to 1,
       repeats an array that holds elements along each axis in turn, and
       only reshapes an empty one (`_numpy_tile`).
-    - A set, a mapping or an iterator is no sequence where NumPy asks for
-      one: a shape, axes, counts or `kth`.
     - A list of positions from 2**63 to 2**64 - 1 is an array of `uint64`,
       whose positions wrap around into `intp`.
     - `diff` compares `n` with 0 before it reads the axis.
-    - `tile`, `diff`'s `n`, `broadcast_to`, `pad`, `partition`'s `kth` and
-      `tensordot`'s count are computed with in Python: an object that has
-      only `__index__` is refused with `TypeError`.
     - `reshape(None)` returns the array as it is.
     - A list in an index key is the array NumPy makes of it: integers beside
-      a `uint64` make floats, which raise `IndexError`; a NumPy bool as a
-      slice bound is read as an integer only before NumPy 2.3.
+      a `uint64` make floats, which raise `IndexError`.
     - The 0-d arrays among `tensordot`'s axes are unhashable from NumPy 2.5.
 
     Where False, the rules read these as they did before: torch and JAX.
+    Only the forms of [Supported arguments](../reference/arguments.md) are
+    read: a float, a set or an object with only `__index__` raises
+    `UnsupportedArgument` first.
     """
     declared_types: bool
     """Whether each argument is read by the type the library's function declares for it, as torch's parser does.
 
-    One axis, and `n` of `diff`, is a Python int, a NumPy integer or a
-    tensor of the library's own with no axes: an object that has only
-    `__index__` and a NumPy array are refused, and where one axis is
-    taken any sequence too, `axis-not-integer` or `argument-type`,
-    `TypeError`. Where several axes are taken, `several_axes` says how. A
-    `keepdims` the library does not convert to an integer
-    (`keepdims_integer`) is a Python bool only, and a count of `repeat` or
-    `tile` is not a bool: `argument-type`. A bool given as an axis raises
-    the rules' own `TypeError`, as under every library. torch: True.
-    """
-    pad_width_bool: bool
-    """Whether `pad` refuses widths that are all bools, as `argument-type`, `TypeError`.
-
-    JAX makes an array of the widths and takes only an integer one; bools
-    beside an integer make an integer array, which it takes. NumPy refuses
-    every width that is not of a signed integer type (`pad_width_signed`).
+    One integer is a Python int or a NumPy integer, and several a tuple or
+    a list of them, never a NumPy array; `keepdims` is a Python bool only.
+    The gate refuses every other form with `UnsupportedArgument` under such
+    a library (`shaperules._gate.narrowing`). Where several axes are taken,
+    `several_axes` says how; one axis given as several is refused
+    `axis-not-integer`, `TypeError`, as under every library. torch: True.
     """
 
 

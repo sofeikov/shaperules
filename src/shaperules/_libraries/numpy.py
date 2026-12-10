@@ -69,7 +69,6 @@ INDEXING = Indexing(
     max_key=128,
     max_index_arrays=64,
     default_int_key=False,
-    range_item=None,
 )
 
 # Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.
@@ -232,7 +231,6 @@ ARGUMENTS = Arguments(
     }),
     numpy_casts=True,
     declared_types=False,
-    pad_width_bool=False,
 )
 
 _TYPES = generated.load("numpy")
@@ -273,7 +271,6 @@ NUMPY = Library(
         diff_ends_strict=False,
         broadcast_to_keeps_size=False,
         int_as_shape=True,
-        repeat_ravels_counts=False,
     ),
     arguments=ARGUMENTS,
     # The rules name NumPy's exceptions.

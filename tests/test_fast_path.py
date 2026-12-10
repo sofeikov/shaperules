@@ -75,7 +75,6 @@ OTHER = dataclasses.replace(
         max_key=None,
         max_index_arrays=None,
         default_int_key=False,
-        range_item=None,
     ),
 )
 

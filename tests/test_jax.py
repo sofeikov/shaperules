@@ -77,7 +77,7 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.indexing, JAX32.indexing) == {
         "int_needs", "int_beside_arrays", "empty_axis_positions", "list_key", "scalar_bool_adjacency",
         "empty_nested_list", "numpy_bool", "written_positions", "max_key",
-        "max_index_arrays", "default_int_key", "range_item",
+        "max_index_arrays", "default_int_key",
     }
     # JAX takes a key of any length and any number of index arrays (#147).
     assert JAX32.indexing.max_key is None and JAX32.indexing.max_index_arrays is None
@@ -93,7 +93,6 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.products, JAX32.products) == {"repeated_axis_out_of_range", "axes_spelling"}
     assert differing(NUMPY.functions, JAX32.functions) == {
         "repeat_scalar_axis", "repeat_negative_refused", "tile_negative_refused", "pad_negative", "pad_single_widths",
-        "repeat_ravels_counts",
     }
     assert JAX32.functions.repeat_scalar_axis is ScalarRepeat.IGNORED
     assert JAX32.functions.pad_negative is PadNegative.ON_AXES

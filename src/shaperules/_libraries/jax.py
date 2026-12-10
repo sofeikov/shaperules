@@ -92,7 +92,6 @@ INDEXING = Indexing(
     max_key=None,
     max_index_arrays=None,
     default_int_key=True,
-    range_item=Refusal("argument-type", "a range in the key is not an array JAX makes: write a list", "TypeError"),
 )
 
 
@@ -158,7 +157,6 @@ FUNCTIONS = Functions(
     diff_ends_strict=False,
     broadcast_to_keeps_size=False,
     int_as_shape=True,
-    repeat_ravels_counts=True,
 )
 
 VERSIONS = Versions(oldest=(0, 12), newest=(0, 12))
@@ -185,7 +183,6 @@ ARGUMENTS = Arguments(
     ravel_axis=frozenset(),
     numpy_casts=False,
     declared_types=False,
-    pad_width_bool=True,
 )
 
 

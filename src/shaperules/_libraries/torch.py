@@ -75,7 +75,6 @@ INDEXING = Indexing(
     max_key=None,
     max_index_arrays=None,
     default_int_key=False,
-    range_item=None,
 )
 
 _ONE_AXIS = frozenset({"max", "min", "prod", "median", "nanmedian", "quantile", "nanquantile", "percentile",
@@ -186,7 +185,6 @@ FUNCTIONS = Functions(
     diff_ends_strict=True,
     broadcast_to_keeps_size=True,
     int_as_shape=False,
-    repeat_ravels_counts=False,
 )
 
 VERSIONS = Versions(oldest=(2, 15), newest=(2, 15))
@@ -211,7 +209,6 @@ ARGUMENTS = Arguments(
     ravel_axis=frozenset(),
     numpy_casts=False,
     declared_types=True,
-    pad_width_bool=False,
 )
 
 TORCH = Library(

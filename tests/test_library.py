@@ -429,12 +429,10 @@ def measured_indexing() -> dict[str, object]:
         assert index((5,), slice(bound, None)) == sr.Known((0,))
         for edge in (bound - 1, -bound, np.int64(bound - 1)):
             assert kind(index((5,), edge)) != "argument-overflow", edge
-    # A range in a key, and a bool in a slice, are no index items the rules support (#186): no call reaches
-    # `range_item` now, which is read as the record holds it.
+    # A range in a key, and a bool in a slice, are no index items the rules support (#186).
     for key in ((range(2),), (0, range(2)), slice(np.True_, None), slice(True, None)):
         with pytest.raises(sr.UnsupportedArgument):
             index((5, 3), key)
-    range_item = _context.LIBRARY.get().indexing.range_item
     assert index((3,), [np.True_, np.False_, np.True_]) == index((3,), [True, False, True])
     # Written positions out of bounds of an axis with elements, where the result has none; unseen where they clamp.
     beyond = index((1, 0), ([0, 1],))
@@ -476,7 +474,6 @@ def measured_indexing() -> dict[str, object]:
         "masks_before_broadcast": masks_before_broadcast,
         "empty_nested_list": empty_nested_list, "list_as_tuple": list_as_tuple,
         "numpy_bool": numpy_bool, "written_positions": written, "default_int_key": default_int_key,
-        "range_item": range_item,
     }
 
 
@@ -496,7 +493,6 @@ def test_the_indexing_decisions_are_as_the_rules_answer() -> None:
 TORCH_STEP = sr.Refusal("index-negative-step", "step must be greater than zero", "ValueError")
 JAX_LIST = sr.Refusal("index-list", "a list is not a key", "TypeError")
 JAX_FLOATS = sr.Refusal("index-float-list", "a list of empty lists is floats", "TypeError")
-JAX_RANGE = sr.Refusal("argument-type", "a range is not an array", "TypeError")
 
 
 def indexing_variants() -> Iterator[Indexing]:
@@ -520,7 +516,6 @@ def indexing_variants() -> Iterator[Indexing]:
         "max_key": [None, 100],
         "max_index_arrays": [None, 8],
         "default_int_key": [True],
-        "range_item": [JAX_RANGE],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
     for field, options in values.items():
@@ -1430,12 +1425,10 @@ def measured_functions() -> Functions:
     assert sr.pad((2, 3), [(1, 2)]) == sr.pad((2, 3), (1, 2)) == sr.Known((5, 6))
     assert sr.pad((2,), [1]) == sr.pad((2,), 1) == sr.Known((4,))
 
-    # Counts in an array of two axes, or in a nested list, are no counts the rules support (#186): no call reaches
-    # `repeat_ravels_counts` now, which is read as the record holds it.
+    # Counts in an array of two axes, or in a nested list, are no counts the rules support (#186).
     for counts in (np.array([[1, 2, 3]]), np.array([[1], [2], [3]]), [[1, 2, 3]]):
         with pytest.raises(sr.UnsupportedArgument):
             sr.repeat((3,), counts)
-    ravels = _context.LIBRARY.get().functions.repeat_ravels_counts
     return Functions(
         clip_needs_a_bound=needs_a_bound,
         expand_dims_one_axis=one_axis,
@@ -1450,7 +1443,6 @@ def measured_functions() -> Functions:
         diff_ends_strict=diff_ends_strict,
         broadcast_to_keeps_size=keeps_size,
         int_as_shape=int_as_shape,
-        repeat_ravels_counts=ravels,
     )
 
 
@@ -1474,7 +1466,6 @@ def functions_variants() -> Iterator[Functions]:
         "diff_ends_strict": [False, True],
         "broadcast_to_keeps_size": [False, True],
         "int_as_shape": [False, True],
-        "repeat_ravels_counts": [False, True],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Functions)}
     for field, options in values.items():
@@ -1839,12 +1830,10 @@ def measured_arguments() -> Arguments:
         # Only -1 is the size to work out; any other negative size is refused.
         assert kind(filled) == "reshape-size" and sr.reshape((6,), (-1, 3)) == sr.Known((2, 3))
         assert kind(sr.reshape((6,), (-2, -1))) == "reshape-size"
-    # A bool is no width the rules support, alone or beside integers (#186): no call reaches `pad_width_bool` now,
-    # which is read as the record holds it.
+    # A bool is no width the rules support, alone or beside integers (#186).
     for width in (True, np.True_, [True], np.array(True), [[True, False]], np.array([True, False]), (True, 1), 1.0):
         with pytest.raises(sr.UnsupportedArgument):
             sr.pad((3,), width)
-    pad_width_bool = _context.LIBRARY.get().arguments.pad_width_bool
     typed = sr.pad((3,), np.uint8(1))
     pad_width_signed = isinstance(typed, sr.Refused)
     if pad_width_signed:
@@ -1895,7 +1884,6 @@ def measured_arguments() -> Arguments:
         ravel_axis=measured_ravel_axis(),
         numpy_casts=measured_numpy_casts(),
         declared_types=declared,
-        pad_width_bool=pad_width_bool,
     )
 
 
@@ -1939,7 +1927,6 @@ def arguments_variants() -> Iterator[Any]:
         "ravel_axis": [frozenset()],
         "numpy_casts": [False],
         "declared_types": [True],
-        "pad_width_bool": [True],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Arguments)}
     for field, options in values.items():

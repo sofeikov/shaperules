@@ -25,12 +25,10 @@ from ._read import (
     INTP,
     axes_listed,
     casts,
-    declared_axis,
     integer,
     is_bool,
     is_one,
     keepdims_read,
-    not_a_sequence,
     one_axis,
     ravelled,
     several_axes,
@@ -186,17 +184,6 @@ def reduce(
         return wide
     keepdims = cast(bool, kept)
     answer = _reduce(shape, axis, keepdims, needs_elements, scalar_axis)
-    if axis is not None and not isinstance(axis, tuple) and not _is_one_axis(axis):
-        # Several axes not as a tuple, which JAX's reductions that hash the axis refuse and the others take.
-        refusals = [
-            several_axes(f"reduce_shape:{name}", axis) for name in library.reductions if name not in _ARG_REDUCTIONS
-        ]
-        if any(refusal is None for refusal in refusals) and any(refusal is not None for refusal in refusals):
-            reason = f"axes written as {type(axis).__name__}, which some take and some refuse"
-            return Unknown(
-                f"the reductions of {library.name} differ for {reason}: ask reduce_shape by name",
-                answer.likely if isinstance(answer, Unknown) else answer,
-            )
     differ = _DIFFER.get(library)
     if differ is None:
         differ = _DIFFER[library] = _differing(library)
@@ -295,7 +282,7 @@ def arg_reduce(
         return refused("axis-not-integer", "argmax and argmin take one axis", "TypeError")
     if ravelled("arg_reduce", axis):
         axis = None
-    wide = declared_axis("arg_reduce", axis) or wide_axes("arg_reduce", axis)
+    wide = wide_axes("arg_reduce", axis)
     if wide is not None:
         return wide
     kept = keepdims_read("arg_reduce", keepdims)
@@ -717,12 +704,8 @@ def transpose(
     """
     operand = as_shape(shape)
     arguments = LIBRARY.get().arguments
-    unordered = not_a_sequence("transpose", "the axes", axes)
-    if unordered is not None:
-        return unordered
     if axes is not None and is_one(axes):
-        if not arguments.int_as_axes:
-            raise TypeError(f"transpose takes a sequence of axes, not {type(axes).__name__}")
+        # Only where the library takes one (`Arguments.int_as_axes`): the gate takes it nowhere else.
         axes = (axes,)  # type: ignore[assignment]
     if axes is not None and arguments.c_integers is not None:
         # NumPy reads each axis into intp, then into a C int, where it wraps around.

@@ -15,7 +15,7 @@ from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, is_numpy_scalar
+from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral
 from .cases import TRUE, Case, Condition, Split, all_of, compare
 from .dims import (
     ANY,
@@ -201,12 +201,6 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         # NumPy counts the items of a tuple before it reads any of them.
         message = f"too many indices for array: a key of {len(given)} items, more than {ix.max_key}"
         return refused("index-too-many", message, "IndexError")
-    if casts():
-        bound = _numpy_bool_bound(given)
-        if bound is not None:
-            return bound
-    if ix.range_item is not None and isinstance(key, tuple) and any(isinstance(item, range) for item in given):
-        return Refused(ix.range_item)
     if ix.default_int_key:
         past = _past_the_default(given)
         if past is not None:
@@ -691,11 +685,10 @@ def _item(item: object) -> Any:
     if isinstance(item, bool):
         return Mask((), int(item))
     if is_bool(item):
-        if is_numpy_scalar(item) and not LIBRARY.get().indexing.numpy_bool:
-            raise TypeError(f"not an index: {item!r}; a NumPy bool is not an index under this library")
-        # A bool array with no axes is a mask with no axes under every library.
+        # A NumPy bool, where the library takes one (`Indexing.numpy_bool`), is a mask with no axes, as a bool array
+        # with no axes is under every library.
         return Mask((), int(bool(item)))
-    if isinstance(item, (list, tuple, range)):
+    if isinstance(item, (list, tuple)):
         return _listed(item)
     try:
         return operator.index(item)  # type: ignore[arg-type]
@@ -764,23 +757,6 @@ def _past_the_default(given: Sequence[object]) -> Refused | None:
         if found is not None:
             message = f"index {found} does not fit the default integer, of {bound.bit_length()} bits"
             return refused("argument-overflow", message, "OverflowError")
-    return None
-
-
-def _numpy_bool_bound(given: Sequence[object]) -> Unknown[Shape] | None:
-    """A key with a NumPy bool as a slice's start, stop or step: NumPy 2.3 and later refuse it, and 2.1 reads it.
-
-    NumPy 2.1 and 2.2 read `np.True_` there as the integer it is, which
-    NumPy 2.3 no longer does: the answer depends on the version, likely
-    the refusal. A Python bool is read as an integer by every version.
-    """
-    for item in given:
-        if isinstance(item, slice) and any(
-            is_bool(part) and not isinstance(part, bool) for part in (item.start, item.stop, item.step)
-        ):
-            refusal = refused("argument-type", f"slice indices must be integers or None, not {item!r}", "TypeError")
-            return Unknown("a NumPy bool in a slice is refused by NumPy 2.3 and later and read as an integer before",
-                           refusal)
     return None
 
 
