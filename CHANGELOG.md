@@ -115,7 +115,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - `tests/test_in_place.py` holds `in_place` to whether two steps write one element from two elements as well as to a read after a write, and draws layouts of known sizes with any strides, made with `as_strided`, so that a target can hold an element twice ([#148](https://github.com/sofeikov/shaperules/issues/148)). NumPy only.
 - `tests/test_facts.py::test_broadcast` and `tests/test_in_place.py::test_in_place_of_views` pin, as explicit examples, the two failures Hypothesis found on main: the first fixed here, the second by [#148](https://github.com/sofeikov/shaperules/issues/148).
 - `tests/test_dtypes.py`, `tests/test_torch.py` and `tests/test_jax.py` hold the answers of [#149](https://github.com/sofeikov/shaperules/issues/149), the golden capture records `ufunc_method_dtype` of `divmod` refused, and `tests/test_by_value.py` takes a 0-d `float8` product refused for its types beside the `Unknown` of the same types with axes.
-- `tests/test_registry.py`, `tests/test_torch.py` and `tests/test_jax.py` hold the answers of [#165](https://github.com/sofeikov/shaperules/issues/165), each checked against NumPy 2.5.5, torch 2.15 and JAX 0.12.1.
+- `tests/test_registry.py`, `tests/test_torch.py` and `tests/test_jax.py` hold the answers of [#165](https://github.com/sofeikov/shaperules/issues/165), each checked against NumPy 2.5.5, torch 2.15 and JAX 0.12.1, and `tests/test_by_value.py` takes JAX's 0-d product refused for its missing axes beside types it refuses with axes too, since JAX, traced, checks the axes first.
 
 ## 0.16.0 (2026-12-10)
 
