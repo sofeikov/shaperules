@@ -293,3 +293,96 @@ def test_a_view_by_a_slice_whose_bounds_are_sizes() -> None:
     stepped = L.index(a, (slice(None), slice(None, None, k)), facts=sr.Facts().at_least("k", 1))
     assert isinstance(stepped, Unknown) and isinstance(stepped.likely, Known)
     assert stepped.likely.value.strides == (4, k)
+
+
+def layout_of(real: np.ndarray[Any, Any], base: np.ndarray[Any, Any]) -> L.Layout:
+    """The layout of a real view of a base, read from its strides and where its first element lies."""
+    offset = (real.ctypes.data - base.ctypes.data) // ITEM
+    return L.Layout(real.shape, [s // ITEM for s in real.strides], offset)
+
+
+def test_ravel_copies_where_numpy_copies() -> None:
+    """Issue #127: `ravel` views only a C-contiguous array, unlike `reshape(a, -1)`."""
+    v = L.index(L.c_order((10,)), slice(None, None, 2)).unwrap()
+    assert L.reshape(v, (-1,)).unwrap().view is True
+    assert L.ravel(v) == Known(L.Reshaped(False, L.c_order((5,))))
+    vector, block = np.arange(10, dtype=np.int64), np.arange(24, dtype=np.int64).reshape(2, 3, 4)
+    cases = [
+        (vector, vector[::2]),
+        (vector, vector[::-1]),
+        (vector, vector[None, ::2]),
+        (vector, vector[None, :]),
+        (vector, np.broadcast_to(vector[:3], (4, 3))),
+        (block, block),
+        (block, block[:, :1, :]),
+        (block, block[:1]),
+        (block, block[:, 1:2, ::-1][:, :, :1]),
+        (block, block.T),
+        (block, block[1]),
+        (block, block[..., 1:]),
+    ]
+    for base, real in cases:
+        answer = L.ravel(layout_of(real, base))
+        assert isinstance(answer, Known), (real.shape, real.strides, answer)
+        assert answer.value.view == np.shares_memory(np.ravel(real), real), (real.shape, real.strides)
+        assert answer.value.view == real.flags.c_contiguous
+    assert L.ravel(L.Layout((), ())).unwrap() == L.Reshaped(True, L.Layout((1,), (1,)))
+    assert L.ravel(L.Layout((3, 0), (7, 9))).unwrap().view is True
+    every_other = L.Layout(("n",), (2,))
+    answer = L.ravel(every_other)
+    assert isinstance(answer, Unknown) and answer.best() == L.Reshaped(False, L.c_order(("n",)))
+    assert L.ravel(every_other, facts=sr.Facts().at_least("n", 2)).unwrap().view is False
+    # A stride of 0 copies unless the array is empty, when NumPy views it.
+    answer = L.ravel(L.Layout(("2*n",), (0,)))
+    assert isinstance(answer, Unknown) and isinstance(answer.likely, Known) and answer.likely.value.view is False
+
+
+def test_a_layout_refuses_a_bool_and_an_array_of_no_axes() -> None:
+    """Issue #127: NumPy copies for `x[np.array(1)]` and `x[True]`; a bool no longer crashes the layout."""
+    import pytest
+
+    real = np.zeros((3, 4))
+    for key in (np.array(1), True, False, np.True_, np.array(True), (0, True), (True, 0), (np.array(1), slice(None))):
+        assert not np.shares_memory(real[key], real), key
+        with pytest.raises(TypeError, match="basic indexing"):
+            L.index(L.c_order((3, 4)), key)
+    # The shape rule reads a bool as a mask of no axes, which adds an axis: NumPy's copy.
+    assert sr.index((3, 4), True) == Known((1, 3, 4)) and real[True].shape == (1, 3, 4)
+    for key in (1, np.int64(1), np.uint8(1), np.intp(-2)):
+        assert L.index(L.c_order((3, 4)), key) == Known(L.Layout((4,), (1,), 4)), key
+        assert np.shares_memory(real[key], real)
+
+
+def test_overlap_with_facts_gives_up_past_max_terms() -> None:
+    """Issue #127: a stride that is a product of many names no longer expands into 2**d terms."""
+    for rank in (16, 24):
+        names = tuple(f"x{i}" for i in range(rank))
+        f = sr.Facts()
+        for n in names:
+            f = f.at_least(n, 2)
+        a = L.c_order(names)
+        second, first = L.index(a, 1, facts=f).unwrap(), L.index(a, 0, facts=f).unwrap()
+        assert L.overlap(second, first, facts=f) == Known(False)
+        assert L.in_place(second, first, facts=f) == Known(True)
+        tail = L.index(a, slice(1, None), facts=f).unwrap()
+        head = L.index(a, slice(None, -1), facts=f).unwrap()
+        assert isinstance(L.overlap(tail, head, facts=f), (Known, Unknown))
+        assert isinstance(L.in_place(tail, head, facts=f), (Known, Unknown))
+    # Under the cap the expansion still proves: the first and the last row are apart once n >= 2.
+    rows = L.c_order(("n", "m"))
+    f = sr.Facts().at_least("n", 2).at_least("m", 1)
+    assert L.overlap(L.index(rows, 0, facts=f).unwrap(), L.index(rows, -1, facts=f).unwrap(), facts=f) == Known(False)
+
+
+def test_reshape_guesses_strides_apart_by_terms_of_both_signs() -> None:
+    """Issue #127: `n` and `m*m*n` differ by a formula with terms of both signs, and NumPy copies."""
+    a = L.f_order(("n", "m", "m"))
+    two = sr.Facts().at_least("n", 2).at_least("m", 2)
+    copy = L.Reshaped(False, L.c_order(("n", "m*m")))
+    assert L.reshape(a, ("n", "m*m"), facts=two) == Known(copy)
+    answer = L.reshape(a, ("n", "m*m"))
+    assert isinstance(answer, Unknown) and answer.best() == copy
+    for n in (2, 3):
+        for m in (2, 3):
+            real = np.asfortranarray(np.zeros((n, m, m)))
+            assert not np.shares_memory(real.reshape(n, m * m), real)

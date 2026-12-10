@@ -24,6 +24,7 @@ them to NumPy's.
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from math import gcd
@@ -167,8 +168,10 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
     Args:
         layout: The layout of the array.
         key: Integers, slices of integers, `None` and `...`, alone or in a
-            tuple. Arrays and masks make a copy, which has no layout in
-            the operand's buffer.
+            tuple. Arrays, masks and bools make a copy, which has no layout
+            in the operand's buffer: an array of no axes, such as
+            `numpy.array(1)`, is an index array, and a bool is a mask of no
+            axes.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -179,12 +182,12 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
         element lies.
 
     Raises:
-        TypeError: For an array or a mask in the key.
+        TypeError: For an array, a mask or a bool in the key.
     """
     items = list(key) if isinstance(key, tuple) else [key]
     for item in items:
         if not (item is None or item is Ellipsis or isinstance(item, slice) or _is_int(item)):
-            raise TypeError(f"a layout follows basic indexing only, not {item!r}: arrays and masks copy")
+            raise TypeError(f"a layout follows basic indexing only, not {item!r}: arrays, masks and bools copy")
     answer = _indexing.index(layout.shape, key)
     if isinstance(answer, Refused):
         return answer
@@ -407,11 +410,11 @@ def reshape(
     answer = _reshape(layout, newshape)
     if not isinstance(answer, Unknown) or answer.likely is not None:
         return answer
-    return Unknown(answer.reason, _guess(layout, newshape))
+    return Unknown(answer.reason, _guess(layout, lambda lay: _reshape(lay, newshape)))
 
 
-def _guess(layout: Layout, newshape: Sequence[DimLike] | DimLike) -> Known[Reshaped] | None:
-    """The answer of `reshape` when every name is at least 2, if the facts allow it."""
+def _guess(layout: Layout, rule: Callable[[Layout], Outcome[Reshaped]]) -> Known[Reshaped] | None:
+    """The answer of `reshape` or `ravel` when every name is at least 2, if the facts allow it."""
     found: set[str] = set()
     for d in (*layout.shape, *layout.strides, layout.offset):
         if not isinstance(d, (int, AnyDim)):
@@ -422,7 +425,7 @@ def _guess(layout: Layout, newshape: Sequence[DimLike] | DimLike) -> Known[Resha
             guess = guess.at_least(name, max(2, guess.low(name)))
     except ValueError:
         return None
-    answer = _given(guess, _reshape, layout, newshape)
+    answer = _given(guess, rule, layout)
     return answer if isinstance(answer, Known) else None
 
 
@@ -456,16 +459,45 @@ def _reshape(layout: Layout, newshape: Sequence[DimLike] | DimLike) -> Outcome[R
 
 @uses_facts
 def ravel(layout: Layout, *, facts: Facts | None = None) -> Outcome[Reshaped]:
-    """What `numpy.ravel(a)` gives: `reshape(a, -1)`.
+    """What `numpy.ravel(a)` gives: a view where the array is C-contiguous, a copy otherwise.
+
+    It is not `reshape(a, -1)`. NumPy's `ravel` keeps the buffer only when
+    `a.flags.c_contiguous` holds, as `c_contiguous` says, and copies every
+    other array, even one that `reshape` flattens into a view: every other
+    element of a vector, a reversed axis, or an axis broadcast with stride 0.
 
     Args:
         layout: The layout of the array.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
-        As `reshape`.
+        A `Reshaped`: a view of stride 1, or a copy in C order. `Unknown`
+        where contiguity is, on whether a size is 0 or 1 or two strides
+        are equal; its likely reading is the answer when every name is at
+        least 2, or else the likely reading of `c_contiguous`.
     """
-    return reshape(layout, (-1,))
+    answer = _ravel(layout)
+    if not isinstance(answer, Unknown):
+        return answer
+    guess = _guess(layout, _ravel)
+    return Unknown(answer.reason, guess if guess is not None else answer.likely)
+
+
+def _ravel(layout: Layout) -> Outcome[Reshaped]:
+    answer = _reshaping.reshape(layout.shape, (-1,))
+    if isinstance(answer, Refused):
+        return answer
+    if isinstance(answer, Unknown):
+        return Unknown(answer.reason)
+    target = cast(Sizes, answer.value)
+    view = Reshaped(True, Layout(target, _c_strides(target), layout.offset))
+    copy = Reshaped(False, c_order(target))
+    contiguous = c_contiguous(layout)
+    if isinstance(contiguous, Known):
+        return Known(view if contiguous.value else copy)
+    assert isinstance(contiguous, Unknown)
+    likely = contiguous.best()
+    return Unknown(contiguous.reason, None if likely is None else Known(view if likely else copy))
 
 
 # Overlap.
@@ -568,6 +600,11 @@ def _at_least(value: Stride, bound: int) -> bool:
     its least size under the facts plus a new name, the terms often all
     have positive coefficients: for `n >= 2` it is `m*q + 1`, with `q`
     standing for `n - 2`, and that is at least 1.
+
+    A term of `d` names so written becomes `2**d` terms. Past
+    `forms.MAX_TERMS` in all, counted before writing them, this gives up,
+    as a size of more terms is `ANY`: a stride of a C-order array of rank
+    24 is a product of 23 names.
     """
     least = bounds(value)[0]
     if least is not None and least >= bound:
@@ -577,9 +614,17 @@ def _at_least(value: Stride, bound: int) -> bool:
         return False
     if any(isinstance(a, forms.Floor) for m, _ in value.terms for a in m):
         return False
-    moved = forms.substitute(
-        value, {x: forms.add(forms.atom(x), forms.const(known.low(x))) for x in forms.names(value) if known.low(x)}
-    )
+    lows = {x: low for x in forms.names(value) if (low := known.low(x))}
+    count = 0
+    for m, _ in value.terms:
+        terms = 1
+        for x in set(m):
+            if x in lows:
+                terms *= m.count(x) + 1
+        count += terms
+        if count > forms.MAX_TERMS:
+            return False
+    moved = forms.substitute(value, {x: forms.add(forms.atom(x), forms.const(low)) for x, low in lows.items()})
     least = forms.lower_bound(moved)
     return least is not None and least >= bound
 
@@ -1069,7 +1114,31 @@ def _index_text(index: Sequence[Stride]) -> str:
 
 
 def _is_int(item: object) -> bool:
-    return isinstance(item, int) or (not isinstance(item, (bool, slice)) and hasattr(item, "__index__"))
+    """Whether an item of a key is an integer, which NumPy answers with a view.
+
+    A bool is a mask of no axes, and NumPy copies. So does an array of no
+    axes: `numpy.array(1)` has `__index__`, but it is an index array. A
+    NumPy scalar such as `numpy.int64(1)` has a shape too, and is an integer.
+    """
+    if isinstance(item, (bool, slice)):
+        return False
+    if isinstance(item, int):
+        return True
+    if not hasattr(item, "__index__"):
+        return False
+    if hasattr(item, "shape"):
+        numpy = sys.modules.get("numpy")
+        return numpy is not None and isinstance(item, numpy.integer)
+    return True
+
+
+def _differ(a: Stride, b: Stride) -> bool:
+    """Whether two strides differ for every assignment: `unequal`, or one proven above the other.
+
+    `unequal` finds no bound for `m*m*n - n`, whose terms have mixed signs;
+    `_at_least` writes each name as its least size plus a new name.
+    """
+    return unequal(a, b) or _positive(sub(a, b)) or _positive(sub(b, a))
 
 
 def _is_zero(d: Dim) -> bool:
@@ -1252,7 +1321,7 @@ def _split(kept: list[tuple[Dim, Stride]], target: Sizes, offset: Stride) -> Kno
             wanted = mul(olddims[ok + 1], oldstrides[ok + 1])
             if equal(oldstrides[ok], wanted):
                 continue
-            if unequal(oldstrides[ok], wanted):
+            if _differ(oldstrides[ok], wanted):
                 return Known(None)
             return Unknown(f"reshape keeps the buffer only if the stride {_show(oldstrides[ok])} is {_show(wanted)}")
         newstrides[nj - 1] = oldstrides[oj - 1]
