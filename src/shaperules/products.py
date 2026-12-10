@@ -3,12 +3,25 @@ from __future__ import annotations
 
 import operator
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from typing import cast
 
 from ._assemble import assemble, between, check_only, checked_first, forced, meet, stretch
 from ._context import LIBRARY
 from ._libraries.records import AxesSpelling, RepeatedAxisOrder
-from ._read import INTP, casts, checks_intp, is_array, is_bool, is_numpy_scalar, not_integral, one_axis, wide_axes
+from ._read import (
+    INTP,
+    casts,
+    checks_intp,
+    is_array,
+    is_bool,
+    is_integral,
+    is_numpy_scalar,
+    is_unordered,
+    not_integral,
+    one_axis,
+    wide_axes,
+)
 from ._runs import in_run, min_rank, settle
 from .axes import _index, _is_one_axis, _normalize_axis, _reduce
 from .dims import (
@@ -233,10 +246,15 @@ def tensordot(
     if isinstance(answer, Refused) or LIBRARY.get().products.axes_spelling is not AxesSpelling.ANY_INTEGERS:
         # JAX takes a bool among the axes listed; torch's spelling refuses it up front.
         return answer
-    if not _bool_listed(axes):
+    if _bool_listed(axes):
+        # NumPy walks the sizes with a bool as its axis, and refuses it only when it transposes.
+        message = f"tensordot: an axis listed in {axes!r} is a bool, not an integer"
+    elif _only_index(axes):
+        # NumPy indexes the shape with each axis, which takes it, and then compares it with 0, which does not.
+        message = f"tensordot: an axis listed in {axes!r} has only __index__; NumPy compares it with 0"
+    else:
         return answer
-    # NumPy walks the sizes with a bool as its axis, and refuses it only when it transposes.
-    refusal = refused("tensordot-axes", f"tensordot: an axis listed in {axes!r} is a bool, not an integer", "TypeError")
+    refusal = refused("tensordot-axes", message, "TypeError")
     return refusal if isinstance(answer, Known) else Unknown(answer.reason, refusal)
 
 
@@ -669,9 +687,9 @@ def _numpy_axes(axes: object) -> Outcome[Shape] | None:
     """
     if _is_one_axis(axes):
         return not_integral("tensordot", "the count", axes)
-    if not isinstance(axes, (tuple, list)) or len(axes) != 2:
+    if not (isinstance(axes, (tuple, list)) or is_array(axes)) or len(axes) != 2:  # type: ignore[arg-type]
         return None
-    listed = [x for part in axes for x in (part if isinstance(part, (tuple, list)) else [part])]
+    listed = _axes_listed(axes)
     if any(is_bool(x) and not isinstance(x, bool) for x in listed):
         message = f"tensordot: an axis listed in {axes!r} is a NumPy bool, not an integer"
         return refused("tensordot-axes", message, "TypeError")
@@ -680,6 +698,30 @@ def _numpy_axes(axes: object) -> Outcome[Shape] | None:
         reason = "tensordot: NumPy 2.5 refuses a 0-d array among the axes, and 2.1 reads it as an integer"
         return Unknown(reason, refusal)
     return None
+
+
+def _axes_listed(axes: object) -> list[object]:
+    """Each axis listed in a pair of `axes`, as written: the parts' items, or a part that is one axis."""
+    listed: list[object] = []
+    for part in cast("Iterable[object]", axes):
+        several = isinstance(part, (tuple, list)) or is_array(part) or (
+            is_unordered(part) and not isinstance(part, Iterator)
+        )
+        listed.extend(cast("Iterable[object]", part) if several else [part])
+    return listed
+
+
+def _only_index(axes: object) -> bool:
+    """Whether a pair of `axes` lists an axis that is an integer only through `__index__`, under NumPy's readings.
+
+    NumPy compares each axis listed with 0 in Python, which such an object does not allow.
+    """
+    if not casts() or _is_one_axis(axes) or not isinstance(axes, (tuple, list)) or len(axes) != 2:
+        return False
+    return any(
+        not is_bool(x) and not is_integral(x) and getattr(type(x), "__index__", None) is not None
+        for x in _axes_listed(axes)
+    )
 
 
 def _spelled(axes: object, spelling: AxesSpelling) -> bool:
@@ -704,7 +746,8 @@ def _negative(axes: TensordotAxes) -> bool:
 
 
 def _listed(value: object) -> list[int]:
-    if isinstance(value, Sequence) or is_array(value):
+    if isinstance(value, Sequence) or is_array(value) or (is_unordered(value) and not isinstance(value, Iterator)):
+        # NumPy makes a list of each operand's axes: a set or the keys of a dict too, in their order.
         return [operator.index(x) for x in value]  # type: ignore[attr-defined]
     return [operator.index(value)]  # type: ignore[arg-type]
 

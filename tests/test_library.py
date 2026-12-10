@@ -1041,7 +1041,11 @@ def measured_products() -> Products:
     else:
         # NumPy negates a count in Python, which an object with only `__index__` does not allow (#146).
         assert written == pair == sr.Known((2, 4)) or kind(written) == "argument-type"
-        assert sr.tensordot((2, 3), (3, 4), (Index(1), Index(0))) == sr.Known((2, 4))  # type: ignore[arg-type]
+        listed = sr.tensordot((2, 3), (3, 4), (Index(1), Index(0)))  # type: ignore[arg-type]
+        # And compares each axis listed with 0 (#161).
+        assert listed == sr.Known((2, 4)) or kind(written) == kind(listed) == "argument-type" or (
+            kind(written) == "argument-type" and kind(listed) == "tensordot-axes"
+        )
         spelling = AxesSpelling.ANY_INTEGERS
     for axes in (1, ([1], [0]), [(1,), (0,)]):
         assert sr.tensordot((2, 3), (3, 4), axes) == sr.Known((2, 4)), axes  # type: ignore[arg-type]
@@ -1614,6 +1618,67 @@ def measured_keepdims(declared: bool) -> frozenset[str]:
         assert isinstance(newer, sr.Unknown) and kind(cast(Any, newer.likely)) == "argument-type", rule
         assert call(np.array(1)) == call(2) == call(OnlyIndex(1)) == call(True), rule
         assert call(np.int64(0)) == call(OnlyIndex(0)) == call(False), rule
+        # An integer is converted to a C int.
+        for value in (2**31, -(2**31) - 1, 2**63, np.uint64(2**63), OnlyIndex(2**31)):
+            assert cast(sr.Refused, call(value)).refusal.raises == "OverflowError", (rule, value)
+    for rule in set(KEEPDIMS_CALLS) - found:
+        # A rule that does not convert `keepdims` reads an integer past a C int by its truth, or refuses it as no bool.
+        assert call_of(rule)(2**31) == call_of(rule)(True) or declared, rule
+    return frozenset(found)
+
+
+def call_of(rule: str) -> Callable[[Any], sr.Outcome[Any]]:
+    return KEEPDIMS_CALLS[rule]
+
+
+WHOLE_CALLS: dict[str, Callable[[Any], sr.Outcome[Any]]] = {
+    "reduce": lambda keepdims: sr.reduce((2, 3), None, keepdims),
+    **{
+        f"reduce_shape:{name}": lambda keepdims, name=name: sr.reduce_shape(name, (2, 3), None, keepdims)
+        for name in NUMPY.reductions
+    },
+}
+
+
+def measured_keepdims_whole_unread(integer: frozenset[str]) -> frozenset[str]:
+    """The rules of `integer` that, with no axis, take a false `keepdims` they refuse over an axis."""
+    found: set[str] = set()
+    for rule in integer:
+        call = WHOLE_CALLS[rule]
+        if kind(call(None)) == "argument-type":
+            continue
+        found.add(rule)
+        assert call(None) == call(0.0) == call("") == call(False), rule
+        assert kind(call(1.0)) == "argument-type", rule
+    return frozenset(found)
+
+
+def measured_empty_in_c() -> frozenset[str]:
+    """The reductions that read their axis and `keepdims` otherwise where the array holds no element."""
+    found: set[str] = set()
+    for name in NUMPY.reductions:
+        def empty(axis: Any, keepdims: Any, name: str = name) -> sr.Outcome[Any]:
+            return sr.reduce_shape(name, (2, 0), axis, keepdims)
+
+        def full(axis: Any, keepdims: Any, name: str = name) -> sr.Outcome[Any]:
+            return sr.reduce_shape(name, (2, 3), axis, keepdims)
+
+        def otherwise(axis: Any, keepdims: Any) -> bool:
+            # Refused for the spelling of an argument on the empty array alone.
+            read = kind(empty(axis, keepdims))
+            spelling = ("axis-not-integer", "argument-type", "argument-overflow")
+            return read in spelling and read != kind(full(axis, keepdims))
+
+        spellings = (([0], True), (0, None), (2**31, True))
+        if not any(otherwise(*spelling) for spelling in spellings):
+            continue
+        found.add(f"reduce_shape:{name}")
+        # Where the array may be empty, the reading of an empty one is in doubt, likely that of a full one.
+        for axis, keepdims in spellings:
+            maybe = sr.reduce_shape(name, ("n", 3), axis, keepdims)
+            if otherwise(axis, keepdims):
+                assert isinstance(maybe, sr.Unknown) and maybe.likely == full(axis, keepdims), (name, axis, keepdims)
+        assert empty(0, True) == sr.Known((1, 0)) and full(0, True) == sr.Known((1, 3)), name
     return frozenset(found)
 
 
@@ -1638,6 +1703,7 @@ def measured_numpy_casts() -> bool:
         with pytest.raises(TypeError):
             sr.reshape((2, 3), None)
         assert sr.index((3,), [1, np.uint64(1)]) == sr.Known((2,))
+        assert sr.reshape((1,), {1}) == sr.Known((1,))
         return False
     assert truncated == sr.repeat((3,), b"2") == sr.repeat((3,), [2.0, 2, 2]) == sr.Known((6,))
     assert kind(sr.repeat((3,), np.array([2], np.uint64))) == kind(sr.repeat((3,), np.array([]))) == "argument-type"
@@ -1650,8 +1716,19 @@ def measured_numpy_casts() -> bool:
         sr.tensordot((2, 2), (2, 2), OnlyIndex(1)),
     ):
         assert kind(answer) == "argument-type", answer
-    assert sr.reshape((2, 3), None) == sr.Known((2, 3))
+    # NumPy 2.5 returns the array for the shape None, and 2.1 refuses it (#161).
+    newer = sr.reshape((2, 3), None)
+    assert isinstance(newer, sr.Unknown) and newer.likely == sr.Known((2, 3))
     assert kind(sr.index((3,), [1, np.uint64(1)])) == kind(sr.index((3,), [OnlyIndex(1)])) == "index-not-integer"
+    # A set is not a sequence, a list of uint64 positions wraps around, and repeat converts each count with int().
+    assert kind(sr.reshape((1,), {1})) == kind(sr.repeat((1,), {1})) == "argument-type"
+    assert sr.index((3,), [2**64 - 1]) == sr.Known((1,))
+    assert sr.repeat((3,), [np.uint64(2**63)]) != sr.repeat((3,), np.uint64(2**63))
+    assert sr.repeat((1,), [b"2"]) == sr.Known((2,)) and sr.repeat((3,), bytearray(b"1")) == sr.Known((147,))
+    assert kind(sr.tensordot((2, 2), (2, 2), (OnlyIndex(1), OnlyIndex(0)))) == "tensordot-axes"
+    assert sr.tensordot((2, 2), (2, 2), ({1}, {0})) == sr.Known((2, 2))
+    assert kind(sr.tile((0,), (-1, 2**70))) == "negative-size" and sr.tile((3,), np.array([[1]])) == sr.Known((3,))
+    assert sr.diff((2,), 0, 2**40) == sr.Known((2,))
     assert isinstance(sr.index((3,), slice(np.True_, None)), sr.Unknown)
     assert isinstance(sr.tensordot((2, 2), (2, 2), (np.array(1), np.array(0))), sr.Unknown)
     return True
@@ -1754,7 +1831,9 @@ def measured_arguments() -> Arguments:
         int_as_axes=int_as_axes,
         negative_size=negative_size,
         pad_width_signed=pad_width_signed,
-        keepdims_integer=measured_keepdims(declared),
+        keepdims_integer=(integer := measured_keepdims(declared)),
+        keepdims_whole_unread=measured_keepdims_whole_unread(integer),
+        empty_in_c=measured_empty_in_c(),
         ravel_axis=measured_ravel_axis(),
         numpy_casts=measured_numpy_casts(),
         declared_types=declared,
@@ -1768,7 +1847,9 @@ def stated_arguments(arguments: Arguments) -> Arguments:
     c_integers = None if arguments.c_integers is None else {
         rule: raises for rule, raises in arguments.c_integers.items() if raises != "OverflowError"
     }
-    return dataclasses.replace(arguments, several_axes=several, c_integers=c_integers)
+    # A rule reads a false `keepdims` unconverted only where it converts one.
+    whole = arguments.keepdims_whole_unread & arguments.keepdims_integer
+    return dataclasses.replace(arguments, several_axes=several, c_integers=c_integers, keepdims_whole_unread=whole)
 
 
 def test_the_argument_readings_are_as_the_rules_answer() -> None:
@@ -1787,6 +1868,8 @@ def arguments_variants() -> Iterator[Any]:
         "negative_size": [False],
         "pad_width_signed": [False],
         "keepdims_integer": [frozenset()],
+        "keepdims_whole_unread": [frozenset()],
+        "empty_in_c": [frozenset()],
         "ravel_axis": [frozenset()],
         "numpy_casts": [False],
         "declared_types": [True],

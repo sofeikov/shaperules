@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import operator
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping, MappingView
+from collections.abc import Set as AbstractSet
 from typing import Any, cast
 
 from ._context import LIBRARY
@@ -85,6 +86,26 @@ def not_integral(rule: str, what: str, value: object) -> Refused | None:
     if getattr(type(value), "__index__", None) is None:
         return None
     return refused("argument-type", f"{rule}: {what} {value!r} has only __index__; NumPy computes with it", "TypeError")
+
+
+def is_unordered(value: object) -> bool:
+    """Whether a value is iterable but not a sequence: a set, a mapping, a view of one, or an iterator.
+
+    NumPy's conversions to a shape, an `intp` array or a list of positions
+    ask for a sequence and raise `TypeError` for these; `broadcast_to`,
+    `tile` and `tensordot` make a tuple or a list of them and take them.
+    """
+    return isinstance(value, (AbstractSet, Mapping, MappingView, Iterator))
+
+
+def not_a_sequence(rule: str, what: str, value: object) -> Refused | None:
+    """The refusal of `value` where the library asks for a sequence and it is a set, a mapping or an iterator, or None.
+
+    Only under a library that reads arguments as NumPy does (`Arguments.numpy_casts`).
+    """
+    if not is_unordered(value) or not casts():
+        return None
+    return refused("argument-type", f"{rule}: {what} must be a sequence, not {type(value).__name__}", "TypeError")
 
 
 def is_array(value: object) -> bool:
@@ -216,16 +237,19 @@ def declared_bool(rule: str, what: str, value: object) -> Refused | None:
     return refused("argument-type", f"{rule}: {what} {value!r} is a bool, not an int", "TypeError")
 
 
-def keepdims_read(rule: str, keepdims: object) -> object:
+def keepdims_read(rule: str, keepdims: object, whole: bool = False) -> object:
     """`keepdims` as the library's `rule` reads it: its truth, or the refusal of one it does not take.
 
     Where the library converts it to an integer (`Arguments.keepdims_integer`),
     a Python bool and an integer are read, and `None`, a float, a text or
-    a bool array refused with `TypeError`. A NumPy bool is `Unknown`: NumPy
+    a bool array refused with `TypeError`, and an integer that does not fit
+    a C `int` with `OverflowError`. A NumPy bool is `Unknown`: NumPy
     refuses it from 2.3, and reads it as an integer before. Elsewhere it is
     read by its truth, as it is written, but under a library that reads
     each argument by its declared type (`Arguments.declared_types`), where
-    anything but a Python bool is refused with `TypeError`.
+    anything but a Python bool is refused with `TypeError`. `whole` says
+    no axis is given: a rule of `Arguments.keepdims_whole_unread` then
+    reads a false `keepdims` by its truth, never converting it.
     """
     arguments = LIBRARY.get().arguments
     if rule not in arguments.keepdims_integer:
@@ -236,14 +260,23 @@ def keepdims_read(rule: str, keepdims: object) -> object:
         return keepdims
     if isinstance(keepdims, bool):
         return keepdims
-    refusal = refused(
-        "argument-type", f"{rule.removeprefix('reduce_shape:')}: keepdims={keepdims!r} is not an integer", "TypeError"
-    )
+    if whole and rule in arguments.keepdims_whole_unread:
+        try:
+            if not keepdims:
+                return False
+        except (TypeError, ValueError):
+            # An array of several elements has no truth: the conversion refuses it.
+            pass
+    name = rule.removeprefix("reduce_shape:")
+    refusal = refused("argument-type", f"{name}: keepdims={keepdims!r} is not an integer", "TypeError")
     if is_numpy_scalar(keepdims) and is_bool(keepdims):
         return Unknown("keepdims is a NumPy bool, which NumPy refuses from 2.3 and reads as an integer before", refusal)
     if is_bool(keepdims) or not is_one(keepdims):
         return refusal
-    return operator.index(keepdims) != 0  # type: ignore[arg-type]
+    value = operator.index(keepdims)  # type: ignore[arg-type]
+    if not -C_INT <= value < C_INT:
+        return refused("argument-overflow", f"{name}: keepdims={value} does not fit a C int", "OverflowError")
+    return value != 0
 
 
 def axes_listed(axis: object) -> list[object]:
@@ -365,8 +398,8 @@ def element_kind(values: Iterable[object]) -> str:
             kinds.add("f")
         elif isinstance(value, complex):
             kinds.add("c")
-        elif value is None or getattr(type(value), "__index__", None) is not None:
-            # NumPy makes an object array of `None` and of an object that has only `__index__`.
+        elif value is None or is_unordered(value) or getattr(type(value), "__index__", None) is not None:
+            # NumPy makes an object array of `None`, a set and an object that has only `__index__`.
             kinds.add("O")
         else:
             # A size such as `"k"` or a form is a count the rules read.

@@ -629,8 +629,26 @@ class Arguments:
     NumPy's reductions written in C, and those that pass `keepdims` on to
     them (`mean`, `std`, `var`, `average`, the `nan` ones but `nanmedian`
     and the quantiles), raise `TypeError` for `None`, a float, a text or a
-    bool array with no axes, and from NumPy 2.3 for `np.True_`. `median`,
+    bool array with no axes, and from NumPy 2.3 for `np.True_`, and
+    `OverflowError` for an integer that does not fit a C `int`. `median`,
     the quantiles and `argmax` read it by its truth. torch and JAX: none.
+    """
+    keepdims_whole_unread: frozenset[str]
+    """The rules of `keepdims_integer` that, given no axis and a false `keepdims`, return before converting it.
+
+    NumPy's `count_nonzero` counts the whole array where `axis is None and
+    not keepdims`, so `keepdims=None` is taken there and refused over an
+    axis. torch and JAX: none.
+    """
+    empty_in_c: frozenset[str]
+    """The rules, keyed as `several_axes` keys them, that hand their axis and `keepdims` to a reduction written in C
+    where the array holds no element.
+
+    NumPy's `nanmedian`, `nanquantile` and `nanpercentile` return
+    `np.nanmean(a, axis, keepdims=keepdims)` for an empty array, which
+    reads both as `sum` does: several axes only as a tuple, an axis from
+    2**31 a `ValueError`, and `keepdims` as an integer. Elsewhere they
+    read them as `median` does. torch and JAX: none.
     """
     ravel_axis: frozenset[str]
     """The rules, keyed as `several_axes` keys them, that read the axis -2**31 as no axis, the array flattened.
@@ -642,11 +660,20 @@ class Arguments:
     numpy_casts: bool
     """Whether the counts, shapes, positions and keys are read through NumPy's own conversions.
 
-    - `repeat` makes an `intp` array of its counts: a float is truncated,
-      a NumPy `uint64` wraps around into `intp`, `bytes` are read as the
-      text of an integer, and an array refuses (`TypeError`) unless its type
-      casts safely to `intp`: a `uint64` or a float array does not.
-    - `tile` takes a float repetition only where every one is 1.
+    - `repeat` makes an `intp` array of its counts: each is converted as
+      Python's `int` converts it, so a float is truncated and `bytes` are
+      read as the text of an integer; a NumPy `uint64` given alone wraps
+      around into `intp`; a `bytearray` is a buffer of byte counts; and an
+      array refuses (`TypeError`) unless its type casts safely to `intp`:
+      a `uint64` or a float array does not.
+    - `tile` returns the array where every repetition compares equal to 1,
+      repeats an array that holds elements along each axis in turn, and
+      only reshapes an empty one (`_numpy_tile`).
+    - A set, a mapping or an iterator is no sequence where NumPy asks for
+      one: a shape, axes, counts or `kth`.
+    - A list of positions from 2**63 to 2**64 - 1 is an array of `uint64`,
+      whose positions wrap around into `intp`.
+    - `diff` compares `n` with 0 before it reads the axis.
     - `tile`, `diff`'s `n`, `broadcast_to`, `pad`, `partition`'s `kth` and
       `tensordot`'s count are computed with in Python: an object that has
       only `__index__` is refused with `TypeError`.

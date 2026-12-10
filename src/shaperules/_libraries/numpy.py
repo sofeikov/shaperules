@@ -219,6 +219,8 @@ ARGUMENTS = Arguments(
     pad_width_signed=True,
     # `average` passes `keepdims` on to `mean`, which passes it to the C reduction.
     keepdims_integer=frozenset({"reduce", *(f"reduce_shape:{name}" for name in (*_TUPLE_ONLY, "average"))}),
+    keepdims_whole_unread=frozenset({"reduce_shape:count_nonzero"}),
+    empty_in_c=frozenset(f"reduce_shape:{name}" for name in ("nanmedian", "nanquantile", "nanpercentile")),
     ravel_axis=frozenset({
         "arg_reduce", "reduce_shape:argmax", "reduce_shape:argmin", "cumulative", "repeat", "concatenate",
         "argpartition",
