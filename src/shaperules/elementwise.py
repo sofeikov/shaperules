@@ -16,6 +16,7 @@ from ._assemble import (
     fits_pinned,
     is_one,
     meet,
+    meet_split,
     stretch,
     stretch_split,
 )
@@ -589,15 +590,25 @@ def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     left_vector, right_vector = len(left) == 1, len(right) == 1
     rows = (1,) + left if left_vector else left
     columns = right + (1,) if right_vector else right
-    core = meet([_size(rows[-1]), _size(columns[-2])], refusal, "the inner sizes of the product")
-    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [batch(rows[:-2], columns[:-2], left, right)]
+    core_sizes = [_size(rows[-1]), _size(columns[-2])]
+    core = meet(core_sizes, refusal, "the inner sizes of the product")
+    leading, leading_pieces = batch(rows[:-2], columns[:-2], left, right)
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [leading]
+    tail: list[Dim | Run] = []
     if not left_vector:
-        parts.append(rows[-2])
+        tail.append(rows[-2])
     if not right_vector:
-        parts.append(columns[-1])
+        tail.append(columns[-1])
+    parts.extend(tail)
     # The sizes multiplied are checked before the leading axes, which may refuse where they are in doubt.
-    apart = between(refusal, _size(rows[-1]), _size(columns[-2]))
-    return checked_first(check_only(core), assemble(parts), apart)
+    apart = between(refusal, *core_sizes)
+    answer = checked_first(check_only(core), assemble(parts), apart)
+    if any_run((left, right)):
+        return answer
+    core_pieces: list[Later] = (
+        [partial(meet_split, core_sizes, refusal, keep=False)] if isinstance(core, Unknown) else []
+    )
+    return with_cases(answer, [*core_pieces, *leading_pieces, *tail])
 
 
 def _multiplied(left: Shape, right: Shape) -> tuple[Dim, Dim] | None:
@@ -617,8 +628,8 @@ def _multiplied(left: Shape, right: Shape) -> tuple[Dim, Dim] | None:
     return _size(left[-1]), _size(right[-2])
 
 
-def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -> Outcome[Shape]:
-    """The broadcast of the leading axes of a generalized ufunc's two operands.
+def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -> tuple[Outcome[Shape], list[Later]]:
+    """The broadcast of the leading axes of a generalized ufunc's two operands, and the pieces for its cases.
 
     Args:
         a: The leading axes of the first operand. They may hold a run.
@@ -628,22 +639,30 @@ def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -
         name: The function, which names the refusal: `matmul-batch`.
 
     Returns:
-        The broadcast shape, or the refusal nearest the last axis.
+        The broadcast shape (or the refusal nearest the last axis), and
+        the pieces that write its cases when neither operand holds a run.
     """
     if any_run((a, b)):
-        return _with_runs(
-            [a, b], f"{name}-batch", f"{name}: the leading axes of {fmt_shape(left)} and {fmt_shape(right)}"
+        return (
+            _with_runs(
+                [a, b], f"{name}-batch", f"{name}: the leading axes of {fmt_shape(left)} and {fmt_shape(right)}"
+            ),
+            [],
         )
     rank = max(len(a), len(b))
     parts: list[Outcome[Dim]] = []
+    pieces: list[Later] = []
     message = f"{name}: the leading axes of {fmt_shape(left)} and {fmt_shape(right)} do not broadcast"
     for axis in range(rank):
         back = rank - axis
         column = [_size(s[len(s) - back]) for s in (a, b) if len(s) >= back]
         # Counted from the end of the leading axes: -1 is the last of them.
         refusal = Refusal(f"{name}-batch", message, axis=axis - rank)
-        parts.append(stretch(column, refusal, "leading sizes"))
-    return assemble(_last_refusal_first(parts))
+        part = stretch(column, refusal, "leading sizes")
+        parts.append(part)
+        pieces.append(partial(stretch_split, column, refusal) if isinstance(part, Unknown) else part)
+    answer = assemble(_last_refusal_first(parts))
+    return answer, ([answer] if isinstance(answer, Refused) else pieces)
 
 
 def _last_refusal_first(parts: list[Outcome[Dim]]) -> list[Outcome[Dim]]:

@@ -6,6 +6,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ### Added
 
+- Cases for the products: `matmul`, `dot`, `inner`, `vecdot` and `tensordot` write `Unknown.cases` through `meet_split` beside `stretch_split` for their inner and summed sizes, and `stretch_split` for the batch axes of `matmul` and `vecdot` (part of [#174](https://github.com/sofeikov/shaperules/issues/174), [#178](https://github.com/sofeikov/shaperules/issues/178)). NumPy's golden capture changes for those cases only.
 - `sr.UnsupportedArgument`, a `TypeError` and never a `Refused`, raised for an argument of a form the rules do not support, with a message that names the rule, the argument, the forms it takes and the type given, and a reference page, *Supported arguments*, that lists the forms of each kind of argument ([#186](https://github.com/sofeikov/shaperules/issues/186)).
 
 ### Changed
