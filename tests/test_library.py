@@ -1606,7 +1606,8 @@ def measured_empty_in_c() -> frozenset[str]:
         def otherwise(axis: Any, keepdims: Any) -> bool:
             # Refused for the spelling of an argument on the empty array alone.
             read = kind(empty(axis, keepdims))
-            return read in ("axis-not-integer", "argument-type", "argument-overflow") and read != kind(full(axis, keepdims))
+            spelling = ("axis-not-integer", "argument-type", "argument-overflow")
+            return read in spelling and read != kind(full(axis, keepdims))
 
         spellings = (([0], True), (0, None), (2**31, True))
         if not any(otherwise(*spelling) for spelling in spellings):
@@ -1642,6 +1643,7 @@ def measured_numpy_casts() -> bool:
         with pytest.raises(TypeError):
             sr.reshape((2, 3), None)
         assert sr.index((3,), [1, np.uint64(1)]) == sr.Known((2,))
+        assert sr.reshape((1,), {1}) == sr.Known((1,))
         return False
     assert truncated == sr.repeat((3,), b"2") == sr.repeat((3,), [2.0, 2, 2]) == sr.Known((6,))
     assert kind(sr.repeat((3,), np.array([2], np.uint64))) == kind(sr.repeat((3,), np.array([]))) == "argument-type"
@@ -1654,8 +1656,19 @@ def measured_numpy_casts() -> bool:
         sr.tensordot((2, 2), (2, 2), OnlyIndex(1)),
     ):
         assert kind(answer) == "argument-type", answer
-    assert sr.reshape((2, 3), None) == sr.Known((2, 3))
+    # NumPy 2.5 returns the array for the shape None, and 2.1 refuses it (#161).
+    newer = sr.reshape((2, 3), None)
+    assert isinstance(newer, sr.Unknown) and newer.likely == sr.Known((2, 3))
     assert kind(sr.index((3,), [1, np.uint64(1)])) == kind(sr.index((3,), [OnlyIndex(1)])) == "index-not-integer"
+    # A set is not a sequence, a list of uint64 positions wraps around, and repeat converts each count with int().
+    assert kind(sr.reshape((1,), {1})) == kind(sr.repeat((1,), {1})) == "argument-type"
+    assert sr.index((3,), [2**64 - 1]) == sr.Known((1,))
+    assert sr.repeat((3,), [np.uint64(2**63)]) != sr.repeat((3,), np.uint64(2**63))
+    assert sr.repeat((1,), [b"2"]) == sr.Known((2,)) and sr.repeat((3,), bytearray(b"1")) == sr.Known((147,))
+    assert kind(sr.tensordot((2, 2), (2, 2), (OnlyIndex(1), OnlyIndex(0)))) == "tensordot-axes"
+    assert sr.tensordot((2, 2), (2, 2), ({1}, {0})) == sr.Known((2, 2))
+    assert kind(sr.tile((0,), (-1, 2**70))) == "negative-size" and sr.tile((3,), np.array([[1]])) == sr.Known((3,))
+    assert sr.diff((2,), 0, 2**40) == sr.Known((2,))
     assert isinstance(sr.index((3,), slice(np.True_, None)), sr.Unknown)
     assert isinstance(sr.tensordot((2, 2), (2, 2), (np.array(1), np.array(0))), sr.Unknown)
     return True

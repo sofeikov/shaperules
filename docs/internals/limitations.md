@@ -151,7 +151,9 @@ For arrays with at least one axis the shapes are the same either way.
 
 `reduce_shape` takes the reduction's name and applies these differences itself. Each of its 31 names is tested against the NumPy function of that name. The quantile reductions are read for one quantile, `q` a number: an array of quantiles adds an axis in front, which is not modelled.
 
-An axis is an integer. A bool is refused with `TypeError` by every rule, also where NumPy lets one through as 0 or 1: `np.stack`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`, `np.median`, `np.quantile`, `np.percentile`, `np.average`, `np.nanmedian`, `np.partition` and `np.diff`, which takes a bool as its `n` too.
+An axis is an integer. A bool is refused with `TypeError` by every rule, also where NumPy lets one through as 0 or 1: `np.stack`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`, `np.median`, `np.quantile`, `np.percentile`, `np.average`, `np.nanmedian`, `np.nanquantile`, `np.nanpercentile`, `np.partition` and `np.diff`, which takes a bool as its `n` too.
+
+`np.nanmedian`, `np.nanquantile` and `np.nanpercentile` hand an empty array, its axis and `keepdims` to `np.nanmean`, which reads them as `np.sum` does: several axes only as a tuple, `keepdims` as an integer. `reduce_shape` answers so where the array holds no element, and `Unknown` where it may, likely the answer for one that holds some. `np.nanmean` reads an axis from 2**31 as `ValueError` for a float array and `OverflowError` for an integer one, which is `Unknown`; a call with two errors at once, as an axis past a C `int` and `keepdims=None`, is answered as for a float array. Where a reduction meets a `keepdims` it refuses and an axis it refuses, the refusal of the axis is answered first, though `np.sum` converts `keepdims` first. NumPy 2.5 takes the widths of `np.pad` by axis in a dict, which NumPy 2.1 refuses; `pad` does not read a dict so.
 
 ### Python integers that do not fit
 

@@ -22,6 +22,7 @@ from ._libraries.records import (
 from ._read import (
     C_INT,
     INTP,
+    casts,
     integer,
     is_bool,
     is_one,
@@ -955,6 +956,16 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
     spelled = several_axes("expand_dims", axis) or wide_axes("expand_dims", axis)
     if spelled is not None:
         return spelled
+    answer = _expand_dims(operand, axis)
+    if casts() and isinstance(axis, (tuple, list)) and type(axis) not in (tuple, list):
+        # NumPy 2.1 reads anything but a tuple or a list as one axis, which a subclass of them is not; 2.5 takes it.
+        reason = "expand_dims: NumPy 2.1 refuses a subclass of tuple or list as axes with TypeError, and 2.5 takes it"
+        return Unknown(reason, answer.likely if isinstance(answer, Unknown) else answer)
+    return answer
+
+
+def _expand_dims(operand: Shape, axis: int | Sequence[int]) -> Outcome[Shape]:
+    """`expand_dims` once the spelling of the axes is checked."""
     wanted = _listed(axis)
     at = run_at(operand)
     if at is not None:

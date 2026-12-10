@@ -390,11 +390,17 @@ def diff(
     operand = ranked(shape)
     if is_bool(n):
         raise TypeError("diff: n is an integer, not bool")
+    functions = LIBRARY.get().functions
+    if casts() and not functions.diff_needs_an_axis and not (
+        functions.diff_ends_strict and (prepend is not None or append is not None)
+    ):
+        early = _numpy_diff_order(operand, n, axis)
+        if early is not None:
+            return early
     wide = not_integral("diff", "n", n) or one_axis("diff", axis) or wide_axes("diff", axis)
     if wide is not None:
         return wide
     n = as_integer(n)  # type: ignore[assignment]
-    functions = LIBRARY.get().functions
     if not operand and functions.diff_needs_an_axis:
         # Such a library checks the array before the order, so a negative `n` is refused for it too.
         return refused("diff-scalar", "diff: the array has no axes")
@@ -439,6 +445,39 @@ def diff(
             likely = shortened if isinstance(shortened, Known) else shortened.likely  # type: ignore[union-attr]
         return Unknown(joined.reason, likely)
     return _shorten(cast(Sizes, joined.value), fixed, n)
+
+
+def _numpy_diff_order(operand: Sizes, n: object, axis: object) -> Outcome[Shape] | None:
+    """NumPy's `diff` up to its reading of the axis, in its order, or None where it goes on.
+
+    NumPy compares `n` with 0 in Python and returns the array as it is at
+    0, before it reads the axis: `n=0.0` and an array `[0]` too. It refuses
+    a negative `n` with `ValueError`, an array of several elements, whose
+    truth is in doubt, also with `ValueError`, and one it cannot compare
+    with `TypeError`. It then refuses an array with no axes, reads the
+    axis, and last counts the differences with `range(n - 1)`, which an
+    `n` that is not an integer does not allow.
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            if n == 0:
+                return Known(operand)
+            if n < 0:  # type: ignore[operator]
+                return refused("diff-order", f"diff: the order must be non-negative, not {n!r}")
+    except TypeError:
+        return refused("argument-type", f"diff: n={n!r} is not a number NumPy compares with 0", "TypeError")
+    except ValueError:
+        return refused("diff-order", f"diff: the order {n!r} is several numbers, which have no one truth value")
+    if not operand:
+        return refused("diff-scalar", "diff: the array has no axes")
+    wide = one_axis("diff", axis) or wide_axes("diff", axis)
+    if wide is not None:
+        return wide
+    fixed = _normalize_axis(axis, len(operand))  # type: ignore[arg-type]
+    if isinstance(fixed, Refused):
+        return fixed
+    return not_integral("diff", "n", n)
 
 
 @uses_facts
