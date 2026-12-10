@@ -32,6 +32,7 @@ from typing import ParamSpec, TypeVar, cast
 
 from . import forms
 from ._context import ACTIVE
+from ._read import as_integer
 from .dims import AnyDim, Dim, DimLike, Run, RunNotModelled, dim, fmt, fmt_shape, names, normalize, sym
 from .forms import Floor, PolyForm
 from .outcome import Unknown
@@ -144,6 +145,7 @@ class Facts:
             ValueError: When `name` is not one name, or the facts contradict
                 each other.
         """
+        bound = as_integer(bound)  # type: ignore[assignment]
         if isinstance(bound, bool) or not isinstance(bound, int):
             raise TypeError(f"a lower bound is an integer, not {bound!r}")
         return self._with((_name(name), ">=", bound))
@@ -164,6 +166,7 @@ class Facts:
                 `name` or `ANY`, or when the facts contradict each other.
         """
         who = _name(name)
+        bound = as_integer(bound)  # type: ignore[assignment]
         size = dim(bound) if not isinstance(bound, int) or isinstance(bound, bool) else bound
         if isinstance(size, AnyDim):
             raise ValueError("a bound cannot be ANY")
@@ -190,6 +193,7 @@ class Facts:
             ValueError: When `name` or `value` is not one name or an
                 integer, or the facts contradict each other.
         """
+        value = as_integer(value)  # type: ignore[assignment]
         if isinstance(value, int) and not isinstance(value, bool):
             return self.at_least(name, value).at_most(name, value)
         who, other = _name(name), _name(value)
@@ -239,6 +243,7 @@ class Facts:
         Raises:
             ValueError: When `run` is not one named run, or `bound` is negative.
         """
+        bound = as_integer(bound)  # type: ignore[assignment]
         if isinstance(bound, bool) or not isinstance(bound, int):
             raise TypeError(f"a rank is an integer, not {bound!r}")
         if bound < 0:

@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pytest
 
 import shaperules as sr
@@ -25,6 +26,7 @@ from shaperules import IntArray, Mask, _context, _libraries, layout
 from shaperules._cases import holding
 from shaperules._libraries import NUMPY, Library, records
 from shaperules._libraries.records import (
+    Arguments,
     Axes,
     AxesSpelling,
     AxesTaken,
@@ -44,6 +46,7 @@ from shaperules._libraries.records import (
     Reduction,
     RepeatedAxisOrder,
     ScalarRepeat,
+    SeveralAxes,
     SqueezeOther,
     ZeroDAxis,
 )
@@ -258,7 +261,9 @@ def test_the_likely_answer_where_axis_zero_on_no_axes_depends() -> None:
 
 def test_every_axis_for_an_empty_tuple() -> None:
     reduce = under(empty_tuple=EmptyTuple.ALL)
-    assert reduce((2, 3), axis=()) == reduce((2, 3), axis=[]) == sr.Known(())
+    assert reduce((2, 3), axis=()) == sr.Known(())
+    # NumPy's `sum` takes several axes as a tuple only, so an empty list is no axes at all to it.
+    assert kind(reduce((2, 3), axis=[])) == "axis-not-integer"
     assert reduce((2, 3), axis=(), keepdims=True) == sr.Known((1, 1))
     assert reduce((2, 3), axis=(1,)) == sr.Known((2,))
 
@@ -395,12 +400,40 @@ def measured_indexing() -> dict[str, object]:
     assert index((5, 4), ([[0], [1]],)) == sr.Known((2, 1, 4))
     if list_key is None:
         assert index((5, 4), [0, 1]) == sr.Known((2, 4)) and index((5,), [True, False] * 2 + [True]) == sr.Known((3,))
+    # A NumPy bool is a mask as `True` is, or not an index at all; in a list and a slice it is read the same either way.
+    try:
+        masked = index((3,), np.True_)
+    except TypeError:
+        numpy_bool = False
+        with pytest.raises(TypeError):
+            index((3,), (slice(None), np.False_))
+    else:
+        numpy_bool = True
+        assert masked == index((3,), True) == sr.Known((1, 3))
+        assert index((3,), np.False_) == index((3,), np.array(False)) == index((3,), False) == sr.Known((0, 3))
+    assert index((3,), [np.True_, np.False_, np.True_]) == index((3,), [True, False, True])
+    with pytest.raises(TypeError):
+        index((3,), slice(np.True_, None))
+    # Written positions out of bounds of an axis with elements, where the result has none; unseen where they clamp.
+    beyond = index((1, 0), ([0, 1],))
+    written: Decision | None
+    if needs[POSITIONS.index(1)] <= 1:
+        written = None
+    elif isinstance(beyond, sr.Unknown):
+        assert kind(cast(Any, beyond.likely)) == "index-out-of-bounds"
+        written = Decision.DEPENDS
+    elif isinstance(beyond, sr.Refused):
+        written = Decision.REFUSE
+    else:
+        assert beyond == sr.Known((2, 0))
+        written = Decision.ACCEPT
     return {
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
         "scalar_bool_adjacency": scalar_bool_adjacency, "empty_ellipsis_separates": empty_ellipsis_separates,
         "masks_before_broadcast": masks_before_broadcast,
         "empty_nested_list": empty_nested_list, "list_as_tuple": list_as_tuple,
+        "numpy_bool": numpy_bool, "written_positions": written,
     }
 
 
@@ -408,6 +441,8 @@ def stated(ix: Indexing) -> dict[str, object]:
     """A record as `measured_indexing` reads one."""
     fields = {field.name: getattr(ix, field.name) for field in dataclasses.fields(Indexing)}
     fields["int_needs"] = tuple(ix.int_needs(p) for p in POSITIONS)
+    if ix.int_needs(1) <= 1:
+        fields["written_positions"] = None  # Positions clamp into their axis: none is out of bounds.
     return fields
 
 
@@ -429,12 +464,14 @@ def indexing_variants() -> Iterator[Indexing]:
         "mask_axis": [MaskAxis.MUST_MATCH],
         "several_ellipses": [None],
         "empty_axis_positions": [Decision.ACCEPT, Decision.REFUSE],
+        "written_positions": [Decision.ACCEPT, Decision.REFUSE],
         "list_key": [JAX_LIST],
         "scalar_bool_adjacency": [False],
         "empty_ellipsis_separates": [False],
         "masks_before_broadcast": [True],
         "empty_nested_list": [JAX_FLOATS],
         "list_as_tuple": [True],
+        "numpy_bool": [False],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
     for field, options in values.items():
@@ -1296,7 +1333,12 @@ def measured_functions() -> Functions:
     else:
         assert edge == sr.Known((4, 5)) and sr.pad((), 0, mode="reflect") == sr.Known(())
     assert sr.pad((2, 3), 1) == sr.Known((4, 5))
-    assert isinstance(sr.pad((2,), 1, mode="no-such-mode"), sr.Unknown)
+    # A mode the library does not have is read by the argument record: NumPy's `ValueError`, else not covered.
+    unknown = sr.pad((2,), 1, mode="no-such-mode")
+    if _context.current().arguments.pad_width_signed:
+        assert kind(unknown) == "pad-mode"
+    else:
+        assert isinstance(unknown, sr.Unknown)
 
     on_scalar, cropped = sr.pad((), -1), sr.pad((3, 4), -1)
     if isinstance(cropped, sr.Known):
@@ -1419,6 +1461,141 @@ def test_named_sizes_in_batched_searchsorted() -> None:
 def test_negative_counts_on_named_sizes() -> None:
     assert kind(functions_under(repeat_negative_refused=True)(lambda: sr.repeat(("n",), -1))) == "negative-size"
     assert kind(functions_under(tile_negative_refused=True)(lambda: sr.tile(("n", 2), (-1, 1)))) == "negative-size"
+
+
+# The calls that take an axis, keyed as `Arguments` keys them, each with the axis to try.
+AXIS_CALLS: dict[str, Callable[[Any], sr.Outcome[Any]]] = {
+    "reduce": lambda axis: sr.reduce((2, 3), axis),
+    "arg_reduce": lambda axis: sr.arg_reduce((2, 3), axis),
+    "cumulative": lambda axis: sr.cumulative((2, 3), axis),
+    "squeeze": lambda axis: sr.squeeze((1, 1), axis),
+    "expand_dims": lambda axis: sr.expand_dims((2,), axis),
+    "moveaxis": lambda axis: sr.moveaxis((2, 3), axis, axis),
+    "swapaxes": lambda axis: sr.swapaxes((2, 3), axis, 0),
+    "concatenate": lambda axis: sr.concatenate([(2, 3), (2, 3)], axis),
+    "stack": lambda axis: sr.stack([(2, 3), (2, 3)], axis),
+    "repeat": lambda axis: sr.repeat((2, 3), 2, axis),
+    "diff": lambda axis: sr.diff((2, 3), 1, axis),
+    "partition": lambda axis: sr.partition((2, 3), 0, axis),
+    "argpartition": lambda axis: sr.argpartition((2, 3), 0, axis),
+    "vecdot": lambda axis: sr.vecdot((2, 3), (2, 3), axis),
+    **{
+        f"reduce_shape:{name}": partial(sr.reduce_shape, name, (2, 3))
+        for name in NUMPY.reductions
+    },
+}
+SEVERAL = ("reduce", "squeeze", "expand_dims", "moveaxis", *(
+    f"reduce_shape:{name}" for name, rule in NUMPY.reductions.items() if rule.axes is AxesTaken.ANY
+))
+
+
+def measured_arguments() -> Arguments:
+    """How the rules read integer arguments, each spelling tried where it is read."""
+    several: dict[str, SeveralAxes] = {}
+    for rule in SEVERAL:
+        call = AXIS_CALLS[rule]
+        listed, arrayed = call([0]), call(np.array([0]))
+        assert call((0,)) == call(0) or rule in ("squeeze", "expand_dims", "moveaxis"), rule
+        if kind(listed) == "axis-not-integer":
+            assert kind(arrayed) == "axis-not-integer", rule
+            several[rule] = SeveralAxes.TUPLE
+        elif kind(arrayed) == "axis-not-integer":
+            assert listed == call((0,)), rule
+            several[rule] = SeveralAxes.LIST
+        else:
+            assert listed == arrayed == call((0,)), rule
+    wide = {rule: call(2**31) for rule, call in AXIS_CALLS.items()}
+    c_integers: dict[str, str] | None = {}
+    if all(kind(answer) == "argument-overflow" for answer in wide.values()):
+        for rule, answer in wide.items():
+            assert kind(AXIS_CALLS[rule](2**63)) == "argument-overflow", rule
+            assert cast(sr.Refused, AXIS_CALLS[rule](2**63)).refusal.raises == "OverflowError", rule
+            # A NumPy integer is read as the int it is.
+            assert AXIS_CALLS[rule](np.int64(2**31)) == answer, rule
+            raises = cast(sr.Refused, answer).refusal.raises
+            if raises != "OverflowError":
+                c_integers[rule] = raises
+        assert kind(sr.repeat((3,), 2**63)) == kind(sr.index((3,), 2**63)) == "argument-overflow"
+        assert kind(sr.like((3,), 2**63)) == kind(sr.reshape((0,), (2**63, 0))) == "argument-overflow"
+        assert kind(sr.broadcast_to((1,), 2**63)) == kind(sr.tile((3,), 2**63)) == "argument-overflow"
+        assert sr.tile((0,), 2**63) == sr.Known((0,))
+    else:
+        assert not any(kind(answer) == "argument-overflow" for answer in wide.values())
+        c_integers = None
+        assert sr.like((3,), 2**63) == sr.Known((2**63,))
+        assert kind(sr.index((3,), 2**63)) == "index-out-of-bounds"
+    try:
+        one = sr.transpose((3,), 0)
+    except TypeError:
+        int_as_axes = False
+    else:
+        int_as_axes = True
+        assert one == sr.transpose((3,), np.int64(0)) == sr.transpose((3,), (0,)) == sr.Known((3,))
+    try:
+        filled = sr.reshape((6,), (-2, 3))
+    except ValueError:
+        negative_size = False
+    else:
+        negative_size = True
+        assert filled == sr.reshape((6,), (-1, 3)) == sr.Known((2, 3))
+        assert kind(sr.reshape((6,), (-2, -1))) == "reshape-two-unknowns"
+    typed = sr.pad((3,), True)
+    pad_width_signed = isinstance(typed, sr.Refused)
+    if pad_width_signed:
+        for width in (True, np.True_, np.uint8(1), 2**63, [], [[]], 1.0, [np.uint64(1), 1]):
+            assert kind(sr.pad((3,), width)) == "pad-width", width
+            assert sr.pad((3,), width).refusal.raises == "TypeError", width  # type: ignore[union-attr]
+        assert sr.pad((3, 4), [[[1, 2]], [[3, 4]]]).refusal.raises == "ValueError"  # type: ignore[union-attr]
+        assert kind(sr.pad((3,), 1, "foo")) == "pad-mode"
+    else:
+        assert typed == sr.Known((5,))
+        assert isinstance(sr.pad((3,), 1, "foo"), sr.Unknown)
+    # Whatever the record, a bool among integers is an integer, as NumPy makes an integer array of them.
+    assert sr.pad((3,), (True, 1)) == sr.pad((3,), np.array([1, 1])) == sr.Known((5,))
+    return Arguments(
+        several_axes=several,
+        c_integers=c_integers,
+        int_as_axes=int_as_axes,
+        negative_size=negative_size,
+        pad_width_signed=pad_width_signed,
+    )
+
+
+def stated_arguments(arguments: Arguments) -> Arguments:
+    """A record as `measured_arguments` reads one: the maps as plain dicts, `ANY` left out."""
+    several = {rule: spelling for rule, spelling in arguments.several_axes.items() if spelling is not SeveralAxes.ANY}
+    c_integers = None if arguments.c_integers is None else {
+        rule: raises for rule, raises in arguments.c_integers.items() if raises != "OverflowError"
+    }
+    return dataclasses.replace(arguments, several_axes=several, c_integers=c_integers)
+
+
+def test_the_argument_readings_are_as_the_rules_answer() -> None:
+    assert measured_arguments() == stated_arguments(NUMPY.arguments)
+
+
+def arguments_variants() -> Iterator[Arguments]:
+    """NumPy's argument record with one field changed to each other value it can take."""
+    values: dict[str, list[object]] = {
+        "several_axes": [{}, {"reduce": SeveralAxes.LIST, "squeeze": SeveralAxes.LIST}],
+        "c_integers": [None, {}],
+        "int_as_axes": [False],
+        "negative_size": [False],
+        "pad_width_signed": [False],
+    }
+    assert set(values) == {field.name for field in dataclasses.fields(Arguments)}
+    for field, options in values.items():
+        for value in options:
+            yield dataclasses.replace(NUMPY.arguments, **{field: value})
+
+
+@pytest.mark.parametrize("arguments", list(arguments_variants()), ids=repr)
+def test_the_arguments_are_read_by_their_record(arguments: Arguments) -> None:
+    token = _context.LIBRARY.set(dataclasses.replace(NUMPY, arguments=arguments))
+    try:
+        assert measured_arguments() == stated_arguments(arguments)
+    finally:
+        _context.LIBRARY.reset(token)
 
 
 def measured_promotion() -> Promotion:

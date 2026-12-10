@@ -29,6 +29,7 @@ from . import generated, raises
 from .numpy import INDEXING as NUMPY_INDEXING
 from .numpy import REDUCTIONS as NUMPY_REDUCTIONS
 from .records import (
+    Arguments,
     Axes,
     AxesSpelling,
     AxesTaken,
@@ -67,6 +68,7 @@ INDEXING = Indexing(
     several_ellipses=NUMPY_INDEXING.several_ellipses,
     # JAX gathers from an empty axis wherever the result holds no element, as NumPy before 2.3 did.
     empty_axis_positions=Decision.ACCEPT,
+    written_positions=Decision.ACCEPT,
     list_key=Refusal(
         "index-list",
         "a list is not a key: index with a tuple, or with an array of the list's positions",
@@ -85,6 +87,7 @@ INDEXING = Indexing(
     ),
     # Refused whatever it holds, `list_key`.
     list_as_tuple=False,
+    numpy_bool=False,
 )
 
 
@@ -155,6 +158,15 @@ FUNCTIONS = Functions(
 VERSIONS = Versions(oldest=(0, 12), newest=(0, 12))
 
 
+# The arguments as the rules read them before NumPy's own readings were written down (#125).
+ARGUMENTS = Arguments(
+    several_axes=MappingProxyType({}),
+    c_integers=None,
+    int_as_axes=False,
+    negative_size=False,
+    pad_width_signed=False,
+)
+
 def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
     return Library(
         name="jax",
@@ -170,6 +182,7 @@ def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
         # `jnp.result_type` makes no array of a Python int: the default integer, whatever the value.
         lone_int_by_value=False,
         reduce_over_an_axis={},
+        arguments=ARGUMENTS,
         raises=exceptions,
     )
 

@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from ._assemble import assemble, check_only, forced, meet, stretch
 from ._context import LIBRARY
 from ._libraries.records import AxesSpelling, RepeatedAxisOrder
+from ._read import INTP, checks_intp, is_array, is_bool, wide_axes
 from ._runs import in_run, min_rank, settle
 from .axes import _index, _is_one_axis, _reduce, normalize_axis
 from .dims import (
@@ -251,6 +252,11 @@ def _bool_listed(axes: object) -> bool:
 def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> Outcome[Shape]:
     """`tensordot`, before a bool among the axes listed is refused."""
     left, right = as_shape(a), as_shape(b)
+    if is_bool(axes) and not isinstance(axes, bool):
+        # NumPy negates the count, which it refuses for a NumPy bool, whatever its version.
+        raise TypeError("tensordot: a NumPy bool is not a count of axes")
+    if _is_one_axis(axes) and checks_intp() and operator.index(axes) >= INTP:  # type: ignore[arg-type]
+        return refused("argument-overflow", f"tensordot: the count {axes!r} does not fit intp", "OverflowError")
     products = LIBRARY.get().products
     spelling = products.axes_spelling
     if spelling is not AxesSpelling.ANY_INTEGERS and not _spelled(axes, spelling):
@@ -399,6 +405,9 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
         '(*B,)'
     """
     left, right = as_shape(a), as_shape(b)
+    wide = wide_axes("vecdot", axis)
+    if wide is not None:
+        return wide
     if LIBRARY.get().products.vecdot_broadcasts_first:
         return _vecdot_broadcast(left, right, axis)
     if not left or not right:
@@ -656,8 +665,8 @@ def _negative(axes: TensordotAxes) -> bool:
 
 
 def _listed(value: object) -> list[int]:
-    if isinstance(value, Sequence):
-        return [operator.index(x) for x in value]
+    if isinstance(value, Sequence) or is_array(value):
+        return [operator.index(x) for x in value]  # type: ignore[attr-defined]
     return [operator.index(value)]  # type: ignore[arg-type]
 
 
