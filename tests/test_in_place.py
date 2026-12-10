@@ -5,12 +5,14 @@ is where it lies in the buffer. Two chains of views are asked of the
 layout rules and made on the real array: the target and the operand. In
 C order over the target, step `j` writes the element `target.ravel()[j]`
 and reads the element of the operand that NumPy's assignment broadcasts
-to that place. Where `in_place` answers `Known`, whether some step reads
-an element an earlier step wrote must be the opposite of its answer, for
-every assignment the facts allow. Where it answers `Known(True)`, the
-loop run in one pass must also leave the buffer as
-`target[...] = 3 * operand + 1` does in NumPy. `Refused` must be NumPy's
-assignment raising, and nothing else may be.
+to that place. Where `in_place` answers `Known`, its answer must be the
+opposite of whether some step reads an element an earlier step wrote, or
+two steps write one element from two different elements, for every
+assignment the facts allow. Where it answers `Known(True)`, the loop run
+in one pass must also leave the buffer as `target[...] = 3 * operand + 1`
+does in NumPy. `Refused` must be NumPy's assignment raising, and nothing
+else may be. Targets that hold an element twice are made with
+`as_strided`, on layouts of known sizes.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from typing import Any
 import numpy as np
 from hypothesis import given
 from hypothesis import strategies as st
+from numpy.lib.stride_tricks import as_strided
 
 import shaperules as sr
 from shaperules import Known, Refused, Unknown
@@ -36,6 +39,13 @@ def read_after_write(writes: np.ndarray[Any, Any], reads: np.ndarray[Any, Any]) 
     for step, where in enumerate(writes.tolist()):
         first.setdefault(where, step)
     return any(first.get(where, step) < step for step, where in enumerate(reads.tolist()))
+
+
+def written_twice(writes: np.ndarray[Any, Any], reads: np.ndarray[Any, Any]) -> bool:
+    """Whether two steps write one element from two different elements: then the order of the writes decides."""
+    source: dict[int, int] = {}
+    pairs = zip(writes.tolist(), reads.tolist(), strict=True)
+    return any(source.setdefault(where, read) != read for where, read in pairs)
 
 
 def fused(owner: np.ndarray[Any, Any], writes: np.ndarray[Any, Any], reads: np.ndarray[Any, Any]) -> Any:
@@ -93,8 +103,8 @@ def held(
         assert isinstance(answer, Known), f"{where}: {answer}, but NumPy's assignment works"
         writes = real_t.ravel()
         reads = reads.ravel()
-        raw = read_after_write(writes, reads)
-        assert raw != answer.value, f"{where} gives {L.text(operand)}: {answer}, but a read after a write is {raw}"
+        unsafe = read_after_write(writes, reads) or written_twice(writes, reads)
+        assert unsafe != answer.value, f"{where} gives {L.text(operand)}: {answer}, but unsafe is {unsafe}"
         if answer.value:
             assert np.array_equal(fused(owner, writes, reads), numpys(owner, real_base, ops_t, ops_o)), where
     return answer
@@ -287,3 +297,107 @@ def test_a_target_that_holds_an_element_twice() -> None:
     twice = L.Layout((3,), (0,))
     assert L.in_place(twice, twice) == Known(False)
     assert isinstance(L.in_place(L.Layout(("n", "n"), (1, 1)), L.Layout(("n", "n"), (1, 1))), Unknown)
+
+
+# Layouts of known sizes with any strides, made with `as_strided`: a stride
+# of 0, or one that is a multiple of another within the axis, makes a target
+# that holds an element twice, which NumPy's assignment writes in an order
+# of its own.
+
+
+def strided(rank: int) -> st.SearchStrategy[tuple[tuple[int, ...], tuple[int, ...], int]]:
+    """A shape, strides and a margin past the least address, which the offset adds."""
+    sizes = st.lists(st.integers(0, 3), min_size=rank, max_size=rank).map(tuple)
+    steps = st.lists(st.integers(-3, 3), min_size=rank, max_size=rank).map(tuple)
+    return st.tuples(sizes, steps, st.integers(0, 6))
+
+
+def placed(shape: tuple[int, ...], strides: tuple[int, ...], margin: int) -> L.Layout:
+    """The layout, with the offset that puts its least address at `margin`."""
+    low = sum((d - 1) * s for d, s in zip(shape, strides, strict=True) if d and s < 0)
+    return L.Layout(shape, strides, margin - low)
+
+
+def made(buffer: np.ndarray[Any, Any], layout: L.Layout) -> np.ndarray[Any, Any]:
+    offset = layout.offset
+    assert isinstance(offset, int)
+    strides = tuple(int(s) * buffer.itemsize for s in layout.strides)
+    return as_strided(buffer[offset:], tuple(int(d) for d in layout.shape), strides)  # type: ignore[no-any-return]
+
+
+def held_strided(target: L.Layout, operand: L.Layout) -> sr.Outcome[bool]:
+    answer = L.in_place(target, operand)
+    if not isinstance(answer, Known):
+        return answer
+    reach = [
+        int(lay.offset) + sum((int(d) - 1) * int(s) for d, s in zip(lay.shape, lay.strides, strict=True) if s > 0)
+        for lay in (target, operand)
+    ]
+    owner = np.arange(max(reach) + 1, dtype=np.int64)
+    real_t, real_o = made(owner, target), made(owner, operand)
+    reads = np.empty(real_t.shape, dtype=np.int64)
+    reads[...] = real_o
+    writes, reads = real_t.ravel(), reads.ravel()
+    unsafe = read_after_write(writes, reads) or written_twice(writes, reads)
+    where = f"target {L.text(target)}, operand {L.text(operand)}: {answer}"
+    assert unsafe != answer.value, where + f", but unsafe is {unsafe}"
+    if answer.value:
+        buffer = owner.copy()
+        t, o = made(buffer, target), made(buffer, operand)
+        t[...] = 3 * o + 1
+        assert np.array_equal(fused(owner, writes, reads), buffer), where
+    return answer
+
+
+def strided_pair(rank: int) -> st.SearchStrategy[Any]:
+    """A target and an operand of one rank, and the axes the operand is stretched over."""
+    return st.tuples(strided(rank), strided(rank), st.lists(st.booleans(), min_size=rank, max_size=rank))
+
+
+@RUNS
+@given(st.integers(1, 3).flatmap(strided_pair))
+def test_in_place_of_strided_layouts(drawn: Any) -> None:
+    (shape, steps_t, margin_t), (_, steps_o, margin_o), stretched = drawn
+    # The operand has the target's shape, or 1 along the axes it is stretched over.
+    shape_o = tuple(1 if s else d for d, s in zip(shape, stretched, strict=True))
+    held_strided(placed(shape, steps_t, margin_t), placed(shape_o, steps_o, margin_o))
+
+
+def test_a_target_that_writes_an_element_twice_from_two_elements() -> None:
+    """Issue #148: element 2 of the target is at (0, 1) and at (2, 0), and the two steps read 7 and 10."""
+    target, operand = L.Layout((3, 2), (1, 2), 0), L.Layout((3, 2), (2, 1), 6)
+    assert L.overlap(target, operand) == Known(False)
+    assert held_strided(target, operand) == Known(False)
+
+    def views(b: np.ndarray[Any, Any]) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        return as_strided(b, (3, 2), (8, 16)), as_strided(b[6:], (3, 2), (16, 8))
+
+    loop = np.arange(12, dtype=np.int64)
+    t, o = views(loop)
+    for i in range(3):
+        for j in range(2):
+            t[i, j] = 100 * o[i, j]
+    real = np.arange(12, dtype=np.int64)
+    t, o = views(real)
+    t[...] = 100 * o
+    assert (loop[2], real[2]) == (1000, 700)
+    # The same with names: the pair needs both axes long enough.
+    named = L.in_place(L.Layout(("n", "m"), (1, 2)), L.Layout(("n", "m"), (2, 1), "2*n*m"))
+    assert named == Unknown(
+        "the loop in place is not proven safe; the steps at (0, 1) and (2, 0) write one element"
+        " from two different elements if n is at least 3 and m is at least 2",
+        Known(False),
+    )
+    f = sr.Facts().at_least("n", 3).at_least("m", 2)
+    assert L.in_place(L.Layout(("n", "m"), (1, 2)), L.Layout(("n", "m"), (2, 1), "2*n*m"), facts=f) == Known(False)
+    # A stride of 0 along an axis the operand moves on.
+    assert held_strided(L.Layout((3,), (0,)), L.Layout((3,), (1,), 4)) == Known(False)
+
+
+def test_a_target_that_writes_an_element_twice_from_one_element() -> None:
+    """Issue #148: where both writes of an element read one element, the order of the writes does not matter."""
+    assert held_strided(L.Layout((3, 2), (1, 2)), L.Layout((3, 2), (0, 0), 20)) == Known(True)
+    assert held_strided(L.Layout((3, 2), (1, 2)), L.Layout((3, 2), (1, 2), 20)) == Known(True)
+    assert held_strided(L.Layout((3,), (0,)), L.Layout((1,), (0,), 4)) == Known(True)
+    # A view of a C-order array holds each element once, even where a stride may be 0 at no element.
+    assert L.in_place(L.c_order(("m", "m")), L.Layout(("m", "m"), ("m", 1), "m*m")) == Known(True)
