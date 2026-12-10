@@ -83,7 +83,7 @@ The check is sound and not complete, as the bounds below are: facts it accepts m
 
 ## A name fixed to a value
 
-Bounds alone do not see that `n*m` is `m` when `n` is 1: the interval of `n*m - m` is not `[0, 0]`. A name the facts fix, to an integer or to another name, is written as its value before any proof, so every rule uses it:
+Bounds alone do not see that `n*m` is `m` when `n` is 1: the interval of `n*m - m` is not $[0, 0]$. A name the facts fix, to an integer or to another name, is written as its value before any proof, so every rule uses it:
 
 ```python
 >>> one = sr.Facts().at_least("n", 1).at_most("n", 1)

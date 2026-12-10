@@ -172,6 +172,8 @@ builds it into `site/` the way CI does. `--strict` turns a broken link or a page
 
 The site runs shaperules in the reader's browser, on Pyodide. Nothing is loaded until a reader runs an example or edits the "Ask a rule" widget; then Pyodide comes from a CDN, at the version pinned in `PYODIDE` at the top of `docs/javascripts/shaperules-live.js`, now 314.0.8. Change it there.
 
+Mathematics is written as `$...$` in a line and `$$...$$` on a line of its own, read by `pymdownx.arithmatex`. KaTeX typesets it in the reader's browser, at the version pinned in `KATEX` at the top of `docs/javascripts/math.js`, now 0.19.1, and only a page that has some loads it. What a reader could type into Python or read back from shaperules stays code: a size as the library writes it, `(n+1)//2`, a shape, a condition as the library prints it, a call. What a page defines or reasons about is mathematics: its own quantities, inequalities and equations stated as mathematics, ranges of integers, orders of growth, the steps of a proof. In a formula `//` is written with floor brackets, $\lfloor (n+1)/2 \rfloor$. A `|` in inline maths in a table cell ends the cell: write `\mid` or `\lvert`.
+
 `tools/docs_hooks.py` is an MkDocs hook, named by `hooks:` in `mkdocs.yml`. It zips `src/shaperules` into the built site as `assets/shaperules.zip`, which the browser unpacks, so a page runs the source it was built from and not the release on PyPI. It also shows every fence of Python that starts with `>>>` as a console session and colours the `Known`, `Refused` and `Unknown` of its output, fills in the answers of the widget and the table of one question asked of three libraries on the home page, so they show before Python loads, and replaces the counts a page quotes, written as `sr:` and a name in braces, with the numbers counted at build time.
 
 `docs/javascripts/sr_live.py` is the Python the browser runs, and the hook imports the same file to compute those answers, so a page and its widget cannot disagree. Under `mkdocs serve` the hook imports `src` once, when the server starts: restart it after editing `src`, or the answers it fills in are the old ones.
@@ -284,7 +286,7 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tools/markdown_lines.py`, `tests/test_markdown.py` | Every Markdown file one line per paragraph: the joiner and the test. |
 | `docs/`, `mkdocs.yml` | This site. |
 | `tools/docs_hooks.py` | The MkDocs hook: the source zipped into the site, console sessions, and the answers and counts the home page shows before Python loads. |
-| `docs/javascripts/` | The live examples: `shaperules-live.js`, the Run control, the playground and the widget, and `sr_live.py`, the Python the browser and the hook both run. |
+| `docs/javascripts/` | The live examples: `shaperules-live.js`, the Run control, the playground and the widget, and `sr_live.py`, the Python the browser and the hook both run. `math.js`, which typesets a page's mathematics with KaTeX. |
 | `docs/stylesheets/` | The site's style. |
 | `docs/assets/hero.svg` | The README's image, the same lines as its "The same session as text" block. |
 

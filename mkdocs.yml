@@ -47,13 +47,16 @@ theme:
     - content.tabs.link
     - content.action.edit
 
-# The site's own style and the live examples. The examples run shaperules in the reader's
-# browser on Pyodide, which javascripts/shaperules-live.js loads from a CDN the first time a
-# reader asks for it and never before. tools/docs_hooks.py puts the source in the site for it.
+# The site's own style, the live examples and the mathematics. The examples run shaperules in
+# the reader's browser on Pyodide, which javascripts/shaperules-live.js loads from a CDN the first
+# time a reader asks for it and never before. tools/docs_hooks.py puts the source in the site for
+# it. javascripts/math.js typesets the `$...$` and `$$...$$` of a page with KaTeX, which it loads
+# from a CDN only on a page that has some.
 extra_css:
   - stylesheets/extra.css
 extra_javascript:
   - javascripts/shaperules-live.js
+  - javascripts/math.js
 
 hooks:
   - tools/docs_hooks.py
@@ -110,6 +113,8 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
+  - pymdownx.arithmatex:
+      generic: true
   - pymdownx.details
   - pymdownx.superfences
   - pymdownx.inlinehilite

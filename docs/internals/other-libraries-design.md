@@ -62,12 +62,12 @@ The three differences the issue expected:
 
 1. **torch divides two integer tensors into `float32`.** NumPy gives `float64`. Confirmed, and it is not only division: every int-to-float function does the same (331 cells), and 137 more give `float32` where NumPy gives `float16`. JAX 64-bit is not "always `float64`" either. It gives `float32` for 8 to 32-bit ints and `float64` for 64-bit ones.
 2. **torch refuses a slice with a negative step.** Confirmed, every one.
-3. **JAX works in 32 bits by default.** Confirmed, and it narrows the operands as well as the result: an array asked for as `int64` is `int32`. So in 32-bit JAX the `int64` rows only mean "`int64` was asked for". Narrowed inputs give narrowed outputs: 32-bit(a, b) = narrow(64-bit(narrow(a), narrow(b))) in all but 36 of 15,932 cells. The 36 are `jnp.dot` with a Python number.
+3. **JAX works in 32 bits by default.** Confirmed, and it narrows the operands as well as the result: an array asked for as `int64` is `int32`. So in 32-bit JAX the `int64` rows only mean "`int64` was asked for". Narrowed inputs give narrowed outputs: $\text{32-bit}(a, b) = \text{narrow}(\text{64-bit}(\text{narrow}(a), \text{narrow}(b)))$ in all but 36 of 15,932 cells. The 36 are `jnp.dot` with a Python number.
 
 Python ints by value act three ways:
 
 - NumPy raises when the int does not fit the array's type.
-- torch accepts any int in [-2⁶³, 2⁶⁴) and wraps it, so `int8` plus 1000 is `int8`.
+- torch accepts any int in $[-2^{63}, 2^{64})$ and wraps it, so `int8` plus 1000 is `int8`.
 - JAX accepts any int in its default integer's range, whatever the array, and raises outside it, even with a `float32` array.
 
 Not measured:

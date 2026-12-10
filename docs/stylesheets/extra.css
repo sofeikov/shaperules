@@ -1001,3 +1001,31 @@
     animation: none;
   }
 }
+
+/* Mathematics: `$...$` and `$$...$$`, typeset by KaTeX (javascripts/math.js).
+ * KaTeX sets its type at 1.21em, which stands out beside Inter; this brings it to the body's
+ * size and colour, in both schemes. A display formula keeps to the column and scrolls on its
+ * own when it is wider. Before KaTeX has loaded the TeX shows as it is written, in the same
+ * box, so the page does not move much when it is typeset. */
+
+.md-typeset .katex {
+  font-size: 1.1em;
+  color: inherit;
+}
+.md-typeset div.arithmatex {
+  margin: 1em 0;
+  padding: 0.25em 0;
+  min-height: 2.4em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+.md-typeset div.arithmatex > .katex-display {
+  margin: 0;
+}
+.md-typeset .sr-math-nowrap {
+  white-space: nowrap;
+}
+.md-typeset .arithmatex:not([data-typeset]) {
+  color: var(--md-default-fg-color--light);
+}

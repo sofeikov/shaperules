@@ -4,7 +4,11 @@ This page records how the layout rules are built and why, and what comes after t
 
 ## What a layout is
 
-A layout is a shape, a stride per axis and an offset, so the element at index `i` lies at `offset + sum(i[k] * strides[k])` in a buffer. That is what NumPy keeps for every array (`shape`, `strides`, and the data pointer less the start of the buffer), and the calls that make views change only these three.
+A layout is a shape, a stride per axis and an offset, so the element at index $i$ lies in a buffer at
+
+$$\text{offset} + \sum_k i_k \cdot \text{strides}_k.$$
+
+That is what NumPy keeps for every array (`shape`, `strides`, and the data pointer less the start of the buffer), and the calls that make views change only these three.
 
 **Strides count elements.** No rule for indexing, moving axes or reshaping depends on the item size, and contiguity and overlap can be worked out in elements. A client that needs bytes multiplies by the item size. Strides in bytes would be needed only for `.view()` with another element type, or for buffers not aligned to their item size. A client that has either can wrap these rules.
 
@@ -49,7 +53,7 @@ A copy is laid out in C order in a new buffer, at offset 0.
 
 `overlap(a, b)` is `np.shares_memory` for two layouts. A layout does not say which buffer it is over, so the rule takes the caller's word that the two are over one. Whether two arrays share an element is the general question: the integer points of two boxes, each mapped into the buffer by its strides, and whether the images meet. NumPy's `solve_may_share_memory` answers it for integers with a bounded search, and it is hard even there. For formulas the rule has two proofs of `Known(False)`, which are sound and cover the cases a client fusing loops meets first, and one of `Known(True)`.
 
-**The ranges are apart.** A layout with an element reaches the offsets from its first offset plus `(n_k - 1) * s_k` over its negative strides to its first offset plus the same over its positive ones. When the least offset of one is past the greatest of the other for every assignment, they share nothing: `u[:3]` and `u[3:]`, or `a[0]` and `a[-1]`. The sign of each stride must be proven, and axes of length 1 are skipped.
+**The ranges are apart.** A layout with an element reaches the offsets from its first offset plus $(n_k - 1)\, s_k$ over its negative strides to its first offset plus the same over its positive ones. When the least offset of one is past the greatest of the other for every assignment, they share nothing: `u[:3]` and `u[3:]`, or `a[0]` and `a[-1]`. The sign of each stride must be proven, and axes of length 1 are skipped.
 
 **A divisor separates the first offsets.** Every offset a layout reaches is its first offset plus a multiple of each of its strides, so plus a multiple of any divisor common to all the strides of both layouts. When the difference of the first offsets is never a multiple of that divisor, they never meet: `u[::2]` and `u[1::2]`. The divisor is one of two kinds:
 
@@ -62,7 +66,7 @@ An array with no elements shares nothing, so neither proof needs a fact that the
 
 Anything else is `Unknown`, with `True` as the likely reading. That breaks the rule that `likely` is the answer when no name is small: the proofs miss pairs that are apart however large the sizes. `True` is the safe reading for a client deciding whether to copy, and the reason names the element, and the conditions, that would make it a proof.
 
-**Bounds of a difference.** The difference of two offsets often has terms of both signs. The first and the last row of an `(n, m)` array are `m*n - 2*m + 1` apart, and `bounds` finds no least value for it: it adds up the least value of each term, and `-2*m` has none. So the proofs also write each name as its least size under the facts plus a new name, which for `n >= 2` gives `m*q + 1`, and read the least value from that. A formula with a floored division in it is left to `bounds`. A term of `d` names so written becomes `2**d` terms, so the step counts them first and gives up past `forms.MAX_TERMS` in all, as a size of more terms is `ANY`: a stride of a C-order array of rank 24 is a product of 23 names, and writing it out took seconds and gigabytes. This step is local to the overlap rule for now; `Facts.bounds` could take it, which would prove more for every rule.
+**Bounds of a difference.** The difference of two offsets often has terms of both signs. The first and the last row of an `(n, m)` array are `m*n - 2*m + 1` apart, and `bounds` finds no least value for it: it adds up the least value of each term, and `-2*m` has none. So the proofs also write each name as its least size under the facts plus a new name, which for `n >= 2` gives `m*q + 1`, and read the least value from that. A formula with a floored division in it is left to `bounds`. A term of `d` names so written becomes $2^d$ terms, so the step counts them first and gives up past `forms.MAX_TERMS` in all, as a size of more terms is `ANY`: a stride of a C-order array of rank 24 is a product of 23 names, and writing it out took seconds and gigabytes. This step is local to the overlap rule for now; `Facts.bounds` could take it, which would prove more for every rule.
 
 The tests draw a base shape and two chains of views, ask the rules, and compare every `Known` with `np.shares_memory` on real arrays, for every assignment of small sizes the facts allow: in general, for known sizes, and on axes long enough that every slice of a few elements has a layout.
 

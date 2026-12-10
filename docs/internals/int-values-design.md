@@ -33,11 +33,11 @@ The windows say where each library stops accepting an int at all:
 
 | Library | Window | Depends on |
 |---|---|---|
-| NumPy | the range of the type the int is cast to: `[-128, 127]` beside `int8`, `[0, 2**64)` beside `uint64`, below `2**1024 - 2**970` beside a float | the other operand's type |
-| torch | `[-2**63, 2**64)`, what fits an `int64` or a `uint64`, for 810 slots | nothing |
-| JAX | its default integer's range, `[-2**31, 2**31)` in 32-bit mode and `[-2**63, 2**63)` in 64-bit mode, for 2,291 slots; `[-2**63, 2**64)` in both modes for the other 2 | the mode only, not the other operand, except for those 2 |
+| NumPy | the range of the type the int is cast to: $[-128, 127]$ beside `int8`, $[0, 2^{64})$ beside `uint64`, below $2^{1024} - 2^{970}$ beside a float | the other operand's type |
+| torch | $[-2^{63}, 2^{64})$, what fits an `int64` or a `uint64`, for 810 slots | nothing |
+| JAX | its default integer's range, $[-2^{31}, 2^{31})$ in 32-bit mode and $[-2^{63}, 2^{63})$ in 64-bit mode, for 2,291 slots; $[-2^{63}, 2^{64})$ in both modes for the other 2 | the mode only, not the other operand, except for those 2 |
 
-JAX's other 2 windows are `pow` and `power` with the Python int as the base and another Python int, 2, as the exponent. JAX reads that int as torch does, `[-2**63, 2**64)` in both modes, and wraps it: `jnp.power(2**40, 2)` is `int32` 0 in 32-bit mode, and in 64-bit mode `jnp.power(2**63, 2)` is `int64` where `jnp.add(2**63, 2)` raises `OverflowError`. So "JAX takes any int in its default integer's range" holds for every slot but these.
+JAX's other 2 windows are `pow` and `power` with the Python int as the base and another Python int, 2, as the exponent. JAX reads that int as torch does, $[-2^{63}, 2^{64})$ in both modes, and wraps it: `jnp.power(2**40, 2)` is `int32` 0 in 32-bit mode, and in 64-bit mode `jnp.power(2**63, 2)` is `int64` where `jnp.add(2**63, 2)` raises `OverflowError`. So "JAX takes any int in its default integer's range" holds for every slot but these.
 
 Inside its window torch and JAX both wrap: `int8` plus 1000 is `int8` holding -23 in both. Neither changes the result type by value inside the window. The 1,175 slots torch answers the same at every probe are all a `TypeError` at every value, such as `torch.sin(1)`, which takes no Python number.
 
@@ -71,7 +71,7 @@ Beside `bool`, or beside another Python int, where the int sets the result type 
 | `2**63` | `OverflowError` | `RuntimeError` | `OverflowError` | `OverflowError` |
 | `2**64` | `OverflowError` | `OverflowError` | `OverflowError` | `OverflowError` |
 
-torch reads an int in `[2**63, 2**64)` as a `uint64`. Beside an array that sets the type it wraps like any other. Beside `bool`, another Python int or a Python complex its own type counts, and torch refuses to promote `bool` with `uint64` (`RuntimeError`). Beside a Python float it does not: `torch.add(2**63, 2.0)` is `float32`. These are 54 of torch's 129 refusals inside the window.
+torch reads an int in $[2^{63}, 2^{64})$ as a `uint64`. Beside an array that sets the type it wraps like any other. Beside `bool`, another Python int or a Python complex its own type counts, and torch refuses to promote `bool` with `uint64` (`RuntimeError`). Beside a Python float it does not: `torch.add(2**63, 2.0)` is `float32`. These are 54 of torch's 129 refusals inside the window.
 
 ### Changes inside the window
 
@@ -79,7 +79,7 @@ torch reads an int in `[2**63, 2**64)` as a `uint64`. Beside an array that sets 
 |---|---:|---|
 | NumPy | 52 | An integer to a negative integer power (`ValueError`), and a unary function of an int past `int64`, which NumPy holds in an object array and has no loop for (`TypeError`). Both are handled today. |
 | NumPy | 17 | No refusal, another type: `negative(2**63)` is `uint64`, and an int past `uint64` makes an object array, which is not covered (`#`). Handled today. |
-| torch | 54 | `[2**63, 2**64)` read as `uint64`, beside `bool`, another Python int or a Python complex (`RuntimeError`). |
+| torch | 54 | $[2^{63}, 2^{64})$ read as `uint64`, beside `bool`, another Python int or a Python complex (`RuntimeError`). |
 | torch | 50 | `pow` and `power`. With the int as the exponent, a negative one beside an integer base is refused, and so is one that does not fit the base's type: `pow(int8, 128)`, `pow(float16, 65520)` and `pow(float16, -65519)` raise `RuntimeError`, "value cannot be converted to type int8_t without overflow" ("... type c10::Half ..." for `float16`). Beside torch's partial types, `uint16` to `uint64`, `complex32` and the `float8` types, an exponent other than 0 and 1, or a base other than 1, is refused. |
 | torch | 25 | `floor_divide`, `fmod`, `mod` and `remainder` of an integer array by an int that is 0 once wrapped: by 0, by 256 beside `int8`, by `-2**31` beside `int16` (`RuntimeError`, "ZeroDivisionError"). |
 | JAX | 20 | `pow` and `power` of an integer base. JAX raises the base to an integer exponent itself: a negative one is refused with `TypeError`, and any non-negative one is taken, past the window too. A float base takes any int: those are 32 of the slots that are the same at every probe. |
@@ -90,10 +90,10 @@ torch's wrapped zero divisor is the one refusal that no finite set of probes can
 
 | Cause | NumPy | torch | JAX |
 |---|---|---|---|
-| the int does not fit what the library converts it to | `OverflowError`, "Python integer 1000 out of bounds for int8" | `OverflowError` outside `[-2**63, 2**64)`: "int too big to convert" above it, "can't convert negative int to unsigned" below it; `RuntimeError` for a checked conversion inside it | `OverflowError`, "An overflow was encountered while parsing an argument to a jitted computation" |
+| the int does not fit what the library converts it to | `OverflowError`, "Python integer 1000 out of bounds for int8" | `OverflowError` outside $[-2^{63}, 2^{64})$: "int too big to convert" above it, "can't convert negative int to unsigned" below it; `RuntimeError` for a checked conversion inside it | `OverflowError`, "An overflow was encountered while parsing an argument to a jitted computation" |
 | an integer to a negative integer power | `ValueError` | `RuntimeError` | `TypeError` |
 | a divisor that is 0 once wrapped | not reached: the int must fit first | `RuntimeError` | none: JAX does not raise for a zero divisor |
-| `[2**63, 2**64)` beside `bool`, another Python int or a Python complex | `OverflowError` | `RuntimeError`, "Promotion for uint16, uint32, uint64 types is not supported" | `OverflowError` |
+| $[2^{63}, 2^{64})$ beside `bool`, another Python int or a Python complex | `OverflowError` | `RuntimeError`, "Promotion for uint16, uint32, uint64 types is not supported" | `OverflowError` |
 
 The same cause raises three classes in three libraries, so a refusal by value names the class the library raised, as the element-type refusals of torch and JAX already do (`Refusal.measured`).
 
@@ -101,10 +101,10 @@ The same cause raises three classes in three libraries, so a refusal by value na
 
 | Call | NumPy | torch | JAX |
 |---|---|---|---|
-| `result_type(array, INT)` | never looks at the value | `OverflowError` outside `[-2**63, 2**64)`; beside `bool`, `RuntimeError` in `[2**63, 2**64)` | never looks at the value: `result_type(int8, 2**100)` is `int8`, in both modes |
-| a lone int, `result_type(INT)` | `int64`, then `uint64` from `2**63`, then an object array from `2**64` | `torch.result_type` takes no lone number; `torch.tensor(INT)` is `int64` in `[-2**63, 2**63)` and raises `ValueError` outside it, below `-2**63` as from `2**63` | always the default integer, whatever the value; `jnp.asarray(INT)` checks the window |
+| `result_type(array, INT)` | never looks at the value | `OverflowError` outside $[-2^{63}, 2^{64})$; beside `bool`, `RuntimeError` in $[2^{63}, 2^{64})$ | never looks at the value: `result_type(int8, 2**100)` is `int8`, in both modes |
+| a lone int, `result_type(INT)` | `int64`, then `uint64` from `2**63`, then an object array from `2**64` | `torch.result_type` takes no lone number; `torch.tensor(INT)` is `int64` in $[-2^{63}, 2^{63})$ and raises `ValueError` outside it, below `-2**63` as from `2**63` | always the default integer, whatever the value; `jnp.asarray(INT)` checks the window |
 | `tensordot(array, INT, 0)` and the other products | the int is made an array first, so its type is its value's (`_lone_int` today) | refused at every value: torch's products take no Python number | the window, then the table |
-| `where(c, array, INT)` | `OverflowError` where the int does not fit the array's type | `RuntimeError` where it does not fit, with `uint8` taking `[-255, 255]`; a float array any int in `[-2**63, 2**64)` | the window |
+| `where(c, array, INT)` | `OverflowError` where the int does not fit the array's type | `RuntimeError` where it does not fit, with `uint8` taking $[-255, 255]$; a float array any int in $[-2^{63}, 2^{64})$ | the window |
 | `clip(array, INT, None)` | `OverflowError` above the type's range only, a lower bound below it is taken | `clamp`: a lower bound above the range and an upper bound below it are refused with `RuntimeError`, and so is a Python float past `float16`'s range beside `float16` | the window |
 
 `where` and `clip` are shape rules here: their docstrings say the element type is `result_type` of the operands, which is right for the type and wrong by value in all three libraries.
@@ -141,11 +141,11 @@ The issue asks for an `IntValues` hook in each profile. `IntValues` already exis
 
 So the hook stays a table, generated from each library by the asker that already measured `tools/comparison.json`. No library gets a callable:
 
-- torch is not one rule. "Accepts `[-2**63, 2**64)` and wraps" holds for 810 of its 2,114 slots. Its 129 others are four families (the table above), and a rule for torch would be a window plus a list of exceptions per function: a table written by hand that `--check` cannot regenerate.
+- torch is not one rule. "Accepts $[-2^{63}, 2^{64})$ and wraps" holds for 810 of its 2,114 slots. Its 129 others are four families (the table above), and a rule for torch would be a window plus a list of exceptions per function: a table written by hand that `--check` cannot regenerate.
 - JAX is nearly one rule, a window, but not for `pow`, and the table holds `pow` with no special case.
 - Part 2 of the design keeps code hooks for where an algorithm differs. Here the algorithm is the same in every library: find the value's cell among the probes, and where two probes that agree enclose it, take theirs.
 
-The cost is the gaps between probes. A value between two probes that disagree answers `Unknown`, as in NumPy today. For torch that is its wrapped zero divisors and its `float16` checked conversions, between 32,768 and 65,535 and between -2**31 and -32,769 (`pow(float16, -65519)` raises where -32,769 is taken). For JAX there are none, since every window edge is a probe.
+The cost is the gaps between probes. A value between two probes that disagree answers `Unknown`, as in NumPy today. For torch that is its wrapped zero divisors and its `float16` checked conversions, between 32,768 and 65,535 and between $-2^{31}$ and -32,769 (`pow(float16, -65519)` raises where -32,769 is taken). For JAX there are none, since every window edge is a probe.
 
 ### What changes
 
@@ -161,7 +161,7 @@ The cost is the gaps between probes. A value between two probes that disagree an
 
     The class is NumPy's as today under NumPy, and the measured one under a library with its own exceptions (`Refusal.measured`). Under this rule NumPy's 45 profiles decode exactly as they do now: its type cells are types, its `O` cells are `int-overflow`, its `V` cells are all an integer base to a negative exponent, and its `!` cells are `no-loop`. `_is_error` and `_combine`, which decide among several Python ints and between a value and the type `int`, test for an error by `O`, `V` and `!`. They test by `codes.REFUSALS` instead, or an `R` cell would not count as an error: under torch `add(2**63, 5)` would answer `Unknown` where it is refused, `int-value`.
 4. **Profile characters.** JAX's 64-bit tables need 71 profiles, past the 62 of `PROFILE_CHARS`, and the generator names the rest from U+0100 on (`profile_char`). `_by_value` finds a profile by `profile_chars.index`, which must read those as `tools/compare_libraries.py`'s `_profile_index` does.
-5. **`result_type` and `product_dtype`** read the new rows instead of `_lone_int`, and answer a Python int by value under every library that has them. Under JAX `result_type(int8, INT)` is then `int8` for every value, as `jnp.result_type` says. Under torch `result_type` gains refusals it never made: `int-overflow` (`OverflowError`) outside `[-2**63, 2**64)`, as `torch.result_type(int8, 2**64)`, and `int-value` (`RuntimeError`) for `[2**63, 2**64)` beside `bool`, as `torch.result_type(bool, 2**63)`. The lone int under torch is `int-value` (`ValueError`) outside `[-2**63, 2**63)`, from `torch.tensor`. Under JAX the lone int is read through `jnp.asarray`, so it gains `int-overflow` (`OverflowError`) outside the window: `jnp.asarray(2**31)` raises in 32-bit mode, where `result_type(2**31)` was `int32`.
+5. **`result_type` and `product_dtype`** read the new rows instead of `_lone_int`, and answer a Python int by value under every library that has them. Under JAX `result_type(int8, INT)` is then `int8` for every value, as `jnp.result_type` says. Under torch `result_type` gains refusals it never made: `int-overflow` (`OverflowError`) outside $[-2^{63}, 2^{64})$, as `torch.result_type(int8, 2**64)`, and `int-value` (`RuntimeError`) for $[2^{63}, 2^{64})$ beside `bool`, as `torch.result_type(bool, 2**63)`. The lone int under torch is `int-value` (`ValueError`) outside $[-2^{63}, 2^{63})$, from `torch.tensor`. Under JAX the lone int is read through `jnp.asarray`, so it gains `int-overflow` (`OverflowError`) outside the window: `jnp.asarray(2**31)` raises in 32-bit mode, where `result_type(2**31)` was `int32`.
 6. **Python floats and complex numbers by value.** The generator asks every Python float operand at `FLOAT_PROBES`: the 16 values above, with every finite one's negative beside it, so that a negative value such as -1.0 does not fall between -7e4 and -0.0. It writes `FLOAT_PROFILES` and `FLOAT_CELLS` beside the int tables, read into a `FloatValues` record of the same form as `IntValues`. A value is looked up the same way: at a probe, or between two finite probes that agree, and inf, -inf and nan only at themselves. NumPy's and JAX's profiles are each the same at every probe, so only torch's `pow` and `power` answer by value. Complex numbers are asked at `COMPLEX_PROBES`, the 11 values above, and tabulated the same way, but they have no order: a complex value is looked up only at a probe, and any other answers by its profile where that is the same at every probe and `Unknown` otherwise. Only torch's `pow` and `power` beside its three half-width types have such profiles. The decoding rule above applies, and torch's refusals here are `int-value` too, though the operand is a float or complex (question 2).
 7. **Messages.** "does not fit the type NumPy casts it to" names the library.
 8. **Exceptions.** `tools/generate_raises.py` maps `int-overflow`, `negative-power` and `int-value` for torch and JAX to `AS_MEASURED`, as it does `no-loop`, under `ufunc_dtype`, `ufunc_dtypes`, `product_dtype` and `result_type`. `docs/reference/refusals.md` adds `result_type` to the rules of `int-overflow`. The Raises column of `negative-power` becomes as measured: `ValueError` under NumPy, `RuntimeError` under torch and `TypeError` under JAX. It also gains a row for `int-value`: under torch, `ufunc_dtype`, `ufunc_dtypes` and `result_type`, `RuntimeError` or `ValueError` as measured; NumPy and JAX never raise it.

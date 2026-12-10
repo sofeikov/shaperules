@@ -160,7 +160,7 @@ Known(value='float32')
 
 ```
 
-**Python numbers by value.** A Python number given by its value is judged as torch judges it. A Python int that fits `int64` wraps into an integer array's type, where NumPy raises; one from 2**64, or below -2**63, is refused, `int-overflow`. torch has refusals by value of its own too, of the kind `int-value`: `power` converts its exponent with a check, so an `int8` array to 128 is refused, and so is a `float16` array to the Python float `1e300`. A value between two of the measured ones that disagree answers `Unknown`, as does the type `int` wherever some value would change the answer.
+**Python numbers by value.** A Python number given by its value is judged as torch judges it. A Python int that fits `int64` wraps into an integer array's type, where NumPy raises; one from $2^{64}$, or below $-2^{63}$, is refused, `int-overflow`. torch has refusals by value of its own too, of the kind `int-value`: `power` converts its exponent with a check, so an `int8` array to 128 is refused, and so is a `float16` array to the Python float `1e300`. A value between two of the measured ones that disagree answers `Unknown`, as does the type `int` wherever some value would change the answer.
 
 ```python
 >>> torch.ufunc_dtype("add", "int8", 1000)

@@ -56,7 +56,7 @@ What the rule says about where the function raises is in two fields. `same` hold
 ### What the search holds
 
 1. Every mix of the sizes 0 to 3. Two sizes equal wherever the function returns are taken to be required equal.
-2. Every mix of the sizes 0 to 11, or 4096 of them drawn at random when there are more than three sizes left. Each axis is fitted with a sum of these terms, with fractions for coefficients: 1, each size, each product of two sizes, and `(x + r)//q` for each size `x`, `q` 2 or 3 and `0 <= r < q`. A formula with fractions is written as one division: `n*n/2 + n/2` is `(n*n+n)//2`. Where the function raises is described by which sizes are 0, 1, or 2 and more.
+2. Every mix of the sizes 0 to 11, or 4096 of them drawn at random when there are more than three sizes left. Each axis is fitted with a sum of these terms, with fractions for coefficients: 1, each size, each product of two sizes, and $\lfloor (x + r)/q \rfloor$ for each size $x$, $q$ 2 or 3 and $0 \le r < q$. A formula with fractions is written as one division: `n*n/2 + n/2` is `(n*n+n)//2`. Where the function raises is described by which sizes are 0, 1, or 2 and more.
 3. The rule is then held to the function at 48 mixes of sizes up to 20, each with a size above 11.
 
 Where any of that fails, `find_rule` raises `RuleNotFound` and says why. The larger and the smaller of two sizes are not in the search, so a function that needs them has no rule:

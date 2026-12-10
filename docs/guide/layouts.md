@@ -20,7 +20,9 @@ Each takes [`facts=`](facts.md), and sizes that are names: the answers hold for 
 
 ## A layout
 
-A [`Layout`][shaperules.layout.Layout] is a shape, one stride per axis and an offset. All three count elements, not bytes, and all are sizes, so they can be formulas over names. The element at index `(i, j)` lies at `offset + i * strides[0] + j * strides[1]` in the buffer.
+A [`Layout`][shaperules.layout.Layout] is a shape, one stride per axis and an offset. All three count elements, not bytes, and all are sizes, so they can be formulas over names. The element at index $(i, j)$ lies in the buffer at
+
+$$\text{offset} + i \cdot \text{strides}_0 + j \cdot \text{strides}_1.$$
 
 [`c_order(shape)`][shaperules.layout.c_order] is the layout of a new array: `np.zeros`, `np.empty`, `np.arange(...).reshape(...)`, and every copy NumPy makes. `f_order` is the Fortran one.
 

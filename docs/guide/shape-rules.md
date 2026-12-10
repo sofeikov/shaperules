@@ -1075,7 +1075,7 @@ Known(value=PolyForm(terms=((('n',), 1),)))
 
 ```
 
-A step that is a size has no formula, since `ceil(n / k)` is not one, and its likely reading is `ANY`.
+A step that is a size has no formula, since $\lceil n / k \rceil$ is not one, and its likely reading is `ANY`.
 
 ## Axis helpers
 
