@@ -183,7 +183,7 @@ NUMPY = Library(
         reduce_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST, moveaxis_alike=False,
         transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
     ),
-    joins=Joins(empty_1d_operand=EmptyOperand.JOINED),
+    joins=Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False),
     # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.
     products=Products(
         contracted_one_broadcasts=False,

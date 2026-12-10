@@ -625,10 +625,11 @@ def moveaxis(
     at = run_at(operand)
     if at is not None:
         return _moveaxis_run(operand, at, _listed(source), _listed(destination))
-    sources = normalize_axes(_listed(source), len(operand))
+    # NumPy brings every source into range before it looks for one named twice, then the destinations.
+    sources = _range_first(_listed(source), len(operand))
     if isinstance(sources, Refused):
         return sources
-    targets = normalize_axes(_listed(destination), len(operand))
+    targets = _range_first(_listed(destination), len(operand))
     if isinstance(targets, Refused):
         return targets
     if len(sources) != len(targets):
@@ -764,11 +765,25 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
     at = run_at(operand)
     if at is not None:
         return _placed("expand_dims", operand, at, [(_index(a), 1) for a in wanted])
-    axes = normalize_axes(wanted, len(operand) + len(wanted))
+    axes = _range_first(wanted, len(operand) + len(wanted))
     if isinstance(axes, Refused):
         return axes
     rest = iter(operand)
     return Known(tuple(1 if i in axes else next(rest) for i in range(len(operand) + len(wanted))))
+
+
+def _range_first(axes: Sequence[int], rank: int) -> tuple[int, ...] | Refused:
+    """`normalize_axes` with every axis brought into range before one named twice is looked for.
+
+    NumPy's `normalize_axis_tuple` checks in this order, so `moveaxis` and
+    `expand_dims` raise `AxisError` for `(0, 0, 5)` of three axes, where
+    `normalize_axes`, walking the axes in turn, meets the repeat first.
+    """
+    for one in axes:
+        ranged = normalize_axis(_index(one), rank)
+        if isinstance(ranged, Refused):
+            return ranged
+    return normalize_axes(axes, rank)
 
 
 def _no_axes(axis: Axis, taken: bool, range_first: bool = False) -> Axis | Refused:

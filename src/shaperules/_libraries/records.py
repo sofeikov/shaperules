@@ -160,7 +160,7 @@ class RepeatedAxisOrder(Enum):
     RANGE_FIRST = "range-first"
     """The pairs of axes walked in order, so refused for the axis out of range, or for sizes before it that differ."""
     DEPENDS = "depends"
-    """On the library's version: `Unknown`, with no likely answer."""
+    """On the library's version: `Unknown`, likely refused for the axis named twice, as the newest version does."""
 
 
 class EmptyOperand(Enum):
@@ -380,6 +380,14 @@ class Joins:
     """
 
     empty_1d_operand: EmptyOperand
+    scalars_first: bool
+    """Whether `concatenate` refuses an operand with no axes wherever it stands, before it reads the axis.
+
+    torch looks at every operand for no axes first. NumPy and JAX look at
+    the first alone, then bring the axis into range for it, so in
+    `concatenate([(3,), ()], 5)` they refuse the axis, and with an axis in
+    range the later operand's rank, which differs from the first's.
+    """
 
 
 @dataclass(frozen=True)

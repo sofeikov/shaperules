@@ -233,16 +233,28 @@ def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
     operands = cast("list[Sizes]", every)
     if axis is None:
         return Known((_sum(prod(s) for s in operands),))
-    if any(not s for s in operands):
+    # NumPy looks at the first array for no axes and brings the axis into range for it, then compares each
+    # other array with it in turn, its rank and then its sizes. torch looks at every array for no axes first.
+    if not operands[0] or (LIBRARY.get().joins.scalars_first and any(not s for s in operands)):
         return refused("join-scalar", "concatenate: an array with no axes cannot be concatenated")
     rank = len(operands[0])
-    if any(len(s) != rank for s in operands):
-        listing = " ".join(fmt_shape(s) for s in operands)
-        return refused("join-rank", f"concatenate: the arrays have different numbers of dimensions: {listing}")
     fixed = normalize_axis(axis, rank)
     if isinstance(fixed, Refused):
         return fixed
     listing = " ".join(fmt_shape(s) for s in operands)
+    apart = next((k for k, s in enumerate(operands) if len(s) != rank), None)
+    if apart is not None:
+        # The arrays before it are compared first: sizes that differ there are refused for that.
+        before = _joined(operands[:apart], fixed, listing)
+        if isinstance(before, Refused):
+            return before
+        return refused("join-rank", f"concatenate: the arrays have different numbers of dimensions: {listing}")
+    return _joined(operands, fixed, listing)
+
+
+def _joined(operands: Sequence[Sizes], fixed: int, listing: str) -> Outcome[Shape]:
+    """`concatenate` of shapes of one rank along the axis `fixed`, in range; `listing` names every operand."""
+    rank = len(operands[0])
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
     columns: list[tuple[int, list[Dim]]] = []
     for i in range(rank):
@@ -257,10 +269,32 @@ def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
         )
         parts.append(meet(column, refusal, f"sizes at axis {i}"))
         columns.append((i, column))
+    if any(isinstance(part, Refused) for part in parts):
+        first = _first_apart(operands, fixed, parts)
+        if first is not None:
+            return first
     never = _never_all(parts, columns)
     if never is not None:
         return _join_never(listing, *never)
     return assemble(parts)
+
+
+def _first_apart(
+    operands: Sequence[Sizes], fixed: int, parts: Sequence[Dim | Run | Outcome[Dim] | Outcome[Shape]]
+) -> Refused | None:
+    """The refusal of the axis NumPy names: the first that differs, array by array, each against the first.
+
+    None where a pair of sizes may or may not be equal before the first
+    pair that differs, so that which axis is named depends on the sizes.
+    """
+    head = operands[0]
+    for s in operands[1:]:
+        for i, (a, b) in enumerate(zip(head, s, strict=True)):
+            if i == fixed or equal(a, b):
+                continue
+            part = parts[i]
+            return part if unequal(a, b) and isinstance(part, Refused) else None
+    return None
 
 
 @uses_facts
