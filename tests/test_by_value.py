@@ -764,7 +764,10 @@ def test_product_of_an_operand_with_no_axes_is_the_librarys(name: str) -> None:
                 scalar = answer.refusal.kind == f"{name}-scalar"
                 assert scalar == (not isinstance(with_axes, Exception)), (name, form, answer, with_axes)
                 if not scalar:
-                    assert answer.refusal.kind == rules.product_dtype(name, a, b).refusal.kind, (name, form, answer)
+                    # With axes the types may be refused for vectors alone, as torch's float8 `matmul`: `Unknown`.
+                    plain = rules.product_dtype(name, a, b)
+                    kind = plain.refusal.kind if isinstance(plain, Refused) else "no-loop"
+                    assert answer.refusal.kind == kind, (name, form, answer, plain)
             elif isinstance(answer, Refused):
                 # The other products have no kind for it: torch's `dot` of a 0-d tensor has no loop.
                 assert answer.refusal.kind == "no-loop", (name, form, answer)

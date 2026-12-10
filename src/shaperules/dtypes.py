@@ -59,7 +59,7 @@ from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, TypeAlias, cast
 
 from . import _tables
 from ._context import LIBRARY
@@ -116,6 +116,9 @@ class ZeroD:
     """
 
     dtype: DTypeLike
+
+    def __repr__(self) -> str:
+        return f"ZeroD(dtype={_shown(self.dtype)})"
 
 
 DTYPE_INFO: dict[str, tuple[str, int]] = {
@@ -352,7 +355,7 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
         keys = [_input_key(operand, dtypes) if isinstance(operand, ZeroD) else "" for operand in operands]
         for operand, key in zip(operands, keys, strict=True):
             if key is None:
-                return Unknown(f"element type {operand!r} is not covered")
+                return Unknown(f"element type {_shown(operand)} is not covered")
         if any(key.startswith(_ZERO_D) for key in keys if key is not None):
             return _result_type_zero_d(operands, library)
         # No 0-d operand has cells of its own: each promotes as an array of its type.
@@ -373,7 +376,7 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
             continue
         name = dtypes.canonical(type(operand) if type(operand) in _VALUE_KEYS else operand)
         if name is None:
-            return Unknown(f"element type {operand!r} is not covered")
+            return Unknown(f"element type {_shown(operand)} is not covered")
         if isinstance(name, type):
             weak.append(name)
         else:
@@ -426,11 +429,23 @@ def _result_type_zero_d(operands: tuple[DTypeLike, ...], library: Library) -> Ou
         return Unknown(f"what {_title(library)} promotes an operand with no axes to among {len(operands)} operands "
                        "is not tabulated")
     if any(type(operand) is bool for operand in operands):
-        return _bool_value(library)
+        other = operands[1] if type(operands[0]) is bool else operands[0]
+        if type(other) is bool or not isinstance(other, ZeroD):
+            return _bool_value(library)
+        # Beside a 0-d tensor, as beside one with axes, a Python bool is a number of the lowest kind: torch gives
+        # the tensor's own type, for each of its 21.
+        name = dtypes.canonical(other.dtype)
+        assert isinstance(name, str)
+        found = dtypes.promote_weak(bool, name)
+        if found is None:
+            return refused(
+                "no-promotion", f"{library.name} promotes no type from {_listing(operands, dtypes)}", "TypeError"
+            )
+        return Known(found)
     keys = [_input_key(operand, dtypes) for operand in operands]
     for operand, key in zip(operands, keys, strict=True):
         if key is None:
-            return Unknown(f"element type {operand!r} is not covered")
+            return Unknown(f"element type {_shown(operand)} is not covered")
     index, width = types.input_index, len(types.inputs)
     cell = types.result_type_pairs[index[keys[0]] * width + index[keys[1]]]  # type: ignore[index]
     answer: Known[str] | Refused
@@ -567,7 +582,8 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     Args:
         source: The element type cast from.
         target: The element type cast to.
-        casting: The rule, as NumPy names it. `"no"` casts a type only to
+        casting: The rule, as NumPy names it, as a `str` or as ASCII
+            `bytes`, which NumPy reads too. `"no"` casts a type only to
             itself, and so does `"equiv"`, which differs from it only in
             byte order, which is not covered. `"safe"` casts to the same
             kind or a higher one, and no narrower. `"same_kind"` also
@@ -582,7 +598,10 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
         `Refused` where NumPy raises: `ValueError` for a rule that is not
         one of NumPy's five (`TypeError` for one that is not a string), of
         the kind `casting-rule`, and `TypeError` for a Python number given
-        as itself, `1` or `True`, of the kind `cast-python-number`.
+        as itself, `1` or `True`, of the kind `cast-python-number`. NumPy
+        reads the target first, then the rule, then the source: a rule
+        that is not one of the five beside a target that is not covered is
+        `Unknown`, since NumPy may not understand the target.
         `Unknown` when either is not one of the types covered, or is a
         Python number type, and under another library for a rule that is
         not one of NumPy's or a Python number given as itself. It
@@ -601,20 +620,33 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     library = LIBRARY.get()
     dtypes = library.dtypes
     numpys = library.types is NUMPY.types
+    if numpys and isinstance(casting, bytes):
+        # NumPy reads a rule given as bytes as its ASCII text.
+        try:
+            casting = cast(Casting, casting.decode("ascii"))
+        except UnicodeDecodeError:
+            pass
     if casting not in CASTINGS:
         if numpys:
-            # NumPy reads the rule before the types.
-            if not isinstance(casting, str):
+            # NumPy reads the target first, then the rule, then the source.
+            if type(target) in _VALUE_KEYS:
+                return refused("cast-python-number", f"can_cast: the target is {_the_number(target)}, "
+                               "which is not an element type", "TypeError")
+            if not isinstance(dtypes.canonical(target), str):
+                return Unknown(f"can_cast: casting {casting!r} is not one of {', '.join(map(repr, CASTINGS))}, "
+                               "but NumPy reads the target first, and the target is not covered")
+            if not isinstance(casting, (str, bytes)):
                 return refused("casting-rule", f"can_cast: casting must be a str, not {type(casting).__name__}",
                                "TypeError")
             return refused("casting-rule", f"can_cast: casting {casting!r} is not one of "
                            f"{', '.join(map(repr, CASTINGS))}")
         return Unknown(f"can_cast: casting {casting!r} is not one of {', '.join(map(repr, CASTINGS))}")
     if numpys:
-        for given, role in ((source, "source"), (target, "target")):
+        for given, role in ((target, "target"), (source, "source")):
             if type(given) in _VALUE_KEYS:
                 return refused("cast-python-number", f"can_cast: the {role} is {_the_number(given)}, "
-                               "and NumPy 2 casts no Python number", "TypeError")
+                               + ("which is not an element type" if role == "target"
+                                  else "and NumPy 2 casts no Python number"), "TypeError")
     if casting not in dtypes.castings:
         return Unknown(f"can_cast: {library.name}'s can_cast takes no casting rule {casting!r}")
     a, b = dtypes.canonical(source), dtypes.canonical(target)
@@ -856,7 +888,7 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
     for operand in operands:
         key = _input_key(operand, library.dtypes)
         if key is None:
-            return Unknown(f"element type {operand!r} is not covered")
+            return Unknown(f"element type {_shown(operand)} is not covered")
         numbers = numbers or key in _NUMBERS
         position = position * width + index[key]
     cell = cells[position * nout:(position + 1) * nout]
@@ -975,7 +1007,14 @@ def _by_value(
             cell = profile[:nout] if constant else _CELL_AT[key](values.probes, profile, nout, operand)
             if cell is None:
                 reason = f"what {name} does with the Python {_WORDS[key]} {_spell(operand)} is not tabulated"
-                return Unknown(reason, answer)
+                near = (
+                    _float_cell_near(cast("tuple[float, ...]", values.probes), profile, nout, cast(float, operand))
+                    if key == "py:float" else None
+                )
+                if near is None:
+                    return Unknown(reason, answer)
+                beside = _value_answer(name, near, table, answer, operands, [*given, (operand, near)], library)
+                return Unknown(reason, beside if isinstance(beside, (Known, Refused)) else beside.likely)
             given.append((operand, cell))
         elif constant:
             cell = profile[:nout]
@@ -1164,6 +1203,32 @@ def _float_cell_at(probes: tuple[float, ...], profile: str, nout: int, value: fl
     return low if low == high else None
 
 
+def _float_cell_near(probes: tuple[float, ...], profile: str, nout: int, value: float) -> str | None:
+    """The likely cell of a Python float between two probes that disagree, where one of them stands alone.
+
+    A probe whose cell differs from the one both its neighbours share is a
+    value the library answers apart: torch's `power` of a `float8` tensor
+    short-cuts the exponent 1.0, and raises for every other but 0. A value
+    beside it is likely as the probe on its other side. None where neither
+    probe, or both, stand alone.
+    """
+    finite = [i for i, probe in enumerate(probes) if math.isfinite(probe)]
+    below = max((i for i in finite if probes[i] < value), default=None)
+    above = min((i for i in finite if probes[i] > value), default=None)
+    if below is None or above is None:
+        return None
+
+    def at(i: int) -> str:
+        return profile[i * nout:(i + 1) * nout]
+
+    def alone(i: int) -> bool:
+        return 0 < i < len(probes) - 1 and at(i - 1) == at(i + 1) != at(i)
+
+    if alone(below) != alone(above):
+        return at(above) if alone(below) else at(below)
+    return None
+
+
 def _complex_cell_at(probes: tuple[complex, ...], profile: str, nout: int, value: complex) -> str | None:
     """The cell of a profile for a Python complex: only at a probe, since complex numbers have no order."""
     for i, probe in enumerate(probes):
@@ -1286,7 +1351,7 @@ def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
         return Unknown(f"reduction {name!r} is not covered")
     key = library.dtypes.canonical(dtype)
     if not isinstance(key, str):
-        return Unknown(f"element type {dtype!r} is not covered")
+        return Unknown(f"element type {_shown(dtype)} is not covered")
     answer = _one(_decode(cells[types.index[key]], f"{name} is not defined for {key}", library))
     over = library.reduce_over_an_axis.get((name, key))
     if over is None:
@@ -1326,7 +1391,9 @@ def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     Returns:
         The result type, for the method's default arguments (no
         `dtype=`). `Refused`, raising `TypeError`, where NumPy has no
-        such reduction. `Unknown` where the three do not agree: NumPy's
+        such reduction, and `ValueError`, of the kind `ufunc-method`, for
+        a ufunc that is not of two inputs and one output, such as `divmod`
+        or `negative`, whatever the type. `Unknown` where the three do not agree: NumPy's
         `ldexp.reduce` of an integer array is `float16` and its
         `accumulate` refuses, and JAX's `add.reduce` of `int8` is its
         default integer where `accumulate` keeps `int8`.
@@ -1346,10 +1413,15 @@ def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     if cells is None and name in _registered(types):
         cells = _REGISTERED[name].methods or None
     if cells is None:
-        return Unknown(f"ufunc {name!r} has no reduction that is covered")
+        unary, binary = types.unary.get(name), types.binary.get(name)
+        if types is not NUMPY.types or (unary is None and (binary is None or binary[0] == 1)):
+            return Unknown(f"ufunc {name!r} has no reduction that is covered")
+        # NumPy refuses the methods of a ufunc that is not of two inputs and one output, whatever the array.
+        return refused("ufunc-method", f"{name}.reduce: reduce only supported for "
+                       + ("binary functions" if binary is None else "functions returning a single value"))
     key = library.dtypes.canonical(dtype)
     if not isinstance(key, str):
-        return Unknown(f"element type {dtype!r} is not covered")
+        return Unknown(f"element type {_shown(dtype)} is not covered")
     cell = cells[types.index[key]]
     if cell == codes.OTHER:
         # The tables write `#` where the three methods do not agree.
@@ -1415,7 +1487,7 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     keys = [_input_key(a, library.dtypes), _input_key(b, library.dtypes)]
     for operand, key in zip((a, b), keys, strict=True):
         if key is None:
-            return Unknown(f"element type {operand!r} is not covered")
+            return Unknown(f"element type {_shown(operand)} is not covered")
     index, width = types.input_index, len(types.inputs)
     # A Python bool given as itself is a value with no axes, as a Python int
     # is: its key is the bool array's, which the tables answer for.
@@ -1454,6 +1526,9 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
         return scalar
     # The table holds what the library does with a Python number, its refusals included.
     found = _one(_decode(cell, f"{name} has no loop for {_listing((a, b), library.dtypes)}", library))
+    if isinstance(found, Refused) and keys[0] == keys[1] and (name, keys[0]) in library.vector_products:
+        return Unknown(f"{library.name}'s {name} refuses two {keys[0]} arrays of one axis and takes them where "
+                       "one has more, and the element types do not say how many")
     if _PY_INT not in keys or isinstance(found, Unknown):
         return found
     ints = types.int_values
@@ -1716,6 +1791,13 @@ def _spell(value: int | float | complex) -> str:
     if value.bit_length() <= 64:
         return str(value)
     return f"{'negative ' if value < 0 else ''}int of {value.bit_length()} bits"
+
+
+def _shown(operand: object) -> str:
+    """An operand in a message: its `repr`, with an int too long to print named by its size."""
+    if type(operand) is int and operand.bit_length() > 64:
+        return _spell(operand)
+    return repr(operand)
 
 
 def _the(value: int | float | complex) -> str:

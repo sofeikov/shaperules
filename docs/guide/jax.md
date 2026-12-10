@@ -184,7 +184,7 @@ logical_or.reduce, .accumulate and .reduceat of int8 do not agree: one gives ano
 
 ### Operators and arrays with no axes
 
-JAX's operators are its functions, and a 0-d array promotes as any array of its type, as in NumPy, but for `power` with an integer 0-d exponent, a [bug below](#jaxs-bugs). `operator=True` and `sr.dtypes.ZeroD` answer from the same tables as the functions and the types: JAX's `**` does not send an exponent to `square` as NumPy's does, so a `bool` array to the Python int 2 is the default integer either way. `matmul` and `vecdot` refuse a 0-d operand, with `ValueError` and `IndexError`.
+JAX's operators are its functions, and a 0-d array promotes as any array of its type, as in NumPy, but for `power` with an integer 0-d exponent, a [bug below](#jaxs-bugs). `operator=True` and `sr.dtypes.ZeroD` answer from the same tables as the functions and the types: JAX's `**` does not send an exponent to `square` as NumPy's does, so a `bool` array to the Python int 2 is `int32` either way, in both modes: in 64-bit mode that is not the default integer. `matmul` and `vecdot` refuse a 0-d operand, with `ValueError` and `IndexError`.
 
 ```python
 >>> jax.ufunc_dtype("power", "bool", 2, operator=True)

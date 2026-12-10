@@ -187,6 +187,7 @@ def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
         # `jnp.result_type` makes no array of a Python int: the default integer, whatever the value.
         lone_int_by_value=False,
         reduce_over_an_axis={},
+        vector_products=frozenset(),
         arguments=ARGUMENTS,
         raises=exceptions,
     )

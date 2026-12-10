@@ -256,5 +256,6 @@ NUMPY = Library(
     # The rules name NumPy's exceptions.
     lone_int_by_value=True,
     reduce_over_an_axis={},
+    vector_products=frozenset(),
     raises=None,
 )

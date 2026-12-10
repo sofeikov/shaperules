@@ -135,6 +135,13 @@ REDUCE_OVER_AN_AXIS = MappingProxyType({
 })
 """Where a reduction over an axis answers otherwise than its cell, asked with no axis: `Library.reduce_over_an_axis`."""
 
+VECTOR_PRODUCTS = frozenset(
+    (name, kind) for name in ("matmul", "inner")
+    for kind in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
+)
+"""`matmul` and `inner` of two vectors of one of these raise `NotImplementedError`, and of two matrices answer:
+`Library.vector_products`. `float8_e8m0fnu` is refused at every rank, and `dot` and `vecdot` too."""
+
 AXES = Axes(
     zero_d=ZeroDAxis.RANK_ONE,
     squeeze_other=SqueezeOther.IGNORE,
@@ -199,6 +206,7 @@ TORCH = Library(
     functions=FUNCTIONS,
     lone_int_by_value=True,
     reduce_over_an_axis=REDUCE_OVER_AN_AXIS,
+    vector_products=VECTOR_PRODUCTS,
     arguments=ARGUMENTS,
     raises=raises.TORCH,
 )
