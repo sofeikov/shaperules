@@ -326,3 +326,24 @@ def test_the_exceptions_of_unwrap_pickle_and_copy() -> None:
     with pytest.raises(sr.ShapeRefused) as caught:
         refused.unwrap()
     assert pickle.loads(pickle.dumps(caught.value)).refusal == refused.refusal  # type: ignore[union-attr]
+
+
+def test_a_bool_is_not_printed_as_a_size() -> None:
+    # As `dim(True)` and `fmt(np.True_)` refuse a bool (#164).
+    for call in (
+        lambda: sr.fmt(True),
+        lambda: sr.fmt(False),
+        lambda: sr.fmt_shape((False,)),
+        lambda: sr.fmt_shape((3, True)),
+        lambda: sr.dim(True),
+    ):
+        with pytest.raises(TypeError, match="not a bool"):
+            call()
+    assert sr.fmt(3) == "3"
+    assert sr.fmt_shape((0, 1)) == "(0, 1)"
+
+
+@pytest.mark.parametrize("value", [3, None, ("n",), b"n, m"])
+def test_listed_takes_text_only(value: object) -> None:
+    with pytest.raises(TypeError, match="text"):
+        dims.listed(value)  # type: ignore[arg-type]

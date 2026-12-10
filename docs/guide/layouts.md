@@ -20,7 +20,7 @@ Each takes [`facts=`](facts.md), and sizes that are names: the answers hold for 
 
 ## A layout
 
-A [`Layout`][shaperules.layout.Layout] is a shape, one stride per axis and an offset. All three count elements, not bytes, and all are sizes, so they can be formulas over names. The element at index $(i, j)$ lies in the buffer at
+A [`Layout`][shaperules.layout.Layout] is a shape, one stride per axis and an offset. All three count elements, not bytes, and all are sizes, so they can be formulas over names. A stride can be negative, as the stride of an axis reversed is, given as an integer or as text: `-2`, `"-2"` and `"-m-1"` are strides, and what `layout.text` prints reads back. The element at index $(i, j)$ lies in the buffer at
 
 $$\text{offset} + i \cdot \text{strides}_0 + j \cdot \text{strides}_1.$$
 

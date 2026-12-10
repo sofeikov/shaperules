@@ -496,6 +496,13 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
         return refused("negative-size", message)
     if unread:
         return Known(emptied)
+    if at_most(total, 0) and all(
+        at_most(size, 0) for size, count in zip(operand, counts, strict=True) if _negative(count)
+    ):
+        # Empty at every size, and each repetition negative at every size is of a size that may be 0: refused only
+        # where a repetition that may be negative, such as `k - 1`, is negative beside a size that is not 0.
+        return Unknown(f"{message}: refused where one that may be negative is, beside a size that is not 0",
+                       Known(emptied))
     return Unknown(f"{message}: refused unless the array is empty", refused("negative-size", message))
 
 
@@ -1079,7 +1086,11 @@ class FoundRule:
 
         Raises:
             ValueError: When a formula is not one, names a size the operands
-                do not have, or a pattern does not fit the names.
+                do not have, a pattern does not fit the names, or the
+                settings are not sorted by keyword, each keyword once, as
+                `function_shape` looks them up.
+            TypeError: When a setting's keyword is not text or its value
+                is not hashable, such as a list where a tuple is meant.
         """
         names = self.names
         if len(self.ranks) > len(_LETTERS) or any(r is not None and r < 0 for r in self.ranks):
@@ -1097,7 +1108,24 @@ class FoundRule:
         for pattern, _ in self.raises:
             if len(pattern) != len(names) or any(ch not in _CLASSES for ch in pattern):
                 raise ValueError(f"the pattern {pattern!r} is not one of {_CLASSES!r} per name of {names}")
-        dict(self.settings)
+        for keyword, value in self.settings:
+            if not isinstance(keyword, str):
+                raise TypeError(f"a setting's keyword is text, not {type(keyword).__name__}: {keyword!r}")
+            try:
+                hash(value)
+            except TypeError:
+                raise TypeError(
+                    f"a setting's value is hashable, a tuple and not a list, since the registry looks rules up by it: "
+                    f"{keyword}={value!r}"
+                ) from None
+        keywords = [keyword for keyword, _ in self.settings]
+        if len(set(keywords)) != len(keywords):
+            raise ValueError(f"the settings name a keyword twice: {tuple(keywords)!r}")
+        if keywords != sorted(keywords):
+            raise ValueError(
+                f"the settings are (keyword, value) pairs sorted by keyword, as function_shape looks them up: "
+                f"{tuple(keywords)!r}"
+            )
 
     def _at(self, sizes: Sequence[int]) -> tuple[str | None, tuple[tuple[int, ...], ...]]:
         """What the rule says at integer sizes, one per name: the exception, or the shapes."""
@@ -1149,8 +1177,10 @@ def find_rule(
         ranks: The number of axes of each operand, or None for an operand
             that is a non-negative integer and not an array.
         settings: The other arguments, held fixed: `{"axis": 0}`. The
-            values must be hashable, a tuple and not a list, since the
-            registry looks rules up by them.
+            function is called with them as given, and the rule holds a
+            list, or a NumPy array with axes, as a tuple, since the
+            registry looks rules up by them: `function_shape` matches a
+            list or an array to the tuple.
         dtypes: The element type of each array operand, `"float64"` when
             None. An operand of positions, as for `numpy.take`, wants an
             integer type: the arrays hold zeros.
@@ -1165,6 +1195,8 @@ def find_rule(
             formula fits an axis, or the rule fails on the sizes it was
             held to.
         ValueError: When there are more than six sizes.
+        TypeError: When a setting's keyword is not text, or its value is
+            not hashable once its lists are tuples.
 
     Example:
         >>> import numpy as np
@@ -1175,10 +1207,40 @@ def find_rule(
     from . import _find
 
     fixed = dict(settings or {})
+    for keyword, value in fixed.items():
+        if not isinstance(keyword, str):
+            raise TypeError(f"a setting's keyword is text, not {type(keyword).__name__}: {keyword!r}")
+        try:
+            hash(_held(value))
+        except TypeError:
+            raise TypeError(
+                f"a setting's value is hashable, since the registry looks rules up by it: {keyword}={value!r}"
+            ) from None
     kinds = tuple(dtypes) if dtypes is not None else tuple("float64" for r in ranks if r is not None)
     if len(kinds) != sum(r is not None for r in ranks):
         raise ValueError(f"{len(kinds)} element types for {sum(r is not None for r in ranks)} array operands")
     return _find.find(function, tuple(ranks), fixed, kinds)
+
+
+def _held(value: object) -> object:
+    """A setting's value as a found rule holds it: a list, a tuple or an array with axes as a tuple, at any depth."""
+    if _has_axes(value):
+        value = cast(Any, value).tolist()
+    if isinstance(value, (tuple, list)):
+        return tuple(_held(item) for item in value)
+    return value
+
+
+def _has_axes(value: object) -> bool:
+    """Whether a value is an array with one axis or more, as a NumPy array is, rather than one value."""
+    ndim = getattr(value, "ndim", None)
+    return isinstance(ndim, int) and ndim > 0 and callable(getattr(value, "tolist", None))
+
+
+def _function_name(name: object) -> str:
+    if not isinstance(name, str):
+        raise TypeError(f"a function's name is text, such as 'numpy.kron', not {type(name).__name__}: {name!r}")
+    return name
 
 
 def register(name: str, rule: FoundRule, replace: bool = False) -> None:
@@ -1198,6 +1260,8 @@ def register(name: str, rule: FoundRule, replace: bool = False) -> None:
         ValueError: When the name has no dot, a rule is registered for the
             same ranks and settings and `replace` is false, or the rule is
             not one (`FoundRule.check`).
+        TypeError: When the name is not text, or the rule is not a
+            `FoundRule`.
 
     Example:
         >>> from shaperules import FoundRule, fmt_shape, function_shape, functions
@@ -1207,6 +1271,9 @@ def register(name: str, rule: FoundRule, replace: bool = False) -> None:
         '(m+n-1,)'
         >>> functions.unregister("mylib.convolve")
     """
+    _function_name(name)
+    if not isinstance(rule, FoundRule):
+        raise TypeError(f"a rule is a FoundRule, as find_rule returns, not {type(rule).__name__}: {rule!r}")
     if "." not in name.strip("."):
         raise ValueError(f"a registered function has a dotted name, such as 'scipy.signal.fftconvolve': {name!r}")
     rule.check()
@@ -1242,7 +1309,11 @@ def found_rules(name: str) -> tuple[FoundRule, ...]:
 
     Returns:
         One rule for each mix of ranks and settings, none for a name with no rule.
+
+    Raises:
+        TypeError: When the name is not text.
     """
+    _function_name(name)
     rules = {(r.ranks, r.settings): r for r in _shipped().get(name, ())}
     rules.update(_REGISTERED.get(name, {}))
     return tuple(rules.values())
@@ -1280,7 +1351,10 @@ def function_shape(
         settings.
 
     Raises:
-        TypeError: When `settings` is not a mapping.
+        TypeError: When the name is not text, `settings` is not a mapping,
+            a setting's keyword is not text, or a setting the rule holds
+            as one value is given an array with axes, as NumPy raises for
+            `kind=` of `numpy.sort`.
 
     Example:
         >>> import shaperules as sr
@@ -1289,13 +1363,27 @@ def function_shape(
         >>> sr.function_shape("numpy.convolve", (0,), (5,)).likely.refusal.raises
         'ValueError'
     """
+    _function_name(name)
     if settings is not None and not isinstance(settings, Mapping):
         raise TypeError(f"settings is a mapping from argument names to values, not {type(settings).__name__}")
+    for keyword in settings or {}:
+        if not isinstance(keyword, str):
+            raise TypeError(f"a setting's keyword is text, not {type(keyword).__name__}: {keyword!r}")
     wanted = tuple(sorted((settings or {}).items()))
-    rules = [rule for rule in found_rules(name) if _same_settings(rule.settings, wanted)]
+    found = found_rules(name)
+    rules = [rule for rule in found if _same_settings(rule.settings, wanted)]
     if not rules:
-        if not found_rules(name):
+        if not found:
             return Unknown(f"{name} has no rule")
+        keywords = [keyword for keyword, _ in wanted]
+        for rule in found:
+            if [keyword for keyword, _ in rule.settings] != keywords:
+                continue
+            for (keyword, value), (_, given) in zip(rule.settings, wanted, strict=True):
+                if _has_axes(given) and not isinstance(value, (tuple, list)):
+                    # NumPy reads such a setting as one value and refuses an array: `sort(kind=array([...]))`.
+                    shape = tuple(getattr(given, "shape", ()))
+                    raise TypeError(f"{name}: the setting {keyword}= is one value, not an array of shape {shape}")
         return Unknown(f"{name} has no rule found for the settings {dict(wanted)!r}")
     for rule in rules:
         sizes = _read_operands(rule.ranks, operands)
@@ -1318,6 +1406,10 @@ def _same_settings(found: Sequence[tuple[str, Any]], given: Sequence[tuple[str, 
 
 
 def _same_value(found: object, given: object) -> bool:
+    if _has_axes(given):
+        if not isinstance(found, (tuple, list)):
+            return False
+        given = cast(Any, given).tolist()
     if isinstance(found, (tuple, list)):
         return (
             isinstance(given, (tuple, list)) and len(found) == len(given)
@@ -1327,7 +1419,13 @@ def _same_value(found: object, given: object) -> bool:
         return is_bool(found) and is_bool(given) and bool(found) == bool(given)
     if isinstance(found, int):
         return is_one(given) and as_integer(given) == found
-    return bool(found == given)
+    if isinstance(found, str):
+        # NumPy reads text settings, `kind=` and `order=`, as text only: not a NumPy array of text.
+        return isinstance(given, str) and found == given
+    try:
+        return bool(found == given)
+    except (TypeError, ValueError):
+        return False
 
 
 def _rule_names(ranks: Sequence[int | None]) -> tuple[str, ...]:
