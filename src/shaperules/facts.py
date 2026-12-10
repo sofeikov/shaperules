@@ -105,6 +105,12 @@ class Facts:
         object.__setattr__(self, "_within", within)
         object.__setattr__(self, "_rank", rank)
         object.__setattr__(self, "_fixed", fixed)
+        for who in dict.fromkeys(who for who, _ in within) if fixed else ():
+            # `_derive` found each name's bounds as the rules read them, but over the facts as stated:
+            # once the fixed names are written as their values, a bound may cancel further.
+            least, most = self.bounds(who)
+            if least is not None and most is not None and most < least:
+                raise ValueError(f"the facts contradict each other: {who} would be at least {least} and at most {most}")
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("Facts are immutable: at_least and at_most return a new object")
@@ -439,10 +445,13 @@ def _derive(
         else:
             within.append((who, bound))
     _check(low, high)
+    # The bounds made of each bound with a name replaced by a size it is at most, made once.
+    falling = {who for who, bound in within if _falls(bound)}
+    tried = [(who, bound, _tried(bound, tuple(within), falling) if falling else ()) for who, bound in within]
     for _ in range(_ROUNDS):
         changed = False
-        for who, bound in within:
-            _, most = _interval(bound, low, high)
+        for who, bound, forms_tried in tried:
+            most = _most(who, bound, forms_tried, low, high) if forms_tried else _interval(bound, low, high)[1]
             if most is not None and (who not in high or most < high[who]):
                 high[who] = most
                 changed = True
@@ -460,6 +469,82 @@ def _derive(
     else:
         raise ValueError("the facts contradict each other: the bounds they imply never settle")
     return low, high, tuple(within)
+
+
+def _tried(bound: Dim, within: tuple[tuple[str, Dim], ...], falling: set[str]) -> tuple[PolyForm, ...]:
+    """The bounds made of a bound with a name replaced by a size it is at most, as `bounds` tries them.
+
+    So `n <= m - k` and `m <= k` give `n <= k - k`, which is 0. None are
+    made where neither the bound nor the bounds of its names, and of
+    theirs, has a negative coefficient: there each swap gives no less than
+    the bounds of the names give already, and the swaps of many facts
+    would cost far more than the rest.
+
+    Args:
+        bound: The size a name is at most.
+        within: The facts `name <= size`.
+        falling: The names at most a size with a negative coefficient.
+
+    Returns:
+        The bounds made, the bound itself left out; none for an integer.
+    """
+    if not isinstance(bound, PolyForm):
+        return ()
+    if not _falls(bound):
+        near = set(forms.names(bound))
+        near.update(name for who, size in within if who in near for name in names(size))
+        if not near & falling:
+            return ()
+    return tuple(dict.fromkeys(form for form in _swaps(bound, within, lower=False) if form != bound))
+
+
+def _falls(bound: Dim) -> bool:
+    """Whether a size has a negative coefficient or constant, so that a swap in it may cancel or come back to a name."""
+    return isinstance(bound, PolyForm) and any(c < 0 for _, c in bound.terms)
+
+
+def _most(
+    who: str, bound: Dim, tried: tuple[PolyForm, ...], low: Mapping[str, int], high: Mapping[str, int]
+) -> int | None:
+    """The greatest size `who <= bound` allows `who`, each name of the bound kept to its own facts.
+
+    Args:
+        who: The name.
+        bound: The size it is at most, which does not hold `who`.
+        tried: The bounds `_tried` makes of it.
+        low: The least size of each name found so far.
+        high: The greatest size of each name found so far.
+
+    Raises:
+        ValueError: When a bound comes back to `who` and leaves it no size:
+            `k <= n - 1` and `n <= k` give `k <= k - 1`.
+    """
+    most = _interval(bound, low, high)[1]
+    for form in tried:
+        found = _greatest(who, form, low, high)
+        if found is not None and (most is None or found < most):
+            most = found
+    return most
+
+
+def _greatest(who: str, form: PolyForm, low: Mapping[str, int], high: Mapping[str, int]) -> int | None:
+    """The greatest size `who <= form` allows `who`, where `form` may hold `who` itself.
+
+    `who <= a*who + rest` is `(1 - a)*who <= rest`: for `a` below 1 a bound
+    on `who`, and for `a` of 1 a contradiction when `rest` is always negative.
+    """
+    own = [(mono, c) for mono, c in form.terms if who in mono]
+    if len(own) != 1 or own[0][0] != (who,) or _inside_floor(form, who):
+        return _interval(form, low, high)[1]
+    a = own[0][1]
+    _, top = _interval(PolyForm(tuple(term for term in form.terms if term[0] != (who,))), low, high)
+    if top is None or a > 1:
+        return _interval(form, low, high)[1]
+    if a == 1:
+        if top < 0:
+            raise ValueError(f"the facts contradict each other: {who} would be at most {fmt(form)}")
+        return high.get(who)
+    return top // (1 - a)
 
 
 def _fixed(

@@ -7,7 +7,7 @@ from functools import partial
 from typing import cast
 
 from . import _fast
-from ._assemble import assemble, check_only, meet, stretch, stretch_split
+from ._assemble import assemble, check_only, fits_pinned, is_one, meet, stretch, stretch_split
 from ._cases import Later, with_cases
 from ._context import LIBRARY
 from ._runs import min_rank
@@ -268,7 +268,7 @@ def _stretch_to(have: Dim, want: Dim, source: Shape, goal: Shape, where: int | N
     `where` is the axis counted from the back, or None for a size before a
     run, whose axis from the back depends on the run's length.
     """
-    if equal(have, want) or (isinstance(have, int) and have == 1):
+    if equal(have, want) or is_one(have) or fits_pinned(have, want):
         return want
     place = f"at axis {where}" if where is not None else "before the run"
     refusal = Refusal(
@@ -315,7 +315,7 @@ def _broadcast_to_runs(source: Shape, goal: Shape, back: list[Dim | Outcome[Dim]
         found = [
             Doubt("broadcast-to", (have, run), i - len(source))
             for i, have in enumerate(reaching)
-            if not (isinstance(have, int) and have == 1)
+            if not is_one(have)
         ]
         if found:
             listing = ", ".join(f"{fmt(d.sizes[0])} at axis {d.axis}" for d in found)
@@ -614,7 +614,7 @@ def _first_doubt(runs: Sequence[Run | None], tails: Sequence[Sizes], start: int,
                 column.append(tail[-p])
             elif run is not None:
                 column.append(_InRun(run, p - len(tail)))
-        rest = [e for e in column if not (isinstance(e, int) and e == 1)]
+        rest = [e for e in column if not is_one(e)]
         first = rest[0] if rest else None
         if len(rest) <= 1 or (isinstance(first, _InRun) and all(first.fits(e) for e in rest)):
             continue
