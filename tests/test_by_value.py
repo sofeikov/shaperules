@@ -139,10 +139,110 @@ def functions() -> dict[str, Any]:
 
 
 UFUNCS = sorted({**TYPES.unary, **TYPES.binary})
+OPERATORS = sorted(TYPES.operators)
+POWER_NAMES = ("pow", "power")
+"""NumPy's names for `np.power`: its Python int exponent compiles one XLA program per value."""
+POWER_TYPES = tuple(t for t in TYPES.names if t.startswith("float8")) + tuple(
+    t for t in TYPES.names if not t.startswith("float8")
+)
+"""`TYPES.names` with the costly `float8` types first, so xdist workers start them at once."""
 
 
 def arity(name: str) -> int:
     return 1 if name in TYPES.unary else 2
+
+
+def _canonical(name: str) -> str:
+    ufunc = getattr(generator.np, name, None)
+    return str(ufunc.__name__) if ufunc is not None else name
+
+
+def _ufunc_order(names: list[str]) -> list[str]:
+    """Order ufuncs heaviest first: `power`, binary operators, other binary ufuncs, then unary."""
+    operator_set = set(OPERATORS)
+    return sorted(
+        names,
+        key=lambda n: (
+            0 if n in POWER_NAMES else 1 if arity(n) == 2 and n in operator_set else 2 if arity(n) == 2 else 3,
+            n,
+        ),
+    )
+
+
+UFUNCS_ORDERED = _ufunc_order(UFUNCS)
+OPERATORS_ORDERED = _ufunc_order(OPERATORS)
+
+
+def _other_id(other: Any) -> str:
+    return other.__name__ if isinstance(other, type) else str(other)
+
+
+def _ufunc_params(names: list[str]) -> list[Any]:
+    return [pytest.param(n, marks=pytest.mark.xdist_group(f"ufunc:{_canonical(n)}")) for n in names]
+
+
+def _product_params() -> list[Any]:
+    return [pytest.param(n, marks=pytest.mark.xdist_group(f"product:{n}")) for n in sorted(TYPES.products)]
+
+
+def _every_python_value_params() -> list[Any]:
+    """Split `power` with Python `int` by operand type, keeping function and operator in one xdist group."""
+    params: list[Any] = []
+    for name in UFUNCS_ORDERED:
+        if name in POWER_NAMES:
+            for other in (*POWER_TYPES, int, float, complex):
+                key = _other_id(other)
+                params.append(
+                    pytest.param(
+                        name, int, other, id=f"int-{name}-{key}", marks=pytest.mark.xdist_group(f"power:{key}")
+                    )
+                )
+    for scalar in (int, float, complex):
+        for name in UFUNCS_ORDERED:
+            if name in POWER_NAMES and scalar is int:
+                continue
+            params.append(
+                pytest.param(
+                    name, scalar, None, id=f"{scalar.__name__}-{name}",
+                    marks=pytest.mark.xdist_group(f"ufunc:{_canonical(name)}"),
+                )
+            )
+    return params
+
+
+def _zero_d_beside_number_params() -> list[Any]:
+    params: list[Any] = []
+    for name in UFUNCS_ORDERED:
+        if name in POWER_NAMES:
+            for a in POWER_TYPES:
+                params.append(pytest.param(name, a, id=f"{name}-{a}", marks=pytest.mark.xdist_group(f"power:{a}")))
+    for name in UFUNCS_ORDERED:
+        if arity(name) == 2 and name not in POWER_NAMES:
+            params.append(pytest.param(name, None, id=name, marks=pytest.mark.xdist_group(f"ufunc:{_canonical(name)}")))
+    return params
+
+
+def _operator_with_number_params() -> list[Any]:
+    params: list[Any] = []
+    for name in OPERATORS_ORDERED:
+        if name in POWER_NAMES:
+            for other in POWER_TYPES:
+                params.append(
+                    pytest.param(
+                        name, int, other, id=f"int-{name}-{other}", marks=pytest.mark.xdist_group(f"power:{other}")
+                    )
+                )
+    for scalar in (int, float, complex):
+        for name in OPERATORS_ORDERED:
+            if arity(name) != 2 or (name in POWER_NAMES and scalar is int):
+                continue
+            params.append(
+                pytest.param(
+                    name, scalar, None, id=f"{scalar.__name__}-{name}",
+                    marks=pytest.mark.xdist_group(f"ufunc:{_canonical(name)}"),
+                )
+            )
+    return params
 
 
 def asked_here(name: str) -> Any:
@@ -178,13 +278,15 @@ def skipped(name: str, position: int, value: Any, other: Any) -> bool:
     return not (other in INTEGER_BASES and value in PAST_THE_PROBES)
 
 
-@pytest.mark.parametrize("name", UFUNCS)
-@pytest.mark.parametrize("scalar", [int, float, complex])
-def test_every_python_value_is_the_librarys(name: str, scalar: type) -> None:
+@pytest.mark.parametrize(("name", "scalar", "only_other"), _every_python_value_params())
+def test_every_python_value_is_the_librarys(name: str, scalar: type, only_other: Any) -> None:
     """Each value of a Python number beside each other operand, and its type against every value."""
     function = asked_here(name)
     count = arity(name)
-    others: list[Any] = [*TYPES.names, int, float, complex] if count == 2 else [None]
+    if only_other is not None:
+        others: list[Any] = [only_other]
+    else:
+        others = [*TYPES.names, int, float, complex] if count == 2 else [None]
     for other, position in itertools.product(others, range(count)):
         args: list[Any] = [other] * count
         args[position] = scalar
@@ -207,7 +309,7 @@ def test_every_python_value_is_the_librarys(name: str, scalar: type) -> None:
             assert all(agrees(typed, got) for got in outcomes), (name, args, typed)
 
 
-@pytest.mark.parametrize("name", [n for n in UFUNCS if arity(n) == 2])
+@pytest.mark.parametrize("name", _ufunc_params([n for n in UFUNCS_ORDERED if arity(n) == 2]))
 def test_two_python_int_values_are_the_librarys(name: str) -> None:
     function = asked_here(name)
     for a, b in itertools.product(PAIR_VALUES, repeat=2):
@@ -220,7 +322,7 @@ def test_two_python_int_values_are_the_librarys(name: str) -> None:
                 assert agrees(claim, got), (name, typed, claim, got)
 
 
-@pytest.mark.parametrize("name", [n for n in UFUNCS if arity(n) == 2])
+@pytest.mark.parametrize("name", _ufunc_params([n for n in UFUNCS_ORDERED if arity(n) == 2]))
 def test_a_python_int_beside_a_python_float_or_complex_is_the_librarys(name: str) -> None:
     function = asked_here(name)
     mixed = [1.0, -0.0, 65520.0, 1e300, float("inf"), float("nan"), 1j, 1 + 0j, 2j]
@@ -234,7 +336,7 @@ def test_a_python_int_beside_a_python_float_or_complex_is_the_librarys(name: str
 BOOLS_BESIDE: list[Any] = [2, -1, 2**31, 2**63, 2**64, 1.5, 1j, True, False, int, float, complex]
 
 
-@pytest.mark.parametrize("name", UFUNCS)
+@pytest.mark.parametrize("name", _ufunc_params(UFUNCS_ORDERED))
 def test_a_python_bool_value_is_the_librarys(name: str) -> None:
     """`True` and `False` given as themselves: alone, beside an array of each type, and beside Python numbers.
 
@@ -316,7 +418,7 @@ def test_result_type_of_python_int_values_is_the_librarys() -> None:
         assert agrees(rules.result_type(value), alone(value)), value
 
 
-@pytest.mark.parametrize("name", sorted(TYPES.products))
+@pytest.mark.parametrize("name", _product_params())
 def test_product_of_python_int_values_is_the_librarys(name: str) -> None:
     function = library().call(name)
     call = (lambda a, b: function(a, b, 0)) if name == "tensordot" else function
@@ -591,7 +693,7 @@ def holds(ask: Any, function: Any, args: list[Any], position: int, scalar: type,
         assert all(agrees(typed, got) for got in outcomes), (args, typed)
 
 
-@pytest.mark.parametrize("name", UFUNCS)
+@pytest.mark.parametrize("name", _ufunc_params(UFUNCS_ORDERED))
 def test_an_operand_with_no_axes_is_the_librarys(name: str) -> None:
     """A 0-d operand of a ufunc, in either place and both, beside each type: the answer is the library's."""
     function = asked_here(name)
@@ -605,17 +707,18 @@ def test_an_operand_with_no_axes_is_the_librarys(name: str) -> None:
             assert agrees(answer, got), (name, form, value, answer, got)
 
 
-@pytest.mark.parametrize("name", [n for n in UFUNCS if arity(n) == 2])
-def test_an_operand_with_no_axes_beside_a_python_number_is_the_librarys(name: str) -> None:
+@pytest.mark.parametrize(("name", "only_dtype"), _zero_d_beside_number_params())
+def test_an_operand_with_no_axes_beside_a_python_number_is_the_librarys(name: str, only_dtype: str | None) -> None:
     """A Python number by its value, and as its type, beside a 0-d operand of each type, and a Python bool."""
     function = asked_here(name)
-    for a, position, scalar in itertools.product(TYPES.names, range(2), (int, float, complex)):
+    dtypes = (only_dtype,) if only_dtype is not None else TYPES.names
+    for a, position, scalar in itertools.product(dtypes, range(2), (int, float, complex)):
         args: list[Any] = [ZeroD(a), ZeroD(a)]
         args[position] = scalar
         holds(lambda *operands: rules.ufunc_dtypes(name, *operands), function, args, position, scalar,
               fewer(a, scalar), skip=lambda value, position=position: costly(name, position, value),
               every=name in POWERS)
-    for a, position, value in itertools.product(TYPES.names, range(2), (True, False)):
+    for a, position, value in itertools.product(dtypes, range(2), (True, False)):
         args = [ZeroD(a), ZeroD(a)]
         args[position] = value
         answer = rules.ufunc_dtypes(name, *args)
@@ -631,9 +734,6 @@ def operators() -> dict[str, Any]:
     return {name: generator.operator_of(name) for name in sorted(seen.values())}
 
 
-OPERATORS = sorted(TYPES.operators)
-
-
 def operator_here(name: str) -> Any:
     found = operators()
     if name not in found:
@@ -641,7 +741,7 @@ def operator_here(name: str) -> Any:
     return found[name]
 
 
-@pytest.mark.parametrize("name", OPERATORS)
+@pytest.mark.parametrize("name", _ufunc_params(OPERATORS_ORDERED))
 def test_an_operator_of_arrays_is_the_librarys(name: str) -> None:
     """`a + b` of two arrays of each type, and with a 0-d operand in either place and both; `-a` of one."""
     function = operator_here(name)
@@ -658,31 +758,31 @@ def test_an_operator_of_arrays_is_the_librarys(name: str) -> None:
             assert agrees(one, got), (name, form, value, one, got)
 
 
-@pytest.mark.parametrize("name", [n for n in OPERATORS if arity(n) == 2])
-@pytest.mark.parametrize("scalar", [int, float, complex])
-def test_an_operator_with_a_python_number_is_the_librarys(name: str, scalar: type) -> None:
+@pytest.mark.parametrize(("name", "scalar", "only_other"), _operator_with_number_params())
+def test_an_operator_with_a_python_number_is_the_librarys(name: str, scalar: type, only_other: str | None) -> None:
     """`a + 2` and `2 + a`: each value of a Python number on either side of an array of each type, and its type.
 
     Beside a 0-d operand too, at fewer values.
     """
     function = operator_here(name)
+    others = (only_other,) if only_other is not None else TYPES.names
 
     def ask(*operands: Any) -> Any:
         return rules.ufunc_dtypes(name, *operands, operator=True)
 
-    for other, position in itertools.product(TYPES.names, range(2)):
+    for other, position in itertools.product(others, range(2)):
         args: list[Any] = [other, other]
         args[position] = scalar
         holds(ask, function, args, position, scalar, VALUES[scalar],
               skip=lambda value, position=position, other=other: skipped(name, position, value, other))
-    for other, position in itertools.product(TYPES.names, range(2)):
+    for other, position in itertools.product(others, range(2)):
         args = [ZeroD(other), ZeroD(other)]
         args[position] = scalar
         holds(ask, function, args, position, scalar, fewer(other, scalar),
               skip=lambda value, position=position: costly(name, position, value), every=name in POWERS)
 
 
-@pytest.mark.parametrize("name", OPERATORS)
+@pytest.mark.parametrize("name", _ufunc_params(OPERATORS_ORDERED))
 def test_an_operator_of_python_numbers_alone_is_pythons_own(name: str) -> None:
     """No array is among the operands, so no library answers: `Unknown`. And a Python bool beside an array."""
     function = operator_here(name)
@@ -748,7 +848,7 @@ def test_result_type_of_an_operand_with_no_axes_is_the_librarys() -> None:
                 assert isinstance(answer, Unknown), (operands, answer)
 
 
-@pytest.mark.parametrize("name", sorted(TYPES.products))
+@pytest.mark.parametrize("name", _product_params())
 def test_product_of_an_operand_with_no_axes_is_the_librarys(name: str) -> None:
     """A 0-d operand of a product, in either place and both, beside each type and beside Python numbers."""
     function = library().call(name)

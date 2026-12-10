@@ -65,29 +65,26 @@ jobs:
           fi
 
   plan:
-    # What the libraries checks and the swapped property tests below must
-    # measure on this run, decided for all of them in this one job: a check
-    # with nothing to measure starts no job and asks for no runner. LIBRARIES
-    # and PROPERTIES in the step are the one list of the checks. The two jobs
-    # take their matrix from this job's outputs, the entries that must
-    # measure, each with the key of its marker, and are skipped when there
-    # are none. The step's summary lists every check, what it does on this
-    # run, and its key.
+    # What the libraries checks, profile checks, shape property tests and
+    # by-value tests below must measure on this run, decided for all of them
+    # in this one job: a check with nothing to measure starts no job and asks
+    # for no runner. LIBRARIES, PROFILES, PROPERTIES and BY_VALUE in the step
+    # are the one list of the checks. Each downstream job takes its matrix
+    # from this job's outputs, the entries that must measure, each with the
+    # key of its marker, and is skipped when there are none. The step's
+    # summary lists every check, what it does on this run, and its key.
     #
     # A check measures only when it must. `reads` is every file that can
-    # change what it finds, with the three files every libraries check reads
-    # added in the step; `on_main` is more of the package that it reads, too
-    # wide or too often changed to measure for on a pull request, as it never
-    # was. The property tests all read the same files, listed in the step:
-    # the package, the tests and their oracle, the adapter, the pins,
-    # pyproject.toml and this file. On a pull request a check measures when
-    # the change touches a file of `reads`, and otherwise passes without
-    # measuring. A check that measures and passes keeps a marker in the
-    # cache, under a hash of the state of `reads` and `on_main`. A later run
-    # that finds the marker for its own state passes without measuring again.
-    # On main nothing goes by what a push touches: a check measures unless
-    # that state has passed on main before, so a change to a rule measures
-    # the shapes again and leaves JAX's element types alone. A marker kept on
+    # change what it finds; `on_main` is more of the package that it reads,
+    # too wide or too often changed to measure for on a pull request, as it
+    # never was. On a pull request a check measures when the change touches a
+    # file of `reads`, and otherwise passes without measuring. A check that
+    # measures and passes keeps a marker in the cache, under a hash of the
+    # state of `reads` and `on_main`. A later run that finds the marker for
+    # its own state passes without measuring again. On main nothing goes by
+    # what a push touches: a check measures unless that state has passed on
+    # main before, so a change to a shape rule measures the shapes again and
+    # leaves JAX's element types and by-value tests alone. A marker kept on
     # main is found by every pull request, and one kept on a pull request by
     # that pull request only, so main never goes by a measurement made
     # elsewhere. The key also holds the week, since the runner and the
@@ -95,13 +92,10 @@ jobs:
     # longer than a week.
     #
     # The jobs that measure keep their markers with actions/cache. This job
-    # looks them up through the REST API, since actions/cache/restore takes
-    # one key a step and the keys here are as many as the checks. The API
-    # lists the caches of every ref, so the step asks by ref for what
-    # actions/cache would let this run restore: what was kept on the run's
-    # own ref, and on main. A lookup that fails finds no marker, and the
-    # check measures.
-    name: plan (what the libraries checks and property tests measure)
+    # lists the caches on this run's ref and on main once through the REST API
+    # (what actions/cache lets this run restore) and matches each key locally.
+    # A lookup that fails finds no marker, and the check measures.
+    name: plan (what the libraries checks, profiles and property tests measure)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -109,11 +103,13 @@ jobs:
       actions: read # the list of caches, where the markers are
     outputs:
       libraries: ${{ steps.plan.outputs.libraries }}
+      profiles: ${{ steps.plan.outputs.profiles }}
       properties: ${{ steps.plan.outputs.properties }}
+      by_value: ${{ steps.plan.outputs.by_value }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
       - name: What does each check read, does this change touch it, and has it passed before?
         id: plan
         env:
@@ -178,22 +174,40 @@ jobs:
                 "check": "torch element-type exceptions",
                 "pins": "numpy|torch",
                 "run": "tools/check_raises.py --types-only --library torch",
-                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/torch_types.py",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_gate.py src/shaperules/_raises.py src/shaperules/_libraries/torch_types.py",
                 "on_main": "src/shaperules"
               },
               {
                 "check": "jax32 element-type exceptions",
                 "pins": "numpy|jax|jaxlib|ml_dtypes",
                 "run": "tools/check_raises.py --types-only --library jax32",
-                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/jax32_types.py",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_gate.py src/shaperules/_raises.py src/shaperules/_libraries/jax32_types.py",
                 "on_main": "src/shaperules"
               },
               {
                 "check": "jax64 element-type exceptions",
                 "pins": "numpy|jax|jaxlib|ml_dtypes",
                 "run": "tools/check_raises.py --types-only --library jax64",
-                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_raises.py src/shaperules/_libraries/jax64_types.py",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_gate.py src/shaperules/_raises.py src/shaperules/_libraries/jax64_types.py",
                 "on_main": "src/shaperules"
+              }
+            ]
+          PROFILES: |
+            [
+              {
+                "library": "jax32",
+                "title": "JAX (profile, jax32)",
+                "pins": "numpy|jax|jaxlib|ml_dtypes"
+              },
+              {
+                "library": "jax64",
+                "title": "JAX (profile, jax64)",
+                "pins": "numpy|jax|jaxlib|ml_dtypes"
+              },
+              {
+                "library": "torch",
+                "title": "torch (profile)",
+                "pins": "numpy|torch"
               }
             ]
           PROPERTIES: |
@@ -214,29 +228,60 @@ jobs:
                 "pins": "numpy|torch"
               }
             ]
+          BY_VALUE: |
+            [
+              {
+                "library": "jax32",
+                "shard": "0/2",
+                "title": "JAX (by-value tests, jax32, 1/2)",
+                "pins": "numpy|jax|jaxlib|ml_dtypes"
+              },
+              {
+                "library": "jax32",
+                "shard": "1/2",
+                "title": "JAX (by-value tests, jax32, 2/2)",
+                "pins": "numpy|jax|jaxlib|ml_dtypes"
+              },
+              {
+                "library": "jax64",
+                "shard": "0/2",
+                "title": "JAX (by-value tests, jax64, 1/2)",
+                "pins": "numpy|jax|jaxlib|ml_dtypes"
+              },
+              {
+                "library": "jax64",
+                "shard": "1/2",
+                "title": "JAX (by-value tests, jax64, 2/2)",
+                "pins": "numpy|jax|jaxlib|ml_dtypes"
+              },
+              {
+                "library": "torch",
+                "shard": "",
+                "title": "torch (by-value tests)",
+                "pins": "numpy|torch"
+              }
+            ]
         run: |
           week=$(date -u +%G-%V)
 
-          # Is a marker kept under this key where this run may read it? The
-          # API matches keys by prefix, hence the select.
-          passed() {
-            local refs ref found
-            refs="$GITHUB_REF"
-            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-              refs="$refs refs/heads/main"
+          # Fetch all cache keys on the refs this run may restore from in at
+          # most two API calls, then match each check's exact key locally.
+          cache_keys=""
+          refs="$GITHUB_REF"
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            refs="$refs refs/heads/main"
+          fi
+          for ref in $refs; do
+            if keys=$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/caches" \
+              -f per_page=100 -f ref="$ref" --jq '.actions_caches[].key'); then
+              cache_keys="$cache_keys"$'\n'"$keys"
+            else
+              echo "::warning::Listing caches on $ref failed: no marker is found there." >&2
             fi
-            for ref in $refs; do
-              if found=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" \
-                -f key="$1" -f ref="$ref" \
-                --jq "[.actions_caches[] | select(.key == \"$1\")] | length"); then
-                if [ "$found" -ge 1 ] 2> /dev/null; then
-                  return 0
-                fi
-              else
-                echo "::warning::The lookup of $1 on $ref failed: no marker is found there." >&2
-              fi
-            done
-            return 1
+          done
+
+          passed() {
+            grep -Fxq "$1" <<< "$cache_keys"
           }
 
           # What the check with this key and these reads does on this run.
@@ -292,7 +337,28 @@ jobs:
           done
           echo "libraries=$libraries" >> "$GITHUB_OUTPUT"
 
-          reads="src/shaperules tests/__init__.py tests/oracle.py tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py tools/generate_tables.py tools/libraries.py tools/libraries-pinned.txt pyproject.toml .github/workflows/ci.yml"
+          profile_reads="src/shaperules tools/check_profile.py tools/compare_libraries.py tools/generate_tables.py tools/libraries.py tools/libraries-pinned.txt .github/workflows/ci.yml"
+          profile_state=$(git ls-files -s --error-unmatch -- $profile_reads)
+          profiles='[]'
+          count=$(jq length <<< "$PROFILES")
+          i=0
+          while [ "$i" -lt "$count" ]; do
+            entry=$(jq -c ".[$i]" <<< "$PROFILES")
+            library=$(jq -er .library <<< "$entry")
+            title=$(jq -er .title <<< "$entry")
+            hash=$(printf '%s\n' "$library" "$profile_state" | sha256sum | cut -d ' ' -f 1)
+            key="profile-passed-$week-$hash"
+            decision=$(decide "$key" $profile_reads)
+            row "$title" "$decision" "$key"
+            if [ "$decision" = "measures" ]; then
+              profiles=$(jq -c --argjson entry "$entry" --arg key "$key" \
+                '. + [$entry | {library, title, pins, key: $key}]' <<< "$profiles")
+            fi
+            i=$((i + 1))
+          done
+          echo "profiles=$profiles" >> "$GITHUB_OUTPUT"
+
+          reads="src/shaperules tests/__init__.py tests/conftest.py tests/oracle.py tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tools/libraries.py tools/libraries-pinned.txt pyproject.toml .github/workflows/ci.yml"
           state=$(git ls-files -s --error-unmatch -- $reads)
           properties='[]'
           count=$(jq length <<< "$PROPERTIES")
@@ -301,7 +367,6 @@ jobs:
             entry=$(jq -c ".[$i]" <<< "$PROPERTIES")
             library=$(jq -er .library <<< "$entry")
             title=$(jq -er .title <<< "$entry")
-            pins=$(jq -er .pins <<< "$entry")
             hash=$(printf '%s\n' "$library" "$state" | sha256sum | cut -d ' ' -f 1)
             key="properties-passed-$week-$hash"
             decision=$(decide "$key" $reads)
@@ -313,6 +378,28 @@ jobs:
             i=$((i + 1))
           done
           echo "properties=$properties" >> "$GITHUB_OUTPUT"
+
+          value_reads="src/shaperules/__init__.py src/shaperules/_context.py src/shaperules/_dialect.py src/shaperules/_gate.py src/shaperules/_raises.py src/shaperules/_read.py src/shaperules/_tables.py src/shaperules/dtypes.py src/shaperules/outcome.py src/shaperules/_libraries tests/__init__.py tests/conftest.py tests/oracle.py tests/test_by_value.py tools/generate_tables.py tools/libraries.py tools/libraries-pinned.txt pyproject.toml .github/workflows/ci.yml"
+          value_state=$(git ls-files -s --error-unmatch -- $value_reads)
+          by_value='[]'
+          count=$(jq length <<< "$BY_VALUE")
+          i=0
+          while [ "$i" -lt "$count" ]; do
+            entry=$(jq -c ".[$i]" <<< "$BY_VALUE")
+            library=$(jq -er .library <<< "$entry")
+            shard=$(jq -r '.shard // ""' <<< "$entry")
+            title=$(jq -er .title <<< "$entry")
+            hash=$(printf '%s\n' "$library" "$shard" "$value_state" | sha256sum | cut -d ' ' -f 1)
+            key="by-value-passed-$week-$hash"
+            decision=$(decide "$key" $value_reads)
+            row "$title" "$decision" "$key"
+            if [ "$decision" = "measures" ]; then
+              by_value=$(jq -c --argjson entry "$entry" --arg key "$key" \
+                '. + [$entry | {library, shard, title, pins, key: $key}]' <<< "$by_value")
+            fi
+            i=$((i + 1))
+          done
+          echo "by_value=$by_value" >> "$GITHUB_OUTPUT"
 
   libraries:
     # NumPy beside torch, JAX in both modes and array-api-strict, call by
@@ -327,19 +414,20 @@ jobs:
     #
     # Each check that the plan job says must measure has a runner of its own
     # and installs only the libraries it asks; the others start no job. The
-    # comparison measures each JAX mode in two parts (--only), three to four
-    # minutes each, since they read different files. The element types are
-    # asked through tools/generate_tables.py and read one file of the
-    # package, the registry of type codes. The shapes take their grid's
-    # reductions from the rules and name NumPy's refusals by them, so any
-    # rule may change them. A check that passes keeps its marker under the
-    # key the plan job gave it.
+    # comparison measures each JAX mode in two parts (--only), since they
+    # read different files; `--only shapes` shards the grid's rules across
+    # all cores of the runner. The element types are asked through
+    # tools/generate_tables.py and read one file of the package, the registry
+    # of type codes. The shapes take their grid's reductions from the rules
+    # and name NumPy's refusals by them, so any rule may change them. A check
+    # that passes keeps its marker under the key the plan job gave it.
     #
     # The latest versions, the swapped property tests recording every
     # library beside NumPy, and those tests with JAX's calls run rather than
     # traced, run weekly, in libraries-weekly.yml. The rules
     # answering for JAX and torch are held against them in the jobs below:
-    # the grid in profiles, the property tests in properties.
+    # the grid in profiles, the shape property tests in properties, and
+    # Python numbers by value in by-value.
     needs: plan
     if: needs.plan.outputs.libraries != '[]'
     strategy:
@@ -372,80 +460,63 @@ jobs:
 
   profiles:
     # The rules answering for each library with a profile, held against the
-    # library itself on the versions in tools/libraries-pinned.txt, on every
-    # pull request: a change to any rule may change what they answer for it.
+    # library itself on the versions in tools/libraries-pinned.txt:
     # tools/check_profile.py asks every call of the comparison's grid of the
-    # rules and of the library, JAX in each mode, and fails where the rules
-    # answer Known or Refused and the library does otherwise. Each library
-    # runs on a runner of its own, with only it and what the check needs
-    # installed, torch from its CPU index.
+    # rules and of the library, JAX in each mode on its own runner across all
+    # cores, and fails where the rules answer Known or Refused and the
+    # library does otherwise. Gated by the plan job: a pull request that
+    # touches nothing it reads, or a state that has passed in the same week,
+    # starts no job.
+    needs: plan
+    if: needs.plan.outputs.profiles != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - title: JAX
-            pins: numpy|jax|jaxlib|ml_dtypes
-            libraries: --library jax32 --library jax64
-          - title: torch
-            pins: numpy|torch
-            libraries: --library torch
-    name: ${{ matrix.title }} (profile)
+        include: ${{ fromJSON(needs.plan.outputs.profiles) }}
+    name: ${{ matrix.title }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: Install the pinned ${{ matrix.title }} beside this checkout
+      - name: Install the pinned library beside this checkout
         run: |
           uv venv --python 3.12 /tmp/library
           grep -E '^(${{ matrix.pins }})==' tools/libraries-pinned.txt > /tmp/pins.txt
           uv pip install --python /tmp/library/bin/python --torch-backend cpu -r /tmp/pins.txt
           uv pip install --python /tmp/library/bin/python -e .
-      - name: Check ${{ matrix.title }}'s profile on the comparison's grid
+      - name: Check ${{ matrix.library }}'s profile on the comparison's grid
         env:
           JAX_PLATFORMS: cpu
-        run: /tmp/library/bin/python tools/check_profile.py ${{ matrix.libraries }}
+        run: |
+          /tmp/library/bin/python tools/check_profile.py --library ${{ matrix.library }}
+          echo "${{ matrix.key }}" > .passed
+      - name: Keep that this state passed
+        uses: actions/cache/save@v4
+        with:
+          path: .passed
+          key: ${{ matrix.key }}
 
   properties:
-    # The property tests of test_shape_rules.py, test_runs.py and
+    # The shape property tests of test_shape_rules.py, test_runs.py and
     # test_advanced_indexing.py with another library as the oracle, JAX in
     # each mode and torch, each on a runner of its own: they ask the rules
     # answering for the library, its profile with the rules it holds
     # (shaperules._dialect.MEASURED), and fail where the library differs. A
-    # test asking a rule not held is skipped. With them runs test_by_value.py,
-    # which holds the library's Python numbers by value between the probes of
-    # its generated tables, every call made on the library. They draw fewer
-    # examples than the suite against NumPy.
+    # test asking a rule not held is skipped. They draw fewer examples than
+    # the suite against NumPy.
     #
-    # JAX's calls of the first three files are traced, not run (_Jax.made in
+    # JAX's calls of these three files are traced, not run (_Jax.made in
     # tools/libraries.py): run, each is compiled for its shapes, and the three
     # files took about 1,000 CPU-seconds a mode where they take about 170
     # traced, over four workers on one machine. A call tracing cannot answer
     # is run. Tracing cannot see a refusal JAX makes only when it lowers or
-    # compiles a call, so libraries-weekly.yml runs this job's command once a
-    # week with every call run (SHAPERULES_ORACLE_EAGER): the rules are held
-    # against the traced answers here and against the eager ones there. The
-    # calls of test_by_value.py are run in both, about 1,000 CPU-seconds a
-    # mode on that machine before the settings below, most of what a JAX
-    # mode takes; torch takes a minute. Nearly all of it is XLA compiling a
-    # program for each new call, about 10 ms each and 50 to 150 ms for a
-    # float8 type: a Python int exponent of power is compiled into its
-    # program, so each value is a program of its own. An operator compiles
-    # the same programs as its function, in another test and often in
-    # another worker, so the workers share JAX's compilation cache, in a
-    # directory of this run only, every program kept
-    # (JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS); and XLA compiles at
-    # optimization level 0, since the tests read each result's element type
-    # or the exception raised and never a value. The calls are made as
-    # before. With --dist worksteal a worker with nothing left takes tests
-    # from another's queue, since the tests differ much in what they take.
+    # compiles a call, so libraries-weekly.yml runs them once a week with
+    # every call run (SHAPERULES_ORACLE_EAGER).
     #
-    # They run only when they must, as the libraries checks do, and the plan
-    # job decides it (see the comment there): on a pull request when the
-    # change touches a file that can change what they find; on main for every
-    # state of those files not passed on main before. A library whose tests
-    # need not run starts no job. A pass keeps a marker in the cache under
-    # the key the plan job gave, a hash of that state and of the week.
+    # They run only when they must, decided by the plan job (see the comment
+    # there): a library whose tests need not run starts no job. A pass keeps
+    # a marker in the cache under the key the plan job gave.
     needs: plan
     if: needs.plan.outputs.properties != '[]'
     strategy:
@@ -470,12 +541,61 @@ jobs:
           SHAPERULES_ORACLE: ${{ matrix.library }}
           SHAPERULES_EXAMPLES: "100"
           SHAPERULES_RUN_EXAMPLES: "30"
+        run: |
+          /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto --dist worksteal \
+            tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
+          echo "${{ matrix.key }}" > .passed
+      - name: Keep that this state passed
+        uses: actions/cache/save@v4
+        with:
+          path: .passed
+          key: ${{ matrix.key }}
+
+  by-value:
+    # test_by_value.py holds each library's Python numbers by value, 0-d
+    # operands and operators between the probes of its generated tables,
+    # every call made eagerly on the library. Kept apart from the shape
+    # property tests because it reads only the dtype, dialect, gate and
+    # library modules: changes to shape rules skip it on pull requests and
+    # hit its cache on main.
+    #
+    # Nearly all of a JAX mode's runtime is XLA compiling a program for each
+    # new call, especially float8 exponents of power (lax.integer_pow).
+    # test_by_value.py splits power-with-int by operand type and puts each
+    # ufunc's function and operator tests in one xdist_group so --dist
+    # loadgroup runs them in the same worker (hitting JAX's in-process
+    # cache), workers share a per-run compilation cache at XLA optimization
+    # level 0, and each JAX mode runs in two group-preserving shards across
+    # two runners (SHAPERULES_SHARD). Every call is still made eagerly.
+    needs: plan
+    if: needs.plan.outputs.by_value != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.by_value) }}
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the pinned library and test tools beside this checkout
+        run: |
+          uv venv --python 3.12 /tmp/library
+          grep -E '^(${{ matrix.pins }}|hypothesis|pytest|pytest-xdist)==' tools/libraries-pinned.txt > /tmp/pins.txt
+          uv pip install --python /tmp/library/bin/python --torch-backend cpu -r /tmp/pins.txt
+          uv pip install --python /tmp/library/bin/python -e .
+      - name: Run the by-value tests with ${{ matrix.library }} as the oracle
+        env:
+          JAX_PLATFORMS: cpu
+          SHAPERULES_ORACLE: ${{ matrix.library }}
+          SHAPERULES_SHARD: ${{ matrix.shard }}
           JAX_COMPILATION_CACHE_DIR: ${{ runner.temp }}/jax-compiled
           JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0"
           XLA_FLAGS: --xla_backend_optimization_level=0
         run: |
-          /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto --dist worksteal \
-            tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py
+          /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto --dist loadgroup \
+            tests/test_by_value.py
           echo "${{ matrix.key }}" > .passed
       - name: Keep that this state passed
         uses: actions/cache/save@v4

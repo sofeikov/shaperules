@@ -212,14 +212,15 @@ def check_values(name: str, library: Any, rules: _dialect.Dialect) -> tuple[dict
     return counts, wrong
 
 
-def check_one(name: str) -> dict[str, Any]:
+def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]:
     """The counts for one library, per rule, and each kind of wrong call with its smallest example."""
     library = libraries.load(name)
     reference = libraries.numpy()
     rules = dialect(name)
+    selected = compare.RULES if shard is None else compare.rule_shards(shard[1])[shard[0]]
     counts: dict[str, Counter[str]] = {}
     wrong: dict[str, list[Any]] = {}
-    for rule in compare.RULES:
+    for rule in selected:
         calls = meant(library.calls(rule.numpy), rule.numpy)
         numpy_call = reference.call(rule.numpy)
         found: Counter[str] = Counter()
@@ -240,22 +241,51 @@ def check_one(name: str) -> dict[str, Any]:
                 if example[0] < entry[1][0]:
                     entry[1] = example
         counts[rule.name] = found
-    by_value, wrong_values = check_values(name, library, rules)
-    counts.update(by_value)
+    wrong_values: dict[str, Any] = {}
+    if shard is None or shard[0] == 0:
+        by_value, wrong_values = check_values(name, library, rules)
+        counts.update(by_value)
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
             "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},
             "wrong": {**{key: [count, example[1:]] for key, (count, example) in sorted(wrong.items())},
                       **wrong_values}}
 
 
-def run(name: str) -> dict[str, Any]:
-    """`check_one` in a process of its own."""
+def merge_results(name: str, parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine shard results of one library into the exact result `check_one` returns in one process."""
+    if len(parts) == 1:
+        return parts[0]
+    counts: dict[str, dict[str, int]] = {}
+    wrong_rules: dict[str, Any] = {}
+    wrong_values: dict[str, Any] = {}
+    for part in parts:
+        counts.update(part["counts"])
+        for key, value in part["wrong"].items():
+            if key.startswith(("ufunc_dtype|", "ufunc_dtypes|")):
+                wrong_values[key] = value
+            else:
+                wrong_rules[key] = value
+    guarded = {rule: sum(part["guarded"][rule] for part in parts) for rule in _dialect.MEASURED[name][1]}
+    return {
+        "title": parts[0]["title"],
+        "version": parts[0]["version"],
+        "counts": counts,
+        "guarded": guarded,
+        "wrong": {**dict(sorted(wrong_rules.items())), **wrong_values},
+    }
+
+
+def run(task: tuple[str, tuple[int, int] | None]) -> tuple[str, int, dict[str, Any]]:
+    """`check_one` in a process of its own, for a whole library or one shard of its rules."""
+    name, shard = task
     command = [sys.executable, str(Path(__file__).resolve()), "--one", name]
+    if shard is not None:
+        command += ["--shard", str(shard[0]), str(shard[1])]
     environment = {**os.environ, "JAX_PLATFORMS": os.environ.get("JAX_PLATFORMS", "cpu")}
     # Only the answer is captured: the child's warnings and any traceback go to this process's stderr.
     done = subprocess.run(command, check=True, env=environment, stdout=subprocess.PIPE, text=True)
     result: dict[str, Any] = json.loads(done.stdout)
-    return result
+    return name, 0 if shard is None else shard[0], result
 
 
 def report(name: str, result: dict[str, Any]) -> int:
@@ -281,14 +311,30 @@ def report(name: str, result: dict[str, Any]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--library", choices=sorted(PROFILES), action="append", help="one profile; may be repeated")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="worker processes to run side by side")
     parser.add_argument("--one", choices=sorted(PROFILES), help=argparse.SUPPRESS)
+    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"), help=argparse.SUPPRESS)
     options = parser.parse_args()
+    if options.shard and not options.one:
+        parser.error("--shard goes with --one")
     if options.one:
-        print(json.dumps(check_one(options.one)))
+        shard = tuple(options.shard) if options.shard else None
+        print(json.dumps(check_one(options.one, shard)))
         return 0
     names = options.library or list(PROFILES)
-    with ThreadPoolExecutor(max_workers=len(names)) as pool:
-        results = list(pool.map(run, names))
+    jobs = max(1, options.jobs)
+    tasks: list[tuple[str, tuple[int, int] | None]] = []
+    for name in names:
+        if name.startswith("jax") and jobs > 1:
+            shards = min(len(compare.RULES), jobs)
+            tasks.extend((name, (index, shards)) for index in range(shards))
+        else:
+            tasks.append((name, None))
+    grouped: dict[str, dict[int, dict[str, Any]]] = {name: {} for name in names}
+    with ThreadPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
+        for name, index, result in pool.map(run, tasks):
+            grouped[name][index] = result
+    results = [merge_results(name, [grouped[name][i] for i in sorted(grouped[name])]) for name in names]
     bad = sum(report(name, result) for name, result in zip(names, results, strict=True))
     return 1 if bad else 0
 
