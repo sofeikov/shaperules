@@ -88,6 +88,8 @@ INDEXING = Indexing(
     # Refused whatever it holds, `list_key`.
     list_as_tuple=False,
     numpy_bool=False,
+    max_key=None,
+    max_index_arrays=None,
 )
 
 

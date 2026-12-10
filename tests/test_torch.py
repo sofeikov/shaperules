@@ -93,8 +93,10 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "torch", where they are not NumPy's.
     assert differing(NUMPY.indexing, TORCH.indexing) == {
         "negative_step", "int_beside_arrays", "mask_axis", "several_ellipses", "empty_axis_positions",
-        "empty_ellipsis_separates", "list_as_tuple", "numpy_bool", "written_positions",
+        "empty_ellipsis_separates", "list_as_tuple", "numpy_bool", "written_positions", "max_key", "max_index_arrays",
     }
+    # torch takes a key of any length and any number of index arrays (#147).
+    assert TORCH.indexing.max_key is None and TORCH.indexing.max_index_arrays is None
     assert TORCH.indexing.int_needs is NUMPY.indexing.int_needs
     assert TORCH.indexing.negative_step is not None and TORCH.indexing.negative_step.raises == "ValueError"
     assert TORCH.indexing.int_beside_arrays is IntRole.APPLIED_FIRST
@@ -403,3 +405,26 @@ def test_a_reduction_that_answers_over_an_axis_is_unknown() -> None:
         answer = torch.reduce_dtype(name, "complex64")
         assert isinstance(answer, sr.Refused) and answer.refusal.raises == "Exception", name
     assert NUMPY.reduce_over_an_axis == {}
+
+
+def test_a_size_that_may_be_negative_under_torch() -> None:
+    """torch reads -1 as the size to work out in `reshape` and refuses any other negative size (#147).
+
+    Measured on torch 2.15: `zeros(6).reshape(-2, 3)` raises `RuntimeError`
+    "invalid shape dimension -2", and `zeros(()).broadcast_to((-1,))` raises
+    too, where -1 at an axis the tensor has keeps its size.
+    """
+    torch = _torch()
+    literal = torch.reshape((6,), (-2, 3))
+    assert isinstance(literal, sr.Refused) and literal.refusal.kind == "reshape-size"
+    assert literal.refusal.raises == "RuntimeError"
+    answer = torch.reshape(("a",), ("a-2",))
+    assert isinstance(answer, sr.Unknown) and answer.cases is not None
+    assert answer.cases.at({"a": 1}) == sr.Known((1,))
+    for a in (0, 2, 3):
+        at = answer.cases.at({"a": a})
+        assert isinstance(at, sr.Refused) and at.refusal.kind == "reshape-size", a
+    widened = torch.broadcast_to((), ("a-1",))
+    assert isinstance(widened, sr.Unknown) and "may be negative" in widened.reason
+    # torch takes a key of any length and any number of index arrays.
+    assert torch.index((), (True,) * 64) == sr.Known((1,))

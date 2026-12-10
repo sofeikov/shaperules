@@ -33,9 +33,12 @@ from ._libraries.elements import Dtypes
 from ._libraries.jax import JAX32, JAX64
 from ._libraries.torch import TORCH
 from ._raises import relabel
-from .dims import Run, as_shape, at_least
+from .dims import AnyDim, Dim, Run, as_shape, at_least, bounds, fmt, fmt_shape
+from .facts import Facts
 from .indexing import Mask
 from .outcome import Known, Outcome, Refused, Unknown, refused
+from .repairs import Repair
+from .repairs import _rule_name as _repaired_rule
 from .repairs import repairs as _repairs
 
 P = ParamSpec("P")
@@ -130,9 +133,9 @@ class Dialect:
         held: The names of the rules that answer for this library.
         max_axes: The most axes a result may have, or None for no limit:
             a `Known` shape past it is refused, `too-many-axes`.
-        max_size: The largest size of an axis and number of elements a
-            result may have, or None for no limit: a `Known` shape or
-            size past it is refused, `size-too-large`.
+        max_size: The largest size of an axis and product of the sizes
+            other than 0 a result may have, or None for no limit: a
+            `Known` shape or size past it is refused, `size-too-large`.
         bugs: For each rule held where the library has a bug, what finds
             the calls it answers `Unknown` for: given the call's
             positional and keyword arguments, the bug in words, or None.
@@ -359,6 +362,27 @@ def _answering(
 
         return guarded
 
+    if limits != (None, None) and name == "repairs":
+        max_axes, max_size = limits
+
+        @functools.wraps(rule)
+        def repaired(*args: P.args, **kwargs: P.kwargs) -> R:
+            token = set_library(profile)
+            try:
+                found = cast("tuple[Repair, ...]", rule(*args, **kwargs))
+            finally:
+                reset(token)
+            # A repair is a call this `Dialect` proves: its result is held to the limits, as the rule's is.
+            asked = _repaired_rule(cast(Any, args[0] if args else kwargs["rule"]))
+            facts = kwargs.get("facts")
+            stated = facts if isinstance(facts, Facts) else None
+            return cast(R, tuple(
+                repair for repair in found
+                if isinstance(_within(Known(repair.result), asked, max_axes, max_size, stated), Known)
+            ))
+
+        return repaired
+
     if limits != (None, None) and (name in SHAPED or name in SIZED):
         max_axes, max_size = limits
 
@@ -370,7 +394,8 @@ def _answering(
             finally:
                 reset(token)
             if isinstance(got, Known):
-                got = cast(R, _within(got, name, max_axes, max_size))
+                facts = kwargs.get("facts")
+                got = cast(R, _within(got, name, max_axes, max_size, facts if isinstance(facts, Facts) else None))
             return _relabel(got, profile, name, args, kwargs)
 
         return limited
@@ -418,20 +443,27 @@ def _limit(setting: str, value: object) -> int | None:
     return limit
 
 
-def _within(answer: Known[Any], rule: str, max_axes: int | None, max_size: int | None) -> Outcome[Any]:
+def _within(
+    answer: Known[Any], rule: str, max_axes: int | None, max_size: int | None, facts: Facts | None = None
+) -> Outcome[Any]:
     """`answer`, or the refusal of a result past the limits: too many axes, or a size or element count too large.
 
     The refusals name NumPy's exceptions, as every rule's do before the
     facade relabels them: `IndexError` for too many axes from `index` and
-    `stack`, `ValueError` from the rest. A size that is a name is not held
-    to `max_size`, nor an element count with a name or a run in it. A run
-    of axes counts as none: a shape with one is refused only where its
-    other axes are already too many.
+    `stack`, `ValueError` from the rest. A size that is a formula is held
+    to `max_size` by its least value under `facts`, so `n + 11` passes 10
+    at every `n`. The element count is the product of the sizes other than
+    0, as NumPy counts it: a result with no element is refused too where
+    the rest pass the limit. A size that may be 0 counts as 1 there, and a
+    run of axes as none. A run of axes counts as no axis for `max_axes`
+    either: a shape with one is refused only where its other axes are
+    already too many, and is answered as if the run were short enough.
     """
     value = answer.value
     if rule in SIZED:
-        if max_size is not None and isinstance(value, int) and value > max_size:
-            return refused("size-too-large", f"{rule}: the size {value} is larger than the maximum, {max_size}")
+        if max_size is not None and _least(value, facts) > max_size:
+            message = f"{rule}: the size {_written(value, facts)} is larger than the maximum, {max_size}"
+            return refused("size-too-large", message)
         return answer
     sizes = [size for size in value if not isinstance(size, Run)]
     if max_axes is not None and len(sizes) > max_axes:
@@ -440,18 +472,43 @@ def _within(answer: Known[Any], rule: str, max_axes: int | None, max_size: int |
         return refused("too-many-axes", message, "IndexError" if rule in _INDEXING_AXES else "ValueError")
     if max_size is None:
         return answer
-    for size in sizes:
-        if isinstance(size, int) and size > max_size:
-            message = f"{rule}: array is too big: a size of {size} is larger than the maximum, {max_size}"
+    least = [_least(size, facts) for size in sizes]
+    for size, low in zip(sizes, least, strict=True):
+        if low > max_size:
+            written = _written(size, facts)
+            message = f"{rule}: array is too big: a size of {written} is larger than the maximum, {max_size}"
             return refused("size-too-large", message)
-    if len(sizes) == len(value) and all(isinstance(size, int) for size in sizes):
-        count = 1
-        for size in sizes:
-            count *= size
-        if count > max_size:
+    count = 1
+    for low in least:
+        count *= max(low, 1)
+    if count > max_size:
+        if len(sizes) == len(value) and all(isinstance(size, int) and size > 0 for size in sizes):
             message = f"{rule}: array is too big: {count} elements are more than the maximum, {max_size}"
-            return refused("size-too-large", message)
+        else:
+            message = (
+                f"{rule}: array is too big: the sizes of {fmt_shape(value)} other than 0 multiply to "
+                f"{'at least ' if any(not isinstance(size, int) for size in sizes) else ''}{count}, "
+                f"more than the maximum, {max_size}"
+            )
+        return refused("size-too-large", message)
     return answer
+
+
+def _least(size: object, facts: Facts | None) -> int:
+    """The least value of a size of a result: itself, or a formula's least under `facts`; 0 where none is known."""
+    if isinstance(size, int):
+        return size
+    if isinstance(size, AnyDim) or size is None:
+        return 0
+    low = bounds(cast(Dim, size), facts)[0]
+    return 0 if low is None else max(low, 0)
+
+
+def _written(size: object, facts: Facts | None) -> str:
+    """A size of a result for a message: an integer as it is, a formula with its least value."""
+    if isinstance(size, int):
+        return str(size)
+    return f"{fmt(cast(Dim, size))}, at least {_least(size, facts)},"
 
 
 def _not_held(name: str, rule: Callable[P, Any], profile: Library, why: str | None = None) -> Callable[P, Any]:
@@ -794,14 +851,17 @@ def library(name: str, **settings: Any) -> Dialect:
     Every library takes two limits, off by default: by default a result
     past the library's limits is answered, as the rules prove it.
     `max_axes` is the most axes a result may have, and `max_size` the
-    largest size of an axis and the largest number of elements. A rule
-    held to them that answers `Known` with more is refused instead:
-    `too-many-axes` or `size-too-large`, each a `ValueError` (from
-    `index` and `stack`, too many axes is an `IndexError`), named under
-    torch and JAX as `Exception`, which they were not measured for. A
-    size that is a name is not held to `max_size`, nor an `Unknown`'s
-    likely reading. NumPy's own limits are `max_axes=64` and, on a 64-bit
-    platform, `max_size=2**63 - 1`.
+    largest size of an axis and the largest product of the sizes other
+    than 0, as NumPy counts the elements. A rule held to them that
+    answers `Known` with more is refused instead: `too-many-axes` or
+    `size-too-large`, each a `ValueError` (from `index` and `stack`, too
+    many axes is an `IndexError`), named under torch and JAX as
+    `Exception`, which they were not measured for. A size that is a
+    formula is held by its least value, and an `Unknown`'s likely reading
+    is not held; `repairs` returns only the repairs whose result passes.
+    NumPy's own limits are `max_axes=64` and, on a 64-bit platform,
+    `max_size=2**63 - 1`; an array it allocates is held to its bytes too,
+    the product times the item size, which the rules do not see.
 
         >>> import shaperules as sr
         >>> np_rules = sr.library("numpy")

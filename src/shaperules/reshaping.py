@@ -3,18 +3,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import partial
-from itertools import combinations
+from itertools import combinations, product
 from typing import Any, cast
 
 from . import forms
 from ._assemble import assemble, forced, meet
-from ._cases import Later, either, with_cases
+from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import CheckOrder, EmptyOperand
 from ._read import INTP, as_integer, is_one, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, normalize_axis
-from .cases import FALSE, TRUE, Condition, Split, compare, divides
+from .cases import FALSE, TRUE, Case, Condition, Split, all_of, compare, divides
 from .dims import (
     ANY,
     AnyDim,
@@ -28,6 +28,7 @@ from .dims import (
     add,
     as_shape,
     at_least,
+    bounds,
     dim,
     equal,
     exact_div,
@@ -57,13 +58,19 @@ def reshape(
         shape: The shape of the operand.
         newshape: The shape asked for. One size may be -1, to be worked
             out from the number of elements; NumPy reads any negative size
-            so. A single size stands for a one-axis shape.
+            so, and a library that reads only -1 so refuses the others. A
+            single size stands for a one-axis shape. A size that may be
+            negative, such as `n - 1`, is read both ways, each where its
+            sign holds.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
         The new shape, with -1 replaced. NumPy raises `ValueError` where
         this answers `Refused`: the element counts differ, two sizes are
-        -1, or -1 has no one value.
+        -1, or -1 has no one value. Where a size that may be negative
+        changes the answer, it is `Unknown`, its likely reading the one
+        where no size is negative, and its cases hold each reading under
+        the signs of the sizes.
     """
     operand = ranked(shape)
     if _one_size(newshape) and not LIBRARY.get().functions.int_as_shape:
@@ -78,10 +85,26 @@ def reshape(
     holes = [i for i, d in enumerate(asked) if d is None]
     if len(holes) > 1:
         return refused("reshape-two-unknowns", "reshape: only one size can be -1")
+    wanted = "(" + ", ".join("-1" if d is None else fmt(d) for d in asked) + ("," if len(asked) == 1 else "") + ")"
+    negative = next((d for d in asked if isinstance(d, int) and d < 0), None)
+    if negative is not None:
+        # A library that reads -1 alone as the size to work out refuses every other negative size.
+        return refused("reshape-size", f"reshape: the size {negative} in {wanted} is negative")
+    doubtful = [i for i, d in enumerate(asked) if d is not None and not _not_negative(d)]
+    if doubtful:
+        return _signed(operand, asked, doubtful, wanted, arguments.negative_size)
+    return _reshape(operand, asked, wanted)
+
+
+def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcome[Shape]:
+    """`reshape` once the sizes asked are read, at most one of them None for -1, each a size: none negative.
+
+    `wanted` is the new shape as the caller wrote it, for the messages.
+    """
+    holes = [i for i, d in enumerate(asked) if d is None]
     total = prod(operand)
     given: list[Dim] = [d for d in asked if d is not None]
     rest = prod(given)
-    wanted = "(" + ", ".join("-1" if d is None else fmt(d) for d in asked) + ("," if len(asked) == 1 else "") + ")"
     mismatch = Refusal(
         "reshape-size",
         f"reshape: cannot reshape {fmt_shape(operand)} ({fmt(total)} elements) into {wanted}",
@@ -163,7 +186,11 @@ def _items(newshape: object) -> Sequence[object]:
 
 
 def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) -> list[Dim | None]:
-    """The sizes asked for, with None where the caller wrote -1, or any negative size with `any_negative`."""
+    """The sizes asked for, with None where the caller wrote -1, or any negative size with `any_negative`.
+
+    Without `any_negative` a negative integer other than -1 stays as it
+    is, for the rule to refuse.
+    """
     out: list[Dim | None] = []
     for item in _items(newshape):
         if isinstance(item, Run) or (isinstance(item, str) and item.strip().startswith("*")):
@@ -171,9 +198,90 @@ def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) ->
         value = as_integer(item)
         if (type(value) is int and (value == -1 or (any_negative and value < 0))) or item == "-1":
             out.append(None)
+        elif type(value) is int and value < 0:
+            out.append(value)
         else:
             out.append(dim(value))  # type: ignore[arg-type]
     return out
+
+
+def _not_negative(size: Dim) -> bool:
+    """Whether a size asked for is 0 or more whatever its names are, under the facts of the rule: `n - 1` is not."""
+    if isinstance(size, AnyDim):
+        return True
+    low = bounds(size)[0]
+    return low is not None and low >= 0
+
+
+_SIGNED_MOST = 3
+"""The most sizes that may be negative `reshape` reads at each sign; past it the answer is `Unknown`, with no cases."""
+
+
+def _signed(
+    operand: Sizes, asked: Sequence[Dim | None], doubtful: Sequence[int], wanted: str, any_negative: bool
+) -> Outcome[Shape]:
+    """`reshape` where the sizes asked at `doubtful` may be negative, such as `n - 1`.
+
+    Where such a size is negative it is not a size: NumPy reads it as -1,
+    to be worked out (`any_negative`), and a library that reads only -1 so
+    refuses any other. Each reading has its condition on the signs of the
+    sizes. Where every reading refuses, so does the call; where every one
+    gives one shape, that is the answer; otherwise the answer is `Unknown`,
+    its likely reading the one where no size is negative, and its cases
+    those of each reading under its condition.
+    """
+    first = fmt(cast(Dim, asked[doubtful[0]]))
+    reason = f"reshape: the size {first} in {wanted} may be negative, where it is not the size of its axis"
+    plain = _reshape(operand, asked, wanted)
+    likely = plain.likely if isinstance(plain, Unknown) else plain
+    if len(doubtful) > _SIGNED_MOST:
+        return Unknown(reason, likely)
+    facts = ACTIVE.get()
+    holes = sum(1 for d in asked if d is None)
+    two = refused("reshape-two-unknowns", "reshape: only one size can be -1")
+    readings: list[tuple[Condition, Outcome[Shape]]] = []
+    for signs in product((False, True), repeat=len(doubtful)):
+        below = [i for i, sign in zip(doubtful, signs, strict=True) if sign]
+        when = all_of(*(
+            compare(cast(Dim, asked[i]), "<=" if sign else ">=", -1 if sign else 0)
+            for i, sign in zip(doubtful, signs, strict=True)
+        ))
+        found: list[tuple[Condition, Outcome[Shape]]] = []
+        if not below:
+            found.append((when, plain))
+        elif len(below) + holes > 1:
+            found.append((when, two))
+        else:
+            at = below[0]
+            hole = _reshape(operand, [None if j == at else d for j, d in enumerate(asked)], wanted)
+            if any_negative:
+                found.append((when, hole))
+            else:
+                size = cast(Dim, asked[at])
+                found.append((when & compare(size, "==", -1), hole))
+                message = f"reshape: the size {fmt(size)} in {wanted} is negative"
+                found.append((when & compare(size, "<=", -2), refused("reshape-size", message)))
+        readings.extend((condition, answer) for condition, answer in found if condition.under(facts) is not False)
+    answers = [answer for _, answer in readings]
+    if answers and all(isinstance(answer, Refused) for answer in answers):
+        return answers[0]
+    if answers and all(isinstance(answer, Known) and answer == answers[0] for answer in answers):
+        return answers[0]
+    return with_cases(Unknown(reason, likely), [partial(_signed_cases, tuple(readings))])
+
+
+def _signed_cases(readings: Sequence[tuple[Condition, Outcome[Shape]]]) -> Split | Known[Sizes] | Refused | None:
+    """The cases of `_signed`, as one place: each reading's cases, under its condition."""
+    cases: list[Case[Sizes]] = []
+    for when, answer in readings:
+        if isinstance(answer, Unknown):
+            written = answer.cases
+            if written is None:
+                return None
+            cases.extend(Case(when & case.when, case.then) for case in written.expanded())
+        else:
+            cases.append(Case(when, cast("Known[Sizes] | Refused", answer)))
+    return split(cases)
 
 
 def _a_multiple_of(rest: Dim, total: Dim) -> bool:

@@ -14,6 +14,7 @@ from ._read import as_integer, is_bool, past_intp_in, shape_argument
 from ._read import is_one as is_integer
 from ._runs import min_rank
 from .dims import (
+    AnyDim,
     Dim,
     DimLike,
     Run,
@@ -22,6 +23,7 @@ from .dims import (
     Sizes,
     any_run,
     as_shape,
+    bounds,
     can_be,
     dim,
     equal,
@@ -245,6 +247,8 @@ def broadcast_to(
         target: The shape asked for. An integer is a shape of one axis,
             where the library takes one. Where the library keeps a size
             for -1, as torch does, -1 at an axis of the array is its size.
+            A size that may be negative, such as `n - 1`, answers
+            `Unknown`, as `like` does.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -279,6 +283,38 @@ def broadcast_to(
             return kept
         wanted = cast("tuple[DimLike, ...]", kept)
     goal = as_shape(wanted)
+    sizes = [size for size in goal if not isinstance(size, Run)]
+    if not LIBRARY.get().functions.broadcast_to_keeps_size and any(_negative(size) for size in sizes):
+        return refused("broadcast-to-negative", f"broadcast_to: the target {fmt_shape(goal)} has a negative size")
+    answer = _broadcast_to(source, goal)
+    doubtful = [size for size in sizes if not _not_negative(size)]
+    if not doubtful:
+        return answer
+    # A size such as `n - 1`: refused where it is negative, or under torch read as -1, which a size is not likely to be.
+    reason = f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative"
+    if isinstance(answer, Unknown):
+        return Unknown(reason, answer.likely, answer.doubts, answer.partial)
+    return Unknown(reason, answer)
+
+
+def _negative(size: Dim) -> bool:
+    """Whether a size of a shape argument is negative whatever its names are, under the facts of the rule."""
+    if isinstance(size, AnyDim):
+        return False
+    high = bounds(size)[1]
+    return high is not None and high < 0
+
+
+def _not_negative(size: Dim) -> bool:
+    """Whether a size of a shape argument is 0 or more whatever its names are: `n - 1` is not known to be."""
+    if isinstance(size, AnyDim):
+        return True
+    low = bounds(size)[0]
+    return low is not None and low >= 0
+
+
+def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:
+    """`broadcast_to` once the target is read, its sizes taken as sizes whatever their sign."""
     at, goal_at = run_at(source), run_at(goal)
     if (goal_at is None and min_rank(source) > len(goal)) or (_one_run(source, goal) and len(source) > len(goal)):
         return refused(

@@ -536,7 +536,16 @@ Unknown(reason='squeeze: n must be 1', likely=Known(value=(3,)))
 
 ### reshape
 
-[`reshape(shape, newshape)`][shaperules.reshaping.reshape] is `np.reshape`. The new shape must hold the same number of elements. One size of the new shape may be `-1`, and the rule works out its value. NumPy reads any negative size so, `-2` too, and so does the rule.
+[`reshape(shape, newshape)`][shaperules.reshaping.reshape] is `np.reshape`. The new shape must hold the same number of elements. One size of the new shape may be `-1`, and the rule works out its value. NumPy reads any negative size so, `-2` too, and so does the rule; torch and JAX refuse a negative size other than `-1`. A size that may be negative, such as `a - 1`, is read both ways, each where its sign holds: as a size where it is not negative, and as `-1` where it is. Where the two answers differ, the answer is `Unknown`, likely the one where it is not negative, and its cases give both:
+
+```python
+>>> answer = sr.reshape(("a",), ("a-1",))
+>>> answer.likely.refusal.kind
+'reshape-size'
+>>> answer.cases.at({"a": 0}), answer.cases.at({"a": 3}).refusal.kind
+(Known(value=(0,)), 'reshape-size')
+
+```
 
 ```python
 >>> text(sr.reshape(("batch", 28, 28), ("batch", 784)))
@@ -718,6 +727,14 @@ The stacks give each array enough axes and then concatenate it. `vstack` makes `
 ```
 
 As `broadcast` does, an `Unknown` names each axis in doubt with a `Doubt` of the array's size and the target's, and gives the result with a `Doubt` at that axis in `partial`. Its likely reading is the target, or the refusal where the two sizes are never equal, so that the array's size fits only as a 1.
+
+A negative size in the target is refused, and a size that may be negative, such as `n - 1`, answers `Unknown`, likely the answer where it is not, as `like` does:
+
+```python
+>>> sr.broadcast_to((1,), ("n-1",)).reason
+'broadcast_to: the size n-1 in (n-1,) may be negative'
+
+```
 
 ### where and clip
 
