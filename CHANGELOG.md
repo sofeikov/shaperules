@@ -77,6 +77,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - `layout.reshape` of `x[::-1]` of shape `(2*n,)` to `(2, n)` is a view at every `n`, as in NumPy, where it was `Unknown` ([#148](https://github.com/sofeikov/shaperules/issues/148)): where the old product is the new one times a size that may be 1, the group grows on the new side, since the new axes it then takes in are 1 where that size is. Where the old side must grow too, the answer is still `Unknown`.
 - `layout.c_contiguous` and `layout.f_contiguous` are likely `False` where the stride is the running product only where a name is 0 or 1, as the stride `k + 3` of `x[:, :3]` of a `(3, k + 3)` array and a stride `k` on 2 elements are, where they were likely `True` ([#148](https://github.com/sofeikov/shaperules/issues/148)); `ravel` of such a layout is likely a copy. NumPy's golden capture changes for `in_place`, `reshape`, `c_contiguous` and `f_contiguous` of these layouts only.
 - Layouts: design says that the rules assume an item size of at least 1, since with an item size of 0, as for `np.dtype([])`, every byte stride is 0 and NumPy answers contiguity and overlap otherwise ([#148](https://github.com/sofeikov/shaperules/issues/148)).
+- `broadcast` and the rules that stretch an axis no longer raise `ValueError` where the facts fix a size that may be negative to a value below 0, as `Facts().at_most("k", 0)` makes `k - 1` the integer `-1`: the check that two sizes differ where no name is 0 or 1 reads names only from a formula.
 
 ### Internal
 
@@ -90,6 +91,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - `tools/docs_hooks.py`, an MkDocs hook, puts the source in the built site for the browser to run and fills in what the home page shows before Python loads; the `Docs` workflow builds when it changes.
 - `tests/test_shape_rules.py` holds `broadcast_to` and `reshape` with a size that may be negative against NumPy at small sizes, `tests/test_advanced_indexing.py` NumPy's limits of a key, `tests/test_dialect.py` `max_size` of a result with no element and `repairs` within the limits, and `tests/test_library.py` measures `Indexing.max_key` and `Indexing.max_index_arrays` with the other fields of a profile. The golden capture asks `reshape` and `broadcast_to` with `n - 1` ([#147](https://github.com/sofeikov/shaperules/issues/147)).
 - `tests/test_in_place.py` holds `in_place` to whether two steps write one element from two elements as well as to a read after a write, and draws layouts of known sizes with any strides, made with `as_strided`, so that a target can hold an element twice ([#148](https://github.com/sofeikov/shaperules/issues/148)). NumPy only.
+- `tests/test_facts.py::test_broadcast` and `tests/test_in_place.py::test_in_place_of_views` pin, as explicit examples, the two failures Hypothesis found on main: the first fixed here, the second by [#148](https://github.com/sofeikov/shaperules/issues/148).
 
 ## 0.16.0 (2026-12-10)
 

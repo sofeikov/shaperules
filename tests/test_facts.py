@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import assume, given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 import shaperules as sr
@@ -77,6 +77,8 @@ def held(
 
 @RUNS
 @given(st.lists(shapes(max_rank=3), min_size=1, max_size=3), facts())
+# The facts fix k to 0, so k-1 is the integer -1: it once crashed apart_when_large.
+@example([("0", "0", "h1"), ("k-1",)], sr.Facts().at_most("k", 0))
 def test_broadcast(operands: list[tuple[str, ...]], f: sr.Facts) -> None:
     held(lambda **kw: sr.broadcast(*[seen(s) for s in operands], **kw), f, operands,
          lambda real: np.broadcast_shapes(*real))
