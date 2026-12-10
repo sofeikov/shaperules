@@ -202,7 +202,7 @@ class Compare(Condition):
     def under(self, facts: Facts | None = None) -> bool | None:
         known = _given(facts)
         a, b = self.left, self.right
-        if isinstance(b, int) and _single_name(a) is not None:
+        if isinstance(b, int) and forms.as_name(a) is not None:
             # The most common comparison, `n op c`, from the bounds of `n` alone.
             return _against(known.bounds(a), self.op, b)
         if self.op in ("==", "!="):
@@ -217,7 +217,7 @@ class Compare(Condition):
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
         out = _given(facts)
-        left, right = _single_name(self.left), _single_name(self.right)
+        left, right = forms.as_name(self.left), forms.as_name(self.right)
         if self.op == "!=":
             return None
         # The facts are given the sizes, not the text of their names, which `parse` refuses for `k#1` or `if`.
@@ -230,7 +230,7 @@ class Compare(Condition):
         if self.op == "==" and left is not None and right is not None:
             return out.at_most(self.left, self.right).at_most(self.right, self.left)
         small, large = (self.left, self.right) if self.op == "<=" else (self.right, self.left)
-        name = _single_name(small)
+        name = forms.as_name(small)
         if self.op != "==" and name is not None and not isinstance(large, AnyDim) and name not in names(large):
             return out.at_most(small, large)
         return None
@@ -276,7 +276,7 @@ class Divides(Condition):
 
     def text(self, display: Callable[[str], str] | None = None) -> str:
         shown = fmt(self.size, display or _python_name)
-        if not (isinstance(self.size, int) or _single_name(self.size) is not None):
+        if not (isinstance(self.size, int) or forms.as_name(self.size) is not None):
             shown = f"({shown})"
         return f"{shown} % {self.divisor} {'!=' if self.negated else '=='} 0"
 
@@ -635,10 +635,6 @@ def _value(value: Dim | int, sizes: Mapping[str, int]) -> int:
     return forms.evaluate(value, sizes)
 
 
-def _single_name(value: object) -> str | None:
-    return forms.as_name(value) if isinstance(value, PolyForm) else None
-
-
 def _against(bounds: tuple[int | None, int | None], op: str, c: int) -> bool | None:
     """Whether a value within the bounds is `op c` for every value (True), for none (False), or neither."""
     low, high = bounds
@@ -714,16 +710,16 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
     size of 65 terms. A condition holds it whole.
     """
     if isinstance(right, int):
-        name = _single_name(left)
+        name = forms.as_name(left)
         if name is not None:
             return _on_one_name(name, 1, -right, op)
-    elif left != right and _single_name(left) is not None and _single_name(right) is not None:
+    elif left != right and forms.as_name(left) is not None and forms.as_name(right) is not None:
         # Two names: nothing about either decides it. The cases of a broadcast hold many.
         return Compare(left, op, right)
     difference = _difference(left, right)
     if isinstance(difference, int):
         return TRUE if Compare(difference, op, 0)._holds({}) else FALSE
-    linear = _linear(difference)
+    linear = forms.as_linear(difference)
     if linear is not None:
         return _on_one_name(*linear, op)
     if op in ("<=", ">="):
@@ -904,16 +900,6 @@ def _plus(value: Dim | int, c: int) -> Dim | int:
     return value + c if isinstance(value, int) else _difference(value, -c)
 
 
-def _linear(difference: PolyForm) -> tuple[str, int, int] | None:
-    """`(name, a, c)` for a formula `a*name + c` of one name, else None."""
-    terms = [(m, c) for m, c in difference.terms if m]
-    if len(terms) == 1:
-        (mono, a), = terms
-        if len(mono) == 1 and isinstance(mono[0], str):
-            return mono[0], a, forms.constant(difference)
-    return None
-
-
 def _on_one_name(name: str, a: int, c: int, op: str) -> Condition:
     """`a*name + c op 0` as a comparison of the name with an integer."""
     n = forms.atom(name)
@@ -936,7 +922,7 @@ def _on_one_name(name: str, a: int, c: int, op: str) -> Condition:
 def _bound(condition: Condition) -> tuple[str, str, int] | None:
     """`(name, op, value)` for a comparison of one name with an integer."""
     if isinstance(condition, Compare) and isinstance(condition.right, int):
-        name = _single_name(condition.left)
+        name = forms.as_name(condition.left)
         if name is not None:
             return name, condition.op, condition.right
     return None

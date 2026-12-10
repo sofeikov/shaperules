@@ -259,7 +259,7 @@ def _never_known(rule: str, shapes: tuple[Shape, ...], bound: frozenset[str]) ->
     def free(size: object) -> bool:
         if type(size) is int:
             return True
-        name = forms.as_name(size) if isinstance(size, forms.PolyForm) else None
+        name = forms.as_name(size)
         return name is not None and name not in bound
 
     def clash(column: Sequence[object], one_fits: bool) -> bool:
