@@ -28,6 +28,13 @@ the test carries on, and records both answers in `<dir>`, one file per
 xdist worker, keyed by the pytest node id. `python
 tools/compare_libraries.py --records <dir>` summarises them. The draws
 change with any edit to a test, so this is for exploring, never a check.
+
+JAX's calls are traced, not run: run, each is compiled for its shapes.
+`empty` and `xp.zeros` give the adapter a shape and an element type, and
+its `made` traces the call with them, or makes it eagerly where tracing
+cannot answer (`_Jax.made`). `SHAPERULES_ORACLE_EAGER=1` runs every call,
+the slower path: a weekly CI job takes it, since tracing cannot see what
+JAX refuses only when it compiles.
 """
 from __future__ import annotations
 
@@ -153,6 +160,8 @@ LIBRARY = os.environ.get("SHAPERULES_ORACLE", "numpy")
 RECORD = os.environ.get("SHAPERULES_RECORD")
 HELD = os.environ.get("SHAPERULES_HELD", "")
 """`all` holds every rule for the library, to find which hold; otherwise its profile's `held` set."""
+EAGER = os.environ.get("SHAPERULES_ORACLE_EAGER", "") not in ("", "0")
+"""JAX's calls made eagerly, each compiled and run, rather than traced: the slow path, kept as a cross-check."""
 ASKED = os.environ.get("SHAPERULES_ASKED")
 """A directory: the rules each swapped test asks of the library are written there, to find the rules to hold."""
 _ASKED: dict[str, set[str]] = {}
@@ -227,7 +236,7 @@ def _library() -> Any:
         module = importlib.util.module_from_spec(spec)
         sys.modules.setdefault("libraries", module)
         spec.loader.exec_module(module)
-        _state["library"] = module.load(LIBRARY)
+        _state["library"] = module.load(LIBRARY, eager=EAGER)
         _state["module"] = module
     return _state["library"]
 
@@ -253,10 +262,10 @@ class _Dispatch:
         library = _library()
         if self.name == "zeros":
             shape, dtype = args[0], args[1] if len(args) > 1 else keywords.get("dtype", np.float64)
-            return library.zeros(tuple(shape), np.dtype(dtype).name)
+            return library.operand(tuple(shape), np.dtype(dtype).name)
         if self.name == "empty":
-            return library.zeros(tuple(args[0]), ELEMENT.get(LIBRARY, "int8"))
-        return library.call(self.name)(*args, **keywords)
+            return library.operand(tuple(args[0]), ELEMENT.get(LIBRARY, "int8"))
+        return library.made(self.name, args, keywords)
 
 
 class _Namespace:
@@ -600,7 +609,7 @@ REDUCED_TYPES: tuple[type, ...] = (np.float64,) if LIBRARY == "torch" else (np.f
 def empty(shape: tuple[int, ...], dtype: str = "int8") -> Any:
     """An array of a shape, with nothing in it worth reading: of the library `call` is making the call on."""
     if _state["backend"] != "numpy":
-        return _library().zeros(tuple(shape), ELEMENT.get(LIBRARY, dtype) if dtype == "int8" else dtype)
+        return _library().operand(tuple(shape), ELEMENT.get(LIBRARY, dtype) if dtype == "int8" else dtype)
     return np.zeros(shape, dtype=dtype)
 
 

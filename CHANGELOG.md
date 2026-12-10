@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Internal
+
+- The swapped property tests trace JAX's calls instead of running them. With `SHAPERULES_ORACLE=jax32` or `jax64`, `tests/oracle.py` gives the adapter each operand as a shape and an element type (`_Jax.operand` in `tools/libraries.py`), and `_Jax.made` traces the call with `jax.jit(...).trace(...)`, every other argument as it is, where each call was compiled for its shapes and run once. A call tracing cannot answer is made eagerly, on arrays of zeros: `repeat` by a list of counts, and `tile` by a negative count, which tracing lets through and compiling refuses. `test_shape_rules.py`, `test_runs.py` and `test_advanced_indexing.py` take about 170 CPU-seconds in the 64-bit mode where they took about 1,000, over four workers on one machine, and each call of a run, 224,099 in each mode, gave the same answer both ways, the message of a refusal included; 1,393 of them were made eagerly. `tests/test_by_value.py`, which the `JAX (property tests)` jobs run with them, is as it was: its calls are run, and they are most of what those jobs take, about 1,000 CPU-seconds a mode on the same machine. `SHAPERULES_ORACLE_EAGER=1` runs every call as before. Tracing cannot see a refusal JAX makes only when it lowers or compiles a call, so `libraries-weekly.yml` gains two jobs, `JAX (property tests, eager, jax32)` and `JAX (property tests, eager, jax64)`, that run CI's command with it once a week, and its recording job sets it too: the rules are held against the traced answers on a pull request and against the eager ones weekly, and a call the two paths answer differently fails one of the two. The `properties` job of `ci.yml` runs with `--dist worksteal`, so that a worker with nothing left takes tests from another's queue. torch's calls and NumPy's are made as before.
+
 ## 0.16.0 (2026-12-10)
 
 ### Added

@@ -335,8 +335,9 @@ jobs:
     # rule may change them. A check that passes keeps its marker under the
     # key the plan job gave it.
     #
-    # The latest versions, and the swapped property tests recording every
-    # library beside NumPy, run weekly, in libraries-weekly.yml. The rules
+    # The latest versions, the swapped property tests recording every
+    # library beside NumPy, and those tests with JAX's calls run rather than
+    # traced, run weekly, in libraries-weekly.yml. The rules
     # answering for JAX and torch are held against them in the jobs below:
     # the grid in profiles, the property tests in properties.
     needs: plan
@@ -413,9 +414,21 @@ jobs:
     # (shaperules._dialect.MEASURED), and fail where the library differs. A
     # test asking a rule not held is skipped. With them runs test_by_value.py,
     # which holds the library's Python numbers by value between the probes of
-    # its generated tables, every call made on the library. Fewer examples than the suite
-    # against NumPy keep each JAX mode under ten minutes, about 1,100
-    # CPU-seconds over four workers; torch takes a few minutes.
+    # its generated tables, every call made on the library. They draw fewer
+    # examples than the suite against NumPy.
+    #
+    # JAX's calls of the first three files are traced, not run (_Jax.made in
+    # tools/libraries.py): run, each is compiled for its shapes, and the three
+    # files took about 1,000 CPU-seconds a mode where they take about 170
+    # traced, over four workers on one machine. A call tracing cannot answer
+    # is run. Tracing cannot see a refusal JAX makes only when it lowers or
+    # compiles a call, so libraries-weekly.yml runs this job's command once a
+    # week with every call run (SHAPERULES_ORACLE_EAGER): the rules are held
+    # against the traced answers here and against the eager ones there. The
+    # calls of test_by_value.py are run in both, about 1,000 CPU-seconds a
+    # mode on that machine, most of what a JAX mode takes; torch takes a
+    # minute. With --dist worksteal a worker with nothing left takes tests
+    # from another's queue, since the tests differ much in what they take.
     #
     # They run only when they must, as the libraries checks do, and the plan
     # job decides it (see the comment there): on a pull request when the
@@ -448,7 +461,7 @@ jobs:
           SHAPERULES_EXAMPLES: "100"
           SHAPERULES_RUN_EXAMPLES: "30"
         run: |
-          /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto \
+          /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto --dist worksteal \
             tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py
           echo "${{ matrix.key }}" > .passed
       - name: Keep that this state passed
