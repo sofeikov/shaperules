@@ -2,7 +2,7 @@
 
 shaperules does not need NumPy to run. Its tests do. In the tests NumPy is the oracle: the reference whose answer is taken as correct. Every claim a rule makes is compared with what a real NumPy call does.
 
-This page says what is compared, how, and on which versions. It ends with two things the oracle found while the library was being written.
+This page says what is compared, how, and on which versions, for a reader deciding how far to trust an answer. It ends with two things the oracle found while the library was being written, and with [what the tests do not show](#what-this-does-not-show). How the rules answering for JAX and torch are held against those libraries is on [Other libraries: measured](other-libraries.md).
 
 ```python
 >>> import shaperules as sr
@@ -36,7 +36,7 @@ Sizes 0 to 3 are few, and they are the ones that matter. Shape rules have their 
 
 A drawn size can also be a hidden name. The rule is given `ANY` in its place, and the oracle gives the hidden name every size. This checks that a rule claims nothing about a size it was told nothing about.
 
-When every size drawn is an integer, the test also requires that the answer is not `Unknown`. A rule has no excuse for doubt when it was told everything.
+When every size drawn is an integer, the test also requires that the answer is not `Unknown`, except where the shapes do not decide what NumPy does. There the answer turns on the element type, as for `nanmean`, `nanstd` and `nanvar` of an array with no axes at axis 0 or -1, or on the NumPy version, as for `median` and the quantile reductions over several axes or none with an empty axis kept, and `tensordot` with an axis named twice and one out of range. Those tests hold the `Unknown` against each element type, or against the NumPy installed. Under JAX and torch an `Unknown` is also allowed where a guard keeps a bug of the library, or where the profile leaves a behaviour of torch unmodelled on purpose (`UNKNOWN_BY_DESIGN` in `tests/oracle.py`).
 
 Each rule is checked against this call:
 
@@ -150,7 +150,7 @@ So the tables cannot differ from a supported NumPy without a failing test.
 
 ## Versions
 
-CI runs the whole suite on these combinations:
+On a push to `main`, CI runs the whole suite on these combinations. A pull request runs the two ends, Python 3.11 with NumPy 2.1 and Python 3.14 with the latest:
 
 | Python | NumPy |
 |---|---|
@@ -165,7 +165,7 @@ NumPy 2.1 is the oldest version the tables describe, and the same tables have to
 
 A separate job builds the wheel and installs it into an environment with no NumPy. It checks that importing shaperules does not import NumPy, then asks it a few questions: a `matmul` shape, a `result_type` and the found rule of `numpy.kron`. That is the check behind "no dependencies".
 
-CI also runs `ruff` and `mypy --strict` on the package. The jobs that hold the rules against other libraries, the `libraries` comparison and JAX's profile and property tests, are described in [Other libraries: measured](other-libraries.md) and [Development](../contributing.md#compare-with-torch-and-jax).
+CI also runs `ruff` and `mypy --strict` on the package. The jobs that hold the rules against other libraries, the `libraries` comparison and the profile and property tests of JAX and of torch, are described in [Other libraries: measured](other-libraries.md) and [Development](../contributing.md#compare-with-torch-and-jax).
 
 ## The examples
 

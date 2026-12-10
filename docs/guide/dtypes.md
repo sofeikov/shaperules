@@ -1,6 +1,6 @@
 # Element types
 
-The element type of an array is what NumPy calls its dtype: `float32`, `int64`, `bool`. The functions on this page answer with the element type of a result, given the element types of the operands.
+The element type of an array is what NumPy calls its dtype: `float32`, `int64`, `bool`. The functions on this page answer with the element type of a result, given the element types of the operands. They give the same [three answers](answers.md) as the shape rules, and read them from tables generated from NumPy itself.
 
 | Function | NumPy |
 |---|---|
@@ -257,7 +257,7 @@ A few ufuncs return two arrays. [`ufunc_dtypes`][shaperules.dtypes.ufunc_dtypes]
 
 ### Which ufuncs
 
-Every element-wise ufunc of one or two inputs in NumPy's main namespace is in the tables, under every public name it has. `divide` and `true_divide` are both there, and so are `abs` and `absolute`. `shaperules.dtypes.ufunc_names()` lists them. The tables shipped with 0.1 were generated from NumPy 2.5.5 and hold 102 names.
+Every element-wise ufunc of one or two inputs in NumPy's main namespace is in the tables, under every public name it has. `divide` and `true_divide` are both there, and so are `abs` and `absolute`. `shaperules.dtypes.ufunc_names()` lists them. The tables shipped were generated from NumPy 2.5.5 and hold 102 names.
 
 ```python
 >>> names = sr.dtypes.ufunc_names()
@@ -382,7 +382,13 @@ The operand is the element type of an array. A Python number type answers `Unkno
 
 ```
 
-The three methods agree for every ufunc and type covered. Where they do not (`np.ldexp` of a bool array) the answer is `Unknown`.
+One answer stands for the three methods, so where they do not agree the answer is `Unknown`, and the reason says so. In NumPy that is `np.ldexp` alone, of a `bool` array or an integer one of any type but `uint64`; under JAX it is about a third of the table ([JAX](jax.md#ufunc-methods)).
+
+```python
+>>> print(ufunc_method_dtype("ldexp", "int8").reason)
+ldexp.reduce, .accumulate and .reduceat of int8 do not agree: one gives another type than the others, or refuses where they answer
+
+```
 
 ## product_dtype
 
@@ -548,6 +554,57 @@ A NumPy scalar, `np.float32(1)` or `np.True_`, is not an array with no axes, and
 
 The spelling exists for the libraries where it matters: torch reads a 0-d tensor below every tensor with axes ([torch](torch.md)).
 
+## Under JAX and torch
+
+The functions on this page answer for NumPy. [`sr.library("jax")`](jax.md) and [`sr.library("torch")`](torch.md) have each of them under the same name, answering from tables generated from that library. The same three questions:
+
+=== "NumPy"
+
+    ```python
+    >>> sr.result_type("int64", "float32").value
+    'float64'
+    >>> sr.ufunc_dtype("true_divide", "int32", "int32").value
+    'float64'
+    >>> sr.reduce_dtype("sum", "int8").value
+    'int64'
+
+    ```
+
+=== "JAX"
+
+    ```python
+    >>> jax = sr.library("jax")
+    >>> jax.result_type("int64", "float32").value
+    'float32'
+    >>> jax.ufunc_dtype("true_divide", "int32", "int32").value
+    'float32'
+    >>> jax.reduce_dtype("sum", "int8").value
+    'int32'
+
+    ```
+
+=== "torch"
+
+    ```python
+    >>> torch = sr.library("torch")
+    >>> torch.result_type("int64", "float32").value
+    'float32'
+    >>> torch.ufunc_dtype("true_divide", "int32", "int32").value
+    'float32'
+    >>> torch.reduce_dtype("sum", "int8").value
+    'int64'
+
+    ```
+
+JAX here is in its default 32-bit mode. Each library has element types of its own beside NumPy's fourteen, listed in its `dtypes.DTYPES`.
+
 ## The platform
 
 The integer results `int64` and `uint64` in the tables are those of a 64-bit platform, where NumPy's default integer has 64 bits. The other limits are in [Limitations and roadmap](../internals/limitations.md).
+
+## Next
+
+- [Shape rules](shape-rules.md): the shape of the same calls.
+- [JAX](jax.md) and [torch](torch.md): where their element types differ from NumPy's.
+- [API reference](../reference/api.md#element-types): each function's signature and arguments.
+- [Checked against NumPy](../internals/checked-against-numpy.md): how every cell of the tables is compared with the NumPy call it stands for.

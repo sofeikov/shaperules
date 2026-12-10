@@ -2,7 +2,11 @@
 
 Every other rule in this library is written by hand, and NumPy is larger than the hand-written list. A function with no rule, NumPy's or another library's, can still get one: `find_rule` calls it on small shapes, fits a formula to each axis of the result, and holds the formula to the function on sizes the fit never saw. The rule it finds is data. `register` makes `function_shape` answer from it, and that needs no NumPy.
 
-A found rule is evidence and not a proof, so its answer is always `Unknown`, with the formula as the likely reading.
+!!! warning "Evidence, not a proof"
+
+    A found rule says what the function did at a few thousand sizes. Its answer is always `Unknown`, with the formula as the likely reading. [What a found rule means](#what-a-found-rule-means) gives the limits.
+
+Finding a rule needs NumPy, as the function is called. Answering from one does not.
 
 ```python
 >>> import numpy as np
@@ -52,7 +56,7 @@ What the rule says about where the function raises is in two fields. `same` hold
 ### What the search holds
 
 1. Every mix of the sizes 0 to 3. Two sizes equal wherever the function returns are taken to be required equal.
-2. Every mix of the sizes 0 to 11, or 4096 of them drawn at random when there are more than three sizes left. Each axis is fitted with a sum of these terms, with fractions for coefficients: 1, each size, each product of two sizes, and `(x + r)//q` for each size `x`, `q` 2 or 3 and `0 <= r < q`. A formula with fractions is written as one division: `n*n/2 + n/2` is `(n*n+n)//2`. Where the function raises is described by which sizes are 0, 1, or 2 and more.
+2. Every mix of the sizes 0 to 11, or 4096 of them drawn at random when there are more than three sizes left. Each axis is fitted with a sum of these terms, with fractions for coefficients: 1, each size, each product of two sizes, and $\lfloor (x + r)/q \rfloor$ for each size $x$, $q$ 2 or 3 and $0 \le r < q$. A formula with fractions is written as one division: `n*n/2 + n/2` is `(n*n+n)//2`. Where the function raises is described by which sizes are 0, 1, or 2 and more.
 3. The rule is then held to the function at 48 mixes of sizes up to 20, each with a size above 11.
 
 Where any of that fails, `find_rule` raises `RuleNotFound` and says why. The larger and the smaller of two sizes are not in the search, so a function that needs them has no rule:
@@ -144,3 +148,9 @@ A `Known` everywhere else in the library is a proof for every value the names ca
 - Where the function raises is told only by which sizes are 0, 1, or more, and which must be equal. A function that raises where one size is larger than another has no rule.
 - The rule is for the ranks and the settings it was found with. An axis as a parameter, and a run of leading axes, are not found yet.
 - Element types are not found: `ufunc_table` asks a ufunc, and nothing asks another function yet.
+
+## Next
+
+- [Shape rules](shape-rules.md): the rules written by hand, whose `Known` is a proof.
+- [Element types](dtypes.md#ufuncs-outside-numpy): `ufunc_table` and `register_ufunc`, the same idea for the element type of a ufunc from another library.
+- [API reference](../reference/api.md#other-functions): `find_rule`, `register`, `function_shape` and `FoundRule`.

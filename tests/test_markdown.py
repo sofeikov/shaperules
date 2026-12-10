@@ -46,6 +46,9 @@ def test_a_wrapped_line_is_found() -> None:
     # A quote over two lines, and a number other than 1 after text, which CommonMark reads as text.
     assert wrapped_lines("> A quote\n> wrapped.\n") == [2]
     assert wrapped_lines("It fails when n is\n0. Next.\n") == [2]
+    # A block of HTML ends at the blank line, and a tag inside a line starts none.
+    assert wrapped_lines('<p align="center">\n  <b>A</b>\n</p>\n\nA paragraph\nwrapped.\n') == [6]
+    assert wrapped_lines("<code>f</code> is a rule\nwrapped.\n") == [2]
 
 
 def test_what_is_not_a_wrapped_line() -> None:
@@ -59,6 +62,9 @@ def test_what_is_not_a_wrapped_line() -> None:
     assert wrapped_lines("See [a].\n[a]: https://example.com\n> quoted\n>\n> more\n") == []
     assert wrapped_lines("> A quote:\n> - an item\n> - another\n") == []
     assert wrapped_lines("Steps:\n1. one\n2. two\n") == []
+    assert wrapped_lines('<p align="center">\n  <b>A</b><br>\n  B\n</p>\n\nText.\n') == []
+    assert wrapped_lines("<details>\n<summary>Title</summary>\n\nText.\n\n</details>\n") == []
+    assert wrapped_lines('<div class="hero" markdown>\n\n# Title\n\n</div>\n') == []
 
 
 def test_unwrap_joins_what_is_wrapped() -> None:

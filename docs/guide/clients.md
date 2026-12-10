@@ -5,7 +5,7 @@ A client is a program that asks the rules questions and acts on the answers. Two
 - A **strict** client must agree with NumPy exactly. It acts on `Known` and `Refused`, which are proofs, and asks NumPy for everything else.
 - A **static** client, such as a type checker, cannot ask NumPy, because nothing is running. It wants a best reading and uses `likely`.
 
-This page works through a sketch of each. Both are small on purpose. Neither is taken from a real project.
+This page works through a sketch of each: [a lazy array layer](#a-strict-client-at-run-time) that records calls without computing them, and [a checker](#a-static-client) that follows shapes through a function's source. Both are small on purpose. Neither is taken from a real project. [Choosing](#choosing) at the end sets the two side by side.
 
 ```python
 >>> import shaperules as sr
@@ -128,7 +128,7 @@ The exception class is the one NumPy raises. The message is shaperules' own. A c
 
 ### Unknown: ask NumPy
 
-At run time every size is an integer, and with integer sizes the shape rules do not answer `Unknown`. The doubt comes from the element types. Dates are not among the fourteen types covered:
+At run time every size is an integer, and with integer sizes the shape rules answer `Unknown` only in the few places where the element type or the NumPy version decides ([The three answers](answers.md#unknown)). The doubt comes from the element types. Dates are not among the fourteen types covered:
 
 ```python
 >>> days = source("days", (3,), "datetime64[D]")
@@ -180,11 +180,11 @@ There are five cases:
 
 | Answer | The static client |
 |---|---|
-| `Known` | Carries on with the shape. |
-| `Refused` | Reports the refusal. The code is wrong for every size. |
-| `Unknown`, likely `Known` | Carries on with the likely shape and reports nothing. |
-| `Unknown`, likely `Refused` | Reports the refusal. The code works only for a few special sizes. |
-| `Unknown`, no likely reading | Reports nothing and loses the shape. |
+| **Known**{ .sr-known } | Carries on with the shape. |
+| **Refused**{ .sr-refused } | Reports the refusal. The code is wrong for every size. |
+| **Unknown**{ .sr-unknown }, likely `Known` | Carries on with the likely shape and reports nothing. |
+| **Unknown**{ .sr-unknown }, likely `Refused` | Reports the refusal. The code works only for a few special sizes. |
+| **Unknown**{ .sr-unknown }, no likely reading | Reports nothing and loses the shape. |
 
 The fourth row is a choice. A stricter checker could stay silent there, and a checker that reports it will be wrong about code that is only ever called with those special sizes.
 
@@ -258,7 +258,7 @@ If the signature had given `w` the shape `(features, 10)`, the matrix product wo
 
 ```
 
-The sketch drops the shape. A real checker has more options. It can go axis by axis with `match_pair` and `broadcast_pair` and keep the axes that are proven, or record that the two names must be equal and check later uses against that.
+The sketch drops the shape. A real checker has more options. It can read the [doubts](answers.md#the-doubts-axis-by-axis) of the answer, or go axis by axis with `match_pair` and `broadcast_pair`, and keep the axes that are proven. It can record that the two names must be equal, as [facts](facts.md), and check later uses against that. And where a call is refused, it can offer the edit that mends it, with [`repairs`](repairs.md).
 
 ### When the sizes arrive
 
@@ -298,3 +298,12 @@ Every library takes `max_axes` and `max_size`, None by default for no limit. Num
 | Convenient method | `unwrap()` | `best()` |
 
 `unwrap` raises on anything that is not a proof, and `best` returns the value or the likely value. Both are described in [The three answers](answers.md#unwrap-and-best). How the proofs are checked against NumPy is in [Checked against NumPy](../internals/checked-against-numpy.md).
+
+A client of [JAX](jax.md) or [torch](torch.md) is written the same way: it keeps an object of `sr.library` and calls the rules on it, and the refusals name the classes that library raises.
+
+## Next
+
+- [The three answers](answers.md): the doubts and the cases of an `Unknown`, for a client with a policy of its own.
+- [Facts about names](facts.md): what a client knows about the sizes, given to the rules.
+- [Layouts](layouts.md): whether a call copies, and whether a write can be fused, for a lazy layer.
+- [Performance](../internals/performance.md): what a question costs a client that asks one per call.

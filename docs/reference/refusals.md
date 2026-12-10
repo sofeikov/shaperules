@@ -1,12 +1,24 @@
 # Refusals
 
-A `Refused` answer carries a `Refusal`. `kind` is a stable identifier of the check that failed, `message` is the reason in words, and `raises` is the name of the exception the library raises for the call, NumPy's unless the rules answer for another library (below). A refusal about one axis also carries `axis`, and one about sizes that never fit carries them as `sizes` ([Reading a refusal](#reading-a-refusal)). `measured`, keyword-only, is True where `raises` was read from a cell of the library's measured tables rather than given by the rule; it is left out of the repr and of equality.
+A `Refused` answer carries a `Refusal`. `kind` is a stable identifier of the check that failed, `message` is the reason in words, and `raises` is the name of the exception the library raises for the call, NumPy's unless the rules answer for another library ([Under torch and JAX](#under-torch-and-jax)). A refusal about one axis also carries `axis`, and one about sizes that never fit carries them as `sizes` ([Reading a refusal](#reading-a-refusal)).
 
 This page lists every `kind` shaperules can return. A kind is safe to branch on. A message is written by shaperules, is not NumPy's message, and may be reworded between versions.
 
+`measured`, keyword-only, is True where `raises` was read from a cell of the library's measured tables rather than given by the rule; it is left out of the repr and of equality.
+
 `AxisError` is `numpy.exceptions.AxisError`, a subclass of both `ValueError` and `IndexError`.
 
-The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusals NumPy never makes, whose column names torch's and JAX's classes. Under torch or JAX ([#31](https://github.com/sofeikov/shaperules/issues/31)), `raises` names the class that library raises instead. Neither has `AxisError`, torch raises `RuntimeError` for most of what NumPy calls `ValueError`, and one kind raises different classes in different rules. The rules still refuse with NumPy's names inside, and the answer is relabelled once the rule returns, from a map generated from the measurement of each library and keyed by the rule and the kind: `concatenate`'s `axis-out-of-range` is `IndexError` under torch and `ValueError` under JAX. Where one rule and kind raised several classes, `raises` names the narrowest class they all derive from, down to `Exception`: torch's `sum` raises `IndexError` or `RuntimeError` for an axis out of range, so `reduce_shape("sum", ...)` names `Exception` there. A rule and kind that were never measured name `Exception` too. The element-type rules that read a library's tables are finer: torch's ufuncs raise `RuntimeError` for some types and `TypeError` for others, so their map holds `AS_MEASURED` for `no-loop`, and `raises` names the class the library raised for these very element types, read from the cell of its generated tables, with `Refusal.measured` set. A refusal for the value of a Python number, `int-overflow`, `negative-power` or `int-value`, is read from a cell the same way: the cell of the library's tables by value. A `no-loop` refusal of those rules not read from a cell names `Exception`. A refusal stays a refusal whatever the class, since the call still raises.
+The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusals NumPy never makes, whose column names torch's and JAX's classes.
+
+## Under torch and JAX
+
+Under torch or JAX ([#31](https://github.com/sofeikov/shaperules/issues/31)), `raises` names the class that library raises instead. Neither has `AxisError`, torch raises `RuntimeError` for most of what NumPy calls `ValueError`, and one kind raises different classes in different rules. The rules still refuse with NumPy's names inside, and the answer is relabelled once the rule returns, from a map generated from the measurement of each library and keyed by the rule and the kind: `concatenate`'s `axis-out-of-range` is `IndexError` under torch and `ValueError` under JAX.
+
+Where one rule and kind raised several classes, `raises` names the narrowest class they all derive from, down to `Exception`: torch's `quantile` raises `IndexError` or `RuntimeError` for an axis out of range, so `reduce_shape("quantile", ...)` names `Exception` there, where `reduce_shape("sum", ...)` names `IndexError`. A rule and kind that were never measured name `Exception` too.
+
+The element-type rules that read a library's tables are finer: torch's ufuncs raise `RuntimeError` for some types and `TypeError` for others, so their map holds `AS_MEASURED` for `no-loop`, and `raises` names the class the library raised for these very element types, read from the cell of its generated tables, with `Refusal.measured` set. A refusal for the value of a Python number, `int-overflow`, `negative-power` or `int-value`, is read from a cell the same way: the cell of the library's tables by value. A `no-loop` refusal of those rules not read from a cell names `Exception`.
+
+A refusal stays a refusal whatever the class, since the call still raises.
 
 ## Broadcasting and the products
 
@@ -240,7 +252,16 @@ squeeze: axis 1 of (1, 5) has size 5, not 1
 
 ```
 
-A refusal about one axis also carries that axis, for a caller that writes its own message. For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it. For `squeeze-size` it is the index of the axis whose size is not 1. For `broadcast`, `matmul-batch`, `vecdot-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes. For `kth-out-of-bounds` it is the axis as written, or None for `axis=None`, and `sizes` holds the size of that axis, or of the flattened array, and the index of `kth` that falls outside it, as written: `(5, -6)` for a kth of -6, which NumPy's message gives as -1. With several out of bounds it is the first in the order written that is out of bounds at every size the refusal covers. With known sizes that is the index NumPy's message names. With a named size NumPy may name an earlier one at some sizes: the cases of `partition(("n",), (1, 3))` refuse `1 <= n <= 3` with kth 3, and NumPy names kth 1 at `n = 1`. For `index-mask-shape` it is the axis the mask does not fit, and `sizes` holds the mask's size and the axis's. For `index-out-of-bounds` it is the axis as the message counts it: from the front, or from the back (-1 is the last) for an item after `...` on a shape with a run of axes. `sizes` holds the size of the axis and the integer as written, `(5, -6)` for an index of -6 on an axis of size 5, or the size alone for an array of positions on an axis of size 0, whose values are not known. For every other kind the axis is `None`.
+A refusal about one axis also carries that axis, for a caller that writes its own message. What it is depends on the kind:
+
+- For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it.
+- For `squeeze-size` it is the index of the axis whose size is not 1.
+- For `broadcast`, `matmul-batch`, `vecdot-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes.
+- For `kth-out-of-bounds` it is the axis as written, or None for `axis=None`, and `sizes` holds the size of that axis, or of the flattened array, and the index of `kth` that falls outside it, as written: `(5, -6)` for a kth of -6, which NumPy's message gives as -1. With several out of bounds it is the first in the order written that is out of bounds at every size the refusal covers. With known sizes that is the index NumPy's message names. With a named size NumPy may name an earlier one at some sizes: the cases of `partition(("n",), (1, 3))` refuse `1 <= n <= 3` with kth 3, and NumPy names kth 1 at `n = 1`.
+- For `index-mask-shape` it is the axis the mask does not fit, and `sizes` holds the mask's size and the axis's.
+- For `index-out-of-bounds` it is the axis as the message counts it: from the front, or from the back (-1 is the last) for an item after `...` on a shape with a run of axes. `sizes` holds the size of the axis and the integer as written, `(5, -6)` for an index of -6 on an axis of size 5, or the size alone for an array of positions on an axis of size 0, whose values are not known.
+
+For every other kind the axis is `None`.
 
 ```python
 >>> sr.reduce((4, 5), axis=(0, -3)).refusal.axis

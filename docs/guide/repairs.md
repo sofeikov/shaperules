@@ -114,7 +114,7 @@ The first result keeps `k`. The second loses it in the product, and the third al
 
 ## The forgotten `np.newaxis`
 
-Batch axes written as a run make a common bug: an axis forgotten on the operand that has one axis fewer. These are the three silent returns from sofeikov/numty#411. In each, the declared return is the expected shape:
+Batch axes written as a run make a common bug: an axis forgotten on the operand that has one axis fewer. These are the three silent returns from [numty#411](https://github.com/sofeikov/numty/issues/411). In each, the declared return is the expected shape:
 
 ```python
 >>> # def mean(n: (*Ts,), p: (*Ts, K)) -> (*Ts, K): return n * p
@@ -178,8 +178,25 @@ An `Edit` is data: a `kind`, the `operand` it edits (None for `"exchange"`), and
 
 ```
 
+## Under another library
+
+`repairs` is a rule like the others, so an object of [`sr.library`](torch.md) has it, and takes its own rule or the rule's name. The repairs are then proven for that library:
+
+```python
+>>> torch = sr.library("torch")
+>>> show(torch.repairs(torch.matmul, [("n", "k"), ("n", "k")], expect=("n", "n")))
+(n, n)       operand 1: swap axes -2 and -1
+
+```
+
 ## What it costs
 
-A search asks the rule one question for each way of editing the call. That is a few dozen questions for two operands of up to three axes, which takes under a millisecond or about one. Two operands of four axes take some hundreds of questions, because an axis can be moved to more places, and about 13 ms. [Performance](../internals/performance.md#repairs) has the timings. The search runs only when it is asked. A strict client that raises on `Refused` never needs it.
+A search tries the call once for each way of editing it: a few dozen ways for two operands of up to three axes, and some hundreds for two of four axes, because an axis can be moved to more places. Most of them put two sizes at one place that need not fit, and a check of a few microseconds turns those away before the rule is asked. So the first take a fraction of a millisecond, and two `matmul` operands of four axes about 1.5 ms. [Performance](../internals/performance.md#repairs) has the timings. The search runs only when it is asked. A strict client that raises on `Refused` never needs it.
 
 `repairs` answers for one call. Following a mistake through a chain of calls is the client's job.
+
+## Next
+
+- [The three answers](answers.md#the-doubts-axis-by-axis): the doubts of an `Unknown`, which say where the sizes may not fit.
+- [Runs of axes](runs.md): the `*Ts` of the examples above.
+- [API reference](../reference/api.md#repairs): `repairs`, `Repair` and `Edit`.

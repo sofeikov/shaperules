@@ -1,13 +1,91 @@
-# shaperules
+<h1 align="center">shaperules</h1>
 
-[![CI](https://github.com/sofeikov/shaperules/actions/workflows/ci.yml/badge.svg)](https://github.com/sofeikov/shaperules/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/shaperules)](https://pypi.org/project/shaperules/) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue) ![MIT licence](https://img.shields.io/badge/license-MIT-green)
+<p align="center">
+  <b>The shape and dtype of a NumPy, JAX or torch call, before it runs.</b><br>
+  Answers that hold for every <code>n</code>, not only the one you tested. Pure Python, no dependencies.
+</p>
 
-NumPy's shape and dtype rules as a pure-Python library with no dependencies. Give a rule the shapes of the operands and it answers with the shape of the result, without NumPy installed and without running anything.
+<p align="center">
+  <a href="https://sofeikov.github.io/shaperules/"><b>Documentation</b></a> ·
+  <a href="https://sofeikov.github.io/shaperules/get-started/">Get started</a> ·
+  <a href="https://sofeikov.github.io/shaperules/playground/">Playground</a> ·
+  <a href="https://sofeikov.github.io/shaperules/guide/jax/">JAX</a> ·
+  <a href="https://sofeikov.github.io/shaperules/guide/torch/">torch</a> ·
+  <a href="https://sofeikov.github.io/shaperules/internals/limitations/">Limitations</a>
+</p>
 
-A size is an integer, a formula over names such as `n` or `2*n+1`, or unknown. Every rule answers one of three things:
+<p align="center">
+  <a href="https://github.com/sofeikov/shaperules/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/sofeikov/shaperules/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://pypi.org/project/shaperules/"><img alt="PyPI" src="https://img.shields.io/pypi/v/shaperules"></a>
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-blue">
+  <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-blue">
+  <img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-green">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sofeikov/shaperules/main/docs/assets/hero.svg" width="920" alt="A Python session with only shaperules imported. A slice of an (n, 3) array is proven to have the shape ((n+1)//2, 3). A reshape with -1 is in doubt because the batch may be empty, and is proven once the batch is said to hold a row. A broadcast that does not fit comes back with the edit that fixes it. NumPy and JAX give different element types for the same operands, and torch keeps an axis where NumPy raises ValueError.">
+</p>
+
+Nothing in that session made an array, and nothing but shaperules was imported. Each rule takes the shapes or element types of the operands and answers for the result. A size can be an integer, a name such as `n`, a formula such as `2*n+1`, or unknown, and an answer about names holds for every value they can take.
+
+The second answer is the one a test would have missed. `reshape(batch, -1)` of `(batch, 28, 28)` works for every batch but an empty one, where NumPy cannot give `-1` a value. So the rule does not claim a shape: it says what the answer depends on, and proves it once it is told the batch holds a row.
+
+<details>
+<summary>The same session as text</summary>
+
+```python
+>>> import shaperules as sr
+
+# Sizes can be names. The answer is a formula, proven for every n.
+>>> sr.fmt_shape(sr.index(("n", 3), slice(None, None, 2)).unwrap())
+'((n+1)//2, 3)'
+
+# It does not guess. An empty batch breaks this reshape: tell it what you know.
+>>> sr.reshape(("batch", 28, 28), ("batch", -1)).reason
+'reshape: batch must not be 0 for -1 to have a value'
+>>> some = sr.Facts().at_least("batch", 1)
+>>> sr.fmt_shape(sr.reshape(("batch", 28, 28), ("batch", -1), facts=some).unwrap())
+'(batch, 784)'
+
+# A call that does not fit comes back with the edit that fixes it.
+>>> [str(r) for r in sr.repairs(sr.broadcast, [("n",), ("n", "k")], expect=("n", "k"))]
+['operand 0: add an axis of size 1 at -1']
+
+# One question, three libraries, none of them installed.
+>>> jax, torch = sr.library("jax"), sr.library("torch")
+>>> sr.result_type("int64", "float32").value, jax.result_type("int64", "float32").value
+('float64', 'float32')
+>>> sr.squeeze((3, 4), 0).refusal.raises, torch.squeeze((3, 4), 0)
+('ValueError', Known(value=(3, 4)))
+
+```
+
+</details>
+
+## Install
+
+```sh
+pip install shaperules
+```
+
+```sh
+uv add shaperules
+```
+
+It needs Python 3.11 or later and installs nothing else. To try it with nothing installed at all, the [playground](https://sofeikov.github.io/shaperules/playground/) runs the rules in the browser.
+
+## Who it is for
+
+- **Type checkers and linters.** A static tool cannot run the code it reads. It asks a rule for the shape of each call and reports the ones NumPy would refuse. [numty](https://github.com/sofeikov/numty), a mypy plugin that checks NumPy shapes, takes its size algebra and its dtype promotion from shaperules.
+- **Lazy and graph layers.** A library that records calls and computes them later needs the shape and element type of each result without computing it, and must agree with NumPy exactly. It acts on the proofs and asks NumPy for the rest.
+- **Code that moves between NumPy, JAX and torch.** The three libraries disagree about element types, about what they refuse and sometimes about shapes. The same question can be put to each, with none of them installed.
+
+## Three answers, two of them proofs
+
+Every rule answers one of three things:
 
 - `Known(value)`: the result, proven for every value the names can take.
-- `Refused(refusal)`: NumPy raises, for every value the names can take.
+- `Refused(refusal)`: NumPy raises, for every value the names can take. The refusal names its kind and the exception class.
 - `Unknown(reason, likely)`: it depends on sizes the rule was not told. `likely` is a best reading for a caller that wants one, and is not a proof.
 
 ```python
@@ -15,10 +93,6 @@ A size is an integer, a formula over names such as `n` or `2*n+1`, or unknown. E
 
 >>> sr.broadcast((8, 1, 3), (5, 3))
 Known(value=(8, 5, 3))
-
->>> product = sr.matmul(("batch", "n", 64), (64, 10))
->>> sr.fmt_shape(product.value)
-'(batch, n, 10)'
 
 >>> refused = sr.matmul((2, 3), (4, 5))
 >>> refused.refusal.kind, refused.refusal.raises
@@ -34,17 +108,136 @@ n == 3 or n == 1
 
 ```
 
-The last call is valid when `n` is 3 or 1 and raises in NumPy otherwise, so nothing is proven. A caller that must agree with NumPy exactly acts on `Known` and `Refused` and asks NumPy for the rest. A caller such as a type checker can carry on with `likely`. Some rules also give the cases as data: `cases.valid` is the condition under which NumPy does not raise, printed as Python, for a run-time guard.
+The last call is valid when `n` is 3 or 1 and raises in NumPy otherwise, so nothing is proven. A caller that must agree with NumPy exactly acts on `Known` and `Refused` and asks NumPy for the rest. A caller such as a type checker can carry on with `likely`. Some rules also give the cases as data: `cases.valid` is the condition under which NumPy does not raise, printed as Python, for a run-time guard. See [The three answers](https://sofeikov.github.io/shaperules/guide/answers/) and [Writing a client](https://sofeikov.github.io/shaperules/guide/clients/).
 
-When a call is refused or in doubt, `repairs` finds the small edits of its operands after which it is proven, such as an axis that was not added:
+## Why trust it
+
+NumPy is not needed to use shaperules. It is used by the tests, where it is the reference every answer is held against.
+
+- **Every shape rule is held to NumPy.** [Hypothesis](https://hypothesis.readthedocs.io/) draws shapes whose sizes are formulas over a few names. The test asks the rule, then makes the real NumPy call for every assignment of the sizes 0 to 3 to those names. A `Known` answer must be NumPy's shape every time, and a `Refused` answer must be an exception of the named class every time.
+- **Three rules are decided, not sampled.** For `broadcast`, `index` with integers and slices, and `reduce`, the test also computes from each question a finite set of assignments on which agreeing with NumPy is proven to mean agreeing at every assignment. See [From tested to proven](https://sofeikov.github.io/shaperules/internals/deciding/).
+- **Element types are compared cell by cell.** Promotion is compared with `np.result_type` for every single operand, every pair, every triple of different operands, and every combination of four array types. Every cell of every ufunc table and every reduction is compared with the NumPy call it stands for, and a test generates the tables again on the NumPy under test and fails on any difference.
+- **JAX and torch are measured, not assumed.** Of the 58 rules and helpers, 52 answer for JAX, in both of its modes, and 50 for torch. CI holds each of them against the library itself, and a rule a library does not hold answers `Unknown` and says why.
+- **Two ends of NumPy 2.** CI runs the suite on NumPy 2.1, the oldest version modelled, and on the latest, and installs the wheel into an environment with no NumPy to check that it answers there.
+- **Every example is a test.** Each example in this README and in the documentation is run by the test suite.
+- **A question over integer sizes costs about a microsecond.** `sr.broadcast((1000, 500), (500,))` takes 0.79 µs where `np.broadcast_shapes` takes 0.82 µs on the same machine, with no compiled core. A question about names takes the general path, about 8 µs for a broadcast. See [Performance](https://sofeikov.github.io/shaperules/internals/performance/).
+
+The full account is in [Checked against NumPy](https://sofeikov.github.io/shaperules/internals/checked-against-numpy/).
+
+## A short tour
+
+### Repairs
+
+When a call is refused or in doubt, `repairs` finds the small edits of its operands after which it is proven, such as an axis that was not added or two axes the wrong way round. A matrix product of two `(n, k)` matrices works only when `n` equals `k`:
 
 ```python
->>> [str(r) for r in sr.repairs(sr.broadcast, [("n",), ("n", "k")], expect=("n", "k"))]
-['operand 0: add an axis of size 1 at -1']
+>>> for repair in sr.repairs(sr.matmul, [("n", "k"), ("n", "k")])[:2]:
+...     print(sr.fmt_shape(repair.result), "after", repair)
+(k, k) after operand 0: swap axes -2 and -1
+(n, n) after operand 1: swap axes -2 and -1
 
 ```
 
-Element types (dtypes) work the same way:
+A caller that knows the shape it wants passes it as `expect` and gets only the repairs with that result. See [Repairs](https://sofeikov.github.io/shaperules/guide/repairs/).
+
+### Facts about names
+
+A name stands for any size, 0 included, so `a[0]` of an `(n, 4)` array is not proven: it fails when `n` is 0. A caller that knows more says so, and every shape rule takes it:
+
+```python
+>>> sr.index(("n", 4), 0)
+Unknown(reason='index 0 needs n to be at least 1', likely=Known(value=(4,)))
+>>> sr.index(("n", 4), 0, facts=sr.Facts().at_least("n", 1))
+Known(value=(4,))
+
+```
+
+See [Facts about names](https://sofeikov.github.io/shaperules/guide/facts/).
+
+### One question, three libraries
+
+`sr.library("jax")` and `sr.library("torch")` return the same rules, under the same names and signatures, answering for that library: its shapes, its element types and the exceptions it raises. Neither library needs to be installed.
+
+| | NumPy | JAX | torch |
+|---|---|---|---|
+| `int64` with `float32` | `float64` | `float32` | `float32` |
+| `int32 / int32` | `float64` | `float32` | `float32` |
+| `sum` of `int8` | `int64` | `int32` | `int64` |
+| `squeeze` of `(3, 4)` at axis 0 | `ValueError` | `ValueError` | `(3, 4)` |
+| `a[::-1]` of `(5,)` | `(5,)` | `(5,)` | `ValueError` |
+
+```python
+>>> jax, torch = sr.library("jax"), sr.library("torch")
+>>> for lib in (sr, jax, torch):
+...     print(
+...         lib.result_type("int64", "float32").value,
+...         lib.ufunc_dtype("true_divide", "int32", "int32").value,
+...         lib.reduce_dtype("sum", "int8").value,
+...     )
+float64 float64 int64
+float32 float32 int32
+float32 float32 int64
+>>> [type(lib.squeeze((3, 4), 0)).__name__ for lib in (sr, jax, torch)]
+['Refused', 'Refused', 'Known']
+>>> [type(lib.index((5,), slice(None, None, -1))).__name__ for lib in (sr, jax, torch)]
+['Known', 'Known', 'Refused']
+
+```
+
+JAX is answered for in its default 32-bit mode, and `sr.library("jax", x64=True)` answers for its 64-bit mode. See [JAX](https://sofeikov.github.io/shaperules/guide/jax/) and [torch](https://sofeikov.github.io/shaperules/guide/torch/).
+
+### Rules found by calling the function
+
+NumPy is larger than the list of rules written by hand. `find_rule` calls a function on small shapes, fits a formula to each axis of the result, and holds the formula to the function on sizes the fit never saw. Finding needs NumPy, or whichever library the function is from. The rule it finds is data, and answering from it needs nothing:
+
+```python
+>>> import numpy as np
+>>> from shaperules import functions
+>>> functions.find_rule(np.fft.rfft, (2,)).results
+(('a0', 'a1//2+1'),)
+>>> functions.find_rule(np.kron, (2, 2)).results
+(('a0*b0', 'a1*b1'),)
+
+```
+
+A found rule is evidence and not a proof, so its answer is always `Unknown`, with the formula as the likely reading. See [Found rules](https://sofeikov.github.io/shaperules/guide/found-rules/).
+
+### Layouts
+
+A shape says what an array holds. A layout says where each element lies in memory: the strides and the offset, as formulas, and so whether a call returns a view or a copy.
+
+```python
+>>> from shaperules import layout
+>>> a = layout.c_order(("n", 4))
+>>> layout.text(layout.index(a, (slice(None, None, -1), 2)).unwrap())
+'shape (n,), strides (-4,), offset 4*n-2'
+>>> layout.reshape(a, ("n", 2, 2)).unwrap().view
+True
+>>> transposed = layout.transpose(a).unwrap()
+>>> layout.reshape(transposed, ("4*n",), facts=sr.Facts().at_least("n", 2)).unwrap().view
+False
+
+```
+
+See [Layouts](https://sofeikov.github.io/shaperules/guide/layouts/).
+
+### Runs of axes
+
+Most library code is written for any number of leading axes. A shape says so with a run: `("*B", "n", 64)` is some axes, then `n`, then 64.
+
+```python
+>>> sr.fmt_shape(sr.matmul(("*B", "n", 64), (64, 10)).unwrap())
+'(*B, n, 10)'
+>>> sr.fmt_shape(sr.reduce_shape("sum", ("*B", "n", 3), axis=-1, keepdims=False).unwrap())
+'(*B, n)'
+
+```
+
+See [Runs of axes](https://sofeikov.github.io/shaperules/guide/runs/).
+
+### Element types
+
+Element types (dtypes) are answered the same way, with the same three answers:
 
 ```python
 >>> sr.result_type("int8", "uint8").value
@@ -55,26 +248,16 @@ Element types (dtypes) work the same way:
 'float64'
 >>> sr.ufunc_dtype("subtract", "bool", "bool").refusal.raises
 'TypeError'
+>>> sr.ufunc_dtype("add", "uint8", 300).refusal.raises
+'OverflowError'
 
 ```
 
-Documentation: [sofeikov.github.io/shaperules](https://sofeikov.github.io/shaperules/)
-
-## Install
-
-```sh
-pip install shaperules
-```
-
-```sh
-uv add shaperules
-```
-
-It needs Python 3.11 or later and installs nothing else.
+Fourteen element types are covered: `bool`, `int8` to `int64`, `uint8` to `uint64`, `float16` to `float64`, `complex64` and `complex128`. A Python `int`, `float` or `complex` among the operands is promoted the way NumPy 2 promotes a Python number (NEP 50). Given by its value, a Python int is checked as NumPy checks it: `np.uint8(1) + 300` is an `OverflowError`. See the [guide to element types](https://sofeikov.github.io/shaperules/guide/dtypes/).
 
 ## What is covered
 
-These rules are covered. Each one takes shapes or element types and answers with a shape, a size or an element type.
+Each rule takes shapes or element types and answers with a shape, a size or an element type.
 
 | Area | Rules | NumPy calls they stand for |
 |---|---|---|
@@ -90,24 +273,7 @@ These rules are covered. Each one takes shapes or element types and answers with
 | Indexing | `index`, `slice_length`, `IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere` | `a[key]` where the key holds integers, slices, `None`, `...`, index arrays, boolean masks, lists and bools; `np.nonzero`, `np.flatnonzero`, `np.argwhere` |
 | Element types | `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` | `np.result_type`, `np.can_cast`, the result type of every element-wise ufunc of one or two inputs, of sixteen reductions, and of `matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot` |
 
-Beyond the rules: `repairs` gives the edits that make a refused call answer, `layout` gives the strides of a result, its contiguity and whether `reshape` copies, and `library` gives every rule answering for one library: `sr.library("jax")` answers for JAX in its default 32-bit mode, its shapes, element types and exceptions, and `sr.library("jax", x64=True)` for its 64-bit mode, and `sr.library("torch")` for torch, without either installed. See [JAX](https://sofeikov.github.io/shaperules/guide/jax/) and [torch](https://sofeikov.github.io/shaperules/guide/torch/).
-
-Fourteen element types are covered: `bool`, `int8` to `int64`, `uint8` to `uint64`, `float16` to `float64`, `complex64` and `complex128`. A Python `int`, `float` or `complex` among the operands is promoted the way NumPy 2 promotes a Python number (NEP 50). Given by its value, a Python int is checked as NumPy checks it: `np.uint8(1) + 300` is an `OverflowError`.
-
-Each rule is described with examples in the [guide to the shape rules](https://sofeikov.github.io/shaperules/guide/shape-rules/) and the [guide to element types](https://sofeikov.github.io/shaperules/guide/dtypes/).
-
-## How it is checked
-
-NumPy is not needed to use shaperules. It is used by the tests, where it is the reference every answer is held against.
-
-- **Shape rules.** [Hypothesis](https://hypothesis.readthedocs.io/) draws shapes whose sizes are formulas over a few names. The test asks the rule, then makes the real NumPy call for every assignment of the sizes 0 to 3 to those names. A `Known` answer must be NumPy's shape every time. A `Refused` answer must be an exception of the named class every time.
-- **Decided, for three rules.** For `broadcast`, `index` with integers and slices, and `reduce`, the test also computes from each question a finite set of assignments, past the sizes 0 to 3 where the question needs it, on which agreeing with NumPy is proven to mean agreeing at every assignment. The one thing trusted is a line per NumPy call saying what it compares, tested on its own at sizes up to 1000. See [From tested to proven](https://sofeikov.github.io/shaperules/internals/deciding/).
-- **Element types.** Promotion is compared with `np.result_type` for every single operand, every pair, every triple of different operands, and every combination of four array types. Every cell of every ufunc table and every reduction is compared with the NumPy call it stands for.
-- **The tables.** What a ufunc returns for each pair of element types is read from tables generated from NumPy by `tools/generate_tables.py`. A test generates them again on the NumPy under test and fails on any difference.
-- **Versions.** CI runs the suite on NumPy 2.1, the oldest version modelled, and on the latest, and installs the wheel into an environment with no NumPy to check that it answers there.
-- **The examples.** Every example in this README and in the documentation is run by the test suite.
-
-The full account is in [Checked against NumPy](https://sofeikov.github.io/shaperules/internals/checked-against-numpy/).
+Beyond the rules: `repairs` gives the edits that make a refused call answer, `layout` gives the strides of a result, its contiguity and whether `reshape` copies, and `library` gives every rule answering for one library. Each rule is described with examples in the [guide to the shape rules](https://sofeikov.github.io/shaperules/guide/shape-rules/) and the [guide to element types](https://sofeikov.github.io/shaperules/guide/dtypes/).
 
 ## Status and limits
 
@@ -116,7 +282,7 @@ The following are not modelled:
 - `einsum`, `numpy.linalg`, `numpy.fft` and the functions that build arrays.
 - Element types outside the fourteen, such as `datetime64`, `longdouble` and `object`. A rule given one answers `Unknown`.
 
-A shape can hold one run of axes of unknown length, `(*B, n, 3)`. That is a trial: `broadcast`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs, and the other rules answer `Unknown` for one.
+A run of axes is a trial: `broadcast`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs, and the other rules answer `Unknown` for one. A shape holds at most one run.
 
 A refusal's message is written by shaperules and is not NumPy's message. The list with details is in [Limitations and roadmap](https://sofeikov.github.io/shaperules/internals/limitations/).
 
@@ -129,10 +295,13 @@ The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy
 - [Get started](https://sofeikov.github.io/shaperules/get-started/)
 - [Sizes](https://sofeikov.github.io/shaperules/guide/sizes/): integers, names, formulas and the unknown size
 - [The three answers](https://sofeikov.github.io/shaperules/guide/answers/)
+- [Facts about names](https://sofeikov.github.io/shaperules/guide/facts/): what a caller knows about a size, given to the rules
 - [Repairs](https://sofeikov.github.io/shaperules/guide/repairs/): the edits after which a refused or doubtful call is proven
 - [Found rules](https://sofeikov.github.io/shaperules/guide/found-rules/): a rule for a function with none, found by calling it on small shapes
 - [JAX](https://sofeikov.github.io/shaperules/guide/jax/): the rules answering for JAX, in its 32-bit and 64-bit modes
 - [torch](https://sofeikov.github.io/shaperules/guide/torch/): the rules answering for torch
+- [Layouts](https://sofeikov.github.io/shaperules/guide/layouts/): strides, offsets, and whether a call copies
+- [Runs of axes](https://sofeikov.github.io/shaperules/guide/runs/): shapes with any number of leading axes
 - [Writing a client](https://sofeikov.github.io/shaperules/guide/clients/): a run-time client and a static one
 - [API reference](https://sofeikov.github.io/shaperules/reference/api/) and [the list of refusals](https://sofeikov.github.io/shaperules/reference/refusals/)
 - [Design](https://sofeikov.github.io/shaperules/internals/design/)

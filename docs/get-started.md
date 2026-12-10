@@ -1,14 +1,20 @@
 # Get started
 
+This page goes from an install to the shape and element type of a call, with sizes that are numbers and sizes that are names. It takes a few minutes, and every example on it is run by the test suite.
+
 ## Install
 
-```sh
-pip install shaperules
-```
+=== "pip"
 
-```sh
-uv add shaperules
-```
+    ```sh
+    pip install shaperules
+    ```
+
+=== "uv"
+
+    ```sh
+    uv add shaperules
+    ```
 
 It needs Python 3.11 or later. It has no dependencies, and NumPy does not have to be installed.
 
@@ -75,9 +81,13 @@ Sizes can be formulas, and rules produce formulas:
 >>> sr.fmt_shape(answer.value)
 '(batch*h*w,)'
 
+>>> answer = sr.index(("n", 3), slice(None, None, 2))
+>>> sr.fmt_shape(answer.value)
+'((n+1)//2, 3)'
+
 ```
 
-A `Known` answer with names in it is a statement about every value the names can take. `(2*n+1, 3)` is the shape NumPy gives whatever `n` is.
+A `Known` answer with names in it is a statement about every value the names can take. `(2*n+1, 3)` is the shape NumPy gives whatever `n` is, and `a[::2]` has `(n+1)//2` rows for every `n`, 0 included.
 
 ## When it depends
 
@@ -108,6 +118,14 @@ Known(value=(4,))
 Known(value=(4,))
 
 ```
+
+Those are the three answers every rule gives:
+
+| Answer | It means | It holds |
+|---|---|---|
+| **Known**{ .sr-known } | NumPy gives exactly this result, for every value of the names. | `value` |
+| **Refused**{ .sr-refused } | NumPy raises, for every value of the names. | `refusal`, with its `kind`, `message` and the exception in `raises` |
+| **Unknown**{ .sr-unknown } | It depends on sizes the rule was not told. | `reason`, and `likely` where one reading is the natural one |
 
 ## Get the value or an exception
 
@@ -157,10 +175,44 @@ The shape and the element type of `a / b`, for an `int32` array of shape `(batch
 
 ```
 
+## Find the fix for a call that does not fit
+
+A vector of `n` weights does not broadcast against an `(n, k)` matrix. `repairs` finds the small edits of the operands after which the call is proven, and `expect` keeps the ones that give the shape you want:
+
+```python
+>>> for repair in sr.repairs(sr.broadcast, [("n",), ("n", "k")], expect=("n", "k")):
+...     print(repair)
+operand 0: add an axis of size 1 at -1
+
+```
+
+That is `weights[:, None] * matrix`. [Repairs](guide/repairs.md) has the other edits.
+
+## Ask for JAX or torch
+
+The functions of the module answer for NumPy. `sr.library("jax")` and `sr.library("torch")` give the same rules answering for those libraries, their shapes, element types and exceptions, with neither installed:
+
+```python
+>>> torch = sr.library("torch")
+>>> sr.result_type("int64", "float32").value, torch.result_type("int64", "float32").value
+('float64', 'float32')
+>>> sr.squeeze((3, 4), 0).refusal.raises, torch.squeeze((3, 4), 0)
+('ValueError', Known(value=(3, 4)))
+
+>>> sr.index((5,), 7).refusal.kind, sr.library("jax").index((5,), 7)
+('index-out-of-bounds', Known(value=()))
+
+```
+
+NumPy promotes `int64` with `float32` to `float64` and torch keeps `float32`. NumPy refuses to squeeze an axis of size 3 and torch leaves it. NumPy raises for `x[7]` of five elements and JAX clamps the index.
+
 ## Where next
 
 - [Sizes](guide/sizes.md): what a formula can be, and the arithmetic on sizes.
 - [The three answers](guide/answers.md): what each one claims, and how to read them in code.
+- [Facts about names](guide/facts.md): tell a rule that an axis is never empty, and get a proof.
 - [Shape rules](guide/shape-rules.md): every rule with an example.
 - [Element types](guide/dtypes.md): promotion, casting, ufuncs and reductions.
-- [Writing a client](guide/clients.md): two worked sketches.
+- [JAX](guide/jax.md) and [torch](guide/torch.md): where each differs from NumPy.
+- [Repairs](guide/repairs.md), [Layouts](guide/layouts.md), [Runs of axes](guide/runs.md) and [Found rules](guide/found-rules.md): the rest of the library.
+- [Writing a client](guide/clients.md): two worked sketches, a lazy array layer and a type checker.

@@ -1,8 +1,12 @@
 # Other libraries: design
 
-This page is the design for [issue #31]: the same rules for torch and JAX, first by measuring where they differ from NumPy, then by restructuring the rules so that a library is an implementation of one abstraction, with NumPy the first. Most of it is built now: the measurement ([#49]), the golden capture ([#50]), NumPy as the first library ([#51]), element types ([#52]) and exceptions ([#53]) per library, the facade ([#54]), JAX in both modes ([#55]), measured, held against JAX in CI and public as `sr.library("jax")`, its 32-bit mode, and `sr.library("jax", x64=True)`, its 64-bit mode, and torch ([#56]), held against torch in CI and public as `sr.library("torch")`. Python numbers by value ([#57]) and operators and 0-d operands ([#58]) are built too, each on a design page of its own. Parts 1 and 2 are kept as the design was written, and say where the build differs. The measurement it rests on was run before writing it. A probe asked torch 2.15.0, JAX 0.12.1 (32-bit and 64-bit) and array-api-strict 2.6.1 every question the table generator asks NumPy 2.5.5. The shape-rule property tests were run with torch and JAX called beside NumPy at every call. A reviewer then checked the claims below against the raw data and by direct calls, and the critics of Part 2 corrected some of them against the libraries.
+!!! note "Status: built"
 
-Part 1 is what the measurement found. Part 2 is the library abstraction, the centre of the design. Part 3 is the measurement as it will be built. Part 4 is what a client sees. Part 5 lists the decisions and the sub-issues #31 splits into.
+    Everything on this page is built, and [issue #31] is closed with its ten sub-issues: JAX has answered since 0.14.0, torch since 0.15.0, and Python numbers by value, operators and 0-d operands since 0.16.0. The page is kept as the record of the decisions. For what the rules do now, read [JAX](../guide/jax.md) and [torch](../guide/torch.md); for the data, [Other libraries: measured](other-libraries.md). Where the build differs from the design, the text says so in place.
+
+This page is the design for [issue #31]: the same rules for torch and JAX, first by measuring where they differ from NumPy, then by restructuring the rules so that a library is an implementation of one abstraction, with NumPy the first. All of it is built now: the measurement ([#49]), the golden capture ([#50]), NumPy as the first library ([#51]), element types ([#52]) and exceptions ([#53]) per library, the facade ([#54]), JAX in both modes ([#55]), measured, held against JAX in CI and public as `sr.library("jax")`, its 32-bit mode, and `sr.library("jax", x64=True)`, its 64-bit mode, and torch ([#56]), held against torch in CI and public as `sr.library("torch")`. Python numbers by value ([#57]) and operators and 0-d operands ([#58]) are built too, each on a design page of its own. Parts 1 and 2 are kept as the design was written, and say where the build differs. The measurement it rests on was run before writing it. A probe asked torch 2.15.0, JAX 0.12.1 (32-bit and 64-bit) and array-api-strict 2.6.1 every question the table generator asks NumPy 2.5.5. The shape-rule property tests were run with torch and JAX called beside NumPy at every call. A reviewer then checked the claims below against the raw data and by direct calls, and the critics of Part 2 corrected some of them against the libraries.
+
+Part 1 is what the measurement found. Part 2 is the library abstraction, the centre of the design. Part 3 is the measurement, written before it was built and corrected since. Part 4 is what a client sees. Part 5 lists the decisions and the sub-issues #31 splits into.
 
 The probe was a prototype of step 1; step 1 brought it into the repository as `tools/libraries.py` and `tools/compare_libraries.py`, the files Part 3 names. Run as the NumPy backend, its element-type half reproduces `src/shaperules/_tables.py` exactly, so it asks the same questions.
 
@@ -58,12 +62,12 @@ The three differences the issue expected:
 
 1. **torch divides two integer tensors into `float32`.** NumPy gives `float64`. Confirmed, and it is not only division: every int-to-float function does the same (331 cells), and 137 more give `float32` where NumPy gives `float16`. JAX 64-bit is not "always `float64`" either. It gives `float32` for 8 to 32-bit ints and `float64` for 64-bit ones.
 2. **torch refuses a slice with a negative step.** Confirmed, every one.
-3. **JAX works in 32 bits by default.** Confirmed, and it narrows the operands as well as the result: an array asked for as `int64` is `int32`. So in 32-bit JAX the `int64` rows only mean "`int64` was asked for". Narrowed inputs give narrowed outputs: 32-bit(a, b) = narrow(64-bit(narrow(a), narrow(b))) in all but 36 of 15,932 cells. The 36 are `jnp.dot` with a Python number.
+3. **JAX works in 32 bits by default.** Confirmed, and it narrows the operands as well as the result: an array asked for as `int64` is `int32`. So in 32-bit JAX the `int64` rows only mean "`int64` was asked for". Narrowed inputs give narrowed outputs: $\text{32-bit}(a, b) = \text{narrow}(\text{64-bit}(\text{narrow}(a), \text{narrow}(b)))$ in all but 36 of 15,932 cells. The 36 are `jnp.dot` with a Python number.
 
 Python ints by value act three ways:
 
 - NumPy raises when the int does not fit the array's type.
-- torch accepts any int in [-2⁶³, 2⁶⁴) and wraps it, so `int8` plus 1000 is `int8`.
+- torch accepts any int in $[-2^{63}, 2^{64})$ and wraps it, so `int8` plus 1000 is `int8`.
 - JAX accepts any int in its default integer's range, whatever the array, and raises outside it, even with a `float32` array.
 
 Not measured:
@@ -221,7 +225,7 @@ The adapter lists a library's types, and a type counts when it can be created. A
 
 ### NumPy's versions, by the same means
 
-A decision whose versions disagree takes the value `DEPENDS`, which the engine turns into `Unknown` with the newer version's answer as the likely reading. That is today's behaviour, and the version branches become data. `sr.library("numpy", version=(2, 5))` can then narrow it.
+A decision whose versions disagree takes the value `DEPENDS`, which the engine turns into `Unknown` with the newer version's answer as the likely reading. That is today's behaviour, and the version branches become data. `sr.library("numpy", version=(2, 5))` could then narrow it; that setting is not built, and `sr.library("numpy")` takes none but the limits `max_axes` and `max_size`.
 
 This is done only as each version branch is touched. It is not a goal of its own.
 
@@ -338,13 +342,14 @@ A generated region between two markers follows. The page is checked in, like `_t
 
 ### CI
 
-The comparison runs as eight `libraries (<check>)` jobs side by side, in an environment of their own: NumPy, array-api-strict and torch together; JAX's element types and JAX's shapes, each for jax32 and for jax64; and the generated tables of torch, jax32 and jax64. Each job installs only the pins its check asks for from `tools/libraries-pinned.txt`, torch from the CPU index, with Python 3.12 and `JAX_PLATFORMS=cpu`. Nothing goes into `pyproject.toml` or `uv.lock`: torch in a dependency group would enter the lock for every platform, with the CUDA packages from PyPI on Linux. The NumPy matrix already installs its versions per job in the same way.
+The comparison runs as `libraries (<check>)` jobs side by side, each in an environment of its own, eleven of them now: NumPy, array-api-strict and torch together; JAX's element types and JAX's shapes, each for jax32 and for jax64; the generated tables of torch, jax32 and jax64; and, added with [#57], the exceptions of the element-type rules of the same three (`tools/check_raises.py --types-only`). Each job installs only the pins its check asks for from `tools/libraries-pinned.txt`, torch from the CPU index, with Python 3.12 and `JAX_PLATFORMS=cpu`. Nothing goes into `pyproject.toml` or `uv.lock`: torch in a dependency group would enter the lock for every platform, with the CUDA packages from PyPI on Linux. The NumPy matrix already installs its versions per job in the same way.
 
 - **pinned**: the versions `tools/comparison.json` was made with: numpy, torch, jax, jaxlib, ml_dtypes and array-api-strict, and hypothesis, pytest and pytest-xdist for the tests. `--check` must match exactly. A job measures only on a pull request that touches a file its check reads, and on main only for a state of those files that has not passed before; a pass keeps a marker in the Actions cache, keyed by the week ([Development](../contributing.md#compare-with-torch-and-jax)). No check is a required status check.
 - **latest**: compared against the pinned entry, and not required. A difference here is news about torch or JAX, and the fix is to raise the pin and regenerate. It runs weekly.
 - **JAX (profile)** and **torch (profile)**: `tools/check_profile.py` asks every call of the grid of the rules answering for the library, and of the library, JAX in both modes, on every pull request.
 - **JAX (property tests, jax32), (property tests, jax64) and torch (property tests)**: the swapped property tests with JAX or torch as the oracle (`SHAPERULES_ORACLE`), one job per library and mode, with fewer examples than the suite against NumPy. They run on a pull request that touches what they read, and on main for a state of those files not passed before. A rule the library does not hold skips the tests that ask it.
 - **explore**: the swapped property tests in recording mode (`SHAPERULES_RECORD`) for torch, jax32 and jax64, weekly, in `libraries-weekly.yml`, not required. Its report is an artifact of the run.
+- **JAX (property tests, eager, jax32) and (eager, jax64)**: the property-test jobs' command with every call of JAX run rather than traced (`SHAPERULES_ORACLE_EAGER`), weekly, in the same workflow, added when the jobs of a pull request began to trace ([Other libraries: measured](other-libraries.md#jaxs-calls-are-traced)).
 
 The single `libraries` job, measured, took 51 to 56 minutes on one runner, nearly all of it JAX. That is why it was split ([#105](https://github.com/sofeikov/shaperules/pull/105)), and why JAX's element types, which no rule can change, are measured apart from its shapes.
 

@@ -1,5 +1,7 @@
 # Development
 
+This page is for someone changing shaperules: how to set up, test and lint, how each generated file is written again, how the rules are held against torch and JAX, how a release is made, and where everything lives. The [repository layout](#repository-layout) is the map; [Add a shape rule](#add-a-shape-rule) is the checklist for the commonest change.
+
 ## Set up
 
 The project uses [uv](https://docs.astral.sh/uv/). From a checkout:
@@ -132,7 +134,7 @@ A library's profile, the decisions the rules make for it (`src/shaperules/_libra
 
 It asks every call of the grid of the rules answering for the library, through `sr.library`'s facade, and of the library, every profile of `_dialect.MEASURED` side by side, JAX in both modes and torch, about six minutes, and fails where the rules answer `Known` or `Refused` and the library does otherwise, printing the smallest call of each kind. A call whose refusal reads the values of an index array, which the rules never see, is counted as unseen. It also counts the calls each of the library's bug guards (`_dialect.JAX_BUGS`, `_dialect.TORCH_BUGS`) keeps from its rule, and fails for a guard that keeps none: a new guard needs a call of the grid it keeps, and so does a new decision. `--library jax32` checks one profile, and `--library` may be given several times. The `JAX (profile)` and `torch (profile)` jobs of CI run it on every pull request, each on a runner of its own with only its library installed, since a change to any rule may change what it answers for JAX or torch.
 
-The property tests of `tests/test_shape_rules.py`, `tests/test_runs.py` and `tests/test_advanced_indexing.py` also run with JAX and torch as the oracle, in the `JAX (property tests, jax32)`, `JAX (property tests, jax64)` and `torch (property tests)` jobs of CI, each on a runner of its own, with 100 examples per rule and 30 for runs of axes. They ask the rules answering for the library, its profile and the rules it holds (`_dialect.MEASURED`), and skip a test that asks a rule the library does not hold. On a pull request they run when the change touches the package, those tests, `tests/oracle.py`, `tools/libraries.py`, the pins, `pyproject.toml` or the workflow, and a state that has passed in the same week passes without running again; the `plan` job decides it, and a library whose tests need not run starts no job. To run them in the environment above, with `jax64` for JAX's other mode or `torch` for torch:
+The property tests of `tests/test_shape_rules.py`, `tests/test_runs.py` and `tests/test_advanced_indexing.py` also run with JAX and torch as the oracle, in the `JAX (property tests, jax32)`, `JAX (property tests, jax64)` and `torch (property tests)` jobs of CI, each on a runner of its own, with 100 examples per rule and 30 for runs of axes. They ask the rules answering for the library, its profile and the rules it holds (`_dialect.MEASURED`), and skip a test that asks a rule the library does not hold. On a pull request they run when the change touches the package, those tests and `tests/test_by_value.py`, `tests/oracle.py`, `tools/libraries.py`, `tools/generate_tables.py`, the pins, `pyproject.toml` or the workflow, and a state that has passed in the same week passes without running again; the `plan` job decides it, and a library whose tests need not run starts no job. To run them in the environment above, with `jax64` for JAX's other mode or `torch` for torch:
 
 ```sh
 JAX_PLATFORMS=cpu SHAPERULES_ORACLE=jax32 SHAPERULES_EXAMPLES=100 SHAPERULES_RUN_EXAMPLES=30 .libraries/bin/python -m pytest -n auto tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
@@ -167,6 +169,18 @@ uv run --group docs mkdocs build --strict
 ```
 
 builds it into `site/` the way CI does. `--strict` turns a broken link or a page missing from the navigation into a failure. The site is deployed to GitHub Pages by the `Docs` workflow on a push to `main`.
+
+The site runs shaperules in the reader's browser, on Pyodide. Nothing is loaded until a reader runs an example or edits the "Ask a rule" widget; then Pyodide comes from a CDN, at the version pinned in `PYODIDE` at the top of `docs/javascripts/shaperules-live.js`, now 314.0.8. Change it there.
+
+Mathematics is written as `$...$` in a line and `$$...$$` on a line of its own, read by `pymdownx.arithmatex`. KaTeX typesets it in the reader's browser, at the version pinned in `KATEX` at the top of `docs/javascripts/math.js`, now 0.19.1, and only a page that has some loads it. What a reader could type into Python or read back from shaperules stays code: a size as the library writes it, `(n+1)//2`, a shape, a condition as the library prints it, a call. What a page defines or reasons about is mathematics: its own quantities, inequalities and equations stated as mathematics, ranges of integers, orders of growth, the steps of a proof. In a formula `//` is written with floor brackets, $\lfloor (n+1)/2 \rfloor$. A `|` in inline maths in a table cell ends the cell: write `\mid` or `\lvert`.
+
+`tools/docs_hooks.py` is an MkDocs hook, named by `hooks:` in `mkdocs.yml`. It zips `src/shaperules` into the built site as `assets/shaperules.zip`, which the browser unpacks, so a page runs the source it was built from and not the release on PyPI. It also shows every fence of Python that starts with `>>>` as a console session and colours the `Known`, `Refused` and `Unknown` of its output, fills in the answers of the widget and the table of one question asked of three libraries on the home page, so they show before Python loads, and replaces the counts a page quotes, written as `sr:` and a name in braces, with the numbers counted at build time.
+
+`docs/javascripts/sr_live.py` is the Python the browser runs, and the hook imports the same file to compute those answers, so a page and its widget cannot disagree. Under `mkdocs serve` the hook imports `src` once, when the server starts: restart it after editing `src`, or the answers it fills in are the old ones.
+
+The browser code has no automated test. Check it by hand in the served site: a Run control, the playground and the widget.
+
+`docs/assets/hero.svg` is the README's image. Its lines must stay the same as the README's "The same session as text" block, which the tests run; no test compares the two, so change both together.
 
 The API reference is generated from the docstrings, which are in Google style.
 
@@ -214,7 +228,11 @@ The workflow also runs on pull requests that touch the package, without the last
 | `src/shaperules/forms.py` | The three canonical forms and their arithmetic. |
 | `src/shaperules/dims.py` | Sizes: integers, forms and `ANY`. Parsing, printing, arithmetic, comparisons. |
 | `src/shaperules/outcome.py` | The three answers and `Refusal`. |
+| `src/shaperules/facts.py` | `Facts`: the bounds a client states about names and runs, which every shape rule reads. |
+| `src/shaperules/cases.py`, `src/shaperules/_cases.py` | The cases of an `Unknown`: the conditions and their builders, and what the rules use to write them. |
 | `src/shaperules/_assemble.py` | Joining per-axis answers into the answer for a shape. |
+| `src/shaperules/_runs.py` | Where an axis falls in a shape with a run of axes, and how axes are put into one. |
+| `src/shaperules/_read.py` | The integer arguments of the rules, read as NumPy reads them: axes, counts, sizes and positions. |
 | `src/shaperules/elementwise.py` | `broadcast`, `broadcast_pair`, `match_pair`, `matmul`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`. |
 | `src/shaperules/products.py` | `dot`, `inner`, `outer`, `tensordot`, `vecdot`. |
 | `src/shaperules/axes.py` | Reductions, running totals, transposes, `squeeze`, `expand_dims`. |
@@ -223,9 +241,11 @@ The workflow also runs on pull requests that touch the package, without the last
 | `src/shaperules/_find.py` | `find_rule`'s search: the probes, the fit and the hold. |
 | `src/shaperules/_found.py` | The generated found rules for NumPy. |
 | `tools/find_rules.py` | The generator of the found rules. |
-| `src/shaperules/indexing.py` | `index`, `slice_length`. |
+| `src/shaperules/indexing.py` | `index`, `slice_length`, `IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere`. |
+| `src/shaperules/layout.py` | Layouts: strides and offsets through the calls that make views, contiguity, `overlap` and `in_place`. |
 | `src/shaperules/repairs.py` | `repairs`: the small edits after which a call is proven. |
 | `src/shaperules/dtypes.py` | Promotion, casting, and the lookups into the tables. |
+| `src/shaperules/_ask_numpy.py` | Asking an installed NumPy what a ufunc returns: the code behind `dtypes.ufunc_table`. |
 | `src/shaperules/_tables.py` | The generated tables of NumPy's ufuncs, reductions and products. |
 | `tools/generate_tables.py` | The generator of the tables. |
 | `tools/libraries.py` | The adapters: what a NumPy call is in torch, JAX and array-api-strict. |
@@ -236,7 +256,9 @@ The workflow also runs on pull requests that touch the package, without the last
 | `src/shaperules/_raises.py` | The relabelling of a refusal's class by the library's map. |
 | `tools/check_profile.py` | The rules answering for a library held against the library on the comparison's grid. |
 | `tools/check_raises.py` | Each library's map of exceptions held against the library. |
-| `tests/test_dialect.py`, `tests/test_jax.py` | The facade, and JAX's profile and bug guards. |
+| `tests/test_dialect.py`, `tests/test_jax.py`, `tests/test_torch.py` | The facade, JAX's profile and bug guards, and torch's profile. |
+| `tools/generate_raises.py`, `tests/test_raises.py` | The generator of each library's map of exceptions, and the map held against `tools/comparison.json` and the list of refusals. |
+| `tests/test_comparison.py` | The measured page held against `tools/comparison.json`, and the data against the grid as written. |
 | `src/shaperules/_context.py` | What a rule reads beyond its arguments: the facts it was given and, in `LIBRARY`, the library it answers for. |
 | `tests/test_library.py` | NumPy's profile against the rules, the rules answering by any record a profile holds, the cases written without reading the library, and no library module importing the engine. |
 | `src/shaperules/_fast.py` | The fast path for integer shapes. |
@@ -245,6 +267,10 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tools/golden.py`, `tests/test_golden.py` | The golden capture of every public rule's answers, and its test. |
 | `tests/oracle.py` | The comparison of a rule's answer with the oracle library for every assignment: NumPy by default, or the one `SHAPERULES_ORACLE` names. Its `rules` are the rules answering for that library, so a swapped test asks JAX's rules and holds them against JAX; a rule the library does not hold skips its test, and `numpy_only` marks the tests of NumPy's own written answers. |
 | `tests/test_shape_rules.py` | One property test per shape rule. |
+| `tests/test_runs.py`, `tests/test_advanced_indexing.py` | The property tests of runs of axes, and of indexing by arrays and masks. |
+| `tests/test_arguments.py` | Arguments NumPy refuses or reads another way, each held against NumPy's own call. |
+| `tests/test_facts.py`, `tests/test_cases.py` | Facts and the cases of an `Unknown`, held against NumPy. |
+| `tests/test_layout.py`, `tests/test_overlap.py`, `tests/test_in_place.py` | The layout rules, held against NumPy on views of one buffer. |
 | `tests/deciding.py` | Deciding sets: the assignments on which agreeing with NumPy is agreeing everywhere. |
 | `tests/test_deciding.py` | What `broadcast`, `index` and `reduce` compare, and their answers held on their deciding sets. |
 | `tools/unreached_pieces.py` | The report of the pieces the sizes 0 to 3 never enter. |
@@ -256,8 +282,13 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tests/test_element_types.py` | The code registry, NumPy's generated element types and their proofs, and the rules over another library's types. |
 | `tests/test_found.py` | The finder, the registry, and the shipped found rules against NumPy. |
 | `tests/test_outcome.py` | The three answers, `unwrap` and `best`. |
+| `tools/release_verify.py`, `tests/test_release.py` | The check a release makes of its tag, version and changelog, and its test. |
 | `tools/markdown_lines.py`, `tests/test_markdown.py` | Every Markdown file one line per paragraph: the joiner and the test. |
 | `docs/`, `mkdocs.yml` | This site. |
+| `tools/docs_hooks.py` | The MkDocs hook: the source zipped into the site, console sessions, and the answers and counts the home page shows before Python loads. |
+| `docs/javascripts/` | The live examples: `shaperules-live.js`, the Run control, the playground and the widget, and `sr_live.py`, the Python the browser and the hook both run. `math.js`, which typesets a page's mathematics with KaTeX. |
+| `docs/stylesheets/` | The site's style. |
+| `docs/assets/hero.svg` | The README's image, the same lines as its "The same session as text" block. |
 
 ## Add a shape rule
 
@@ -267,7 +298,7 @@ The workflow also runs on pull requests that touch the package, without the last
 4. Add a property test to `tests/test_shape_rules.py`, or `tests/test_runs.py` or `tests/test_advanced_indexing.py`, that asks the rule through `sr`, which there is `tests/oracle.py`'s `rules`, and passes its answer and the real call, written through `xp` and `empty` rather than `np`, to `check`. The oracle does the rest, and the same test runs with another library as the oracle under `SHAPERULES_ORACLE`.
 5. Do a long run. Read every failure as a fact about NumPy first.
 6. Export the rule from `shaperules/__init__.py` and add it to `Dialect` in `src/shaperules/_dialect.py` as a `staticmethod`: `tests/test_dialect.py` fails on a public rule the facade does not hold. Add it to the grids of `tools/golden.py` and write the capture again, and to the grid of `tools/compare_libraries.py`, so that its refusals are measured on the other libraries.
-7. The rule answers for JAX only once its test passes with `SHAPERULES_ORACLE=jax32` and `jax64` and it is in `_dialect.JAX_HELD`. Until then the JAX property-test jobs skip it.
+7. The rule answers for JAX only once its test passes with `SHAPERULES_ORACLE=jax32` and `jax64` and it is in `_dialect.JAX_HELD`, and for torch once it passes with `SHAPERULES_ORACLE=torch` and is in `_dialect.TORCH_HELD`. Until then the property-test jobs of that library skip it, and the rule answers `Unknown` under it. CI runs those tests on the pull request; they are not run locally as a routine.
 8. Document it in `docs/guide/shape-rules.md`, add its refusals to `docs/reference/refusals.md`, and add a line to `CHANGELOG.md`.
 
 ## Writing style
