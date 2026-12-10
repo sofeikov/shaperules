@@ -59,6 +59,7 @@ INDEXING = Indexing(
     empty_ellipsis_separates=True,
     masks_before_broadcast=False,
     empty_nested_list=None,
+    list_as_tuple=False,
 )
 
 # Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.
@@ -210,5 +211,7 @@ NUMPY = Library(
         int_as_shape=True,
     ),
     # The rules name NumPy's exceptions.
+    lone_int_by_value=True,
+    reduce_over_an_axis={},
     raises=None,
 )

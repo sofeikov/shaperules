@@ -43,7 +43,12 @@ def test_a_registered_table_is_resolve_dtypes(name: str) -> None:
         assert sr.ufunc_dtype(f"test.{name}", a, b) == answer
     assert dtypes.ufunc_arity(f"test.{name}") == (2, 1)
     assert f"test.{name}" in dtypes.ufunc_names()
-    assert dtypes.ufunc_method_dtype(f"test.{name}", "int8") == dtypes.ufunc_method_dtype(name, "int8")
+    registered, own = dtypes.ufunc_method_dtype(f"test.{name}", "int8"), dtypes.ufunc_method_dtype(name, "int8")
+    if isinstance(own, Unknown):
+        # The reason names the ufunc as asked.
+        assert isinstance(registered, Unknown) and registered.reason == own.reason.replace(name, f"test.{name}", 1)
+    else:
+        assert registered == own
 
 
 def test_a_ufunc_of_three_inputs() -> None:

@@ -155,7 +155,9 @@ def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | t
     except where the target, its -1s written as sizes, holds a 0 or a
     name that may be one: torch then makes a tensor of the negative size
     rather than refusing it, and the answer is `Unknown`. Too many axes
-    are refused first.
+    are refused first, then a size of the array that never stretches to
+    the target's at its axis, a negative one included, as torch's
+    `expand` checks the axes from the last before it makes the tensor.
     """
     goal = as_shape(cast("list[DimLike]", [d for d in wanted if not (isinstance(d, int) and d < 0)]))
     if run_at(source) is not None or run_at(goal) is not None:
@@ -166,6 +168,17 @@ def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | t
             "broadcast-to-rank",
             f"broadcast_to: {fmt_shape(source)} has more axes than the target {tuple(wanted)}",
         )
+    for i in range(len(wanted) - 1, lead - 1, -1):
+        d, have = wanted[i], cast(Dim, source[i - lead])
+        if (isinstance(d, int) and d == -1) or can_be(have, 1):
+            continue
+        if (isinstance(d, int) and d < 0) or unequal(have, dim(cast(DimLike, d))):
+            return refused(
+                "broadcast-to",
+                f"broadcast_to: {fmt_shape(source)} does not stretch to {tuple(wanted)} at axis {i - len(wanted)}",
+                axis=i - len(wanted),
+                sizes=(have, cast(Dim, d)),
+            )
     out: list[object] = []
     for i, d in enumerate(wanted):
         if not (isinstance(d, int) and d < 0):

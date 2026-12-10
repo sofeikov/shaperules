@@ -299,10 +299,15 @@ def test_result_type_of_python_int_values_is_the_librarys() -> None:
                 answer = rules.result_type(*operands)
                 assert agrees(answer, got), (operands, answer, got)
     typed = rules.result_type(int)
-    assert isinstance(typed, Unknown) and typed.likely == Known(PROFILE.dtypes.WEAK_DEFAULT[int])
+    default = Known(PROFILE.dtypes.WEAK_DEFAULT[int])
+    if PROFILE.lone_int_by_value:
+        assert isinstance(typed, Unknown) and typed.likely == default
+    else:
+        # JAX's `result_type` makes no array of the int: the default integer, whatever the value.
+        assert typed == default
     for value in INT_VALUES:
         answer = rules.result_type(value)
-        got = alone(value)
+        got = alone(value) if PROFILE.lone_int_by_value else promoted(value)
         assert agrees(answer, got), (value, answer, got)
         if isinstance(answer, Unknown):
             # Only where the library makes what is not an array of a type covered.
@@ -391,8 +396,7 @@ def test_a_refusal_by_value_names_its_kind_and_class() -> None:
         typed = rules.ufunc_dtype("add", "float32", int)
         assert isinstance(typed, Unknown) and typed.likely == Known("float32")
         assert rules.result_type("int8", 2**100) == Known("int8")
-        assert rules.result_type(edge - 1) == Known(default)
-        assert rules.result_type(edge).refusal.kind == "int-overflow"
+        assert rules.result_type(edge - 1) == rules.result_type(edge) == Known(default)  # no array is made
         assert rules.product_dtype("inner", "int8", 5) == Known("int8")
         assert rules.product_dtype("inner", "int8", edge).refusal.kind == "int-overflow"
 

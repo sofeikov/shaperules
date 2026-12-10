@@ -528,7 +528,10 @@ def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | Non
     gives `(2,)`, whatever the axis, where NumPy refuses the negative
     count. One count alone is checked. JAX refuses a Python list of counts
     as such; the rules read a list as the counts, as for every library. A
-    count that is a size, such as `k - 1`, may be the negative one.
+    count that is a size, such as `k - 1`, may be the negative one. Every
+    other refusal stands: the guard fires only where the call, its
+    negative counts made 0, is not refused, so an axis out of range, or as
+    many counts as the axis has not elements, which JAX checks, is refused.
     """
     repeats: Any = args[1] if len(args) > 1 else kwargs.get("repeats")
     if not _several(repeats) or functions._one_count(repeats):
@@ -539,9 +542,18 @@ def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | Non
     except (TypeError, ValueError):
         # A 0-d array, or what the rule refuses as counts.
         return None
-    if not all(functions._not_negative(count) for count in counts):
-        return "checks only the total of several counts, not each one"
-    return None
+    if all(functions._not_negative(count) for count in counts):
+        return None
+    axis: Any = args[2] if len(args) > 2 else kwargs.get("axis")
+    kept = [count if functions._not_negative(count) else 0 for count in counts]
+    try:
+        anyway = functions.repeat(args[0] if args else kwargs["shape"], kept, axis, facts=kwargs.get("facts"))
+    except (KeyError, TypeError, ValueError):
+        # What the rule raises for, as under every library.
+        return None
+    if isinstance(anyway, Refused):
+        return None
+    return "checks only the total of several counts, not each one"
 
 
 def _repeated_destination(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:

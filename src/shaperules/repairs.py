@@ -150,7 +150,8 @@ def repairs(
 
     Args:
         rule: The rule of the call: `broadcast`, `matmul`, `concatenate`
-            or `stack`, as the function or its name.
+            or `stack`, as the function, the module's or a library's
+            (`sr.library("torch").matmul`), or as its name.
         operands: The shapes of the operands, as the rule takes them.
         expect: The shape the call should have. Only the repairs whose
             result is that shape are returned. An `ANY` in it is any size,
@@ -285,9 +286,13 @@ def _rule_name(rule: str | Callable[..., Outcome[Shape]]) -> str:
         if rule in _RULES:
             return rule
     else:
-        for name, function in _RULES.items():
-            if rule is function:
-                return name
+        # A library's rule, `sr.library("torch").matmul`, wraps the module's: the repairs ask the library set.
+        functions = {id(function): name for name, function in _RULES.items()}
+        found: Any = rule
+        while id(found) not in functions and hasattr(found, "__wrapped__"):
+            found = found.__wrapped__
+        if id(found) in functions:
+            return functions[id(found)]
     raise ValueError(f"repairs answers for broadcast, matmul, concatenate and stack, not {rule!r}")
 
 

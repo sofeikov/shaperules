@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 import shaperules as sr
-from shaperules import _dialect
+from shaperules import _context, _dialect
 from shaperules._libraries import NUMPY, generated, raises
 from shaperules._libraries.records import (
     AxesSpelling,
@@ -93,7 +93,7 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "torch", where they are not NumPy's.
     assert differing(NUMPY.indexing, TORCH.indexing) == {
         "negative_step", "int_beside_arrays", "mask_axis", "several_ellipses", "empty_axis_positions",
-        "empty_ellipsis_separates",
+        "empty_ellipsis_separates", "list_as_tuple",
     }
     assert TORCH.indexing.int_needs is NUMPY.indexing.int_needs
     assert TORCH.indexing.negative_step is not None and TORCH.indexing.negative_step.raises == "ValueError"
@@ -101,6 +101,7 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     assert TORCH.indexing.mask_axis is MaskAxis.MUST_MATCH
     assert TORCH.indexing.several_ellipses is None
     assert TORCH.indexing.empty_axis_positions is Decision.REFUSE
+    assert TORCH.indexing.list_as_tuple is True
     assert differing(NUMPY.axes, TORCH.axes) == {"zero_d", "squeeze_other", "check_order", "moveaxis_alike"}
     assert TORCH.axes.zero_d is ZeroDAxis.RANK_ONE
     assert TORCH.axes.squeeze_other is SqueezeOther.IGNORE
@@ -241,6 +242,12 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     ("broadcast_to", ((3,), (-1, 3)), {}, "RuntimeError"),
     ("broadcast_to", ((1,), (-2,)), {}, "RuntimeError"),
     ("broadcast_to", ((2, 3), (-1,)), {}, "RuntimeError"),
+    # A size that never stretches is refused before torch makes a tensor of a negative size, checked from the back.
+    ("broadcast_to", ((1, 3), (0, 1, -2)), {}, "RuntimeError"),
+    ("broadcast_to", ((1, 3), (-2, 0, 4)), {}, "RuntimeError"),
+    ("broadcast_to", ((3,), (0, -1, -2)), {}, "RuntimeError"),
+    ("broadcast_to", ((2, 3), (-1, 0, 3)), {}, "RuntimeError"),
+    ("broadcast_to", ((3,), (-2, 0)), {}, "RuntimeError"),
     # diff takes prepend and append only with the tensor's axes, read even at n 0, after the axis.
     ("diff", ((3,),), {"prepend": ()}, "RuntimeError"),
     ("diff", ((0,),), {"n": 0, "append": ()}, "RuntimeError"),
@@ -269,6 +276,29 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     ("index", ((2, 3, 4, 2), (slice(None), sr.IntArray((5,)), ..., sr.IntArray((5,)), slice(None))), {}, "(2, 5, 2)"),
     ("index", ((1,), (slice(None), False, Ellipsis, True)), {}, "(1, 0)"),
     ("index", ((2, 3, 4, 5), (slice(None), sr.IntArray((5,)), Ellipsis, sr.IntArray((5,)))), {}, "(5, 2, 4)"),
+    # A list of fewer than 32 items that holds a sequence, a slice, `...`, `None` or a tensor is a tuple.
+    ("index", ((5, 4), [[0], [1]]), {}, "(1,)"),
+    ("index", ((5,), [[], []]), {}, "IndexError"),
+    ("index", ((5, 4), [[], []]), {}, "(0,)"),
+    ("index", ((5, 4), [[0, 1], [1, 2]]), {}, "(2,)"),
+    ("index", ((5, 4), [[0, 1]]), {}, "(2, 4)"),
+    ("index", ((5, 4), [0, slice(None)]), {}, "(4,)"),
+    ("index", ((5, 4), [0, None]), {}, "(1, 4)"),
+    ("index", ((5, 4), [0, Ellipsis]), {}, "(4,)"),
+    ("index", ((5, 4), [[0], 1]), {}, "(1,)"),
+    ("index", ((2, 3, 4), [[0, 1], [[0], [1]]]), {}, "(2, 2, 4)"),
+    ("index", ((5, 4), [sr.IntArray(()), 1]), {}, "()"),
+    ("index", ((5, 4), [[[]]]), {}, "(1, 0, 4)"),
+    ("index", ((5,), [[0]] * 31), {}, "IndexError"),
+    # Of 32 items or more, or of integers or bools alone, it is an array; in a tuple, a list is an array.
+    ("index", ((5,), [[0]] * 32), {}, "(32, 1)"),
+    ("index", ((5, 4), [0, 1]), {}, "(2, 4)"),
+    ("index", ((5,), [True, False, True, False, True]), {}, "(3,)"),
+    ("index", ((5, 4), ([[], []],)), {}, "(2, 0, 4)"),
+    ("index", ((5, 4), ([[0], [1]],)), {}, "(2, 1, 4)"),
+    # argmax takes keepdim with no dim, where max refuses it.
+    ("arg_reduce", ((2, 3), None, True), {}, "(1, 1)"),
+    ("reduce_shape", ("argmax", (2, 3), None, True), {}, "(1, 1)"),
     # A bool count of axes; a bool among the axes listed is refused.
     ("tensordot", ((2, 3), (3, 2), True), {}, "(2, 2)"),
     ("tensordot", ((2, 3), (3, 2), False), {}, "(2, 3, 3, 2)"),
@@ -335,3 +365,41 @@ def test_an_empty_ellipsis_over_a_run_is_unknown() -> None:
     # Whether `...` stands for an axis depends on the run's length.
     answer = _torch().index((2, 3, "*B", 4), (slice(None), sr.IntArray((5,)), Ellipsis, sr.IntArray((5,))))
     assert isinstance(answer, sr.Unknown)
+
+
+def test_a_python_bool_takes_the_type_an_array_of_bool_does_not_promote_with() -> None:
+    """torch reads `True` as a number of the lowest kind: `result_type(uint16 tensor, True)` is `uint16`."""
+    torch = _torch()
+    for name in ("uint16", "uint32", "uint64", "float8_e5m2", "float8_e8m0fnu"):
+        assert _kind(torch.result_type(name, "bool")) == "no-promotion", name
+        for operands in ((name, True), (False, name), (name, name, True)):
+            assert torch.result_type(*operands) == sr.Known(name), operands
+    # Elsewhere it is an array of bool, beside Python numbers too.
+    assert torch.result_type("int8", True) == sr.Known("int8")
+    assert torch.result_type(True, 2) == sr.Known("int64")
+    assert torch.result_type(True, True) == sr.Known("bool")
+    # The types that refuse each other still do.
+    assert _kind(torch.result_type("int8", "uint16", True)) == "no-promotion"
+
+
+def test_a_reduction_that_answers_over_an_axis_is_unknown() -> None:
+    """torch's `count_nonzero` of `uint16` is refused with no axis and is `int64` over one."""
+    torch = _torch()
+    # Each is a cell refused with no axis, which the rule reads first.
+    cells = dataclasses.replace(TORCH, reduce_over_an_axis={})
+    for name, kind in TORCH.reduce_over_an_axis:
+        token = _context.LIBRARY.set(cells)
+        try:
+            assert isinstance(sr.dtypes.reduce_dtype(name, kind), sr.Refused), (name, kind)
+        finally:
+            _context.LIBRARY.reset(token)
+    for name in ("uint16", "uint32", "uint64", "float8_e4m3fn", "float8_e8m0fnu"):
+        answer = torch.reduce_dtype("count_nonzero", name)
+        assert isinstance(answer, sr.Unknown) and "int64 over an axis" in answer.reason, name
+        assert isinstance(answer.likely, sr.Refused) and answer.likely.refusal.raises == "RuntimeError"
+    assert torch.reduce_dtype("count_nonzero", "int8") == sr.Known("int64")
+    # Refused both ways, NotImplementedError with no axis and TypeError over one: the class both derive from.
+    for name in ("max", "min"):
+        answer = torch.reduce_dtype(name, "complex64")
+        assert isinstance(answer, sr.Refused) and answer.refusal.raises == "Exception", name
+    assert NUMPY.reduce_over_an_axis == {}
