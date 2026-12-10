@@ -25,7 +25,9 @@ that keeps none.
 The grid is of shapes. The two rules of element types a bug guard can keep
 calls from, `ufunc_dtype` and `ufunc_dtypes`, are asked a few calls of
 their own beside it (`VALUE_CALLS`): a ufunc of one Python int, at values
-either side of each default integer's range. The tables by value are held
+either side of each default integer's range, and a few operators and
+operands with no axes, `power` with a 0-d integer exponent among them, which
+JAX's guard keeps. The tables by value are held
 whole elsewhere, by `tools/generate_tables.py --check` and
 `tests/test_by_value.py`.
 
@@ -147,37 +149,66 @@ def unseen_values(rule: Any, case: Any, reference: Any, numpy_call: Any) -> bool
         return isinstance(rule.ask(case), sr.Known)
 
 
-VALUE_CALLS = tuple(
-    (name, value)
-    for name in ("isfinite", "isinf", "negative")
-    for value in (5, -1, 2**31 - 1, 2**31, -(2**31) - 1, 2**63 - 1, 2**63, -(2**63) - 1, 2**70)
+ZeroD = sr.dtypes.ZeroD
+
+VALUE_CALLS: tuple[tuple[str, tuple[Any, ...], bool], ...] = (
+    *(
+        (name, (value,), False)
+        for name in ("isfinite", "isinf", "negative")
+        for value in (5, -1, 2**31 - 1, 2**31, -(2**31) - 1, 2**63 - 1, 2**63, -(2**63) - 1, 2**70)
+    ),
+    ("power", ("bool", 2), True),
+    ("power", ("bool", 3), True),
+    ("power", ("bool", 2), False),
+    ("less", (1, "int8"), True),
+    ("less", (1, "int8"), False),
+    ("add", ("int8", 1000), True),
+    ("true_divide", (1j, "float16"), True),
+    ("invert", ("float32",), True),
+    ("add", ("int8", ZeroD("int64")), False),
+    ("add", (ZeroD("int8"), 1000), True),
+    ("power", ("uint8", ZeroD("int8")), False),
+    ("power", ("uint8", ZeroD("int8")), True),
+    ("power", ("uint8", ZeroD("float32")), False),
 )
-"""The calls asked of `ufunc_dtype` and `ufunc_dtypes`: a ufunc of one Python int, by its value."""
+"""The calls asked of `ufunc_dtype` and `ufunc_dtypes`: a ufunc, its operands, and whether its operator is asked.
+
+A Python number is given by its value, a type stands for an array of one
+element and a `ZeroD` for an array with no axes.
+"""
+
+
+def given(operand: Any, library: Any) -> Any:
+    """An operand of `VALUE_CALLS` as the library is given it."""
+    if isinstance(operand, ZeroD):
+        return library.ones((), operand.dtype)
+    return library.ones((1,), operand) if isinstance(operand, str) else operand
 
 
 def check_values(name: str, library: Any, rules: _dialect.Dialect) -> tuple[dict[str, Counter[str]], dict[str, Any]]:
     """`VALUE_CALLS` asked of the rules and made on the library: the counts per rule, and the wrong calls."""
     counts: dict[str, Counter[str]] = {"ufunc_dtype": Counter(), "ufunc_dtypes": Counter()}
     wrong: dict[str, Any] = {}
-    for ufunc, value in VALUE_CALLS:
-        function = library.call(ufunc)
+    for ufunc, operands, operator in VALUE_CALLS:
+        function = compare.generator.operator_of(ufunc) if operator else library.call(ufunc)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                answer: Any = (library.dtype_name(function(value)),)
+                answer: Any = (library.dtype_name(function(*(given(operand, library) for operand in operands))),)
         except libraries.NoCounterpart as error:
             answer = error
         except Exception as error:  # noqa: BLE001 - the exception is the answer
             answer = error
         for rule in counts:
-            asked = getattr(rules, rule)(ufunc, value)
+            asked = getattr(rules, rule)(ufunc, *operands, operator=operator)
             if rule == "ufunc_dtype" and isinstance(asked, sr.Known):
                 asked = sr.Known((asked.value,))
             got = verdict(asked, answer)
             counts[rule][got] += 1
             if got.startswith("wrong"):
                 shown = repr(answer) if isinstance(answer, BaseException) else answer[0]
-                wrong[f"{rule}|{ufunc}|{got}"] = [1, [f"{ufunc}({value})", str(asked), shown]]
+                form = "the operator of " if operator else ""
+                wrong[f"{rule}|{ufunc}|{got}"] = [1, [f"{form}{ufunc}{operands}", str(asked), shown]]
     return counts, wrong
 
 

@@ -507,10 +507,17 @@ class IntValues:
     """
     products: Mapping[str, str]
     """For each product, one profile per Python int operand, laid out as `cells` lays out a ufunc of two inputs."""
+    operators: Mapping[str, str] = field(default_factory=dict)
+    """For each ufunc that has an operator, the operator's own row, laid out as the ufunc's in `cells`.
+
+    `a ** 2` rather than `power(a, 2)`. A profile of `-` is an operator of
+    Python numbers alone, which is Python's own.
+    """
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
         object.__setattr__(self, "products", MappingProxyType(dict(self.products)))
+        object.__setattr__(self, "operators", MappingProxyType(dict(self.operators)))
 
     def profile(self, char: str) -> str:
         """The profile a character of `cells`, `result_type` or `products` names."""
@@ -531,9 +538,12 @@ class FloatValues:
     profiles: tuple[str, ...]
     profile_chars: str
     cells: Mapping[str, str]
+    operators: Mapping[str, str] = field(default_factory=dict)
+    """The operators' own rows, as `IntValues.operators`."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
+        object.__setattr__(self, "operators", MappingProxyType(dict(self.operators)))
 
     def profile(self, char: str) -> str:
         """The profile a character of `cells` names."""
@@ -553,9 +563,12 @@ class ComplexValues:
     profiles: tuple[str, ...]
     profile_chars: str
     cells: Mapping[str, str]
+    operators: Mapping[str, str] = field(default_factory=dict)
+    """The operators' own rows, as `IntValues.operators`."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cells", MappingProxyType(dict(self.cells)))
+        object.__setattr__(self, "operators", MappingProxyType(dict(self.operators)))
 
     def profile(self, char: str) -> str:
         """The profile a character of `cells` names."""
@@ -584,7 +597,14 @@ class ElementTypes:
     weak_default: Mapping[type, str]
     """The type of a Python `bool`, `int`, `float` or `complex` with no array to decide it."""
     inputs: tuple[str, ...]
-    """What the tables are laid out over: `names`, then `py:int`, `py:float` and `py:complex`."""
+    """What the tables are laid out over: `names`, then `py:int`, `py:float` and `py:complex`, then the 0-d inputs.
+
+    A 0-d input, `0d:int64`, is an array of the type with no axes. A
+    library has one for a type only where it changes a cell: torch reads a
+    0-d tensor below every tensor with axes. Of any other type, and under
+    NumPy and JAX of every type, a 0-d operand is read as an array of the
+    type.
+    """
     promotion: str
     """The promotion of two arrays, one code for each pair of `names`, the first varying slowest."""
     can_cast: str
@@ -620,6 +640,34 @@ class ElementTypes:
     """What a Python float does by its value; None where that is not tabulated, and a float answers as its type."""
     complex_values: ComplexValues | None
     """What a Python complex does by its value; None where that is not tabulated, and it answers as its type."""
+    operators: Mapping[str, str] = field(default_factory=dict)
+    """The operator of each ufunc that has one, `a + b` rather than `add(a, b)`, by the ufunc's NumPy name.
+
+    One cell for each combination of `inputs`, laid out as the ufunc's own
+    row, with one output. `-` where every operand is a Python number: the
+    operator is then Python's own. A ufunc with no row here has no operator
+    that was asked.
+    """
+    operators_reflect: bool = False
+    """Whether an operator with a Python number on the left answers as its function of the operands swapped.
+
+    Where the function refuses the number there, and a comparison as its
+    reflection: torch's `1 < t` is `torch.gt(t, 1)`, where `torch.lt(1, t)`
+    raises. It says how `operators` stands to `binary`; the rules read
+    `operators` itself.
+    """
+    operators_apart: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    """The cells of `operators` that neither the function nor, under `operators_reflect`, the swapped function gives.
+
+    By the ufunc's name and the operands' inputs, `"py:complex, float16"`:
+    torch's `1j / t` of a `float16` tensor, and its `~t` of a float tensor,
+    a `TypeError` where `bitwise_not` raises `NotImplementedError`.
+    """
+    result_type_pairs: str = ""
+    """`result_type` of two operands, one cell for each pair of `inputs`; empty where there is no 0-d input.
+
+    Read for a 0-d operand, which `promotion` and `weak` do not hold.
+    """
 
     index: Mapping[str, int] = field(init=False, repr=False)
     """Each type's place in `names`."""
@@ -632,6 +680,10 @@ class ElementTypes:
             raise ValueError("every type needs a kind and a size, and no other")
         if self.inputs[:count] != self.names:
             raise ValueError("the inputs start with the types")
+        if any(name[:3] != "0d:" or name[3:] not in self.names for name in self.inputs[count + 3:]):
+            raise ValueError("after the types and the three Python numbers, an input is the 0-d input of a type")
+        if self.result_type_pairs and len(self.result_type_pairs) != len(self.inputs) ** 2:
+            raise ValueError("result_type_pairs needs one cell for each pair of inputs")
         if len(self.promotion) != count * count or len(self.can_cast) != count * count:
             raise ValueError("the promotion and can_cast tables need one cell for each pair of types")
         if not self.castings or self.castings != tuple(c for c in CASTINGS if c in self.castings):
@@ -640,7 +692,10 @@ class ElementTypes:
             raise ValueError("a cell of can_cast is one of the library's casting rules, or none")
         if any(len(cells) != count for cells in self.weak.values()):
             raise ValueError("the weak table needs one cell for each type")
-        tables = ("kinds", "aliases", "weak_default", "weak", "unary", "binary", "reductions", "methods", "products")
+        tables = (
+            "kinds", "aliases", "weak_default", "weak", "unary", "binary", "reductions", "methods", "products",
+            "operators", "operators_apart",
+        )
         for name in tables:
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
         object.__setattr__(self, "index", MappingProxyType({name: i for i, name in enumerate(self.names)}))

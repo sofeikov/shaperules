@@ -20,13 +20,28 @@ and its own tables over them, `src/shaperules/_libraries/<library>_types.py`,
 in an environment where it is installed (`docs/contributing.md`). `--check`
 asks again and compares with the file, without writing it. JAX's cells are
 traced and lowered rather than run (`_Jax.result` in `tools/libraries.py`);
-`--eager` runs them, and the file must not change.
+`--eager` runs them, and the file must not change, but for `power` with a 0-d
+integer exponent, which JAX answers by whether the call is traced.
 
 What a Python number does by its value is asked of every library, NumPy
 included: each ufunc at each of `INT_PROBES` for each Python int operand,
 at `FLOAT_PROBES` for each Python float and at `COMPLEX_PROBES` for each
 Python complex, and `result_type` and the products at `INT_PROBES`
 (`value_tables`, `result_type_profiles`, `product_profiles`).
+
+An operator is asked beside its function. Each ufunc that has a Python
+operator (`OPERATORS`) has a row of the operator's own cells, `a + b`
+rather than `add(a, b)`, over the same inputs, and its own rows by value
+(`operator_tables`). `operator_rule` says how the row stands to the
+function's: the same, the function of the operands swapped for a Python
+number on the left where the library reflects, or neither, and it lists
+those.
+
+An operand with no axes, `0d:<type>`, is asked of every ufunc of two
+inputs, every product and `result_type`, in either place and both
+(`zero_d_inputs`). A library's tables are laid out over the 0-d input of a
+type only where it changes a cell: torch reads a 0-d tensor below every
+tensor with axes, NumPy and JAX as any array of its type.
 
 The askers below (`operand`, `cell`, `method_cell`, `product_cells`,
 `int_profile`, `tables`) take a library, an adapter of `tools/libraries.py`,
@@ -40,9 +55,11 @@ import argparse
 import builtins
 import importlib.util
 import itertools
+import operator as operators
 import sys
 import warnings
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +83,8 @@ CODES = {name: ALL_CODES[name] for name in DTYPES}
 # element type of the array they meet, within their kind.
 WEAK = {"py:int": 1, "py:float": 1.0, "py:complex": 1j}
 INPUTS = DTYPES + tuple(WEAK)
+ZERO_D = "0d:"
+"""An input that is an array with no axes is written `0d:` and its type: `0d:int64`."""
 REFUSED = "!"  # NumPy raises TypeError: no loop for these element types.
 OTHER = "#"  # Anything else: an element type this library does not cover, or another error.
 
@@ -79,11 +98,13 @@ NONE = codes.NONE  # The library has no counterpart for the call, or for one of 
 # Python integers by value. NumPy raises for a Python int that does not fit
 # the type it is converted to, and a lone one sets its own type. Each ufunc
 # is asked at these values, which hold every edge of every integer type and
-# the largest integer a float64 takes, from both sides.
+# the largest integer a float64 takes, from both sides. 3 is there for one
+# cell: NumPy's `**` sends the exponent 2 to `square`, so a `bool` array `** 2`
+# is `int8` where `** 3` is `int64`, as `** 1` is.
 _FLOAT_EDGE = 2**1024 - 2**970
 INT_PROBES = tuple(
     sorted(
-        {0, 1, -1, 2, -2, _FLOAT_EDGE - 1, _FLOAT_EDGE, -_FLOAT_EDGE, -(_FLOAT_EDGE - 1)}
+        {0, 1, -1, 2, -2, 3, _FLOAT_EDGE - 1, _FLOAT_EDGE, -_FLOAT_EDGE, -(_FLOAT_EDGE - 1)}
         | {
             edge
             for name in ("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64")
@@ -122,17 +143,26 @@ REDUCTIONS = (
 
 
 def operand(name: str, library: Any = None, shape: tuple[int, ...] = (1,)) -> object:
-    """The value that stands for an input: a one-element array, or a Python number."""
+    """The value that stands for an input: a one-element array, a Python number, or an array with no axes."""
     if name in WEAK:
         return WEAK[name]
+    if name.startswith(ZERO_D):
+        name, shape = name[len(ZERO_D):], ()
     if library is not None:
         return library.ones(shape, name)
-    return np.ones(1, dtype=name)
+    return np.ones(shape if shape == () else 1, dtype=name)
 
 
 def inputs(library: Any = None) -> tuple[str, ...]:
-    """The inputs of the tables: NumPy's, or a library's own element types and the Python numbers."""
-    return INPUTS if library is None else tuple(library.types) + tuple(WEAK)
+    """The inputs of the tables: NumPy's, or a library's own element types, the Python numbers and its 0-d inputs."""
+    if library is None:
+        return INPUTS
+    return tuple(library.types) + tuple(WEAK) + tuple(getattr(library, "zero_d", ()))
+
+
+def no_axes(name: str) -> bool:
+    """Whether an input has no shape to vary: a Python number, or an array with no axes."""
+    return name in WEAK or name.startswith(ZERO_D)
 
 
 def error_code(error: BaseException, library: Any) -> str:
@@ -283,6 +313,8 @@ PRODUCTS = {
 
 def product_operand(name: str, shape: tuple[int, ...]) -> object:
     """The value that stands for an input of a product: an array of the shape, or a Python number."""
+    if name.startswith(ZERO_D):
+        return np.ones((), dtype=name[len(ZERO_D):])
     return WEAK[name] if name in WEAK else np.ones(shape, dtype=name)
 
 
@@ -364,7 +396,11 @@ def profile_char(index: int) -> str:
 
 
 def value_tables(
-    names: list[str], library: Any = None, kind: str = "py:int", profiles: dict[str, int] | None = None
+    names: list[str],
+    library: Any = None,
+    kind: str = "py:int",
+    profiles: dict[str, int] | None = None,
+    operator: bool = False,
 ) -> tuple[tuple[str, ...], dict[str, str]]:
     """The distinct profiles, and for each ufunc one character per operand that is a Python number of `kind`.
 
@@ -372,13 +408,27 @@ def value_tables(
     tables, and within one the operands from the first. A name the library
     has no call for is left out. `profiles` is the profiles named so far,
     each with its place, and is added to.
+
+    `operator` asks each ufunc's operator instead (`OPERATORS`), and
+    leaves out a ufunc that has none. Where every operand is a Python
+    number the operator is Python's own, which is not asked: the profile
+    is `-` at every probe.
     """
     profiles = {} if profiles is None else profiles
     cells: dict[str, str] = {}
+    asked: dict[str, str] = {}
     for name in names:
         ufunc = getattr(np, name)
         function = None
-        if library is not None:
+        if operator:
+            function = OPERATORS.get(ufunc.__name__)
+            if function is None:
+                continue
+            if ufunc.__name__ in asked:
+                # Another name of a ufunc already asked: `mod` is `remainder`.
+                cells[name] = asked[ufunc.__name__]
+                continue
+        elif library is not None:
             if not library.calls(name):
                 continue
             function = library.call(name)
@@ -386,11 +436,120 @@ def value_tables(
         for combination in itertools.product(inputs(library), repeat=ufunc.nin):
             for position, input_name in enumerate(combination):
                 if input_name == kind:
-                    profile = value_profile(ufunc, combination, position, library, function)
+                    if operator and all(n in WEAK for n in combination):
+                        profile = NONE * (len(PROBES[kind]) * ufunc.nout)
+                    else:
+                        profile = value_profile(ufunc, combination, position, library, function)
                     index = profiles.setdefault(profile, len(profiles))
                     chars.append(profile_char(index))
         cells[name] = "".join(chars)
+        if operator:
+            asked[ufunc.__name__] = cells[name]
     return tuple(profiles), cells
+
+
+OPERATORS: dict[str, Callable[..., Any]] = {
+    "add": operators.add, "subtract": operators.sub, "multiply": operators.mul, "divide": operators.truediv,
+    "floor_divide": operators.floordiv, "remainder": operators.mod, "power": operators.pow,
+    "bitwise_and": operators.and_, "bitwise_or": operators.or_, "bitwise_xor": operators.xor,
+    "left_shift": operators.lshift, "right_shift": operators.rshift,
+    "less": operators.lt, "less_equal": operators.le, "greater": operators.gt, "greater_equal": operators.ge,
+    "equal": operators.eq, "not_equal": operators.ne,
+    "negative": operators.neg, "positive": operators.pos, "invert": operators.invert, "absolute": abs,
+}
+"""The Python operator of each ufunc that has one, by the ufunc's own name, `np.mod.__name__`: `remainder`.
+
+`abs(a)` is one of them. `a @ b` is not: `matmul` is a product, and
+`divmod(a, b)` has no row.
+"""
+
+REFLECTED = {"less": "greater", "greater": "less", "less_equal": "greater_equal", "greater_equal": "less_equal"}
+"""The comparison Python makes of the operands swapped: `1 < a` is `a > 1`. Every other operator swaps to itself."""
+
+
+def operator_of(name: str) -> Callable[..., Any] | None:
+    """The Python operator of the ufunc of a NumPy name, or None: `mod` and `remainder` are both `%`."""
+    ufunc = getattr(np, name, None)
+    return None if ufunc is None else OPERATORS.get(ufunc.__name__)
+
+
+def operator_cells(name: str, library: Any = None) -> str:
+    """The result types of one ufunc's operator, for every combination of inputs, laid out as the ufunc's row.
+
+    Where every operand is a Python number the operator is Python's own,
+    with no array in it: the cell is `-`, and nothing is asked.
+    """
+    ufunc = getattr(np, name)
+    function = OPERATORS[ufunc.__name__]
+    out = []
+    for combination in itertools.product(inputs(library), repeat=ufunc.nin):
+        if all(n in WEAK for n in combination):
+            out.append(NONE)
+        elif library is None:
+            out.append(cell(function, tuple(operand(n) for n in combination), 1))
+        else:
+            out.append(library_cell(function, _calls(combination, library), 1, library))
+    return "".join(out)
+
+
+def operator_tables(names: Any, library: Any = None) -> dict[str, str]:
+    """The operator's row of each ufunc of `names` that has an operator; another name of one has the same row."""
+    asked: dict[str, str] = {}
+    out: dict[str, str] = {}
+    for name in names:
+        if operator_of(name) is None:
+            continue
+        own = getattr(np, name).__name__
+        if own not in asked:
+            asked[own] = operator_cells(name, library)
+        out[name] = asked[own]
+    return out
+
+
+def operator_rule(
+    unary: dict[str, tuple[int, str]], binary: dict[str, tuple[int, str]], rows: dict[str, str], names: tuple[str, ...]
+) -> tuple[bool, dict[str, dict[str, str]]]:
+    """How a library's operators stand to their functions: whether it reflects, and the cells neither way gives.
+
+    An operator answers as its function. Where the library reflects, an
+    operator with a Python number on the left, whose function refuses the
+    number there, answers as the function of the operands swapped, a
+    comparison as its reflection (`REFLECTED`): torch's `1 < t` is
+    `torch.gt(t, 1)`, where `torch.lt(1, t)` is a `TypeError`. The library
+    reflects where that leaves fewer cells apart. The cells apart are
+    returned by the ufunc's name and the operands' inputs, `"py:complex,
+    float16"`, each with the operator's own cell.
+    """
+    index = {name: i for i, name in enumerate(names)}
+    width = len(names)
+
+    def apart(reflect: bool) -> dict[str, dict[str, str]]:
+        out: dict[str, dict[str, str]] = {}
+        for row, cells in rows.items():
+            if row in unary:
+                own = unary[row][1]
+                differs = {a: got for a, got, was in zip(names, cells, own, strict=True) if got not in (was, NONE)}
+            else:
+                differs = {}
+                table = binary[row][1]
+                mirror = binary.get(REFLECTED.get(row, row), (1, ""))[1]
+                for (a, b), got in zip(itertools.product(names, repeat=2), cells, strict=True):
+                    if got == NONE:
+                        continue
+                    expected = table[index[a] * width + index[b]]
+                    if reflect and mirror and a in WEAK and expected in codes.REFUSALS:
+                        expected = mirror[index[b] * width + index[a]]
+                    if got != expected:
+                        differs[f"{a}, {b}"] = got
+            if differs:
+                out[row] = differs
+        return out
+
+    def count(found: dict[str, dict[str, str]]) -> int:
+        return sum(len(cells) for cells in found.values())
+
+    plain, reflected = apart(False), apart(True)
+    return (True, reflected) if count(reflected) < count(plain) else (False, plain)
 
 
 def int_tables(names: list[str], library: Any = None) -> tuple[tuple[str, ...], dict[str, str]]:
@@ -408,7 +567,7 @@ def result_type_profiles(library: Any, profiles: dict[str, int]) -> str:
     are named among `profiles`, which is added to.
     """
     chars = []
-    for name in (*library.types, *WEAK):
+    for name in inputs(library):
         other = name if name not in WEAK else 2 if name == "py:int" else WEAK[name]
         profile = "".join(ask(library.result_type, other, value) for value in INT_PROBES)
         chars.append(profile_char(profiles.setdefault(profile, len(profiles))))
@@ -459,8 +618,10 @@ def product_profiles(
 ByValue = dict[str, Any]
 """What Python numbers do by their value, as `by_value` gathers it.
 
-`int_profiles`, `int_cells`, `int_result_type` and `int_products`, and
-`float_profiles`, `float_cells`, `complex_profiles` and `complex_cells`.
+`int_profiles`, `int_cells`, `int_result_type` and `int_products`,
+`float_profiles`, `float_cells`, `complex_profiles` and `complex_cells`, and
+the operators' rows, `int_operators`, `float_operators` and
+`complex_operators`.
 """
 
 
@@ -475,15 +636,22 @@ def by_value(
     seen through its own types.
     """
     profiles: dict[str, int] = {}
+    floats: dict[str, int] = {}
+    complexes: dict[str, int] = {}
     _, int_cells = value_tables(ufuncs, library, "py:int", profiles)
     int_result_type = result_type_profiles(adapter, profiles)
     int_products = product_profiles(products, profiles, library, functions)
-    float_profiles, float_cells = value_tables(ufuncs, library, "py:float")
-    complex_profiles, complex_cells = value_tables(ufuncs, library, "py:complex")
+    _, float_cells = value_tables(ufuncs, library, "py:float", floats)
+    _, complex_cells = value_tables(ufuncs, library, "py:complex", complexes)
+    # The operators' rows by value, named among the same profiles.
+    _, int_operators = value_tables(ufuncs, library, "py:int", profiles, operator=True)
+    _, float_operators = value_tables(ufuncs, library, "py:float", floats, operator=True)
+    _, complex_operators = value_tables(ufuncs, library, "py:complex", complexes, operator=True)
     return {
         "int_profiles": tuple(profiles), "int_cells": int_cells, "int_result_type": int_result_type,
-        "int_products": int_products, "float_profiles": float_profiles, "float_cells": float_cells,
-        "complex_profiles": complex_profiles, "complex_cells": complex_cells,
+        "int_products": int_products, "float_profiles": tuple(floats), "float_cells": float_cells,
+        "complex_profiles": tuple(complexes), "complex_cells": complex_cells,
+        "int_operators": int_operators, "float_operators": float_operators, "complex_operators": complex_operators,
     }
 
 
@@ -492,8 +660,8 @@ SHAPES = ((1,), (3,))
 
 
 def _calls(names: tuple[str, ...], library: Any) -> list[tuple[object, ...]]:
-    """The calls of one cell of a ufunc: its operands at each of `SHAPES`, once if all are Python numbers."""
-    if all(name in WEAK for name in names):
+    """The calls of one cell of a ufunc: its operands at each of `SHAPES`, once if none has a shape to vary."""
+    if all(no_axes(name) for name in names):
         return [tuple(operand(name, library) for name in names)]
     return [tuple(operand(name, library, size) for name in names) for size in SHAPES]
 
@@ -610,6 +778,8 @@ class Own:
     def __init__(self, library: Any) -> None:
         self._library = library
         self.types = tuple(name for name in library.types if name not in library.narrowed)
+        self.zero_d: tuple[str, ...] = ()
+        """The 0-d inputs its tables are laid out over, after the Python numbers: `zero_d_inputs` finds them."""
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._library, name)
@@ -789,15 +959,8 @@ def combined(dtypes: Dtypes, strong: tuple[str, ...], scalars: tuple[object, ...
     return result
 
 
-def library_tables(library: Any) -> Tables:
-    """A library's ufunc, reduction and product tables over its own types, as `_tables.py` lays out NumPy's.
-
-    A NumPy name with two calls in the library keeps the first; a row the
-    library has no counterpart for in any cell is left out. What a Python
-    number does by its value is asked apart (`library_by_value`).
-    """
-    ASKED_AGAIN.clear()
-    unary, binary, reductions, methods, products, _, _ = tables(Own(library), ints=False)
+def _kept_rows(found: Tables) -> Tables:
+    """The rows of a library's tables that are written: the first call of a name, where the library has one."""
 
     def kept(table: dict[str, Any]) -> dict[str, Any]:
         out = {}
@@ -807,12 +970,115 @@ def library_tables(library: Any) -> Tables:
                 out[row] = value
         return out
 
+    unary, binary, reductions, methods, products, _, _ = found
     return kept(unary), kept(binary), kept(reductions), kept(methods), kept(products), (), {}
 
 
-def library_by_value(library: Any, tables: Tables) -> ByValue:
+def library_tables(own: Any) -> Tables:
+    """A library's ufunc, reduction and product tables over its own types, as `_tables.py` lays out NumPy's.
+
+    A NumPy name with two calls in the library keeps the first; a row the
+    library has no counterpart for in any cell is left out. What a Python
+    number does by its value is asked apart (`library_by_value`).
+
+    `own` is the library seen through its own types (`Own`). The tables
+    are asked over its types and the Python numbers, then each 0-d input
+    is asked beside them (`zero_d_inputs`). Where some change a cell,
+    `own.zero_d` is set to those and the tables are asked again, laid out
+    over them too.
+    """
+    ASKED_AGAIN.clear()
+    found = _kept_rows(tables(own, ints=False))
+    counted = dict(ASKED_AGAIN)
+    own.zero_d = zero_d_inputs(own, found)
+    ASKED_AGAIN.clear()
+    if not own.zero_d:
+        ASKED_AGAIN.update(counted)
+        return found
+    return _kept_rows(tables(own, ints=False))
+
+
+def result_type_pairs(library: Any, names: tuple[str, ...]) -> str:
+    """The library's `result_type` of two operands, one cell for each pair of `names`, the first varying slowest."""
+    values = {name: WEAK.get(name, name) for name in names}
+    return "".join(ask(library.result_type, values[a], values[b]) for a, b in itertools.product(names, repeat=2))
+
+
+AXES_NEEDED = ("matmul", "vecdot")
+"""The products that take no operand without axes, in NumPy: the rules refuse a 0-d operand of these themselves."""
+
+
+def zero_d_inputs(library: Any, found: Tables) -> tuple[str, ...]:
+    """The 0-d inputs that change a cell of a library's tables: `0d:<type>` for each such type.
+
+    Every ufunc, every product and `result_type` of two operands is asked
+    with an array with no axes of each type, in either place and both,
+    beside each type and each Python number. A type's 0-d input is left
+    out, and the rules then read a 0-d operand of the type as any array of
+    it, only where every such cell is the cell of the same call with an
+    array of one element in its place, the other operand as it is, 0-d or
+    not. For `matmul` and `vecdot` the rules refuse a 0-d operand that has
+    no input of its own (`matmul-scalar`), so there the 0-d input is left
+    out only where the library refuses every such cell too. `found` is the
+    library's tables over its types and the Python numbers, and `library`
+    is asked with no 0-d input of its own yet.
+    """
+    assert not library.zero_d
+    base = inputs(library)
+    candidates = tuple(ZERO_D + name for name in library.types)
+    every = base + candidates
+    place = {name: i for i, name in enumerate(base)}
+    width = len(base)
+    unary, binary, _, _, products, _, _ = found
+    changed: set[str] = set()
+
+    def judge(asked: Callable[[tuple[str, ...]], str], table: str, nin: int, nout: int, refuses: bool = False) -> None:
+        new = {
+            names: asked(names)
+            for names in itertools.product(every, repeat=nin)
+            if any(name.startswith(ZERO_D) for name in names)
+        }
+
+        def at(names: tuple[str, ...]) -> str:
+            if names in new:
+                return new[names]
+            position = 0
+            for name in names:
+                position = position * width + place[name]
+            return table[position * nout:(position + 1) * nout]
+
+        for names, got in new.items():
+            for i, name in enumerate(names):
+                if not name.startswith(ZERO_D):
+                    continue
+                if refuses:
+                    same = all(code in codes.REFUSALS for code in got)
+                else:
+                    same = got == at((*names[:i], name[len(ZERO_D):], *names[i + 1:]))
+                if not same:
+                    changed.add(name)
+
+    for table, nin in ((unary, 1), (binary, 2)):
+        for row, (nout, cells) in table.items():
+            function = _rows(row, library)[0][1]
+            judge(lambda names, f=function, n=nout: library_cell(f, _calls(names, library), n, library),
+                  cells, nin, nout)
+    for row, cells in products.items():
+        function = _rows(row, library)[0][1]
+        call = (lambda a, b, f=function: f(a, b, 0)) if row == "tensordot" else function
+        judge(
+            lambda names, f=call: library_cell(
+                f, [tuple(operand(name, library, size) for name in names) for size in SHAPES], 1, library),
+            cells, 2, 1, refuses=row in AXES_NEEDED,
+        )
+    values = {name: WEAK.get(name, name) for name in every}
+    judge(lambda names: ask(library.result_type, *(values[name] for name in names)),
+          result_type_pairs(library, base), 2, 1)
+    return tuple(name for name in candidates if name in changed)
+
+
+def library_by_value(own: Any, tables: Tables) -> ByValue:
     """What Python numbers do by their value in a library, for the rows of its tables that were kept."""
-    own = Own(library)
     unary, binary, _, _, products, _, _ = tables
     functions = {name: _rows(name, own)[0][1] for name in products}
     return by_value([*unary, *binary], list(products), own, own, functions)
@@ -827,9 +1093,12 @@ def render_types(name: str, library: Any) -> str:
     fold = "the kind-ordered fold" if kind_ordered else "the left fold"
     title = TITLES[name]
     if name != "numpy":
-        found = library_tables(library)
+        own = Own(library)
+        found = library_tables(own)
         unary, binary, reductions, methods, products, _, _ = found
-        values = library_by_value(library, found)
+        rows = operator_tables([*unary, *binary], own)
+        values = library_by_value(own, found)
+        pairs = result_type_pairs(own, inputs(own)) if own.zero_d else ""
     lines = [
         f'"""The element types of {title} and its tables over them.',
         "",
@@ -844,6 +1113,7 @@ def render_types(name: str, library: Any) -> str:
         "",
         *_proven(library.version, fold, proofs),
         *(_asked_again() if name != "numpy" else []),
+        *(_zero_d_lines(own.zero_d) if name != "numpy" else []),
         '"""',
         "from __future__ import annotations",
         "",
@@ -853,17 +1123,23 @@ def render_types(name: str, library: Any) -> str:
             "from .._tables import (",
             "    BINARY,",
             "    COMPLEX_CELLS,",
+            "    COMPLEX_OPERATORS,",
             "    COMPLEX_PROBES,",
             "    COMPLEX_PROFILES,",
             "    FLOAT_CELLS,",
+            "    FLOAT_OPERATORS,",
             "    FLOAT_PROBES,",
             "    FLOAT_PROFILES,",
             "    INPUTS,",
             "    INT_CELLS,",
+            "    INT_OPERATORS,",
             "    INT_PROBES,",
             "    INT_PRODUCTS,",
             "    INT_PROFILES,",
             "    INT_RESULT_TYPE,",
+            "    OPERATORS,",
+            "    OPERATORS_APART,",
+            "    OPERATORS_REFLECT,",
             "    PRODUCTS,",
             "    PROFILE_CHARS,",
             "    REDUCTIONS,",
@@ -872,10 +1148,11 @@ def render_types(name: str, library: Any) -> str:
             ")",
             "",
             "__all__ = [",
-            '    "ALIASES", "BINARY", "CAN_CAST", "CASTINGS", "COMPLEX_CELLS", "COMPLEX_PROBES", "COMPLEX_PROFILES",',
-            '    "FLOAT_CELLS", "FLOAT_PROBES", "FLOAT_PROFILES", "INPUTS", "INT_CELLS", "INT_PROBES", "INT_PRODUCTS",',
-            '    "INT_PROFILES", "INT_RESULT_TYPE", "KINDS", "NAMES", "PRODUCTS", "PROFILE_CHARS", "PROMOTION",',
-            '    "REDUCTIONS", "UFUNC_METHODS", "UNARY", "VERSION", "WEAK", "WEAK_DEFAULT",',
+            '    "ALIASES", "BINARY", "CAN_CAST", "CASTINGS", "COMPLEX_CELLS", "COMPLEX_OPERATORS", "COMPLEX_PROBES",',
+            '    "COMPLEX_PROFILES", "FLOAT_CELLS", "FLOAT_OPERATORS", "FLOAT_PROBES", "FLOAT_PROFILES", "INPUTS",',
+            '    "INT_CELLS", "INT_OPERATORS", "INT_PROBES", "INT_PRODUCTS", "INT_PROFILES", "INT_RESULT_TYPE",',
+            '    "KINDS", "NAMES", "OPERATORS", "OPERATORS_APART", "OPERATORS_REFLECT", "PRODUCTS", "PROFILE_CHARS",',
+            '    "PROMOTION", "REDUCTIONS", "UFUNC_METHODS", "UNARY", "VERSION", "WEAK", "WEAK_DEFAULT",',
             "]",
             "",
         ]
@@ -891,7 +1168,12 @@ def render_types(name: str, library: Any) -> str:
     lines += ["}", "", f"ALIASES: dict[str, str] = {types['aliases']!r}", ""]
     lines += [f"WEAK_DEFAULT: dict[str, str] = {types['weak_default']!r}", ""]
     if name != "numpy":
-        lines += [f"INPUTS: tuple[str, ...] = NAMES + {tuple(WEAK)!r}", ""]
+        lines += [f"INPUTS: tuple[str, ...] = NAMES + {tuple(WEAK)!r}"]
+        if own.zero_d:
+            lines[-1] += " + ("
+            lines += [f"    {zero!r}," for zero in own.zero_d]
+            lines.append(")")
+        lines.append("")
     lines += [f"CASTINGS: tuple[str, ...] = {types['castings']!r}", ""]
     for table in ("promotion", "can_cast"):
         lines.append(f"{table.upper()} = (")
@@ -904,10 +1186,82 @@ def render_types(name: str, library: Any) -> str:
         lines.append(f"    {key!r}: {cells!r},")
     lines += ["}", ""]
     if name != "numpy":
-        width = count + len(WEAK)
+        width = len(inputs(own))
         lines += _render_ufunc_tables(unary, binary, reductions, methods, products, width)
+        lines += _render_operators(unary, binary, rows, inputs(own))
+        lines += [
+            "# `result_type` of two operands, one cell for each pair of `INPUTS`, the first varying slowest: read",
+            "# for a 0-d operand, which `PROMOTION` and `WEAK` do not hold. Empty where no 0-d input is laid out.",
+        ]
+        if pairs:
+            lines.append("RESULT_TYPE_PAIRS = (")
+            lines += [f"    {pairs[start:start + width]!r}" for start in range(0, len(pairs), width)]
+            lines += [")", ""]
+        else:
+            lines += ['RESULT_TYPE_PAIRS = ""', ""]
         lines += _render_by_value(values)
     return "\n".join(lines)
+
+
+def _zero_d_lines(zero_d: tuple[str, ...]) -> list[str]:
+    """The lines of a library's docstring on its operands with no axes."""
+    lines = [
+        "",
+        "Every ufunc, every product and `result_type` was asked with an array with",
+        "no axes of each type, in either place and both.",
+    ]
+    if zero_d:
+        return [
+            *lines,
+            f"It changes a cell for {len(zero_d)} of the types: each is an input of its own,",
+            "`0d:<type>`, after the Python numbers. Of any other type it is read as an",
+            "array of the type.",
+        ]
+    return [
+        *lines,
+        "It changes no cell but the refusals of `matmul` and `vecdot`, which take no",
+        "operand without axes: the tables have no 0-d input, and a 0-d operand is",
+        "read as an array of its type.",
+    ]
+
+
+def _render_operators(
+    unary: dict[str, tuple[int, str]], binary: dict[str, tuple[int, str]], rows: dict[str, str], names: tuple[str, ...]
+) -> list[str]:
+    """The operators' rows, and how they stand to their functions, as every generated module holds them."""
+    width = len(names)
+    reflect, apart = operator_rule(unary, binary, rows, names)
+    lines = [
+        "# The operator of each ufunc that has one, `a + b` rather than `add(a, b)`, laid",
+        "# out as the ufunc's row, one output. `-` where every operand is a Python",
+        "# number: the operator is then Python's own, with no array in it.",
+        "OPERATORS: dict[str, str] = {",
+    ]
+    for name, cells in rows.items():
+        if name in unary:
+            lines.append(f"    {name!r}: {cells!r},")
+            continue
+        lines.append(f"    {name!r}: (")
+        lines += [f"        {cells[start:start + width]!r}" for start in range(0, len(cells), width)]
+        lines.append("    ),")
+    lines += [
+        "}",
+        "",
+        "# Whether an operator with a Python number on the left, whose function refuses",
+        "# the number there, answers as the function of the operands swapped, a",
+        "# comparison as its reflection: `1 < a` as `greater(a, 1)`.",
+        f"OPERATORS_REFLECT = {reflect!r}",
+        "",
+        "# The cells of `OPERATORS` that are neither the function's nor, where the",
+        "# library reflects, the swapped function's: by the ufunc and the operands.",
+        "OPERATORS_APART: dict[str, dict[str, str]] = {",
+    ]
+    for name, cells in apart.items():
+        lines.append(f"    {name!r}: {{")
+        lines += [f"        {key!r}: {code!r}," for key, code in cells.items()]
+        lines.append("    },")
+    lines += ["}", ""]
+    return lines
 
 
 def _asked_again() -> list[str]:
@@ -981,6 +1335,12 @@ def _render_ufunc_tables(
 def render() -> str:
     """The text of `_tables.py`."""
     unary, binary, reductions, methods, products, _, _ = tables(ints=False)
+    adapter = Own(load_libraries().numpy())
+    changed = zero_d_inputs(adapter, _kept_rows(tables(adapter, ints=False)))
+    if changed:
+        # NumPy's tables have no 0-d input, and the rules read a 0-d operand as an array of its type.
+        raise SystemExit(f"NumPy {np.__version__}: an operand with no axes changes a cell: {', '.join(changed)}")
+    rows = operator_tables([*unary, *binary])
     values = by_value([*unary, *binary], PRODUCTS, load_libraries().numpy())
     lines = [
         '"""NumPy\'s result types, as tables. Generated by `tools/generate_tables.py`: do not edit.',
@@ -1034,7 +1394,7 @@ def render() -> str:
         for start in range(0, len(cells), row):
             lines.append(f"        {cells[start:start + row]!r}")
         lines.append("    ),")
-    lines += ["}", "", *_render_by_value(values)]
+    lines += ["}", "", *_render_operators(unary, binary, rows, INPUTS), *_render_by_value(values)]
     return "\n".join(lines)
 
 
@@ -1104,7 +1464,18 @@ def _render_by_value(values: ByValue) -> list[str]:
     lines += [f"    {profile!r}," for profile in values["complex_profiles"]]
     lines += [")", "", "COMPLEX_CELLS: dict[str, str] = {"]
     lines += [f"    {name!r}: {ascii(chars)}," for name, chars in values["complex_cells"].items()]
-    lines += ["}", ""]
+    lines += [
+        "}",
+        "",
+        "# The operators by value: each operator's row for a Python int, float and",
+        "# complex, laid out as its ufunc's in `INT_CELLS`, `FLOAT_CELLS` and",
+        "# `COMPLEX_CELLS` and naming the same profiles. A profile of `-` is an operator",
+        "# of Python numbers alone.",
+    ]
+    for kind in ("int", "float", "complex"):
+        lines.append(f"{kind.upper()}_OPERATORS: dict[str, str] = {{")
+        lines += [f"    {name!r}: {ascii(chars)}," for name, chars in values[f"{kind}_operators"].items()]
+        lines += ["}", ""]
     return lines
 
 

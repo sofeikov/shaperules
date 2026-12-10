@@ -41,6 +41,14 @@ from `-2**63` to `2**64 - 1` and checks the exponent of `pow` against the
 base's type, a Python float included; JAX takes an int of its default
 integer's range, whatever the array beside it. A refusal by value that is
 neither an overflow nor a negative power has the kind `int-value`.
+
+An operand that is an array with no axes is written `ZeroD("int64")`.
+NumPy and JAX read it as any array of its type; torch reads a 0-d tensor
+below every tensor with axes, and its tables have cells of their own for
+it. An operator, `a + 1` rather than `add(a, 1)`, is asked of `ufunc_dtype`
+and `ufunc_dtypes` with `operator=True`, and answered from the operator's
+own row of the library's tables: torch's `1 < t` answers where
+`torch.lt(1, t)` raises, and NumPy's `**` sends the exponent 2 to `square`.
 """
 from __future__ import annotations
 
@@ -68,6 +76,38 @@ types `bool`, `int`, `float`, `complex` for a Python number, or the
 number itself (`300`, `1.5`, `True`) where the function looks at values:
 `result_type`, `ufunc_dtype`, `ufunc_dtypes` and `product_dtype`.
 """
+
+
+
+@dataclass(frozen=True)
+class ZeroD:
+    """An operand that is an array with no axes, known by its element type: `np.float32(1)`, `torch.tensor(2)`.
+
+    `result_type`, `ufunc_dtype`, `ufunc_dtypes` and `product_dtype` take
+    one wherever they take an element type. NumPy promotes an array with no
+    axes as any array of its type, and so does JAX, so there the answer is
+    the type's own. torch reads a 0-d tensor below every tensor with axes:
+    an `int8` tensor plus a 0-d `int64` tensor is `int8`, and under torch
+    the answer is read from the cells torch gave for it. `matmul` and
+    `vecdot` need an axis, and `product_dtype` refuses a 0-d operand there
+    where the library does.
+
+    It is not judged by its value, as a Python number is: the value was
+    judged when the array was made.
+
+    Attributes:
+        dtype: The element type of the array, as any function here takes one.
+
+    Example:
+        >>> import shaperules as sr
+        >>> sr.ufunc_dtype("add", "int8", sr.dtypes.ZeroD("int64")).value
+        'int64'
+        >>> sr.library("torch").ufunc_dtype("add", "int8", sr.dtypes.ZeroD("int64")).value
+        'int8'
+    """
+
+    dtype: DTypeLike
+
 
 DTYPE_INFO: dict[str, tuple[str, int]] = {
     "bool": ("b", 1),
@@ -116,6 +156,9 @@ _NUMBERS = {"py:int": "int_values", "py:float": "float_values", "py:complex": "c
 _WORDS = {"py:int": "int", "py:float": "float", "py:complex": "complex"}
 _SMALL: dict[str, Any] = {"py:int": 1, "py:float": 1.0, "py:complex": 1j}
 _POWERS = frozenset({"power", "pow", "float_power"})
+_ZERO_D = "0d:"
+# The products that take no operand without axes in NumPy.
+_AXES_NEEDED = ("matmul", "vecdot")
 _TITLES = {"numpy": "NumPy", "jax": "JAX"}
 
 
@@ -281,6 +324,17 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
     library = LIBRARY.get()
     dtypes = library.dtypes
     ints = library.types.int_values
+    if any(isinstance(operand, ZeroD) for operand in operands):
+        keys = [_input_key(operand, dtypes) if isinstance(operand, ZeroD) else "" for operand in operands]
+        for operand, key in zip(operands, keys, strict=True):
+            if key is None:
+                return Unknown(f"element type {operand!r} is not covered")
+        if any(key.startswith(_ZERO_D) for key in keys if key is not None):
+            return _result_type_zero_d(operands, library)
+        # No 0-d operand has cells of its own: each promotes as an array of its type.
+        operands = tuple(
+            key if isinstance(operand, ZeroD) else operand for operand, key in zip(operands, keys, strict=True)
+        )
     if len(operands) == 1 and (type(operands[0]) is int or operands[0] is int):
         # A Python int alone, as itself or as its type.
         return _lone_int(operands[0], library, ints) if ints is not None else _lone_int_in_doubt(library)
@@ -318,6 +372,48 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
     if strong and folded is None:
         return answer
     return _result_type_by_value(operands, folded, weak, answer, library, ints)
+
+
+def _result_type_zero_d(operands: tuple[DTypeLike, ...], library: Library) -> Outcome[str]:
+    """`result_type` with a 0-d operand that has cells of its own in the library's tables, as torch's has.
+
+    The library was asked `result_type` of two operands, for every pair of
+    its inputs (`ElementTypes.result_type_pairs`). One 0-d operand alone
+    is its type. Among three or more it was never asked, torch's
+    `result_type` taking two, and the answer is `Unknown`.
+    """
+    types, dtypes = library.types, library.dtypes
+    if len(operands) == 1:
+        assert isinstance(operands[0], ZeroD)
+        return Known(str(dtypes.canonical(operands[0].dtype)))
+    if len(operands) != 2 or not types.result_type_pairs:
+        return Unknown(f"what {_title(library)} promotes an operand with no axes to among {len(operands)} operands "
+                       "is not tabulated")
+    if any(type(operand) is bool for operand in operands):
+        return _bool_value(library)
+    keys = [_input_key(operand, dtypes) for operand in operands]
+    for operand, key in zip(operands, keys, strict=True):
+        if key is None:
+            return Unknown(f"element type {operand!r} is not covered")
+    index, width = types.input_index, len(types.inputs)
+    cell = types.result_type_pairs[index[keys[0]] * width + index[keys[1]]]  # type: ignore[index]
+    answer: Known[str] | Refused
+    if cell in codes.NAMES:
+        answer = Known(codes.NAMES[cell])
+    elif cell in codes.REFUSALS:
+        answer = refused(
+            "no-promotion", f"{library.name} promotes no type from {_listing(operands, dtypes)}", "TypeError"
+        )
+    else:
+        return Unknown(f"what {_title(library)} promotes {_listing(operands, dtypes)} to is not tabulated")
+    if _PY_INT not in keys:
+        return answer
+    ints = types.int_values
+    if ints is None:
+        return Unknown(f"what {library.name} does with a Python int by its value is not tabulated", answer)
+    other = keys[1] if keys[0] == _PY_INT else keys[0]
+    assert other is not None
+    return _result_type_by_value(operands, other, [int], answer, library, ints)
 
 
 def _result_type_by_value(
@@ -636,14 +732,25 @@ def ufunc_arity(name: str) -> tuple[int, int] | None:
     return None
 
 
-def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
+def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Outcome[tuple[str, ...]]:
     """The element types a ufunc returns for its operands, one per output.
 
     Args:
         name: The ufunc's NumPy name: `"add"`, `"sqrt"`, `"arctan2"`, `"divmod"`.
         *operands: The element type of each input: one or two, as the
             ufunc takes. A Python number is written as itself (`300`) or
-            as its type (`int`).
+            as its type (`int`), and an array with no axes as `ZeroD` of
+            its type.
+        operator: Whether the call is the ufunc's Python operator, `a < 1`
+            rather than `less(a, 1)`. The answer is then read from the
+            operator's own row of the library's tables, by value too: under
+            NumPy a `bool` array `** 2` is `int8`, where `power` gives
+            `int64`; under torch `1 < t` answers where `torch.lt(1, t)`
+            raises. The ufuncs with an operator are those of `+ - * / //
+            % ** & | ^ << >> < <= > >= == !=`, of the unary `-`, `+` and
+            `~`, and of `abs()`. `Unknown` for any other ufunc, naming
+            it, and where every operand is a Python number: the operator
+            is then Python's own.
 
     Returns:
         The result types, a tuple even for one output. `Refused`, raising
@@ -676,8 +783,15 @@ def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
         arity, nout, cells = registered.nin, registered.nout, registered.cells
     else:
         return Unknown(f"ufunc {name!r} is not covered")
+    if operator:
+        row = types.operators.get(name)
+        if row is None:
+            return Unknown(f"ufunc {name!r} has no operator that is tabulated")
+        nout, cells = 1, row
     if len(operands) != arity:
         raise ValueError(f"{name} takes {arity} operand{'s' if arity > 1 else ''}, {len(operands)} given")
+    if operator and all(_is_number(operand) for operand in operands):
+        return Unknown(f"{name} of Python numbers alone is Python's own operator: no array is among the operands")
     if types is not NUMPY.types and any(type(operand) is bool for operand in operands):
         return _bool_value(library)
     position = 0
@@ -694,7 +808,7 @@ def ufunc_dtypes(name: str, *operands: DTypeLike) -> Outcome[tuple[str, ...]]:
     answer = _decode(cell, f"{name} has no loop for {_listing(operands, library.dtypes)}", library)
     if not numbers or isinstance(answer, Unknown):
         return answer
-    return _by_value(name, nout, position, cell, operands, answer, library)
+    return _by_value(name, nout, position, cell, operands, answer, library, operator)
 
 
 def _by_value(
@@ -705,6 +819,7 @@ def _by_value(
     operands: tuple[DTypeLike, ...],
     answer: Known[tuple[str, ...]] | Refused,
     library: Library,
+    operator: bool = False,
 ) -> Outcome[tuple[str, ...]]:
     """The answer of a ufunc with a Python number among its operands, by the number's value.
 
@@ -717,6 +832,9 @@ def _by_value(
     A Python float and a Python complex have a profile each too, at their
     own probes. One whose cell is the table's own, `table`, changes
     nothing, as every one of NumPy's and JAX's is.
+
+    `operator` reads the profiles of the ufunc's operator, which the
+    library was asked apart, `table` being the operator's own cell.
     """
     types = library.types
     found: list[str] = []
@@ -728,8 +846,11 @@ def _by_value(
         if key not in _NUMBERS:
             continue
         values: IntValues | FloatValues | ComplexValues | None = getattr(types, _NUMBERS[key])
-        chars = None if values is None else values.cells.get(name)
+        chars = None if values is None else (values.operators if operator else values.cells).get(name)
         if values is None or chars is None:
+            if operator:
+                return Unknown(f"what the operator of {name} does with a Python number by its value is not tabulated",
+                               answer)
             if key != _PY_INT:
                 # Not tabulated by value: a float or a complex answers as its type.
                 continue
@@ -833,8 +954,8 @@ def _value_refusal(
         message = f"{name}: {which} {verb} not fit the type {_title(library)} casts it to"
         return Refusal("int-overflow", message, "OverflowError", measured=measured)
     if name in _POWERS and len(operands) == 2 and type(operands[1]) is int and operands[1] < 0:
-        base = _input_key(operands[0], dtypes)
-        if base == _PY_INT or (base is not None and base in dtypes.DTYPE_INFO and dtypes.DTYPE_INFO[base][0] in "biu"):
+        base = (_input_key(operands[0], dtypes) or "").removeprefix(_ZERO_D)
+        if base == _PY_INT or (base in dtypes.DTYPE_INFO and dtypes.DTYPE_INFO[base][0] in "biu"):
             message = f"{name}: integers to negative integer powers are not allowed"
             return Refusal("negative-power", message, raised if measured else "ValueError", measured=measured)
     if raised == "TypeError":
@@ -961,7 +1082,7 @@ def _describe(cell: str) -> str:
     return ", ".join(names)  # type: ignore[arg-type]
 
 
-def ufunc_dtype(name: str, *operands: DTypeLike) -> Outcome[str]:
+def ufunc_dtype(name: str, *operands: DTypeLike, operator: bool = False) -> Outcome[str]:
     """The element type of a ufunc's first output.
 
     The convenient form of `ufunc_dtypes` for the ufuncs with one output,
@@ -970,6 +1091,8 @@ def ufunc_dtype(name: str, *operands: DTypeLike) -> Outcome[str]:
     Args:
         name: The ufunc's NumPy name.
         *operands: The element type of each input.
+        operator: Whether the call is the ufunc's Python operator, `a + 1`
+            rather than `add(a, 1)`, as for `ufunc_dtypes`.
 
     Returns:
         The result type, with the same three answers as `ufunc_dtypes`.
@@ -980,7 +1103,11 @@ def ufunc_dtype(name: str, *operands: DTypeLike) -> Outcome[str]:
         'float64'
         >>> ufunc_dtype("sqrt", "int8").value
         'float16'
+        >>> ufunc_dtype("power", "bool", 2).value, ufunc_dtype("power", "bool", 2, operator=True).value
+        ('int64', 'int8')
     """
+    if operator:
+        return _one(ufunc_dtypes(name, *operands, operator=True))
     for operand in operands:
         if type(operand) is not str:
             return _one(ufunc_dtypes(name, *operands))
@@ -1108,6 +1235,10 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     value: JAX keeps the int weak, and refuses one outside its default
     integer (`int-overflow`); torch's products take no Python number.
 
+    An array with no axes, `ZeroD`, is refused by `matmul` and `vecdot`,
+    which need an axis, where the library refuses it: every library's
+    `matmul`, and NumPy's and JAX's `vecdot`. torch's `vecdot` takes it.
+
     Args:
         name: The NumPy function: one of `product_names()`.
         a: The element type of the first operand.
@@ -1141,6 +1272,13 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     # A Python bool given as itself is a value with no axes, as a Python int
     # is: its key is the bool array's, which the tables answer for.
     values = [type(operand) is bool for operand in (a, b)]
+    zero = [isinstance(operand, ZeroD) for operand in (a, b)]
+    if any(zero) and any(values) and types is not NUMPY.types:
+        return _bool_value(library)
+    if name in _AXES_NEEDED and any(zero):
+        found = _product_no_axes(name, (a, b), keys, zero, cells, library)  # type: ignore[arg-type]
+        if found is not None:
+            return found
     if name in ("matmul", "vecdot") and any(values) and not any(key in _WEAK_NAMES.values() for key in keys):
         which = values.index(True)
         number = [_PY_INT if value else key for value, key in zip(values, keys, strict=True)]
@@ -1175,6 +1313,47 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     if ints is None or chars is None:
         return Unknown(f"what {library.name} does with a Python int by its value is not tabulated", found)
     return _product_by_value(name, (a, b), keys, cell, found, chars, library, ints)  # type: ignore[arg-type]
+
+
+def _product_no_axes(
+    name: str,
+    operands: tuple[DTypeLike, DTypeLike],
+    keys: list[str],
+    zero: list[bool],
+    cells: str,
+    library: Library,
+) -> Outcome[str] | None:
+    """`matmul` or `vecdot` of an operand with no axes, or None where the tables' own cell is the answer.
+
+    Under a library whose tables hold the 0-d operand as an input of its
+    own, as torch's do, the cell is what the library did: a refusal there
+    is the product's refusal of a value with no axes, with the class
+    measured, and a type is the answer, as for torch's `vecdot`. Elsewhere
+    a 0-d operand is read as an array of its type, and the product refuses
+    it for having no axes: the library was asked that each such call
+    raises, when its tables were made. Beside a Python number NumPy's own
+    order of refusals stands, and another library's was not asked.
+    """
+    types = library.types
+    index, width = types.input_index, len(types.inputs)
+    numbers = [key in _WEAK_NAMES.values() for key in keys]
+    cell = cells[index[keys[0]] * width + index[keys[1]]]
+    which = zero.index(True)
+    message = f"{name}: operand {which} has no axes"
+    if any(key.startswith(_ZERO_D) for key in keys):
+        if any(numbers) or cell not in codes.REFUSALS:
+            return None
+        return Refused(Refusal(f"{name}-scalar", message, _measured_class(cell), measured=library.raises is not None))
+    if any(numbers):
+        if types is NUMPY.types:
+            return None
+        return Unknown(f"what {_title(library)}'s {name} does with an operand with no axes beside a Python number "
+                       "is not tabulated")
+    if cell in codes.REFUSALS:
+        # Refused for the element types too: which of the two the library raises was not asked.
+        return Unknown(f"{name} has no loop for {_listing(operands, library.dtypes)}, and operand {which} has no axes: "
+                       "which the library raises for is not tabulated")
+    return refused(f"{name}-scalar", message)
 
 
 def _product_by_value(
@@ -1317,10 +1496,26 @@ def _one(answer: Outcome[tuple[str, ...]]) -> Outcome[str]:
     return answer  # type: ignore[return-value]
 
 
+def _is_number(operand: DTypeLike) -> bool:
+    """Whether an operand is a Python number: one given as itself, or the type `int`, `float` or `complex`."""
+    return type(operand) in _VALUE_KEYS or operand is int or operand is float or operand is complex
+
+
 def _input_key(operand: DTypeLike, dtypes: Dtypes) -> str | None:
+    """An operand's input in the library's tables, or None for what is not covered.
+
+    A 0-d operand is the 0-d input of its type where the library's tables
+    have one, and otherwise the type itself: an array of it.
+    """
     value = _VALUE_KEYS.get(type(operand))
     if value is not None:
         return value
+    if isinstance(operand, ZeroD):
+        name = dtypes.canonical(operand.dtype)
+        if not isinstance(name, str):
+            return None
+        key = _ZERO_D + name
+        return key if key in dtypes.types.input_index else name
     name = dtypes.canonical(operand)
     if isinstance(name, type):
         return _WEAK_NAMES[name]
@@ -1384,6 +1579,9 @@ def _listing(operands: Iterable[DTypeLike], dtypes: Dtypes = _NUMPY) -> str:
             continue
         if type(operand) in (float, complex):
             out.append(repr(operand))
+            continue
+        if isinstance(operand, ZeroD):
+            out.append(f"0-d {dtypes.canonical(operand.dtype)}")
             continue
         name = dtypes.canonical(operand)
         out.append(name.__name__ if isinstance(name, type) else str(name))

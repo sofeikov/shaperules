@@ -41,7 +41,10 @@ with a Python number, is asked of `result_type` and checked the same way.
 So is each refusal by the value of a Python number: every cell of the
 tables by value that is a refusal and not the table's own
 (`generate_raises.value_cases`), asked with the value and made again with
-it. A call a bug guard of `shaperules._dialect` keeps from the rule is
+it. Each refused cell of an operator's row is asked with `operator=True`
+and made with the operator, and an input with no axes, `0d:int64`, is
+asked as `ZeroD` and made as an array with no axes; so is each refused
+cell of `result_type` of two operands that has one. A call a bug guard of `shaperules._dialect` keeps from the rule is
 counted apart and not made.
 
 Each library runs in a process of its own, since JAX's 64-bit mode is
@@ -156,20 +159,28 @@ def check_types(name: str) -> dict[str, Any]:
         return {row: function for n in names for row, function in generate_tables._rows(n, own)}
 
     width = len(types.inputs)
+    as_operand = generate_raises.as_operand
+
+    def asked(keys: tuple[str, ...]) -> tuple[Any, ...]:
+        return tuple(PYTHON[k] if k in PYTHON else as_operand(k) for k in keys)
+
     functions = rows([*types.unary, *types.binary])
-    for table in (types.unary, types.binary):
+    operators = {row: (1, cells) for row, cells in types.operators.items()}
+    for table, operator in ((types.unary, False), (types.binary, False), (operators, True)):
         for row, (nout, cells) in table.items():
-            arity = 1 if table is types.unary else 2
+            arity = 1 if row in types.unary else 2
             rules = ["ufunc_dtypes", "ufunc_dtype"] if nout == 1 else ["ufunc_dtypes"]
+            function = generate_tables.operator_of(row) if operator else functions[row]
+            question = partial(dtypes.ufunc_dtypes, operator=True) if operator else dtypes.ufunc_dtypes
             for position in range(len(cells) // nout):
                 if not refused_at(cells, position, nout):
                     continue
                 keys = (types.inputs[position],) if arity == 1 else (
                     types.inputs[position // width], types.inputs[position % width])
                 shapes = CHECK_SHAPES if any(k not in PYTHON for k in keys) else CHECK_SHAPES[:1]
-                calls = [partial(functions[row], *(generate_tables.operand(k, own, shape) for k in keys))
+                calls = [partial(function, *(generate_tables.operand(k, own, shape) for k in keys))
                          for shape in shapes]
-                check(rules, dtypes.ufunc_dtypes, (row, *(PYTHON.get(k, k) for k in keys)), calls, f"{row}{keys}")
+                check(rules, question, (row, *asked(keys)), calls, f"{row}{keys}" + (" as an operator" * operator))
     functions = rows(types.reductions)
     for row, cells in types.reductions.items():
         for position, type_name in enumerate(types.names):
@@ -198,8 +209,7 @@ def check_types(name: str) -> dict[str, Any]:
                 continue
             keys = (types.inputs[position // width], types.inputs[position % width])
             calls = [partial(call, *(generate_tables.operand(k, own, shape) for k in keys)) for shape in CHECK_SHAPES]
-            check(["product_dtype"], dtypes.product_dtype, (row, *(PYTHON.get(k, k) for k in keys)), calls,
-                  f"{row}{keys}")
+            check(["product_dtype"], dtypes.product_dtype, (row, *asked(keys)), calls, f"{row}{keys}")
     count = len(types.names)
     for position, code in enumerate(types.promotion):
         if code in codes.REFUSALS:
@@ -212,8 +222,27 @@ def check_types(name: str) -> dict[str, Any]:
                 a = types.names[position]
                 check(["result_type"], sr.result_type, (a, scalar),
                       [lambda a=a, v=value: library.result_type(a, v)], f"result_type({a}, {scalar.__name__})")
+    # `result_type` of two operands with a 0-d input among them: each pair the library refuses.
+    weak = generate_tables.WEAK
+    for position, code in enumerate(types.result_type_pairs):
+        a, b = types.inputs[position // width], types.inputs[position % width]
+        if code in codes.REFUSALS and generate_raises.ZERO_D in a + b:
+            check(["result_type"], sr.result_type, asked((a, b)),
+                  [lambda a=a, b=b: library.result_type(weak.get(a, a), weak.get(b, b))], f"result_type{a, b}")
     # The refusals by the value of a Python number: each cell of the tables by value that is a refusal.
     bugs = _dialect.MEASURED[name][1] if name in _dialect.MEASURED else {}
+
+    def spelled(operand: Any) -> Any:
+        """An operand as the adapter's `result_type` takes it: `0d:int64` for an array with no axes."""
+        return generate_raises.ZERO_D + operand.dtype if isinstance(operand, dtypes.ZeroD) else operand
+
+    def made(args: tuple[Any, ...], shape: tuple[int, ...]) -> list[Any]:
+        """The operands of a call: an array of the shape for a type, one with no axes for a `ZeroD`."""
+        return [
+            library.ones((), a.dtype) if isinstance(a, dtypes.ZeroD)
+            else library.ones(shape, a) if isinstance(a, str) else a
+            for a in args
+        ]
     ufuncs = rows([*types.unary, *types.binary])
     for case in generate_raises.value_cases(name):
         args = case.operands
@@ -228,16 +257,18 @@ def check_types(name: str) -> dict[str, Any]:
                 counts["kept from the rule by a bug guard"] += 1
                 continue
             rules = ["ufunc_dtypes", "ufunc_dtype"] if case.nout == 1 else ["ufunc_dtypes"]
-            given = [library.ones(CHECK_SHAPES[0], a) if isinstance(a, str) else a for a in args]
-            check(rules, dtypes.ufunc_dtypes, (case.row, *args), [partial(ufuncs[case.row], *given)], case.text)
+            function = generate_tables.operator_of(case.row) if case.operator else ufuncs[case.row]
+            question = partial(dtypes.ufunc_dtypes, operator=True) if case.operator else dtypes.ufunc_dtypes
+            check(rules, question, (case.row, *args), [partial(function, *made(args, CHECK_SHAPES[0]))], case.text)
         elif case.rule == "result_type":
-            call = partial(library.scalar_type, args[0]) if len(args) == 1 else partial(library.result_type, *args)
+            call = partial(library.scalar_type, args[0]) if len(args) == 1 else partial(
+                library.result_type, *(spelled(a) for a in args))
             check(["result_type"], sr.result_type, args, [call], case.text)
         else:
             function = functions[case.row]
             product = (lambda a, b, f=function: f(a, b, 0)) if case.row == "tensordot" else function
-            given = [library.ones(CHECK_SHAPES[1], a) if isinstance(a, str) else a for a in args]
-            check(["product_dtype"], dtypes.product_dtype, (case.row, *args), [partial(product, *given)], case.text)
+            check(["product_dtype"], dtypes.product_dtype, (case.row, *args),
+                  [partial(product, *made(args, CHECK_SHAPES[1]))], case.text)
     return {"title": library.title, "version": library.version, "counts": dict(counts), "named": dict(named),
             "wrong": wrong}
 

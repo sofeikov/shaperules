@@ -195,7 +195,12 @@ class Library:
         raise NotImplementedError
 
     def _operand(self, operand: Any) -> Any:
-        return self.ones((1,), operand) if isinstance(operand, str) else operand
+        """What stands for an operand of `result_type`: an array of one element of a type, or of none of `0d:<type>`."""
+        if not isinstance(operand, str):
+            return operand
+        if operand.startswith("0d:"):
+            return self.ones((), operand[3:])
+        return self.ones((1,), operand)
 
     def result(self, function: Callable[..., Any], args: tuple[Any, ...]) -> Any:
         """What `function(*args)` returns, for a cell of the element-type tables; it raises what the call raises."""
@@ -469,6 +474,8 @@ class _Torch(Library):
             "tile": [Call("torch.tile", tile, "reps a sequence as a tuple")],
             "repeat": [Call("torch.repeat_interleave", repeat, "dim=axis; a list of counts as a tensor")],
             "result_type": [Call("torch.result_type", result_type, "two operands only")],
+            # `torch.equal` is NumPy's `array_equal`: one answer for the two tensors.
+            "equal": [Call("torch.eq", torch.eq)],
             "index": [Call("a[key]", index, "index arrays as tensors")],
         }
         return table
