@@ -65,6 +65,18 @@ ValueError: the facts contradict each other: n would be at least 3 and at most 2
 
 ```
 
+A fact `name <= size` is followed into the facts about the names of the size, so a contradiction through a difference of names is found too: `n <= m - k` with `m <= k` makes `n` at most `k - k`, which is 0:
+
+```python
+>>> sr.Facts().at_least("n", 1).at_most("n", "m - k").at_most("m", "k")
+Traceback (most recent call last):
+    ...
+ValueError: the facts contradict each other: n would be at least 1 and at most 0
+
+```
+
+The check is sound and not complete, as the bounds below are: facts it accepts may still allow no assignment, but the bounds it gives each name never have a least above the greatest.
+
 ## A name fixed to a value
 
 Bounds alone do not see that `n*m` is `m` when `n` is 1: the interval of `n*m - m` is not `[0, 0]`. A name the facts fix, to an integer or to another name, is written as its value before any proof, so every rule uses it:
@@ -80,6 +92,16 @@ True
 Facts(n <= m, m <= n)
 >>> sr.fmt_shape(sr.reshape(("n", "k"), ("m*k",), facts=same).unwrap())
 '(k*m,)'
+
+```
+
+A size fixed to 1 stretches as a 1 does in every broadcast, `broadcast_to`, `broadcast_pair` and the leading axes of `matmul` included. So does a size the bounds leave only 1 or the value a size beside it is fixed to: with `n == 0` and `m <= 1`, `m` is 0 or 1, and the two broadcast to `n` at every assignment:
+
+```python
+>>> sr.broadcast_to(("n",), (3,), facts=one)
+Known(value=(3,))
+>>> sr.fmt(sr.broadcast_pair("n", "m", facts=sr.Facts().equal("n", 0).at_most("m", 1)).unwrap())
+'n'
 
 ```
 

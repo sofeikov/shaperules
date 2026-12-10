@@ -10,6 +10,7 @@ from ._cases import split
 from ._context import ACTIVE
 from .cases import Case, Condition, Split, all_of, any_of, compare, negate
 from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, sub, substitute, unequal
+from .facts import Facts
 from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
 
@@ -141,7 +142,9 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
     """The size several sizes broadcast to.
 
     NumPy's rule for one axis: the sizes that are not 1 must all be equal,
-    and that size is the result; all 1 gives 1.
+    and that size is the result; all 1 gives 1. Under the facts of the
+    rule a size they fix to 1 is a 1, and a size they leave only 1 or the
+    value they fix another size to fits that size.
 
     Args:
         dims: The sizes of one axis across the operands, at least one.
@@ -152,12 +155,19 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
         `Known` when the result is the same for every assignment,
         `Refused` when no assignment broadcasts, else `Unknown`.
     """
-    rest = [d for d in dims if not (isinstance(d, int) and d == 1)]
+    facts = ACTIVE.get()
+    if facts is not None and facts._fixed:
+        rest = [d for d in dims if not is_one(d)]
+    else:
+        rest = [d for d in dims if not (isinstance(d, int) and d == 1)]
     if not rest:
         return Known(1)
     distinct = _distinct(rest)
     if len(distinct) == 1:
         return Known(distinct[0])
+    fitting = None if facts is None else _one_or_pinned(distinct, facts)
+    if fitting is not None:
+        return Known(fitting)
     never: tuple[Dim, Dim] | None = None
     for i, a in enumerate(distinct):
         for b in distinct[i + 1:]:
@@ -171,6 +181,77 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
     if never is not None:
         return _doubtful(reason, _between(refusal, *never), refusal, distinct)
     return _doubtful(reason, _likely_one(distinct), refusal, distinct)
+
+
+def is_one(size: object) -> bool:
+    """Whether a size is 1: the integer, or a size the facts of the rule pin to 1.
+
+    With `n == 1` a size `n` stretches as a 1 does, wherever it stands.
+    """
+    if isinstance(size, int):
+        return size == 1
+    if not isinstance(size, PolyForm):
+        return False
+    facts = ACTIVE.get()
+    return facts is not None and _pinned(size, facts) == 1
+
+
+def fits_pinned(size: Dim, fixed: Dim) -> bool:
+    """Whether the facts of the rule leave a size only 1 or the one value they fix `fixed` to.
+
+    With `n == 0` and `m <= 1`, `m` is 0 or 1: it stretches to `n` at
+    every assignment, though it is neither `n` nor 1.
+    """
+    facts = ACTIVE.get()
+    if facts is None or isinstance(size, AnyDim) or isinstance(fixed, AnyDim):
+        return False
+    value = _pinned(fixed, facts)
+    return value is not None and _only_one_or(size, value, facts)
+
+
+def _pinned(size: Dim, facts: Facts) -> int | None:
+    """The one value the facts leave a size, when they fix each of its names to an integer; else None.
+
+    A name the facts leave one value is fixed to it, so this misses only a
+    formula whose names each have several values, such as `n // 2` with `2
+    <= n <= 3`; it asks for no bounds, which cost more than many a rule.
+    """
+    if isinstance(size, int):
+        return size
+    if not facts._fixed or not isinstance(size, PolyForm):
+        return None
+    value = facts.simplify(size)
+    return value if isinstance(value, int) else None
+
+
+def _one_or(bounds: tuple[int | None, int | None], value: int) -> bool:
+    """Whether every integer within the bounds is 1 or `value`."""
+    low, high = bounds
+    return low is not None and high is not None and high - low <= 1 and {low, high} <= {1, value}
+
+
+def _one_or_pinned(distinct: Sequence[Dim], facts: Facts) -> Dim | None:
+    """The size each other one is 1 or equal to, at every assignment the facts allow, when the bounds show it.
+
+    The facts pin that size to one value `c`, and leave each other size
+    only 1 or `c`: `n == 0` with `m <= 1`, or `2` with `1 <= m <= 2`.
+    """
+    pinned = [(d, value) for d in distinct if (value := _pinned(d, facts)) is not None]
+    if len(pinned) != 1:
+        return None
+    size, value = pinned[0]
+    if all(d is size or _only_one_or(d, value, facts) for d in distinct):
+        return size
+    return None
+
+
+def _only_one_or(size: Dim, value: int, facts: Facts) -> bool:
+    """Whether the facts leave a size only 1 or `value`, from its bounds where each of its names has a greatest size."""
+    if isinstance(size, int):
+        return size in (1, value)
+    if isinstance(size, AnyDim) or any(name not in facts._high for name in forms.names(size)):
+        return False
+    return _one_or(facts.bounds(size), value)
 
 
 def stretch_split(dims: Sequence[Dim], refusal: Refusal) -> Split | Known[Sizes] | Refused | None:
