@@ -27,9 +27,11 @@ The places are joined by "and" and not multiplied out: a broadcast with
 five axes in doubt has five places of two or three cases each.
 `Cases.expanded` multiplies them out for a caller that wants one list.
 
-The cases are a trial. `broadcast`, `index` with integers and slices,
-`squeeze` and `reshape` write them. Every other rule, and these where a
-size is `ANY` or a run of axes is involved, leave `cases` as None.
+The cases are a trial. `broadcast` (and `where`, `clip` and
+`broadcast_arrays`), `matmul`, `dot`, `inner`, `vecdot`, `tensordot`,
+`index` with integers and slices, `squeeze`, `reshape`, and `partition`
+and `argpartition` write them. Every other rule, and these where a size
+is `ANY` or a run of axes is involved, leave `cases` as None.
 """
 from __future__ import annotations
 
@@ -535,6 +537,12 @@ class Cases:
                 continue
             then = common
             if isinstance(then, Refused):
+                if any(
+                    isinstance(case.then, Refused) and case.then.refusal.kind != then.refusal.kind
+                    for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
+                ):
+                    parts.append(Split((Case(TRUE, then),)))
+                    break
                 return then
             parts.extend(then.value)
         if not any(isinstance(part, Split) for part in parts):

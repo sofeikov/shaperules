@@ -19,8 +19,8 @@ import shaperules as sr
 from shaperules import Known, Refused, Unknown
 from shaperules.dims import sub
 
-from .oracle import NAMES, SIZES, check, empty, formulas, seen, shapes, xp
-from .test_shape_rules import RUNS, axis_arguments, keys, kths, partition_axes, reshape_targets
+from .oracle import NAMES, SIZES, check, empty, formulas, integers, seen, shapes, xp
+from .test_shape_rules import RUNS, axis_arguments, keys, kths, partition_axes, reshape_targets, tensordot_axes
 
 
 @st.composite
@@ -115,6 +115,37 @@ def test_broadcast_pair(a: str, b: str | int, f: sr.Facts) -> None:
 def test_matmul(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
     held(lambda **kw: sr.matmul(seen(a), seen(b), **kw), f, [a, b],
          lambda real: np.matmul(empty(real[0]), empty(real[1])))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), facts())
+def test_dot(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
+    held(lambda **kw: sr.dot(seen(a), seen(b), **kw), f, [a, b],
+         lambda real: np.dot(empty(real[0]), empty(real[1])))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), facts())
+def test_inner(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
+    held(lambda **kw: sr.inner(seen(a), seen(b), **kw), f, [a, b],
+         lambda real: np.inner(empty(real[0]), empty(real[1])))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), integers(-4, 3), facts())
+def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int, f: sr.Facts) -> None:
+    held(lambda **kw: sr.vecdot(seen(a), seen(b), axis, **kw), f, [a, b],
+         lambda real: np.vecdot(empty(real[0]), empty(real[1]), axis=axis))
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), tensordot_axes, facts())
+def test_tensordot(a: tuple[str, ...], b: tuple[str, ...], axes: object, f: sr.Facts) -> None:
+    plain = sr.tensordot(seen(a), seen(b), axes)  # type: ignore[arg-type]
+    if isinstance(plain, Unknown) and "depends on the NumPy version" in plain.reason:
+        return
+    held(lambda **kw: sr.tensordot(seen(a), seen(b), axes, **kw), f, [a, b],  # type: ignore[arg-type]
+         lambda real: np.tensordot(empty(real[0]), empty(real[1]), axes))  # type: ignore[arg-type]
 
 
 @RUNS

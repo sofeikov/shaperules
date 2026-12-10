@@ -232,9 +232,9 @@ def test_cases_already_written_are_relabelled_too() -> None:
 
 
 def test_an_answer_with_no_cases_has_none() -> None:
-    answer = sr.matmul(("n", "k"), ("j", 5))
+    answer = sr.broadcast((sr.ANY,), (3,))
     assert isinstance(answer, sr.Unknown) and answer.cases is None
-    got = relabel(answer, TORCH, "matmul")
+    got = relabel(answer, TORCH, "broadcast")
     assert isinstance(got, sr.Unknown) and got._cases is None and got.cases is None
 
 

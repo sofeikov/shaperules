@@ -4,9 +4,21 @@ from __future__ import annotations
 import operator
 import warnings
 from collections.abc import Iterable, Iterator, Sequence
+from functools import partial
 from typing import cast
 
-from ._assemble import assemble, between, check_only, checked_first, forced, meet, stretch
+from ._assemble import (
+    assemble,
+    between,
+    check_only,
+    checked_first,
+    forced,
+    meet,
+    meet_split,
+    stretch,
+    stretch_split,
+)
+from ._cases import Later, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import AxesSpelling, RepeatedAxisOrder
@@ -106,9 +118,13 @@ def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -
         f"dot: shapes {fmt_shape(left)} and {fmt_shape(right)} are not aligned: "
         f"the last axis of the first must equal the last-but-one of the second",
     )
-    core = meet([_size(left[-1]), _size(summed)], refusal, "the summed sizes of the product")
+    sizes = [_size(left[-1]), _size(summed)]
+    core = meet(sizes, refusal, "the summed sizes of the product")
     kept = left[:-1] + (right[:-2] + right[-1:] if len(right) >= 2 else ())
-    return _product("dot", left, right, [core], kept)
+    answer = _product("dot", left, right, [core], kept)
+    if any_run((left, right)):
+        return answer
+    return with_cases(answer, [partial(meet_split, sizes, refusal, keep=False), *kept])
 
 
 @gated
@@ -150,8 +166,13 @@ def inner(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
         "inner-core",
         f"inner: shapes {fmt_shape(left)} and {fmt_shape(right)} are not aligned: their last axes differ",
     )
-    core = meet([_size(left[-1]), _size(right[-1])], refusal, "the last sizes of the product")
-    return _product("inner", left, right, [core], left[:-1] + right[:-1])
+    sizes = [_size(left[-1]), _size(right[-1])]
+    core = meet(sizes, refusal, "the last sizes of the product")
+    kept = left[:-1] + right[:-1]
+    answer = _product("inner", left, right, [core], kept)
+    if any_run((left, right)):
+        return answer
+    return with_cases(answer, [partial(meet_split, sizes, refusal, keep=False), *kept])
 
 
 @gated
@@ -329,6 +350,7 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
     broadcasts = products.contracted_one_broadcasts
     summed, unless = (stretch, ", and neither is 1") if broadcasts else (meet, "")
     checks: list[Outcome[Dim]] = []
+    check_pieces: list[Later] = []
     # The pairs of sizes in doubt, by their axes as written: the call is valid only where each pair fits.
     pending: list[tuple[int, int, Dim, Dim]] = []
     doubtful = False
@@ -346,7 +368,12 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
             if isinstance(one, Refused):
                 if doubtful:
                     # Sizes that turn out to differ raise ValueError first, as they do wherever they differ.
-                    return Unknown(f"{one.refusal.message}, unless sizes summed before it differ", first_apart)
+                    unknown: Outcome[Shape] = Unknown(
+                        f"{one.refusal.message}, unless sizes summed before it differ", first_apart
+                    )
+                    if any_run((left, right)):
+                        return unknown
+                    return with_cases(unknown, [*check_pieces, one])
                 return one
         for one in found:
             if isinstance(one, Unknown):
@@ -376,6 +403,10 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
             never = _never_all(pending, broadcasts, listing, unless, proof=True)
             if never is not None:
                 return never
+            if broadcasts:
+                check_pieces.append(partial(stretch_split, list(sizes), refusal, keep=False))
+            else:
+                check_pieces.append(partial(meet_split, list(sizes), refusal, keep=False))
         checks.append(check)
         fixed_a.append(i)
         fixed_b.append(j)
@@ -390,17 +421,21 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
     kept = [d for i, d in enumerate(left) if i not in fixed_a] + [d for j, d in enumerate(right) if j not in fixed_b]
     answer = _product("tensordot", left, right, checks, tuple(kept))
     two_runs = sum(isinstance(d, Run) for d in kept) > 1
-    if not isinstance(answer, Unknown) or isinstance(answer.likely, Refused) or two_runs:
+    if not isinstance(answer, Unknown) or two_runs:
         return answer
-    # The likely reading sets a 1 aside, so where a 1 broadcasts the pairs fit only if they are all equal.
-    never = _never_all(pending, broadcasts, listing, unless, proof=False)
-    if never is not None:
-        return Unknown(answer.reason, never, answer.doubts, answer.partial)
-    others = [d for d in (*left, *right) if not isinstance(d, Run)]
-    if answer.likely is None and _all_fit(pending, broadcasts, others):
-        # Two names summed, as `n` and `m`, have no likely size on their own; here another pair gives them one.
-        return Unknown(answer.reason, Known(tuple(kept)), answer.doubts, answer.partial)
-    return answer
+    if not isinstance(answer.likely, Refused):
+        # The likely reading sets a 1 aside, so where a 1 broadcasts the pairs fit only if they are all equal.
+        never = _never_all(pending, broadcasts, listing, unless, proof=False)
+        if never is not None:
+            answer = Unknown(answer.reason, never, answer.doubts, answer.partial)
+        else:
+            others = [d for d in (*left, *right) if not isinstance(d, Run)]
+            if answer.likely is None and _all_fit(pending, broadcasts, others):
+                # Two names summed, as `n` and `m`, have no likely size on their own; here another pair gives them one.
+                answer = Unknown(answer.reason, Known(tuple(kept)), answer.doubts, answer.partial)
+    if any_run((left, right)):
+        return answer
+    return with_cases(answer, [*check_pieces, *kept])
 
 
 @gated
@@ -466,12 +501,20 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
         "vecdot-core",
         f"vecdot: shapes {fmt_shape(left)} and {fmt_shape(right)} differ at the axis summed over",
     )
-    core = meet([_size(left[i]), _size(right[j])], refusal, "the sizes summed over")
+    core_sizes = [_size(left[i]), _size(right[j])]
+    core = meet(core_sizes, refusal, "the sizes summed over")
     rest_a = left[:i] + left[i + 1:]
     rest_b = right[:j] + right[j + 1:]
+    leading, leading_pieces = batch(rest_a, rest_b, left, right, "vecdot")
     # NumPy's gufunc checks the sizes summed over before the leading axes, as with integer sizes.
-    apart = between(refusal, _size(left[i]), _size(right[j]))
-    return checked_first(check_only(core), batch(rest_a, rest_b, left, right, "vecdot"), apart)
+    apart = between(refusal, *core_sizes)
+    answer = checked_first(check_only(core), leading, apart)
+    if any_run((left, right)):
+        return answer
+    core_pieces: list[Later] = (
+        [partial(meet_split, core_sizes, refusal, keep=False)] if isinstance(core, Unknown) else []
+    )
+    return with_cases(answer, [*core_pieces, *leading_pieces])
 
 
 def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
@@ -486,18 +529,24 @@ def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
     if len(left) == 1 and len(right) == 1:
         # Two vectors go to vdot, which takes no axis and stretches no 1.
         refusal = Refusal("vecdot-core", f"vecdot: shapes {listing} differ at the axis summed over")
-        return check_only(meet([_size(left[0]), _size(right[0])], refusal, "the sizes summed over"))
+        sizes = [_size(left[0]), _size(right[0])]
+        return with_cases(
+            check_only(meet(sizes, refusal, "the sizes summed over")),
+            [partial(meet_split, sizes, refusal, keep=False)],
+        )
     rank = max(len(left), len(right))
     if not rank:
         # The sum of an array with no axes, which the library's axis rules settle.
         return _reduce((), axis, False, False, True)
     parts: list[Outcome[Dim]] = []
+    columns: list[tuple[list[Dim], Refusal]] = []
     for t in range(rank):
         back = rank - t
         column = [_size(s[len(s) - back]) for s in (left, right) if len(s) >= back]
         # Counted from the end of the result, as `broadcast` counts it.
         refusal = Refusal("vecdot-batch", f"vecdot: shapes {listing} do not broadcast", axis=t - rank)
         parts.append(stretch(column, refusal, "the sizes broadcast"))
+        columns.append((column, refusal))
     # The refusal nearest the last axis, as `broadcast` gives it.
     for part in reversed(parts):
         if isinstance(part, Refused):
@@ -507,8 +556,22 @@ def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
         if all(isinstance(part, Known) for part in parts):
             return place
         # Shapes that turn out not to broadcast are refused first, with another exception.
-        return Unknown(f"{place.refusal.message}, unless the shapes do not broadcast", place)
-    return assemble([check_only(part) if t == place else part for t, part in enumerate(parts)])
+        pieces: list[Later] = [
+            partial(stretch_split, column, refusal, keep=False)
+            for part, (column, refusal) in zip(parts, columns, strict=True)
+            if isinstance(part, Unknown)
+        ]
+        unknown: Unknown[Shape] = Unknown(f"{place.refusal.message}, unless the shapes do not broadcast", place)
+        return with_cases(unknown, [*pieces, place])
+    answer = assemble([check_only(part) if t == place else part for t, part in enumerate(parts)])
+    kept_pieces: list[Later] = []
+    for t, (part, (column, refusal)) in enumerate(zip(parts, columns, strict=True)):
+        if t == place:
+            if isinstance(part, Unknown):
+                kept_pieces.append(partial(stretch_split, column, refusal, keep=False))
+        else:
+            kept_pieces.append(partial(stretch_split, column, refusal) if isinstance(part, Unknown) else part)
+    return with_cases(answer, kept_pieces)
 
 
 def _vecdot_broadcast_runs(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:

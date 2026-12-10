@@ -59,6 +59,12 @@ def join(pieces: Sequence[Later]) -> Cases | Known[Sizes] | Refused | None:
         if piece is None or isinstance(piece, Run):
             return None
         if isinstance(piece, Refused):
+            if any(
+                isinstance(case.then, Refused) and case.then.refusal.kind != piece.refusal.kind
+                for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
+            ):
+                parts.append(Split((Case(TRUE, piece),)))
+                break
             return piece
         if isinstance(piece, Split):
             parts.append(piece)

@@ -331,16 +331,19 @@ def _only_one_or(size: Dim, value: int, facts: Facts) -> bool:
     return _one_or(facts.bounds(size), value)
 
 
-def stretch_split(dims: Sequence[Dim], refusal: Refusal) -> Split | Known[Sizes] | Refused | None:
+def stretch_split(dims: Sequence[Dim], refusal: Refusal, *, keep: bool = True) -> Split | Known[Sizes] | Refused | None:
     """The cases of one axis of a broadcast, where `stretch` answers `Unknown`.
 
     With an integer `c` other than 1 among the sizes, the axis is `c` when
     every other size is `c` or 1. Otherwise the result is the first size
-    that is not 1, when every later size is 1 or equal to it.
+    that is not 1, when every later size is 1 or equal to it. With
+    `keep=False` the matched size is dropped, for a summed axis of a
+    product under a library where a 1 broadcasts.
 
     Args:
         dims: The sizes of the axis across the operands.
         refusal: The refusal for sizes that do not broadcast.
+        keep: Whether the broadcast size appears in the result.
 
     Returns:
         The cases of the axis, or None when a size is `ANY`.
@@ -348,11 +351,14 @@ def stretch_split(dims: Sequence[Dim], refusal: Refusal) -> Split | Known[Sizes]
     rest = list(dict.fromkeys(d for d in dims if not (isinstance(d, int) and d == 1)))
     if any(isinstance(d, AnyDim) for d in rest):
         return None
+    if not rest:
+        return Known((1,)) if keep else Known(())
     refusal = replace(refusal, sizes=tuple(rest))
     ints = [d for d in rest if isinstance(d, int)]
     if ints:
         fits = all_of(*(any_of(compare(d, "==", ints[0]), compare(d, "==", 1)) for d in rest))
-        return split([Case(fits, Known((ints[0],))), Case(negate(fits), Refused(refusal))])
+        then = Known((ints[0],)) if keep else Known(())
+        return split([Case(fits, then), Case(negate(fits), Refused(refusal))])
     cases: list[Case[Sizes]] = []
     refusals: list[Condition] = []
     for i, d in enumerate(rest):
@@ -360,14 +366,46 @@ def stretch_split(dims: Sequence[Dim], refusal: Refusal) -> Split | Known[Sizes]
         after = rest[i + 1:]
         if not after:
             # Every size before it is 1: this one is the result, 1 or not.
-            cases.append(Case(all_of(*before), Known((d,))))
+            cases.append(Case(all_of(*before), Known((d,)) if keep else Known(())))
             break
         first = [*before, compare(d, "!=", 1)]
         fits_after = [any_of(compare(e, "==", 1), compare(e, "==", d)) for e in after]
-        cases.append(Case(all_of(*first, *fits_after), Known((d,))))
+        cases.append(Case(all_of(*first, *fits_after), Known((d,)) if keep else Known(())))
         refusals.append(all_of(*first, any_of(*(negate(fit) for fit in fits_after))))
+    if not keep:
+        bad = any_of(*refusals)
+        return split([Case(negate(bad), Known(())), Case(bad, Refused(refusal))])
     cases.append(Case(any_of(*refusals), Refused(refusal)))
     return split(cases)
+
+
+def meet_split(dims: Sequence[Dim], refusal: Refusal, *, keep: bool = True) -> Split | Known[Sizes] | Refused | None:
+    """The cases of one axis whose sizes must all be equal, where `meet` answers `Unknown`.
+
+    With an integer `c` among the sizes, every other size must equal `c`,
+    and the axis is `c`; otherwise every size must equal the first, and
+    that size is the axis. With `keep=False` the matched size is dropped,
+    for a summed axis of a product.
+
+    Args:
+        dims: The sizes that must agree, at least one.
+        refusal: The refusal when two of them differ.
+        keep: Whether the matched size appears in the result.
+
+    Returns:
+        The cases of the axis, or None when a size is `ANY`.
+    """
+    rest = list(dict.fromkeys(dims))
+    if any(isinstance(d, AnyDim) for d in rest):
+        return None
+    ints = [d for d in rest if isinstance(d, int)]
+    chosen = ints[0] if ints else rest[0]
+    then = Known((chosen,)) if keep else Known(())
+    if len(rest) == 1:
+        return then
+    refusal = replace(refusal, sizes=tuple(rest))
+    fits = all_of(*(compare(chosen, "==", d) for d in rest if d != chosen))
+    return split([Case(fits, then), Case(negate(fits), Refused(refusal))])
 
 
 def _distinct(dims: Sequence[Dim]) -> list[Dim]:
