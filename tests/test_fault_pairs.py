@@ -267,7 +267,7 @@ def specs() -> list[Spec]:
         ), sr.swapaxes, lambda shape, axis1, axis2: np.swapaxes(z(*shape), axis1, axis2)),
         Spec("transpose", (
             Param("shape", (2, 3), ((), (2, 3, 4))),
-            Param("axes", (1, 0), ((0,), (0, 0)), (5, -3, 2**32, 2**63, 1.5)),
+            Param("axes", (1, 0), ((0,), (0, 0), {0, 1}), (5, -3, 2**32, 2**63, 1.5)),
         ), sr.transpose, lambda shape, axes: np.transpose(z(*shape), axes)),
         Spec("concatenate", (
             Param("shapes", [(2, 3), (2, 3)], ([], [(), ()]), ((), (3,), (4, 4), (2, 3, 1)), ((2, 3),), list),
@@ -303,7 +303,7 @@ def specs() -> list[Spec]:
         ), sr.pad, lambda shape, pad_width, mode: np.pad(z(*shape), pad_width, mode)),
         Spec("reshape", (
             Param("shape", (6,)),
-            Param("newshape", (2, 3), (), (4, -1, 2**63, -2, 1.5)),
+            Param("newshape", (2, 3), ({6},), (4, -1, 2**63, -2, 1.5)),
         ), sr.reshape, lambda shape, newshape: np.reshape(z(*shape), newshape)),
         Spec("broadcast_to", (
             Param("shape", (3,), ((4,), (1, 1, 3))),
@@ -311,7 +311,7 @@ def specs() -> list[Spec]:
         ), sr.broadcast_to, lambda shape, target: np.broadcast_to(z(*shape), target)),
         Spec("like", (
             Param("shape", (3,)),
-            Param("new_shape", (2,), (), (-1, 2**63, 1.5)),
+            Param("new_shape", (2,), ({2},), (-1, 2**63, 1.5)),
         ), sr.like, lambda shape, new_shape: np.empty_like(z(*shape), shape=new_shape)),
         Spec("tensordot", (
             Param("a", (2, 3), ((2, 5), ())),
@@ -387,10 +387,6 @@ C_REDUCTIONS = (*reductions(
 """The reductions that convert `keepdims` in C, before they read the axis, and an axis from 2**31 to ValueError."""
 KEEPDIMS_FIRST = tuple(r for r in C_REDUCTIONS if r not in reductions("nanstd", "nanvar"))
 """Of those, the ones that read keepdims before the axis: np.nanstd and np.nanvar read the axis in Python first."""
-AXES_IN_PYTHON = reductions("average", "mean", "nanstd", "nanvar", "std", "var")
-"""The reductions that bring the axis into range in Python, before the C reduction converts `keepdims`."""
-NAN_QUANTILES = reductions("nanmedian", "nanquantile", "nanpercentile")
-ALL_REDUCTIONS = ("reduce", *reductions(*sr.reduce_shape_names()))
 
 KNOWN: list[Known_] = [
     # tests/test_shape_rules.py: several axes of nanargmax and nanargmin are TypeError for an integer array and
@@ -401,54 +397,26 @@ KNOWN: list[Known_] = [
     # docs/reference/refusals.md: NumPy up to 2.2 reads a bool kth as an integer, and the refusal is kth-bool where
     # that reading is out of bounds too. Not a failure.
     Known_("argpartition", "*", "kth-bool under NumPy 2.1 and 2.2", "-2.2", why="Refused(kth-bool*"),
-    # keepdims past a C int is read by its truth.
-    *every([*C_REDUCTIONS, *AXES_IN_PYTHON, *NAN_QUANTILES], "#161", "Known(*; NumPy raises OverflowError(*"),
-    # nanmedian and the nan quantiles pass axis and keepdims to the C reduction when the array is empty.
-    *every(NAN_QUANTILES, "#161", "*NumPy raises *Error(*", "shape=(0, 3) + *"),
-    *every(NAN_QUANTILES, "#161", "*NumPy raises *Error(*", "shape=(2, 0) + *"),
-    # An axis past a C int or intp is refused before an axis out of range, a float, or None that NumPy reads first.
-    *every(
-        [r for r in ALL_REDUCTIONS if r not in ("reduce_shape:argmax", "reduce_shape:argmin", "reduce_shape:nanargmax",
-                                                 "reduce_shape:nanargmin")],
-        "#163", "Refused(argument-overflow, OverflowError); NumPy raises *",
-    ),
-    *every(C_REDUCTIONS, "#163", "Refused(argument-overflow, ValueError)*"),
     # The C reductions convert keepdims before they read the axis: a keepdims fault is raised before an axis fault
     # and before an empty axis (new, a sibling of #163).
     *every(KEEPDIMS_FIRST, "new: a sibling of #163", "Refused(axis-*NumPy raises OverflowError(*"),
     *every(KEEPDIMS_FIRST, "new: a sibling of #163", "Refused(axis-not-integer, TypeError) names axis-not-integer; *"),
-    *every(reductions("reduce", "mean", *("sum", "prod", "all", "any", "count_nonzero", "max", "amax", "amin")),
-           "new: a sibling of #163", "Refused(axis-repeated*OverflowError(*"),
-    *every(reductions("min"), "new: a sibling of #163", "Refused(axis-repeated*OverflowError(*", numpy="2.5-"),
-    *every((*reductions("amax", "amin", "max", "min", "nanmax", "nanmin", "ptp"), "reduce:needs_elements"), "#163",
-           "Refused(reduce-empty*OverflowError(*"),
-    Known_("reduce_shape:average", "*", "new: a sibling of #163", why="Refused(average-empty*OverflowError(*"),
-    # The reductions that bring the axis into range in Python raise for the axis before keepdims.
-    *every(AXES_IN_PYTHON, "#163", "Refused(argument-type, TypeError); NumPy raises *Error(*"),
     # partition: a nested kth is named before a float axis; NumPy reads the axis first (new, a sibling of #163).
     *every(("partition", "argpartition"), "new: a sibling of #163", "Refused(kth-nested*TypeError(*"),
-    # NumPy's 32-operand iterator limit: dot, inner, broadcast_shapes and broadcast_arrays raise RuntimeError.
-    *every(("dot", "inner", "broadcast", "broadcast_arrays"), "#163", "*NumPy raises RuntimeError(*"),
+    # docs/internals/limitations.md: NumPy's 32-operand iterator limit, RuntimeError from dot, inner,
+    # broadcast_shapes and broadcast_arrays, is held under `max_axes`. Not a failure.
+    *every(("dot", "inner", "broadcast", "broadcast_arrays"), "limitations: NumPy's limits",
+           "*NumPy raises RuntimeError(*"),
     # broadcast_to and like read the sizes in order; the rule names the size past intp, or the negative size, first.
     *every(["broadcast_to"], "new: a sibling of #163", "Refused(argument-*"),
     *every(["like"], "new: a sibling of #163", "Refused(*TypeError(*"),
     *every(["reshape"], "new: a sibling of #163", "Refused(argument-overflow, ValueError); NumPy raises TypeError(*"),
-    # diff and vecdot check n and the rank before the axis.
-    *every(("diff", "vecdot"), "#163", "Refused(*"),
     # index: a list NumPy makes no integer array of is named before an integer past intp that NumPy reads first.
     Known_("index", "*", "new: a sibling of #163", why="Refused(index-not-integer*OverflowError(*"),
     # index: a NumPy bool as a slice bound is likely named before the faults NumPy raises first.
     Known_("index", "*", "new: a sibling of #163", "2.5-", why="Unknown(likely=Refused(argument-type*"),
-    *every(["normalize_axes"], "#163", "Refused(axis-out-of-range, AxisError); NumPy raises OverflowError(*"),
-    *every(["pad"], "#163", "Refused(pad-mode*"),
-    *every(["repeat"], "#163", "Refused(*TypeError(*"),
-    # tile reads the repetitions in order.
-    *every(["tile"], "#161", "Refused(*"),
-    *every(("concatenate", "swapaxes"), "#163", "Refused(*TypeError(*"),
-    *every(("squeeze", "expand_dims", "moveaxis"), "#163", "Refused(argument-overflow*"),
-    # stack compares the shapes before it reads the axis.
-    *every(["stack"], "#163", "Refused(argument-overflow*ValueError(*"),
-    *every(["stack"], "new: a sibling of #163", "Refused(axis-not-integer*ValueError(*"),
+    # repeat: a nested count is named before a float axis that NumPy reads first (#163 is closed by #173).
+    *every(["repeat"], "#163, left by #173", "Refused(*TypeError(*"),
 ]
 """The families that fail today: rule, pattern over the case's name, pattern over why, issue."""
 
@@ -473,6 +441,8 @@ def documented() -> dict[str, set[str]]:
     for kind, cell in re.findall(r"^\| `([a-z-]+)` \| [^|]* \| ([^|]*) \|", text, re.MULTILINE):
         if "NumPy never does" in cell or "under `max_" in cell:
             continue
+        # The rules named after "under torch and JAX" refuse so only under those libraries.
+        cell = re.split(r";? under (?:torch|JAX)", cell)[0]
         for rule in re.findall(r"`([a-z_]+)`", cell):
             if rule in sr.reduce_shape_names():
                 rule = "reduce_shape"

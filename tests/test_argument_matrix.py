@@ -247,85 +247,50 @@ DESIGN: list[Known_] = [
 ]
 """Differences the documentation gives: not failures, but held as the known families are."""
 
-C_INT_KEEPDIMS = (
-    "reduce", *(f"reduce_shape:{name}" for name in (
-        "all", "amax", "amin", "any", "average", "count_nonzero", "max", "mean", "min", "nanmax", "nanmean",
-        "nanmedian", "nanmin", "nanpercentile", "nanprod", "nanquantile", "nanstd", "nansum", "nanvar", "prod", "ptp",
-        "std", "sum", "var",
-    )),
-)
-"""The reductions that convert `keepdims` to a C int."""
 NAN_QUANTILES = ("reduce_shape:nanmedian", "reduce_shape:nanquantile", "reduce_shape:nanpercentile")
 
 KNOWN: list[Known_] = [
-    # keepdims past a C int is read by its truth.
-    *every(C_INT_KEEPDIMS, "keepdims* | *", "#161", why="Known(*; NumPy raises OverflowError(*"),
-    # count_nonzero returns before it reads keepdims when axis is None.
-    Known_("reduce_shape:count_nonzero", "keepdims, axis None * | *", "#161"),
-    # nanmedian and the nan quantiles pass axis and keepdims to the C reduction when the array is empty.
-    *every(NAN_QUANTILES, "* on (0, 3) | *", "#161"),
-    # A keepdims past a C int beside an empty axis: NumPy converts keepdims first.
-    *every(
-        [f"reduce_shape:{name}" for name in ("amax", "amin", "max", "min", "nanmax", "nanmin", "ptp")],
-        "keepdims, axis 0 on (0, 3) | *", "#163", why="Refused(reduce-empty*OverflowError(*",
-    ),
+    # Issues #161 and #163 are closed by #172 and #173; a family that names one is a case those fixes left.
+    # count_nonzero with axis None tests keepdims by its truth: an empty or a longer array is ValueError there.
+    Known_("reduce_shape:count_nonzero", "keepdims, axis None * | *", "#161, left by #172"),
+    # nanmedian and the nan quantiles on an empty array read a keepdims of only __index__ as 0; the rule keeps the axis.
+    *every(NAN_QUANTILES, "* on (0, 3) | *", "#161, left by #172"),
     # The ravel axis -2**31 on an empty array is refused out of range; NumPy reads it as axis=None (new).
     *every(("reduce_shape:nanargmax", "reduce_shape:nanargmin"), "axis on (0, 3) | *-2147483648*", "new"),
-    # A set, a frozenset or dict keys read as a sequence of sizes, axes or positions.
-    *(Known_(rule, f"* | {spelling}", "#161") for rule in (
-        "like", "reshape", "transpose", "pad", "repeat", "partition", "argpartition", "tensordot",
-    ) for spelling in ("{*}", "frozenset(*", "{*.keys()")),
-    *every(("like", "reshape", "transpose", "pad", "repeat"), "* | set()", "#161"),
+    # repeat: a set, a frozenset or dict keys inside a list of counts is repeat-count; NumPy's int() raises TypeError.
+    *(
+        Known_("repeat", f"* | {spelling}", "#161, left by #172")
+        for spelling in ("{*}", "frozenset(*", "{*.keys()", "set()")
+    ),
     *(
         Known_("broadcast", f"* | {spelling}", "new: a sibling of #161")
         for spelling in ("{*}", "frozenset(*", "{*.keys()", "set()")
     ),
-    *every(("partition", "argpartition"), "kth on * | np.array(*, object)", "#161"),
     # kth: a range or a bytearray inside a list is a nested kth to NumPy, ValueError.
     *every(("partition", "argpartition"), "first kth of * | *", "new", why="Refused(kth-not-integer*ValueError(*"),
-    # tensordot: an object with only __index__ among the axes, which NumPy compares with an int in Python.
-    *every(["tensordot"], "* | *OnlyIndex(*", "#161"),
-    # diff: n as an array, which NumPy compares with 0 in Python.
-    Known_("diff", "n on (3,) | np.array(*", "#161", why="Refused(argument-type*"),
     # broadcast_to compares each size with 0 in Python before it converts it: a negative array is ValueError.
     *every(["broadcast_to"], "first of (v, 2) of (1,) | np.array(*", "new", why="Refused(argument-type*ValueError(*"),
-    # index: a list holding an integer from 2**63 to 2**64 - 1 is a uint64 array to NumPy, and an object with only
-    # __index__ past int64 is no index.
-    *every(["index"], "* | *18446744073709551615*", "#161", why="Refused(index-out-of-bounds*"),
-    *every(["index"], "* | OnlyIndex(*", "#161", why="Refused(argument-overflow*IndexError(*"),
-    # repeat: counts NumPy converts with int(), bytes inside a list, a bytearray as a buffer of uint8.
-    *(Known_("repeat", f"* | {spelling}", "#161") for spelling in (
-        "OnlyInt(*", "Fraction(*", "Decimal(*", "bytearray *", "[[]b'1'[]]", "bytes b'*",
-    )),
     # repeat: a 0-d array of floats or objects among the counts of a list raises from inside the rule.
     Known_("repeat", "first count of * | np.array(*", "new", why="the rule raises TypeError(*"),
-    # tile: repetitions NumPy reads through `all(reps == 1)` or converts with int().
-    *(Known_("tile", f"* | {spelling}", "#161") for spelling in (
-        "complex *", "Fraction(*", "Decimal(*", "np.array([[]*", "np.array(*, object)",
-    )),
-    # np.array of an integer past int64 is an object array.
-    *every(["tile"], "* on (0,) | np.array(*)", "#161", why="Refused(argument-type*"),
-    # tile: past intp beside an empty array, Known with a size NumPy refuses.
-    Known_("tile", "first of (v, 1) on (0,) | *", "#161", why="Known(*ValueError(*"),
+    # tile: repetitions NumPy reads through `all(reps == 1)`: an array with two axes is ValueError, not TypeError.
+    *(Known_("tile", f"* | {spelling}", "#161, left by #172") for spelling in ("np.array([[]*", "np.array(*, object)")),
+    # tile: a 0-d object array on an empty array, which NumPy answers.
+    *every(["tile"], "* on (0,) | np.array(*)", "#161, left by #172", why="Refused(argument-type*"),
     # tile: a 0-d uint64 array, which NumPy's repeat refuses to cast to intp.
     Known_("tile", "* | np.array(*, uint64)", "new", why="Known(*TypeError(*"),
-    # tile: a repetition of nan or -inf is argument-type; NumPy raises ValueError and OverflowError.
-    *(Known_("tile", f"* | {spelling}", "new") for spelling in ("nan", "-inf")),
-    # pad: a bytearray is a buffer of uint8 to NumPy.
-    Known_("pad", "* | bytearray *", "#161"),
+    # pad: a bytearray inside the widths is an inhomogeneous sequence to NumPy, ValueError, not TypeError.
+    Known_("pad", "* | bytearray *", "#161, left by #172"),
     # pad: widths whose sum is past intp are Known; NumPy raises ValueError.
     Known_("pad", "(v, v) on the last axis of (0, 3) | *9223372036854775807*", "new", why="Known(*ValueError(*"),
     # index: a NumPy array with axes inside a list raises from inside the rule; NumPy indexes with it.
     Known_("index", "[[]v[]] on (3,) | np.array(*", "new", why="the rule raises TypeError(*; NumPy (*"),
-    # Older NumPys: reshape(a, None) raises TypeError up to NumPy 2.3, a bool array of tensordot axes raises
-    # TypeError up to 2.2, and kth=np.array(False) raises from inside the rule up to 2.2.
-    Known_("reshape", "newshape on (6,) | None", "#161", "-2.3"),
-    Known_("tensordot", "* | np.array([[]True*", "#161", "-2.2"),
-    *every(("partition", "argpartition"), "kth on * | np.array(*)", "#161", "-2.2", why="the rule raises TypeError(*"),
+    # tensordot: a bool array of two axes is refused as tensordot-axes, TypeError. Up to NumPy 2.2 NumPy raises
+    # TypeError for any bool array of axes; from 2.3 it reads one as the integers 1 and 0 (new).
+    Known_("tensordot", "* | np.array([[]True*", "#161, left by #172", "-2.2"),
+    Known_("tensordot", "first of (v, 0) * | np.array([[]True, False[]])", "new", "2.3-",
+           why="Refused(tensordot-axes, TypeError); NumPy raises ValueError(*"),
     # broadcast_shapes reads None as a shape of no axes up to NumPy 2.2; the rule raises TypeError (new).
     Known_("broadcast", "an operand beside (3,) | None", "new", "-2.2"),
-    # normalize_axes: an axis past a C int is AxisError; normalize_axis_tuple raises OverflowError.
-    Known_("normalize_axes", "* | *", "#163", why="Refused(axis-out-of-range*OverflowError(*"),
 ]
 """The families that fail today: rule, pattern over `slot | spelling`, issue."""
 
