@@ -35,7 +35,7 @@ from ._libraries.torch import TORCH
 from ._raises import relabel
 from .dims import Run, as_shape, at_least
 from .indexing import Mask
-from .outcome import Outcome, Refused, Unknown
+from .outcome import Known, Outcome, Refused, Unknown, refused
 from .repairs import repairs as _repairs
 
 P = ParamSpec("P")
@@ -128,6 +128,11 @@ class Dialect:
     Attributes:
         name: The library, as `library` was given it.
         held: The names of the rules that answer for this library.
+        max_axes: The most axes a result may have, or None for no limit:
+            a `Known` shape past it is refused, `too-many-axes`.
+        max_size: The largest size of an axis and number of elements a
+            result may have, or None for no limit: a `Known` shape or
+            size past it is refused, `size-too-large`.
         bugs: For each rule held where the library has a bug, what finds
             the calls it answers `Unknown` for: given the call's
             positional and keyword arguments, the bug in words, or None.
@@ -141,6 +146,8 @@ class Dialect:
     held: frozenset[str]
     bugs: Mapping[str, Bug]
     dtypes: LibraryDtypes
+    max_axes: int | None
+    max_size: int | None
 
     # Axes.
     arg_reduce = staticmethod(axes.arg_reduce)
@@ -217,13 +224,17 @@ class Dialect:
         *,
         why_not: Mapping[str, str] | None = None,
         settings: Mapping[str, Any] | None = None,
+        max_axes: int | None = None,
+        max_size: int | None = None,
     ) -> None:
         """Answer for `profile`, holding the rules named in `held`; `library` makes these.
 
         `bugs` names, for a rule held, what finds the calls where the
         library has a bug: those answer `Unknown`, with its reason.
         `why_not` says, for a rule not held, why it is not: its `Unknown`
-        says so. `settings` are those `library` was given, for the repr.
+        says so. `settings` are those `library` was given, for the repr,
+        the limits apart. `max_axes` and `max_size` are the limits a
+        `Known` result is held to, None for none: see `library`.
         """
         kept = frozenset(held)
         bugs = dict(bugs or {})
@@ -238,13 +249,15 @@ class Dialect:
         self.name = profile.name
         self.held = kept
         self.bugs = MappingProxyType(bugs)
-        self._settings = dict(settings or {})
+        self.max_axes, self.max_size = _limit("max_axes", max_axes), _limit("max_size", max_size)
+        limits = {"max_axes": self.max_axes, "max_size": self.max_size}
+        self._settings = dict(settings or {}) | {key: value for key, value in limits.items() if value is not None}
         why_not = dict(why_not or {})
         self.dtypes = LibraryDtypes(profile.dtypes)
         # An object's own attributes come before the class's static methods.
         self.__dict__.update(
             {
-                rule: _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule))
+                rule: _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule), (self.max_axes, self.max_size))
                 if rule in kept
                 else _not_held(rule, _RULE_FUNCTIONS[rule], profile, why_not.get(rule))
                 for rule in RULES
@@ -291,8 +304,8 @@ NumPy's own.
 def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> R:
     """The answer of `rule` with each refusal naming the exception `profile`'s library raises.
 
-    The one place a `Dialect` changes an answer after the rule returns. A
-    `Known` names no exception, nor do the values of the rules in `PLAIN`
+    With the limits (`_within`), which come first, the one place a
+    `Dialect` changes an answer after the rule returns. A `Known` names no exception, nor do the values of the rules in `PLAIN`
     that are not a `Refused`, so they pass as they are. A reduction is
     named by its own name, the call's first argument: `reduce_shape:sum`.
     """
@@ -314,17 +327,25 @@ _SCALAR_PRODUCTS = {"matmul-scalar": "matmul", "vecdot-scalar": "vecdot"}
 """The refusals of `product_dtype` named by the product's own entry in a library's map: a value with no axes."""
 
 
-def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | None = None) -> Callable[P, R]:
+def _answering(
+    name: str,
+    rule: Callable[P, R],
+    profile: Library,
+    bug: Bug | None = None,
+    limits: tuple[int | None, int | None] = (None, None),
+) -> Callable[P, R]:
     """`rule`, answering for `profile`'s library: the library is set for the call alone.
 
     The cases of an `Unknown` are written after the call returns, with the
     library no longer set; each rule binds what it needs into them. A call
     `bug` finds answers `Unknown`, with the reason it gives, before the
     rule is asked. `bug` is asked with the library set, as the rule is.
+    `limits` are the most axes and the largest size a `Known` result may
+    have (`_within`), None for no limit.
     """
     set_library, reset = LIBRARY.set, LIBRARY.reset
     if bug is not None:
-        plain = _answering(name, rule, profile)
+        plain = _answering(name, rule, profile, limits=limits)
 
         @functools.wraps(rule)
         def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -337,6 +358,22 @@ def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | Non
 
         return guarded
 
+    if limits != (None, None) and (name in SHAPED or name in SIZED):
+        max_axes, max_size = limits
+
+        @functools.wraps(rule)
+        def limited(*args: P.args, **kwargs: P.kwargs) -> R:
+            token = set_library(profile)
+            try:
+                got = rule(*args, **kwargs)
+            finally:
+                reset(token)
+            if isinstance(got, Known):
+                got = cast(R, _within(got, name, max_axes, max_size))
+            return _relabel(got, profile, name, args, kwargs)
+
+        return limited
+
     @functools.wraps(rule)
     def answer(*args: P.args, **kwargs: P.kwargs) -> R:
         token = set_library(profile)
@@ -346,6 +383,73 @@ def _answering(name: str, rule: Callable[P, R], profile: Library, bug: Bug | Non
             reset(token)
         return _relabel(got, profile, name, args, kwargs)
 
+    return answer
+
+
+SHAPED: frozenset[str] = frozenset({
+    "arg_reduce", "argpartition", "argwhere", "broadcast", "broadcast_arrays", "broadcast_to", "clip",
+    "column_stack", "concatenate", "cumulative", "diff", "dot", "dstack", "expand_dims", "flatnonzero", "hstack",
+    "index", "inner", "like", "matmul", "moveaxis", "nonzero", "outer", "pad", "partition", "reduce", "reduce_shape",
+    "repeat", "reshape", "searchsorted", "squeeze", "stack", "swapaxes", "tensordot", "tile", "transpose", "vecdot",
+    "vstack", "where",
+})
+"""The rules whose `Known` answer is a shape: a `Dialect`'s `max_axes` and `max_size` hold it."""
+
+SIZED: frozenset[str] = frozenset({"broadcast_pair", "match_pair", "slice_length"})
+"""The rules whose `Known` answer is one size: a `Dialect`'s `max_size` holds it."""
+
+_INDEXING_AXES = frozenset({"index", "stack"})
+"""The rules for which NumPy raises `IndexError` for too many axes, as indexing does; the rest raise `ValueError`."""
+
+
+def _limit(setting: str, value: object) -> int | None:
+    """A limit as `library` takes it: None, or an integer that is not negative and not a bool, as a Python int."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        limit = operator.index(value)  # type: ignore[arg-type]
+    except TypeError:
+        raise TypeError(f"{setting} is an integer or None, not {value!r}") from None
+    if limit < 0:
+        raise ValueError(f"{setting} cannot be negative: {limit}")
+    return limit
+
+
+def _within(answer: Known[Any], rule: str, max_axes: int | None, max_size: int | None) -> Outcome[Any]:
+    """`answer`, or the refusal of a result past the limits: too many axes, or a size or element count too large.
+
+    The refusals name NumPy's exceptions, as every rule's do before the
+    facade relabels them: `IndexError` for too many axes from `index` and
+    `stack`, `ValueError` from the rest. A size that is a name is not held
+    to `max_size`, nor an element count with a name or a run in it. A run
+    of axes counts as none: a shape with one is refused only where its
+    other axes are already too many.
+    """
+    value = answer.value
+    if rule in SIZED:
+        if max_size is not None and isinstance(value, int) and value > max_size:
+            return refused("size-too-large", f"{rule}: the size {value} is larger than the maximum, {max_size}")
+        return answer
+    sizes = [size for size in value if not isinstance(size, Run)]
+    if max_axes is not None and len(sizes) > max_axes:
+        found = f"at least {len(sizes)}" if len(sizes) < len(value) else f"{len(sizes)}"
+        message = f"{rule}: maximum supported dimension for an ndarray is {max_axes}, found {found}"
+        return refused("too-many-axes", message, "IndexError" if rule in _INDEXING_AXES else "ValueError")
+    if max_size is None:
+        return answer
+    for size in sizes:
+        if isinstance(size, int) and size > max_size:
+            message = f"{rule}: array is too big: a size of {size} is larger than the maximum, {max_size}"
+            return refused("size-too-large", message)
+    if len(sizes) == len(value) and all(isinstance(size, int) for size in sizes):
+        count = 1
+        for size in sizes:
+            count *= size
+        if count > max_size:
+            message = f"{rule}: array is too big: {count} elements are more than the maximum, {max_size}"
+            return refused("size-too-large", message)
     return answer
 
 
@@ -603,8 +707,13 @@ MEASURED: dict[str, tuple[Library, Mapping[str, Bug], frozenset[str]]] = {
 
 
 @functools.cache
-def _numpy() -> Dialect:
-    return Dialect(NUMPY, RULES)
+def _numpy_limited(max_axes: int | None, max_size: int | None) -> Dialect:
+    return Dialect(NUMPY, RULES, max_axes=max_axes, max_size=max_size)
+
+
+def _numpy(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
+    """NumPy's rules, with the limits a result is held to: none by default."""
+    return _numpy_limited(_limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
 JAX_NOT_HELD: dict[str, str] = {
@@ -615,22 +724,34 @@ JAX_NOT_HELD: dict[str, str] = {
 
 
 @functools.cache
-def _jax_mode(x64: bool) -> Dialect:
+def _jax_mode(x64: bool, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     profile = JAX64 if x64 else JAX32
-    return Dialect(profile, JAX_HELD, JAX_BUGS, why_not=JAX_NOT_HELD, settings={"x64": True} if x64 else None)
+    return Dialect(
+        profile,
+        JAX_HELD,
+        JAX_BUGS,
+        why_not=JAX_NOT_HELD,
+        settings={"x64": True} if x64 else None,
+        max_axes=max_axes,
+        max_size=max_size,
+    )
 
 
-def _jax(*, x64: bool = False) -> Dialect:
+def _jax(*, x64: bool = False, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """JAX's rules: its 32-bit mode, JAX's default, or with `x64=True` its 64-bit mode (`jax_enable_x64`)."""
     if type(x64) is not bool:
         raise TypeError(f"library('jax') takes x64=True or x64=False, not {x64!r}")
-    return _jax_mode(x64)
+    return _jax_mode(x64, _limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
 @functools.cache
-def _torch() -> Dialect:
-    """torch's rules. torch takes no setting the rules read."""
-    return Dialect(TORCH, TORCH_HELD, TORCH_BUGS, why_not=TORCH_NOT_HELD)
+def _torch_limited(max_axes: int | None, max_size: int | None) -> Dialect:
+    return Dialect(TORCH, TORCH_HELD, TORCH_BUGS, why_not=TORCH_NOT_HELD, max_axes=max_axes, max_size=max_size)
+
+
+def _torch(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
+    """torch's rules. torch takes no setting of its own the rules read, only the limits."""
+    return _torch_limited(_limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
 _PROFILES: dict[str, Callable[..., Dialect]] = {"numpy": _numpy, "jax": _jax, "torch": _torch}
@@ -651,11 +772,23 @@ def library(name: str, **settings: Any) -> Dialect:
 
     Each call with the same name and settings returns the same object, so a
     client can keep one per library or ask again. `"numpy"` takes no
-    setting; its rules give exactly the module functions' answers.
-    `"jax"` answers for JAX's 32-bit mode, its default, and `x64=True` for
-    its 64-bit mode, where JAX runs with `jax_enable_x64`. `"torch"` takes
-    no setting. Neither library need be installed: the rules read what was
-    measured of it.
+    setting of its own; with no limits its rules give exactly the module
+    functions' answers. `"jax"` answers for JAX's 32-bit mode, its
+    default, and `x64=True` for its 64-bit mode, where JAX runs with
+    `jax_enable_x64`. `"torch"` takes no setting of its own. Neither
+    library need be installed: the rules read what was measured of it.
+
+    Every library takes two limits, off by default: by default a result
+    past the library's limits is answered, as the rules prove it.
+    `max_axes` is the most axes a result may have, and `max_size` the
+    largest size of an axis and the largest number of elements. A rule
+    held to them that answers `Known` with more is refused instead:
+    `too-many-axes` or `size-too-large`, each a `ValueError` (from
+    `index` and `stack`, too many axes is an `IndexError`), named under
+    torch and JAX as `Exception`, which they were not measured for. A
+    size that is a name is not held to `max_size`, nor an `Unknown`'s
+    likely reading. NumPy's own limits are `max_axes=64` and, on a 64-bit
+    platform, `max_size=2**63 - 1`.
 
         >>> import shaperules as sr
         >>> np_rules = sr.library("numpy")
@@ -669,15 +802,21 @@ def library(name: str, **settings: Any) -> Dialect:
         Known(value='float64')
         >>> sr.library("torch").index((2, 3), (slice(None, None, -1),)).refusal.kind
         'index-negative-step'
+        >>> sr.library("numpy", max_axes=64).expand_dims((1,) * 64, 0).refusal.kind
+        'too-many-axes'
 
     Args:
         name: The library, as its module is imported: `"numpy"`, `"jax"` or `"torch"`.
-        **settings: The library's own settings. NumPy has none; JAX has
-            `x64`, False by default, as `jax_enable_x64` is.
+        **settings: The library's settings. Every library takes
+            `max_axes` and `max_size`, each a non-negative integer or None,
+            the default, for no limit. JAX has `x64` too, False by
+            default, as `jax_enable_x64` is.
 
     Raises:
-        ValueError: `name` is not a library the rules answer for.
-        TypeError: a setting the library does not take.
+        ValueError: `name` is not a library the rules answer for, or a
+            limit is negative.
+        TypeError: a setting the library does not take, or a limit that
+            is not an integer or None.
     """
     try:
         make = _PROFILES[name]

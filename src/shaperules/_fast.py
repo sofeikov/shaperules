@@ -20,6 +20,18 @@ from .outcome import Known
 # raises or refuses.
 
 
+def slice_count(size: int, item: slice) -> int:
+    """How many elements `item` selects from an axis of `size`: `len(range(*item.indices(size)))`.
+
+    Worked out in Python's integers, since `len` of a range raises
+    `OverflowError` past `sys.maxsize`, a size the rules answer for.
+    """
+    start, stop, step = item.indices(size)
+    if step > 0:
+        return (stop - start + step - 1) // step if stop > start else 0
+    return (start - stop - step - 1) // -step if start > stop else 0
+
+
 def ints(shape: object) -> bool:
     """Whether a shape is a tuple of non-negative plain integers."""
     if type(shape) is not tuple:
@@ -143,7 +155,7 @@ def index(shape: object, key: object) -> Known[tuple[int, ...]] | None:
             out.extend(sizes[axis:axis + skipped])
             axis += skipped
         elif type(item) is slice:
-            out.append(len(range(*item.indices(sizes[axis]))))
+            out.append(slice_count(sizes[axis], item))
             axis += 1
         else:
             size = sizes[axis]
@@ -189,7 +201,7 @@ def _index_in_one_pass(sizes: tuple[int, ...], items: tuple[Any, ...]) -> Known[
                 # The one branch where libraries differ: torch refuses every negative step.
                 if step < 0 and LIBRARY.get().indexing.negative_step is not None:
                     return None
-                out.append(len(range(*item.indices(size))))
+                out.append(slice_count(size, item))
             else:
                 return None
         elif kind is int:

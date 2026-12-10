@@ -722,7 +722,7 @@ As `broadcast` does, an `Unknown` names each axis in doubt with a `Doubt` of the
 
 ### like
 
-[`like(shape, new_shape=None)`][shaperules.functions.like] is the shape of `np.zeros_like` and the other three: the operand's, or `shape=` when it is given. The element type is the operand's, or `dtype=`.
+[`like(shape, new_shape=None)`][shaperules.functions.like] is the shape of `np.zeros_like` and the other three: the operand's, or `shape=` when it is given. The element type is the operand's, or `dtype=`. A negative size in `shape=` is refused, and a size that may be negative, such as `n - 1`, answers `Unknown`, likely the shape where it is not.
 
 ### pad
 
@@ -790,7 +790,7 @@ A repetition or a count may be a size, as code passes one:
 
 ```
 
-A negative repetition or count is refused, except for an array, or an axis, that holds no element: NumPy reads no count there. A size that may be negative, such as `k - 1`, answers `Unknown`, likely the shape where it is not.
+A negative repetition or count is refused, except for an array, or an axis, that holds no element: NumPy reads no count there. A size that may be negative, such as `k - 1`, answers `Unknown`, likely the shape where it is not. torch and JAX refuse a negative count given alone even on an empty axis, so there such a count answers `Unknown` on an empty axis too.
 
 ### searchsorted
 

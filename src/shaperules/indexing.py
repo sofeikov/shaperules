@@ -887,7 +887,7 @@ def _slice_split(size: Dim, item: slice) -> Split | Known[Sizes] | Refused | Non
     if not isinstance(start, (int, type(None))) or not isinstance(stop, (int, type(None))):
         return _sized_split(size, start, stop, stride)
     if isinstance(size, int):
-        return Known((len(range(*slice(start, stop, stride).indices(size))),))
+        return Known((_fast.slice_count(size, slice(start, stop, stride)),))
     found = _stretch_lengths(size, start, stop, stride)
     cases: list[Case[Sizes]] = []
     for low, high, length in reversed(found):
@@ -1121,7 +1121,7 @@ def _slice_length(size: Dim, item: slice) -> Outcome[Dim]:
     if isinstance(start, AnyDim) or isinstance(stop, AnyDim):
         return Unknown("a bound of the slice is not known", Known(ANY))
     if isinstance(size, int) and isinstance(start, (int, type(None))) and isinstance(stop, (int, type(None))):
-        return Known(len(range(*slice(start, stop, stride).indices(size))))
+        return Known(_fast.slice_count(size, slice(start, stop, stride)))
     if isinstance(size, AnyDim):
         if start is None and stop is None and abs(stride) == 1:
             return Known(ANY)

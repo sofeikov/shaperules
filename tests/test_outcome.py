@@ -111,6 +111,22 @@ def test_slice_length_reads_a_size_like_every_rule() -> None:
         sr.slice_length(True, slice(None))
 
 
+def test_slice_length_answers_past_the_platform_size() -> None:
+    # Issue #126: len() of a range raises OverflowError past sys.maxsize, and index answered there.
+    assert sr.slice_length(2**63, slice(None)) == Known(2**63)
+    assert sr.slice_length(2**64 + 1, slice(1, None, 2)) == Known(2**63)
+    assert sr.slice_length(2**64, slice(None, None, -1)) == Known(2**64)
+    assert sr.slice_length(2**65, slice(-3, None)) == Known(3)
+    assert sr.index((2**64, 3), (slice(None, None, 2), slice(None))) == Known((2**63, 3))
+    assert sr.index((2**64,), slice(1, None, -3)) == Known((1,))
+    for size in range(9):
+        for start in (None, -10, -3, 0, 2, 10):
+            for stop in (None, -10, -2, 0, 3, 10):
+                for step in (None, 1, 2, -1, -3):
+                    item = slice(start, stop, step)
+                    assert sr.slice_length(size, item) == Known(len(range(*item.indices(size)))), (size, item)
+
+
 def test_a_scalar_takes_axis_zero_only_for_some_reductions() -> None:
     assert sr.reduce((), axis=0) == Known(())
     assert sr.reduce((), axis=-1, needs_elements=True) == Known(())

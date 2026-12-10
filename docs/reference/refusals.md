@@ -105,6 +105,29 @@ The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusal
 | `int-value` | the class measured for the value (`AS_MEASURED`): `RuntimeError` under torch, `ValueError` for a Python int alone | `ufunc_dtype`, `ufunc_dtypes`, `result_type`, under a library that refuses a Python number by its value in some other way; NumPy never does, nor JAX | The library refuses the call for the value of a Python number, and not as one of the kinds above: torch's `power` of an `int8` array to 128, of a `float16` array to the Python float `1e300`, and its sum of a `bool` array and 2**63. |
 | `no-promotion` | `RuntimeError` under torch, `ValueError` under JAX | `result_type`, under a library whose promotion refuses some types; NumPy never does | The library promotes no type from these element types: torch refuses `uint16` with `int8`, JAX a `float8` type with `float16`. |
 
+## Limits
+
+Refused only by a `Dialect` made with a limit, `sr.library(name, max_axes=...)` or `max_size=...` ([#126](https://github.com/sofeikov/shaperules/issues/126)). With none, the default, and from the module functions, a result past a library's limits is answered. The limit is checked once the rule returns, on a `Known` shape or size alone; an `Unknown`, its likely reading included, is left as it is. Under torch and JAX these kinds were not measured, and `raises` names `Exception`.
+
+| Kind | Raises | Answered by | Meaning |
+|---|---|---|---|
+| `too-many-axes` | `ValueError`; `IndexError` from `index` and `stack` | every rule that answers a shape, under `max_axes` | The result has more axes than `max_axes`. A run of axes counts as none, so a shape with one is refused only where its other axes are already too many. NumPy's limit is 64. |
+| `size-too-large` | `ValueError` | every rule that answers a shape or a size, under `max_size` | A size of the result, or its number of elements, is larger than `max_size`. A size that is a name is not checked, nor a number of elements with a name or a run of axes in it. NumPy's limit is `2**63 - 1` on a 64-bit platform. |
+
+```python
+>>> import shaperules as sr
+>>> np64 = sr.library("numpy", max_axes=64, max_size=2**63 - 1)
+>>> np64.expand_dims((1,) * 64, 0).refusal.kind
+'too-many-axes'
+>>> np64.index((1,) * 64, None).refusal.raises
+'IndexError'
+>>> np64.broadcast((2**62,), (2**62, 1)).refusal.kind
+'size-too-large'
+>>> sr.broadcast((2**62,), (2**62, 1))
+Known(value=(4611686018427387904, 4611686018427387904))
+
+```
+
 ## Found rules
 
 A rule found by calling the function is evidence and not a proof, so this kind is never the answer itself: it is the `likely` reading of an `Unknown`.

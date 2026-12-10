@@ -272,6 +272,21 @@ A client that learns the sizes later can turn a symbolic shape into a concrete o
 
 ```
 
+## Library limits
+
+The rules answer a result that NumPy can never make, such as one of more than 64 axes, as they prove it: `sr.expand_dims((1,) * 64, 0)` is `Known`. A strict client that records calls to run later can ask for those refused instead, with the limits of `sr.library` ([Refusals](../reference/refusals.md#limits)):
+
+```python
+>>> strict = sr.library("numpy", max_axes=64, max_size=2**63 - 1)
+>>> strict.expand_dims((1,) * 64, 0).refusal.kind
+'too-many-axes'
+>>> strict.matmul((32, "n", 64), (64, 10)) == sr.matmul((32, "n", 64), (64, 10))
+True
+
+```
+
+Every library takes `max_axes` and `max_size`, None by default for no limit. NumPy's values are `max_axes=64` and, on a 64-bit platform, `max_size=2**63 - 1`.
+
 ## Choosing
 
 | | Strict client | Static client |
