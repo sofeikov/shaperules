@@ -1,7 +1,7 @@
 """Putting per-axis answers together into the answer for a whole shape."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -72,6 +72,43 @@ def assemble(parts: Sequence[Dim | Run | Outcome[Dim] | Outcome[Shape]]) -> Outc
     return Unknown(reason, Known(tuple(dims)), tuple(doubts), shown)
 
 
+def checked_first(check: Outcome[Shape], answer: Outcome[Shape], apart: Refused | None) -> Outcome[Shape]:
+    """`answer`, after a check of sizes that NumPy makes before it and that may refuse.
+
+    A refusal of the check comes first. Where the check may refuse and
+    `answer` refuses at every assignment, which refusal NumPy raises
+    depends on the sizes: the answer is `Unknown`, likely the check's
+    refusal, `apart`, which NumPy raises wherever the sizes in doubt
+    differ, at every value but one. Otherwise the two are assembled, the
+    check's axes, if any, first.
+
+    Args:
+        check: The check NumPy makes first.
+        answer: What follows where the check passes.
+        apart: The check's refusal where the sizes in doubt differ; None
+            where there is none to name, and `answer` is the likely one.
+
+    Returns:
+        The answer.
+    """
+    if isinstance(check, Refused) or not isinstance(answer, Refused) or not isinstance(check, Unknown):
+        return assemble([check, answer])
+    likely = check.likely if isinstance(check.likely, Refused) else apart or answer
+    return Unknown(f"{check.reason}, and where that holds: {answer.refusal.message}", likely)
+
+
+def first_doubt(answer: Outcome[Any], message: Callable[[int | None], str]) -> Refused | None:
+    """The refusal of the first place `answer` is in doubt, where its sizes differ.
+
+    For `checked_first`. `message` writes its message from the axis of
+    the place. None where `answer` names no place in doubt.
+    """
+    if not isinstance(answer, Unknown) or not answer.doubts:
+        return None
+    doubt = answer.doubts[0]
+    return Refused(Refusal(doubt.kind, message(doubt.axis), axis=doubt.axis, sizes=doubt.sizes[:2]))
+
+
 def _extend(dims: list[Any], value: object) -> None:
     if isinstance(value, tuple) and not hasattr(value, "_fields"):
         dims.extend(value)
@@ -109,7 +146,7 @@ def _doubtful(
     return Unknown(reason, likely, (doubt,), (doubt,))
 
 
-def _between(refusal: Refusal, a: Dim, b: Dim) -> Refused:
+def between(refusal: Refusal, a: Dim, b: Dim) -> Refused:
     """The refusal, naming the two sizes that never fit."""
     return Refused(replace(refusal, sizes=(a, b)))
 
@@ -136,12 +173,12 @@ def meet(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
     for i, a in enumerate(distinct):
         for b in distinct[i + 1:]:
             if unequal(a, b):
-                return _between(refusal, a, b)
+                return between(refusal, a, b)
     reason = f"{what} must be equal: {_listing(distinct)}"
     apart = _apart_when_large(distinct)
     if apart is not None:
         # Equal only where a name is 0 or 1, `0` and `n`: the likely reading is the refusal.
-        return _doubtful(reason, _between(refusal, *apart), refusal, distinct)
+        return _doubtful(reason, between(refusal, *apart), refusal, distinct)
     return _doubtful(reason, _likely_one(distinct), refusal, distinct)
 
 
@@ -185,13 +222,13 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
             never = never or (a, b)
             # Two sizes that are never equal broadcast only when one is 1.
             if not can_be(a, 1) and not can_be(b, 1):
-                return _between(refusal, a, b)
+                return between(refusal, a, b)
     if never is None:
         # Sizes that fit only where a name is 0 or 1, `0` and `n`: the likely reading is the refusal.
         never = _apart_when_large(distinct, ones=True)
     reason = f"{what} must be equal or 1: {_listing(distinct)}"
     if never is not None:
-        return _doubtful(reason, _between(refusal, *never), refusal, distinct)
+        return _doubtful(reason, between(refusal, *never), refusal, distinct)
     return _doubtful(reason, _likely_one(distinct), refusal, distinct)
 
 

@@ -474,6 +474,20 @@ def test_concatenate(operands: list[tuple[str, ...]], axis: int | None) -> None:
      lambda: np.concatenate([empty((1, 1, 1)), empty((1, 1, 2)), empty((2, 1, 1))], 1), "join-mismatch", 2),
     ("hstack", lambda: sr.hstack([(1, 1), (2, 1), ()]),
      lambda: np.hstack([empty((1, 1)), empty((2, 1)), empty(())]), "join-mismatch", 0),
+    # Issue #150: the reductions and `normalize_axes` bring every axis into range before they look for one named
+    # twice; `squeeze` meets the axes in turn. `repeat` compares the number of counts with the axis first.
+    ("reduce", lambda: sr.reduce((3, 1), (0, 0, 5)),
+     lambda: np.sum(empty((3, 1)), axis=(0, 0, 5)), "axis-out-of-range", 5),
+    ("reduce_shape", lambda: sr.reduce_shape("median", (3, 4), (0, 0, 5)),
+     lambda: np.median(empty((3, 4)), axis=(0, 0, 5)), "axis-out-of-range", 5),
+    ("normalize_axes", lambda: sr.normalize_axes((0, 0, 5), 2),
+     lambda: np.lib.array_utils.normalize_axis_tuple((0, 0, 5), 2), "axis-out-of-range", 5),
+    ("squeeze", lambda: sr.squeeze((1, 1), (0, 0, 5)),
+     lambda: np.squeeze(empty((1, 1)), (0, 0, 5)), "axis-repeated", 0),
+    ("repeat", lambda: sr.repeat((3,), [1, -3], 0),
+     lambda: np.repeat(empty((3,)), [1, -3], axis=0), "repeat-count", None),
+    ("repeat", lambda: sr.repeat((0,), [-1, -3], 0),
+     lambda: np.repeat(empty((0,)), [-1, -3], axis=0), "repeat-count", None),
 ])
 def test_a_call_with_two_errors_is_refused_for_numpys(
     name: str, rule: Any, numpy_call: Any, kind: str, axis: int | None
@@ -485,6 +499,73 @@ def test_a_call_with_two_errors_is_refused_for_numpys(
     assert refused_as(raised, answer.refusal.raises), raised
     # NumPy's AxisError for the axis out of range, and ValueError, not AxisError, for the others.
     assert (type(raised).__name__ == "AxisError") == (kind == "axis-out-of-range"), raised
+
+
+@numpy_only
+@pytest.mark.parametrize("name", sr.reduce_shape_names())
+def test_a_reduction_brings_every_axis_into_range_before_it_looks_for_one_named_twice(name: str) -> None:
+    # Issue #150: NumPy raises AxisError for axis 5, by every reduction that takes several axes.
+    whole = getattr(np, name)
+    q = () if name not in _QUANTILES else (_QUANTILES[name],)
+    raised = call(lambda: whole(empty((3, 4)), *q, axis=(0, 0, 5)))
+    answer = sr.reduce_shape(name, (3, 4), (0, 0, 5))
+    if type(raised).__name__ != "AxisError":
+        # A reduction that takes one axis refuses the tuple first.
+        assert not isinstance(answer, sr.Refused) or answer.refusal.kind == "axis-not-integer", (name, answer)
+        return
+    assert isinstance(answer, sr.Refused), (name, answer)
+    assert (answer.refusal.kind, answer.refusal.axis, answer.refusal.raises) == ("axis-out-of-range", 5, "AxisError")
+
+
+@numpy_only
+def test_with_a_run_two_axes_in_range_that_name_one_entry_are_refused() -> None:
+    # Every axis is in range at every length of the run, so NumPy raises for the axis named twice.
+    for axis in [(-1, -1, 0), (0, -1, -1)]:
+        answer = sr.reduce(("*B", 3), axis)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-repeated", (axis, answer)
+    # Axis 5 is out of range while the run is short: AxisError there, the axis named twice elsewhere.
+    assert isinstance(sr.reduce(("*B", 3), (-1, -1, 5)), sr.Unknown)
+
+
+# What NumPy's message says for each refusal of the calls below, to tell two ValueErrors apart.
+_SAID = {
+    "join-mismatch": "must match exactly", "join-rank": "same number of dimensions",
+    "stack-mismatch": "same shape", "axis-out-of-range": "out of bounds",
+    "vecdot-core": "core dimension", "vecdot-batch": "broadcast", "matmul-core": "core dimension",
+    "matmul-batch": "broadcast", "repeat-count": "broadcast", "negative-size": "negative",
+}
+
+
+@numpy_only
+@pytest.mark.parametrize(("rule", "numpy_call", "shapes", "name", "elsewhere", "at_one"), [
+    # Issue #150: with a size in doubt, the refusal NumPy raises depends on it. Where the sizes in doubt differ,
+    # at every value but one, the earlier check refuses, and that is the likely reading; where they are equal,
+    # the later one.
+    (lambda s: sr.concatenate(s, axis=1), lambda s: np.concatenate([empty(x) for x in s], axis=1),
+     [(1, 1), ("m", 1), (1,)], "m", ("join-mismatch", 2), ("join-rank", 1)),
+    (lambda s: sr.stack(s, axis=5), lambda s: np.stack([empty(x) for x in s], axis=5),
+     [(1,), ("n",)], "n", ("stack-mismatch", 2), ("axis-out-of-range", 1)),
+    (lambda s: sr.vecdot(*s), lambda s: np.vecdot(empty(s[0]), empty(s[1])),
+     [(2, 4), (3, "m")], "m", ("vecdot-core", 3), ("vecdot-batch", 4)),
+    (lambda s: sr.matmul(*s), lambda s: np.matmul(empty(s[0]), empty(s[1])),
+     [(2, 1, 4), (3, "m", 5)], "m", ("matmul-core", 2), ("matmul-batch", 4)),
+    (lambda s: sr.repeat(s[0], [1, -3], 0), lambda s: np.repeat(empty(s[0]), [1, -3], axis=0),
+     [("n",)], "n", ("repeat-count", 3), ("negative-size", 2)),
+])
+def test_a_size_in_doubt_decides_which_refusal(
+    rule: Any, numpy_call: Any, shapes: list[tuple[Any, ...]], name: str,
+    elsewhere: tuple[str, int], at_one: tuple[str, int],
+) -> None:
+    answer = rule(shapes)
+    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
+    assert answer.likely.refusal.kind == elsewhere[0], answer
+    for kind, value in (elsewhere, at_one):
+        real = [tuple(value if d == name else d for d in s) for s in shapes]
+        known = rule(real)
+        assert isinstance(known, sr.Refused) and known.refusal.kind == kind, (real, known)
+        raised = call(lambda real=real: numpy_call(real))
+        assert refused_as(raised, known.refusal.raises), (real, raised)
+        assert _SAID[kind] in str(raised), (real, kind, raised)
 
 
 @numpy_only
@@ -579,6 +660,51 @@ def test_a_slice_of_step_0_is_refused() -> None:
     assert _fields(answer.cases.at({"n": 6}))[0] == "slice-step-zero"
     with pytest.raises(ValueError, match="slice step cannot be zero"):
         sr.slice_length(3, zero)
+
+
+@numpy_only
+def test_a_step_that_is_a_size_may_be_0_before_a_refusal() -> None:
+    # Issue #150: at step 0 NumPy raises the step's ValueError before the integer, or the arrays, after it.
+    from shaperules import dim
+    from shaperules import layout as L
+
+    by_k = slice(None, None, dim("k"))
+    for shape, key in [
+        ((4, 4), (by_k, 9)),
+        ((4, 4, 4), (by_k, [0, 1], [0, 1, 2])),
+        ((4, 4, 4), (by_k, 9, slice(None, None, 0))),
+        ((4, 4), (..., by_k, 9)),
+    ]:
+        answer = sr.index(shape, key)  # type: ignore[arg-type]
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), (shape, key, answer)
+        assert answer.likely.refusal.raises == "IndexError"
+        for k in (0, 1):
+            step = slice(None, None, k)
+            real = tuple(step if item is by_k else item for item in key)
+            raised = _numpy_error(shape, real)
+            if answer.cases is not None:
+                assert answer.cases.at({"k": k}).refusal.raises == type(raised).__name__, (key, k)  # type: ignore[union-attr]
+            assert type(raised).__name__ == ("ValueError" if k == 0 else "IndexError"), (key, k, raised)
+    assert sr.index((4, 4), (by_k, 9)).cases is not None  # type: ignore[union-attr]
+    # On a shape with a run of axes too, and in `layout.index`, which reads the shape rule.
+    assert isinstance(sr.index(("*B", 4), (..., by_k, 9)), sr.Unknown)
+    viewed = L.index(L.Layout((4, 4), (4, 1)), (by_k, 9))
+    assert isinstance(viewed, sr.Unknown) and _fields(viewed.likely)[0] == "index-out-of-bounds"  # type: ignore[arg-type]
+    # A step of 0 anywhere before raises the same: a step that is a size changes nothing then.
+    assert _fields(sr.index((4, 4), (by_k, slice(None, None, 0)))) == ("slice-step-zero", None, ())
+    # Integers before the step are checked first, and a step never 0 is not a doubt.
+    assert _fields(sr.index((4, 4), (9, by_k)))[:2] == ("index-out-of-bounds", 0)
+    assert _fields(sr.index((4, 4), (slice(None, None, dim("k + 1")), 9)))[:2] == ("index-out-of-bounds", 1)
+
+
+@numpy_only
+def test_an_array_of_no_axes_is_checked_where_it_is_written() -> None:
+    # Issue #150: NumPy reads a 0-d integer array as an integer, in the order written.
+    shape, key = (0, 1, 0), (sr.IntArray(()), 1)
+    assert _fields(sr.index(shape, key)) == ("index-out-of-bounds", 0, (0,))
+    raised = _numpy_error(shape, (np.zeros((), np.intp), 1))
+    assert "axis 0" in str(raised), raised
+    assert _fields(sr.index((2, 1), (5, sr.IntArray(()))))[:2] == ("index-out-of-bounds", 0)
 
 
 @numpy_only

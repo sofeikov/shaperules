@@ -63,7 +63,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `moveaxis-alike` | `TypeError` | `moveaxis`, under a library whose `moveaxis` takes one axis each or a sequence each; NumPy never does | One of `source` and `destination` is one axis and the other a sequence. |
 | `squeeze-size` | `ValueError` | `squeeze` | An axis named for removal has a size that is never 1. |
 
-`stack` has one case where `axis-out-of-range` carries `ValueError` in place of `AxisError`. NumPy compares the shapes of the arrays before it looks at the axis. When the axis is out of range and the shapes are not proven equal, NumPy raises either `ValueError` for the shapes or `AxisError` for the axis, depending on the sizes. `AxisError` is a `ValueError`, so `ValueError` is the class that is right for every assignment.
+NumPy compares the shapes of the arrays of `stack` before it looks at the axis. When the axis is out of range and the shapes are not proven equal, NumPy raises either `ValueError` for the shapes or `AxisError` for the axis, depending on the sizes, and the answer is `Unknown`. Its likely reading is the refusal of the shapes, which NumPy raises wherever the sizes in doubt differ.
 
 `tensordot` raises `IndexError` for an axis out of range, not `AxisError`: it indexes the shape with the axis. Its `axis-out-of-range` carries `IndexError`.
 
@@ -75,7 +75,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `reshape-two-unknowns` | `ValueError` | `reshape` | More than one size of the new shape is `-1`. |
 | `shape-not-a-tuple` | `TypeError` | `tile`, `reshape`, `broadcast_to`, under a library that takes no integer as a shape; NumPy never does | The shape, or the repetitions, are one integer where a sequence is wanted: torch's `torch.tile(t, 3)`. |
 | `join-empty` | `ValueError` | `concatenate`, `stack`, the stacks, `diff` | No array was given. |
-| `join-scalar` | `ValueError` | `concatenate`, the stacks, `diff` | The first array has no axes and so cannot be concatenated; under torch, any array. A later array with no axes under NumPy or JAX has another rank than the first, `join-rank`. |
+| `join-scalar` | `ValueError` | `concatenate` | The first array has no axes and so cannot be concatenated; under torch, any array. A later array with no axes under NumPy or JAX has another rank than the first, `join-rank`. |
 | `join-rank` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays have different numbers of axes. |
 | `join-mismatch` | `ValueError` | `concatenate`, the stacks, `diff` | The arrays differ along an axis that is not the one joined. |
 | `stack-mismatch` | `ValueError` | `stack` | The arrays do not all have one shape. |
@@ -86,7 +86,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `diff-order` | `ValueError` | `diff` | `n` is negative. |
 | `diff-ends` | `ValueError` | `diff`, under a library that takes `prepend` and `append` only with the array's axes; NumPy never does | `prepend` or `append` has another number of axes than the array, none included. |
 | `diff-scalar` | `ValueError` | `diff` | The array has no axes, and `n` is positive; under a library whose `diff` needs an axis, whatever `n` is, a negative `n` included. |
-| `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis, or the counts are nested, as in `[[2]]`. Under NumPy, a count NumPy cannot make an integer of: `bytes` that are not the text of one, as `b"x"`, or a float `nan`. NumPy reads `b"2"` as 2, truncates a float count toward 0, and wraps a NumPy `uint64` count around into `intp`, so `np.uint64(2**64 - 1)` is the count -1. |
+| `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis, or the counts are nested, as in `[[2]]`. Under NumPy, a count NumPy cannot make an integer of: `bytes` that are not the text of one, as `b"x"`, or a float `nan`. NumPy reads `b"2"` as 2, truncates a float count toward 0, and wraps a NumPy `uint64` count around into `intp`, so `np.uint64(2**64 - 1)` is the count -1. NumPy compares the number of counts with the axis before it looks for a negative count, so this comes before `negative-size`. |
 | `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis; under a library that takes a batch of sorted arrays, it has none, or the values have another number of axes. |
 | `searchsorted-batch` | `ValueError` | `searchsorted`, under a library that takes a batch of sorted arrays; NumPy never does | An axis before the last of the sorted array is never the size of the values' axis there. |
 | `kth-out-of-bounds` | `ValueError` | `partition`, `argpartition` | An index of `kth` is outside the axis, for an array that holds an element. `axis` is the axis as written, None for `axis=None`, and `sizes` is the size of the axis, or of the flattened array, then the index, as written: the first, in the order written, outside the axis at every size the refusal covers. |
@@ -104,7 +104,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `index-ellipsis` | `IndexError` | `index` | The key holds more than one `...`. |
 | `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
 | `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. |
-| `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. |
+| `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. A step that is a size, such as `k`, is 0 at one size only: before a refusal it makes the answer `Unknown`, likely that refusal, with this one where `k == 0`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. |
 | `index-negative-step` | `ValueError` | `index`, under a library that refuses a negative step; NumPy never does | A slice of the key has a negative step: torch's tensors take none, and `torch.flip` reverses an axis. |
 | `index-list` | `TypeError` | `index`, under a library that takes no list as a key; NumPy never does | The key is a list. Index with a tuple, or with an array of the list's positions. |
 | `index-not-integer` | `IndexError` | `index`, under NumPy | A list written in the key makes an array NumPy does not index with: integers beside a NumPy `uint64`, which promote to floats, as `[1, np.uint64(1)]`, or an object that has only `__index__`, which makes an object array. |
@@ -241,8 +241,8 @@ The case of `stack` described above:
 ```python
 >>> sr.stack([("n", 3), ("n", 3)], axis=5).refusal.raises
 'AxisError'
->>> sr.stack([("n", 3), ("m", 3)], axis=5).refusal.raises
-'ValueError'
+>>> sr.stack([("n", 3), ("m", 3)], axis=5).likely.refusal.kind
+'stack-mismatch'
 
 ```
 
@@ -261,7 +261,10 @@ A refusal about one axis also carries that axis, for a caller that writes its ow
 
 - For `axis-out-of-range` and `axis-repeated` it is the axis as the caller wrote it.
 - For `squeeze-size` it is the index of the axis whose size is not 1.
-- For `broadcast`, `matmul-batch`, `vecdot-batch`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes.
+- For `broadcast`, `join-mismatch` and `stack-mismatch` it is the axis where the sizes disagree, and `sizes` holds the two sizes.
+- For `matmul-batch` and `vecdot-batch` it is the axis where the sizes disagree, counted from the end of the leading axes, the ones that broadcast: -1 is the last of them, not the last axis of an operand, which is a core axis. `sizes` holds the two sizes. Under a library whose `vecdot` broadcasts first, `vecdot-batch` counts from the end of the operands. Where the sizes disagree before a run of axes the axis is None.
+- For `broadcast-to` it is the axis of the target, counted from its end, and `sizes` holds the array's size there and the target's.
+- For `pad-empty-axis` it is the axis with no element, and for `pad-width` under a library whose constant mode crops, the axis cut below 0.
 - For `kth-out-of-bounds` it is the axis as written, or None for `axis=None`, and `sizes` holds the size of that axis, or of the flattened array, and the index of `kth` that falls outside it, as written: `(5, -6)` for a kth of -6, which NumPy's message gives as -1. With several out of bounds it is the first in the order written that is out of bounds at every size the refusal covers. With known sizes that is the index NumPy's message names. With a named size NumPy may name an earlier one at some sizes: the cases of `partition(("n",), (1, 3))` refuse `1 <= n <= 3` with kth 3, and NumPy names kth 1 at `n = 1`.
 - For `index-mask-shape` it is the axis the mask does not fit, and `sizes` holds the mask's size and the axis's.
 - For `index-out-of-bounds` it is the axis as the message counts it: from the front, or from the back (-1 is the last) for an item after `...` on a shape with a run of axes. `sizes` holds the size of the axis and the integer as written, `(5, -6)` for an index of -6 on an axis of size 5, or the size alone for an array of positions on an axis of size 0, whose values are not known.
@@ -283,6 +286,14 @@ For every other kind the axis is `None`.
 (1, (3, 4))
 >>> sr.matmul((2, 3), (4, 5)).refusal.sizes
 (3, 4)
+>>> refusal = sr.matmul((2, 2, 4, 5), (3, 5, 6)).refusal
+>>> refusal.kind, refusal.axis, refusal.sizes
+('matmul-batch', -1, (2, 3))
+>>> refusal = sr.broadcast_to((3,), (1,)).refusal
+>>> refusal.axis, refusal.sizes
+(-1, (3, 1))
+>>> sr.pad((0, 3), 1, mode="edge").refusal.axis
+0
 >>> refusal = sr.partition((4, 5), (1, 7)).refusal
 >>> refusal.axis, refusal.sizes
 (-1, (5, 7))
