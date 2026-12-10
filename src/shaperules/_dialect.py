@@ -298,7 +298,10 @@ def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwar
     if rule == "reduce_shape":
         rule = f"reduce_shape:{args[0] if args else kwargs['name']}"
     elif rule == "product_dtype" and isinstance(outcome, Refused) and outcome.refusal.kind in _SCALAR_PRODUCTS:
-        # A Python number beside matmul or vecdot: the library raises what the product itself raises for it.
+        if outcome.refusal.measured:
+            # Read from the library's own cell for an operand with no axes: the class is the one it raised.
+            return answer
+        # A value with no axes beside matmul or vecdot: the library raises what the product itself raises for it.
         rule = _SCALAR_PRODUCTS[outcome.refusal.kind]
     return cast(R, _RELABEL(outcome, profile, rule))
 
@@ -494,13 +497,48 @@ def _int_past_the_default(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
             "OverflowError, or bool where it has compiled the call for an int that fits")
 
 
+_INTEGER_POWERS = frozenset({"power", "pow"})
+
+
+def _integer_exponent_with_no_axes(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's `power` with an exponent that is an integer array with no axes: the answer depends on tracing.
+
+    Called eagerly, `jnp.power` reads such an exponent's value and raises
+    the base to it by repeated multiplication (`lax.integer_pow`), keeping
+    the base's type: `jnp.power(uint8_array, jnp.int8(2))` is `uint8`, and
+    a `bool` base gives the default integer. Traced under `jit`, the
+    exponent has no value to read, and the two promote as arrays: `int16`.
+    The operator `**` is the same call. The tables hold the traced answer;
+    the answer here is `Unknown`, so that none depends on whether the call
+    is traced. An exponent of `bool` or of a float is promoted as an array
+    either way.
+    """
+    name = args[0] if args else kwargs.get("name")
+    if not isinstance(name, str) or name not in _INTEGER_POWERS or len(args) != 3:
+        return None
+    exponent = args[2]
+    if not isinstance(exponent, _dtypes.ZeroD):
+        return None
+    dtypes = LIBRARY.get().dtypes
+    found = dtypes.canonical(exponent.dtype)
+    if not isinstance(found, str) or dtypes.DTYPE_INFO[found][0] not in "iu":
+        return None
+    return (f"answers {name} with an integer exponent that has no axes by whether the call is traced: "
+            "the base's own type where the exponent's value is read, the promoted type under jit")
+
+
+def _ufunc_bugs(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """JAX's bugs in the ufuncs: each of the two finders in turn."""
+    return _int_past_the_default(args, kwargs) or _integer_exponent_with_no_axes(args, kwargs)
+
+
 JAX_BUGS: dict[str, Bug] = {
     "index": _boolean_scalar_key,
     "moveaxis": _repeated_destination,
     "pad": _statistic_of_nothing,
     "repeat": _negative_counts,
-    "ufunc_dtype": _int_past_the_default,
-    "ufunc_dtypes": _int_past_the_default,
+    "ufunc_dtype": _ufunc_bugs,
+    "ufunc_dtypes": _ufunc_bugs,
 }
 """The calls where JAX has a bug: they answer `Unknown` under JAX, in both modes."""
 

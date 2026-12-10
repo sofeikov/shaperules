@@ -48,6 +48,8 @@ The answer is torch's wherever the two differ. The main differences, measured ca
 - **Products.** `dot` and `outer` take vectors only; `tensordot` refuses a negative count of axes, and takes `axes` as an int or a pair of sequences; `vecdot` broadcasts its operands first.
 - **Single functions.** `clip` needs a bound; `expand_dims` takes one axis; `pad` pads every axis only in mode `"constant"`, and a negative width crops; `diff` needs an axis, and takes `prepend` and `append` only with the tensor's axes; `searchsorted` takes a batch of sorted arrays. `tile`, `reshape` and `broadcast_to` take a shape as a sequence, never one integer, and `-1` in `broadcast_to`'s target keeps the tensor's size at that axis, as `expand` does.
 - **Element types.** torch promotes by category first: an int with a float gives the float's type, so `int64` with `float16` is `float16`, where NumPy gives `float64`, and true division of two ints is `float32`, torch's default. A Python number given by its value is judged as torch judges it. A Python int that fits `int64` wraps into an integer array's type, where NumPy raises; one from 2**64, or below -2**63, is refused, `int-overflow`. torch has refusals by value of its own too, of the kind `int-value`: `power` converts its exponent with a check, so an `int8` array to 128 is refused, and so is a `float16` array to the Python float `1e300`. A value between two of the measured ones that disagree answers `Unknown`, as does the type `int` wherever some value would change the answer.
+- **Operators.** torch's functions refuse a Python number in first place where NumPy's take one: `torch.less(1, t)` is a `TypeError`. Its operators take one, since `1 < t` is asked of the tensor, as `t > 1`. `operator=True` on `ufunc_dtype` and `ufunc_dtypes` asks for the operator, from rows asked of torch's operators: `1j / t` of a `float16` tensor is `complex32`, where `t / 1j` and `torch.true_divide` refuse it, and `~t` of a float tensor raises `TypeError` where `torch.bitwise_not` raises `NotImplementedError`, a `RuntimeError`, which is the class its refusal names.
+- **Tensors with no axes.** A 0-d tensor, `sr.dtypes.ZeroD("int64")`, is read below every tensor with axes, as a Python number is: only its kind counts, so an `int8` tensor plus a 0-d `int64` tensor is `int8`, and plus a 0-d `float64` tensor `float64`, the 0-d tensor's own type where its kind is the higher. Two 0-d tensors promote as tensors do. Unlike a Python number it is never judged by its value. torch's tables hold a 0-d input for each of its types, for every ufunc, operator and product and for `result_type` of two operands; `result_type` of three or more with a 0-d operand is `Unknown`, since `torch.result_type` takes two. `matmul` refuses a 0-d operand, `matmul-scalar` with `RuntimeError`, and `vecdot` takes it, refusing only the element types it refuses for tensors with axes.
 
 ```python
 >>> torch.index((5,), slice(None, None, -1)).refusal.kind
@@ -78,6 +80,16 @@ Known(value='int8')
 'RuntimeError'
 >>> torch.ufunc_dtype("add", "int8", int)
 Unknown(reason='add with a Python int depends on its value: some give OverflowError; pass the value', likely=Known(value='int8'))
+>>> torch.ufunc_dtype("less", 1, "int8").refusal.raises
+'TypeError'
+>>> torch.ufunc_dtype("less", 1, "int8", operator=True)
+Known(value='bool')
+>>> torch.ufunc_dtype("add", "int8", sr.dtypes.ZeroD("int64"))
+Known(value='int8')
+>>> torch.ufunc_dtype("add", sr.dtypes.ZeroD("int8"), sr.dtypes.ZeroD("int64"))
+Known(value='int64')
+>>> torch.result_type("int8", sr.dtypes.ZeroD("float64"))
+Known(value='float64')
 
 ```
 
@@ -111,6 +123,5 @@ A few calls answer `Unknown` for known sizes, by torch's own behaviour rather th
 
 What is not modelled for NumPy is not modelled for torch either ([Limitations](../internals/limitations.md)). Beyond that:
 
-- Operators and 0-d tensors as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)) are not tabulated for torch.
 - torch's own functions with no NumPy counterpart, and its arguments that NumPy does not take, have no rule: the rules keep NumPy's names and keywords.
 - The rules were measured against torch 2.15 on the CPU, its arrays of `float32`. A later torch is compared weekly, and a difference there is fixed by measuring again.

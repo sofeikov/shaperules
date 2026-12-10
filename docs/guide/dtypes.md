@@ -475,6 +475,75 @@ A Python float or complex never raises by its value: its type is enough, and the
 
 A ufunc registered with `register_ufunc` has no table by value: a Python int there gives `Unknown`, likely the answer for a small one.
 
+## Operators
+
+`a + b` is not always `np.add(a, b)`. `operator=True`, on `ufunc_dtype` and `ufunc_dtypes`, asks for the operator of a ufunc that has one: `add` for `+`, `less` for `<`, `power` for `**`, `negative` for `-a`, `invert` for `~a`, `absolute` for `abs(a)` and the others. The answers come from rows of their own in the tables, asked of the operator.
+
+In NumPy the two differ in one place. `**` sends the exponents 2, 0.5, -1 and a few others to `square`, `sqrt` and `reciprocal`, so a `bool` array to the Python int 2 is `int8`, where `np.power` gives `int64`:
+
+```python
+>>> sr.ufunc_dtype("power", "bool", 2)
+Known(value='int64')
+>>> sr.ufunc_dtype("power", "bool", 2, operator=True)
+Known(value='int8')
+>>> sr.ufunc_dtype("power", "bool", 3, operator=True)
+Known(value='int64')
+
+```
+
+NumPy 2.1 and 2.2 read more exponents by their value: a float, and an array with no axes of an integer or float type, went to `square`, `sqrt` and the others too, which keep the base's type where `power` promotes the two. Where those versions and the later ones differ the answer is `Unknown`, likely the later one:
+
+```python
+>>> sr.ufunc_dtype("power", "bool", 2.0, operator=True).likely
+Known(value='float64')
+>>> sr.ufunc_dtype("power", "float16", sr.dtypes.ZeroD("int16"), operator=True).likely
+Known(value='float32')
+>>> sr.ufunc_dtype("power", "float64", sr.dtypes.ZeroD("int16"), operator=True)
+Known(value='float64')
+
+```
+
+Under another library they differ more: torch's functions refuse a Python number in first place, and its operators take one ([torch](torch.md)).
+
+A ufunc with no operator, and an operator of Python numbers alone, which is Python's own, answer `Unknown`:
+
+```python
+>>> sr.ufunc_dtype("sqrt", "float32", operator=True)
+Unknown(reason="ufunc 'sqrt' has no operator that is tabulated", likely=None)
+>>> sr.ufunc_dtype("add", 1, 2, operator=True)
+Unknown(reason="add of Python numbers alone is Python's own operator: no array is among the operands", likely=None)
+
+```
+
+`@` is `matmul`, which `product_dtype` answers.
+
+## Arrays with no axes
+
+An operand that is an array with no axes, `np.array(3)`, is written `sr.dtypes.ZeroD("int64")`, in `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype`. NumPy promotes it as any array of its type, so the answer is the one for the type; it is not a Python number, and is not judged by its value:
+
+```python
+>>> zero = sr.dtypes.ZeroD("int64")
+>>> sr.ufunc_dtype("add", "int8", zero)
+Known(value='int64')
+>>> sr.result_type("int8", zero)
+Known(value='int64')
+
+```
+
+`matmul` and `vecdot` refuse an operand with no axes, as the shape rules do, and the other products take it:
+
+```python
+>>> sr.product_dtype("matmul", "int8", zero).refusal.kind
+'matmul-scalar'
+>>> sr.product_dtype("dot", "int8", zero)
+Known(value='int64')
+
+```
+
+A NumPy scalar, `np.float32(1)` or `np.True_`, is not an array with no axes, and has no spelling: it mostly promotes as an array of its type, but `np.float64` is also a Python `float`, so `1j + np.float64(1)` is a Python `complex`, and `**` with the Python int 2 is `power` for a scalar where it is `square` for a 0-d array, so `np.True_ ** 2` is `int64` and `np.array(True) ** 2` is `int8`.
+
+The spelling exists for the libraries where it matters: torch reads a 0-d tensor below every tensor with axes ([torch](torch.md)).
+
 ## The platform
 
 The integer results `int64` and `uint64` in the tables are those of a 64-bit platform, where NumPy's default integer has 64 bits. The other limits are in [Limitations and roadmap](../internals/limitations.md).

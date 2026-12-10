@@ -431,3 +431,472 @@ def test_jax_answers_an_int_past_its_default_integer_by_what_ran_before(name: st
     environment = {**os.environ, "JAX_PLATFORMS": "cpu"}
     done = subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True, env=environment)
     assert done.stdout.split() == ["OverflowError", "bool", "bool"], done.stdout
+
+
+# --- Operands with no axes, and operators ------------------------------------
+
+ZeroD = sr.dtypes.ZeroD
+
+ASKED: tuple[str, ...] = TYPES.names
+"""The types an operand with no axes is asked in beside each other: every one, but under JAX a few of each kind.
+
+Called eagerly, JAX compiles each call for its shapes and types, some ten
+milliseconds a cell, and a cell with a 0-d operand is a cell of its own.
+Under JAX the other types are asked too, each beside itself and beside
+the types of `PARTNERS` in either place (`PAIRS`), and beside a Python
+number at the values of `FEWEST`.
+"""
+PARTNERS = ("int32", "float32")
+if LIBRARY.startswith("jax"):
+    ASKED = tuple(n for n in TYPES.names if n in (
+        "bool", "int8", "int32", "int64", "uint8", "float16", "float32", "float64", "complex64"))
+SAMPLED = tuple(n for n in TYPES.names if n not in ASKED)
+PAIRS: list[tuple[str, str]] = [
+    *itertools.product(ASKED, repeat=2),
+    *((a, a) for a in SAMPLED),
+    *(pair for a in SAMPLED for b in PARTNERS for pair in ((a, b), (b, a))),
+]
+"""The pairs of types asked with a 0-d operand: every type is in one, in each place."""
+
+# Beside a 0-d operand, a Python number is asked at its probes and a few values between.
+FEWER: dict[type, list[Any]] = {
+    int: sorted({*INTS.probes, *PAIR_VALUES, 3, 100, 1000, 40_000, -129, 2**62}),
+    float: [*FLOATS.probes, 2.0, 65519.0, 1e39],
+    complex: [*COMPLEXES.probes, 3j, 2 + 0j],
+}
+# And beside a 0-d operand of a type of `SAMPLED`, at a few values either side of each edge a library has.
+FEWEST: dict[type, list[Any]] = {
+    int: [1, 2, -1, 0, 255, 256, 70_000, -40_000, 2**31, 2**40, 2**63 - 1, 2**63, 2**64, -(2**63) - 1, 2**70],
+    float: [1.5, 2.0, 65519.0, 1e39, float("inf"), float("nan")],
+    complex: [1j, 2 + 0j, 1e300j],
+}
+
+
+def fewer(dtype: str, scalar: type) -> list[Any]:
+    """The values of a Python number asked beside a 0-d operand of a type."""
+    return FEWER[scalar] if dtype in ASKED else FEWEST[scalar]
+
+
+POWERS = ("pow", "power", "float_power")
+HELD = (1, 2, 0, -1, 0.5)
+"""The values a 0-d operand holds when the library is asked: no answer may depend on which."""
+_HOLDS = {"b": (1, 0), "u": (1, 2, 0), "i": (1, 2, 0, -1), "f": HELD, "c": HELD}
+_filled: dict[tuple[str, tuple[int, ...], Any], Any] = {}
+
+
+def held(operands: Any) -> list[Any]:
+    """The values of `HELD` that every 0-d operand among `operands` can hold; 1 alone where there is none."""
+    values = list(HELD)
+    for operand in operands:
+        if isinstance(operand, ZeroD):
+            kind = PROFILE.dtypes.DTYPE_INFO[PROFILE.dtypes.canonical(operand.dtype)][0]
+            values = [value for value in values if value in _HOLDS[kind]]
+    return values if any(isinstance(operand, ZeroD) for operand in operands) else [1]
+
+
+def filled(dtype: str, shape: tuple[int, ...], value: Any) -> Any:
+    """An array of a type and shape holding `value` in every element, or None where the library cannot make it."""
+    key = (dtype, shape, value)
+    if key not in _filled:
+        ones = library().ones(shape, dtype)
+        if value == 1:
+            _filled[key] = ones
+        else:
+            xp = importlib.import_module({"numpy": "numpy", "torch": "torch"}.get(LIBRARY, "jax.numpy"))
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    made = xp.full_like(ones, value)
+                assert library().dtype_name(made) == library().dtype_name(ones) and tuple(made.shape) == shape
+                _filled[key] = made
+            except Exception:  # noqa: BLE001 - a type the library makes but cannot fill, as torch's float8
+                _filled[key] = None
+    return _filled[key]
+
+
+def given(operand: Any, shape: tuple[int, ...] = (1,), value: Any = 1) -> Any:
+    """An operand as the library is given it: an array with no axes holding `value` for a `ZeroD`, or `stand_in`'s."""
+    if isinstance(operand, ZeroD):
+        return filled(operand.dtype, (), value)
+    return stand_in(operand, shape)
+
+
+OF_THE_DATA = ("negative integer powers", "ZeroDivisionError")
+"""What a library says when it refuses the values its arrays hold, which no rule here reads."""
+
+
+def of_the_data(got: Any, value: Any) -> bool:
+    """Whether a refusal is for the values the arrays hold, whatever their axes.
+
+    NumPy and torch refuse an integer array to a negative integer power,
+    and torch an integer array divided by zero. An array with axes
+    holding the same values is refused the same way: the refusal is the
+    data's, not for the operand having no axes.
+    """
+    return isinstance(got, Exception) and value != 1 and any(said in str(got) for said in OF_THE_DATA)
+
+
+def answers(function: Any, form: Any, shape: tuple[int, ...] = (1,)) -> list[tuple[Any, Any]]:
+    """What the library gives for the operands of `form`, once for each value their 0-d operands can hold.
+
+    A refusal for the values themselves is left out (`of_the_data`).
+    """
+    found = []
+    for value in held(form):
+        operands = [given(x, shape, value) for x in form]
+        if any(operand is None for operand in operands):
+            continue
+        got = real(function, *operands)
+        if not of_the_data(got, value):
+            found.append((value, got))
+    return found
+
+
+def spelled(operand: Any) -> Any:
+    """An operand as the adapter's `result_type` takes it: `0d:int64` for an array with no axes."""
+    return f"0d:{operand.dtype}" if isinstance(operand, ZeroD) else operand
+
+
+def with_no_axes(a: str, b: str) -> list[tuple[Any, Any]]:
+    """Two types with a 0-d operand in either place and both."""
+    return [(a, ZeroD(b)), (ZeroD(a), b), (ZeroD(a), ZeroD(b))]
+
+
+def holds(ask: Any, function: Any, args: list[Any], position: int, scalar: type, values: list[Any],
+          skip: Any = None, every: bool = False) -> None:
+    """Each value of a Python number at `position` among `args` against the library, and its type against them all."""
+    typed = ask(*args)
+    outcomes = []
+    # A 0-d operand beside the number holds each of its values in turn, and each of them beside a power.
+    cycle = held(args)
+    for at, value in enumerate(values):
+        if skip is not None and skip(value):
+            continue
+        operands = [value if i == position else a for i, a in enumerate(args)]
+        answer = ask(*operands)
+        for inside in cycle if every else [cycle[at % len(cycle)]]:
+            made = [a if i == position else given(a, value=inside) for i, a in enumerate(operands)]
+            if any(operand is None for operand in made):
+                continue
+            got = real(function, *made)
+            if of_the_data(got, inside):
+                continue
+            assert agrees(answer, got), (operands, inside, answer, got)
+            outcomes.append(got)
+    if not isinstance(typed, Unknown):
+        assert all(agrees(typed, got) for got in outcomes), (args, typed)
+
+
+@pytest.mark.parametrize("name", UFUNCS)
+def test_an_operand_with_no_axes_is_the_librarys(name: str) -> None:
+    """A 0-d operand of a ufunc, in either place and both, beside each type: the answer is the library's."""
+    function = asked_here(name)
+    if arity(name) == 1:
+        forms: list[tuple[Any, ...]] = [(ZeroD(a),) for a in TYPES.names]
+    else:
+        forms = [form for a, b in PAIRS for form in with_no_axes(a, b)]
+    for form in forms:
+        answer = rules.ufunc_dtypes(name, *form)
+        for value, got in answers(function, form):
+            assert agrees(answer, got), (name, form, value, answer, got)
+
+
+@pytest.mark.parametrize("name", [n for n in UFUNCS if arity(n) == 2])
+def test_an_operand_with_no_axes_beside_a_python_number_is_the_librarys(name: str) -> None:
+    """A Python number by its value, and as its type, beside a 0-d operand of each type, and a Python bool."""
+    function = asked_here(name)
+    for a, position, scalar in itertools.product(TYPES.names, range(2), (int, float, complex)):
+        args: list[Any] = [ZeroD(a), ZeroD(a)]
+        args[position] = scalar
+        holds(lambda *operands: rules.ufunc_dtypes(name, *operands), function, args, position, scalar,
+              fewer(a, scalar), skip=lambda value, position=position: costly(name, position, value),
+              every=name in POWERS)
+    for a, position, value in itertools.product(TYPES.names, range(2), (True, False)):
+        args = [ZeroD(a), ZeroD(a)]
+        args[position] = value
+        answer = rules.ufunc_dtypes(name, *args)
+        got = real(function, *(x if i == position else given(x) for i, x in enumerate(args)))
+        assert agrees(answer, got), (name, args, answer, got)
+
+
+def operators() -> dict[str, Any]:
+    """The ufuncs whose operator has a row, each operator once under one of NumPy's names, with its function."""
+    seen: dict[str, str] = {}
+    for name in sorted(TYPES.operators):
+        seen.setdefault(getattr(generator.np, name).__name__, name)
+    return {name: generator.operator_of(name) for name in sorted(seen.values())}
+
+
+OPERATORS = sorted(TYPES.operators)
+
+
+def operator_here(name: str) -> Any:
+    found = operators()
+    if name not in found:
+        pytest.skip(f"{name} is the operator of another name")
+    return found[name]
+
+
+@pytest.mark.parametrize("name", OPERATORS)
+def test_an_operator_of_arrays_is_the_librarys(name: str) -> None:
+    """`a + b` of two arrays of each type, and with a 0-d operand in either place and both; `-a` of one."""
+    function = operator_here(name)
+    if arity(name) == 1:
+        forms: list[tuple[Any, ...]] = [form for a in TYPES.names for form in ((a,), (ZeroD(a),))]
+    else:
+        forms = [(a, b) for a, b in itertools.product(TYPES.names, repeat=2)]
+        forms += [form for a, b in PAIRS for form in with_no_axes(a, b)]
+    for form in forms:
+        answer = rules.ufunc_dtypes(name, *form, operator=True)
+        one = rules.ufunc_dtype(name, *form, operator=True)
+        for value, got in answers(function, form):
+            assert agrees(answer, got), (name, form, value, answer, got)
+            assert agrees(one, got), (name, form, value, one, got)
+
+
+@pytest.mark.parametrize("name", [n for n in OPERATORS if arity(n) == 2])
+@pytest.mark.parametrize("scalar", [int, float, complex])
+def test_an_operator_with_a_python_number_is_the_librarys(name: str, scalar: type) -> None:
+    """`a + 2` and `2 + a`: each value of a Python number on either side of an array of each type, and its type.
+
+    Beside a 0-d operand too, at fewer values.
+    """
+    function = operator_here(name)
+
+    def ask(*operands: Any) -> Any:
+        return rules.ufunc_dtypes(name, *operands, operator=True)
+
+    for other, position in itertools.product(TYPES.names, range(2)):
+        args: list[Any] = [other, other]
+        args[position] = scalar
+        holds(ask, function, args, position, scalar, VALUES[scalar],
+              skip=lambda value, position=position, other=other: skipped(name, position, value, other))
+    for other, position in itertools.product(TYPES.names, range(2)):
+        args = [ZeroD(other), ZeroD(other)]
+        args[position] = scalar
+        holds(ask, function, args, position, scalar, fewer(other, scalar),
+              skip=lambda value, position=position: costly(name, position, value), every=name in POWERS)
+
+
+@pytest.mark.parametrize("name", OPERATORS)
+def test_an_operator_of_python_numbers_alone_is_pythons_own(name: str) -> None:
+    """No array is among the operands, so no library answers: `Unknown`. And a Python bool beside an array."""
+    function = operator_here(name)
+    numbers: list[Any] = [1, 2.5, 1j, True, int, float, complex]
+    if arity(name) == 1:
+        for number in numbers:
+            assert isinstance(rules.ufunc_dtypes(name, number, operator=True), Unknown), (name, number)
+        return
+    for a, b in itertools.product(numbers, repeat=2):
+        assert isinstance(rules.ufunc_dtypes(name, a, b, operator=True), Unknown), (name, a, b)
+    for other, position, value in itertools.product([*TYPES.names, *map(ZeroD, TYPES.names)], range(2), (True, False)):
+        args: list[Any] = [other, other]
+        args[position] = value
+        answer = rules.ufunc_dtypes(name, *args, operator=True)
+        got = real(function, *(x if i == position else given(x) for i, x in enumerate(args)))
+        assert agrees(answer, got), (name, args, answer, got)
+
+
+def test_a_ufunc_with_no_operator_is_named() -> None:
+    for name, count in (("sqrt", 1), ("maximum", 2), ("divmod", 2), ("matmul", 2)):
+        answer = rules.ufunc_dtypes(name, *["float32"] * count, operator=True)
+        assert isinstance(answer, Unknown) and name in answer.reason, answer
+    assert isinstance(rules.ufunc_dtype("arctan2", "float32", "float32", operator=True), Unknown)
+    # A wrong number of operands is an error of the call, with the operator as without.
+    for operator in (False, True):
+        with pytest.raises(ValueError, match="takes 1 operand"):
+            rules.ufunc_dtypes("sqrt", "float32", "float32", operator=operator)
+        with pytest.raises(ValueError, match="takes 2 operands"):
+            rules.ufunc_dtypes("add", "float32", operator=operator)
+
+
+def test_result_type_of_an_operand_with_no_axes_is_the_librarys() -> None:
+    """A 0-d operand of `result_type` beside each type, each 0-d operand and Python numbers; alone; among three."""
+    library()
+    numbers: list[Any] = [2, 1.5, 1j, True, *PAIR_VALUES]
+    for a in TYPES.names:
+        zero = ZeroD(a)
+        lone = rules.result_type(zero)
+        assert agrees(lone, (library().dtype_name(given(zero)),)), (a, lone)
+        others: list[Any] = [*TYPES.names, *map(ZeroD, TYPES.names), *numbers]
+        for other in others:
+            for operands in ((zero, other), (other, zero)):
+                got = promoted(*map(spelled, operands))
+                if got is None:
+                    continue
+                answer = rules.result_type(*operands)
+                assert agrees(answer, got), (operands, answer, got)
+        typed = rules.result_type(zero, int)
+        for value in FEWER[int]:
+            got = promoted(spelled(zero), value)
+            if got is not None:
+                assert agrees(rules.result_type(zero, value), got), (a, value, got)
+                assert isinstance(typed, Unknown) or agrees(typed, got), (a, value, typed, got)
+    # Among three operands, where the library has a call that promotes them together.
+    for a, b in PAIRS:
+        for operands in ((ZeroD(a), b, "int8"), (a, ZeroD(b), ZeroD(a)), (ZeroD(a), b, 2), (1.5, ZeroD(a), b)):
+            got = promoted(*map(spelled, operands))
+            answer = rules.result_type(*operands)
+            if got is not None and LIBRARY != "torch":
+                assert agrees(answer, got), (operands, answer, got)
+            if LIBRARY == "torch":
+                # torch's result_type takes two operands, and torch.cat no tensor without axes.
+                assert isinstance(answer, Unknown), (operands, answer)
+
+
+@pytest.mark.parametrize("name", sorted(TYPES.products))
+def test_product_of_an_operand_with_no_axes_is_the_librarys(name: str) -> None:
+    """A 0-d operand of a product, in either place and both, beside each type and beside Python numbers."""
+    function = library().call(name)
+    call = (lambda a, b: function(a, b, 0)) if name == "tensordot" else function
+    for a, b in PAIRS:
+        with_axes = real(call, stand_in(a, (2,)), stand_in(b, (2,)))
+        for form in with_no_axes(a, b):
+            answer = rules.product_dtype(name, *form)
+            for value, got in answers(call, form, (2,)):
+                assert agrees(answer, got), (name, form, value, answer, got)
+            if isinstance(answer, Refused) and name in ("matmul", "vecdot"):
+                # Refused for having no axes only where arrays with axes are taken; else for the types, as they are.
+                scalar = answer.refusal.kind == f"{name}-scalar"
+                assert scalar == (not isinstance(with_axes, Exception)), (name, form, answer, with_axes)
+                if not scalar:
+                    assert answer.refusal.kind == rules.product_dtype(name, a, b).refusal.kind, (name, form, answer)
+            elif isinstance(answer, Refused):
+                # The other products have no kind for it: torch's `dot` of a 0-d tensor has no loop.
+                assert answer.refusal.kind == "no-loop", (name, form, answer)
+    for a in TYPES.names:
+        numbers: list[Any] = [2, 1.5, 1j, True, False, *(FEWER[int][::3] if a in ASKED else FEWEST[int])]
+        for number, at in itertools.product(numbers, range(2)):
+            form = (number, ZeroD(a)) if at else (ZeroD(a), number)
+            answer = rules.product_dtype(name, *form)
+            inside = held(form)
+            operands = [given(x, (2,), inside[numbers.index(number) % len(inside)]) for x in form]
+            if any(operand is None for operand in operands):
+                continue
+            got = real(call, *operands)
+            assert agrees(answer, got), (name, form, answer, got)
+            if type(number) is int:
+                typed = rules.product_dtype(name, *(int if x is number else x for x in form))
+                assert isinstance(typed, Unknown) or agrees(typed, got), (name, form, typed, got)
+
+
+def test_operators_and_operands_with_no_axes_by_example() -> None:
+    """What each library was measured to do, by one example each."""
+    zero = ZeroD("int64")
+    if LIBRARY == "numpy":
+        # A 0-d array promotes as any array of its type.
+        assert rules.ufunc_dtype("add", "int8", zero) == Known("int64")
+        assert rules.result_type("int8", zero) == Known("int64")
+        assert rules.ufunc_dtype("add", ZeroD("uint8"), 300).refusal.kind == "int-overflow"
+        # `**` sends the exponent 2 to `square`.
+        assert rules.ufunc_dtype("power", "bool", 2) == Known("int64")
+        assert rules.ufunc_dtype("power", "bool", 2, operator=True) == Known("int8")
+        assert rules.ufunc_dtype("power", "bool", 3, operator=True) == Known("int64")
+        assert rules.ufunc_dtype("power", "bool", 50, operator=True) == Known("int64")
+        typed = rules.ufunc_dtype("power", "bool", int, operator=True)
+        assert isinstance(typed, Unknown) and typed.likely == Known("int64")
+        assert rules.ufunc_dtype("less", 1, "int8", operator=True) == Known("bool")
+        scalar = rules.product_dtype("matmul", "int8", zero)
+        assert (scalar.refusal.kind, scalar.refusal.raises) == ("matmul-scalar", "ValueError")
+        assert rules.product_dtype("vecdot", zero, "int8").refusal.kind == "vecdot-scalar"
+        assert rules.product_dtype("dot", "int8", zero) == Known("int64")
+    elif LIBRARY == "torch":
+        # A 0-d tensor is read below every tensor with axes, and two of them as tensors.
+        assert rules.ufunc_dtype("add", "int8", zero) == Known("int8")
+        assert rules.ufunc_dtype("add", "int8", ZeroD("float64")) == Known("float64")
+        assert rules.ufunc_dtype("add", ZeroD("int8"), zero) == Known("int64")
+        assert rules.result_type("int8", zero) == Known("int8")
+        assert isinstance(rules.result_type("int8", zero, "int16"), Unknown)
+        # It is not judged by its value, but a Python int beside it is.
+        assert rules.ufunc_dtype("add", ZeroD("int8"), 1000) == Known("int8")
+        assert rules.ufunc_dtype("add", ZeroD("int8"), 2**64).refusal.kind == "int-overflow"
+        # The function takes no Python number on the left; the operator reflects.
+        assert rules.ufunc_dtype("less", 1, "int8").refusal.raises == "TypeError"
+        assert rules.ufunc_dtype("less", 1, "int8", operator=True) == Known("bool")
+        assert rules.ufunc_dtype("true_divide", 1j, "float16", operator=True) == Known("complex32")
+        assert isinstance(rules.ufunc_dtype("true_divide", 1j, "float16"), Refused)
+        assert rules.ufunc_dtype("invert", "float32", operator=True).refusal.raises == "TypeError"
+        scalar = rules.product_dtype("matmul", "float32", ZeroD("float32"))
+        assert (scalar.refusal.kind, scalar.refusal.raises) == ("matmul-scalar", "RuntimeError")
+        assert rules.product_dtype("vecdot", "float32", ZeroD("float32")) == Known("float32")
+        assert TYPES.operators_reflect and "0d:int64" in TYPES.inputs
+    else:
+        assert rules.ufunc_dtype("add", "int8", zero) == Known(PROFILE.dtypes.canonical("int64"))
+        assert rules.ufunc_dtype("less", 1, "int8", operator=True) == Known("bool")
+        assert rules.ufunc_dtype("add", ZeroD("int8"), 1000) == Known("int8")  # wrapped, as beside an array
+        scalar = rules.product_dtype("matmul", "int8", ZeroD("int8"))
+        assert (scalar.refusal.kind, scalar.refusal.raises) == ("matmul-scalar", "ValueError")
+        scalar = rules.product_dtype("vecdot", "int8", ZeroD("int8"))
+        assert (scalar.refusal.kind, scalar.refusal.raises) == ("vecdot-scalar", "IndexError")
+        assert rules.product_dtype("dot", "int8", ZeroD("int8")) == Known("int8")
+        assert not TYPES.operators_reflect and not any(name.startswith("0d:") for name in TYPES.inputs)
+
+
+@pytest.mark.skipif(LIBRARY != "numpy", reason="NumPy's own versions")
+@pytest.mark.parametrize("name", ["power", "pow"])
+def test_numpys_power_operator_is_unknown_where_its_versions_differ(name: str) -> None:
+    """Before 2.3 `**` read the value of a float or of a 0-d exponent; the answer there is `Unknown`, on every version.
+
+    The tests above hold what is answered against the NumPy under test,
+    2.1 in CI as well as the latest; this one holds that the doubt is
+    kept to the cells where the two differ, and that its likely reading
+    is the newer NumPy's.
+    """
+    numpy = generator.np
+    new = numpy.lib.NumpyVersion(numpy.__version__) >= "2.3.0"
+
+    def ask(*operands: Any) -> Any:
+        return rules.ufunc_dtype(name, *operands, operator=True)
+
+    def made(base: Any, exponent: Any) -> Any:
+        return real(lambda a, b: a ** b, given(base), given(exponent))
+
+    doubted: list[tuple[Any, Any]] = [
+        ("bool", 2.0), ("bool", float), (ZeroD("bool"), 2.0), ("float16", ZeroD("int16")), ("int8", ZeroD("int16")),
+        ("int8", ZeroD("float32")), ("bool", ZeroD("int64")), ("uint64", ZeroD("int8")),
+        (ZeroD("float16"), ZeroD("float32")),
+    ]
+    for base, exponent in doubted:
+        answer = ask(base, exponent)
+        assert isinstance(answer, Unknown) and "2.3" in answer.reason and answer.likely is not None, (base, exponent)
+        if new and not isinstance(exponent, type):
+            assert made(base, exponent) == (answer.likely.value,), (base, exponent, answer)
+        # The function has no such doubt.
+        assert isinstance(rules.ufunc_dtype(name, base, exponent), Known), (base, exponent)
+    decided: list[tuple[Any, Any, str]] = [
+        ("bool", 2, "int8"), ("bool", 2.5, "float64"), ("int8", 2.0, "float64"), ("float16", 2.0, "float16"),
+        ("float64", ZeroD("int16"), "float64"), ("int64", ZeroD("int8"), "int64"), ("int8", ZeroD("bool"), "int8"),
+        ("int8", ZeroD("float64"), "float64"), ("float32", ZeroD("complex64"), "complex64"), (2, ZeroD("int8"), "int8"),
+        ("int8", "int16", "int16"), (True, ZeroD("float16"), "float16"), (2.0, ZeroD("int8"), "float64"),
+        (True, "float32", "float32"),
+    ]
+    for base, exponent, expected in decided:
+        assert ask(base, exponent) == Known(expected), (base, exponent)
+        assert made(base, exponent) == (expected,), (base, exponent)
+
+
+@pytest.mark.skipif(not LIBRARY.startswith("jax"), reason="JAX's bug")
+@pytest.mark.parametrize("name", ["power", "pow"])
+def test_jax_answers_an_integer_exponent_with_no_axes_by_whether_it_is_traced(name: str) -> None:
+    """The bug `_dialect.JAX_BUGS` keeps from `ufunc_dtype`: when this fails, JAX has changed it, and the guard goes."""
+    exponent = ZeroD("int8")
+    for rule in (rules.ufunc_dtype, rules.ufunc_dtypes):
+        for base in ("uint8", "bool", ZeroD("uint8"), 2, int):
+            for operator in (False, True):
+                if operator and not isinstance(base, str | ZeroD):
+                    continue
+                answer = rule(name, base, exponent, operator=operator)
+                assert isinstance(answer, Unknown) and "traced" in answer.reason, (base, answer)
+    # An exponent of bool or of a float is promoted as an array either way, and the rule answers.
+    assert rules.ufunc_dtype(name, "uint8", ZeroD("float32")) == Known("float32")
+    assert isinstance(rules.ufunc_dtype(name, "uint8", ZeroD("bool")), Known)
+    # The tables hold the traced answer, the arrays' own; called eagerly, JAX keeps the base's type.
+    token = sr._context.LIBRARY.set(PROFILE)
+    try:
+        traced = sr.ufunc_dtype(name, "uint8", exponent)
+    finally:
+        sr._context.LIBRARY.reset(token)
+    assert traced == Known("int16")
+    function = library().call(name)
+    assert real(function, given("uint8"), given(exponent)) == ("uint8",)
+    assert real(function, given("uint8"), given("int8")) == ("int16",)

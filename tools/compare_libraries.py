@@ -607,8 +607,28 @@ BINARY_OPERATORS = {
     ">=": operator.ge, "==": operator.eq, "!=": operator.ne, "@": operator.matmul,
 }
 UNARY_OPERATORS = {"-a": operator.neg, "+a": operator.pos, "~a": operator.invert, "abs(a)": abs}
-# The 0-d operands of `result_type`: a 0-d array of a type, written `0d:<type>`.
+# A 0-d operand: a 0-d array of a type, written `0d:<type>`.
 ZERO_D = "0d:"
+# The ufunc each operator is held against, and the product of `@`.
+OPERATOR_FUNCTIONS = {
+    "a + b": "add", "a - b": "subtract", "a * b": "multiply", "a / b": "true_divide", "a // b": "floor_divide",
+    "a % b": "remainder", "a ** b": "power", "a & b": "bitwise_and", "a | b": "bitwise_or", "a ^ b": "bitwise_xor",
+    "a << b": "left_shift", "a >> b": "right_shift", "a < b": "less", "a <= b": "less_equal", "a > b": "greater",
+    "a >= b": "greater_equal", "a == b": "equal", "a != b": "not_equal", "a @ b": "matmul",
+    "-a": "negative", "+a": "positive", "~a": "invert", "abs(a)": "absolute",
+}
+# The functions asked with a 0-d operand in either place and both: the ufuncs of two inputs that have an
+# operator, six that have none, and the products.
+ZERO_D_UFUNCS = (
+    *(name for symbol, name in OPERATOR_FUNCTIONS.items() if symbol.startswith("a ") and name != "matmul"),
+    "maximum", "arctan2", "hypot", "copysign", "logaddexp", "fmod",
+)
+
+
+def zero_d_pairs(types: Sequence[str]) -> list[tuple[str, str]]:
+    """The pairs of inputs with a 0-d operand among them, in the order the `zero_d` table lists its cells."""
+    names = tuple(types) + tuple(ZERO_D + name for name in types) + tuple(generator.WEAK)
+    return [(a, b) for a, b in itertools.product(names, repeat=2) if ZERO_D in a + b]
 
 
 def pair_inputs(library: Any) -> tuple[str, ...]:
@@ -678,6 +698,18 @@ def measure_types(library: Any) -> dict[str, Any]:
             for a in names
         )
     out["operators"] = operators
+    zero_d: dict[str, str] = {}
+    pairs = zero_d_pairs(library.types)
+    for name in (*ZERO_D_UFUNCS, *generator.PRODUCTS):
+        function = library.call(name)
+        if name == "tensordot":
+            def function(a: Any, b: Any, call: Any = function) -> Any:
+                return call(a, b, 0)
+        zero_d[name] = "".join(
+            generator.cell(function, (_operand(a, library), _operand(b, library)), 1, library=library)
+            for a, b in pairs
+        )
+    out["zero_d"] = zero_d
     return out
 
 
@@ -896,6 +928,10 @@ def _cells(table: str, entry: dict[str, Any], inputs: Sequence[str]) -> Iterator
             arity = 1 if symbol in UNARY_OPERATORS else 2
             for i, combination in enumerate(itertools.product(inputs, repeat=arity)):
                 yield symbol, ", ".join(combination), cells[i]
+    elif table == "zero_d":
+        for name, cells in data.get(table, {}).items():
+            for (a, b), code in zip(zero_d_pairs(types), cells, strict=True):
+                yield name, f"{a}, {b}", code
     elif table == "result_type":
         pairs = list(types) + [ZERO_D + t for t in types] + list(generator.WEAK)
         for i, (a, b) in enumerate(itertools.product(pairs, repeat=2)):
@@ -935,7 +971,7 @@ def _probe_text(value: int) -> str:
 
 
 TABLES = ("unary", "binary", "reductions", "methods", "products", "ints", "result_type", "result_type3", "can_cast",
-          "operators")
+          "operators", "zero_d")
 
 
 @dataclass
@@ -1126,6 +1162,61 @@ def _types_tables(data: dict[str, Any], most: int = 25) -> list[str]:
     return lines
 
 
+def within(entry: dict[str, Any]) -> dict[str, tuple[int, int]]:
+    """One library against itself: a 0-d operand beside an array in its place, and an operator beside its function.
+
+    Each count is the cells that differ and the cells compared: `zero_d`,
+    the ufuncs' cells of the `zero_d` table against the same call with a
+    1-element array for each 0-d operand, and `products`, the products'
+    cells of it; `numbers`, the cells of the
+    operators with a Python number among the operands against the
+    operator's function; and `arrays`, those with arrays alone. A cell
+    with no call on either side is not compared.
+    """
+    data = entry["element_types"]
+    inputs = tuple(entry["types"]) + tuple(generator.WEAK)
+    place = {name: i for i, name in enumerate(inputs)}
+    width = len(inputs)
+    found = {"zero_d": [0, 0], "products": [0, 0], "numbers": [0, 0], "arrays": [0, 0]}
+
+    def row(name: str, arity: int) -> str | None:
+        if arity == 1:
+            return data["unary"][name][1] if name in data["unary"] else None
+        return data["binary"][name][1] if name in data["binary"] else data["products"].get(name)
+
+    def count(key: str, code: str, base: str) -> None:
+        if generator.NONE not in (code, base):
+            found[key][0] += code != base
+            found[key][1] += 1
+
+    for name, cells in data.get("zero_d", {}).items():
+        table = row(name, 2)
+        if table is None:
+            continue
+        for (a, b), code in zip(zero_d_pairs(entry["types"]), cells, strict=True):
+            base = table[place[a.removeprefix(ZERO_D)] * width + place[b.removeprefix(ZERO_D)]]
+            count("products" if name in generator.PRODUCTS else "zero_d", code, base)
+    for symbol, cells in data["operators"].items():
+        arity = 1 if symbol in UNARY_OPERATORS else 2
+        table = row(OPERATOR_FUNCTIONS[symbol], arity)
+        if table is None:
+            continue
+        for names, code, base in zip(itertools.product(inputs, repeat=arity), cells, table, strict=True):
+            count("numbers" if any(name in generator.WEAK for name in names) else "arrays", code, base)
+    return {key: (differ, cells) for key, (differ, cells) in found.items()}
+
+
+def _within_table(data: dict[str, Any]) -> list[str]:
+    lines = ["| Library | A 0-d operand changes a cell: of a ufunc | of a product | An operator differs from its "
+             "function: with a Python number | with arrays alone |", "|---|---|---|---|---|"]
+    for entry in data["libraries"].values():
+        found = within(entry)
+        counts = (found["zero_d"], found["products"], found["numbers"], found["arrays"])
+        shown = " | ".join(f"{differ:,} of {cells:,}" for differ, cells in counts)
+        lines.append(f"| {entry['title']} | {shown} |")
+    return lines
+
+
 def _more_types(data: dict[str, Any]) -> list[str]:
     """How each library promotes the types NumPy does not have, from its `result_type` of two arrays."""
     names = {code: name for name, code in generator.ALL_CODES.items()}
@@ -1215,6 +1306,13 @@ def render(data: dict[str, Any]) -> str:
     lines += ["", "### Element types", "",
               "Cells compared with NumPy over the inputs both have: cells, cells that differ, cells with no call.",
               ""] + _types_tables(data)
+    lines += ["", "#### Each library against itself", "",
+              "A 0-d operand: the cells of the `zero_d` table that are not the cell of the same call with a "
+              "1-element array in the 0-d operand's place; a product's are apart, since `matmul` and `vecdot` take "
+              "no operand without axes where they take one of one element. An operator: the cells of the `operators` "
+              "table that "
+              "are not the cell of the operator's function, `add` for `+` and `matmul` for `@`.", ""]
+    lines += _within_table(data)
     lines += ["", "#### The types NumPy does not have"] + _more_types(data)
     lines += ["", "### Every public name", "", f"The {len(sr.__all__)} names of `shaperules.__all__`:", ""]
     lines += _public_names()

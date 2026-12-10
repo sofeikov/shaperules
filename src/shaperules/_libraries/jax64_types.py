@@ -20,8 +20,14 @@ refuses, which the library was not asked.
 
 Each refused cell of the ufunc, reduction and product tables was asked at a
 second shape, and a method's by `reduce`, `accumulate` and `reduceat`:
-13,846 cells. 42 raised different classes and hold the
+19,114 cells. 42 raised different classes and hold the
 narrowest class they derive from; 18 answered at one, and are `#`.
+
+Every ufunc, every product and `result_type` was asked with an array with
+no axes of each type, in either place and both.
+It changes no cell but the refusals of `matmul` and `vecdot`, which take no
+operand without axes: the tables have no 0-d input, and a 0-d operand is
+read as an array of its type.
 """
 from __future__ import annotations
 
@@ -1623,6 +1629,677 @@ PRODUCTS: dict[str, str] = {
     ),
 }
 
+# The operator of each ufunc that has one, `a + b` rather than `add(a, b)`, laid
+# out as the ufunc's row, one output. `-` where every operand is a Python
+# number: the operator is then Python's own, with no array in it.
+OPERATORS: dict[str, str] = {
+    'abs': '?bhiqBHIQefdfdE12345679---',
+    'absolute': '?bhiqBHIQefdfdE12345679---',
+    'bitwise_invert': '?bhiqBHIQ!!!!!!!!!!!!!!---',
+    'bitwise_not': '?bhiqBHIQ!!!!!!!!!!!!!!---',
+    'invert': '?bhiqBHIQ!!!!!!!!!!!!!!---',
+    'negative': '!bhiqBHIQefdFDE12345679---',
+    'positive': '?bhiqBHIQefdFDE12345679---',
+    'add': (
+        '?bhiqBHIQefdFDE12345679qdD'
+        'bbhiqhiqdefdFDE12345679bdD'
+        'hhhiqhiqdefdFDE12345679hdD'
+        'iiiiqiiqdefdFDE12345679idD'
+        'qqqqqqqqdefdFDE12345679qdD'
+        'BhhiqBHIQefdFDE12345679BdD'
+        'HiiiqHHIQefdFDE12345679HdD'
+        'IqqqqIIIQefdFDE12345679IdD'
+        'QddddQQQQefdFDE12345679QdD'
+        'eeeeeeeeeefdFDfVVVVVVVVeeF'
+        'fffffffffffdFDfVVVVVVVVffF'
+        'ddddddddddddDDdVVVVVVVVddD'
+        'FFFFFFFFFFFDFDFVVVVVVVVFFF'
+        'DDDDDDDDDDDDDDDVVVVVVVVDDD'
+        'EEEEEEEEEffdFDEVVVVVVVVEEF'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'qbhiqBHIQefdFDE12345679---'
+        'dddddddddefdFDE12345679---'
+        'DDDDDDDDDFFDFDFVVVVVVVV---'
+    ),
+    'bitwise_and': (
+        '?bhiqBHIQ!!!!!!!!!!!!!!q!!'
+        'bbhiqhiq!!!!!!!!!!!!!!!b!!'
+        'hhhiqhiq!!!!!!!!!!!!!!!h!!'
+        'iiiiqiiq!!!!!!!!!!!!!!!i!!'
+        'qqqqqqqq!!!!!!!!!!!!!!!q!!'
+        'BhhiqBHIQ!!!!!!!!!!!!!!B!!'
+        'HiiiqHHIQ!!!!!!!!!!!!!!H!!'
+        'IqqqqIIIQ!!!!!!!!!!!!!!I!!'
+        'Q!!!!QQQQ!!!!!!!!!!!!!!Q!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!VVVVVV!VVVVVVV!!V'
+        '!!!!!!!!!VVVVVVV!VVVVVV!!V'
+        '!!!!!!!!!VVVVVVVV!VVVVV!!V'
+        '!!!!!!!!!VVVVVVVVV!VVVV!!V'
+        '!!!!!!!!!VVVVVVVVVV!VVV!!V'
+        '!!!!!!!!!VVVVVVVVVVV!VV!!V'
+        '!!!!!!!!!VVVVVVVVVVVV!V!!V'
+        '!!!!!!!!!VVVVVVVVVVVVV!!!V'
+        'qbhiqBHIQ!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'bitwise_left_shift': (
+        'ibhiqBHIQ!!!!!!!!!!!!!!q!!'
+        'bbhiqhiq!!!!!!!!!!!!!!!b!!'
+        'hhhiqhiq!!!!!!!!!!!!!!!h!!'
+        'iiiiqiiq!!!!!!!!!!!!!!!i!!'
+        'qqqqqqqq!!!!!!!!!!!!!!!q!!'
+        'BhhiqBHIQ!!!!!!!!!!!!!!B!!'
+        'HiiiqHHIQ!!!!!!!!!!!!!!H!!'
+        'IqqqqIIIQ!!!!!!!!!!!!!!I!!'
+        'Q!!!!QQQQ!!!!!!!!!!!!!!Q!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!VVVVVV!VVVVVVV!!V'
+        '!!!!!!!!!VVVVVVV!VVVVVV!!V'
+        '!!!!!!!!!VVVVVVVV!VVVVV!!V'
+        '!!!!!!!!!VVVVVVVVV!VVVV!!V'
+        '!!!!!!!!!VVVVVVVVVV!VVV!!V'
+        '!!!!!!!!!VVVVVVVVVVV!VV!!V'
+        '!!!!!!!!!VVVVVVVVVVVV!V!!V'
+        '!!!!!!!!!VVVVVVVVVVVVV!!!V'
+        'qbhiqBHIQ!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'bitwise_or': (
+        '?bhiqBHIQ!!!!!!!!!!!!!!q!!'
+        'bbhiqhiq!!!!!!!!!!!!!!!b!!'
+        'hhhiqhiq!!!!!!!!!!!!!!!h!!'
+        'iiiiqiiq!!!!!!!!!!!!!!!i!!'
+        'qqqqqqqq!!!!!!!!!!!!!!!q!!'
+        'BhhiqBHIQ!!!!!!!!!!!!!!B!!'
+        'HiiiqHHIQ!!!!!!!!!!!!!!H!!'
+        'IqqqqIIIQ!!!!!!!!!!!!!!I!!'
+        'Q!!!!QQQQ!!!!!!!!!!!!!!Q!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!VVVVVV!VVVVVVV!!V'
+        '!!!!!!!!!VVVVVVV!VVVVVV!!V'
+        '!!!!!!!!!VVVVVVVV!VVVVV!!V'
+        '!!!!!!!!!VVVVVVVVV!VVVV!!V'
+        '!!!!!!!!!VVVVVVVVVV!VVV!!V'
+        '!!!!!!!!!VVVVVVVVVVV!VV!!V'
+        '!!!!!!!!!VVVVVVVVVVVV!V!!V'
+        '!!!!!!!!!VVVVVVVVVVVVV!!!V'
+        'qbhiqBHIQ!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'bitwise_right_shift': (
+        'ibhiqBHIQ!!!!!!!!!!!!!!q!!'
+        'bbhiqhiq!!!!!!!!!!!!!!!b!!'
+        'hhhiqhiq!!!!!!!!!!!!!!!h!!'
+        'iiiiqiiq!!!!!!!!!!!!!!!i!!'
+        'qqqqqqqq!!!!!!!!!!!!!!!q!!'
+        'BhhiqBHIQ!!!!!!!!!!!!!!B!!'
+        'HiiiqHHIQ!!!!!!!!!!!!!!H!!'
+        'IqqqqIIIQ!!!!!!!!!!!!!!I!!'
+        'Q!!!!QQQQ!!!!!!!!!!!!!!Q!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!VVVVVV!VVVVVVV!!V'
+        '!!!!!!!!!VVVVVVV!VVVVVV!!V'
+        '!!!!!!!!!VVVVVVVV!VVVVV!!V'
+        '!!!!!!!!!VVVVVVVVV!VVVV!!V'
+        '!!!!!!!!!VVVVVVVVVV!VVV!!V'
+        '!!!!!!!!!VVVVVVVVVVV!VV!!V'
+        '!!!!!!!!!VVVVVVVVVVVV!V!!V'
+        '!!!!!!!!!VVVVVVVVVVVVV!!!V'
+        'qbhiqBHIQ!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'bitwise_xor': (
+        '?bhiqBHIQ!!!!!!!!!!!!!!q!!'
+        'bbhiqhiq!!!!!!!!!!!!!!!b!!'
+        'hhhiqhiq!!!!!!!!!!!!!!!h!!'
+        'iiiiqiiq!!!!!!!!!!!!!!!i!!'
+        'qqqqqqqq!!!!!!!!!!!!!!!q!!'
+        'BhhiqBHIQ!!!!!!!!!!!!!!B!!'
+        'HiiiqHHIQ!!!!!!!!!!!!!!H!!'
+        'IqqqqIIIQ!!!!!!!!!!!!!!I!!'
+        'Q!!!!QQQQ!!!!!!!!!!!!!!Q!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!VVVVVV!VVVVVVV!!V'
+        '!!!!!!!!!VVVVVVV!VVVVVV!!V'
+        '!!!!!!!!!VVVVVVVV!VVVVV!!V'
+        '!!!!!!!!!VVVVVVVVV!VVVV!!V'
+        '!!!!!!!!!VVVVVVVVVV!VVV!!V'
+        '!!!!!!!!!VVVVVVVVVVV!VV!!V'
+        '!!!!!!!!!VVVVVVVVVVVV!V!!V'
+        '!!!!!!!!!VVVVVVVVVVVVV!!!V'
+        'qbhiqBHIQ!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'divide': (
+        'ffffdfffdefdFDE12345679ddD'
+        'ffffdffddefdFDE12345679fdD'
+        'ffffdffddefdFDE12345679fdD'
+        'ffffdffddefdFDE12345679fdD'
+        'dddddddddefdFDE12345679ddD'
+        'ffffdfffdefdFDE12345679fdD'
+        'ffffdfffdefdFDE12345679fdD'
+        'fddddfffdefdFDE12345679fdD'
+        'dddddddddefdFDE12345679ddD'
+        'eeeeeeeeeefdFDfVVVVVVVVeeF'
+        'fffffffffffdFDfVVVVVVVVffF'
+        'ddddddddddddDDdVVVVVVVVddD'
+        'FFFFFFFFFFFDFDFVVVVVVVVFFF'
+        'DDDDDDDDDDDDDDDVVVVVVVVDDD'
+        'EEEEEEEEEffdFDEVVVVVVVVEEF'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'dfffdfffdefdFDE12345679---'
+        'dddddddddefdFDE12345679---'
+        'DDDDDDDDDFFDFDFVVVVVVVV---'
+    ),
+    'equal': (
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '?????????VVVVVV?VVVVVVV??V'
+        '?????????VVVVVVV?VVVVVV??V'
+        '?????????VVVVVVVV?VVVVV??V'
+        '?????????VVVVVVVVV?VVVV??V'
+        '?????????VVVVVVVVVV?VVV??V'
+        '?????????VVVVVVVVVVV?VV??V'
+        '?????????VVVVVVVVVVVV?V??V'
+        '?????????VVVVVVVVVVVVV???V'
+        '???????????????????????---'
+        '???????????????????????---'
+        '???????????????VVVVVVVV---'
+    ),
+    'floor_divide': (
+        'ibhiqBHIQefd!!E12345679qd!'
+        'bbhiqhiqdefd!!E12345679bd!'
+        'hhhiqhiqdefd!!E12345679hd!'
+        'iiiiqiiqdefd!!E12345679id!'
+        'qqqqqqqqdefd!!E12345679qd!'
+        'BhhiqBHIQefd!!E12345679Bd!'
+        'HiiiqHHIQefd!!E12345679Hd!'
+        'IqqqqIIIQefd!!E12345679Id!'
+        'QddddQQQQefd!!E12345679Qd!'
+        'eeeeeeeeeefd!!fVVVVVVVVee!'
+        'fffffffffffd!!fVVVVVVVVff!'
+        'dddddddddddd!!dVVVVVVVVdd!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        'EEEEEEEEEffd!!EVVVVVVVVEE!'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'qbhiqBHIQefd!!E12345679---'
+        'dddddddddefd!!E12345679---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'greater': (
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '?????????VVVVVV?VVVVVVV??V'
+        '?????????VVVVVVV?VVVVVV??V'
+        '?????????VVVVVVVV?VVVVV??V'
+        '?????????VVVVVVVVV?VVVV??V'
+        '?????????VVVVVVVVVV?VVV??V'
+        '?????????VVVVVVVVVVV?VV??V'
+        '?????????VVVVVVVVVVVV?V??V'
+        '?????????VVVVVVVVVVVVV???V'
+        '???????????????????????---'
+        '???????????????????????---'
+        '???????????????VVVVVVVV---'
+    ),
+    'greater_equal': (
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '?????????VVVVVV?VVVVVVV??V'
+        '?????????VVVVVVV?VVVVVV??V'
+        '?????????VVVVVVVV?VVVVV??V'
+        '?????????VVVVVVVVV?VVVV??V'
+        '?????????VVVVVVVVVV?VVV??V'
+        '?????????VVVVVVVVVVV?VV??V'
+        '?????????VVVVVVVVVVVV?V??V'
+        '?????????VVVVVVVVVVVVV???V'
+        '???????????????????????---'
+        '???????????????????????---'
+        '???????????????VVVVVVVV---'
+    ),
+    'left_shift': (
+        'ibhiqBHIQ!!!!!!!!!!!!!!q!!'
+        'bbhiqhiq!!!!!!!!!!!!!!!b!!'
+        'hhhiqhiq!!!!!!!!!!!!!!!h!!'
+        'iiiiqiiq!!!!!!!!!!!!!!!i!!'
+        'qqqqqqqq!!!!!!!!!!!!!!!q!!'
+        'BhhiqBHIQ!!!!!!!!!!!!!!B!!'
+        'HiiiqHHIQ!!!!!!!!!!!!!!H!!'
+        'IqqqqIIIQ!!!!!!!!!!!!!!I!!'
+        'Q!!!!QQQQ!!!!!!!!!!!!!!Q!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!VVVVVV!VVVVVVV!!V'
+        '!!!!!!!!!VVVVVVV!VVVVVV!!V'
+        '!!!!!!!!!VVVVVVVV!VVVVV!!V'
+        '!!!!!!!!!VVVVVVVVV!VVVV!!V'
+        '!!!!!!!!!VVVVVVVVVV!VVV!!V'
+        '!!!!!!!!!VVVVVVVVVVV!VV!!V'
+        '!!!!!!!!!VVVVVVVVVVVV!V!!V'
+        '!!!!!!!!!VVVVVVVVVVVVV!!!V'
+        'qbhiqBHIQ!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'less': (
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '?????????VVVVVV?VVVVVVV??V'
+        '?????????VVVVVVV?VVVVVV??V'
+        '?????????VVVVVVVV?VVVVV??V'
+        '?????????VVVVVVVVV?VVVV??V'
+        '?????????VVVVVVVVVV?VVV??V'
+        '?????????VVVVVVVVVVV?VV??V'
+        '?????????VVVVVVVVVVVV?V??V'
+        '?????????VVVVVVVVVVVVV???V'
+        '???????????????????????---'
+        '???????????????????????---'
+        '???????????????VVVVVVVV---'
+    ),
+    'less_equal': (
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '?????????VVVVVV?VVVVVVV??V'
+        '?????????VVVVVVV?VVVVVV??V'
+        '?????????VVVVVVVV?VVVVV??V'
+        '?????????VVVVVVVVV?VVVV??V'
+        '?????????VVVVVVVVVV?VVV??V'
+        '?????????VVVVVVVVVVV?VV??V'
+        '?????????VVVVVVVVVVVV?V??V'
+        '?????????VVVVVVVVVVVVV???V'
+        '???????????????????????---'
+        '???????????????????????---'
+        '???????????????VVVVVVVV---'
+    ),
+    'mod': (
+        'ibhiqBHIQefd!!E12345679qd!'
+        'bbhiqhiqdefd!!E12345679bd!'
+        'hhhiqhiqdefd!!E12345679hd!'
+        'iiiiqiiqdefd!!E12345679id!'
+        'qqqqqqqqdefd!!E12345679qd!'
+        'BhhiqBHIQefd!!E12345679Bd!'
+        'HiiiqHHIQefd!!E12345679Hd!'
+        'IqqqqIIIQefd!!E12345679Id!'
+        'QddddQQQQefd!!E12345679Qd!'
+        'eeeeeeeeeefd!!fVVVVVVVVee!'
+        'fffffffffffd!!fVVVVVVVVff!'
+        'dddddddddddd!!dVVVVVVVVdd!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        'EEEEEEEEEffd!!EVVVVVVVVEE!'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'qbhiqBHIQefd!!E12345679---'
+        'dddddddddefd!!E12345679---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'multiply': (
+        '?bhiqBHIQefdFDE12345679qdD'
+        'bbhiqhiqdefdFDE12345679bdD'
+        'hhhiqhiqdefdFDE12345679hdD'
+        'iiiiqiiqdefdFDE12345679idD'
+        'qqqqqqqqdefdFDE12345679qdD'
+        'BhhiqBHIQefdFDE12345679BdD'
+        'HiiiqHHIQefdFDE12345679HdD'
+        'IqqqqIIIQefdFDE12345679IdD'
+        'QddddQQQQefdFDE12345679QdD'
+        'eeeeeeeeeefdFDfVVVVVVVVeeF'
+        'fffffffffffdFDfVVVVVVVVffF'
+        'ddddddddddddDDdVVVVVVVVddD'
+        'FFFFFFFFFFFDFDFVVVVVVVVFFF'
+        'DDDDDDDDDDDDDDDVVVVVVVVDDD'
+        'EEEEEEEEEffdFDEVVVVVVVVEEF'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'qbhiqBHIQefdFDE12345679---'
+        'dddddddddefdFDE12345679---'
+        'DDDDDDDDDFFDFDFVVVVVVVV---'
+    ),
+    'not_equal': (
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '??????????????????????????'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '???????????????VVVVVVVV???'
+        '?????????VVVVVV?VVVVVVV??V'
+        '?????????VVVVVVV?VVVVVV??V'
+        '?????????VVVVVVVV?VVVVV??V'
+        '?????????VVVVVVVVV?VVVV??V'
+        '?????????VVVVVVVVVV?VVV??V'
+        '?????????VVVVVVVVVVV?VV??V'
+        '?????????VVVVVVVVVVVV?V??V'
+        '?????????VVVVVVVVVVVVV???V'
+        '???????????????????????---'
+        '???????????????????????---'
+        '???????????????VVVVVVVV---'
+    ),
+    'pow': (
+        'ibhiqBHIQefdFDE12345679idD'
+        'bbhiqhiqdefdFDE12345679bdD'
+        'hhhiqhiqdefdFDE12345679hdD'
+        'iiiiqiiqdefdFDE12345679idD'
+        'qqqqqqqqdefdFDE12345679qdD'
+        'BhhiqBHIQefdFDE12345679BdD'
+        'HiiiqHHIQefdFDE12345679HdD'
+        'IqqqqIIIQefdFDE12345679IdD'
+        'QddddQQQQefdFDE12345679QdD'
+        'eeeeeeeeeefdFDfVVVVVVVVeeF'
+        'fffffffffffdFDfVVVVVVVVffF'
+        'ddddddddddddDDdVVVVVVVVddD'
+        'FFFFFFFFFFFDFDFVVVVVVVVFFF'
+        'DDDDDDDDDDDDDDDVVVVVVVVDDD'
+        'EEEEEEEEEffdFDEVVVVVVVVEEF'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'qbhiqBHIQefdFDE12345679---'
+        'dddddddddefdFDE12345679---'
+        'DDDDDDDDDFFDFDFVVVVVVVV---'
+    ),
+    'power': (
+        'ibhiqBHIQefdFDE12345679idD'
+        'bbhiqhiqdefdFDE12345679bdD'
+        'hhhiqhiqdefdFDE12345679hdD'
+        'iiiiqiiqdefdFDE12345679idD'
+        'qqqqqqqqdefdFDE12345679qdD'
+        'BhhiqBHIQefdFDE12345679BdD'
+        'HiiiqHHIQefdFDE12345679HdD'
+        'IqqqqIIIQefdFDE12345679IdD'
+        'QddddQQQQefdFDE12345679QdD'
+        'eeeeeeeeeefdFDfVVVVVVVVeeF'
+        'fffffffffffdFDfVVVVVVVVffF'
+        'ddddddddddddDDdVVVVVVVVddD'
+        'FFFFFFFFFFFDFDFVVVVVVVVFFF'
+        'DDDDDDDDDDDDDDDVVVVVVVVDDD'
+        'EEEEEEEEEffdFDEVVVVVVVVEEF'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'qbhiqBHIQefdFDE12345679---'
+        'dddddddddefdFDE12345679---'
+        'DDDDDDDDDFFDFDFVVVVVVVV---'
+    ),
+    'remainder': (
+        'ibhiqBHIQefd!!E12345679qd!'
+        'bbhiqhiqdefd!!E12345679bd!'
+        'hhhiqhiqdefd!!E12345679hd!'
+        'iiiiqiiqdefd!!E12345679id!'
+        'qqqqqqqqdefd!!E12345679qd!'
+        'BhhiqBHIQefd!!E12345679Bd!'
+        'HiiiqHHIQefd!!E12345679Hd!'
+        'IqqqqIIIQefd!!E12345679Id!'
+        'QddddQQQQefd!!E12345679Qd!'
+        'eeeeeeeeeefd!!fVVVVVVVVee!'
+        'fffffffffffd!!fVVVVVVVVff!'
+        'dddddddddddd!!dVVVVVVVVdd!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        'EEEEEEEEEffd!!EVVVVVVVVEE!'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'qbhiqBHIQefd!!E12345679---'
+        'dddddddddefd!!E12345679---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'right_shift': (
+        'ibhiqBHIQ!!!!!!!!!!!!!!q!!'
+        'bbhiqhiq!!!!!!!!!!!!!!!b!!'
+        'hhhiqhiq!!!!!!!!!!!!!!!h!!'
+        'iiiiqiiq!!!!!!!!!!!!!!!i!!'
+        'qqqqqqqq!!!!!!!!!!!!!!!q!!'
+        'BhhiqBHIQ!!!!!!!!!!!!!!B!!'
+        'HiiiqHHIQ!!!!!!!!!!!!!!H!!'
+        'IqqqqIIIQ!!!!!!!!!!!!!!I!!'
+        'Q!!!!QQQQ!!!!!!!!!!!!!!Q!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!!!!!!!VVVVVVVV!!!'
+        '!!!!!!!!!VVVVVV!VVVVVVV!!V'
+        '!!!!!!!!!VVVVVVV!VVVVVV!!V'
+        '!!!!!!!!!VVVVVVVV!VVVVV!!V'
+        '!!!!!!!!!VVVVVVVVV!VVVV!!V'
+        '!!!!!!!!!VVVVVVVVVV!VVV!!V'
+        '!!!!!!!!!VVVVVVVVVVV!VV!!V'
+        '!!!!!!!!!VVVVVVVVVVVV!V!!V'
+        '!!!!!!!!!VVVVVVVVVVVVV!!!V'
+        'qbhiqBHIQ!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!!!!!!!!!---'
+        '!!!!!!!!!!!!!!!VVVVVVVV---'
+    ),
+    'subtract': (
+        '!bhiqBHIQefdFDE12345679qdD'
+        'bbhiqhiqdefdFDE12345679bdD'
+        'hhhiqhiqdefdFDE12345679hdD'
+        'iiiiqiiqdefdFDE12345679idD'
+        'qqqqqqqqdefdFDE12345679qdD'
+        'BhhiqBHIQefdFDE12345679BdD'
+        'HiiiqHHIQefdFDE12345679HdD'
+        'IqqqqIIIQefdFDE12345679IdD'
+        'QddddQQQQefdFDE12345679QdD'
+        'eeeeeeeeeefdFDfVVVVVVVVeeF'
+        'fffffffffffdFDfVVVVVVVVffF'
+        'ddddddddddddDDdVVVVVVVVddD'
+        'FFFFFFFFFFFDFDFVVVVVVVVFFF'
+        'DDDDDDDDDDDDDDDVVVVVVVVDDD'
+        'EEEEEEEEEffdFDEVVVVVVVVEEF'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'qbhiqBHIQefdFDE12345679---'
+        'dddddddddefdFDE12345679---'
+        'DDDDDDDDDFFDFDFVVVVVVVV---'
+    ),
+    'true_divide': (
+        'ffffdfffdefdFDE12345679ddD'
+        'ffffdffddefdFDE12345679fdD'
+        'ffffdffddefdFDE12345679fdD'
+        'ffffdffddefdFDE12345679fdD'
+        'dddddddddefdFDE12345679ddD'
+        'ffffdfffdefdFDE12345679fdD'
+        'ffffdfffdefdFDE12345679fdD'
+        'fddddfffdefdFDE12345679fdD'
+        'dddddddddefdFDE12345679ddD'
+        'eeeeeeeeeefdFDfVVVVVVVVeeF'
+        'fffffffffffdFDfVVVVVVVVffF'
+        'ddddddddddddDDdVVVVVVVVddD'
+        'FFFFFFFFFFFDFDFVVVVVVVVFFF'
+        'DDDDDDDDDDDDDDDVVVVVVVVDDD'
+        'EEEEEEEEEffdFDEVVVVVVVVEEF'
+        '111111111VVVVVV1VVVVVVV11V'
+        '222222222VVVVVVV2VVVVVV22V'
+        '333333333VVVVVVVV3VVVVV33V'
+        '444444444VVVVVVVVV4VVVV44V'
+        '555555555VVVVVVVVVV5VVV55V'
+        '666666666VVVVVVVVVVV6VV66V'
+        '777777777VVVVVVVVVVVV7V77V'
+        '999999999VVVVVVVVVVVVV999V'
+        'dfffdfffdefdFDE12345679---'
+        'dddddddddefdFDE12345679---'
+        'DDDDDDDDDFFDFDFVVVVVVVV---'
+    ),
+}
+
+# Whether an operator with a Python number on the left, whose function refuses
+# the number there, answers as the function of the operands swapped, a
+# comparison as its reflection: `1 < a` as `greater(a, 1)`.
+OPERATORS_REFLECT = False
+
+# The cells of `OPERATORS` that are neither the function's nor, where the
+# library reflects, the swapped function's: by the ufunc and the operands.
+OPERATORS_APART: dict[str, dict[str, str]] = {
+}
+
+# `result_type` of two operands, one cell for each pair of `INPUTS`, the first varying slowest: read
+# for a 0-d operand, which `PROMOTION` and `WEAK` do not hold. Empty where no 0-d input is laid out.
+RESULT_TYPE_PAIRS = ""
+
 # Python integers by value. A ufunc is asked at each of `INT_PROBES` for each
 # operand that is a Python int (another Python int is 2). A profile holds the
 # cells found, one after another: `O` is an OverflowError, the int does not
@@ -1645,6 +2322,7 @@ INT_PROBES: tuple[int, ...] = (
     0,
     1,
     2,
+    3,
     127,
     128,
     255,
@@ -1666,86 +2344,87 @@ INT_PROBES: tuple[int, ...] = (
 )
 
 INT_PROFILES: tuple[str, ...] = (
-    'OOOqqqqqqqqqqqqqqqqqqqqqqqqqOOOOO',
-    'OOOdddddddddddddddddddddddddOOOOO',
-    'OOOBBBBBBBBBBBBBBBBBBBBBBBBBOOOOO',
-    'OOOOOOdididididididididididididididididididididididididiOOOOOOOOOO',
-    'OOO?????????????????????????OOOOO',
-    'OOOOOOddddddddddddddddddddddddddddddddddddddddddddddddddOOOOOOOOOO',
-    'OOObbbbbbbbbbbbbbbbbbbbbbbbbOOOOO',
-    'OOOhhhhhhhhhhhhhhhhhhhhhhhhhOOOOO',
-    'OOOiiiiiiiiiiiiiiiiiiiiiiiiiOOOOO',
-    'OOOHHHHHHHHHHHHHHHHHHHHHHHHHOOOOO',
-    'OOOIIIIIIIIIIIIIIIIIIIIIIIIIOOOOO',
-    'OOOQQQQQQQQQQQQQQQQQQQQQQQQQOOOOO',
-    'OOOeeeeeeeeeeeeeeeeeeeeeeeeeOOOOO',
-    'OOOfffffffffffffffffffffffffOOOOO',
-    'OOOFFFFFFFFFFFFFFFFFFFFFFFFFOOOOO',
-    'OOODDDDDDDDDDDDDDDDDDDDDDDDDOOOOO',
-    'OOOEEEEEEEEEEEEEEEEEEEEEEEEEOOOOO',
-    'OOO1111111111111111111111111OOOOO',
-    'OOO2222222222222222222222222OOOOO',
-    'OOO3333333333333333333333333OOOOO',
-    'OOO4444444444444444444444444OOOOO',
-    'OOO5555555555555555555555555OOOOO',
-    'OOO6666666666666666666666666OOOOO',
-    'OOO7777777777777777777777777OOOOO',
-    'OOO9999999999999999999999999OOOOO',
-    'OOO!!!!!!!!!!!!!!!!!!!!!!!!!OOOOO',
-    'OOORRRRRRRRRRRRRRRRRRRRRRRRROOOOO',
-    'OOOOOOqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqOOOOOOOOOO',
-    'OOOOOObbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbOOOOOOOOOO',
-    'OOOOOOhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhOOOOOOOOOO',
-    'OOOOOOiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiOOOOOOOOOO',
-    'OOOOOOBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBOOOOOOOOOO',
-    'OOOOOOHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHOOOOOOOOOO',
-    'OOOOOOIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIOOOOOOOOOO',
-    'OOOOOOQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQOOOOOOOOOO',
-    'OOOOOOeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeOOOOOOOOOO',
-    'OOOOOOffffffffffffffffffffffffffffffffffffffffffffffffffOOOOOOOOOO',
-    'OOOOOO!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!OOOOOOOOOO',
-    'OOOOOOEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEOOOOOOOOOO',
-    'OOOOOO11111111111111111111111111111111111111111111111111OOOOOOOOOO',
-    'OOOOOO22222222222222222222222222222222222222222222222222OOOOOOOOOO',
-    'OOOOOO33333333333333333333333333333333333333333333333333OOOOOOOOOO',
-    'OOOOOO44444444444444444444444444444444444444444444444444OOOOOOOOOO',
-    'OOOOOO55555555555555555555555555555555555555555555555555OOOOOOOOOO',
-    'OOOOOO66666666666666666666666666666666666666666666666666OOOOOOOOOO',
-    'OOOOOO77777777777777777777777777777777777777777777777777OOOOOOOOOO',
-    'OOOOOO99999999999999999999999999999999999999999999999999OOOOOOOOOO',
-    'OOOVVVVVVVVVVVVVVVVVVVVVVVVVOOOOO',
-    '!!!!!!!!!!!!iiiiiiiiiiiiiiiiiiiii',
-    '!!!!!!!!!!!!bbbbbbbbbbbbbbbbbbbbb',
-    '!!!!!!!!!!!!hhhhhhhhhhhhhhhhhhhhh',
-    '!!!!!!!!!!!!qqqqqqqqqqqqqqqqqqqqq',
-    '!!!!!!!!!!!!BBBBBBBBBBBBBBBBBBBBB',
-    '!!!!!!!!!!!!HHHHHHHHHHHHHHHHHHHHH',
-    '!!!!!!!!!!!!IIIIIIIIIIIIIIIIIIIII',
-    '!!!!!!!!!!!!QQQQQQQQQQQQQQQQQQQQQ',
-    'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
-    'fffffffffffffffffffffffffffffffff',
-    'ddddddddddddddddddddddddddddddddd',
-    'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
-    'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
-    'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE',
-    '111111111111111111111111111111111',
-    '222222222222222222222222222222222',
-    '333333333333333333333333333333333',
-    '444444444444444444444444444444444',
-    '555555555555555555555555555555555',
-    '666666666666666666666666666666666',
-    '777777777777777777777777777777777',
-    '999999999999999999999999999999999',
-    'OOOqqqqqqqqqqqqqqqqqqqqqqqqqqqOOO',
-    'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq',
-    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-    'hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh',
-    'iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii',
-    'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
-    'HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH',
-    'IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII',
-    'QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ',
-    'OOOXXXXXXXXXXXXXXXXXXXXXXXXXOOOOO',
+    'OOOqqqqqqqqqqqqqqqqqqqqqqqqqqOOOOO',
+    'OOOddddddddddddddddddddddddddOOOOO',
+    'OOOBBBBBBBBBBBBBBBBBBBBBBBBBBOOOOO',
+    'OOOOOOdidididididididididididididididididididididididididiOOOOOOOOOO',
+    'OOO??????????????????????????OOOOO',
+    'OOOOOOddddddddddddddddddddddddddddddddddddddddddddddddddddOOOOOOOOOO',
+    'OOObbbbbbbbbbbbbbbbbbbbbbbbbbOOOOO',
+    'OOOhhhhhhhhhhhhhhhhhhhhhhhhhhOOOOO',
+    'OOOiiiiiiiiiiiiiiiiiiiiiiiiiiOOOOO',
+    'OOOHHHHHHHHHHHHHHHHHHHHHHHHHHOOOOO',
+    'OOOIIIIIIIIIIIIIIIIIIIIIIIIIIOOOOO',
+    'OOOQQQQQQQQQQQQQQQQQQQQQQQQQQOOOOO',
+    'OOOeeeeeeeeeeeeeeeeeeeeeeeeeeOOOOO',
+    'OOOffffffffffffffffffffffffffOOOOO',
+    'OOOFFFFFFFFFFFFFFFFFFFFFFFFFFOOOOO',
+    'OOODDDDDDDDDDDDDDDDDDDDDDDDDDOOOOO',
+    'OOOEEEEEEEEEEEEEEEEEEEEEEEEEEOOOOO',
+    'OOO11111111111111111111111111OOOOO',
+    'OOO22222222222222222222222222OOOOO',
+    'OOO33333333333333333333333333OOOOO',
+    'OOO44444444444444444444444444OOOOO',
+    'OOO55555555555555555555555555OOOOO',
+    'OOO66666666666666666666666666OOOOO',
+    'OOO77777777777777777777777777OOOOO',
+    'OOO99999999999999999999999999OOOOO',
+    'OOO!!!!!!!!!!!!!!!!!!!!!!!!!!OOOOO',
+    'OOORRRRRRRRRRRRRRRRRRRRRRRRRROOOOO',
+    'OOOOOOqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqOOOOOOOOOO',
+    'OOOOOObbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbOOOOOOOOOO',
+    'OOOOOOhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhOOOOOOOOOO',
+    'OOOOOOiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiOOOOOOOOOO',
+    'OOOOOOBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBOOOOOOOOOO',
+    'OOOOOOHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHOOOOOOOOOO',
+    'OOOOOOIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIOOOOOOOOOO',
+    'OOOOOOQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQOOOOOOOOOO',
+    'OOOOOOeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeOOOOOOOOOO',
+    'OOOOOOffffffffffffffffffffffffffffffffffffffffffffffffffffOOOOOOOOOO',
+    'OOOOOO!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!OOOOOOOOOO',
+    'OOOOOOEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEOOOOOOOOOO',
+    'OOOOOO1111111111111111111111111111111111111111111111111111OOOOOOOOOO',
+    'OOOOOO2222222222222222222222222222222222222222222222222222OOOOOOOOOO',
+    'OOOOOO3333333333333333333333333333333333333333333333333333OOOOOOOOOO',
+    'OOOOOO4444444444444444444444444444444444444444444444444444OOOOOOOOOO',
+    'OOOOOO5555555555555555555555555555555555555555555555555555OOOOOOOOOO',
+    'OOOOOO6666666666666666666666666666666666666666666666666666OOOOOOOOOO',
+    'OOOOOO7777777777777777777777777777777777777777777777777777OOOOOOOOOO',
+    'OOOOOO9999999999999999999999999999999999999999999999999999OOOOOOOOOO',
+    'OOOVVVVVVVVVVVVVVVVVVVVVVVVVVOOOOO',
+    '!!!!!!!!!!!!iiiiiiiiiiiiiiiiiiiiii',
+    '!!!!!!!!!!!!bbbbbbbbbbbbbbbbbbbbbb',
+    '!!!!!!!!!!!!hhhhhhhhhhhhhhhhhhhhhh',
+    '!!!!!!!!!!!!qqqqqqqqqqqqqqqqqqqqqq',
+    '!!!!!!!!!!!!BBBBBBBBBBBBBBBBBBBBBB',
+    '!!!!!!!!!!!!HHHHHHHHHHHHHHHHHHHHHH',
+    '!!!!!!!!!!!!IIIIIIIIIIIIIIIIIIIIII',
+    '!!!!!!!!!!!!QQQQQQQQQQQQQQQQQQQQQQ',
+    'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+    'ffffffffffffffffffffffffffffffffff',
+    'dddddddddddddddddddddddddddddddddd',
+    'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
+    'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
+    'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE',
+    '1111111111111111111111111111111111',
+    '2222222222222222222222222222222222',
+    '3333333333333333333333333333333333',
+    '4444444444444444444444444444444444',
+    '5555555555555555555555555555555555',
+    '6666666666666666666666666666666666',
+    '7777777777777777777777777777777777',
+    '9999999999999999999999999999999999',
+    'OOOqqqqqqqqqqqqqqqqqqqqqqqqqqqqOOO',
+    'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq',
+    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    'hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh',
+    'iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii',
+    'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+    'HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH',
+    'IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII',
+    'QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ',
+    'OOOXXXXXXXXXXXXXXXXXXXXXXXXXXOOOOO',
+    '----------------------------------',
 )
 
 # For each ufunc, one character per Python int operand, naming its profile by
@@ -1934,6 +2613,7 @@ FLOAT_PROFILES: tuple[str, ...] = (
     '7777777777777777777777777777777777777777777777',
     '9999999999999999999999999999999999999999999999',
     'VVVVVVVVVVVVVVVVVVVVVVV',
+    '-----------------------',
 )
 
 FLOAT_CELLS: dict[str, str] = {
@@ -2065,6 +2745,7 @@ COMPLEX_PROFILES: tuple[str, ...] = (
     'VVVVVVVVVVV',
     'FFFFFFFFFFF',
     'VVVVVVVVVVVVVVVVVVVVVV',
+    '-----------',
 )
 
 COMPLEX_CELLS: dict[str, str] = {
@@ -2169,4 +2850,107 @@ COMPLEX_CELLS: dict[str, str] = {
     'right_shift': '2222222222222225555555522222222222222222555555552222',
     'subtract': '1111111116616165555555511111111111661616555555551111',
     'true_divide': '1111111116616165555555511111111111661616555555551111',
+}
+
+# The operators by value: each operator's row for a Python int, float and
+# complex, laid out as its ufunc's in `INT_CELLS`, `FLOAT_CELLS` and
+# `COMPLEX_CELLS` and naming the same profiles. A profile of `-` is an operator
+# of Python numbers alone.
+INT_OPERATORS: dict[str, str] = {
+    'abs': '\u0150',
+    'absolute': '\u0150',
+    'bitwise_invert': '\u0150',
+    'bitwise_not': '\u0150',
+    'invert': '\u0150',
+    'negative': '\u0150',
+    'positive': '\u0150',
+    'add': '0678029abcd1efghijklmno0678029abcd1efghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'bitwise_and': '0678029abpppppppppppppp0678029abpppppppppppppp\u0150\u0150\u0150\u0150\u0150\u0150',
+    'bitwise_left_shift': '0678029abpppppppppppppp0678029abpppppppppppppp\u0150\u0150\u0150\u0150\u0150\u0150',
+    'bitwise_or': '0678029abpppppppppppppp0678029abpppppppppppppp\u0150\u0150\u0150\u0150\u0150\u0150',
+    'bitwise_right_shift': '0678029abpppppppppppppp0678029abpppppppppppppp\u0150\u0150\u0150\u0150\u0150\u0150',
+    'bitwise_xor': '0678029abpppppppppppppp0678029abpppppppppppppp\u0150\u0150\u0150\u0150\u0150\u0150',
+    'divide': '1ddd1ddd1cd1efghijklmno1ddd1ddd1cd1efghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'equal': '4444444444444444444444444444444444444444444444\u0150\u0150\u0150\u0150\u0150\u0150',
+    'floor_divide': '0678029abcd1ppghijklmno0678029abcd1ppghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'greater': '4444444444444444444444444444444444444444444444\u0150\u0150\u0150\u0150\u0150\u0150',
+    'greater_equal': '4444444444444444444444444444444444444444444444\u0150\u0150\u0150\u0150\u0150\u0150',
+    'left_shift': '0678029abpppppppppppppp0678029abpppppppppppppp\u0150\u0150\u0150\u0150\u0150\u0150',
+    'less': '4444444444444444444444444444444444444444444444\u0150\u0150\u0150\u0150\u0150\u0150',
+    'less_equal': '4444444444444444444444444444444444444444444444\u0150\u0150\u0150\u0150\u0150\u0150',
+    'mod': '0678029abcd1ppghijklmno0678029abcd1ppghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'multiply': '0678029abcd1efghijklmno0678029abcd1efghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'not_equal': '4444444444444444444444444444444444444444444444\u0150\u0150\u0150\u0150\u0150\u0150',
+    'pow': 'MNOMPQRSTUVWXYZ\u013e\u013f\u0140\u0141\u0142\u0143\u0144\u01450678029abcd1efghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'power': 'MNOMPQRSTUVWXYZ\u013e\u013f\u0140\u0141\u0142\u0143\u0144\u01450678029abcd1efghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'remainder': '0678029abcd1ppghijklmno0678029abcd1ppghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'right_shift': '0678029abpppppppppppppp0678029abpppppppppppppp\u0150\u0150\u0150\u0150\u0150\u0150',
+    'subtract': '0678029abcd1efghijklmno0678029abcd1efghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+    'true_divide': '1ddd1ddd1cd1efghijklmno1ddd1ddd1cd1efghijklmno\u0150\u0150\u0150\u0150\u0150\u0150',
+}
+
+FLOAT_OPERATORS: dict[str, str] = {
+    'abs': 'w',
+    'absolute': 'w',
+    'bitwise_invert': 'w',
+    'bitwise_not': 'w',
+    'invert': 'w',
+    'negative': 'w',
+    'positive': 'w',
+    'add': '000000000560789abcdefghw000000000560789abcdefghwwwww',
+    'bitwise_and': '11111111111111111111111w11111111111111111111111wwwww',
+    'bitwise_left_shift': '11111111111111111111111w11111111111111111111111wwwww',
+    'bitwise_or': '11111111111111111111111w11111111111111111111111wwwww',
+    'bitwise_right_shift': '11111111111111111111111w11111111111111111111111wwwww',
+    'bitwise_xor': '11111111111111111111111w11111111111111111111111wwwww',
+    'divide': '000000000560789abcdefghw000000000560789abcdefghwwwww',
+    'equal': '33333333333333333333333w33333333333333333333333wwwww',
+    'floor_divide': '000000000560119abcdefghw000000000560119abcdefghwwwww',
+    'greater': '33333333333333333333333w33333333333333333333333wwwww',
+    'greater_equal': '33333333333333333333333w33333333333333333333333wwwww',
+    'left_shift': '11111111111111111111111w11111111111111111111111wwwww',
+    'less': '33333333333333333333333w33333333333333333333333wwwww',
+    'less_equal': '33333333333333333333333w33333333333333333333333wwwww',
+    'mod': '000000000560119abcdefghw000000000560119abcdefghwwwww',
+    'multiply': '000000000560789abcdefghw000000000560789abcdefghwwwww',
+    'not_equal': '33333333333333333333333w33333333333333333333333wwwww',
+    'pow': '000000000560789abcdefghw000000000560789abcdefghwwwww',
+    'power': '000000000560789abcdefghw000000000560789abcdefghwwwww',
+    'remainder': '000000000560119abcdefghw000000000560119abcdefghwwwww',
+    'right_shift': '11111111111111111111111w11111111111111111111111wwwww',
+    'subtract': '000000000560789abcdefghw000000000560789abcdefghwwwww',
+    'true_divide': '000000000560789abcdefghw000000000560789abcdefghwwwww',
+}
+
+COMPLEX_OPERATORS: dict[str, str] = {
+    'abs': '8',
+    'absolute': '8',
+    'bitwise_invert': '8',
+    'bitwise_not': '8',
+    'invert': '8',
+    'negative': '8',
+    'positive': '8',
+    'add': '1111111116616165555555588111111111661616555555558888',
+    'bitwise_and': '2222222222222225555555588222222222222222555555558888',
+    'bitwise_left_shift': '2222222222222225555555588222222222222222555555558888',
+    'bitwise_or': '2222222222222225555555588222222222222222555555558888',
+    'bitwise_right_shift': '2222222222222225555555588222222222222222555555558888',
+    'bitwise_xor': '2222222222222225555555588222222222222222555555558888',
+    'divide': '1111111116616165555555588111111111661616555555558888',
+    'equal': '4444444444444445555555588444444444444444555555558888',
+    'floor_divide': '2222222222222225555555588222222222222222555555558888',
+    'greater': '4444444444444445555555588444444444444444555555558888',
+    'greater_equal': '4444444444444445555555588444444444444444555555558888',
+    'left_shift': '2222222222222225555555588222222222222222555555558888',
+    'less': '4444444444444445555555588444444444444444555555558888',
+    'less_equal': '4444444444444445555555588444444444444444555555558888',
+    'mod': '2222222222222225555555588222222222222222555555558888',
+    'multiply': '1111111116616165555555588111111111661616555555558888',
+    'not_equal': '4444444444444445555555588444444444444444555555558888',
+    'pow': '1111111116616165555555588111111111661616555555558888',
+    'power': '1111111116616165555555588111111111661616555555558888',
+    'remainder': '2222222222222225555555588222222222222222555555558888',
+    'right_shift': '2222222222222225555555588222222222222222555555558888',
+    'subtract': '1111111116616165555555588111111111661616555555558888',
+    'true_divide': '1111111116616165555555588111111111661616555555558888',
 }

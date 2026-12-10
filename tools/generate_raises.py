@@ -32,7 +32,9 @@ refusal for the value of a Python number (`int-overflow`, `negative-power`,
 `int-value`, and `no-loop` by value), under each rule that reads the
 library's tables by value, `ufunc_dtype`, `ufunc_dtypes`, `result_type` and
 `product_dtype`, where the rule gives that kind at one of the probes
-(`value_cases`).
+(`value_cases`). An operator's row is read by `ufunc_dtype` and
+`ufunc_dtypes` asked with `operator=True`, and a 0-d input, `0d:int64`, is
+asked as `ZeroD("int64")`.
 
 Run it with `uv run python tools/generate_raises.py`, after
 `tools/comparison.json` or a library's tables were made again; `--check` compares without
@@ -92,8 +94,8 @@ AS_MEASURED = "as measured"
 
 # The element-type rules that read a library's tables, with the tables each reads.
 TABLE_RULES: dict[str, tuple[str, ...]] = {
-    "ufunc_dtype": ("unary", "binary"),
-    "ufunc_dtypes": ("unary", "binary"),
+    "ufunc_dtype": ("unary", "binary", "operators"),
+    "ufunc_dtypes": ("unary", "binary", "operators"),
     "reduce_dtype": ("reductions",),
     "product_dtype": ("products",),
     "ufunc_method_dtype": ("methods",),
@@ -152,6 +154,12 @@ def type_entries(key: str) -> dict[tuple[str, str], str]:
     types = generated.load(key)
     out: dict[tuple[str, str], str] = {}
     promotion = _refusing(types.promotion).union(*(_refusing(cells) for cells in types.weak.values()))
+    # `result_type` of two operands is read from the pairs only for a 0-d operand.
+    width = len(types.inputs)
+    promotion |= _refusing("".join(
+        cell for position, cell in enumerate(types.result_type_pairs)
+        if ZERO_D in types.inputs[position // width] + types.inputs[position % width]
+    ))
     if promotion:
         out[("result_type", "no-promotion")] = common_base(sorted(CLASS_OF[code] for code in promotion))
     for rule, names in TABLE_RULES.items():
@@ -159,6 +167,15 @@ def type_entries(key: str) -> dict[tuple[str, str], str]:
         if any(_refusing(row[1] if isinstance(row, tuple) else row) for row in rows):
             out[(rule, "no-loop")] = AS_MEASURED
     return out
+
+
+ZERO_D = "0d:"
+"""How an input that is an array with no axes is written in a library's tables: `0d:int64`."""
+
+
+def as_operand(key: str) -> Any:
+    """An input of the tables as the rules are asked it: a type's name, or `ZeroD` of a type for its 0-d input."""
+    return dtypes.ZeroD(key.removeprefix(ZERO_D)) if key.startswith(ZERO_D) else key
 
 
 LEFT_FOLD = ("torch",)
@@ -187,8 +204,10 @@ class ValueCase:
     `rule` is `ufunc_dtypes`, `result_type` or `product_dtype`, `row` the
     function's name, `keys` the inputs, `place` the operand probed and
     `value` the probe. `operands` are what the rule is asked: the value,
-    and beside it each element type, or the small Python number that stood
-    for another number when the library was asked.
+    and beside it each element type, `ZeroD` of a type for its 0-d input,
+    or the small Python number that stood for another number when the
+    library was asked. `operator` is a cell of the ufunc's operator,
+    asked with `operator=True`.
     """
 
     rule: str
@@ -197,18 +216,22 @@ class ValueCase:
     place: int
     value: Any
     nout: int = 1
+    operator: bool = False
 
     @property
     def operands(self) -> tuple[Any, ...]:
         kind = "py:int" if self.rule != "ufunc_dtypes" else self.keys[self.place]
         return tuple(
-            self.value if i == self.place else BESIDE[kind].get(key, key) for i, key in enumerate(self.keys)
+            self.value if i == self.place else BESIDE[kind].get(key, as_operand(key))
+            for i, key in enumerate(self.keys)
         )
 
     @property
     def text(self) -> str:
-        shown = ", ".join(repr(operand) if not isinstance(operand, str) else operand for operand in self.operands)
-        return f"{self.row}({shown})"
+        shown = ", ".join(
+            key if i != self.place else repr(self.value) for i, key in enumerate(self.keys)
+        )
+        return f"{self.row}({shown})" + (" as an operator" if self.operator else "")
 
 
 def value_cases(key: str) -> Iterator[ValueCase]:
@@ -220,11 +243,17 @@ def value_cases(key: str) -> Iterator[ValueCase]:
     """
     types = generated.load(key)
     refusals = codes.REFUSALS
-    for table, arity in ((types.unary, 1), (types.binary, 2)):
+    operators = {row: (1, cells) for row, cells in types.operators.items()}
+    tables = (
+        (types.unary, 1, False), (types.binary, 2, False),
+        ({row: cells for row, cells in operators.items() if row in types.unary}, 1, True),
+        ({row: cells for row, cells in operators.items() if row not in types.unary}, 2, True),
+    )
+    for table, arity, operator in tables:
         for row, (nout, cells) in table.items():
             for kind, field in NUMBERS.items():
                 values = getattr(types, field)
-                chars = None if values is None else values.cells.get(row)
+                chars = None if values is None else (values.operators if operator else values.cells).get(row)
                 if chars is None:
                     continue
                 slot = 0
@@ -235,12 +264,12 @@ def value_cases(key: str) -> Iterator[ValueCase]:
                             continue
                         profile = values.profile(chars[slot])
                         slot += 1
-                        if codes.OTHER in own:
+                        if codes.OTHER in own or codes.NONE in own:
                             continue
                         for at, probe in enumerate(values.probes):
                             cell = profile[at * nout:(at + 1) * nout]
                             if cell != own and cell[0] in refusals:
-                                yield ValueCase("ufunc_dtypes", row, keys, place, probe, nout)
+                                yield ValueCase("ufunc_dtypes", row, keys, place, probe, nout, operator)
     ints = types.int_values
     if ints is None:
         return
@@ -278,6 +307,8 @@ def ask_value(case: ValueCase, profile: Any) -> Any:
     try:
         if case.rule == "result_type":
             return sr.result_type(*case.operands)
+        if case.operator:
+            return dtypes.ufunc_dtypes(case.row, *case.operands, operator=True)
         return QUESTIONS[case.rule](case.row, *case.operands)
     finally:
         _context.LIBRARY.reset(token)

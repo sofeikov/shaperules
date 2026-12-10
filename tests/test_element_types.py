@@ -101,6 +101,10 @@ def test_numpys_record_reads_the_shipped_tables() -> None:
     assert types.reductions == _tables.REDUCTIONS and types.methods == _tables.UFUNC_METHODS
     assert types.products == _tables.PRODUCTS
     assert types.int_values is not None and dict(types.int_values.cells) == _tables.INT_CELLS
+    assert types.operators == _tables.OPERATORS and dict(types.int_values.operators) == _tables.INT_OPERATORS
+    assert types.float_values is not None and dict(types.float_values.operators) == _tables.FLOAT_OPERATORS
+    assert types.complex_values is not None and dict(types.complex_values.operators) == _tables.COMPLEX_OPERATORS
+    assert not types.operators_reflect and not types.operators_apart and not types.result_type_pairs
     assert generated.load("numpy") is types
 
 
@@ -255,6 +259,10 @@ MADE_UP = ElementTypes(
     int_values=None,
     float_values=None,
     complex_values=None,
+    operators={},
+    operators_reflect=False,
+    operators_apart={},
+    result_type_pairs="",
 )
 
 
@@ -384,7 +392,13 @@ def test_a_librarys_tables_fit_its_types(name: str) -> None:
     assert generated.load(name) is types
     count, width = len(types.names), len(types.inputs)
     assert types.names == tuple(n for n in codes.CODES if n in types.names), "in the registry's order"
-    assert types.inputs == (*types.names, "py:int", "py:float", "py:complex")
+    assert types.inputs[:count + 3] == (*types.names, "py:int", "py:float", "py:complex")
+    # A 0-d input for each type whose array with no axes changes a cell: torch's, and none of JAX's.
+    zero_d = types.inputs[count + 3:]
+    assert zero_d == tuple(f"0d:{n}" for n in types.names if f"0d:{n}" in zero_d)
+    assert bool(zero_d) == (name == "torch")
+    assert len(types.result_type_pairs) == (width**2 if zero_d else 0) and set(types.result_type_pairs) <= (
+        set(codes.CODES.values()) | codes.REFUSALS | {codes.OTHER, codes.NONE})
     assert set(types.weak_default.values()) <= set(types.names)
     assert set(types.aliases.values()) <= set(types.names) and not set(types.aliases) & set(types.names)
     known = set(codes.CODES.values()) | codes.REFUSALS | {codes.OTHER, codes.NONE}
@@ -412,6 +426,20 @@ def test_a_librarys_tables_fit_its_types(name: str) -> None:
                 profile = values.profile(char)
                 assert len(profile) == nout * len(values.probes) and set(profile) <= known, (key, row)
         assert set(values.cells) == set(types.unary) | set(types.binary), key
+        # The operators' rows by value are laid out as their ufuncs'.
+        assert set(values.operators) == set(types.operators), key
+        for row, chars in values.operators.items():
+            assert len(chars) == len(values.cells[row]), (key, row)
+            assert all(len(values.profile(char)) == len(values.probes) for char in set(chars)), (key, row)
+    for row, cells in types.operators.items():
+        arity = 1 if row in types.unary else 2
+        assert row in types.unary or row in types.binary, row
+        assert len(cells) == width**arity and set(cells) <= known, row
+        # `-` only where every operand is a Python number.
+        for keys, cell in zip(itertools.product(types.inputs, repeat=arity), cells, strict=True):
+            assert (cell == codes.NONE) == all(key.startswith("py:") for key in keys), (row, keys)
+    assert {"add", "less", "power", "negative", "invert", "absolute"} <= set(types.operators)
+    assert types.operators_reflect == (name == "torch")
     ints = types.int_values
     assert ints is not None and len(ints.result_type) == width + 1
     assert set(ints.products) == set(types.products)
@@ -419,6 +447,27 @@ def test_a_librarys_tables_fit_its_types(name: str) -> None:
     for char in {*ints.result_type, *"".join(ints.products.values())}:
         assert len(ints.profile(char)) == len(ints.probes) and set(ints.profile(char)) <= known
     assert {"add", "true_divide", "sqrt"} <= set(types.binary) | set(types.unary)
+
+
+@pytest.mark.parametrize("name", ["numpy", *LIBRARIES])
+def test_an_operator_is_its_function_or_is_listed_apart(name: str) -> None:
+    """Each cell of an operator's row is its function's, the swapped one's where the library reflects, or listed."""
+    generator = load_generator()
+    types = generated.load(name)
+    reflect, apart = generator.operator_rule(dict(types.unary), dict(types.binary), dict(types.operators), types.inputs)
+    assert reflect == types.operators_reflect
+    assert apart == {row: dict(cells) for row, cells in types.operators_apart.items()}
+    if name == "numpy":
+        # By type NumPy's operators are its ufuncs: its one cell apart, `bool ** 2`, is by value.
+        assert not apart and not reflect
+        ints = types.int_values
+        assert ints is not None
+        differ = {row for row, chars in ints.operators.items() if any(
+            ints.profile(a) != ints.profile(b) and set(ints.profile(a)) != {codes.NONE}
+            for a, b in zip(chars, ints.cells[row], strict=True))}
+        assert differ == {"power", "pow"}
+    if name == "torch":
+        assert apart["true_divide"]["py:complex, float16"] == codes.CODES["complex32"]
 
 
 def answering_as(name: str) -> Library:

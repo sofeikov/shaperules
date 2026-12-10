@@ -67,6 +67,7 @@ The answer is JAX's wherever the two differ. The main differences, measured call
 - **`repeat` and `tile`** refuse a negative count even on an empty array, and `repeat` on an array with no axes ignores the axis. `pad` refuses a sequence of one-element sequences of widths, `((1,), (2,))` of `(3, 4)`, with `ValueError`, where NumPy gives `(5, 8)`; one width, `1` or `(1,)`, and pairs are taken as NumPy takes them.
 - **`transpose` brings every axis into range first**: `(0, 0, 5)` of a 3-axis array is refused for axis 5, `ValueError`, where NumPy names the axis given twice. An axis given twice alone is JAX's `TypeError`.
 - **Element types.** An int with a float gives the float's type, so 8 to 32-bit ints go to `float32`, as does true division of two of them, in both modes. A Python int given by its value is judged as JAX judges it: beside an array it is refused, `int-overflow`, outside JAX's default integer, `int32` or `int64` by the mode, whatever the array's type, and inside it wraps into an integer array's type where NumPy raises. Given as the type `int`, the answer is `Unknown` wherever a value past that window would be refused, with the answer for one that fits as its likely reading.
+- **Operators and arrays with no axes.** JAX's operators are its functions, and a 0-d array promotes as any array of its type, as in NumPy, but for `power` with an integer 0-d exponent, a bug below. `operator=True` and `sr.dtypes.ZeroD` answer from the same tables as the functions and the types: JAX's `**` does not send an exponent to `square` as NumPy's does, so a `bool` array to the Python int 2 is the default integer either way. `matmul` and `vecdot` refuse a 0-d operand, with `ValueError` and `IndexError`.
 
 ```python
 >>> jax.index((5,), 7)
@@ -114,18 +115,18 @@ jax does not look for an axis named twice in the destination
 
 ```
 
-`jax.bugs` holds the five, each under the rule it is kept from, with the calls it finds:
+`jax.bugs` holds the six, each under the rule it is kept from, with the calls it finds:
 
 - **`index`**: a boolean scalar beside `None` in a key, whose axis JAX places wrongly: `x[None, False]` of `(2,)` is `(1, 0, 1)`, where NumPy gives `(1, 0, 2)`.
 - **`moveaxis`**: a destination that names one axis twice, which JAX never looks for.
 - **`pad`**: a mode that reads a statistic of the axis (`maximum`, `minimum`, `mean`, `median`, `linear_ramp`) on an array that may hold no element, which JAX computes even where nothing is padded.
 - **`repeat`**: several counts with a negative one, of which JAX checks only the total.
 - **`ufunc_dtype`** and **`ufunc_dtypes`**: `isfinite` and `isinf` of a Python int outside the mode's default integer. JAX raises `OverflowError` for it in a new process, and answers `bool` once it has compiled the same call for an int that fits, so the answer depends on what ran before.
+- **`ufunc_dtype`** and **`ufunc_dtypes`**: `power` with an exponent that is an integer array with no axes, `ZeroD("int8")`, in the operator form `**` too. Called eagerly, JAX reads the exponent's value and keeps the base's type, `uint8` for a `uint8` array; traced under `jit` it promotes the two as arrays, `int16`. So the answer depends on whether the call is traced.
 
 ## Not covered
 
 What is not modelled for NumPy is not modelled for JAX either ([Limitations](../internals/limitations.md)). Beyond that:
 
-- Operators and 0-d arrays as operands ([#58](https://github.com/sofeikov/shaperules/issues/58)) are not tabulated for JAX.
 - JAX's own functions with no NumPy counterpart, and its arguments that NumPy does not take, have no rule: the rules keep NumPy's names and keywords, and translating JAX's spelling is the caller's work.
 - The rules were measured against JAX 0.12.1 on the CPU. A later JAX is compared weekly, and a difference there is fixed by measuring again.

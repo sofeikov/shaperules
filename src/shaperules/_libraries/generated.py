@@ -29,14 +29,17 @@ def element_types(module: ModuleType) -> ElementTypes:
             cells=module.INT_CELLS,
             result_type=module.INT_RESULT_TYPE,
             products=module.INT_PRODUCTS,
+            operators=getattr(module, "INT_OPERATORS", {}),
         )
     if hasattr(module, "FLOAT_CELLS"):
         float_values = FloatValues(
-            module.FLOAT_PROBES, module.FLOAT_PROFILES, module.PROFILE_CHARS, module.FLOAT_CELLS
+            module.FLOAT_PROBES, module.FLOAT_PROFILES, module.PROFILE_CHARS, module.FLOAT_CELLS,
+            getattr(module, "FLOAT_OPERATORS", {}),
         )
     if hasattr(module, "COMPLEX_CELLS"):
         complex_values = ComplexValues(
-            module.COMPLEX_PROBES, module.COMPLEX_PROFILES, module.PROFILE_CHARS, module.COMPLEX_CELLS
+            module.COMPLEX_PROBES, module.COMPLEX_PROFILES, module.PROFILE_CHARS, module.COMPLEX_CELLS,
+            getattr(module, "COMPLEX_OPERATORS", {}),
         )
     by_name = {scalar.__name__: scalar for scalar in PYTHON_TYPES}
     return ElementTypes(
@@ -58,6 +61,10 @@ def element_types(module: ModuleType) -> ElementTypes:
         int_values=int_values,
         float_values=float_values,
         complex_values=complex_values,
+        operators=getattr(module, "OPERATORS", {}),
+        operators_reflect=getattr(module, "OPERATORS_REFLECT", False),
+        operators_apart=getattr(module, "OPERATORS_APART", {}),
+        result_type_pairs=getattr(module, "RESULT_TYPE_PAIRS", ""),
     )
 
 

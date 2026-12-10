@@ -14,19 +14,22 @@ Usually one call stands for a NumPy call. torch's `max` is two, `torch.max` and 
 
 ### Element types
 
-Each library is asked every question that `tools/generate_tables.py` asks NumPy to write `_tables.py`: the result type of every ufunc for every combination of inputs, the reductions, `reduce`, `accumulate` and `reduceat`, the products, and Python ints by value at the probes of `INT_PROBES`. The generator's askers take the library as an argument, and asked of NumPy without one they still write `_tables.py` byte for byte. Three questions are added for the comparison:
+Each library is asked every question that `tools/generate_tables.py` asks NumPy to write `_tables.py`: the result type of every ufunc for every combination of inputs, the reductions, `reduce`, `accumulate` and `reduceat`, the products, and Python ints by value at the probes of `INT_PROBES`. The generator's askers take the library as an argument, and asked of NumPy without one they still write `_tables.py` byte for byte. Four questions are added for the comparison:
 
 - `result_type` of every pair of inputs, with a 0-d array of each type among the inputs, and of every triple;
 - `can_cast` of every pair of types;
-- the operator forms: `a + b`, `a < b`, `a @ b`, `-a`, `~a`, `abs(a)` and the others, on 1-element arrays and Python numbers on either side.
+- the operator forms: `a + b`, `a < b`, `a @ b`, `-a`, `~a`, `abs(a)` and the others, on 1-element arrays and Python numbers on either side;
+- a 0-d array as an operand, in either place and both, beside each type, each 0-d array and each Python number: of the 18 ufuncs of two inputs that have an operator, of `maximum`, `arctan2`, `hypot`, `copysign`, `logaddexp` and `fmod`, and of the products. The generator asks it of every ufunc, and lays a library's tables out over a 0-d input for each type whose 0-d array changes a cell, which is torch alone ([Operators and 0-d operands: design](operators-design.md)).
 
 Each library is asked over its own list of element types, not NumPy's fourteen: a type is in the list when the library can create an array of it. torch adds `bfloat16`, `complex32` and its `float8` types; JAX adds `bfloat16` and its `float8` types. JAX in 32-bit mode accepts a request for a 64-bit type and makes the 32-bit type instead, so there an `int64` input means only that `int64` was asked for.
 
 A cell is compared with NumPy's only where NumPy has every input. A cell where both refuse counts as equal, whatever the exception. The differences are grouped by what changes, NumPy's answer to the library's, since 32-bit JAX alone differs in thousands of cells that say the same thing.
 
-JAX's cells are traced and lowered, not run. Called eagerly, each of JAX's functions is compiled for its element types and shape, and the compiling was nine tenths of what the element types of a JAX mode took. The adapter's `result` (`_Jax.result` in `tools/libraries.py`) asks a cell with `jax.jit(...).trace(...).lower()` instead: the call is traced, each array by its shape and element type and each Python number as the number it is, and lowered to the program that would be compiled, and no further. The cell is the element type the traced call returns, or the exception tracing or lowering raises. Lowering is needed because JAX makes some of its checks there: tracing alone answers a type for `argmax` and `argmin` of a complex array, which lowering refuses as the eager call does. A call that needs a value while tracing is made eagerly; no cell does on JAX 0.12.1, and both tools say on stderr how many cells were traced and how many of them made eagerly. `--eager`, of `tools/compare_libraries.py` and of `tools/generate_tables.py`, makes every call eagerly, and the data must not change.
+JAX's cells are traced and lowered, not run. Called eagerly, each of JAX's functions is compiled for its element types and shape, and the compiling was nine tenths of what the element types of a JAX mode took. The adapter's `result` (`_Jax.result` in `tools/libraries.py`) asks a cell with `jax.jit(...).trace(...).lower()` instead: the call is traced, each array by its shape and element type and each Python number as the number it is, and lowered to the program that would be compiled, and no further. The cell is the element type the traced call returns, or the exception tracing or lowering raises. Lowering is needed because JAX makes some of its checks there: tracing alone answers a type for `argmax` and `argmin` of a complex array, which lowering refuses as the eager call does. A call that needs a value while tracing is made eagerly; no cell does on JAX 0.12.1, and both tools say on stderr how many cells were traced and how many of them made eagerly. `--eager`, of `tools/compare_libraries.py` and of `tools/generate_tables.py`, makes every call eagerly, and the data must not change but for the cells named below.
 
 Some cells have no one eager answer: `isfinite` and `isinf` of a Python int outside the mode's default integer, 28 cells at the 14 probes outside `int32` in 32-bit mode and 16 at the 8 outside `int64` in 64-bit mode. Eagerly the answer depends on what ran before in the process: the call raises `OverflowError` in a new process, and answers `bool` where the function was first called with an int that fits and the compiled program of that call is still among the 8192 JAX keeps. Traced, it raises every time, which is what `tools/comparison.json` holds, and the generated tables with it. The rules answering for JAX do not give that answer: the facade answers `Unknown` for `isfinite` and `isinf` of a Python int outside the mode's default integer before `ufunc_dtype` or `ufunc_dtypes` is asked (`shaperules._dialect.JAX_BUGS`), so that no answer depends on what ran before.
+
+And one cell differs between the traced call and the eager one: `power` with an exponent that is a 0-d array of an integer type. Traced, the two are promoted as arrays, `uint8` to a 0-d `int8` is `int16`, which is what the comparison and the generated tables hold. Called eagerly, JAX reads the exponent's value and keeps the base's type, `uint8`, as for a Python int. So `--eager` changes those cells, 13 in 32-bit mode and 15 in 64-bit mode with one 0-d operand, and the facade answers `Unknown` for `power` and `pow` with an integer 0-d exponent, the sixth entry of `shaperules._dialect.JAX_BUGS`; `tests/test_by_value.py` makes both calls.
 
 The adapter also turns off JAX's traceback filtering, unless `JAX_TRACEBACK_FILTERING` is set in the environment. JAX trims its own frames from the traceback of every exception, which takes 2 to 3 ms a refusal against 0.1 ms untrimmed, and the comparison reads only the class of an exception.
 
@@ -212,6 +215,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.divmod` | none | `jnp.divmod` | `jnp.divmod` | none |
 | `np.dot` | `torch.dot` | `jnp.dot` | `jnp.dot` | none |
 | `np.dstack` | `torch.dstack` | `jnp.dstack` | `jnp.dstack` | none |
+| `np.equal` | `torch.eq` | `jnp.equal` | `jnp.equal` | `xp.equal` |
 | `np.exp2` | `torch.exp2` | `jnp.exp2` | `jnp.exp2` | none |
 | `np.expand_dims` | `torch.unsqueeze` (dim=axis) | `jnp.expand_dims` | `jnp.expand_dims` | `xp.expand_dims` |
 | `np.fabs` | none | `jnp.fabs` | `jnp.fabs` | none |
@@ -282,7 +286,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.where` | `torch.where` | `jnp.where` | `jnp.where` | `xp.where` |
 | `np.zeros_like` | `torch.zeros_like` (shape=: a.new_zeros(shape)) | `jnp.zeros_like` | `jnp.zeros_like` | `xp.zeros_like` (no shape=) |
 
-The other 62 ufuncs have their NumPy name in every library.
+The other 61 ufuncs have their NumPy name in every library.
 
 ### The named calls
 
@@ -769,152 +773,165 @@ Cells compared with NumPy over the inputs both have: cells, cells that differ, c
 | Table | torch: cells, differ, no call | JAX, 32-bit: cells, differ, no call | JAX, 64-bit: cells, differ, no call | array-api-strict: cells, differ, no call |
 |---|---|---|---|---|
 | unary | 867, 411, 153 | 1,003, 534, 17 | 1,003, 211, 17 | 736, 403, 224 |
-| binary | 12,427, 5,631, 578 | 13,005, 5,145, 0 | 13,005, 1,566, 0 | 8,704, 4,544, 2,816 |
+| binary | 12,427, 5,447, 578 | 13,005, 5,145, 0 | 13,005, 1,566, 0 | 8,704, 4,544, 2,816 |
 | reductions | 238, 91, 14 | 224, 143, 0 | 224, 46, 0 | 182, 47, 26 |
 | methods | 0, 0, 602 | 182, 103, 420 | 182, 75, 420 | 0, 0, 559 |
 | products | 1,734, 1,385, 0 | 1,734, 1,080, 0 | 1,734, 296, 0 | 1,024, 274, 512 |
-| ints | 49,929, 27,169, 0 | 52,437, 25,428, 0 | 52,437, 12,701, 0 | 37,422, 16,404, 0 |
+| ints | 51,442, 27,693, 0 | 54,026, 26,062, 0 | 54,026, 12,848, 0 | 38,556, 16,900, 0 |
 | result_type | 961, 394, 0 | 961, 589, 0 | 961, 112, 0 | 841, 469, 0 |
 | result_type3 | 0, 0, 4,913 | 4,913, 3,775, 0 | 4,913, 906, 0 | 4,096, 3,207, 0 |
 | can_cast | 196, 57, 0 | 196, 0, 0 | 196, 0, 0 | 169, 36, 0 |
 | operators | 5,376, 1,911, 0 | 5,376, 1,491, 0 | 5,376, 270, 0 | 4,745, 2,002, 0 |
-| all | 71,728, 37,049, 6,260 | 80,031, 38,288, 437 | 80,031, 16,183, 437 | 57,919, 27,386, 4,137 |
+| zero_d | 20,160, 8,756, 0 | 20,160, 7,596, 0 | 20,160, 2,288, 0 | 15,795, 7,599, 1,755 |
+| all | 93,401, 46,145, 6,260 | 101,780, 46,518, 437 | 101,780, 18,618, 437 | 74,848, 35,481, 5,892 |
 
 #### torch
 
-By what changes: refused where NumPy answers 30,712, narrower 3,008, answers where NumPy refuses 2,219, another type 918, wider 192.
+By what changes: refused where NumPy answers 37,036, narrower 5,065, answers where NumPy refuses 2,438, another type 1,356, wider 250.
 
 | NumPy | torch | Cells | Tables | Example |
 |---|---|---|---|---|
-| bool | refused | 9,884 | ints 7,813, binary 1,378, operators 666, unary 22, products 5 | `abs(bool)` |
-| float64 | refused | 7,837 | ints 6,163, binary 1,031, products 378, operators 140, unary 78, reductions 31, result_type 16 | `abs(py:float)` |
-| int64 | refused | 2,597 | ints 1,966, binary 268, products 179, operators 134, result_type 20, reductions 15, unary 15 | `abs(py:int)` |
-| float64 | float32 | 2,560 | ints 1,521, binary 609, operators 237, unary 112, result_type 73, products 8 | `acos(int32)` |
-| float16 | refused | 2,277 | ints 2,093, binary 142, products 30, operators 8, unary 4 | `frexp(bool (output 0))` |
-| float32 | refused | 2,132 | ints 1,827, binary 205, products 80, operators 18, unary 2 | `frexp(int16 (output 0))` |
-| complex128 | refused | 1,680 | ints 814, binary 361, products 354, operators 90, unary 36, result_type 20, reductions 5 | `acos(py:complex)` |
-| uint64 | refused | 1,096 | ints 672, binary 222, operators 119, products 53, result_type 18, unary 8, reductions 4 | `abs(uint64)` |
-| uint32 | refused | 838 | ints 498, binary 178, operators 95, products 41, result_type 14, unary 8, reductions 4 | `abs(uint32)` |
-| int32 | refused | 634 | ints 305, binary 147, operators 82, products 77, result_type 12, unary 11 | `frexp(bool (output 1))` |
-| complex128 | False | 610 | ints 250, binary 177, operators 108, result_type 71, products 4 | `add(bool, py:complex)` |
-| uint16 | refused | 610 | ints 354, binary 134, operators 71, products 29, result_type 10, unary 8, reductions 4 | `abs(uint16)` |
+| bool | refused | 11,222 | ints 7,684, zero_d 1,509, binary 1,336, operators 666, unary 22, products 5 | `abs(bool)` |
+| float64 | refused | 9,309 | ints 6,354, zero_d 1,281, binary 1,031, products 378, operators 140, unary 78, reductions 31, result_type 16 | `abs(py:float)` |
+| float64 | float32 | 3,601 | ints 1,578, zero_d 984, binary 609, operators 237, unary 112, result_type 73, products 8 | `acos(int32)` |
+| int64 | refused | 3,160 | ints 2,045, zero_d 484, binary 268, products 179, operators 134, result_type 20, reductions 15, unary 15 | `abs(py:int)` |
+| float16 | refused | 2,496 | ints 2,158, zero_d 154, binary 142, products 30, operators 8, unary 4 | `frexp(bool (output 0))` |
+| float32 | refused | 2,495 | ints 1,884, zero_d 306, binary 205, products 80, operators 18, unary 2 | `frexp(int16 (output 0))` |
+| complex128 | refused | 2,385 | ints 836, zero_d 683, binary 361, products 354, operators 90, unary 36, result_type 20, reductions 5 | `acos(py:complex)` |
+| uint64 | refused | 1,489 | ints 708, zero_d 357, binary 222, operators 119, products 53, result_type 18, unary 8, reductions 4 | `abs(uint64)` |
+| uint32 | refused | 1,153 | ints 534, zero_d 279, binary 178, operators 95, products 41, result_type 14, unary 8, reductions 4 | `abs(uint32)` |
+| int32 | refused | 922 | ints 320, zero_d 273, binary 147, operators 82, products 77, result_type 12, unary 11 | `frexp(bool (output 1))` |
+| complex128 | False | 864 | ints 260, zero_d 244, binary 177, operators 108, result_type 71, products 4 | `add(bool, py:complex)` |
+| uint16 | refused | 847 | ints 390, zero_d 201, binary 134, operators 71, products 29, result_type 10, unary 8, reductions 4 | `abs(uint16)` |
+| False | refused | 761 | ints 312, zero_d 213, binary 124, products 72, operators 29, reductions 5, result_type 4, unary 2 | `rint(complex64)` |
+| float64 | float16 | 638 | zero_d 364, binary 176, operators 56, result_type 34, products 8 | `add(int32, float16)` |
 | refused | uint8 | 573 | ints 573 | `add(uint8, int -9223372036854775808)` |
-| refused | int8 | 544 | ints 544 | `add(int8, int -9223372036854775808)` |
-| False | refused | 540 | ints 304, binary 124, products 72, operators 29, reductions 5, result_type 4, unary 2 | `rint(complex64)` |
-| refused | int16 | 382 | ints 382 | `add(int16, int -9223372036854775808)` |
-| float64 | float16 | 274 | binary 176, operators 56, result_type 34, products 8 | `add(int32, float16)` |
-| int16 | refused | 239 | ints 173, products 41, binary 15, operators 10 | `fmax(int16, py:int)` |
-| refused | int32 | 220 | ints 220 | `add(int32, int -9223372036854775808)` |
-| float16 | float32 | 191 | unary 84, ints 54, binary 53 | `acos(bool)` |
-| bool | not covered | 142 | binary 142 | `equal(bool, bool)` |
-| int8 | refused | 140 | ints 95, binary 25, products 11, operators 9 | `bitwise_left_shift(bool, bool)` |
-| float32 | float16 | 138 | binary 88, operators 28, result_type 18, products 4 | `add(int16, float16)` |
+| refused | int8 | 554 | ints 544, zero_d 10 | `add(int8, int -9223372036854775808)` |
+| refused | int16 | 392 | ints 382, zero_d 10 | `add(int16, int -9223372036854775808)` |
+| int16 | refused | 339 | ints 186, zero_d 87, products 41, binary 15, operators 10 | `fmax(int16, py:int)` |
+| float32 | float16 | 334 | zero_d 196, binary 88, operators 28, result_type 18, products 4 | `add(int16, float16)` |
+| float16 | float32 | 249 | unary 84, ints 56, zero_d 56, binary 53 | `acos(bool)` |
+| refused | int32 | 230 | ints 220, zero_d 10 | `add(int32, int -9223372036854775808)` |
+| int8 | refused | 204 | ints 108, zero_d 51, binary 25, products 11, operators 9 | `bitwise_left_shift(bool, bool)` |
+| uint8 | refused | 158 | ints 95, zero_d 33, binary 15, products 11, operators 4 | `fmax(uint8, py:int)` |
 | refused | uint16 | 136 | ints 136 | `bitwise_and(uint16, int -9223372036854775808)` |
-| uint8 | refused | 112 | ints 82, binary 15, products 11, operators 4 | `fmax(uint8, py:int)` |
+| refused | complex128 | 124 | zero_d 76, binary 48 | `ldexp(bool, complex128)` |
 
-55 more changes, of 663 cells, are in `tools/comparison.json`.
+54 more changes, of 1,510 cells, are in `tools/comparison.json`.
 
 #### JAX, 32-bit
 
-By what changes: narrower 17,416, refused where NumPy answers 10,942, another type 5,178, answers where NumPy refuses 3,687, wider 1,065.
+By what changes: narrower 23,143, refused where NumPy answers 10,958, another type 6,952, answers where NumPy refuses 4,216, wider 1,249.
 
 | NumPy | JAX, 32-bit | Cells | Tables | Example |
 |---|---|---|---|---|
-| float64 | float32 | 10,697 | ints 5,881, binary 2,365, result_type3 1,130, operators 505, products 302, unary 287, result_type 171, reductions 49, methods 7 | `abs(float64)` |
-| complex128 | False | 4,601 | result_type3 1,736, ints 998, binary 841, products 386, operators 354, result_type 205, unary 68, reductions 8, methods 5 | `acos(complex128)` |
-| int64 | int32 | 4,594 | ints 2,996, binary 624, result_type3 332, operators 300, products 154, result_type 93, reductions 57, unary 28, methods 10 | `abs(int64)` |
+| float64 | float32 | 13,948 | ints 6,188, zero_d 2,944, binary 2,365, result_type3 1,130, operators 505, products 302, unary 287, result_type 171, reductions 49, methods 7 | `abs(float64)` |
+| complex128 | False | 6,061 | result_type3 1,736, zero_d 1,410, ints 1,048, binary 841, products 386, operators 354, result_type 205, unary 68, reductions 8, methods 5 | `acos(complex128)` |
+| int64 | int32 | 5,899 | ints 3,154, zero_d 1,147, binary 624, result_type3 332, operators 300, products 154, result_type 93, reductions 57, unary 28, methods 10 | `abs(int64)` |
 | float64 | refused | 3,444 | ints 3,444 | `acos(int -9223372036854775808)` |
 | bool | refused | 3,244 | ints 3,244 | `equal(bool, int -9223372036854775808)` |
-| uint64 | uint32 | 1,210 | ints 588, binary 264, operators 134, result_type3 91, products 54, result_type 40, reductions 15, unary 14, methods 10 | `abs(uint64)` |
+| uint64 | uint32 | 1,743 | ints 636, zero_d 485, binary 264, operators 134, result_type3 91, products 54, result_type 40, reductions 15, unary 14, methods 10 | `abs(uint64)` |
+| refused | False | 1,264 | ints 492, zero_d 384, binary 372, unary 12, methods 4 | `deg2rad(complex64)` |
+| float16 | float32 | 1,213 | ints 840, binary 138, zero_d 124, unary 111 | `acos(bool)` |
+| float64 | float16 | 1,075 | zero_d 424, result_type3 228, binary 223, operators 64, products 64, ints 40, result_type 32 | `add(int32, float16)` |
 | float16 | refused | 1,050 | ints 1,050 | `add(float16, int -2**1024 - 2**970 (about))` |
-| float16 | float32 | 1,047 | ints 798, binary 138, unary 111 | `acos(bool)` |
 | float32 | refused | 960 | ints 960 | `add(float32, int -2**1024 - 2**970 (about))` |
-| int64 | refused | 926 | ints 906, products 16, reductions 4 | `argmax(complex64)` |
-| refused | False | 856 | ints 468, binary 372, unary 12, methods 4 | `deg2rad(complex64)` |
+| int64 | refused | 942 | ints 906, products 16, zero_d 16, reductions 4 | `argmax(complex64)` |
+| float64 | int32 | 724 | zero_d 288, result_type3 180, binary 120, operators 56, products 48, result_type 32 | `add(int8, uint64)` |
 | refused | uint32 | 664 | ints 664 | `add(uint32, int -2147483648)` |
-| float64 | float16 | 649 | result_type3 228, binary 223, operators 64, products 64, ints 38, result_type 32 | `add(int32, float16)` |
 | refused | uint8 | 628 | ints 628 | `add(uint8, int -2147483648)` |
 | refused | int8 | 586 | ints 586 | `add(int8, int -2147483648)` |
 | complex128 | refused | 553 | ints 552, reductions 1 | `median(complex128)` |
-| float64 | int32 | 436 | result_type3 180, binary 120, operators 56, products 48, result_type 32 | `add(int8, uint64)` |
+| float32 | float16 | 454 | zero_d 204, binary 100, result_type3 78, operators 32, products 24, result_type 16 | `add(int16, float16)` |
 | refused | uint16 | 436 | ints 436 | `add(uint16, int -2147483648)` |
 | uint64 | refused | 306 | ints 306 | `abs(int 9223372036854775808)` |
 | refused | int16 | 302 | ints 302 | `add(int16, int -2147483648)` |
-| float32 | float16 | 250 | binary 100, result_type3 78, operators 32, products 24, result_type 16 | `add(int16, float16)` |
+| refused | int32 | 284 | zero_d 120, binary 72, ints 52, operators 40 | `bitwise_and(int8, uint64)` |
 | False | refused | 241 | ints 240, reductions 1 | `median(complex64)` |
-| refused | int32 | 164 | binary 72, ints 52, operators 40 | `bitwise_and(int8, uint64)` |
 | not covered | refused | 102 | ints 102 | `abs(int -2**1024 - 2**970 (about))` |
 | uint32 | refused | 92 | ints 92 | `add(uint32, int 2147483648)` |
 
-29 more changes, of 250 cells, are in `tools/comparison.json`.
+29 more changes, of 303 cells, are in `tools/comparison.json`.
 
 #### JAX, 64-bit
 
-By what changes: answers where NumPy refuses 5,447, refused where NumPy answers 4,692, narrower 3,909, wider 1,307, another type 828.
+By what changes: answers where NumPy refuses 5,856, narrower 5,423, refused where NumPy answers 4,728, wider 1,491, another type 1,120.
 
 | NumPy | JAX, 64-bit | Cells | Tables | Example |
 |---|---|---|---|---|
-| float64 | float32 | 2,939 | ints 1,788, binary 584, result_type3 252, operators 119, unary 72, products 64, result_type 32, reductions 28 | `acos(int32)` |
+| float64 | float32 | 3,808 | ints 1,860, zero_d 797, binary 584, result_type3 252, operators 119, unary 72, products 64, result_type 32, reductions 28 | `acos(int32)` |
 | float64 | refused | 1,644 | ints 1,644 | `acos(int 9223372036854775808)` |
 | bool | refused | 1,378 | ints 1,378 | `equal(int8, int -2**1024 - 2**970 (about))` |
-| float16 | float32 | 1,102 | ints 863, binary 131, unary 108 | `acos(bool)` |
+| float16 | float32 | 1,261 | ints 898, binary 131, zero_d 124, unary 108 | `acos(bool)` |
+| float64 | float16 | 1,087 | zero_d 424, result_type3 228, binary 223, operators 64, products 64, ints 52, result_type 32 | `add(int32, float16)` |
+| complex128 | False | 945 | result_type3 348, zero_d 268, binary 121, products 76, ints 52, operators 48, result_type 32 | `add(int32, complex64)` |
 | refused | uint8 | 904 | ints 904 | `add(uint8, int -9223372036854775808)` |
+| refused | complex128 | 900 | ints 424, binary 240, zero_d 226, unary 8, methods 2 | `deg2rad(complex128)` |
 | refused | int8 | 862 | ints 862 | `add(int8, int -9223372036854775808)` |
 | refused | uint16 | 712 | ints 712 | `add(uint16, int -9223372036854775808)` |
-| complex128 | False | 675 | result_type3 348, binary 121, products 76, ints 50, operators 48, result_type 32 | `add(int32, complex64)` |
-| float64 | float16 | 661 | result_type3 228, binary 223, operators 64, products 64, ints 50, result_type 32 | `add(int32, float16)` |
-| refused | complex128 | 658 | ints 408, binary 240, unary 8, methods 2 | `deg2rad(complex128)` |
 | refused | int16 | 578 | ints 578 | `add(int16, int -9223372036854775808)` |
 | float16 | refused | 522 | ints 522 | `add(float16, int -2**1024 - 2**970 (about))` |
 | refused | uint32 | 520 | ints 520 | `add(uint32, int -9223372036854775808)` |
+| refused | False | 508 | ints 212, zero_d 158, binary 132, unary 4, methods 2 | `deg2rad(complex64)` |
 | float32 | refused | 480 | ints 480 | `add(float32, int -2**1024 - 2**970 (about))` |
+| float32 | float16 | 454 | zero_d 204, binary 100, result_type3 78, operators 32, products 24, result_type 16 | `add(int16, float16)` |
 | refused | uint64 | 420 | ints 420 | `add(uint64, int -9223372036854775808)` |
-| refused | False | 342 | ints 204, binary 132, unary 4, methods 2 | `deg2rad(complex64)` |
 | refused | int32 | 304 | ints 304 | `add(int32, int -9223372036854775808)` |
-| complex128 | refused | 289 | ints 276, products 12, reductions 1 | `median(complex128)` |
-| float32 | float16 | 250 | binary 100, result_type3 78, operators 32, products 24, result_type 16 | `add(int16, float16)` |
-| float16 | float64 | 185 | ints 175, binary 7, unary 3 | `rint(bool)` |
+| complex128 | refused | 301 | ints 276, products 12, zero_d 12, reductions 1 | `median(complex128)` |
+| float16 | float64 | 192 | ints 182, binary 7, unary 3 | `rint(bool)` |
 | uint64 | refused | 122 | ints 122 | `abs(int 9223372036854775808)` |
 | False | refused | 121 | ints 120, reductions 1 | `median(complex64)` |
 | not covered | refused | 102 | ints 102 | `abs(int -2**1024 - 2**970 (about))` |
-| refused | float64 | 56 | ints 51, binary 5 | `ldexp(int64, uint64)` |
+| refused | float64 | 57 | ints 52, binary 5 | `ldexp(int64, uint64)` |
 | refused | float32 | 54 | ints 46, binary 8 | `ldexp(bool, uint64)` |
 
-34 more changes, of 303 cells, are in `tools/comparison.json`.
+34 more changes, of 382 cells, are in `tools/comparison.json`.
 
 #### array-api-strict
 
-By what changes: refused where NumPy answers 27,210, answers where NumPy refuses 132, another type 44.
+By what changes: refused where NumPy answers 35,017, answers where NumPy refuses 420, another type 44.
 
 | NumPy | array-api-strict | Cells | Tables | Example |
 |---|---|---|---|---|
-| bool | refused | 9,011 | ints 6,327, binary 1,727, operators 908, unary 43, products 4, reductions 2 | `abs(bool)` |
-| float64 | refused | 8,954 | ints 5,326, binary 1,528, result_type3 1,171, operators 489, result_type 175, unary 166, products 70, reductions 29 | `abs(py:float)` |
-| complex128 | refused | 3,078 | result_type3 1,399, ints 696, binary 471, operators 246, result_type 145, products 86, unary 33, reductions 2 | `acos(py:complex)` |
-| int64 | refused | 2,360 | ints 2,075, binary 85, result_type3 73, operators 46, products 42, unary 16, result_type 13, reductions 10 | `abs(py:int)` |
-| float32 | refused | 1,410 | ints 780, binary 300, result_type3 150, operators 80, unary 50, result_type 40, products 8, reductions 2 | `acos(int16)` |
-| float16 | refused | 898 | ints 744, binary 78, unary 76 | `acos(bool)` |
-| False | refused | 596 | result_type3 240, ints 138, binary 108, operators 60, result_type 40, products 8, reductions 2 | `add(bool, complex64)` |
-| int32 | refused | 151 | result_type3 48, binary 34, ints 28, operators 24, products 8, result_type 8, unary 1 | `reciprocal(int32)` |
-| uint64 | refused | 135 | binary 34, ints 30, result_type3 30, operators 24, products 8, result_type 8, unary 1 | `reciprocal(uint64)` |
-| int16 | refused | 125 | binary 34, result_type3 30, operators 24, ints 20, products 8, result_type 8, unary 1 | `reciprocal(int16)` |
-| int8 | refused | 117 | binary 43, operators 29, ints 12, result_type3 12, products 8, result_type 8, unary 5 | `conj(bool)` |
-| uint32 | refused | 99 | binary 34, operators 24, result_type3 24, products 8, result_type 8, unary 1 | `reciprocal(uint32)` |
+| float64 | refused | 11,594 | ints 5,500, zero_d 2,466, binary 1,528, result_type3 1,171, operators 489, result_type 175, unary 166, products 70, reductions 29 | `abs(py:float)` |
+| bool | refused | 11,351 | ints 6,492, zero_d 2,175, binary 1,727, operators 908, unary 43, products 4, reductions 2 | `abs(bool)` |
+| complex128 | refused | 3,888 | result_type3 1,399, zero_d 788, ints 718, binary 471, operators 246, result_type 145, products 86, unary 33, reductions 2 | `acos(py:complex)` |
+| int64 | refused | 2,640 | ints 2,158, zero_d 197, binary 85, result_type3 73, operators 46, products 42, unary 16, result_type 13, reductions 10 | `abs(py:int)` |
+| float32 | refused | 2,041 | ints 804, zero_d 607, binary 300, result_type3 150, operators 80, unary 50, result_type 40, products 8, reductions 2 | `acos(int16)` |
+| float16 | refused | 1,046 | ints 768, zero_d 124, binary 78, unary 76 | `acos(bool)` |
+| False | refused | 840 | result_type3 240, zero_d 240, ints 142, binary 108, operators 60, result_type 40, products 8, reductions 2 | `add(bool, complex64)` |
+| int32 | refused | 274 | zero_d 123, result_type3 48, binary 34, ints 28, operators 24, products 8, result_type 8, unary 1 | `reciprocal(int32)` |
+| uint64 | refused | 240 | zero_d 105, binary 34, ints 30, result_type3 30, operators 24, products 8, result_type 8, unary 1 | `reciprocal(uint64)` |
+| int16 | refused | 230 | zero_d 105, binary 34, result_type3 30, operators 24, ints 20, products 8, result_type 8, unary 1 | `reciprocal(int16)` |
+| int8 | refused | 219 | zero_d 102, binary 43, operators 29, ints 12, result_type3 12, products 8, result_type 8, unary 5 | `conj(bool)` |
+| uint32 | refused | 198 | zero_d 99, binary 34, operators 24, result_type3 24, products 8, result_type 8, unary 1 | `reciprocal(uint32)` |
+| uint16 | refused | 186 | zero_d 93, binary 34, operators 24, result_type3 18, products 8, result_type 8, unary 1 | `reciprocal(uint16)` |
+| uint8 | refused | 174 | zero_d 87, binary 34, operators 24, result_type3 12, products 8, result_type 8, unary 1 | `reciprocal(uint8)` |
+| refused | float64 | 106 | zero_d 70, ints 36 | `add(float64, int 2**1024 - 2**970 (about))` |
 | not covered | refused | 96 | ints 96 | `abs(int -2**1024 - 2**970 (about))` |
-| uint16 | refused | 93 | binary 34, operators 24, result_type3 18, products 8, result_type 8, unary 1 | `reciprocal(uint16)` |
-| uint8 | refused | 87 | binary 34, operators 24, result_type3 12, products 8, result_type 8, unary 1 | `reciprocal(uint8)` |
+| refused | complex128 | 80 | zero_d 66, ints 14 | `add(complex128, int 2**1024 - 2**970 (about))` |
+| refused | float32 | 54 | ints 36, zero_d 18 | `add(float32, int 2**1024 - 2**970 (about))` |
+| refused | int64 | 38 | zero_d 38 | `vecdot(int8, 0d:int64)` |
 | True | False | 36 | can_cast 36 | `can_cast(bool, int8)` |
-| refused | float32 | 36 | ints 36 | `add(float32, int 2**1024 - 2**970 (about))` |
-| refused | float64 | 36 | ints 36 | `add(float64, int 2**1024 - 2**970 (about))` |
+| refused | False | 36 | zero_d 22, ints 14 | `add(complex64, int 2**1024 - 2**970 (about))` |
 | refused | bool | 32 | ints 32 | `equal(float32, int 2**1024 - 2**970 (about))` |
-| refused | False | 14 | ints 14 | `add(complex64, int 2**1024 - 2**970 (about))` |
-| refused | complex128 | 14 | ints 14 | `add(complex128, int 2**1024 - 2**970 (about))` |
-| float16 | int8 | 1 | unary 1 | `rint(int8)` |
-| float16 | uint8 | 1 | unary 1 | `rint(uint8)` |
-| float32 | int16 | 1 | unary 1 | `rint(int16)` |
-| float32 | uint16 | 1 | unary 1 | `rint(uint16)` |
+| refused | int32 | 26 | zero_d 26 | `vecdot(int8, 0d:int32)` |
+| refused | int16 | 14 | zero_d 14 | `vecdot(int8, 0d:int16)` |
+| refused | uint64 | 14 | zero_d 14 | `vecdot(uint8, 0d:uint64)` |
 
-4 more changes, of 4 cells, are in `tools/comparison.json`.
+12 more changes, of 28 cells, are in `tools/comparison.json`.
+
+#### Each library against itself
+
+A 0-d operand: the cells of the `zero_d` table that are not the cell of the same call with a 1-element array in the 0-d operand's place; a product's are apart, since `matmul` and `vecdot` take no operand without axes where they take one of one element. An operator: the cells of the `operators` table that are not the cell of the operator's function, `add` for `+` and `matmul` for `@`.
+
+| Library | A 0-d operand changes a cell: of a ufunc | of a product | An operator differs from its function: with a Python number | with arrays alone |
+|---|---|---|---|---|
+| NumPy | 0 of 16,128 | 1,176 of 4,032 | 0 of 1,596 | 0 of 3,780 |
+| torch | 3,351 of 34,776 | 1,414 of 8,694 | 389 of 2,394 | 17 of 8,463 |
+| JAX, 32-bit | 0 of 41,400 | 2,718 of 10,350 | 0 of 2,622 | 0 of 10,143 |
+| JAX, 64-bit | 0 of 41,400 | 2,718 of 10,350 | 0 of 2,622 | 0 of 10,143 |
+| array-api-strict | 0 of 13,455 | 1,008 of 2,340 | 75 of 1,482 | 72 of 3,263 |
 
 #### The types NumPy does not have
 
