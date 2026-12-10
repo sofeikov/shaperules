@@ -60,7 +60,8 @@ INDEXING = Indexing(
     list_key=None,
     scalar_bool_adjacency=True,
     empty_ellipsis_separates=True,
-    masks_before_broadcast=False,
+    # The masks first, then the integers, and the arrays broadcast last.
+    masks_before_broadcast=True,
     empty_nested_list=None,
     list_as_tuple=False,
     numpy_bool=True,
@@ -220,6 +221,10 @@ ARGUMENTS = Arguments(
     # `average` passes `keepdims` on to `mean`, which passes it to the C reduction.
     keepdims_integer=frozenset({"reduce", *(f"reduce_shape:{name}" for name in (*_TUPLE_ONLY, "average"))}),
     keepdims_whole_unread=frozenset({"reduce_shape:count_nonzero"}),
+    keepdims_after_range=frozenset(
+        f"reduce_shape:{name}" for name in ("mean", "std", "var", "average", "nanstd", "nanvar")
+    ),
+    keepdims_after_repeated=frozenset(f"reduce_shape:{name}" for name in ("std", "var", "average", "nanstd", "nanvar")),
     empty_in_c=frozenset(f"reduce_shape:{name}" for name in ("nanmedian", "nanquantile", "nanpercentile")),
     ravel_axis=frozenset({
         "arg_reduce", "reduce_shape:argmax", "reduce_shape:argmin", "cumulative", "repeat", "concatenate",
@@ -277,5 +282,7 @@ NUMPY = Library(
     vector_products=frozenset(),
     # NumPy refuses the methods of every ufunc not of two inputs and one output.
     methods_refused=frozenset(_TYPES.unary) | {name for name, (nout, _) in _TYPES.binary.items() if nout != 1},
+    # These go through NumPy's old iterator, which takes 32 axes: `RuntimeError` past them, under every version.
+    operand_axes={"dot": 32, "inner": 32, "broadcast": 32, "broadcast_arrays": 32},
     raises=None,
 )

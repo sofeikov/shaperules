@@ -554,14 +554,83 @@ def test_repairs_keep_the_limits() -> None:
     assert one.broadcast((3, 1), (2,)).refusal.kind == "too-many-axes"  # type: ignore[union-attr]
     assert one.repairs(one.broadcast, [(3, 1), (2,)]) == ()
     strict64 = sr.library("numpy", max_axes=64)
-    found = strict64.repairs(strict64.broadcast, [(1,) * 63 + (3,), (2,)])
-    assert found and all(len(repair.result) <= 64 for repair in found)
+    found = strict64.repairs(strict64.broadcast, [(1,) * 30 + (3,), (2,)])
+    assert found and all(len(repair.result) <= 32 for repair in found)
     assert all(isinstance(strict64.broadcast(*repair.operands), sr.Known) for repair in found)
+    # NumPy's `broadcast_shapes` takes 32 axes an operand: a repair whose operand has more is not one it proves.
+    wide = [(1,) * 32 + (3,), (2,)]
+    every, kept = sr.repairs(sr.broadcast, wide), strict64.repairs(strict64.broadcast, wide)
+    assert kept and len(kept) < len(every)
+    assert set(kept) == {repair for repair in every if max(len(shape) for shape in repair.operands) <= 32}
     small = sr.library("numpy", max_size=5)
     every, kept = sr.repairs("matmul", [(3, 2), (3, 2)]), small.repairs("matmul", [(3, 2), (3, 2)])
     assert kept and len(kept) < len(every)
     assert all(math.prod(repair.result) <= 5 for repair in kept)
     assert set(kept) == {repair for repair in every if math.prod(repair.result) <= 5}
+
+
+_WIDE = (1,) * 33
+"""An operand of 33 axes: past the 32 that NumPy's `dot`, `inner`, `broadcast_shapes` and `broadcast_arrays` take."""
+
+
+@pytest.mark.parametrize(("rule", "operands", "numpy_call", "refused"), [
+    ("dot", [_WIDE, (1,)], np.dot, True),
+    ("dot", [(1,), _WIDE], np.dot, True),
+    ("dot", [_WIDE, (1, 1)], np.dot, True),
+    # An operand with no axes multiplies, and sizes that differ are refused first.
+    ("dot", [_WIDE, ()], np.dot, False),
+    ("dot", [_WIDE, (2,)], np.dot, False),
+    # The result may have more than 32 axes.
+    ("dot", [(1,) * 20, (1,) * 20], np.dot, False),
+    ("inner", [_WIDE, (1,)], np.inner, True),
+    ("inner", [(), _WIDE], np.inner, False),
+    ("broadcast", [_WIDE, ()], lambda *s: np.broadcast_shapes(*s), True),
+    ("broadcast", [_WIDE], lambda *s: np.broadcast_shapes(*s), True),
+    # The ranks are counted before the sizes are compared.
+    ("broadcast", [(1,) * 31 + (3, 2), (3,)], lambda *s: np.broadcast_shapes(*s), True),
+    ("broadcast", [(1,) * 32, (1,) * 32], lambda *s: np.broadcast_shapes(*s), False),
+    ("broadcast_arrays", [_WIDE, ()], lambda *s: np.broadcast_arrays(*(np.zeros(x) for x in s)), True),
+    # The functions that broadcast through `broadcast` take 64 axes, as `matmul` does.
+    ("where", [_WIDE, (), ()], lambda *s: np.where(*(np.zeros(x) for x in s)), False),
+    ("clip", [_WIDE, (), None], lambda a, b, c: np.clip(np.zeros(a), np.zeros(b), None), False),
+    ("matmul", [_WIDE, (1,)], np.matmul, False),
+])
+def test_numpy_takes_32_axes_an_operand_of_some_functions(
+    rule: str, operands: list[Any], numpy_call: Callable[..., Any], refused: bool
+) -> None:
+    # Issue #163: held with the limits, as the 64 axes of a result are; the module's rules answer as they prove.
+    strict = sr.library("numpy", max_axes=64)
+    answer = getattr(strict, rule)(*operands)
+    plain = getattr(sr, rule)(*operands)
+    arrays = [x if x is None or rule in ("broadcast", "broadcast_arrays", "where", "clip") else np.zeros(x)
+              for x in operands]
+    try:
+        numpy_call(*arrays)
+    except (RuntimeError, ValueError) as error:
+        raised: Exception | None = error
+    else:
+        raised = None
+    if refused:
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "too-many-axes", answer
+        assert answer.refusal.raises == "RuntimeError" and isinstance(raised, RuntimeError), raised
+        assert "32 dimensions" in str(raised)
+        assert not isinstance(plain, sr.Refused) or plain.refusal.kind != "too-many-axes"
+    else:
+        assert answer == plain, answer
+        assert not isinstance(raised, RuntimeError), raised
+    # Not measured under torch and JAX: none.
+    assert getattr(sr.library("torch", max_axes=64), rule)(*operands) == getattr(sr.library("torch"), rule)(*operands)
+
+
+def test_the_operand_limit_is_held_with_a_limit_on_axes() -> None:
+    assert sr.library("numpy", max_size=2**63 - 1).dot(_WIDE, (1,)) == sr.dot(_WIDE, (1,))
+    # A result past the limit on a result is refused for that first, as NumPy makes the result first.
+    answer = sr.library("numpy", max_axes=64).dot((1,) * 40, (1,) * 40)
+    assert isinstance(answer, sr.Refused) and answer.refusal.raises == "ValueError"
+    with pytest.raises(ValueError, match="too many dimensions"):
+        np.dot(np.zeros((1,) * 40), np.zeros((1,) * 40))
+    # A run of axes counts as none.
+    assert isinstance(sr.library("numpy", max_axes=64).broadcast(("*B",) + (1,) * 32, ()), sr.Known)
 
 
 def test_the_limits_hold_under_every_library() -> None:

@@ -95,7 +95,8 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "torch", where they are not NumPy's.
     assert differing(NUMPY.indexing, TORCH.indexing) == {
         "negative_step", "int_beside_arrays", "mask_axis", "several_ellipses", "empty_axis_positions",
-        "empty_ellipsis_separates", "list_as_tuple", "numpy_bool", "written_positions", "max_key", "max_index_arrays",
+        "empty_ellipsis_separates", "masks_before_broadcast", "list_as_tuple", "numpy_bool", "written_positions",
+        "max_key", "max_index_arrays",
     }
     # torch takes a key of any length and any number of index arrays (#147).
     assert TORCH.indexing.max_key is None and TORCH.indexing.max_index_arrays is None
@@ -592,6 +593,26 @@ def test_a_signed_reshape_case_below_minus_one_is_a_negative_size() -> None:
     assert cases is not None
     written = torch.reshape((0, 0), (-1, -2))
     assert cases.at({"n": 0}).refusal.kind == written.refusal.kind == "reshape-size"  # type: ignore[union-attr]
+
+
+def test_concatenate_of_ranks_apart_at_every_length_of_a_run() -> None:
+    """torch brings `dim` into range for the first tensor before it compares the ranks (#163).
+
+    Measured on torch 2.15: `cat([zeros(3), zeros(3, 1)], dim=1)` raises
+    `IndexError` for the dimension, and `cat([zeros(2, 3), zeros(2, 3, 1)],
+    dim=1)` `RuntimeError` for the ranks.
+    """
+    torch = _torch()
+    answer = torch.concatenate([("*B", 3), ("*B", 3, 1)], axis=1)
+    assert isinstance(answer, sr.Unknown) and _kind(answer.likely) == "join-rank"  # type: ignore[arg-type]
+    assert answer.likely.refusal.raises == "RuntimeError"  # type: ignore[union-attr]
+    short, long = torch.concatenate([(3,), (3, 1)], axis=1), torch.concatenate([(2, 3), (2, 3, 1)], axis=1)
+    assert _kind(short) == "axis-out-of-range" and short.refusal.raises == "IndexError"  # type: ignore[union-attr]
+    assert _kind(long) == "join-rank" and long.refusal.raises == "RuntimeError"  # type: ignore[union-attr]
+    # In range for the first tensor at every length, the ranks are refused at every length.
+    assert _kind(torch.concatenate([("*B", 3), ("*B", 3, 1)], axis=0)) == "join-rank"
+    # torch looks at every tensor for no axes first: a run alone has none where it is empty.
+    assert isinstance(torch.concatenate([("*B", 3), ("*B",)], axis=0), sr.Unknown)
 
 
 def test_a_0d_tensor_beside_the_type_bool_is_its_own_type() -> None:

@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from numpy.lib.array_utils import normalize_axis_index
+from numpy.lib.array_utils import normalize_axis_index, normalize_axis_tuple
 
 import shaperules as sr
 from shaperules import dims
@@ -324,6 +324,24 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[], object], bool]] = {
     "concatenate, a list as the axis": (
         lambda: sr.concatenate([(3,), (3,)], [0]), lambda: np.concatenate([z(3), z(3)], [0]), False,
     ),
+    # NumPy converts the axis before it looks at the arrays (#163).
+    "concatenate, a float axis beside arrays with no axes": (
+        lambda: sr.concatenate([(), ()], 1.5), lambda: np.concatenate([z(), z()], 1.5), False,
+    ),
+    "concatenate, a float axis and no arrays": (
+        lambda: sr.concatenate([], 1.5), lambda: np.concatenate([], 1.5), False,
+    ),
+    "concatenate, a NumPy float axis beside different ranks": (
+        lambda: sr.concatenate([(3,), (3, 1)], np.float64(1)), lambda: np.concatenate([z(3), z(3, 1)], np.float64(1)),
+        False,
+    ),
+    "concatenate, a bool axis beside arrays with no axes": (
+        lambda: sr.concatenate([(), ()], True), lambda: np.concatenate([z(), z()], True), False,
+    ),
+    "concatenate, a text axis and no arrays": (lambda: sr.concatenate([], "a"), lambda: np.concatenate([], "a"), False),
+    "concatenate, an axis of no axes beside arrays with no axes": (
+        lambda: sr.concatenate([(), ()], np.array(0)), lambda: np.concatenate([z(), z()], np.array(0)), False,
+    ),
     "argpartition, an axis past a C int": (
         lambda: sr.argpartition((3,), 0, 2**31), lambda: np.argpartition(z(3), 0, 2**31), False,
     ),
@@ -523,6 +541,167 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[], object], bool]] = {
         lambda: sr.diff((5,), np.array([1, 2])), lambda: np.diff(z(5), np.array([1, 2])), False,
     ),
     "diff, a negative n on no axes": (lambda: sr.diff((), -1), lambda: np.diff(z(), -1), False),
+    # An axis past a C int is refused where NumPy converts it, after the axes before it are read (#163).
+    "sum, an axis out of range before one past a C int": (
+        lambda: sr.reduce_shape("sum", (2,), (5, 2**70)), lambda: np.sum(z(2), axis=(5, 2**70)), False,
+    ),
+    "sum, an axis past a C int before one out of range": (
+        lambda: sr.reduce_shape("sum", (2,), (2**70, 5)), lambda: np.sum(z(2), axis=(2**70, 5)), False,
+    ),
+    "sum, an axis out of range before one from 2**31": (
+        lambda: sr.reduce_shape("sum", (2,), (5, 2**40)), lambda: np.sum(z(2), axis=(5, 2**40)), False,
+    ),
+    "sum, an axis named twice before one past a C int": (
+        lambda: sr.reduce_shape("sum", (2,), (0, 0, 2**70)), lambda: np.sum(z(2), axis=(0, 0, 2**70)), False,
+    ),
+    "sum, keepdims=None before an axis past a C int": (
+        lambda: sr.reduce_shape("sum", (2,), 2**70, None), lambda: np.sum(z(2), axis=2**70, keepdims=None), False,
+    ),
+    "sum, an axis out of range on no axes before one past a C int": (
+        lambda: sr.reduce_shape("sum", (), (0, 2**70)), lambda: np.sum(z(), axis=(0, 2**70)), False,
+    ),
+    "reduce, an axis out of range before one past a C int": (
+        lambda: sr.reduce((2,), (5, 2**70)), lambda: np.sum(z(2), axis=(5, 2**70)), False,
+    ),
+    "reduce, keepdims=None before an axis past a C int": (
+        lambda: sr.reduce((2,), 2**70, None), lambda: np.sum(z(2), axis=2**70, keepdims=None), False,
+    ),
+    "mean, an axis out of range before one past a C int": (
+        lambda: sr.reduce_shape("mean", (2,), (5, 2**70)), lambda: np.mean(z(2), axis=(5, 2**70)), False,
+    ),
+    "var, an axis past a C int before one out of range": (
+        lambda: sr.reduce_shape("var", (2,), (2**70, 5)), lambda: np.var(z(2), axis=(2**70, 5)), False,
+    ),
+    "max, an axis out of range before one past a C int": (
+        lambda: sr.reduce_shape("max", (2,), (5, 2**70)), lambda: np.max(z(2), axis=(5, 2**70)), False,
+    ),
+    "squeeze, an axis out of range before one past a C int": (
+        lambda: sr.squeeze((1,), (5, 2**70)), lambda: np.squeeze(z(1), axis=(5, 2**70)), False,
+    ),
+    "squeeze, an axis named twice before one past a C int": (
+        lambda: sr.squeeze((1,), (0, 0, 2**70)), lambda: np.squeeze(z(1), axis=(0, 0, 2**70)), False,
+    ),
+    "squeeze, an axis past a C int before one out of range": (
+        lambda: sr.squeeze((1,), (2**70, 5)), lambda: np.squeeze(z(1), axis=(2**70, 5)), False,
+    ),
+    "expand_dims, an axis out of range before one past a C int": (
+        lambda: sr.expand_dims((1,), (5, 2**70)), lambda: np.expand_dims(z(1), (5, 2**70)), False,
+    ),
+    "expand_dims, an axis out of range before one from 2**31": (
+        lambda: sr.expand_dims((1,), [5, 2**40]), lambda: np.expand_dims(z(1), [5, 2**40]), False,
+    ),
+    "expand_dims, an axis named twice and one past a C int": (
+        lambda: sr.expand_dims((1,), (0, 0, 2**70)), lambda: np.expand_dims(z(1), (0, 0, 2**70)), False,
+    ),
+    "moveaxis, a source out of range before a destination past a C int": (
+        lambda: sr.moveaxis((1, 2), (0, 5), (2**70, 1)), lambda: np.moveaxis(z(1, 2), (0, 5), (2**70, 1)), False,
+    ),
+    "moveaxis, a source named twice before a destination past a C int": (
+        lambda: sr.moveaxis((1, 2), (0, 0), (2**70, 1)), lambda: np.moveaxis(z(1, 2), (0, 0), (2**70, 1)), False,
+    ),
+    "moveaxis, a source past a C int before a destination out of range": (
+        lambda: sr.moveaxis((1, 2), (0, 2**70), (5, 1)), lambda: np.moveaxis(z(1, 2), (0, 2**70), (5, 1)), False,
+    ),
+    "moveaxis, a destination out of range before one from 2**31": (
+        lambda: sr.moveaxis((1, 2), (0, 1), (5, 2**40)), lambda: np.moveaxis(z(1, 2), (0, 1), (5, 2**40)), False,
+    ),
+    "stack, shapes that differ before an axis past a C int": (
+        lambda: sr.stack([(1,), (2,)], 2**40), lambda: np.stack([z(1), z(2)], 2**40), False,
+    ),
+    "stack, shapes that differ before a tuple as the axis": (
+        lambda: sr.stack([(1,), (2,)], (0,)), lambda: np.stack([z(1), z(2)], (0,)), False,
+    ),
+    "stack, ranks that differ before an axis past a C int": (
+        lambda: sr.stack([(1,), (1, 2)], 2**70), lambda: np.stack([z(1), z(1, 2)], 2**70), False,
+    ),
+    "stack, no arrays before an axis past a C int": (lambda: sr.stack([], 2**40), lambda: np.stack([], 2**40), False),
+    "stack, one shape and an axis past a C int": (
+        lambda: sr.stack([(1,), (1,)], 2**40), lambda: np.stack([z(1), z(1)], 2**40), False,
+    ),
+    "normalize_axes, an axis past a C int": (
+        lambda: sr.normalize_axes((2**70,), 1), lambda: normalize_axis_tuple((2**70,), 1), False,
+    ),
+    "normalize_axes, an axis from 2**31": (
+        lambda: sr.normalize_axes((2**40,), 1), lambda: normalize_axis_tuple((2**40,), 1), False,
+    ),
+    "normalize_axes, an axis out of range before one past a C int": (
+        lambda: sr.normalize_axes((5, 2**70), 1), lambda: normalize_axis_tuple((5, 2**70), 1), False,
+    ),
+    "diff, a tuple as the axis on no axes": (
+        lambda: sr.diff((), 1, (0,)), lambda: np.diff(z(), 1, axis=(0,)), False,
+    ),
+    "diff, a negative n before an axis past a C int": (
+        lambda: sr.diff((3,), -1, 2**70), lambda: np.diff(z(3), -1, axis=2**70), False,
+    ),
+    "vecdot, a tuple as the axis on no axes": (
+        lambda: sr.vecdot((), (), (0,)), lambda: np.vecdot(z(), z(), axis=(0,)), False,
+    ),
+    "vecdot, a tuple as the axis with a second operand of no axes": (
+        lambda: sr.vecdot((3,), (), (0,)), lambda: np.vecdot(z(3), z(), axis=(0,)), False,
+    ),
+    "vecdot, an axis past a C int on no axes": (
+        lambda: sr.vecdot((), (), 2**70), lambda: np.vecdot(z(), z(), axis=2**70), False,
+    ),
+    # swapaxes converts both axes before it brings either into range; repeat converts its counts first (#163).
+    "swapaxes, an axis out of range before a float": (
+        lambda: sr.swapaxes((3,), 2, 1.5), lambda: np.swapaxes(z(3), 2, 1.5), False,
+    ),
+    "swapaxes, an axis out of range before None": (
+        lambda: sr.swapaxes((3,), 2, None), lambda: np.swapaxes(z(3), 2, None), False,
+    ),
+    "swapaxes, a float before an axis past a C int": (
+        lambda: sr.swapaxes((3,), 1.5, 2**70), lambda: np.swapaxes(z(3), 1.5, 2**70), False,
+    ),
+    "swapaxes, an axis past a C int before a float": (
+        lambda: sr.swapaxes((3,), 2**70, 1.5), lambda: np.swapaxes(z(3), 2**70, 1.5), False,
+    ),
+    "swapaxes, a float on no axes": (lambda: sr.swapaxes((), 0, 1.5), lambda: np.swapaxes(z(), 0, 1.5), False),
+    "repeat, the count None beside an axis out of range": (
+        lambda: sr.repeat((3,), None, 5), lambda: np.repeat(z(3), None, 5), False,
+    ),
+    "repeat, a float count beside an axis out of range": (
+        lambda: sr.repeat((3,), 1.5, 5), lambda: np.repeat(z(3), 1.5, 5), False,
+    ),
+    # pad reads the widths, and refuses a negative one, before the mode and the array (#163).
+    "pad, a negative width and a mode it does not have": (
+        lambda: sr.pad((3,), -1, "foo"), lambda: np.pad(z(3), -1, "foo"), False,
+    ),
+    "pad, a negative width among pairs and a mode it does not have": (
+        lambda: sr.pad((3,), ((1, 2), (3, -1)), "foo"), lambda: np.pad(z(3), ((1, 2), (3, -1)), "foo"), False,
+    ),
+    "pad, widths that do not fit and a mode it does not have": (
+        lambda: sr.pad((3,), ((1, 2), (3, 4)), "foo"), lambda: np.pad(z(3), ((1, 2), (3, 4)), "foo"), False,
+    ),
+    "pad, a negative width beside an empty axis": (
+        lambda: sr.pad((0, 1), (3, -1), "edge"), lambda: np.pad(z(0, 1), (3, -1), "edge"), False,
+    ),
+    # mean, std, var, average, nanstd and nanvar bring the axes into range before keepdims is converted (#163).
+    **{
+        f"{name}, an axis out of range beside keepdims={keepdims!r}": (
+            lambda name=name, keepdims=keepdims: sr.reduce_shape(name, (2, 3), 2, keepdims),
+            lambda name=name, keepdims=keepdims: getattr(np, name)(z(2, 3), axis=2, keepdims=keepdims), False,
+        )
+        for name in ("mean", "std", "var", "average", "nanstd", "nanvar")
+        for keepdims in (np.True_, None, 1.5)
+    },
+    **{
+        f"{name}, an axis past a C int beside keepdims=None": (
+            lambda name=name: sr.reduce_shape(name, (2, 3), 2**70, None),
+            lambda name=name: getattr(np, name)(z(2, 3), axis=2**70, keepdims=None), False,
+        )
+        for name in ("mean", "var", "average", "nanvar")
+    },
+    **{
+        f"{name}, an axis named twice beside keepdims={keepdims!r}": (
+            lambda name=name, keepdims=keepdims: sr.reduce_shape(name, (2, 3), (0, 0), keepdims),
+            lambda name=name, keepdims=keepdims: getattr(np, name)(z(2, 3), axis=(0, 0), keepdims=keepdims), False,
+        )
+        for name in ("std", "var", "average", "nanstd", "nanvar", "mean")
+        for keepdims in ((np.True_, None) if name != "mean" else (None,))
+    },
+    "var, an axis on no axes beside keepdims=None": (
+        lambda: sr.reduce_shape("var", (), 0, None), lambda: np.var(z(), axis=0, keepdims=None), False,
+    ),
     # NumPy 2.1 and 2.5 differ (#161).
     "expand_dims, a tuple subclass": (
         lambda: sr.expand_dims((2, 3), TupleOf((1,))), lambda: np.expand_dims(z(2, 3), TupleOf((1,))), True,
@@ -605,3 +784,43 @@ def test_a_numpy_bool_keepdims_depends_on_the_version() -> None:
     assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
     assert answer.likely.refusal.raises == "TypeError"
     assert sr.reduce_shape("median", (2, 3), 0, np.True_) == sr.Known((1, 3))
+
+
+def test_an_axis_out_of_range_comes_before_a_numpy_bool_keepdims() -> None:
+    # NumPy's var brings the axis into range in Python, before the reduction in C converts keepdims (#163).
+    answer = sr.reduce_shape("var", (2, 3), 2, np.True_)
+    assert isinstance(answer, sr.Refused) and answer.refusal.raises == "AxisError"
+    assert sr.reduce_shape("std", (2, 3), (0, 0), np.True_).refusal.kind == "axis-repeated"  # type: ignore[union-attr]
+    # mean leaves an axis named twice to the reduction in C, after keepdims, which NumPy 2.1 reads as 1.
+    assert isinstance(sr.reduce_shape("mean", (2, 3), (0, 0), np.True_), sr.Unknown)
+    # sum converts keepdims first, before even an axis past a C int.
+    assert isinstance(sr.reduce_shape("sum", (2, 3), 2, np.True_), sr.Unknown)
+    assert isinstance(sr.reduce_shape("sum", (2, 3), 2**70, np.True_), sr.Unknown)
+
+
+def test_normalize_axes_refuses_an_axis_past_a_c_int_as_normalize_axis_does() -> None:
+    for axis in (2**70, 2**40):
+        answer = sr.normalize_axes((axis,), 1)
+        assert answer == sr.normalize_axis(axis, 1)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-overflow"
+        assert answer.refusal.raises == "OverflowError"
+    assert sr.normalize_axes((5, 2**70), 1).refusal.kind == "axis-out-of-range"  # type: ignore[union-attr]
+
+
+def test_a_negative_width_is_refused_before_the_mode_and_the_empty_axis() -> None:
+    # NumPy's ValueError for each is "index can't contain negative values" (#163).
+    for answer in (sr.pad((3,), -1, "foo"), sr.pad((0, 1), (3, -1), "edge"), sr.pad((3,), ((1, 2), (3, -1)), "foo")):
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "pad-width", answer
+        assert "negative" in answer.refusal.message
+
+
+def test_a_width_that_may_be_negative_leaves_the_mode_and_the_empty_axis_in_doubt() -> None:
+    # NumPy refuses a negative width before it looks up the mode or reads an empty axis (#163): at n = 0 here.
+    for answer, kind in (
+        (sr.pad((0, 1), (3, "n-1"), "edge"), "pad-empty-axis"),
+        (sr.pad((3,), "n-1", "foo"), "pad-mode"),
+    ):
+        assert isinstance(answer, sr.Unknown) and "may be negative" in answer.reason
+        assert isinstance(answer.likely, sr.Refused) and answer.likely.refusal.kind == kind
+    assert sr.pad((0, 1), (3, "n"), "edge").refusal.kind == "pad-empty-axis"  # type: ignore[union-attr]
+    assert sr.pad((3,), "n", "foo").refusal.kind == "pad-mode"  # type: ignore[union-attr]

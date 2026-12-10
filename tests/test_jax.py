@@ -76,7 +76,7 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "JAX, both modes", where they are not NumPy's.
     assert differing(NUMPY.indexing, JAX32.indexing) == {
         "int_needs", "int_beside_arrays", "empty_axis_positions", "list_key", "scalar_bool_adjacency",
-        "masks_before_broadcast", "empty_nested_list", "numpy_bool", "written_positions", "max_key",
+        "empty_nested_list", "numpy_bool", "written_positions", "max_key",
         "max_index_arrays", "default_int_key", "range_item",
     }
     # JAX takes a key of any length and any number of index arrays (#147).

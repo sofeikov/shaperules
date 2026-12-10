@@ -464,8 +464,9 @@ def measured_indexing() -> dict[str, object]:
         assert kind(index((2,), (0,) + (None,) * (longest - 1))) == "index-too-many"
         assert not isinstance(index((), (None,) * (longest - 1)), sr.Refused)
     # The most index arrays, a mask one for each of its axes: one fewer where the axes left hold one element.
+    # A `...` beside the mask, since NumPy reads a mask alone of all the array's elements as one index.
     def masked(n: int, left: tuple[int, ...]) -> sr.Outcome[Any]:
-        return index((1,) * n + left, Mask((1,) * n, 1))
+        return index((1,) * n + left, (Mask((1,) * n, 1), Ellipsis))
 
     arrays = next((n for n in range(1, 300) if isinstance(masked(n, (2,)), sr.Refused)), None)
     if arrays is not None:
@@ -519,7 +520,7 @@ def indexing_variants() -> Iterator[Indexing]:
         "list_key": [JAX_LIST],
         "scalar_bool_adjacency": [False],
         "empty_ellipsis_separates": [False],
-        "masks_before_broadcast": [True],
+        "masks_before_broadcast": [False],
         "empty_nested_list": [JAX_FLOATS],
         "list_as_tuple": [True],
         "numpy_bool": [False],
@@ -1653,6 +1654,37 @@ def measured_keepdims_whole_unread(integer: frozenset[str]) -> frozenset[str]:
     return frozenset(found)
 
 
+def measured_keepdims_after_axes(integer: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
+    """The rules of `integer` that refuse an axis out of range, and those an axis named twice, before `keepdims`."""
+    in_range: set[str] = set()
+    repeated: set[str] = set()
+    for rule in integer:
+        call = AXIS_KEEPDIMS_CALLS.get(rule)
+        if call is None:
+            continue
+        for keepdims in (None, np.True_, 1.0):
+            if kind(call(5, keepdims)) != "axis-out-of-range":
+                assert kind(call(5, keepdims)) == kind(call(0, keepdims)), (rule, keepdims)
+                break
+            # An axis past a C int is refused before `keepdims` too, or found out of range where it fits.
+            assert kind(call(2**70, keepdims)) in ("argument-overflow", "axis-out-of-range"), rule
+        else:
+            in_range.add(rule)
+            if kind(call((0, 0), None)) == "axis-repeated":
+                assert kind(call((0, 0), np.True_)) == "axis-repeated", rule
+                repeated.add(rule)
+    return frozenset(in_range), frozenset(repeated)
+
+
+AXIS_KEEPDIMS_CALLS: dict[str, Callable[[Any, Any], sr.Outcome[Any]]] = {
+    "reduce": lambda axis, keepdims: sr.reduce((2, 3), axis, keepdims),
+    **{
+        f"reduce_shape:{name}": lambda axis, keepdims, name=name: sr.reduce_shape(name, (2, 3), axis, keepdims)
+        for name in NUMPY.reductions
+    },
+}
+
+
 def measured_empty_in_c() -> frozenset[str]:
     """The reductions that read their axis and `keepdims` otherwise where the array holds no element."""
     found: set[str] = set()
@@ -1833,6 +1865,8 @@ def measured_arguments() -> Arguments:
         pad_width_signed=pad_width_signed,
         keepdims_integer=(integer := measured_keepdims(declared)),
         keepdims_whole_unread=measured_keepdims_whole_unread(integer),
+        keepdims_after_range=(after := measured_keepdims_after_axes(integer))[0],
+        keepdims_after_repeated=after[1],
         empty_in_c=measured_empty_in_c(),
         ravel_axis=measured_ravel_axis(),
         numpy_casts=measured_numpy_casts(),
@@ -1847,9 +1881,13 @@ def stated_arguments(arguments: Arguments) -> Arguments:
     c_integers = None if arguments.c_integers is None else {
         rule: raises for rule, raises in arguments.c_integers.items() if raises != "OverflowError"
     }
-    # A rule reads a false `keepdims` unconverted only where it converts one.
+    # A rule reads a false `keepdims` unconverted, or after its axes, only where it converts one.
     whole = arguments.keepdims_whole_unread & arguments.keepdims_integer
-    return dataclasses.replace(arguments, several_axes=several, c_integers=c_integers, keepdims_whole_unread=whole)
+    after = arguments.keepdims_after_range & arguments.keepdims_integer
+    return dataclasses.replace(
+        arguments, several_axes=several, c_integers=c_integers, keepdims_whole_unread=whole,
+        keepdims_after_range=after, keepdims_after_repeated=arguments.keepdims_after_repeated & after,
+    )
 
 
 def test_the_argument_readings_are_as_the_rules_answer() -> None:
@@ -1869,6 +1907,8 @@ def arguments_variants() -> Iterator[Any]:
         "pad_width_signed": [False],
         "keepdims_integer": [frozenset()],
         "keepdims_whole_unread": [frozenset()],
+        "keepdims_after_range": [frozenset()],
+        "keepdims_after_repeated": [frozenset()],
         "empty_in_c": [frozenset()],
         "ravel_axis": [frozenset()],
         "numpy_casts": [False],

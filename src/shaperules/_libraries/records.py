@@ -319,9 +319,12 @@ class Indexing:
     """Whether a mask that does not fit its axes is refused before index arrays that do not broadcast.
 
     JAX checks the masks first: `a(2, 3)[array([0, 1, 1]), array([True, True])]`
-    raises its `IndexError` for the mask. NumPy does too, and its
-    profile says False, the order its rules have always checked in: both
-    refusals are an `IndexError` there, so only the kind differs.
+    raises its `IndexError` for the mask. NumPy does too, and reads the
+    integers beside the arrays after the masks and before it broadcasts:
+    `a(1, 1, 1)[array([0, 0, 0]), 4, array([0, 0])]` is refused for the 4.
+    Where True the rules check in that order, masks first; where False, as
+    torch's profile says, unmeasured, the arrays are broadcast first, and
+    the masks and integers checked in the order written.
     """
     empty_nested_list: Refusal | None
     """The refusal of a list in a key nested two deep or more and holding no number, or None where it is an array.
@@ -639,6 +642,22 @@ class Arguments:
     NumPy's `count_nonzero` counts the whole array where `axis is None and
     not keepdims`, so `keepdims=None` is taken there and refused over an
     axis. torch and JAX: none.
+    """
+    keepdims_after_range: frozenset[str]
+    """The rules of `keepdims_integer` that bring each axis into range before they convert `keepdims`.
+
+    NumPy's `mean`, `std`, `var`, `average`, `nanstd` and `nanvar` bring
+    the axes into range in Python before the reduction in C converts
+    `keepdims`, so an axis out of range or past a C `int` is refused
+    before a `keepdims` that is not an integer, `np.True_` too, under
+    every NumPy. The reductions written in C convert `keepdims` first.
+    torch and JAX: none.
+    """
+    keepdims_after_repeated: frozenset[str]
+    """The rules of `keepdims_after_range` that also look for an axis named twice before they convert `keepdims`.
+
+    All of NumPy's but `mean`, which leaves that to the reduction in C,
+    after `keepdims`. torch and JAX: none.
     """
     empty_in_c: frozenset[str]
     """The rules, keyed as `several_axes` keys them, that hand their axis and `keepdims` to a reduction written in C
@@ -995,6 +1014,16 @@ class Library:
     one input. torch has no ufunc objects. A registered ufunc, a NumPy
     ufunc, is refused by its own number of inputs and outputs.
     """
+    operand_axes: Mapping[str, int]
+    """The most axes an operand of a rule may have, where the library takes fewer there than in its arrays.
+
+    By the rule's public name. NumPy's `dot`, `inner`, `broadcast_shapes`
+    and `broadcast_arrays` go through its old iterator of 32 operands and
+    refuse an operand of more than 32 axes with `RuntimeError`, where
+    `add` and `matmul` take 64. A `Dialect` holds it only with a
+    `max_axes`, as it holds NumPy's other limits (`_dialect._operands_within`).
+    Not measured under torch and JAX: none.
+    """
     arguments: Arguments
     raises: Mapping[tuple[str, str], str] | None
     """The exception the library raises for a refusal, by the rule and the refusal's kind, or None for NumPy's own.
@@ -1013,6 +1042,7 @@ class Library:
     def __post_init__(self) -> None:
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
         object.__setattr__(self, "reduce_over_an_axis", MappingProxyType(dict(self.reduce_over_an_axis)))
+        object.__setattr__(self, "operand_axes", MappingProxyType(dict(self.operand_axes)))
         if self.raises is not None:
             object.__setattr__(self, "raises", MappingProxyType(dict(self.raises)))
         object.__setattr__(self, "dtypes", Dtypes(self.types, self.promotion is Promotion.KIND_ORDERED))

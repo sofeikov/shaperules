@@ -22,6 +22,7 @@ from ._libraries.records import (
 from ._read import (
     C_INT,
     INTP,
+    axes_listed,
     casts,
     declared_axis,
     integer,
@@ -89,13 +90,17 @@ def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
 
     Returns:
         The axes in the order given, or the refusal for an axis out of
-        range (`AxisError`) or named twice (`ValueError`).
+        range (`AxisError`) or named twice (`ValueError`). Under NumPy, an
+        axis that does not fit a C `int` is refused as `argument-overflow`
+        when it is reached, with the `OverflowError` of NumPy's
+        `normalize_axis_tuple`: `(5, 2**70)` of one axis is refused for
+        axis 5, and `(2**70, 5)` for the overflow.
     """
     if axis is None:
         return tuple(range(rank))
     wanted = (axis,) if _is_one_axis(axis) else tuple(cast(Sequence[int], axis))
     for one in wanted:
-        fixed = _normalize_axis(_index(one), rank)
+        fixed = normalize_axis(_index(one), rank)
         if isinstance(fixed, Refused):
             return fixed
     return _in_turn(axis, rank)
@@ -163,15 +168,20 @@ def reduce(
     Raises:
         TypeError: When an axis is not an integer. A bool is not one.
     """
-    spelled = several_axes("reduce", axis) or wide_axes("reduce", axis)
+    library = LIBRARY.get()
+    spelled = several_axes("reduce", axis)
     if spelled is not None:
         return spelled
+    # NumPy's reductions written in C convert `keepdims` before the axes.
     kept = keepdims_read("reduce", keepdims)
     if isinstance(kept, (Refused, Unknown)):
         return kept
+    in_turn = library.axes.reduce_repeated_axis is not RepeatedAxisOrder.RANGE_FIRST
+    wide = wide_axes("reduce", axis, _rank(shape, axis), in_turn)
+    if wide is not None:
+        return wide
     keepdims = cast(bool, kept)
     answer = _reduce(shape, axis, keepdims, needs_elements, scalar_axis)
-    library = LIBRARY.get()
     if axis is not None and not isinstance(axis, tuple) and not _is_one_axis(axis):
         # Several axes not as a tuple, which JAX's reductions that hash the axis refuse and the others take.
         refusals = [
@@ -381,16 +391,38 @@ def _reduce_shape(
     """`reduce_shape` of a covered reduction, as it reads its arguments where the array holds an element."""
     library = LIBRARY.get()
     spelled = several_axes(rule, axis)
-    if spelled is None and (plan.one_axis is None or axis is None or _is_one_axis(axis)):
-        # A reduction of one axis refuses a sequence before it reads the axes in it.
-        if ravelled(rule, axis):
-            axis = None
-        spelled = wide_axes(rule, axis)
     if spelled is not None:
         return spelled
-    kept = keepdims_read(rule, keepdims, axis is None)
-    if isinstance(kept, (Refused, Unknown)):
-        return kept
+    # A reduction of one axis refuses a sequence before it reads the axes in it.
+    reads_axes = plan.one_axis is None or axis is None or _is_one_axis(axis)
+    if reads_axes and ravelled(rule, axis):
+        axis = None
+    axes_first = rule in library.arguments.keepdims_after_range
+    if not axes_first:
+        # A reduction written in C converts `keepdims` before the axes.
+        kept = keepdims_read(rule, keepdims, axis is None)
+        if isinstance(kept, (Refused, Unknown)):
+            return kept
+    if reads_axes:
+        range_first = plan.range_first
+        if range_first is None:
+            range_first = library.axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
+        wide = wide_axes(rule, axis, _rank(shape, axis), not range_first)
+        if wide is not None:
+            return wide
+    if axes_first:
+        kept = keepdims_read(rule, keepdims, axis is None)
+        if isinstance(kept, (Refused, Unknown)):
+            # NumPy's `mean`, `var` and the rest bring each axis into range in Python, and all but `mean` look for
+            # one named twice, before the reduction in C converts `keepdims`.
+            if axis is not None and reads_axes:
+                early = _reduce(shape, axis, False, False, plan.scalar_axis, plan.range_first)
+                kinds = {"axis-out-of-range"}
+                if rule in library.arguments.keepdims_after_repeated:
+                    kinds.add("axis-repeated")
+                if isinstance(early, Refused) and early.refusal.kind in kinds:
+                    return early
+            return kept
     keepdims = cast(bool, kept)
     if keepdims and not plan.keepdims_taken:
         return Unknown(f"{library.name}'s {name} takes no keepdims: keepdims=True has no counterpart")
@@ -763,14 +795,24 @@ def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | N
 
     Returns:
         The shape with the two sizes exchanged.
+
+    Raises:
+        TypeError: When an axis is not an integer, as a float or None. A
+            bool is not one. NumPy converts both axes before it brings
+            either into range, so under NumPy this is raised before an
+            axis out of range is refused.
     """
     operand = list(as_shape(shape))
-    wide = (
-        one_axis("swapaxes", axis1) or one_axis("swapaxes", axis2)
-        or wide_axes("swapaxes", axis1) or wide_axes("swapaxes", axis2)
-    )
-    if wide is not None:
-        return wide
+    converts = LIBRARY.get().arguments.c_integers is not None
+    for axis in (axis1, axis2):
+        wide = one_axis("swapaxes", axis)
+        if wide is None and converts:
+            # NumPy converts both axes to a C int, in turn, before it brings either into range: a float or None
+            # raises TypeError there.
+            _index(axis)
+        wide = wide or wide_axes("swapaxes", axis)
+        if wide is not None:
+            return wide
     if not operand and LIBRARY.get().axes.zero_d is ZeroDAxis.RANK_ONE:
         return _on_one_axis([axis1, axis2])
     at = run_at(tuple(operand))
@@ -815,13 +857,16 @@ def moveaxis(
         return refused(
             "moveaxis-alike", "moveaxis: source and destination are both one axis or both sequences", "TypeError"
         )
-    spelled = (
-        several_axes("moveaxis", source) or several_axes("moveaxis", destination)
-        or wide_axes("moveaxis", source) or wide_axes("moveaxis", destination)
-    )
+    spelled = several_axes("moveaxis", source) or several_axes("moveaxis", destination)
     if spelled is not None:
         return spelled
-    if not operand and library_axes.zero_d is ZeroDAxis.RANK_ONE:
+    at = run_at(operand)
+    one_axis_read = not operand and library_axes.zero_d is ZeroDAxis.RANK_ONE
+    if at is not None or one_axis_read:
+        wide = wide_axes("moveaxis", source) or wide_axes("moveaxis", destination)
+        if wide is not None:
+            return wide
+    if one_axis_read:
         moved, places = _listed(source), _listed(destination)
         if len(moved) != len(places):
             return refused("moveaxis-count", "moveaxis: source and destination name different numbers of axes")
@@ -830,14 +875,14 @@ def moveaxis(
             if isinstance(fixed, Refused):
                 return fixed
         return Known(())
-    at = run_at(operand)
     if at is not None:
         return _moveaxis_run(operand, at, _listed(source), _listed(destination))
-    # NumPy brings every source into range before it looks for one named twice, then the destinations.
-    sources = normalize_axes(_listed(source), len(operand))
+    # NumPy converts every source and brings it into range before it looks for one named twice, then the
+    # destinations.
+    sources = wide_axes("moveaxis", source, len(operand)) or normalize_axes(_listed(source), len(operand))
     if isinstance(sources, Refused):
         return sources
-    targets = normalize_axes(_listed(destination), len(operand))
+    targets = wide_axes("moveaxis", destination, len(operand)) or normalize_axes(_listed(destination), len(operand))
     if isinstance(targets, Refused):
         return targets
     if len(sources) != len(targets):
@@ -888,7 +933,7 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = 
         listing = ", ".join(fmt(d) for d in doubtful)
         answer = Unknown(f"an axis is removed only when its size is 1: {listing}", Known(tuple(kept)))
         return later(answer, pieces)
-    spelled = several_axes("squeeze", axis) or wide_axes("squeeze", axis)
+    spelled = several_axes("squeeze", axis) or wide_axes("squeeze", axis, len(operand), True)
     if spelled is not None:
         return spelled
     wanted = axis if operand else _no_axes(axis, True)
@@ -973,7 +1018,11 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
     operand = as_shape(shape)
     if LIBRARY.get().functions.expand_dims_one_axis and not _is_one_axis(axis):
         return refused("axis-not-integer", "expand_dims takes one axis", "TypeError")
-    spelled = several_axes("expand_dims", axis) or wide_axes("expand_dims", axis)
+    spelled = several_axes("expand_dims", axis)
+    if spelled is None:
+        # The axes are counted in the result, of as many more axes as are named.
+        rank = None if run_at(operand) is not None else len(operand) + len(axes_listed(axis))
+        spelled = wide_axes("expand_dims", axis, rank)
     if spelled is not None:
         return spelled
     answer = _expand_dims(operand, axis)
@@ -1055,6 +1104,18 @@ def _is_one_axis(axis: object) -> bool:
     return is_one(axis)
 
 
+def _rank(shape: ShapeLike | str, axis: object) -> int | None:
+    """The number of axes of a shape, for `wide_axes` to read several axes in turn by.
+
+    None where it holds a run, whose length is not known, and where `axis`
+    is not several axes, which leaves nothing to read before the one.
+    """
+    if axis is None or _is_one_axis(axis):
+        return None
+    operand = as_shape(shape)
+    return None if Run in map(type, operand) else len(operand)
+
+
 def _index(value: object) -> int:
     """One axis as an `int`: a bool, Python's or NumPy's, is refused with `TypeError`."""
     return integer(value)
@@ -1128,12 +1189,27 @@ def _with_run_reduced(operand: Shape, needs_elements: bool) -> Outcome[Shape]:
 def _placed(
     rule: str, operand: Shape, at: int, placed: list[tuple[int, Dim | Run]], shown: Shape | None = None
 ) -> Outcome[Shape]:
-    """New axes put at axes of the result, around the run: `expand_dims`, a moved axis."""
-    for side in (True, False):
-        mine = [a for a, _ in placed if (a >= 0) == side]
-        for a in mine:
-            if mine.count(a) > 1:
-                return refused("axis-repeated", f"axis {a} is named twice", axis=a)
+    """New axes put at axes of the result, around the run: `expand_dims`, a moved axis.
+
+    Every axis is brought into range before one named twice is looked
+    for, as NumPy's `normalize_axis_tuple` does. An axis is in range at
+    every length of the run where it is for the fewest axes the result
+    can have, and at long runs whatever it is: one out of range while the
+    run is short makes an axis named twice `Unknown`, likely refused for
+    it, as at long runs.
+    """
+    wanted = [a for a, _ in placed]
+    twice = _named_twice(wanted)
+    if twice is not None:
+        repeated = refused("axis-repeated", f"axis {twice} is named twice", axis=twice)
+        short = _out_of_range_while_short(wanted, min_rank(operand) + len(placed))
+        if short is None:
+            return repeated
+        return Unknown(
+            f"{rule}: axis {twice} is named twice, and axis {short} is out of range while the run of "
+            f"{fmt_shape(shown or operand)} is short",
+            repeated,
+        )
     out = place(list(operand), at, placed)
     if out is None:
         where = ", ".join(str(a) for a, _ in placed)
@@ -1144,13 +1220,78 @@ def _placed(
 
 
 def _moveaxis_run(operand: Shape, at: int, sources: tuple[int, ...], targets: tuple[int, ...]) -> Outcome[Shape]:
-    """`moveaxis` of a shape with a run: settled axes moved to places before or after it."""
+    """`moveaxis` of a shape with a run: settled axes moved to places before or after it.
+
+    NumPy brings every source into range and looks for one named twice,
+    then does the same for the destinations, and then compares their
+    numbers, as without a run. Where an axis is out of range while the run
+    is short, or two axes name one axis at some length of it, NumPy raises
+    for that there, and a refusal that follows is `Unknown`, likely itself,
+    as at long runs.
+    """
+    least = min_rank(operand)
+    short: int | None = None
+    read = [_index(one) for one in sources], [_index(one) for one in targets]
+    for listed, what in zip(read, ("source", "destination"), strict=True):
+        short = short if short is not None else _out_of_range_while_short(listed, least)
+        twice = _named_twice(listed)
+        if twice is not None:
+            repeated = refused("axis-repeated", f"axis {twice} is named twice in `{what}`", axis=twice)
+            if short is None:
+                return repeated
+            return Unknown(
+                f"moveaxis: axis {twice} is named twice in `{what}`, and axis {short} is out of range while the run "
+                f"of {fmt_shape(operand)} is short",
+                repeated,
+            )
     if len(sources) != len(targets):
-        # NumPy raises AxisError, a ValueError, or ValueError for the count.
-        return refused("moveaxis-count", "moveaxis: source and destination name different numbers of axes")
+        count = refused("moveaxis-count", "moveaxis: source and destination name different numbers of axes")
+        doubt = _doubtful_axes(read[0], least) or _doubtful_axes(read[1], least)
+        if doubt is None:
+            return count
+        return Unknown(
+            f"moveaxis: source and destination name different numbers of axes, and {doubt} of {fmt_shape(operand)}",
+            count,
+        )
     found = _settled_axes("moveaxis", operand, at, sources)
     if not isinstance(found, tuple):
         return found
     moved = [(_index(target), operand[i]) for target, i in zip(targets, found, strict=True)]
     kept = tuple(d for i, d in enumerate(operand) if i not in found)
     return _placed("moveaxis", kept, at - sum(1 for i in found if i < at), moved, operand)
+
+
+def _named_twice(axes: Sequence[int]) -> int | None:
+    """The first axis written twice, which names one axis at every length of a run, or None."""
+    seen: set[int] = set()
+    for axis in axes:
+        if axis in seen:
+            return axis
+        seen.add(axis)
+    return None
+
+
+def _out_of_range_while_short(axes: Sequence[int], least: int) -> int | None:
+    """The first axis out of range for `least` axes, the fewest a shape with a run can have, or None.
+
+    It is in range once the run is long enough, as every axis is.
+    """
+    return next((axis for axis in axes if not -least <= axis < least), None)
+
+
+def _doubtful_axes(axes: Sequence[int], least: int) -> str | None:
+    """Why axes of a shape with a run, of at least `least` axes, are refused at some lengths of the run, or None.
+
+    An axis out of range while the run is short, or an axis from the front
+    and one from the back that name one axis at some length.
+    """
+    short = _out_of_range_while_short(axes, least)
+    if short is not None:
+        return f"axis {short} is out of range while the run is short"
+    for a in axes:
+        for b in axes:
+            # `a` and `b` name one axis at the rank `a - b`, which the shape has at some length where that is `least`
+            # or more.
+            if a >= 0 > b and a - b >= least:
+                return f"axes {a} and {b} name one axis at some length of the run"
+    return None

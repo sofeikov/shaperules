@@ -180,6 +180,8 @@ ARGUMENTS = Arguments(
     pad_width_signed=False,
     keepdims_integer=frozenset(),
     keepdims_whole_unread=frozenset(),
+    keepdims_after_range=frozenset(),
+    keepdims_after_repeated=frozenset(),
     empty_in_c=frozenset(),
     ravel_axis=frozenset(),
     numpy_casts=False,
@@ -206,6 +208,7 @@ def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
         vector_products=frozenset(),
         # `jnp.negative` is the one `jnp.ufunc` of one input; JAX's other functions of one input are not ufuncs.
         methods_refused=frozenset({"negative"}),
+        operand_axes={},
         arguments=ARGUMENTS,
         raises=exceptions,
     )

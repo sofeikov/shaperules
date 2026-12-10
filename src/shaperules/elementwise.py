@@ -247,7 +247,10 @@ def broadcast_to(
 
     The shape and the target may hold a run of axes. The sizes after a run
     are counted from the back, so they meet as they do without one: a size
-    that never stretches there is refused at every length of the run. A
+    that never stretches there is refused at every length of the run,
+    unless the array has more axes than the target at some lengths, where
+    NumPy refuses the ranks first: that is `Unknown`, likely the refusal
+    of long runs. A
     size of the array that meets the target's run fits only when it is 1;
     the array's run fits the target when the target holds the same run with
     as many axes after it. Elsewhere the answer is `Unknown`, most likely
@@ -259,7 +262,8 @@ def broadcast_to(
             where the library takes one. Where the library keeps a size
             for -1, as torch does, -1 at an axis of the array is its size.
             A size that may be negative, such as `n - 1`, answers
-            `Unknown`, as `like` does.
+            `Unknown`, as `like` does, unless the call is refused where
+            it is a size: then it is refused where it is negative too.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -306,6 +310,9 @@ def broadcast_to(
     doubtful = [size for size in sizes if not _not_negative(size)]
     if not doubtful:
         return answer
+    if isinstance(answer, Refused) and not LIBRARY.get().functions.broadcast_to_keeps_size:
+        # Where a size is negative it is refused before the array is read, so every reading is refused.
+        return answer
     # A size such as `n - 1`: refused where it is negative, or under torch read as -1, which a size is not likely to be.
     reason = f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative"
     if isinstance(answer, Unknown):
@@ -344,11 +351,44 @@ def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:
     for p in range(shared, 0, -1):
         part = _stretch_to(_size(tail[-p]), _size(goal_tail[-p]), source, goal, -p)
         if isinstance(part, Refused):
-            return part
+            return _ranks_first(source, goal, part)
         back.append(part)
     if at is None and goal_at is None:
         return assemble([*goal[: len(goal) - shared], *back])
     return _broadcast_to_runs(source, goal, back)
+
+
+def _ranks_first(source: Shape, goal: Shape, refusal: Refused) -> Outcome[Shape]:
+    """A size of the array that never stretches to the target's, at every length of a run, once the ranks are read.
+
+    NumPy compares the ranks before the sizes. Where a run makes the array
+    hold more axes than the target at some of its lengths, NumPy refuses
+    the ranks there: the answer is `Unknown`, likely the refusal of long
+    runs, the ranks' where the array holds the run and the sizes' where
+    the target does.
+    """
+    at, goal_at = run_at(source), run_at(goal)
+    if at is not None and goal_at is None:
+        most = len(goal) - min_rank(source)
+        ranks = refused(
+            "broadcast-to-rank",
+            f"broadcast_to: {fmt_shape(source)} has more axes than the target {fmt_shape(goal)} where its run has "
+            f"more than {most}",
+        )
+        return Unknown(f"{ranks.refusal.message}, and where it has {most} or fewer: {refusal.refusal.message}", ranks)
+    if at is None and goal_at is not None and len(source) > min_rank(goal):
+        return Unknown(
+            f"broadcast_to: {fmt_shape(source)} has more axes than the target {fmt_shape(goal)} while the target's "
+            f"run is short, and where it is long: {refusal.refusal.message}",
+            refusal,
+        )
+    if at is not None and goal_at is not None and not _one_run(source, goal):
+        return Unknown(
+            f"broadcast_to: {fmt_shape(source)} may have more axes than the target {fmt_shape(goal)}, by the lengths "
+            f"of their runs, and where it has not: {refusal.refusal.message}",
+            refusal,
+        )
+    return refusal
 
 
 def _stretch_to(have: Dim, want: Dim, source: Shape, goal: Shape, where: int | None) -> Dim | Outcome[Dim]:
