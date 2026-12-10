@@ -269,6 +269,7 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tests/test_shape_rules.py` | One property test per shape rule. |
 | `tests/test_runs.py`, `tests/test_advanced_indexing.py` | The property tests of runs of axes, and of indexing by arrays and masks. |
 | `tests/test_arguments.py` | Arguments NumPy refuses or reads another way, each held against NumPy's own call. |
+| `tests/matrices.py`, `tests/test_argument_matrix.py`, `tests/test_fault_pairs.py` | Every spelling of every integer, axis and shape argument, and calls with two faults, held against NumPy's own call, with the families that fail today and their issues. |
 | `tests/test_facts.py`, `tests/test_cases.py` | Facts and the cases of an `Unknown`, held against NumPy. |
 | `tests/test_layout.py`, `tests/test_overlap.py`, `tests/test_in_place.py` | The layout rules, held against NumPy on views of one buffer. |
 | `tests/deciding.py` | Deciding sets: the assignments on which agreeing with NumPy is agreeing everywhere. |
