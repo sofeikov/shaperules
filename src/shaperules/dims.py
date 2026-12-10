@@ -903,6 +903,84 @@ def at_most(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
     return high is not None and high <= bound
 
 
+def never_negative(value: DimLike | int, facts: Facts | None = None) -> bool:
+    """Whether a difference of sizes is at least 0 for every assignment.
+
+    `at_least(value, 0)` holds for every size, which is never negative.
+    This reads `value` as a difference, which may be: `n - 1` is not
+    proven, `n - n//2` is, and `ANY` proves nothing, as its sign is not
+    known. A caller for which `ANY` is a size, and so not negative, says
+    so itself.
+
+    Past `bounds`, which adds up the least value of each term and finds
+    none for `m*n - 2*m + 1`, since `-2*m` alone has none, each name is
+    written as its least size under the facts plus a new name: for
+    `n >= 2` it is `m*q + 1`, with `q` standing for `n - 2`, at least 1.
+    A term of `d` names so written becomes `2**d` terms, and past
+    `forms.MAX_TERMS` this gives up. A form with a floored division is left
+    to `bounds`.
+
+    Args:
+        value: A size or a formula of either sign, as `dim` reads it, or an
+            integer.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
+
+    Returns:
+        True when the value is at least 0 for every assignment the facts
+        allow. False means "not proven".
+
+    Raises:
+        TypeError: When `facts` is neither a `Facts` nor None.
+    """
+    value = _read(value)
+    known = _known_facts(facts)
+    if isinstance(value, AnyDim):
+        return False
+    if isinstance(value, int):
+        return value >= 0
+    low = bounds(value, known)[0]
+    return (low is not None and low >= 0) or _never_negative_shifted(value, known)
+
+
+def never_positive(value: DimLike | int, facts: Facts | None = None) -> bool:
+    """Whether a difference of sizes is at most 0 for every assignment.
+
+    The mirror of `never_negative`: `-n` and `n//2 - n` are never positive,
+    `ANY` is not known to be.
+
+    Args:
+        value: A size or a formula of either sign, as `dim` reads it, or an
+            integer.
+        facts: Facts about the names. None reads the facts of the rule
+            being answered, if any.
+
+    Returns:
+        True when the value is at most 0 for every assignment the facts
+        allow. False means "not proven".
+
+    Raises:
+        TypeError: When `facts` is neither a `Facts` nor None.
+    """
+    value = _read(value)
+    known = _known_facts(facts)
+    if isinstance(value, AnyDim):
+        return False
+    if isinstance(value, int):
+        return value <= 0
+    high = bounds(value, known)[1]
+    return (high is not None and high <= 0) or _never_negative_shifted(forms.neg(value), known)
+
+
+def _never_negative_shifted(value: PolyForm, known: Facts | None) -> bool:
+    """Whether a form is at least 0 with each name written as its least size under the facts plus a new name."""
+    if known is None or any(isinstance(a, forms.Floor) for m, _ in value.terms for a in m):
+        return False
+    moved = forms.shifted(value, {x: low for x in forms.names(value) if (low := known.low(sym(x)))})
+    least = None if moved is None else forms.lower_bound(moved)
+    return least is not None and least >= 0
+
+
 def bounds(value: DimLike, facts: Facts | None = None) -> tuple[int | None, int | None]:
     """The least and greatest value of a size, or of a difference of sizes.
 

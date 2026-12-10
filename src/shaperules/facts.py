@@ -337,16 +337,28 @@ class Facts:
             # The names the facts fix are written as their values first:
             # with n == 1 an interval cannot see that n*m - m is 0.
             value = forms.substitute(value, self._fixed)
-        low, high = _interval(value, self._low, self._high)
+        low, high, divided = _interval(value, self._low, self._high)
         if isinstance(value, PolyForm) and self._within:
             for swapped in _swaps(value, self._within, lower=True):
-                found, _ = _interval(swapped, self._low, self._high)
+                found, _, _ = _interval(swapped, self._low, self._high)
                 if found is not None and (low is None or found > low):
                     low = found
             for swapped in _swaps(value, self._within, lower=False):
-                _, found = _interval(swapped, self._low, self._high)
+                _, found, _ = _interval(swapped, self._low, self._high)
                 if found is not None and (high is None or found < high):
                     high = found
+        if divided and (low is None or high is None) and isinstance(value, PolyForm) and _mixed(value, self._within):
+            # The interval bounds a division by itself, and finds no bound
+            # for `n - n//2`, where `n` and `n//2` each grow: with the
+            # division relaxed to its range it is at least `(2*n - n)/2`.
+            if low is None and (relaxed := forms.relaxed(value, upper=False)) is not None:
+                looser, times = relaxed
+                least = self.bounds(looser)[0]
+                low = None if least is None else -(-least // times)
+            if high is None and (relaxed := forms.relaxed(value, upper=True)) is not None:
+                looser, times = relaxed
+                most = self.bounds(looser)[1]
+                high = None if most is None else most // times
         return low, high
 
     def holds(
@@ -618,7 +630,7 @@ def _greatest(who: str, form: PolyForm, low: Mapping[str, int], high: Mapping[st
     if len(own) != 1 or own[0][0] != (who,) or _inside_floor(form, who):
         return _interval(form, low, high)[1]
     a = own[0][1]
-    _, top = _interval(PolyForm(tuple(term for term in form.terms if term[0] != (who,))), low, high)
+    _, top, _ = _interval(PolyForm(tuple(term for term in form.terms if term[0] != (who,))), low, high)
     if top is None or a > 1:
         return _interval(form, low, high)[1]
     if a == 1:
@@ -706,23 +718,32 @@ def _single(bound: Dim) -> tuple[str, int, int] | None:
     return None
 
 
-def _interval(value: Dim, low: Mapping[str, int], high: Mapping[str, int]) -> tuple[int | None, int | None]:
-    """The least and greatest value of a formula when each name keeps to its bounds.
+def _interval(
+    value: Dim, low: Mapping[str, int], high: Mapping[str, int]
+) -> tuple[int | None, int | None, bool]:
+    """The least and greatest value of a formula when each name keeps to its bounds, and whether it holds a division.
 
     Every atom is at least 0, so a product of atoms runs from the product
-    of their least values to the product of their greatest.
+    of their least values to the product of their greatest. A division is
+    bounded by itself, which `Facts.bounds` relaxes where that finds no
+    bound; it is told here, where every atom is read anyway.
     """
     if isinstance(value, int):
-        return value, value
+        return value, value, False
     if isinstance(value, AnyDim):
-        return None, None
+        return None, None, False
     least: int | None = 0
     most: int | None = 0
+    divided = False
     for mono, c in value.terms:
         small: int = 1
         large: int | None = 1
         for atom in mono:
-            a, b = _atom_interval(atom, low, high)
+            if isinstance(atom, str):
+                a, b = low.get(atom, 0), high.get(atom)
+            else:
+                divided = True
+                a, b = _atom_interval(atom, low, high)
             small *= a
             large = 0 if b == 0 or large == 0 else None if large is None or b is None else large * b
         if c > 0:
@@ -731,13 +752,28 @@ def _interval(value: Dim, low: Mapping[str, int], high: Mapping[str, int]) -> tu
         else:
             least = None if least is None or large is None else least + c * large
             most = None if most is None else most + c * small
-    return least, most
+    return least, most, divided
+
+
+def _mixed(value: PolyForm, within: tuple[tuple[str, Dim], ...]) -> bool:
+    """Whether relaxing the divisions of a form may bound it where its interval did not.
+
+    A relaxed term keeps its sign, so a form whose terms over names all
+    have one sign stays unbounded on the side its interval was: the
+    unbounded name is still in a term of that sign. A fact `name <= size`
+    is tried in place of a name, which may be inside a division only
+    before it is relaxed, so with such facts the relaxation is tried.
+    """
+    if within:
+        return True
+    signs = {c > 0 for m, c in value.terms if m}
+    return len(signs) == 2
 
 
 def _atom_interval(atom: str | Floor, low: Mapping[str, int], high: Mapping[str, int]) -> tuple[int, int | None]:
     if isinstance(atom, str):
         return low.get(atom, 0), high.get(atom)
-    least, most = _interval(atom.inner, low, high)
+    least, most, _ = _interval(atom.inner, low, high)
     return (
         0 if least is None else max(0, least // atom.div),
         None if most is None else most // atom.div,

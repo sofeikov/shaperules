@@ -566,31 +566,119 @@ def lower_bound(form: PolyForm) -> int | None:
 
     Every atom is at least 0, and all are 0 when every name is. So a form
     whose terms have no negative coefficient is least where every name is
-    0, at its constant.
+    0, at its constant. A form with terms of both signs and a floored
+    division falls back to `relaxed`: `n - n//2` is at least
+    `(2*n - n)/2`, so 0.
 
     Args:
         form: A canonical form.
 
     Returns:
-        The bound, which that assignment reaches, or None.
+        The bound, or None. Without the fallback the assignment of every
+        name 0 reaches it; with it, it need not be reached.
     """
-    if all(c > 0 for m, c in form.terms if m):
+    against = along = divided = False
+    for m, c in form.terms:
+        if m:
+            if c < 0:
+                against = True
+            else:
+                along = True
+            if type(m[-1]) is Floor:
+                divided = True
+    if not against:
         return constant(form)
-    return None
+    # Relaxed, a term keeps its sign: only a positive term can take away a negative one.
+    return _relaxed_bound(form, upper=False) if along and divided else None
 
 
 def upper_bound(form: PolyForm) -> int | None:
     """The greatest value a form takes over non-negative names, when it is proven.
 
+    A form whose terms have no positive coefficient is greatest where
+    every name is 0. A form with terms of both signs and a floored division
+    falls back to `relaxed`: `n//2 - n` is at most `(n - 2*n)/2`, so 0.
+
     Args:
         form: A canonical form.
 
     Returns:
-        The bound, reached where every name is 0, or None.
+        The bound, or None. Without the fallback the assignment of every
+        name 0 reaches it; with it, it need not be reached.
     """
-    if all(c < 0 for m, c in form.terms if m):
+    against = along = divided = False
+    for m, c in form.terms:
+        if m:
+            if c > 0:
+                against = True
+            else:
+                along = True
+            if type(m[-1]) is Floor:
+                divided = True
+    if not against:
         return constant(form)
-    return None
+    return _relaxed_bound(form, upper=True) if along and divided else None
+
+
+def _relaxed_bound(form: PolyForm, upper: bool) -> int | None:
+    """`lower_bound` or `upper_bound` of a form with its divisions relaxed."""
+    found = relaxed(form, upper)
+    if found is None:
+        return None
+    looser, times = found
+    bound = upper_bound(looser) if upper else lower_bound(looser)
+    if bound is None:
+        return None
+    # `times` times the form is at least (at most) the looser form, and the form is an integer.
+    return bound // times if upper else -(-bound // times)
+
+
+def relaxed(form: PolyForm, upper: bool) -> tuple[PolyForm, int] | None:
+    """A looser form `g` and an integer `d` of 1 or more, with `d*form >= g`, or `d*form <= g` for `upper`.
+
+    `x//q` lies between `(x - q + 1)/q` and `x/q`, whatever `x` is. Each
+    term that holds one division, beside names, is replaced by the end of
+    that range on the side its sign needs, and the whole is scaled by the
+    divisors' least common multiple, so that it stays a polynomial with
+    integer coefficients: `n - n//2` is at least `(2*n - n)/2`. A term of
+    two divisions is kept as it is. The dividend may hold divisions of its
+    own, which `lower_bound` and `upper_bound` relax in turn.
+
+    It is the fallback of `lower_bound` and `upper_bound`, for a form whose
+    coefficients are not all of one sign, and of `Facts.bounds`: the cost
+    lands on forms that hold a division.
+
+    Args:
+        form: A canonical form.
+        upper: Bound the form from above rather than from below.
+
+    Returns:
+        `(g, d)`, or None where no term holds exactly one division, or
+        where `g` would hold more than `MAX_TERMS` terms.
+    """
+    # A monomial sorts its names before its divisions: one division is last, with no division before it.
+    divisors = [
+        m[-1].div for m, _ in form.terms if m and type(m[-1]) is Floor and (len(m) == 1 or type(m[-2]) is not Floor)
+    ]
+    if not divisors:
+        return None
+    times = lcm(*divisors)
+    terms: dict[Monomial, int] = {}
+    for m, c in form.terms:
+        division = m[-1] if m else None
+        if type(division) is not Floor or (len(m) > 1 and type(m[-2]) is Floor):
+            terms[m] = terms.get(m, 0) + c * times
+            continue
+        beside = m[:-1]
+        each = c * (times // division.div)
+        for inner, coefficient in division.inner.terms:
+            mono = _sorted_atoms((*beside, *inner)) if beside else inner
+            terms[mono] = terms.get(mono, 0) + each * coefficient
+        if (c > 0) != upper:
+            # The quotient at its least, `(x - q + 1)/q`: below for a term that adds, above for one that subtracts.
+            terms[beside] = terms.get(beside, 0) - each * (division.div - 1)
+    looser = _build(terms)
+    return None if len(looser.terms) > MAX_TERMS else (looser, times)
 
 
 def never_size(form: PolyForm) -> bool:
@@ -605,39 +693,8 @@ def never_size(form: PolyForm) -> bool:
     Returns:
         True when no array can have this size.
     """
-    for _ in range(MAX_DEPTH):
-        high = upper_bound(form)
-        if high is not None:
-            return high < 0
-        raised = _floors_raised(form)
-        if raised is None:
-            return False
-        form = raised
-    return False
-
-
-def _floors_raised(form: PolyForm) -> PolyForm | None:
-    """A form at least `d` times this one, `d` 1 or more, each floored division alone in its term replaced.
-
-    `x//q` is at most `x/q`, and at least `(x - q + 1)/q`, whatever the
-    sign of `x`; each bound is taken on the side of the term's sign, the
-    whole scaled by the divisors' least common multiple. A form below 0
-    everywhere gives one below 0 everywhere. None where no term is a
-    floored division alone, as `upper_bound` reads a form with none.
-    """
-    floors = [mono[0] for mono, c in form.terms if len(mono) == 1 and isinstance(mono[0], Floor)]
-    if not floors:
-        return None
-    scale_by = lcm(*(f.div for f in floors if isinstance(f, Floor)))
-    out = ZERO
-    for mono, c in form.terms:
-        atom = mono[0] if len(mono) == 1 else None
-        if isinstance(atom, Floor):
-            inner = atom.inner if c > 0 else add(atom.inner, const(1 - atom.div))
-            out = add(out, scale(inner, c * (scale_by // atom.div)))
-        else:
-            out = add(out, PolyForm(((mono, c * scale_by),)))
-    return out
+    high = upper_bound(form)
+    return high is not None and high < 0
 
 
 def can_equal(form: PolyForm, value: int) -> bool:
@@ -736,52 +793,14 @@ def provably_ne(
         return False
     difference = sub(pa, pb)
     if not can_equal(difference, 0):
-        # Its bounds exclude 0, or its terms over names are multiples of an
-        # integer its constant is not: `2*n` against `2*m + 1`.
-        return True
-    low, high = _floored_least(difference), _floored_least(neg(difference))
-    if (low is not None and low > 0) or (high is not None and high > 0):
-        # With each division read as its quotient: `n + 2` against `(n + 2)//2`.
+        # Its bounds exclude 0, with each division relaxed to its range
+        # (`n + 2` against `(n + 2)//2`), or its terms over names are
+        # multiples of an integer its constant is not: `2*n` against `2*m + 1`.
         return True
     if nonzero and _names_only(difference):
         signs = {c > 0 for _, c in difference.terms}
         return len(signs) == 1
     return False
-
-
-def _floored_least(form: PolyForm) -> int | None:
-    """A least value of a form with divisions, over non-negative names, where one is proven.
-
-    A division `x // d` lies between `(x - d + 1) / d` and `x / d`. Each
-    term with one division beside names is read at the end of that range
-    that makes it least, and the whole is scaled by the divisors so that
-    it stays a polynomial with integer coefficients: `n - n//2` is at
-    least `(2*n - n) / 2`, so 0. None for a form with no division, or one
-    with a term of two divisions.
-    """
-    floors = [a.div for m, _ in form.terms for a in m if isinstance(a, Floor)]
-    if not floors:
-        return None
-    scale_by = lcm(*floors)
-    terms: dict[Monomial, int] = {}
-    for m, c in form.terms:
-        divisions = [a for a in m if isinstance(a, Floor)]
-        if not divisions:
-            terms[m] = terms.get(m, 0) + c * scale_by
-            continue
-        if len(divisions) > 1:
-            return None
-        (division,) = divisions
-        beside = tuple(a for a in m if a != division)
-        times = c * (scale_by // division.div)
-        for inner, coefficient in division.inner.terms:
-            mono = _sorted_atoms((*beside, *inner))
-            terms[mono] = terms.get(mono, 0) + times * coefficient
-        if c > 0:
-            # The least quotient is `(x - d + 1) / d`.
-            terms[beside] = terms.get(beside, 0) - times * (division.div - 1)
-    low = lower_bound(_build(terms))
-    return None if low is None else -(-low // scale_by)
 
 
 def _as_form(value: object) -> PolyForm | None:

@@ -30,7 +30,6 @@ from .dims import (
     add,
     as_shape,
     at_least,
-    bounds,
     dim,
     equal,
     exact_div,
@@ -39,6 +38,7 @@ from .dims import (
     fmt_shape,
     listed,
     names,
+    never_negative,
     prod,
     ranked,
     run_at,
@@ -100,7 +100,7 @@ def reshape(
     if negative is not None:
         # A library that reads -1 alone as the size to work out refuses every other negative size.
         return refused("reshape-size", f"reshape: the size {negative} in {wanted} is negative")
-    doubtful = [i for i, d in enumerate(asked) if d is not None and not _not_negative(d)]
+    doubtful = [i for i, d in enumerate(asked) if d is not None and not isinstance(d, AnyDim) and not never_negative(d)]
     if doubtful:
         return _signed(operand, asked, doubtful, wanted, arguments.negative_size)
     return _reshape(operand, asked, wanted)
@@ -156,7 +156,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             fixed_rest != rest
             and fixed is not None
             and at_least(fixed_rest, 1)
-            and _not_negative(fixed)
+            and (isinstance(fixed, AnyDim) or never_negative(fixed))
             and set(names(fixed)) <= {*names(total), *names(rest)}
         ):
             # Only where the facts fix a name of the other sizes, which the rule's own checks then divide by.
@@ -271,14 +271,6 @@ def _least(value: Dim) -> int:
         return value
     low = forms.lower_bound(value) if isinstance(value, PolyForm) else None
     return -1 if low is None else low
-
-
-def _not_negative(size: Dim) -> bool:
-    """Whether a size asked for is 0 or more whatever its names are, under the facts of the rule: `n - 1` is not."""
-    if isinstance(size, AnyDim):
-        return True
-    low = bounds(size)[0]
-    return low is not None and low >= 0
 
 
 _SIGNED_MOST = 3

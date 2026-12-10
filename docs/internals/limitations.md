@@ -70,7 +70,7 @@ A rule that meets the two answers `Unknown`.
 
 Division is by a positive integer only: `n // m` is not a formula, and neither is `max` or `min` of two sizes.
 
-Proving that two sizes differ is incomplete too. The proof is that their difference keeps one sign, `(h + 2)*(w + 2)` against `h*w`, also with each division read as its quotient, `n + 1` against `n//2`; or that its terms over names are multiples of an integer that its constant is not, `2*n` against `2*m + 1`; or that one size is a power, `b*b`, of which the other, 5, is none. A difference whose terms have both signs proves nothing: `n*n` and `2*n + 1` are never equal, since `n*n - 2*n - 1` has no integer root, and `unequal` does not prove it.
+Proving that two sizes differ is incomplete too. The proof is that their difference keeps one sign, `(h + 2)*(w + 2)` against `h*w`, also with each division read at the end of its range that the sign needs, `n + 1` against `n//2`; or that its terms over names are multiples of an integer that its constant is not, `2*n` against `2*m + 1`; or that one size is a power, `b*b`, of which the other, 5, is none. A difference whose terms have both signs proves nothing: `n*n` and `2*n + 1` are never equal, since `n*n - 2*n - 1` has no integer root, and `unequal` does not prove it.
 
 A formula of more than 64 terms is `ANY`.
 

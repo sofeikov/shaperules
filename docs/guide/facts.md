@@ -134,7 +134,7 @@ The number of elements a `Mask` selects is a name of its own, and nothing ties i
 
 ## Where the facts are read
 
-Every proof about sizes goes through a few checks in `shaperules.dims`: `at_least`, `at_most`, `can_be`, `equal`, `unequal` and `bounds`. Each takes `facts=` too. Called from inside a rule they read the rule's facts, so a client that writes its own rule on top of these checks gets the facts by calling it from a rule, or by passing them.
+Every proof about sizes goes through a few checks in `shaperules.dims`: `at_least`, `at_most`, `never_negative`, `never_positive`, `can_be`, `equal`, `unequal` and `bounds`. Each takes `facts=` too. Called from inside a rule they read the rule's facts, so a client that writes its own rule on top of these checks gets the facts by calling it from a rule, or by passing them.
 
 The bounds are worked out one name at a time, with each `name <= size` fact tried in place of the name. They are sound and not complete: a chain of `name <= size` facts is followed two steps, and a product of two names is bounded only by the bounds of each.
 

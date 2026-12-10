@@ -49,7 +49,6 @@ from .dims import (
     add,
     at_least,
     at_most,
-    bounds,
     can_be,
     dim_or_int,
     equal,
@@ -59,6 +58,8 @@ from .dims import (
     mul,
     names,
     neg,
+    never_negative,
+    never_positive,
     normalize,
     ranked,
     sub,
@@ -592,9 +593,9 @@ def _span(layout: Layout) -> tuple[Stride, Stride] | None:
         if s == 0 or at_most(d, 1):
             continue
         reach = mul(add(d, -1), s)
-        if _at_least(s, 0):
+        if never_negative(s):
             high = add(high, reach)
-        elif _at_least(neg(s), 0):
+        elif never_positive(s):
             low = add(low, reach)
         else:
             return None
@@ -603,39 +604,7 @@ def _span(layout: Layout) -> tuple[Stride, Stride] | None:
 
 def _apart(one: tuple[Stride, Stride] | None, two: tuple[Stride, Stride] | None) -> bool:
     """Whether every offset of the second range lies after every offset of the first."""
-    return one is not None and two is not None and _positive(sub(two[0], one[1]))
-
-
-def _positive(value: Stride) -> bool:
-    return _at_least(value, 1)
-
-
-def _at_least(value: Stride, bound: int) -> bool:
-    """Whether a formula, which may be negative, is at least an integer for every assignment.
-
-    `bounds` adds up the least value of each term, so it finds none for
-    `m*n - 2*m + 1`, where the first and the last row of an `(n, m)` array
-    are apart: `-2*m` alone has no least value. With each name written as
-    its least size under the facts plus a new name, the terms often all
-    have positive coefficients: for `n >= 2` it is `m*q + 1`, with `q`
-    standing for `n - 2`, and that is at least 1.
-
-    A term of `d` names so written becomes `2**d` terms. Past
-    `forms.MAX_TERMS`, where `forms.shifted` stops writing them, this gives
-    up, as a size of more terms is `ANY`: a stride of a C-order array of
-    rank 24 is a product of 23 names.
-    """
-    least = bounds(value)[0]
-    if least is not None and least >= bound:
-        return True
-    known = ACTIVE.get()
-    if known is None or not isinstance(value, PolyForm):
-        return False
-    if any(isinstance(a, forms.Floor) for m, _ in value.terms for a in m):
-        return False
-    moved = forms.shifted(value, {x: low for x in forms.names(value) if (low := known.low(sym(x)))})
-    least = None if moved is None else forms.lower_bound(moved)
-    return least is not None and least >= bound
+    return one is not None and two is not None and never_negative(add(sub(two[0], one[1]), -1))
 
 
 def _separated(a: Layout, b: Layout) -> bool:
@@ -674,12 +643,12 @@ def _separated(a: Layout, b: Layout) -> bool:
     for s in steps:
         if isinstance(s, int):
             continue
-        divisor = s if _positive(s) else forms.neg(s)
-        if not _positive(divisor) or any(exact_div(t, divisor) is None for t in steps):
+        divisor = s if never_negative(add(s, -1)) else forms.neg(s)
+        if not never_negative(add(divisor, -1)) or any(exact_div(t, divisor) is None for t in steps):
             continue
         rest = sub(distance, mul(_quotient(distance, divisor), divisor))
         for r in (rest, add(rest, divisor), sub(rest, divisor)):
-            if _positive(r) and _positive(sub(divisor, r)):
+            if never_negative(add(r, -1)) and never_negative(add(sub(divisor, r), -1)):
                 return True
     return False
 
@@ -718,10 +687,9 @@ def _unproven(needs: list[tuple[Stride, str]]) -> list[str] | None:
     """
     left: list[str] = []
     for value, words in needs:
-        if _at_least(value, 0):
+        if never_negative(value):
             continue
-        most = bounds(value)[1]
-        if (most is not None and most < 0) or _falls(value):
+        if at_most(value, -1) or _falls(value):
             return None
         if words not in left:
             left.append(words)
@@ -763,10 +731,10 @@ def _index_of(layout: Layout, distance: Stride) -> list[Stride] | None:
             q = _leading_quotient(rest, step)
         left = sub(rest, mul(q, step))
         after = [layout.strides[j] for j in axes[position + 1:]]
-        sign = 1 if _positive(step) else -1 if _positive(neg(step)) else 0
-        if after and sign and all(_positive(s) for s in after) and _positive(neg(left)):
+        sign = 1 if never_negative(add(step, -1)) else -1 if never_positive(add(step, 1)) else 0
+        if after and sign and all(never_negative(add(s, -1)) for s in after) and never_positive(add(left, 1)):
             q = add(q, -sign)
-        elif after and sign and all(_positive(neg(s)) for s in after) and _positive(left):
+        elif after and sign and all(never_positive(add(s, 1)) for s in after) and never_negative(add(left, -1)):
             q = add(q, sign)
         if q != 0:
             index[k] = q
@@ -979,9 +947,9 @@ def _written_twice(target: Layout, reader: Layout) -> list[tuple[list[Stride], l
             if q == 0 or sub(target.strides[b], mul(q, target.strides[a])) != 0:
                 continue
             # q steps along a reach what one step along b does.
-            if _at_least(q, 0):
+            if never_negative(q):
                 tried(unit(b, 1), unit(a, q))
-            elif _at_least(neg(q), 0):
+            elif never_positive(q):
                 tried([0] * rank, unit(b, 1, unit(a, neg(q))))
     return out
 
@@ -1041,9 +1009,9 @@ def _once(layout: Layout) -> bool:
         if at_most(d, 1):
             continue
         # A stride that may be 0 is let through: `_rising` then needs it above the reach after it.
-        if _at_least(s, 0):
+        if never_negative(s):
             axes.append((d, s))
-        elif _at_least(neg(s), 0):
+        elif never_positive(s):
             axes.append((d, neg(s)))
         else:
             return False
@@ -1063,7 +1031,7 @@ def _rising(shape: Sizes, strides: Sequence[Stride]) -> bool:
     for d, s in zip(reversed(shape), reversed(strides), strict=True):
         if at_most(d, 1):
             continue
-        if not _positive(sub(s, reach)):
+        if not never_negative(add(sub(s, reach), -1)):
             return False
         reach = add(reach, mul(add(d, -1), s))
     return True
@@ -1082,12 +1050,12 @@ def _ahead(target: Layout, reader: Layout) -> bool:
         if at_most(d, 1):
             continue
         gap = sub(s, t)
-        if gap == 0 or _at_least(gap, 0):
+        if gap == 0 or never_negative(gap):
             continue
-        if not _at_least(neg(gap), 0):
+        if not never_positive(gap):
             return False
         least = add(least, mul(gap, add(d, -1)))
-    return _at_least(least, 0)
+    return never_negative(least)
 
 
 def _shifted_back(target: Layout, reader: Layout) -> bool:
@@ -1107,14 +1075,14 @@ def _shifted_back(target: Layout, reader: Layout) -> bool:
         if not at_most(d, 1) and sub(s, t) != 0:
             return False
     distance = sub(target.offset, reader.offset)
-    sign = 1 if _positive(distance) else -1 if _positive(neg(distance)) else 0
+    sign = 1 if never_negative(add(distance, -1)) else -1 if never_positive(add(distance, 1)) else 0
     if not sign:
         return False
     size = distance if sign > 0 else neg(distance)
     axes = [(d, s) for d, s in zip(target.shape, target.strides, strict=True) if not at_most(d, 1)]
     lengths: list[Stride] = []
     for _, s in axes:
-        length = s if _positive(s) else neg(s) if _positive(neg(s)) else None
+        length = s if never_negative(add(s, -1)) else neg(s) if never_positive(add(s, 1)) else None
         if length is None:
             return False
         lengths.append(length)
@@ -1123,13 +1091,13 @@ def _shifted_back(target: Layout, reader: Layout) -> bool:
         for (e, _), length in zip(axes[k + 1:], lengths[k + 1:], strict=True):
             reach = add(reach, mul(add(e, -1), length))
         least = sub(lengths[k], reach)
-        if not _positive(least):
+        if not never_negative(add(least, -1)):
             return False
-        too_small = _positive(sub(least, size))
-        too_large = _positive(sub(size, add(mul(add(d, -1), lengths[k]), reach)))
+        too_small = never_negative(add(sub(least, size), -1))
+        too_large = never_negative(add(sub(size, add(mul(add(d, -1), lengths[k]), reach)), -1))
         if too_small or too_large:
             continue
-        if (sign > 0) == _positive(s):
+        if (sign > 0) == never_negative(add(s, -1)):
             return False
     return True
 
@@ -1154,9 +1122,9 @@ def _steps(target: Layout, reader: Layout) -> list[list[Stride]]:
         if apart is not None:
             step: list[Stride] = []
             for x in apart:
-                if _at_least(x, 0):
+                if never_negative(x):
                     step.append(x)
-                elif _at_least(neg(x), 0):
+                elif never_positive(x):
                     step.append(0)
                 else:
                     break
@@ -1227,9 +1195,9 @@ def _differ(a: Stride, b: Stride) -> bool:
     """Whether two strides differ for every assignment: `unequal`, or one proven above the other.
 
     `unequal` finds no bound for `m*m*n - n`, whose terms have mixed signs;
-    `_at_least` writes each name as its least size plus a new name.
+    `never_negative` writes each name as its least size plus a new name.
     """
-    return unequal(a, b) or _positive(sub(a, b)) or _positive(sub(b, a))
+    return unequal(a, b) or never_negative(add(sub(a, b), -1)) or never_negative(add(sub(b, a), -1))
 
 
 def _is_zero(d: Dim) -> bool:
@@ -1259,7 +1227,6 @@ def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
     start = _indexing._part(item.start)
     if isinstance(start, AnyDim):
         return Unknown("the start of the slice is not known", None)
-    never_negative, never_positive = _indexing._never_negative, _indexing._never_positive
     if start is not None and never_positive(start) and not never_positive(add(start, 1)) and never_positive(
         add(size, start)
     ):
@@ -1312,7 +1279,7 @@ def _likely_first(size: Dim, start: Dim, step: int) -> Dim:
     on_long = _indexing._on_a_long_axis
     if on_long(start, size) < 0:
         moved = add(size, start)
-        return 0 if on_long(moved, size) < 0 or _indexing._never_positive(moved) else moved
+        return 0 if on_long(moved, size) < 0 or never_positive(moved) else moved
     last = size if step > 0 else add(size, -1)
     return last if on_long(sub(last, start), size) < 0 else start
 
