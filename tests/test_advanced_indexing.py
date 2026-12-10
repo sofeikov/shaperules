@@ -390,3 +390,56 @@ def test_a_mask_with_no_elements_selects_none() -> None:
     assert np.empty((4, 3))[np.zeros(0, bool)].shape == (0, 3)
     assert sr.nonzero(sr.Mask((0, 3))) == Known((0,))
     assert sr.argwhere(sr.Mask((2, 0))) == Known((0, 2))
+
+
+INDEX_LIMITS = [
+    ((), (True,) * 63),
+    ((), (True,) * 64),
+    ((2,), (True,) * 64),
+    ((1,), (True,) * 64),
+    ((0,), (True,) * 64),
+    ((2,), (True,) * 64 + (slice(0, 1),)),
+    ((2,), (True,) * 64 + (slice(0, 0),)),
+    ((2,), (True,) * 65),
+    ((3, 4), (True,) * 64 + (Ellipsis,)),
+    ((1, 2), (True,) * 63 + ([0, 1], slice(None))),
+    ((1,), (True,) * 63 + ([0],)),
+    ((2, 1), ([True, True],) + (True,) * 63),
+    ((2, 1), ([True, True],) + (True,) * 62),
+    ((1,) * 64, (0,) * 64 + (None,) * 64),
+    ((1,) * 64, (0,) * 64 + (None,) * 64 + (Ellipsis,)),
+    ((), (None,) * 129),
+    ((2,), (True,) * 64 + (None,)),
+    ((1,), (True,) * 64 + (None,)),
+]
+
+
+@numpy_only
+@pytest.mark.parametrize(("shape", "key"), INDEX_LIMITS)
+def test_index_holds_numpys_limits_of_a_key(shape: tuple[int, ...], key: tuple[Any, ...]) -> None:
+    # Issue #147: more than 128 items in a key, or more than 64 index arrays (63 where the axes left hold one element).
+    answer = sr.index(shape, key)
+    real = tuple(np.array(item) if isinstance(item, list) else item for item in key)
+    try:
+        made: object = np.zeros(shape)[real].shape
+    except IndexError:
+        made = IndexError
+    if isinstance(answer, Known):
+        assert made == answer.value
+    else:
+        assert isinstance(answer, Refused) and answer.refusal.raises == "IndexError" and made is IndexError, answer
+
+
+@numpy_only
+def test_index_arrays_where_the_axes_left_may_hold_one_element() -> None:
+    answer = sr.index(("n",), (True,) * 64)
+    assert isinstance(answer, Unknown) and answer.likely == Known((1, sr.dim("n")))
+    assert answer.cases is not None
+    assert isinstance(answer.cases.at({"n": 1}), Refused) and answer.cases.at({"n": 2}) == Known((1, 2))
+    assert answer.cases.at({"n": 0}) == Known((1, 0))
+    assert sr.index(("*B", 2), (True,) * 64) == Known((1, sr.Run("B"), 2))
+    assert isinstance(sr.index(("*B",), (True,) * 64), Unknown)
+    assert sr.index((), (True,) * 64).refusal.kind == "index-arrays"  # type: ignore[union-attr]
+    assert sr.index((), (None,) * 129).refusal.kind == "index-too-many"  # type: ignore[union-attr]
+    # NumPy reads the steps of the slices first.
+    assert sr.index((2,), (True,) * 65 + (slice(None, None, 0),)).refusal.kind == "slice-step-zero"  # type: ignore[union-attr]

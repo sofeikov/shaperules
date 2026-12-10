@@ -122,6 +122,9 @@ def index(shape: object, key: object) -> Known[tuple[int, ...]] | None:
         return None
     sizes: tuple[int, ...] = shape  # type: ignore[assignment]
     items = key if type(key) is tuple else (key,)
+    if len(items) > _LONG_KEY:
+        # The general path holds a key to the library's most items: NumPy's is 128.
+        return None
     found = _index_in_one_pass(sizes, items)
     if found is not _ELLIPSIS:
         return found  # type: ignore[return-value]
@@ -164,6 +167,10 @@ def index(shape: object, key: object) -> Known[tuple[int, ...]] | None:
             axis += 1
     out.extend(sizes[axis:])
     return Known(tuple(out))
+
+
+_LONG_KEY = 64
+"""The most items of a key the fast path answers; at most the least `Indexing.max_key` of any library."""
 
 
 def _bound(value: object) -> bool:

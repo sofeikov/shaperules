@@ -285,7 +285,19 @@ True
 
 ```
 
-Every library takes `max_axes` and `max_size`, None by default for no limit. NumPy's values are `max_axes=64` and, on a 64-bit platform, `max_size=2**63 - 1`.
+Every library takes `max_axes` and `max_size`, None by default for no limit. `max_size` holds each size of a result and the product of its sizes other than 0, as NumPy multiplies them, so a result with no element is held to it too. NumPy's limits are 64 axes and, on a 64-bit platform, `2**63 - 1` for a size and for that product, which `max_axes=64` and `max_size=2**63 - 1` give. An array NumPy allocates is held to its bytes as well, the product times the size of one element, so a `float64` array of `2**61` elements is refused already. The rules do not read the element type: for the results of one type, divide by its item size, `max_size=(2**63 - 1) // 8` for `float64`:
+
+```python
+>>> strict.like((), (2**61,))
+Known(value=(2305843009213693952,))
+>>> sr.library("numpy", max_size=(2**63 - 1) // 8).like((), (2**61,)).refusal.kind
+'size-too-large'
+>>> strict.broadcast((1, 2**62, 0), (4, 1, 1)).refusal.kind
+'size-too-large'
+
+```
+
+A size that is a formula is held by its least value, `n + 11` at least 11, and a size that may be 0 counts as 1 in the product. A run of axes counts as no axis for `max_axes`: a `Known` with one holds where the run is short enough, and is not proved where its rank may pass the limit, as with a run beside 64 other axes.
 
 ## Choosing
 

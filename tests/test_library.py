@@ -427,7 +427,26 @@ def measured_indexing() -> dict[str, object]:
     else:
         assert beyond == sr.Known((2, 0))
         written = Decision.ACCEPT
+    # The longest key: the least number of `None` refused, whatever the array, less one.
+    longest = next((n for n in range(1, 300) if isinstance(index((), (None,) * n), sr.Refused)), None)
+    if longest is not None:
+        assert kind(index((), (None,) * longest)) == "index-too-many"
+        assert kind(index((2,), (0,) + (None,) * (longest - 1))) == "index-too-many"
+        assert not isinstance(index((), (None,) * (longest - 1)), sr.Refused)
+    # The most index arrays, a mask one for each of its axes: one fewer where the axes left hold one element.
+    def masked(n: int, left: tuple[int, ...]) -> sr.Outcome[Any]:
+        return index((1,) * n + left, Mask((1,) * n, 1))
+
+    arrays = next((n for n in range(1, 300) if isinstance(masked(n, (2,)), sr.Refused)), None)
+    if arrays is not None:
+        assert kind(masked(arrays, (2,))) == "index-arrays"
+        assert kind(masked(arrays - 1, ())) == kind(masked(arrays - 1, (1,))) == "index-arrays"
+        assert masked(arrays - 2, ()) == sr.Known((1,)) and masked(arrays - 1, (0,)) == sr.Known((1, 0))
+        # A bool is one index array too.
+        assert kind(index((2,), (True,) * arrays)) in {"index-arrays", "index-too-many"}
     return {
+        "max_key": None if longest is None else longest - 1,
+        "max_index_arrays": None if arrays is None else arrays - 1,
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
         "scalar_bool_adjacency": scalar_bool_adjacency, "empty_ellipsis_separates": empty_ellipsis_separates,
@@ -472,6 +491,9 @@ def indexing_variants() -> Iterator[Indexing]:
         "empty_nested_list": [JAX_FLOATS],
         "list_as_tuple": [True],
         "numpy_bool": [False],
+        # At least 64, the longest key the fast path answers without reading the record.
+        "max_key": [None, 100],
+        "max_index_arrays": [None, 8],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
     for field, options in values.items():
@@ -1533,14 +1555,15 @@ def measured_arguments() -> Arguments:
     else:
         int_as_axes = True
         assert one == sr.transpose((3,), np.int64(0)) == sr.transpose((3,), (0,)) == sr.Known((3,))
-    try:
-        filled = sr.reshape((6,), (-2, 3))
-    except ValueError:
-        negative_size = False
-    else:
-        negative_size = True
+    filled = sr.reshape((6,), (-2, 3))
+    negative_size = not isinstance(filled, sr.Refused)
+    if negative_size:
         assert filled == sr.reshape((6,), (-1, 3)) == sr.Known((2, 3))
         assert kind(sr.reshape((6,), (-2, -1))) == "reshape-two-unknowns"
+    else:
+        # Only -1 is the size to work out; any other negative size is refused.
+        assert kind(filled) == "reshape-size" and sr.reshape((6,), (-1, 3)) == sr.Known((2, 3))
+        assert kind(sr.reshape((6,), (-2, -1))) == "reshape-size"
     typed = sr.pad((3,), True)
     pad_width_signed = isinstance(typed, sr.Refused)
     if pad_width_signed:
@@ -1724,6 +1747,7 @@ def unwritten(groups: dict[str, Callable[[], Iterator[tuple[str, Callable[[], ob
 # What the rules hand `_cases.later` to write a piece of their cases with, in `partial`s.
 PIECE_WRITERS = {
     "either", "stretch_split", "_slice_split", "_integer_split", "_two_cases", "_divided", "_zero_step_cases",
+    "_signed_cases",
 }
 
 
