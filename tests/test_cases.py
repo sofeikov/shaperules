@@ -436,3 +436,87 @@ def test_a_name_python_does_not_read_is_printed_between_backticks() -> None:
     for keyword in ("if", "None", "lambda", "n.if"):
         assert str(compare(sr.sym(keyword), ">=", 1)) == f"`{keyword}` >= 1"
     assert str(compare("pkg.mod.N", ">=", 1)) == "pkg.mod.N >= 1"
+
+
+def test_a_condition_on_a_fresh_name_is_a_fact() -> None:
+    # Issue #164: `as_facts` read the name `k#1` back as text, which `parse` refuses.
+    k = sr.fresh("k")
+    for other in (k, sr.sym("if")):
+        name = sr.fmt(other)
+        f = compare("m", "==", other).as_facts()
+        assert f == sr.Facts().equal("m", other)
+        assert f is not None and f.holds({"m": 2, name: 2}) and not f.holds({"m": 2, name: 3})
+        assert compare(other, "<=", "m").as_facts() == sr.Facts().at_most(other, "m")
+        assert compare(other, ">=", 2).as_facts() == sr.Facts().at_least(other, 2)
+
+
+def test_a_case_the_facts_cannot_read_is_not_taken_for_a_contradiction() -> None:
+    # Issue #164: a case over `k#1` was dropped as contradicting the facts, and the answer was a wrong `Known`.
+    k = sr.fresh("k")
+    f = sr.Facts().equal("m", 4)
+    answer = sr.index((sr.dims.sub(k, 1),), slice(None, sr.dim("m")), facts=f)
+    assert isinstance(answer, Unknown) and answer.cases is not None
+    assert answer.cases.at({sr.fmt(k): 2, "m": 4}) == Known((1,)) == Known(np.zeros(2 - 1)[:4].shape)
+    assert answer.cases.at({sr.fmt(k): 9, "m": 4}) == Known((4,)) == Known(np.zeros(9 - 1)[:4].shape)
+
+
+def test_a_name_python_reads_as_a_constant_is_printed_between_backticks() -> None:
+    # Issue #164: Python reads `__debug__` as a constant, so `__debug__ == 1` was True at every size.
+    answer = sr.squeeze((sr.sym("__debug__"), 3))
+    assert isinstance(answer, Unknown) and answer.cases is not None
+    when = answer.cases.expanded()[0].when
+    assert str(when) == "`__debug__` == 1"
+    assert not when.holds({"__debug__": 5})
+    with pytest.raises(SyntaxError):
+        eval(str(when), {}, {"__debug__": 5})
+    assert str(compare("pkg.__debug__", ">=", 1)) == "pkg.__debug__ >= 1"
+    # Every other name Python's builtins hold is read as given, or is a keyword, which is between backticks.
+    import builtins
+
+    for name in dir(builtins):
+        if name.isidentifier():
+            text = str(compare(sr.sym(name), "==", 7))
+            if not text.startswith("`"):
+                assert eval(text, {}, {name: 7}) is True, name
+
+
+@pytest.mark.parametrize("depth", [400, 1000, 3000])
+def test_conditions_nested_deep_print_and_join(depth: int) -> None:
+    # Issue #164: `str()` raised `RecursionError` from about 400 deep, and `&` itself from about 1000.
+    def nested() -> Any:
+        c = compare("n", ">=", 1)
+        for i in range(depth):
+            part = compare(f"x{i}", "==", i % 3)
+            c = (c & part) if i % 2 else (c | part)
+        return c
+
+    c, again = nested(), nested()
+    # Built twice, the two are equal part by part, and compared without recursion.
+    assert c == again and c is not again and not (c != again)
+    text = str(c)
+    assert text.count("(") == text.count(")") and text.startswith("(" * (depth - 2))
+    assert ~c != c and hash(c) == hash(type(c)(c.parts))
+    # Shallow enough for Python's parser, the text evaluates as `holds` does.
+    shallow = compare("n", ">=", 1)
+    for i in range(40):
+        part = compare(f"x{i}", "==", i % 3)
+        shallow = (shallow & part) if i % 2 else (shallow | part)
+    for sizes in ({"n": 1, **{f"x{i}": 0 for i in range(40)}}, {"n": 0, **{f"x{i}": i % 3 for i in range(40)}}):
+        assert eval(str(shallow), {}, dict(sizes)) == shallow.holds(sizes)
+
+
+def test_a_deep_condition_pickles_with_its_hash_made_again() -> None:
+    c = any_of(all_of(compare("n", ">=", 1), compare("m", "==", 2)), compare("k", "==", 0))
+    again = pickle.loads(pickle.dumps(c))
+    assert again == c and hash(again) == hash(c) and {c: 1}[again] == 1
+
+
+def test_broadcast_to_a_target_of_1_says_must_be_1_once() -> None:
+    # Issue #164: the reason said "must be 1 or 1".
+    answer = sr.broadcast_to(("m-2",), (1,))
+    assert isinstance(answer, Unknown)
+    assert answer.reason == "size m-2 at axis -1 must be 1"
+    other = sr.broadcast_to(("m-2",), (3,))
+    assert isinstance(other, Unknown) and other.reason == "size m-2 at axis -1 must be 3 or 1"
+    with pytest.raises(ValueError):
+        np.broadcast_to(np.zeros(3 - 2 + 1), (1,))

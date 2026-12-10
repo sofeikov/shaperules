@@ -45,6 +45,7 @@ from .dims import (
     Shape,
     ShapeLike,
     Sizes,
+    _formula,
     add,
     at_least,
     at_most,
@@ -61,6 +62,7 @@ from .dims import (
     normalize,
     ranked,
     sub,
+    sym,
     unequal,
 )
 from .elementwise import broadcast_to as _broadcast_to
@@ -82,7 +84,8 @@ class Layout:
     Attributes:
         shape: The shape of the array.
         strides: How far apart in the buffer two neighbours along each axis
-            are, in elements. A stride can be negative.
+            are, in elements. A stride can be negative, given as an integer
+            or as text: `-2`, `"-2"`, `"-m-1"`.
         offset: Where the first element, at index `(0, 0, ...)`, lies.
     """
 
@@ -94,12 +97,21 @@ class Layout:
         self, shape: ShapeLike | str, strides: Sequence[DimLike | int], offset: DimLike | int = 0
     ) -> None:
         sizes = ranked(shape)
-        steps = tuple(dim_or_int(s) for s in strides)
+        steps = tuple(_stride(s) for s in strides)
         if len(steps) != len(sizes):
             raise ValueError(f"a layout of {len(sizes)} axes needs {len(sizes)} strides, not {len(steps)}")
         object.__setattr__(self, "shape", sizes)
         object.__setattr__(self, "strides", steps)
-        object.__setattr__(self, "offset", dim_or_int(offset))
+        object.__setattr__(self, "offset", _stride(offset))
+
+
+def _stride(value: DimLike | int) -> Stride:
+    """A stride or an offset: as `dim_or_int` reads it, but a formula written as text may be negative, `"-m-1"`.
+
+    `text` writes a stride of a reversed axis so, and an integer stride may
+    be negative too.
+    """
+    return _formula(value) if isinstance(value, str) else dim_or_int(value)
 
 
 @dataclass(frozen=True)
@@ -429,7 +441,7 @@ def _guess(layout: Layout, rule: Callable[[Layout], Outcome[Reshaped]]) -> Known
     guess = ACTIVE.get() or Facts()
     try:
         for name in sorted(found):
-            guess = guess.at_least(name, max(2, guess.low(name)))
+            guess = guess.at_least(sym(name), max(2, guess.low(sym(name))))
     except ValueError:
         return None
     answer = _given(guess, rule, layout)
@@ -621,7 +633,7 @@ def _at_least(value: Stride, bound: int) -> bool:
         return False
     if any(isinstance(a, forms.Floor) for m, _ in value.terms for a in m):
         return False
-    lows = {x: low for x in forms.names(value) if (low := known.low(x))}
+    lows = {x: low for x in forms.names(value) if (low := known.low(sym(x)))}
     count = 0
     for m, _ in value.terms:
         terms = 1

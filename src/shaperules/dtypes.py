@@ -735,6 +735,8 @@ def register_ufunc(name: str, table: UfuncTable, replace: bool = False) -> None:
         ValueError: When the name has no dot, is registered already and
             `replace` is false, or the table does not fit its number of
             inputs or the inputs of this version.
+        TypeError: When the name is not text, or the table is not a
+            `UfuncTable`.
 
     Example:
         >>> import numpy as np
@@ -744,6 +746,10 @@ def register_ufunc(name: str, table: UfuncTable, replace: bool = False) -> None:
         'float32'
         >>> dtypes.unregister_ufunc("mylib.hypot")
     """
+    if not isinstance(name, str):
+        raise TypeError(f"a ufunc's name is text, such as 'scipy.special.erf', not {type(name).__name__}: {name!r}")
+    if not isinstance(table, UfuncTable):
+        raise TypeError(f"a table is a UfuncTable, as ufunc_table returns, not {type(table).__name__}: {table!r}")
     if "." not in name.strip("."):
         raise ValueError(f"a registered ufunc has a dotted name, such as 'scipy.special.erf': {name!r}")
     if name in _REGISTERED and not replace:

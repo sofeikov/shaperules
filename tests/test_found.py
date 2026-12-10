@@ -344,3 +344,91 @@ def test_a_shipped_rule_holds_against_numpy(call: tuple[Any, list[tuple[str, ...
             assert len(claimed) == len(got)
             for one, other in zip(claimed, got, strict=True):
                 assert oracle.matches(one, sizes, other), (sizes, answer, real)
+
+
+# Arguments of the wrong kind and settings a lookup can never match (#164).
+
+
+def test_register_and_function_shape_refuse_arguments_of_the_wrong_kind() -> None:
+    rule = FoundRule(ranks=(1,), results=(("a0",),))
+    with pytest.raises(TypeError, match="name is text"):
+        functions.register(3, rule)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="FoundRule"):
+        functions.register("a.b", "rule")  # type: ignore[arg-type]
+    for name in (3, [], None):
+        with pytest.raises(TypeError, match="name is text"):
+            sr.function_shape(name, (2,))  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="name is text"):
+            functions.found_rules(name)  # type: ignore[arg-type]
+    assert functions._REGISTERED == {}
+
+
+def test_function_shape_refuses_settings_numpy_refuses() -> None:
+    functions.register("mylib.sort", find_rule(np.sort, (1,), settings={"kind": "stable"}))
+    kinds = np.array(["stable", "quicksort"])
+    with pytest.raises(TypeError):
+        np.sort(np.zeros(3), kind=kinds)  # type: ignore[call-overload]
+    with pytest.raises(TypeError, match="kind= is one value"):
+        sr.function_shape("mylib.sort", ("n",), settings={"kind": kinds})
+    with pytest.raises(TypeError):
+        np.sort(np.zeros(3), **{1: "stable"})  # type: ignore[misc]
+    with pytest.raises(TypeError, match="keyword is text"):
+        sr.function_shape("mylib.sort", ("n",), settings={1: "stable"})  # type: ignore[dict-item]
+    # NumPy reads `kind=` as text only, so a 0-d array of text matches no rule.
+    with pytest.raises(TypeError):
+        np.sort(np.zeros(3), kind=np.array("stable"))  # type: ignore[call-overload]
+    assert sr.function_shape("mylib.sort", ("n",), settings={"kind": np.array("stable")}).likely is None
+    assert sr.function_shape("mylib.sort", ("n",), settings={"kind": np.str_("stable")}).likely == Known((sr.dim("n"),))
+
+
+def test_settings_that_are_not_sorted_are_refused() -> None:
+    rule = FoundRule(ranks=(2,), results=(("a1", "a0"),), settings=(("b", 1), ("a", 2)))
+    with pytest.raises(ValueError, match="sorted by keyword"):
+        rule.check()
+    with pytest.raises(ValueError, match="sorted by keyword"):
+        functions.register("mylib.t", rule)
+    with pytest.raises(ValueError, match="twice"):
+        functions.register("mylib.t", FoundRule(ranks=(2,), results=(("a1", "a0"),), settings=(("a", 1), ("a", 1))))
+    with pytest.raises(TypeError, match="keyword is text"):
+        functions.register("mylib.t", FoundRule(ranks=(2,), results=(("a1", "a0"),), settings=((1, 1),)))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="hashable"):
+        functions.register("mylib.t", FoundRule(ranks=(2,), results=(("a1", "a0"),), settings=(("axes", [1, 0]),)))
+    assert functions._REGISTERED == {}
+    functions.register("mylib.t", FoundRule(ranks=(2,), results=(("a1", "a0"),), settings=(("a", 2), ("b", 1))))
+    assert sr.function_shape("mylib.t", (3, 4), settings={"b": 1, "a": 2}).likely == Known((4, 3))
+
+
+@pytest.mark.parametrize("axes", [[1, 0], (1, 0), np.array([1, 0])])
+def test_a_list_setting_is_held_as_a_tuple(axes: Any) -> None:
+    rule = find_rule(np.transpose, (2,), settings={"axes": axes})
+    assert rule.settings == (("axes", (1, 0)),)
+    functions.register("mylib.transpose", rule)
+    for later in ([1, 0], (1, 0), np.array([1, 0])):
+        assert np.transpose(np.zeros((3, 4)), axes=later).shape == (4, 3)
+        assert sr.function_shape("mylib.transpose", (3, 4), settings={"axes": later}).likely == Known((4, 3))
+    assert sr.function_shape("mylib.transpose", (3, 4), settings={"axes": [0, 1]}).likely is None
+
+
+def test_find_rule_refuses_settings_of_the_wrong_kind() -> None:
+    with pytest.raises(TypeError, match="keyword is text"):
+        find_rule(np.sort, (1,), settings={1: "stable"})  # type: ignore[dict-item]
+    with pytest.raises(TypeError, match="hashable"):
+        find_rule(np.sort, (1,), settings={"kind": {"stable": 1}})
+
+
+@pytest.mark.parametrize(
+    ("function", "found"),
+    [
+        (lambda a: np.repeat(a[::2], 3), "3*((a0+1)//2)"),
+        (lambda a: a[: len(a) - len(a) % 2], "2*(a0//2)"),
+        (lambda a: np.repeat(a[::3], 2), "2*((a0+2)//3)"),
+        (lambda a: np.repeat(a[1::2], 5), "5*(a0//2)"),
+        (lambda a: a[: len(a) // 2], "a0//2"),
+        (lambda a: np.zeros(len(a) - len(a) // 2 * 2), "a0-2*(a0//2)"),
+    ],
+)
+def test_a_floor_with_a_coefficient_is_written_as_one_term(function: Any, found: str) -> None:
+    rule = find_rule(function, (1,))
+    assert rule.results == ((found,),)
+    for n in range(30):
+        assert rule._at((n,)) == (None, (function(np.zeros(n)).shape,))

@@ -439,6 +439,23 @@ def test_rank_facts() -> None:
         sr.Facts().rank_at_least("B C", 1)
 
 
+def test_a_run_name_is_read_in_nfkc_form() -> None:
+    # As a size's name is (#151): the micro sign `µ` is the Greek letter `μ` (#164).
+    micro, mu = "\u00b5", "\u03bc"
+    assert sr.dim(micro) == sr.sym(mu)
+    assert Run(micro) == Run(mu) and Run(micro).name == mu
+    assert sr.dims.same_run(micro, mu) and sr.dims.same_run(f"*{micro}", Run(mu))
+    assert sr.broadcast((f"*{micro}",), (f"*{mu}",)) == Known((Run(mu),))
+    assert sr.as_shape((f"*{micro}", "n")) == sr.as_shape((f"*{mu}", "n"))
+    facts = sr.Facts().rank_at_least(micro, 1)
+    assert facts.rank_low(mu) == 1 and facts == sr.Facts().rank_at_least(f"*{mu}", 1)
+    assert not facts.holds({}, {mu: ()}) and facts.holds({}, {micro: (2,)})
+    assert sr.broadcast((f"*{mu}",), (1,), facts=facts) == Known((Run(mu),))
+    assert sr.dims.substitute_shape(sr.as_shape((f"*{mu}", "n")), {"n": 2}, runs={micro: (3,)}) == (3, 2)
+    with pytest.raises(ValueError):
+        Run("\ufe61B")  # NFKC reads the small asterisk as `*`
+
+
 # Held against NumPy.
 
 

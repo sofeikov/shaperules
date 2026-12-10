@@ -33,7 +33,21 @@ from typing import ParamSpec, TypeVar, cast
 from . import forms
 from ._context import ACTIVE
 from ._read import as_integer
-from .dims import AnyDim, Dim, DimLike, Run, RunNotModelled, _integers, dim, fmt, fmt_shape, names, normalize, sym
+from .dims import (
+    AnyDim,
+    Dim,
+    DimLike,
+    Run,
+    RunNotModelled,
+    _integers,
+    _run_sizes,
+    dim,
+    fmt,
+    fmt_shape,
+    names,
+    normalize,
+    sym,
+)
 from .forms import Floor, PolyForm
 from .outcome import Unknown
 
@@ -45,6 +59,15 @@ _OPERATORS = frozenset("+-*/() ")
 
 P = ParamSpec("P")
 R = TypeVar("R")
+
+
+class Contradiction(ValueError):
+    """Facts that contradict each other: no assignment of the names keeps to them all.
+
+    A `ValueError`, as `Facts` documents it, of its own kind so that a
+    caller who asks whether facts can hold together tells it from an
+    argument the facts refuse.
+    """
 
 
 class Facts:
@@ -111,7 +134,9 @@ class Facts:
             # once the fixed names are written as their values, a bound may cancel further.
             least, most = self.bounds(who)
             if least is not None and most is not None and most < least:
-                raise ValueError(f"the facts contradict each other: {who} would be at least {least} and at most {most}")
+                raise Contradiction(
+                    f"the facts contradict each other: {who} would be at least {least} and at most {most}"
+                )
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("Facts are immutable: at_least and at_most return a new object")
@@ -167,7 +192,7 @@ class Facts:
         """
         who = _name(name)
         bound = as_integer(bound)  # type: ignore[assignment]
-        size = dim(bound) if not isinstance(bound, int) or isinstance(bound, bool) else bound
+        size = _size(bound) if not isinstance(bound, int) or isinstance(bound, bool) else bound
         if isinstance(size, AnyDim):
             raise ValueError("a bound cannot be ANY")
         if isinstance(size, PolyForm) and who in names(size):
@@ -194,12 +219,17 @@ class Facts:
                 integer, or the facts contradict each other.
         """
         value = as_integer(value)  # type: ignore[assignment]
+        if isinstance(value, (str, PolyForm)):
+            # Text is read as `dim` reads it: `"3"` is the integer 3, not a name.
+            value = _size(value)
         if isinstance(value, int) and not isinstance(value, bool):
             return self.at_least(name, value).at_most(name, value)
         who, other = _name(name), _name(value)
         if who == other:
             return self
-        return self.at_most(who, other).at_most(other, who)
+        # Each name passed on as a size, not as its text, which `parse` refuses for `k#1` or `if`.
+        mine, theirs = forms.atom(who), forms.atom(other)
+        return self.at_most(mine, theirs).at_most(theirs, mine)
 
     def simplify(self, size: DimLike) -> Dim:
         """A size with each name the facts fix written as its value.
@@ -340,7 +370,7 @@ class Facts:
         sizes = _integers(sizes)
         if runs is not None and not isinstance(runs, Mapping):
             raise TypeError(f"runs is a mapping from names to sizes, not {type(runs).__name__}")
-        for who, axes in (runs or {}).items():
+        for who, axes in _run_sizes(runs or {}).items():
             if len(axes) < self._rank.get(who, 0):
                 return False
         for who, value in sizes.items():
@@ -444,18 +474,31 @@ def _run_name(value: str | Run) -> str:
     if isinstance(value, str):
         text = value.strip().removeprefix("*").strip()
         if text and text != "?" and not any(ch.isspace() for ch in text):
-            return text
+            # In NFKC form, as `Run` reads a name: `µ` is `μ`.
+            return cast(str, Run(text).name)
     raise ValueError(f"a fact is about one named run, not {value!r}")
+
+
+def _size(value: DimLike) -> Dim:
+    """A size as a fact reads it: as `dim` does, and text that is one name `parse` refuses, `k#1` or `if`, as that name.
+
+    So `"3"` is the integer 3, as `dim` reads it, and `"k#1"`, the text of
+    a name `fresh` made, is that name.
+    """
+    if isinstance(value, str):
+        try:
+            return dim(value)
+        except ValueError:
+            text = value.strip()
+            if _OPERATORS & set(text):
+                raise
+            return sym(text)
+    return dim(value)
 
 
 def _name(value: DimLike) -> str:
     """The one name a fact is about."""
-    if isinstance(value, str) and not _OPERATORS & set(value):
-        found = sym(value.strip())
-    elif isinstance(value, (str, PolyForm)):
-        found = dim(value)
-    else:
-        found = value
+    found = _size(value) if isinstance(value, (str, PolyForm)) else value
     single = forms.as_name(found) if isinstance(found, PolyForm) else None
     if single is not None:
         return single
@@ -500,7 +543,7 @@ def _derive(
         if not changed:
             break
     else:
-        raise ValueError("the facts contradict each other: the bounds they imply never settle")
+        raise Contradiction("the facts contradict each other: the bounds they imply never settle")
     return low, high, tuple(within)
 
 
@@ -575,7 +618,7 @@ def _greatest(who: str, form: PolyForm, low: Mapping[str, int], high: Mapping[st
         return _interval(form, low, high)[1]
     if a == 1:
         if top < 0:
-            raise ValueError(f"the facts contradict each other: {who} would be at most {fmt(form)}")
+            raise Contradiction(f"the facts contradict each other: {who} would be at most {fmt(form)}")
         return high.get(who)
     return top // (1 - a)
 
@@ -643,7 +686,7 @@ def _check(low: Mapping[str, int], high: Mapping[str, int]) -> None:
     for who, most in high.items():
         least = low.get(who, 0)
         if most < least:
-            raise ValueError(f"the facts contradict each other: {who} would be at least {least} and at most {most}")
+            raise Contradiction(f"the facts contradict each other: {who} would be at least {least} and at most {most}")
 
 
 def _single(bound: Dim) -> tuple[str, int, int] | None:
