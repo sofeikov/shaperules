@@ -89,7 +89,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - `tools/markdown_lines.py` leaves a block of HTML as it is, from a line that starts with a block-level tag to the next blank line, so a centred header or a `<details>` is not read as a wrapped paragraph.
 - `tools/docs_hooks.py`, an MkDocs hook, puts the source in the built site for the browser to run and fills in what the home page shows before Python loads; the `Docs` workflow builds when it changes.
 - `tests/test_shape_rules.py` holds `broadcast_to` and `reshape` with a size that may be negative against NumPy at small sizes, `tests/test_advanced_indexing.py` NumPy's limits of a key, `tests/test_dialect.py` `max_size` of a result with no element and `repairs` within the limits, and `tests/test_library.py` measures `Indexing.max_key` and `Indexing.max_index_arrays` with the other fields of a profile. The golden capture asks `reshape` and `broadcast_to` with `n - 1` ([#147](https://github.com/sofeikov/shaperules/issues/147)).
-- `tests/test_dtypes.py`, `tests/test_torch.py` and `tests/test_jax.py` hold the answers of [#149](https://github.com/sofeikov/shaperules/issues/149), and the golden capture records `ufunc_method_dtype` of `divmod` refused.
+- `tests/test_dtypes.py`, `tests/test_torch.py` and `tests/test_jax.py` hold the answers of [#149](https://github.com/sofeikov/shaperules/issues/149), the golden capture records `ufunc_method_dtype` of `divmod` refused, and `tests/test_by_value.py` takes a 0-d `float8` product refused for its types beside the `Unknown` of the same types with axes.
 
 ## 0.16.0 (2026-12-10)
 
