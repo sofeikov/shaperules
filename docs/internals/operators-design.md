@@ -1,5 +1,9 @@
 # Operators and 0-d operands: design
 
+!!! note "Status: built"
+
+    Built for 0.16.0 ([#58](https://github.com/sofeikov/shaperules/issues/58)). The page is kept as the record of the measurement and the decisions, and [As built](#as-built) lists where the build differs from the proposal. For how to ask, read [Operators](../guide/dtypes.md#operators) and [Arrays with no axes](../guide/dtypes.md#arrays-with-no-axes) in the guide.
+
 This page is the design for [#58](https://github.com/sofeikov/shaperules/issues/58), the last sub-issue of [#31](https://github.com/sofeikov/shaperules/issues/31): the element-type rules answering for operator forms, `a + 1` rather than `add(a, 1)`, and for operands that are arrays with no axes. It is built, after [#57](https://github.com/sofeikov/shaperules/issues/57), as "The proposal" says, with the decisions at the end of the page and, after them, where the build differs. Step 1 of [Other libraries: design](other-libraries-design.md) measured part of both, and `tools/compare_libraries.py` asks it of every library, as [Other libraries: measured](other-libraries.md#element-types) lists: `result_type` with a 0-d array of each type among its inputs (`ZERO_D`, `pair_inputs`), and the operator forms (`BINARY_OPERATORS`, `UNARY_OPERATORS`, the `operators` table) on 1-element arrays and Python numbers on either side. What is missing is what this page measures: a 0-d operand of a ufunc or a product, where the measurement asks only `result_type`; an operator held against its own function, where the measurement asks each library's operators only beside NumPy's; and any rule that answers for either. Then it proposes how the rules are asked and where the answers come from. The page ended with three questions for review, and their answers are at the end.
 
 ## What was measured

@@ -1,6 +1,6 @@
 # Design
 
-This page explains the choices behind the library: why a rule has three answers, what a proof means here, how sizes are stored, and why some answers come from tables.
+This page explains the choices behind the library: why a rule has three answers, what a proof means here, how sizes are stored, and why some answers come from tables. It is for a reader who wants the reasons; the [guide](../guide/answers.md) says how to use what they led to. The parts added since have design pages of their own: [layouts](layouts.md), [runs of axes](runs.md), [cases](cases.md), [other libraries](other-libraries-design.md), [Python ints by value](int-values-design.md) and [operators](operators-design.md).
 
 ```python
 >>> import shaperules as sr
@@ -212,7 +212,7 @@ A table has two weaknesses, and each has an answer:
 - It can go stale. A test generates it again on the NumPy under test and compares, on every NumPy version in CI.
 - It holds only what was asked. A ufunc or an element type outside the table answers `Unknown`, never a guess.
 
-A Python int can make NumPy raise by its value, so for each ufunc and each place a Python int can take there is also a profile: what NumPy does at each of 34 values, the edges of every type (`INT_PROBES`). Between two edges NumPy does the same, so a value is answered by the edges around it. The profiles repeat across ufuncs: there are 71 distinct ones on NumPy 2.5, those of `result_type` and the products among them, and each place holds one character naming its profile. Python floats and complex numbers have profiles of the same form at probes of their own, which change nothing under NumPy. torch and JAX have the same tables, generated from each ([Python ints by value: design](int-values-design.md)).
+A Python int can make NumPy raise by its value, so for each ufunc and each place a Python int can take there is also a profile: what NumPy does at each of 34 values, the edges of every type (`INT_PROBES`). Between two edges NumPy does the same, so a value is answered by the edges around it. The profiles repeat across ufuncs: there are 73 distinct ones on NumPy 2.5, those of `result_type` and the products among them, and each place holds one character naming its profile. Python floats and complex numbers have profiles of the same form at probes of their own, which change nothing under NumPy. torch and JAX have the same tables, generated from each ([Python ints by value: design](int-values-design.md)).
 
 The element types of reductions are tables for the same reason. `np.sum` of `int8` is `int64`, and `np.mean` of `int8` is `float64`. These come from the reduction's own code and not from a promotion rule.
 

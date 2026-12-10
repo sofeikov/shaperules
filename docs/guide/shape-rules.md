@@ -1,6 +1,8 @@
 # Shape rules
 
-A shape rule takes the shapes of the operands of one NumPy operation and answers with the shape of its result. This page goes through every hand-written rule, with the NumPy function it stands for. A function with no rule here can get one found from its calls, which `function_shape` answers from: see [Found rules](found-rules.md).
+A shape rule takes the shapes of the operands of one NumPy operation and answers with the shape of its result. This page goes through every hand-written rule, with the NumPy function it stands for, what it refuses and where it answers `Unknown`. Use the table to jump to a rule.
+
+A function with no rule here can get one found from its calls, which `function_shape` answers from: see [Found rules](found-rules.md). The same rules answer for JAX and torch through [`sr.library`](jax.md), and the element type of each result is on [Element types](dtypes.md).
 
 | Rule | NumPy |
 |---|---|
@@ -37,9 +39,18 @@ A shape rule takes the shapes of the operands of one NumPy operation and answers
 | [`slice_length`](#slice_length) | The length of one sliced axis |
 | [`nonzero`, `flatnonzero`, `argwhere`](#nonzero-flatnonzero-argwhere) | `np.nonzero`, `np.flatnonzero`, `np.argwhere` |
 
-Every rule accepts a shape as a tuple or list of sizes, or as one string such as `"batch, n, 3"`. Every rule returns one of [the three answers](answers.md). A shape may hold a run of axes of unknown length, `"*B, n, 3"`, which some of the rules take: see [Runs of axes](runs.md).
+Every rule accepts a shape as a tuple or list of sizes, or as one string such as `"batch, n, 3"`. Every rule returns one of [the three answers](answers.md), and takes what the caller knows about the names as [`facts=`](facts.md). A shape may hold a run of axes of unknown length, `"*B, n, 3"`, which some of the rules take: see [Runs of axes](runs.md).
 
-The other arguments, axes, counts, widths, positions and the shapes asked for, are read as NumPy reads them. A NumPy integer or an array of no axes is an integer, and a shape asked for may be one integer or an array. Several axes are a tuple where NumPy takes only a tuple, as `np.sum` does: a list there is refused as `axis-not-integer`, with the `TypeError` NumPy raises. A bool is not an integer, but `np.True_` in an index key is a mask, as in NumPy. An integer too large for the C type NumPy converts it to is refused as `argument-overflow`. [Refusals](../reference/refusals.md) gives each. torch and JAX read several of them their own ways: a list of axes, `np.True_` and integers past `int64` are read there as the rules read them before.
+!!! note "The other arguments are read as NumPy reads them"
+
+    Axes, counts, widths, positions and the shapes asked for:
+
+    - A NumPy integer or an array of no axes is an integer, and a shape asked for may be one integer or an array.
+    - Several axes are a tuple where NumPy takes only a tuple, as `np.sum` does: a list there is refused as `axis-not-integer`, with the `TypeError` NumPy raises.
+    - A bool is not an integer, but `np.True_` in an index key is a mask, as in NumPy.
+    - An integer too large for the C type NumPy converts it to is refused as `argument-overflow`.
+
+    [Refusals](../reference/refusals.md) gives each. torch and JAX read several of them their own ways: a list of axes, `np.True_` and integers past `int64` are read there as the rules read them before.
 
 The examples print symbolic shapes with a small helper:
 
@@ -726,6 +737,18 @@ As `broadcast` does, an `Unknown` names each axis in doubt with a `Doubt` of the
 
 [`like(shape, new_shape=None)`][shaperules.functions.like] is the shape of `np.zeros_like` and the other three: the operand's, or `shape=` when it is given. The element type is the operand's, or `dtype=`. A negative size in `shape=` is refused, and a size that may be negative, such as `n - 1`, answers `Unknown`, likely the shape where it is not.
 
+```python
+>>> text(sr.like(("n", 3)))
+'(n, 3)'
+>>> sr.like(("n", 3), (2, 2))
+Known(value=(2, 2))
+>>> sr.like((3,), (-1,)).refusal.kind
+'negative-size'
+>>> sr.like((3,), ("n - 1",)).reason
+'like: the size n-1 in (n-1,) may be negative'
+
+```
+
 ### pad
 
 [`pad(shape, pad_width, mode="constant")`][shaperules.functions.pad] adds the widths before and after each axis. `pad_width` is read as NumPy reads it: one width for every side, one pair for every axis, or one pair per axis.
@@ -797,6 +820,14 @@ A negative repetition or count is refused, except for an array, or an axis, that
 ### searchsorted
 
 [`searchsorted(a, v)`][shaperules.functions.searchsorted] has the shape of `v`, and the element type `int64`. The sorted array must have one axis.
+
+```python
+>>> text(sr.searchsorted(("n",), ("batch", 5)))
+'(batch, 5)'
+>>> sr.searchsorted(("n", 2), (5,)).refusal.kind
+'searchsorted-rank'
+
+```
 
 ### partition and argpartition
 
@@ -916,7 +947,19 @@ Known(value=(2, 4))
 
 ```
 
-The values of an `IntArray` are taken to be valid positions, so an array of positions is refused only where every position is out of bounds: on an axis of size 0, when the arrays pick an element. Where they may pick none, as an array of shape `(n,)`, the answer is `Unknown` and the refusal is its likely reading. NumPy raises `IndexError` for each refusal:
+A list written in the key shows its positions, and they are checked as NumPy checks them: one out of bounds is refused, naming the first, and one that needs a named axis to be long enough leaves the answer `Unknown`:
+
+```python
+>>> print(sr.index((2,), [5]).refusal.message)
+index 5 is out of bounds for axis 0 with size 2
+>>> sr.index((5, 4), [0, -1])
+Known(value=(2, 4))
+>>> sr.index(("n", 4), [0, 2]).reason
+'positions on axis 0 need its size n to be at least 1; index 2 needs n to be at least 3'
+
+```
+
+The values of an `IntArray` are not shown. They are taken to be valid positions, so an array of positions is refused only where every position is out of bounds: on an axis of size 0, when the arrays pick an element. Where they may pick none, as an array of shape `(n,)`, the answer is `Unknown` and the refusal is its likely reading. NumPy raises `IndexError` for each refusal:
 
 ```python
 >>> sr.index((3, 4), sr.Mask((3, 5))).refusal.kind
@@ -948,7 +991,7 @@ Where a mask meets an axis of another name, or index arrays meet sizes that may 
 
 ```
 
-A key that holds a string, a float, or a NumPy array raises `TypeError`: an array is written `IntArray(shape)` or `Mask(shape)`.
+A key that holds a string, a float, or a NumPy array with axes raises `TypeError`: an array is written `IntArray(shape)` or `Mask(shape)`, or as a list. A NumPy integer and an array of no axes are integers, as NumPy reads them.
 
 ### nonzero, flatnonzero, argwhere
 
@@ -965,7 +1008,7 @@ A key that holds a string, a float, or a NumPy array raises `TypeError`: an arra
 
 ### slice_length
 
-[`slice_length(size, item)`][shaperules.indexing.slice_length] is the number of elements a slice selects from one axis. `index` calls it for each slice in the key. The size is a size object, as `dim` returns one.
+[`slice_length(size, item)`][shaperules.indexing.slice_length] is the number of elements a slice selects from one axis. `index` calls it for each slice in the key. The size is given as `dim` reads one: an integer, a formula as text, or a size object.
 
 For a known size it is `len(range(*item.indices(size)))`:
 
@@ -1050,4 +1093,9 @@ A step that is a size has no formula, since `ceil(n / k)` is not one, and its li
 
 ```
 
-Each rule is documented in the [API reference](../reference/api.md), and each refusal in the [refusals reference](../reference/refusals.md).
+## Next
+
+- [API reference](../reference/api.md): each rule's signature and arguments.
+- [Refusals](../reference/refusals.md): every refusal, with the exception it names.
+- [Repairs](repairs.md): the small edits after which a refused or doubtful call is proven.
+- [Layouts](layouts.md): where the elements of a result lie in memory, and whether a call copies.

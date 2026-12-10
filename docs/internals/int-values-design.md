@@ -1,5 +1,9 @@
 # Python ints by value: design
 
+!!! note "Status: built"
+
+    Built for 0.16.0 ([issue #57]). The page is kept as the record of the measurement and the decisions; Part 1 reads as it was written, before the build. Two numbers have moved since: `INT_PROBES` holds 34 values, not 33, since [#58] added the probe 3, and NumPy's tables hold 73 distinct profiles. For what the rules answer now, read [Python integers by value](../guide/dtypes.md#python-integers-by-value) and, for each library, [JAX](../guide/jax.md) and [torch](../guide/torch.md).
+
 This page is the design for [issue #57], part 9 of [Other libraries: design](other-libraries-design.md): how each library judges a Python int operand by its value. It is built as Part 2 says, with the user's decisions at the end of the page. Part 1 is the measurement the design was made from, and reads as it was written, before the build: then only NumPy was judged by value, through the tables `INT_PROBES`, `INT_PROFILES` and `INT_CELLS` that `tools/generate_tables.py` writes into `_tables.py`, and under torch and JAX `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype` answered `Unknown` for a Python int operand, with the answer for a small int as the likely one.
 
 Part 1 measures what the three libraries do. Part 2 proposes how the rules learn it, and the page ends with the decisions left to the user.

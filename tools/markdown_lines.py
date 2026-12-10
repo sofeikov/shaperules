@@ -6,7 +6,9 @@
 A line continues the one before it when both hold text and neither starts a block of its own: a heading, a
 table row, a fence, a list item, a quote, a link definition, a thematic break or heading underline, or a `:::`
 directive of mkdocstrings and the indented options under it. Fenced code and YAML front matter are left as they
-are, so doctest sessions and their output keep their lines. Two lines of one quote continue in the same way,
+are, so doctest sessions and their output keep their lines. So is a block of HTML: from a line that starts with
+a block-level tag, such as `<p align="center">`, `<details>` or `</div>`, to the next blank line, as CommonMark
+reads it. Two lines of one quote continue in the same way,
 read after their `>`. A numbered line other than `1.` right after the text of a paragraph continues it, as
 CommonMark reads it: such a line cannot start a list there.
 
@@ -23,6 +25,13 @@ _NUMBERED = re.compile(r"^\s*(\d+)[.)]\s")
 _QUOTE = re.compile(r"^\s*>\s?")
 _LINK_DEFINITION = re.compile(r"^\s*\[[^\]]+\]:\s")
 _RULE = re.compile(r"^\s*([-=*_])\1{2,}\s*$")  # a thematic break, or the underline of a heading
+# The tags that start a block of HTML and can interrupt a paragraph (CommonMark's kind 6), and the raw-text ones.
+_HTML_BLOCK = re.compile(
+    r"^ {0,3}</?(?:address|article|aside|blockquote|center|dd|details|dialog|div|dl|dt|figcaption|figure|footer|form"
+    r"|h[1-6]|header|hr|li|main|nav|ol|p|pre|script|section|style|summary|table|tbody|td|tfoot|th|thead|tr|ul)"
+    r"(?:[\s/>]|$)",
+    re.IGNORECASE,
+)
 
 
 def _starts_block(line: str) -> bool:
@@ -77,11 +86,12 @@ def _continuations(lines: list[str]) -> list[bool]:
     lines = lines[front:]
     fenced = False
     directive = False  # inside a `:::` directive and its options, up to a blank line
+    html = False  # inside a block of HTML, up to a blank line
     before = ""
     for line in lines:
         stripped = line.lstrip()
         if not line.strip():
-            directive = False
+            directive = html = False
         if stripped.startswith(("```", "~~~")):
             fenced = not fenced
             out.append(False)
@@ -90,7 +100,9 @@ def _continuations(lines: list[str]) -> list[bool]:
         else:
             if stripped.startswith(":::"):
                 directive = True
-            out.append(not directive and _continues(before, line))
+            if _HTML_BLOCK.match(line):
+                html = True
+            out.append(not directive and not html and _continues(before, line))
         before = line
     return out
 

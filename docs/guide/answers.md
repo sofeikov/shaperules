@@ -1,14 +1,16 @@
 # The three answers
 
-Every rule returns one of three objects. Together they are the type `Outcome`.
+Every rule returns one of three objects. Together they are the type `Outcome`. This page says what each one claims, what an `Unknown` carries for a caller that wants more than "it depends", and how to read an answer in code.
 
 | Answer | Fields | What it claims |
 |---|---|---|
-| `Known` | `value` | NumPy succeeds and gives exactly this result, for every assignment of the names. |
-| `Refused` | `refusal` | NumPy raises, for every assignment of the names. |
-| `Unknown` | `reason`, `likely` | Nothing. The result depends on sizes the rule was not told. |
+| **Known**{ .sr-known } | `value` | NumPy succeeds and gives exactly this result, for every assignment of the names. |
+| **Refused**{ .sr-refused } | `refusal` | NumPy raises, for every assignment of the names. |
+| **Unknown**{ .sr-unknown } | `reason`, `likely` | Nothing. The result depends on sizes the rule was not told. |
 
 An assignment gives every name a non-negative integer. "For every assignment" includes the awkward ones: a name that is 0, a name that is 1, two names with the same value.
+
+`Known` and `Refused` are proofs, and a caller can act on either. What to do with an `Unknown` depends on the caller: [Writing a client](clients.md) works through one that asks NumPy and one that reads `likely`.
 
 ```python
 >>> import shaperules as sr
@@ -35,9 +37,10 @@ The product of a `(2, n)` matrix and an `(n, 5)` matrix is `(2, 5)` whatever `n`
 |---|---|
 | `kind` | A stable identifier of the check that failed, such as `'broadcast'` or `'axis-out-of-range'`. Branch on this. |
 | `message` | The reason in words. `str(refusal)` gives the same text. |
-| `raises` | The name of the exception NumPy raises: `'ValueError'`, `'IndexError'`, `'AxisError'`, `'TypeError'`, `'OverflowError'` (a Python int that does not fit, `int-overflow`) or `'ZeroDivisionError'` (`average` of an empty result, `average-empty`). [Refusals](../reference/refusals.md) gives the exception of each kind. |
+| `raises` | The name of the exception NumPy raises: `'ValueError'`, `'IndexError'`, `'AxisError'`, `'TypeError'`, `'OverflowError'` (a Python int that does not fit its type, `int-overflow`, or an argument too large for the C type NumPy converts it to, `argument-overflow`) or `'ZeroDivisionError'` (`average` of an empty result, `average-empty`). [Refusals](../reference/refusals.md) gives the exception of each kind. Under [JAX](jax.md#the-exceptions) and [torch](torch.md#the-exceptions) it is the class that library raises, such as `'RuntimeError'`. |
 | `axis` | The axis at fault, for a refusal about one axis, else `None`: the axis as written for `'axis-out-of-range'` and `'axis-repeated'`, and the axis where the sizes disagree for `'broadcast'` and the joins, counted from the end for the two that broadcast. A caller that writes its own message reads it here. |
 | `sizes` | The sizes that met and never fit, for a refusal about sizes, else `()`. |
+| `measured` | True when `raises` was read from a library's generated tables for these element types, and not given by the rule. It is left out of the repr and of `==`. |
 
 ```python
 >>> answer = sr.reduce((4, 5), axis=2)
@@ -73,7 +76,7 @@ A refusal can be proven with names in the shapes. `n + 2` and `n + 3` are never 
 
 ```
 
-With every size a plain integer, the shape rules do not answer `Unknown`. The tests assert this for each rule.
+With every size a plain integer, a shape rule answers `Unknown` only where the shapes do not decide what NumPy does. The answer then turns on the element type, as `nanmean` of an array with no axes does, or on the NumPy version, as `median` over no axes with an empty axis kept does. [Shape rules](shape-rules.md#reduce_shape) shows both. Everywhere else the tests require a `Known` or a `Refused` when every size drawn is an integer.
 
 ### The likely reading
 
@@ -147,7 +150,14 @@ A `Doubt` has the kind of the refusal it would be if the sizes turned out not to
 
 ```
 
-Every rule whose answer turns on sizes that may not fit gives doubts: the broadcasts (`broadcast`, `broadcast_pair`, `match_pair`, `broadcast_arrays`, `broadcast_to`, `where`, `clip`), `matmul` and the products (`dot`, `inner`, `vecdot`, `tensordot`), the joins (`concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`), and `index`, for its masks and index arrays. Each doubt's kind is the refusal the rule would give, such as `dot-core`, `tensordot-size` or `join-mismatch`. An `Unknown` of another sort, such as a size that may be 0, has none, and its `partial` is `None`. The doubts are not in the repr of an `Unknown`, which shows the reason and the likely reading.
+Every rule whose answer turns on sizes that may not fit gives doubts:
+
+- the broadcasts: `broadcast`, `broadcast_pair`, `match_pair`, `broadcast_arrays`, `broadcast_to`, `where` and `clip`;
+- `matmul` and the products: `dot`, `inner`, `vecdot` and `tensordot`;
+- the joins: `concatenate`, `stack`, `hstack`, `vstack`, `dstack` and `column_stack`;
+- `index`, for its masks and index arrays.
+
+Each doubt's kind is the refusal the rule would give, such as `dot-core`, `tensordot-size` or `join-mismatch`. An `Unknown` of another sort, such as a size that may be 0, has none, and its `partial` is `None`. The doubts are not in the repr of an `Unknown`, which shows the reason and the likely reading.
 
 ### The cases
 
@@ -235,7 +245,9 @@ Known(value=(4,))
 
 ```
 
-The cases are a trial. `broadcast` (and `where`, `clip` and `broadcast_arrays`, which are broadcasts), `index` with integers and slices, `squeeze` and `reshape` write them. Every other rule leaves `cases` as None, and so do these where a size is `ANY` or a shape holds a run of axes. They are written the first time they are read, since writing them costs more than the rule. The design and its limits are in [Cases: design](../internals/cases.md).
+!!! note "The cases are a trial"
+
+    `broadcast` (and `where`, `clip` and `broadcast_arrays`, which are broadcasts), `index` with integers and slices, `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them. Every other rule leaves `cases` as None, and so do these where a size is `ANY` or a shape holds a run of axes. They are written the first time they are read, since writing them costs more than the rule. The design and its limits are in [Cases: design](../internals/cases.md).
 
 ## Reading an answer in code
 
@@ -345,4 +357,9 @@ ValueError: slice step cannot be zero
 
 ```
 
-Which answers to act on is the subject of [Writing a client](clients.md). Why there are three answers and not two is in [Design](../internals/design.md).
+## Next
+
+- [Writing a client](clients.md): which answers to act on, for a client at run time and for a static one.
+- [Facts about names](facts.md): what a caller knows about the names, given to a rule.
+- [Refusals](../reference/refusals.md): every `kind`, with the exception it names.
+- [Design](../internals/design.md): why there are three answers and not two.

@@ -6,7 +6,7 @@ The fast path answers only what is valid. A call NumPy refuses, a size that is a
 
 ## Timings
 
-Taken with `tools/benchmark.py` on an Apple M1 Pro, Python 3.13, NumPy 2.5. Each time is the best of 5 runs of 20,000 calls.
+Taken with `tools/benchmark.py` on an Apple M1 Pro, Python 3.13, NumPy 2.5, when 0.6.0 added the fast path, and not taken again since: the columns are the version before it and that one. Each time is the best of 5 runs of 20,000 calls.
 
 | Question | 0.5.1 | 0.6.0 | The other way |
 |---|---|---|---|
@@ -34,7 +34,7 @@ The timings vary by a few tenths of a microsecond from run to run. The library i
 
 ## Repairs
 
-[`repairs`](../guide/repairs.md) is a search, not a question: it tries the call once for each way of editing it, and a client asks for it only when a call fails. Most of the calls it tries put two sizes at one place that need not fit, such as two integers that differ, or a name and an integer, and a check of a few microseconds turns those away before the rule is asked. A name the facts mention is left to the rule, as is every formula. Taken on the same machine, each time the best of 5 runs of 20 calls:
+[`repairs`](../guide/repairs.md) is a search, not a question: it tries the call once for each way of editing it, and a client asks for it only when a call fails. Most of the calls it tries put two sizes at one place that need not fit, such as two integers that differ, or a name and an integer, and a check of a few microseconds turns those away before the rule is asked. A name the facts mention is left to the rule, as is every formula. Taken on the same machine after 0.16.0, with the change that added the check ([#132](https://github.com/sofeikov/shaperules/issues/132)), each time the best of 5 runs of 20 calls:
 
 | Search | Calls tried | Rule asked | Time |
 |---|---|---|---|

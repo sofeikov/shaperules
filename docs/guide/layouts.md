@@ -2,6 +2,16 @@
 
 A shape says what an array holds. A layout says where each element lies in memory: a client that plans loops before the arrays exist, or that wants to know whether a call copies, needs that too. The module `shaperules.layout` follows a layout through the calls that make views, with the same three answers as the shape rules.
 
+| Question | Ask |
+|---|---|
+| Where does each element of a view lie? | [`index`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`](#views) |
+| Is the array contiguous? | [`c_contiguous`, `f_contiguous`](#contiguity) |
+| Does a reshape give a view or a copy? | [`reshape`, `ravel`](#reshape-a-view-or-a-copy) |
+| Do two views share an element? | [`overlap`](#overlap) |
+| Can a loop write its result over an operand? | [`in_place`](#loops-in-place) |
+
+Each takes [`facts=`](facts.md), and sizes that are names: the answers hold for arrays that do not exist yet.
+
 ```python
 >>> import shaperules as sr
 >>> from shaperules import layout
@@ -210,4 +220,10 @@ A client with several operands asks about each. The loop order is C order over t
 
 ## Not yet covered
 
-Loops in an order other than C order over the target, the layout of an element-wise result (`order="K"`), reshaping in Fortran order, and strides in bytes are not covered yet. [Layouts: design](../internals/layouts.md) says how they would fit.
+Loops in an order other than C order over the target, the layout of an element-wise result (`order="K"`), reshaping in Fortran order, and strides in bytes are not covered yet. A shape with a [run of axes](runs.md) has no layout: `c_order` and `f_order` raise `dims.RunNotModelled` for one. [Layouts: design](../internals/layouts.md) says how they would fit.
+
+## Next
+
+- [Facts about names](facts.md): the bounds that turn an `Unknown` here into a proof.
+- [Writing a client](clients.md): a lazy array layer, the kind of client that asks whether a write can be fused.
+- [API reference](../reference/api.md#layouts): each function of `shaperules.layout`.

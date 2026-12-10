@@ -6,6 +6,8 @@ A size is the length of one axis of an array. A shape is a tuple of sizes, one p
 - a formula over names, such as `n`, `2*n+1`, `(n+1)//2` or `h*w`;
 - `ANY`, when nothing is known about it.
 
+This page covers how to write each, what the rules can prove about them, and the arithmetic and comparisons a client can use on its own.
+
 ```python
 >>> import shaperules as sr
 
@@ -206,6 +208,15 @@ True
 
 The names are numbered in the order they are made, `selected#1`, `selected#2` and so on, counting from the start of the process. `fmt` prints such a name, but `parse` does not read that text back to the same size, because `#` is not part of a formula.
 
+What the rules know about each kind of size:
+
+| Size | Equals itself | Equals another size |
+|---|---|---|
+| An integer, `3` | Yes | Decided by its value. |
+| A name, `"n"` | Yes | Proven where the formulas say so: `n` is `n`, and never `n + 1`. Not known for another name. |
+| A fresh name, `fresh("k")` | Yes | As a name, and no other call returns the same one. |
+| `ANY`, `"?"` | Not known | Not known. |
+
 ## Arithmetic
 
 The arithmetic on sizes lives in `shaperules.dims`. Each function accepts what `dim` accepts and returns a size in canonical form. The result is `ANY` when an operand is `ANY`, or when it would have more than 64 terms.
@@ -382,3 +393,9 @@ A client can use this to turn a symbolic answer into a concrete shape once the s
 ```
 
 The functions on this page are documented one by one in the [API reference](../reference/api.md#sizes).
+
+## Next
+
+- [The three answers](answers.md): what a rule says about sizes it cannot decide.
+- [Facts about names](facts.md): tell the rules that a name is at least 1, at most 64, or equal to another.
+- [Runs of axes](runs.md): a shape with any number of leading axes, `(*B, n, 3)`.

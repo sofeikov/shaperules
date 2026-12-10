@@ -1,13 +1,17 @@
 # Runs of axes
 
-Most library code is written for any number of leading axes: a batch of matrices, a stack of images, `p[..., k]`. A shape says so with a run of axes. `("*B", "n", 3)` is some axes, then `n`, then 3.
+Most library code is written for any number of leading axes: a batch of matrices, a stack of images, `p[..., k]`. A shape says so with a run of axes. `("*B", "n", 3)` is some axes, then `n`, then 3, and a rule's answer for it holds for every number of leading axes:
 
 ```python
 >>> import shaperules as sr
+>>> sr.fmt_shape(sr.matmul(("*B", "n", 64), (64, 10)).unwrap())
+'(*B, n, 10)'
 
 ```
 
-This is a trial. `broadcast`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs. Every other rule answers `Unknown` for now. The design and what comes next are in [Runs of axes: design](../internals/runs.md).
+!!! note "Runs are a trial"
+
+    These rules take runs: `broadcast`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions `reduce`, `reduce_shape` and `arg_reduce`, `index` with `...`, the axis movers `swapaxes`, `moveaxis` and `expand_dims`, `stack` and `concatenate`. Every other rule answers `Unknown` for now, and says so. The design and what comes next are in [Runs of axes: design](../internals/runs.md).
 
 ## Writing a run
 
@@ -62,7 +66,9 @@ Known(value=(Run('B'),))
 
 ## The rules that take runs
 
-**`broadcast`.** Shapes align at their last axis, so the sizes after a run line up with the other shapes' last sizes. One run lines up with itself when every shape that holds it has as many sizes after it. A shape with no run is stretched along it, and so is a shape whose extra leading axes are all 1:
+### broadcast
+
+Shapes align at their last axis, so the sizes after a run line up with the other shapes' last sizes. One run lines up with itself when every shape that holds it has as many sizes after it. A shape with no run is stretched along it, and so is a shape whose extra leading axes are all 1:
 
 ```python
 >>> sr.fmt_shape(sr.broadcast(("*B", "n"), ("*B", 1)).unwrap())
@@ -91,7 +97,9 @@ The sizes before a run line up only when the shapes hold the same run with as ma
 
 ```
 
-**`matmul`.** An operand whose last two axes come after its run is a stack of matrices for every length of the run. The leading axes broadcast as `broadcast` does:
+### matmul
+
+An operand whose last two axes come after its run is a stack of matrices for every length of the run. The leading axes broadcast as `broadcast` does:
 
 ```python
 >>> sr.fmt_shape(sr.matmul(("*B", "n", "k"), ("*B", "k", "m")).unwrap())
@@ -111,7 +119,9 @@ The sizes before a run line up only when the shapes hold the same run with as ma
 
 ```
 
-**`dot`, `inner`, `vecdot` and `tensordot`.** Each is answered where the sizes it sums are settled: after the run, before it, or in an operand with none. Then they are summed at every length of the run, and refused if they never fit:
+### dot, inner, vecdot and tensordot
+
+Each is answered where the sizes it sums are settled: after the run, before it, or in an operand with none. Then they are summed at every length of the run, and refused if they never fit:
 
 ```python
 >>> sr.dot(("*B", 3), (4, 5)).refusal.kind
@@ -135,7 +145,9 @@ The sizes before a run line up only when the shapes hold the same run with as ma
 
 ```
 
-**`broadcast_to`.** The sizes after a run are counted from the back, so the array's meet the target's as they do without one, and a size that never stretches there is refused at every length of the run. A size of the array that reaches the target's run fits it only as a 1, and the array's own run fits the target when the target holds the same run with as many axes after it:
+### broadcast_to
+
+The sizes after a run are counted from the back, so the array's meet the target's as they do without one, and a size that never stretches there is refused at every length of the run. A size of the array that reaches the target's run fits it only as a 1, and the array's own run fits the target when the target holds the same run with as many axes after it:
 
 ```python
 >>> sr.broadcast_to((4,), ("*Ts", 3)).refusal.kind
@@ -151,9 +163,13 @@ The sizes before a run line up only when the shapes hold the same run with as ma
 
 Elsewhere, such as a run of the array that must stretch to sizes of the target, the answer is `Unknown`, most likely the target.
 
-**`outer`** flattens both operands. The number of elements of a shape with a run is a product over the run's sizes, which is no size, so the answer is `Unknown` with the rank: `outer(("*Ts", 3), (4,))` is most likely `(?, 4)`. A size of 0 beside the run makes it `Known`, as `(0, 4)`.
+### outer
 
-**The reductions.** `reduce`, `reduce_shape` and `arg_reduce` take settled axes, and `axis=None`, which leaves no axes. With `keepdims=True` the run is kept as it is when its own axes are not reduced:
+`outer` flattens both operands. The number of elements of a shape with a run is a product over the run's sizes, which is no size, so the answer is `Unknown` with the rank: `outer(("*Ts", 3), (4,))` is most likely `(?, 4)`. A size of 0 beside the run makes it `Known`, as `(0, 4)`.
+
+### The reductions
+
+`reduce`, `reduce_shape` and `arg_reduce` take settled axes, and `axis=None`, which leaves no axes. With `keepdims=True` the run is kept as it is when its own axes are not reduced:
 
 ```python
 >>> sr.fmt_shape(sr.reduce(("*B", "n"), axis=-1, keepdims=True).unwrap())
@@ -163,7 +179,9 @@ Known(value=())
 
 ```
 
-**`index`.** Items before `...` take the axes before the run, and items after it take the axes after the run, counted from the back. `None` adds an axis either side:
+### index
+
+Items before `...` take the axes before the run, and items after it take the axes after the run, counted from the back. `None` adds an axis either side:
 
 ```python
 >>> sr.index(("*B", "n + 1"), (..., 0))
@@ -189,7 +207,9 @@ True
 
 The last key has no `...`, so it takes its axes from the front of `(*B, 5, 5)`, which are in the run when the run is long enough: the answer depends on the run's length.
 
-**`swapaxes`, `moveaxis` and `expand_dims`** take settled axes, and put new or moved axes at settled places of the result. `transpose` reverses or reorders the run itself, which has no spelling, so it answers `Unknown`. It still refuses too few axes for the sizes written:
+### The axis movers
+
+`swapaxes`, `moveaxis` and `expand_dims` take settled axes, and put new or moved axes at settled places of the result. `transpose` reverses or reorders the run itself, which has no spelling, so it answers `Unknown`. It still refuses too few axes for the sizes written:
 
 ```python
 >>> sr.fmt_shape(sr.moveaxis(("*B", "n"), -1, 0).unwrap())
@@ -203,7 +223,9 @@ True
 
 ```
 
-**`stack` and `concatenate`** take shapes that hold one run at the same place, with as many sizes after it, and a settled axis:
+### stack and concatenate
+
+`stack` and `concatenate` take shapes that hold one run at the same place, with as many sizes after it, and a settled axis:
 
 ```python
 >>> joined = [("*B", "n"), ("*B", "n")]
@@ -243,7 +265,7 @@ Known(value=(Run('B'),))
 
 ## Rules that do not take runs yet
 
-Every other rule answers `Unknown` for a shape with a run, and says so. None gives a wrong answer for one:
+Every other rule answers `Unknown` for a shape with a run, and says so: `transpose`, which would reorder the run, `reshape`, `squeeze`, `cumulative`, `hstack`, `vstack`, `dstack`, `column_stack`, `like`, `pad`, `diff`, `tile`, `repeat`, `searchsorted`, `partition` and `argpartition`. None gives a wrong answer for one:
 
 ```python
 >>> sr.reshape(("*B", "n"), (-1,)).reason
@@ -266,3 +288,9 @@ To check an answer against a real array, give each run its sizes:
 False
 
 ```
+
+## Next
+
+- [Repairs](repairs.md#the-forgotten-npnewaxis): the axis forgotten beside a run, found as an edit.
+- [Facts about names](facts.md): `rank_at_least`, with the other facts.
+- [Runs of axes: design](../internals/runs.md): how a rule reads a run, and what comes after the trial.

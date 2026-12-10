@@ -1,6 +1,6 @@
 # Cases: design
 
-This page records how the cases of an `Unknown` are built, why, and what comes after the trial. How a client uses them is in the guide, under [The three answers](../guide/answers.md#the-cases).
+This page records how the cases of an `Unknown` are built, why, and what comes after the trial. It is for a reader changing a rule that writes cases, or adding them to one that does not. How a client uses them is in the guide, under [The three answers](../guide/answers.md#the-cases).
 
 ```python
 >>> import shaperules as sr
@@ -99,6 +99,7 @@ So `facts=` can go through the cases. Done everywhere, it would give up those fe
 - **`index` with an integer** `i`: the size is at least `i + 1` (or `-i`), and there is no axis; or it is not, and NumPy raises `IndexError`.
 - **`index` with a slice.** Python clamps each end of a slice to the axis, and which way it clamps changes at a few sizes set by the bounds. Between two of those sizes, each end is a constant or the size plus a constant, so the length is a constant or one formula in the size, `ceil(span / step)`. Each stretch of sizes is a case, and neighbours with one formula are joined, as are a formula that is one integer on its stretch and the integer beside it, and a formula that also gives the integer of the stretch beside it (`a[:-1:2]` is `n//2` at size 0 too). Backward slices are the same with the ends swapped.
 - **`squeeze`**: `size == 1` and `size != 1` for each size that may be 1. With no axis given the axis goes or stays; with an axis given it goes or NumPy raises.
+- **`partition` and `argpartition`**, added after the trial ([#66](https://github.com/sofeikov/shaperules/issues/66)): the result is the array's shape where the axis is long enough for every index of `kth`, or where the array holds no element, since NumPy skips the check there; otherwise NumPy raises `ValueError`, `kth-out-of-bounds`.
 - **`reshape`**: without `-1`, the counts are equal or NumPy raises. With `-1` and an exact quotient, the other sizes multiply to at least 1 or NumPy raises. With `-1` and an integer product `k` of the other sizes, `k` divides the count and the hole is `count // k`, or NumPy raises.
 
 ## What they cost
@@ -117,7 +118,7 @@ The oracle that checks every rule against NumPy checks the cases too. For every 
 - its printed condition, evaluated as Python, gives the same;
 - NumPy does what the cases say: the shape, or the exception.
 
-That is stricter than `likely`, which is checked only where no name is 0, 1 or equal to another, and not for slices. The property tests for `broadcast`, `where`, `clip`, `broadcast_arrays`, `index`, `squeeze` and `reshape` run it, without facts and with them. Separate property tests hold `cases.under(facts)` against NumPy for the four rules. The table of the issue that asked for the cases is a test, with each printed condition evaluated as Python against NumPy.
+That is stricter than `likely`, which is checked only where no name is 0, 1 or equal to another, and not for slices. The property tests for `broadcast`, `where`, `clip`, `broadcast_arrays`, `index`, `squeeze`, `reshape` and `partition` run it, without facts and with them. Separate property tests hold `cases.under(facts)` against NumPy for the four rules. The table of the issue that asked for the cases is a test, with each printed condition evaluated as Python against NumPy.
 
 ## Next
 

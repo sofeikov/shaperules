@@ -1,6 +1,8 @@
 # Facts about names
 
-A name stands for any size, 0 included, and a proof holds for every one of them. So `a[0]` on an axis of size `n` is not proven: it fails when `n` is 0. A client often knows more than that. An axis is never empty, a batch has at most 64 rows, a mask selects at most the elements of its axis. A `Facts` object holds that knowledge, and every shape rule takes it as `facts=`. The element-type rules (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`) do not, since an element type depends on no size:
+A name stands for any size, 0 included, and a proof holds for every one of them. So `a[0]` on an axis of size `n` is not proven: it fails when `n` is 0. A client often knows more than that. An axis is never empty, a batch has at most 64 rows, a mask selects at most the elements of its axis.
+
+A `Facts` object holds that knowledge. Every shape rule takes it as `facts=`, and so do the rules of [`shaperules.layout`](layouts.md), [`repairs`](repairs.md) and the comparisons of `shaperules.dims`. An answer that was `Unknown` for want of a bound becomes a proof:
 
 ```python
 >>> import shaperules as sr
@@ -15,6 +17,8 @@ Known(value=(3,))
 ```
 
 With facts, `Known` and `Refused` hold for every assignment the facts allow. An assignment that breaks them is not the rule's concern. Without facts every shape rule answers as it always has.
+
+The element-type rules (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` and `dtypes.ufunc_method_dtype`) take no facts, since an element type depends on no size.
 
 ## Stating facts
 
@@ -135,3 +139,17 @@ Every proof about sizes goes through a few checks in `shaperules.dims`: `at_leas
 The bounds are worked out one name at a time, with each `name <= size` fact tried in place of the name. They are sound and not complete: a chain of `name <= size` facts is followed two steps, and a product of two names is bounded only by the bounds of each.
 
 `Facts.holds(sizes)` says whether an assignment satisfies the facts, for a client or a test that checks an answer against a real run. `holds(sizes, runs={"B": (2, 3)})` checks the length of each run given too.
+
+```python
+>>> f = sr.Facts().at_least("n", 1).at_most("k", "n")
+>>> f.holds({"n": 4, "k": 2}), f.holds({"n": 0, "k": 0})
+(True, False)
+
+```
+
+## Next
+
+- [The three answers](answers.md#facts-and-branches): the cases of an `Unknown` become facts for the branch that tests them.
+- [Runs of axes](runs.md#a-run-can-be-empty): `rank_at_least`, for a run that has an axis.
+- [Layouts](layouts.md): facts settle whether a view is contiguous, and whether two views overlap.
+- [API reference](../reference/api.md#facts): each method of `Facts`.
