@@ -68,6 +68,7 @@ INDEXING = Indexing(
     several_ellipses=NUMPY_INDEXING.several_ellipses,
     # JAX gathers from an empty axis wherever the result holds no element, as NumPy before 2.3 did.
     empty_axis_positions=Decision.ACCEPT,
+    written_positions=Decision.ACCEPT,
     list_key=Refusal(
         "index-list",
         "a list is not a key: index with a tuple, or with an array of the list's positions",

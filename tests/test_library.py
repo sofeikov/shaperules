@@ -414,13 +414,26 @@ def measured_indexing() -> dict[str, object]:
     assert index((3,), [np.True_, np.False_, np.True_]) == index((3,), [True, False, True])
     with pytest.raises(TypeError):
         index((3,), slice(np.True_, None))
+    # Written positions out of bounds of an axis with elements, where the result has none; unseen where they clamp.
+    beyond = index((1, 0), ([0, 1],))
+    written: Decision | None
+    if needs[POSITIONS.index(1)] <= 1:
+        written = None
+    elif isinstance(beyond, sr.Unknown):
+        assert kind(cast(Any, beyond.likely)) == "index-out-of-bounds"
+        written = Decision.DEPENDS
+    elif isinstance(beyond, sr.Refused):
+        written = Decision.REFUSE
+    else:
+        assert beyond == sr.Known((2, 0))
+        written = Decision.ACCEPT
     return {
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
         "scalar_bool_adjacency": scalar_bool_adjacency, "empty_ellipsis_separates": empty_ellipsis_separates,
         "masks_before_broadcast": masks_before_broadcast,
         "empty_nested_list": empty_nested_list, "list_as_tuple": list_as_tuple,
-        "numpy_bool": numpy_bool,
+        "numpy_bool": numpy_bool, "written_positions": written,
     }
 
 
@@ -428,6 +441,8 @@ def stated(ix: Indexing) -> dict[str, object]:
     """A record as `measured_indexing` reads one."""
     fields = {field.name: getattr(ix, field.name) for field in dataclasses.fields(Indexing)}
     fields["int_needs"] = tuple(ix.int_needs(p) for p in POSITIONS)
+    if ix.int_needs(1) <= 1:
+        fields["written_positions"] = None  # Positions clamp into their axis: none is out of bounds.
     return fields
 
 
@@ -449,6 +464,7 @@ def indexing_variants() -> Iterator[Indexing]:
         "mask_axis": [MaskAxis.MUST_MATCH],
         "several_ellipses": [None],
         "empty_axis_positions": [Decision.ACCEPT, Decision.REFUSE],
+        "written_positions": [Decision.ACCEPT, Decision.REFUSE],
         "list_key": [JAX_LIST],
         "scalar_bool_adjacency": [False],
         "empty_ellipsis_separates": [False],

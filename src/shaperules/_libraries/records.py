@@ -271,6 +271,13 @@ class Indexing:
     """The refusal of a key with more than one `...`, or None where it is taken."""
     empty_axis_positions: Decision
     """Index arrays on an axis of size 0 when the result may hold no element. `DEPENDS`: likely refused."""
+    written_positions: Decision
+    """Positions written in a list of the key, out of bounds of an axis that has elements, when the result holds none.
+
+    NumPy 2.1 and 2.2 let them pass, and 2.3 raises `IndexError`: `DEPENDS`,
+    likely refused. torch reads no position when it picks no element, and
+    JAX clamps every position into its axis.
+    """
     list_key: Refusal | None
     """The refusal of a key that is a list, not a tuple, or None where it is an array of positions or a mask.
 

@@ -699,8 +699,7 @@ def _written(
 
     NumPy reads the positions only for the elements the advanced indices
     pick, and before 2.3 lets one out of bounds pass when the result has
-    no elements: `Indexing.empty_axis_positions` says so, as it does for
-    the positions of an `IntArray`. The refusal names the first position
+    no elements: `Indexing.written_positions` says so. The refusal names the first position
     out of bounds, in the order written, as NumPy's does.
     """
     needs = [(ix.int_needs(value), value) for value in item.values]
@@ -715,7 +714,7 @@ def _written(
     if not at_least(picked, 1):
         return Unknown(f"index {position} is out of bounds for axis {axis} unless the index arrays pick no element",
                        check)
-    empty = ix.empty_axis_positions
+    empty = ix.written_positions
     if empty is Decision.REFUSE or (isinstance(result, Known) and _has_elements(result.value)):
         return check
     if empty is Decision.ACCEPT:

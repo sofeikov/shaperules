@@ -63,6 +63,7 @@ OTHER = dataclasses.replace(
         mask_axis=MaskAxis.MUST_MATCH,
         several_ellipses=None,
         empty_axis_positions=Decision.REFUSE,
+        written_positions=Decision.REFUSE,
         list_key=sr.Refusal("index-list", "a list is not a key", "TypeError"),
         scalar_bool_adjacency=False,
         empty_ellipsis_separates=True,

@@ -56,6 +56,7 @@ INDEXING = Indexing(
     several_ellipses=Refusal("index-ellipsis", "an index can only have a single ellipsis ('...')", "IndexError"),
     # NumPy before 2.3 lets them pass when the result has no elements.
     empty_axis_positions=Decision.DEPENDS,
+    written_positions=Decision.DEPENDS,
     list_key=None,
     scalar_bool_adjacency=True,
     empty_ellipsis_separates=True,

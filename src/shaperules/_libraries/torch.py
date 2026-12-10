@@ -62,6 +62,7 @@ INDEXING = Indexing(
     mask_axis=MaskAxis.MUST_MATCH,
     several_ellipses=None,
     empty_axis_positions=Decision.REFUSE,
+    written_positions=Decision.ACCEPT,
     list_key=None,
     scalar_bool_adjacency=True,
     empty_ellipsis_separates=False,
