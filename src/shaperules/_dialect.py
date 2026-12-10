@@ -305,8 +305,9 @@ def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwar
     """The answer of `rule` with each refusal naming the exception `profile`'s library raises.
 
     With the limits (`_within`), which come first, the one place a
-    `Dialect` changes an answer after the rule returns. A `Known` names no exception, nor do the values of the rules in `PLAIN`
-    that are not a `Refused`, so they pass as they are. A reduction is
+    `Dialect` changes an answer after the rule returns. A `Known` names no
+    exception, nor do the values of the rules in `PLAIN` that are not a
+    `Refused`, so they pass as they are. A reduction is
     named by its own name, the call's first argument: `reduce_shape:sum`.
     """
     if not isinstance(answer, Refused | Unknown):
