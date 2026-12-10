@@ -317,13 +317,13 @@ KNOWN: list[Known_] = [
     Known_("pad", "(v, v) on the last axis of (0, 3) | *9223372036854775807*", "new", why="Known(*ValueError(*"),
     # index: a NumPy array with axes inside a list raises from inside the rule; NumPy indexes with it.
     Known_("index", "[[]v[]] on (3,) | np.array(*", "new", why="the rule raises TypeError(*; NumPy (*"),
-    # NumPy 2.1, the oldest version modelled: reshape(a, None) and a bool array of tensordot axes raise TypeError,
-    # and kth=np.array(False) raises from inside the rule.
-    Known_("reshape", "newshape on (6,) | None", "#161", "old"),
-    Known_("tensordot", "* | np.array([[]True*", "#161", "old"),
-    *every(("partition", "argpartition"), "kth on * | np.array(*)", "#161", "old", why="the rule raises TypeError(*"),
-    # NumPy 2.1's broadcast_shapes reads None as a shape of no axes; the rule raises TypeError (new).
-    Known_("broadcast", "an operand beside (3,) | None", "new", "old"),
+    # Older NumPys: reshape(a, None) raises TypeError up to NumPy 2.3, a bool array of tensordot axes raises
+    # TypeError up to 2.2, and kth=np.array(False) raises from inside the rule up to 2.2.
+    Known_("reshape", "newshape on (6,) | None", "#161", "-2.3"),
+    Known_("tensordot", "* | np.array([[]True*", "#161", "-2.2"),
+    *every(("partition", "argpartition"), "kth on * | np.array(*)", "#161", "-2.2", why="the rule raises TypeError(*"),
+    # broadcast_shapes reads None as a shape of no axes up to NumPy 2.2; the rule raises TypeError (new).
+    Known_("broadcast", "an operand beside (3,) | None", "new", "-2.2"),
     # normalize_axes: an axis past a C int is AxisError; normalize_axis_tuple raises OverflowError.
     Known_("normalize_axes", "* | *", "#163", why="Refused(axis-out-of-range*OverflowError(*"),
 ]

@@ -21,7 +21,9 @@ import numpy as np
 
 import shaperules as sr
 
-NEWEST = tuple(int(part) for part in np.__version__.split(".")[:2]) >= (2, 5)
+VERSION = tuple(int(part) for part in np.__version__.split(".")[:2])
+"""The NumPy under test, as (major, minor)."""
+NEWEST = VERSION >= (2, 5)
 """The rules answer as the newest NumPy: an `Unknown`'s likely reading is held only against it."""
 
 BIG = 2**16
@@ -301,8 +303,9 @@ def compare(answer: Any, real: tuple[int, ...] | BaseException) -> str | None:
 class Known_:
     """A family of failing cases: `rule` exactly, `pattern` over the rest of the case's name, and its issue.
 
-    `numpy` is "all", "new" (NumPy 2.5 and later) or "old": where it fails. Under that NumPy the pattern must match a
-    failure, so a fix that removes the family fails the test until the line goes.
+    `numpy` is the NumPy versions it fails under: "all", or a range of minor versions such as "2.1-2.3", "-2.2" (up
+    to 2.2) or "2.5-" (from 2.5), each end included. Under those versions a strict family must match a failure, so a
+    fix that removes the family fails the test until the line goes.
     """
 
     rule: str
@@ -315,7 +318,10 @@ class Known_:
     """Whether the family must match a failure; not for a documented difference written for many rules at once."""
 
     def applies(self) -> bool:
-        return self.numpy == "all" or (self.numpy == "new") == NEWEST
+        if self.numpy == "all":
+            return True
+        low, high = (tuple(int(part) for part in end.split(".")) if end else None for end in self.numpy.split("-"))
+        return (low is None or VERSION >= low) and (high is None or VERSION <= high)
 
     def matches(self, rule: str, case: str, why: str = "") -> bool:
         return (

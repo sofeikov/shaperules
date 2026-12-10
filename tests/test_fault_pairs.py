@@ -370,8 +370,10 @@ def specs() -> list[Spec]:
 SPECS = {spec.rule: spec for spec in specs()}
 
 
-def every(rules: Iterable[str], issue: str, why: str, pattern: str = "*", strict: bool = True) -> list[Known_]:
-    return [Known_(rule, pattern, issue, strict=strict, why=why) for rule in rules]
+def every(
+    rules: Iterable[str], issue: str, why: str, pattern: str = "*", strict: bool = True, numpy: str = "all",
+) -> list[Known_]:
+    return [Known_(rule, pattern, issue, numpy, strict, why) for rule in rules]
 
 
 def reductions(*names: str) -> tuple[str, ...]:
@@ -392,15 +394,13 @@ ALL_REDUCTIONS = ("reduce", *reductions(*sr.reduce_shape_names()))
 
 KNOWN: list[Known_] = [
     # tests/test_shape_rules.py: several axes of nanargmax and nanargmin are TypeError for an integer array and
-    # AxisError or ValueError for a float one; the likely reading is the integer one. Not a failure.
+    # AxisError or ValueError for a float one; the likely reading is the integer one, held from NumPy 2.5. Not a
+    # failure.
     *every(reductions("nanargmax", "nanargmin"), "element type",
-           "Unknown(likely=Refused(axis-not-integer, TypeError))*", strict=False),
-    # docs/reference/refusals.md: NumPy 2.1 reads a bool kth as an integer, and the refusal is kth-bool where that
-    # reading is out of bounds too. Not a failure.
-    *(
-        Known_(rule, "*", "kth-bool under NumPy 2.1", "old", False, "Refused(kth-bool*")
-        for rule in ("partition", "argpartition")
-    ),
+           "Unknown(likely=Refused(axis-not-integer, TypeError))*", numpy="2.5-"),
+    # docs/reference/refusals.md: NumPy up to 2.2 reads a bool kth as an integer, and the refusal is kth-bool where
+    # that reading is out of bounds too. Not a failure.
+    Known_("argpartition", "*", "kth-bool under NumPy 2.1 and 2.2", "-2.2", why="Refused(kth-bool*"),
     # keepdims past a C int is read by its truth.
     *every([*C_REDUCTIONS, *AXES_IN_PYTHON, *NAN_QUANTILES], "#161", "Known(*; NumPy raises OverflowError(*"),
     # nanmedian and the nan quantiles pass axis and keepdims to the C reduction when the array is empty.
@@ -417,8 +417,9 @@ KNOWN: list[Known_] = [
     # and before an empty axis (new, a sibling of #163).
     *every(KEEPDIMS_FIRST, "new: a sibling of #163", "Refused(axis-*NumPy raises OverflowError(*"),
     *every(KEEPDIMS_FIRST, "new: a sibling of #163", "Refused(axis-not-integer, TypeError) names axis-not-integer; *"),
-    *every(reductions("reduce", "mean", *("sum", "prod", "all", "any", "count_nonzero", "max", "min", "amax", "amin")),
-           "new: a sibling of #163", "Refused(axis-repeated*OverflowError(*", strict=False),
+    *every(reductions("reduce", "mean", *("sum", "prod", "all", "any", "count_nonzero", "max", "amax", "amin")),
+           "new: a sibling of #163", "Refused(axis-repeated*OverflowError(*"),
+    *every(reductions("min"), "new: a sibling of #163", "Refused(axis-repeated*OverflowError(*", numpy="2.5-"),
     *every((*reductions("amax", "amin", "max", "min", "nanmax", "nanmin", "ptp"), "reduce:needs_elements"), "#163",
            "Refused(reduce-empty*OverflowError(*"),
     Known_("reduce_shape:average", "*", "new: a sibling of #163", why="Refused(average-empty*OverflowError(*"),
@@ -437,7 +438,7 @@ KNOWN: list[Known_] = [
     # index: a list NumPy makes no integer array of is named before an integer past intp that NumPy reads first.
     Known_("index", "*", "new: a sibling of #163", why="Refused(index-not-integer*OverflowError(*"),
     # index: a NumPy bool as a slice bound is likely named before the faults NumPy raises first.
-    Known_("index", "*", "new: a sibling of #163", "new", why="Unknown(likely=Refused(argument-type*"),
+    Known_("index", "*", "new: a sibling of #163", "2.5-", why="Unknown(likely=Refused(argument-type*"),
     *every(["normalize_axes"], "#163", "Refused(axis-out-of-range, AxisError); NumPy raises OverflowError(*"),
     *every(["pad"], "#163", "Refused(pad-mode*"),
     *every(["repeat"], "#163", "Refused(*TypeError(*"),
