@@ -109,7 +109,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          # A full history on a pull request, for the touch test's diff against the base branch, and one commit
+          # otherwise. `x && 0 || 1` is always 1, since 0 is falsy in an expression: the 0 goes last.
+          fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
       - name: What does each check read, does this change touch it, and has it passed before?
         id: plan
         env:
