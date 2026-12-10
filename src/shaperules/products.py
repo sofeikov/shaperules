@@ -8,9 +8,9 @@ from collections.abc import Sequence
 from ._assemble import assemble, check_only, forced, meet, stretch
 from ._context import LIBRARY
 from ._libraries.records import AxesSpelling, RepeatedAxisOrder
-from ._read import INTP, checks_intp, is_array, is_bool, wide_axes
+from ._read import INTP, casts, checks_intp, is_array, is_bool, is_numpy_scalar, not_integral, one_axis, wide_axes
 from ._runs import in_run, min_rank, settle
-from .axes import _index, _is_one_axis, _reduce, normalize_axis
+from .axes import _index, _is_one_axis, _normalize_axis, _reduce
 from .dims import (
     ANY,
     Dim,
@@ -265,7 +265,11 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
             else "a Python int, or a pair of lists of them"
         )
         return refused("tensordot-axes", f"tensordot: axes is {written}, not {axes!r}", "TypeError")
-    axes_a, axes_b = _tensordot_axes(axes)
+    if casts():
+        read = _numpy_axes(axes)
+        if read is not None:
+            return read
+    axes_a, axes_b = _tensordot_axes(axes, left)
     # Only a count of 0 or less, or two empty lists, sums over nothing.
     if not axes_a and not axes_b and products.negative_count_refused and _negative(axes):
         return refused("tensordot-axes", f"tensordot: the count of axes summed must not be negative, not {axes}")
@@ -405,7 +409,7 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
         '(*B,)'
     """
     left, right = as_shape(a), as_shape(b)
-    wide = wide_axes("vecdot", axis)
+    wide = one_axis("vecdot", axis) or wide_axes("vecdot", axis)
     if wide is not None:
         return wide
     if LIBRARY.get().products.vecdot_broadcasts_first:
@@ -465,7 +469,7 @@ def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
     for part in reversed(parts):
         if isinstance(part, Refused):
             return part
-    place = normalize_axis(axis, rank)
+    place = _normalize_axis(axis, rank)
     if isinstance(place, Refused):
         if all(isinstance(part, Known) for part in parts):
             return place
@@ -489,7 +493,7 @@ def _vecdot_broadcast_runs(left: Shape, right: Shape, axis: int) -> Outcome[Shap
     if shape is None:
         return whole
     at = run_at(shape)
-    place = normalize_axis(axis, len(shape)) if at is None else settle(axis, shape, at)
+    place = _normalize_axis(axis, len(shape)) if at is None else settle(axis, shape, at)
     if place is None:
         return in_run("vecdot", axis, shape)
     if isinstance(place, Refused):
@@ -534,7 +538,7 @@ def _entry(rule: str, axis: int, shape: Shape) -> int | Refused | Unknown[Shape]
     """The entry of `shape` that `axis` names, as `normalize_axis` finds it, around a run where there is one."""
     at = run_at(shape)
     if at is None:
-        return normalize_axis(axis, len(shape))
+        return _normalize_axis(axis, len(shape))
     found = settle(_index(axis), shape, at)
     return in_run(rule, axis, shape) if found is None else found
 
@@ -631,17 +635,49 @@ def _not_vectors(name: str, left: Shape, right: Shape) -> Refused:
     )
 
 
-def _tensordot_axes(axes: TensordotAxes) -> tuple[list[int], list[int]]:
-    """The axes of each operand, as NumPy reads the `axes` argument, before they are brought into range."""
+def _tensordot_axes(axes: TensordotAxes, left: Shape) -> tuple[list[int], list[int]]:
+    """The axes of each operand, as NumPy reads the `axes` argument, before they are brought into range.
+
+    A count larger than the axes of `left`, which has no run, gives the
+    first pair only: its first axis is out of range, which the walk over
+    the pairs refuses before any other, and the lists NumPy builds for a
+    count such as 10**6 are not built.
+    """
     if isinstance(axes, bool) or _is_one_axis(axes):
         # A bool is a count, as NumPy and torch read it: True sums one axis. NumPy negates the count as
         # given: an unsigned NumPy integer wraps around, and the first operand then has no axes summed over.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             negated = operator.index(-axes)  # type: ignore[operator]
-        return list(range(negated, 0)), list(range(operator.index(axes)))  # type: ignore[arg-type]
+        count = operator.index(axes)  # type: ignore[arg-type]
+        if negated == -count and count > len(left) and run_at(left) is None:
+            return [negated], [0]
+        return list(range(negated, 0)), list(range(count))
     first, second = axes  # type: ignore[misc]
     return _listed(first), _listed(second)
+
+
+def _numpy_axes(axes: object) -> Outcome[Shape] | None:
+    """NumPy's refusals of `axes` that the walk over the pairs does not make, or None.
+
+    NumPy negates a count, which an object with only `__index__` does not
+    allow. It indexes the shapes with each axis listed, which a NumPy bool
+    does not allow, and puts them in a set, which a 0-d array does not
+    allow from NumPy 2.5; NumPy 2.1 reads one as its integer.
+    """
+    if _is_one_axis(axes):
+        return not_integral("tensordot", "the count", axes)
+    if not isinstance(axes, (tuple, list)) or len(axes) != 2:
+        return None
+    listed = [x for part in axes for x in (part if isinstance(part, (tuple, list)) else [part])]
+    if any(is_bool(x) and not isinstance(x, bool) for x in listed):
+        message = f"tensordot: an axis listed in {axes!r} is a NumPy bool, not an integer"
+        return refused("tensordot-axes", message, "TypeError")
+    if any(getattr(x, "ndim", None) == 0 and not is_numpy_scalar(x) for x in listed):
+        refusal = refused("argument-type", f"tensordot: an axis listed in {axes!r} is an array", "TypeError")
+        reason = "tensordot: NumPy 2.5 refuses a 0-d array among the axes, and 2.1 reads it as an integer"
+        return Unknown(reason, refusal)
+    return None
 
 
 def _spelled(axes: object, spelling: AxesSpelling) -> bool:

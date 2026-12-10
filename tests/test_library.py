@@ -412,8 +412,13 @@ def measured_indexing() -> dict[str, object]:
         assert masked == index((3,), True) == sr.Known((1, 3))
         assert index((3,), np.False_) == index((3,), np.array(False)) == index((3,), False) == sr.Known((0, 3))
     assert index((3,), [np.True_, np.False_, np.True_]) == index((3,), [True, False, True])
-    with pytest.raises(TypeError):
-        index((3,), slice(np.True_, None))
+    if _context.LIBRARY.get().arguments.numpy_casts:
+        # NumPy 2.1 and 2.2 read a NumPy bool in a slice as an integer, and 2.3 refuses it (#146).
+        bound = index((3,), slice(np.True_, None))
+        assert isinstance(bound, sr.Unknown) and cast(sr.Refused, bound.likely).refusal.raises == "TypeError"
+    else:
+        with pytest.raises(TypeError):
+            index((3,), slice(np.True_, None))
     # Written positions out of bounds of an axis with elements, where the result has none; unseen where they clamp.
     beyond = index((1, 0), ([0, 1],))
     written: Decision | None
@@ -983,7 +988,7 @@ def measured_products() -> Products:
     one_kind = Index(1)
     written = sr.tensordot((2, 3), (3, 4), one_kind)  # type: ignore[arg-type]
     pair = sr.tensordot((2, 3), (3, 4), (1, 0))
-    if isinstance(written, sr.Refused):
+    if isinstance(written, sr.Refused) and kind(written) != "argument-type":
         assert kind(written) == "tensordot-axes" and cast(sr.Refused, written).refusal.raises == "TypeError"
         for axes in ((Index(1), Index(0)), (1, [0]), [[1], [0], []], ([1],)):
             assert kind(sr.tensordot((2, 3), (3, 4), axes)) == "tensordot-axes", axes  # type: ignore[arg-type]
@@ -996,7 +1001,8 @@ def measured_products() -> Products:
             assert kind(sr.tensordot((2, 3), (3, 4), True)) == "tensordot-axes"
             spelling = AxesSpelling.PYTHON_INT_OR_PAIR
     else:
-        assert written == pair == sr.Known((2, 4))
+        # NumPy negates a count in Python, which an object with only `__index__` does not allow (#146).
+        assert written == pair == sr.Known((2, 4)) or kind(written) == "argument-type"
         assert sr.tensordot((2, 3), (3, 4), (Index(1), Index(0))) == sr.Known((2, 4))  # type: ignore[arg-type]
         spelling = AxesSpelling.ANY_INTEGERS
     for axes in (1, ([1], [0]), [(1,), (0,)]):
@@ -1095,8 +1101,10 @@ def test_vecdot_broadcasting_first() -> None:
     assert (apart.refusal.axis, apart.refusal.sizes) == (sr.broadcast((2, 3), (4, 5)).refusal.axis,
                                                          sr.broadcast((2, 3), (4, 5)).refusal.sizes)
     # An axis that is not an integer is a malformed question at every rank, as it is under NumPy.
+    # NumPy refuses a sequence before it reads the shapes: the rule refuses it with its TypeError (#146).
     for shapes in (((3,), (3,)), ((), ()), ((2, 3), (3,))):
-        for axis in (None, (0,), True, 1.0):
+        assert kind(run(lambda shapes=shapes: sr.vecdot(*shapes, axis=(0,)))) == "axis-not-integer"
+        for axis in (None, True, 1.0):
             with pytest.raises(TypeError):
                 run(lambda shapes=shapes, axis=axis: sr.vecdot(*shapes, axis=axis))
     # Two vectors are summed whatever the axis, with sizes that must be equal.
@@ -1513,6 +1521,83 @@ SEVERAL = ("reduce", "squeeze", "expand_dims", "moveaxis", *(
 ))
 
 
+KEEPDIMS_CALLS: dict[str, Callable[[Any], sr.Outcome[Any]]] = {
+    "reduce": lambda keepdims: sr.reduce((2, 3), 0, keepdims),
+    "arg_reduce": lambda keepdims: sr.arg_reduce((2, 3), 0, keepdims),
+    **{
+        f"reduce_shape:{name}": lambda keepdims, name=name: sr.reduce_shape(name, (2, 3), 0, keepdims)
+        for name in NUMPY.reductions
+    },
+}
+
+
+class OnlyIndex:
+    """An object that is an integer only through `__index__`, which NumPy's Python code cannot compute with."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __index__(self) -> int:
+        return self.value
+
+
+def measured_keepdims() -> frozenset[str]:
+    """The rules that refuse a `keepdims` that is not an integer, and how they read the rest."""
+    found: set[str] = set()
+    for rule, call in KEEPDIMS_CALLS.items():
+        if kind(call(None)) != "argument-type":
+            assert call(None) == call(False), rule
+            continue
+        found.add(rule)
+        for value in (np.array(True), 1.0, "yes"):
+            assert kind(call(value)) == "argument-type", (rule, value)
+        newer = call(np.True_)
+        assert isinstance(newer, sr.Unknown) and kind(cast(Any, newer.likely)) == "argument-type", rule
+        assert call(np.array(1)) == call(2) == call(OnlyIndex(1)) == call(True), rule
+        assert call(np.int64(0)) == call(OnlyIndex(0)) == call(False), rule
+    return frozenset(found)
+
+
+def measured_ravel_axis() -> frozenset[str]:
+    """The rules that read the axis -2**31 as no axis: each answers as it does for `axis=None`."""
+    found: set[str] = set()
+    for rule, call in AXIS_CALLS.items():
+        ravelled = call(-(2**31))
+        if kind(ravelled) == "axis-out-of-range":
+            continue
+        assert ravelled == call(None) and call(np.int32(-(2**31))) == ravelled, rule
+        found.add(rule)
+    return frozenset(found)
+
+
+def measured_numpy_casts() -> bool:
+    """Whether the counts, shapes and keys are read through NumPy's conversions, each reading tried."""
+    try:
+        truncated = sr.repeat((3,), 2.7)
+    except TypeError:
+        assert kind(sr.tile((3,), OnlyIndex(2))) == "Known"
+        with pytest.raises(TypeError):
+            sr.reshape((2, 3), None)
+        assert sr.index((3,), [1, np.uint64(1)]) == sr.Known((2,))
+        return False
+    assert truncated == sr.repeat((3,), b"2") == sr.repeat((3,), [2.0, 2, 2]) == sr.Known((6,))
+    assert kind(sr.repeat((3,), np.array([2], np.uint64))) == kind(sr.repeat((3,), np.array([]))) == "argument-type"
+    assert sr.repeat((0,), np.uint64(2**63)) == sr.Known((0,))
+    assert kind(sr.repeat((3,), np.uint64(2**64 - 1))) == "negative-size"
+    assert sr.tile((3,), np.array(1.0)) == sr.tile((3,), [1.0]) == sr.Known((3,))
+    assert kind(sr.tile((3,), 2.0)) == "argument-type"
+    for answer in (
+        sr.tile((3,), OnlyIndex(2)), sr.diff((3,), OnlyIndex(1)), sr.broadcast_to((1,), (OnlyIndex(2),)),
+        sr.tensordot((2, 2), (2, 2), OnlyIndex(1)),
+    ):
+        assert kind(answer) == "argument-type", answer
+    assert sr.reshape((2, 3), None) == sr.Known((2, 3))
+    assert kind(sr.index((3,), [1, np.uint64(1)])) == kind(sr.index((3,), [OnlyIndex(1)])) == "index-not-integer"
+    assert isinstance(sr.index((3,), slice(np.True_, None)), sr.Unknown)
+    assert isinstance(sr.tensordot((2, 2), (2, 2), (np.array(1), np.array(0))), sr.Unknown)
+    return True
+
+
 def measured_arguments() -> Arguments:
     """How the rules read integer arguments, each spelling tried where it is read."""
     several: dict[str, SeveralAxes] = {}
@@ -1583,6 +1668,9 @@ def measured_arguments() -> Arguments:
         int_as_axes=int_as_axes,
         negative_size=negative_size,
         pad_width_signed=pad_width_signed,
+        keepdims_integer=measured_keepdims(),
+        ravel_axis=measured_ravel_axis(),
+        numpy_casts=measured_numpy_casts(),
     )
 
 
@@ -1599,7 +1687,7 @@ def test_the_argument_readings_are_as_the_rules_answer() -> None:
     assert measured_arguments() == stated_arguments(NUMPY.arguments)
 
 
-def arguments_variants() -> Iterator[Arguments]:
+def arguments_variants() -> Iterator[Any]:
     """NumPy's argument record with one field changed to each other value it can take."""
     values: dict[str, list[object]] = {
         "several_axes": [{}, {"reduce": SeveralAxes.LIST, "squeeze": SeveralAxes.LIST}],
@@ -1607,14 +1695,18 @@ def arguments_variants() -> Iterator[Arguments]:
         "int_as_axes": [False],
         "negative_size": [False],
         "pad_width_signed": [False],
+        "keepdims_integer": [frozenset()],
+        "ravel_axis": [frozenset()],
+        "numpy_casts": [False],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Arguments)}
     for field, options in values.items():
         for value in options:
-            yield dataclasses.replace(NUMPY.arguments, **{field: value})
+            # Named by the field changed: the repr of a frozenset is not the same in every worker.
+            yield pytest.param(dataclasses.replace(NUMPY.arguments, **{field: value}), id=f"{field}={value!r}")
 
 
-@pytest.mark.parametrize("arguments", list(arguments_variants()), ids=repr)
+@pytest.mark.parametrize("arguments", list(arguments_variants()))
 def test_the_arguments_are_read_by_their_record(arguments: Arguments) -> None:
     token = _context.LIBRARY.set(dataclasses.replace(NUMPY, arguments=arguments))
     try:
