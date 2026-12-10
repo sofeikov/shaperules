@@ -46,13 +46,13 @@ from .dims import (
     Dim,
     DimLike,
     Sizes,
+    _difference,
     _integers,
     _readable,
     dim_or_int,
     equal,
     fmt,
     names,
-    sub,
     substitute,
     unequal,
 )
@@ -208,7 +208,7 @@ class Compare(Condition):
         if self.op in ("==", "!="):
             same = True if equal(a, b, known) else False if unequal(a, b, known) else None
             return same if same is None or self.op == "==" else not same
-        low, high = known.bounds(sub(a, b) if self.op == ">=" else sub(b, a))
+        low, high = known.bounds(_difference(a, b) if self.op == ">=" else _difference(b, a))
         if low is not None and low >= 0:
             return True
         if high is not None and high < 0:
@@ -635,11 +635,6 @@ def _value(value: Dim | int, sizes: Mapping[str, int]) -> int:
     return forms.evaluate(value, sizes)
 
 
-def _form(value: Dim | int) -> PolyForm:
-    assert not isinstance(value, AnyDim)
-    return forms.const(value) if isinstance(value, int) else value
-
-
 def _single_name(value: object) -> str | None:
     return forms.as_name(value) if isinstance(value, PolyForm) else None
 
@@ -708,6 +703,16 @@ def compare(left: DimLike | int, op: str, right: DimLike | int) -> Condition:
     left, right = dim_or_int(left), dim_or_int(right)
     if isinstance(left, AnyDim) or isinstance(right, AnyDim):
         raise ValueError("a condition cannot mention ANY")
+    return _compare(left, op, right)
+
+
+def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
+    """`compare` of two sides already read, neither `ANY`: a side may hold more than `forms.MAX_TERMS` terms.
+
+    The negation of `n <= x0 + ... + x63` is `n >= x0 + ... + x63 + 1`,
+    whose right side `compare` would read as `ANY`, as `dim` reads any
+    size of 65 terms. A condition holds it whole.
+    """
     if isinstance(right, int):
         name = _single_name(left)
         if name is not None:
@@ -715,11 +720,9 @@ def compare(left: DimLike | int, op: str, right: DimLike | int) -> Condition:
     elif left != right and _single_name(left) is not None and _single_name(right) is not None:
         # Two names: nothing about either decides it. The cases of a broadcast hold many.
         return Compare(left, op, right)
-    # Not `sub`, which reads a difference of more than `forms.MAX_TERMS` terms as ANY.
-    difference = forms.sub(_form(left), _form(right))
-    value = forms.as_constant(difference)
-    if value is not None:
-        return TRUE if Compare(value, op, 0)._holds({}) else FALSE
+    difference = _difference(left, right)
+    if isinstance(difference, int):
+        return TRUE if Compare(difference, op, 0)._holds({}) else FALSE
     linear = _linear(difference)
     if linear is not None:
         return _on_one_name(*linear, op)
@@ -778,12 +781,12 @@ def _negated(condition: Condition) -> Condition:
     if isinstance(condition, Compare):
         left, right = condition.left, condition.right
         if condition.op == "==":
-            return compare(left, "!=", right)
+            return _compare(left, "!=", right)
         if condition.op == "!=":
-            return compare(left, "==", right)
+            return _compare(left, "==", right)
         if condition.op == "<=":
-            return compare(left, ">=", _plus(right, 1))
-        return compare(left, "<=", _plus(right, -1))
+            return _compare(left, ">=", _plus(right, 1))
+        return _compare(left, "<=", _plus(right, -1))
     if isinstance(condition, Divides):
         return replace(condition, negated=not condition.negated)
     if isinstance(condition, AllOf):
@@ -898,7 +901,7 @@ def _pins(condition: Condition) -> dict[str, int]:
 
 
 def _plus(value: Dim | int, c: int) -> Dim | int:
-    return value + c if isinstance(value, int) else sub(value, -c)
+    return value + c if isinstance(value, int) else _difference(value, -c)
 
 
 def _linear(difference: PolyForm) -> tuple[str, int, int] | None:

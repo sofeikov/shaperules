@@ -7,6 +7,7 @@ what facts do to the cases.
 """
 from __future__ import annotations
 
+import itertools
 import pickle
 from collections.abc import Callable
 from typing import Any
@@ -415,6 +416,37 @@ def test_a_size_of_as_many_terms_as_a_size_keeps_is_compared() -> None:
     assert not same.holds({**{f"x{i}": 0 for i in range(64)}, "n": 1})
     assert compare(wide, ">=", wide) == TRUE
     assert str(compare(wide, ">=", "n")) == f"{sr.fmt(wide)} >= n"
+
+
+def test_a_condition_past_the_term_limit_is_negated_and_joined() -> None:
+    # Issue #187: the negation of `n <= x0 + ... + x63` holds 65 terms on the right, which `sub` read as ANY.
+    wide = "+".join(f"x{i}" for i in range(64))
+    small, large = compare("n", "<=", wide), compare("n", ">=", wide)
+    other = compare("m", ">=", 3)
+    for c in (small, large):
+        opposite = ~c
+        assert opposite == negate(c) and ~opposite == c
+        assert c | opposite == TRUE and any_of(c, opposite) == TRUE and any_of(opposite, c) == TRUE
+        assert c | other == any_of(c, other) != TRUE
+        assert ~(c & other) == any_of(opposite, ~other)
+        for n, m in itertools.product((62, 63, 64, 65, 66), (2, 3)):
+            sizes = {**{f"x{i}": 1 for i in range(64)}, "n": n, "m": m}
+            assert opposite.holds(sizes) is not c.holds(sizes)
+            assert (c | other).holds(sizes) is (c.holds(sizes) or other.holds(sizes))
+            assert (~(c | other)).holds(sizes) is not (c | other).holds(sizes)
+    assert str(~small) == f"n >= {sr.fmt(wide)}+1" and str(~large) == f"n <= {sr.fmt(wide)}-1"
+    # The facts bound the difference of 65 terms, which was ANY and bounded nothing.
+    facts = sr.Facts().at_least("n", 100)
+    for i in range(64):
+        facts = facts.at_most(f"x{i}", 1)
+    assert small.under(facts) is False and (~small).under(facts) is True
+    assert large.under(facts) is True and (~large).under(facts) is False
+    assert facts.bounds(sr.forms.sub(sr.forms.atom("n"), sr.dim(wide))) == (36, None)  # type: ignore[arg-type]
+    # Where `n <= x0`, only the bounds of the difference, of 65 terms, part `x0 + ... + x62 + 1` from `n`.
+    under = sr.Facts().at_most("n", "x0")
+    narrow = "+".join(f"x{i}" for i in range(63)) + "+1"
+    assert sr.dims.unequal(narrow, "n", under) and sr.dims.unequal("n", narrow, under)
+    assert compare(narrow, "!=", "n").under(under) is True
 
 
 def test_a_name_python_does_not_read_is_printed_between_backticks() -> None:

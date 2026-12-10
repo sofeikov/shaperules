@@ -317,7 +317,9 @@ class Facts:
         """The least and greatest value a size takes under the facts.
 
         `size` may also be a difference of sizes, such as `n - k`, which
-        can be negative.
+        can be negative. A form is read as it is, however many terms it
+        holds: the difference of two sizes may hold more than
+        `forms.MAX_TERMS`, past which a size is `ANY`.
 
         Args:
             size: A size or a formula.
@@ -327,7 +329,10 @@ class Facts:
             A bound holds for every assignment the facts allow; it need not
             be reached.
         """
-        value = dim(size) if not isinstance(size, int) or isinstance(size, bool) else size
+        if type(size) is PolyForm or (isinstance(size, int) and not isinstance(size, bool)):
+            value: Dim | int = size
+        else:
+            value = dim(size)
         if self._fixed and isinstance(value, PolyForm):
             # The names the facts fix are written as their values first:
             # with n == 1 an interval cannot see that n*m - m is 0.

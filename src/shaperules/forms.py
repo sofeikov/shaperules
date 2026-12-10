@@ -841,6 +841,53 @@ def substitute(form: PolyForm, values: Mapping[str, int | PolyForm]) -> PolyForm
     return out
 
 
+def shifted(form: PolyForm, by: Mapping[str, int]) -> PolyForm | None:
+    """The form with each name `x` of `by` written as `x + by[x]`, when that holds at most `MAX_TERMS` terms.
+
+    A term of `d` names so written becomes `2**d` terms: `n*m` by 2 each
+    is `m*n + 2*m + 2*n + 4`. Written out, the shift of a product of many
+    names would take a time that doubles with each name, only to be read
+    as `ANY` by `shaperules.dims`. So the form is written term by term, and
+    each term factor by factor, and this gives up as soon as a term, or the
+    sum so far, holds more than `MAX_TERMS` terms.
+
+    Shifted by integers above 0, every factor of a term has positive
+    coefficients, and a term never loses a term as it is written: one past
+    the limit stays past it. The sum so far loses terms only where terms of
+    opposite signs cancel, and there this may give None for a form that
+    would have come back under the limit.
+
+    Args:
+        form: A canonical form.
+        by: An integer for some of the names, added to each, inside
+            divisions too.
+
+    Returns:
+        The canonical form, or None past `MAX_TERMS` terms.
+    """
+    if not any(n in by for n in names(form)):
+        return form
+    out = ZERO
+    for m, c in form.terms:
+        term = const(c)
+        for a in m:
+            if isinstance(a, str):
+                step = by.get(a)
+                factor = add(atom(a), const(step)) if step else atom(a)
+            else:
+                inner = shifted(a.inner, by)
+                if inner is None:
+                    return None
+                factor = atom(a) if inner is a.inner else floor_div(inner, a.div)
+            term = mul(term, factor)
+            if len(term.terms) > MAX_TERMS:
+                return None
+        out = add(out, term)
+        if len(out.terms) > MAX_TERMS:
+            return None
+    return out
+
+
 def format_form(form: PolyForm, display: Callable[[str], str] | None = None) -> str:
     """A readable formula: `2*n+3`, `n-1`, `h*w+2*h+2*w+4`, `(n+1)//2`, `m*(n//2)`.
 
