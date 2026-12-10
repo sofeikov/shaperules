@@ -22,9 +22,9 @@ from shaperules import Known, Refused, Unknown
 from shaperules._cases import holding
 from shaperules.cases import FALSE, TRUE, Divides, _pins, all_of, any_of, compare, divides, negate
 
-from .oracle import EXCEPTIONS, call, check, empty, formulas, seen, shapes
+from .oracle import EXCEPTIONS, call, check, empty, formulas, integers, seen, shapes
 from .test_facts import facts
-from .test_shape_rules import RUNS, axis_arguments, keys, reshape_targets
+from .test_shape_rules import RUNS, axis_arguments, keys, reshape_targets, tensordot_axes
 
 N = sr.sym("n")
 
@@ -118,11 +118,12 @@ def test_the_places_are_joined_not_multiplied() -> None:
 
 
 def test_what_writes_no_cases() -> None:
-    # ANY has no condition, a run of axes is not in the trial, nor is matmul.
+    # ANY has no condition, a run of axes is not in the trial, nor is a symbolic divisor.
     for answer in (
         sr.broadcast((sr.ANY,), (3,)),
         sr.broadcast(("*B", "n"), ("*B", "k")),
-        sr.matmul((2, "n"), ("m", 5)),
+        sr.matmul((2, sr.ANY), ("m", 5)),
+        sr.matmul(("*B", 2, "n"), ("*B", "m", 5)),
         sr.reshape(("n",), ("m", -1)),
     ):
         assert isinstance(answer, Unknown) and answer.cases is None, answer
@@ -361,6 +362,50 @@ def test_reshape_through_the_cases(shape: tuple[str, ...], target: tuple[str | i
     check(answer, [shape, tuple(named)], numpy_call, likely=False, facts=f)
 
 
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), facts())
+def test_matmul_through_the_cases(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
+    answer = _through_cases(sr.matmul(seen(a), seen(b)), f)
+    check(answer, [a, b], lambda real: np.matmul(empty(real[0]), empty(real[1])), likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), facts())
+def test_dot_through_the_cases(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
+    answer = _through_cases(sr.dot(seen(a), seen(b)), f)
+    check(answer, [a, b], lambda real: np.dot(empty(real[0]), empty(real[1])), likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), facts())
+def test_inner_through_the_cases(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
+    answer = _through_cases(sr.inner(seen(a), seen(b)), f)
+    check(answer, [a, b], lambda real: np.inner(empty(real[0]), empty(real[1])), likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), integers(-4, 3), facts())
+def test_vecdot_through_the_cases(a: tuple[str, ...], b: tuple[str, ...], axis: int, f: sr.Facts) -> None:
+    answer = _through_cases(sr.vecdot(seen(a), seen(b), axis), f)
+    check(answer, [a, b], lambda real: np.vecdot(empty(real[0]), empty(real[1]), axis=axis), likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=3), tensordot_axes, facts())
+def test_tensordot_through_the_cases(a: tuple[str, ...], b: tuple[str, ...], axes: object, f: sr.Facts) -> None:
+    plain = sr.tensordot(seen(a), seen(b), axes)  # type: ignore[arg-type]
+    if isinstance(plain, Unknown) and "depends on the NumPy version" in plain.reason:
+        return
+    answer = _through_cases(plain, f)
+    check(
+        answer,
+        [a, b],
+        lambda real: np.tensordot(empty(real[0]), empty(real[1]), axes),  # type: ignore[arg-type]
+        likely=False,
+        facts=f,
+    )
+
+
 # Q4: the likely reading is one of the cases, outside slices.
 
 
@@ -402,6 +447,12 @@ def test_the_likely_reading_is_a_case(
     _likely_is_a_case(sr.squeeze(seen(shape), axis))
     _likely_is_a_case(sr.reshape(seen(shape), (2, -1)))
     _likely_is_a_case(sr.reshape(seen(shape), seen(shape[::-1])))
+    a, b = seen(operands[0]), seen(operands[1])
+    _likely_is_a_case(sr.matmul(a, b))
+    _likely_is_a_case(sr.dot(a, b))
+    _likely_is_a_case(sr.inner(a, b))
+    _likely_is_a_case(sr.vecdot(a, b))
+    _likely_is_a_case(sr.tensordot(a, b, 1))
 
 
 def test_a_size_of_as_many_terms_as_a_size_keeps_is_compared() -> None:
@@ -552,3 +603,83 @@ def test_broadcast_to_a_target_of_1_says_must_be_1_once() -> None:
     assert isinstance(other, Unknown) and other.reason == "size m-2 at axis -1 must be 3 or 1"
     with pytest.raises(ValueError):
         np.broadcast_to(np.zeros(3 - 2 + 1), (1,))
+
+
+def test_product_cases() -> None:
+    # matmul checks inner sizes before batch axes.
+    mm = sr.matmul(("b", 2, "d"), (3, "e", 5))
+    assert isinstance(mm, Unknown) and mm.cases is not None
+    assert str(mm.cases.valid) == "d == e and (b == 3 or b == 1)"
+    assert mm.cases.at({"b": 1, "d": 4, "e": 4}) == Known((3, 2, 5))
+    core_bad = mm.cases.at({"b": 2, "d": 4, "e": 5})
+    batch_bad = mm.cases.at({"b": 2, "d": 4, "e": 4})
+    assert isinstance(core_bad, Refused) and core_bad.refusal.kind == "matmul-core"
+    assert isinstance(batch_bad, Refused) and batch_bad.refusal.kind == "matmul-batch"
+
+    # Where batch already refuses and core is in doubt, core still decides which refusal holds.
+    both_bad = sr.matmul((2, 1, 4), (3, "m", 5))
+    assert isinstance(both_bad, Unknown) and both_bad.cases is not None
+    assert both_bad.cases.valid == FALSE
+    at_other = both_bad.cases.at({"m": 2})
+    at_four = both_bad.cases.at({"m": 4})
+    assert isinstance(at_other, Refused) and at_other.refusal.kind == "matmul-core"
+    assert isinstance(at_four, Refused) and at_four.refusal.kind == "matmul-batch"
+    # Narrowing with facts that leave `m` open keeps both refusals in order.
+    open_under = both_bad.cases.under(sr.Facts().at_least("m", 1))
+    assert isinstance(open_under, sr.Cases)
+    assert isinstance(open_under.at({"m": 2}), Refused) and open_under.at({"m": 2}).refusal.kind == "matmul-core"  # type: ignore[union-attr]
+    assert isinstance(open_under.at({"m": 4}), Refused) and open_under.at({"m": 4}).refusal.kind == "matmul-batch"  # type: ignore[union-attr]
+    settled_four = both_bad.cases.under(sr.Facts().equal("m", 4))
+    assert isinstance(settled_four, Refused) and settled_four.refusal.kind == "matmul-batch"
+
+    # dot and inner keep the unsummed axes and check the summed pair.
+    d = sr.dot((2, "k"), (4, "m", 5))
+    assert isinstance(d, Unknown) and d.cases is not None
+    assert str(d.cases.valid) == "k == m"
+    assert d.cases.at({"k": 3, "m": 3}) == Known((2, 4, 5))
+    d_bad = d.cases.at({"k": 3, "m": 2})
+    assert isinstance(d_bad, Refused) and d_bad.refusal.kind == "dot-core"
+
+    inn = sr.inner((2, "k"), (4, "m"))
+    assert isinstance(inn, Unknown) and inn.cases is not None
+    assert str(inn.cases.valid) == "k == m"
+    assert inn.cases.at({"k": 3, "m": 3}) == Known((2, 4))
+    inn_bad = inn.cases.at({"k": 3, "m": 2})
+    assert isinstance(inn_bad, Refused) and inn_bad.refusal.kind == "inner-core"
+
+    # vecdot checks the summed axis before the batch axes under NumPy, and broadcasts whole under torch.
+    vd = sr.vecdot(("b", "k"), (3, "m"))
+    assert isinstance(vd, Unknown) and vd.cases is not None
+    assert str(vd.cases.valid) == "k == m and (b == 3 or b == 1)"
+    assert vd.cases.at({"b": 1, "k": 4, "m": 4}) == Known((3,))
+    vd_core = vd.cases.at({"b": 2, "k": 4, "m": 5})
+    vd_batch = vd.cases.at({"b": 2, "k": 4, "m": 4})
+    assert isinstance(vd_core, Refused) and vd_core.refusal.kind == "vecdot-core"
+    assert isinstance(vd_batch, Refused) and vd_batch.refusal.kind == "vecdot-batch"
+
+    torch = sr.library("torch")
+    tvd = torch.vecdot(("b", "k"), (3, "m"))
+    assert isinstance(tvd, Unknown) and tvd.cases is not None
+    assert str(tvd.cases.valid) == "(b == 3 or b == 1) and (k == 1 or m == 1 or m == k)"
+    assert tvd.cases.at({"b": 1, "k": 1, "m": 5}) == Known((3,))
+    tvd_bad = tvd.cases.at({"b": 3, "k": 2, "m": 5})
+    assert isinstance(tvd_bad, Refused) and tvd_bad.refusal.raises == "RuntimeError"
+
+    # tensordot checks each summed pair in turn, and broadcasts 1s under torch.
+    td = sr.tensordot((2, "k", "m"), ("m", 3, 5), ([1, 2], [1, 0]))
+    assert isinstance(td, Unknown) and td.cases is not None
+    assert str(td.cases.valid) == "k == 3"
+    assert td.cases.at({"k": 3, "m": 4}) == Known((2, 5))
+    td_oob = sr.tensordot(("n", 3), (3, 4), ([0, 1], [0, 5]))
+    assert isinstance(td_oob, Unknown) and td_oob.cases is not None
+    assert td_oob.cases.valid == FALSE
+    oob_size = td_oob.cases.at({"n": 2})
+    oob_axis = td_oob.cases.at({"n": 3})
+    assert isinstance(oob_size, Refused) and oob_size.refusal.kind == "tensordot-size"
+    assert isinstance(oob_axis, Refused) and oob_axis.refusal.kind == "axis-out-of-range"
+
+    ttd = torch.tensordot(("n", "n"), (2, 3), 2)
+    assert isinstance(ttd, Unknown) and ttd.cases is not None
+    assert ttd.cases.at({"n": 1}) == Known(())
+    ttd_bad = ttd.cases.at({"n": 2})
+    assert isinstance(ttd_bad, Refused) and ttd_bad.refusal.raises == "RuntimeError"
