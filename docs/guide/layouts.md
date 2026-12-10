@@ -46,7 +46,7 @@ Basic indexing and the calls that move axes give views: the same buffer, another
 
 Each answers as its shape rule does where NumPy raises, and `Unknown` where the shape rule does. A slice can also leave where its first element lies in doubt: `a[-5:]` starts at `n - 5` only when `n` is at least 5.
 
-When an integer indexes every axis, NumPy gives the element itself, not a view. The answer is then a layout of shape `()` whose offset is where that element lies.
+An array, a mask or a bool in the key makes a copy, which has no layout in the buffer, so `index` raises `TypeError` for it: an array of no axes such as `np.array(1)` is an index array, and `True` is a mask of no axes. When an integer indexes every axis, NumPy gives the element itself, not a view. The answer is then a layout of shape `()` whose offset is where that element lies.
 
 ## Contiguity
 
@@ -96,7 +96,16 @@ False
 
 ```
 
-`ravel(a)` is `reshape(a, -1)`.
+[`ravel(a)`][shaperules.layout.ravel] is not `reshape(a, -1)`. NumPy's `ravel` keeps the buffer only when the array is C-contiguous, as `c_contiguous` says, and copies every other array, even one that `reshape` flattens into a view: every other element of a vector, a reversed axis, or an axis broadcast with stride 0.
+
+```python
+>>> evens = layout.index(layout.c_order((10,)), slice(None, None, 2)).unwrap()
+>>> layout.reshape(evens, (-1,)).unwrap().view
+True
+>>> layout.ravel(evens).unwrap().view
+False
+
+```
 
 ## Overlap
 
