@@ -4,11 +4,20 @@ Short rules for agents working in this repository; Claude Code reads them throug
 
 ## Conventions
 
-- Set up with `uv sync`. Run the suite with `uv run pytest` (NumPy only, parallel) and lint as CI's `lint` job does: `uv run ruff check .` and `uv run mypy` (strict).
-- torch and JAX are not in the project's environment. Install the pinned versions into `.libraries` as [Compare with torch and JAX](docs/contributing.md#compare-with-torch-and-jax) says.
+- Set up with `uv sync`. Lint as CI's `lint` job does: `uv run ruff check .` and `uv run mypy` (strict). `uv run pytest` runs the suite against NumPy only, in parallel.
+- torch and JAX are not in the project's environment. To reproduce one failing test of CI, install the pinned versions into `.libraries` as [Compare with torch and JAX](docs/contributing.md#compare-with-torch-and-jax) says. It is not for routine checks: CI makes those (below).
 - Every Markdown file has each paragraph and each bullet on one line, never wrapped at 80 columns or any other width. `tests/test_markdown.py` fails on a wrapped line, and `python tools/markdown_lines.py FILE` joins one. Write pull request bodies the same way.
 - Every change gets a bullet in `CHANGELOG.md` under `## Unreleased`. A change to CI, the tests or the tools goes under `### Internal`; add that heading if it is missing. One line per bullet, in the file's voice.
 - Generated files are regenerated, never edited by hand: `_tables.py`, `_libraries/*_types.py`, `_libraries/raises.py`, `_found.py`, `tools/comparison.json`, the golden capture. [docs/contributing.md](docs/contributing.md) gives each command.
+
+## Heavy checks run on CI, not locally
+
+The local machine may be shared and busy. Run only cheap checks on it, and let the pull request's CI run the rest.
+
+- Locally, only: `uv run ruff check .`, `uv run mypy`, `uv run pytest -n 0 -q tests/test_markdown.py`, and the NumPy-only suite (`uv run pytest`) or the one test file being changed (`uv run pytest tests/<file>`). Profiling a small subset in a single process is fine when hunting a cost.
+- Never locally: the JAX or torch `properties` command at full size, the `libraries` checks, eager cross-checks (`SHAPERULES_ORACLE_EAGER=1`, `--eager`) or timing runs. Never two heavy runs at once.
+- Push early to a branch with a pull request. Its CI runs the JAX and torch property tests and the `libraries` checks the change touches, and its job durations are the numbers the pull request gives (below).
+- When a job fails, find it with `gh pr checks <n>`, read its log with `gh run view <run-id> --log-failed`, fix, and push once. Do not reproduce a whole CI job locally, and do not push many small guesses: each push to a pull request cancels the run before it (the `concurrency` group of `ci.yml`) and starts 7 to 21 jobs, which queue behind the account's other jobs.
 
 ## Anything that touches JAX: CI's cost first
 
@@ -21,7 +30,7 @@ Where JAX runs in CI:
 - `JAX (profile)` in `ci.yml`: `tools/check_profile.py` for both modes, on every pull request; the `plan` job does not gate it.
 - `.github/workflows/libraries-weekly.yml`: `JAX (property tests, eager, jax32)` and `(…, jax64)` run the `properties` command with every call run, about twenty minutes a mode, beside the latest versions and the recording job.
 
-The runners are GitHub-hosted, 4 vCPUs each. The account runs about 20 jobs at once, and waiting for a runner, not running, was the bottleneck. The target is each JAX property job and each `libraries` job under about ten minutes on CI, about 1,100 CPU-seconds over four workers. `tests/test_by_value.py` calls JAX eagerly on purpose, since some of JAX's bugs are differences between a call traced and the same call run, and it is the largest share of the JAX property jobs: check its cost before adding to it.
+The runners are GitHub-hosted, 4 vCPUs each. The account runs about 20 jobs at once, and waiting for a runner, not running, was the bottleneck. The target is each JAX property job and each `libraries` job under about ten minutes on CI, about 1,100 CPU-seconds over four workers. `tests/test_by_value.py` calls JAX eagerly on purpose, since some of JAX's bugs are differences between a call traced and the same call run, and it is the largest share of the JAX property jobs: check its cost on CI before adding to it.
 
 The cheap paths are already there, in `_Jax` of `tools/libraries.py`:
 
@@ -35,23 +44,26 @@ The cheap paths are already there, in `_Jax` of `tools/libraries.py`:
 
 1. Name the CI job that will run it and how often: every pull request, every push to main, or weekly. Estimate what it adds to that job.
 2. In anything that runs on a pull request, use the traced paths above, not eager calls. A check only an eager call can make, such as a refusal JAX makes only when lowering or compiling, goes in `libraries-weekly.yml`.
-3. Where running the call is the point of a test, say why in the test, keep the number of calls small, and give its CPU time in the pull request.
-4. Measure the job's CPU time locally before and after the change, with CI's own command (below), and put both numbers, user plus sys and wall, in the pull request.
+3. Where running the call is the point of a test, say why in the test, keep the number of calls small, and give its cost on CI in the pull request.
+4. Take the before and after from CI, not from local runs: the after from the pull request's run, the before from the latest run on `main` in which the same job ran. Put both durations in the pull request body.
 5. Add every new file a JAX check or the property tests read to the `plan` job in `ci.yml`: to the entry's `reads` (and `pins` for a new library) for a `libraries` check, to the one `reads=` line of the step for the property tests. A file not listed never measures a check again on a pull request. A file every entry reads, `tools/libraries.py`, `tools/generate_tables.py`, the pins or `ci.yml` itself, makes all eleven `libraries` checks and all three property jobs measure when touched.
 6. When the cost changes, update the numbers in the comments of `ci.yml` and `libraries-weekly.yml` and in the two docs pages above.
 7. Add no CI job or matrix entry without saying in the pull request what it costs in runner minutes a run and in places in the queue. Prefer adding to a job that exists.
-8. Run local measurements one at a time and keep them short: few examples while iterating, CI's numbers only for the before and after. The machine may be shared and busy.
 
-### Measure as CI does
+### Read CI's timings
 
-CI's runners have four CPUs, so use `-n 4` where CI says `-n auto`. One JAX mode of the `properties` job, from the `.libraries` environment, then again with `jax64`:
+A job's duration on its 4-vCPU runner is its cost. List a run's jobs with their times, or open the run's page:
 
 ```sh
-time (JAX_PLATFORMS=cpu SHAPERULES_ORACLE=jax32 SHAPERULES_EXAMPLES=100 SHAPERULES_RUN_EXAMPLES=30 .libraries/bin/python -m pytest -p no:cacheprovider -q -n 4 --dist worksteal tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py)
+gh run view <run-id> --json jobs --jq '.jobs[] | [.name, .conclusion, .startedAt, .completedAt] | @tsv'
 ```
 
-A `libraries` check runs its entry's `run` line from the `plan` job, for example:
+Each job's `.steps[]` has the same fields, to leave out the install step. `gh run list --branch main --workflow ci.yml` finds main's runs, for the before.
+
+The `plan` job starts no job for a check whose `reads` the pull request does not touch, or whose state has already passed (on main or on this pull request, in the same week); its summary lists what each check does on the run. A pull request that must measure a check again has to change a file of that check's `reads`. Otherwise the check has no job and no timing, and when no check of `libraries` or `properties` measures, that job shows as skipped.
+
+To reproduce one failing test of a property job, from `.libraries`, with few examples, never for timing:
 
 ```sh
-time (JAX_PLATFORMS=cpu .libraries/bin/python tools/compare_libraries.py --check --libraries jax32 --only shapes)
+JAX_PLATFORMS=cpu SHAPERULES_ORACLE=jax32 SHAPERULES_EXAMPLES=10 SHAPERULES_RUN_EXAMPLES=10 .libraries/bin/python -m pytest -p no:cacheprovider -q -n 0 tests/test_shape_rules.py -k <test>
 ```
