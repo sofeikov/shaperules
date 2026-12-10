@@ -14,6 +14,7 @@ from . import _fast, forms
 from ._assemble import assemble, below_when_large, between, check_only, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
+from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
 from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, is_numpy_scalar
 from .cases import TRUE, Case, Condition, Split, all_of, compare
@@ -122,6 +123,7 @@ IndexItem = int | slice | None | EllipsisType | IntArray | Mask | list[Any] | bo
 """One item of an index: a basic item, an `IntArray`, a `Mask`, a list, or a bool."""
 
 
+@gated
 def index(
     shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem], *, facts: Facts | None = None
 ) -> Outcome[Shape]:
@@ -1263,6 +1265,7 @@ def _no_elements(shape: Shape) -> bool:
     return at_most(prod(d for d in shape if not isinstance(d, Run)), 0)
 
 
+@gated
 @uses_facts
 def nonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of each array `numpy.nonzero` returns: `(length,)`.
@@ -1287,6 +1290,7 @@ def nonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     return Known((mask.length,))
 
 
+@gated
 @uses_facts
 def flatnonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.flatnonzero`: `(mask.length,)`.
@@ -1305,6 +1309,7 @@ def flatnonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     return Known((mask.length,))
 
 
+@gated
 @uses_facts
 def argwhere(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.argwhere`: `(mask.length, number of axes)`.
@@ -1588,6 +1593,7 @@ def _end(length: int, bound: int | None, stride: int, is_start: bool) -> tuple[i
     return upper if bound > length + upper[1] else (0, bound)
 
 
+@gated
 @uses_facts
 def slice_length(size: DimLike, item: slice, *, facts: Facts | None = None) -> Outcome[Dim]:
     """How many elements a slice selects from an axis.

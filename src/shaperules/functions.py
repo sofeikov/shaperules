@@ -20,6 +20,7 @@ from . import forms
 from ._assemble import apart_when_large, assemble, below_when_large, check_only, large, meet
 from ._cases import either, with_cases
 from ._context import LIBRARY
+from ._gate import gated
 from ._libraries.records import PadNegative, ScalarRepeat
 from ._read import (
     INTP,
@@ -93,6 +94,7 @@ PAD_MODES = (
 """The modes of `numpy.pad`."""
 
 
+@gated
 @uses_facts
 def like(
     shape: ShapeLike | str, new_shape: ShapeLike | str | int | None = None, *, facts: Facts | None = None
@@ -134,6 +136,7 @@ def like(
     return Known(out)
 
 
+@gated
 @uses_facts
 def pad(
     shape: ShapeLike | str, pad_width: PadWidth, mode: str = "constant", *, facts: Facts | None = None
@@ -376,6 +379,7 @@ def _written(value: object) -> str:
     return repr(value)
 
 
+@gated
 @uses_facts
 def diff(
     shape: ShapeLike | str,
@@ -507,6 +511,7 @@ def _numpy_diff_order(operand: Sizes, n: object, axis: object) -> Outcome[Shape]
     return not_integral("diff", "n", n)
 
 
+@gated
 @uses_facts
 def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.tile`.
@@ -837,6 +842,7 @@ def _numpy_count(value: object, listed: bool = False) -> object:
         return refused("argument-overflow", f"repeat: the count {value!r} does not fit intp", "OverflowError")
 
 
+@gated
 @uses_facts
 def repeat(
     shape: ShapeLike | str, repeats: Count | Sequence[Count], axis: int | None = None, *, facts: Facts | None = None
@@ -971,6 +977,7 @@ def repeat(
     return Unknown(message, likely)
 
 
+@gated
 @uses_facts
 def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.searchsorted(a, v)`: that of `v`.
@@ -1009,6 +1016,7 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None 
     return assemble([*checks, *values])
 
 
+@gated
 @uses_facts
 def partition(
     shape: ShapeLike | str, kth: Kth, axis: int | None = -1, *, facts: Facts | None = None
@@ -1047,6 +1055,7 @@ def partition(
     return _partition("partition", ranked(shape), kth, axis)
 
 
+@gated
 @uses_facts
 def argpartition(
     shape: ShapeLike | str, kth: Kth, axis: int | None = -1, *, facts: Facts | None = None
@@ -1594,6 +1603,7 @@ def found_rules(name: str) -> tuple[FoundRule, ...]:
     return tuple(rules.values())
 
 
+@gated
 @uses_facts
 def function_shape(
     name: str,

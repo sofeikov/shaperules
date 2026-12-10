@@ -273,12 +273,16 @@ def test_the_moveaxis_guard_leaves_every_other_refusal() -> None:
         assert isinstance(jax.moveaxis(*call), sr.Refused), call
 
 
-def test_the_guards_leave_an_iterator_to_the_rule() -> None:
-    """A guard must not use up what the rule reads next."""
+def test_the_gate_refuses_an_iterator_before_the_guards_read_it() -> None:
+    """No guard reads an iterator: the gate refuses it first, under JAX as under every library (#186)."""
     jax = _jax()
-    assert jax.moveaxis((2, 3, 4), (0, 1), iter([1, 2])) == sr.Known((4, 2, 3))
-    assert jax.moveaxis((2, 3, 4), iter([0, 1]), (1, 2)) == sr.Known((4, 2, 3))
-    assert jax.repeat((2,), iter([3, 1]), axis=0) == sr.Known((4,))
+    for call in (
+        lambda: jax.moveaxis((2, 3, 4), (0, 1), iter([1, 2])),
+        lambda: jax.moveaxis((2, 3, 4), iter([0, 1]), (1, 2)),
+        lambda: jax.repeat((2,), iter([3, 1]), axis=0),
+    ):
+        with pytest.raises(sr.UnsupportedArgument):
+            call()
 
 
 def test_jax_repeat_with_a_negative_count_among_several_is_unknown() -> None:
@@ -380,14 +384,11 @@ def test_jax_index_with_a_boolean_scalar_and_none_is_unknown() -> None:
     assert jax.index((0,), (0, False)) == sr.Known((0,))
 
 
-def test_the_index_guard_lets_the_rule_refuse_a_numpy_array() -> None:
-    """The guard compares items by identity, so the rule's TypeError for a NumPy array reaches the caller."""
-    with pytest.raises(TypeError, match="not an index"):
-        _jax().index((2,), (np.array([0, 1]),))
-    with pytest.raises(TypeError, match="not an index"):
-        _jax().index((2,), (None, np.array([0, 1])))
-    with pytest.raises(TypeError, match="not an index"):
-        _jax().index((2,), (None, np.array([0, 1]), False))
+def test_the_gate_refuses_a_numpy_array_in_a_key_before_the_index_guard() -> None:
+    """A NumPy array with axes is no index item the rules support: refused before the guard reads the key."""
+    for key in ((np.array([0, 1]),), (None, np.array([0, 1])), (None, np.array([0, 1]), False)):
+        with pytest.raises(sr.UnsupportedArgument, match="index: key must be"):
+            _jax().index((2,), key)
 
 
 # nanmean over an int8 or bool array takes another path in JAX 0.12.1, in
@@ -517,12 +518,14 @@ def test_a_bug_answers_unknown_naming_jax() -> None:
 
 @pytest.mark.parametrize("name", ["median", "nanmedian", "quantile", "nanquantile", "percentile", "nanpercentile"])
 def test_a_quantile_takes_several_axes_only_as_a_tuple(name: str) -> None:
-    """Hashed as a static argument: a list or an array has no hash, and a range is read as one integer."""
+    """Hashed as a static argument: a list or an array has no hash. A range is no form of axes (#186)."""
     jax = _jax()
-    for axis in ([0], np.array([0]), range(1)):
+    for axis in ([0], np.array([0])):
         answer = jax.reduce_shape(name, (2, 3), axis)
         assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", (name, axis)
     assert jax.reduce_shape(name, (2, 3), (0,)) == sr.Known((3,))
+    with pytest.raises(sr.UnsupportedArgument):
+        jax.reduce_shape(name, (2, 3), range(1))
 
 
 @pytest.mark.parametrize("name", ["nansum", "nanmean", "nanmax", "nanmin", "nanprod", "count_nonzero"])
@@ -531,7 +534,7 @@ def test_a_reduction_that_hashes_its_axis_refuses_a_list(name: str) -> None:
     for axis in ([0], np.array([0])):
         answer = jax.reduce_shape(name, (2, 3), axis)
         assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", (name, axis)
-    assert jax.reduce_shape(name, (2, 3), range(1)) == jax.reduce_shape(name, (2, 3), (0,)) == sr.Known((3,))
+    assert jax.reduce_shape(name, (2, 3), (0,)) == sr.Known((3,))
 
 
 def test_sum_and_var_take_a_list_of_axes_and_reduce_says_they_differ() -> None:
@@ -558,11 +561,11 @@ def test_jax32_takes_a_numpy_integer_past_int32() -> None:
     assert sr.library("jax").index((5,), 2**31).refusal.kind == "argument-overflow"  # type: ignore[union-attr]
 
 
-def test_a_range_in_a_tuple_key_is_refused_and_a_bool_array_is_a_mask() -> None:
+def test_a_range_in_a_tuple_key_is_unsupported_and_a_bool_array_is_a_mask() -> None:
     jax = _jax()
     for key in ((range(2),), (0, range(2))):
-        answer = jax.index((5, 3), key)
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-type", key
+        with pytest.raises(sr.UnsupportedArgument):
+            jax.index((5, 3), key)
     assert jax.index((3,), np.array(True)) == sr.Known((1, 3))
     assert jax.index((3,), np.array(False)) == sr.Known((0, 3))
     assert jax.index((3, 4), (np.array(True), 0)) == sr.Known((1, 4))
@@ -571,22 +574,23 @@ def test_a_range_in_a_tuple_key_is_refused_and_a_bool_array_is_a_mask() -> None:
         jax.index((3,), np.True_)
 
 
-def test_pad_widths_that_are_all_bools_are_refused() -> None:
+def test_pad_widths_with_a_bool_are_unsupported() -> None:
+    # A bool is no width the rules support, alone or beside integers (#186).
     jax = _jax()
-    for width in (True, np.True_, [True], np.array(True), [[True, False]], np.array([True, False])):
-        answer = jax.pad((2, 3), width)
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-type", width
-    # Beside an integer they are an integer array, which JAX takes.
-    assert jax.pad((2, 3), [True, 2]) == sr.Known((5, 6))
-    assert jax.pad((2, 3), ((True, 1), (0, 2))) == sr.Known((4, 5))
+    for width in (
+        True, np.True_, [True], np.array(True), [[True, False]], np.array([True, False]), [True, 2],
+        ((True, 1), (0, 2)),
+    ):
+        with pytest.raises(sr.UnsupportedArgument, match="pad: pad_width must be"):
+            jax.pad((2, 3), width)
 
 
-def test_repeat_reads_counts_of_several_axes_flat() -> None:
+def test_repeat_counts_of_several_axes_are_unsupported() -> None:
+    # Counts are one count or a flat sequence of them: an array of two axes and a nested list are refused (#186).
     jax = _jax()
-    assert jax.repeat((3,), np.array([[1, 2, 3]])) == jax.repeat((3,), np.array([[1], [2], [3]])) == sr.Known((6,))
-    assert isinstance(jax.repeat((2,), np.array([[3, -1]])), sr.Unknown)
-    # A nested list is still refused, as JAX refuses any list.
-    assert jax.repeat((3,), [[1, 2, 3]]).refusal.kind == "repeat-count"  # type: ignore[union-attr]
+    for counts in (np.array([[1, 2, 3]]), np.array([[1], [2], [3]]), np.array([[3, -1]]), [[1, 2, 3]]):
+        with pytest.raises(sr.UnsupportedArgument, match="repeat: repeats must be"):
+            jax.repeat((3,), counts)
 
 
 def test_the_repeat_guard_reads_the_facts() -> None:

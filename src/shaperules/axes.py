@@ -8,6 +8,7 @@ from typing import NamedTuple, cast
 from ._assemble import apart_when_large, assemble, below_when_large
 from ._cases import Later, either, later
 from ._context import ACTIVE, LIBRARY, current
+from ._gate import gated
 from ._libraries.records import (
     AxesTaken,
     Decision,
@@ -45,6 +46,7 @@ Axis = int | Sequence[int] | None
 """An `axis` argument: one axis, several, or None."""
 
 
+@gated
 def normalize_axis(axis: int, rank: int) -> int | Refused:
     """Bring one axis into `range(rank)`, the way NumPy counts from the end.
 
@@ -77,6 +79,7 @@ def _normalize_axis(axis: int, rank: int) -> int | Refused:
     return axis % rank if rank else 0
 
 
+@gated
 def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
     """Bring an `axis` argument to a tuple of distinct non-negative axes.
 
@@ -126,6 +129,7 @@ def _in_turn(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
     return tuple(out)
 
 
+@gated
 @uses_facts
 def reduce(
     shape: ShapeLike | str,
@@ -270,6 +274,7 @@ def _reduce(
     return _needing_elements(cast("list[Dim]", [operand[i] for i in axes]), out)
 
 
+@gated
 @uses_facts
 def arg_reduce(
     shape: ShapeLike | str, axis: int | None = None, keepdims: bool = False, *, facts: Facts | None = None
@@ -326,6 +331,7 @@ def reduce_shape_names() -> tuple[str, ...]:
     return tuple(sorted(current().reductions))
 
 
+@gated
 @uses_facts
 def reduce_shape(
     name: str, shape: ShapeLike | str, axis: Axis = None, keepdims: bool = False, *, facts: Facts | None = None
@@ -690,6 +696,7 @@ def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
     return Unknown(reason, Known(out))
 
 
+@gated
 @uses_facts
 def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of a running total: `cumsum`, `cumprod`.
@@ -727,6 +734,7 @@ def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts 
     return Known(operand)
 
 
+@gated
 @uses_facts
 def transpose(
     shape: ShapeLike | str, axes: Sequence[int] | None = None, *, facts: Facts | None = None
@@ -783,6 +791,7 @@ def transpose(
     return Known(tuple(operand[i] for i in fixed))
 
 
+@gated
 @uses_facts
 def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape after two axes change places: `numpy.swapaxes`.
@@ -833,6 +842,7 @@ def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | N
     return Known(tuple(operand))
 
 
+@gated
 @uses_facts
 def moveaxis(
     shape: ShapeLike | str,
@@ -893,6 +903,7 @@ def moveaxis(
     return Known(tuple(operand[i] for i in order))
 
 
+@gated
 @uses_facts
 def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape with axes of size 1 removed: `numpy.squeeze`.
@@ -1002,6 +1013,7 @@ def _is_one(size: Dim, facts: Facts | None) -> Condition | bool | None:
     return one if verdict is None else verdict
 
 
+@gated
 @uses_facts
 def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape with new axes of size 1: `numpy.expand_dims`.

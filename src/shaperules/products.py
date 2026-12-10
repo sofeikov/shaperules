@@ -8,6 +8,7 @@ from typing import cast
 
 from ._assemble import assemble, between, check_only, checked_first, forced, meet, stretch
 from ._context import LIBRARY
+from ._gate import gated
 from ._libraries.records import AxesSpelling, RepeatedAxisOrder
 from ._read import (
     INTP,
@@ -48,6 +49,7 @@ TensordotAxes = int | tuple[int | Sequence[int], int | Sequence[int]] | Sequence
 """The `axes` argument of `tensordot`: a count, or the axes of each operand."""
 
 
+@gated
 @uses_facts
 def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.dot`.
@@ -109,6 +111,7 @@ def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -
     return _product("dot", left, right, [core], kept)
 
 
+@gated
 @uses_facts
 def inner(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.inner`.
@@ -151,6 +154,7 @@ def inner(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
     return _product("inner", left, right, [core], left[:-1] + right[:-1])
 
 
+@gated
 @uses_facts
 def outer(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.outer`.
@@ -209,6 +213,7 @@ def _elements(shape: Shape) -> Dim | None:
     return None
 
 
+@gated
 @uses_facts
 def tensordot(
     a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes = 2, *, facts: Facts | None = None
@@ -398,6 +403,7 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
     return answer
 
 
+@gated
 @uses_facts
 def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.vecdot`.

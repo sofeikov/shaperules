@@ -63,6 +63,7 @@ from typing import Any, Literal, TypeAlias, cast
 
 from . import _tables
 from ._context import LIBRARY
+from ._gate import gated
 from ._libraries import NUMPY, Library, codes
 from ._libraries.elements import SWAPPED, Dtypes, numpy_scalar_name
 from ._libraries.records import ComplexValues, ElementTypes, FloatValues, IntValues
@@ -295,6 +296,7 @@ def promote_weak(scalar: type, strong: str) -> str | None:
     return _WEAK_OF.get((scalar, strong))
 
 
+@gated
 def result_type(*operands: DTypeLike) -> Outcome[str]:
     """The element type the operands promote to: `numpy.result_type`.
 
@@ -607,6 +609,7 @@ CASTINGS: tuple[Casting, ...] = ("no", "equiv", "safe", "same_kind", "unsafe")
 """NumPy's casting rules, from the strictest. Each allows every cast the stricter ones do."""
 
 
+@gated
 def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") -> Outcome[bool]:
     """Whether one element type casts to another under a casting rule: `numpy.can_cast(source, target, casting)`.
 
@@ -832,6 +835,7 @@ def _registered(types: ElementTypes) -> dict[str, UfuncTable]:
     return _REGISTERED if types.inputs == _tables.INPUTS else {}
 
 
+@gated
 def ufunc_arity(name: str) -> tuple[int, int] | None:
     """How many inputs and outputs a ufunc has.
 
@@ -860,6 +864,7 @@ def ufunc_arity(name: str) -> tuple[int, int] | None:
     return None
 
 
+@gated
 def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Outcome[tuple[str, ...]]:
     """The element types a ufunc returns for its operands, one per output.
 
@@ -1316,6 +1321,7 @@ def _describe(cell: str) -> str:
     return ", ".join(names)  # type: ignore[arg-type]
 
 
+@gated
 def ufunc_dtype(name: str, *operands: DTypeLike, operator: bool = False) -> Outcome[str]:
     """The element type of a ufunc's first output.
 
@@ -1372,6 +1378,7 @@ def reduction_names() -> tuple[str, ...]:
     return tuple(sorted(LIBRARY.get().types.reductions))
 
 
+@gated
 def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     """The element type a reduction or a running total returns.
 
@@ -1430,6 +1437,7 @@ def _common_class(a: str, b: str) -> str:
     return "Exception"
 
 
+@gated
 def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     """The element type of `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat`.
 
@@ -1499,6 +1507,7 @@ def product_names() -> tuple[str, ...]:
     return tuple(sorted(LIBRARY.get().types.products))
 
 
+@gated
 def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     """The element type of a product: `matmul`, `dot`, `vecdot`, `inner`, `outer`, `tensordot`.
 

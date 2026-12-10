@@ -365,18 +365,18 @@ True
 
 ## Answers and exceptions
 
-A rule answers `Refused` when NumPy would raise for the shapes given. It raises an exception itself when the question is malformed: a size that is negative, a formula that does not parse, an axis that is not an integer, an index item that is not an index. The helpers outside the rules do the same: `fmt`, `substitute`, `parse`, the comparisons of `shaperules.dims` and `Facts` raise `TypeError` for a value of the wrong kind and `ValueError` for a malformed one.
+A rule answers `Refused` when NumPy would raise for the shapes given. It raises an exception itself when the question is malformed: a size that is negative, a formula that does not parse. An argument in a form the rules do not support, such as a float or a bool for an axis, a generator, a set or a string for an index item, raises `sr.UnsupportedArgument`, a `TypeError`, before the rule reads anything: [Supported arguments](../reference/arguments.md) lists the forms each kind of argument takes. The helpers outside the rules do the same: `fmt`, `substitute`, `parse`, the comparisons of `shaperules.dims` and `Facts` raise `TypeError` for a value of the wrong kind and `ValueError` for a malformed one.
 
 ```python
 >>> sr.reduce((3,), axis=True)
 Traceback (most recent call last):
     ...
-TypeError: an axis is an integer, not bool
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int, a NumPy integer or a 0-d integer array, or a tuple, list or 1-d integer array of them, not bool
 
 >>> sr.index((3,), "x")
 Traceback (most recent call last):
     ...
-TypeError: not an index: 'x'; an array is written IntArray(shape) or Mask(shape)
+shaperules.outcome.UnsupportedArgument: index: key must be an index item (an int, a NumPy integer, a bool, a slice of integers, forms or None, None, ..., an IntArray, a Mask, or a list of ints and bools) or a tuple of them, not str 'x'
 
 >>> sr.slice_length(3, slice(None, None, 0))
 Traceback (most recent call last):

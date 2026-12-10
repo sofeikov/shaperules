@@ -25,7 +25,20 @@ from numpy.lib.array_utils import normalize_axis_index, normalize_axis_tuple
 
 import shaperules as sr
 
-from .matrices import NEWEST, Known_, OnlyIndex, as_shape, compare, held, numpy_answer, rule_answer, shaped, shown
+from . import supported
+from .matrices import (
+    NEWEST,
+    Known_,
+    OnlyIndex,
+    as_shape,
+    compare,
+    held,
+    numpy_answer,
+    rule_answer,
+    shaped,
+    shown,
+    unsupported,
+)
 
 
 def z(*shape: int) -> np.ndarray[Any, Any]:
@@ -52,7 +65,10 @@ def for_rule(value: Any) -> Any:
     if isinstance(value, A):
         return sr.IntArray(value.shape)
     if isinstance(value, tuple):
+        # A plain tuple: `Ones` and `Trues`, named by their length, are tuples of a subclass the rules do not support.
         return tuple(for_rule(item) for item in value)
+    if isinstance(value, list):
+        return [for_rule(item) for item in value]
     return value
 
 
@@ -79,6 +95,11 @@ class Param:
     items: tuple[Any, ...] = ()
     prefix: tuple[Any, ...] = ()
     kind: Callable[[tuple[Any, ...]], Any] = tuple
+    form: Callable[[Any], bool] | None = None
+    """Whether the rules support a value of the argument, as the rule is given it; None for the form of its name."""
+
+    def supports(self, value: Any) -> bool:
+        return (self.form or FORMS[self.name])(value)
 
     def singles(self) -> Iterator[tuple[str, Any]]:
         for fault in self.faults:
@@ -103,6 +124,27 @@ class Spec:
     params: tuple[Param, ...]
     ask: Callable[..., Any]
     numpy: Callable[..., Any]
+
+
+def _shapes(value: Any) -> bool:
+    return supported.sequence(value) and all(supported.shape(shape) for shape in value)
+
+
+FORMS: dict[str, Callable[[Any], bool]] = {
+    **dict.fromkeys(("shape", "a", "b", "condition", "x", "y", "a_min", "a_max"), supported.shape),
+    **dict.fromkeys(("axis", "axes", "source", "destination", "axis1", "axis2"), supported.axes),
+    "keepdims": supported.boolean, "kth": supported.kth, "n": supported.integer, "repeats": supported.counts,
+    "reps": supported.counts, "pad_width": supported.pad_width, "mode": lambda value: type(value) is str,
+    "newshape": supported.new_shape, "target": supported.new_shape, "key": supported.key, "shapes": _shapes,
+    "prepend": lambda value: value is None or supported.shape(value),
+    "new_shape": lambda value: value is None or supported.new_shape(value),
+}
+"""The forms the rules support for each argument, by its name (docs/reference/arguments.md); `Param.form` overrides."""
+
+
+def supports(spec: Spec, values: dict[str, Any]) -> bool:
+    """Whether every value of a call is of a form the rules support."""
+    return all(p.supports(for_rule(values[p.name])) for p in spec.params)
 
 
 def answers(spec: Spec, values: dict[str, Any]) -> tuple[Any, tuple[int, ...] | BaseException]:
@@ -150,6 +192,14 @@ def failures(spec: Spec) -> dict[str, str]:
         out["the valid call"] = f"{shown(answer)}; NumPy {shown(real)}"
     alone: dict[str, tuple[Any, tuple[int, ...] | BaseException]] = {}
     for name, values, pair in cases(spec):
+        if not supports(spec, values):
+            # A fault of a form the rules do not support: refused at the gate, whatever the other fault (#186).
+            why = unsupported(rule_answer(lambda values=values: spec.ask(**{
+                key: for_rule(value) for key, value in values.items()
+            })))
+            if why is not None:
+                out[name] = why
+            continue
         answer, real = answers(spec, values)
         if pair is None:
             alone[name] = (answer, real)
@@ -186,7 +236,8 @@ def reduction(rule: str, ask: Callable[..., Any], numpy: Callable[..., Any]) -> 
             # (2, 0): a result with no element, which np.average divides by.
             Param("shape", (2, 3), ((0, 3), (), (2, 0))),
             axis,
-            Param("keepdims", False, (None, 2**31, 1.5)),
+            # NumPy 2.3 and later refuse a NumPy bool where they convert keepdims to an integer, and 2.1 reads it.
+            Param("keepdims", False, (None, 2**31, 1.5, np.True_)),
         ),
         lambda shape, axis, keepdims: ask(shape, axis, keepdims),
         lambda shape, axis, keepdims: numpy(z(*shape), axis=axis, keepdims=keepdims),
@@ -244,6 +295,11 @@ def partitions(rule: str, ask: Callable[..., Any], numpy: Callable[..., Any]) ->
     )
 
 
+def OPERANDS(value: Any) -> bool:  # noqa: N802 - a form, as the `supported` ones
+    """The operands of `broadcast`, given one by one."""
+    return all(supported.operand(operand) for operand in value)
+
+
 def specs() -> list[Spec]:
     out = [reduction(f"reduce_shape:{name}", lambda *a, name=name: sr.reduce_shape(name, *a), named(name))
            for name in sr.reduce_shape_names()]
@@ -253,7 +309,7 @@ def specs() -> list[Spec]:
     out += [
         Spec("squeeze", (Param("shape", (1, 3), ((),)), Param("axis", (0,), ((0, 0), [0]), (1, 5, -3, 2**31, 1.5))),
              sr.squeeze, lambda shape, axis: np.squeeze(z(*shape), axis)),
-        Spec("expand_dims", (Param("shape", (2, 3)), Param("axis", (0,), ((0, 0), range(1)), (5, -5, 2**31, 1.5))),
+        Spec("expand_dims", (Param("shape", (2, 3)), Param("axis", (0,), ((0, 0), np.array([0])), (5, -5, 2**31))),
              sr.expand_dims, lambda shape, axis: np.expand_dims(z(*shape), axis)),
         Spec("moveaxis", (
             Param("shape", (2, 3, 4), ((),)),
@@ -317,7 +373,9 @@ def specs() -> list[Spec]:
             Param("a", (2, 3), ((2, 5), ())),
             Param("b", (3, 4), ((5, 4),)),
             # No large count: np.tensordot makes a list of `count` axes.
-            Param("axes", 1, (3, -1, ([0], [0, 1]), ([5], [0]), ([0, 0], [0, 0]), ([2**63], [0]), OnlyIndex(1))),
+            # A pair of 0-d arrays: NumPy 2.5 cannot hash one, and 2.1 reads it.
+            Param("axes", 1, (3, -1, ([0], [0, 1]), ([5], [0]), ([0, 0], [0, 0]), ([2**63], [0]),
+                              (np.array(1), np.array(0))), form=supported.tensordot_axes),
         ), sr.tensordot, lambda a, b, axes: np.tensordot(z(*a), z(*b), axes)),
         Spec("vecdot", (
             Param("a", (2, 3), ((), (2, 4))),
@@ -333,9 +391,9 @@ def specs() -> list[Spec]:
                      Param("a", (2, 3), ((2, 4), Ones((1,) * 33))), Param("b", (4, 3), ((4, 5), Ones((1,) * 33)))),
         two_operands("searchsorted", sr.searchsorted, np.searchsorted,
                      Param("a", (3,), ((), (2, 3))), Param("b", (2,))),
-        Spec("broadcast", (Param("shapes", [(2, 3)], (), SHAPE_FAULTS_2D, ((2, 3),), list),),
+        Spec("broadcast", (Param("shapes", [(2, 3)], (), SHAPE_FAULTS_2D, ((2, 3),), list, form=OPERANDS),),
              lambda shapes: sr.broadcast(*shapes), lambda shapes: shaped(np.broadcast_shapes(*shapes))),
-        Spec("broadcast_arrays", (Param("shapes", [(2, 3)], (), SHAPE_FAULTS_2D, ((2, 3),), list),),
+        Spec("broadcast_arrays", (Param("shapes", [(2, 3)], (), SHAPE_FAULTS_2D, ((2, 3),), list, form=OPERANDS),),
              lambda shapes: sr.broadcast_arrays(*shapes),
              lambda shapes: np.broadcast_arrays(*[z(*s) for s in shapes])[0]),
         Spec("where", (Param("condition", (2, 3), SHAPE_FAULTS_2D), Param("x", (2, 3), SHAPE_FAULTS_2D),
@@ -394,29 +452,18 @@ KNOWN: list[Known_] = [
     # failure.
     *every(reductions("nanargmax", "nanargmin"), "element type",
            "Unknown(likely=Refused(axis-not-integer, TypeError))*", numpy="2.5-"),
-    # docs/reference/refusals.md: NumPy up to 2.2 reads a bool kth as an integer, and the refusal is kth-bool where
-    # that reading is out of bounds too. Not a failure.
-    Known_("argpartition", "*", "kth-bool under NumPy 2.1 and 2.2", "-2.2", why="Refused(kth-bool*"),
-    # The C reductions convert keepdims before they read the axis: a keepdims fault is raised before an axis fault
-    # and before an empty axis (new, a sibling of #163).
-    *every(KEEPDIMS_FIRST, "new: a sibling of #163", "Refused(axis-*NumPy raises OverflowError(*"),
-    *every(KEEPDIMS_FIRST, "new: a sibling of #163", "Refused(axis-not-integer, TypeError) names axis-not-integer; *"),
-    # partition: a nested kth is named before a float axis; NumPy reads the axis first (new, a sibling of #163).
-    *every(("partition", "argpartition"), "new: a sibling of #163", "Refused(kth-nested*TypeError(*"),
+    # The C reductions convert keepdims before they read the axis: a NumPy bool keepdims, refused from NumPy 2.3, is
+    # raised before a list of axes (new, a sibling of #163). The other keepdims faults are no bools (#186).
+    *every([r for r in KEEPDIMS_FIRST if r != "reduce:needs_elements"], "new: a sibling of #163",
+           "Refused(axis-not-integer, TypeError) names axis-not-integer; *", numpy="2.3-"),
     # docs/internals/limitations.md: NumPy's 32-operand iterator limit, RuntimeError from dot, inner,
     # broadcast_shapes and broadcast_arrays, is held under `max_axes`. Not a failure.
     *every(("dot", "inner", "broadcast", "broadcast_arrays"), "limitations: NumPy's limits",
            "*NumPy raises RuntimeError(*"),
-    # broadcast_to and like read the sizes in order; the rule names the size past intp, or the negative size, first.
+    # broadcast_to reads the sizes in order; the rule names the size past intp, or the negative size, first.
     *every(["broadcast_to"], "new: a sibling of #163", "Refused(argument-*"),
-    *every(["like"], "new: a sibling of #163", "Refused(*TypeError(*"),
-    *every(["reshape"], "new: a sibling of #163", "Refused(argument-overflow, ValueError); NumPy raises TypeError(*"),
     # index: a list NumPy makes no integer array of is named before an integer past intp that NumPy reads first.
     Known_("index", "*", "new: a sibling of #163", why="Refused(index-not-integer*OverflowError(*"),
-    # index: a NumPy bool as a slice bound is likely named before the faults NumPy raises first.
-    Known_("index", "*", "new: a sibling of #163", "2.5-", why="Unknown(likely=Refused(argument-type*"),
-    # repeat: a nested count is named before a float axis that NumPy reads first (#163 is closed by #173).
-    *every(["repeat"], "#163, left by #173", "Refused(*TypeError(*"),
 ]
 """The families that fail today: rule, pattern over the case's name, pattern over why, issue."""
 
@@ -429,7 +476,6 @@ def test_two_faults_are_refused_as_numpy_refuses_them(rule: str) -> None:
 UNBUILT = {
     ("diff", "join-empty"): "np.diff always joins the array itself",
     ("tensordot", "argument-overflow"): "a count past intp: np.tensordot makes a list of `count` axes",
-    ("index", "argument-type"): "a NumPy bool as a slice bound is Unknown, refused only from NumPy 2.3",
 }
 """Refusal kinds the documentation gives a rule that no fault here makes, and why."""
 
