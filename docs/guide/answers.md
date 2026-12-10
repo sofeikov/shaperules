@@ -325,7 +325,7 @@ True
 
 ## Answers and exceptions
 
-A rule answers `Refused` when NumPy would raise for the shapes given. It raises an exception itself when the question is malformed: a size that is negative, a formula that does not parse, an axis that is not an integer, an index item that is not an index.
+A rule answers `Refused` when NumPy would raise for the shapes given. It raises an exception itself when the question is malformed: a size that is negative, a formula that does not parse, an axis that is not an integer, an index item that is not an index. The helpers outside the rules do the same: `fmt`, `substitute`, `parse`, the comparisons of `shaperules.dims` and `Facts` raise `TypeError` for a value of the wrong kind and `ValueError` for a malformed one.
 
 ```python
 >>> sr.reduce((3,), axis=True)

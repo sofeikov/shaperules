@@ -115,6 +115,16 @@ class Facts:
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("Facts are immutable: at_least and at_most return a new object")
 
+    def __reduce__(self) -> tuple[Callable[[tuple[tuple[str, str, Dim], ...]], Facts], tuple[object, ...]]:
+        # Pickled as the facts stated; what they imply is worked out again.
+        return (_stated, (self._stated,))
+
+    def __copy__(self) -> Facts:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Facts:
+        return self
+
     def _with(self, fact: tuple[str, str, Dim]) -> Facts:
         out = object.__new__(Facts)
         out._set((*self._stated, fact))
@@ -313,7 +323,14 @@ class Facts:
 
         Returns:
             True when no fact is broken.
+
+        Raises:
+            TypeError: When `sizes` or `runs` is not a mapping.
         """
+        if not isinstance(sizes, Mapping):
+            raise TypeError(f"sizes is a mapping from names to integers, not {type(sizes).__name__}")
+        if runs is not None and not isinstance(runs, Mapping):
+            raise TypeError(f"runs is a mapping from names to sizes, not {type(runs).__name__}")
         for who, axes in (runs or {}).items():
             if len(axes) < self._rank.get(who, 0):
                 return False
@@ -346,6 +363,13 @@ class Facts:
             for who, relation, bound in self._stated
         )
         return f"Facts({listing})"
+
+
+def _stated(stated: tuple[tuple[str, str, Dim], ...]) -> Facts:
+    """The facts that state these, as a pickled `Facts` is read back."""
+    out = object.__new__(Facts)
+    out._set(stated)
+    return out
 
 
 def uses_facts(function: Callable[P, R]) -> Callable[P, R]:

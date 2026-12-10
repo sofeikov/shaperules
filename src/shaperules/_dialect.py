@@ -255,6 +255,10 @@ class Dialect:
         settings = "".join(f", {key}={value!r}" for key, value in sorted(self._settings.items()))
         return f"shaperules.library({self.name!r}{settings})"
 
+    def __reduce__(self) -> tuple[Callable[[str, dict[str, Any]], Dialect], tuple[str, dict[str, Any]]]:
+        # Pickled as the call to `library` that gives it, which returns the same object.
+        return (_library_of, (self.name, dict(self._settings)))
+
 
 _RULE_FUNCTIONS: dict[str, Callable[..., Any]] = {
     name: value.__func__ for name, value in vars(Dialect).items() if isinstance(value, staticmethod)
@@ -635,6 +639,11 @@ _PROFILES: dict[str, Callable[..., Dialect]] = {"numpy": _numpy, "jax": _jax, "t
 A library is added here once its profile and its `held` set are checked
 against it: JAX in both modes (#55), torch (#56). Tests add their own.
 """
+
+
+def _library_of(name: str, settings: dict[str, Any]) -> Dialect:
+    """`library(name, **settings)`, as a pickled `Dialect` is read back."""
+    return library(name, **settings)
 
 
 def library(name: str, **settings: Any) -> Dialect:

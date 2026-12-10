@@ -30,7 +30,7 @@ import ast
 from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
 from math import gcd
-from typing import NamedTuple, TypeAlias
+from typing import NamedTuple, NoReturn, TypeAlias
 
 MAX_TERMS = 64
 """The most terms a size keeps. `shaperules.dims` reads a larger one as `ANY`."""
@@ -70,6 +70,43 @@ class PolyForm(NamedTuple):
     """
 
     terms: tuple[tuple[Monomial, int], ...]
+
+    # A form is a tuple, and a tuple's operators would act on it as one:
+    # `n * 0` would be `()` and `n < m` would compare terms. A size has none.
+
+    def __add__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ARITHMETIC)
+
+    def __radd__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ARITHMETIC)
+
+    def __mul__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ARITHMETIC)
+
+    def __rmul__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ARITHMETIC)
+
+    def __lt__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ORDER)
+
+    def __le__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ORDER)
+
+    def __gt__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ORDER)
+
+    def __ge__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ORDER)
+
+
+_NO_ARITHMETIC = (
+    "a size has no operators: its arithmetic is shaperules.dims.add, sub, mul, floordiv and prod, "
+    "or a formula as text, as dim('2*n + 1')"
+)
+_NO_ORDER = (
+    "sizes are not ordered by <: shaperules.dims.at_least, at_most and bounds compare a size "
+    "with an integer, and dims.equal and unequal two sizes"
+)
 
 
 Form: TypeAlias = PolyForm
