@@ -88,10 +88,14 @@ def pad_width(value: object) -> bool:
 
 
 def tensordot_axes(value: object) -> bool:
-    """A count of axes, or the axes of each operand; or an integer array of up to two axes."""
-    if integer(value) or array(value, 2):
+    """A count of axes, or a pair: the axes of each operand; or an integer array of a pair, of one axis or two."""
+    if integer(value):
         return True
-    return sequence(value) and all(integer(item) or integers(item) for item in value)  # type: ignore[attr-defined]
+    if array(value, 2):
+        return len(value) == 2  # type: ignore[arg-type]
+    return sequence(value) and len(value) == 2 and all(  # type: ignore[arg-type]
+        integer(item) or integers(item) for item in value  # type: ignore[attr-defined]
+    )
 
 
 def _scalar_mask(value: object) -> bool:

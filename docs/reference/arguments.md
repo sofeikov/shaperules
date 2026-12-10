@@ -58,7 +58,7 @@ Every argument that names axes, `axis`, `axes` of `transpose`, `source` and `des
 - `repeats` of `repeat` and `reps` of `tile` are a count, or a `tuple`, a `list` or an integer array with one axis of counts. A count is an integer or a size.
 - `pad_width` of `pad` is a width, a `tuple` or a `list` of widths or of pairs of widths, or an integer array with at most two axes. A width is an integer or a size.
 - `kth` of `partition` and `argpartition` is an integer, or a `tuple`, a `list` or an integer array with one axis of integers.
-- `axes` of `tensordot` is an integer, the count; a pair of the axes of each operand, each an integer or a `tuple` or a `list` of integers; or an integer array with at most two axes.
+- `axes` of `tensordot` is an integer, the count; a pair of the axes of each operand, each an integer or a `tuple` or a `list` of integers; or an integer array of a pair, with one axis of length 2 or two rows. A sequence of any other length is no pair: NumPy unpacks it and raises `ValueError`.
 
 ## Index keys
 
@@ -71,8 +71,41 @@ Every argument that names axes, `axis`, `axes` of `transpose`, `source` and `des
 - `rule` of `repairs` is a rule's name as a `str`, or the rule itself.
 - The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask`.
 
+## Under torch and JAX
+
+The rules answering for another library, `sr.library("torch")` and `sr.library("jax")`, take fewer forms where that library's functions take fewer: a form NumPy takes and the library's function never does is unsupported there, and raises `sr.UnsupportedArgument` with the library's name after the forms. Each library's narrowing is read from its record, once per rule. A value of a form the library takes, but refuses, is still answered `Refused`, as under NumPy.
+
+```python
+>>> import numpy as np
+>>> sr.library("jax").reduce((2, 3), axis=[0])
+Traceback (most recent call last):
+    ...
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or a NumPy integer, or a tuple of them under jax, not list [0]
+>>> sr.library("torch").reduce((2, 3), axis=0, keepdims=np.True_)
+Traceback (most recent call last):
+    ...
+shaperules.outcome.UnsupportedArgument: reduce: keepdims must be a Python bool under torch, not np.True_
+>>> sr.library("torch").reduce_shape("sum", (2, 3), [0])
+Known(value=(3,))
+
+```
+
+torch reads each argument by the type its function declares (`Arguments.declared_types`):
+
+- No NumPy array, with axes or without, alone or inside a `tuple` or a `list`, is an integer there: not as an axis or axes, `n` of `diff`, `rank` of `normalize_axis`, counts, repetitions, a new shape, pad widths, `kth` or `tensordot`'s axes. An `int` and a NumPy integer scalar are integers, and a `tuple` or a `list` of them several.
+- `keepdims` is a Python `bool`, not a NumPy bool. `needs_elements` and `scalar_axis`, which are shaperules' own, take either.
+- An operand of `broadcast` and `broadcast_arrays` is a shape or an `int`, not a NumPy integer or an array (`Functions.int_as_shape`).
+- `axes` of `transpose` is `None`, a `tuple` or a `list`, not one integer (`Arguments.int_as_axes`).
+- A key of `index` holds no NumPy bool scalar (`Indexing.numpy_bool`); a `list` of them is an array of bools, and taken.
+
+JAX:
+
+- `axis` of `reduce` and of `reduce_shape` is `None`, an `int` or a NumPy integer, or a `tuple` of them: JAX compiles some reductions, `nansum`, `count_nonzero`, `median` and the quantiles among them, with the axis as a static argument, which it hashes, and a list or an array has no hash (`SeveralAxes.STATIC`). The forms are the same for every reduction, so that `reduce`, which answers for them all, reads one list. The other arguments that name axes take NumPy's forms.
+- `axes` of `transpose` is `None` or several integers, not one.
+- A key of `index` holds no NumPy bool scalar.
+
 ## Read by the rule itself
 
 Some arguments are not checked by form, because what reads them already takes or refuses each value: `facts` (a `Facts` or `None`, `TypeError` otherwise), the element types and function names of the element-type rules, which the library's tables answer for, the `casting` of `can_cast`, and the `settings` of `function_shape`, which are compared by value and never read.
 
-The rules hand each value on as it was given: a list stays a list and an array an array, since the libraries read them differently (NumPy's reductions written in C take several axes only as a tuple, JAX hashes its static arguments, torch takes no NumPy array for one axis). The helpers that are not rules, such as `sr.dim`, `sr.shape` and `sr.as_shape`, are not checked this way.
+The rules hand each value on as it was given: a list stays a list and an array an array, since the libraries read them differently (NumPy's reductions written in C take several axes only as a tuple, and `expand_dims` and `moveaxis` a tuple or a list). The helpers that are not rules, such as `sr.dim`, `sr.shape` and `sr.as_shape`, are not checked this way.

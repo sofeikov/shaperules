@@ -514,55 +514,57 @@ def test_an_axis_of_no_supported_form_is_unsupported_under_torch(axis: object) -
             call()
 
 
-@pytest.mark.parametrize("axis", [np.array([0]), np.array([0, 1])])
-def test_an_axis_torch_does_not_take_is_refused_in_a_reduction(axis: object) -> None:
-    """torch's `dim` is an int, or a tuple or list of them: an array is not axes."""
+@pytest.mark.parametrize("axis", [np.array([0]), np.array([0, 1]), np.array(0), (np.array(0),), [0, np.array(1)]])
+def test_a_numpy_array_is_no_axis_under_torch(axis: object) -> None:
+    """torch's `dim` is an int, or a tuple or list of them: a NumPy array, alone or in a sequence, is unsupported."""
     torch = _torch()
-    for name in ("sum", "amax", "count_nonzero", "mean"):
-        answer = torch.reduce_shape(name, (3, 2), axis)
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", (name, axis)
-    answer = torch.reduce((3, 2), axis)
-    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", axis
-    squeezed = torch.squeeze((1, 3, 1), axis)
-    assert isinstance(squeezed, sr.Refused) and squeezed.refusal.kind == "axis-not-integer", axis
+    calls = [lambda name=name: torch.reduce_shape(name, (3, 2), axis) for name in ("sum", "amax", "count_nonzero",
+                                                                                  "mean", "max")]
+    calls += [lambda: torch.reduce((3, 2), axis), lambda: torch.squeeze((1, 3, 1), axis),
+              lambda: torch.expand_dims((3, 2), axis), lambda: torch.transpose((3, 2), axis)]
+    for call in calls:
+        with pytest.raises(sr.UnsupportedArgument, match="under torch"):
+            call()
+    # Under NumPy each is a form of axes.
+    assert not isinstance(sr.reduce_shape("sum", (3, 2), axis), sr.Unknown)
 
 
 def test_torch_takes_an_axis_as_an_int_a_numpy_integer_or_a_tuple_or_list() -> None:
     torch = _torch()
     assert torch.reduce_shape("sum", (3, 2), np.int64(0)) == torch.reduce_shape("sum", (3, 2), 0) == sr.Known((2,))
     assert torch.reduce_shape("sum", (3, 2), [0, 1]) == torch.reduce_shape("sum", (3, 2), (0, 1)) == sr.Known(())
-    # Inside a tuple or a list a 0-d array is taken; an object with only `__index__` is no axis the rules support.
-    assert torch.reduce_shape("sum", (3, 2), (np.array(0),)) == sr.Known((2,))
+    assert torch.reduce_shape("sum", (3, 2), (np.int64(0),)) == sr.Known((2,))
     with pytest.raises(sr.UnsupportedArgument):
         torch.reduce_shape("sum", (3, 2), (_OnlyIndex(),))
     assert torch.squeeze((1, 3, 1), [0, 2]) == sr.Known((3,))
     assert torch.expand_dims((3, 2), np.int64(0)) == sr.Known((1, 3, 2))
 
 
-def test_one_axis_torch_does_not_take_is_refused_everywhere() -> None:
-    """A 0-d NumPy array, wherever torch's `dim` is one int. An object with only `__index__` is unsupported (#186)."""
+def test_a_numpy_array_is_no_argument_under_torch() -> None:
+    """torch reads each argument by its declared type: no NumPy array is an int or several (#186)."""
     torch = _torch()
-    value = np.array(0)
-    for answer in (
-        torch.expand_dims((3, 2), value),
-        torch.concatenate([(3, 2), (3, 2)], value),
-        torch.cumulative((3, 2), value),
-        torch.swapaxes((3, 2), value, 1),
-        torch.moveaxis((3, 2), value, 1),
-        torch.stack([(3, 2), (3, 2)], value),
-        torch.diff((3, 2), 1, value),
-        torch.vecdot((3, 2), (3, 2), value),
-        torch.repeat((3, 2), 2, value),
-        torch.squeeze((1, 3), value),
-        torch.arg_reduce((3, 2), value),
-        torch.reduce_shape("sum", (3, 2), value),
-        torch.reduce_shape("max", (3, 2), value),
-    ):
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", answer
+    value, row = np.array(0), np.array([1, 2])
+    calls = [
+        lambda: torch.concatenate([(3, 2), (3, 2)], value), lambda: torch.cumulative((3, 2), value),
+        lambda: torch.swapaxes((3, 2), value, 1), lambda: torch.moveaxis((3, 2), value, 1),
+        lambda: torch.stack([(3, 2), (3, 2)], value), lambda: torch.diff((3, 2), 1, value),
+        lambda: torch.diff((3, 2), value), lambda: torch.vecdot((3, 2), (3, 2), value),
+        lambda: torch.repeat((3, 2), 2, value), lambda: torch.repeat((3,), value), lambda: torch.repeat((2,), row),
+        lambda: torch.arg_reduce((3, 2), value), lambda: torch.tile((3,), row), lambda: torch.tile((3,), (value, 2)),
+        lambda: torch.reshape((6,), np.array([2, 3])), lambda: torch.broadcast_to((3,), np.array([2, 3])),
+        lambda: torch.like((3,), row), lambda: torch.pad((3,), row), lambda: torch.pad((3,), ((value, 1),)),
+        lambda: torch.tensordot((2, 3), (3, 4), value), lambda: torch.tensordot((2, 3), (3, 4), np.array([1, 0])),
+        lambda: torch.broadcast((2,), row), lambda: torch.broadcast((2,), np.int64(2)),
+    ]
+    for call in calls:
+        with pytest.raises(sr.UnsupportedArgument, match="under torch"):
+            call()
     for call in (lambda: torch.diff((3,), _OnlyIndex()), lambda: torch.expand_dims((3, 2), _OnlyIndex())):
         with pytest.raises(sr.UnsupportedArgument):
             call()
     assert torch.diff((3,), np.int64(1)) == sr.Known((2,))
+    assert torch.tile((3,), (np.int64(2),)) == sr.Known((6,))
+    assert torch.broadcast((2,), 2) == sr.Known((2,))
 
 
 @pytest.mark.parametrize("keepdims", [1, 0, None])
@@ -573,21 +575,25 @@ def test_keepdims_that_is_not_a_bool_is_unsupported(keepdims: object) -> None:
         lambda: torch.reduce_shape("sum", (3, 2), 0, keepdims), lambda: torch.reduce((3, 2), 0, keepdims),
         lambda: torch.arg_reduce((3, 2), 0, keepdims),
     ):
-        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a bool"):
+        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a (Python )?bool"):
             call()
 
 
-def test_keepdims_that_is_a_numpy_bool_is_refused() -> None:
+def test_keepdims_that_is_a_numpy_bool_is_unsupported() -> None:
+    """torch's `keepdim` is a bool, and takes only Python's."""
     torch = _torch()
     keepdims = np.True_
-    for answer in (
-        torch.reduce_shape("sum", (3, 2), 0, keepdims),
-        torch.reduce_shape("median", (3, 2), 0, keepdims),
-        torch.reduce((3, 2), 0, keepdims),
-        torch.arg_reduce((3, 2), 0, keepdims),
+    for call in (
+        lambda: torch.reduce_shape("sum", (3, 2), 0, keepdims),
+        lambda: torch.reduce_shape("median", (3, 2), 0, keepdims),
+        lambda: torch.reduce((3, 2), 0, keepdims),
+        lambda: torch.arg_reduce((3, 2), 0, keepdims),
     ):
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-type", answer
+        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a Python bool under torch, not np.True_"):
+            call()
     assert torch.arg_reduce((3, 2), 0, True) == sr.Known((1, 2))
+    # The rules' own flags take a NumPy bool under torch too.
+    assert torch.reduce((3, 2), 0, needs_elements=np.True_) == sr.Known((2,))
 
 
 def test_a_bool_count_is_unsupported() -> None:

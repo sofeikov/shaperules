@@ -17,8 +17,7 @@ from __future__ import annotations
 
 import operator
 import sys
-from collections.abc import Iterable, Iterator, Mapping, MappingView
-from collections.abc import Set as AbstractSet
+from collections.abc import Iterable
 from typing import Any, cast
 
 from ._context import LIBRARY
@@ -73,39 +72,6 @@ def is_integral(value: object) -> bool:
 def casts() -> bool:
     """Whether the library reads counts, shapes and keys through NumPy's conversions (`Arguments.numpy_casts`)."""
     return LIBRARY.get().arguments.numpy_casts
-
-
-def not_integral(rule: str, what: str, value: object) -> Refused | None:
-    """The refusal of `value` where NumPy computes with it in Python and it is not an integer it can, or None.
-
-    Only under a library that reads arguments as NumPy does; a bool, a
-    text and a size such as `"k"` are left to the rule.
-    """
-    if not casts() or isinstance(value, (str, PolyForm)) or is_bool(value) or is_integral(value):
-        return None
-    if getattr(type(value), "__index__", None) is None:
-        return None
-    return refused("argument-type", f"{rule}: {what} {value!r} has only __index__; NumPy computes with it", "TypeError")
-
-
-def is_unordered(value: object) -> bool:
-    """Whether a value is iterable but not a sequence: a set, a mapping, a view of one, or an iterator.
-
-    NumPy's conversions to a shape, an `intp` array or a list of positions
-    ask for a sequence and raise `TypeError` for these; `broadcast_to`,
-    `tile` and `tensordot` make a tuple or a list of them and take them.
-    """
-    return isinstance(value, (AbstractSet, Mapping, MappingView, Iterator))
-
-
-def not_a_sequence(rule: str, what: str, value: object) -> Refused | None:
-    """The refusal of `value` where the library asks for a sequence and it is a set, a mapping or an iterator, or None.
-
-    Only under a library that reads arguments as NumPy does (`Arguments.numpy_casts`).
-    """
-    if not is_unordered(value) or not casts():
-        return None
-    return refused("argument-type", f"{rule}: {what} must be a sequence, not {type(value).__name__}", "TypeError")
 
 
 def is_array(value: object) -> bool:
@@ -163,10 +129,7 @@ def as_integer(value: object) -> object:
     index = getattr(type(value), "__index__", None)
     if index is None:
         return value
-    try:
-        return operator.index(value)  # type: ignore[arg-type]
-    except TypeError:
-        return value
+    return operator.index(value)  # type: ignore[arg-type]
 
 
 def ravelled(rule: str, axis: object) -> bool:
@@ -177,106 +140,34 @@ def ravelled(rule: str, axis: object) -> bool:
 
 
 def one_axis(rule: str, axis: object) -> Refused | None:
-    """The refusal of a sequence given where the library converts one axis to a C `int`, or None.
+    """The refusal of several axes given where the library takes one, or None.
 
-    NumPy raises `TypeError`: a list or a tuple is not an integer. Only
-    under a library that converts axes so (`Arguments.c_integers`), or
-    that reads each argument by its declared type, where one axis must be
-    an integer it takes (`declared_axis`).
+    NumPy, torch and JAX each raise `TypeError`: a tuple, a list or an
+    array of axes is not an integer.
     """
-    if axis is None:
-        return None
-    arguments = LIBRARY.get().arguments
-    if arguments.declared_types:
-        if is_one(axis):
-            return declared_axis(rule, axis)
-        if is_bool(axis):
-            return None
-        return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
-    if is_one(axis) or not isinstance(axis, (list, tuple)) and not is_array(axis):
-        return None
-    if arguments.c_integers is None:
+    if axis is None or is_one(axis):
         return None
     return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
 
 
-def declared_int(value: object) -> bool:
-    """Whether a library that reads arguments by their declared type takes `value` as an `int`.
-
-    A Python int and a subclass of it, a NumPy integer, and an integer
-    array with no axes that is not NumPy's, such as a tensor: not a bool,
-    an object that has only `__index__` or a NumPy array.
-    """
-    if is_bool(value):
-        return False
-    if isinstance(value, int) or is_numpy_scalar(value):
-        return True
-    dtype = getattr(value, "dtype", None)
-    if getattr(value, "ndim", None) != 0 or getattr(dtype, "kind", None) not in ("i", "u"):
-        return False
-    return type(value).__module__.partition(".")[0] != "numpy"
-
-
-def declared_axis(rule: str, axis: object, what: str = "axis") -> Refused | None:
-    """The refusal of one integer argument the library does not take as an `int` (`Arguments.declared_types`), or None.
-
-    A bool is left to the rule, which raises `TypeError` for it as under
-    every library.
-    """
-    if axis is None or is_bool(axis) or not LIBRARY.get().arguments.declared_types or declared_int(axis):
-        return None
-    name = rule.removeprefix("reduce_shape:")
-    kind = "axis-not-integer" if what == "axis" else "argument-type"
-    return refused(kind, f"{name}: {what} {axis!r} is not an int, a NumPy integer or a tensor", "TypeError")
-
-
-def declared_bool(rule: str, what: str, value: object) -> Refused | None:
-    """The refusal of a bool given as a count, where the library reads it by its declared type, or None."""
-    if not is_bool(value) or not LIBRARY.get().arguments.declared_types:
-        return None
-    return refused("argument-type", f"{rule}: {what} {value!r} is a bool, not an int", "TypeError")
-
-
 def keepdims_read(rule: str, keepdims: object, whole: bool = False) -> object:
-    """`keepdims` as the library's `rule` reads it: its truth, or the refusal of one it does not take.
+    """`keepdims` as the library's `rule` reads it: its truth, or `Unknown` for a NumPy bool it converts.
 
+    `keepdims` is a Python bool or a NumPy one (the gate takes no other).
     Where the library converts it to an integer (`Arguments.keepdims_integer`),
-    a Python bool and an integer are read, and `None`, a float, a text or
-    a bool array refused with `TypeError`, and an integer that does not fit
-    a C `int` with `OverflowError`. A NumPy bool is `Unknown`: NumPy
-    refuses it from 2.3, and reads it as an integer before. Elsewhere it is
-    read by its truth, as it is written, but under a library that reads
-    each argument by its declared type (`Arguments.declared_types`), where
-    anything but a Python bool is refused with `TypeError`. `whole` says
-    no axis is given: a rule of `Arguments.keepdims_whole_unread` then
-    reads a false `keepdims` by its truth, never converting it.
+    a NumPy bool is `Unknown`: NumPy refuses it from 2.3, and reads it as
+    an integer before. Elsewhere it is read by its truth. `whole` says no
+    axis is given: a rule of `Arguments.keepdims_whole_unread` then reads
+    a false `keepdims` by its truth, never converting it.
     """
     arguments = LIBRARY.get().arguments
-    if rule not in arguments.keepdims_integer:
-        if arguments.declared_types and type(keepdims) is not bool:
-            # torch's `keepdim` is a bool, and takes nothing else.
-            name = rule.removeprefix("reduce_shape:")
-            return refused("argument-type", f"{name}: keepdims={keepdims!r} is not a bool", "TypeError")
+    if isinstance(keepdims, bool) or rule not in arguments.keepdims_integer:
         return keepdims
-    if isinstance(keepdims, bool):
-        return keepdims
-    if whole and rule in arguments.keepdims_whole_unread:
-        try:
-            if not keepdims:
-                return False
-        except (TypeError, ValueError):
-            # An array of several elements has no truth: the conversion refuses it.
-            pass
+    if whole and rule in arguments.keepdims_whole_unread and not keepdims:
+        return False
     name = rule.removeprefix("reduce_shape:")
     refusal = refused("argument-type", f"{name}: keepdims={keepdims!r} is not an integer", "TypeError")
-    if is_numpy_scalar(keepdims) and is_bool(keepdims):
-        return Unknown("keepdims is a NumPy bool, which NumPy refuses from 2.3 and reads as an integer before", refusal)
-    if is_bool(keepdims) or not is_one(keepdims):
-        return refusal
-    value = operator.index(keepdims)  # type: ignore[arg-type]
-    if not -C_INT <= value < C_INT:
-        return refused("argument-overflow", f"{name}: keepdims={value} does not fit a C int", "OverflowError")
-    return value != 0
+    return Unknown("keepdims is a NumPy bool, which NumPy refuses from 2.3 and reads as an integer before", refusal)
 
 
 def axes_listed(axis: object) -> list[object]:
@@ -293,37 +184,23 @@ def several_axes(rule: str, axis: object) -> Refused | None:
 
     NumPy's reductions written in C and `squeeze` take several axes only
     as a tuple, and `expand_dims` and `moveaxis` a tuple or a list: each
-    raises `TypeError` for the spelling it does not take. JAX's reductions
-    that hash their axes refuse a list or an array with `ValueError`
-    (`SeveralAxes.STATIC`, `STATIC_TUPLE`), and a library that reads one
-    axis by its declared type (torch's) refuses one axis it does not take
-    as `declared_axis` says.
+    raises `TypeError` for the spelling it does not take. Several axes are
+    a tuple, a list or an array (the gate takes no other), and where a
+    library hashes them (`SeveralAxes.STATIC`), a tuple alone
+    (`_gate.narrowing`).
     """
-    if axis is None or isinstance(axis, tuple):
+    if axis is None or isinstance(axis, tuple) or is_one(axis):
         return None
-    arguments = LIBRARY.get().arguments
-    if is_one(axis):
-        return declared_axis(rule, axis)
-    name = rule.removeprefix("reduce_shape:")
-    spelling = arguments.several_axes.get(rule, SeveralAxes.ANY)
+    spelling = LIBRARY.get().arguments.several_axes.get(rule, SeveralAxes.ANY)
     if spelling is SeveralAxes.ANY:
         return None
-    if spelling in (SeveralAxes.STATIC, SeveralAxes.STATIC_TUPLE):
-        if isinstance(axis, list) or is_array(axis):
-            message = f"{name} hashes its axis, and {'a list' if isinstance(axis, list) else 'an array'} has no hash"
-            return refused("axis-not-integer", message, "ValueError")
-        if spelling is SeveralAxes.STATIC or is_bool(axis):
-            return None
-        return refused("axis-not-integer", f"{name} takes several axes as a tuple, not {axis!r}", "TypeError")
     if isinstance(axis, list):
         if spelling is SeveralAxes.LIST:
             return None
         written = "a list"
-    elif is_array(axis):
-        written = "an array"
     else:
-        # A range, the keys of a dict or `bytes`: NumPy reads it as one axis, and it is not an integer.
-        written = type(axis).__name__
+        written = "an array"
+    name = rule.removeprefix("reduce_shape:")
     taken = "a tuple" if spelling is SeveralAxes.TUPLE else "a tuple or a list"
     return refused("axis-not-integer", f"{name} takes several axes as {taken}, not {written}", "TypeError")
 
@@ -349,11 +226,8 @@ def wide_axes(rule: str, axis: object, rank: int | None = None, in_turn: bool = 
         return None
     seen: set[int] = set()
     for one in axes_listed(axis):
-        value = one if type(one) is int else as_integer(one)
-        if type(value) is not int:
-            if rank is not None:
-                return None
-            continue
+        # Each axis is an integer (the gate takes no other).
+        value = one if type(one) is int else operator.index(cast(Any, one))
         if not -C_INT <= value < C_INT:
             raises = widths.get(rule, "OverflowError") if -INTP <= value < INTP else "OverflowError"
             return refused("argument-overflow", f"axis {value} does not fit a C int", raises)
@@ -373,17 +247,11 @@ def checks_intp() -> bool:
     return LIBRARY.get().arguments.c_integers is not None
 
 
-def past_intp(value: object) -> bool:
-    """Whether a value is an integer that does not fit `intp`, under a library that converts it to one."""
-    return type(value) is int and not -INTP <= value < INTP and checks_intp()
-
-
 def element_kind(values: Iterable[object]) -> str:
     """The kind of the array NumPy makes of these values: `"i"`, `"u"`, `"b"`, `"f"`, `"c"`, `"S"` or `"O"`.
 
     NumPy 2 gives a Python int `int64`, or `uint64` from 2**63 to 2**64,
-    or `object` past either; a Python bool `bool`; `bytes` a text `"S"`;
-    `None` and an object that has only `__index__` `object`; and promotes the rest:
+    or `object` past either; a Python bool `bool`; and promotes the rest:
     a bool with an integer is the integer, an unsigned integer with a
     signed one the signed one, unless the unsigned one is 64 bits, which
     makes a float. No value at all is a float. A size written as a name,
@@ -403,21 +271,12 @@ def element_kind(values: Iterable[object]) -> str:
                 wide_unsigned = True
             else:
                 kinds.add("O")
-        elif isinstance(value, (bytes, bytearray)):
-            kinds.add("S")
         elif hasattr(value, "dtype"):
             dtype: Any = value.dtype
             kind = getattr(dtype, "kind", "O")
             kinds.add(kind)
             if kind == "u" and getattr(dtype, "itemsize", 0) == 8:
                 wide_unsigned = True
-        elif isinstance(value, float):
-            kinds.add("f")
-        elif isinstance(value, complex):
-            kinds.add("c")
-        elif value is None or is_unordered(value) or getattr(type(value), "__index__", None) is not None:
-            # NumPy makes an object array of `None`, a set and an object that has only `__index__`.
-            kinds.add("O")
         else:
             # A size such as `"k"` or a form is a count the rules read.
             kinds.add("i")
@@ -434,16 +293,14 @@ def element_kind(values: Iterable[object]) -> str:
 def shape_argument(value: object) -> object:
     """A shape argument as NumPy reads it: one integer of any kind is a shape of one axis.
 
-    A sequence keeps its items in order, each integer of any kind read as
-    an `int`; a text, a form and anything else are left to `as_shape`.
+    A sequence or an array keeps its items in order, each integer of any
+    kind read as an `int`; a text and a form are left to `as_shape`.
     """
     if isinstance(value, (str, PolyForm)):
         return value
     if is_one(value):
         return (as_integer(value),)
-    if isinstance(value, tuple) or is_array(value) or isinstance(value, list):
-        return tuple(as_integer(item) for item in cast("Iterable[object]", value))
-    return value
+    return tuple(as_integer(item) for item in cast("Iterable[object]", value))
 
 
 def past_intp_in(rule: str, sizes: object) -> Refused | None:

@@ -92,7 +92,6 @@ INDEXING = Indexing(
     max_key=None,
     max_index_arrays=None,
     default_int_key=True,
-    range_item=Refusal("argument-type", "a range in the key is not an array JAX makes: write a list", "TypeError"),
 )
 
 
@@ -158,7 +157,6 @@ FUNCTIONS = Functions(
     diff_ends_strict=False,
     broadcast_to_keeps_size=False,
     int_as_shape=True,
-    repeat_ravels_counts=True,
 )
 
 VERSIONS = Versions(oldest=(0, 12), newest=(0, 12))
@@ -171,8 +169,7 @@ STATIC_AXES = frozenset({"nansum", "nanmean", "nanmax", "nanmin", "nanprod", "co
 # the reductions JAX hashes (#162).
 ARGUMENTS = Arguments(
     several_axes=MappingProxyType({
-        **{f"reduce_shape:{name}": SeveralAxes.STATIC for name in STATIC_AXES},
-        **{f"reduce_shape:{name}": SeveralAxes.STATIC_TUPLE for name in QUANTILE_FAMILY},
+        **{f"reduce_shape:{name}": SeveralAxes.STATIC for name in STATIC_AXES | QUANTILE_FAMILY},
     }),
     c_integers=None,
     int_as_axes=False,
@@ -186,7 +183,6 @@ ARGUMENTS = Arguments(
     ravel_axis=frozenset(),
     numpy_casts=False,
     declared_types=False,
-    pad_width_bool=True,
 )
 
 
