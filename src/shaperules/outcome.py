@@ -107,6 +107,10 @@ class ShapeRefused(RuleError):
         super().__init__(refusal.message)
         self.refusal = refusal
 
+    def __reduce__(self) -> tuple[type[ShapeRefused], tuple[Refusal], dict[str, object]]:
+        # An exception is pickled and copied by its `args`, here the message: rebuilt from the refusal instead.
+        return (type(self), (self.refusal,), self.__dict__)
+
 
 class ShapeUnknown(RuleError):
     """Raised by `unwrap` on an `Unknown` answer.

@@ -180,8 +180,9 @@ def test_any_is_one_object_and_equals_nothing() -> None:
 def test_fresh_names_differ() -> None:
     a, b = sr.fresh("mask"), sr.fresh("mask")
     assert a != b
-    # No formula a caller writes can spell a fresh name.
-    assert sr.parse(sr.fmt(a)) != a
+    # No formula a caller writes can spell a fresh name, and its text is refused, not read as `mask` (#151).
+    with pytest.raises(ValueError, match="not a size formula"):
+        sr.parse(sr.fmt(a))
     assert dims.equal(a, a)
     assert not dims.equal(a, b) and not dims.unequal(a, b)
 
@@ -298,3 +299,32 @@ def _at(d: Dim | int, at: dict[str, int]) -> int:
         return d
     assert d is not ANY
     return forms.evaluate(d, at)  # type: ignore[arg-type]
+
+
+def test_a_division_beside_a_multiple_of_its_dividend_is_folded() -> None:
+    # (a*x + b*(x//p) + c) // d is one formula where d divides a*p + b and the rest is one quotient (#151).
+    assert sr.dim("(n + n//2)//3") == sr.dim("n//2")
+    assert sr.dim("((n+m)//2 + n + m)//3") == sr.dim("(n+m)//2")
+    assert sr.dim("(2*n + n//3)//7") == sr.dim("n//3")
+    assert sr.dim("(n + 1 + (n+1)//2)//3") == sr.dim("(n+1)//2")
+    assert sr.broadcast(("(n + n//2)//3",), ("n//2",)) == sr.Known((sr.dim("n//2"),))
+    assert sr.dim("(n + n//2 + 1)//3") == sr.dim("n//2")
+    # Not folded where the quotient of the rest changes with `x`: (n + n//2 + 2)//3 is n//2 at 0 and n//2 + 1 at 1.
+    assert sr.fmt(sr.dim("(n + n//2 + 2)//3")) == "(n+n//2+2)//3"
+    for a, b, c, p, d, k in itertools.product(range(4), range(5), range(7), range(2, 5), range(2, 8), range(3)):
+        text = f"({a}*(n+{k}) + {b}*((n+{k})//{p}) + {c})//{d}"
+        size = sr.dim(text)
+        for n in range(3 * p * d):
+            assert sr.substitute(size, {"n": n}) == (a * (n + k) + b * ((n + k) // p) + c) // d, (text, n)
+
+
+def test_sym_takes_names_parse_does_not_read_back() -> None:
+    # `sym` names a size as a client likes; `parse` reads Python identifiers that are not keywords, dotted (#151).
+    for name in ("if", "None", "lambda", "True", "n.if"):
+        assert sr.fmt(sr.sym(name)) == name
+        with pytest.raises(ValueError):
+            sr.parse(sr.fmt(sr.sym(name)))
+    assert sr.parse(sr.fmt(sr.sym("n+1"))) != sr.sym("n+1")
+    for name in ("n", "n_1", "pkg.mod.N", "match", "_"):
+        assert sr.parse(sr.fmt(sr.sym(name))) == sr.sym(name)
+    assert dims._readable("pkg.mod.N") and not dims._readable("n.if") and not dims._readable("k#1")

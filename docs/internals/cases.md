@@ -38,7 +38,7 @@ The language is closed under negation, which every "otherwise" case uses: the op
 
 The builders, `compare`, `divides`, `all_of`, `any_of` and `negate`, keep a condition simplified. A comparison of one name with an integer is spelled `n op c`: `2*n + 1 >= 3` is `n >= 1`, and `n <= 0` is `n == 0`, since a name is never negative. What holds for every assignment is `TRUE` or `FALSE`. Comparisons of one name joined by "and" are merged into the fewest that say the same: `n != 0 and n != 1` is `n >= 2`. "Or" with a condition and its opposite is `TRUE`.
 
-A condition prints as Python. `str(condition)`, evaluated with a value for each name, gives `condition.holds(sizes)`. A property test holds the two together, and holds each condition against its negation, over random conditions and every small assignment. Parentheses go where Python would read the text otherwise: `(n == 3 or n == 1) and m >= 1`, `(n+1) % 2 == 0`.
+A condition prints as Python. `str(condition)`, evaluated with a value for each name, gives `condition.holds(sizes)`. A property test holds the two together, and holds each condition against its negation, over random conditions and every small assignment. Parentheses go where Python would read the text otherwise: `(n == 3 or n == 1) and m >= 1`, `(n+1) % 2 == 0`. A name Python does not read as one, such as `k#1` from `fresh` or a keyword, is written between backticks, `` `k#1` == 3 ``: Python refuses that text, where `k#1 == 3` would be read as `k`, the rest a comment ([#151](https://github.com/sofeikov/shaperules/issues/151)).
 
 Three things a client does with a condition:
 

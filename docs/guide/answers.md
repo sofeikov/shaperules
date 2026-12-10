@@ -196,6 +196,8 @@ assert (n == 3 or n == 1) and (m == 4 or m == 1), 'a does not broadcast with b'
 
 ```
 
+A name Python does not read as one, such as the length of a mask that `fresh` named `k#1`, is printed between backticks, `` `k#1` == 3 ``. Python refuses that text, where it would read `k#1 == 3` as `k` and the rest as a comment; a `display` given to `guard.text(display)` names it for the program.
+
 The guard can also be checked without printing it, at the sizes a program meets:
 
 ```python

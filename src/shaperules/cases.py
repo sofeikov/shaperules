@@ -40,7 +40,22 @@ from dataclasses import dataclass, replace
 from typing import Generic, TypeVar, cast
 
 from . import forms
-from .dims import AnyDim, Dim, DimLike, Sizes, dim_or_int, equal, fmt, names, sub, substitute, unequal
+from ._read import integer
+from .dims import (
+    AnyDim,
+    Dim,
+    DimLike,
+    Sizes,
+    _integers,
+    _readable,
+    dim_or_int,
+    equal,
+    fmt,
+    names,
+    sub,
+    substitute,
+    unequal,
+)
 from .facts import Facts
 from .forms import PolyForm
 from .outcome import Known, Refused
@@ -61,18 +76,25 @@ class Condition:
 
     __slots__ = ()
 
-    def holds(self, sizes: Mapping[str, int]) -> bool:
+    def holds(self, sizes: Mapping[str, int] | Mapping[DimLike, int]) -> bool:
         """Whether the condition holds at an assignment.
 
         Args:
-            sizes: A size for every name the condition mentions.
+            sizes: A size for every name the condition mentions, as
+                `shaperules.dims.substitute` takes them: an integer, not
+                negative.
 
         Returns:
             True when it holds.
 
         Raises:
             KeyError: When a name has no size.
+            TypeError: When a size is not an integer, a bool among them.
+            ValueError: When a size is negative.
         """
+        return self._holds(_integers(sizes))
+
+    def _holds(self, sizes: Mapping[str, int]) -> bool:
         raise NotImplementedError
 
     def under(self, facts: Facts | None = None) -> bool | None:
@@ -85,6 +107,9 @@ class Condition:
         Returns:
             True when it holds at every assignment the facts allow, False
             when it holds at none, None when the facts do not say.
+
+        Raises:
+            TypeError: When `facts` is neither a `Facts` nor None.
         """
         raise NotImplementedError
 
@@ -103,6 +128,7 @@ class Condition:
 
         Raises:
             ValueError: When the condition contradicts the facts given.
+            TypeError: When `facts` is neither a `Facts` nor None.
         """
         raise NotImplementedError
 
@@ -128,7 +154,10 @@ class Condition:
 
         Returns:
             The text. Evaluated as Python with a value for each name, it
-            gives `holds`, when every name is an identifier.
+            gives `holds`. A name Python does not read as one, such as a
+            name `fresh` made or a keyword, is written between backticks,
+            `` `k#1` == 3 ``, which Python refuses rather than misreads:
+            `#` would begin a comment.
         """
         raise NotImplementedError
 
@@ -159,7 +188,7 @@ class Compare(Condition):
     op: str
     right: Dim | int
 
-    def holds(self, sizes: Mapping[str, int]) -> bool:
+    def _holds(self, sizes: Mapping[str, int]) -> bool:
         a, b = _value(self.left, sizes), _value(self.right, sizes)
         if self.op == "==":
             return a == b
@@ -170,7 +199,7 @@ class Compare(Condition):
         return a >= b
 
     def under(self, facts: Facts | None = None) -> bool | None:
-        known = facts if facts is not None else _NO_FACTS
+        known = _given(facts)
         a, b = self.left, self.right
         if isinstance(b, int) and _single_name(a) is not None:
             # The most common comparison, `n op c`, from the bounds of `n` alone.
@@ -186,7 +215,7 @@ class Compare(Condition):
         return None
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
-        out = facts if facts is not None else Facts()
+        out = _given(facts)
         left, right = _single_name(self.left), _single_name(self.right)
         if self.op == "!=":
             return None
@@ -210,7 +239,8 @@ class Compare(Condition):
                 found.update(forms.names(side))
 
     def text(self, display: Callable[[str], str] | None = None) -> str:
-        return f"{fmt(self.left, display)} {self.op} {fmt(self.right, display)}"
+        show = display or _python_name
+        return f"{fmt(self.left, show)} {self.op} {fmt(self.right, show)}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,14 +257,15 @@ class Divides(Condition):
     size: Dim | int
     negated: bool = False
 
-    def holds(self, sizes: Mapping[str, int]) -> bool:
+    def _holds(self, sizes: Mapping[str, int]) -> bool:
         return (_value(self.size, sizes) % self.divisor == 0) != self.negated
 
     def under(self, facts: Facts | None = None) -> bool | None:
-        verdict = _divides(self.size, self.divisor, facts if facts is not None else _NO_FACTS)
+        verdict = _divides(self.size, self.divisor, _given(facts))
         return verdict if verdict is None else verdict != self.negated
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
+        _given(facts)
         return None
 
     def _collect(self, found: set[str]) -> None:
@@ -242,7 +273,7 @@ class Divides(Condition):
             found.update(forms.names(self.size))
 
     def text(self, display: Callable[[str], str] | None = None) -> str:
-        shown = fmt(self.size, display)
+        shown = fmt(self.size, display or _python_name)
         if not (isinstance(self.size, int) or _single_name(self.size) is not None):
             shown = f"({shown})"
         return f"{shown} % {self.divisor} {'!=' if self.negated else '=='} 0"
@@ -258,17 +289,18 @@ class AllOf(Condition):
 
     parts: tuple[Condition, ...]
 
-    def holds(self, sizes: Mapping[str, int]) -> bool:
-        return all(part.holds(sizes) for part in self.parts)
+    def _holds(self, sizes: Mapping[str, int]) -> bool:
+        return all(part._holds(sizes) for part in self.parts)
 
     def under(self, facts: Facts | None = None) -> bool | None:
+        _given(facts)
         verdicts = [part.under(facts) for part in self.parts]
         if False in verdicts:
             return False
         return True if all(verdicts) else None
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
-        out: Facts | None = facts if facts is not None else Facts()
+        out: Facts | None = _given(facts)
         for part in self.parts:
             out = part.as_facts(out)
             if out is None:
@@ -282,7 +314,7 @@ class AllOf(Condition):
     def text(self, display: Callable[[str], str] | None = None) -> str:
         if not self.parts:
             return "True"
-        return " and ".join(_grouped(part, AnyOf, display) for part in self.parts)
+        return " and ".join(_grouped(part, AnyOf, display or _python_name) for part in self.parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,16 +327,18 @@ class AnyOf(Condition):
 
     parts: tuple[Condition, ...]
 
-    def holds(self, sizes: Mapping[str, int]) -> bool:
-        return any(part.holds(sizes) for part in self.parts)
+    def _holds(self, sizes: Mapping[str, int]) -> bool:
+        return any(part._holds(sizes) for part in self.parts)
 
     def under(self, facts: Facts | None = None) -> bool | None:
+        _given(facts)
         verdicts = [part.under(facts) for part in self.parts]
         if True in verdicts:
             return True
         return False if all(verdict is False for verdict in verdicts) else None
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
+        _given(facts)
         return self.parts[0].as_facts(facts) if len(self.parts) == 1 else None
 
     def _collect(self, found: set[str]) -> None:
@@ -314,7 +348,7 @@ class AnyOf(Condition):
     def text(self, display: Callable[[str], str] | None = None) -> str:
         if not self.parts:
             return "False"
-        return " or ".join(_grouped(part, AllOf, display) for part in self.parts)
+        return " or ".join(_grouped(part, AllOf, display or _python_name) for part in self.parts)
 
 
 TRUE = AllOf(())
@@ -389,26 +423,30 @@ class Cases:
         """Where NumPy gives a result and does not raise: every place valid, joined by "and"."""
         return all_of(*(split.valid for split in self.splits))
 
-    def at(self, sizes: Mapping[str, int]) -> Known[Sizes] | Refused:
+    def at(self, sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Known[Sizes] | Refused:
         """The answer at one assignment.
 
         Args:
-            sizes: A size for every name.
+            sizes: A size for every name, as `shaperules.dims.substitute`
+                takes them.
 
         Returns:
             The shape, with the sizes put in, or the refusal.
 
         Raises:
             ValueError: When not exactly one case of a place holds, which
-                happens only where a size of the operands is negative.
+                happens only where a size of the operands is negative, or
+                a size given is negative.
+            TypeError: When a size given is not an integer.
         """
+        sizes = _integers(sizes)
         shape: list[Dim] = []
         refusal: Refused | None = None
         for part in self.parts:
             if not isinstance(part, Split):
                 shape.append(substitute(part, sizes))
                 continue
-            holding = [case for case in part.cases if case.when.holds(sizes)]
+            holding = [case for case in part.cases if case.when._holds(sizes)]
             if len(holding) != 1:
                 raise ValueError(f"{len(holding)} cases hold at {dict(sizes)}, not one")
             then = holding[0].then
@@ -431,7 +469,12 @@ class Cases:
         Returns:
             The answer, when the facts leave one case at every place or a
             refusal at one, else the cases left.
+
+        Raises:
+            TypeError: When `facts` is not a `Facts`.
         """
+        if not isinstance(facts, Facts):
+            raise TypeError(f"facts must be a Facts object, not {facts!r}")
         parts: list[Dim | Split] = []
         for part in self.parts:
             if not isinstance(part, Split):
@@ -488,6 +531,20 @@ class Cases:
         return tuple(_tidy(out))
 
 
+def _given(facts: Facts | None) -> Facts:
+    """The facts a condition is read under: those given, or none."""
+    if facts is None:
+        return _NO_FACTS
+    if not isinstance(facts, Facts):
+        raise TypeError(f"facts must be a Facts object, not {facts!r}")
+    return facts
+
+
+def _python_name(name: str) -> str:
+    """A name as a condition prints it: as it is where Python reads it as one, else between backticks."""
+    return name if _readable(name) else f"`{name}`"
+
+
 def _grouped(part: Condition, kind: type, display: Callable[[str], str] | None) -> str:
     text = part.text(display)
     return f"({text})" if isinstance(part, kind) and len(part.parts) > 1 else text  # type: ignore[attr-defined]
@@ -499,6 +556,11 @@ def _value(value: Dim | int, sizes: Mapping[str, int]) -> int:
     if isinstance(value, AnyDim):
         raise ValueError("ANY has no value")
     return forms.evaluate(value, sizes)
+
+
+def _form(value: Dim | int) -> PolyForm:
+    assert not isinstance(value, AnyDim)
+    return forms.const(value) if isinstance(value, int) else value
 
 
 def _single_name(value: object) -> str | None:
@@ -576,10 +638,11 @@ def compare(left: DimLike | int, op: str, right: DimLike | int) -> Condition:
     elif left != right and _single_name(left) is not None and _single_name(right) is not None:
         # Two names: nothing about either decides it. The cases of a broadcast hold many.
         return Compare(left, op, right)
-    difference = sub(left, right)
-    if isinstance(difference, int):
-        return TRUE if Compare(difference, op, 0).holds({}) else FALSE
-    assert isinstance(difference, PolyForm)
+    # Not `sub`, which reads a difference of more than `forms.MAX_TERMS` terms as ANY.
+    difference = forms.sub(_form(left), _form(right))
+    value = forms.as_constant(difference)
+    if value is not None:
+        return TRUE if Compare(value, op, 0)._holds({}) else FALSE
     linear = _linear(difference)
     if linear is not None:
         return _on_one_name(*linear, op)
@@ -605,7 +668,9 @@ def divides(size: DimLike | int, divisor: int) -> Condition:
 
     Raises:
         ValueError: When the divisor is not positive, or the size is `ANY`.
+        TypeError: When the divisor is not an integer, or the size not a size.
     """
+    divisor = integer(divisor, "the divisor")
     if divisor <= 0:
         raise ValueError(f"the divisor must be positive: {divisor}")
     size = dim_or_int(size)
@@ -662,10 +727,15 @@ def all_of(*conditions: Condition) -> Condition:
 
     Returns:
         The condition: `TRUE` for none.
+
+    Raises:
+        TypeError: When a value given is not a `Condition`.
     """
     # A dict keeps the first of equal parts, in order, and finds one in constant time.
     flat: dict[Condition, None] = {}
     for condition in conditions:
+        if not isinstance(condition, Condition):
+            raise TypeError(f"not a condition: {condition!r}")
         for part in condition.parts if isinstance(condition, AllOf) else (condition,):
             if part == FALSE:
                 return FALSE
@@ -704,9 +774,14 @@ def any_of(*conditions: Condition) -> Condition:
     Returns:
         The condition: `FALSE` for none, `TRUE` when a condition and its
         opposite are both among them.
+
+    Raises:
+        TypeError: When a value given is not a `Condition`.
     """
     flat: dict[Condition, None] = {}
     for condition in conditions:
+        if not isinstance(condition, Condition):
+            raise TypeError(f"not a condition: {condition!r}")
         for part in condition.parts if isinstance(condition, AnyOf) else (condition,):
             if part == TRUE:
                 return TRUE

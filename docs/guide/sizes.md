@@ -71,6 +71,14 @@ True
 
 ```
 
+A name is read as Python reads one, in Unicode's NFKC form, wherever it is given: in a formula, to `sym`, in facts and as a key of `substitute`. So the micro sign `µ` and the Greek letter `μ` are one name:
+
+```python
+>>> sr.sym("\u00b5") == sr.dim("\u03bc")
+True
+
+```
+
 ## Formulas
 
 `parse` reads a formula. A formula is built from integers, names, `+`, `-`, `*`, `//` by a positive integer, and parentheses. `dim` calls `parse` on a string, so the two read the same text.
@@ -135,11 +143,19 @@ A division is brought to one spelling as far as the arithmetic can take it. What
 
 ```
 
+A division whose dividend is one other division, a multiple of that division's own dividend and a constant is folded too, where it comes to one formula at every size: `(n + n//2) // 3` is `n//2`, since `n` is `2*(n//2)` plus 0 or 1.
+
+```python
+>>> sr.fmt(sr.dim("(n + n//2) // 3"))
+'n//2'
+
+```
+
 Beyond that a division is an atom, and the algebra does not look inside it. `n//2 + (n + 1)//2` is `n` for every `n`, and does not compare equal to `n`. A rule then answers `Unknown` where it could have answered `Known`; it never answers wrongly.
 
 ### Formulas too large to keep
 
-Multiplying out can make many terms. A formula of more than 64 terms is read as `ANY`. No formula is ever approximated.
+Multiplying out can make many terms. A formula of more than 64 terms is read as `ANY`. So is a division nested more than 64 deep, one inside another, or one whose formula holds more than 4096 names and divisions written out, as a division that holds another twice can double its text with each. No formula is ever approximated.
 
 ```python
 >>> sr.dim("(a + 1)*(b + 1)*(c + 1)*(d + 1)*(e + 1)*(f + 1)*(g + 1)")
@@ -206,7 +222,7 @@ True
 
 ```
 
-The names are numbered in the order they are made, `selected#1`, `selected#2` and so on, counting from the start of the process. `fmt` prints such a name, but `parse` does not read that text back to the same size, because `#` is not part of a formula.
+The names are numbered in the order they are made, `selected#1`, `selected#2` and so on, counting from the start of the process. `fmt` prints such a name, but `parse` refuses that text, because `#` is not part of a formula: Python would read the rest as a comment. A printed condition writes such a name between backticks, `` `selected#1` == 3 ``, for the same reason ([Writing a guard](answers.md#writing-a-guard)).
 
 What the rules know about each kind of size:
 
@@ -219,7 +235,7 @@ What the rules know about each kind of size:
 
 ## Arithmetic
 
-The arithmetic on sizes lives in `shaperules.dims`. Each function accepts what `dim` accepts and returns a size in canonical form. The result is `ANY` when an operand is `ANY`, or when it would have more than 64 terms.
+The arithmetic on sizes lives in `shaperules.dims`. Each function accepts what `dim` accepts and returns a size in canonical form. The result is `ANY` when an operand is `ANY`, or when it would be too large to keep, as above.
 
 ```python
 >>> from shaperules import dims
@@ -259,13 +275,17 @@ True
 
 ```
 
-A size object has no operators of its own: a formula is a tuple of terms, and Python's operators would act on the tuple. `+`, `*`, `<` and the rest raise `TypeError`, and `==` compares two sizes:
+A size object has no operators of its own: a formula is a tuple of terms, and Python's operators would act on the tuple. `+`, `*`, `<` and the rest raise `TypeError`, and `==` compares two sizes. The same holds beside a NumPy integer, on either side:
 
 ```python
 >>> sr.sym("n") * 2
 Traceback (most recent call last):
     ...
 TypeError: a size has no operators: its arithmetic is shaperules.dims.add, sub, mul, floordiv and prod, or a formula as text, as dim('2*n + 1')
+
+>>> import numpy as np
+>>> sr.sym("n") == np.int64(3), sr.sym("n") in [np.int64(3)]
+(False, False)
 
 ```
 
@@ -328,7 +348,7 @@ The bounds come from the form itself. Every size is at least 0, `n + 2` is at le
 
 ## Printing and reading back
 
-`fmt` prints a size and `fmt_shape` prints a shape, the way NumPy prints one. For a formula over ordinary names, `parse` reads the text of `fmt` back to the same size.
+`fmt` prints a size and `fmt_shape` prints a shape, the way NumPy prints one. For a formula over ordinary names, `parse` reads the text of `fmt` back to the same size. An ordinary name is what `parse` reads: Python identifiers that are not keywords, joined by dots. `sym` takes any text without spaces as a name, so that a client can name a size as it likes and `fresh` can make names no formula spells; `fmt` prints such a name, `if`, `None` or `k#1`, but `parse` does not read it back.
 
 ```python
 >>> sr.fmt_shape(sr.shape("n"))
@@ -368,7 +388,7 @@ Both take a `display` function that maps a name to the text shown for it. A clie
 
 ```
 
-Each value given is an integer that is not negative: a float or a bool raises `TypeError`, and a negative integer `ValueError`. Values that make a size negative are an error too, since no array has that size:
+Each value given is an integer that is not negative: a float or a bool raises `TypeError`, and a negative integer `ValueError`. A name is given as text or as the size `sym` or `fresh` returned. Values that make a size negative are an error too, since no array has that size, and so are values that leave a formula negative whatever the other names are:
 
 ```python
 >>> sr.substitute(sr.dim("n - 1"), {"n": 0})
@@ -376,13 +396,18 @@ Traceback (most recent call last):
     ...
 ValueError: n-1 is negative for these sizes
 
+>>> sr.substitute(sr.dim("c - a - 4"), {"c": 3})
+Traceback (most recent call last):
+    ...
+ValueError: -a+c-4 is negative for these sizes, whatever the other names are
+
 ```
 
 A client can use this to turn a symbolic answer into a concrete shape once the sizes are known, without asking the rule again.
 
 ## Looking inside
 
-`is_known` says whether a size is a plain integer. `dims.names` lists the names a size or a shape mentions.
+`is_known` says whether a size is a plain integer. `dims.names` lists the names a size or a shape mentions. Both read a size as `dim` does, so `"3"` is known and `dims.names("n + m")` is `('m', 'n')`.
 
 ```python
 >>> sr.is_known(sr.dim(3)), sr.is_known(sr.dim("n")), sr.is_known(sr.ANY)

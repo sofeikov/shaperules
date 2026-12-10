@@ -401,3 +401,38 @@ def test_the_likely_reading_is_a_case(
     _likely_is_a_case(sr.squeeze(seen(shape), axis))
     _likely_is_a_case(sr.reshape(seen(shape), (2, -1)))
     _likely_is_a_case(sr.reshape(seen(shape), seen(shape[::-1])))
+
+
+def test_a_size_of_as_many_terms_as_a_size_keeps_is_compared() -> None:
+    # A difference of 64 terms and one more is more than a size keeps, and is compared all the same (#151).
+    wide = "+".join(f"x{i}" for i in range(64))
+    assert len(sr.dim(wide).terms) == 64  # type: ignore[union-attr]
+    for answer in (sr.squeeze((wide, 3)), sr.broadcast((wide,), ("n",), facts=sr.Facts().at_least("n", 1))):
+        assert isinstance(answer, Unknown)
+        assert answer.cases is not None and answer.cases.expanded()
+    same = compare(wide, "==", "n")
+    assert same.holds({**{f"x{i}": 1 for i in range(64)}, "n": 64})
+    assert not same.holds({**{f"x{i}": 0 for i in range(64)}, "n": 1})
+    assert compare(wide, ">=", wide) == TRUE
+    assert str(compare(wide, ">=", "n")) == f"{sr.fmt(wide)} >= n"
+
+
+def test_a_name_python_does_not_read_is_printed_between_backticks() -> None:
+    picked = sr.index(("n",), sr.Mask(("n",)))
+    assert isinstance(picked, Known)
+    (count,) = picked.value
+    name = sr.fmt(count)
+    answer = sr.broadcast(picked.value, (3,))
+    assert isinstance(answer, Unknown) and answer.cases is not None
+    guard = answer.cases.valid
+    assert str(guard) == f"`{name}` == 3 or `{name}` == 1"
+    # Python refuses the text, where without the backticks it read `k#1` as `k`.
+    with pytest.raises(SyntaxError):
+        eval(str(guard), {}, {})
+    shown = name.replace("#", "_")
+    assert guard.text(lambda n: n.replace("#", "_")) == f"{shown} == 3 or {shown} == 1"
+    assert guard.holds({name: 3}) and not guard.holds({name: 5})
+    assert str(divides(sr.dims.add(count, 1), 2)) == f"(`{name}`+1) % 2 == 0"
+    for keyword in ("if", "None", "lambda", "n.if"):
+        assert str(compare(sr.sym(keyword), ">=", 1)) == f"`{keyword}` >= 1"
+    assert str(compare("pkg.mod.N", ">=", 1)) == "pkg.mod.N >= 1"

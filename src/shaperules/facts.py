@@ -33,7 +33,7 @@ from typing import ParamSpec, TypeVar, cast
 from . import forms
 from ._context import ACTIVE
 from ._read import as_integer
-from .dims import AnyDim, Dim, DimLike, Run, RunNotModelled, dim, fmt, fmt_shape, names, normalize, sym
+from .dims import AnyDim, Dim, DimLike, Run, RunNotModelled, _integers, dim, fmt, fmt_shape, names, normalize, sym
 from .forms import Floor, PolyForm
 from .outcome import Unknown
 
@@ -314,7 +314,9 @@ class Facts:
                     high = found
         return low, high
 
-    def holds(self, sizes: Mapping[str, int], runs: Mapping[str, Sequence[object]] | None = None) -> bool:
+    def holds(
+        self, sizes: Mapping[str, int] | Mapping[DimLike, int], runs: Mapping[str, Sequence[object]] | None = None
+    ) -> bool:
         """Whether an assignment of sizes satisfies the facts.
 
         Each name given must keep to the bounds the facts imply for it, and
@@ -322,7 +324,8 @@ class Facts:
         the assignment leaves out is not checked.
 
         Args:
-            sizes: A size for each name.
+            sizes: A size for each name, as `shaperules.dims.substitute`
+                takes them: an integer, not negative.
             runs: The sizes of each run, by name, whose number of axes is
                 checked against the facts about it. None checks none.
 
@@ -330,10 +333,11 @@ class Facts:
             True when no fact is broken.
 
         Raises:
-            TypeError: When `sizes` or `runs` is not a mapping.
+            TypeError: When `sizes` or `runs` is not a mapping, or a size
+                is not an integer, a bool among them.
+            ValueError: When a size is negative.
         """
-        if not isinstance(sizes, Mapping):
-            raise TypeError(f"sizes is a mapping from names to integers, not {type(sizes).__name__}")
+        sizes = _integers(sizes)
         if runs is not None and not isinstance(runs, Mapping):
             raise TypeError(f"runs is a mapping from names to sizes, not {type(runs).__name__}")
         for who, axes in (runs or {}).items():
