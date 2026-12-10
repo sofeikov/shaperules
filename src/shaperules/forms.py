@@ -35,6 +35,18 @@ from typing import NamedTuple, NoReturn, TypeAlias
 MAX_TERMS = 64
 """The most terms a size keeps. `shaperules.dims` reads a larger one as `ANY`."""
 
+MAX_DEPTH = 64
+"""The most floored divisions a size nests one inside another. `shaperules.dims` reads a deeper one as `ANY`."""
+
+MAX_ATOMS = MAX_TERMS * MAX_TERMS
+"""The most atoms a size with a division holds written out, those inside its divisions too.
+
+A division can hold another twice, as `(3*n + 3*(n//2))//2`, which is
+`n + n//2 + (n + n//2)//2`, holds `n//2`, and so the text of nested
+divisions can double with each: `shaperules.dims` reads a size of more
+atoms as `ANY`.
+"""
+
 
 class Floor(NamedTuple):
     """An atom: a polynomial divided by an integer above 1, rounded down.
@@ -51,6 +63,32 @@ class Floor(NamedTuple):
 
     inner: PolyForm
     div: int
+
+    # A tuple too, and an atom has no operators either: `f * 0` would be `()`.
+
+    def __add__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ARITHMETIC)
+
+    def __radd__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ARITHMETIC)
+
+    def __mul__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ARITHMETIC)
+
+    def __rmul__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ARITHMETIC)
+
+    def __lt__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ORDER)
+
+    def __le__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ORDER)
+
+    def __gt__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ORDER)
+
+    def __ge__(self, other: object) -> NoReturn:
+        raise TypeError(_NO_ORDER)
 
 
 Atom: TypeAlias = str | Floor
@@ -98,6 +136,13 @@ class PolyForm(NamedTuple):
     def __ge__(self, other: object) -> NoReturn:
         raise TypeError(_NO_ORDER)
 
+
+# Beside a NumPy integer or array, NumPy would read a form as a nested
+# sequence and raise `ValueError`, for `n == np.int64(3)` too. With no
+# `__array_ufunc__` NumPy leaves the operator to the form: `==` compares, and
+# the rest raise `TypeError` as they do beside an int.
+PolyForm.__array_ufunc__ = None  # type: ignore[attr-defined]
+Floor.__array_ufunc__ = None  # type: ignore[attr-defined]
 
 _NO_ARITHMETIC = (
     "a size has no operators: its arithmetic is shaperules.dims.add, sub, mul, floordiv and prod, "
@@ -303,7 +348,9 @@ def floor_div(form: PolyForm, div: int) -> PolyForm:
     integers `q` and `r`, `(div*q + r) // div` is `q + r // div`. A factor
     shared by the divisor and every coefficient that is left cancels, and
     a division of a division is one division:
-    `(n//2 + 1) // 3` is `(n + 2) // 6`.
+    `(n//2 + 1) // 3` is `(n + 2) // 6`. A division beside a multiple of
+    its own dividend is folded where the quotient is one formula at every
+    size: `(n + n//2) // 3` is `n//2`.
 
     Args:
         form: The dividend.
@@ -348,9 +395,50 @@ def floor_div(form: PolyForm, div: int) -> PolyForm:
             # (x // p + r) // d == (x + r*p) // (p*d).
             inner = mono[0]
             return add(left, floor_div(add(inner.inner, const(rest_const * inner.div)), inner.div * div))
+    folded = _fold_beside(rest, rest_const, div)
+    if folded is not None:
+        return add(left, folded)
     if rest_const:
         rest[()] = rest_const
     return add(left, atom(Floor(_build(rest), div)))
+
+
+def _fold_beside(rest: Mapping[Monomial, int], rest_const: int, div: int) -> PolyForm | None:
+    """A division of a dividend that holds one division beside a multiple of that division's dividend, as no division.
+
+    With `f = x // p` and `x = p*f + s` for an `s` from 0 to `p - 1`,
+    `(a*x + b*f + c) // d` is `((a*p + b)*f + a*s + c) // d`. Where `d`
+    divides `a*p + b` and `(a*s + c) // d` is one integer `q` for every
+    such `s`, that is `(a*p + b) // d * f + q`: `(n + n//2) // 3` is
+    `n//2`.
+
+    Args:
+        rest: The terms of the dividend with a name, each coefficient below `div`.
+        rest_const: The constant of the dividend.
+        div: The divisor.
+
+    Returns:
+        The quotient, or None where the dividend is not of that kind.
+    """
+    floors = [(mono[0], b) for mono, b in rest.items() if len(mono) == 1 and isinstance(mono[0], Floor)]
+    if len(floors) != 1 or len(rest) < 2:
+        return None
+    ((inner, b),) = floors
+    others = {mono: c for mono, c in rest.items() if mono != (inner,)}
+    named = {mono: c for mono, c in inner.inner.terms if mono}
+    if others.keys() != named.keys():
+        return None
+    first, c0 = next(iter(others.items()))
+    a, left_over = divmod(c0, named[first])
+    if left_over or a <= 0 or any(c != a * named[mono] for mono, c in others.items()):
+        return None
+    c = rest_const - a * constant(inner.inner)
+    p = inner.div
+    whole, left_over = divmod(a * p + b, div)
+    # a*s + c grows with s, so its quotient is one integer when the ends agree.
+    if left_over or c // div != (a * (p - 1) + c) // div:
+        return None
+    return add(scale(atom(inner), whole), const(c // div))
 
 
 def _remove(mono: Monomial, part: Monomial) -> Monomial | None:
@@ -426,6 +514,38 @@ def names(form: object) -> tuple[str, ...]:
     found: set[str] = set()
     _collect(form, found)
     return tuple(sorted(found))
+
+
+def within(form: PolyForm, depth: int = MAX_DEPTH, atoms: int = MAX_ATOMS) -> bool:
+    """Whether a form nests its divisions at most `depth` deep and holds at most `atoms` atoms written out.
+
+    The walk stops at the first atom past either limit, so it costs no more
+    than `atoms` steps however large the form is.
+
+    Args:
+        form: A canonical form.
+        depth: The most divisions nested one inside another: 0 for none,
+            1 for `(n+1)//2 + m`, 2 for `((n+1)//2 + m)//3`.
+        atoms: The most atoms, names and divisions, as the form prints:
+            `n//2 + (n + n//2)//2` holds 6.
+
+    Returns:
+        True when the form keeps to both.
+    """
+    left = atoms
+
+    def walk(part: PolyForm, room: int) -> bool:
+        nonlocal left
+        for m, _ in part.terms:
+            left -= len(m)
+            if left < 0:
+                return False
+            for a in m:
+                if isinstance(a, Floor) and (room == 0 or not walk(a.inner, room - 1)):
+                    return False
+        return True
+
+    return walk(form, depth)
 
 
 def _collect(form: PolyForm, found: set[str]) -> None:
@@ -632,7 +752,8 @@ def format_form(form: PolyForm, display: Callable[[str], str] | None = None) -> 
 
     Returns:
         The formula. `shaperules.dims.parse` reads it back to the same size
-        when `display` is None and every name is a dotted identifier.
+        when `display` is None and every name is Python identifiers that
+        are not keywords, joined by dots.
     """
     show = display if display is not None else (lambda name: name)
     parts: list[str] = []
@@ -681,7 +802,8 @@ def from_repr(text: str | ast.AST) -> PolyForm:
         The form, in its one spelling.
 
     Raises:
-        ValueError: When the text is not the `repr` of a form.
+        ValueError: When the text is not the `repr` of a form, or a
+            product in it multiplies out to more than `MAX_TERMS` terms.
     """
     if isinstance(text, str):
         try:
@@ -735,6 +857,10 @@ def _read(node: ast.AST) -> PolyForm:
             value = const(_num(pair[1]))
             for element in _items(pair[0]):
                 value = mul(value, _read_atom(element))
+                if len(value.terms) > MAX_TERMS:
+                    # An atom that is not in its spelling can be a sum, and a product
+                    # of sums multiplies out: stop before it does.
+                    raise ValueError(f"a form of more than {MAX_TERMS} terms")
             out = add(out, value)
         return out
     if kind in _LEGACY:

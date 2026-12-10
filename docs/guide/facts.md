@@ -138,7 +138,7 @@ Every proof about sizes goes through a few checks in `shaperules.dims`: `at_leas
 
 The bounds are worked out one name at a time, with each `name <= size` fact tried in place of the name. They are sound and not complete: a chain of `name <= size` facts is followed two steps, and a product of two names is bounded only by the bounds of each.
 
-`Facts.holds(sizes)` says whether an assignment satisfies the facts, for a client or a test that checks an answer against a real run. `holds(sizes, runs={"B": (2, 3)})` checks the length of each run given too.
+`Facts.holds(sizes)` says whether an assignment satisfies the facts, for a client or a test that checks an answer against a real run. `holds(sizes, runs={"B": (2, 3)})` checks the length of each run given too. Each size is an integer that is not negative, as `substitute` takes it: a float or a bool raises `TypeError`, and a negative integer `ValueError`.
 
 ```python
 >>> f = sr.Facts().at_least("n", 1).at_most("k", "n")
