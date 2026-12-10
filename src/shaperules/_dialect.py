@@ -27,12 +27,13 @@ from typing import Any, ParamSpec, TypeVar, cast
 
 from . import axes, elementwise, functions, indexing, products, reshaping
 from . import dtypes as _dtypes
-from ._context import LIBRARY
+from ._context import ACTIVE, LIBRARY
 from ._libraries import NUMPY, Library
 from ._libraries.elements import Dtypes
 from ._libraries.jax import JAX32, JAX64
 from ._libraries.torch import TORCH
 from ._raises import relabel
+from ._read import is_bool
 from .dims import AnyDim, Dim, Run, as_shape, at_least, bounds, fmt, fmt_shape
 from .facts import Facts
 from .indexing import Mask
@@ -534,7 +535,9 @@ def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | 
     arrays alone, a boolean scalar is answered: JAX's integers there are
     positions (`IntRole.POSITION`). A key the rule refuses for itself,
     with two `...`, a slice of step 0 or more indices than axes, is
-    refused by JAX too, and is answered.
+    refused by JAX too, and is answered, as is one refused wherever the
+    boolean's axis goes (`_KEY_REFUSALS`). A bool array with no axes is a
+    boolean scalar too.
     """
     key = args[1] if len(args) > 1 else kwargs.get("key")
     # By identity: an item may be a NumPy array, which the rule refuses, and whose == is elementwise.
@@ -546,7 +549,8 @@ def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | 
     except TypeError:
         # Not a key: the rule raises its TypeError, as under every library.
         return None
-    if not any(type(item) is bool or (type(item) is Mask and item.shape == ()) for item in key):
+    # A bool array with no axes is a boolean scalar too.
+    if not any(type(item) is bool or (type(item) is Mask and item.shape == ()) or is_bool(item) for item in key):
         return None
     try:
         anyway = indexing.index(args[0] if args else kwargs["shape"], key, facts=kwargs.get("facts"))
@@ -559,8 +563,17 @@ def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | 
     return "places a boolean scalar in a key with None wrongly"
 
 
-_KEY_REFUSALS = frozenset({"index-ellipsis", "index-too-many", "slice-step-zero"})
-"""The refusals of `index` JAX makes for the key alone, a boolean scalar beside `None` or not."""
+_KEY_REFUSALS = frozenset({
+    "index-ellipsis", "index-too-many", "slice-step-zero", "index-mask-shape", "index-broadcast", "index-float-list",
+    "argument-overflow", "argument-type",
+})
+"""The refusals of `index` JAX makes wherever a boolean scalar's axis goes, beside `None` or not.
+
+A boolean scalar takes no axis of the array and broadcasts with any
+index array: a mask that does not fit its axes, index arrays that do not
+broadcast, a list of empty lists, an integer past the default integer and
+a `range` are refused before its place matters.
+"""
 
 
 _STATISTICS = frozenset({"maximum", "minimum", "mean", "median", "linear_ramp"})
@@ -620,17 +633,29 @@ def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | Non
     if not _several(repeats) or functions._one_count(repeats):
         # One count (a size is a tuple, but one count), or an iterator the rule must have whole.
         return None
+    facts = kwargs.get("facts")
+    if facts is not None and not isinstance(facts, Facts):
+        # The rule raises its TypeError, as under every library.
+        return None
+    token = ACTIVE.set(facts) if facts is not None else None
     try:
+        if hasattr(repeats, "shape") and len(repeats.shape) > 1:
+            # JAX reads an array of counts flat, as the rule does.
+            repeats = functions._leaves(repeats)[0]
         counts = functions._counts(repeats)
+        # Not negative under the facts, so that `k - 1` with `k >= 1` stated is not in doubt.
+        kept = [count if functions._not_negative(count) else 0 for count in counts]
     except (TypeError, ValueError):
         # A 0-d array, or what the rule refuses as counts.
         return None
-    if all(functions._not_negative(count) for count in counts):
+    finally:
+        if token is not None:
+            ACTIVE.reset(token)
+    if all(count is given for count, given in zip(kept, counts, strict=True)):
         return None
     axis: Any = args[2] if len(args) > 2 else kwargs.get("axis")
-    kept = [count if functions._not_negative(count) else 0 for count in counts]
     try:
-        anyway = functions.repeat(args[0] if args else kwargs["shape"], kept, axis, facts=kwargs.get("facts"))
+        anyway = functions.repeat(args[0] if args else kwargs["shape"], kept, axis, facts=facts)
     except (KeyError, TypeError, ValueError):
         # What the rule raises for, as under every library.
         return None

@@ -12,12 +12,14 @@ from __future__ import annotations
 import ast
 import builtins
 import dataclasses
+import enum
 import importlib.util
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 import shaperules as sr
@@ -477,3 +479,116 @@ def test_concatenate_out_of_range_beside_an_operand_that_may_be_empty_is_unknown
     assert _kind(torch.concatenate([(3,), (2, 2), (2,)], axis=1)) == "axis-out-of-range"
     # Refused for one reason either way.
     assert _kind(torch.concatenate([("b",), (2, 2), (3,)], axis=0)) == "join-rank"
+
+
+# --- arguments torch's parser refuses (#162) -------------------------------------------
+
+
+class _OnlyIndex:
+    """An integer only through `__index__`: torch's `int` argument takes no such object."""
+
+    def __index__(self) -> int:
+        return 0
+
+
+class _Count(enum.IntEnum):
+    ONE = 1
+
+
+@pytest.mark.parametrize("axis", [0.0, 0j, "", range(0), frozenset(), np.array([0]), np.array([0, 1]), range(1)])
+def test_an_axis_torch_does_not_take_is_refused_in_a_reduction(axis: object) -> None:
+    """torch's `dim` is an int, or a tuple or list of them: a falsy float is not `axis=()`, an array not axes."""
+    torch = _torch()
+    for name in ("sum", "amax", "count_nonzero", "mean"):
+        answer = torch.reduce_shape(name, (3, 2), axis)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", (name, axis)
+    answer = torch.reduce((3, 2), axis)
+    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", axis
+    squeezed = torch.squeeze((1, 3, 1), axis)
+    assert isinstance(squeezed, sr.Refused) and squeezed.refusal.kind == "axis-not-integer", axis
+
+
+def test_torch_takes_an_axis_as_an_int_a_numpy_integer_or_a_tuple_or_list() -> None:
+    torch = _torch()
+    assert torch.reduce_shape("sum", (3, 2), np.int64(0)) == torch.reduce_shape("sum", (3, 2), 0) == sr.Known((2,))
+    assert torch.reduce_shape("sum", (3, 2), [0, 1]) == torch.reduce_shape("sum", (3, 2), (0, 1)) == sr.Known(())
+    # Inside a tuple or a list an object with only `__index__` and a 0-d array are taken.
+    assert torch.reduce_shape("sum", (3, 2), (_OnlyIndex(),)) == sr.Known((2,))
+    assert torch.squeeze((1, 3, 1), [0, 2]) == sr.Known((3,))
+    assert torch.expand_dims((3, 2), np.int64(0)) == sr.Known((1, 3, 2))
+
+
+@pytest.mark.parametrize("value", [_OnlyIndex(), np.array(0)])
+def test_one_axis_torch_does_not_take_is_refused_everywhere(value: object) -> None:
+    """An object with only `__index__` or a 0-d NumPy array, wherever torch's `dim` is one int."""
+    torch = _torch()
+    for answer in (
+        torch.expand_dims((3, 2), value),
+        torch.concatenate([(3, 2), (3, 2)], value),
+        torch.cumulative((3, 2), value),
+        torch.swapaxes((3, 2), value, 1),
+        torch.moveaxis((3, 2), value, 1),
+        torch.stack([(3, 2), (3, 2)], value),
+        torch.diff((3, 2), 1, value),
+        torch.vecdot((3, 2), (3, 2), value),
+        torch.repeat((3, 2), 2, value),
+        torch.squeeze((1, 3), value),
+        torch.arg_reduce((3, 2), value),
+        torch.reduce_shape("sum", (3, 2), value),
+        torch.reduce_shape("max", (3, 2), value),
+    ):
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", answer
+    assert torch.diff((3,), _OnlyIndex()).refusal.kind == "argument-type"  # type: ignore[union-attr]
+    assert torch.diff((3,), np.int64(1)) == sr.Known((2,))
+
+
+@pytest.mark.parametrize("keepdims", [1, 0, np.True_, None])
+def test_keepdims_that_is_not_a_python_bool_is_refused(keepdims: object) -> None:
+    torch = _torch()
+    for answer in (
+        torch.reduce_shape("sum", (3, 2), 0, keepdims),
+        torch.reduce_shape("median", (3, 2), 0, keepdims),
+        torch.reduce((3, 2), 0, keepdims),
+        torch.arg_reduce((3, 2), 0, keepdims),
+    ):
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-type", answer
+    assert torch.arg_reduce((3, 2), 0, True) == sr.Known((1, 2))
+
+
+def test_a_bool_count_is_refused() -> None:
+    torch = _torch()
+    for answer in (torch.tile((3,), (True, 2)), torch.repeat((3,), True), torch.repeat((3,), np.True_)):
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-type", answer
+    # Counts in a list are made a tensor, which takes a bool.
+    assert torch.repeat((3,), [True, 2, 1]) == sr.Known((4,))
+    assert torch.tile((3,), (1, 2)) == sr.Known((1, 6))
+
+
+def test_calls_torch_has_no_counterpart_for_are_unknown() -> None:
+    """`torch.cat` has no `dim=None` and `torch.count_nonzero` no `keepdim`."""
+    torch = _torch()
+    flat = torch.concatenate([(2, 3), (2, 3)], axis=None)
+    assert isinstance(flat, sr.Unknown) and flat.likely is None and flat.reason.startswith("torch")
+    kept = torch.reduce_shape("count_nonzero", (2, 3), 0, keepdims=True)
+    assert isinstance(kept, sr.Unknown) and kept.likely is None and kept.reason.startswith("torch")
+    assert torch.reduce_shape("count_nonzero", (2, 3), 0) == sr.Known((3,))
+    assert TORCH.joins.flat_axis is False and TORCH.reductions["count_nonzero"].keepdims_taken is False
+
+
+def test_tensordot_by_an_int_subclass_is_a_count() -> None:
+    class MyInt(int):
+        pass
+
+    torch = _torch()
+    assert torch.tensordot((2, 2), (2, 2), MyInt(1)) == torch.tensordot((2, 2), (2, 2), _Count.ONE) == sr.Known((2, 2))
+    refused = torch.tensordot((2, 3), (3, 4), np.int64(1))
+    assert isinstance(refused, sr.Refused) and refused.refusal.raises == "Exception"
+
+
+def test_a_signed_reshape_case_below_minus_one_is_a_negative_size() -> None:
+    """At `n = 0` the sizes are -1 and -2: refused for the -2, as the rule asked with them written out."""
+    torch = _torch()
+    cases = torch.reshape((0, 0), ("n-1", "n-2")).cases  # type: ignore[union-attr]
+    assert cases is not None
+    written = torch.reshape((0, 0), (-1, -2))
+    assert cases.at({"n": 0}).refusal.kind == written.refusal.kind == "reshape-size"  # type: ignore[union-attr]

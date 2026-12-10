@@ -50,6 +50,7 @@ from .records import (
     Reduction,
     RepeatedAxisOrder,
     ScalarRepeat,
+    SeveralAxes,
     SqueezeOther,
     Versions,
     ZeroDAxis,
@@ -73,6 +74,8 @@ INDEXING = Indexing(
     numpy_bool=False,
     max_key=None,
     max_index_arrays=None,
+    default_int_key=False,
+    range_item=None,
 )
 
 _ONE_AXIS = frozenset({"max", "min", "prod", "median", "nanmedian", "quantile", "nanquantile", "percentile",
@@ -98,6 +101,9 @@ _RANGE_FIRST = frozenset({"sum", "any", "all", "mean", "nanmean", "amax", "amin"
 """The reductions that bring every axis into range before they look for one named twice; `std`, `var` and
 `nansum` look first, as torch's axes say."""
 
+_NO_KEEPDIMS = frozenset({"count_nonzero"})
+"""The reductions whose torch function has no `keepdim`."""
+
 _MISSING = frozenset({"average", "nanargmax", "nanargmin", "nanmax", "nanmin", "nanprod", "nanstd", "nanvar", "ptp"})
 """NumPy's reductions torch has no counterpart for."""
 
@@ -119,6 +125,7 @@ def _reduction(name: str) -> Reduction:
         keepdims_needs_an_axis=name in _KEEPDIMS_NEED_AN_AXIS,
         several_axes_empty_kept=Decision.ACCEPT,
         repeated_axis=RepeatedAxisOrder.RANGE_FIRST if name in _RANGE_FIRST else None,
+        keepdims_taken=name not in _NO_KEEPDIMS,
     )
 
 
@@ -151,7 +158,7 @@ AXES = Axes(
     transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
 )
 
-JOINS = Joins(empty_1d_operand=EmptyOperand.DROPPED, scalars_first=True)
+JOINS = Joins(empty_1d_operand=EmptyOperand.DROPPED, scalars_first=True, flat_axis=False)
 
 PRODUCTS = Products(
     contracted_one_broadcasts=True,
@@ -177,13 +184,19 @@ FUNCTIONS = Functions(
     diff_ends_strict=True,
     broadcast_to_keeps_size=True,
     int_as_shape=False,
+    repeat_ravels_counts=False,
 )
 
 VERSIONS = Versions(oldest=(2, 15), newest=(2, 15))
 
-# The arguments as the rules read them before NumPy's own readings were written down (#125).
+# The arguments as the rules read them before NumPy's own readings were written down (#125), and torch's parser,
+# which reads each by the type its function declares (#162).
 ARGUMENTS = Arguments(
-    several_axes=MappingProxyType({}),
+    # torch's `int[]` takes a tuple or a list, never a range or an array.
+    several_axes=MappingProxyType({
+        rule: SeveralAxes.LIST
+        for rule in ("reduce", "squeeze", "moveaxis", *(f"reduce_shape:{name}" for name in REDUCTIONS))
+    }),
     c_integers=None,
     int_as_axes=False,
     negative_size=False,
@@ -191,6 +204,8 @@ ARGUMENTS = Arguments(
     keepdims_integer=frozenset(),
     ravel_axis=frozenset(),
     numpy_casts=False,
+    declared_types=True,
+    pad_width_bool=False,
 )
 
 TORCH = Library(

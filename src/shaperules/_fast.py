@@ -162,12 +162,15 @@ def index(shape: object, key: object) -> Known[tuple[int, ...]] | None:
             axis += 1
         else:
             size = sizes[axis]
-            if not -size <= item < size:
+            if not -size <= item < size or not -_INT32 <= item < _INT32:
                 return None
             axis += 1
     out.extend(sizes[axis:])
     return Known(tuple(out))
 
+
+_INT32 = 2**31
+"""An integer of the key the fast path answers fits `int32`: JAX refuses a Python int past its default integer."""
 
 _LONG_KEY = 64
 """The most items of a key the fast path answers; at most the least `Indexing.max_key` of any library."""
@@ -215,7 +218,7 @@ def _index_in_one_pass(sizes: tuple[int, ...], items: tuple[Any, ...]) -> Known[
             if axis == rank:
                 return None
             size = sizes[axis]
-            if not -size <= item < size:
+            if not -size <= item < size or not -_INT32 <= item < _INT32:
                 return None
             axis += 1
         elif item is None:

@@ -67,6 +67,8 @@ INDEXING = Indexing(
     # Twice NumPy's most axes, 64; and 63 index arrays where the subspace holds one element.
     max_key=128,
     max_index_arrays=64,
+    default_int_key=False,
+    range_item=None,
 )
 
 # Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.
@@ -79,6 +81,7 @@ _PLAIN = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.ACCEPT,
     repeated_axis=None,
 )
@@ -89,6 +92,7 @@ _NEEDS_ELEMENTS = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.ACCEPT,
     repeated_axis=None,
 )
@@ -99,6 +103,7 @@ _STRICT = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.ACCEPT,
     repeated_axis=None,
 )
@@ -111,6 +116,7 @@ _STRICT_BEFORE_2_5 = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.DEPENDS,
     repeated_axis=None,
 )
@@ -121,6 +127,7 @@ _AVERAGE = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.ACCEPT,
     repeated_axis=None,
 )
@@ -131,6 +138,7 @@ _ARG = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.ACCEPT,
     repeated_axis=None,
 )
@@ -142,6 +150,7 @@ _BY_DTYPE = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.ACCEPT,
     repeated_axis=None,
 )
@@ -152,6 +161,7 @@ _NANARG = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.ACCEPT,
     repeated_axis=None,
 )
@@ -162,6 +172,7 @@ _QUANTILE = Reduction(
     empty_tuple=EmptyTuple.NONE,
     keepdims_scalar_one=False,
     keepdims_needs_an_axis=False,
+    keepdims_taken=True,
     several_axes_empty_kept=Decision.DEPENDS,
     repeated_axis=None,
 )
@@ -213,6 +224,8 @@ ARGUMENTS = Arguments(
         "argpartition",
     }),
     numpy_casts=True,
+    declared_types=False,
+    pad_width_bool=False,
 )
 
 NUMPY = Library(
@@ -226,7 +239,7 @@ NUMPY = Library(
         reduce_repeated_axis=RepeatedAxisOrder.RANGE_FIRST, moveaxis_alike=False,
         transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
     ),
-    joins=Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False),
+    joins=Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True),
     # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.
     products=Products(
         contracted_one_broadcasts=False,
@@ -251,6 +264,7 @@ NUMPY = Library(
         diff_ends_strict=False,
         broadcast_to_keeps_size=False,
         int_as_shape=True,
+        repeat_ravels_counts=False,
     ),
     arguments=ARGUMENTS,
     # The rules name NumPy's exceptions.

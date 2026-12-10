@@ -291,18 +291,30 @@ def _signed(
         found: list[tuple[Condition, Outcome[Shape]]] = []
         if not below:
             found.append((when, plain))
-        elif len(below) + holes > 1:
-            found.append((when, two))
-        else:
-            at = below[0]
-            hole = _reshape(operand, [None if j == at else d for j, d in enumerate(asked)], wanted)
-            if any_negative:
-                found.append((when, hole))
+        elif any_negative:
+            if len(below) + holes > 1:
+                found.append((when, two))
             else:
-                size = cast(Dim, asked[at])
-                found.append((when & compare(size, "==", -1), hole))
-                message = f"reshape: the size {fmt(size)} in {wanted} is negative"
-                found.append((when & compare(size, "<=", -2), refused("reshape-size", message)))
+                hole = _reshape(operand, [None if j == below[0] else d for j, d in enumerate(asked)], wanted)
+                found.append((when, hole))
+        else:
+            # Only -1 is the size to work out: two of them are refused first, then any size of -2 or less,
+            # as the rule refuses them asked with the sizes written out.
+            for ones in product((True, False), repeat=len(below)):
+                within = all_of(*(
+                    compare(cast(Dim, asked[i]), "==" if one else "<=", -1 if one else -2)
+                    for i, one in zip(below, ones, strict=True)
+                ))
+                minus = [i for i, one in zip(below, ones, strict=True) if one]
+                if len(minus) + holes > 1:
+                    found.append((when & within, two))
+                elif len(minus) < len(below):
+                    size = cast(Dim, asked[next(i for i, one in zip(below, ones, strict=True) if not one)])
+                    message = f"reshape: the size {fmt(size)} in {wanted} is negative"
+                    found.append((when & within, refused("reshape-size", message)))
+                else:
+                    hole = _reshape(operand, [None if j == minus[0] else d for j, d in enumerate(asked)], wanted)
+                    found.append((when & within, hole))
         readings.extend((condition, answer) for condition, answer in found if condition.under(facts) is not False)
     answers = [answer for _, answer in readings]
     if answers and all(isinstance(answer, Refused) for answer in answers):
@@ -390,10 +402,13 @@ def concatenate(
     wide = one_axis("concatenate", axis) or wide_axes("concatenate", axis)
     if wide is not None:
         return wide
+    library = LIBRARY.get()
+    if axis is None and not library.joins.flat_axis:
+        return Unknown(f"{library.name}'s concatenate takes no axis=None: it has no counterpart")
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "concatenate: need at least one array")
-    if axis is not None and LIBRARY.get().joins.empty_1d_operand is _DROPPED:
+    if axis is not None and library.joins.empty_1d_operand is _DROPPED:
         return _dropping(every, axis)
     return _concatenate(every, axis)
 

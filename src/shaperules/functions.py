@@ -25,7 +25,10 @@ from ._read import (
     as_integer,
     casts,
     checks_intp,
+    declared_axis,
+    declared_bool,
     element_kind,
+    is_array,
     is_bool,
     is_numpy_scalar,
     is_one,
@@ -159,6 +162,8 @@ def pad(
     """
     operand = ranked(shape)
     library = LIBRARY.get()
+    if library.arguments.pad_width_bool and _all_bools(pad_width):
+        return refused("argument-type", f"pad: pad_width {pad_width!r} is all bools, not integers", "TypeError")
     if library.arguments.pad_width_signed:
         typed = _pad_width_typed(pad_width)
         if typed is not None:
@@ -245,6 +250,19 @@ def _leaves(value: object, depth: int = 0) -> tuple[list[object], int]:
         found.extend(leaves)
         deepest = max(deepest, at)
     return found, deepest
+
+
+def _all_bools(pad_width: object) -> bool:
+    """Whether the widths make an array of bools: one bool, or any number of them alone, nested or in an array."""
+    if hasattr(pad_width, "dtype") and not is_numpy_scalar(pad_width):
+        return getattr(cast(Any, pad_width).dtype, "kind", None) == "b"
+    if isinstance(pad_width, (str, bytes)):
+        return False
+    try:
+        leaves = _leaves(pad_width)[0]
+    except TypeError:
+        return False
+    return bool(leaves) and all(is_bool(leaf) for leaf in leaves)
 
 
 def _pad_width_typed(pad_width: object) -> Refused | None:
@@ -369,7 +387,10 @@ def diff(
     operand = ranked(shape)
     if is_bool(n):
         raise TypeError("diff: n is an integer, not bool")
-    wide = not_integral("diff", "n", n) or one_axis("diff", axis) or wide_axes("diff", axis)
+    wide = (
+        not_integral("diff", "n", n) or declared_axis("diff", n, "n") or one_axis("diff", axis)
+        or wide_axes("diff", axis)
+    )
     if wide is not None:
         return wide
     n = as_integer(n)  # type: ignore[assignment]
@@ -453,6 +474,11 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
         if isinstance(read, Refused):
             return read
         reps = read  # type: ignore[assignment]
+    elif isinstance(reps, (tuple, list)):
+        for item in reps:
+            refusal = declared_bool("tile", "the repetition", item)
+            if refusal is not None:
+                return refusal
     counts = _counts(reps)
     rank = max(len(operand), len(counts))
     operand = (1,) * (rank - len(operand)) + operand
@@ -627,11 +653,18 @@ def repeat(
     if isinstance(repeats, Iterator):
         # An iterator is read once: the checks below and the rule read the same counts.
         repeats = list(repeats)
+    if not _one_count(repeats) and is_array(repeats) and LIBRARY.get().functions.repeat_ravels_counts:
+        # JAX ravels an array of counts of any shape.
+        repeats = _leaves(repeats)[0]  # type: ignore[assignment]
     if casts():
         read = _numpy_repeats(repeats)
         if isinstance(read, Refused):
             return read
         repeats = read  # type: ignore[assignment]
+    elif _one_count(repeats):
+        typed = declared_bool("repeat", "the count", repeats)
+        if typed is not None:
+            return typed
     if not _one_count(repeats) and _leaves(repeats)[1] > 1:
         return refused("repeat-count", f"repeat: the counts {_written(repeats)} are nested; one count or a sequence")
     if checks_intp():
