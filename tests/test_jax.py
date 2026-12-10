@@ -516,32 +516,25 @@ def test_a_bug_answers_unknown_naming_jax() -> None:
 # --- arguments JAX refuses, and its index, pad and repeat (#162) -----------------------
 
 
-@pytest.mark.parametrize("name", ["median", "nanmedian", "quantile", "nanquantile", "percentile", "nanpercentile"])
-def test_a_quantile_takes_several_axes_only_as_a_tuple(name: str) -> None:
-    """Hashed as a static argument: a list or an array has no hash. A range is no form of axes (#186)."""
+HASHED = ["median", "nanmedian", "quantile", "nanquantile", "percentile", "nanpercentile", "nansum", "nanmean",
+          "nanmax", "nanmin", "nanprod", "count_nonzero"]
+"""The reductions JAX compiles with the axis as a static argument, which it hashes."""
+
+
+@pytest.mark.parametrize("name", [*HASHED, "sum", "var", "argmax"])
+def test_the_axes_of_a_reduction_are_what_hashes(name: str) -> None:
+    """Some reductions hash their axis, and a list or an array has no hash: under JAX none takes one (#186)."""
     jax = _jax()
-    for axis in ([0], np.array([0])):
-        answer = jax.reduce_shape(name, (2, 3), axis)
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", (name, axis)
-    assert jax.reduce_shape(name, (2, 3), (0,)) == sr.Known((3,))
-    with pytest.raises(sr.UnsupportedArgument):
-        jax.reduce_shape(name, (2, 3), range(1))
-
-
-@pytest.mark.parametrize("name", ["nansum", "nanmean", "nanmax", "nanmin", "nanprod", "count_nonzero"])
-def test_a_reduction_that_hashes_its_axis_refuses_a_list(name: str) -> None:
-    jax = _jax()
-    for axis in ([0], np.array([0])):
-        answer = jax.reduce_shape(name, (2, 3), axis)
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-not-integer", (name, axis)
-    assert jax.reduce_shape(name, (2, 3), (0,)) == sr.Known((3,))
-
-
-def test_sum_and_var_take_a_list_of_axes_and_reduce_says_they_differ() -> None:
-    jax = _jax()
-    assert jax.reduce_shape("sum", (2, 3), [0]) == jax.reduce_shape("var", (2, 3), [0]) == sr.Known((3,))
-    answer = jax.reduce((2, 3), [0])
-    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known((3,))
+    for axis in ([0], np.array([0]), np.array(0), (np.array(0),), range(1)):
+        with pytest.raises(sr.UnsupportedArgument, match=r"axis must be None, .* or a tuple of them under jax"):
+            jax.reduce_shape(name, (2, 3), axis)
+        with pytest.raises(sr.UnsupportedArgument, match="under jax"):
+            jax.reduce((2, 3), axis)
+    if name != "argmax":
+        assert jax.reduce_shape(name, (2, 3), (0,)) == jax.reduce_shape(name, (2, 3), (np.int64(0),)) == sr.Known((3,))
+    assert jax.reduce_shape(name, (2, 3), np.int64(0)) == jax.reduce_shape(name, (2, 3), 0) == sr.Known((3,))
+    # Under NumPy a list is a form of axes, which its reductions written in C refuse.
+    assert isinstance(sr.reduce_shape(name, (2, 3), [0]), sr.Refused | sr.Known)
     assert jax.reduce((2, 3), (0,)) == sr.Known((3,))
 
 
@@ -569,9 +562,11 @@ def test_a_range_in_a_tuple_key_is_unsupported_and_a_bool_array_is_a_mask() -> N
     assert jax.index((3,), np.array(True)) == sr.Known((1, 3))
     assert jax.index((3,), np.array(False)) == sr.Known((0, 3))
     assert jax.index((3, 4), (np.array(True), 0)) == sr.Known((1, 4))
-    # A NumPy bool scalar is still no index: JAX fails inside.
-    with pytest.raises(TypeError, match="not an index"):
-        jax.index((3,), np.True_)
+    # A NumPy bool scalar is no index JAX takes, alone or in a tuple: JAX fails inside. A list of them is an array.
+    for key in (np.True_, (np.False_, 0)):
+        with pytest.raises(sr.UnsupportedArgument, match="key must be .* under jax"):
+            jax.index((3, 4), key)
+    assert jax.index((3,), ([np.True_, np.False_, np.True_],)) == sr.Known((2,))
 
 
 def test_pad_widths_with_a_bool_are_unsupported() -> None:

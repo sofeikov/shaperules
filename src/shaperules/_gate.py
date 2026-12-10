@@ -15,6 +15,13 @@ The gate passes the forms it takes as they are, not converted: the rules model t
 the spellings it takes (a list of axes where NumPy's reductions written in C take only a tuple, an array of axes JAX
 cannot hash, a NumPy array torch does not take as an `int`, a `uint64` NumPy will not cast to `intp`), so converting
 a list to a tuple or a NumPy integer to an `int` here would change their answers. See `docs/reference/arguments.md`.
+
+A library takes fewer forms than NumPy in some places, and the gate takes fewer there under it: `narrowing` reads them
+from the library's record (`Library`), and each rule's gate is built once for each library it is asked under, the
+library read from `_context.LIBRARY`. torch reads each argument by the type its function declares, so no NumPy array
+is an argument there and no NumPy bool a bool (`Arguments.declared_types`); JAX hashes the axes of some of its
+reductions (`SeveralAxes.STATIC`), so under it the axes of a reduction are only what hashes. A form a library does
+not take is unsupported under it: `UnsupportedArgument`, as for a form no library takes.
 """
 from __future__ import annotations
 
@@ -22,10 +29,14 @@ import functools
 import inspect
 import reprlib
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, ParamSpec, TypeVar, cast
 
+from ._context import LIBRARY
+from ._libraries import NUMPY, Library
+from ._libraries.records import SeveralAxes
 from .dims import AnyDim, Run
 from .forms import PolyForm
 from .outcome import UnsupportedArgument
@@ -68,6 +79,25 @@ def is_int(value: object) -> bool:
     if type(value) is numpy.ndarray:
         return value.ndim == 0 and value.dtype.kind in "iu"  # type: ignore[attr-defined]
     return isinstance(value, numpy.integer) and not isinstance(value, numpy.timedelta64)
+
+
+def is_scalar_int(value: object) -> bool:
+    """One integer that is not an array: an `int` that is not a bool nor of a subclass, or a NumPy integer."""
+    if type(value) is int:
+        return True
+    numpy = _numpy()
+    return numpy is not None and isinstance(value, numpy.integer) and not isinstance(value, numpy.timedelta64)
+
+
+def _holds_array(value: object) -> bool:
+    """Whether a value is a NumPy array, or a `tuple` or a `list` that holds one at any depth."""
+    numpy = _numpy()
+    if numpy is None:
+        return False
+    if type(value) is numpy.ndarray:
+        return True
+    kind = type(value)
+    return (kind is tuple or kind is list) and any(_holds_array(item) for item in value)  # type: ignore[attr-defined]
 
 
 def is_bool(value: object) -> bool:
@@ -192,12 +222,15 @@ def is_pad_width(value: object) -> bool:
 
 
 def is_tensordot_axes(value: object) -> bool:
-    """A count of axes, or a pair of axes of each operand; or an integer array of up to two axes."""
+    """A count of axes, or a pair of the axes of each operand; or an integer array of a pair, of one axis or two.
+
+    A pair has two items: NumPy unpacks a sequence or an array of any other length into two and raises `ValueError`.
+    """
     if is_int(value):
         return True
     if _is_sequence(value):
-        return all(is_int(item) or is_ints(item) for item in value)  # type: ignore[attr-defined]
-    return _is_int_array(value, 2)
+        return len(value) == 2 and all(is_int(item) or is_ints(item) for item in value)  # type: ignore[arg-type, attr-defined]
+    return _is_int_array(value, 2) and len(value) == 2  # type: ignore[arg-type]
 
 
 def _is_slice(value: object) -> bool:
@@ -267,28 +300,38 @@ def is_rule(value: object) -> bool:
     return type(value) is str or callable(value)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Kind:
     """A kind of argument: what checks a value's form, and the forms in words for the message.
 
     A kind with no check passes every value to the rule, for a parameter that is not an integer nor a sequence:
-    `reason` says why.
+    `reason` says why. `plain` is the forms in words with no NumPy array among them, for a library that takes none
+    (`narrowing`). Kinds are compared by identity: two parameters of one check may be narrowed apart.
     """
 
     name: str
     forms: str
     check: Callable[[object], bool] | None = None
     reason: str = ""
+    plain: str = ""
 
 
 _ONE = "an int, a NumPy integer or a 0-d integer array"
+_ONE_PLAIN = "an int or a NumPy integer"
 _SIZES = "sizes (ints, NumPy integers, formulas as text such as 'n+1', forms, ANY) and at most one run such as '*B'"
 
 AXES = Kind(
     "axes", f"None, {_ONE}, or a tuple, list or 1-d integer array of them", is_axes,
+    plain=f"None, {_ONE_PLAIN}, or a tuple or list of them",
 )
-INTEGER = Kind("integer", _ONE, is_int)
+REDUCED_AXES = Kind("axes", AXES.forms, is_axes, plain=AXES.plain)
+"""The axes of a reduction: those of `AXES`, narrowed apart under a library that hashes them."""
+TRANSPOSE_AXES = Kind("axes", AXES.forms, is_axes, plain=AXES.plain)
+"""The axes of `transpose`: those of `AXES`, narrowed apart under a library that takes no one integer there."""
+INTEGER = Kind("integer", _ONE, is_int, plain=_ONE_PLAIN)
 BOOL = Kind("bool", "a bool or a NumPy bool", is_bool)
+KEEPDIMS = Kind("bool", BOOL.forms, is_bool)
+"""`keepdims` of a reduction: a bool, narrowed apart under a library that takes only Python's."""
 SHAPE = Kind("shape", f"a shape: a tuple or list of {_SIZES}, or the same as text such as '(n, 3)'", is_shape)
 SHAPE_OR_NONE = Kind("shape or None", f"None or {SHAPE.forms}", _optional(is_shape))
 OPERAND = Kind(
@@ -298,8 +341,11 @@ NEW_SHAPE = Kind(
     "new shape",
     f"one size, or a tuple, list or 1-d integer array of sizes ({_SIZES}), or text such as '(n, 3)'",
     is_new_shape,
+    plain=f"one size, or a tuple or list of sizes ({_SIZES}), or text such as '(n, 3)'",
 )
-NEW_SHAPE_OR_NONE = Kind("new shape or None", f"None or {NEW_SHAPE.forms}", _optional(is_new_shape))
+NEW_SHAPE_OR_NONE = Kind(
+    "new shape or None", f"None or {NEW_SHAPE.forms}", _optional(is_new_shape), plain=f"None or {NEW_SHAPE.plain}",
+)
 SHAPES = Kind("shapes", "a tuple or list of shapes, each a tuple or list of sizes or a text", is_shapes)
 SIZE = Kind("size", "a size: an int, a NumPy integer, a 0-d integer array, a formula as text, a form or ANY", is_size)
 COUNTS = Kind(
@@ -307,19 +353,26 @@ COUNTS = Kind(
     "a count (an int, a NumPy integer, a 0-d integer array, or a size such as 'k'), "
     "or a tuple, list or 1-d integer array of them",
     is_counts,
+    plain="a count (an int, a NumPy integer, or a size such as 'k'), or a tuple or list of them",
 )
-KTH = Kind("kth", f"{_ONE}, or a tuple, list or 1-d integer array of them", is_kth)
+KTH = Kind(
+    "kth", f"{_ONE}, or a tuple, list or 1-d integer array of them", is_kth,
+    plain=f"{_ONE_PLAIN}, or a tuple or list of them",
+)
 PAD_WIDTH = Kind(
     "pad widths",
     "a width (an int, a NumPy integer, a 0-d integer array, or a size such as 'k'), a tuple or list of widths "
     "or of pairs of widths, or an integer array of at most two axes",
     is_pad_width,
+    plain="a width (an int, a NumPy integer, or a size such as 'k'), or a tuple or list of widths or of pairs of "
+    "widths",
 )
 TENSORDOT_AXES = Kind(
     "tensordot axes",
     f"{_ONE}, a pair of the axes of each operand (each {_ONE}, or a tuple, list or 1-d integer array of them), "
-    "or an integer array of at most two axes",
+    "or an integer array of a pair",
     is_tensordot_axes,
+    plain=f"{_ONE_PLAIN}, or a pair of the axes of each operand (each {_ONE_PLAIN}, or a tuple or list of them)",
 )
 INDEX_KEY = Kind(
     "index key",
@@ -354,18 +407,18 @@ _TWO = {"a": SHAPE, "b": SHAPE, "facts": FACTS}
 
 TABLE: dict[str, dict[str, Kind]] = {
     # Axes.
-    "arg_reduce": {**_SHAPED, "axis": AXES, "keepdims": BOOL},
+    "arg_reduce": {**_SHAPED, "axis": AXES, "keepdims": KEEPDIMS},
     "cumulative": {**_SHAPED, "axis": AXES},
     "expand_dims": {**_SHAPED, "axis": AXES},
     "moveaxis": {**_SHAPED, "source": AXES, "destination": AXES},
     "normalize_axes": {"axis": AXES, "rank": INTEGER},
     "normalize_axis": {"axis": AXES, "rank": INTEGER},
-    "reduce": {**_SHAPED, "axis": AXES, "keepdims": BOOL, "needs_elements": BOOL, "scalar_axis": BOOL},
-    "reduce_shape": {"name": NAME, **_SHAPED, "axis": AXES, "keepdims": BOOL},
+    "reduce": {**_SHAPED, "axis": REDUCED_AXES, "keepdims": KEEPDIMS, "needs_elements": BOOL, "scalar_axis": BOOL},
+    "reduce_shape": {"name": NAME, **_SHAPED, "axis": REDUCED_AXES, "keepdims": KEEPDIMS},
     "reduce_shape_names": {},
     "squeeze": {**_SHAPED, "axis": AXES},
     "swapaxes": {**_SHAPED, "axis1": AXES, "axis2": AXES},
-    "transpose": {**_SHAPED, "axes": AXES},
+    "transpose": {**_SHAPED, "axes": TRANSPOSE_AXES},
     # Broadcasting and the matrix product.
     "broadcast": {"shapes": OPERAND, "facts": FACTS},
     "broadcast_arrays": {"shapes": OPERAND, "facts": FACTS},
@@ -438,83 +491,229 @@ def _shown(value: object) -> str:
     return name
 
 
-def _refuse(rule: str, argument: str, kind: Kind, value: object) -> UnsupportedArgument:
-    message = f"{rule}: {argument} must be {kind.forms}, not {_shown(value)}"
+def _refuse(rule: str, argument: str, kind: Kind, value: object, where: str = "") -> UnsupportedArgument:
+    message = f"{rule}: {argument} must be {kind.forms}{where}, not {_shown(value)}"
     return UnsupportedArgument(rule, argument, message)
+
+
+# --- the forms a library narrows ---------------------------------------------------------------------------------
+
+
+def _restricted(kind: Kind, forms: str, also: Callable[[object], bool]) -> Kind:
+    """`kind`, taking only the values `also` takes too: a narrower kind, whose forms in words are `forms`."""
+    check = kind.check
+    assert check is not None
+    return Kind(kind.name, forms, lambda value: check(value) and also(value), plain=kind.plain)
+
+
+def _no_array(value: object) -> bool:
+    return not _holds_array(value)
+
+
+def _python_bool(value: object) -> bool:
+    return type(value) is bool
+
+
+def _hashable_axes(value: object) -> bool:
+    """None, one integer that is not an array, or a `tuple` of them: what hashes, as a static argument must."""
+    if value is None or is_scalar_int(value):
+        return True
+    return type(value) is tuple and all(is_scalar_int(item) for item in value)
+
+
+def _not_one(value: object) -> bool:
+    return not is_int(value)
+
+
+def _shape_or_int(value: object) -> bool:
+    return type(value) is int or is_shape(value)
+
+
+def _no_numpy_bool(value: object) -> bool:
+    """Whether no item of an index key is a NumPy bool scalar: a list of them is an array, which is a key."""
+    numpy = _numpy()
+    if numpy is None:
+        return True
+    items = value if type(value) is tuple else (value,)
+    return not any(type(item) is numpy.bool_ for item in items)
+
+
+_DECLARED: tuple[Kind, ...] = (
+    INTEGER, AXES, REDUCED_AXES, TRANSPOSE_AXES, NEW_SHAPE, NEW_SHAPE_OR_NONE, COUNTS, KTH, PAD_WIDTH, TENSORDOT_AXES,
+)
+"""The kinds that take a NumPy array among their forms, as an argument of the library's own function."""
+
+
+@functools.cache
+def narrowing(library: Library) -> Mapping[Kind, Kind]:
+    """The kinds `library` takes fewer forms of than NumPy, each to the narrower kind it takes, read from its record.
+
+    - A library that reads each argument by the type its function declares (`Arguments.declared_types`, torch)
+      takes no NumPy array, of any number of axes, alone or in a sequence, where an integer or several go, and
+      only a Python bool as `keepdims`: its integers are Python ints and NumPy integers, its bools Python's.
+    - A library that hashes the axes of some of its reductions (`SeveralAxes.STATIC`, JAX) takes the axes of
+      every reduction only as None, one integer that is not an array, or a `tuple` of them: what hashes.
+    - A library that takes no one integer as the axes of `transpose` (`Arguments.int_as_axes`, torch and JAX) takes
+      None or several there.
+    - A library that takes no one integer of NumPy's as a shape (`Functions.int_as_shape`, torch) takes a shape or
+      a Python int as an operand of `broadcast`.
+    - A library that takes no NumPy bool as an item of an index key (`Indexing.numpy_bool`, torch and JAX) takes
+      no NumPy bool scalar there; a 0-d bool array and a list of NumPy bools are keys under it.
+
+    NumPy's is empty. Made once for each library, and kept.
+    """
+    narrower: dict[Kind, Kind] = {}
+    arguments = library.arguments
+    declared = arguments.declared_types
+    if declared:
+        for kind in _DECLARED:
+            narrower[kind] = _restricted(kind, kind.plain, _no_array)
+        narrower[KEEPDIMS] = _restricted(KEEPDIMS, "a bool, not a NumPy bool", _python_bool)
+    if any(spelling is SeveralAxes.STATIC for spelling in arguments.several_axes.values()):
+        hashed = narrower.get(REDUCED_AXES, REDUCED_AXES)
+        narrower[REDUCED_AXES] = _restricted(hashed, f"None, {_ONE_PLAIN}, or a tuple of them", _hashable_axes)
+    if not arguments.int_as_axes:
+        several = "a tuple or list" if declared else "a tuple, list or 1-d integer array"
+        one = _ONE_PLAIN if declared else _ONE
+        axes = narrower.get(TRANSPOSE_AXES, TRANSPOSE_AXES)
+        narrower[TRANSPOSE_AXES] = _restricted(axes, f"None, or {several} of integers ({one})", _not_one)
+    if not library.functions.int_as_shape:
+        forms = f"a shape (a tuple or list of {_SIZES}, or text), or an int"
+        narrower[OPERAND] = _restricted(OPERAND, forms, _shape_or_int)
+    if not library.indexing.numpy_bool:
+        forms = INDEX_KEY.forms.replace("a bool,", "a bool (not a NumPy bool),")
+        narrower[INDEX_KEY] = _restricted(INDEX_KEY, forms, _no_numpy_bool)
+    return MappingProxyType(narrower)
+
+
+# --- the check of a call --------------------------------------------------------------------------------------------
 
 
 Check = Callable[[tuple[Any, ...], dict[str, Any]], None]
 
 
-def checker(rule: str, function: Callable[..., Any]) -> Check:
-    """What checks a call of `rule`, whose signature is `function`'s, against `TABLE`: raising, or returning None.
+@dataclass(frozen=True)
+class _Layout:
+    """Where a rule's checked parameters are in a call: read from its signature once."""
 
-    Built once: the positions and names of the parameters checked are read from the signature here, not per call.
+    positional: tuple[tuple[int, str], ...]
+    count: int
+    rest: str | None
+    keywords: frozenset[str]
 
-    Raises:
-        KeyError: When `TABLE` has no entry for the rule or for one of its parameters.
-    """
+
+def _layout(rule: str, function: Callable[..., Any]) -> _Layout:
     kinds = TABLE[rule]
-    positional: list[tuple[int, str, Kind]] = []
-    keywords: dict[str, Kind] = {}
-    rest: tuple[str, Kind] | None = None
+    positional: list[tuple[int, str]] = []
+    keywords: set[str] = set()
+    rest: str | None = None
     count = 0
-    for parameter in inspect.signature(function).parameters.values():
+    parameters = inspect.signature(function).parameters
+    for parameter in parameters.values():
         if parameter.name not in kinds:
             raise KeyError(f"{rule}: the gate's table has no kind for the parameter {parameter.name!r}")
-        kind = kinds[parameter.name]
+        checked = kinds[parameter.name].check is not None
         if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD):
-            if kind.check is not None:
-                positional.append((count, parameter.name, kind))
+            if checked:
+                positional.append((count, parameter.name))
             count += 1
         elif parameter.kind is parameter.VAR_POSITIONAL:
-            rest = (parameter.name, kind) if kind.check is not None else None
-        if parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY) and kind.check is not None:
-            keywords[parameter.name] = kind
-    if stray := set(kinds) - set(inspect.signature(function).parameters):
+            rest = parameter.name if checked else None
+        if parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY) and checked:
+            keywords.add(parameter.name)
+    if stray := set(kinds) - set(parameters):
         raise KeyError(f"{rule}: the gate's table names parameters the rule does not have: {sorted(stray)}")
-    checked = tuple(positional)
+    return _Layout(tuple(positional), count, rest, frozenset(keywords))
+
+
+def _check(rule: str, layout: _Layout, kinds: Mapping[str, Kind], where: Mapping[str, str]) -> Check:
+    """The check of a call of `rule` against `kinds`, by parameter; `where` names the library a kind is narrowed for."""
+    checked = tuple((at, argument, kinds[argument]) for at, argument in layout.positional)
+    count = layout.count
+    rest = None if layout.rest is None else (layout.rest, kinds[layout.rest])
+    keywords = {argument: kinds[argument] for argument in layout.keywords}
 
     def check(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         given = len(args)
         for at, argument, kind in checked:
             if at < given and not kind.check(args[at]):  # type: ignore[misc]
-                raise _refuse(rule, argument, kind, args[at])
+                raise _refuse(rule, argument, kind, args[at], where.get(argument, ""))
         if rest is not None and given > count:
             argument, kind = rest
             for value in args[count:]:
                 if not kind.check(value):  # type: ignore[misc]
-                    raise _refuse(rule, argument, kind, value)
+                    raise _refuse(rule, argument, kind, value, where.get(argument, ""))
         if kwargs:
             for argument, value in kwargs.items():
                 kind = keywords.get(argument)  # type: ignore[assignment]
                 if kind is not None and not kind.check(value):  # type: ignore[misc]
-                    raise _refuse(rule, argument, kind, value)
+                    raise _refuse(rule, argument, kind, value, where.get(argument, ""))
 
     return check
+
+
+class Gate:
+    """What checks a call of one rule against `TABLE`, under each library: raising, or returning None.
+
+    Called with the call's arguments and the library: `gate(args, kwargs, library)`. The positions and names of
+    the parameters checked are read from the signature once, and the check for a library is made the first time
+    the rule is asked under it, from its `narrowing`, and kept: never per call.
+
+    Raises:
+        KeyError: When made, where `TABLE` has no entry for the rule or for one of its parameters.
+    """
+
+    def __init__(self, rule: str, function: Callable[..., Any]) -> None:
+        self.rule = rule
+        self._layout = _layout(rule, function)
+        self.made: dict[Library, Check] = {}
+        self.base = self.made[NUMPY] = _check(rule, self._layout, TABLE[rule], {})
+
+    def of(self, library: Library) -> Check:
+        """The check of a call under `library`."""
+        found = self.made.get(library)
+        if found is None:
+            narrower = narrowing(library)
+            kinds = {argument: narrower.get(kind, kind) for argument, kind in TABLE[self.rule].items()}
+            where = {argument: f" under {library.name}" for argument, kind in kinds.items()
+                     if kind is not TABLE[self.rule][argument]}
+            found = self.base if not where else _check(self.rule, self._layout, kinds, where)
+            self.made[library] = found
+        return found
+
+    def __call__(self, args: tuple[Any, ...], kwargs: dict[str, Any], library: Library) -> None:
+        self.of(library)(args, kwargs)
+
+
+def checker(rule: str, function: Callable[..., Any]) -> Gate:
+    """The gate of `rule`, whose signature is `function`'s: see `Gate`."""
+    return Gate(rule, function)
 
 
 def gated(function: Callable[P, R]) -> Callable[P, R]:
     """Put the gate in front of a public rule: each call's arguments are checked before the rule is asked.
 
-    The rule is found in `TABLE` by the function's name. The check is kept as the wrapper's `gate`, for the
-    `Dialect`'s guards, which read the arguments before the rule does.
+    The rule is found in `TABLE` by the function's name, and checked under the library the call is asked for,
+    `_context.LIBRARY`. The gate is kept as the wrapper's `gate`, for the `Dialect`'s guards, which read the
+    arguments before the rule does.
 
     Raises:
-        UnsupportedArgument: On a call, for an argument whose form its kind does not take.
+        UnsupportedArgument: On a call, for an argument whose form its kind does not take under the library.
     """
-    check = checker(function.__name__, function)
+    gate = checker(function.__name__, function)
+    made, base, get = gate.made, gate.base, LIBRARY.get
 
     @functools.wraps(function)
     def rule(*args: P.args, **kwargs: P.kwargs) -> R:
-        check(args, kwargs)
+        library = get()
+        (base if library is NUMPY else made.get(library) or gate.of(library))(args, kwargs)
         return function(*args, **kwargs)
 
-    rule.gate = check  # type: ignore[attr-defined]
+    rule.gate = gate  # type: ignore[attr-defined]
     return rule
 
 
-def gate_of(function: Callable[..., Any]) -> Check | None:
+def gate_of(function: Callable[..., Any]) -> Gate | None:
     """The check `gated` put in front of a rule, or None for a rule with no parameter checked."""
     return getattr(function, "gate", None)
 

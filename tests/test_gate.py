@@ -210,7 +210,7 @@ CATALOGUE: dict[str, Callable[[], object]] = {
 """Forms no rule supports for any argument but those named in `TAKES`."""
 
 TAKES = {
-    "a bool": {_gate.BOOL, _gate.INDEX_KEY},
+    "a bool": {_gate.BOOL, _gate.KEEPDIMS, _gate.INDEX_KEY},
 }
 """The kinds that take a form of the catalogue: a bool where the argument is one, and in an index key."""
 
@@ -246,16 +246,22 @@ def test_a_form_outside_the_list_is_unsupported(rule: str, parameter: str, form:
 ACCEPTED: dict[_gate.Kind, list[object]] = {
     _gate.INTEGER: [1, -1, 2**70, np.int8(1), np.uint64(2**63), np.array(1), np.array(1, np.uint8)],
     _gate.AXES: [None, 0, np.int64(0), np.array(0), (0, 1), [0, 1], (np.int32(0),), np.array([0, 1]), ()],
+    _gate.REDUCED_AXES: [None, 0, np.int64(0), np.array(0), (0, 1), [0, 1], (np.array(0),), np.array([0, 1]), ()],
+    _gate.TRANSPOSE_AXES: [None, 0, np.int64(0), np.array(0), (1, 0), [1, 0], (np.array(1), 0), np.array([1, 0])],
     _gate.BOOL: [True, False, np.True_, np.False_],
+    _gate.KEEPDIMS: [True, False, np.True_, np.False_],
     _gate.SIZE: [3, np.int64(3), "n", "n + 1", sr.sym("k"), sr.ANY],
     _gate.SHAPE: [(), (2, 3), [2, 3], ("n", 3), (sr.ANY, "*B"), "n, 3", (np.int64(2),), (sr.dim("m + 1"),)],
     _gate.NEW_SHAPE: [6, -1, (2, 3), [2, -1], np.array([2, 3]), np.int64(6), ("n", 2)],
+    _gate.NEW_SHAPE_OR_NONE: [None, 6, (2, 3), np.array([2, 3]), np.int64(6)],
     _gate.OPERAND: [(2, 3), [2, 3], 3, np.array([2, 3]), "n, 3"],
     _gate.SHAPES: [[(2,), (3,)], ((2,), "n"), []],
     _gate.COUNTS: [2, np.int64(2), [1, 2], (1, 2), np.array([1, 2]), "k", ["k", 1]],
     _gate.KTH: [0, -1, [0, 1], (0,), np.array([0, 1]), np.int64(1)],
     _gate.PAD_WIDTH: [1, "k", (1, 2), [[1, 2], [3, 4]], ((1,),), np.array([[1, 2]]), np.int64(1)],
-    _gate.TENSORDOT_AXES: [1, np.int64(1), (1, 0), ([1], [0]), [[1, 2], [0, 1]], np.array([1, 0])],
+    _gate.TENSORDOT_AXES: [
+        1, np.int64(1), (1, 0), ([1], [0]), [[1, 2], [0, 1]], np.array([1, 0]), np.array([[1], [0]]), ([], []),
+    ],
     _gate.INDEX_KEY: [
         0, -1, np.int64(0), True, np.True_, None, Ellipsis, slice(1, None), slice(sr.dim("n"), None, 2), [0, 1],
         [True, False],
@@ -283,7 +289,10 @@ REFUSED: dict[_gate.Kind, list[object]] = {
     _gate.COUNTS: [True, [[2]], np.array([[2]]), [True, 1], np.array([1.0])],
     _gate.KTH: [True, [[0]], np.array([[0]]), np.array(True), [True]],
     _gate.PAD_WIDTH: [True, [[[1, 2]]], np.array([[[1]]]), (True, 1), {0: 1}],
-    _gate.TENSORDOT_AXES: [True, (True, False), np.array([[[1]]]), ((1,), ((0,),))],
+    _gate.TENSORDOT_AXES: [
+        True, (True, False), np.array([[[1]]]), ((1,), ((0,),)), (), ([1],), ([1], [0], []), np.array([1]),
+        np.array([[1, 0]]),
+    ],
     _gate.INDEX_KEY: [
         1.5, "x", np.array([0, 1]), range(2), [0, slice(None)], [0, None], (range(1),), slice(True, None),
     ],
@@ -305,6 +314,136 @@ def test_a_supported_value_the_library_refuses_is_still_refused() -> None:
     assert isinstance(sr.reduce((2, 3), 5), sr.Refused)
     assert isinstance(sr.repeat((3,), -1), sr.Refused)
     assert isinstance(sr.reduce_shape("argmax", (2, 3), (0,)), sr.Refused)
+
+
+# --- the forms a library narrows ------------------------------------------------------------------------------
+
+
+LIBRARIES = {"torch": _dialect.TORCH, "jax32": _dialect.JAX32, "jax64": _dialect.JAX64}
+"""The libraries the rules answer for besides NumPy, by the name of their measurement."""
+
+NOT_ARGUMENTS = {
+    _gate.SHAPE: "an operand's shape, which the rules read, not the library",
+    _gate.SHAPE_OR_NONE: "an operand's shape",
+    _gate.SHAPES: "the operands' shapes",
+    _gate.SIZE: "a size of the rules' own: broadcast_pair, match_pair and slice_length are held by no other library",
+    _gate.INDEX_KEY: "a key, whose integer arrays are written IntArray(shape); a 0-d array is a key in all three",
+    _gate.SLICE: "a slice, whose bounds no NumPy array is",
+    _gate.OPERAND: "an operand of broadcast, narrowed by `Functions.int_as_shape`",
+    _gate.TABLE["function_shape"]["operands"]: "an operand's shape or size, held by no other library",
+}
+"""The kinds that take a NumPy array but no library narrows for it: none is an argument of the library's function."""
+
+
+def test_numpy_narrows_nothing() -> None:
+    assert _gate.narrowing(_dialect.NUMPY) == {}
+
+
+@pytest.mark.parametrize("name", list(LIBRARIES))
+def test_a_narrowed_kind_takes_fewer_of_the_same_forms(name: str) -> None:
+    narrower = _gate.narrowing(LIBRARIES[name])
+    assert narrower, name
+    kinds = {kind for kinds in _gate.TABLE.values() for kind in kinds.values()}
+    for kind, narrowed in narrower.items():
+        assert kind in kinds and narrowed.check is not None and narrowed.name == kind.name, kind
+        taken = [value for value in ACCEPTED[kind] if narrowed.check(value)]
+        # Each takes a form, and fewer than the kind it narrows: never one the kind refuses.
+        assert taken and len(taken) < len(ACCEPTED[kind]), (name, kind.name)
+        assert all(kind.check(value) for value in [*taken, *REFUSED.get(kind, [])] if narrowed.check(value))  # type: ignore[misc]
+
+
+def test_every_kind_that_takes_an_array_is_narrowed_where_arrays_are_not_arguments() -> None:
+    """A library that reads its arguments by their declared type takes no NumPy array: each kind decides (#186)."""
+    narrower = _gate.narrowing(_dialect.TORCH)
+    arrays = (np.array(0), np.array([0, 1]), np.array([[0, 1], [1, 0]]), (np.array(0),), ((np.array(0), 1),))
+    for rule, kinds in _gate.TABLE.items():
+        for parameter, kind in kinds.items():
+            if kind.check is None or not any(kind.check(value) for value in arrays):
+                continue
+            if kind in NOT_ARGUMENTS:
+                continue
+            assert kind in narrower and kind.plain, (rule, parameter)
+            assert not any(narrower[kind].check(value) for value in arrays), (rule, parameter)  # type: ignore[misc]
+
+
+NARROWED: dict[str, list[tuple[str, Callable[[Any], object]]]] = {
+    "torch": [
+        ("an array axis", lambda rules: rules.cumulative((2, 3), np.array(0))),
+        ("an array axis in a tuple", lambda rules: rules.reduce((2, 3), (np.array(0), 1))),
+        ("an array of axes", lambda rules: rules.expand_dims((2,), np.array([0]))),
+        ("an array of axes to reduce", lambda rules: rules.reduce_shape("sum", (2, 3), np.array([0]))),
+        ("an array of axes to transpose", lambda rules: rules.transpose((2, 3), np.array([1, 0]))),
+        ("an array n", lambda rules: rules.diff((3,), np.array(1))),
+        ("an array of counts", lambda rules: rules.repeat((3,), np.array([1, 2, 0]))),
+        ("an array of repetitions", lambda rules: rules.tile((3,), np.array([2]))),
+        ("an array shape", lambda rules: rules.reshape((6,), np.array([2, 3]))),
+        ("an array target", lambda rules: rules.broadcast_to((3,), np.array([2, 3]))),
+        ("an array new shape", lambda rules: rules.like((3,), np.array([2]))),
+        ("an array of widths", lambda rules: rules.pad((3,), np.array([1, 1]))),
+        ("an array of tensordot axes", lambda rules: rules.tensordot((2, 3), (3, 4), np.array([1, 0]))),
+        ("an array of positions", lambda rules: rules.partition((3,), np.array([0, 1]))),
+        ("a NumPy bool keepdims", lambda rules: rules.reduce((2, 3), 0, np.True_)),
+        ("a NumPy bool keepdims of argmax", lambda rules: rules.arg_reduce((2, 3), 0, np.True_)),
+        ("one integer as the axes of transpose", lambda rules: rules.transpose((3,), 0)),
+        ("a NumPy integer as an operand", lambda rules: rules.broadcast((2,), np.int64(2))),
+        ("an array as an operand", lambda rules: rules.broadcast((2,), np.array([2]))),
+        ("a NumPy bool in a key", lambda rules: rules.index((3,), np.True_)),
+    ],
+    "jax32": [
+        ("a list of axes to reduce", lambda rules: rules.reduce_shape("sum", (2, 3), [0, 1])),
+        ("a list of axes", lambda rules: rules.reduce((2, 3), [0])),
+        ("an array of axes to reduce", lambda rules: rules.reduce_shape("nansum", (2, 3), np.array([0]))),
+        ("an array axis to reduce", lambda rules: rules.reduce_shape("median", (2, 3), np.array(0))),
+        ("an array axis in a tuple to reduce", lambda rules: rules.reduce_shape("mean", (2, 3), (np.array(0),))),
+        ("one integer as the axes of transpose", lambda rules: rules.transpose((3,), np.int64(0))),
+        ("a NumPy bool in a key", lambda rules: rules.index((3, 4), (0, np.False_))),
+    ],
+}
+NARROWED["jax64"] = NARROWED["jax32"]
+
+
+@pytest.mark.parametrize(("name", "call"), [(name, call) for name, calls in NARROWED.items() for _, call in calls],
+                         ids=[f"{name}: {what}" for name, calls in NARROWED.items() for what, _ in calls])
+def test_a_form_the_library_does_not_take_is_unsupported_under_it(name: str, call: Callable[[Any], object]) -> None:
+    profile = LIBRARIES[name]
+    rules = _dialect.Dialect(profile, _dialect.RULES)
+    with pytest.raises(sr.UnsupportedArgument, match=f"under {profile.name}, not "):
+        call(rules)
+    # A form the rules support under NumPy, answered there.
+    call(sr)
+    # The gate under the library set is the same, whoever asks: the module's rules under `_context.LIBRARY`.
+    token = sr._context.LIBRARY.set(profile)
+    try:
+        with pytest.raises(sr.UnsupportedArgument):
+            call(sr)
+    finally:
+        sr._context.LIBRARY.reset(token)
+
+
+@pytest.mark.parametrize("name", list(NARROWED))
+def test_every_narrowed_kind_has_an_example(name: str) -> None:
+    profile = LIBRARIES[name]
+    found = set()
+    for _, call in NARROWED[name]:
+        try:
+            call(_dialect.Dialect(profile, _dialect.RULES))
+        except sr.UnsupportedArgument as error:
+            found.add(_gate.TABLE[error.rule][error.argument])
+    assert found == set(_gate.narrowing(profile))
+
+
+def test_a_rule_not_held_checks_the_library_s_forms_too() -> None:
+    torch = sr.library("torch")
+    with pytest.raises(sr.UnsupportedArgument, match="under torch"):
+        torch.partition((3,), np.array([0, 1]))
+    assert isinstance(torch.partition((3,), [0, 1]), sr.Unknown)
+
+
+def test_a_bug_guard_checks_the_library_s_forms_first() -> None:
+    jax = sr.library("jax")
+    with pytest.raises(sr.UnsupportedArgument, match="under jax"):
+        jax.index((3,), (None, np.True_))
+    assert isinstance(jax.index((3,), (None, True)), sr.Unknown)
 
 
 # --- round 4 of the differential testing, as the issue gives it ---------------------------------------------

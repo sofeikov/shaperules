@@ -245,17 +245,14 @@ class SeveralAxes(Enum):
     ANY = "any"
     """As any sequence of integers, an array of them too."""
     STATIC = "static"
-    """As any sequence that can be hashed: a list or an array raises `ValueError`.
+    """Hashed, as a static argument: a list or an array has no hash, and raises `ValueError`.
 
     JAX's reductions that it compiles with the axis as a static argument,
-    `nansum` and `count_nonzero` among them, hash it first; a `range` is
-    taken.
-    """
-    STATIC_TUPLE = "static-tuple"
-    """As a tuple only, hashed as `STATIC` is: a list or an array raises `ValueError`, and any other `TypeError`.
-
-    JAX's `median`, `nanmedian` and quantiles read a hashable axis that is
-    not a tuple as one integer: a `range` raises `TypeError`.
+    `nansum`, `count_nonzero`, `median` and the quantiles among them, hash
+    it first. Under a library that hashes the axes of any reduction, the
+    axes of every reduction are only None, one integer that is not an
+    array, or a tuple of them: no other form is supported there
+    (`shaperules._gate.narrowing`), so the rules never meet one.
     """
 
 

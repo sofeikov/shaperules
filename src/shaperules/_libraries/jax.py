@@ -171,8 +171,7 @@ STATIC_AXES = frozenset({"nansum", "nanmean", "nanmax", "nanmin", "nanprod", "co
 # the reductions JAX hashes (#162).
 ARGUMENTS = Arguments(
     several_axes=MappingProxyType({
-        **{f"reduce_shape:{name}": SeveralAxes.STATIC for name in STATIC_AXES},
-        **{f"reduce_shape:{name}": SeveralAxes.STATIC_TUPLE for name in QUANTILE_FAMILY},
+        **{f"reduce_shape:{name}": SeveralAxes.STATIC for name in STATIC_AXES | QUANTILE_FAMILY},
     }),
     c_integers=None,
     int_as_axes=False,

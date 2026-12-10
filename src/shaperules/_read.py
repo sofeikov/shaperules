@@ -177,25 +177,12 @@ def ravelled(rule: str, axis: object) -> bool:
 
 
 def one_axis(rule: str, axis: object) -> Refused | None:
-    """The refusal of a sequence given where the library converts one axis to a C `int`, or None.
+    """The refusal of several axes given where the library takes one, or None.
 
-    NumPy raises `TypeError`: a list or a tuple is not an integer. Only
-    under a library that converts axes so (`Arguments.c_integers`), or
-    that reads each argument by its declared type, where one axis must be
-    an integer it takes (`declared_axis`).
+    NumPy, torch and JAX each raise `TypeError`: a tuple, a list or an
+    array of axes is not an integer.
     """
-    if axis is None:
-        return None
-    arguments = LIBRARY.get().arguments
-    if arguments.declared_types:
-        if is_one(axis):
-            return declared_axis(rule, axis)
-        if is_bool(axis):
-            return None
-        return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
-    if is_one(axis) or not isinstance(axis, (list, tuple)) and not is_array(axis):
-        return None
-    if arguments.c_integers is None:
+    if axis is None or is_one(axis):
         return None
     return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
 
@@ -308,13 +295,9 @@ def several_axes(rule: str, axis: object) -> Refused | None:
     spelling = arguments.several_axes.get(rule, SeveralAxes.ANY)
     if spelling is SeveralAxes.ANY:
         return None
-    if spelling in (SeveralAxes.STATIC, SeveralAxes.STATIC_TUPLE):
-        if isinstance(axis, list) or is_array(axis):
-            message = f"{name} hashes its axis, and {'a list' if isinstance(axis, list) else 'an array'} has no hash"
-            return refused("axis-not-integer", message, "ValueError")
-        if spelling is SeveralAxes.STATIC or is_bool(axis):
-            return None
-        return refused("axis-not-integer", f"{name} takes several axes as a tuple, not {axis!r}", "TypeError")
+    if spelling is SeveralAxes.STATIC:
+        # Only a tuple of axes hashes: the gate takes no other (`_gate.narrowing`).
+        return None
     if isinstance(axis, list):
         if spelling is SeveralAxes.LIST:
             return None

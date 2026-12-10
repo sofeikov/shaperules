@@ -358,7 +358,7 @@ def _answering(
         def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
             if gate is not None:
                 # The guard reads the arguments: the gate checks them first, as it does for the rule.
-                gate(args, kwargs)
+                gate(args, kwargs, profile)
             token = set_library(profile)
             try:
                 reason = bug(args, kwargs)
@@ -577,8 +577,8 @@ def _not_held(name: str, rule: Callable[P, Any], profile: Library, why: str | No
     @functools.wraps(rule)
     def answer(*args: P.args, **kwargs: P.kwargs) -> Unknown[Any]:
         if gate is not None:
-            # An argument of a form no rule takes raises under every library, held or not.
-            gate(args, kwargs)
+            # An argument of a form the library's rules do not take raises, held or not.
+            gate(args, kwargs, profile)
         return Unknown(reason)
 
     return answer
