@@ -247,6 +247,8 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     # The checks of the integers so far, and their pieces, for a step of 0 after them.
     checks: list[Outcome[Shape]] = []
     checked: list[Later] = []
+    # The same with the steps that may be 0, in the order written.
+    met: list[_Met] = []
     axis = 0
     for item in items:
         if item is None:
@@ -259,9 +261,14 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
             axis += skipped
         elif isinstance(item, slice):
             if _step_zero(item):
-                return _zero_step(checks, checked)
+                zero = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
+                return _with_steps(_zero_step(checks, checked), [*met, (zero, zero, False)])
             if ix.negative_step is not None and _backward_step([item]):
-                return _zero_step(checks, checked, Refused(ix.negative_step))
+                backward = Refused(ix.negative_step)
+                return _with_steps(_zero_step(checks, checked, backward), [*met, (backward, backward, False)])
+            doubt = _step_doubt(item)
+            if doubt is not None:
+                met.append(doubt)
             length = _slice_length(operand[axis], item)
             parts.append(length)
             pieces.append(partial(_slice_split, operand[axis], item) if isinstance(length, Unknown) else length)
@@ -275,8 +282,9 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
             )
             checks.append(check)
             checked.append(pieces[-1])
+            met.append((check, pieces[-1], False))
             axis += 1
-    return with_cases(assemble(parts), pieces)
+    return _with_steps(with_cases(assemble(parts), pieces), met)
 
 
 def _arrays(item: Any) -> int:
@@ -462,32 +470,38 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
     if any(isinstance(item, (IntArray, Mask)) for item in items):
         return _advanced(operand, items, ix, at)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
-    # The checks of the integers so far, for a step of 0 after them.
+    # The checks of the integers so far, for a step of 0 after them, and with them the steps that may be 0.
     checks: list[Outcome[Shape]] = []
-    axis = 0
-    for item in before:
+    met: list[_Met] = []
+
+    def stopped(item: Any) -> Outcome[Shape] | None:
+        """The answer where NumPy refuses the step of this item, a slice; None where it reads on."""
         if _step_zero(item):
-            return _zero_step(checks)
+            zero = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
+            return _with_steps(_zero_step(checks), [*met, (zero, zero, False)], cased=False)
         if ix.negative_step is not None and _backward_step([item]):
-            return _zero_step(checks, None, Refused(ix.negative_step))
-        parts.append(1 if item is None else _basic(item, axis, head[axis], ix))
-        if isinstance(item, int):
-            checks.append(cast(Outcome[Shape], parts[-1]))
-        axis += item is not None
-    parts.extend(head[front:])
-    parts.append(operand[at])
-    parts.extend(tail[:len(tail) - back])
-    axis = -back
-    for item in after:
-        if _step_zero(item):
-            return _zero_step(checks)
-        if ix.negative_step is not None and _backward_step([item]):
-            return _zero_step(checks, None, Refused(ix.negative_step))
-        parts.append(1 if item is None else _basic(item, axis, tail[axis], ix))
-        if isinstance(item, int):
-            checks.append(cast(Outcome[Shape], parts[-1]))
-        axis += item is not None
-    return assemble(parts)
+            backward = Refused(ix.negative_step)
+            return _with_steps(_zero_step(checks, None, backward), [*met, (backward, backward, False)], cased=False)
+        doubt = _step_doubt(item)
+        if doubt is not None:
+            met.append(doubt)
+        return None
+
+    for side, sizes, axis in ((before, head, 0), (after, tail, -back)):
+        if side is after:
+            parts.extend(head[front:])
+            parts.append(operand[at])
+            parts.extend(tail[:len(tail) - back])
+        for item in side:
+            answer = stopped(item)
+            if answer is not None:
+                return answer
+            parts.append(1 if item is None else _basic(item, axis, sizes[axis], ix))
+            if isinstance(item, int):
+                checks.append(cast(Outcome[Shape], parts[-1]))
+                met.append((checks[-1], None, False))
+            axis += item is not None
+    return _with_steps(assemble(parts), met, cased=False)
 
 
 def _basic(item: int | slice, axis: int, size: Dim, ix: Indexing) -> Outcome[Dim] | Outcome[Shape]:
@@ -502,8 +516,61 @@ def _step_zero(item: object) -> bool:
     return isinstance(item, slice) and _part(item.step) == 0
 
 
+_Met = tuple[Outcome[Shape], Later, bool]
+"""A check NumPy makes before the arrays, its piece of the cases, and whether it is the step of a slice."""
+
+
+def _step_doubt(item: object) -> _Met | None:
+    """The check of a slice whose step is a size that may be 0: NumPy's `ValueError` there. None for any other item."""
+    if not isinstance(item, slice):
+        return None
+    step = _part(item.step)
+    if step is None or isinstance(step, int) or at_least(step, 1):
+        return None
+    zero = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
+    check: Unknown[Shape] = Unknown(f"the slice's step {fmt(step)} raises ValueError where it is 0", Known(()))
+    piece = None if isinstance(step, AnyDim) else partial(either, compare(step, "==", 0), zero, Known(()))
+    return check, piece, True
+
+
+def _with_steps(answer: Outcome[Shape], met: Sequence[_Met], cased: bool = True) -> Outcome[Shape]:
+    """`answer`, where a slice whose step is a size may raise before the check that refuses.
+
+    `met` holds the checks NumPy makes before it reads the arrays, in its
+    order: the masks, then the integers and the steps of the slices as
+    written. `answer` is what the rule gives where no step is 0. Where it
+    is a refusal that a step which may be 0 comes before, NumPy raises the
+    step's `ValueError` where it is 0 and the refusal elsewhere, so the
+    answer is `Unknown`, likely the refusal: a step is not likely 0. With
+    `cased`, the pieces of `met` give its cases.
+    """
+    if not any(step for _, _, step in met):
+        return answer
+    first = next((i for i, (check, _, _) in enumerate(met) if isinstance(check, Refused)), None)
+    if first is not None:
+        refusal = cast(Refused, met[first][0])
+        before = list(met[:first])
+    elif isinstance(answer, Refused):
+        refusal, before = answer, list(met)
+    else:
+        return answer
+    if refusal.refusal.kind == "slice-step-zero":
+        # A step of 0 raises that refusal too: only a step before a check that may refuse is read.
+        before = [
+            entry for i, entry in enumerate(before)
+            if not entry[2] or any(not step and not isinstance(check, Known) for check, _, step in before[i + 1:])
+        ]
+    if not any(step for _, _, step in before):
+        return answer
+    pieces = [piece for _, piece, _ in before] if cased else None
+    return _zero_step([check for check, _, _ in before], pieces, refusal, refusal.refusal.message)
+
+
 def _zero_step(
-    checks: Sequence[Outcome[Shape]], pieces: Sequence[Later] | None = None, step: Refused | None = None
+    checks: Sequence[Outcome[Shape]],
+    pieces: Sequence[Later] | None = None,
+    step: Refused | None = None,
+    then: str | None = None,
 ) -> Outcome[Shape]:
     """A key with a slice of step 0: NumPy's `ValueError`, unless a check it makes first refuses.
 
@@ -514,6 +581,7 @@ def _zero_step(
     `pieces`, the cases of those checks in order, give its cases. With
     `step`, the slice's step is negative and that is its refusal: a library
     that refuses one, as torch does, checks the integers before it too.
+    `then`, where given, says in words what follows the checks.
     """
     refusal = refused("slice-step-zero", "slice step cannot be zero", "ValueError") if step is None else step
     before = assemble(checks)
@@ -524,6 +592,8 @@ def _zero_step(
     likely = before.likely if isinstance(before.likely, Refused) else refusal
     written = "of step 0" if step is None else "of a negative step"
     reason = f"{before.reason}, and where that holds the slice {written} raises {refusal.refusal.raises}"
+    if then is not None:
+        reason = f"{before.reason}, and where that holds: {then}"
     answer: Unknown[Shape] = Unknown(reason, likely)
     if pieces is None:
         return answer
@@ -689,6 +759,8 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     ordered: list[Outcome[Shape]] = []
     zero: int | None = None
     step: Refused | None = None
+    # The same with the steps that may be 0, and the first step refused, for `_with_steps`.
+    met: list[_Met] = []
     # Where a `...` that stands only for the run of axes is, which may be no axis at all.
     run_ellipsis: int | None = None
     axis = 0
@@ -698,12 +770,14 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         if ints_first and isinstance(item, int):
             checks.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
             ordered.append(checks[-1])
+            met.append((ordered[-1], None, False))
             axis += 1
             continue
         if ints_first and isinstance(item, IntArray) and not item.shape:
             # An array of no axes is an integer, applied first with them.
             arrays.append((cast(Dim, operand[axis]), item, label(axis)))
             ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
+            met.append((ordered[-1], None, False))
             axis += 1
             continue
         position += 1
@@ -722,10 +796,16 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         elif isinstance(item, slice):
             if zero is None and ix.negative_step is not None and _backward_step([item]):
                 zero, step = len(ordered), Refused(ix.negative_step)
+                met.append((step, step, False))
             if _step_zero(item):
-                zero = len(ordered) if zero is None else zero
+                if zero is None:
+                    zero = len(ordered)
+                    met.append((refused("slice-step-zero", "slice step cannot be zero", "ValueError"), None, False))
                 kept.append(1)
             else:
+                doubt = _step_doubt(item)
+                if doubt is not None and zero is None:
+                    met.append(doubt)
                 kept.append(_slice_length(cast(Dim, operand[axis]), item))
             axis += 1
         else:
@@ -742,83 +822,101 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 shapes.append((item.length,))
                 axis += len(item.shape)
             elif isinstance(item, IntArray):
-                arrays.append((cast(Dim, operand[axis]), item, label(axis)))
-                if not item.shape:
-                    ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
+                if not item.shape and not as_positions:
+                    # An array of no axes is an integer, checked where it is written with the integers.
+                    checks.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
+                    ordered.append(checks[-1])
+                    met.append((ordered[-1], None, False))
+                else:
+                    arrays.append((cast(Dim, operand[axis]), item, label(axis)))
+                    if not item.shape:
+                        ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
+                        met.append((ordered[-1], None, False))
                 shapes.append(item.shape)
                 axis += 1
             elif as_positions:
                 arrays.append((cast(Dim, operand[axis]), item, label(axis)))
                 ordered.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
+                met.append((ordered[-1], None, False))
                 shapes.append(())
                 axis += 1
             else:
                 checks.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
                 ordered.append(checks[-1])
+                met.append((ordered[-1], None, False))
                 shapes.append(())
                 axis += 1
+    # NumPy reads the masks first, and the arrays of positions last. A library that refuses a
+    # negative step, as torch does, reads the steps in order with the integers, and the masks later.
+    masked: list[_Met] = [(check, None, False) for check in masks]
+    met = [*met, *masked] if ix.negative_step is not None else [*masked, *met]
     if zero is not None:
-        # NumPy reads the masks first, and the arrays of positions last. A library that refuses a
-        # negative step, as torch does, reads the steps in order with the integers, and the masks later.
         before = ordered[:zero] if ix.negative_step is not None else [*masks, *ordered[:zero]]
-        return _zero_step(before, None, step)
-    joined = _as_equal(broadcast(*shapes))
-    if isinstance(joined, Refused):
-        listing = " ".join(fmt_shape(s) for s in shapes)
-        apart = refused("index-broadcast", f"the index arrays do not broadcast: {listing}", "IndexError")
-        unfit = next((check for check in masks if not isinstance(check, Known)), None)
-        if not ix.masks_before_broadcast or unfit is None:
-            return apart
-        if isinstance(unfit, Refused):
-            return unfit
-        return Unknown("a mask may not fit its axes, which is checked before the arrays are broadcast", apart)
-    # When they broadcast, the advanced indices pick no element exactly when
-    # one of their sizes is 0: the product of all of them is 0 just then.
-    picked = prod(d for shape in shapes for d in shape)
-    # Whether the advanced indices stand together, so that their result goes
-    # where the first of them stands. A library that leaves the boolean
-    # scalars out of that question still puts the result at the first
-    # advanced index, a boolean scalar included.
-    counted = positions if ix.scalar_bool_adjacency else [p for p in positions if p not in booleans]
-    together = _together(counted)
-    if run_ellipsis is not None and together != _together([p - (p > run_ellipsis) for p in counted]):
-        return Unknown(
-            "whether the advanced indices stand together depends on whether the run of axes is empty: "
-            f"{fmt_shape(operand)} with a '...' that stands for its run alone"
-        )
-    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*checks]
-    if not together:
-        parts.append(joined)
-    placed = False
-    for part in kept:
-        if part is None:
-            if together and not placed:
-                parts.append(joined)
-                placed = True
-        else:
-            parts.append(part)
-    answer = assemble(parts)
-    if not arrays:
-        return answer
-    empty = ix.empty_axis_positions
-    # Under `IntRole.POSITION` integers and arrays of no axes are positions
-    # only beside an array of some axes; alone they are integers.
-    scalars = as_positions and any(shapes)
-    return assemble([
-        answer,
-        *(
-            _integer(size, item, axis, ix.int_needs(item))
-            if isinstance(item, int) and not scalars
-            else _positions(size, IntArray(()) if isinstance(item, int) else item, axis, picked, answer, empty, scalars)
-            for size, item, axis in arrays
-        ),
-        # The positions of a list are known, and checked as integers are where the arrays pick an element.
-        *(
-            _written(size, item, axis, picked, answer, ix)
-            for size, item, axis in arrays
-            if isinstance(item, _Written) and item.values and not as_positions
-        ),
-    ])
+        return _with_steps(_zero_step(before, None, step), met, cased=False)
+
+    def placed_arrays() -> Outcome[Shape]:
+        """The arrays broadcast and put in place, with the checks of their positions."""
+        joined = _as_equal(broadcast(*shapes))
+        if isinstance(joined, Refused):
+            listing = " ".join(fmt_shape(s) for s in shapes)
+            apart = refused("index-broadcast", f"the index arrays do not broadcast: {listing}", "IndexError")
+            unfit = next((check for check in masks if not isinstance(check, Known)), None)
+            if not ix.masks_before_broadcast or unfit is None:
+                return apart
+            if isinstance(unfit, Refused):
+                return unfit
+            return Unknown("a mask may not fit its axes, which is checked before the arrays are broadcast", apart)
+        # When they broadcast, the advanced indices pick no element exactly when
+        # one of their sizes is 0: the product of all of them is 0 just then.
+        picked = prod(d for shape in shapes for d in shape)
+        # Whether the advanced indices stand together, so that their result goes
+        # where the first of them stands. A library that leaves the boolean
+        # scalars out of that question still puts the result at the first
+        # advanced index, a boolean scalar included.
+        counted = positions if ix.scalar_bool_adjacency else [p for p in positions if p not in booleans]
+        together = _together(counted)
+        if run_ellipsis is not None and together != _together([p - (p > run_ellipsis) for p in counted]):
+            return Unknown(
+                "whether the advanced indices stand together depends on whether the run of axes is empty: "
+                f"{fmt_shape(operand)} with a '...' that stands for its run alone"
+            )
+        parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*checks]
+        if not together:
+            parts.append(joined)
+        placed = False
+        for part in kept:
+            if part is None:
+                if together and not placed:
+                    parts.append(joined)
+                    placed = True
+            else:
+                parts.append(part)
+        answer = assemble(parts)
+        if not arrays:
+            return answer
+        empty = ix.empty_axis_positions
+        # Under `IntRole.POSITION` integers and arrays of no axes are positions
+        # only beside an array of some axes; alone they are integers.
+        scalars = as_positions and any(shapes)
+        return assemble([
+            answer,
+            *(
+                _integer(size, item, axis, ix.int_needs(item))
+                if isinstance(item, int) and not scalars
+                else _positions(
+                    size, IntArray(()) if isinstance(item, int) else item, axis, picked, answer, empty, scalars
+                )
+                for size, item, axis in arrays
+            ),
+            # The positions of a list are known, and checked as integers are where the arrays pick an element.
+            *(
+                _written(size, item, axis, picked, answer, ix)
+                for size, item, axis in arrays
+                if isinstance(item, _Written) and item.values and not as_positions
+            ),
+        ])
+
+    return _with_steps(placed_arrays(), met, cased=False)
 
 
 def _written(

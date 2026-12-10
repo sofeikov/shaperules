@@ -472,10 +472,14 @@ Known(value=(1, 5))
 
 ```
 
-Where an axis is named twice and another is out of range, the refusal is the one NumPy raises. `moveaxis` and `expand_dims` bring every axis into range before they look for one named twice, the sources before the destinations, so they raise `AxisError`; `transpose` and `squeeze` meet the axes in turn, as NumPy does:
+Where an axis is named twice and another is out of range, the refusal is the one NumPy raises. `moveaxis` checks the sources fully first, every one brought into range and then compared for one named twice, and then the destinations, so a source named twice comes before a destination out of range, and a source out of range before a source named twice. `expand_dims` and the reductions bring every axis into range before they look for one named twice, so they raise `AxisError`. `transpose` and `squeeze` meet the axes in turn, as NumPy does:
 
 ```python
 >>> sr.moveaxis((2, 3, 4), (0, 0, 5), (0, 1, 2)).refusal.kind
+'axis-out-of-range'
+>>> sr.moveaxis((2, 3, 4), (0, 0), (1, 5)).refusal.kind
+'axis-repeated'
+>>> sr.reduce((3, 4), axis=(0, 0, 5)).refusal.kind
 'axis-out-of-range'
 >>> sr.transpose((2, 3, 4), (0, 0, 5)).refusal.kind
 'axis-repeated'
