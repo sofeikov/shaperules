@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from functools import partial
 from typing import NamedTuple, cast
 
-from ._assemble import apart_when_large, assemble
+from ._assemble import apart_when_large, assemble, below_when_large
 from ._cases import Later, either, later
 from ._context import ACTIVE, LIBRARY, current
 from ._libraries.records import (
@@ -531,7 +531,11 @@ def _with_an_element(name: str, out: Shape) -> Outcome[Shape]:
         for d in out
         if isinstance(d, Run) or not at_least(d, 1)
     )
-    return Unknown(f"{name} needs a result with an element: {listing} must not be 0", Known(out))
+    reason = f"{name} needs a result with an element: {listing} must not be 0"
+    if any(below_when_large(d, 1) for d in sizes):
+        # Empty wherever no name is 0 or 1, as `2 - m` is: the likely reading is the refusal.
+        return Unknown(reason, refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError"))
+    return Unknown(reason, Known(out))
 
 
 def _holding_an_element(name: str, shape: ShapeLike | str, answer: Outcome[Shape]) -> Outcome[Shape]:
@@ -550,6 +554,9 @@ def _holding_an_element(name: str, shape: ShapeLike | str, answer: Outcome[Shape
         if isinstance(d, Run) or not at_least(d, 1)
     )
     likely = answer.likely if isinstance(answer, Unknown) else answer
+    if isinstance(likely, Known) and any(below_when_large(d, 1) for d in sizes):
+        # Empty wherever no name is 0 or 1, as `2 - m` is: the likely reading is the refusal.
+        likely = refused("reduce-empty-array", message, "ValueError")
     return Unknown(f"{name} needs an array with an element: {listing} must not be 0", likely)
 
 
@@ -561,7 +568,11 @@ def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
     if all(at_least(d, 1) for d in reduced):
         return Known(out)
     listing = ", ".join(fmt(d) for d in reduced if not at_least(d, 1))
-    return Unknown(f"the reduction needs an element: {listing} must not be 0", Known(out))
+    reason = f"the reduction needs an element: {listing} must not be 0"
+    if any(below_when_large(d, 1) for d in reduced):
+        # Empty wherever no name is 0 or 1, as `2 - m` is: the likely reading is the refusal.
+        return Unknown(reason, refused("reduce-empty", "the reduction has no identity and its axes hold no element"))
+    return Unknown(reason, Known(out))
 
 
 @uses_facts

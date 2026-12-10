@@ -88,6 +88,17 @@ def test_equal_and_unequal_are_proofs(a: Dim, b: Dim) -> None:
     assert not (dims.equal(a, b) and dims.unequal(a, b))
 
 
+def test_unequal_reads_parity_divisions_and_powers() -> None:
+    # Issue #166: an even size never equals an odd one, `n + 1` is past `n//2`, and `b*b` is never 5.
+    assert dims.unequal("2*n", "2*m+1") and dims.unequal("3*n + 1", "6*m + 2")
+    assert dims.unequal("n + 1", "n//2") and dims.unequal("n + 2", "(n+2)//2")
+    assert not dims.unequal("n", "n//2") and not dims.unequal("2*n", "2*m")
+    assert not dims.can_be("b*b", 5) and not dims.can_be("2*b*b + 1", 7) and not dims.can_be("b*b*c*c", 8)
+    assert dims.can_be("b*b", 4) and dims.can_be("b*b*c", 5)
+    for n, m, b, c in itertools.product(range(12), repeat=4):
+        assert 2 * n != 2 * m + 1 and n + 1 != n // 2 and b * b != 5 and b * b * c * c != 8
+
+
 @RUNS
 @given(sizes, st.integers(-2, 8))
 def test_bounds_are_proofs(a: Dim, bound: int) -> None:

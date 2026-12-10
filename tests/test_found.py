@@ -250,6 +250,31 @@ def test_what_function_shape_answers() -> None:
         np.take(np.zeros((0, 5)), np.zeros(2, np.intp), axis=0)
     refused = sr.function_shape("numpy.append", ("n", 3), ("k", 4), settings={"axis": 0}).likely
     assert isinstance(refused, Refused) and refused.refusal.sizes == (4, 3)
+    # Issue #166: by `k//3` or `k - 2` positions too, which are likely not 0, as `sr.index` reads them.
+    for positions in ("k//3", "k - 2"):
+        refused = sr.function_shape("numpy.take", (0, 3), (positions,), settings={"axis": 0}).likely
+        assert isinstance(refused, Refused) and refused.refusal.raises == "IndexError", positions
+        assert isinstance(sr.index((0, 3), sr.IntArray((positions,))).likely, Refused)
+    for k in range(3, 9):
+        for positions in (k // 3, k - 2):
+            with pytest.raises(IndexError):
+                np.take(np.zeros((0, 3)), np.zeros(positions, np.intp), axis=0)
+    # A size that is at most 0 wherever no name is 0 or 1 is likely 0: `2 - k` positions.
+    assert sr.function_shape("numpy.take", (0, 3), ("2 - k",), settings={"axis": 0}).likely == Known(
+        (sr.dim("2 - k"), 3)
+    )
+    # Issue #166: sizes equal only where a name is 0, as `concatenate` reads them, and sizes never equal.
+    for second, last in ((("k", "m"), "2*m"), (("k", "b*b"), 5), (("k", "b*b"), 2)):
+        refused = sr.function_shape("numpy.append", ("n", last), second, settings={"axis": 0}).likely
+        assert isinstance(refused, Refused) and refused.refusal.raises == "ValueError", (second, last)
+    assert isinstance(sr.concatenate([("n", "2*m"), ("k", "m")], 0).likely, Refused)
+    assert isinstance(sr.concatenate([(3, 5), (2, "b*b")], 0), Refused)
+    for m in range(1, 5):
+        with pytest.raises(ValueError):
+            np.append(np.zeros((3, 2 * m)), np.zeros((2, m)), axis=0)
+    for b in range(5):
+        with pytest.raises(ValueError):
+            np.append(np.zeros((3, 5)), np.zeros((2, b * b)), axis=0)
     # Facts settle a pattern.
     facts = sr.Facts().at_least("n", 1)
     assert "IndexError" not in reason(sr.function_shape("numpy.take", ("n", "m"), ("k",), settings={"axis": 0},

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import partial
 from itertools import combinations, product
+from math import gcd
 from typing import Any, cast
 
 from . import forms
@@ -36,6 +37,7 @@ from .dims import (
     fmt,
     fmt_shape,
     listed,
+    names,
     prod,
     ranked,
     run_at,
@@ -139,9 +141,22 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
     if isinstance(total, AnyDim) or isinstance(rest, AnyDim):
         return Unknown("reshape: the number of elements is not known", Known(filled(ANY)))
     known = ACTIVE.get()
-    if known is not None and known._fixed and _never_fits(known.simplify(total), known.simplify(rest)):
-        # A name the facts fix is written as its value: with `k == 4`, 1 element into `(-1, k)` never divides.
-        return Refused(mismatch)
+    if known is not None and known._fixed:
+        # A name the facts fix is written as its value: with `k == 4`, 1 element into `(-1, k)` never divides,
+        # and with `k == 3`, 6 elements into `(k, -1)` are `(k, 2)`.
+        fixed_total, fixed_rest = known.simplify(total), known.simplify(rest)
+        if _never_fits(fixed_total, fixed_rest):
+            return Refused(mismatch)
+        fixed = 0 if isinstance(fixed_total, int) and fixed_total == 0 else exact_div(fixed_total, fixed_rest)
+        if (
+            fixed_rest != rest
+            and fixed is not None
+            and at_least(fixed_rest, 1)
+            and _not_negative(fixed)
+            and set(names(fixed)) <= {*names(total), *names(rest)}
+        ):
+            # Only where the facts fix a name of the other sizes, which the rule's own checks then divide by.
+            return Known(filled(fixed))
     quotient = 0 if isinstance(total, int) and total == 0 else exact_div(total, rest)
     if quotient is not None:
         if at_least(rest, 1):
@@ -150,7 +165,9 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             Unknown(f"reshape: {fmt(rest)} must not be 0 for -1 to have a value", Known(filled(quotient))),
             [partial(_two_cases, compare, (rest, ">=", 1), Known(filled(quotient)), Refused(mismatch))],
         )
-    if isinstance(rest, int) and _never_divides(total, rest):
+    if _never_divides(total, _content(rest)):
+        # Every value of the other sizes is a multiple of one integer that the elements never are: 3 elements
+        # into `(n - 1, 2, -1)`.
         return Refused(mismatch)
     if _a_multiple_of(rest, total):
         # `p` elements into `(2 * p, -1)`: half an element a row. And
@@ -231,7 +248,7 @@ def _never_fits(total: Dim, rest: Dim) -> bool:
     """Whether -1 has no value for any assignment: the other sizes hold 0, never divide, or are a multiple."""
     if isinstance(rest, int):
         return rest == 0 or _never_divides(total, rest)
-    return _a_multiple_of(rest, total)
+    return _never_divides(total, _content(rest)) or _a_multiple_of(rest, total)
 
 
 def _fewer_when_large(total: Dim, rest: Dim) -> bool:
@@ -332,6 +349,15 @@ def _a_multiple_of(rest: Dim, total: Dim) -> bool:
         return False
     times = exact_div(rest, total)
     return isinstance(times, int) and times > 1
+
+
+def _content(size: Dim) -> int:
+    """The greatest integer that divides every value of a size: the gcd of its coefficients, 1 for `ANY`."""
+    if isinstance(size, int):
+        return abs(size) or 1
+    if isinstance(size, PolyForm):
+        return gcd(*(c for _, c in size.terms)) or 1
+    return 1
 
 
 def _never_divides(total: Dim, divisor: int) -> bool:

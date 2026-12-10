@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from math import isqrt
 from typing import Any
 
 from . import forms
@@ -387,7 +388,72 @@ def apart_when_large(a: Dim, b: Dim) -> bool:
             return False
     if isinstance(a, int) and isinstance(b, int):
         return a != b
-    return forms.provably_ne(large(a), large(b))
+    if forms.provably_ne(large(a), large(b)):
+        return True
+    if isinstance(a, int):
+        a, b = b, a
+    # A product of names against an integer it is no product of: `n*m` is never 7 where neither is 1.
+    return isinstance(b, int) and isinstance(a, PolyForm) and _never_a_product(a, b)
+
+
+def below_when_large(size: Dim, bound: int) -> bool:
+    """Whether a size is below `bound` wherever no name is 0 or 1, at every assignment the facts of the rule allow.
+
+    An axis of size `2 - m` is empty wherever it is a size and `m` is
+    neither 0 nor 1, at `m = 2`: a check that it holds an element is
+    likely refused, as `squeeze` of it is. A name the facts fix is
+    written as its value first; a name they hold below 2 proves nothing.
+    """
+    if isinstance(size, AnyDim):
+        return False
+    facts = ACTIVE.get()
+    if facts is not None:
+        size = facts.simplify(size)
+        if any((high := facts.high(sym(name))) is not None and high < 2 for name in forms.names(size)):
+            return False
+    shifted = large(size)
+    if isinstance(shifted, int):
+        return shifted < bound
+    high = forms.upper_bound(shifted) if isinstance(shifted, PolyForm) else None
+    return high is not None and high < bound
+
+
+_MOST_FACTORED = 1 << 20
+"""The largest integer `_never_a_product` factors: past it, a product of names proves nothing."""
+
+
+def _never_a_product(form: PolyForm, value: int) -> bool:
+    """Whether `c * x*y*...` is never `value` where each name `x`, `y`, ... is 2 or more: `n*m` is never 7."""
+    if len(form.terms) != 1:
+        return False
+    ((mono, c),) = form.terms
+    if not mono or c <= 0 or not all(isinstance(a, str) for a in mono):
+        return False
+    if value % c != 0:
+        return True
+    left = value // c
+    if left > _MOST_FACTORED:
+        return False
+    powers = [mono.count(a) for a in sorted(set(mono), key=str)]
+    divisors = [d for d in range(2, isqrt(left) + 1) if left % d == 0] if left > 0 else []
+    divisors = sorted({*divisors, *(left // d for d in divisors), *([left] if left >= 2 else [])})
+    return not _factors(left, powers, divisors)
+
+
+def _factors(value: int, powers: Sequence[int], divisors: Sequence[int]) -> bool:
+    """Whether `value` is `y1**p1 * y2**p2 * ...` for integers `y` of 2 or more, one for each power.
+
+    `divisors` holds every divisor of the first value asked, past 1.
+    """
+    if not powers:
+        return value == 1
+    first, rest = powers[0], powers[1:]
+    for d in divisors:
+        if d > value:
+            break
+        if value % d == 0 and forms.is_power(d, first) and _factors(value // d, rest, divisors):
+            return True
+    return False
 
 
 def large(size: Dim) -> Dim:

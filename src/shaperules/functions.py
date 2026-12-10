@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from . import forms
-from ._assemble import assemble, check_only, large, meet
+from ._assemble import apart_when_large, assemble, below_when_large, check_only, large, meet
 from ._cases import either, with_cases
 from ._context import LIBRARY
 from ._libraries.records import PadNegative, ScalarRepeat
@@ -177,6 +177,7 @@ def pad(
     pairs, widths = read
     parts: list[Dim | Outcome[Dim]] = []
     doubt: str | None = None
+    likely_refused: Refused | None = None
     if refuse_negative and not operand and not all(_not_negative(width) for width in widths):
         # Refused wherever it is written, so on an array with no axes too.
         doubt = f"pad: a width in {_written(pad_width)} may be negative, which is refused"
@@ -196,18 +197,24 @@ def pad(
             f"pad: axis {axis} of {fmt_shape(operand)} holds no element, and mode {mode!r} reads the array",
             axis=axis,
         )
-        if not isinstance(size, int):
+        if not at_most(size, 0):
             doubt = doubt or f"pad: mode {mode!r} refuses to extend axis {axis}, of size {fmt(size)}, when it is 0"
+            if likely_refused is None and below_when_large(size, 1) and not (
+                below_when_large(before, 1) and below_when_large(after, 1)
+            ):
+                # Empty wherever no name is 0 or 1, as an axis of `2 - m` is: the likely reading is the refusal.
+                likely_refused = refusal
         elif can_be(before, 0) and can_be(after, 0):
             # Widths that are sizes, as `k`: refused unless both are 0.
             doubt = doubt or f"pad: mode {mode!r} refuses to extend axis {axis}, which holds no element, by " + (
                 f"the widths {_written((before, after))}, unless both are 0"
             )
         else:
+            # An axis of size 0, or one the facts hold to 0.
             return refusal
     answer = assemble(parts)
     if doubt is not None and isinstance(answer, Known):
-        return Unknown(doubt, answer)
+        return Unknown(doubt, answer if likely_refused is None else likely_refused)
     return answer
 
 
@@ -695,15 +702,19 @@ def repeat(
     total: Dim = 0
     for count in counts:
         total = add(total, count)
+    likely: Known[Shape] | Refused = Known(before + (total,) + after)
+    if apart_when_large(size, len(counts)):
+        # The counts fit the axis only where a name is 0 or 1, as no counts fit `n`: likely refused.
+        likely = refused("repeat-count", message, sizes=(size, len(counts)))
     doubtful = [count for count in counts if not _not_negative(count)]
     if doubtful:
         message = f"repeat: the count {fmt(doubtful[0])} may be negative" + (
             "" if equal(size, len(counts)) else f"; {message}"
         )
-        return Unknown(message, Known(before + (total,) + after))
+        return Unknown(message, likely)
     if equal(size, len(counts)):
         return Known(before + (total,) + after)
-    return Unknown(message, Known(before + (total,) + after))
+    return Unknown(message, likely)
 
 
 @uses_facts
@@ -870,7 +881,13 @@ def _in_bounds(name: str, operand: Sizes, fixed: int, written: int | None, indic
     else:
         k, need = next((k, need) for k, need in needs if not at_least(size, need))
         unless = "" if at_least(total, 1) else ", or the array to be empty"
-        answer = Unknown(f"{name}: kth {k} needs {fmt(size)} to be at least {need}{unless}", out)
+        reason = f"{name}: kth {k} needs {fmt(size)} to be at least {need}{unless}"
+        past = next((k for k, need in needs if need >= INTP), None)
+        if past is not None:
+            # No axis is as long as intp has values, as `2**63` read into intp asks: likely refused.
+            answer = Unknown(reason, _out_of_bounds(name, past, size, fixed, written))
+        else:
+            answer = Unknown(reason, out)
     if fits is None:
         return answer
     held, first = fits, next(k for k, need in needs if need == most)
@@ -1458,6 +1475,7 @@ def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
     named = dict(zip(names, sizes, strict=True))
     reason = f"{name}: a rule found by calling the function on small sizes, not a proof"
     doubts: list[str] = []
+    likely_raises: Refused | None = None
     for first, other, exception in rule.same:
         a, b = named[first], named[other]
         message = f"{name}: {fmt(a)} and {fmt(b)} must be equal"
@@ -1465,7 +1483,9 @@ def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
             return Unknown(reason, refused("found", message, exception, sizes=(a, b)))
         if not equal(a, b):
             doubts.append(f"raises {exception} unless {fmt(a)} == {fmt(b)}")
-    likely_raises: Refused | None = None
+            if likely_raises is None and apart_when_large(a, b):
+                # Equal only where a name is 0 or 1, as `2*m` and `m` are: as for `meet`, likely refused.
+                likely_raises = refused("found", message, exception, sizes=(a, b))
     for pattern, exception in rule.raises:
         held = [_maybe_in_class(ch, size) for ch, size in zip(pattern, sizes, strict=True)]
         if False in held:
@@ -1530,10 +1550,19 @@ def _maybe_in_class(ch: str, size: Dim) -> bool | None:
 
 
 def _in_class_when_large(ch: str, size: Dim) -> bool:
-    """Whether a size is in a class wherever no name is 0 or 1: `k` is 1 or more, and 2 or more, there."""
+    """Whether a size is likely in a class: in it wherever no name is 0 or 1, or for `+` not always 0 there.
+
+    `k` is 1 or more, and 2 or more, where no name is 0 or 1. A size that
+    may be 1 or more there, `k - 2` or `k//3`, is likely 1 or more, as an
+    array of positions is likely not empty for `index`; `2 - k` is at most
+    0 there, and is not.
+    """
     if ch not in "+2" or isinstance(size, AnyDim):
         return False
     shifted = large(size)
+    if ch == "+" and not isinstance(shifted, int):
+        high = forms.upper_bound(shifted) if isinstance(shifted, PolyForm) else None
+        return high is None or high >= 1
     low = shifted if isinstance(shifted, int) else forms.lower_bound(shifted) if isinstance(shifted, PolyForm) else None
     return low is not None and low >= {"+": 1, "2": 2}[ch]
 
