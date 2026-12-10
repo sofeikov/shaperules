@@ -19,6 +19,7 @@ from ._assemble import (
     meet_split,
     stretch,
     stretch_split,
+    stretch_to_split,
 )
 from ._cases import Later, with_cases
 from ._context import LIBRARY
@@ -335,13 +336,28 @@ def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:
     goal_tail = goal if goal_at is None else goal[goal_at + 1:]
     shared = min(len(tail), len(goal_tail))
     back: list[Dim | Outcome[Dim]] = []
+    pieces: list[Later] = []
+    no_runs = at is None and goal_at is None
     for p in range(shared, 0, -1):
-        part = _stretch_to(_size(tail[-p]), _size(goal_tail[-p]), source, goal, -p)
+        have, want = _size(tail[-p]), _size(goal_tail[-p])
+        part = _stretch_to(have, want, source, goal, -p)
         if isinstance(part, Refused):
             return _ranks_first(source, goal, part)
         back.append(part)
-    if at is None and goal_at is None:
-        return assemble([*goal[: len(goal) - shared], *back])
+        if no_runs:
+            if isinstance(part, Unknown):
+                refusal = Refusal(
+                    "broadcast-to",
+                    f"broadcast_to: {fmt_shape(source)} does not stretch to {fmt_shape(goal)} at axis {-p}",
+                    axis=-p,
+                    sizes=(have, want),
+                )
+                pieces.append(partial(stretch_to_split, have, want, refusal))
+            else:
+                pieces.append(part)
+    if no_runs:
+        lead = cast(Sizes, goal[: len(goal) - shared])
+        return with_cases(assemble([*lead, *back]), [*lead, *pieces])
     return _broadcast_to_runs(source, goal, back)
 
 

@@ -406,6 +406,38 @@ def test_tensordot_through_the_cases(a: tuple[str, ...], b: tuple[str, ...], axe
     )
 
 
+@RUNS
+@given(st.lists(shapes(max_rank=3), min_size=1, max_size=3), st.one_of(st.none(), integers(-3, 3)), facts())
+def test_concatenate_through_the_cases(operands: list[tuple[str, ...]], axis: int | None, f: sr.Facts) -> None:
+    answer = _through_cases(sr.concatenate([seen(s) for s in operands], axis), f)
+    check(answer, operands, lambda real: np.concatenate([empty(s) for s in real], axis=axis), likely=False, facts=f)
+
+
+@RUNS
+@given(st.lists(shapes(max_rank=3), min_size=1, max_size=3), integers(-4, 4), facts())
+def test_stack_through_the_cases(operands: list[tuple[str, ...]], axis: int, f: sr.Facts) -> None:
+    answer = _through_cases(sr.stack([seen(s) for s in operands], axis), f)
+    check(answer, operands, lambda real: np.stack([empty(s) for s in real], axis=axis), likely=False, facts=f)
+
+
+@RUNS
+@given(
+    st.lists(shapes(max_rank=3), min_size=1, max_size=3),
+    st.sampled_from(["hstack", "vstack", "column_stack", "dstack"]),
+    facts(),
+)
+def test_the_stacks_through_the_cases(operands: list[tuple[str, ...]], name: str, f: sr.Facts) -> None:
+    answer = _through_cases(getattr(sr, name)([seen(s) for s in operands]), f)
+    check(answer, operands, lambda real: getattr(np, name)([empty(s) for s in real]), likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(max_rank=3), shapes(max_rank=4), facts())
+def test_broadcast_to_through_the_cases(shape: tuple[str, ...], target: tuple[str, ...], f: sr.Facts) -> None:
+    answer = _through_cases(sr.broadcast_to(seen(shape), seen(target)), f)
+    check(answer, [shape, target], lambda real: np.broadcast_to(empty(real[0]), real[1]), likely=False, facts=f)
+
+
 # Q4: the likely reading is one of the cases, outside slices.
 
 
@@ -453,6 +485,13 @@ def test_the_likely_reading_is_a_case(
     _likely_is_a_case(sr.inner(a, b))
     _likely_is_a_case(sr.vecdot(a, b))
     _likely_is_a_case(sr.tensordot(a, b, 1))
+    _likely_is_a_case(sr.concatenate([a, b], axis=0))
+    _likely_is_a_case(sr.stack([a, b], axis=0))
+    _likely_is_a_case(sr.hstack([a, b]))
+    _likely_is_a_case(sr.vstack([a, b]))
+    _likely_is_a_case(sr.column_stack([a, b]))
+    _likely_is_a_case(sr.dstack([a, b]))
+    _likely_is_a_case(sr.broadcast_to(a, b))
 
 
 def test_a_size_of_as_many_terms_as_a_size_keeps_is_compared() -> None:
@@ -683,3 +722,94 @@ def test_product_cases() -> None:
     assert ttd.cases.at({"n": 1}) == Known(())
     ttd_bad = ttd.cases.at({"n": 2})
     assert isinstance(ttd_bad, Refused) and ttd_bad.refusal.raises == "RuntimeError"
+
+
+def test_join_and_broadcast_to_cases() -> None:
+    # concatenate matches columns off the joined axis and sums the joined axis.
+    cat = sr.concatenate([("a", "n", 3), ("b", "m", "k")], axis=0)
+    assert isinstance(cat, Unknown) and cat.cases is not None
+    assert str(cat.cases.valid) == "n == m and k == 3"
+    assert cat.cases.at({"a": 2, "b": 4, "n": 5, "m": 5, "k": 3}) == Known((6, 5, 3))
+    cat_bad = cat.cases.at({"a": 2, "b": 4, "n": 5, "m": 6, "k": 3})
+    assert isinstance(cat_bad, Refused) and cat_bad.refusal.kind == "join-mismatch"
+
+    # concatenate checks earlier operands before a later rank mismatch.
+    cat_rank = sr.concatenate([(1, 1), ("m", 1), (1,)], axis=1)
+    assert isinstance(cat_rank, Unknown) and cat_rank.cases is not None
+    assert cat_rank.cases.valid == FALSE
+    at_two = cat_rank.cases.at({"m": 2})
+    at_one = cat_rank.cases.at({"m": 1})
+    assert isinstance(at_two, Refused) and at_two.refusal.kind == "join-mismatch"
+    assert isinstance(at_one, Refused) and at_one.refusal.kind == "join-rank"
+
+    # stack matches every column and inserts the count at `axis`, checking shapes before `axis`.
+    stk = sr.stack([("n", 3), (2, "m")], axis=1)
+    assert isinstance(stk, Unknown) and stk.cases is not None
+    assert str(stk.cases.valid) == "n == 2 and m == 3"
+    assert stk.cases.at({"n": 2, "m": 3}) == Known((2, 2, 3))
+    stk_oob = sr.stack([(1,), ("n",)], axis=5)
+    assert isinstance(stk_oob, Unknown) and stk_oob.cases is not None
+    assert stk_oob.cases.valid == FALSE
+    oob_mis = stk_oob.cases.at({"n": 2})
+    oob_axis = stk_oob.cases.at({"n": 1})
+    assert isinstance(oob_mis, Refused) and oob_mis.refusal.kind == "stack-mismatch"
+    assert isinstance(oob_axis, Refused) and oob_axis.refusal.kind == "axis-out-of-range"
+
+    # hstack, vstack, column_stack, dstack inherit concatenate's cases.
+    hs = sr.hstack([("n", 2), ("m", 3)])
+    assert isinstance(hs, Unknown) and hs.cases is not None
+    assert str(hs.cases.valid) == "n == m" and hs.cases.at({"n": 4, "m": 4}) == Known((4, 5))
+    vs = sr.vstack([("n",), ("m",)])
+    assert isinstance(vs, Unknown) and vs.cases is not None
+    assert str(vs.cases.valid) == "n == m" and vs.cases.at({"n": 4, "m": 4}) == Known((2, 4))
+    cs = sr.column_stack([("n",), ("m", 3)])
+    assert isinstance(cs, Unknown) and cs.cases is not None
+    assert str(cs.cases.valid) == "n == m" and cs.cases.at({"n": 4, "m": 4}) == Known((4, 4))
+    ds = sr.dstack([("n", "m"), (2, 3)])
+    assert isinstance(ds, Unknown) and ds.cases is not None
+    assert str(ds.cases.valid) == "n == 2 and m == 3" and ds.cases.at({"n": 2, "m": 3}) == Known((2, 3, 2))
+
+    # broadcast_to is asymmetric: only the source size stretches from 1, never the target.
+    bt_sym = sr.broadcast_to(("a",), ("b",))
+    assert isinstance(bt_sym, Unknown) and bt_sym.cases is not None
+    assert str(bt_sym.cases.valid) == "a == b or a == 1"
+    assert bt_sym.cases.at({"a": 1, "b": 3}) == Known((3,))
+    assert bt_sym.cases.at({"a": 1, "b": 0}) == Known((0,))
+    assert isinstance(bt_sym.cases.at({"a": 3, "b": 1}), Refused)
+    bt_target = sr.broadcast_to((3,), ("n",))
+    assert isinstance(bt_target, Unknown) and bt_target.cases is not None
+    assert str(bt_target.cases.valid) == "n == 3"
+    assert bt_target.cases.at({"n": 3}) == Known((3,))
+    assert isinstance(bt_target.cases.at({"n": 1}), Refused)
+    bt_lead = sr.broadcast_to(("n",), ("k", 3))
+    assert isinstance(bt_lead, Unknown) and bt_lead.cases is not None
+    assert str(bt_lead.cases.valid) == "n == 3 or n == 1"
+    assert bt_lead.cases.at({"k": 5, "n": 1}) == Known((5, 3))
+
+    # A target size that may be negative leaves cases as None until facts prove it non-negative.
+    bt_neg = sr.broadcast_to(("m",), ("n-1",))
+    assert isinstance(bt_neg, Unknown) and bt_neg.cases is None
+    bt_pos = sr.broadcast_to(("m",), ("n-1",), facts=sr.Facts().at_least("n", 1))
+    assert isinstance(bt_pos, Unknown) and bt_pos.cases is not None
+    assert bt_pos.cases.at({"m": 1, "n": 3}) == Known((2,))
+    assert isinstance(bt_pos.cases.at({"m": 4, "n": 3}), Refused)
+
+    # ANY and runs leave cases as None.
+    for no_cases in (
+        sr.concatenate([(sr.ANY, 2), (3, 2)], axis=1),
+        sr.concatenate([("*B", "n", 2), ("*B", "m", 2)], axis=-1),
+        sr.stack([(sr.ANY,), (2,)]),
+        sr.broadcast_to((sr.ANY,), (3,)),
+        sr.broadcast_to((3,), (sr.ANY,)),
+        sr.broadcast_to(("*B", "n"), ("*B", 3)),
+    ):
+        assert isinstance(no_cases, Unknown) and no_cases.cases is None, no_cases
+
+    # torch broadcast_to with -1 keeps the source size and writes cases on the remaining axes.
+    torch = sr.library("torch")
+    tbt = torch.broadcast_to(("n", "m"), (3, -1, 4))
+    assert isinstance(tbt, Unknown) and tbt.cases is not None
+    assert str(tbt.cases.valid) == "m == 4 or m == 1"
+    assert tbt.cases.at({"n": 5, "m": 1}) == Known((3, 5, 4))
+    tbt_bad = tbt.cases.at({"n": 5, "m": 2})
+    assert isinstance(tbt_bad, Refused) and tbt_bad.refusal.raises == "RuntimeError"

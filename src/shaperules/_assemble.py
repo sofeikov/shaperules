@@ -408,6 +408,26 @@ def meet_split(dims: Sequence[Dim], refusal: Refusal, *, keep: bool = True) -> S
     return split([Case(fits, then), Case(negate(fits), Refused(refusal))])
 
 
+def stretch_to_split(have: Dim, want: Dim, refusal: Refusal) -> Split | Known[Sizes] | Refused | None:
+    """The cases of one axis of `broadcast_to`, where `_stretch_to` answers `Unknown`.
+
+    Only the array's size stretches: the axis is `want` when `have` is
+    `want` or 1, and refused otherwise.
+
+    Args:
+        have: The array's size at the axis.
+        want: The target's size at the axis.
+        refusal: The refusal when the array's size does not stretch.
+
+    Returns:
+        The cases of the axis, or None when either size is `ANY`.
+    """
+    if isinstance(have, AnyDim) or isinstance(want, AnyDim):
+        return None
+    fits = any_of(compare(have, "==", want), compare(have, "==", 1))
+    return split([Case(fits, Known((want,))), Case(negate(fits), Refused(refusal))])
+
+
 def _distinct(dims: Sequence[Dim]) -> list[Dim]:
     out: list[Dim] = []
     for d in dims:

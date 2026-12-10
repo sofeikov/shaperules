@@ -189,6 +189,24 @@ def test_concatenate(operands: list[tuple[str, ...]], axis: int, f: sr.Facts) ->
 
 
 @RUNS
+@given(st.lists(shapes(max_rank=3), min_size=1, max_size=3), st.integers(-4, 4), facts())
+def test_stack(operands: list[tuple[str, ...]], axis: int, f: sr.Facts) -> None:
+    held(lambda **kw: sr.stack([seen(s) for s in operands], axis, **kw), f, operands,
+         lambda real: np.stack([empty(s) for s in real], axis=axis))
+
+
+@RUNS
+@given(
+    st.lists(shapes(max_rank=3), min_size=1, max_size=3),
+    st.sampled_from(["hstack", "vstack", "column_stack", "dstack"]),
+    facts(),
+)
+def test_the_stacks(operands: list[tuple[str, ...]], name: str, f: sr.Facts) -> None:
+    held(lambda **kw: getattr(sr, name)([seen(s) for s in operands], **kw), f, operands,
+         lambda real: getattr(np, name)([empty(s) for s in real]))
+
+
+@RUNS
 @given(shapes(min_rank=1, max_rank=3), st.integers(0, 3), st.integers(-1, 0), facts())
 def test_diff(shape: tuple[str, ...], n: int, axis: int, f: sr.Facts) -> None:
     held(lambda **kw: sr.diff(seen(shape), n, axis, **kw), f, [shape],

@@ -17,6 +17,7 @@ from ._assemble import (
     first_doubt,
     forced,
     meet,
+    meet_split,
 )
 from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
@@ -464,39 +465,50 @@ def _concatenate(every: list[Shape], axis: int | None) -> Outcome[Shape]:
     apart = next((k for k, s in enumerate(operands) if len(s) != rank), None)
     if apart is not None:
         # The arrays before it are compared first: sizes that differ there are refused for that.
-        before = _joined(operands[:apart], fixed, listing)
+        before, before_pieces = _joined_parts(operands[:apart], fixed, listing)
         ranks = refused("join-rank", f"concatenate: the arrays have different numbers of dimensions: {listing}")
         # Where the sizes of the arrays before it may differ, NumPy names them at every value but one.
         sizes = first_doubt(
             before, lambda i: f"concatenate: shapes {listing} differ at axis {i}, which is not the axis joined"
         )
-        return checked_first(before, ranks, sizes)
+        return with_cases(checked_first(before, ranks, sizes), [*before_pieces, ranks])
     return _joined(operands, fixed, listing)
 
 
 def _joined(operands: Sequence[Sizes], fixed: int, listing: str) -> Outcome[Shape]:
     """`concatenate` of shapes of one rank along the axis `fixed`, in range; `listing` names every operand."""
+    answer, pieces = _joined_parts(operands, fixed, listing)
+    return with_cases(answer, pieces)
+
+
+def _joined_parts(operands: Sequence[Sizes], fixed: int, listing: str) -> tuple[Outcome[Shape], list[Later]]:
+    """`_joined`, together with the pieces that write its cases."""
     rank = len(operands[0])
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
     columns: list[tuple[int, list[Dim]]] = []
+    pieces: list[Later] = []
     for i in range(rank):
         column = [s[i] for s in operands]
         if i == fixed:
-            parts.append(_sum(column))
+            total = _sum(column)
+            parts.append(total)
+            pieces.append(total)
             continue
         refusal = Refusal(
             "join-mismatch",
             f"concatenate: shapes {listing} differ at axis {i}, which is not the axis joined",
             axis=i,
         )
-        parts.append(meet(column, refusal, f"sizes at axis {i}"))
+        part = meet(column, refusal, f"sizes at axis {i}")
+        parts.append(part)
         columns.append((i, column))
+        pieces.append(partial(meet_split, column, refusal) if isinstance(part, Unknown) else part)
     if any(isinstance(part, Refused) for part in parts):
-        return _first_apart(operands, fixed, parts, listing)
+        return _first_apart(operands, fixed, parts, listing), []
     never = _never_all(parts, columns)
     if never is not None:
-        return _join_never(listing, *never)
-    return assemble(parts)
+        return _join_never(listing, *never), []
+    return assemble(parts), pieces
 
 
 def _first_apart(
@@ -579,18 +591,17 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     listing = " ".join(fmt_shape(s) for s in operands)
     if any(len(s) != rank for s in operands):
         return refused("stack-mismatch", f"stack: all arrays must have one shape: {listing}")
-    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [
-        meet(
-            [s[i] for s in operands],
-            Refusal("stack-mismatch", f"stack: all arrays must have one shape: {listing}", axis=i),
-            f"sizes at axis {i}",
-        )
-        for i in range(rank)
-    ]
+    parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
+    pieces: list[Later] = []
     # NumPy compares the shapes before it looks at the axis.
-    for part in parts:
+    for i in range(rank):
+        column = [s[i] for s in operands]
+        refusal = Refusal("stack-mismatch", f"stack: all arrays must have one shape: {listing}", axis=i)
+        part = meet(column, refusal, f"sizes at axis {i}")
         if isinstance(part, Refused):
             return part
+        parts.append(part)
+        pieces.append(partial(meet_split, column, refusal) if isinstance(part, Unknown) else part)
     never = _never_all(parts, [(i, [s[i] for s in operands]) for i in range(rank)])
     if never is not None:
         return _stack_never(listing, *never)
@@ -598,10 +609,12 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     fixed = spelled if spelled is not None else _normalize_axis(axis, rank + 1)
     if isinstance(fixed, Refused):
         # Shapes that turn out to differ are refused first, for that: which refusal holds depends on the sizes.
-        apart = first_doubt(assemble(parts), lambda _: f"stack: all arrays must have one shape: {listing}")
-        return checked_first(assemble(parts), fixed, apart)
+        checked = assemble(parts)
+        apart = first_doubt(checked, lambda _: f"stack: all arrays must have one shape: {listing}")
+        return with_cases(checked_first(checked, fixed, apart), [*pieces, fixed])
     parts.insert(fixed, len(operands))
-    return assemble(parts)
+    pieces.insert(fixed, len(operands))
+    return with_cases(assemble(parts), pieces)
 
 
 @gated
