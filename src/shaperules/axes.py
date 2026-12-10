@@ -8,7 +8,7 @@ from typing import NamedTuple, cast
 from ._assemble import apart_when_large, assemble, below_when_large
 from ._cases import Later, either, later
 from ._context import ACTIVE, LIBRARY, current
-from ._gate import gated
+from ._gate import gated, ungated
 from ._libraries.records import (
     AxesTaken,
     Decision,
@@ -103,7 +103,7 @@ def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
         return tuple(range(rank))
     wanted = (axis,) if _is_one_axis(axis) else tuple(cast(Sequence[int], axis))
     for one in wanted:
-        fixed = normalize_axis(_index(one), rank)
+        fixed = _normalize_axis_rule(_index(one), rank)
         if isinstance(fixed, Refused):
             return fixed
     return _in_turn(axis, rank)
@@ -260,7 +260,7 @@ def _reduce(
         wanted = axis if operand else _no_axes(axis, scalar_axis, range_first)
         if isinstance(wanted, Refused):
             return wanted
-        axes_found = (normalize_axes if range_first else _in_turn)(wanted, len(operand))
+        axes_found = (_normalize_axes if range_first else _in_turn)(wanted, len(operand))
         if isinstance(axes_found, Refused):
             return axes_found
         axes = axes_found
@@ -578,7 +578,7 @@ def _one_axis(name: str, taken: AxesTaken, shape: ShapeLike | str, axis: Sequenc
         return several
     operand = as_shape(shape)
     at = run_at(operand)
-    valid = normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
+    valid = _normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
     if not isinstance(valid, tuple):
         # NumPy looks for NaN along the axes first, for a float array.
         return Unknown(
@@ -622,7 +622,7 @@ def _several_axes_empty_kept(
         return answer
     operand = as_shape(shape)
     at = run_at(operand)
-    axes = normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
+    axes = _normalize_axes(axis, len(operand)) if at is None else _settled_axes(name, operand, at, axis)
     if not isinstance(axes, tuple):
         return answer
     kept = [d for i, d in enumerate(operand) if i not in axes]
@@ -785,7 +785,7 @@ def transpose(
             f"transpose: {len(order)} axes given for an array of {len(operand)} dimensions",
         )
     range_first = LIBRARY.get().axes.transpose_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
-    fixed = (normalize_axes if range_first else _in_turn)(order, len(operand))
+    fixed = (_normalize_axes if range_first else _in_turn)(order, len(operand))
     if isinstance(fixed, Refused):
         return fixed
     return Known(tuple(operand[i] for i in fixed))
@@ -889,10 +889,10 @@ def moveaxis(
         return _moveaxis_run(operand, at, _listed(source), _listed(destination))
     # NumPy converts every source and brings it into range before it looks for one named twice, then the
     # destinations.
-    sources = wide_axes("moveaxis", source, len(operand)) or normalize_axes(_listed(source), len(operand))
+    sources = wide_axes("moveaxis", source, len(operand)) or _normalize_axes(_listed(source), len(operand))
     if isinstance(sources, Refused):
         return sources
-    targets = wide_axes("moveaxis", destination, len(operand)) or normalize_axes(_listed(destination), len(operand))
+    targets = wide_axes("moveaxis", destination, len(operand)) or _normalize_axes(_listed(destination), len(operand))
     if isinstance(targets, Refused):
         return targets
     if len(sources) != len(targets):
@@ -1051,7 +1051,7 @@ def _expand_dims(operand: Shape, axis: int | Sequence[int]) -> Outcome[Shape]:
     at = run_at(operand)
     if at is not None:
         return _placed("expand_dims", operand, at, [(_index(a), 1) for a in wanted])
-    axes = normalize_axes(wanted, len(operand) + len(wanted))
+    axes = _normalize_axes(wanted, len(operand) + len(wanted))
     if isinstance(axes, Refused):
         return axes
     rest = iter(operand)
@@ -1072,7 +1072,7 @@ def _no_axes(axis: Axis, taken: bool, range_first: bool = False) -> Axis | Refus
         return _scalar_axis((), axis) if taken else axis
     if zero_d is ZeroDAxis.REFUSE or axis is None:
         return axis
-    found = (normalize_axes if range_first else _in_turn)(axis, 1)
+    found = (_normalize_axes if range_first else _in_turn)(axis, 1)
     return found if isinstance(found, Refused) else ()
 
 
@@ -1307,3 +1307,8 @@ def _doubtful_axes(axes: Sequence[int], least: int) -> str | None:
             if a >= 0 > b and a - b >= least:
                 return f"axes {a} and {b} name one axis at some length of the run"
     return None
+
+
+_normalize_axis_rule = ungated(normalize_axis)
+_normalize_axes = ungated(normalize_axes)
+"""The two rules, called from the others, whose arguments the gate has read."""

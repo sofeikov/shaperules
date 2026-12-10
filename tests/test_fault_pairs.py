@@ -455,7 +455,7 @@ KNOWN: list[Known_] = [
     # The C reductions convert keepdims before they read the axis: a NumPy bool keepdims, refused from NumPy 2.3, is
     # raised before a list of axes (new, a sibling of #163). The other keepdims faults are no bools (#186).
     *every([r for r in KEEPDIMS_FIRST if r != "reduce:needs_elements"], "new: a sibling of #163",
-           "Refused(axis-not-integer, TypeError) names axis-not-integer; *", numpy="2.3-"),
+           "Refused(axis-not-integer, TypeError) names axis-not-integer; *", numpy="2.5-"),
     # docs/internals/limitations.md: NumPy's 32-operand iterator limit, RuntimeError from dot, inner,
     # broadcast_shapes and broadcast_arrays, is held under `max_axes`. Not a failure.
     *every(("dot", "inner", "broadcast", "broadcast_arrays"), "limitations: NumPy's limits",

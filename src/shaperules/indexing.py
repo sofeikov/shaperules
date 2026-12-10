@@ -45,7 +45,7 @@ from .dims import (
     sub,
     unequal,
 )
-from .elementwise import broadcast
+from .elementwise import _broadcast
 from .facts import Facts, _given, uses_facts
 from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
@@ -1110,13 +1110,13 @@ def _scalar_masks_read(shapes: list[Sizes], scalars: list[int]) -> Outcome[Shape
     arrays broadcast to one shape at each, that is the answer, as `(0,)`
     beside a bool is `(0,)` either way.
     """
-    joined = broadcast(*shapes)
+    joined = _broadcast(*shapes)
     if isinstance(joined, Known) or not scalars or len(scalars) > 3:
         return joined
     readings = set()
     for lengths in itertools.product((0, 1), repeat=len(scalars)):
         given = dict(zip(scalars, lengths, strict=True))
-        reading = broadcast(*((given[i],) if i in given else shape for i, shape in enumerate(shapes)))
+        reading = _broadcast(*((given[i],) if i in given else shape for i, shape in enumerate(shapes)))
         if not isinstance(reading, Known):
             return joined
         readings.add(reading.value)

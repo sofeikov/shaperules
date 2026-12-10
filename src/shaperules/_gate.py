@@ -24,7 +24,7 @@ import reprlib
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar, cast
 
 from .dims import AnyDim, Run
 from .forms import PolyForm
@@ -431,9 +431,9 @@ parameter of its signature (`tests/test_gate.py`).
 
 
 def _shown(value: object) -> str:
-    """The type of a value refused, and for a sequence or a text the value too, short."""
+    """The type of a value refused, and for a Python number, a sequence or a text the value too, short."""
     name = type(value).__name__
-    if isinstance(value, (tuple, list, str)):
+    if type(value) in (tuple, list, str, bytes, bool, int, float, complex):
         return f"{name} {reprlib.repr(value)}"
     return name
 
@@ -517,3 +517,12 @@ def gated(function: Callable[P, R]) -> Callable[P, R]:
 def gate_of(function: Callable[..., Any]) -> Check | None:
     """The check `gated` put in front of a rule, or None for a rule with no parameter checked."""
     return getattr(function, "gate", None)
+
+
+def ungated(function: Callable[P, R]) -> Callable[P, R]:
+    """The rule behind the gate, for a call from inside the library, whose arguments are already of a supported form.
+
+    A rule that calls another public rule calls it so: the gate is not paid twice in one call.
+    """
+    return cast("Callable[P, R]", function.__wrapped__) if hasattr(function, "gate") else function  # type: ignore[attr-defined]
+

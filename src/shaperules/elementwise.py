@@ -21,7 +21,7 @@ from ._assemble import (
 )
 from ._cases import Later, with_cases
 from ._context import LIBRARY
-from ._gate import gated
+from ._gate import gated, ungated
 from ._read import as_integer, is_bool, not_integral, past_intp_in, shape_argument
 from ._read import is_one as is_integer
 from ._runs import min_rank
@@ -183,7 +183,7 @@ def broadcast_arrays(*shapes: ShapeLike | str, facts: Facts | None = None) -> Ou
     Returns:
         The common shape, with `broadcast`'s answers.
     """
-    return broadcast(*shapes)
+    return _broadcast(*shapes)
 
 
 def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | tuple[object, ...]:
@@ -514,7 +514,7 @@ def where(
     Returns:
         The broadcast shape, with `broadcast`'s answers.
     """
-    return broadcast(condition, x, y)
+    return _broadcast(condition, x, y)
 
 
 @gated
@@ -544,7 +544,7 @@ def clip(
     if a_min is None and a_max is None and LIBRARY.get().functions.clip_needs_a_bound:
         return refused("clip-bounds", "clip: a_min and a_max are both None")
     operands: Sequence[ShapeLike | str] = [s for s in (a, a_min, a_max) if s is not None]
-    return broadcast(*operands)
+    return _broadcast(*operands)
 
 
 @gated
@@ -797,3 +797,7 @@ def _first_doubt(runs: Sequence[Run | None], tails: Sequence[Sizes], start: int,
 
 def _meeting(doubt: Doubt) -> str:
     return " and ".join(f"a size of {fmt(d)}" if isinstance(d, Run) else fmt(d) for d in doubt.sizes)
+
+
+_broadcast = ungated(broadcast)
+"""`broadcast`, called from the other rules, whose arguments the gate has read."""
