@@ -336,6 +336,34 @@ def test_the_bounds_and_signs_of_a_difference_are_proofs(a: Dim, b: Dim, divisor
             assert most < 0, difference  # type: ignore[operator]
 
 
+@RUNS
+@given(sizes, sizes)
+def test_a_size_read_as_a_name_or_a_line_is_that_size(a: Dim, b: Dim) -> None:
+    # Issue #187: one reader for a name and one for `a*name + c`, for any value, in place of five copies.
+    for d in (a, b, dims.sub(a, b)):
+        name, line = forms.as_name(d), forms.as_linear(d)
+        if name is not None:
+            assert line == (name, 1, 0), (d, line)
+        if line is None:
+            continue
+        who, slope, c = line
+        assert slope != 0, d
+        for at in ASSIGNMENTS:
+            assert value(d, at) == slope * at[who] + c, (d, line, at)
+
+
+def test_the_name_and_line_readers() -> None:
+    n = sr.dim("n")
+    assert forms.as_name(n) == "n"
+    for other in (3, ANY, sr.dim("2*n"), sr.dim("n + 1"), sr.dim("n*m"), sr.dim("n//2"), "n"):
+        assert forms.as_name(other) is None, other
+    assert forms.as_linear(n) == ("n", 1, 0)
+    assert forms.as_linear(dims.sub("2*n", 3)) == ("n", 2, -3)
+    assert forms.as_linear(dims.sub(1, "n")) == ("n", -1, 1)
+    for other in (3, ANY, sr.dim("n*m"), sr.dim("n + m"), sr.dim("n//2"), sr.dim("n*n + 1"), "n"):
+        assert forms.as_linear(other) is None, other
+
+
 def test_a_division_beside_the_name_it_divides_is_bounded() -> None:
     # Issue #187: `bounds` read `n` and `n//2` each on its own, and found no bound for `n - n//2`.
     assert forms.relaxed(form("n - n//2"), upper=False) == (form("n"), 2)

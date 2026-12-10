@@ -677,23 +677,12 @@ def solved(a: Dim, b: Dim, linear: bool = True) -> tuple[str, int] | None:
     """
     if isinstance(a, AnyDim) or isinstance(b, AnyDim):
         return None
-    if not linear and not any(isinstance(x, int) and is_name(y) for x, y in ((a, b), (b, a))):
+    if not linear and not any(isinstance(x, int) and forms.as_name(y) is not None for x, y in ((a, b), (b, a))):
         return None
-    difference = sub(a, b)
-    if not isinstance(difference, PolyForm):
+    found = forms.as_linear(sub(a, b))
+    if found is None:
         return None
-    terms = [(mono, coefficient) for mono, coefficient in difference.terms if mono]
-    if len(terms) != 1 or len(terms[0][0]) != 1:
-        return None
-    ((name,), coefficient), constant = terms[0], forms.constant(difference)
-    if not isinstance(name, str) or constant % coefficient or -constant // coefficient < 0:
+    name, coefficient, constant = found
+    if constant % coefficient or -constant // coefficient < 0:
         return None
     return name, -constant // coefficient
-
-
-def is_name(value: Dim) -> bool:
-    """Whether a size is one name alone."""
-    if not isinstance(value, PolyForm) or len(value.terms) != 1:
-        return False
-    ((mono, coefficient),) = value.terms
-    return coefficient == 1 and len(mono) == 1 and isinstance(mono[0], str)

@@ -516,7 +516,7 @@ def _size(value: DimLike) -> Dim:
 def _name(value: DimLike) -> str:
     """The one name a fact is about."""
     found = _size(value) if isinstance(value, (str, PolyForm)) else value
-    single = forms.as_name(found) if isinstance(found, PolyForm) else None
+    single = forms.as_name(found)
     if single is not None:
         return single
     raise ValueError(f"a fact is about one name, not {value!r}")
@@ -548,8 +548,8 @@ def _derive(
             if most is not None and (who not in high or most < high[who]):
                 high[who] = most
                 changed = True
-            single = _single(bound)
-            if single is not None:
+            single = forms.as_linear(bound)
+            if single is not None and single[1] > 0:
                 # who <= a * other + c, so other >= (who - c) / a, rounded up.
                 other, a, c = single
                 need = -((c - low.get(who, 0)) // a)
@@ -654,7 +654,7 @@ def _fixed(
     for who, most in high.items():
         if most == 0:
             fixed[who] = 0
-    plain = {(who, other) for who, bound in within if (other := _plain_name(bound)) is not None}
+    plain = {(who, other) for who, bound in within if (other := forms.as_name(bound)) is not None}
     parent: dict[str, str] = {}
 
     def root(who: str) -> str:
@@ -674,11 +674,6 @@ def _fixed(
     return fixed
 
 
-def _plain_name(bound: Dim) -> str | None:
-    """The name a bound is, when it is one name alone."""
-    return forms.as_name(bound) if isinstance(bound, PolyForm) else None
-
-
 def _rewritten(
     within: tuple[tuple[str, Dim], ...], fixed: Mapping[str, int | PolyForm]
 ) -> tuple[tuple[str, Dim], ...]:
@@ -689,7 +684,7 @@ def _rewritten(
         if isinstance(value, int):
             continue
         if value is not None:
-            who = _plain_name(value) or who
+            who = forms.as_name(value) or who
         if isinstance(bound, PolyForm):
             bound = forms.substitute(bound, fixed)
             if who in forms.names(bound):
@@ -704,18 +699,6 @@ def _check(low: Mapping[str, int], high: Mapping[str, int]) -> None:
         least = low.get(who, 0)
         if most < least:
             raise Contradiction(f"the facts contradict each other: {who} would be at least {least} and at most {most}")
-
-
-def _single(bound: Dim) -> tuple[str, int, int] | None:
-    """`(name, a, c)` for a bound `a * name + c` with `a > 0`."""
-    if not isinstance(bound, PolyForm):
-        return None
-    terms = [(m, c) for m, c in bound.terms if m]
-    if len(terms) == 1:
-        (mono, a), = terms
-        if a > 0 and len(mono) == 1 and isinstance(mono[0], str):
-            return mono[0], a, forms.constant(bound)
-    return None
 
 
 def _interval(

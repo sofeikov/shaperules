@@ -325,20 +325,43 @@ def as_constant(form: PolyForm) -> int | None:
     return None
 
 
-def as_name(form: PolyForm) -> str | None:
-    """A form read as one name.
+def as_name(value: object) -> str | None:
+    """A size read as one name.
 
     Args:
-        form: The form.
+        value: Any value: a form, an integer, `ANY`.
 
     Returns:
-        The name when the form is exactly one name, else None.
+        The name when the value is a form of exactly one name, else None:
+        `2*n`, `n + 1` and an integer are not one name.
     """
-    if len(form.terms) == 1:
-        mono, c = form.terms[0]
+    if isinstance(value, PolyForm) and len(value.terms) == 1:
+        mono, c = value.terms[0]
         if c == 1 and len(mono) == 1 and isinstance(mono[0], str):
             return mono[0]
     return None
+
+
+def as_linear(value: object) -> tuple[str, int, int] | None:
+    """A size read as `a*name + c`: one name, times an integer, plus an integer.
+
+    Args:
+        value: Any value: a form, an integer, `ANY`.
+
+    Returns:
+        `(name, a, c)`, with `a` never 0: `2*n - 3` is `("n", 2, -3)` and
+        `n` is `("n", 1, 0)`. None for an integer, a product of names, a
+        division, a form of two names, or anything that is not a form.
+    """
+    if not isinstance(value, PolyForm):
+        return None
+    named = [(mono, a) for mono, a in value.terms if mono]
+    if len(named) != 1:
+        return None
+    ((mono, a),) = named
+    if len(mono) != 1 or not isinstance(mono[0], str):
+        return None
+    return mono[0], a, constant(value)
 
 
 def floor_div(form: PolyForm, div: int) -> PolyForm:
