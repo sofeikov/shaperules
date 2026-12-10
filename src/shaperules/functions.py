@@ -30,6 +30,7 @@ from .dims import (
     ShapeLike,
     Sizes,
     add,
+    as_shape,
     at_least,
     at_most,
     bounds,
@@ -87,6 +88,7 @@ def like(
     """
     if new_shape is None:
         return Known(ranked(shape))
+    as_shape(shape)  # The operand is checked to be a shape even where its sizes are not read.
     wanted = (new_shape,) if isinstance(new_shape, int) else new_shape
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
         return refused("negative-size", f"the shape {tuple(wanted)} has a negative size")
@@ -1016,6 +1018,9 @@ def function_shape(
         reading where no rule is found for the name, the ranks or the
         settings.
 
+    Raises:
+        TypeError: When `settings` is not a mapping.
+
     Example:
         >>> import shaperules as sr
         >>> sr.fmt_shape(sr.function_shape("numpy.kron", ("n", "m"), (2, 3)).likely.value)
@@ -1023,6 +1028,8 @@ def function_shape(
         >>> sr.function_shape("numpy.convolve", (0,), (5,)).likely.refusal.raises
         'ValueError'
     """
+    if settings is not None and not isinstance(settings, Mapping):
+        raise TypeError(f"settings is a mapping from argument names to values, not {type(settings).__name__}")
     wanted = tuple(sorted((settings or {}).items()))
     rules = [rule for rule in found_rules(name) if rule.settings == wanted]
     if not rules:

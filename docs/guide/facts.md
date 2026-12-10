@@ -42,7 +42,7 @@ Facts(n >= 1, k <= 5)
 
 ```
 
-Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in.
+Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in. A `Facts` pickles, to send it to a worker process or keep it in a cache, and `copy` returns the object itself, since it cannot change.
 
 ## What the facts imply
 

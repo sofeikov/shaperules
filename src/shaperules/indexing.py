@@ -777,7 +777,11 @@ def nonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
     Returns:
         `(mask.length,)`. `Refused`, raising `ValueError`, for a mask with
         no axes.
+
+    Raises:
+        TypeError: When `mask` is not a `Mask`: a shape is `Mask(shape)`.
     """
+    _a_mask(mask, "nonzero")
     if not mask.shape:
         return refused("nonzero-scalar", "nonzero of an array with no axes is not allowed")
     return Known((mask.length,))
@@ -793,7 +797,11 @@ def flatnonzero(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
 
     Returns:
         The shape.
+
+    Raises:
+        TypeError: When `mask` is not a `Mask`: a shape is `Mask(shape)`.
     """
+    _a_mask(mask, "flatnonzero")
     return Known((mask.length,))
 
 
@@ -807,8 +815,17 @@ def argwhere(mask: Mask, *, facts: Facts | None = None) -> Outcome[Shape]:
 
     Returns:
         The shape.
+
+    Raises:
+        TypeError: When `mask` is not a `Mask`: a shape is `Mask(shape)`.
     """
+    _a_mask(mask, "argwhere")
     return Known((mask.length, len(mask.shape)))
+
+
+def _a_mask(mask: object, rule: str) -> None:
+    if not isinstance(mask, Mask):
+        raise TypeError(f"{rule} takes a Mask, not {type(mask).__name__}: a mask of shape s is Mask(s)")
 
 
 def _integer(size: Dim, position: int, axis: int, needed: int) -> Outcome[Shape]:
@@ -991,8 +1008,11 @@ def slice_length(size: DimLike, item: slice, *, facts: Facts | None = None) -> O
 
     Raises:
         ValueError: When the step is 0, as NumPy and Python do.
-        TypeError: When a part of the slice is not an integer, a size or None.
+        TypeError: When a part of the slice is not an integer, a size or
+            None, or `item` is not a slice.
     """
+    if not isinstance(item, slice):
+        raise TypeError(f"slice_length takes a slice, not {type(item).__name__}: slice(start, stop, step)")
     return _slice_length(dim(size), item)
 
 

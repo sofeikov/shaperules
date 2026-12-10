@@ -178,6 +178,8 @@ def repairs(
         >>> print(sr.repairs("matmul", [("n", "k"), ("m", "n")], expect=("m", "k"))[0])
         exchange the two operands
     """
+    if facts is not None and not isinstance(facts, Facts):
+        raise TypeError(f"facts must be a Facts object, not {facts!r}")
     name = _rule_name(rule)
     original = tuple(as_shape(s) for s in operands)
     if name == "matmul" and len(original) != 2:

@@ -87,6 +87,8 @@ class Run:
     name: str | None
 
     def __post_init__(self) -> None:
+        if self.name is not None and not isinstance(self.name, str):
+            raise TypeError(f"a run's name is text or None, not {type(self.name).__name__}")
         if self.name is not None and (
             not self.name or self.name.startswith("*") or any(ch.isspace() for ch in self.name)
         ):
@@ -165,7 +167,10 @@ def sym(name: str) -> Dim:
 
     Raises:
         ValueError: When the name is empty or holds whitespace.
+        TypeError: When the name is not text.
     """
+    if not isinstance(name, str):
+        raise TypeError(f"a size's name is text, not {type(name).__name__}")
     if not name or any(ch.isspace() for ch in name):
         raise ValueError(f"not a size name: {name!r}")
     return forms.atom(name)
@@ -253,6 +258,8 @@ def as_shape(value: ShapeLike | str) -> Shape:
 
     Raises:
         ValueError: When a size is not one, or the shape holds two runs.
+        TypeError: When the value is not a sequence or a text, or a size
+            is not of a kind `dim` reads.
     """
     items: Sequence[DimLike | Run]
     if isinstance(value, str):
@@ -260,7 +267,10 @@ def as_shape(value: ShapeLike | str) -> Shape:
     elif type(value) is tuple:
         items = value
     else:
-        items = tuple(value)
+        try:
+            items = tuple(value)
+        except TypeError:
+            raise TypeError(f"a shape is a sequence of sizes or a text, not {type(value).__name__}") from None
     try:
         # Most shapes hold sizes only. `dim` refuses a run, and the loop below reads it.
         return tuple(map(dim, items))  # type: ignore[arg-type]
@@ -286,6 +296,10 @@ def listed(text: str) -> list[str]:
 
     Returns:
         The text of each item.
+
+    Raises:
+        ValueError: When an item is empty, as in `"(n,,3)"`. One comma
+            after the last item is read, as in `"(n,)"`.
     """
     body = text.strip()
     if body.startswith("(") and body.endswith(")"):
@@ -296,7 +310,12 @@ def listed(text: str) -> list[str]:
                 if i == len(body) - 1:
                     body = body[1:-1]
                 break
-    return [part.strip() for part in body.split(",") if part.strip()]
+    parts = [part.strip() for part in body.split(",")]
+    if parts[-1] == "":
+        parts.pop()
+    if "" in parts:
+        raise ValueError(f"a shape has an empty item: {text!r}")
+    return parts
 
 
 def _run(value: Run | str) -> Run:
@@ -595,11 +614,19 @@ def dim_or_int(value: DimLike | int) -> Dim | int:
     return dim(value)
 
 
-def equal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
+def _read(value: DimLike | int) -> Dim | int:
+    """A size or a formula as the helpers below take it: what `dim_or_int` reads, the common kinds first."""
+    kind = type(value)
+    if kind is int or kind is PolyForm or kind is AnyDim:
+        return cast("Dim | int", value)
+    return dim_or_int(value)
+
+
+def equal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     """Whether two sizes are equal for every assignment of their names.
 
     Args:
-        a: The first size.
+        a: The first size, as `dim` reads it: `"n+m"` is a size.
         b: The second size.
         facts: Facts about the names. None reads the facts of the rule
             being answered, if any.
@@ -608,6 +635,7 @@ def equal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
         True when they are provably equal. False means "not proven": `n`
         and `m` may be equal, and `ANY` is not known to equal anything.
     """
+    a, b = _read(a), _read(b)
     if isinstance(a, AnyDim) or isinstance(b, AnyDim):
         return False
     if a == b:
@@ -623,11 +651,11 @@ def equal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
     return low is not None and low == high and known.bounds(b) == (low, high)
 
 
-def unequal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
+def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     """Whether two sizes differ for every assignment of their names.
 
     Args:
-        a: The first size.
+        a: The first size, as `dim` reads it.
         b: The second size.
         facts: Facts about the names. None reads the facts of the rule
             being answered, if any.
@@ -636,6 +664,7 @@ def unequal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
         True when no assignment makes them equal: `3` and `4`, `n` and
         `n + 1`, `2*n` and `2*n + 1`. False means "not proven".
     """
+    a, b = _read(a), _read(b)
     if isinstance(a, AnyDim) or isinstance(b, AnyDim):
         return False
     if isinstance(a, int) and isinstance(b, int):
@@ -658,11 +687,11 @@ def unequal(a: Dim, b: Dim, facts: Facts | None = None) -> bool:
     )
 
 
-def can_be(value: Dim, target: int, facts: Facts | None = None) -> bool:
+def can_be(value: DimLike, target: int, facts: Facts | None = None) -> bool:
     """Whether a size may equal an integer for some assignment of its names.
 
     Args:
-        value: The size.
+        value: The size, as `dim` reads it.
         target: The integer.
         facts: Facts about the names. None reads the facts of the rule
             being answered, if any.
@@ -671,6 +700,7 @@ def can_be(value: Dim, target: int, facts: Facts | None = None) -> bool:
         False only when the size provably never has this value. `ANY` may
         be anything.
     """
+    value = _read(value)
     if isinstance(value, AnyDim):
         return target >= 0
     if isinstance(value, int):
@@ -688,7 +718,7 @@ def can_be(value: Dim, target: int, facts: Facts | None = None) -> bool:
     return forms.can_equal(value, target)
 
 
-def at_least(value: Dim, bound: int, facts: Facts | None = None) -> bool:
+def at_least(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
     """Whether a size is provably no smaller than an integer.
 
     Every size is at least 0. Beyond that, the proof is the form's own
@@ -696,7 +726,7 @@ def at_least(value: Dim, bound: int, facts: Facts | None = None) -> bool:
     unless the facts say so.
 
     Args:
-        value: The size.
+        value: The size, as `dim` reads it.
         bound: The integer to compare with.
         facts: Facts about the names. None reads the facts of the rule
             being answered, if any.
@@ -704,6 +734,7 @@ def at_least(value: Dim, bound: int, facts: Facts | None = None) -> bool:
     Returns:
         True when the size is at least `bound` for every assignment.
     """
+    value = _read(value)
     if bound <= 0:
         return True
     if isinstance(value, AnyDim):
@@ -714,11 +745,11 @@ def at_least(value: Dim, bound: int, facts: Facts | None = None) -> bool:
     return low is not None and low >= bound
 
 
-def at_most(value: Dim, bound: int, facts: Facts | None = None) -> bool:
+def at_most(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
     """Whether a size is provably no larger than an integer.
 
     Args:
-        value: The size.
+        value: The size, as `dim` reads it.
         bound: The integer to compare with.
         facts: Facts about the names. None reads the facts of the rule
             being answered, if any.
@@ -726,6 +757,7 @@ def at_most(value: Dim, bound: int, facts: Facts | None = None) -> bool:
     Returns:
         True when the size is at most `bound` for every assignment.
     """
+    value = _read(value)
     if isinstance(value, AnyDim):
         return False
     if isinstance(value, int):
@@ -734,20 +766,22 @@ def at_most(value: Dim, bound: int, facts: Facts | None = None) -> bool:
     return high is not None and high <= bound
 
 
-def bounds(value: Dim, facts: Facts | None = None) -> tuple[int | None, int | None]:
+def bounds(value: DimLike, facts: Facts | None = None) -> tuple[int | None, int | None]:
     """The least and greatest value of a size, or of a difference of sizes.
 
     Without facts every name is at least 0 and has no upper bound, so `n`
     is `(0, None)` and `n - 1` is `(None, None)`.
 
     Args:
-        value: The size or formula.
+        value: The size or formula, as `dim` reads it, or a negative
+            integer.
         facts: Facts about the names. None reads the facts of the rule
             being answered, if any.
 
     Returns:
         `(least, greatest)`, either None where there is no bound.
     """
+    value = _read(value)
     if isinstance(value, int):
         return value, value
     if isinstance(value, AnyDim):
@@ -758,20 +792,46 @@ def bounds(value: Dim, facts: Facts | None = None) -> tuple[int | None, int | No
     return forms.lower_bound(value), forms.upper_bound(value)
 
 
-def substitute(value: Dim, sizes: Mapping[str, int]) -> Dim:
+def substitute(value: DimLike, sizes: Mapping[str, int]) -> Dim:
     """Replace names by integers.
 
     Args:
-        value: The size.
-        sizes: A size for some or all of the names.
+        value: The size, as `dim` reads it.
+        sizes: A size for some or all of the names: an integer, not
+            negative.
 
     Returns:
         The size with those names replaced: an `int` once every name has a
         value, a smaller formula otherwise. `ANY` stays `ANY`.
 
     Raises:
-        ValueError: When the names given make the size negative.
+        ValueError: When the names given make the size negative, or a size
+            given is negative.
+        TypeError: When a size given is not an integer.
     """
+    return _substitute(_read(value), _integers(sizes))
+
+
+def _integers(sizes: Mapping[str, int]) -> Mapping[str, int]:
+    """The sizes given for names, each checked to be an integer that is not negative."""
+    if not isinstance(sizes, Mapping):
+        raise TypeError(f"the sizes are a mapping from names to integers, not {type(sizes).__name__}")
+    out: dict[str, int] | None = None
+    for name, size in sizes.items():
+        if type(size) is int and size >= 0:
+            continue
+        if isinstance(size, bool) or getattr(size, "__index__", None) is None:
+            raise TypeError(f"the size of {name} is an integer, not {type(size).__name__}: {size!r}")
+        value = int(size.__index__())
+        if value < 0:
+            raise ValueError(f"the size of {name} is not negative: {value}")
+        if out is None:
+            out = dict(sizes)
+        out[name] = value
+    return sizes if out is None else out
+
+
+def _substitute(value: Dim, sizes: Mapping[str, int]) -> Dim:
     if isinstance(value, (int, AnyDim)):
         return value
     if all(name in sizes for name in forms.names(value)):
@@ -796,23 +856,30 @@ def substitute_shape(
 
     Returns:
         The shape with those names and runs replaced.
+
+    Raises:
+        ValueError: When the names given make a size negative, or a size
+            given is negative.
+        TypeError: When a size given is not an integer.
     """
+    sizes = _integers(sizes)
     out: list[Dim | Run] = []
     for d in value:
         if not isinstance(d, Run):
-            out.append(substitute(d, sizes))
+            out.append(_substitute(_read(d), sizes))
         elif runs is not None and d.name is not None and d.name in runs:
-            out.extend(substitute(dim(x), sizes) for x in runs[d.name])
+            out.extend(_substitute(dim(x), sizes) for x in runs[d.name])
         else:
             out.append(d)
     return tuple(out)
 
 
-def fmt(value: Dim | Run, display: Callable[[str], str] | None = None) -> str:
+def fmt(value: DimLike | Run, display: Callable[[str], str] | None = None) -> str:
     """A size as text: `3`, `n`, `2*n+1`, `(n+1)//2`, `h*w`, `?`. A run is `*B`, or `*?`.
 
     Args:
-        value: The size, or a run.
+        value: The size, as `dim` reads it, or a run, as a `Run` or a
+            text `"*B"`.
         display: Maps a name to the text shown for it. None shows names as
             they are.
 
@@ -820,6 +887,10 @@ def fmt(value: Dim | Run, display: Callable[[str], str] | None = None) -> str:
         The text. `parse` reads it back to the same size when every name
         is a dotted identifier and `display` is None; a name from `fresh`
         is deliberately not one.
+
+    Raises:
+        TypeError: When the value is not a size or a run.
+        ValueError: When a text is not a formula or a run.
     """
     if isinstance(value, int):
         return str(value)
@@ -831,20 +902,32 @@ def fmt(value: Dim | Run, display: Callable[[str], str] | None = None) -> str:
         if value.name is None:
             return "*?"
         return "*" + (value.name if display is None else display(value.name))
-    return forms.format_form(value, display)
+    if isinstance(value, PolyForm):
+        return forms.format_form(value, display)
+    if isinstance(value, str) and value.lstrip().startswith("*"):
+        return fmt(_run(value), display)
+    return fmt(dim(value), display)
 
 
-def fmt_shape(value: Shape, display: Callable[[str], str] | None = None) -> str:
+def fmt_shape(value: ShapeLike | str, display: Callable[[str], str] | None = None) -> str:
     """A shape as text, the way NumPy prints one: `(3, n, 2*n+1)`, `(n,)`, `()`, `(*B, n)`.
 
     Args:
-        value: The shape.
+        value: The shape, as `as_shape` reads it: `("n", 3)` is a shape.
         display: Maps a name to the text shown for it, a run's name too.
 
     Returns:
         The text. `as_shape` reads it back to the same shape when every
         name is a dotted identifier and `display` is None.
+
+    Raises:
+        TypeError: When a size is not one.
+        ValueError: When a text is not a formula or a run.
     """
+    if isinstance(value, str):
+        value = as_shape(value)
+    elif type(value) is not tuple:
+        value = tuple(value)
     if len(value) == 1:
         return f"({fmt(value[0], display)},)"
     return "(" + ", ".join(fmt(d, display) for d in value) + ")"
@@ -868,7 +951,10 @@ def parse(text: str) -> Dim:
     Raises:
         ValueError: When the text is not such a formula, or is negative
             whatever its names are (`"-3"`, `"-n-1"`).
+        TypeError: When the value is not text: `dim` reads an integer.
     """
+    if not isinstance(text, str):
+        raise TypeError(f"a formula is text, not {type(text).__name__}: dim reads a size of any kind")
     source = text.strip()
     if source == "?":
         return ANY
@@ -876,9 +962,11 @@ def parse(text: str) -> Dim:
         raise ValueError(f"{text!r} is a run of axes, not a size: it is written in a shape, as ('{source}', 'n')")
     try:
         tree = ast.parse(source, mode="eval")
+        value = _fold(tree.body, text)
     except SyntaxError as error:
         raise ValueError(f"not a size formula: {text!r}") from error
-    value = _fold(tree.body, text)
+    except RecursionError:
+        raise ValueError(f"a size formula is nested too deeply: {text[:40]!r}...") from None
     if isinstance(value, int):
         if value < 0:
             raise ValueError(f"a size is not negative: {text!r}")
@@ -906,15 +994,28 @@ def _fold(node: ast.AST, text: str) -> Dim | int:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
         operand = _fold(node.operand, text)
         return operand if isinstance(node.op, ast.UAdd) else neg(operand)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
+        # `n + n + ... + n` is a tree as deep as it has terms, left-nested:
+        # read the chain of one kind of operator in a loop, not by recursion.
+        product = isinstance(node.op, ast.Mult)
+        chain: list[tuple[bool, ast.expr]] = []
+        head: ast.expr = node
+        while isinstance(head, ast.BinOp) and isinstance(head.op, ast.Mult) == product and (
+            product or isinstance(head.op, (ast.Add, ast.Sub))
+        ):
+            chain.append((isinstance(head.op, ast.Sub), head.right))
+            head = head.left
+        total = _fold(head, text)
+        for minus, item in reversed(chain):
+            part = _fold(item, text)
+            if product:
+                total = _signed_mul(total, part)
+            else:
+                total = _signed_add(total, neg(part) if minus else part)
+        return total
     if isinstance(node, ast.BinOp):
         left = _fold(node.left, text)
         right = _fold(node.right, text)
-        if isinstance(node.op, ast.Add):
-            return _signed_add(left, right)
-        if isinstance(node.op, ast.Sub):
-            return _signed_add(left, neg(right))
-        if isinstance(node.op, ast.Mult):
-            return _signed_mul(left, right)
         if isinstance(node.op, ast.FloorDiv):
             if not isinstance(right, int) or right <= 0:
                 raise ValueError(f"a size is divided by a positive integer only: {text!r}")
