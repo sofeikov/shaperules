@@ -1333,28 +1333,41 @@ def _sized_split(size: Dim, start: Dim | None, stop: Dim | None, stride: int) ->
     """
     if stride < 0:
         return None
+    starts, stops = _clamped(size, start, 0), _clamped(size, stop, size)
+    if starts is None or stops is None:
+        return None
     cases: list[Case[Sizes]] = []
-    for when_start, low in _clamped(size, start, 0):
-        for when_stop, high in _clamped(size, stop, size):
+    for when_start, low in starts:
+        for when_stop, high in stops:
             when = all_of(when_start, when_stop)
             span = sub(high, low)
+            count = _ceil_div(span, stride)
+            if isinstance(span, AnyDim) or isinstance(count, AnyDim):
+                # Past `forms.MAX_TERMS` terms, which a condition cannot mention: no cases.
+                return None
             if _never_negative(span):
-                cases.append(Case(when, Known((_ceil_div(span, stride),))))
+                cases.append(Case(when, Known((count,))))
             elif _never_positive(span):
                 cases.append(Case(when, Known((0,))))
             else:
-                cases.append(Case(all_of(when, compare(span, ">=", 1)), Known((_ceil_div(span, stride),))))
+                cases.append(Case(all_of(when, compare(span, ">=", 1)), Known((count,))))
                 cases.append(Case(all_of(when, compare(span, "<=", 0)), Known((0,))))
     return split(cases)
 
 
-def _clamped(size: Dim, bound: Dim | None, default: Dim) -> list[tuple[Condition, Dim]]:
-    """Where one end of a slice falls, by cases: `min(bound, size)` from 0 up, `max(size + bound, 0)` below."""
+def _clamped(size: Dim, bound: Dim | None, default: Dim) -> list[tuple[Condition, Dim]] | None:
+    """Where one end of a slice falls, by cases: `min(bound, size)` from 0 up, `max(size + bound, 0)` below.
+
+    None where `size + bound` or `size + 1` has more than `forms.MAX_TERMS`
+    terms, and so is `ANY`, which a condition cannot mention.
+    """
     if bound is None:
         return [(TRUE, default)]
-    moved = add(size, bound)
-    ahead = [(compare(bound, "<=", size), bound), (compare(bound, ">=", add(size, 1)), size)]
-    behind = [(compare(moved, ">=", 0), moved), (compare(moved, "<=", -1), 0)]
+    moved, past = add(size, bound), add(size, 1)
+    if isinstance(moved, AnyDim) or isinstance(past, AnyDim):
+        return None
+    ahead: list[tuple[Condition, Dim]] = [(compare(bound, "<=", size), bound), (compare(bound, ">=", past), size)]
+    behind: list[tuple[Condition, Dim]] = [(compare(moved, ">=", 0), moved), (compare(moved, "<=", -1), 0)]
     if _never_negative(bound):
         return ahead
     if _never_positive(add(bound, 1)):

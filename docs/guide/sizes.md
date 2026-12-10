@@ -71,7 +71,7 @@ True
 
 ```
 
-A name is read as Python reads one, in Unicode's NFKC form, wherever it is given: in a formula, to `sym`, in facts and as a key of `substitute`. So the micro sign `µ` and the Greek letter `μ` are one name:
+A name is read as Python reads one, in Unicode's NFKC form, wherever it is given: in a formula, to `sym`, in facts and as a key of `substitute`. A run's name is read so too, so `*µ` and `*μ` are one run. So the micro sign `µ` and the Greek letter `μ` are one name:
 
 ```python
 >>> sr.sym("\u00b5") == sr.dim("\u03bc")

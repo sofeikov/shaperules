@@ -111,3 +111,12 @@ def test_scipy_special() -> None:
                 continue
             if expected in sr.DTYPES:
                 assert answer == Known(expected), (name, args)
+
+
+def test_register_ufunc_refuses_arguments_of_the_wrong_kind() -> None:
+    table = dtypes.ufunc_table(np.hypot)
+    with pytest.raises(TypeError, match="name is text"):
+        dtypes.register_ufunc(3, table)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="UfuncTable"):
+        dtypes.register_ufunc("a.c", "table")  # type: ignore[arg-type]
+    assert dtypes._REGISTERED == {}

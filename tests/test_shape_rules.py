@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from .oracle import (
@@ -1098,6 +1098,8 @@ def _tiled(shape: tuple[int, ...], repetitions: object) -> object:
 
 @RUNS
 @given(shapes(max_rank=3), st.one_of(formulas(), st.lists(size_counts, max_size=4).map(tuple)))
+# An array empty at every size, -1 beside a size of 0 and k-1 beside k: NumPy only reshapes it, once likely refused.
+@example(("0", "k", "0"), ("0", -1, "k-1", 0))
 def test_tile_by_sizes(shape: tuple[str, ...], repetitions: object) -> None:
     answer = sr.tile(seen(shape), _counts_seen(repetitions))  # type: ignore[arg-type]
     check(answer, [shape, _formulas_in(repetitions)], lambda real: _tiled(real[0], _counts_at(repetitions, real[1])))

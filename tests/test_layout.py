@@ -278,7 +278,47 @@ def test_a_layout_needs_a_stride_per_axis() -> None:
         L.Layout((2, 3), (1,))
     with pytest.raises(TypeError, match="basic indexing"):
         L.index(L.c_order((3,)), [0, 1])
-    assert L.Layout(("n",), ("-1",) if False else (-1,), "n - 1").offset == sr.dims.sub(sr.sym("n"), 1)
+    assert L.Layout(("n",), ("-1",), "n - 1") == L.Layout(("n",), (-1,), "n - 1")
+    assert L.Layout(("n",), ("-1",), "n - 1").offset == sr.dims.sub(sr.sym("n"), 1)
+
+
+def test_a_stride_written_as_text_may_be_negative() -> None:
+    # As an integer stride may: `"-m-1"` and `"-2"` are strides of reversed axes, not sizes (#164).
+    import pytest
+
+    rev = L.index(L.c_order(("n", "m+1")), slice(None, None, -1)).unwrap()
+    assert L.text(rev) == "shape (n, m+1), strides (-m-1, 1), offset m*n-m+n-1"
+    assert L.Layout(("n", "m+1"), ("-m-1", 1), "n*m+n-m-1") == rev
+    assert L.Layout((3,), ("-2",)) == L.Layout((3,), (-2,))
+    assert L.Layout((3,), ("-2",)).strides == (-2,)
+    for n, m in ((1, 0), (3, 2), (4, 4)):
+        base = np.arange(n * (m + 1), dtype=np.int64).reshape(n, m + 1)
+        real, at = layout_of(base[::-1], base), {"n": n, "m": m}
+        assert real.strides[1] == 1 and (n == 1 or real.strides[0] == sr.forms.evaluate(rev.strides[0], at))
+        assert real.offset == sr.substitute(rev.offset, at)
+    for bad in ("x y", "*B", "k#1"):
+        with pytest.raises(ValueError):
+            L.Layout((3,), (bad,))
+
+
+def test_the_text_of_a_layout_reads_back() -> None:
+    # What `text` prints for shape, strides and offset, given back to `Layout`, is the layout (#164).
+    import re
+
+    a = L.c_order(("n", "m+1", 3))
+    views = [
+        a,
+        L.index(a, slice(None, None, -1)).unwrap(),
+        L.index(a, (slice(None, None, -2), slice(None), slice(None, None, -1))).unwrap(),
+        L.transpose(L.index(a, (Ellipsis, slice(None, None, -1))).unwrap()).unwrap(),
+        L.f_order(("n", "k"), "-3"),
+        L.Layout((4, "n"), ("-2*n", "-1"), "8*n - 1"),
+    ]
+    for view in views:
+        found = re.fullmatch(r"shape (\(.*\)), strides \((.*)\), offset (.*)", L.text(view))
+        assert found is not None, L.text(view)
+        strides = [s for s in found[2].split(", ") if s.strip(",")]
+        assert L.Layout(found[1], [s.rstrip(",") for s in strides], found[3]) == view, L.text(view)
 
 
 def test_a_view_by_a_slice_whose_bounds_are_sizes() -> None:

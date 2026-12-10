@@ -5,6 +5,7 @@ import itertools
 import os
 import pickle
 
+import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -339,3 +340,51 @@ def test_sym_takes_names_parse_does_not_read_back() -> None:
     for name in ("n", "n_1", "pkg.mod.N", "match", "_"):
         assert sr.parse(sr.fmt(sr.sym(name))) == sr.sym(name)
     assert dims._readable("pkg.mod.N") and not dims._readable("n.if") and not dims._readable("k#1")
+
+
+def test_a_division_negative_at_every_size_is_refused() -> None:
+    # `(-a-1)//2` is -1, -1, -2, -2, ... as `-a-1` is always negative, and both are refused (#164).
+    for text in ("-a-1", "(-a-1)//2", "(-a*b-1)//2", "a//2 - a - 1", "((-a-1)//2 - 1)//3", "(-a-1)//3 + a//5"):
+        with pytest.raises(ValueError, match="this formula always is"):
+            sr.dim(text)
+    # Formulas of either sign are taken: 0 at `a` of 0 or 1, or at `n` of 6.
+    assert sr.fmt(sr.dim("(1-a)//2")) == "-a+(a+1)//2"
+    assert sr.fmt(sr.dim("n//2 - n//3 - 1")) == "n//2-(n//3)-1"
+    assert sr.dim("(a-5)//2") == sr.dim("(a+1)//2 - 3")
+
+
+@RUNS
+@given(sizes, sizes, st.integers(0, 3))
+def test_never_size_is_a_proof(a: Dim, b: Dim, c: int) -> None:
+    difference = dims.sub(dims.sub(a, b), c)
+    for divisor in (1, 2, 3):
+        form = difference if divisor == 1 else dims.floordiv(difference, divisor)
+        if isinstance(form, sr.PolyForm) and forms.never_size(form):
+            assert all(forms.evaluate(form, at) < 0 for at in ASSIGNMENTS), (form, divisor)
+
+
+def test_a_slice_bound_beside_an_axis_of_63_or_64_terms() -> None:
+    # `size + bound` past `forms.MAX_TERMS` terms is ANY, which no condition mentions: no cases, no crash (#164).
+    n, k = sr.dim("n"), sr.dim("k")
+    bounds = [
+        slice(None, n),
+        slice(dims.sub(1, n), None),
+        slice(None, dims.sub(n, 1)),
+        slice(dims.sub(k, n), None),
+        slice(n, None, 2),
+        slice(n, k),
+    ]
+    for count in (63, 64):
+        size = "+".join(f"x{i}" for i in range(count))
+        for item in bounds:
+            for facts in (None, sr.Facts().at_least("n", 1)):
+                answer = sr.index((size,), item, facts=facts)
+                assert isinstance(answer, (sr.Known, sr.Unknown)), (count, item)
+                cases = getattr(answer, "cases", None)
+                if cases is None:
+                    continue
+                for at in itertools.islice(itertools.product(range(2), range(3), range(4)), 0, None, 5):
+                    sizes = {f"x{i}": at[0] for i in range(count)} | {"n": at[1] + (facts is not None), "k": at[2]}
+                    parts = (None if p is None else sr.substitute(p, sizes) for p in (item.start, item.stop, item.step))
+                    want = np.zeros(at[0] * count)[slice(*parts)].shape
+                    assert cases.at(sizes) == sr.Known(want), (count, item, sizes)

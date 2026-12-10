@@ -152,6 +152,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             fixed_rest != rest
             and fixed is not None
             and at_least(fixed_rest, 1)
+            and _not_negative(fixed)
             and set(names(fixed)) <= {*names(total), *names(rest)}
         ):
             # Only where the facts fix a name of the other sizes, which the rule's own checks then divide by.

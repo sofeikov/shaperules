@@ -10,7 +10,7 @@ from . import forms
 from ._cases import split
 from ._context import ACTIVE
 from .cases import Case, Condition, Split, all_of, any_of, compare, negate
-from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, normalize, sub, substitute, unequal
+from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, normalize, sub, substitute, sym, unequal
 from .facts import Facts
 from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
@@ -384,7 +384,7 @@ def apart_when_large(a: Dim, b: Dim) -> bool:
     facts = ACTIVE.get()
     if facts is not None:
         a, b = facts.simplify(a), facts.simplify(b)
-        if any((high := facts.high(name)) is not None and high < 2 for name in (*forms.names(a), *forms.names(b))):
+        if any((high := facts.high(sym(name))) is not None and high < 2 for name in (*forms.names(a), *forms.names(b))):
             return False
     if isinstance(a, int) and isinstance(b, int):
         return a != b
@@ -409,7 +409,7 @@ def below_when_large(size: Dim, bound: int) -> bool:
     facts = ACTIVE.get()
     if facts is not None:
         size = facts.simplify(size)
-        if any((high := facts.high(name)) is not None and high < 2 for name in forms.names(size)):
+        if any((high := facts.high(sym(name))) is not None and high < 2 for name in forms.names(size)):
             return False
     shifted = large(size)
     if isinstance(shifted, int):

@@ -59,13 +59,13 @@ When the facts are stated, the bounds they imply are worked out. `k >= 3` with `
 
 ```
 
-Facts that contradict each other raise `ValueError` then, rather than give a rule nothing to prove things about:
+Facts that contradict each other raise `shaperules.facts.Contradiction`, a `ValueError`, then, rather than give a rule nothing to prove things about:
 
 ```python
 >>> sr.Facts().at_least("k", 3).at_most("k", "n").at_most("n", 2)
 Traceback (most recent call last):
     ...
-ValueError: the facts contradict each other: n would be at least 3 and at most 2
+shaperules.facts.Contradiction: the facts contradict each other: n would be at least 3 and at most 2
 
 ```
 
@@ -75,7 +75,7 @@ A fact `name <= size` is followed into the facts about the names of the size, so
 >>> sr.Facts().at_least("n", 1).at_most("n", "m - k").at_most("m", "k")
 Traceback (most recent call last):
     ...
-ValueError: the facts contradict each other: n would be at least 1 and at most 0
+shaperules.facts.Contradiction: the facts contradict each other: n would be at least 1 and at most 0
 
 ```
 

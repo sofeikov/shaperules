@@ -596,8 +596,8 @@ def upper_bound(form: PolyForm) -> int | None:
 def never_size(form: PolyForm) -> bool:
     """Whether a form is below 0 whatever its names are.
 
-    `-n - 1` and `-n*m - 3` qualify; `-n` (0 on an empty axis) and `n - 1`
-    do not.
+    `-n - 1`, `-n*m - 3` and `(-n-1)//2` qualify; `-n` (0 on an empty
+    axis), `n - 1` and `(1-n)//2` do not.
 
     Args:
         form: A canonical form.
@@ -605,8 +605,39 @@ def never_size(form: PolyForm) -> bool:
     Returns:
         True when no array can have this size.
     """
-    high = upper_bound(form)
-    return high is not None and high < 0
+    for _ in range(MAX_DEPTH):
+        high = upper_bound(form)
+        if high is not None:
+            return high < 0
+        raised = _floors_raised(form)
+        if raised is None:
+            return False
+        form = raised
+    return False
+
+
+def _floors_raised(form: PolyForm) -> PolyForm | None:
+    """A form at least `d` times this one, `d` 1 or more, each floored division alone in its term replaced.
+
+    `x//q` is at most `x/q`, and at least `(x - q + 1)/q`, whatever the
+    sign of `x`; each bound is taken on the side of the term's sign, the
+    whole scaled by the divisors' least common multiple. A form below 0
+    everywhere gives one below 0 everywhere. None where no term is a
+    floored division alone, as `upper_bound` reads a form with none.
+    """
+    floors = [mono[0] for mono, c in form.terms if len(mono) == 1 and isinstance(mono[0], Floor)]
+    if not floors:
+        return None
+    scale_by = lcm(*(f.div for f in floors if isinstance(f, Floor)))
+    out = ZERO
+    for mono, c in form.terms:
+        atom = mono[0] if len(mono) == 1 else None
+        if isinstance(atom, Floor):
+            inner = atom.inner if c > 0 else add(atom.inner, const(1 - atom.div))
+            out = add(out, scale(inner, c * (scale_by // atom.div)))
+        else:
+            out = add(out, PolyForm(((mono, c * scale_by),)))
+    return out
 
 
 def can_equal(form: PolyForm, value: int) -> bool:
