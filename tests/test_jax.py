@@ -25,6 +25,7 @@ from shaperules import _dialect
 from shaperules._libraries import NUMPY, generated, raises
 from shaperules._libraries.jax import JAX32, JAX64, QUANTILE_FAMILY
 from shaperules._libraries.records import (
+    AxesTaken,
     CheckOrder,
     Decision,
     Empty,
@@ -93,6 +94,8 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     }
     assert JAX32.functions.repeat_scalar_axis is ScalarRepeat.IGNORED
     assert JAX32.functions.pad_negative is PadNegative.ON_AXES
+    # `jnp.result_type` makes no array of a lone Python int.
+    assert NUMPY.lone_int_by_value and not JAX32.lone_int_by_value and not JAX64.lone_int_by_value
 
 
 def test_jax_has_every_reduction_numpy_has() -> None:
@@ -109,6 +112,9 @@ def test_each_reduction_differs_where_it_was_measured_to(name: str) -> None:
         expected.add("keepdims_scalar_one")
     if name in ("median", "average"):
         expected.add("empty")
+    if name in ("nanargmax", "nanargmin"):
+        expected.add("axes")
+        assert jax.axes is AxesTaken.ONE
     assert differing(numpy, jax) == expected
     assert jax.several_axes_empty_kept is Decision.ACCEPT
     assert jax.keepdims_scalar_one is (name in QUANTILE_FAMILY)
@@ -286,6 +292,50 @@ def test_jax_repeat_with_a_negative_count_among_several_is_unknown() -> None:
         assert isinstance(jax.repeat((2,), counts, axis=0), sr.Unknown), counts
     assert jax.repeat((2,), [k, "k+1"], axis=0) == sr.Known((sr.dim("2*k+1"),))
     assert jax.repeat(("n",), k, axis=0) == sr.Known((sr.dim("k*n"),))
+
+
+def test_the_repeat_guard_leaves_every_other_refusal() -> None:
+    """`jnp.repeat` raises ValueError for as many counts as the axis has not elements, a negative one among them."""
+    jax = _jax()
+    for shape, counts, axis in [((3,), [-1, 2], 0), ((3,), [-1, 2], None), ((2, 2), [3, -1], None)]:
+        answer = jax.repeat(shape, counts, axis)
+        assert isinstance(answer, sr.Refused) and _derives("ValueError", answer.refusal.raises), (shape, counts)
+    out_of_range = jax.repeat((2,), [-1, 2], 5)
+    assert isinstance(out_of_range, sr.Refused) and out_of_range.refusal.kind == "axis-out-of-range"
+    # Where the counts may fit the axis, the guard keeps the call.
+    assert isinstance(jax.repeat(("n",), [-1, 2], 0), sr.Unknown)
+    assert isinstance(jax.repeat((2,), [-1, 2], 0), sr.Unknown)
+
+
+def test_a_lone_python_int_is_the_default_integer_whatever_its_value() -> None:
+    """`jnp.result_type(2**63)` is the default integer: no array is made, so no value overflows."""
+    for name, default in (("jax32", "int32"), ("jax64", "int64")):
+        jax = _jax(name)
+        for value in (5, 2**31, 2**63, 2**64, -(2**63) - 1, 2**1030, int):
+            assert jax.result_type(value) == sr.Known(default), (name, value)
+        # Beside an array it is the array's type, whatever the value, as before.
+        assert jax.result_type("int8", 2**100) == sr.Known("int8")
+    assert sr.library("jax", x64=True).result_type(2**63) == sr.Known("int64")
+
+
+@pytest.mark.parametrize("name", ["nanargmax", "nanargmin"])
+def test_nanargmax_of_a_tuple_of_axes_is_refused_whatever_the_axes(name: str) -> None:
+    """JAX raises TypeError for a tuple of axes whatever the element type; NumPy looks for NaN first."""
+    for axis in [(0,), (0, 1), (0, 5), (1, 1)]:
+        answer = _jax().reduce_shape(name, (2, 3), axis)
+        assert isinstance(answer, sr.Refused) and answer.refusal.raises == "TypeError", axis
+    assert isinstance(sr.reduce_shape(name, (2, 3), (0, 5)), sr.Unknown)
+
+
+def test_methods_that_do_not_agree_say_so() -> None:
+    """The tables write `#` where reduce, accumulate and reduceat differ, as in a third of JAX's cells."""
+    for name in PROFILES:
+        jax = _jax(name)
+        answer = jax.ufunc_method_dtype("logical_or", "int8")
+        assert isinstance(answer, sr.Unknown) and answer.likely is None
+        assert answer.reason.startswith("logical_or.reduce, .accumulate and .reduceat of int8 do not agree"), answer
+        assert "not covered" not in answer.reason
+        assert jax.ufunc_method_dtype("add", "int8").reason.startswith("add.reduce")
 
 
 def test_jax_pad_by_a_statistic_of_nothing_is_unknown() -> None:

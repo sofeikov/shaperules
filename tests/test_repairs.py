@@ -391,6 +391,22 @@ def test_the_rule_by_function_or_by_name() -> None:
         assert sr.repairs(rule, [("n",), ("n", "k")]) == sr.repairs(sr.broadcast, [("n",), ("n", "k")])
 
 
+@pytest.mark.parametrize("library", [sr.library("torch"), sr.library("jax"), sr.library("numpy", max_axes=64)])
+def test_a_librarys_own_rule_is_its_name(library: Any) -> None:
+    """`t.repairs(t.matmul, ...)` is `t.repairs("matmul", ...)`: a library's rule wraps the module's."""
+    calls = {
+        "broadcast": [("n",), ("n", "k")],
+        "matmul": [(2, 3), (2, 3)],
+        "concatenate": [(2, 3), (3, 2)],
+        "stack": [(2, 3), (3, 2)],
+    }
+    for name, operands in calls.items():
+        assert library.repairs(getattr(library, name), operands) == library.repairs(name, operands), name
+    assert str(library.repairs(library.matmul, [(2, 3), (2, 3)])[0]) == "operand 0: swap axes -2 and -1"
+    with pytest.raises(ValueError, match="broadcast, matmul, concatenate and stack"):
+        library.repairs(library.reshape, [(2,)])
+
+
 @pytest.mark.parametrize(
     ("call", "message"),
     [

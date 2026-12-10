@@ -31,6 +31,7 @@ from .numpy import REDUCTIONS as NUMPY_REDUCTIONS
 from .records import (
     Axes,
     AxesSpelling,
+    AxesTaken,
     CheckOrder,
     Decision,
     Empty,
@@ -82,6 +83,8 @@ INDEXING = Indexing(
         "a list of empty lists is an array of floats, which is not an index",
         "TypeError",
     ),
+    # Refused whatever it holds, `list_key`.
+    list_as_tuple=False,
 )
 
 
@@ -97,6 +100,9 @@ def _reduction(name: str) -> Reduction:
     if name == "average":
         # NumPy divides by the count of an empty result and raises ZeroDivisionError; JAX answers.
         rule = replace(rule, empty=Empty.FINE)
+    if name in ("nanargmax", "nanargmin"):
+        # NumPy looks along the axes for NaN in a float array first; JAX raises TypeError for a tuple whatever the type.
+        rule = replace(rule, axes=AxesTaken.ONE)
     return rule
 
 
@@ -161,6 +167,9 @@ def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
         joins=JOINS,
         products=PRODUCTS,
         functions=FUNCTIONS,
+        # `jnp.result_type` makes no array of a Python int: the default integer, whatever the value.
+        lone_int_by_value=False,
+        reduce_over_an_axis={},
         raises=exceptions,
     )
 

@@ -63,10 +63,12 @@ The answer is JAX's wherever the two differ. The main differences, measured call
 - **A list as the whole key is refused**, `x[[0, 1]]`, with `TypeError`. A list inside a tuple is an array of positions.
 - **An axis of an array with no axes is refused in every function**, where NumPy takes axis 0 in `sum` and some others.
 - **The quantile family** (`quantile`, `percentile`, `median` and their `nan` forms) gives `(1,)` for `keepdims=True` on an array with no axes, and `median` refuses an empty axis.
+- **`nanargmax` and `nanargmin` refuse a tuple of axes** with `TypeError` whatever the element type, as `argmax` does, where NumPy looks along the axes of a float array for NaN first and may raise `AxisError` there.
 - **`stack` checks the axis first**, and `average` answers where its result is empty, where NumPy raises `ZeroDivisionError`.
 - **`repeat` and `tile`** refuse a negative count even on an empty array, and `repeat` on an array with no axes ignores the axis. `pad` refuses a sequence of one-element sequences of widths, `((1,), (2,))` of `(3, 4)`, with `ValueError`, where NumPy gives `(5, 8)`; one width, `1` or `(1,)`, and pairs are taken as NumPy takes them.
 - **`transpose` brings every axis into range first**: `(0, 0, 5)` of a 3-axis array is refused for axis 5, `ValueError`, where NumPy names the axis given twice. An axis given twice alone is JAX's `TypeError`.
-- **Element types.** An int with a float gives the float's type, so 8 to 32-bit ints go to `float32`, as does true division of two of them, in both modes. A Python int given by its value is judged as JAX judges it: beside an array it is refused, `int-overflow`, outside JAX's default integer, `int32` or `int64` by the mode, whatever the array's type, and inside it wraps into an integer array's type where NumPy raises. Given as the type `int`, the answer is `Unknown` wherever a value past that window would be refused, with the answer for one that fits as its likely reading.
+- **Element types.** An int with a float gives the float's type, so 8 to 32-bit ints go to `float32`, as does true division of two of them, in both modes. A Python int given by its value is judged as JAX judges it: beside an array it is refused, `int-overflow`, outside JAX's default integer, `int32` or `int64` by the mode, whatever the array's type, and inside it wraps into an integer array's type where NumPy raises. Given as the type `int`, the answer is `Unknown` wherever a value past that window would be refused, with the answer for one that fits as its likely reading. `result_type` of a Python int alone is the default integer whatever its value, `int64` for `2**63` in 64-bit mode, since `jnp.result_type` makes no array of it.
+- **Ufunc methods.** `reduce`, `accumulate` and `reduceat` of one ufunc often give different types in JAX: `add.reduce` of an `int8` array widens to the default integer, and `add.accumulate` keeps `int8`. `ufunc_method_dtype` answers for the three at once, so where they do not agree, or one refuses where the others answer, it is `Unknown` and says so: 78 of its 247 cells in 32-bit mode and 98 of 299 in 64-bit mode, about a third, most of them of integer and `bool` arrays.
 - **Operators and arrays with no axes.** JAX's operators are its functions, and a 0-d array promotes as any array of its type, as in NumPy, but for `power` with an integer 0-d exponent, a bug below. `operator=True` and `sr.dtypes.ZeroD` answer from the same tables as the functions and the types: JAX's `**` does not send an exponent to `square` as NumPy's does, so a `bool` array to the Python int 2 is the default integer either way. `matmul` and `vecdot` refuse a 0-d operand, with `ValueError` and `IndexError`.
 
 ```python
@@ -88,6 +90,10 @@ Known(value='int8')
 Known(value='float32')
 >>> jax.ufunc_dtype("add", "float32", int)
 Unknown(reason='add with a Python int depends on its value: some give OverflowError; pass the value', likely=Known(value='float32'))
+>>> jax.result_type(2**63)
+Known(value='int32')
+>>> print(jax.ufunc_method_dtype("logical_or", "int8").reason)
+logical_or.reduce, .accumulate and .reduceat of int8 do not agree: one gives another type than the others, or refuses where they answer
 
 ```
 
@@ -120,7 +126,7 @@ jax does not look for an axis named twice in the destination
 - **`index`**: a boolean scalar beside `None` in a key, whose axis JAX places wrongly: `x[None, False]` of `(2,)` is `(1, 0, 1)`, where NumPy gives `(1, 0, 2)`.
 - **`moveaxis`**: a destination that names one axis twice, which JAX never looks for.
 - **`pad`**: a mode that reads a statistic of the axis (`maximum`, `minimum`, `mean`, `median`, `linear_ramp`) on an array that may hold no element, which JAX computes even where nothing is padded.
-- **`repeat`**: several counts with a negative one, of which JAX checks only the total.
+- **`repeat`**: several counts with a negative one, of which JAX checks only the total. Counts that are not as many as the axis has elements are refused, as JAX refuses them, and so is an axis out of range.
 - **`ufunc_dtype`** and **`ufunc_dtypes`**: `isfinite` and `isinf` of a Python int outside the mode's default integer. JAX raises `OverflowError` for it in a new process, and answers `bool` once it has compiled the same call for an int that fits, so the answer depends on what ran before.
 - **`ufunc_dtype`** and **`ufunc_dtypes`**: `power` with an exponent that is an integer array with no axes, `ZeroD("int8")`, in the operator form `**` too. Called eagerly, JAX reads the exponent's value and keeps the base's type, `uint8` for a `uint8` array; traced under `jit` it promotes the two as arrays, `int16`. So the answer depends on whether the call is traced.
 

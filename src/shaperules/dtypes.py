@@ -52,6 +52,7 @@ own row of the library's tables: torch's `1 < t` answers where
 """
 from __future__ import annotations
 
+import builtins
 import itertools
 import math
 from bisect import bisect_left
@@ -298,9 +299,17 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
     refuses an int outside `-2**63` to `2**64 - 1` (`int-overflow`), and one
     from `2**63` beside `bool` or another Python number, which it reads as
     a `uint64` (`int-value`). One Python int alone is the type of the array
-    the library makes of it: under torch `int-value` outside `int64`, from
-    `torch.tensor`, and under JAX `int-overflow` outside its default
-    integer, from `jnp.asarray`.
+    the library makes of it, where its `result_type` reads the value
+    (`Library.lone_int_by_value`): under torch `int-value` outside
+    `int64`, from `torch.tensor`. JAX's `result_type` makes no array, and
+    gives its default integer whatever the value.
+
+    A Python bool, as itself or as the type `bool`, is an array of `bool`
+    among Python numbers alone. Beside an array it is a Python number,
+    whose answer is the library's, measured beside an array of each type:
+    NumPy's and JAX's are those of an array of `bool`, and torch's
+    `result_type` of a `uint16` tensor and `True` is `uint16`, where it
+    promotes no type from `uint16` and `bool` tensors.
 
     Args:
         *operands: Element types of arrays, and Python numbers, as
@@ -345,10 +354,16 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
         )
     if len(operands) == 1 and (type(operands[0]) is int or operands[0] is int):
         # A Python int alone, as itself or as its type.
+        if not library.lone_int_by_value:
+            return Known(dtypes.WEAK_DEFAULT[int])
         return _lone_int(operands[0], library, ints) if ints is not None else _lone_int_in_doubt(library)
     strong: list[str] = []
     weak: list[type] = []
+    bools = 0
     for operand in operands:
+        if type(operand) is bool or operand is bool:
+            bools += 1
+            continue
         name = dtypes.canonical(type(operand) if type(operand) in _VALUE_KEYS else operand)
         if name is None:
             return Unknown(f"element type {operand!r} is not covered")
@@ -356,6 +371,12 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
             weak.append(name)
         else:
             strong.append(name)
+    if strong:
+        # Beside an array a Python bool is a number, of the lowest kind: its row of the weak table.
+        weak += [bool] * bools
+    else:
+        # Among Python numbers alone it is an array of bool, as torch's `result_type(True, 2**63)` refuses it.
+        strong += ["bool"] * bools
     answer: Known[str] | Refused
     folded: str | None = None
     if not strong:
@@ -1210,7 +1231,12 @@ def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     Returns:
         The result type, for the function's default arguments (no
         `dtype=`). `Refused`, raising `TypeError`, where NumPy refuses
-        the type (`np.ptp` of booleans).
+        the type (`np.ptp` of booleans). Where the library answers over
+        an axis otherwise than with none (`Library.reduce_over_an_axis`),
+        as torch's `count_nonzero` of `uint16` is refused with no axis
+        and is `int64` over one, the answer is `Unknown`, likely the
+        answer with no axis; where it refuses both ways with different
+        classes, the refusal names one both derive from.
 
     Example:
         >>> from shaperules import reduce_dtype
@@ -1227,17 +1253,37 @@ def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     key = library.dtypes.canonical(dtype)
     if not isinstance(key, str):
         return Unknown(f"element type {dtype!r} is not covered")
-    return _one(_decode(cells[types.index[key]], f"{name} is not defined for {key}", library))
+    answer = _one(_decode(cells[types.index[key]], f"{name} is not defined for {key}", library))
+    over = library.reduce_over_an_axis.get((name, key))
+    if over is None:
+        return answer
+    # The cell of each such pair is a refusal: with no axis, as the cell asks.
+    assert isinstance(answer, Refused)
+    if over in library.dtypes.DTYPE_INFO:
+        return Unknown(f"{name} of {key} is refused with no axis and is {over} over an axis", answer)
+    # Refused both ways, with another class over an axis: the refusal names one both derive from.
+    raised = _common_class(answer.refusal.raises, over)
+    return Refused(Refusal("no-loop", answer.refusal.message, raised, measured=True))
+
+
+def _common_class(a: str, b: str) -> str:
+    """The narrowest of Python's exception classes that two classes, by their names, derive from."""
+    found = [getattr(builtins, name, None) for name in (a, b)]
+    first, second = found
+    if isinstance(first, type) and isinstance(second, type):
+        for base in first.__mro__:
+            if issubclass(second, base):
+                return base.__name__
+    return "Exception"
 
 
 def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     """The element type of `ufunc.reduce`, `ufunc.accumulate` and `ufunc.reduceat`.
 
-    The three agree for every ufunc and element type covered. They are
-    not the result of one call of the ufunc: `np.add.reduce` of an int8
-    array is int64, as `np.sum` is, where `np.add` of two int8 arrays is
-    int8. And a ufunc whose result is another type than its operands
-    cannot be reduced: `np.less.reduce` of an int array raises.
+    They are not the result of one call of the ufunc: `np.add.reduce` of
+    an int8 array is int64, as `np.sum` is, where `np.add` of two int8
+    arrays is int8. And a ufunc whose result is another type than its
+    operands cannot be reduced: `np.less.reduce` of an int array raises.
 
     Args:
         name: The NumPy name of a ufunc of two inputs and one output.
@@ -1246,7 +1292,10 @@ def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     Returns:
         The result type, for the method's default arguments (no
         `dtype=`). `Refused`, raising `TypeError`, where NumPy has no
-        such reduction.
+        such reduction. `Unknown` where the three do not agree: NumPy's
+        `ldexp.reduce` of an integer array is `float16` and its
+        `accumulate` refuses, and JAX's `add.reduce` of `int8` is its
+        default integer where `accumulate` keeps `int8`.
 
     Example:
         >>> from shaperules.dtypes import ufunc_method_dtype
@@ -1267,7 +1316,12 @@ def ufunc_method_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     key = library.dtypes.canonical(dtype)
     if not isinstance(key, str):
         return Unknown(f"element type {dtype!r} is not covered")
-    return _one(_decode(cells[types.index[key]], f"{name}.reduce has no loop for {key}", library))
+    cell = cells[types.index[key]]
+    if cell == codes.OTHER:
+        # The tables write `#` where the three methods do not agree.
+        return Unknown(f"{name}.reduce, .accumulate and .reduceat of {key} do not agree: "
+                       "one gives another type than the others, or refuses where they answer")
+    return _one(_decode(cell, f"{name}.reduce has no loop for {key}", library))
 
 
 def product_names() -> tuple[str, ...]:

@@ -379,12 +379,28 @@ def measured_indexing() -> dict[str, object]:
     else:
         assert nested == sr.Known((2, 0)) and index((3,), ([[[]]],)) == sr.Known((1, 1, 0))
         empty_nested_list = None
+    sequences = index((5, 4), [[0], [1]])
+    list_as_tuple = sequences == sr.Known((1,))
+    if list_as_tuple:
+        # torch's reading: as the tuple `([0], [1])`, of a list of fewer than 32 items that holds one.
+        assert kind(index((5,), [[], []])) == "index-too-many"
+        assert index((5, 4), [0, slice(None)]) == sr.Known((4,))
+        assert index((5, 4), [0, None]) == sr.Known((1, 4))
+        assert index((5, 4), [IntArray(()), 1]) == sr.Known(())
+        assert index((5,), [[0]] * 32) == sr.Known((32, 1))
+        assert kind(index((5,), [[0]] * 31)) == "index-too-many"
+    elif list_key is None:
+        assert sequences == sr.Known((2, 1, 4)) and index((5,), [[0, 1]]) == sr.Known((1, 2))
+    # Integers and bools alone are an array or a mask either way, and a list in a tuple an array.
+    assert index((5, 4), ([[0], [1]],)) == sr.Known((2, 1, 4))
+    if list_key is None:
+        assert index((5, 4), [0, 1]) == sr.Known((2, 4)) and index((5,), [True, False] * 2 + [True]) == sr.Known((3,))
     return {
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
         "scalar_bool_adjacency": scalar_bool_adjacency, "empty_ellipsis_separates": empty_ellipsis_separates,
         "masks_before_broadcast": masks_before_broadcast,
-        "empty_nested_list": empty_nested_list,
+        "empty_nested_list": empty_nested_list, "list_as_tuple": list_as_tuple,
     }
 
 
@@ -418,6 +434,7 @@ def indexing_variants() -> Iterator[Indexing]:
         "empty_ellipsis_separates": [False],
         "masks_before_broadcast": [True],
         "empty_nested_list": [JAX_FLOATS],
+        "list_as_tuple": [True],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
     for field, options in values.items():

@@ -297,6 +297,15 @@ class Indexing:
     JAX makes `[[], []]` a float array, which is no index; NumPy makes it
     an integer array of shape `(2, 0)`. A flat `[]` is an array for both.
     """
+    list_as_tuple: bool
+    """Whether a list as the whole key is read as a tuple where it holds a sequence, a slice, `...`, `None` or an array.
+
+    torch keeps NumPy's reading from before 1.23 for a list of fewer than
+    32 items: `x[[[0], [1]]]` is `x[[0], [1]]`, `(1,)` of `(5, 4)`, where
+    NumPy reads one index array of shape `(2, 1)` and gives `(2, 1, 4)`.
+    A list of integers or bools alone is an array of positions or a mask
+    either way, and a list inside a tuple is an array.
+    """
 
 
 @dataclass(frozen=True)
@@ -732,6 +741,22 @@ class Library:
     joins: Joins
     products: Products
     functions: Functions
+    lone_int_by_value: bool
+    """Whether `result_type` of one Python int alone reads its value, as the array the library makes of it does.
+
+    NumPy's `np.result_type(2**63)` is `uint64`, as `np.asarray(2**63)`
+    is; torch's `result_type` takes no lone number, so the answer is the
+    type of `torch.tensor` of it. JAX's `jnp.result_type` makes no array
+    and gives the default integer whatever the value: False.
+    """
+    reduce_over_an_axis: Mapping[tuple[str, str], str]
+    """Where a reduction over an axis gives another answer than its cell, which is asked with no axis.
+
+    By the reduction and the element type: the type it gives over an
+    axis, or the class it raises there where it refuses both ways.
+    torch's `count_nonzero` of a `uint16` tensor is refused with no axis
+    and is `int64` over one.
+    """
     raises: Mapping[tuple[str, str], str] | None
     """The exception the library raises for a refusal, by the rule and the refusal's kind, or None for NumPy's own.
 
@@ -748,6 +773,7 @@ class Library:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
+        object.__setattr__(self, "reduce_over_an_axis", MappingProxyType(dict(self.reduce_over_an_axis)))
         if self.raises is not None:
             object.__setattr__(self, "raises", MappingProxyType(dict(self.raises)))
         object.__setattr__(self, "dtypes", Dtypes(self.types, self.promotion is Promotion.KIND_ORDERED))

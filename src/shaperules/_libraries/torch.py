@@ -66,6 +66,8 @@ INDEXING = Indexing(
     empty_ellipsis_separates=False,
     masks_before_broadcast=False,
     empty_nested_list=None,
+    # A list of fewer than 32 items that holds a sequence, a slice, `...`, `None` or a tensor is a tuple.
+    list_as_tuple=True,
 )
 
 _ONE_AXIS = frozenset({"max", "min", "prod", "median", "nanmedian", "quantile", "nanquantile", "percentile",
@@ -117,6 +119,17 @@ def _reduction(name: str) -> Reduction:
 
 REDUCTIONS = MappingProxyType({name: _reduction(name) for name in NUMPY_REDUCTIONS if name not in _MISSING})
 
+REDUCE_OVER_AN_AXIS = MappingProxyType({
+    # No kernel counts the elements of these types over every axis; over an axis torch counts them.
+    **{("count_nonzero", name): "int64" for name in (
+        "uint16", "uint32", "uint64", "float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz",
+        "float8_e8m0fnu",
+    )},
+    # `torch.max(t, dim)` raises TypeError for a complex tensor, `torch.max(t)` NotImplementedError.
+    **{(name, kind): "TypeError" for name in ("max", "min") for kind in ("complex32", "complex64", "complex128")},
+})
+"""Where a reduction over an axis answers otherwise than its cell, asked with no axis: `Library.reduce_over_an_axis`."""
+
 AXES = Axes(
     zero_d=ZeroDAxis.RANK_ONE,
     squeeze_other=SqueezeOther.IGNORE,
@@ -167,6 +180,8 @@ TORCH = Library(
     joins=JOINS,
     products=PRODUCTS,
     functions=FUNCTIONS,
+    lone_int_by_value=True,
+    reduce_over_an_axis=REDUCE_OVER_AN_AXIS,
     raises=raises.TORCH,
 )
 """torch, on the CPU."""

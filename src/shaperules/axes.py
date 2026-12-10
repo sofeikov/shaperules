@@ -221,7 +221,24 @@ def arg_reduce(
     """
     if axis is not None and not _is_one_axis(axis):
         return refused("axis-not-integer", "argmax and argmin take one axis", "TypeError")
-    return reduce(shape, axis, keepdims, needs_elements=True)
+    # Not `reduce`, whose doubts are of the other reductions: torch's `max` refuses `keepdims=True` with no
+    # axis, and its `argmax` takes it.
+    answer = _reduce(shape, axis, keepdims, True, True)
+    if keepdims and axis is None:
+        library = LIBRARY.get()
+        differ = _ARG_DIFFER.get(library)
+        if differ is None:
+            rules = [rule for name, rule in library.reductions.items() if name in _ARG_REDUCTIONS]
+            differ = _ARG_DIFFER[library] = len({rule.keepdims_needs_an_axis for rule in rules}) > 1
+        if differ:
+            likely = answer.likely if isinstance(answer, Unknown) else answer
+            reason = f"the arg reductions of {library.name} differ for keepdims=True with no axis, which some refuse"
+            return Unknown(f"{reason}: ask reduce_shape by name", likely)
+    return answer
+
+
+# Whether the arg reductions differ for `keepdims=True` with no axis, by the library.
+_ARG_DIFFER: dict[Library, bool] = {}
 
 
 def reduce_shape_names() -> tuple[str, ...]:

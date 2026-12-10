@@ -162,6 +162,8 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     ix = LIBRARY.get().indexing
     if ix.list_key is not None and isinstance(key, list):
         return Refused(ix.list_key)
+    if ix.list_as_tuple and isinstance(key, list) and _tuple_like(key):
+        key = tuple(key)
     if ix.negative_step is not None and isinstance(key, slice):
         # A slice alone, not in a tuple, is read before the array is: torch refuses its step whatever the shape.
         if _step_zero(key):
@@ -228,6 +230,17 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             checked.append(pieces[-1])
             axis += 1
     return with_cases(assemble(parts), pieces)
+
+
+def _tuple_like(key: list[Any]) -> bool:
+    """Whether a library that reads some lists as tuples reads this one so, as torch does.
+
+    A list of fewer than 32 items that holds a sequence, a slice, `...`,
+    `None` or an array, as NumPy read one before 1.23.
+    """
+    return len(key) < 32 and any(
+        item is None or item is Ellipsis or isinstance(item, (list, tuple, slice, IntArray, Mask)) for item in key
+    )
 
 
 def _together(positions: list[int]) -> bool:
