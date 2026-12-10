@@ -426,8 +426,18 @@ jobs:
     # week with every call run (SHAPERULES_ORACLE_EAGER): the rules are held
     # against the traced answers here and against the eager ones there. The
     # calls of test_by_value.py are run in both, about 1,000 CPU-seconds a
-    # mode on that machine, most of what a JAX mode takes; torch takes a
-    # minute. With --dist worksteal a worker with nothing left takes tests
+    # mode on that machine before the settings below, most of what a JAX
+    # mode takes; torch takes a minute. Nearly all of it is XLA compiling a
+    # program for each new call, about 10 ms each and 50 to 150 ms for a
+    # float8 type: a Python int exponent of power is compiled into its
+    # program, so each value is a program of its own. An operator compiles
+    # the same programs as its function, in another test and often in
+    # another worker, so the workers share JAX's compilation cache, in a
+    # directory of this run only, every program kept
+    # (JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS); and XLA compiles at
+    # optimization level 0, since the tests read each result's element type
+    # or the exception raised and never a value. The calls are made as
+    # before. With --dist worksteal a worker with nothing left takes tests
     # from another's queue, since the tests differ much in what they take.
     #
     # They run only when they must, as the libraries checks do, and the plan
@@ -460,6 +470,9 @@ jobs:
           SHAPERULES_ORACLE: ${{ matrix.library }}
           SHAPERULES_EXAMPLES: "100"
           SHAPERULES_RUN_EXAMPLES: "30"
+          JAX_COMPILATION_CACHE_DIR: ${{ runner.temp }}/jax-compiled
+          JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS: "0"
+          XLA_FLAGS: --xla_backend_optimization_level=0
         run: |
           /tmp/library/bin/python -m pytest -p no:cacheprovider -q -n auto --dist worksteal \
             tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py tests/test_by_value.py
