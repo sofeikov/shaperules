@@ -20,7 +20,9 @@ Taken with `tools/benchmark.py` on an Apple M1 Pro, Python 3.13, NumPy 2.5. Each
 
 A question about names takes the general path and costs about what it did. So does `reduce_shape`, which has no fast path yet. A rule outside the fast path pays about 0.1 µs for its `facts=` keyword, given or not.
 
-The [cases](cases.md) of an `Unknown` are written the first time they are read, since they can cost far more than the rule: a broadcast of `(n, m)` with `(3, 4)` takes about 15 µs, and 60 µs with its cases read. A rule given facts writes them at once, to answer with the case the facts leave, and an `Unknown` from `broadcast`, `index`, `squeeze` or `reshape` then costs several times what it did: that broadcast takes about 110 µs with `facts=`. See [Cases: design](cases.md#what-they-cost).
+The [cases](cases.md) of an `Unknown` are written the first time they are read, since they can cost far more than the rule: a broadcast of `(n, m)` with `(3, 4)` takes about 16 µs, and 45 µs with its cases read. A rule given facts writes them at once, to answer with the case the facts leave, and an `Unknown` from `broadcast`, `index`, `squeeze` or `reshape` then costs several times what it did: that broadcast takes about 80 µs with `facts=`. See [Cases: design](cases.md#what-they-cost).
+
+The cases are written even when the facts settle nothing, since the facts can leave one case where the rule, which reads them too, answers `Unknown`. The conditions of the cases are built in time linear in their size, but their size grows with the operands: a broadcast of `k` operands of one axis each, every size a different name, has cases whose conditions name every pair of operands, so writing them grows as `k²`. With 128 such operands the rule takes about 0.02 s, and 0.6 s with `facts=` or with its cases read.
 
 To take the table again:
 
@@ -32,14 +34,20 @@ The timings vary by a few tenths of a microsecond from run to run. The library i
 
 ## Repairs
 
-[`repairs`](../guide/repairs.md) is a search, not a question: it asks the rule once for each way of editing the call, and a client asks for it only when a call fails. Its cost grows with the number of edits there are to try. Taken on the same machine, each time the best of 5 runs of 20 calls:
+[`repairs`](../guide/repairs.md) is a search, not a question: it tries the call once for each way of editing it, and a client asks for it only when a call fails. Most of the calls it tries put two sizes at one place that need not fit, such as two integers that differ, or a name and an integer, and a check of a few microseconds turns those away before the rule is asked. A name the facts mention is left to the rule, as is every formula. Taken on the same machine, each time the best of 5 runs of 20 calls:
 
-| Search | Questions | Time |
-|---|---|---|
-| `sr.repairs(sr.broadcast, [("n",), ("n", "k")])` | 15 | 0.27 ms |
-| `sr.repairs(sr.matmul, [("n", "k"), ("n", "k")])` | 34 | 0.51 ms |
-| `sr.repairs(sr.broadcast, [("b", "n"), ("b", "n", "k")])` | 50 | 1.10 ms |
-| `sr.repairs` for `matmul` of two shapes of four axes | 359 | 12.9 ms |
-| `sr.repairs` for `broadcast` of three shapes of three axes | 271 | 9.1 ms |
+| Search | Calls tried | Rule asked | Time |
+|---|---|---|---|
+| `sr.repairs(sr.broadcast, [("n",), ("n", "k")])` | 15 | 7 | 0.18 ms |
+| `sr.repairs(sr.matmul, [("n", "k"), ("n", "k")])` | 25 | 9 | 0.28 ms |
+| `sr.repairs(sr.broadcast, [("b", "n"), ("b", "n", "k")])` | 50 | 7 | 0.34 ms |
+| `sr.repairs(sr.matmul, [("a", "b", "n", "k")] * 2)` | 324 | 18 | 1.5 ms |
+| `sr.repairs(sr.broadcast, [("a", "n", "k")] * 3)` | 271 | 19 | 1.5 ms |
 
-Integer sizes take the fast path of the rule: `sr.repairs(sr.matmul, [(2, 3), (2, 3)])` takes 0.24 ms.
+Integer sizes take the fast path of the rule: `sr.repairs(sr.matmul, [(2, 3), (2, 3)])` takes 0.13 ms.
+
+An operand of `r` axes has about `r²` edits, mostly moves of one axis, and a repair edits two operands, so the calls tried grow as `r⁴` for two operands and `o² r⁴` for `o`. Each costs the check, a few microseconds; the rule is asked only for the few the check lets through. Two `matmul` operands of 10 names each try about 17,000 calls and take 0.06 s; a `broadcast` of two integer shapes of 12 axes tries about 36,000 and takes 0.12 s. Rank 4 with three operands, `facts=` included, takes a few milliseconds.
+
+## Cases.expanded
+
+[`Cases.expanded`](cases.md) multiplies the places out, so its cases are as many as the product of the shapes at each place: a broadcast of two shapes of `r` names each has `2^r` shapes. Cases with one shape are joined in one pass, so the time grows with the number of cases and the size of each: with `r = 13`, 8205 cases, it takes 0.6 s.

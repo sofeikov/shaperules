@@ -21,6 +21,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from . import forms
 from .dims import AnyDim, Run, Shape, ShapeLike, as_shape, equal, names, run_at, run_names
 from .elementwise import broadcast, matmul
 from .facts import Facts
@@ -187,7 +188,11 @@ def repairs(
         raise ValueError("stack takes an integer axis, not None")
     wanted = None if expect is None else as_shape(expect)
 
+    bound = _bound_names(facts)
+
     def ask(shapes: tuple[Shape, ...]) -> Shape | None:
+        if _never_known(name, shapes, bound):
+            return None
         if name == "broadcast":
             answer = broadcast(*shapes, facts=facts)
         elif name == "matmul":
@@ -220,6 +225,57 @@ def repairs(
             continue
         found.append(Repair(edits, shapes, result))
     return tuple(sorted(found, key=lambda r: _order(r, original)))
+
+
+def _bound_names(facts: Facts | None) -> frozenset[str]:
+    """The names the facts say something about: those `_never_known` cannot read as any size."""
+    if facts is None:
+        return frozenset()
+    found: set[str] = set()
+    for who, _, bound in facts._stated:
+        found.add(who)
+        found.update(forms.names(bound))
+    return frozenset(found)
+
+
+def _never_known(rule: str, shapes: tuple[Shape, ...], bound: frozenset[str]) -> bool:
+    """Whether the rule surely does not answer `Known` for these operands: a check far cheaper than the rule.
+
+    Most of the calls a search tries put two sizes at one place that need
+    not fit: two integers that differ, or an integer and a name, or two
+    names, each of which can be any size. The rule cannot prove such a
+    call, and is not asked. A name the facts mention may be bound to
+    another, so it is left to the rule, as is every formula and `ANY`.
+    False when the check cannot tell.
+    """
+    if rule not in ("broadcast", "matmul") or any(run_at(s) is not None for s in shapes):
+        return False
+
+    def free(size: object) -> bool:
+        if type(size) is int:
+            return True
+        name = forms.as_name(size) if isinstance(size, forms.PolyForm) else None
+        return name is not None and name not in bound
+
+    def clash(column: Sequence[object], one_fits: bool) -> bool:
+        # Two different sizes, each of which can be any size: some assignment does not fit.
+        seen = [d for d in dict.fromkeys(column) if free(d) and not (one_fits and d == 1)]
+        return len(seen) > 1
+
+    def stretched(operands: Sequence[Shape]) -> bool:
+        rank = max((len(s) for s in operands), default=0)
+        return any(
+            clash([s[len(s) - back] for s in operands if len(s) >= back], one_fits=True) for back in range(1, rank + 1)
+        )
+
+    if rule == "broadcast":
+        return stretched(shapes)
+    left, right = shapes
+    if not left or not right:
+        return False
+    rows = (1, *left) if len(left) == 1 else left
+    columns = (*right, 1) if len(right) == 1 else right
+    return clash([rows[-1], columns[-2]], one_fits=False) or stretched([rows[:-2], columns[:-2]])
 
 
 def _rule_name(rule: str | Callable[..., Outcome[Shape]]) -> str:
