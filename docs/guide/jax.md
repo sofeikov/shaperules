@@ -106,7 +106,7 @@ Known(value=(2, 4))
 ### Axes and reductions
 
 - **An axis of an array with no axes is refused in every function but `repeat`**, where NumPy takes axis 0 in `sum` and some others.
-- **Several axes as a list or an array** are refused with `ValueError` by the reductions that hash their axes, `nansum`, `nanmean`, `nanmax`, `nanmin`, `nanprod`, `count_nonzero` and the quantile family; `sum`, `var` and the others take a list. The nameless `reduce` answers `Unknown` for such an axis: ask `reduce_shape` by name.
+- **Several axes are a tuple in every reduction.** JAX hashes the axes of `nansum`, `nanmean`, `nanmax`, `nanmin`, `nanprod`, `count_nonzero` and the quantile family, and a list or an array has no hash. So that `reduce` answers for them all, the axes of every reduction under JAX are `None`, an int or a NumPy integer, or a tuple of them; a list or a NumPy array there raises `sr.UnsupportedArgument` ([Supported arguments](../reference/arguments.md#under-torch-and-jax)).
 - **The quantile family** (`quantile`, `percentile`, `median` and their `nan` forms) gives `(1,)` for `keepdims=True` on an array with no axes, and `median` refuses an empty axis.
 - **`nanargmax` and `nanargmin` refuse a tuple of axes** with `TypeError` whatever the element type, as `argmax` does, where NumPy looks along the axes of a float array for NaN first and may raise `AxisError` there.
 - **`stack` checks the axis first**, and `average` answers where its result is empty, where NumPy raises `ZeroDivisionError`.

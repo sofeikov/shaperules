@@ -51,7 +51,7 @@ Every rule accepts a shape as a tuple or list of sizes, or as one string such as
     - An integer too large for the C type NumPy converts it to is refused as `argument-overflow`.
     - A count or an index list NumPy converts another way is read as it converts it: a `uint64` count wraps around into `intp`, and the axis -2**31 is `axis=None` where NumPy reads it so. A NumPy bool `keepdims` is refused by the reductions written in C from NumPy 2.3 and read as an integer before: `Unknown`.
 
-    [Refusals](../reference/refusals.md) gives each. torch and JAX read several of them their own ways: `np.True_` and integers past `int64` are read there as the rules read them before; torch reads each argument by the type its function declares; and under JAX a list of axes is taken by `sum`, `var` and most reductions but refused by those that hash their axes, such as `nansum`, `count_nonzero` and the quantile family.
+    [Refusals](../reference/refusals.md) gives each. torch and JAX take fewer forms where their functions take fewer, and each other form raises `sr.UnsupportedArgument` there ([Supported arguments](../reference/arguments.md#under-torch-and-jax)): torch takes no NumPy array as an integer or several, nor a NumPy bool as `keepdims`, and JAX takes the axes of a reduction only as a tuple, since some of its reductions hash them. Integers past `int64` are read there as the rules read them before.
 
 The examples print symbolic shapes with a small helper:
 

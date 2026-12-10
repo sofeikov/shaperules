@@ -575,7 +575,7 @@ def test_keepdims_that_is_not_a_bool_is_unsupported(keepdims: object) -> None:
         lambda: torch.reduce_shape("sum", (3, 2), 0, keepdims), lambda: torch.reduce((3, 2), 0, keepdims),
         lambda: torch.arg_reduce((3, 2), 0, keepdims),
     ):
-        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a bool"):
+        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a (Python )?bool"):
             call()
 
 
@@ -589,7 +589,7 @@ def test_keepdims_that_is_a_numpy_bool_is_unsupported() -> None:
         lambda: torch.reduce((3, 2), 0, keepdims),
         lambda: torch.arg_reduce((3, 2), 0, keepdims),
     ):
-        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a bool, not a NumPy bool under torch"):
+        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a Python bool under torch, not np.True_"):
             call()
     assert torch.arg_reduce((3, 2), 0, True) == sr.Known((1, 2))
     # The rules' own flags take a NumPy bool under torch too.

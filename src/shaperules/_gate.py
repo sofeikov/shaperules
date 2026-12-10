@@ -484,10 +484,16 @@ parameter of its signature (`tests/test_gate.py`).
 
 
 def _shown(value: object) -> str:
-    """The type of a value refused, and for a Python number, a sequence or a text the value too, short."""
+    """The type of a value refused, and for a Python number, a sequence or a text the value too, short.
+
+    A NumPy scalar is shown as NumPy writes it, `np.True_` or `np.int64(2)`: its type alone would read as Python's.
+    """
     name = type(value).__name__
     if type(value) in (tuple, list, str, bytes, bool, int, float, complex):
         return f"{name} {reprlib.repr(value)}"
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and isinstance(value, numpy.generic):
+        return reprlib.repr(value)
     return name
 
 
@@ -568,7 +574,7 @@ def narrowing(library: Library) -> Mapping[Kind, Kind]:
     if declared:
         for kind in _DECLARED:
             narrower[kind] = _restricted(kind, kind.plain, _no_array)
-        narrower[KEEPDIMS] = _restricted(KEEPDIMS, "a bool, not a NumPy bool", _python_bool)
+        narrower[KEEPDIMS] = _restricted(KEEPDIMS, "a Python bool", _python_bool)
     if any(spelling is SeveralAxes.STATIC for spelling in arguments.several_axes.values()):
         hashed = narrower.get(REDUCED_AXES, REDUCED_AXES)
         narrower[REDUCED_AXES] = _restricted(hashed, f"None, {_ONE_PLAIN}, or a tuple of them", _hashable_axes)
