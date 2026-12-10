@@ -243,6 +243,11 @@ def test_what_function_shape_answers() -> None:
     refused = sr.function_shape("numpy.take", ("0", 4), ("k + 1",), settings={"axis": 0}).likely
     assert isinstance(refused, Refused)
     assert (refused.refusal.kind, refused.refusal.raises) == ("found", "IndexError")
+    # Issue #152: from no rows, it raises for every count of positions but 0, so the likely reading is refused.
+    refused = sr.function_shape("numpy.take", (0, "n"), ("k",), settings={"axis": 0}).likely
+    assert isinstance(refused, Refused) and refused.refusal.raises == "IndexError"
+    with pytest.raises(IndexError):
+        np.take(np.zeros((0, 5)), np.zeros(2, np.intp), axis=0)
     refused = sr.function_shape("numpy.append", ("n", 3), ("k", 4), settings={"axis": 0}).likely
     assert isinstance(refused, Refused) and refused.refusal.sizes == (4, 3)
     # Facts settle a pattern.

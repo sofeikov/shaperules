@@ -223,19 +223,49 @@ def test_broadcast_to_says_which_axes_are_in_doubt(shape: tuple[str, ...], targe
 
 
 def test_doubts_of_a_broadcast() -> None:
-    answer = sr.broadcast(("m", 2), ("n + 1",), ("k", "n + 1"))
+    answer = sr.broadcast(("m", 2), ("n",), ("k", "n"))
     assert isinstance(answer, sr.Unknown)
     first, last = answer.partial  # type: ignore[misc]
     assert isinstance(first, sr.Doubt) and first.axis == -2 and first.sizes == (sr.dim("m"), sr.dim("k"))
     assert first.likely is None  # two names: no best reading
-    assert isinstance(last, sr.Doubt) and last.axis == -1 and last.sizes == (2, sr.dim("n + 1"))
+    assert isinstance(last, sr.Doubt) and last.axis == -1 and last.sizes == (2, sr.dim("n"))
     assert last.likely == sr.Known(2)
     assert answer.doubts == (first, last)
+    # 2 and `n + 1` fit only where `n` is 0 or 1: the likely reading of that axis is the refusal.
+    small = sr.broadcast(("m", 2), ("n + 1",), ("k", "n + 1"))
+    assert isinstance(small.doubts[1].likely, sr.Refused)  # type: ignore[union-attr]
     # Sizes that are never equal fit only when one of them is 1: the
     # likely reading of that axis is the refusal, with the sizes in it.
     never = sr.broadcast(("n",), ("n - 1",))
     refusal = never.doubts[0].likely.refusal  # type: ignore[union-attr]
     assert refusal.kind == "broadcast" and refusal.axis == -1 and refusal.sizes == (sr.dim("n"), sr.dim("n - 1"))
+
+
+@numpy_only
+def test_a_call_that_fits_only_where_a_name_is_0_or_1_is_likely_refused() -> None:
+    # Issue #152: each call fits at `n` of 0 or 1 at most, and NumPy raises at every `n` from 2 up.
+    for answer, made in [
+        (sr.broadcast((0,), ("n",)), lambda n: np.broadcast_shapes((0,), (n,))),
+        (sr.matmul((2, 1), ("n", 5)), lambda n: np.matmul(np.zeros((2, 1)), np.zeros((n, 5)))),
+        (sr.vecdot((1,), ("n",)), lambda n: np.vecdot(np.zeros(1), np.zeros(n))),
+        (sr.vstack([(0,), ("n",)]), lambda n: np.vstack([np.zeros(0), np.zeros(n)])),
+        (sr.squeeze(("n", 3), 0), lambda n: np.squeeze(np.zeros((n, 3)), 0)),
+        (sr.broadcast_to(("n",), (0,)), lambda n: np.broadcast_to(np.zeros(n), (0,))),
+        (sr.broadcast_to(("2*n",), ("n",)), lambda n: np.broadcast_to(np.zeros(2 * n), (n,))),
+        (sr.reshape(("n",), ("n", "n")), lambda n: np.zeros(n).reshape(n, n)),
+        (sr.reshape((), ("n", -1)), lambda n: np.zeros(()).reshape(n, -1)),
+        (sr.reshape(("n",), (-1, "n", "n")), lambda n: np.zeros(n).reshape(-1, n, n)),
+        (sr.index(("2*n",), sr.Mask((2,))), lambda n: np.zeros(2 * n)[np.zeros(2, bool)]),
+    ]:
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
+        for n in range(2, 6):
+            with pytest.raises((ValueError, IndexError)):
+                made(n)
+    # Where the sizes may fit at an `n` that is not 0 or 1, the call is taken to fit.
+    assert sr.matmul((2, 3), ("n", 5)).likely == sr.Known((2, 5))
+    assert sr.squeeze(("n - 1", 3), 0).likely == sr.Known((3,))
+    assert sr.broadcast((0,), ("n - 2",)).likely == sr.Known((0,))
+    assert sr.reshape(("n",), ("m", "k")).likely == sr.Known((sr.dim("m"), sr.dim("k")))
 
 
 def test_doubts_of_a_broadcast_to() -> None:

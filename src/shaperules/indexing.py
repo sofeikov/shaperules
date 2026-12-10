@@ -750,9 +750,11 @@ def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask, must_match: bool) ->
     reason = f"the mask's size {fmt(want)} on axis {axis} must be 0 or the axis's size {fmt(have)}"
     if isinstance(answer, Refused):
         return Unknown(reason, answer) if zero else answer
-    # The sizes may be equal: the likely reading is that they are, and the mask fits.
+    # The sizes may be equal: the likely reading is that they are, and the mask fits, unless they are equal
+    # only where a name is 0 or 1.
     doubts = tuple(d if d.likely is not None else replace(d, likely=Known(have)) for d in answer.doubts)
-    return Unknown(reason if zero else answer.reason, Known(()), doubts, ())
+    likely: Known[Shape] | Refused = answer.likely if isinstance(answer.likely, Refused) else Known(())
+    return Unknown(reason if zero else answer.reason, likely, doubts, ())
 
 
 def _as_equal(joined: Outcome[Shape]) -> Outcome[Shape]:
@@ -1199,6 +1201,9 @@ def _slice_length(size: Dim, item: slice) -> Outcome[Dim]:
         # `ceil(n / k)` has no formula here, and a step of 0 raises.
         return Unknown(f"a slice whose step is the size {fmt(step)} has no formula", Known(ANY))
     stride = 1 if step is None else step
+    if not isinstance(size, AnyDim) and bounds(size) == (0, 0):
+        # An empty axis, as the facts may hold a name to be: no slice selects anything.
+        return Known(0)
     if isinstance(start, AnyDim) or isinstance(stop, AnyDim):
         return Unknown("a bound of the slice is not known", Known(ANY))
     if isinstance(size, int) and isinstance(start, (int, type(None))) and isinstance(stop, (int, type(None))):
@@ -1285,14 +1290,17 @@ def _forward_bound(size: Dim, bound: Dim | None, default: int | None) -> tuple[D
             return size, True
         return bound, False
     moved = add(size, bound)
-    if not _never_positive(add(bound, 1)):
-        # Of either sign: read as the sign it has where no name is 0, `-k` from the end.
-        return (moved if _never_positive(bound) else bound), False
+    either = not _never_positive(add(bound, 1))
+    if either and _on_a_long_axis(bound, size) >= 0:
+        # Of either sign, and not negative on a long axis, `k - 1`: read as it is there, clamped to the axis.
+        return (size if _on_a_long_axis(sub(size, bound), size) < 0 else bound), False
+    # Negative, or of either sign and negative on a long axis, `-k` or `1 - k`: counted from the end.
     if _never_negative(moved):
-        return moved, True
+        return moved, not either
     if _never_positive(moved):
-        return 0, True
-    return moved, False
+        return 0, not either
+    # Before the start of a long axis, as `-n` of `n - 1` is, the bound is clamped to 0.
+    return (0 if _on_a_long_axis(moved, size) < 0 else moved), False
 
 
 def _backward(size: Dim, start: Dim | None, stop: Dim | None, stride: int) -> Outcome[Dim]:

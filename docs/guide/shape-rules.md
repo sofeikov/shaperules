@@ -171,13 +171,15 @@ There are three refusals. NumPy raises `ValueError` for each.
 
 ```
 
-When the inner sizes are two different names the answer is `Unknown`. The shape of the result does not involve them, so where one is an integer the likely reading is still complete:
+When the inner sizes are two different names the answer is `Unknown`. The shape of the result does not involve them, so where one is an integer the likely reading is still complete. Where they fit only when a name is 0 or 1, as 1 and `n` do, the likely reading is the refusal:
 
 ```python
 >>> sr.matmul((2, "n"), ("m", 5)).reason
 'the inner sizes of the product must be equal: n and m'
->>> sr.matmul((2, 1), ("n", 5)).likely
+>>> sr.matmul((2, 3), ("n", 5)).likely
 Known(value=(2, 5))
+>>> sr.matmul((2, 1), ("n", 5)).likely.refusal.kind
+'matmul-core'
 
 ```
 
@@ -506,15 +508,17 @@ Known(value=(3,))
 
 ```
 
-With `axis`, each axis named must have size 1:
+With `axis`, each axis named must have size 1. A size that is 1 only where a name is, as `n` is, is likely refused; `n - 1` is 1 at `n = 2`, and is likely removed:
 
 ```python
 >>> sr.squeeze((1, 3), axis=0)
 Known(value=(3,))
 >>> print(sr.squeeze((1, 3), axis=1).refusal.message)
 squeeze: axis 1 of (1, 3) has size 3, not 1
->>> sr.squeeze(("n", 3), axis=0)
-Unknown(reason='squeeze: n must be 1', likely=Known(value=(3,)))
+>>> sr.squeeze(("n", 3), axis=0).likely.refusal.kind
+'squeeze-size'
+>>> sr.squeeze(("n - 1", 3), axis=0)
+Unknown(reason='squeeze: n-1 must be 1', likely=Known(value=(3,)))
 
 ```
 

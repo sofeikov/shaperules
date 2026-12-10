@@ -101,6 +101,18 @@ True
 
 In the first, the call is valid only when `n` is 3 or 1, and the result is `(3,)` both times. In the second, the call is valid when the two are equal or when one of them is 1, and the result is `(n,)` in some of those cases and `(m,)` in others, so there is no one reading. In the third, the sizes are never equal, and the call works only when `n` is 1 or 2. For any other `n` it raises, so the likely reading is a refusal.
 
+A call that fits only where a name is 0 or 1 is likely refused for the same reason, whichever rule makes the check: an axis of 0 against one of `n`, an inner size 1 against `n`, `squeeze` of an axis of size `n`, `n` elements into `(n, n)`:
+
+```python
+>>> sr.broadcast((0,), ("n",)).likely.refusal.kind
+'broadcast'
+>>> sr.squeeze(("n", 3), 0).likely.refusal.kind
+'squeeze-size'
+>>> sr.reshape(("n",), ("n", "n")).likely.refusal.kind
+'reshape-size'
+
+```
+
 A likely reading is wrong for some assignments by construction. Slicing off the first row gives `n-1` rows unless there are no rows to begin with:
 
 ```python
@@ -119,11 +131,11 @@ At `n = 0` NumPy gives `(0, 4)`, and `n-1` would be -1. So a client that must ma
 The likely reading is one policy. A caller with a policy of its own reads `doubts` and `partial` in its place. A rule that answers `Unknown` because sizes met and it could not say whether they fit lists each such place as a `Doubt`, and gives the shape of the result with a `Doubt` at each axis it could not decide:
 
 ```python
->>> answer = sr.broadcast(("m", 2), ("n + 1",), ("k", "n + 1"))
+>>> answer = sr.broadcast(("m", 2), ("n",), ("k", "n"))
 >>> for doubt in answer.doubts:
 ...     print(doubt.kind, doubt.axis, [sr.fmt(size) for size in doubt.sizes], doubt.likely)
 broadcast -2 ['m', 'k'] None
-broadcast -1 ['2', 'n+1'] Known(value=2)
+broadcast -1 ['2', 'n'] Known(value=2)
 
 >>> answer.partial == answer.doubts
 True
@@ -269,7 +281,7 @@ The three classes are frozen dataclasses. Tell them apart with `isinstance` or w
 'known: (2, 5)'
 >>> describe(sr.matmul((2, 3), (4, 5)))
 'refused (matmul-core): NumPy raises ValueError'
->>> describe(sr.matmul((2, 1), ("n", 5)))
+>>> describe(sr.matmul((2, 3), ("n", 5)))
 'unknown, likely (2, 5)'
 >>> describe(sr.matmul((2, "n"), ("m", 5)))
 'unknown: the inner sizes of the product must be equal: n and m'

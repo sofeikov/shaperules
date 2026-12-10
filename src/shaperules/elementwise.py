@@ -7,7 +7,7 @@ from functools import partial
 from typing import Any, cast
 
 from . import _fast
-from ._assemble import assemble, check_only, fits_pinned, is_one, meet, stretch, stretch_split
+from ._assemble import apart_when_large, assemble, check_only, fits_pinned, is_one, meet, stretch, stretch_split
 from ._cases import Later, with_cases
 from ._context import LIBRARY
 from ._read import as_integer, is_bool, past_intp_in, shape_argument
@@ -317,8 +317,10 @@ def _stretch_to(have: Dim, want: Dim, source: Shape, goal: Shape, where: int | N
     if unequal(have, want) and not can_be(have, 1):
         return Refused(refusal)
     reason = f"size {fmt(have)} {place} must be {fmt(want)} or 1"
-    # Sizes never equal fit only where the array's is 1: as for `broadcast`, the likely reading is the refusal.
-    likely: Known[Dim] | Refused = Refused(refusal) if unequal(have, want) else Known(want)
+    # Sizes never equal fit only where the array's is 1, and sizes that fit only where a name is 0 or 1 fit
+    # nowhere else: as for `broadcast`, the likely reading is the refusal.
+    never = unequal(have, want) or (apart_when_large(have, want) and apart_when_large(have, 1))
+    likely: Known[Dim] | Refused = Refused(refusal) if never else Known(want)
     doubt = Doubt("broadcast-to", (have, want), where, likely)
     return Unknown(reason, likely, (doubt,), (doubt,))
 

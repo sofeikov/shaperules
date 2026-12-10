@@ -9,7 +9,7 @@ from . import forms
 from ._cases import split
 from ._context import ACTIVE
 from .cases import Case, Condition, Split, all_of, any_of, compare, negate
-from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, sub, substitute, unequal
+from .dims import ANY, AnyDim, Dim, Run, Shape, Sizes, can_be, equal, fmt, names, normalize, sub, substitute, unequal
 from .facts import Facts
 from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown
@@ -126,7 +126,9 @@ def meet(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
         `Known` when they are provably one size, `Refused` when two of
         them provably differ, else `Unknown`. The likely size is the
         integer among them, else the one formula, else `ANY`; with two
-        different formulas there is none.
+        different formulas there is none. Where two of them are equal
+        only when a name is 0 or 1, `0` and `n`, the likely reading is
+        the refusal.
     """
     distinct = _distinct(dims)
     if len(distinct) == 1:
@@ -135,7 +137,12 @@ def meet(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
         for b in distinct[i + 1:]:
             if unequal(a, b):
                 return _between(refusal, a, b)
-    return _doubtful(f"{what} must be equal: {_listing(distinct)}", _likely_one(distinct), refusal, distinct)
+    reason = f"{what} must be equal: {_listing(distinct)}"
+    apart = _apart_when_large(distinct)
+    if apart is not None:
+        # Equal only where a name is 0 or 1, `0` and `n`: the likely reading is the refusal.
+        return _doubtful(reason, _between(refusal, *apart), refusal, distinct)
+    return _doubtful(reason, _likely_one(distinct), refusal, distinct)
 
 
 def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
@@ -153,7 +160,9 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
 
     Returns:
         `Known` when the result is the same for every assignment,
-        `Refused` when no assignment broadcasts, else `Unknown`.
+        `Refused` when no assignment broadcasts, else `Unknown`: likely
+        the refusal where two sizes are never equal, or fit only where a
+        name is 0 or 1.
     """
     facts = ACTIVE.get()
     if facts is not None and facts._fixed:
@@ -177,6 +186,9 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
             # Two sizes that are never equal broadcast only when one is 1.
             if not can_be(a, 1) and not can_be(b, 1):
                 return _between(refusal, a, b)
+    if never is None:
+        # Sizes that fit only where a name is 0 or 1, `0` and `n`: the likely reading is the refusal.
+        never = _apart_when_large(distinct, ones=True)
     reason = f"{what} must be equal or 1: {_listing(distinct)}"
     if never is not None:
         return _doubtful(reason, _between(refusal, *never), refusal, distinct)
@@ -317,6 +329,47 @@ def _plainer(a: Dim, b: Dim) -> Dim:
     if facts is None or facts.simplify(a) == a or facts.simplify(b) != b:
         return a
     return b
+
+
+def apart_when_large(a: Dim, b: Dim) -> bool:
+    """Whether two sizes differ wherever no name is 0 or 1, at every assignment the facts of the rule allow.
+
+    The likely reading of an `Unknown` takes no name to be 0 or 1, so a
+    check that holds only where one is, `n` against 0 or `n*n` against
+    `n`, is likely refused. Each name is read as 2 more than a name that
+    may be 0, and the two sizes must then differ at every assignment. A
+    name the facts fix is written as its value first; a name they hold
+    below 2 cannot be read so, and proves nothing.
+    """
+    if isinstance(a, AnyDim) or isinstance(b, AnyDim):
+        return False
+    facts = ACTIVE.get()
+    if facts is not None:
+        a, b = facts.simplify(a), facts.simplify(b)
+        if any((high := facts.high(name)) is not None and high < 2 for name in (*names(a), *names(b))):
+            return False
+    if isinstance(a, int) and isinstance(b, int):
+        return a != b
+    return forms.provably_ne(large(a), large(b))
+
+
+def large(size: Dim) -> Dim:
+    """A size with each name written as 2 more than itself: the size where no name is 0 or 1, over names from 0 up."""
+    if not isinstance(size, PolyForm):
+        return size
+    shifted = {name: forms.add(forms.atom(name), forms.const(2)) for name in forms.names(size)}
+    return normalize(forms.substitute(size, shifted))
+
+
+def _apart_when_large(distinct: Sequence[Dim], ones: bool = False) -> tuple[Dim, Dim] | None:
+    """Two of the sizes that differ wherever no name is 0 or 1, with `ones` each of them not 1 there either."""
+    for i, a in enumerate(distinct):
+        if ones and not apart_when_large(a, 1):
+            continue
+        for b in distinct[i + 1:]:
+            if (not ones or apart_when_large(b, 1)) and apart_when_large(a, b):
+                return a, b
+    return None
 
 
 def _likely_one(distinct: Sequence[Dim]) -> Known[Dim] | None:

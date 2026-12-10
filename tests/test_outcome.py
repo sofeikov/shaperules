@@ -52,7 +52,9 @@ def test_pair_rules() -> None:
     doubt = sr.broadcast_pair("n", "n-1")
     assert isinstance(doubt, Unknown) and isinstance(doubt.likely, Refused)
     assert sr.broadcast_pair("?", "n").best() == sr.sym("n")
-    assert sr.match_pair(1, "n").best() == 1
+    assert sr.match_pair(3, "n").best() == 3
+    # 1 and `n` are equal only where `n` is 1: the likely reading is the refusal.
+    assert isinstance(sr.match_pair(1, "n").likely, Refused)
     assert isinstance(sr.match_pair("n", "n+1"), Refused)
     assert sr.match_pair("n", "n") == Known(sr.sym("n"))
 

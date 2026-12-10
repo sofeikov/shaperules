@@ -619,14 +619,16 @@ def measured_axes() -> Axes:
         maybe = sr.squeeze(("n", 3), axis=0)
         assert isinstance(maybe, sr.Unknown) and maybe.likely == cast(Any, sr.squeeze(("n", 3))).likely
     else:
-        maybe = sr.squeeze(("n", 3), axis=0)
+        maybe = sr.squeeze(("n - 1", 3), axis=0)
         assert isinstance(maybe, sr.Unknown) and maybe.likely == sr.Known((3,))
+        # `n` is 1 only where a name is: the likely reading is the refusal.
+        assert isinstance(cast(Any, sr.squeeze(("n", 3), axis=0)).likely, sr.Refused)
         assert kind(sr.squeeze((2, "n"), axis=0)) == "squeeze-size"
 
     order = {"stack-mismatch": CheckOrder.SHAPES_FIRST, "axis-out-of-range": CheckOrder.AXIS_FIRST}
     check_order = order[kind(sr.stack([(2,), (3,)], axis=5))]
     assert order[kind(sr.stack([(2,), (2, 3)], axis=5))] is check_order
-    beside_run = sr.stack([(2,), ("*B", 3)], axis=5)
+    beside_run = sr.stack([(2,), ("*B", 2)], axis=5)
     assert kind(beside_run) == ("axis-out-of-range" if check_order is CheckOrder.AXIS_FIRST else "Unknown")
     on_run = sr.stack([("*B", 2), ("*B", 3)], axis=5)
     if check_order is CheckOrder.AXIS_FIRST:
