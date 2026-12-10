@@ -6,9 +6,9 @@ The package is typed and ships a `py.typed` marker. Its version is `shaperules._
 
 ## Answers
 
-Module `shaperules.outcome`. At the top level: `Known`, `Refused`, `Unknown`, `Doubt`, `Outcome`, `Refusal`, `RuleError`, `ShapeRefused`, `ShapeUnknown`.
+Module `shaperules.outcome`. At the top level: `Known`, `Refused`, `Unknown`, `Doubt`, `Outcome`, `Refusal`, `RuleError`, `ShapeRefused`, `ShapeUnknown`, `UnsupportedArgument`.
 
-Described in [The three answers](../guide/answers.md).
+Described in [The three answers](../guide/answers.md). Every rule raises `UnsupportedArgument`, a `TypeError`, for an argument of a form [Supported arguments](arguments.md) does not list.
 
 ::: shaperules.outcome
 

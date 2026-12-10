@@ -371,7 +371,7 @@ A rule answers `Refused` when NumPy would raise for the shapes given. It raises 
 >>> sr.reduce((3,), axis=True)
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int, a NumPy integer or a 0-d integer array, or a tuple, list or 1-d integer array of them, not bool
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int, a NumPy integer or a 0-d integer array, or a tuple, list or 1-d integer array of them, not bool True
 
 >>> sr.index((3,), "x")
 Traceback (most recent call last):

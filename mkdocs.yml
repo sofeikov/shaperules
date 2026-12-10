@@ -150,6 +150,7 @@ nav:
   - Reference:
       - API: reference/api.md
       - Refusals: reference/refusals.md
+      - Supported arguments: reference/arguments.md
   - Under the hood:
       - How it is checked:
           - Checked against NumPy: internals/checked-against-numpy.md
