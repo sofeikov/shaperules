@@ -116,8 +116,12 @@ Sizes: TypeAlias = tuple[Dim, ...]
 Shape: TypeAlias = tuple[Dim | Run, ...]
 """The shape of an array: one size per axis, and at most one `Run` among them."""
 
-ShapeLike: TypeAlias = Iterable[DimLike | Run]
-"""What the functions of this library accept for a shape. A text `"*B"` is a run."""
+ShapeLike: TypeAlias = Sequence[DimLike | Run]
+"""What the functions of this library accept for a shape: a `tuple` or a `list` of sizes. A text `"*B"` is a run.
+
+The rules take exactly a `tuple` or a `list` (docs/reference/arguments.md): a `range`, a namedtuple or `bytes`,
+which the type admits, raise `UnsupportedArgument`, as does a generator or a set, which it does not.
+"""
 
 
 class RunNotModelled(ValueError):
