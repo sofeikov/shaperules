@@ -14,7 +14,7 @@ from ._assemble import assemble, below_when_large, check_only, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import INTP, casts, checks_intp, element_kind, is_bool
+from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral
 from .cases import TRUE, Case, Condition, Split, all_of, compare
 from .dims import (
     ANY,
@@ -203,11 +203,14 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         message = f"a list in the key makes an array of {'floats' if floats.kind == 'f' else 'objects'}, not an index"
         return refused("index-not-integer", message, "IndexError")
     if checks_intp():
-        wide = next((item for item in items if type(item) is int and not -INTP <= item < INTP), None)
+        pairs = zip(given, items, strict=True)
+        wide = next(((raw, item) for raw, item in pairs if type(item) is int and not -INTP <= item < INTP), None)
         if wide is not None:
-            # NumPy reads each integer of the key into intp first: from 2**63 to 2**64 with OverflowError.
-            raises = "OverflowError" if INTP <= wide < 2 * INTP else "IndexError"
-            return refused("argument-overflow", f"index {wide} does not fit intp", raises)
+            # NumPy reads each integer of the key into intp first: from 2**63 to 2**64 with OverflowError. An object
+            # that is an integer only through `__index__` is no integer to it once it overflows: IndexError.
+            raw, value = wide
+            raises = "OverflowError" if INTP <= value < 2 * INTP and is_integral(raw) else "IndexError"
+            return refused("argument-overflow", f"index {value} does not fit intp", raises)
     if ix.empty_nested_list is not None and any(
         isinstance(raw, (list, tuple)) and len(item.shape) > 1 and 0 in item.shape
         for raw, item in zip(given, items, strict=True)
@@ -685,7 +688,11 @@ def _listed(items: list[Any] | tuple[Any, ...] | range) -> IntArray | Mask:
         return Mask(tuple(shape), sum(bool(x) for x in flat))
     values = [int(bool(x)) if is_bool(x) else operator.index(x) for x in flat]
     # NumPy makes an empty list an array of integers, as it does no other empty array.
-    return _Written(tuple(shape), tuple(values), element_kind(flat) if flat else "i")
+    kind = element_kind(flat) if flat else "i"
+    if kind == "u" and casts():
+        # An array of `uint64`, which NumPy casts to intp for indexing: from 2**63 the positions wrap around.
+        values = [value - 2 * INTP if value >= INTP else value for value in values]
+    return _Written(tuple(shape), tuple(values), kind)
 
 
 def _numpy_bool_bound(given: Sequence[object]) -> Unknown[Shape] | None:

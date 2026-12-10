@@ -22,10 +22,12 @@ from ._libraries.records import (
 from ._read import (
     C_INT,
     INTP,
+    casts,
     integer,
     is_bool,
     is_one,
     keepdims_read,
+    not_a_sequence,
     one_axis,
     ravelled,
     several_axes,
@@ -351,6 +353,17 @@ def reduce_shape(
     if plan is None:
         return Unknown(f"reduction {name!r} is not covered")
     rule = f"reduce_shape:{name}"
+    answer = _reduce_shape(name, plan, rule, shape, axis, keepdims)
+    if rule in library.arguments.empty_in_c:
+        return _empty_in_c(name, shape, axis, keepdims, answer)
+    return answer
+
+
+def _reduce_shape(
+    name: str, plan: _Plan, rule: str, shape: ShapeLike | str, axis: Axis, keepdims: bool
+) -> Outcome[Shape]:
+    """`reduce_shape` of a covered reduction, as it reads its arguments where the array holds an element."""
+    library = LIBRARY.get()
     spelled = several_axes(rule, axis)
     if spelled is None and (plan.one_axis is None or axis is None or _is_one_axis(axis)):
         # A reduction of one axis refuses a sequence before it reads the axes in it.
@@ -359,7 +372,7 @@ def reduce_shape(
         spelled = wide_axes(rule, axis)
     if spelled is not None:
         return spelled
-    kept = keepdims_read(rule, keepdims)
+    kept = keepdims_read(rule, keepdims, axis is None)
     if isinstance(kept, (Refused, Unknown)):
         return kept
     keepdims = cast(bool, kept)
@@ -389,6 +402,56 @@ def reduce_shape(
     needs_elements = plan.needs_elements or (plan.on_an_axis and axis is not None)
     answer = _reduce(shape, axis, keepdims, needs_elements, plan.scalar_axis, plan.range_first)
     return answer if plan.plain else _after(name, plan, shape, axis, keepdims, answer)
+
+
+_IN_C = "reduce_shape:nanmean"
+"""The reduction NumPy's `nanmedian` and the `nan` quantiles hand an empty array to (`Arguments.empty_in_c`)."""
+
+
+def _empty_in_c(
+    name: str, shape: ShapeLike | str, axis: Axis, keepdims: object, answer: Outcome[Shape]
+) -> Outcome[Shape]:
+    """The answer of a reduction that hands an empty array to `nanmean`, as NumPy's `nanmedian` does.
+
+    `nanmean` of a float array reads `keepdims` and then the axis as `sum`
+    does; of an integer array it reads an axis from 2**31 as `mean` does,
+    `OverflowError`, which is `Unknown` here. Where the array may hold
+    an element, a refusal of these readings is `Unknown`, likely the
+    answer for an array that does.
+    """
+    operand = as_shape(shape)
+    sizes = [d for d in operand if not isinstance(d, Run)]
+    if len(sizes) == len(operand) and all(at_least(d, 1) for d in sizes):
+        return answer
+    kept = keepdims_read(_IN_C, keepdims)
+    found: Outcome[Shape] | None = kept if isinstance(kept, (Refused, Unknown)) else None
+    if found is None and axis is not None:
+        found = several_axes(_IN_C, axis)
+    if found is None and axis is not None:
+        wide = wide_axes(_IN_C, axis)
+        if wide is not None and wide.refusal.raises != "OverflowError":
+            found = Unknown(
+                f"{name} of an empty array refuses an axis from 2**31 with {wide.refusal.raises} for a float array "
+                "and OverflowError for an integer one",
+                wide,
+            )
+        else:
+            found = wide
+    if found is None:
+        return answer
+    message = f"{name} of an empty array reads its axis and keepdims as nanmean"
+    if isinstance(found, Refused):
+        text = found.refusal.message.removeprefix("nanmean: ")
+        found = refused(found.refusal.kind, f"{message}: {text}", found.refusal.raises)
+    if at_most(prod(sizes), 0):
+        return found
+    listing = ", ".join(
+        f"the sizes of {fmt(d)}" if isinstance(d, Run) else fmt(d)
+        for d in operand
+        if isinstance(d, Run) or not at_least(d, 1)
+    )
+    likely = answer.likely if isinstance(answer, Unknown) else answer
+    return Unknown(f"{message}, and {listing} may be 0", likely)
 
 
 class _Plan(NamedTuple):
@@ -629,6 +692,9 @@ def transpose(
     """
     operand = as_shape(shape)
     arguments = LIBRARY.get().arguments
+    unordered = not_a_sequence("transpose", "the axes", axes)
+    if unordered is not None:
+        return unordered
     if axes is not None and is_one(axes):
         if not arguments.int_as_axes:
             raise TypeError(f"transpose takes a sequence of axes, not {type(axes).__name__}")
@@ -890,6 +956,16 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
     spelled = several_axes("expand_dims", axis) or wide_axes("expand_dims", axis)
     if spelled is not None:
         return spelled
+    answer = _expand_dims(operand, axis)
+    if casts() and isinstance(axis, (tuple, list)) and type(axis) not in (tuple, list):
+        # NumPy 2.1 reads anything but a tuple or a list as one axis, which a subclass of them is not; 2.5 takes it.
+        reason = "expand_dims: NumPy 2.1 refuses a subclass of tuple or list as axes with TypeError, and 2.5 takes it"
+        return Unknown(reason, answer.likely if isinstance(answer, Unknown) else answer)
+    return answer
+
+
+def _expand_dims(operand: Shape, axis: int | Sequence[int]) -> Outcome[Shape]:
+    """`expand_dims` once the spelling of the axes is checked."""
     wanted = _listed(axis)
     at = run_at(operand)
     if at is not None:

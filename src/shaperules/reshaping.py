@@ -12,7 +12,7 @@ from ._assemble import apart_when_large, assemble, checked_first, first_doubt, f
 from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import CheckOrder, EmptyOperand
-from ._read import INTP, as_integer, casts, is_one, one_axis, ravelled, wide_axes
+from ._read import INTP, as_integer, casts, is_one, not_a_sequence, one_axis, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
 from .cases import FALSE, TRUE, Case, Condition, Split, all_of, compare, divides
@@ -26,6 +26,7 @@ from .dims import (
     Shape,
     ShapeLike,
     Sizes,
+    _formula,
     add,
     as_shape,
     at_least,
@@ -78,13 +79,16 @@ def reshape(
     operand = ranked(shape)
     if newshape is None and casts():
         # `ndarray.reshape(None)` returns the array as it is; `numpy.reshape(a, None)` does on NumPy 2.5, not 2.1.
-        return Known(operand)
+        return Unknown("reshape: NumPy 2.5 returns the array for the shape None, and 2.1 refuses it", Known(operand))
+    unordered = not_a_sequence("reshape", "the shape", newshape)
+    if unordered is not None:
+        return unordered
     if _one_size(newshape) and not LIBRARY.get().functions.int_as_shape:
         return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is one size, not a sequence", "TypeError")
     arguments = LIBRARY.get().arguments
     if arguments.c_integers is not None:
         for item in _items(newshape):
-            value = as_integer(item)
+            value = _text_integer(item) if isinstance(item, str) else as_integer(item)
             if type(value) is int and not -INTP <= value < INTP:
                 return refused("argument-overflow", f"reshape: the size {value} does not fit intp")
     asked = _asked(newshape, arguments.negative_size)
@@ -217,11 +221,16 @@ def _items(newshape: object) -> Sequence[object]:
 
 
 def _text_integer(item: str) -> object:
-    """A size written as text: the integer it spells, such as `"-2"`, or the text, to be read as a size."""
+    """A size written as text: the integer it spells, such as `"-2"` or `"-2*1"`, or the text, to be read as a size."""
     try:
         return int(item.strip())
     except ValueError:
+        pass
+    try:
+        value = _formula(item)
+    except ValueError:
         return item
+    return value if type(value) is int else item
 
 
 def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) -> list[Dim | None]:

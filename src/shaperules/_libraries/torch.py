@@ -191,6 +191,8 @@ ARGUMENTS = Arguments(
     negative_size=False,
     pad_width_signed=False,
     keepdims_integer=frozenset(),
+    keepdims_whole_unread=frozenset(),
+    empty_in_c=frozenset(),
     ravel_axis=frozenset(),
     numpy_casts=False,
 )
