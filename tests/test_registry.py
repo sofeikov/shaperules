@@ -145,3 +145,12 @@ def test_the_methods_of_a_registered_ufunc_not_of_two_inputs_and_one_output_are_
     bare = dtypes.UfuncTable(2, 1, dtypes.ufunc_table(np.add).cells)
     dtypes.register_ufunc("test.bare", bare)
     assert isinstance(dtypes.ufunc_method_dtype("test.bare", "int8"), Unknown)
+
+
+def test_register_ufunc_refuses_arguments_of_the_wrong_kind() -> None:
+    table = dtypes.ufunc_table(np.hypot)
+    with pytest.raises(TypeError, match="name is text"):
+        dtypes.register_ufunc(3, table)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="UfuncTable"):
+        dtypes.register_ufunc("a.c", "table")  # type: ignore[arg-type]
+    assert dtypes._REGISTERED == {}

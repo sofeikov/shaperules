@@ -31,7 +31,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Final, TypeAlias, cast
+from typing import TYPE_CHECKING, Final, TypeAlias, TypeVar, cast
 
 from . import forms
 from ._context import ACTIVE
@@ -85,7 +85,9 @@ class Run:
     Attributes:
         name: The name of the run. None for `ANY_RUN`, the run nothing is
             known about: two of them are not known to be one tuple, even
-            when they are the same object.
+            when they are the same object. A name is read in Unicode's
+            NFKC form, as `sym` reads a size's name: `Run("µ")`, with the
+            micro sign, is `Run("μ")`, with the Greek letter.
     """
 
     name: str | None
@@ -93,6 +95,9 @@ class Run:
     def __post_init__(self) -> None:
         if self.name is not None and not isinstance(self.name, str):
             raise TypeError(f"a run's name is text or None, not {type(self.name).__name__}")
+        if self.name is not None and not self.name.isascii():
+            # Read in NFKC form, as `sym` reads a size's name: `*µ` is the run `*μ`.
+            object.__setattr__(self, "name", unicodedata.normalize("NFKC", self.name))
         if self.name is not None and (
             not self.name or self.name.startswith("*") or any(ch.isspace() for ch in self.name)
         ):
@@ -323,7 +328,10 @@ def listed(text: str) -> list[str]:
     Raises:
         ValueError: When an item is empty, as in `"(n,,3)"`. One comma
             after the last item is read, as in `"(n,)"`.
+        TypeError: When the value is not text.
     """
+    if not isinstance(text, str):
+        raise TypeError(f"listed reads a shape written as text, not {type(text).__name__}: {text!r}")
     body = text.strip()
     if body.startswith("(") and body.endswith(")"):
         depth = 0
@@ -1018,15 +1026,26 @@ def substitute_shape(
             text or a name's size.
     """
     sizes = _integers(sizes)
+    named = {} if runs is None else _run_sizes(runs)
     out: list[Dim | Run] = []
     for d in value:
         if not isinstance(d, Run):
             out.append(_substitute(_read(d), sizes))
-        elif runs is not None and d.name is not None and d.name in runs:
-            out.extend(_substitute(dim(x), sizes) for x in runs[d.name])
+        elif d.name is not None and d.name in named:
+            out.extend(_substitute(dim(x), sizes) for x in named[d.name])
         else:
             out.append(d)
     return tuple(out)
+
+
+_V = TypeVar("_V")
+
+
+def _run_sizes(runs: Mapping[str, _V]) -> Mapping[str, _V]:
+    """The sizes of runs by name, each name read in NFKC form as `Run` reads it."""
+    if all(not isinstance(name, str) or name.isascii() for name in runs):
+        return runs
+    return {unicodedata.normalize("NFKC", name) if isinstance(name, str) else name: v for name, v in runs.items()}
 
 
 def fmt(value: DimLike | Run, display: Callable[[str], str] | None = None) -> str:
@@ -1045,10 +1064,11 @@ def fmt(value: DimLike | Run, display: Callable[[str], str] | None = None) -> st
         `parse` refuses; a name from `fresh` is deliberately one of them.
 
     Raises:
-        TypeError: When the value is not a size or a run.
+        TypeError: When the value is not a size or a run. A bool is not
+            a size, as `dim` says.
         ValueError: When a text is not a formula or a run.
     """
-    if isinstance(value, int):
+    if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     if type(value) is PolyForm:
         return forms.format_form(value, display)
@@ -1113,6 +1133,23 @@ def parse(text: str) -> Dim:
             whatever its names are (`"-3"`, `"-n-1"`).
         TypeError: When the value is not text: `dim` reads an integer.
     """
+    value = _formula(text)
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError(f"a size is not negative: {text!r}")
+        return value
+    if isinstance(value, PolyForm) and forms.never_size(value):
+        raise ValueError(f"a size is not negative, and this formula always is: {text!r}")
+    return value
+
+
+@lru_cache(maxsize=1024)
+def _formula(text: str) -> Dim:
+    """A formula read as `parse` reads it, of either sign: `"-m-1"` is the form `-m-1`, `"-2"` the integer -2.
+
+    A stride written as text is read this way. It raises as `parse` does,
+    but never for the formula's sign.
+    """
     if not isinstance(text, str):
         raise TypeError(f"a formula is text, not {type(text).__name__}: dim reads a size of any kind")
     source = text.strip()
@@ -1130,12 +1167,6 @@ def parse(text: str) -> Dim:
         raise ValueError(f"not a size formula: {text!r}") from error
     except RecursionError:
         raise ValueError(f"a size formula is nested too deeply: {text[:40]!r}...") from None
-    if isinstance(value, int):
-        if value < 0:
-            raise ValueError(f"a size is not negative: {text!r}")
-        return value
-    if isinstance(value, PolyForm) and forms.never_size(value):
-        raise ValueError(f"a size is not negative, and this formula always is: {text!r}")
     return value
 
 

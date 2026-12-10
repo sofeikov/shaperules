@@ -22,7 +22,7 @@ from math import lcm
 from typing import Any
 
 from .dims import parse
-from .functions import FoundRule, RuleNotFound, _rule_names
+from .functions import FoundRule, RuleNotFound, _held, _rule_names
 
 MAX_SIZES = 6
 """The most sizes a function's operands may have."""
@@ -127,7 +127,7 @@ def find(
         ranks=ranks,
         results=tuple(results),
         many=many,
-        settings=tuple(sorted(settings.items())),
+        settings=tuple(sorted((keyword, _held(value)) for keyword, value in settings.items())),
         same=tuple(same),
         raises=patterns,
     )
@@ -346,7 +346,8 @@ def _formula(coefficients: list[Fraction], texts: list[str]) -> str:
     for c, text in zip(coefficients, texts, strict=True):
         whole = int(c * scale)
         if whole:
-            parts.append(str(whole) if text == "1" else f"{whole}*{text}")
+            # A floored division is a term of its own: 3*((n+1)//2), not 3*(n+1)//2, which is (3*(n+1))//2.
+            parts.append(str(whole) if text == "1" else f"{whole}*({text})" if "//" in text else f"{whole}*{text}")
     body = "+".join(parts).replace("+-", "-") or "0"
     from .dims import fmt
 

@@ -36,7 +36,7 @@ from __future__ import annotations
 import functools
 import itertools
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Generic, TypeVar, cast
 
 from . import forms
@@ -56,7 +56,7 @@ from .dims import (
     substitute,
     unequal,
 )
-from .facts import Facts
+from .facts import Contradiction, Facts
 from .forms import PolyForm
 from .outcome import Known, Refused
 
@@ -155,7 +155,8 @@ class Condition:
         Returns:
             The text. Evaluated as Python with a value for each name, it
             gives `holds`. A name Python does not read as one, such as a
-            name `fresh` made or a keyword, is written between backticks,
+            name `fresh` made, a keyword or `__debug__`, which Python
+            reads as a constant, is written between backticks,
             `` `k#1` == 3 ``, which Python refuses rather than misreads:
             `#` would begin a comment.
         """
@@ -219,18 +220,19 @@ class Compare(Condition):
         left, right = _single_name(self.left), _single_name(self.right)
         if self.op == "!=":
             return None
+        # The facts are given the sizes, not the text of their names, which `parse` refuses for `k#1` or `if`.
         if left is not None and isinstance(self.right, int):
             if self.op in ("==", ">="):
-                out = out.at_least(left, self.right)
+                out = out.at_least(self.left, self.right)
             if self.op in ("==", "<="):
-                out = out.at_most(left, self.right)
+                out = out.at_most(self.left, self.right)
             return out
         if self.op == "==" and left is not None and right is not None:
-            return out.at_most(left, right).at_most(right, left)
+            return out.at_most(self.left, self.right).at_most(self.right, self.left)
         small, large = (self.left, self.right) if self.op == "<=" else (self.right, self.left)
         name = _single_name(small)
         if self.op != "==" and name is not None and not isinstance(large, AnyDim) and name not in names(large):
-            return out.at_most(name, large)
+            return out.at_most(small, large)
         return None
 
     def _collect(self, found: set[str]) -> None:
@@ -288,6 +290,21 @@ class AllOf(Condition):
     """
 
     parts: tuple[Condition, ...]
+    _hash: int = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_hash", hash((self.parts,)))
+
+    def __hash__(self) -> int:
+        # Made once, from the parts' own: a condition nested thousands deep hashes without recursion.
+        return self._hash
+
+    def __eq__(self, other: object) -> bool:
+        return _same(self, other) if other.__class__ is self.__class__ else NotImplemented
+
+    def __reduce__(self) -> tuple[type[AllOf], tuple[tuple[Condition, ...]]]:
+        # Made again from the parts: the hash of a name differs from one process to the next.
+        return (AllOf, (self.parts,))
 
     def _holds(self, sizes: Mapping[str, int]) -> bool:
         return all(part._holds(sizes) for part in self.parts)
@@ -312,9 +329,7 @@ class AllOf(Condition):
             part._collect(found)
 
     def text(self, display: Callable[[str], str] | None = None) -> str:
-        if not self.parts:
-            return "True"
-        return " and ".join(_grouped(part, AnyOf, display or _python_name) for part in self.parts)
+        return _text(self, display or _python_name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +341,19 @@ class AnyOf(Condition):
     """
 
     parts: tuple[Condition, ...]
+    _hash: int = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_hash", hash((self.parts,)))
+
+    def __hash__(self) -> int:
+        return self._hash
+
+    def __eq__(self, other: object) -> bool:
+        return _same(self, other) if other.__class__ is self.__class__ else NotImplemented
+
+    def __reduce__(self) -> tuple[type[AnyOf], tuple[tuple[Condition, ...]]]:
+        return (AnyOf, (self.parts,))
 
     def _holds(self, sizes: Mapping[str, int]) -> bool:
         return any(part._holds(sizes) for part in self.parts)
@@ -346,9 +374,26 @@ class AnyOf(Condition):
             part._collect(found)
 
     def text(self, display: Callable[[str], str] | None = None) -> str:
-        if not self.parts:
-            return "False"
-        return " or ".join(_grouped(part, AllOf, display or _python_name) for part in self.parts)
+        return _text(self, display or _python_name)
+
+
+def _same(a: AllOf | AnyOf, b: object) -> bool:
+    """Whether two conditions joined by "and" or "or" are equal, part by part in a loop: they nest thousands deep."""
+    stack: list[tuple[object, object]] = [(a, b)]
+    while stack:
+        x, y = stack.pop()
+        if x is y:
+            continue
+        if x.__class__ is not y.__class__:
+            return False
+        if isinstance(x, (AllOf, AnyOf)):
+            assert isinstance(y, (AllOf, AnyOf))
+            if x._hash != y._hash or len(x.parts) != len(y.parts):
+                return False
+            stack.extend(zip(x.parts, y.parts, strict=True))
+        elif x != y:
+            return False
+    return True
 
 
 TRUE = AllOf(())
@@ -541,13 +586,45 @@ def _given(facts: Facts | None) -> Facts:
 
 
 def _python_name(name: str) -> str:
-    """A name as a condition prints it: as it is where Python reads it as one, else between backticks."""
-    return name if _readable(name) else f"`{name}`"
+    """A name as a condition prints it: as it is where Python reads it as one, else between backticks.
+
+    Besides the keywords, Python reads `__debug__` as a constant, whatever
+    value is given for it: `__debug__ == 1` would be True at every size.
+    It is the one such name among Python's builtins; the others, `True`,
+    `False` and `None`, are keywords.
+    """
+    return name if _readable(name) and name.split(".", 1)[0] != "__debug__" else f"`{name}`"
 
 
-def _grouped(part: Condition, kind: type, display: Callable[[str], str] | None) -> str:
-    text = part.text(display)
-    return f"({text})" if isinstance(part, kind) and len(part.parts) > 1 else text  # type: ignore[attr-defined]
+def _text(condition: AllOf | AnyOf, display: Callable[[str], str]) -> str:
+    """The text of parts joined by "and" or "or", each part of the other kind of more than one part in parentheses.
+
+    Built in a loop over a stack, not by recursion: conditions joined by
+    `&` and `|` in turn nest as deep as they were joined.
+    """
+    out: list[str] = []
+    stack: list[Condition | str] = [condition]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, (AllOf, AnyOf)):
+            if not item.parts:
+                out.append("True" if isinstance(item, AllOf) else "False")
+                continue
+            joiner, other = (" and ", AnyOf) if isinstance(item, AllOf) else (" or ", AllOf)
+            pieces: list[Condition | str] = []
+            for i, part in enumerate(item.parts):
+                if i:
+                    pieces.append(joiner)
+                if isinstance(part, other) and len(part.parts) > 1:
+                    pieces.extend(("(", part, ")"))
+                else:
+                    pieces.append(part)
+            stack.extend(reversed(pieces))
+        else:
+            out.append(item.text(display))
+    return "".join(out)
 
 
 def _value(value: Dim | int, sizes: Mapping[str, int]) -> int:
@@ -710,7 +787,10 @@ def _negated(condition: Condition) -> Condition:
     if isinstance(condition, Divides):
         return replace(condition, negated=not condition.negated)
     if isinstance(condition, AllOf):
-        return any_of(*(negate(part) for part in condition.parts))
+        # Each part is the opposite of its negation: `any_of` is told, so that it does not negate the negation again,
+        # which for parts joined by "and" and "or" in turn goes as deep as they nest.
+        opposites = {negate(part): part for part in condition.parts}
+        return _any_of(tuple(opposites), opposites)
     if isinstance(condition, AnyOf):
         return all_of(*(negate(part) for part in condition.parts))
     raise TypeError(f"not a condition: {condition!r}")
@@ -778,6 +858,11 @@ def any_of(*conditions: Condition) -> Condition:
     Raises:
         TypeError: When a value given is not a `Condition`.
     """
+    return _any_of(conditions, {})
+
+
+def _any_of(conditions: Sequence[Condition], opposites: Mapping[Condition, Condition]) -> Condition:
+    """`any_of`, told the opposite of some of the conditions, which it then need not make."""
     flat: dict[Condition, None] = {}
     for condition in conditions:
         if not isinstance(condition, Condition):
@@ -786,7 +871,7 @@ def any_of(*conditions: Condition) -> Condition:
             if part == TRUE:
                 return TRUE
             flat[part] = None
-    if any(negate(part) in flat for part in flat):
+    if any((negate(part) if (known := opposites.get(part)) is None else known) in flat for part in flat):
         return TRUE
     parts = tuple(flat)
     return parts[0] if len(parts) == 1 else AnyOf(parts)
@@ -903,9 +988,12 @@ def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
             return None
         try:
             region = case.when.as_facts(facts)
-        except ValueError:
+        except Contradiction:
             # The case contradicts the facts: it never holds under them.
             continue
+        except ValueError:
+            # Any other refusal is no proof that the case never holds: nothing is decided.
+            return None
         if region is None:
             return None
         regions.append((region, case.then.value))

@@ -368,7 +368,8 @@ def _stretch_to(have: Dim, want: Dim, source: Shape, goal: Shape, where: int | N
     )
     if unequal(have, want) and not can_be(have, 1):
         return Refused(refusal)
-    reason = f"size {fmt(have)} {place} must be {fmt(want)} or 1"
+    # A target of 1 takes only a 1: "must be 1", not "must be 1 or 1".
+    reason = f"size {fmt(have)} {place} must be {'1' if is_one(want) else f'{fmt(want)} or 1'}"
     # Sizes never equal fit only where the array's is 1, and sizes that fit only where a name is 0 or 1 fit
     # nowhere else: as for `broadcast`, the likely reading is the refusal.
     never = unequal(have, want) or (apart_when_large(have, want) and apart_when_large(have, 1))
