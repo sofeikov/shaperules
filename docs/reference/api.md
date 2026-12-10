@@ -116,7 +116,7 @@ A rule the library does not hold answers `Unknown`, with a reason that names the
 
 `library` answers for `"numpy"`, which takes no setting, `"jax"`, JAX's 32-bit mode, its default, or with `x64=True` its 64-bit mode, and `"torch"`, which takes no setting of its own; any other name raises `ValueError`, and a setting the library does not take `TypeError`.
 
-Every library also takes two limits, off by default: `max_axes`, the most axes a result may have, and `max_size`, the largest size of an axis and number of elements. A rule answering `Known` with a shape or size past one is refused instead, `too-many-axes` or `size-too-large` ([Refusals](refusals.md#limits)); NumPy's own limits are `max_axes=64` and `max_size=2**63 - 1` on a 64-bit platform. A limit that is not an integer or None raises `TypeError`, and a negative one `ValueError`. A `Dialect` holds them as `max_axes` and `max_size`.
+Every library also takes two limits, off by default: `max_axes`, the most axes a result may have, and `max_size`, the largest size of an axis and product of the sizes other than 0, as NumPy counts the elements. A rule answering `Known` with a shape or size past one is refused instead, `too-many-axes` or `size-too-large` ([Refusals](refusals.md#limits)); NumPy's own limits are `max_axes=64` and `max_size=2**63 - 1` on a 64-bit platform. A limit that is not an integer or None raises `TypeError`, and a negative one `ValueError`. A `Dialect` holds them as `max_axes` and `max_size`.
 
 A `Dialect` also has `bugs`, the rules where the library has a bug, each with what finds the calls it breaks: those answer `Unknown`, naming the library and the bug. See [JAX](../guide/jax.md) and [torch](../guide/torch.md).
 

@@ -953,6 +953,79 @@ def test_like_with_a_size_that_may_be_negative() -> None:
     assert sr.like((3,), -1).refusal.kind == "negative-size"  # type: ignore[union-attr]
 
 
+@numpy_only
+def test_broadcast_to_a_size_that_may_be_negative() -> None:
+    # Issue #147: as `like` does, NumPy refuses `broadcast_to(a, (-1,))`, so `(n-1,)` holds only where n is at least 1.
+    for shape, target in [((1,), ("n-1",)), ((), ("n-m", 2)), ((2, 3), ("n-1",)), (("*B", 1), ("*B", "n-1"))]:
+        answer = sr.broadcast_to(shape, target)
+        assert isinstance(answer, sr.Unknown) and "may be negative" in answer.reason, answer
+    assert sr.broadcast_to((1,), ("n-1",)).likely == sr.Known((sr.dim("n-1"),))  # type: ignore[union-attr]
+    # The answer where the size is not negative is the likely reading, a refusal included.
+    assert sr.broadcast_to((2, 3), ("n-1",)).likely.refusal.kind == "broadcast-to-rank"  # type: ignore[union-attr]
+    with pytest.raises(ValueError, match="non-negative"):
+        np.broadcast_to(np.zeros(1), (-1,))
+    assert sr.broadcast_to((1,), ("n-1",), facts=sr.Facts().at_least("n", 1)) == sr.Known((sr.dim("n-1"),))
+    assert sr.broadcast_to((1,), ("n+1",)) == sr.Known((sr.dim("n+1"),))
+    # A size negative whatever its names are is refused as -1 is.
+    negative = sr.dims.add(sr.dims.neg(sr.dim("k")), -1)
+    assert sr.broadcast_to((1,), (negative,)).refusal.kind == "broadcast-to-negative"  # type: ignore[union-attr]
+
+
+RESHAPED_NEGATIVE = [
+    (("a",), ("a-1",)),
+    ((3, 0, 3), ("a-1", 0, 1)),
+    (("b",), (0, "a-1", 0)),
+    ((6,), ("a-1", 3)),
+    ((6,), ("a-1", -1)),
+    ((6,), ("a-1", "b-1")),
+    (("a", "b"), ("a-b",)),
+    ((4,), ("2*a-1",)),
+    ((0,), ("a-2", 0)),
+]
+
+
+@numpy_only
+@pytest.mark.parametrize(("shape", "newshape"), RESHAPED_NEGATIVE)
+def test_reshape_a_size_that_may_be_negative(shape: tuple[Any, ...], newshape: tuple[Any, ...]) -> None:
+    # Issue #147: NumPy reads a negative size as -1, to be worked out, so `a - 1` is that at a = 0.
+    answer = sr.reshape(shape, newshape)
+    for a in range(5):
+        for b in range(5):
+            sizes = {"a": a, "b": b}
+            real = [sr.substitute(sr.dim(d), sizes) for d in shape]
+            # A size of the new shape may be negative, which `substitute` refuses: Python works it out.
+            asked = tuple(d if isinstance(d, int) else eval(d, {}, dict(sizes)) for d in newshape)
+            try:
+                made: object = np.zeros(real).reshape(asked).shape
+            except ValueError:
+                made = ValueError
+            if isinstance(answer, sr.Known):
+                assert made == tuple(sr.substitute(d, sizes) for d in answer.value), (sizes, answer)
+            elif isinstance(answer, sr.Refused):
+                assert made is ValueError, (sizes, made)
+            elif answer.cases is not None:
+                # No cases where a reading has none: `n` elements into `(m, -1)`.
+                got = answer.cases.at(sizes)
+                assert made == (got.value if isinstance(got, sr.Known) else ValueError), (sizes, answer)
+
+
+@numpy_only
+def test_reshape_where_a_size_may_be_negative_answers_by_its_signs() -> None:
+    first = sr.reshape(("a",), ("a-1",))
+    assert isinstance(first, sr.Unknown) and "may be negative" in first.reason
+    assert first.likely.refusal.kind == "reshape-size"  # type: ignore[union-attr]
+    assert np.zeros(0).reshape(-1).shape == (0,)
+    assert first.cases.at({"a": 0}) == sr.Known((0,))  # type: ignore[union-attr]
+    unfilled = sr.reshape((3, 0, 3), ("a-1", 0, 1))
+    assert isinstance(unfilled, sr.Unknown) and unfilled.likely == sr.Known((sr.dim("a-1"), 0, 1))
+    assert unfilled.cases.at({"a": 0}).refusal.kind == "reshape-size"  # type: ignore[union-attr]
+    assert sr.reshape(("b",), (0, "a-1", 0)).cases.at({"a": 0, "b": 0}).refusal.kind == "reshape-size"  # type: ignore[union-attr]
+    # Where every reading refuses, so does the call; facts that settle the sign leave one reading.
+    assert sr.reshape((3,), ("n-1", 2)).refusal.kind == "reshape-size"  # type: ignore[union-attr]
+    assert sr.reshape((3,), ("n-1", 2), facts=sr.Facts().at_least("n", 1)).refusal.kind == "reshape-size"  # type: ignore[union-attr]
+    assert sr.reshape(("n",), ("n-1",), facts=sr.Facts().at_most("n", 0)) == sr.Known((sr.dim("n"),))
+
+
 @RUNS
 @given(shapes(max_rank=2), shapes(max_rank=3))
 def test_searchsorted(a: tuple[str, ...], v: tuple[str, ...]) -> None:

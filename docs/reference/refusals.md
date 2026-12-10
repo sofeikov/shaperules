@@ -41,7 +41,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `vecdot-batch` | `ValueError` | `vecdot` | The other axes do not broadcast; under a library that broadcasts first, the operands do not. |
 | `broadcast-to` | `ValueError` | `broadcast_to` | A size of the array is never 1 and never the target's. |
 | `broadcast-to-rank` | `ValueError` | `broadcast_to` | The array has more axes than the target. |
-| `broadcast-to-negative` | `ValueError` | `broadcast_to` | The target has a negative size. Under a library that keeps the array's size for `-1`, as torch's `expand` does, a `-1` at an axis the array has not, or another negative size. |
+| `broadcast-to-negative` | `ValueError` | `broadcast_to` | The target has a negative size, or a size negative whatever its names are. Under a library that keeps the array's size for `-1`, as torch's `expand` does, a `-1` at an axis the array has not, or another negative size. A size that may be negative, such as `n - 1`, answers `Unknown`. |
 
 ## Axes
 
@@ -70,7 +70,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `reshape-size` | `ValueError` | `reshape` | The number of elements never matches the shape asked for, or `-1` has no one value. |
+| `reshape-size` | `ValueError` | `reshape` | The number of elements never matches the shape asked for, or `-1` has no one value. Under a library that reads only `-1` as the size to work out, as torch and JAX do, a negative size other than `-1`. |
 | `reshape-two-unknowns` | `ValueError` | `reshape` | More than one size of the new shape is `-1`. |
 | `shape-not-a-tuple` | `TypeError` | `tile`, `reshape`, `broadcast_to`, under a library that takes no integer as a shape; NumPy never does | The shape, or the repetitions, are one integer where a sequence is wanted: torch's `torch.tile(t, 3)`. |
 | `join-empty` | `ValueError` | `concatenate`, `stack`, the stacks, `diff` | No array was given. |
@@ -98,7 +98,8 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
 | `index-out-of-bounds` | `IndexError` | `index` | An integer index is outside its axis for every assignment, an array of positions picks an element of an axis of size 0, or a position of a list or tuple written in the key is outside its axis where the advanced indices pick an element. NumPy 2.1 and 2.2 let a written position out of bounds pass when the result has no elements, so there the answer is `Unknown`, likely this refusal; torch always lets it pass there (`Indexing.written_positions`). For a written list the refusal names the first position out of bounds, in the order written, and `sizes` holds the size of the axis and that position. `axis` is the axis as the message counts it, and `sizes` is the size of the axis, then the integer as written; for an array of positions, the size alone. |
-| `index-too-many` | `IndexError` | `index` | The key names more axes than the array has. |
+| `index-too-many` | `IndexError` | `index` | The key names more axes than the array has, or, under NumPy, is a tuple of more than 128 items, twice its most axes, whatever the array (`Indexing.max_key`). |
+| `index-arrays` | `IndexError` | `index`, under NumPy; torch and JAX take any number | The key holds more than 64 index arrays, or 64 where the axes the index leaves besides them, its subspace, hold one element between them, as they do on an array with no axes: `index((), (True,) * 64)` (`Indexing.max_index_arrays`). An array of positions or a list counts one, a mask one for each of its axes, a bool one, an integer none. Where the axes left may hold one element, as `(n,)` does, the answer is `Unknown`. A slice of step 0 is refused first, as NumPy reads the steps before it counts the arrays. |
 | `index-ellipsis` | `IndexError` | `index` | The key holds more than one `...`. |
 | `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
 | `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. |
@@ -122,12 +123,12 @@ A refusal stays a refusal whatever the class, since the call still raises.
 
 ## Limits
 
-Refused only by a `Dialect` made with a limit, `sr.library(name, max_axes=...)` or `max_size=...` ([#126](https://github.com/sofeikov/shaperules/issues/126)). With none, the default, and from the module functions, a result past a library's limits is answered. The limit is checked once the rule returns, on a `Known` shape or size alone; an `Unknown`, its likely reading included, is left as it is. Under torch and JAX these kinds were not measured, and `raises` names `Exception`.
+Refused only by a `Dialect` made with a limit, `sr.library(name, max_axes=...)` or `max_size=...` ([#126](https://github.com/sofeikov/shaperules/issues/126)). With none, the default, and from the module functions, a result past a library's limits is answered. The limit is checked once the rule returns, on a `Known` shape or size alone; an `Unknown`, its likely reading included, is left as it is. The `repairs` of such a `Dialect` keep only the repairs whose result passes its limits. Under torch and JAX these kinds were not measured, and `raises` names `Exception`.
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `too-many-axes` | `ValueError`; `IndexError` from `index` and `stack` | every rule that answers a shape, under `max_axes` | The result has more axes than `max_axes`. A run of axes counts as none, so a shape with one is refused only where its other axes are already too many. NumPy's limit is 64. |
-| `size-too-large` | `ValueError` | every rule that answers a shape or a size, under `max_size` | A size of the result, or its number of elements, is larger than `max_size`. A size that is a name is not checked, nor a number of elements with a name or a run of axes in it. NumPy's limit is `2**63 - 1` on a 64-bit platform. |
+| `too-many-axes` | `ValueError`; `IndexError` from `index` and `stack` | every rule that answers a shape, under `max_axes` | The result has more axes than `max_axes`. A run of axes counts as none, so a shape with one is refused only where its other axes are already too many. A `Known` with a run is answered as if the run were short enough, so where its rank may pass the limit it is not proved: `expand_dims(("*B",) + (1,) * 63, 0)` is `Known` under `max_axes=64`, and NumPy refuses it at every run that is not empty. NumPy's limit is 64. |
+| `size-too-large` | `ValueError` | every rule that answers a shape or a size, under `max_size` | A size of the result, or the product of its sizes other than 0, is larger than `max_size`: NumPy multiplies the sizes other than 0, so a result with no element is refused too. No size that is a formula is checked by its value at each assignment: it is held by its least value, so `n + 11` is refused under `max_size=10` and `n` is not, and a size that may be 0 counts as 1 in the product, a run of axes as none. NumPy's limit is `2**63 - 1` on a 64-bit platform; an array it allocates is held to its bytes too, the product times the size of one element ([Clients](../guide/clients.md#library-limits)). |
 
 ```python
 >>> import shaperules as sr
@@ -185,6 +186,7 @@ Each call below gets the refusal named on its line. The test suite runs this blo
 ...     sr.index((3, 4), (..., ...)),
 ...     sr.index((3, 4), sr.Mask((3, 5))),
 ...     sr.index((3, 4), (sr.IntArray((2,)), sr.IntArray((3,)))),
+...     sr.index((), (True,) * 64),
 ...     sr.index((3, 4), slice(None, None, 0)),
 ...     sr.nonzero(sr.Mask(())),
 ...     sr.ufunc_dtype("subtract", "bool", "bool"),
@@ -220,6 +222,7 @@ index-too-many        IndexError
 index-ellipsis        IndexError
 index-mask-shape      IndexError
 index-broadcast       IndexError
+index-arrays          IndexError
 slice-step-zero       ValueError
 nonzero-scalar        ValueError
 no-loop               TypeError

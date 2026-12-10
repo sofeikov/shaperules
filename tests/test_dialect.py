@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import inspect
+import math
 import pickle
 import sys
 import textwrap
@@ -505,13 +506,61 @@ def test_a_size_past_max_size_is_refused() -> None:
         assert (answer.refusal.kind, answer.refusal.raises) == ("size-too-large", "ValueError")
     assert rules.broadcast((2**63 - 1,), (1,)) == sr.Known((2**63 - 1,))
     assert rules.slice_length(2**63, slice(1, None)) == sr.Known(2**63 - 1)
-    # A size that is a name is not held to it, nor an element count with one.
+    # A size that is a name may be 0 or 1: the rest are held to it alone.
     assert rules.broadcast((2**62,), ("n", 1)) == sr.Known((sr.dim("n"), 2**62))
-    assert rules.broadcast((2**62, 0), (4, 1, 1)) == sr.Known((4, 2**62, 0))
+    assert rules.broadcast((2**61, 2), ("n", 1, 1)) == sr.Known((sr.dim("n"), 2**61, 2))
+    assert rules.broadcast((2**62, 4), ("n", 1, 1)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
     small = sr.library("numpy", max_size=10)
     assert small.matmul((3, 4), (4, 2)) == sr.Known((3, 2))
     assert small.matmul((3, 4), (4, 4)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
     assert small.reshape((11,), (-1,)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
+
+
+def test_a_result_with_no_element_is_held_to_max_size() -> None:
+    # Issue #147: NumPy multiplies the sizes other than 0, and refuses where that passes intp.
+    strict = sr.library("numpy", max_axes=64, max_size=2**63 - 1)
+    for answer, made in (
+        (strict.broadcast((1, 2**62, 0), (4, 1, 1)), lambda: np.broadcast_shapes((1, 2**62, 0), (4, 1, 1))),
+        (strict.reshape((0,), (0, 2**62, 4)), lambda: np.empty(0, np.int8).reshape(0, 2**62, 4)),
+        (strict.like((), (0, 2**62, 4)), lambda: np.zeros_like(np.empty((), np.int8), shape=(0, 2**62, 4))),
+        (strict.broadcast_to((1,), (0, 2**62, 4)), lambda: np.broadcast_to(np.zeros(1, np.int8), (0, 2**62, 4))),
+    ):
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "size-too-large", answer
+        with pytest.raises(ValueError):
+            made()
+    assert strict.like((), (0, 2**62)) == sr.Known((0, 2**62))
+    assert np.empty((0, 2**62), np.int8).shape == (0, 2**62)
+
+
+def test_a_size_that_is_a_formula_is_held_by_its_least_value() -> None:
+    # Issue #147: `n + 11` is at least 11 at every `n`; `n` may be 0 or 1, and so may an element count with it.
+    tiny = sr.library("numpy", max_axes=3, max_size=10)
+    for answer in (
+        tiny.like((), ("n+11",)),
+        tiny.like((), (0, "n+3", 4)),
+        tiny.slice_length("n+11", slice(None)),
+        tiny.like((), ("n",), facts=sr.Facts().at_least("n", 11)),
+    ):
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "size-too-large", answer
+    assert tiny.like((), ("n", 10)) == sr.Known((sr.dim("n"), 10))
+    assert tiny.like((), (0, "n+2", 4)) == sr.Known((0, sr.dim("n+2"), 4))
+
+
+def test_repairs_keep_the_limits() -> None:
+    # Issue #147: a repair is a call the same `Dialect` proves, held to its limits.
+    one = sr.library("numpy", max_axes=1)
+    assert sr.repairs(sr.broadcast, [(3, 1), (2,)])[0].edits == ()
+    assert one.broadcast((3, 1), (2,)).refusal.kind == "too-many-axes"  # type: ignore[union-attr]
+    assert one.repairs(one.broadcast, [(3, 1), (2,)]) == ()
+    strict64 = sr.library("numpy", max_axes=64)
+    found = strict64.repairs(strict64.broadcast, [(1,) * 63 + (3,), (2,)])
+    assert found and all(len(repair.result) <= 64 for repair in found)
+    assert all(isinstance(strict64.broadcast(*repair.operands), sr.Known) for repair in found)
+    small = sr.library("numpy", max_size=5)
+    every, kept = sr.repairs("matmul", [(3, 2), (3, 2)]), small.repairs("matmul", [(3, 2), (3, 2)])
+    assert kept and len(kept) < len(every)
+    assert all(math.prod(repair.result) <= 5 for repair in kept)
+    assert set(kept) == {repair for repair in every if math.prod(repair.result) <= 5}
 
 
 def test_the_limits_hold_under_every_library() -> None:

@@ -331,6 +331,23 @@ class Indexing:
     JAX fails inside, so there the rule raises `TypeError`, as for any item
     that is not an index.
     """
+    max_key: int | None
+    """The most items a tuple key may hold, or None for any number.
+
+    NumPy refuses a key of more than 128 items, twice its most axes, with
+    `IndexError`, whatever the array: `index-too-many`. torch and JAX take
+    any number. At least 64: the fast path answers a key of up to 64 items
+    without reading this.
+    """
+    max_index_arrays: int | None
+    """The most index arrays a key may hold, or None for any number.
+
+    An array of positions or a list counts one, a mask one for each of its
+    axes and a bool one; an integer none. NumPy takes 64, and 63 where the
+    axes the index leaves besides them, its subspace, hold one element
+    between them, as they do when there are none: `index-arrays`, an
+    `IndexError`. torch and JAX take any number.
+    """
 
 
 @dataclass(frozen=True)

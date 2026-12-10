@@ -71,6 +71,8 @@ INDEXING = Indexing(
     # A list of fewer than 32 items that holds a sequence, a slice, `...`, `None` or a tensor is a tuple.
     list_as_tuple=True,
     numpy_bool=False,
+    max_key=None,
+    max_index_arrays=None,
 )
 
 _ONE_AXIS = frozenset({"max", "min", "prod", "median", "nanmedian", "quantile", "nanquantile", "percentile",
