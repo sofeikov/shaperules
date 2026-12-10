@@ -608,8 +608,8 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `concatenate` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `concatenate` | `join-empty` | `ValueError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `concatenate` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |
-| `concatenate` | `join-rank` | `AxisError`, `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `AxisError`, `ValueError` |
-| `concatenate` | `join-scalar` | `AxisError`, `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `AxisError`, `ValueError` |
+| `concatenate` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` |
+| `concatenate` | `join-scalar` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
 | `cumulative` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `diff` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` |
 | `diff` | `diff-order` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
