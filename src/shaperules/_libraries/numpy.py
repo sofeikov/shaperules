@@ -215,11 +215,13 @@ ARGUMENTS = Arguments(
     numpy_casts=True,
 )
 
+_TYPES = generated.load("numpy")
+
 NUMPY = Library(
     name="numpy",
     versions=Versions(oldest=(2, 1), newest=(2, 5)),
     promotion=Promotion.KIND_ORDERED,
-    types=generated.load("numpy"),
+    types=_TYPES,
     indexing=INDEXING,
     reductions=REDUCTIONS,
     axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST,
@@ -257,5 +259,7 @@ NUMPY = Library(
     lone_int_by_value=True,
     reduce_over_an_axis={},
     vector_products=frozenset(),
+    # NumPy refuses the methods of every ufunc not of two inputs and one output.
+    methods_refused=frozenset(_TYPES.unary) | {name for name, (nout, _) in _TYPES.binary.items() if nout != 1},
     raises=None,
 )

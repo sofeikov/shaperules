@@ -139,8 +139,10 @@ VECTOR_PRODUCTS = frozenset(
     (name, kind) for name in ("matmul", "inner")
     for kind in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
 )
-"""`matmul` and `inner` of two vectors of one of these raise `NotImplementedError`, and of two matrices answer:
-`Library.vector_products`. `float8_e8m0fnu` is refused at every rank, and `dot` and `vecdot` too."""
+"""`matmul` and `inner` of two vectors of one of these raise `NotImplementedError`, and answer at other ranks:
+`Library.vector_products`. `inner` answers where an operand has two axes or more; `matmul` only where the
+second has two axes and the first one or two, so `(2, 2) @ (2,)` and a batch raise too. `float8_e8m0fnu` is
+refused at every rank, and `dot` and `vecdot` too."""
 
 AXES = Axes(
     zero_d=ZeroDAxis.RANK_ONE,
@@ -207,6 +209,7 @@ TORCH = Library(
     lone_int_by_value=True,
     reduce_over_an_axis=REDUCE_OVER_AN_AXIS,
     vector_products=VECTOR_PRODUCTS,
+    methods_refused=frozenset(),
     arguments=ARGUMENTS,
     raises=raises.TORCH,
 )

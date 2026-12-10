@@ -884,12 +884,24 @@ class Library:
     and is `int64` over one.
     """
     vector_products: frozenset[tuple[str, str]]
-    """The products and element types the library refuses for operands of one axis and takes for more.
+    """The products and element types the library refuses for two vectors and takes at some other ranks.
 
     By the product and the element type of both operands. The tables
-    measure the products at one axis, and `product_dtype` has no ranks, so
-    their refusal is `Unknown` here: torch's `matmul` and `inner` of two
-    `float8_e4m3fn` tensors raise for vectors and answer for matrices.
+    measure the products of vectors, and `product_dtype` has no ranks, so
+    their refusal is `Unknown` here: torch's `inner` of two
+    `float8_e4m3fn` tensors raises for two vectors and answers where one
+    has two axes or more, and its `matmul` answers only where the second
+    is a matrix and the first has one or two axes.
+    """
+    methods_refused: frozenset[str]
+    """The ufuncs whose `reduce`, `accumulate` and `reduceat` the library refuses for every array.
+
+    By NumPy's name: those the library has as ufunc objects that are not
+    of two inputs and one output, which raise `ValueError` whatever the
+    array. NumPy's are all its ufuncs of one input, and `divmod` and the
+    others of two outputs; JAX's is `negative`, the one `jnp.ufunc` of
+    one input. torch has no ufunc objects. A registered ufunc, a NumPy
+    ufunc, is refused by its own number of inputs and outputs.
     """
     arguments: Arguments
     raises: Mapping[tuple[str, str], str] | None

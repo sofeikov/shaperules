@@ -761,7 +761,12 @@ def test_product_of_an_operand_with_no_axes_is_the_librarys(name: str) -> None:
                 assert agrees(answer, got), (name, form, value, answer, got)
             if isinstance(answer, Refused) and name in ("matmul", "vecdot"):
                 # Refused for having no axes only where arrays with axes are taken; else for the types, as they are.
+                # JAX, traced, refuses the missing axes before the types: `vecdot` of a `float8_e8m0fnu` array and a
+                # 0-d `float8_e4m3` one raises `IndexError`, not the promotion's error (#165).
                 scalar = answer.refusal.kind == f"{name}-scalar"
+                if LIBRARY.startswith("jax"):
+                    assert scalar, (name, form, answer)
+                    continue
                 assert scalar == (not isinstance(with_axes, Exception)), (name, form, answer, with_axes)
                 if not scalar:
                     # With axes the types may be refused for vectors alone, as torch's float8 `matmul`: `Unknown`.
