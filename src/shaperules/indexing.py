@@ -528,7 +528,7 @@ def _step_doubt(item: object) -> _Met | None:
     if step is None or isinstance(step, int) or at_least(step, 1):
         return None
     zero = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
-    check: Unknown[Shape] = Unknown(f"the slice's step {fmt(step)} raises ValueError where it is 0", Known(()))
+    check: Unknown[Shape] = Unknown(f"the slice's step {fmt(step)} must not be 0", Known(()))
     piece = None if isinstance(step, AnyDim) else partial(either, compare(step, "==", 0), zero, Known(()))
     return check, piece, True
 
