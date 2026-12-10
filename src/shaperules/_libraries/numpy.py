@@ -15,6 +15,7 @@ from types import MappingProxyType
 from ..outcome import Refusal
 from . import generated
 from .records import (
+    Arguments,
     Axes,
     AxesSpelling,
     AxesTaken,
@@ -35,6 +36,7 @@ from .records import (
     Reduction,
     RepeatedAxisOrder,
     ScalarRepeat,
+    SeveralAxes,
     SqueezeOther,
     Versions,
     ZeroDAxis,
@@ -60,6 +62,7 @@ INDEXING = Indexing(
     masks_before_broadcast=False,
     empty_nested_list=None,
     list_as_tuple=False,
+    numpy_bool=True,
 )
 
 # Nine records: the eight kinds `axes.py` once named, with strict split by NumPy 2.1 to 2.4's quirk.
@@ -173,6 +176,34 @@ REDUCTIONS = MappingProxyType({
     "quantile": _QUANTILE, "percentile": _QUANTILE,
 })
 
+# The reductions written in C: several axes as a tuple only, and `ValueError` for an axis past a C int.
+# `mean`, `std` and `var` take a tuple only too, but convert the axis in Python, as the rest do.
+_IN_C = (
+    "sum", "prod", "nansum", "nanprod", "any", "all", "count_nonzero", "nanmean", "nanstd", "nanvar",
+    "max", "min", "amax", "amin", "nanmax", "nanmin", "ptp",
+)
+_TUPLE_ONLY = (*_IN_C, "mean", "std", "var")
+_ONE_AXIS_IN_C = ("argmax", "argmin", "nanargmax", "nanargmin")
+
+ARGUMENTS = Arguments(
+    several_axes=MappingProxyType({
+        "reduce": SeveralAxes.TUPLE,
+        "squeeze": SeveralAxes.TUPLE,
+        "expand_dims": SeveralAxes.LIST,
+        **{f"reduce_shape:{name}": SeveralAxes.TUPLE for name in _TUPLE_ONLY},
+    }),
+    c_integers=MappingProxyType({
+        name: "ValueError"
+        for name in (
+            "reduce", "arg_reduce", "cumulative", "squeeze", "concatenate", "repeat", "vecdot",
+            *(f"reduce_shape:{name}" for name in (*_IN_C, *_ONE_AXIS_IN_C)),
+        )
+    }),
+    int_as_axes=True,
+    negative_size=True,
+    pad_width_signed=True,
+)
+
 NUMPY = Library(
     name="numpy",
     versions=Versions(oldest=(2, 1), newest=(2, 5)),
@@ -210,6 +241,7 @@ NUMPY = Library(
         broadcast_to_keeps_size=False,
         int_as_shape=True,
     ),
+    arguments=ARGUMENTS,
     # The rules name NumPy's exceptions.
     lone_int_by_value=True,
     reduce_over_an_axis={},

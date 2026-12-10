@@ -14,6 +14,7 @@ from ._assemble import assemble, check_only, meet
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
+from ._read import INTP, checks_intp, is_bool
 from .cases import TRUE, Case, Condition, Split, all_of, compare
 from .dims import (
     ANY,
@@ -100,6 +101,17 @@ class Mask:
         return Mask(self.shape, sub(prod(self.shape), self.length))
 
 
+@dataclass(frozen=True, init=False)
+class _Written(IntArray):
+    """A list of integers written in the key: an `IntArray` whose positions are known, so their bounds are checked."""
+
+    values: tuple[int, ...]
+
+    def __init__(self, shape: Sizes, values: tuple[int, ...]) -> None:
+        super().__init__(shape)
+        object.__setattr__(self, "values", values)
+
+
 IndexItem = int | slice | None | EllipsisType | IntArray | Mask | list[Any] | bool
 """One item of an index: a basic item, an `IntArray`, a `Mask`, a list, or a bool."""
 
@@ -172,8 +184,14 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             return Refused(ix.negative_step)
     given = key if isinstance(key, tuple) else (key,)
     items = [_item(item) for item in given]
+    if checks_intp():
+        wide = next((item for item in items if type(item) is int and not -INTP <= item < INTP), None)
+        if wide is not None:
+            # NumPy reads each integer of the key into intp first: from 2**63 to 2**64 with OverflowError.
+            raises = "OverflowError" if INTP <= wide < 2 * INTP else "IndexError"
+            return refused("argument-overflow", f"index {wide} does not fit intp", raises)
     if ix.empty_nested_list is not None and any(
-        isinstance(raw, list) and len(item.shape) > 1 and 0 in item.shape
+        isinstance(raw, (list, tuple)) and len(item.shape) > 1 and 0 in item.shape
         for raw, item in zip(given, items, strict=True)
     ):
         return Refused(ix.empty_nested_list)
@@ -433,14 +451,20 @@ def _item(item: object) -> Any:
     """One item of an index as the rule reads it.
 
     An integer of any integer type is an `int`. A bool is a mask with no
-    axes, which selects one element or none. A list is an `IntArray` of
-    its shape, or a `Mask` when it holds only bools.
+    axes, which selects one element or none; a NumPy bool too, under a
+    library that reads it as NumPy does. A list, or a tuple inside the
+    key, is an `IntArray` of its shape whose positions are known, or a
+    `Mask` when it holds only bools.
     """
     if item is None or item is Ellipsis or isinstance(item, (slice, IntArray, Mask)):
         return item
     if isinstance(item, bool):
         return Mask((), int(item))
-    if isinstance(item, list):
+    if is_bool(item):
+        if not LIBRARY.get().indexing.numpy_bool:
+            raise TypeError(f"not an index: {item!r}; a NumPy bool is not an index under this library")
+        return Mask((), int(bool(item)))
+    if isinstance(item, (list, tuple)):
         return _listed(item)
     try:
         return operator.index(item)  # type: ignore[arg-type]
@@ -453,11 +477,11 @@ read_item = _item
 """One item of a key as `index` reads it, raising `TypeError` for what is not one: for the facade's guards."""
 
 
-def _listed(items: list[Any]) -> IntArray | Mask:
-    """A list in an index: integers, or bools, nested to any depth."""
+def _listed(items: list[Any] | tuple[Any, ...]) -> IntArray | Mask:
+    """A list in an index, or a tuple inside the key: integers, or bools, nested to any depth."""
     shape: list[int] = []
     level: Any = items
-    while isinstance(level, list):
+    while isinstance(level, (list, tuple)):
         shape.append(len(level))
         level = level[0] if level else None
     flat: list[Any] = []
@@ -466,19 +490,20 @@ def _listed(items: list[Any]) -> IntArray | Mask:
         if depth == len(shape):
             flat.append(value)
             return
-        if not isinstance(value, list) or len(value) != shape[depth]:
+        if not isinstance(value, (list, tuple)) or len(value) != shape[depth]:
             raise TypeError(f"not an index: {items!r} is not rectangular")
         for one in value:
             walk(one, depth + 1)
 
     walk(items, 0)
-    if flat and all(isinstance(x, bool) for x in flat):
-        return Mask(tuple(shape), sum(flat))
+    if flat and all(is_bool(x) for x in flat):
+        return Mask(tuple(shape), sum(bool(x) for x in flat))
+    values: list[int] = []
     for x in flat:
-        if isinstance(x, bool):
+        if is_bool(x):
             raise TypeError(f"not an index: {items!r} mixes bools and integers")
-        operator.index(x)
-    return IntArray(tuple(shape))
+        values.append(operator.index(x))
+    return _Written(tuple(shape), tuple(values))
 
 
 def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = None) -> Outcome[Shape]:
@@ -658,7 +683,51 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             else _positions(size, IntArray(()) if isinstance(item, int) else item, axis, picked, answer, empty, scalars)
             for size, item, axis in arrays
         ),
+        # The positions of a list are known, and checked as integers are where the arrays pick an element.
+        *(
+            _written(size, item, axis, picked, answer, ix)
+            for size, item, axis in arrays
+            if isinstance(item, _Written) and item.values and not as_positions
+        ),
     ])
+
+
+def _written(
+    size: Dim, item: _Written, axis: int, picked: Dim, result: Outcome[Shape], ix: Indexing
+) -> Outcome[Shape]:
+    """The bounds check of a list of positions written in the key, as each of its positions were an integer.
+
+    NumPy reads the positions only for the elements the advanced indices
+    pick, and before 2.3 lets one out of bounds pass when the result has
+    no elements: `Indexing.empty_axis_positions` says so, as it does for
+    the positions of an `IntArray`. The refusal names the first position
+    out of bounds, in the order written, as NumPy's does.
+    """
+    needs = [(ix.int_needs(value), value) for value in item.values]
+    needed, farthest = max(needs)
+    # An axis of size 0 refuses every position: `_positions` says so already.
+    if size == 0 or at_least(size, needed) or (isinstance(picked, int) and picked == 0):
+        return Known(())
+    position = next((value for need, value in needs if isinstance(size, int) and need > size), farthest)
+    check = _integer(size, position, axis, ix.int_needs(position))
+    if not isinstance(check, Refused):
+        return check
+    if not at_least(picked, 1):
+        return Unknown(f"index {position} is out of bounds for axis {axis} unless the index arrays pick no element",
+                       check)
+    empty = ix.empty_axis_positions
+    if empty is Decision.REFUSE or (isinstance(result, Known) and _has_elements(result.value)):
+        return check
+    if empty is Decision.ACCEPT:
+        if isinstance(result, Known) and _no_elements(result.value):
+            return Known(())
+        return Unknown(f"index {position} is out of bounds for axis {axis}, which passes only when the result "
+                       "has no elements", check)
+    return Unknown(
+        f"index {position} is out of bounds for axis {axis}: an IndexError from NumPy 2.3, which passes before it "
+        "when the result may have no elements",
+        check,
+    )
 
 
 def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask, must_match: bool) -> Outcome[Shape]:
@@ -1291,6 +1360,9 @@ def _part(value: object) -> Dim | None:
         return None
     if isinstance(value, (PolyForm, AnyDim)):
         return normalize(value)
-    if isinstance(value, bool) or not hasattr(value, "__index__"):
+    if isinstance(value, bool):
+        # Python reads a bool in a slice as the integer it is; NumPy 2.5, torch and JAX refuse a NumPy bool.
+        return int(value)
+    if is_bool(value) or not hasattr(value, "__index__"):
         raise TypeError(f"slice indices must be integers, sizes or None, not {type(value).__name__}")
     return operator.index(value)

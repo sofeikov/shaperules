@@ -234,6 +234,17 @@ class PadNegative(Enum):
     """
 
 
+class SeveralAxes(Enum):
+    """How a function takes several axes in one argument."""
+
+    TUPLE = "tuple"
+    """As a tuple only: a list or an array of axes raises `TypeError`, as NumPy's reductions written in C do."""
+    LIST = "list"
+    """As a tuple or a list, as NumPy's `normalize_axis_tuple` reads them: an array of axes raises `TypeError`."""
+    ANY = "any"
+    """As any sequence of integers, an array of them too."""
+
+
 @dataclass(frozen=True)
 class Versions:
     """The versions of the library its profile was measured on, as (major, minor)."""
@@ -305,6 +316,13 @@ class Indexing:
     NumPy reads one index array of shape `(2, 1)` and gives `(2, 1, 4)`.
     A list of integers or bools alone is an array of positions or a mask
     either way, and a list inside a tuple is an array.
+    """
+    numpy_bool: bool
+    """Whether a NumPy bool scalar in a key is a bool, a mask with no axes, as a Python bool is.
+
+    NumPy reads `np.True_` as `True`. torch refuses it with `IndexError` and
+    JAX fails inside, so there the rule raises `TypeError`, as for any item
+    that is not an index.
     """
 
 
@@ -486,6 +504,56 @@ class Functions:
     """Whether `tile`, `reshape` and `broadcast_to` take one integer where a shape is wanted.
 
     torch refuses it with `TypeError`: its shape is a sequence, `(3,)`.
+    """
+
+
+@dataclass(frozen=True)
+class Arguments:
+    """How the library reads the integer arguments of a call: axes, counts, sizes and positions.
+
+    NumPy's readings were measured on NumPy 2.1 and 2.5, which agree on
+    each. torch and JAX were measured to read many of these spellings
+    otherwise, and each profile says where its rules read them as they did
+    before these fields: the readings of those libraries are not modelled
+    here beyond that.
+    """
+
+    several_axes: Mapping[str, SeveralAxes]
+    """How each function takes several axes, by rule, keyed as `Library.raises` is. A rule missing takes `ANY`.
+
+    NumPy's 20 reductions written in C (`sum`, `max`, `mean` and the rest),
+    `reduce` and `squeeze` take a tuple only; `expand_dims` and `moveaxis`
+    a tuple or a list; `transpose`, `median`, `quantile`, `percentile`,
+    `average` and their `nan` forms any sequence. torch and JAX read any
+    sequence as several axes, as the rules always did.
+    """
+    c_integers: Mapping[str, str] | None
+    """Whether an axis must fit a C `int` and a count, a size or a position `intp`, refused as `argument-overflow`.
+
+    The map names, by rule as `several_axes` keys it, the class NumPy
+    raises for an axis past a C `int` that fits `intp`: `ValueError` for a
+    function written in C, `OverflowError` for one written in Python, which
+    is the class for a rule missing and for every integer past `intp`.
+    None reads every Python int as it is, so a large axis is only out of
+    range, as torch and JAX were measured to read one up to 2**63.
+    """
+    int_as_axes: bool
+    """Whether `transpose` takes one integer as its axes, a sequence of one, as NumPy does; torch and JAX refuse it."""
+    negative_size: bool
+    """Whether `reshape` reads any negative size as the one it works out, as NumPy does, and not only -1.
+
+    torch and JAX refuse a negative size other than -1; the rule raises
+    `ValueError` for it there, as it did before.
+    """
+    pad_width_signed: bool
+    """Whether `pad` takes widths only of a signed integer type and a mode only of its own.
+
+    NumPy makes an array of `pad_width` and raises `TypeError` unless its
+    type is a signed integer: a bool, an unsigned integer, an empty
+    sequence or an integer past `int64` is refused. It raises `ValueError`
+    for widths nested three deep and for a mode it does not have. Where
+    False, the rule reads the widths as integers and answers `Unknown` for
+    a mode it does not cover, as it did before.
     """
 
 
@@ -757,6 +825,7 @@ class Library:
     torch's `count_nonzero` of a `uint16` tensor is refused with no axis
     and is `int64` over one.
     """
+    arguments: Arguments
     raises: Mapping[tuple[str, str], str] | None
     """The exception the library raises for a refusal, by the rule and the refusal's kind, or None for NumPy's own.
 

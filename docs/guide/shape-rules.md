@@ -39,6 +39,8 @@ A shape rule takes the shapes of the operands of one NumPy operation and answers
 
 Every rule accepts a shape as a tuple or list of sizes, or as one string such as `"batch, n, 3"`. Every rule returns one of [the three answers](answers.md). A shape may hold a run of axes of unknown length, `"*B, n, 3"`, which some of the rules take: see [Runs of axes](runs.md).
 
+The other arguments, axes, counts, widths, positions and the shapes asked for, are read as NumPy reads them. A NumPy integer or an array of no axes is an integer, and a shape asked for may be one integer or an array. Several axes are a tuple where NumPy takes only a tuple, as `np.sum` does: a list there is refused as `axis-not-integer`, with the `TypeError` NumPy raises. A bool is not an integer, but `np.True_` in an index key is a mask, as in NumPy. An integer too large for the C type NumPy converts it to is refused as `argument-overflow`. [Refusals](../reference/refusals.md) gives each. torch and JAX read several of them their own ways: a list of axes, `np.True_` and integers past `int64` are read there as the rules read them before.
+
 The examples print symbolic shapes with a small helper:
 
 ```python
@@ -523,7 +525,7 @@ Unknown(reason='squeeze: n must be 1', likely=Known(value=(3,)))
 
 ### reshape
 
-[`reshape(shape, newshape)`][shaperules.reshaping.reshape] is `np.reshape`. The new shape must hold the same number of elements. One size of the new shape may be `-1`, and the rule works out its value.
+[`reshape(shape, newshape)`][shaperules.reshaping.reshape] is `np.reshape`. The new shape must hold the same number of elements. One size of the new shape may be `-1`, and the rule works out its value. NumPy reads any negative size so, `-2` too, and so does the rule.
 
 ```python
 >>> text(sr.reshape(("batch", 28, 28), ("batch", 784)))

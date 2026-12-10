@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Final, TypeAlias, cast
 
 from . import forms
 from ._context import ACTIVE
+from ._read import as_integer, integer, is_bool
 from .forms import PolyForm
 
 if TYPE_CHECKING:
@@ -210,7 +211,7 @@ def dim(value: DimLike) -> Dim:
         terms = value.terms
         if (len(terms) > 1 or (terms and terms[0][0])) and len(terms) <= forms.MAX_TERMS:
             return value
-    if isinstance(value, bool):
+    if is_bool(value):
         raise TypeError("a size is an integer, a formula or ANY, not a bool")
     if isinstance(value, int):
         if value < 0:
@@ -561,6 +562,7 @@ def floordiv(a: DimLike, b: int) -> Dim:
     Raises:
         ValueError: When the divisor is not positive.
     """
+    b = integer(b, "the divisor")
     if b <= 0:
         raise ValueError(f"the divisor must be positive: {b}")
     x = dim_or_int(a)
@@ -611,7 +613,8 @@ def dim_or_int(value: DimLike | int) -> Dim | int:
     """
     if isinstance(value, int) and not isinstance(value, bool):
         return value
-    return dim(value)
+    value = as_integer(value)  # type: ignore[assignment]
+    return value if type(value) is int else dim(value)
 
 
 def _read(value: DimLike | int) -> Dim | int:
@@ -820,7 +823,7 @@ def _integers(sizes: Mapping[str, int]) -> Mapping[str, int]:
     for name, size in sizes.items():
         if type(size) is int and size >= 0:
             continue
-        if isinstance(size, bool) or getattr(size, "__index__", None) is None:
+        if is_bool(size) or getattr(size, "__index__", None) is None:
             raise TypeError(f"the size of {name} is an integer, not {type(size).__name__}: {size!r}")
         value = int(size.__index__())
         if value < 0:

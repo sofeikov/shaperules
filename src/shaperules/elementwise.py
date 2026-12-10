@@ -4,12 +4,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import cast
+from typing import Any, cast
 
 from . import _fast
 from ._assemble import assemble, check_only, fits_pinned, is_one, meet, stretch, stretch_split
 from ._cases import Later, with_cases
 from ._context import LIBRARY
+from ._read import as_integer, is_bool, past_intp_in, shape_argument
+from ._read import is_one as is_integer
 from ._runs import min_rank
 from .dims import (
     Dim,
@@ -87,7 +89,10 @@ def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[S
     meets another size, another run, or itself at other axes.
 
     Args:
-        *shapes: The shapes of the operands. None at all gives `()`.
+        *shapes: The shapes of the operands. None at all gives `()`. One
+            integer is a shape of one axis, as `numpy.broadcast_shapes`
+            reads it: a Python int under every library, and a NumPy
+            integer where the library takes one as a shape.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -107,9 +112,25 @@ def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[S
     return _given(facts, general_broadcast, *shapes)
 
 
+def _one_axis(shape: object) -> object:
+    """A shape of `broadcast` as written, with one integer read as a shape of one axis.
+
+    A Python int is one under every library, as `numpy.broadcast_shapes`,
+    `torch.broadcast_shapes` and JAX's read it; a NumPy integer, or an
+    array with no axes, where the library takes one integer as a shape.
+    A bool is left to `as_shape`, which refuses it.
+    """
+    if type(shape) is int or (
+        not isinstance(shape, (tuple, list, str)) and is_integer(shape) and not is_bool(shape)
+        and LIBRARY.get().functions.int_as_shape
+    ):
+        return (as_integer(shape),)
+    return shape
+
+
 def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
     """`broadcast` without the fast path for integer shapes; the same answer, slower."""
-    every = [as_shape(s) for s in shapes]
+    every = [as_shape(_one_axis(s)) for s in shapes]  # type: ignore[arg-type]
     listing = " ".join(fmt_shape(s) for s in every)
     if any_run(every):
         return _with_runs(every, "broadcast", f"shapes {listing}")
@@ -243,10 +264,13 @@ def broadcast_to(
         '(*B, 3)'
     """
     source = as_shape(shape)
-    if isinstance(target, int) and not LIBRARY.get().functions.int_as_shape:
+    if is_integer(target) and not LIBRARY.get().functions.int_as_shape:
         message = f"broadcast_to: the target {target!r} is one size, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
-    wanted = (target,) if isinstance(target, int) else target
+    wanted: Any = shape_argument(target)
+    too_large = past_intp_in("broadcast_to", wanted)
+    if too_large is not None:
+        return too_large
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
         if not LIBRARY.get().functions.broadcast_to_keeps_size:
             return refused("broadcast-to-negative", f"broadcast_to: the target {tuple(wanted)} has a negative size")

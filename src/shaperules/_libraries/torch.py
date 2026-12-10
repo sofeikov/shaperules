@@ -29,6 +29,7 @@ from . import generated, raises
 from .numpy import INDEXING as NUMPY_INDEXING
 from .numpy import REDUCTIONS as NUMPY_REDUCTIONS
 from .records import (
+    Arguments,
     Axes,
     AxesSpelling,
     AxesTaken,
@@ -68,6 +69,7 @@ INDEXING = Indexing(
     empty_nested_list=None,
     # A list of fewer than 32 items that holds a sequence, a slice, `...`, `None` or a tensor is a tuple.
     list_as_tuple=True,
+    numpy_bool=False,
 )
 
 _ONE_AXIS = frozenset({"max", "min", "prod", "median", "nanmedian", "quantile", "nanquantile", "percentile",
@@ -169,6 +171,15 @@ FUNCTIONS = Functions(
 
 VERSIONS = Versions(oldest=(2, 15), newest=(2, 15))
 
+# The arguments as the rules read them before NumPy's own readings were written down (#125).
+ARGUMENTS = Arguments(
+    several_axes=MappingProxyType({}),
+    c_integers=None,
+    int_as_axes=False,
+    negative_size=False,
+    pad_width_signed=False,
+)
+
 TORCH = Library(
     name="torch",
     versions=VERSIONS,
@@ -182,6 +193,7 @@ TORCH = Library(
     functions=FUNCTIONS,
     lone_int_by_value=True,
     reduce_over_an_axis=REDUCE_OVER_AN_AXIS,
+    arguments=ARGUMENTS,
     raises=raises.TORCH,
 )
 """torch, on the CPU."""

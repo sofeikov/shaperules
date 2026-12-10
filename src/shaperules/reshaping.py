@@ -11,6 +11,7 @@ from ._assemble import assemble, forced, meet
 from ._cases import Later, either, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._libraries.records import CheckOrder, EmptyOperand
+from ._read import INTP, as_integer, is_one, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, normalize_axis
 from .cases import FALSE, TRUE, Condition, Split, compare, divides
@@ -55,8 +56,8 @@ def reshape(
     Args:
         shape: The shape of the operand.
         newshape: The shape asked for. One size may be -1, to be worked
-            out from the number of elements. A single size stands for a
-            one-axis shape.
+            out from the number of elements; NumPy reads any negative size
+            so. A single size stands for a one-axis shape.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -67,7 +68,13 @@ def reshape(
     operand = ranked(shape)
     if _one_size(newshape) and not LIBRARY.get().functions.int_as_shape:
         return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is one size, not a sequence", "TypeError")
-    asked = _asked(newshape)
+    arguments = LIBRARY.get().arguments
+    if arguments.c_integers is not None:
+        for item in _items(newshape):
+            value = as_integer(item)
+            if type(value) is int and not -INTP <= value < INTP:
+                return refused("argument-overflow", f"reshape: the size {value} does not fit intp")
+    asked = _asked(newshape, arguments.negative_size)
     holes = [i for i, d in enumerate(asked) if d is None]
     if len(holes) > 1:
         return refused("reshape-two-unknowns", "reshape: only one size can be -1")
@@ -143,25 +150,29 @@ def _one_size(newshape: object) -> bool:
     """Whether a new shape is written as one size rather than a sequence of them."""
     if isinstance(newshape, str):
         return "," not in newshape
-    return isinstance(newshape, (int, AnyDim)) or hasattr(newshape, "_fields")
+    return isinstance(newshape, AnyDim) or hasattr(newshape, "_fields") or is_one(newshape)
 
 
-def _asked(newshape: Sequence[DimLike] | DimLike) -> list[Dim | None]:
-    """The sizes asked for, with None where the caller wrote -1."""
+def _items(newshape: object) -> Sequence[object]:
+    """The sizes of a new shape as written: one, or each of a sequence or a text."""
     if isinstance(newshape, str) and "," in newshape:
-        items: Sequence[object] = listed(newshape)
-    elif isinstance(newshape, (int, str, AnyDim)) or hasattr(newshape, "_fields"):
-        items = [newshape]
-    else:
-        items = list(newshape)
+        return listed(newshape)
+    if isinstance(newshape, (str, AnyDim)) or hasattr(newshape, "_fields") or is_one(newshape):
+        return [newshape]
+    return list(cast("Iterable[object]", newshape))
+
+
+def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) -> list[Dim | None]:
+    """The sizes asked for, with None where the caller wrote -1, or any negative size with `any_negative`."""
     out: list[Dim | None] = []
-    for item in items:
+    for item in _items(newshape):
         if isinstance(item, Run) or (isinstance(item, str) and item.strip().startswith("*")):
             raise RunNotModelled(as_shape([item]))
-        if (isinstance(item, int) and not isinstance(item, bool) and item == -1) or item == "-1":
+        value = as_integer(item)
+        if (type(value) is int and (value == -1 or (any_negative and value < 0))) or item == "-1":
             out.append(None)
         else:
-            out.append(dim(item))  # type: ignore[arg-type]
+            out.append(dim(value))  # type: ignore[arg-type]
     return out
 
 
@@ -218,6 +229,9 @@ def concatenate(
         one refuses, that is the answer; otherwise it is `Unknown`, for
         that reason even where the shapes leave it open for another.
     """
+    wide = wide_axes("concatenate", axis)
+    if wide is not None:
+        return wide
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "concatenate: need at least one array")
@@ -317,6 +331,9 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
         of other axes are refused, since their ranks differ at every length
         of the run.
     """
+    wide = wide_axes("stack", axis)
+    if wide is not None:
+        return wide
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "stack: need at least one array")

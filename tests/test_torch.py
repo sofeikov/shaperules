@@ -93,7 +93,7 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "torch", where they are not NumPy's.
     assert differing(NUMPY.indexing, TORCH.indexing) == {
         "negative_step", "int_beside_arrays", "mask_axis", "several_ellipses", "empty_axis_positions",
-        "empty_ellipsis_separates", "list_as_tuple",
+        "empty_ellipsis_separates", "list_as_tuple", "numpy_bool",
     }
     assert TORCH.indexing.int_needs is NUMPY.indexing.int_needs
     assert TORCH.indexing.negative_step is not None and TORCH.indexing.negative_step.raises == "ValueError"
