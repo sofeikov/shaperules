@@ -741,6 +741,24 @@ def test_tensordot_with_an_axis_named_twice_and_one_out_of_range() -> None:
         np.tensordot(empty((2, 3)), empty((2, 3)), ([0, 0], [0, 5]))
 
 
+@numpy_only
+def test_tensordot_with_two_formulas_summed_before_an_axis_out_of_range_has_no_likely_reading() -> None:
+    # Found by Hypothesis. NumPy compares the sizes of each pair before it indexes the next: `k + n` and `2*m` raise
+    # ValueError where they differ, and axis 1 IndexError where they are equal, as at k=7, m=8 and n=9.
+    axes = ([0, 1, -1], [0, 1, -1])
+    answer = sr.tensordot(("k+n",), ("2*m",), axes)
+    assert isinstance(answer, sr.Unknown) and answer.likely is None, answer
+    with pytest.raises(IndexError):
+        np.tensordot(empty((16,)), empty((16,)), axes)
+    with pytest.raises(ValueError, match="shape-mismatch"):
+        np.tensordot(empty((16,)), empty((18,)), axes)
+    check(answer, [("k+n",), ("2*m",)], lambda s: np.tensordot(empty(s[0]), empty(s[1]), axes))
+    # An integer against a formula is apart at large sizes: its refusal stays the likely reading (#163).
+    sized = sr.tensordot(("n",), (3,), axes)
+    assert isinstance(sized, sr.Unknown) and isinstance(sized.likely, sr.Refused)
+    assert sized.likely.refusal.kind == "tensordot-size"
+
+
 @RUNS
 @given(st.lists(shapes(max_rank=3), min_size=0, max_size=3), integers(-4, 4))
 def test_stack(operands: list[tuple[str, ...]], axis: int) -> None:
