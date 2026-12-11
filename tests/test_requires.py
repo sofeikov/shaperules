@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
@@ -272,8 +272,31 @@ def random_chain(
 # --- Property tests against NumPy ----------------------------------------------------------------------------
 
 
+# `_tidy_guard` dropped a part of `not X` that `A` also holds, and widened `a >= 1` to True (#227).
+_TIDY_DROPPED = (
+    ("a", "b"),
+    {"x0": ("a", "a"), "x1": ("a",)},
+    Chain(
+        inputs={"x0": ("a", "a"), "x1": ("a",)},
+        steps=[
+            Step("index", Ref("x0"), slice(-1, 1)),
+            Step("matmul", Ref(0), Ref("x0")),
+            Step("arg_reduce", Ref("x0"), axis=None, keepdims=False),
+            Step("reshape", Ref(0), (1, -1)),
+        ],
+    ),
+    [
+        lambda env: env["x0"][-1:1],
+        lambda env: np.matmul(env[0], env["x0"]),
+        lambda env: np.argmax(env["x0"], axis=None, keepdims=False),
+        lambda env: np.reshape(env[0], (1, -1)),
+    ],
+)
+
+
 @RUNS
 @given(random_chain())
+@example(_TIDY_DROPPED)
 def test_requires_matches_numpy(
     drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[StepRunner]],
 ) -> None:
@@ -589,6 +612,14 @@ def test_guard_tidying_rewrites() -> None:
     g_ok = any_of(compare("g", "==", 1), compare("g", "==", "h"))
     g_bad = ~g_ok
     assert _tidy_guard(any_of(all_of(a, g_ok), all_of(a, g_bad))) == a
+    # `not (n >= 3 or n == 0)` is `n <= 2 and n >= 1`, and `A` holds `n >= 1` too: dropping that widens the guard to
+    # True, where it is `n >= 1` (#227).
+    shared = any_of(
+        all_of(any_of(compare("n", ">=", 3), compare("n", "==", 0)), compare("n", ">=", 1)),
+        all_of(compare("n", ">=", 1), compare("n", "<=", 2)),
+    )
+    assert not _tidy_guard(shared).holds({"n": 0})
+    assert all(_tidy_guard(shared).holds({"n": n}) for n in range(1, 6))
 
 
 def test_dialect_requires() -> None:
@@ -968,8 +999,47 @@ def _run_numpy_no_copy(
     return True, tuple(last.shape)
 
 
+# The same as `_TIDY_DROPPED`, under `no_copy`: `x0[0]` raises at `a = 0` (#227).
+_TIDY_DROPPED_NO_COPY = (
+    ("a", "b"),
+    {"x0": ("a",), "x1": ("a",)},
+    Chain(
+        inputs={"x0": ("a",), "x1": ("a",)},
+        steps=[Step("index", Ref("x0"), slice(-1, 1)), Step("index", Ref("x0"), 0), Step("reshape", Ref(0), (-1,))],
+    ),
+    [
+        (False, lambda env: env["x0"][-1:1]),
+        (False, lambda env: env["x0"][0]),
+        (True, lambda env: np.reshape(env[0], (-1,))),
+    ],
+)
+
+# `matmul` of a transposed operand is not in C order, so the `reshape` after it copies at `a >= 2` (#230).
+_MATMUL_NOT_C_ORDER = (
+    ("a", "b"),
+    {"x0": ("a",), "x1": ("a", "a", "a")},
+    Chain(
+        inputs={"x0": ("a",), "x1": ("a", "a", "a")},
+        steps=[
+            Step("transpose", Ref("x1")),
+            Step("expand_dims", Ref(0), 2),
+            Step("matmul", Ref(1), Ref("x0")),
+            Step("reshape", Ref(2), (-1,)),
+        ],
+    ),
+    [
+        (False, lambda env: np.transpose(env["x1"])),
+        (False, lambda env: np.expand_dims(env[0], 2)),
+        (False, lambda env: np.matmul(env[1], env["x0"])),
+        (True, lambda env: np.reshape(env[2], (-1,))),
+    ],
+)
+
+
 @SMALL_RUNS
 @given(random_view_chain())
+@example(_TIDY_DROPPED_NO_COPY)
+@example(_MATMUL_NOT_C_ORDER)
 def test_requires_no_copy_matches_numpy(
     drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[tuple[bool, StepRunner]]],
 ) -> None:

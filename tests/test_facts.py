@@ -7,7 +7,7 @@ checked for every assignment of small sizes that satisfies them, and a
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -70,18 +70,53 @@ def facts(draw: st.DrawFn) -> sr.Facts:
     return out
 
 
-def same_proof(plain: sr.Outcome[Any], answer: sr.Outcome[Any], f: sr.Facts) -> None:
+def same_proof(
+    plain: sr.Outcome[Any], answer: sr.Outcome[Any], f: sr.Facts, inputs: Sequence[Sequence[str]] = ()
+) -> None:
     """Facts add knowledge, so a proof without them stands with them.
 
     The shape proven may be written otherwise: with `m <= 0`, `m` is 0.
+    The rule also knows that each size of `inputs` is at least 0, which
+    `dims.equal` does not: with `k <= 1`, an axis `k-1` is 0 (#228). Where
+    `dims.equal` cannot prove two sizes equal, they agree wherever the facts
+    hold and no size of the inputs is negative.
     """
     if isinstance(plain, Known):
         assert isinstance(answer, Known), (plain, answer)
         assert len(answer.value) == len(plain.value), (plain, answer)
         for a, b in zip(answer.value, plain.value, strict=True):
-            assert a is b or sr.dims.equal(a, b, f), (plain, answer)
+            assert a is b or sr.dims.equal(a, b, f) or agree(a, b, f, inputs), (plain, answer)
     elif isinstance(plain, Refused):
         assert isinstance(answer, Refused) and answer.refusal.raises == plain.refusal.raises, (plain, answer)
+
+
+def _value(size: Any, sizes: dict[str, int]) -> int | None:
+    """A size under an assignment of `NAMES`, or None where it is not a formula in them."""
+    size = sr.dim(size) if isinstance(size, str) else size
+    if isinstance(size, int):
+        return size
+    if not isinstance(size, sr.forms.PolyForm) or not set(sr.dims.names(size)) <= set(NAMES):
+        return None
+    return sr.forms.evaluate(size, sizes)
+
+
+def agree(a: Any, b: Any, f: sr.Facts, inputs: Sequence[Sequence[str]]) -> bool:
+    """Whether two sizes are equal wherever the facts hold and no size of the inputs is negative.
+
+    Sizes of the names up to 7, and every assignment with no such sizes counts as agreeing: then the facts and
+    the inputs cannot both hold.
+    """
+    for values in itertools.product(range(8), repeat=len(NAMES)):
+        sizes = dict(zip(NAMES, values, strict=True))
+        if not f.holds(sizes):
+            continue
+        given = [_value(d, sizes) for shape in inputs for d in shape]
+        if any(value is not None and value < 0 for value in given):
+            continue
+        x, y = _value(a, sizes), _value(b, sizes)
+        if x is None or y is None or x != y:
+            return False
+    return True
 
 
 def held(
@@ -93,7 +128,7 @@ def held(
 ) -> sr.Outcome[Any]:
     """Ask the rule with and without the facts, and hold both answers to their claims."""
     answer = rule(facts=f)
-    same_proof(rule(), answer, f)
+    same_proof(rule(), answer, f, inputs)
     check(answer, inputs, numpy_call, likely=likely, facts=f)
     return answer
 
@@ -189,6 +224,9 @@ def test_squeeze(shape: tuple[str, ...], axis: int | None, f: sr.Facts) -> None:
 @given(shapes(), keys, facts())
 # One stretch of sizes, 1 and 2, where the length's formula is 0 at both: the answer is 0, as without facts.
 @example(("m+1",), slice(-1, 0, 2), sr.Facts().at_most("m", 1))
+# With k <= 1 the axis k-1 is 0, since it is a size: the rule says 0, which dims.equal cannot prove is k-1 (#228).
+@example(("k-1",), slice(None), sr.Facts().at_most("k", 1))
+@example(("0", "k+1", "n-1", "0"), (slice(None), 0, slice(None)), sr.Facts().at_most("n", 1))
 def test_index(shape: tuple[str, ...], key: Any, f: sr.Facts) -> None:
     held(lambda **kw: sr.index(seen(shape), key, **kw), f, [shape], lambda real: empty(real[0])[key], likely=False)
 
@@ -250,6 +288,8 @@ def test_arg_reduce(shape: tuple[str, ...], axis: int | None, keepdims: bool, f:
 @example(  # n == k - 1 made k*n + 1 provably at least 0, not 1, so the refusal without facts was lost (#224)
     ("k*n+1", "k"), (-1, 0), sr.Facts().at_least("k", 1).at_most("k", 2).equal("n", "k-1")
 )
+# k <= 0 and the axis k-1 cannot both hold: no sizes to compare the answers at (#228).
+@example(("0", "k-1", "0"), -1, sr.Facts().at_most("k", 0))
 def test_tile(shape: tuple[str, ...], repetitions: object, f: sr.Facts) -> None:
     held(lambda **kw: sr.tile(seen(shape), repetitions, **kw), f, [shape],  # type: ignore[arg-type]
          lambda real: np.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]

@@ -117,4 +117,4 @@ In order of what a client planning loops needs:
 2. **Loops in other orders.** A loop over the target in Fortran order, or in the order of its strides (NumPy's `order="K"`), is C order over the target with its axes permuted, so the rule would take the order and permute both layouts.
 3. **The layout of an element-wise result** (`order="K"`): NumPy keeps the order of the operands' axes by their strides. It needs the operands' layouts and the broadcast shape, both of which are here.
 4. **Reshape in Fortran order** and `np.ravel(a, order="K")`.
-5. **Advanced indexing.** It copies, so its result is a new C-order buffer; the question worth a rule is whether NumPy keeps the order of the operand's axes in that copy.
+5. **Advanced indexing.** It copies, into a new C-order buffer only from a C-contiguous operand with the index arrays first: `x[:, [0, 1]]` and an index of a transposed `x` are not in C order, so `requires(..., no_copy=True)` leaves a reshape of them open. The question worth a rule is how NumPy orders the axes of that copy.
