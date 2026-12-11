@@ -300,6 +300,18 @@ def is_rule(value: object) -> bool:
     return type(value) is str or callable(value)
 
 
+def is_chain(value: object) -> bool:
+    """A `Chain`."""
+    from .chains import Chain
+
+    return isinstance(value, Chain)
+
+
+def _is_python_int(value: object) -> bool:
+    """A Python `int` alone (not a bool, subclass or NumPy integer)."""
+    return type(value) is int
+
+
 @dataclass(frozen=True, eq=False)
 class Kind:
     """A kind of argument: what checks a value's form, and the forms in words for the message.
@@ -384,6 +396,8 @@ SLICE = Kind("slice", "a slice whose start, stop and step are None, integers, fo
 MASK = Kind("mask", "a Mask", is_mask)
 NAME = Kind("name", "a str", is_text)
 RULE = Kind("rule", "a rule's name as a str, or the rule itself", is_rule)
+CHAIN = Kind("chain", "a Chain", is_chain)
+LIMIT = Kind("int", "an int", _is_python_int)
 
 FACTS = Kind("facts", "", reason="checked by the rule: a Facts or None, TypeError otherwise (facts.uses_facts)")
 DTYPE = Kind(
@@ -460,8 +474,9 @@ TABLE: dict[str, dict[str, Kind]] = {
     "index": {**_SHAPED, "key": INDEX_KEY},
     "nonzero": {"mask": MASK, "facts": FACTS},
     "slice_length": {"size": SIZE, "item": SLICE, "facts": FACTS},
-    # Repairs.
+    # Repairs and chains.
     "repairs": {"rule": RULE, "operands": SHAPES, "expect": SHAPE_OR_NONE, "axis": AXES, "facts": FACTS},
+    "requires": {"chain": CHAIN, "facts": FACTS, "expect": SHAPE_OR_NONE, "max_paths": LIMIT},
     # Element types.
     "can_cast": {"source": DTYPE, "target": DTYPE, "casting": CASTING},
     "product_dtype": {"name": DTYPE_NAME, "a": DTYPE, "b": DTYPE},

@@ -145,6 +145,7 @@ nav:
           - torch: guide/torch.md
       - Beyond one answer:
           - Repairs: guide/repairs.md
+          - Preconditions: guide/requires.md
           - Found rules: guide/found-rules.md
           - Writing a client: guide/clients.md
   - Reference:

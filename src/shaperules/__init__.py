@@ -39,6 +39,7 @@ from .axes import (
     transpose,
 )
 from .cases import Case, Cases, Condition, Split
+from .chains import requires
 from .dims import (
     ANY,
     ANY_RUN,
@@ -166,6 +167,7 @@ __all__ = [
     "reduce_shape_names",
     "reduce_dtype",
     "repairs",
+    "requires",
     "reshape",
     "result_type",
     "shape",

@@ -35,6 +35,9 @@ from ._libraries.jax import JAX32, JAX64
 from ._libraries.torch import TORCH
 from ._raises import relabel
 from ._read import is_bool
+from .chains import Precondition
+from .chains import _requires_bound as _requires_bound
+from .chains import requires as _requires
 from .dims import AnyDim, Dim, Run, as_shape, at_least, bounds, fmt, fmt_shape, never_negative
 from .facts import Facts
 from .indexing import Mask
@@ -206,8 +209,9 @@ class Dialect:
     index = staticmethod(indexing.index)
     nonzero = staticmethod(indexing.nonzero)
     slice_length = staticmethod(indexing.slice_length)
-    # Repairs.
+    # Repairs and chains.
     repairs = staticmethod(_repairs)
+    requires = staticmethod(_requires)
     # Element types.
     can_cast = staticmethod(_dtypes.can_cast)
     product_dtype = staticmethod(_dtypes.product_dtype)
@@ -262,7 +266,9 @@ class Dialect:
         # An object's own attributes come before the class's static methods.
         self.__dict__.update(
             {
-                rule: _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule), (self.max_axes, self.max_size))
+                rule: _dialect_requires(self, profile)
+                if rule == "requires"
+                else _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule), (self.max_axes, self.max_size))
                 if rule in kept
                 else _not_held(rule, _RULE_FUNCTIONS[rule], profile, why_not.get(rule))
                 for rule in RULES
@@ -290,6 +296,7 @@ PLAIN: frozenset[str] = frozenset({
     "normalize_axes",
     "reduce_shape_names",
     "repairs",
+    "requires",
     "ufunc_names",
     "ufunc_arity",
     "reduction_names",
@@ -331,6 +338,19 @@ def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwar
 
 _SCALAR_PRODUCTS = {"matmul-scalar": "matmul", "vecdot-scalar": "vecdot"}
 """The refusals of `product_dtype` named by the product's own entry in a library's map: a value with no axes."""
+
+
+def _dialect_requires(dialect: Dialect, profile: Library) -> Callable[..., Precondition]:
+    """`requires`, asking each step through `dialect`'s own rules (with its held set, bug guards and limits)."""
+    gate = gate_of(_requires)
+
+    @functools.wraps(_requires)
+    def answer(*args: Any, **kwargs: Any) -> Precondition:
+        if gate is not None:
+            gate(args, kwargs, profile)
+        return _requires_bound(dialect, *args, **kwargs)
+
+    return answer
 
 
 def _answering(

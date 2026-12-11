@@ -1,0 +1,689 @@
+"""Preconditions of a chain of calls: the guard under which none of them raises.
+
+A chain is a straight-line sequence of rule calls (`Step`) over named input
+shapes (`Chain.inputs`), with `Ref` wherever an operand comes from an input or
+an earlier step. `requires` walks the chain forward along each step's
+`Unknown.cases`, drops refusals, carries pinned sizes by substitution, merges
+paths whose remaining live shapes agree, and returns a `Precondition`:
+
+    >>> import shaperules as sr
+    >>> from shaperules.chains import Chain, Ref, Step
+    >>> chain = Chain(
+    ...     inputs={"x": ("n", "d"), "w": ("e", "h"), "bias": ("g",)},
+    ...     steps=[
+    ...         Step("matmul", Ref("x"), Ref("w")),
+    ...         Step("broadcast", Ref(0), Ref("bias")),
+    ...         Step("reduce_shape", "max", Ref(1), axis=-1),
+    ...     ],
+    ... )
+    >>> pre = sr.requires(chain)
+    >>> pre.complete
+    True
+    >>> print(pre.guard)
+    (d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)
+
+`guard` is a proof in one direction: wherever it holds, the chain runs without
+raising. Where `complete` is True it is exact: it holds if and only if the
+chain runs. `necessary` is `guard` joined by "or" with each open path's
+condition: wherever `necessary` fails, the chain certainly raises.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any
+
+from . import axes, elementwise, functions, indexing, products, reshaping
+from ._gate import gated
+from .cases import (
+    FALSE,
+    TRUE,
+    AllOf,
+    AnyOf,
+    Condition,
+    all_of,
+    any_of,
+    compare,
+    negate,
+)
+from .dims import (
+    AnyDim,
+    Run,
+    Shape,
+    ShapeLike,
+    as_shape,
+    names,
+    substitute_shape,
+    sym,
+)
+from .facts import Contradiction, Facts
+from .outcome import Known, Outcome, Refused, Unknown
+
+_SHAPE_RULES: Mapping[str, Callable[..., Outcome[Any]]] = MappingProxyType({
+    # Axes.
+    "arg_reduce": axes.arg_reduce,
+    "cumulative": axes.cumulative,
+    "expand_dims": axes.expand_dims,
+    "moveaxis": axes.moveaxis,
+    "reduce": axes.reduce,
+    "reduce_shape": axes.reduce_shape,
+    "squeeze": axes.squeeze,
+    "swapaxes": axes.swapaxes,
+    "transpose": axes.transpose,
+    # Broadcasting and the matrix product.
+    "broadcast": elementwise.broadcast,
+    "broadcast_arrays": elementwise.broadcast_arrays,
+    "broadcast_to": elementwise.broadcast_to,
+    "clip": elementwise.clip,
+    "matmul": elementwise.matmul,
+    "where": elementwise.where,
+    # Other products.
+    "dot": products.dot,
+    "inner": products.inner,
+    "outer": products.outer,
+    "tensordot": products.tensordot,
+    "vecdot": products.vecdot,
+    # Reshaping and joining.
+    "column_stack": reshaping.column_stack,
+    "concatenate": reshaping.concatenate,
+    "dstack": reshaping.dstack,
+    "hstack": reshaping.hstack,
+    "reshape": reshaping.reshape,
+    "stack": reshaping.stack,
+    "vstack": reshaping.vstack,
+    # Other functions.
+    "argpartition": functions.argpartition,
+    "diff": functions.diff,
+    "function_shape": functions.function_shape,
+    "like": functions.like,
+    "pad": functions.pad,
+    "partition": functions.partition,
+    "repeat": functions.repeat,
+    "searchsorted": functions.searchsorted,
+    "tile": functions.tile,
+    # Indexing.
+    "argwhere": indexing.argwhere,
+    "flatnonzero": indexing.flatnonzero,
+    "index": indexing.index,
+    "nonzero": indexing.nonzero,
+})
+"""Every public rule whose `Known` answer is a shape."""
+
+
+@dataclass(frozen=True, slots=True)
+class Ref:
+    """An operand of a step: an input by name, or an earlier step by its index.
+
+    Attributes:
+        to: The name of an input in `Chain.inputs`, or the 0-based index of an
+            earlier step in `Chain.steps`.
+    """
+
+    to: str | int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.to, bool) or not isinstance(self.to, (str, int)):
+            raise TypeError(f"a Ref names an input (str) or a step (int), not {type(self.to).__name__}")
+        if isinstance(self.to, int) and self.to < 0:
+            raise ValueError(f"a step reference cannot be negative: {self.to}")
+
+
+def _step(rule: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Step:
+    return Step(rule, *args, **kwargs)
+
+
+@dataclass(frozen=True, init=False)
+class Step:
+    """One call in a chain: a rule's name and its arguments, with a `Ref` wherever a shape goes.
+
+    Attributes:
+        rule: The shape rule's name, as a `str` (such as `"matmul"` or `"reduce_shape"`).
+        args: Positional arguments for the rule, with `Ref` objects for operands.
+        kwargs: Keyword arguments for the rule, read-only.
+    """
+
+    rule: str
+    args: tuple[Any, ...]
+    kwargs: Mapping[str, Any]
+
+    def __init__(self, rule: str, *args: Any, **kwargs: Any) -> None:
+        if type(rule) is not str:
+            raise TypeError(f"a step's rule is a rule's name as a str, not {type(rule).__name__}")
+        if "facts" in kwargs:
+            raise ValueError("pass facts to requires, not to a Step")
+        object.__setattr__(self, "rule", rule)
+        object.__setattr__(self, "args", args)
+        object.__setattr__(self, "kwargs", MappingProxyType(dict(kwargs)))
+
+    def __reduce__(
+        self,
+    ) -> tuple[Callable[[str, tuple[Any, ...], dict[str, Any]], Step], tuple[str, tuple[Any, ...], dict[str, Any]]]:
+        return (_step, (self.rule, self.args, dict(self.kwargs)))
+
+
+def _chain(inputs: dict[str, Shape], steps: tuple[Step, ...]) -> Chain:
+    return Chain(inputs, steps)
+
+
+@dataclass(frozen=True, init=False)
+class Chain:
+    """A straight-line sequence of calls over named input shapes.
+
+    Attributes:
+        inputs: Each input's shape by name, read-only.
+        steps: The calls, in order.
+    """
+
+    inputs: Mapping[str, Shape]
+    steps: tuple[Step, ...]
+
+    def __init__(self, inputs: Mapping[str, ShapeLike | str], steps: Sequence[Step]) -> None:
+        if not isinstance(inputs, Mapping):
+            raise TypeError(f"inputs must be a mapping from names to shapes, not {type(inputs).__name__}")
+        parsed_inputs: dict[str, Shape] = {}
+        for name, raw in inputs.items():
+            if type(name) is not str:
+                raise TypeError(f"an input's name is a str, not {type(name).__name__}")
+            parsed_inputs[name] = as_shape(raw)
+        if isinstance(steps, (str, bytes)) or not isinstance(steps, Sequence):
+            raise TypeError(f"steps must be a sequence of Step objects, not {type(steps).__name__}")
+        step_tuple = tuple(steps)
+        if not step_tuple:
+            raise ValueError("a chain must have at least one step")
+        for i, step in enumerate(step_tuple):
+            if not isinstance(step, Step):
+                raise TypeError(f"step {i} must be a Step, not {type(step).__name__}")
+            if step.rule not in _SHAPE_RULES:
+                raise ValueError(f"step {i}: unknown shape rule {step.rule!r}")
+            for ref in _refs(step.args):
+                _check_ref(ref, i, parsed_inputs)
+            for value in step.kwargs.values():
+                for ref in _refs(value):
+                    _check_ref(ref, i, parsed_inputs)
+        object.__setattr__(self, "inputs", MappingProxyType(parsed_inputs))
+        object.__setattr__(self, "steps", step_tuple)
+
+    def __reduce__(
+        self,
+    ) -> tuple[Callable[[dict[str, Shape], tuple[Step, ...]], Chain], tuple[dict[str, Shape], tuple[Step, ...]]]:
+        return (_chain, (dict(self.inputs), self.steps))
+
+
+@dataclass(frozen=True, slots=True)
+class Path:
+    """One way a chain reaches its end: the condition it took and the last step's shape.
+
+    Attributes:
+        when: The condition under which this path is taken, with pins carried.
+        shape: The last step's shape on this path.
+    """
+
+    when: Condition
+    shape: Shape
+
+
+@dataclass(frozen=True, slots=True)
+class Open:
+    """A path the forward pass could not finish.
+
+    Attributes:
+        step: The 0-based index of the step that left this path open.
+        when: The path's condition when it stopped.
+        reason: Why it stopped: the step's `Unknown.reason`, `"too many cases"`
+            when the pass exceeded `max_paths`, or a note about a fresh size.
+    """
+
+    step: int
+    when: Condition
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Precondition:
+    """The guard under which a chain of calls does not raise.
+
+    Attributes:
+        guard: The "or" of the paths that reach the end. Wherever it holds, the
+            chain runs without raising; where `complete` is True it is exact.
+        necessary: `guard` joined by "or" with each open path's condition.
+            Wherever it fails, the chain certainly raises; where `complete` is
+            True it equals `guard`.
+        paths: The paths that reached the end, each with its condition and last shape.
+        open: The paths that stopped early.
+        complete: True when `open` is empty.
+    """
+
+    guard: Condition
+    necessary: Condition
+    paths: tuple[Path, ...]
+    open: tuple[Open, ...]
+    complete: bool
+
+
+def _refs(value: Any) -> Iterator[Ref]:
+    if isinstance(value, Ref):
+        yield value
+        return
+    kind = type(value)
+    if kind is list or kind is tuple:
+        for item in value:
+            yield from _refs(item)
+
+
+def _check_ref(ref: Ref, step_index: int, inputs: Mapping[str, Shape]) -> None:
+    if isinstance(ref.to, str):
+        if ref.to not in inputs:
+            raise ValueError(f"step {step_index}: unknown input {ref.to!r}")
+    elif ref.to >= step_index:
+        raise ValueError(f"step {step_index}: reference to step {ref.to} must name an earlier step")
+
+
+def _resolve(value: Any, shapes: Mapping[str | int, Shape]) -> Any:
+    if isinstance(value, Ref):
+        return shapes[value.to]
+    kind = type(value)
+    if kind is list:
+        return [_resolve(item, shapes) for item in value]
+    if kind is tuple:
+        return tuple(_resolve(item, shapes) for item in value)
+    return value
+
+
+def _live_after(steps: tuple[Step, ...]) -> tuple[tuple[str | int, ...], ...]:
+    """For each step `s`, the keys (`str` inputs or `int` step indices) still read after step `s`."""
+    count = len(steps)
+    needed: set[str | int] = {count - 1}
+    live: list[tuple[str | int, ...]] = [() for _ in range(count)]
+    for s in range(count - 1, -1, -1):
+        live[s] = tuple(sorted(needed, key=lambda key: (0, key) if isinstance(key, str) else (1, key)))
+        step = steps[s]
+        for ref in _refs(step.args):
+            needed.add(ref.to)
+        for value in step.kwargs.values():
+            for ref in _refs(value):
+                needed.add(ref.to)
+        needed.discard(s)
+    return tuple(live)
+
+
+def _carry_pins(when: Condition) -> tuple[Condition, dict[str, int]]:
+    """Substitute pinned names into `when` until a fixed point, keeping the pins in the condition."""
+    if when == FALSE:
+        return FALSE, {}
+    pins: dict[str, int] = {}
+    rest = when
+    while found := rest.pins():
+        for name, value in found.items():
+            if name in pins and pins[name] != value:
+                return FALSE, {}
+        pins.update(found)
+        rest = rest.substitute(found)
+        if rest == FALSE:
+            return FALSE, {}
+    if not pins:
+        return when, {}
+    rebuilt = all_of(rest, *(compare(sym(name), "==", value) for name, value in pins.items()))
+    if rebuilt == FALSE:
+        return FALSE, {}
+    return rebuilt, pins
+
+
+def _fresh_in(condition: Condition, input_names: frozenset[str]) -> tuple[str, ...]:
+    """Fresh names minted by a rule (`#` in name, not in the chain's inputs) mentioned in `condition`."""
+    return tuple(name for name in condition.names() if "#" in name and name not in input_names)
+
+
+def _opposite(condition: Condition) -> Condition:
+    """The negation of `condition`, normalized so `n == 0` and `n >= 1` are each other's opposite."""
+    neg = negate(condition)
+    return all_of(neg) if isinstance(neg, Condition) and not isinstance(neg, (AllOf, AnyOf)) else neg
+
+
+def _clause_parts(condition: Condition) -> list[Condition]:
+    if condition == TRUE:
+        return []
+    if isinstance(condition, AllOf):
+        return list(condition.parts)
+    return [condition]
+
+
+def _tidy_guard(condition: Condition) -> Condition:
+    """Apply `(A & X) | (A & ~X & B) -> (A & X) | (A & B)` and `A | (A & B) -> A` until fixed point."""
+    if isinstance(condition, AllOf):
+        tidied = [_tidy_guard(part) for part in condition.parts]
+        if all(new is old for new, old in zip(tidied, condition.parts, strict=True)):
+            return condition
+        return all_of(*tidied)
+    if not isinstance(condition, AnyOf) or len(condition.parts) <= 1:
+        return condition
+
+    # Flatten nested AnyOfs after tidying each child.
+    raw: list[Condition] = []
+    for part in condition.parts:
+        clean = _tidy_guard(part)
+        if clean == TRUE:
+            return TRUE
+        if clean == FALSE:
+            continue
+        if isinstance(clean, AnyOf):
+            raw.extend(clean.parts)
+        else:
+            raw.append(clean)
+    if not raw:
+        return FALSE
+
+    clauses: list[list[Condition]] = [_clause_parts(part) for part in raw]
+    sets: list[set[Condition]] = [set(parts) for parts in clauses]
+
+    changed = True
+    while changed:
+        changed = False
+        # 1. Subsumption: `A or (A and B)` -> `A`.
+        keep = [True] * len(clauses)
+        for i in range(len(clauses)):
+            if not keep[i]:
+                continue
+            if not sets[i]:
+                return TRUE
+            si = sets[i]
+            for j in range(len(clauses)):
+                if i == j or not keep[j]:
+                    continue
+                sj = sets[j]
+                if si <= sj and (len(si) < len(sj) or i < j):
+                    keep[j] = False
+                    changed = True
+        if changed:
+            clauses = [c for c, ok in zip(clauses, keep, strict=True) if ok]
+            sets = [s for s, ok in zip(sets, keep, strict=True) if ok]
+            continue
+
+        # 2. Drop redundant opposite: `(A and X) or (A and not X and B)` -> `(A and X) or (A and B)`.
+        for i in range(len(clauses)):
+            si = sets[i]
+            for lit in list(clauses[i]):
+                opp = _opposite(lit)
+                opp_parts = opp.parts if isinstance(opp, AllOf) else (opp,)
+                if not opp_parts:
+                    continue
+                for j in range(len(clauses)):
+                    if i == j:
+                        continue
+                    sj = sets[j]
+                    if all(p in sj for p in opp_parts) and all(p in sj for p in si if p != lit):
+                        drop = set(opp_parts)
+                        clauses[j] = [p for p in clauses[j] if p not in drop]
+                        sets[j] = sj - drop
+                        if not sets[j]:
+                            return TRUE
+                        changed = True
+            if changed:
+                break
+
+    rebuilt = [all_of(*parts) for parts in clauses]
+    return any_of(*rebuilt)
+
+
+def _match_expect(
+    shape: Shape,
+    expected: Shape,
+    when: Condition,
+    base_facts: Facts,
+    input_names: frozenset[str],
+    last_step: int,
+) -> Path | Open | None:
+    """Constrain a finished path so its last shape equals `expected`: Path, Open, or None (dropped)."""
+    has_run = any(isinstance(d, Run) for d in shape) or any(isinstance(d, Run) for d in expected)
+    if has_run:
+        if len(shape) != len(expected):
+            return Open(last_step, when, "expected shape has a run of axes")
+        pairs: list[tuple[Any, Any]] = []
+        for a, b in zip(shape, expected, strict=True):
+            if isinstance(a, Run) and isinstance(b, Run):
+                if a.name is not None and a == b:
+                    continue
+                return Open(last_step, when, "expected shape has a run of axes")
+            if isinstance(a, Run) or isinstance(b, Run):
+                return Open(last_step, when, "expected shape has a run of axes")
+            pairs.append((a, b))
+    else:
+        if len(shape) != len(expected):
+            return None
+        pairs = list(zip(shape, expected, strict=True))
+
+    checks: list[Condition] = []
+    for a, b in pairs:
+        if isinstance(b, AnyDim):
+            continue
+        if isinstance(a, AnyDim):
+            return Open(last_step, when, "output size is unknown")
+        checks.append(compare(a, "==", b))
+
+    if not checks:
+        return Path(when, shape)
+
+    new_when, pins = _carry_pins(all_of(when, *checks))
+    if new_when == FALSE:
+        return None
+    if fresh := _fresh_in(new_when, input_names):
+        return Open(last_step, when, f"expected shape depends on fresh size {', '.join(fresh)}")
+    try:
+        new_when.facts_part(base_facts)
+    except Contradiction:
+        return None
+    if pins:
+        try:
+            shape = substitute_shape(shape, pins)
+        except ValueError:
+            return None
+    return Path(new_when, shape)
+
+
+@dataclass(slots=True)
+class _State:
+    """One live path during the forward pass."""
+
+    when: Condition
+    shapes: dict[str | int, Shape]
+    facts: Facts
+
+
+def _requires_impl(
+    chain: Chain,
+    facts: Facts | None,
+    expect: ShapeLike | str | None,
+    max_paths: int,
+    lookup: Callable[[str], Callable[..., Outcome[Any]]],
+) -> Precondition:
+    if facts is None:
+        base_facts = Facts()
+    elif isinstance(facts, Facts):
+        base_facts = facts
+    else:
+        raise TypeError(f"facts must be a Facts object, not {facts!r}")
+    if max_paths < 1:
+        raise ValueError(f"max_paths must be at least 1, not {max_paths}")
+    expected = None if expect is None else as_shape(expect)
+
+    input_names = frozenset(name for shape in chain.inputs.values() for name in names(shape))
+    live_keys_by_step = _live_after(chain.steps)
+    initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
+    paths: list[_State] = [_State(TRUE, initial_shapes, base_facts)]
+    opened: list[Open] = []
+    huge_cases = max(4096, max_paths * 16)
+
+    for step_index, step in enumerate(chain.steps):
+        if not paths:
+            break
+        rule_fn = lookup(step.rule)
+        live_keys = live_keys_by_step[step_index]
+        merged: dict[tuple[Shape, ...], Condition] = {}
+        step_open: list[Open] = []
+        overflow = False
+
+        for state in paths:
+            args = tuple(_resolve(arg, state.shapes) for arg in step.args)
+            kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items()}
+            kwargs["facts"] = state.facts
+            answer = rule_fn(*args, **kwargs)
+
+            if isinstance(answer, Refused):
+                continue
+            if isinstance(answer, Known):
+                result_shape: Shape = answer.value
+                if pins := state.when.pins():
+                    try:
+                        result_shape = substitute_shape(result_shape, pins)
+                    except ValueError:
+                        continue
+                live_shapes = {k: result_shape if k == step_index else state.shapes[k] for k in live_keys}
+                key = tuple(live_shapes[k] for k in live_keys)
+                merged[key] = any_of(merged[key], state.when) if key in merged else state.when
+                if len(merged) > max_paths:
+                    overflow = True
+                    break
+                continue
+
+            assert isinstance(answer, Unknown)
+            cases = answer.cases
+            if cases is None:
+                step_open.append(Open(step_index, state.when, answer.reason))
+                continue
+
+            known_count = 1
+            for split in cases.splits:
+                known_count *= sum(1 for case in split.cases if isinstance(case.then, Known))
+                if known_count == 0:
+                    break
+            if known_count == 0:
+                continue
+            if known_count > huge_cases:
+                overflow = True
+                break
+
+            expanded = cases.expanded()
+            candidates: list[tuple[Condition, tuple[Shape, ...]]] = []
+            has_fresh = False
+            for case in expanded:
+                if not isinstance(case.then, Known):
+                    continue
+                new_when, pins = _carry_pins(all_of(state.when, case.when))
+                if new_when == FALSE:
+                    continue
+                if _fresh_in(new_when, input_names):
+                    has_fresh = True
+                    break
+                try:
+                    new_when.facts_part(base_facts)
+                except Contradiction:
+                    continue
+                live_shapes_list: list[Shape] = []
+                valid_shapes = True
+                for k in live_keys:
+                    sh: Shape = case.then.value if k == step_index else state.shapes[k]
+                    if pins:
+                        try:
+                            sh = substitute_shape(sh, pins)
+                        except ValueError:
+                            valid_shapes = False
+                            break
+                    live_shapes_list.append(sh)
+                if not valid_shapes:
+                    continue
+                candidates.append((new_when, tuple(live_shapes_list)))
+
+            if has_fresh:
+                step_open.append(Open(step_index, state.when, answer.reason))
+                continue
+
+            for new_when, key in candidates:
+                merged[key] = any_of(merged[key], new_when) if key in merged else new_when
+                if len(merged) > max_paths:
+                    overflow = True
+                    break
+            if overflow:
+                break
+
+        if overflow:
+            opened.extend(Open(step_index, state.when, "too many cases") for state in paths)
+            paths = []
+            break
+
+        opened.extend(step_open)
+        next_paths: list[_State] = []
+        for key, cond in merged.items():
+            try:
+                path_facts = cond.facts_part(base_facts)
+            except Contradiction:
+                continue
+            shapes_map = dict(zip(live_keys, key, strict=True))
+            next_paths.append(_State(cond, shapes_map, path_facts))
+        paths = next_paths
+
+    last_step = len(chain.steps) - 1
+    finished: dict[Shape, Condition] = {}
+    for state in paths:
+        last_shape = state.shapes[last_step]
+        if expected is not None:
+            matched = _match_expect(last_shape, expected, state.when, base_facts, input_names, last_step)
+            if matched is None:
+                continue
+            if isinstance(matched, Open):
+                opened.append(matched)
+                continue
+            last_shape, when = matched.shape, matched.when
+        else:
+            when = state.when
+        finished[last_shape] = any_of(finished[last_shape], when) if last_shape in finished else when
+
+    out_paths = tuple(Path(_tidy_guard(when), shape) for shape, when in finished.items())
+    out_open = tuple(Open(o.step, _tidy_guard(o.when), o.reason) for o in opened)
+    complete = not out_open
+    guard = _tidy_guard(any_of(*(p.when for p in out_paths)))
+    necessary = guard if complete else _tidy_guard(any_of(guard, *(o.when for o in out_open)))
+    return Precondition(guard=guard, necessary=necessary, paths=out_paths, open=out_open, complete=complete)
+
+
+def _requires_bound(
+    dialect: Any,
+    chain: Chain,
+    facts: Facts | None = None,
+    expect: ShapeLike | str | None = None,
+    max_paths: int = 256,
+) -> Precondition:
+    """`requires` asking each step through `dialect`'s own rules."""
+    return _requires_impl(chain, facts, expect, max_paths, lambda rule: getattr(dialect, rule))
+
+
+@gated
+def requires(
+    chain: Chain,
+    facts: Facts | None = None,
+    expect: ShapeLike | str | None = None,
+    max_paths: int = 256,
+) -> Precondition:
+    """The guard under which none of a chain's calls raises.
+
+    Walks `chain` forward along each step's `Unknown.cases`, drops refusals,
+    carries pinned sizes by substitution, merges paths whose remaining live
+    shapes agree, and stops if more than `max_paths` live paths arise.
+
+    Args:
+        chain: The `Chain` of inputs and steps to check.
+        facts: Facts already known about the names. None states none.
+        expect: A shape the last step's result must equal (`ANY` matches any
+            size at that axis). None leaves the last shape unconstrained.
+        max_paths: Maximum number of live paths followed at one step; above
+            this the pass stops and marks the paths open with `"too many cases"`.
+
+    Returns:
+        A `Precondition` holding `guard`, `necessary`, `paths`, `open` and
+        `complete`.
+
+    Raises:
+        UnsupportedArgument: When an argument is not of a supported form.
+        TypeError: When `facts` is neither a `Facts` nor None.
+        ValueError: When `max_paths` is below 1, or `expect` is not a shape.
+    """
+    return _requires_impl(chain, facts, expect, max_paths, _SHAPE_RULES.__getitem__)

@@ -46,7 +46,7 @@ A size is an integer, a formula as text (`"n"`, `"2*n + 1"`), a form made by `sr
 - `shapes` of the joins and stacks (`concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`) and the `operands` of `repairs` are a `tuple` or a `list` of shapes.
 - An operand of `broadcast` and `broadcast_arrays` is a shape, one integer, or an integer array with one axis, as NumPy's `broadcast_shapes` takes them. An operand of `function_shape` is a shape or a size.
 - A new shape, `newshape` of `reshape`, `target` of `broadcast_to` and `new_shape` of `like` (or `None` there), is one size, a `tuple` or a `list` of sizes, an integer array with one axis, or text.
-- `a_min` and `a_max` of `clip`, `prepend` and `append` of `diff`, and `expect` of `repairs` are a shape or `None`.
+- `a_min` and `a_max` of `clip`, `prepend` and `append` of `diff`, and `expect` of `repairs` and `requires` are a shape or `None`.
 - `a` and `b` of `broadcast_pair` and `match_pair`, and `size` of `slice_length`, are one size.
 
 ## Axes
@@ -69,6 +69,7 @@ Every argument that names axes, `axis`, `axes` of `transpose`, `source` and `des
 - `keepdims` of the reductions, `needs_elements` and `scalar_axis` of `reduce`, and `operator` of `ufunc_dtype` and `ufunc_dtypes` are a `bool` or a NumPy bool, nothing else: not `0`, `1`, `None` or an array.
 - The name of a reduction in `reduce_shape`, the `name` of `function_shape` and `mode` of `pad` are a `str`.
 - `rule` of `repairs` is a rule's name as a `str`, or the rule itself.
+- `chain` of `requires` is a `Chain`, and `max_paths` of `requires` is a Python `int`.
 - The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask`.
 
 ## Under torch and JAX

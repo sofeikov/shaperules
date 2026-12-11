@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 RULE_MODULES = {
     "shaperules.axes",
+    "shaperules.chains",
     "shaperules.dtypes",
     "shaperules.elementwise",
     "shaperules.functions",

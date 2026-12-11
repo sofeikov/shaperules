@@ -18,6 +18,7 @@ import pytest
 
 import shaperules as sr
 from shaperules import _dialect, _gate
+from shaperules.chains import Chain, Ref, Step
 from shaperules.indexing import IntArray, Mask
 
 # --- every rule and parameter has a kind --------------------------------------------------------------------
@@ -100,6 +101,12 @@ BASE: dict[str, dict[str, Any]] = {
     "reduce_shape": {"name": "sum", "shape": (2, 3), "axis": 0, "keepdims": False},
     "repairs": {"rule": "concatenate", "operands": [(2, 3), (3, 3)], "expect": None, "axis": 1},
     "repeat": {"shape": (3,), "repeats": 2, "axis": None},
+    "requires": {
+        "chain": Chain({"x": (2, 3)}, [Step("transpose", Ref("x"))]),
+        "facts": None,
+        "expect": None,
+        "max_paths": 256,
+    },
     "reshape": {"shape": (6,), "newshape": (2, 3)},
     "searchsorted": {"a": (3,), "v": (2,)},
     "slice_length": {"size": 5, "item": slice(1, 3)},
@@ -269,6 +276,8 @@ ACCEPTED: dict[_gate.Kind, list[object]] = {
     ],
     _gate.SLICE: [slice(None), slice(1, 3), slice(-1, None, -1), slice(sr.dim("k"), sr.ANY), slice(np.int64(1), None)],
     _gate.NAME: ["sum"],
+    _gate.CHAIN: [Chain({"x": (2, 3)}, [Step("transpose", Ref("x"))])],
+    _gate.LIMIT: [1, 256],
 }
 """Forms each kind takes, as docs/reference/arguments.md gives them."""
 
@@ -298,6 +307,8 @@ REFUSED: dict[_gate.Kind, list[object]] = {
     ],
     _gate.SLICE: [0, slice(1.5, None), slice(True, None), slice("k", None)],
     _gate.NAME: [np.str_("sum"), b"sum", None],
+    _gate.CHAIN: [None, {}, [], "x"],
+    _gate.LIMIT: [True, False, np.int64(1), 1.0, "256"],
 }
 """Forms near those a kind takes that it does not."""
 
