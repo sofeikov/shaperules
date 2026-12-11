@@ -196,6 +196,11 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         # where `p` is 0 the other sizes multiply to 0, so -1 has no one
         # value. NumPy raises either way.
         return Refused(mismatch)
+    reduced = None if isinstance(rest, int) else _reduce_quotient(total, rest)
+    if reduced is not None and _never_divides(reduced[1], reduced[2]):
+        # After cancelling a common factor, the remaining integer divisor never divides the numerator:
+        # `(6, b)` into `(4, b, -1)` gives `3 / 2` where `b >= 1`, and refuses `b == 0` too.
+        return Refused(mismatch)
     if not isinstance(rest, int) and known is not None and (known._divisors or known._fixed):
         factored = _factored_reshape(total, rest, known)
         if factored is False:
@@ -209,10 +214,40 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         answer: Unknown[Shape] = Unknown(reason, Refused(mismatch))
     else:
         answer = Unknown(reason, Known(filled(ANY)))
-    if not isinstance(rest, int):
-        # `n` elements into `(m, -1)` gives `n / m`, which is not a size formula.
-        return answer
-    return with_cases(answer, [partial(_divided, total, rest, asked, Refused(mismatch))])
+    if isinstance(rest, int):
+        return with_cases(answer, [partial(_divided, total, rest, asked, Refused(mismatch))])
+    if reduced is not None:
+        base, q, k = reduced
+        return with_cases(answer, [partial(_divided_factored, base, q, k, asked, Refused(mismatch))])
+    # `n` elements into `(m, -1)` gives `n / m`, which is not a size formula.
+    return answer
+
+
+def _reduce_quotient(total: Dim, rest: Dim) -> tuple[Dim, Dim, int] | None:
+    """Cancel a symbolic common factor from `total / rest`, returning `(base, q, k)` with `q / k` for `base >= 1`.
+
+    `rest` is a non-integer `Dim` written as `k0 * base` where `k0 = _content(rest) >= 2`.
+    When `base` divides `total` exactly, `q = total / base` and `(q, k0)` are reduced by
+    their integer gcd. Returns None when no symbolic common factor leaves an integer divisor `k >= 2`.
+    """
+    k = _content(rest)
+    if k <= 1:
+        return None
+    base = exact_div(rest, k)
+    if base is None or isinstance(base, AnyDim):
+        return None
+    q = exact_div(total, base)
+    if q is None or isinstance(q, AnyDim):
+        return None
+    g = gcd(_content(q), k)
+    if g > 1:
+        reduced_q = exact_div(q, g)
+        if reduced_q is None or isinstance(reduced_q, AnyDim):
+            return None
+        q, k = reduced_q, k // g
+    if k <= 1:
+        return None
+    return base, q, k
 
 
 def _factored_reshape(total: Dim, rest: Dim, known: Facts) -> Dim | Literal[False] | None:
@@ -258,6 +293,17 @@ def _divided(total: Dim, rest: int, asked: Sequence[Dim | None], mismatch: Refus
     """The cases of -1 over a whole number of rows: `total // rest` where `rest` divides `total`."""
     shared = tuple(floordiv(total, rest) if d is None else d for d in asked)
     return either(divides(total, rest), Known(shared), mismatch)
+
+
+def _divided_factored(
+    base: Dim, q: Dim, k: int, asked: Sequence[Dim | None], mismatch: Refused
+) -> Split | Known[Sizes] | Refused | None:
+    """The cases of -1 after cancelling a common factor: `q // k` where `base >= 1` and `k` divides `q`."""
+    hole = floordiv(q, k)
+    if isinstance(hole, AnyDim):
+        return None
+    shared = tuple(hole if d is None else d for d in asked)
+    return either(all_of(compare(base, ">=", 1), divides(q, k)), Known(shared), mismatch)
 
 
 def _one_size(newshape: object) -> bool:

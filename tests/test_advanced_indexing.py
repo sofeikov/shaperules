@@ -28,6 +28,7 @@ from .oracle import (
     xp,
 )
 from .oracle import rules as sr
+from .test_facts import facts
 from .test_shape_rules import RUNS, items
 
 # The number of elements every mask of a key selects, a name of its own.
@@ -90,17 +91,39 @@ def real_key(spec: list[tuple[Any, ...]], sizes: dict[str, int]) -> tuple[Any, .
     return tuple(key)
 
 
-def check_advanced(shape: tuple[Any, ...], spec: list[tuple[Any, ...]], length: object) -> None:
-    answer = sr.index(seen(shape), rule_key(spec, length))
+def check_advanced(
+    shape: tuple[Any, ...],
+    spec: list[tuple[Any, ...]],
+    length: object,
+    facts: sr.Facts | None = None,
+) -> None:
+    answer = sr.index(seen(shape), rule_key(spec, length), facts=facts)
     inputs = [shape, (length,)] + [entry[1] for entry in spec if entry[0] in ("array", "mask")]
+    cases = answer.cases if isinstance(answer, Unknown) else None
     for sizes in assignments(*inputs):
         sizes.setdefault(LENGTH, length if isinstance(length, int) else 0)
+        if facts is not None and not facts.holds(sizes):
+            continue
         real_shape = at(shape, sizes)
         key = real_key(spec, sizes)
         if real_shape is None or key is None:
             continue
         real = call(lambda real_shape=real_shape, key=key: xp.index(empty(real_shape), key))  # type: ignore[misc]
         where = f"at {sizes}, shape {real_shape}, key {key}: numpy gave {real!r}, rule said {answer}"
+        if cases is not None:
+            for split in cases.splits:
+                for case in split.cases:
+                    held = case.when.holds(sizes)
+                    assert eval(str(case.when), {}, dict(sizes)) == held, f"{case.when} printed differs at {sizes}"
+                holding = [case for case in split.cases if case.when.holds(sizes)]
+                assert len(holding) == 1, f"at {sizes}: {len(holding)} cases of {split} hold"
+            claimed = cases.at(sizes)
+            where_cases = f"at {sizes}, shape {real_shape}, key {key}: numpy gave {real!r}, cases said {claimed}"
+            if isinstance(claimed, Known):
+                assert not isinstance(real, BaseException), where_cases
+                assert matches(claimed.value, sizes, real), where_cases
+            else:
+                assert refused_as(real, claimed.refusal.raises), where_cases
         if isinstance(answer, Known):
             assert not isinstance(real, BaseException), where
             assert matches(answer.value, sizes, real), where
@@ -112,6 +135,14 @@ def check_advanced(shape: tuple[Any, ...], spec: list[tuple[Any, ...]], length: 
 @given(shapes(max_rank=4), advanced_keys())
 def test_index_by_arrays_and_masks(shape: tuple[str, ...], spec: list[tuple[Any, ...]]) -> None:
     check_advanced(shape, spec, LENGTH)
+
+
+@RUNS
+@given(shapes(max_rank=4), advanced_keys(), facts())
+def test_index_by_arrays_and_masks_with_facts(
+    shape: tuple[str, ...], spec: list[tuple[Any, ...]], given: sr.Facts
+) -> None:
+    check_advanced(shape, spec, LENGTH, facts=given)
 
 
 @RUNS

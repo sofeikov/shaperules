@@ -1262,3 +1262,137 @@ def test_condition_facts_part_agrees_with_holds(condition: sr.Condition, base: s
                 sizes = {"n": n, "m": m, "k": k}
                 if base.holds(sizes) and condition.holds(sizes):
                     assert combined.holds(sizes), (condition, base, combined, sizes)
+
+
+def test_reshape_factored_cases() -> None:
+    # Multi-head attention reshape: `(b, s, d)` into `(b, s, 4, -1)` cancels `b*s`.
+    attn = sr.reshape(("b", "s", "d"), ("b", "s", 4, -1))
+    assert isinstance(attn, Unknown) and attn.cases is not None
+    assert str(attn.cases.valid) == "b*s >= 1 and d % 4 == 0"
+    rows = [
+        (str(c.when), c.then.refusal.kind if isinstance(c.then, Refused) else sr.fmt_shape(c.then.value))
+        for c in attn.cases.expanded()
+    ]
+    assert rows == [
+        ("b*s >= 1 and d % 4 == 0", "(b, s, 4, d//4)"),
+        ("b*s == 0 or d % 4 != 0", "reshape-size"),
+    ]
+    for b in range(3):
+        for s in range(3):
+            for d in range(6):
+                sizes = {"b": b, "s": s, "d": d}
+                real = call(lambda b=b, s=s, d=d: np.reshape(empty((b, s, d)), (b, s, 4, -1)))  # type: ignore[misc]
+                claimed = attn.cases.at(sizes)
+                if isinstance(claimed, Known):
+                    assert not isinstance(real, BaseException)
+                    assert sr.substitute_shape(claimed.value, sizes) == real
+                else:
+                    assert isinstance(real, ValueError)
+
+    # With facts: narrowing drops satisfied conditions, or settles completely.
+    pos = sr.Facts().at_least("b", 1).at_least("s", 1)
+    under_pos = sr.reshape(("b", "s", "d"), ("b", "s", 4, -1), facts=pos)
+    assert isinstance(under_pos, Unknown) and under_pos.cases is not None
+    assert str(under_pos.cases.valid) == "d % 4 == 0"
+    under_div = sr.reshape(("b", "s", "d"), ("b", "s", 4, -1), facts=sr.Facts().multiple_of("d", 4))
+    assert isinstance(under_div, Unknown) and under_div.cases is not None
+    assert str(under_div.cases.valid) == "b*s >= 1"
+    assert sr.reshape(("b", "s", "d"), ("b", "s", 4, -1), facts=pos.multiple_of("d", 4)) == Known(
+        sr.shape("b", "s", 4, "d//4")
+    )
+    assert isinstance(sr.reshape(("b", "s", "d"), ("b", "s", 4, -1), facts=sr.Facts().at_most("b", 0)), Refused)
+
+    # Common factor also reduces integer gcd (`2*b*d / 4*b -> d / 2`) and refuses impossible quotients (`6*b / 4*b`).
+    half = sr.reshape((2, "b", "d"), (4, "b", -1))
+    assert isinstance(half, Unknown) and half.cases is not None
+    assert str(half.cases.valid) == "b >= 1 and d % 2 == 0"
+    impossible = sr.reshape((6, "b"), (4, "b", -1))
+    assert isinstance(impossible, Refused) and impossible.refusal.kind == "reshape-size"
+
+    # Unreduced symbolic divisor still writes no cases.
+    plain = sr.reshape(("n",), ("m", -1))
+    assert isinstance(plain, Unknown) and plain.cases is None
+
+
+@RUNS
+@given(
+    st.lists(st.sampled_from(["n", "m", "k", 1, 2, 3, 4]), min_size=1, max_size=3),
+    st.sampled_from([2, 3, 4, 6]),
+    st.sampled_from(["k", "m", "n", "2*k", "k+1"]),
+    facts(),
+)
+def test_reshape_factored_cases_with_facts_match_numpy(
+    prefix: list[str | int], factor: int, extra: str, given: sr.Facts
+) -> None:
+    src = tuple([*prefix, extra])
+    dst = tuple([*prefix, factor, -1])
+    check(
+        sr.reshape(src, dst, facts=given),
+        [src],
+        lambda actual: np.reshape(empty(actual[0]), (*actual[0][:-1], factor, -1)),
+        facts=given,
+    )
+
+
+def test_advanced_index_cases() -> None:
+    # IntArray on an axis with positive kept axes writes "axis has an element".
+    ia = sr.index(("n", 4), sr.IntArray((3,)))
+    assert isinstance(ia, Unknown) and ia.cases is not None
+    assert str(ia.cases.valid) == "n >= 1"
+
+    # IntArray with symbolic shape passes when empty (k == 0) or axis has an element (n >= 1).
+    ia_sym = sr.index(("n",), sr.IntArray(("k",)))
+    assert isinstance(ia_sym, Unknown) and ia_sym.cases is not None
+    assert str(ia_sym.cases.valid) == "n >= 1 or k == 0"
+
+    # Under NumPy, IntArray beside a kept axis that may be 0 is version-dependent without facts,
+    # and writes cases once facts rule out an empty kept axis.
+    ia_kept = sr.index(("n", "m"), sr.IntArray((3,)))
+    assert isinstance(ia_kept, Unknown) and ia_kept.cases is None
+    ia_kept_f = sr.index(("n", "m"), sr.IntArray((3,)), facts=sr.Facts().at_least("m", 1))
+    assert isinstance(ia_kept_f, Unknown) and ia_kept_f.cases is not None
+    assert str(ia_kept_f.cases.valid) == "n >= 1"
+
+    # torch (REFUSE) and JAX (ACCEPT) decide kept axes without version dependence.
+    torch_ia = sr.library("torch").index(("n", "m"), sr.IntArray((3,)))
+    assert isinstance(torch_ia, Unknown) and torch_ia.cases is not None
+    assert str(torch_ia.cases.valid) == "n >= 1"
+    jax_ia = sr.library("jax").index(("n", "m"), sr.IntArray((3,)))
+    assert isinstance(jax_ia, Unknown) and jax_ia.cases is not None
+    assert str(jax_ia.cases.valid) == "n >= 1 or m == 0"
+
+    # Mask: NumPy/JAX allow empty mask axis (k == 0 or k == n); torch requires exact match (k == n).
+    mk = sr.index(("n", "m"), sr.Mask(("k",), length="j"))
+    assert isinstance(mk, Unknown) and mk.cases is not None
+    assert str(mk.cases.valid) == "k == 0 or k == n"
+    torch_mk = sr.library("torch").index(("n", "m"), sr.Mask(("k",), length="j"))
+    assert isinstance(torch_mk, Unknown) and torch_mk.cases is not None
+    assert str(torch_mk.cases.valid) == "k == n"
+
+    # Two index arrays: broadcast condition plus position check on each axis.
+    pair = sr.index(("n", "m"), (sr.IntArray(("a",)), sr.IntArray(("b",))))
+    assert isinstance(pair, Unknown) and pair.cases is not None
+    for n in range(3):
+        for m in range(3):
+            for a in range(3):
+                for b in range(3):
+                    sizes = {"n": n, "m": m, "a": a, "b": b}
+                    real = call(
+                        lambda n=n, m=m, a=a, b=b: empty((n, m))[  # type: ignore[misc]
+                            np.zeros((a,), np.intp), np.zeros((b,), np.intp)
+                        ]
+                    )
+                    claimed = pair.cases.at(sizes)
+                    if isinstance(claimed, Known):
+                        assert not isinstance(real, BaseException)
+                        assert sr.substitute_shape(claimed.value, sizes) == real
+                    else:
+                        assert isinstance(real, IndexError)
+
+    # Written list positions: bounds check beside empty-array bypass.
+    written = sr.index(("n",), [0, 2])
+    assert isinstance(written, Unknown) and written.cases is not None
+    assert str(written.cases.valid) == "n >= 3"
+    written_pair = sr.index((2, 3), ([5], sr.IntArray(("k",))))
+    assert isinstance(written_pair, Unknown) and written_pair.cases is not None
+    assert str(written_pair.cases.valid) == "k == 0"

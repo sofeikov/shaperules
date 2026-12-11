@@ -10,13 +10,13 @@ from types import EllipsisType
 from typing import Any, cast
 
 from . import _fast, forms
-from ._assemble import assemble, below_when_large, between, check_only, doubted_empty, meet
+from ._assemble import assemble, below_when_large, between, check_only, doubted_empty, meet, stretch_split
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
 from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, is_scalar_int
-from .cases import TRUE, Case, Condition, Split, all_of, compare
+from .cases import FALSE, TRUE, Case, Condition, Split, all_of, any_of, compare
 from .dims import (
     ANY,
     AnyDim,
@@ -798,8 +798,9 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     as_positions = ix.int_beside_arrays is IntRole.POSITION
     must_match = ix.mask_axis is MaskAxis.MUST_MATCH
     # The checks made before the arrays are broadcast, in the order written: each as the rule
-    # reads it, as it reads where the call is refused anyway (`_anyway`), and whether it is a mask's.
-    checks: list[tuple[Outcome[Shape], Outcome[Shape], bool]] = []
+    # reads it, as it reads where the call is refused anyway (`_anyway`), whether it is a mask's,
+    # and its piece of the cases.
+    checks: list[tuple[Outcome[Shape], Outcome[Shape], bool, Later]] = []
     # The checks of the masks against their axes, read where the call is refused anyway.
     masks: list[Outcome[Shape]] = []
     shapes: list[Sizes] = []
@@ -809,8 +810,9 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     # and under `IntRole.POSITION` the integers beside them.
     arrays: list[tuple[Dim, IntArray | int, int]] = []
     # The result in order: a size, an answer about one size, or None where
-    # the advanced indices go; and the position in the key of each of them.
+    # the advanced indices go; its pieces for the cases; and the position in the key of each of them.
     kept: list[Dim | Run | Outcome[Dim] | None] = []
+    kept_pieces: list[Later | None] = []
     positions: list[int] = []
     # The positions of the boolean scalars among them.
     booleans: list[int] = []
@@ -830,9 +832,17 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     position = -1
     for item in items:
         if ints_first and isinstance(item, int):
-            ordered.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
-            checks.append((ordered[-1], ordered[-1], False))
-            met.append((ordered[-1], None, False))
+            size = cast(Dim, operand[axis])
+            needed = ix.int_needs(item)
+            int_check = _integer(size, item, label(axis), needed)
+            int_piece: Later = (
+                partial(_integer_split, size, item, label(axis), needed)
+                if isinstance(int_check, Unknown)
+                else int_check
+            )
+            ordered.append(int_check)
+            checks.append((int_check, int_check, False, int_piece))
+            met.append((int_check, None, False))
             axis += 1
             continue
         if ints_first and isinstance(item, IntArray) and not item.shape:
@@ -845,6 +855,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         position += 1
         if item is None:
             kept.append(1)
+            kept_pieces.append(1)
         elif item is Ellipsis:
             skipped = len(operand) - consuming
             if not ix.empty_ellipsis_separates:
@@ -854,6 +865,8 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 elif all(isinstance(entry, Run) for entry in operand[axis:axis + skipped]):
                     run_ellipsis = position
             kept.extend(operand[axis:axis + skipped])
+            if run is None:
+                kept_pieces.extend(cast(Sizes, operand[axis:axis + skipped]))
             axis += skipped
         elif isinstance(item, slice):
             if zero is None and ix.negative_step is not None and _backward_step([item]):
@@ -864,15 +877,20 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                     zero = len(ordered)
                     met.append((refused("slice-step-zero", "slice step cannot be zero", "ValueError"), None, False))
                 kept.append(1)
+                kept_pieces.append(1)
             else:
                 doubt = _step_doubt(item)
                 if doubt is not None and zero is None:
                     met.append(doubt)
-                kept.append(_slice_length(cast(Dim, operand[axis]), item))
+                size = cast(Dim, operand[axis])
+                length = _slice_length(size, item)
+                kept.append(length)
+                kept_pieces.append(partial(_slice_split, size, item) if isinstance(length, Unknown) else length)
             axis += 1
         else:
             if not positions or positions[-1] != position - 1:
                 kept.append(None)
+                kept_pieces.append(None)
             positions.append(position)
             if isinstance(item, Mask) and not item.shape:
                 booleans.append(position)
@@ -880,22 +898,34 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 covered = cast(Sizes, operand[axis:axis + len(item.shape)])
                 for i, (want, have) in enumerate(zip(item.shape, covered, strict=True)):
                     fits = _mask_axis(want, have, label(axis + i), item, must_match)
-                    masks.append(_anyway(fits, between(_mask_refusal(have, label(axis + i), item), want, have)))
-                    checks.append((fits, masks[-1], True))
+                    mask_refusal = between(_mask_refusal(have, label(axis + i), item), want, have)
+                    masks.append(_anyway(fits, mask_refusal))
+                    mask_piece: Later = (
+                        partial(_mask_axis_split, want, have, must_match, mask_refusal)
+                        if isinstance(fits, Unknown)
+                        else fits
+                    )
+                    checks.append((fits, masks[-1], True, mask_piece))
                 if not item.shape and not isinstance(item.length, int):
                     scalar_masks.append(len(shapes))
                 shapes.append((item.length,))
                 axis += len(item.shape)
             elif isinstance(item, IntArray):
+                size = cast(Dim, operand[axis])
                 if not item.shape and not as_positions:
                     # An array of no axes is an integer, checked where it is written with the integers.
-                    ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
-                    checks.append((ordered[-1], ordered[-1], False))
-                    met.append((ordered[-1], None, False))
+                    one = _one_position(size, label(axis), ix)
+                    one_refusal = _position_refusal(size, item, label(axis))
+                    one_piece: Later = (
+                        partial(_positions_split, size, 1, FALSE, 1, one_refusal) if isinstance(one, Unknown) else one
+                    )
+                    ordered.append(one)
+                    checks.append((one, one, False, one_piece))
+                    met.append((one, None, False))
                 else:
-                    arrays.append((cast(Dim, operand[axis]), item, label(axis)))
+                    arrays.append((size, item, label(axis)))
                     if not item.shape:
-                        ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
+                        ordered.append(_one_position(size, label(axis), ix))
                         met.append((ordered[-1], None, False))
                 shapes.append(item.shape)
                 axis += 1
@@ -906,9 +936,17 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 shapes.append(())
                 axis += 1
             else:
-                ordered.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
-                checks.append((ordered[-1], ordered[-1], False))
-                met.append((ordered[-1], None, False))
+                size = cast(Dim, operand[axis])
+                needed = ix.int_needs(item)
+                int_check = _integer(size, item, label(axis), needed)
+                int_piece = (
+                    partial(_integer_split, size, item, label(axis), needed)
+                    if isinstance(int_check, Unknown)
+                    else int_check
+                )
+                ordered.append(int_check)
+                checks.append((int_check, int_check, False, int_piece))
+                met.append((int_check, None, False))
                 shapes.append(())
                 axis += 1
     # NumPy reads the masks first, and the arrays of positions last. A library that refuses a
@@ -930,7 +968,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         if isinstance(joined, Refused):
             if not in_order:
                 return apart
-            return _first_fault([*(anyway for _, anyway, _ in checks), apart])
+            return _first_fault([*(anyway for _, anyway, _, _ in checks), apart])
         # When they broadcast, the advanced indices pick no element exactly when
         # one of their sizes is 0: the product of all of them is 0 just then.
         picked = prod(d for shape in shapes for d in shape)
@@ -945,7 +983,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 "whether the advanced indices stand together depends on whether the run of axes is empty: "
                 f"{fmt_shape(operand)} with a '...' that stands for its run alone"
             )
-        parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [plain for plain, _, _ in checks]
+        parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [plain for plain, _, _, _ in checks]
         if not together:
             parts.append(joined)
         placed = False
@@ -968,23 +1006,106 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             for part in kept
         )
         held: Outcome[Shape] = Known((0,)) if nothing and not isinstance(answer, Refused) else answer
+        # Whether every kept axis is proven non-empty (needed to avoid NumPy 2.1/2.3 version quirks),
+        # and the condition for some kept axis to be empty (for `Decision.ACCEPT` under JAX/torch).
+        can_case = run is None and not any(is_step for _, _, is_step in met)
+        kept_all_positive = False
+        kept_empty_cond: Condition | None = None
+        if can_case:
+            kept_dims: list[Dim] = []
+            unknown_kept = False
+            for kp in kept:
+                if kp is None:
+                    continue
+                if isinstance(kp, Known):
+                    kept_dims.append(kp.value)
+                elif isinstance(kp, (Unknown, Refused, Run)):
+                    unknown_kept = True
+                else:
+                    kept_dims.append(kp)
+            if not unknown_kept:
+                if any(isinstance(d, AnyDim) for d in kept_dims):
+                    kept_all_positive = False
+                    kept_empty_cond = None
+                else:
+                    kept_prod = prod(kept_dims)
+                    if isinstance(kept_prod, AnyDim):
+                        kept_all_positive = False
+                        kept_empty_cond = None
+                    else:
+                        kept_all_positive = at_least(kept_prod, 1)
+                        kept_empty_cond = FALSE if kept_all_positive else compare(kept_prod, "==", 0)
+            elif any(not isinstance(d, AnyDim) and at_most(d, 0) for d in kept_dims):
+                kept_empty_cond = TRUE
         # The positions of each array in the order written, as NumPy reads them: those on an axis of
         # size 0, and those of a list, which are known and checked as integers are where the arrays
         # pick an element.
         positioned: list[Outcome[Shape]] = []
+        positioned_pieces: list[Later] = []
         for size, item, axis in arrays:
             if isinstance(item, int) and not scalars:
-                positioned.append(_integer(size, item, axis, ix.int_needs(item)))
+                needed = ix.int_needs(item)
+                int_check = _integer(size, item, axis, needed)
+                positioned.append(int_check)
+                if can_case:
+                    positioned_pieces.append(
+                        partial(_integer_split, size, item, axis, needed)
+                        if isinstance(int_check, Unknown)
+                        else int_check
+                    )
             else:
-                positioned.append(_positions(
-                    size, IntArray(()) if isinstance(item, int) else item, axis, picked, held, empty, scalars
-                ))
+                arr = IntArray(()) if isinstance(item, int) else item
+                pos_check = _positions(size, arr, axis, picked, held, empty, scalars)
+                positioned.append(pos_check)
+                if can_case:
+                    pos_piece = _positions_piece(
+                        size, arr, axis, picked, empty, scalars, kept_all_positive, kept_empty_cond, pos_check
+                    )
+                    if pos_piece is None:
+                        can_case = False
+                    else:
+                        positioned_pieces.append(pos_piece)
             if isinstance(item, _Written) and item.values and not as_positions:
-                positioned.append(_written(size, item, axis, picked, answer, ix))
+                w_check = _written(size, item, axis, picked, answer, ix)
+                positioned.append(w_check)
+                if can_case:
+                    w_piece = _written_piece(
+                        size, item, axis, picked, ix, kept_all_positive, kept_empty_cond, w_check
+                    )
+                    if w_piece is None:
+                        can_case = False
+                    else:
+                        positioned_pieces.append(w_piece)
         whole = assemble([answer, *positioned]) if positioned else answer
-        if not in_order:
+        if in_order:
+            whole = _in_order(whole, [*(anyway for _, anyway, _, _ in checks), _anyway(joined, apart), *positioned])
+        if not can_case or not isinstance(whole, Unknown):
             return whole
-        return _in_order(whole, [*(anyway for _, anyway, _ in checks), _anyway(joined, apart), *positioned])
+        if isinstance(joined, Known):
+            joined_pieces: list[Later] = list(cast(Sizes, joined.value))
+        else:
+            rank = max((len(s) for s in shapes), default=0)
+            joined_pieces = [
+                partial(
+                    stretch_split,
+                    [s[len(s) - (rank - i)] for s in shapes if len(s) >= rank - i],
+                    apart.refusal,
+                )
+                for i in range(rank)
+            ]
+        pieces: list[Later] = [piece for _, _, _, piece in checks]
+        if not together:
+            pieces.extend(joined_pieces)
+        placed_pieces = False
+        for kp_piece in kept_pieces:
+            if kp_piece is None:
+                if together and not placed_pieces:
+                    pieces.extend(joined_pieces)
+                    placed_pieces = True
+            else:
+                pieces.append(kp_piece)
+        pieces.extend(positioned_pieces)
+        return with_cases(whole, pieces)
 
     return _with_steps(placed_arrays(), met, cased=False)
 
@@ -1223,6 +1344,100 @@ def _positions(
     return doubted_empty(
         (size,), refusal, Known(()), f"positions on axis {axis} need its size {fmt(size)} to be at least 1"
     )
+
+
+def _position_refusal(size: Dim, item: IntArray, axis: int) -> Refused:
+    """The refusal of an array of positions on an axis of size `size`."""
+    return refused(
+        "index-out-of-bounds",
+        f"an array of positions of shape {fmt_shape(item.shape)} indexes axis {axis}, of size {fmt(size)}",
+        "IndexError",
+        axis=axis,
+        sizes=(size,),
+    )
+
+
+def _mask_axis_split(
+    want: Dim, have: Dim, must_match: bool, refusal: Refused
+) -> Split | Known[Sizes] | Refused | None:
+    """The cases of one axis of a boolean mask: `want == have` (or `want == 0` where empty fits any)."""
+    if isinstance(want, AnyDim) or isinstance(have, AnyDim):
+        return None
+    fits = compare(want, "==", have) if must_match else any_of(compare(want, "==", 0), compare(want, "==", have))
+    return either(fits, Known(()), refusal)
+
+
+def _positions_split(
+    size: Dim, picked: Dim, kept_empty: Condition, needed: int, refusal: Refused
+) -> Split | Known[Sizes] | Refused | None:
+    """The cases of positions on one axis: `size >= needed`, or nothing picked, or (under ACCEPT) empty result."""
+    if isinstance(size, AnyDim) or isinstance(picked, AnyDim):
+        return None
+    fits = any_of(compare(size, ">=", needed), compare(picked, "==", 0), kept_empty)
+    return either(fits, Known(()), refusal)
+
+
+def _positions_piece(
+    size: Dim,
+    item: IntArray,
+    axis: int,
+    picked: Dim,
+    empty: Decision,
+    scalars: bool,
+    kept_all_positive: bool,
+    kept_empty: Condition | None,
+    check: Outcome[Shape],
+) -> Later | None:
+    """The lazy piece for `_positions`, or None when the answer depends on the NumPy version or `ANY`."""
+    if not isinstance(check, Unknown):
+        return check
+    array = bool(item.shape) or scalars
+    count: Dim = picked if array else 1
+    if isinstance(size, AnyDim) or isinstance(count, AnyDim):
+        return None
+    refusal = _position_refusal(size, item, axis)
+    if not array or empty is Decision.REFUSE or kept_all_positive:
+        return partial(_positions_split, size, count, FALSE, 1, refusal)
+    if empty is Decision.ACCEPT:
+        if kept_empty is None:
+            return None
+        return partial(_positions_split, size, count, kept_empty, 1, refusal)
+    # NumPy (`Decision.DEPENDS`) with a kept axis that may be empty: 2.1-2.2 and 2.3+ disagree at size == 0.
+    return None
+
+
+def _written_piece(
+    size: Dim,
+    item: _Written,
+    axis: int,
+    picked: Dim,
+    ix: Indexing,
+    kept_all_positive: bool,
+    kept_empty: Condition | None,
+    check: Outcome[Shape],
+) -> Later | None:
+    """The lazy piece for `_written` list positions, or None when version-dependent or `ANY`."""
+    if not isinstance(check, Unknown):
+        return check
+    if isinstance(size, AnyDim) or isinstance(picked, AnyDim):
+        return None
+    needs = [(ix.int_needs(value), value) for value in item.values]
+    needed, farthest = max(needs)
+    position = next((value for need, value in needs if isinstance(size, int) and need > size), farthest)
+    refusal = refused(
+        "index-out-of-bounds",
+        f"index {position} is out of bounds for axis {axis} with size {fmt(size)}",
+        "IndexError",
+        axis=axis,
+        sizes=(size, position),
+    )
+    if ix.written_positions is Decision.REFUSE or kept_all_positive:
+        return partial(_positions_split, size, picked, FALSE, needed, refusal)
+    if ix.written_positions is Decision.ACCEPT:
+        if kept_empty is None:
+            return None
+        return partial(_positions_split, size, picked, kept_empty, needed, refusal)
+    return None
 
 
 def _one_position(size: Dim, axis: int, ix: Indexing) -> Outcome[Shape]:
