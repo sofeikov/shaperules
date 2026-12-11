@@ -102,7 +102,7 @@ Described in [Repairs](../guide/repairs.md).
 
 ## Preconditions of a chain
 
-Module `shaperules.chains`. At the top level: `requires`. The types `Chain`, `Step`, `Ref`, `Precondition`, `Path` and `Open` are imported from `shaperules.chains`.
+Module `shaperules.chains`. At the top level: `requires`. The types `Chain`, `Step`, `Ref`, `Precondition`, `Path`, `Open` and `GuardParts` are imported from `shaperules.chains`.
 
 Described in [Preconditions of a chain](../guide/requires.md) and [Preconditions of a chain: design](../internals/requires.md).
 

@@ -16,8 +16,10 @@ from hypothesis import strategies as st
 import shaperules as sr
 from shaperules import _dialect
 from shaperules._libraries import NUMPY
-from shaperules.cases import FALSE, TRUE, all_of, any_of, compare
-from shaperules.chains import Chain, Path, Precondition, Ref, Step, _tidy_guard
+from shaperules.cases import FALSE, TRUE, all_of, any_of, compare, divides
+from shaperules.chains import Chain, GuardParts, Path, Precondition, Ref, Step, _tidy_guard
+
+from .test_cases import conditions
 
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "200")), deadline=None)
 SMALL_RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "80")), deadline=None)
@@ -659,3 +661,170 @@ def test_chain_types_pickle_and_validate() -> None:
         sr.requires("not a chain")  # type: ignore[arg-type]
     with pytest.raises(sr.UnsupportedArgument):
         sr.requires(chain, max_paths=True)
+
+
+# --- GuardParts (#183) ---------------------------------------------------------------------------------------
+
+
+def _rebuilt_holds(parts: GuardParts, sizes: dict[str, int]) -> bool:
+    for group in parts.same:
+        if len({sizes[name] for name in group}) != 1:
+            return False
+    for name, formula in parts.solved.items():
+        target = formula if isinstance(formula, int) else sr.forms.evaluate(formula, sizes)
+        if sizes[name] != target:
+            return False
+    if not parts.bounds.holds(sizes):
+        return False
+    for div in parts.divides:
+        if not div.holds(sizes):
+            return False
+    return parts.other.holds(sizes)
+
+
+def _check_parts_invariants(parts: GuardParts) -> None:
+    seen: set[str] = set()
+    for group in parts.same:
+        assert len(group) >= 2
+        assert not (seen & group)
+        seen.update(group)
+    for div in parts.divides:
+        assert not div.negated
+    # `solved` must be acyclic.
+    for start in parts.solved:
+        visited: set[str] = set()
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            formula = parts.solved.get(cur)
+            if formula is None or isinstance(formula, int):
+                continue
+            for nxt in sr.dims.names(formula):
+                assert nxt != start, f"cycle in solved: {parts.solved}"
+                if nxt not in visited:
+                    visited.add(nxt)
+                    stack.append(nxt)
+
+
+@RUNS
+@given(conditions())
+def test_guard_parts_rebuilds_random_conditions(condition: sr.Condition) -> None:
+    parts = Path(condition, ()).parts()
+    _check_parts_invariants(parts)
+    for n, m, k in itertools.product(range(4), repeat=3):
+        sizes = {"n": n, "m": m, "k": k}
+        assert _rebuilt_holds(parts, sizes) == condition.holds(sizes), (condition, parts, sizes)
+
+    generic = Path(condition, ()).parts(generic=True)
+    _check_parts_invariants(generic)
+    for n, m, k in itertools.product(range(2, 5), repeat=3):
+        sizes = {"n": n, "m": m, "k": k}
+        assert _rebuilt_holds(generic, sizes) == condition.holds(sizes), (condition, generic, sizes)
+
+
+@SMALL_RUNS
+@given(random_chain())
+def test_guard_parts_rebuilds_random_chains(
+    drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[StepRunner]],
+) -> None:
+    names, _, chain, _ = drawn
+    pre = sr.requires(chain)
+    whole = pre.parts()
+    whole_generic = pre.parts(generic=True)
+    _check_parts_invariants(whole)
+    _check_parts_invariants(whole_generic)
+    for values in itertools.product(range(4), repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        assert _rebuilt_holds(whole, sizes) == pre.guard.holds(sizes)
+    for values in itertools.product(range(2, 5), repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        assert _rebuilt_holds(whole_generic, sizes) == pre.guard.holds(sizes)
+    for path in pre.paths:
+        p = path.parts()
+        pg = path.parts(generic=True)
+        _check_parts_invariants(p)
+        _check_parts_invariants(pg)
+        for values in itertools.product(range(4), repeat=len(names)):
+            sizes = dict(zip(names, values, strict=True))
+            assert _rebuilt_holds(p, sizes) == path.when.holds(sizes)
+        for values in itertools.product(range(2, 5), repeat=len(names)):
+            sizes = dict(zip(names, values, strict=True))
+            assert _rebuilt_holds(pg, sizes) == path.when.holds(sizes)
+
+
+def test_guard_parts_mlp_signature_inference() -> None:
+    # Unannotated MLP parameters get one fresh axis name each: x:(x0, x1), w:(w0, w1), bias:(b0,).
+    chain = Chain(
+        inputs={"x": ("x0", "x1"), "w": ("w0", "w1"), "bias": ("b0",)},
+        steps=[
+            Step("matmul", Ref("x"), Ref("w")),
+            Step("broadcast", Ref(0), Ref("bias")),
+            Step("reduce_shape", "max", Ref(1), axis=-1),
+        ],
+    )
+    pre = sr.requires(chain)
+    # Exact parts common to every path: x1 == w0 holds everywhere, while the w1==1 vs w1>=2 split stays in `other`.
+    common = pre.parts()
+    assert common.same == (frozenset({"w0", "x1"}),)
+    assert common.solved == {}
+    assert common.bounds == sr.Facts()
+    assert common.divides == ()
+    assert common.other != TRUE
+
+    # Generic reading drops `b0 == 1` and the `w1 == 1` branch: x1 == w0 and b0 == w1, with w1 >= 2.
+    generic = pre.paths[0].parts(generic=True)
+    assert generic.same == (frozenset({"b0", "w1"}), frozenset({"w0", "x1"}))
+    assert generic.solved == {}
+    assert generic.bounds == sr.Facts().at_least("w1", 2)
+    assert generic.divides == ()
+    assert generic.other == TRUE
+    assert pre.parts(generic=True) == generic
+
+
+def test_guard_parts_fields_and_edge_cases() -> None:
+    # Transitive `same`, `solved` formulas and ints, `bounds`, `divides`, and `other`.
+    cond = all_of(
+        compare("x1", "==", "w0"),
+        compare("w0", "==", "k"),
+        compare("b", "==", "2*c"),
+        compare("p", "==", 3),
+        compare("n", ">=", 1),
+        compare("m", "<=", "n"),
+        divides("a", 4),
+        ~divides("q", 2),
+        compare("r", "!=", 1),
+        compare("2*u", "==", "3*v"),
+    )
+    parts = Path(cond, ()).parts()
+    assert parts.same == (frozenset({"k", "w0", "x1"}),)
+    assert dict(parts.solved) == {"b": sr.dim("2*c"), "p": 3}
+    assert parts.bounds == sr.Facts().at_least("n", 1).at_most("m", "n")
+    assert parts.divides == (divides("a", 4),)
+    assert parts.other == all_of(~divides("q", 2), compare("r", "!=", 1), compare("2*u", "==", "3*v"))
+
+    # Symmetric `a == b` vs `b == a` factored across an "or".
+    sym_or = any_of(
+        all_of(compare("a", "==", "b"), compare("n", "==", 2)),
+        all_of(compare("b", "==", "a"), compare("n", "==", 3)),
+    )
+    sym_parts = Path(sym_or, ()).parts()
+    assert sym_parts.same == (frozenset({"a", "b"}),)
+    assert sym_parts.other == any_of(compare("n", "==", 2), compare("n", "==", 3))
+
+    # Duplicate / non-overwriting solved equations keep both faithfully.
+    two_eq = all_of(compare("b", "==", "2*c"), compare("b", "==", "3*d"))
+    two_parts = Path(two_eq, ()).parts()
+    assert dict(two_parts.solved) == {"b": sr.dim("2*c")}
+    assert two_parts.other == compare("b", "==", "3*d")
+
+    # TRUE, FALSE, and contradictory bounds.
+    assert Path(TRUE, ()).parts() == GuardParts((), {}, sr.Facts(), (), TRUE)
+    assert Path(FALSE, ()).parts() == GuardParts((), {}, sr.Facts(), (), FALSE)
+    contra = all_of(compare("n", "<=", "m"), compare("m", "<=", "n - 1"))
+    assert Path(contra, ()).parts().other == FALSE
+
+    # Pickling and read-only `solved`.
+    again = pickle.loads(pickle.dumps(parts))
+    assert again == parts
+    with pytest.raises(TypeError):
+        parts.solved["z"] = 1  # type: ignore[index]
