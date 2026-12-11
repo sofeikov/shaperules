@@ -867,10 +867,12 @@ def test_product_of_an_operand_with_no_axes_is_the_librarys(name: str) -> None:
                 if LIBRARY.startswith("jax"):
                     assert scalar, (name, form, answer)
                     continue
-                assert scalar == (not isinstance(with_axes, Exception)), (name, form, answer, with_axes)
+                # Arrays with axes may be taken at another rank alone, as torch's float8 `matmul` takes two matrices
+                # and refuses two vectors: its cell is `~`, and the 0-d operand is refused for its axes.
+                plain = rules.product_dtype(name, a, b)
+                taken = not isinstance(with_axes, Exception) or isinstance(plain, Unknown)
+                assert scalar == taken, (name, form, answer, with_axes)
                 if not scalar:
-                    # With axes the types may be refused for vectors alone, as torch's float8 `matmul`: `Unknown`.
-                    plain = rules.product_dtype(name, a, b)
                     kind = plain.refusal.kind if isinstance(plain, Refused) else "no-loop"
                     assert answer.refusal.kind == kind, (name, form, answer, plain)
             elif isinstance(answer, Refused):
