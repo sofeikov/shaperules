@@ -20,7 +20,7 @@ from hypothesis import strategies as st
 import shaperules as sr
 from shaperules import Known, Refused, Unknown
 from shaperules._cases import holding
-from shaperules.cases import FALSE, TRUE, Divides, _pins, all_of, any_of, compare, divides, negate
+from shaperules.cases import FALSE, TRUE, Divides, all_of, any_of, compare, divides, negate
 
 from .oracle import EXCEPTIONS, call, check, empty, formulas, integers, seen, shapes
 from .test_facts import facts
@@ -579,7 +579,7 @@ def _same(case: sr.Case[Any], shape: sr.Shape) -> bool:
     """Whether a case's shape is this one where the case holds: `n == 1` makes `(n,)` the shape `(1,)`."""
     if not isinstance(case.then, Known) or len(case.then.value) != len(shape):
         return False
-    fixed = _pins(case.when)
+    fixed = case.when.pins()
     return case.then.value == tuple(sr.substitute(d, fixed) for d in shape)
 
 
@@ -1070,3 +1070,119 @@ def test_reduction_and_function_cases() -> None:
         sr.pad((sr.ANY,), 1, mode="reflect"),
     ):
         assert isinstance(no_cases, Unknown) and no_cases.cases is None, no_cases
+
+
+# Path conditions (#181): substitute, pins, facts_part.
+
+
+def test_condition_substitute() -> None:
+    both = all_of(compare("n", "==", 2), compare("k", "==", "n - 1"))
+    assert str(both.substitute({"n": 2})) == "k == 1"
+    assert all_of(compare("b", "==", 1), compare("b", "==", "2*c")).substitute({"b": 1}) == FALSE
+    # Sides below 0 are allowed, as `n//2 - 1` is at `n = 0`, where `dims.substitute` raises.
+    assert compare("n//2 - 1", ">=", "k").substitute({"n": 0}) == FALSE
+    assert compare("n//2 - 1", "<=", "k").substitute({"n": 0}) == TRUE
+    assert compare("n//2 - 1", "==", "k - 1").substitute({"n": 0}) == compare("k", "==", 0)
+    assert divides("n//2 - 1", 2).substitute({"n": 0}) == FALSE
+    assert (~divides("n//2 - 1", 2)).substitute({"n": 0}) == TRUE
+    assert divides("n//2 - 1", 2).substitute({"n": 2}) == TRUE
+    assert str((~divides("n + m", 2)).substitute({"n": 1})) == "(m+1) % 2 != 0"
+    # Empty mapping or unmentioned names leave the condition as it is.
+    cond = compare("n", "==", "m")
+    assert cond.substitute({}) is cond
+    assert cond.substitute({"k": 3}) is cond
+    assert cond.substitute({sr.sym("n"): 3}) == compare("m", "==", 3)
+    # Short-circuiting and simplification across joins.
+    assert any_of(compare("n", "==", "m"), compare("k", ">=", 1)).substitute({"k": 2}) == TRUE
+    assert all_of(compare("n", ">=", 1), compare("n", "<=", "m")).substitute({"m": 0}) == FALSE
+    assert any_of(compare("n", ">=", 1), compare("n", "<=", "m")).substitute({"m": 0}) == TRUE
+
+
+def test_condition_pins() -> None:
+    assert compare("n", "==", 3).pins() == {"n": 3}
+    assert compare("n", "<=", 0).pins() == {"n": 0}
+    assert all_of(compare("n", "==", 3), compare("m", ">=", 1), compare("k", "==", 0)).pins() == {"n": 3, "k": 0}
+    assert any_of(compare("n", "==", 3), compare("n", "==", 1)).pins() == {}
+    assert divides("n", 2).pins() == {}
+    assert TRUE.pins() == {}
+    assert FALSE.pins() == {}
+    cond = compare("n", "==", 3)
+    got = cond.pins()
+    got["m"] = 9
+    assert cond.pins() == {"n": 3}
+
+
+def test_condition_facts_part() -> None:
+    mixed = all_of(compare("n", ">=", 1), compare("n", "!=", 2), compare("k", "<=", "n"), divides("m", 2))
+    assert mixed.as_facts() is None
+    assert mixed.facts_part() == sr.Facts().at_least("n", 1).at_most("k", "n")
+    base = sr.Facts().at_most("m", 5)
+    assert mixed.facts_part(base) == base.at_least("n", 1).at_most("k", "n")
+    assert compare("n", "!=", 1).facts_part() == sr.Facts()
+    assert compare("n", "!=", 1).facts_part(base) == base
+    assert divides("n", 2).facts_part() == sr.Facts()
+    assert any_of(compare("n", "==", 1), compare("n", "==", 3)).facts_part() == sr.Facts()
+    assert TRUE.facts_part() == sr.Facts()
+    assert FALSE.facts_part() == sr.Facts()
+    with pytest.raises(sr.facts.Contradiction):
+        all_of(compare("n", "<=", 2), compare("m", "!=", 1)).facts_part(sr.Facts().at_least("n", 5))
+    with pytest.raises(sr.facts.Contradiction):
+        all_of(compare("n", "<=", "m"), compare("m", "<=", "n - 1"), compare("k", "!=", 1)).facts_part()
+    # A bound past MAX_TERMS is left out rather than failing with ANY.
+    wide = "+".join(f"x{i}" for i in range(64))
+    oversized = ~compare("n", ">=", wide)
+    assert oversized.as_facts() is None
+    assert all_of(oversized, compare("m", ">=", 1)).facts_part() == sr.Facts().at_least("m", 1)
+
+
+@RUNS
+@given(conditions(), st.dictionaries(st.sampled_from(["n", "m", "k"]), st.integers(0, 4)))
+def test_condition_substitute_agrees_with_holds(condition: sr.Condition, pins: dict[str, int]) -> None:
+    replaced = condition.substitute(pins)
+    assert not (set(replaced.names()) & set(pins)), (condition, pins, replaced)
+    if set(condition.names()) <= set(pins):
+        assert replaced in (TRUE, FALSE), (condition, pins, replaced)
+    for n in range(4):
+        for m in range(4):
+            for k in range(4):
+                sizes = {"n": n, "m": m, "k": k}
+                full = {**sizes, **pins}
+                expected = condition.holds(full)
+                assert replaced.holds(sizes) == expected, (condition, pins, replaced, sizes)
+                assert eval(str(replaced), {}, sizes) == expected, (condition, pins, replaced, sizes)
+
+
+@RUNS
+@given(conditions())
+def test_condition_pins_agrees_with_holds(condition: sr.Condition) -> None:
+    fixed = condition.pins()
+    for n in range(4):
+        for m in range(4):
+            for k in range(4):
+                sizes = {"n": n, "m": m, "k": k}
+                if condition.holds(sizes):
+                    for name, value in fixed.items():
+                        assert sizes[name] == value, (condition, fixed, sizes)
+
+
+@RUNS
+@given(conditions(), facts())
+def test_condition_facts_part_agrees_with_holds(condition: sr.Condition, base: sr.Facts) -> None:
+    try:
+        combined = condition.facts_part(base)
+    except sr.facts.Contradiction:
+        for n in range(4):
+            for m in range(4):
+                for k in range(4):
+                    sizes = {"n": n, "m": m, "k": k}
+                    assert not (base.holds(sizes) and condition.holds(sizes)), (condition, base, sizes)
+        return
+    whole = condition.as_facts(base)
+    if whole is not None:
+        assert combined == whole
+    for n in range(4):
+        for m in range(4):
+            for k in range(4):
+                sizes = {"n": n, "m": m, "k": k}
+                if base.holds(sizes) and condition.holds(sizes):
+                    assert combined.holds(sizes), (condition, base, combined, sizes)
