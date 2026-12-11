@@ -1,7 +1,9 @@
-"""One slice over one axis: its parts, its step's sign, where each end falls, and how many elements it selects.
+"""Slices and the walk of a key: which axes each item takes, and of one slice its parts, step and length.
 
-`indexing` walks a key over the axes and asks this module about each
-slice; `layout` asks it where a slice starts. Python clamps a bound to
+`placed` walks a key over the axes, for `indexing` and `layout` alike.
+Of one slice over one axis: its parts, its step's sign, where each end
+falls and how many elements it selects; `indexing` asks this module about
+each slice, and `layout` where a slice starts. Python clamps a bound to
 the axis as `slice.indices` does: a positive step clamps a start or a stop
 to `[0, size]`, a negative one to `[-1, size - 1]`. `bound_at` is that
 clamp over a size that is a formula, `_clamped` its cases, `_end` its
@@ -9,6 +11,7 @@ integer form.
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 from . import forms
@@ -32,6 +35,32 @@ from .dims import (
 )
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
+
+
+def one_axis(item: object) -> int:
+    """How many axes of the array one basic item of a key takes: an integer or a slice one, `None` and `...` none."""
+    return int(item is not None and item is not Ellipsis)
+
+
+def placed(
+    items: Sequence[Any], rank: int, takes: Callable[[Any], int] = one_axis
+) -> list[tuple[Any, int, int]] | None:
+    """Each item of a key with one `...` at most, the first axis it takes, and how many it takes.
+
+    `...` stands for the axes the other items leave, and is put at the end
+    of a key that has none. `takes` says how many axes an item other than
+    `...` takes. None where the items take more axes than `rank`.
+    """
+    taken = sum(takes(item) for item in items if item is not Ellipsis)
+    if taken > rank:
+        return None
+    walk: list[tuple[Any, int, int]] = []
+    axis = 0
+    for item in [*items, Ellipsis] if all(item is not Ellipsis for item in items) else items:
+        count = rank - taken if item is Ellipsis else takes(item)
+        walk.append((item, axis, count))
+        axis += count
+    return walk
 
 
 def part(value: object) -> Dim | None:

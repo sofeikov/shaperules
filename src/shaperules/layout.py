@@ -244,7 +244,7 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
     """
     items = list(key) if isinstance(key, tuple) else [key]
     for item in items:
-        if not (item is None or item is Ellipsis or isinstance(item, slice) or _is_int(item)):
+        if not (item is None or item is Ellipsis or isinstance(item, slice) or is_scalar_int(item)):
             raise TypeError(f"a layout follows basic indexing only, not {item!r}: arrays, masks and bools copy")
     answer = _indexing.index(layout.shape, key)
     if isinstance(answer, Refused):
@@ -254,22 +254,18 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
         return _with_layout_cases(
             Unknown(answer.reason, answer.likely), partial(_layout_index_cases, layout, key, answer)
         )
-    rank = len(layout.shape)
-    consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
-    if not any(item is Ellipsis for item in items):
-        items.append(Ellipsis)
+    walk = _slices.placed(items, len(layout.shape))
+    # The shape rule refuses a key of too many indices.
+    assert walk is not None
     strides: list[Stride] = []
     offset: Stride = layout.offset
     doubts: list[str] = []
     likely_offset: Stride = layout.offset
-    axis = 0
-    for item in items:
+    for item, axis, count in walk:
         if item is None:
             strides.append(0)
         elif item is Ellipsis:
-            skipped = rank - consuming
-            strides.extend(layout.strides[axis:axis + skipped])
-            axis += skipped
+            strides.extend(layout.strides[axis:axis + count])
         elif isinstance(item, slice):
             size, stride = layout.shape[axis], layout.strides[axis]
             step = _slices.part(item.step)
@@ -286,14 +282,12 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
                 assert isinstance(first, Known)
                 offset = add(offset, mul(first.value, stride))
                 likely_offset = add(likely_offset, mul(first.value, stride))
-            axis += 1
         else:
             position = int(item)
             size, stride = layout.shape[axis], layout.strides[axis]
             where: Stride = position if position >= 0 else add(size, position)
             offset = add(offset, mul(where, stride))
             likely_offset = add(likely_offset, mul(where, stride))
-            axis += 1
     if isinstance(answer, Known) and not doubts:
         return Known(Layout(answer.value, strides, offset))
     reasons = ([answer.reason] if isinstance(answer, Unknown) else []) + doubts
@@ -1244,11 +1238,6 @@ def _index_text(index: Sequence[Stride]) -> str:
 # Helpers.
 
 
-def _is_int(item: object) -> bool:
-    """Whether an item of a key is an integer, which NumPy answers with a view."""
-    return is_scalar_int(item)
-
-
 def _differ(a: Stride, b: Stride) -> bool:
     """Whether two strides differ for every assignment: `unequal`, or one proven above the other.
 
@@ -1956,22 +1945,17 @@ def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) 
         shape_cases = list(shape_answer.cases.expanded())
 
     items = list(key) if isinstance(key, tuple) else [key]
-    rank = len(layout.shape)
-    consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
-    if not any(item is Ellipsis for item in items):
-        items.append(Ellipsis)
+    walk = _slices.placed(items, len(layout.shape))
+    assert walk is not None
 
     strides: list[Stride] = []
     base_offset: Stride = layout.offset
     slice_choices: list[tuple[Stride, list[tuple[Condition, Stride]]]] = []
-    axis = 0
-    for item in items:
+    for item, axis, count in walk:
         if item is None:
             strides.append(0)
         elif item is Ellipsis:
-            skipped = rank - consuming
-            strides.extend(layout.strides[axis:axis + skipped])
-            axis += skipped
+            strides.extend(layout.strides[axis:axis + count])
         elif isinstance(item, slice):
             size, stride = layout.shape[axis], layout.strides[axis]
             step = _slices.part(item.step)
@@ -1981,13 +1965,11 @@ def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) 
                 return None
             strides.append(mul(stride, step))
             slice_choices.append((stride, choices))
-            axis += 1
         else:
             position = int(item)
             size, stride = layout.shape[axis], layout.strides[axis]
             where: Stride = position if position >= 0 else add(size, position)
             base_offset = add(base_offset, mul(where, stride))
-            axis += 1
 
     # Check combinatorial count before expanding.
     choice_count = 1
