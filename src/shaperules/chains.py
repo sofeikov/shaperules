@@ -130,14 +130,15 @@ class _Unlaid:
     """A result whose layout `no_copy=True` does not know, where it may not be in C order (#230).
 
     A view of it is still a view, but a `reshape` or `ravel` of it may copy,
-    so that is left open, with `reason`.
+    so that is left open, with `reason`. It keeps the result's `shape`, which
+    the paths are merged by in place of a layout's.
     """
 
     reason: str
-    shape: Shape = ()
+    shape: Shape
 
     def _substitute(self, sizes: Mapping[str, int]) -> _Unlaid:
-        return self
+        return _Unlaid(self.reason, substitute_shape(self.shape, sizes))
 
 
 _Held = Layout | _Scalar | _Unlaid | None
@@ -1003,7 +1004,7 @@ def _held(step: Step, state: _State, shape: Shape) -> _Held:
         return _c_order_or_none(shape)
     reason = _unlaid(step, state)
     if reason is not None:
-        return _Unlaid(reason)
+        return _Unlaid(reason, shape)
     return _c_order_or_none(shape)
 
 
