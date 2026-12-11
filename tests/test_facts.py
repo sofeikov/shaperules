@@ -247,6 +247,9 @@ def test_arg_reduce(shape: tuple[str, ...], axis: int | None, keepdims: bool, f:
 
 @RUNS
 @given(shapes(max_rank=3), reps, facts())
+@example(  # n == k - 1 made k*n + 1 provably at least 0, not 1, so the refusal without facts was lost (#224)
+    ("k*n+1", "k"), (-1, 0), sr.Facts().at_least("k", 1).at_most("k", 2).equal("n", "k-1")
+)
 def test_tile(shape: tuple[str, ...], repetitions: object, f: sr.Facts) -> None:
     held(lambda **kw: sr.tile(seen(shape), repetitions, **kw), f, [shape],  # type: ignore[arg-type]
          lambda real: np.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
