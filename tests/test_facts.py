@@ -20,7 +20,18 @@ from shaperules import Known, Refused, Unknown
 from shaperules.dims import sub
 
 from .oracle import NAMES, SIZES, check, empty, formulas, integers, seen, shapes, xp
-from .test_shape_rules import RUNS, axis_arguments, keys, kths, partition_axes, reshape_targets, tensordot_axes
+from .test_shape_rules import (
+    RUNS,
+    axis_arguments,
+    counts,
+    keys,
+    kths,
+    pad_widths,
+    partition_axes,
+    reps,
+    reshape_targets,
+    tensordot_axes,
+)
 
 
 @st.composite
@@ -211,6 +222,34 @@ def test_the_stacks(operands: list[tuple[str, ...]], name: str, f: sr.Facts) -> 
 def test_diff(shape: tuple[str, ...], n: int, axis: int, f: sr.Facts) -> None:
     held(lambda **kw: sr.diff(seen(shape), n, axis, **kw), f, [shape],
          lambda real: np.diff(empty(real[0]), n=n, axis=axis), likely=False)
+
+
+@RUNS
+@given(shapes(), st.one_of(st.none(), integers(-4, 3)), st.booleans(), facts())
+def test_arg_reduce(shape: tuple[str, ...], axis: int | None, keepdims: bool, f: sr.Facts) -> None:
+    held(lambda **kw: sr.arg_reduce(seen(shape), axis, keepdims, **kw), f, [shape],
+         lambda real: np.argmax(empty(real[0]), axis=axis, keepdims=keepdims))  # type: ignore[call-overload]
+
+
+@RUNS
+@given(shapes(max_rank=3), reps, facts())
+def test_tile(shape: tuple[str, ...], repetitions: object, f: sr.Facts) -> None:
+    held(lambda **kw: sr.tile(seen(shape), repetitions, **kw), f, [shape],  # type: ignore[arg-type]
+         lambda real: np.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
+
+
+@RUNS
+@given(shapes(max_rank=3), counts, st.one_of(st.none(), integers(-3, 2)), facts())
+def test_repeat(shape: tuple[str, ...], repeats: object, axis: int | None, f: sr.Facts) -> None:
+    held(lambda **kw: sr.repeat(seen(shape), repeats, axis, **kw), f, [shape],  # type: ignore[arg-type]
+         lambda real: np.repeat(empty(real[0]), repeats, axis=axis))  # type: ignore[call-overload]
+
+
+@RUNS
+@given(shapes(max_rank=3), pad_widths, st.sampled_from(["constant", "edge", "reflect", "wrap", "empty"]), facts())
+def test_pad(shape: tuple[str, ...], pad_width: object, mode: str, f: sr.Facts) -> None:
+    held(lambda **kw: sr.pad(seen(shape), pad_width, mode, **kw), f, [shape],  # type: ignore[arg-type]
+         lambda real: np.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
 
 
 @RUNS

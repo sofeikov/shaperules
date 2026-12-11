@@ -24,7 +24,17 @@ from shaperules.cases import FALSE, TRUE, Divides, _pins, all_of, any_of, compar
 
 from .oracle import EXCEPTIONS, call, check, empty, formulas, integers, seen, shapes
 from .test_facts import facts
-from .test_shape_rules import RUNS, axis_arguments, keys, reshape_targets, tensordot_axes
+from .test_shape_rules import (
+    RUNS,
+    axis_arguments,
+    counts,
+    keys,
+    optional_shapes,
+    pad_widths,
+    reps,
+    reshape_targets,
+    tensordot_axes,
+)
 
 N = sr.sym("n")
 
@@ -438,6 +448,113 @@ def test_broadcast_to_through_the_cases(shape: tuple[str, ...], target: tuple[st
     check(answer, [shape, target], lambda real: np.broadcast_to(empty(real[0]), real[1]), likely=False, facts=f)
 
 
+@RUNS
+@given(shapes(), axis_arguments, st.booleans(), facts())
+def test_reduce_through_the_cases(shape: tuple[str, ...], axis: Any, keepdims: bool, f: sr.Facts) -> None:
+    answer = _through_cases(sr.reduce(seen(shape), axis, keepdims, needs_elements=True), f)
+    check(answer, [shape], lambda real: np.max(empty(real[0]), axis=axis, keepdims=keepdims), likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(), st.one_of(st.none(), integers(-4, 3)), st.booleans(), facts())
+def test_arg_reduce_through_the_cases(shape: tuple[str, ...], axis: int | None, keepdims: bool, f: sr.Facts) -> None:
+    answer = _through_cases(sr.arg_reduce(seen(shape), axis, keepdims), f)
+    check(
+        answer,
+        [shape],
+        lambda real: np.argmax(empty(real[0]), axis=axis, keepdims=keepdims),  # type: ignore[call-overload]
+        likely=False,
+        facts=f,
+    )
+
+
+@RUNS
+@given(
+    st.sampled_from(["max", "min", "argmax", "argmin", "ptp", "average", "quantile"]),
+    shapes(max_rank=3),
+    axis_arguments,
+    st.booleans(),
+    facts(),
+)
+def test_reduce_shape_through_the_cases(
+    name: str, shape: tuple[str, ...], axis: Any, keepdims: bool, f: sr.Facts
+) -> None:
+    answer = _through_cases(sr.reduce_shape(name, seen(shape), axis, keepdims), f)
+
+    def numpy_call(real: list[tuple[int, ...]]) -> object:
+        arr = empty(real[0], dtype="float64")
+        if name == "quantile":
+            return np.quantile(arr, 0.5, axis=axis, keepdims=keepdims)
+        return getattr(np, name)(arr, axis=axis, keepdims=keepdims)
+
+    check(answer, [shape], numpy_call, likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(max_rank=3), st.integers(-1, 3), integers(-3, 2), optional_shapes, optional_shapes, facts())
+def test_diff_through_the_cases(
+    shape: tuple[str, ...], n: int, axis: int, prepend: tuple[str, ...] | None, append: tuple[str, ...] | None,
+    f: sr.Facts,
+) -> None:
+    answer = _through_cases(
+        sr.diff(
+            seen(shape), n, axis, None if prepend is None else seen(prepend), None if append is None else seen(append)
+        ),
+        f,
+    )
+    inputs = [s for s in (shape, prepend, append) if s is not None]
+
+    def numpy_call(real: list[tuple[int, ...]]) -> object:
+        values = iter(real)
+        first = empty(next(values))
+        keywords: dict[str, Any] = {}
+        if prepend is not None:
+            keywords["prepend"] = empty(next(values))
+        if append is not None:
+            keywords["append"] = empty(next(values))
+        return np.diff(first, n=n, axis=axis, **keywords)
+
+    check(answer, inputs, numpy_call, likely=False, facts=f)
+
+
+@RUNS
+@given(shapes(max_rank=3), reps, facts())
+def test_tile_through_the_cases(shape: tuple[str, ...], repetitions: object, f: sr.Facts) -> None:
+    answer = _through_cases(sr.tile(seen(shape), repetitions), f)  # type: ignore[arg-type]
+    check(answer, [shape], lambda real: np.tile(empty(real[0]), repetitions), likely=False, facts=f)  # type: ignore[arg-type]
+
+
+@RUNS
+@given(shapes(max_rank=3), counts, st.one_of(st.none(), integers(-3, 2)), facts())
+def test_repeat_through_the_cases(shape: tuple[str, ...], repeats: object, axis: int | None, f: sr.Facts) -> None:
+    answer = _through_cases(sr.repeat(seen(shape), repeats, axis), f)  # type: ignore[arg-type]
+    check(
+        answer,
+        [shape],
+        lambda real: np.repeat(empty(real[0]), repeats, axis=axis),  # type: ignore[call-overload]
+        likely=False,
+        facts=f,
+    )
+
+
+@RUNS
+@given(
+    shapes(max_rank=3),
+    pad_widths,
+    st.sampled_from(["constant", "edge", "reflect", "wrap", "empty", "maximum"]),
+    facts(),
+)
+def test_pad_through_the_cases(shape: tuple[str, ...], pad_width: object, mode: str, f: sr.Facts) -> None:
+    answer = _through_cases(sr.pad(seen(shape), pad_width, mode), f)  # type: ignore[arg-type]
+    check(
+        answer,
+        [shape],
+        lambda real: np.pad(empty(real[0]), pad_width, mode=mode),  # type: ignore[call-overload]
+        likely=False,
+        facts=f,
+    )
+
+
 # Q4: the likely reading is one of the cases, outside slices.
 
 
@@ -492,6 +609,12 @@ def test_the_likely_reading_is_a_case(
     _likely_is_a_case(sr.column_stack([a, b]))
     _likely_is_a_case(sr.dstack([a, b]))
     _likely_is_a_case(sr.broadcast_to(a, b))
+    _likely_is_a_case(sr.reduce(seen(shape), axis, needs_elements=True))
+    _likely_is_a_case(sr.arg_reduce(seen(shape)))
+    _likely_is_a_case(sr.tile(seen(shape), (-1,)))
+    _likely_is_a_case(sr.repeat(seen(shape), -1))
+    _likely_is_a_case(sr.repeat(seen(shape), [1, 2]))
+    _likely_is_a_case(sr.pad(seen(shape), 1, mode="reflect"))
 
 
 def test_a_size_of_as_many_terms_as_a_size_keeps_is_compared() -> None:
@@ -813,3 +936,137 @@ def test_join_and_broadcast_to_cases() -> None:
     assert tbt.cases.at({"n": 5, "m": 1}) == Known((3, 5, 4))
     tbt_bad = tbt.cases.at({"n": 5, "m": 2})
     assert isinstance(tbt_bad, Refused) and tbt_bad.refusal.raises == "RuntimeError"
+
+
+def test_reduction_and_function_cases() -> None:
+    # Reductions that need an element along an axis or over the whole array.
+    mx = sr.reduce_shape("max", ("n", 3), axis=0)
+    assert isinstance(mx, Unknown) and mx.cases is not None
+    assert str(mx.cases.valid) == "n >= 1"
+    assert mx.cases.at({"n": 2}) == Known((3,))
+    mx_zero = mx.cases.at({"n": 0})
+    assert isinstance(mx_zero, Refused) and mx_zero.refusal.kind == "reduce-empty"
+
+    mx_all = sr.reduce_shape("max", ("n", "m"), axis=None)
+    assert isinstance(mx_all, Unknown) and mx_all.cases is not None
+    assert str(mx_all.cases.valid) == "n >= 1 and m >= 1"
+    assert mx_all.cases.at({"n": 1, "m": 2}) == Known(())
+    assert isinstance(mx_all.cases.at({"n": 0, "m": 2}), Refused)
+
+    ag = sr.arg_reduce(("n", 3), axis=0)
+    assert isinstance(ag, Unknown) and ag.cases is not None
+    assert str(ag.cases.valid) == "n >= 1" and ag.cases.at({"n": 2}) == Known((3,))
+
+    # quantile raises IndexError (`quantile-empty`) on empty reduced axes, and leaves cases None where
+    # several axes with a kept axis that may be empty depend on the NumPy version.
+    qt = sr.reduce_shape("quantile", ("n", 3), axis=0)
+    assert isinstance(qt, Unknown) and qt.cases is not None
+    assert str(qt.cases.valid) == "n >= 1"
+    qt_zero = qt.cases.at({"n": 0})
+    assert isinstance(qt_zero, Refused) and qt_zero.refusal.kind == "quantile-empty"
+    assert qt_zero.refusal.raises == "IndexError"
+    qt_multi = sr.reduce_shape("quantile", ("n", "m", "k"), axis=(0, 1))
+    assert isinstance(qt_multi, Unknown) and qt_multi.cases is None
+    qt_multi_nonempty = sr.reduce_shape("quantile", ("n", "m", 3), axis=(0, 1))
+    assert isinstance(qt_multi_nonempty, Unknown) and qt_multi_nonempty.cases is not None
+    assert str(qt_multi_nonempty.cases.valid) == "n >= 1 and m >= 1"
+
+    # average raises ZeroDivisionError when the result holds no elements.
+    avg = sr.reduce_shape("average", ("n", 3), axis=1)
+    assert isinstance(avg, Unknown) and avg.cases is not None
+    assert str(avg.cases.valid) == "n >= 1"
+    avg_zero = avg.cases.at({"n": 0})
+    assert isinstance(avg_zero, Refused) and avg_zero.refusal.kind == "average-empty"
+    assert avg_zero.refusal.raises == "ZeroDivisionError"
+
+    # torch quantile refuses any empty array (`reduce-empty-array`).
+    torch = sr.library("torch")
+    tqt = torch.reduce_shape("quantile", ("n", 2), axis=1)
+    assert isinstance(tqt, Unknown) and tqt.cases is not None
+    assert str(tqt.cases.valid) == "n >= 1" and tqt.cases.at({"n": 2}) == Known((2,))
+    tqt_zero = tqt.cases.at({"n": 0})
+    assert isinstance(tqt_zero, Refused) and tqt_zero.refusal.raises == "RuntimeError"
+
+    # diff clamps at 0 when the axis is shorter than n, and combines with prepend/append joins.
+    df = sr.diff(("n", 4), n=2, axis=0)
+    assert isinstance(df, Unknown) and df.cases is not None
+    assert df.cases.valid == TRUE
+    assert df.cases.at({"n": 5}) == Known((3, 4)) and df.cases.at({"n": 1}) == Known((0, 4))
+    df_pre = sr.diff(("n", "m"), n=2, axis=1, prepend=("k", 1))
+    assert isinstance(df_pre, Unknown) and df_pre.cases is not None
+    assert str(df_pre.cases.valid) == "k == n"
+    assert df_pre.cases.at({"k": 3, "n": 3, "m": 0}) == Known((3, 0))
+    assert df_pre.cases.at({"k": 3, "n": 3, "m": 4}) == Known((3, 3))
+    assert isinstance(df_pre.cases.at({"k": 2, "n": 3, "m": 4}), Refused)
+
+    # tile: negative counts pass only on an empty axis under NumPy/torch, and never under JAX.
+    tl = sr.tile(("n", 3), (-1, 2))
+    assert isinstance(tl, Unknown) and tl.cases is not None
+    assert str(tl.cases.valid) == "n == 0"
+    assert tl.cases.at({"n": 0}) == Known((0, 6))
+    assert isinstance(tl.cases.at({"n": 2}), Refused)
+    tl_sym = sr.tile(("n", 3), ("k - 1", 2))
+    assert isinstance(tl_sym, Unknown) and tl_sym.cases is not None
+    assert str(tl_sym.cases.valid) == "k >= 1 or n == 0"
+    assert tl_sym.cases.at({"n": 0, "k": 0}) == Known((0, 6))
+    assert tl_sym.cases.at({"n": 2, "k": 3}) == Known((4, 6))
+    assert isinstance(tl_sym.cases.at({"n": 2, "k": 0}), Refused)
+    jax = sr.library("jax")
+    jtl = jax.tile(("n", 3), ("k - 1", 2))
+    assert isinstance(jtl, Unknown) and jtl.cases is not None
+    assert str(jtl.cases.valid) == "k >= 1"
+    assert isinstance(jtl.cases.at({"n": 0, "k": 0}), Refused)
+
+    # repeat: single negative or formula count, and sequence of counts (length before sign).
+    rp1 = sr.repeat(("n", 3), -1, axis=0)
+    assert isinstance(rp1, Unknown) and rp1.cases is not None
+    assert str(rp1.cases.valid) == "n == 0" and rp1.cases.at({"n": 0}) == Known((0, 3))
+    assert isinstance(rp1.cases.at({"n": 1}), Refused)
+    rp_sym = sr.repeat(("n", 3), "k - 1", axis=0)
+    assert isinstance(rp_sym, Unknown) and rp_sym.cases is not None
+    assert str(rp_sym.cases.valid) == "k >= 1 or n == 0"
+    assert rp_sym.cases.at({"n": 0, "k": 0}) == Known((0, 3))
+    assert isinstance(rp_sym.cases.at({"n": 2, "k": 0}), Refused)
+    rp_many = sr.repeat(("n",), [1, -3], axis=0)
+    assert isinstance(rp_many, Unknown) and rp_many.cases is not None
+    assert rp_many.cases.valid == FALSE
+    rm_cnt = rp_many.cases.at({"n": 3})
+    rm_neg = rp_many.cases.at({"n": 2})
+    assert isinstance(rm_cnt, Refused) and rm_cnt.refusal.kind == "repeat-count"
+    assert isinstance(rm_neg, Refused) and rm_neg.refusal.kind == "negative-size"
+    rp_many_sym = sr.repeat(("n",), ["k - 1", 2], axis=0)
+    assert isinstance(rp_many_sym, Unknown) and rp_many_sym.cases is not None
+    assert str(rp_many_sym.cases.valid) == "n == 2 and k >= 1"
+    assert rp_many_sym.cases.at({"n": 2, "k": 1}) == Known((2,))
+    assert isinstance(rp_many_sym.cases.at({"n": 2, "k": 0}), Refused)
+    assert isinstance(rp_many_sym.cases.at({"n": 1, "k": 1}), Refused)
+
+    # pad: negative formula widths and reading-mode empty axes, plus torch cropping.
+    pd_neg = sr.pad(("n",), ("k - 1",))
+    assert isinstance(pd_neg, Unknown) and pd_neg.cases is not None
+    assert str(pd_neg.cases.valid) == "k >= 1"
+    assert pd_neg.cases.at({"n": 2, "k": 1}) == Known((2,))
+    assert isinstance(pd_neg.cases.at({"n": 0, "k": 0}), Refused)
+    pd_ref = sr.pad(("n",), (("k - 1", 0),), mode="reflect")
+    assert isinstance(pd_ref, Unknown) and pd_ref.cases is not None
+    assert pd_ref.cases.at({"n": 0, "k": 1}) == Known((0,))
+    assert pd_ref.cases.at({"n": 2, "k": 3}) == Known((4,))
+    pd_ref_neg = pd_ref.cases.at({"n": 1, "k": 0})
+    pd_ref_emp = pd_ref.cases.at({"n": 0, "k": 2})
+    assert isinstance(pd_ref_neg, Refused) and pd_ref_neg.refusal.kind == "pad-width"
+    assert isinstance(pd_ref_emp, Refused) and pd_ref_emp.refusal.kind == "pad-empty-axis"
+    tpd = torch.pad(("n", 3), ((-2, 1), (0, 0)))
+    assert isinstance(tpd, Unknown) and tpd.cases is not None
+    assert str(tpd.cases.valid) == "n >= 2" and tpd.cases.at({"n": 2}) == Known((1, 3))
+    assert isinstance(tpd.cases.at({"n": 1}), Refused)
+
+    # ANY and runs leave cases as None.
+    for no_cases in (
+        sr.reduce_shape("max", (sr.ANY, 3), axis=0),
+        sr.reduce_shape("max", ("*B", "n"), axis=-1),
+        sr.diff((sr.ANY,), n=1),
+        sr.tile((sr.ANY,), (-1,)),
+        sr.repeat((sr.ANY,), -1, axis=0),
+        sr.pad((sr.ANY,), 1, mode="reflect"),
+    ):
+        assert isinstance(no_cases, Unknown) and no_cases.cases is None, no_cases
