@@ -119,9 +119,45 @@ True
 
 ```
 
+## Reading a signature from a guard
+
+A client that infers shape annotations for unannotated code gives each parameter axis a fresh name and asks for the parts of the guard rather than its text. `Precondition.parts()` returns a `GuardParts` holding the parts common to every path, and `Path.parts()` returns the parts of one path:
+
+- `same`: equivalence classes of names that must have one size (such as `x1 == w0`).
+- `solved`: names written as an integer or formula of other names (such as `b -> 2*c`).
+- `bounds`: bounds (`n >= 1`, `k <= n`) as `Facts`.
+- `divides`: positive divisibility checks (`a % 4 == 0`).
+- `other`: everything else (`or`, `!=`, negated divisibility, comparisons of formulas that do not solve for one name).
+
+`same` and `solved` are what a signature uses; `bounds`, `divides` and `other` are what an annotation cannot say. Under `generic=True`, `parts(generic=True)` drops each part of an `"or"` that pins a name to 0 or 1, the reading `Unknown.likely` takes, so `b0 == 1 or b0 == w1` reads as `b0 == w1`. That is a reading, not a proof: the rebuilt condition agrees with the guard wherever no name is 0 or 1.
+
+```python
+>>> mlp = Chain(
+...     inputs={"x": ("x0", "x1"), "w": ("w0", "w1"), "bias": ("b0",)},
+...     steps=[
+...         Step("matmul", Ref("x"), Ref("w")),
+...         Step("broadcast", Ref(0), Ref("bias")),
+...         Step("reduce_shape", "max", Ref(1), axis=-1),
+...     ],
+... )
+>>> inferred = sr.requires(mlp)
+>>> [sorted(group) for group in inferred.parts().same]
+[['w0', 'x1']]
+>>> generic = inferred.paths[0].parts(generic=True)
+>>> [sorted(group) for group in generic.same]
+[['b0', 'w1'], ['w0', 'x1']]
+>>> generic.bounds
+Facts(w1 >= 2)
+>>> print(generic.other)
+True
+
+```
+
+From `generic.same`, a client unifies `x1` with `w0` and `b0` with `w1` to read the signature `x: (x0, w0), w: (w0, w1), bias: (w1,) -> (x0,)`, with `w1 >= 2` left as a runtime check or note.
+
 ## Next
 
 - [The three answers](answers.md#the-cases): how a single rule writes its `Unknown.cases`.
 - [Repairs](repairs.md): finding small edits that make a single call succeed.
-- [API reference](../reference/api.md#preconditions-of-a-chain): `requires`, `Chain`, `Step`, `Ref`, `Precondition`, `Path` and `Open`.
+- [API reference](../reference/api.md#preconditions-of-a-chain): `requires`, `Chain`, `Step`, `Ref`, `Precondition`, `Path`, `Open` and `GuardParts`.
 - [Preconditions of a chain: design](../internals/requires.md): how the forward pass works, what it costs, and what follows.

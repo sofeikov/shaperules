@@ -34,14 +34,16 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from . import axes, elementwise, functions, indexing, products, reshaping
+from . import axes, elementwise, forms, functions, indexing, products, reshaping
 from ._gate import gated
 from .cases import (
     FALSE,
     TRUE,
     AllOf,
     AnyOf,
+    Compare,
     Condition,
+    Divides,
     all_of,
     any_of,
     compare,
@@ -49,15 +51,18 @@ from .cases import (
 )
 from .dims import (
     AnyDim,
+    Dim,
     Run,
     Shape,
     ShapeLike,
+    _difference,
     as_shape,
     names,
     substitute_shape,
     sym,
 )
 from .facts import Contradiction, Facts
+from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
 
 _SHAPE_RULES: Mapping[str, Callable[..., Outcome[Any]]] = MappingProxyType({
@@ -210,6 +215,52 @@ class Chain:
         return (_chain, (dict(self.inputs), self.steps))
 
 
+def _guard_parts(
+    same: tuple[frozenset[str], ...],
+    solved: dict[str, Dim],
+    bounds: Facts,
+    divides: tuple[Divides, ...],
+    other: Condition,
+) -> GuardParts:
+    return GuardParts(same, MappingProxyType(solved), bounds, divides, other)
+
+
+@dataclass(frozen=True, slots=True)
+class GuardParts:
+    """The parts of a guard or path condition, for clients that write type annotations.
+
+    `same` and `solved` are what a signature uses; `bounds`, `divides` and
+    `other` are what an annotation cannot say, which a client reports or emits
+    as a run-time guard.
+
+    Attributes:
+        same: Equivalence classes of names that must have one size, each a
+            `frozenset` of two or more names (such as `x1 == w0 == k`), sorted
+            by their least name.
+        solved: Names written as an integer or formula of other names (such as
+            `b -> 2*c` or `x1 -> 3`), read-only and acyclic.
+        bounds: Bounds (`n >= 1`, `n <= 4`, `k <= n`) as `Facts`.
+        divides: Positive divisibility checks (`a % 4 == 0`), in order.
+        other: Everything else: `"or"`, `"!="`, negated divisibility, and
+            comparisons of formulas that do not solve for one name. `TRUE`
+            when nothing remains, `FALSE` when the condition never holds.
+    """
+
+    same: tuple[frozenset[str], ...]
+    solved: Mapping[str, Dim]
+    bounds: Facts
+    divides: tuple[Divides, ...]
+    other: Condition
+
+    def __reduce__(
+        self,
+    ) -> tuple[
+        Callable[[tuple[frozenset[str], ...], dict[str, Dim], Facts, tuple[Divides, ...], Condition], GuardParts],
+        tuple[tuple[frozenset[str], ...], dict[str, Dim], Facts, tuple[Divides, ...], Condition],
+    ]:
+        return (_guard_parts, (self.same, dict(self.solved), self.bounds, self.divides, self.other))
+
+
 @dataclass(frozen=True, slots=True)
 class Path:
     """One way a chain reaches its end: the condition it took and the last step's shape.
@@ -221,6 +272,21 @@ class Path:
 
     when: Condition
     shape: Shape
+
+    def parts(self, generic: bool = False) -> GuardParts:
+        """The structured parts of this path's condition.
+
+        Args:
+            generic: When True, drops each part of an `"or"` that pins a name
+                to 0 or 1 (the reading `Unknown.likely` takes), so
+                `g == 1 or g == h` reads as `g == h`. That is a reading, not
+                a proof: the rebuilt condition agrees with `when` wherever no
+                name is 0 or 1.
+
+        Returns:
+            The `GuardParts` of `when`.
+        """
+        return _extract_parts(self.when, generic=generic)
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +325,22 @@ class Precondition:
     paths: tuple[Path, ...]
     open: tuple[Open, ...]
     complete: bool
+
+    def parts(self, generic: bool = False) -> GuardParts:
+        """The parts every path of the guard holds.
+
+        Factors out the conjuncts common to every clause of `guard` and
+        leaves any remaining disjunction in `GuardParts.other`.
+
+        Args:
+            generic: When True, drops each part of an `"or"` that pins a name
+                to 0 or 1 (the reading `Unknown.likely` takes). That is a
+                reading, not a proof.
+
+        Returns:
+            The `GuardParts` of `guard`.
+        """
+        return _extract_parts(self.guard, generic=generic)
 
 
 def _refs(value: Any) -> Iterator[Ref]:
@@ -423,6 +505,218 @@ def _tidy_guard(condition: Condition) -> Condition:
 
     rebuilt = [all_of(*parts) for parts in clauses]
     return any_of(*rebuilt)
+
+
+def _generic(condition: Condition) -> Condition:
+    """Drop each part of an `"or"` that pins a name to 0 or 1 (the reading `Unknown.likely` takes)."""
+    if isinstance(condition, AllOf):
+        return all_of(*(_generic(part) for part in condition.parts))
+    if isinstance(condition, AnyOf):
+        kept = [
+            _generic(part)
+            for part in condition.parts
+            if not any(value in (0, 1) for value in part.pins().values())
+        ]
+        return any_of(*kept)
+    return condition
+
+
+def _conjunct_key(condition: Condition) -> object:
+    """Canonical key for a conjunct, treating symmetric `a == b` and `b == a` as one."""
+    if isinstance(condition, Compare) and condition.op == "==":
+        pair = _two_name_equal(condition.left, condition.right)
+        if pair is not None:
+            return ("same", min(pair), max(pair))
+    return condition
+
+
+def _factor_common(condition: Condition) -> list[Condition]:
+    """Flatten a condition into top-level conjuncts, factoring out conjuncts shared by every clause of an `"or"`."""
+    if condition == TRUE:
+        return []
+    if isinstance(condition, AllOf):
+        out: list[Condition] = []
+        for part in condition.parts:
+            out.extend(_factor_common(part))
+        return out
+    if not isinstance(condition, AnyOf) or len(condition.parts) <= 1:
+        return [condition]
+
+    clauses = [_clause_parts(part) for part in condition.parts]
+    key_maps = [{_conjunct_key(lit): lit for lit in clause} for clause in clauses]
+    shared_keys = [key for key in key_maps[0] if all(key in km for km in key_maps[1:])]
+    if not shared_keys:
+        return [condition]
+    shared_set = set(shared_keys)
+    common = [key_maps[0][key] for key in shared_keys]
+    remainders = [all_of(*(lit for lit in clause if _conjunct_key(lit) not in shared_set)) for clause in clauses]
+    rest = _tidy_guard(any_of(*remainders))
+    return common if rest == TRUE else [*common, rest]
+
+
+def _two_name_equal(left: Dim | int, right: Dim | int) -> tuple[str, str] | None:
+    """`(a, b)` when `left == right` states `a == b` for two distinct names, else None."""
+    diff = _difference(left, right)
+    if not isinstance(diff, PolyForm) or len(diff.terms) != 2:
+        return None
+    (m1, c1), (m2, c2) = diff.terms
+    if c1 == -c2 and len(m1) == 1 and len(m2) == 1 and isinstance(m1[0], str) and isinstance(m2[0], str):
+        return m1[0], m2[0]
+    return None
+
+
+def _solvable_names(diff: PolyForm) -> list[tuple[str, int]]:
+    """Names appearing only as a single linear term with coefficient +1 or -1 in `diff`."""
+    linear: dict[str, int] = {}
+    blocked: set[str] = set()
+    for mono, coeff in diff.terms:
+        if not mono:
+            continue
+        if len(mono) == 1 and isinstance(mono[0], str) and coeff in (1, -1):
+            linear[mono[0]] = coeff
+        else:
+            for atom in mono:
+                if isinstance(atom, str):
+                    blocked.add(atom)
+                else:
+                    blocked.update(forms.names(atom.inner))
+    return [(name, coeff) for name, coeff in linear.items() if name not in blocked]
+
+
+def _creates_cycle(name: str, formula: Dim, solved: Mapping[str, Dim]) -> bool:
+    """Whether adding `name -> formula` introduces a dependency cycle in `solved`."""
+    if isinstance(formula, int):
+        return False
+    seen: set[str] = set()
+    stack = list(names(formula))
+    while stack:
+        cur = stack.pop()
+        if cur == name:
+            return True
+        if cur in seen:
+            continue
+        seen.add(cur)
+        nxt = solved.get(cur)
+        if nxt is not None and not isinstance(nxt, int):
+            stack.extend(names(nxt))
+    return False
+
+
+def _solve_equality(left: Dim | int, right: Dim | int, solved: Mapping[str, Dim]) -> tuple[str, Dim] | None:
+    """Solve `left == right` for one un-solved name of coefficient +-1 as a `Dim`, or None."""
+    diff = _difference(left, right)
+    if not isinstance(diff, PolyForm):
+        return None
+    candidates = _solvable_names(diff)
+    if not candidates:
+        return None
+
+    preferred = [n for n in (forms.as_name(left), forms.as_name(right)) if n is not None]
+    options: list[tuple[tuple[int, int, str], str, Dim]] = []
+    for name, coeff in candidates:
+        if name in solved:
+            continue
+        rhs_form = forms.sub(forms.atom(name), diff) if coeff == 1 else forms.add(diff, forms.atom(name))
+        const = forms.as_constant(rhs_form)
+        if const is not None:
+            if const < 0:
+                continue
+            rhs: Dim = const
+            nonneg_rank = 0
+        else:
+            if len(rhs_form.terms) > forms.MAX_TERMS or not forms.within(rhs_form) or forms.never_size(rhs_form):
+                continue
+            rhs = rhs_form
+            low = forms.lower_bound(rhs_form)
+            nonneg_rank = 0 if low is not None and low >= 0 else 1
+        if _creates_cycle(name, rhs, solved):
+            continue
+        pref_rank = preferred.index(name) if name in preferred else len(preferred)
+        options.append(((pref_rank, nonneg_rank, name), name, rhs))
+    if not options:
+        return None
+    options.sort(key=lambda item: item[0])
+    _, chosen_name, chosen_rhs = options[0]
+    return chosen_name, chosen_rhs
+
+
+def _extract_parts(condition: Condition, *, generic: bool = False) -> GuardParts:
+    """Decompose `condition` into `GuardParts`."""
+    if generic:
+        condition = _generic(condition)
+        condition, _ = _carry_pins(condition)
+        condition = _tidy_guard(condition)
+    if condition == FALSE:
+        return GuardParts((), MappingProxyType({}), Facts(), (), FALSE)
+    if condition == TRUE:
+        return GuardParts((), MappingProxyType({}), Facts(), (), TRUE)
+
+    parts = _factor_common(condition)
+    parent: dict[str, str] = {}
+
+    def find(name: str) -> str:
+        while parent.get(name, name) != name:
+            parent[name] = parent.get(parent[name], parent[name])
+            name = parent[name]
+        return name
+
+    def union(a: str, b: str) -> None:
+        parent.setdefault(a, a)
+        parent.setdefault(b, b)
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    solved: dict[str, Dim] = {}
+    bounds = Facts()
+    divides_list: list[Divides] = []
+    other_list: list[Condition] = []
+
+    for part in parts:
+        if part == TRUE:
+            continue
+        if part == FALSE:
+            return GuardParts((), MappingProxyType({}), Facts(), (), FALSE)
+        if isinstance(part, Divides):
+            if not part.negated:
+                divides_list.append(part)
+            else:
+                other_list.append(part)
+            continue
+        if isinstance(part, Compare):
+            if part.op == "==":
+                pair = _two_name_equal(part.left, part.right)
+                if pair is not None:
+                    union(pair[0], pair[1])
+                    continue
+                found = _solve_equality(part.left, part.right, solved)
+                if found is not None:
+                    solved[found[0]] = found[1]
+                    continue
+                other_list.append(part)
+                continue
+            if part.op in ("<=", ">="):
+                try:
+                    added = part.as_facts(bounds)
+                except Contradiction:
+                    return GuardParts((), MappingProxyType({}), Facts(), (), FALSE)
+                if added is not None:
+                    bounds = added
+                    continue
+            other_list.append(part)
+            continue
+        other_list.append(part)
+
+    groups: dict[str, set[str]] = {}
+    for name in parent:
+        groups.setdefault(find(name), set()).add(name)
+    same = tuple(frozenset(members) for _, members in sorted(groups.items()) if len(members) > 1)
+    divides = tuple(dict.fromkeys(divides_list))
+    other = _tidy_guard(all_of(*other_list))
+    return GuardParts(same=same, solved=MappingProxyType(solved), bounds=bounds, divides=divides, other=other)
 
 
 def _match_expect(
