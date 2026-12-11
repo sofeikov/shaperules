@@ -691,9 +691,10 @@ def test_a_size_in_doubt_decides_which_refusal(
     (lambda s: sr.vecdot(*s), lambda s: np.vecdot(empty(s[0]), empty(s[1])), [(2, 3), ("n+2", "m")], "vecdot-core"),
     (lambda s: sr.matmul(*s), lambda s: np.matmul(empty(s[0]), empty(s[1])), [(2, 2, 3), ("n+2", "m", 4)],
      "matmul-core"),
-    # A summed size in doubt before an axis out of range: NumPy compares the sizes of each pair in turn.
+    # A summed size in doubt before an axis out of range: NumPy compares the sizes of each pair in turn. `n` and 0
+    # differ wherever `n` is not 0; `n` and 3 have no likely reading, since they may meet (#231).
     (lambda s: sr.tensordot(*s, ([0, 1], [0, 5])), lambda s: np.tensordot(empty(s[0]), empty(s[1]), ([0, 1], [0, 5])),
-     [("n", 3), (3, 4)], "tensordot-size"),
+     [("n", 3), (0, 4)], "tensordot-size"),
     # The sizes at axis 0 are in doubt, those at axis 2 differ at every size: NumPy names axis 0 wherever n is not 2.
     (lambda s: sr.concatenate(s, axis=1), lambda s: np.concatenate([empty(x) for x in s], axis=1),
      [("n", 1, 0), (2, 1, 1)], "join-mismatch"),
@@ -751,10 +752,27 @@ def test_tensordot_with_two_formulas_summed_before_an_axis_out_of_range_has_no_l
     with pytest.raises(ValueError, match="shape-mismatch"):
         np.tensordot(empty((16,)), empty((18,)), axes)
     check(answer, [("k+n",), ("2*m",)], lambda s: np.tensordot(empty(s[0]), empty(s[1]), axes))
-    # An integer against a formula is apart at large sizes: its refusal stays the likely reading (#163).
-    sized = sr.tensordot(("n",), (3,), axes)
+    # An integer a formula reaches only where a name is 0 or 1 is apart at large sizes: its refusal stays the likely
+    # reading (#163).
+    sized = sr.tensordot(("n",), (0,), axes)
     assert isinstance(sized, sr.Unknown) and isinstance(sized.likely, sr.Refused)
     assert sized.likely.refusal.kind == "tensordot-size"
+
+
+@numpy_only
+@pytest.mark.parametrize(("a", "b", "axes"), [
+    (("k-3", 0, 0), (4,), 3),
+    ((0, "k//3+1", 0), (3,), 2),
+    (("n",), (3,), ([0, 1, -1], [0, 1, -1])),
+])
+def test_tensordot_with_a_formula_that_may_meet_an_integer_before_an_axis_out_of_range_has_no_likely_reading(
+    a: tuple[str | int, ...], b: tuple[int, ...], axes: Any,
+) -> None:
+    # `k - 3` and 4 differ at most sizes, where NumPy raises ValueError, and meet at k = 7, where it goes on to the
+    # axis out of range and raises IndexError: the exception depends on k, and the rule bets on neither (#231).
+    answer = sr.tensordot(a, b, axes)
+    assert isinstance(answer, sr.Unknown) and answer.likely is None, answer
+    check(answer, [a, b], lambda s: np.tensordot(empty(s[0]), empty(s[1]), axes))
 
 
 @RUNS
@@ -962,6 +980,7 @@ def _check_tensordot(
 
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=3), tensordot_axes)
+@example(("k-3", "0", "0"), ("4",), 3)  # k - 3 and 4 meet at k = 7, so NumPy raises IndexError there (#231)
 def test_tensordot(a: tuple[str, ...], b: tuple[str, ...], axes: object) -> None:
     _check_tensordot(sr.tensordot(seen(a), seen(b), axes), a, b, axes)  # type: ignore[arg-type]
 

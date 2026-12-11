@@ -324,9 +324,10 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
     # The pairs of sizes in doubt, by their axes as written: the call is valid only where each pair fits.
     pending: list[tuple[int, int, Dim, Dim]] = []
     doubtful = False
-    # The refusal of the first pair of sizes in doubt, which NumPy raises wherever they differ; None where the
-    # first doubt is which sizes a run puts there, or where the pair has no likely reading of its own: two formulas
-    # such as `k + n` and `2*m`, equal wherever `k + n = 2*m`, at large sizes too.
+    # The refusal of the first pair of sizes in doubt, which NumPy raises wherever they differ, where they likely
+    # differ (`apart_when_large`, `n` and 0); None where the first doubt is which sizes a run puts there, or where
+    # the pair may well meet: `k - 3` and 4 meet at `k = 7`, where NumPy goes on to an axis out of range and raises
+    # IndexError (#231), and `k + n` and `2*m` wherever `k + n = 2*m`.
     first_apart: Refused | None = None
     in_runs: list[Unknown[Shape]] = []
     fixed_a: list[int] = []
@@ -366,7 +367,7 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
         if isinstance(check, Refused):
             return check
         if isinstance(check, Unknown):
-            if not doubtful and check.likely is not None:
+            if not doubtful and isinstance(check.likely, Refused):
                 first_apart = between(refusal, *sizes)
             doubtful = True
             pending.append((x, y, *sizes))

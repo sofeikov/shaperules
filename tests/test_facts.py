@@ -198,6 +198,7 @@ def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int, f: sr.Facts) 
 
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=3), tensordot_axes, facts())
+@example(("0", "k//3+1", "0"), ("3",), 2, sr.Facts())  # k//3 + 1 and 3 meet at k = 7 (#231)
 def test_tensordot(a: tuple[str, ...], b: tuple[str, ...], axes: object, f: sr.Facts) -> None:
     plain = sr.tensordot(seen(a), seen(b), axes)  # type: ignore[arg-type]
     if isinstance(plain, Unknown) and "depends on the NumPy version" in plain.reason:
