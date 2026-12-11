@@ -955,6 +955,69 @@ class Library:
     type of `torch.tensor` of it. JAX's `jnp.result_type` makes no array
     and gives the default integer whatever the value: False.
     """
+    bool_as_array: bool
+    """Whether a Python bool given as itself is read as an array of `bool`, which the tables answer for.
+
+    NumPy's functions take `True` as `np.asarray(True)`. No other library
+    was asked what it does with the value beside every input: where it
+    refuses every Python number it refuses a bool too, where that was
+    measured (`bool_refused_with_numbers`), and elsewhere the answer is
+    `Unknown`.
+    """
+    bool_refused_with_numbers: frozenset[str]
+    """The rules where the library refuses a Python bool in each place it refuses a Python int, a float and a complex.
+
+    By the rule's public name: `"ufunc_dtypes"` (`ufunc_dtype` with it)
+    and `"product_dtype"`. The class is the one measured for a Python int
+    in that place, of which the bool's is the same or a subclass. torch was
+    asked for every ufunc and every product, beside every input, a 0-d one
+    included: `atan2(t, True)` and `matmul(t, True)` raise `TypeError` as
+    `atan2(t, 1)` and `matmul(t, 1)` do. JAX's ufuncs are read so too;
+    its products were not asked.
+    """
+    ints_converted_first: bool
+    """Whether a ufunc makes an array of each Python int before it runs, so that one that does not fit refuses the call.
+
+    Whatever the other operands are: NumPy's `np.power(2**63, -1)` raises
+    `OverflowError` and never reaches the negative power, and torch's
+    `add(2**64, 2**63)` raises `OverflowError` where `add(2**63, 2)`
+    raises `RuntimeError`. JAX was not asked: its answer is read from the
+    cells of each int alone.
+    """
+    power_operator_before_2_3: bool
+    """Whether the versions the tables describe include NumPy 2.1 and 2.2, whose `**` read an exponent's value.
+
+    `dtypes._power_before_2_3` answers `Unknown` where those versions gave
+    another type than the tables' newest one.
+    """
+    products_refuse_no_axes_first: bool
+    """Whether `matmul` and `vecdot` refuse an operand with no axes before anything else, as JAX was asked.
+
+    Beside an array of any type, another 0-d array, a Python number or a
+    Python bool, and for element types it has no loop for. The one refusal
+    before it is of a Python int the library cannot make. A library whose
+    tables hold a 0-d input, as torch's do, reads the cell instead.
+    """
+    no_axes_beside_number_tabulated: bool
+    """Whether `matmul` and `vecdot` of an operand with no axes beside a Python number refuse as the tables hold.
+
+    NumPy's order of refusals is in its tables; another library's was not
+    asked, and the answer there is `Unknown`.
+    """
+    can_cast_as_numpy: str | None
+    """The library as a refusal of `can_cast` names it, where its `can_cast` reads its arguments as NumPy 2's does.
+
+    The target first, then the casting rule, then the source, refusing a
+    Python number given as itself: `"NumPy 2"` and `"JAX"`. None where
+    `can_cast` reads them otherwise, as torch's, which takes no rule.
+    """
+    python_int_words: str | None
+    """The library's own words for what a Python int alone is made by its value, or None to list the types it gives.
+
+    NumPy's: `"int64, or uint64 or an object from 2**63"`.
+    """
+    ints_in_object_arrays: bool
+    """Whether the library holds a Python int that no integer type holds in an array of objects, as NumPy does."""
     reduce_over_an_axis: Mapping[tuple[str, str], str]
     """Where a reduction over an axis gives another answer than its cell, which is asked with no axis.
 

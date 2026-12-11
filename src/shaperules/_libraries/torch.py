@@ -223,6 +223,17 @@ TORCH = Library(
     products=PRODUCTS,
     functions=FUNCTIONS,
     lone_int_by_value=True,
+    # Asked of every ufunc and product beside every input (#167, #188).
+    bool_as_array=False,
+    bool_refused_with_numbers=frozenset({"ufunc_dtypes", "product_dtype"}),
+    # `add(2**64, 2**63)` raises `OverflowError`, `add(2**63, 2)` `RuntimeError` (#188).
+    ints_converted_first=True,
+    power_operator_before_2_3=False,
+    products_refuse_no_axes_first=False,
+    no_axes_beside_number_tabulated=False,
+    can_cast_as_numpy=None,
+    python_int_words=None,
+    ints_in_object_arrays=False,
     reduce_over_an_axis=REDUCE_OVER_AN_AXIS,
     vector_products=VECTOR_PRODUCTS,
     methods_refused=frozenset(),

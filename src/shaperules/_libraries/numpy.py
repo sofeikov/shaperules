@@ -275,6 +275,15 @@ NUMPY = Library(
     arguments=ARGUMENTS,
     # The rules name NumPy's exceptions.
     lone_int_by_value=True,
+    bool_as_array=True,
+    bool_refused_with_numbers=frozenset(),
+    ints_converted_first=True,
+    power_operator_before_2_3=True,
+    products_refuse_no_axes_first=False,
+    no_axes_beside_number_tabulated=True,
+    can_cast_as_numpy="NumPy 2",
+    python_int_words="int64, or uint64 or an object from 2**63",
+    ints_in_object_arrays=True,
     reduce_over_an_axis={},
     vector_products=frozenset(),
     # NumPy refuses the methods of every ufunc not of two inputs and one output.
