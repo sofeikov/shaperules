@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from functools import partial
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from ._context import ACTIVE
 from .cases import TRUE, Case, Cases, Condition, Split, _tidy
 from .dims import Dim, Run, Shape, Sizes
 from .outcome import Known, Outcome, Refused, Unknown
+
+T = TypeVar("T")
 
 
 def split(cases: Iterable[Case[Sizes]]) -> Split | Known[Sizes] | Refused:
@@ -113,7 +115,7 @@ def with_cases(answer: Outcome[Shape], pieces: Sequence[Later]) -> Outcome[Shape
     return holding(answer, decided)
 
 
-def later(answer: Outcome[Shape], pieces: Sequence[Later]) -> Outcome[Shape]:
+def later(answer: Outcome[T], pieces: Sequence[Later]) -> Outcome[T]:
     """An `Unknown` whose cases `join` writes from the pieces when they are first read.
 
     Args:
@@ -128,10 +130,10 @@ def later(answer: Outcome[Shape], pieces: Sequence[Later]) -> Outcome[Shape]:
     return holding(answer, partial(_written, tuple(pieces)))
 
 
-def holding(answer: Unknown[Shape], cases: Cases | Callable[[], Cases | None]) -> Unknown[Shape]:
+def holding(answer: Unknown[T], cases: Cases | Callable[[], Cases | None]) -> Unknown[T]:
     """The answer with these cases, or with the function that writes them when they are first read."""
     # Not `dataclasses.replace`, which costs more than many a rule.
-    out = Unknown(answer.reason, answer.likely, answer.doubts, answer.partial)
+    out: Unknown[T] = Unknown(answer.reason, answer.likely, answer.doubts, answer.partial)
     object.__setattr__(out, "_cases", cases)
     return out
 

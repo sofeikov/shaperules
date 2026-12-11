@@ -24,19 +24,22 @@ them to NumPy's.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import itertools
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from math import gcd
 from typing import Any, cast
 
+from . import _cases, forms
 from . import axes as _axes
-from . import forms
 from . import indexing as _indexing
 from . import reshaping as _reshaping
 from ._assemble import apart_when_large
 from ._context import ACTIVE, LIBRARY
 from ._gate import _is_sequence, _shown, gated_layout, is_scalar_int, is_shape
 from ._libraries.records import SqueezeOther
+from .cases import FALSE, TRUE, Case, Cases, Condition, Split, all_of, any_of, compare
 from .dims import (
     ANY,
     AnyDim,
@@ -65,10 +68,13 @@ from .dims import (
     sub,
     unequal,
 )
+from .dims import (
+    _substitute as _sub_dim,
+)
 from .elementwise import broadcast_to as _broadcast_to
-from .facts import Facts, _given, uses_facts
+from .facts import Contradiction, Facts, _given, uses_facts
 from .forms import PolyForm
-from .outcome import Known, Outcome, Refused, Unknown, UnsupportedArgument
+from .outcome import Known, Outcome, Refused, Unknown, UnsupportedArgument, refused
 
 Stride = Dim | int
 """A stride in elements: a size that may be negative, such as `-1` or `-n`."""
@@ -110,6 +116,22 @@ class Layout:
         object.__setattr__(self, "strides", steps)
         object.__setattr__(self, "offset", _stride(offset))
 
+    def _substitute(self, sizes: Mapping[str, int]) -> Layout:
+        shape = tuple(_sub_dim(d, sizes) for d in self.shape)
+        strides = tuple(_sub_stride(s, sizes) for s in self.strides)
+        offset = _sub_stride(self.offset, sizes)
+        return Layout(shape, strides, offset)
+
+
+def _sub_stride(value: Stride, sizes: Mapping[str, int]) -> Stride:
+    if isinstance(value, (int, AnyDim)):
+        return value
+    out = forms.substitute(value, sizes)
+    if out is value:
+        return value
+    const = forms.as_constant(out)
+    return out if const is None else const
+
 
 def _stride(value: DimLike | int) -> Stride:
     """A stride or an offset: as `dim_or_int` reads it, but a formula written as text may be negative, `"-m-1"`.
@@ -142,6 +164,9 @@ class Reshaped:
 
     view: bool
     layout: Layout
+
+    def _substitute(self, sizes: Mapping[str, int]) -> Reshaped:
+        return Reshaped(self.view, self.layout._substitute(sizes))
 
 
 @gated_layout
@@ -226,7 +251,9 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
         return answer
     if isinstance(answer, Unknown) and isinstance(answer.likely, Refused):
         # NumPy likely raises, as for a step that is a size before an integer out of bounds: no view is likely.
-        return Unknown(answer.reason, answer.likely)
+        return _with_layout_cases(
+            Unknown(answer.reason, answer.likely), partial(_layout_index_cases, layout, key, answer)
+        )
     rank = len(layout.shape)
     consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
     if not any(item is Ellipsis for item in items):
@@ -272,7 +299,7 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
     reasons = ([answer.reason] if isinstance(answer, Unknown) else []) + doubts
     shape = answer.value if isinstance(answer, Known) else answer.best()
     likely = None if shape is None else Known(Layout(shape, strides, likely_offset))
-    return Unknown("; ".join(reasons), likely)
+    return _with_layout_cases(Unknown("; ".join(reasons), likely), partial(_layout_index_cases, layout, key, answer))
 
 
 @gated_layout
@@ -380,14 +407,21 @@ def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: F
     out = Layout(tuple(layout.shape[i] for i in kept), [layout.strides[i] for i in kept], layout.offset)
     if isinstance(answer, Known):
         return Known(out)
+    squeeze_other = LIBRARY.get().axes.squeeze_other is SqueezeOther.IGNORE
     if isinstance(answer.likely, Refused):
         # An axis named that is 1 only where a name is 0 or 1: likely refused, as the shape is.
-        return Unknown(answer.reason, answer.likely)
+        return _with_layout_cases(
+            Unknown(answer.reason, answer.likely),
+            partial(_layout_squeeze_cases, layout, axis, answer, squeeze_other),
+        )
     likely = answer.best()
     if likely is not None and len(likely) != len(kept):
         kept = [i for i in range(rank) if not (isinstance(layout.shape[i], int) and layout.shape[i] == 1)]
         out = Layout(likely, [layout.strides[i] for i in kept], layout.offset) if len(likely) == len(kept) else out
-    return Unknown(answer.reason, Known(out) if likely is not None and len(out.shape) == len(likely) else None)
+    return _with_layout_cases(
+        Unknown(answer.reason, Known(out) if likely is not None and len(out.shape) == len(likely) else None),
+        partial(_layout_squeeze_cases, layout, axis, answer, squeeze_other),
+    )
 
 
 # Contiguity.
@@ -454,10 +488,13 @@ def reshape(
         The likely reading of an `Unknown` is the answer when every name
         is at least 2.
     """
-    answer = _reshape(layout, newshape)
-    if not isinstance(answer, Unknown) or answer.likely is not None:
+    shape_answer = _reshaping.reshape(layout.shape, newshape)
+    answer = _reshape(layout, newshape, shape_answer)
+    if not isinstance(answer, Unknown):
         return answer
-    return Unknown(answer.reason, _guess(layout, lambda lay: _reshape(lay, newshape)))
+    if answer.likely is None:
+        answer = Unknown(answer.reason, _guess(layout, lambda lay: _reshape(lay, newshape)))
+    return _with_layout_cases(answer, partial(_layout_reshape_cases, layout, shape_answer))
 
 
 def _guess(layout: Layout, rule: Callable[[Layout], Outcome[Reshaped]]) -> Known[Reshaped] | None:
@@ -477,8 +514,10 @@ def _guess(layout: Layout, rule: Callable[[Layout], Outcome[Reshaped]]) -> Known
     return answer if isinstance(answer, Known) else None
 
 
-def _reshape(layout: Layout, newshape: Sequence[DimLike] | DimLike) -> Outcome[Reshaped]:
-    answer = _reshaping.reshape(layout.shape, newshape)
+def _reshape(
+    layout: Layout, newshape: Sequence[DimLike] | DimLike, shape_answer: Outcome[Shape] | None = None
+) -> Outcome[Reshaped]:
+    answer = _reshaping.reshape(layout.shape, newshape) if shape_answer is None else shape_answer
     if isinstance(answer, Refused):
         return answer
     if isinstance(answer, Unknown):
@@ -525,15 +564,17 @@ def ravel(layout: Layout, *, facts: Facts | None = None) -> Outcome[Reshaped]:
         are equal; its likely reading is the answer when every name is at
         least 2, or else the likely reading of `c_contiguous`.
     """
-    answer = _ravel(layout)
+    shape_answer = _reshaping.reshape(layout.shape, (-1,))
+    answer = _ravel(layout, shape_answer)
     if not isinstance(answer, Unknown):
         return answer
     guess = _guess(layout, _ravel)
-    return Unknown(answer.reason, guess if guess is not None else answer.likely)
+    out = Unknown(answer.reason, guess if guess is not None else answer.likely)
+    return _with_layout_cases(out, partial(_layout_ravel_cases, layout, shape_answer))
 
 
-def _ravel(layout: Layout) -> Outcome[Reshaped]:
-    answer = _reshaping.reshape(layout.shape, (-1,))
+def _ravel(layout: Layout, shape_answer: Outcome[Shape] | None = None) -> Outcome[Reshaped]:
+    answer = _reshaping.reshape(layout.shape, (-1,)) if shape_answer is None else shape_answer
     if isinstance(answer, Refused):
         return answer
     if isinstance(answer, Unknown):
@@ -1353,10 +1394,14 @@ def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcom
             return Known(False)
         listing = ", ".join(fmt(d) for d in may_be_empty)
         reasons.append(f"an empty array is {order}-contiguous: {listing} may be 0")
-        return Unknown("; ".join(reasons), Known(False))
+        return _with_layout_cases(
+            Unknown("; ".join(reasons), Known(False)), partial(_layout_contiguous_cases, shape, strides)
+        )
     if holds:
         return Known(True)
-    return Unknown("; ".join(reasons), Known(likely))
+    return _with_layout_cases(
+        Unknown("; ".join(reasons), Known(likely)), partial(_layout_contiguous_cases, shape, strides)
+    )
 
 
 def _apart_when_large(a: Stride, b: Stride) -> bool:
@@ -1457,4 +1502,640 @@ def _split(kept: list[tuple[Dim, Stride]], target: Sizes, offset: Stride) -> Kno
         oj += 1
     # Trailing new axes of length 1: their strides are never used.
     return Known(Layout(target, newstrides, offset))
+
+
+# Cases for contiguity, ravel, reshape, index and squeeze (#184).
+
+_MAX_LAYOUT_CASES = 256
+
+
+class _NoLayoutCases(Exception):
+    """Raised internally when a layout call's cases cannot be written (ANY, symbolic step, or too many branches)."""
+
+
+def _copy_refusal(message: str = "reshape copies the array") -> Refused:
+    return refused("reshape-copies", message)
+
+
+def _with_layout_cases(answer: Unknown[Any], writer: Callable[[], Split | None]) -> Unknown[Any]:
+    """Attach lazy layout cases to an `Unknown`, narrowed by active facts if any (keeping `answer` itself)."""
+    facts = ACTIVE.get()
+    if facts is None:
+        return cast("Unknown[Any]", _cases.later(answer, [writer]))
+    token = ACTIVE.set(None)
+    try:
+        made = writer()
+    finally:
+        ACTIVE.reset(token)
+    if made is None:
+        return answer
+    narrowed = Cases((made,)).under(facts)
+    if isinstance(narrowed, Cases):
+        return _cases.holding(answer, narrowed)
+    return _cases.holding(answer, Cases((Split((Case(TRUE, narrowed),)),)))
+
+
+def _contiguous_condition(shape: Sizes, strides: tuple[Stride, ...]) -> Condition | None:
+    """Exact condition under which `(shape, strides)` is C-contiguous, or None if ANY appears."""
+    if any(isinstance(d, AnyDim) for d in shape) or any(isinstance(s, AnyDim) for s in strides):
+        return None
+    empty_cond = any_of(*(compare(d, "==", 0) for d in shape))
+    axis_ok: list[Condition] = []
+    step: Stride = 1
+    for d, s in zip(reversed(shape), reversed(strides), strict=True):
+        if isinstance(step, AnyDim):
+            return None
+        one, eq = compare(d, "==", 1), compare(s, "==", step)
+        axis_ok.append(any_of(*sorted((one, eq), key=str)))
+        step = mul(step, d)
+    return any_of(empty_cond, all_of(*axis_ok))
+
+
+def _layout_contiguous_cases(shape: Sizes, strides: tuple[Stride, ...]) -> Split | None:
+    cond = _contiguous_condition(shape, strides)
+    if cond is None:
+        return None
+    if cond == TRUE:
+        return Split((Case(TRUE, Known(True)),))
+    if cond == FALSE:
+        return Split((Case(TRUE, Known(False)),))
+    return Split((Case(cond, Known(True)), Case(~cond, Known(False))))
+
+
+def _layout_ravel_cases(layout: Layout, shape_answer: Outcome[Shape]) -> Split | None:
+    if not isinstance(shape_answer, Known):
+        return None
+    target = cast(Sizes, shape_answer.value)
+    if any(isinstance(d, AnyDim) for d in target) or isinstance(layout.offset, AnyDim):
+        return None
+    cond = _contiguous_condition(layout.shape, layout.strides)
+    if cond is None:
+        return None
+    view = Known(Reshaped(True, Layout(target, _c_strides(target), layout.offset)))
+    copy = _copy_refusal("ravel copies unless the array is C-contiguous")
+    if cond == TRUE:
+        return Split((Case(TRUE, view),))
+    if cond == FALSE:
+        return Split((Case(TRUE, copy),))
+    return Split((Case(cond, view), Case(~cond, copy)))
+
+
+def _carry_layout_pins(when: Condition) -> tuple[Condition, dict[str, int]]:
+    if when == FALSE:
+        return FALSE, {}
+    pins: dict[str, int] = {}
+    rest = when
+    while found := rest.pins():
+        for name, value in found.items():
+            if name in pins and pins[name] != value:
+                return FALSE, {}
+        pins.update(found)
+        rest = rest.substitute(found)
+        if rest == FALSE:
+            return FALSE, {}
+    if not pins:
+        return when, {}
+    rebuilt = all_of(rest, *(compare(forms.atom(name), "==", value) for name, value in pins.items()))
+    return (FALSE, {}) if rebuilt == FALSE else (rebuilt, pins)
+
+
+def _advance_reshape(
+    when: Condition, extra: Condition, lay: Layout, target: Sizes
+) -> tuple[Condition, Layout, Sizes, Facts] | None:
+    new_when, pins = _carry_layout_pins(all_of(when, extra))
+    if new_when == FALSE:
+        return None
+    try:
+        facts = new_when.facts_part()
+    except Contradiction:
+        return None
+    if pins:
+        try:
+            lay = lay._substitute(pins)
+            target = tuple(_sub_dim(d, pins) for d in target)
+        except ValueError:
+            return None
+    return new_when, lay, target, facts
+
+
+def _c_layout(target: Sizes, offset: Stride) -> Layout:
+    strides = _c_strides(target)
+    if any(isinstance(s, AnyDim) for s in strides):
+        raise _NoLayoutCases
+    return Layout(target, strides, offset)
+
+
+def _layout_reshape_cases(layout: Layout, shape_answer: Outcome[Shape]) -> Split | None:
+    if isinstance(shape_answer, Refused):
+        return Split((Case(TRUE, shape_answer),))
+    if isinstance(shape_answer, Known):
+        shape_cases: list[Case[Any]] = [Case(TRUE, shape_answer)]
+    else:
+        assert isinstance(shape_answer, Unknown)
+        if shape_answer.cases is None:
+            return None
+        shape_cases = list(shape_answer.cases.expanded())
+
+    out: list[Case[Any]] = []
+    budget = [_MAX_LAYOUT_CASES]
+    try:
+        for sc in shape_cases:
+            if isinstance(sc.then, Refused):
+                out.append(sc)
+                continue
+            target = cast(Sizes, sc.then.value)
+            stepped = _advance_reshape(TRUE, sc.when, layout, target)
+            if stepped is None:
+                continue
+            when, lay, tgt, facts = stepped
+            _reshape_tree(lay, tgt, when, facts, out, budget)
+    except _NoLayoutCases:
+        return None
+    if not out:
+        return None
+    return Split(tuple(out))
+
+
+def _reshape_tree(
+    lay: Layout,
+    target: Sizes,
+    when: Condition,
+    facts: Facts,
+    out: list[Case[Any]],
+    budget: list[int],
+    *,
+    nonempty: bool = False,
+    axis_idx: int = 0,
+    kept: tuple[tuple[Dim, Stride], ...] = (),
+) -> None:
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise _NoLayoutCases
+    if (
+        any(isinstance(d, AnyDim) for d in lay.shape)
+        or any(isinstance(s, AnyDim) for s in lay.strides)
+        or isinstance(lay.offset, AnyDim)
+        or any(isinstance(d, AnyDim) for d in target)
+    ):
+        raise _NoLayoutCases
+
+    # Place 0: already empty or C-contiguous under branch facts.
+    if (
+        any(at_most(d, 0, facts) for d in lay.shape)
+        or _given(facts, _contiguous, lay.shape, lay.strides, "C") == Known(True)
+    ):
+        out.append(Case(when, Known(Reshaped(True, _c_layout(target, lay.offset)))))
+        return
+
+    # Place 1: an array that may be empty reshapes into a view.
+    if not nonempty:
+        may_zero = [d for d in lay.shape if not at_least(d, 1, facts)]
+        if may_zero:
+            empty_cond = any_of(*(compare(d, "==", 0) for d in may_zero))
+            emp = _advance_reshape(when, empty_cond, lay, target)
+            if emp is not None:
+                w_emp, lay_emp, tgt_emp, _ = emp
+                out.append(Case(w_emp, Known(Reshaped(True, _c_layout(tgt_emp, lay_emp.offset)))))
+            non_emp = _advance_reshape(when, ~empty_cond, lay, target)
+            if non_emp is not None:
+                w_non, lay_non, tgt_non, f_non = non_emp
+                _reshape_tree(lay_non, tgt_non, w_non, f_non, out, budget, nonempty=True)
+            return
+
+    # Place 2: a size that may be 1 (`_without_ones`). Every axis is now non-empty.
+    kept_list = list(kept)
+    for i in range(axis_idx, len(lay.shape)):
+        d, s = lay.shape[i], lay.strides[i]
+        if equal(d, 1, facts):
+            continue
+        if can_be(d, 1, facts):
+            is_one = compare(d, "==", 1)
+            b1 = _advance_reshape(when, is_one, lay, target)
+            if b1 is not None:
+                w1, lay1, tgt1, f1 = b1
+                pins1 = w1.pins()
+                k1 = (
+                    tuple((_sub_dim(kd, pins1), _sub_stride(ks, pins1)) for kd, ks in kept_list)
+                    if pins1
+                    else tuple(kept_list)
+                )
+                _reshape_tree(lay1, tgt1, w1, f1, out, budget, nonempty=True, axis_idx=i + 1, kept=k1)
+            b2 = _advance_reshape(when, ~is_one, lay, target)
+            if b2 is not None:
+                w2, lay2, tgt2, f2 = b2
+                pins2 = w2.pins()
+                k2_base = [*kept_list, (d, s)]
+                k2 = (
+                    tuple((_sub_dim(kd, pins2), _sub_stride(ks, pins2)) for kd, ks in k2_base)
+                    if pins2
+                    else tuple(k2_base)
+                )
+                _reshape_tree(lay2, tgt2, w2, f2, out, budget, nonempty=True, axis_idx=i + 1, kept=k2)
+            return
+        kept_list.append((d, s))
+
+    if not kept_list:
+        out.append(Case(when, Known(Reshaped(True, _c_layout(target, lay.offset)))))
+        return
+
+    olddims = [d for d, _ in kept_list]
+    oldstrides = [s for _, s in kept_list]
+    newdims = list(target)
+    newstrides: list[Stride] = [0] * len(newdims)
+    _split_tree(
+        olddims, oldstrides, newdims, newstrides,
+        0, 1, 0, 1, newdims[0] if newdims else 1, olddims[0],
+        lay.offset, when, facts, out, budget,
+    )
+
+
+def _sub_split_state(
+    olddims: list[Dim],
+    oldstrides: list[Stride],
+    newdims: list[Dim],
+    newstrides: list[Stride],
+    np_: Dim,
+    op: Dim,
+    offset: Stride,
+    pins: dict[str, int],
+) -> tuple[list[Dim], list[Stride], list[Dim], list[Stride], Dim, Dim, Stride] | None:
+    if not pins:
+        return olddims, oldstrides, newdims, newstrides, np_, op, offset
+    try:
+        od = [_sub_dim(d, pins) for d in olddims]
+        nd = [_sub_dim(d, pins) for d in newdims]
+        np2 = _sub_dim(np_, pins)
+        op2 = _sub_dim(op, pins)
+    except ValueError:
+        return None
+    os_ = [_sub_stride(s, pins) for s in oldstrides]
+    ns = [_sub_stride(s, pins) for s in newstrides]
+    off = _sub_stride(offset, pins)
+    return od, os_, nd, ns, np2, op2, off
+
+
+def _split_tree(
+    olddims: list[Dim],
+    oldstrides: list[Stride],
+    newdims: list[Dim],
+    newstrides: list[Stride],
+    oi: int,
+    oj: int,
+    ni: int,
+    nj: int,
+    np_: Dim,
+    op: Dim,
+    offset: Stride,
+    when: Condition,
+    facts: Facts,
+    out: list[Case[Any]],
+    budget: list[int],
+) -> None:
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise _NoLayoutCases
+    if ni >= len(newdims) or oi >= len(olddims):
+        out.append(Case(when, Known(Reshaped(True, Layout(tuple(newdims), tuple(newstrides), offset)))))
+        return
+    if isinstance(np_, AnyDim) or isinstance(op, AnyDim):
+        raise _NoLayoutCases
+
+    # If both sides have reached the end, their products are equal by the shape check.
+    at_end = nj >= len(newdims) and oj >= len(olddims)
+    known_order = 0 if at_end else _given(facts, _compare, np_, op)
+    c_eq = TRUE if known_order == 0 else compare(np_, "==", op)
+    v_eq: bool | None = True if known_order == 0 else False if known_order is not None else c_eq.under(facts)
+
+    # Branch 1: np_ == op -> check C-order strides inside group [oi, oj) and advance.
+    if v_eq is not False:
+        w_eq, pins_eq = _carry_layout_pins(all_of(when, c_eq))
+        if w_eq != FALSE:
+            try:
+                f_eq = w_eq.facts_part()
+            except Contradiction:
+                f_eq = None
+            if f_eq is not None:
+                subbed = _sub_split_state(olddims, oldstrides, newdims, newstrides, np_, op, offset, pins_eq)
+                if subbed is not None:
+                    od, os_, nd, ns, _, _, off = subbed
+                    _check_group_strides(od, os_, nd, list(ns), oi, oj, ni, nj, oi, off, w_eq, f_eq, out, budget)
+
+    if at_end or v_eq is True:
+        return
+
+    # Branch 2: np_ < op -> grow new side.
+    if nj < len(newdims) and known_order != 1:
+        c_lt = TRUE if known_order == -1 else compare(np_, "<=", add(op, -1))
+        if known_order == -1 or c_lt.under(facts) is not False:
+            w_lt, pins_lt = _carry_layout_pins(all_of(when, c_lt))
+            if w_lt != FALSE:
+                try:
+                    f_lt = w_lt.facts_part()
+                except Contradiction:
+                    f_lt = None
+                if f_lt is not None:
+                    subbed = _sub_split_state(olddims, oldstrides, newdims, newstrides, np_, op, offset, pins_lt)
+                    if subbed is not None:
+                        od, os_, nd, ns, np2, op2, off = subbed
+                        _split_tree(
+                            od, os_, nd, ns, oi, oj, ni, nj + 1, mul(np2, nd[nj]), op2, off, w_lt, f_lt, out, budget
+                        )
+
+    # Branch 3: np_ > op -> grow old side.
+    if oj < len(olddims) and known_order != -1:
+        c_gt = TRUE if known_order == 1 else compare(np_, ">=", add(op, 1))
+        if known_order == 1 or c_gt.under(facts) is not False:
+            w_gt, pins_gt = _carry_layout_pins(all_of(when, c_gt))
+            if w_gt != FALSE:
+                try:
+                    f_gt = w_gt.facts_part()
+                except Contradiction:
+                    f_gt = None
+                if f_gt is not None:
+                    subbed = _sub_split_state(olddims, oldstrides, newdims, newstrides, np_, op, offset, pins_gt)
+                    if subbed is not None:
+                        od, os_, nd, ns, np2, op2, off = subbed
+                        _split_tree(
+                            od, os_, nd, ns, oi, oj + 1, ni, nj, np2, mul(op2, od[oj]), off, w_gt, f_gt, out, budget
+                        )
+
+
+def _check_group_strides(
+    olddims: list[Dim],
+    oldstrides: list[Stride],
+    newdims: list[Dim],
+    newstrides: list[Stride],
+    oi: int,
+    oj: int,
+    ni: int,
+    nj: int,
+    ok: int,
+    offset: Stride,
+    when: Condition,
+    facts: Facts,
+    out: list[Case[Any]],
+    budget: list[int],
+) -> None:
+    """Place 4: check that old axes `[oi, oj)` lie in C order, branching if a stride check is undecided."""
+    while ok < oj - 1:
+        wanted = mul(olddims[ok + 1], oldstrides[ok + 1])
+        if isinstance(oldstrides[ok], AnyDim) or isinstance(wanted, AnyDim):
+            raise _NoLayoutCases
+        s_eq = compare(oldstrides[ok], "==", wanted)
+        verdict = s_eq.under(facts)
+        if verdict is True:
+            ok += 1
+            continue
+        if verdict is False:
+            out.append(Case(when, _copy_refusal()))
+            return
+        # Split on stride equality.
+        w_copy = all_of(when, ~s_eq)
+        if w_copy != FALSE:
+            out.append(Case(w_copy, _copy_refusal()))
+        w_view, pins = _carry_layout_pins(all_of(when, s_eq))
+        if w_view == FALSE:
+            return
+        try:
+            facts = w_view.facts_part()
+        except Contradiction:
+            return
+        subbed = _sub_split_state(olddims, oldstrides, newdims, newstrides, 1, 1, offset, pins)
+        if subbed is None:
+            return
+        olddims, oldstrides, newdims, newstrides, _, _, offset = subbed
+        when = w_view
+        ok += 1
+
+    ns = list(newstrides)
+    ns[nj - 1] = oldstrides[oj - 1]
+    for nk in range(nj - 1, ni, -1):
+        ns[nk - 1] = mul(ns[nk], newdims[nk])
+    next_ni, next_oi = nj, oj
+    next_np: Dim = newdims[next_ni] if next_ni < len(newdims) else 1
+    next_op: Dim = olddims[next_oi] if next_oi < len(olddims) else 1
+    _split_tree(
+        olddims, oldstrides, newdims, ns,
+        next_oi, next_oi + 1, next_ni, next_ni + 1, next_np, next_op,
+        offset, when, facts, out, budget,
+    )
+
+
+def _first_cases(size: Dim, item: slice, step: Dim) -> list[tuple[Condition, Stride]] | None:
+    """Cases for where along an axis the first element of a slice lies."""
+    start = _indexing._part(item.start)
+    if isinstance(start, AnyDim) or isinstance(size, AnyDim) or isinstance(step, AnyDim):
+        return None
+    if not isinstance(step, int) and not at_least(step, 1):
+        return None
+    if not isinstance(step, int) or step > 0:
+        if start is None:
+            return [(TRUE, 0)]
+        if never_negative(start):
+            return [(TRUE, start)]
+        moved = add(size, start)
+        if never_positive(add(start, 1)):
+            if never_negative(moved):
+                return [(TRUE, moved)]
+            if never_positive(moved):
+                return [(TRUE, 0)]
+            cond = compare(moved, ">=", 0)
+            return [(cond, moved), (~cond, 0)]
+        nonneg = compare(start, ">=", 0)
+        in_range = compare(moved, ">=", 0)
+        return [
+            (nonneg, start),
+            (all_of(~nonneg, in_range), moved),
+            (all_of(~nonneg, ~in_range), 0),
+        ]
+    # Negative step.
+    if start is None:
+        return [(TRUE, add(size, -1))]
+    if never_positive(add(start, 1)):
+        return [(TRUE, add(size, start))]
+    limit = sub(size, add(start, 1))
+    if never_negative(start):
+        if never_negative(limit):
+            return [(TRUE, start)]
+        if never_positive(limit):
+            return [(TRUE, add(size, -1))]
+        cond = compare(limit, ">=", 0)
+        return [(cond, start), (~cond, add(size, -1))]
+    neg_start = compare(start, "<=", -1)
+    in_range = compare(limit, ">=", 0)
+    return [
+        (neg_start, add(size, start)),
+        (all_of(~neg_start, in_range), start),
+        (all_of(~neg_start, ~in_range), add(size, -1)),
+    ]
+
+
+def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) -> Split | None:
+    if isinstance(shape_answer, Refused):
+        return Split((Case(TRUE, shape_answer),))
+    if isinstance(shape_answer, Known):
+        shape_cases: list[Case[Any]] = [Case(TRUE, shape_answer)]
+    else:
+        assert isinstance(shape_answer, Unknown)
+        if shape_answer.cases is None:
+            return None
+        shape_cases = list(shape_answer.cases.expanded())
+
+    items = list(key) if isinstance(key, tuple) else [key]
+    rank = len(layout.shape)
+    consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
+    if not any(item is Ellipsis for item in items):
+        items.append(Ellipsis)
+
+    strides: list[Stride] = []
+    base_offset: Stride = layout.offset
+    slice_choices: list[tuple[Stride, list[tuple[Condition, Stride]]]] = []
+    axis = 0
+    for item in items:
+        if item is None:
+            strides.append(0)
+        elif item is Ellipsis:
+            skipped = rank - consuming
+            strides.extend(layout.strides[axis:axis + skipped])
+            axis += skipped
+        elif isinstance(item, slice):
+            size, stride = layout.shape[axis], layout.strides[axis]
+            step = _indexing._part(item.step)
+            step = 1 if step is None else step
+            choices = _first_cases(size, item, step)
+            if choices is None:
+                return None
+            strides.append(mul(stride, step))
+            slice_choices.append((stride, choices))
+            axis += 1
+        else:
+            position = int(item)
+            size, stride = layout.shape[axis], layout.strides[axis]
+            where: Stride = position if position >= 0 else add(size, position)
+            base_offset = add(base_offset, mul(where, stride))
+            axis += 1
+
+    # Check combinatorial count before expanding.
+    choice_count = 1
+    for _, opts in slice_choices:
+        choice_count *= len(opts)
+    if choice_count * len(shape_cases) > _MAX_LAYOUT_CASES:
+        return None
+
+    out: list[Case[Any]] = []
+    for sc in shape_cases:
+        if isinstance(sc.then, Refused):
+            out.append(sc)
+            continue
+        shape = cast(Sizes, sc.then.value)
+        for combo in itertools.product(*(opts for _, opts in slice_choices)):
+            when, pins = _carry_layout_pins(all_of(sc.when, *(c for c, _ in combo)))
+            if when == FALSE:
+                continue
+            try:
+                when.facts_part()
+            except Contradiction:
+                continue
+            off = base_offset
+            for (stride, _), (_, first) in zip(slice_choices, combo, strict=True):
+                off = add(off, mul(first, stride))
+            lay = Layout(shape, strides, off)
+            if pins:
+                try:
+                    lay = lay._substitute(pins)
+                except ValueError:
+                    continue
+            out.append(Case(when, Known(lay)))
+    return Split(tuple(out)) if out else None
+
+
+def _layout_squeeze_cases(
+    layout: Layout, axis: int | Sequence[int] | None, shape_answer: Outcome[Shape], ignore_other: bool
+) -> Split | None:
+    if isinstance(shape_answer, Refused):
+        return Split((Case(TRUE, shape_answer),))
+    if isinstance(shape_answer, Known):
+        return None
+    assert isinstance(shape_answer, Unknown)
+    if shape_answer.cases is None:
+        return None
+    rank = len(layout.shape)
+    if axis is None:
+        targets = set(range(rank))
+    else:
+        found = _axes._normalize_axes(axis, rank) if rank else ()
+        if isinstance(found, Refused):
+            return Split((Case(TRUE, found),))
+        targets = set(found)
+
+    # Check if any targeted size is ANY.
+    if any(isinstance(layout.shape[i], AnyDim) for i in targets):
+        return None
+
+    refusal_by_axis: dict[int, Refused] = {}
+    if axis is not None and not ignore_other:
+        for case in shape_answer.cases.expanded():
+            if isinstance(case.then, Refused):
+                refusal_by_axis[-1] = case.then
+                break
+
+    axis_choices: list[list[tuple[Condition, tuple[tuple[Dim, Stride], ...] | Refused]]] = []
+    for i, (d, s) in enumerate(zip(layout.shape, layout.strides, strict=True)):
+        if i not in targets:
+            axis_choices.append([(TRUE, ((d, s),))])
+            continue
+        if equal(d, 1):
+            axis_choices.append([(TRUE, ())])
+        elif not can_be(d, 1):
+            if axis is None or ignore_other:
+                axis_choices.append([(TRUE, ((d, s),))])
+            else:
+                ref = refusal_by_axis.get(-1)
+                if ref is None:
+                    return None
+                axis_choices.append([(TRUE, ref)])
+        else:
+            is_one = compare(d, "==", 1)
+            if axis is None or ignore_other:
+                axis_choices.append([(is_one, ()), (~is_one, ((d, s),))])
+            else:
+                ref = refusal_by_axis.get(-1)
+                if ref is None:
+                    return None
+                axis_choices.append([(is_one, ()), (~is_one, ref)])
+
+    count = 1
+    for opts in axis_choices:
+        count *= len(opts)
+    if count > _MAX_LAYOUT_CASES:
+        return None
+
+    out: list[Case[Any]] = []
+    for combo in itertools.product(*axis_choices):
+        when, pins = _carry_layout_pins(all_of(*(c for c, _ in combo)))
+        if when == FALSE:
+            continue
+        try:
+            when.facts_part()
+        except Contradiction:
+            continue
+        ref = next((val for _, val in combo if isinstance(val, Refused)), None)
+        if ref is not None:
+            out.append(Case(when, ref))
+            continue
+        kept_shape: list[Dim] = []
+        kept_strides: list[Stride] = []
+        for _, val in combo:
+            assert not isinstance(val, Refused)
+            for d, s in val:
+                kept_shape.append(d)
+                kept_strides.append(s)
+        lay = Layout(tuple(kept_shape), kept_strides, layout.offset)
+        if pins:
+            try:
+                lay = lay._substitute(pins)
+            except ValueError:
+                continue
+        out.append(Case(when, Known(lay)))
+    return Split(tuple(out)) if out else None
 

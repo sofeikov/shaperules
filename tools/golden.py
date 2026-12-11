@@ -402,6 +402,8 @@ def chain_rules() -> Iterator[Call]:
     yield call("requires", sr.requires, Chain({"x": ("n", "m")}, [Step("squeeze", Ref("x"))]), expect=(3,))
     opened = Chain({"x": ("n", "k")}, [Step("index", Ref("x"), 0), Step("reshape", Ref(0), ("m", -1))])
     yield call("requires", sr.requires, opened)
+    view_flat = Chain({"x": ("m", "n")}, [Step("transpose", Ref("x")), Step("reshape", Ref(0), (-1,))])
+    yield call("requires", sr.requires, view_flat, no_copy=True)
 
 
 def dtype_rules() -> Iterator[Call]:

@@ -126,6 +126,7 @@ BASE: dict[str, dict[str, Any]] = {
         "facts": None,
         "expect": None,
         "max_paths": 256,
+        "no_copy": False,
     },
     "reshape": {"shape": (6,), "newshape": (2, 3)},
     "result_type": {"operands": ("int8", "int16")},

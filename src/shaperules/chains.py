@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from . import axes, elementwise, forms, functions, indexing, products, reshaping
+from . import axes, elementwise, forms, functions, indexing, layout, products, reshaping
 from ._gate import gated
 from .cases import (
     FALSE,
@@ -62,7 +62,19 @@ from .dims import (
 )
 from .facts import Contradiction, Facts
 from .forms import PolyForm
+from .layout import Layout, Reshaped
 from .outcome import Known, Outcome, Refused, Unknown
+
+
+def _ravel_shape(shape: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
+    """Shape of `numpy.ravel(a)`: the flattened shape, `reshape(shape, (-1,))`."""
+    return reshaping.reshape(shape, (-1,), facts=facts)
+
+
+_VIEW_RULES: frozenset[str] = frozenset({
+    "index", "transpose", "swapaxes", "moveaxis", "expand_dims", "squeeze", "reshape", "ravel",
+})
+"""Rules whose NumPy result is (or may be) a view followed through `shaperules.layout` under `no_copy=True`."""
 
 _SHAPE_RULES: Mapping[str, Callable[..., Outcome[Any]]] = MappingProxyType({
     # Axes.
@@ -93,6 +105,7 @@ _SHAPE_RULES: Mapping[str, Callable[..., Outcome[Any]]] = MappingProxyType({
     "concatenate": reshaping.concatenate,
     "dstack": reshaping.dstack,
     "hstack": reshaping.hstack,
+    "ravel": _ravel_shape,
     "reshape": reshaping.reshape,
     "stack": reshaping.stack,
     "vstack": reshaping.vstack,
@@ -166,8 +179,8 @@ class Step:
         return (_step, (self.rule, self.args, dict(self.kwargs)))
 
 
-def _chain(inputs: dict[str, Shape], steps: tuple[Step, ...]) -> Chain:
-    return Chain(inputs, steps)
+def _chain(inputs: dict[str, Shape], steps: tuple[Step, ...], layouts: dict[str, Layout]) -> Chain:
+    return Chain(inputs, steps, layouts=layouts)
 
 
 @dataclass(frozen=True, init=False)
@@ -177,19 +190,48 @@ class Chain:
     Attributes:
         inputs: Each input's shape by name, read-only.
         steps: The calls, in order.
+        layouts: Optional per-input `Layout`s for `requires(..., no_copy=True)`,
+            read-only. Any input omitted here is taken to be in C order.
     """
 
     inputs: Mapping[str, Shape]
     steps: tuple[Step, ...]
+    layouts: Mapping[str, Layout]
 
-    def __init__(self, inputs: Mapping[str, ShapeLike | str], steps: Sequence[Step]) -> None:
+    def __init__(
+        self,
+        inputs: Mapping[str, ShapeLike | str | Layout],
+        steps: Sequence[Step],
+        *,
+        layouts: Mapping[str, Layout] | None = None,
+    ) -> None:
         if not isinstance(inputs, Mapping):
             raise TypeError(f"inputs must be a mapping from names to shapes, not {type(inputs).__name__}")
         parsed_inputs: dict[str, Shape] = {}
+        parsed_layouts: dict[str, Layout] = {}
         for name, raw in inputs.items():
             if type(name) is not str:
                 raise TypeError(f"an input's name is a str, not {type(name).__name__}")
-            parsed_inputs[name] = as_shape(raw)
+            if isinstance(raw, Layout):
+                parsed_inputs[name] = raw.shape
+                parsed_layouts[name] = raw
+            else:
+                parsed_inputs[name] = as_shape(raw)
+        if layouts is not None:
+            if not isinstance(layouts, Mapping):
+                raise TypeError(f"layouts must be a mapping from input names to Layout, not {type(layouts).__name__}")
+            for name, lay in layouts.items():
+                if type(name) is not str or name not in parsed_inputs:
+                    raise ValueError(f"layout for unknown input {name!r}")
+                if not isinstance(lay, Layout):
+                    raise TypeError(f"layout for {name!r} must be a Layout, not {type(lay).__name__}")
+                if lay.shape != parsed_inputs[name]:
+                    raise ValueError(
+                        f"layout for {name!r} has shape {lay.shape}, expected {parsed_inputs[name]}"
+                    )
+                if name in parsed_layouts and parsed_layouts[name] != lay:
+                    raise ValueError(f"conflicting layouts for input {name!r}")
+                parsed_layouts[name] = lay
         if isinstance(steps, (str, bytes)) or not isinstance(steps, Sequence):
             raise TypeError(f"steps must be a sequence of Step objects, not {type(steps).__name__}")
         step_tuple = tuple(steps)
@@ -207,11 +249,15 @@ class Chain:
                     _check_ref(ref, i, parsed_inputs)
         object.__setattr__(self, "inputs", MappingProxyType(parsed_inputs))
         object.__setattr__(self, "steps", step_tuple)
+        object.__setattr__(self, "layouts", MappingProxyType(parsed_layouts))
 
     def __reduce__(
         self,
-    ) -> tuple[Callable[[dict[str, Shape], tuple[Step, ...]], Chain], tuple[dict[str, Shape], tuple[Step, ...]]]:
-        return (_chain, (dict(self.inputs), self.steps))
+    ) -> tuple[
+        Callable[[dict[str, Shape], tuple[Step, ...], dict[str, Layout]], Chain],
+        tuple[dict[str, Shape], tuple[Step, ...], dict[str, Layout]],
+    ]:
+        return (_chain, (dict(self.inputs), self.steps, dict(self.layouts)))
 
 
 def _guard_parts(
@@ -780,6 +826,67 @@ class _State:
     when: Condition
     shapes: dict[str | int, Shape]
     facts: Facts
+    layouts: dict[str | int, Layout | None] | None = None
+
+
+def _c_order_or_none(shape: Shape) -> Layout | None:
+    if any(isinstance(d, Run) for d in shape):
+        return None
+    return layout.c_order(shape)
+
+
+def _is_basic_index_key(key: Any) -> bool:
+    items = key if isinstance(key, tuple) else (key,)
+    return all(item is None or item is Ellipsis or isinstance(item, slice) or layout._is_int(item) for item in items)
+
+
+def _view_step(
+    step: Step, state: _State
+) -> tuple[bool, Outcome[Any] | None]:
+    """Run a view step through `shaperules.layout` when `no_copy=True`.
+
+    Returns `(handled, answer)`: `handled=False` when the step is not a layout
+    view (e.g. advanced indexing, which copies to C order and uses the shape
+    rule); `answer=None` when the operand layout has a run of axes.
+    """
+    assert state.layouts is not None
+    if step.rule not in _VIEW_RULES:
+        return False, None
+    if step.rule == "index":
+        key = step.args[1] if len(step.args) > 1 else step.kwargs.get("key")
+        if not _is_basic_index_key(key):
+            return False, None
+
+    if step.args:
+        first = step.args[0]
+        rest_args = tuple(_resolve(arg, state.shapes) for arg in step.args[1:])
+        kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items()}
+    elif "shape" in step.kwargs:
+        first = step.kwargs["shape"]
+        rest_args = ()
+        kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items() if k != "shape"}
+    else:
+        return False, None
+
+    if isinstance(first, Ref):
+        operand_layout = state.layouts[first.to]
+    else:
+        operand_layout = _c_order_or_none(as_shape(first))
+    if operand_layout is None:
+        return True, None
+
+    layout_fn = getattr(layout, step.rule)
+    kwargs["facts"] = state.facts
+    return True, layout_fn(operand_layout, *rest_args, **kwargs)
+
+
+def _extract_layout_outcome(value: Any, rule: str) -> Layout | None:
+    """Extract the resulting `Layout` from a `Known` layout-rule value, or None if it copied."""
+    if rule in ("reshape", "ravel"):
+        assert isinstance(value, Reshaped)
+        return value.layout if value.view else None
+    assert isinstance(value, Layout)
+    return value
 
 
 def _requires_impl(
@@ -788,6 +895,7 @@ def _requires_impl(
     expect: ShapeLike | str | None,
     max_paths: int,
     lookup: Callable[[str], Callable[..., Outcome[Any]]],
+    no_copy: bool = False,
 ) -> Precondition:
     if facts is None:
         base_facts = Facts()
@@ -802,38 +910,100 @@ def _requires_impl(
     input_names = frozenset(name for shape in chain.inputs.values() for name in names(shape))
     live_keys_by_step = _live_after(chain.steps)
     initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
-    paths: list[_State] = [_State(TRUE, initial_shapes, base_facts)]
+    initial_layouts: dict[str | int, Layout | None] | None = (
+        {k: chain.layouts[k] if k in chain.layouts else _c_order_or_none(v) for k, v in chain.inputs.items()}
+        if no_copy
+        else None
+    )
+    paths: list[_State] = [_State(TRUE, initial_shapes, base_facts, initial_layouts)]
     opened: list[Open] = []
     huge_cases = max(4096, max_paths * 16)
+    last_step = len(chain.steps) - 1
 
     for step_index, step in enumerate(chain.steps):
         if not paths:
             break
-        rule_fn = lookup(step.rule)
         live_keys = live_keys_by_step[step_index]
-        merged: dict[tuple[Shape, ...], Condition] = {}
+        merged: dict[tuple[Any, ...], tuple[Condition, tuple[Shape, ...], tuple[Layout | None, ...] | None]] = {}
         step_open: list[Open] = []
         overflow = False
 
+        track_layouts = step_index < last_step
+
+        def record(
+            when: Condition,
+            shapes_tuple: tuple[Shape, ...],
+            layouts_tuple: tuple[Layout | None, ...] | None,
+            *,
+            _merged: dict[
+                tuple[Any, ...], tuple[Condition, tuple[Shape, ...], tuple[Layout | None, ...] | None]
+            ] = merged,
+            _track: bool = track_layouts,
+        ) -> bool:
+            merge_key: tuple[Any, ...] = (
+                tuple(
+                    lay if lay is not None else sh
+                    for sh, lay in zip(shapes_tuple, layouts_tuple, strict=True)
+                )
+                if layouts_tuple is not None and _track
+                else shapes_tuple
+            )
+            if merge_key in _merged:
+                old_when, old_shapes, old_layouts = _merged[merge_key]
+                _merged[merge_key] = (any_of(old_when, when), old_shapes, old_layouts)
+            else:
+                _merged[merge_key] = (when, shapes_tuple, layouts_tuple)
+            return len(_merged) > max_paths
+
         for state in paths:
-            args = tuple(_resolve(arg, state.shapes) for arg in step.args)
-            kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items()}
-            kwargs["facts"] = state.facts
-            answer = rule_fn(*args, **kwargs)
+            handled_view = False
+            if no_copy:
+                handled_view, view_answer = _view_step(step, state)
+                if handled_view:
+                    if view_answer is None:
+                        step_open.append(Open(step_index, state.when, "layout does not support runs of axes"))
+                        continue
+                    answer: Outcome[Any] = view_answer
+            if not handled_view:
+                rule_fn = lookup(step.rule)
+                args = tuple(_resolve(arg, state.shapes) for arg in step.args)
+                kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items()}
+                kwargs["facts"] = state.facts
+                answer = rule_fn(*args, **kwargs)
 
             if isinstance(answer, Refused):
                 continue
             if isinstance(answer, Known):
-                result_shape: Shape = answer.value
-                if pins := state.when.pins():
-                    try:
-                        result_shape = substitute_shape(result_shape, pins)
-                    except ValueError:
+                pins = state.when.pins()
+                if handled_view:
+                    result_lay = _extract_layout_outcome(answer.value, step.rule)
+                    if result_lay is None:
                         continue
-                live_shapes = {k: result_shape if k == step_index else state.shapes[k] for k in live_keys}
-                key = tuple(live_shapes[k] for k in live_keys)
-                merged[key] = any_of(merged[key], state.when) if key in merged else state.when
-                if len(merged) > max_paths:
+                    if pins:
+                        try:
+                            result_lay = result_lay._substitute(pins)
+                        except ValueError:
+                            continue
+                    result_shape: Shape = result_lay.shape
+                else:
+                    result_shape = answer.value
+                    if pins:
+                        try:
+                            result_shape = substitute_shape(result_shape, pins)
+                        except ValueError:
+                            continue
+                    result_lay = _c_order_or_none(result_shape) if no_copy else None
+
+                shapes_tuple = tuple(result_shape if k == step_index else state.shapes[k] for k in live_keys)
+                layouts_tuple = (
+                    tuple(
+                        result_lay if k == step_index else state.layouts[k]
+                        for k in live_keys
+                    )
+                    if state.layouts is not None
+                    else None
+                )
+                if record(state.when, shapes_tuple, layouts_tuple):
                     overflow = True
                     break
                 continue
@@ -856,11 +1026,20 @@ def _requires_impl(
                 break
 
             expanded = cases.expanded()
-            candidates: list[tuple[Condition, tuple[Shape, ...]]] = []
+            candidates: list[tuple[Condition, tuple[Shape, ...], tuple[Layout | None, ...] | None]] = []
             has_fresh = False
             for case in expanded:
                 if not isinstance(case.then, Known):
                     continue
+                if handled_view:
+                    case_lay = _extract_layout_outcome(case.then.value, step.rule)
+                    if case_lay is None:
+                        continue
+                    case_shape: Shape = case_lay.shape
+                else:
+                    case_shape = case.then.value
+                    case_lay = _c_order_or_none(case_shape) if no_copy else None
+
                 new_when, pins = _carry_pins(all_of(state.when, case.when))
                 if new_when == FALSE:
                     continue
@@ -871,10 +1050,26 @@ def _requires_impl(
                     new_when.facts_part(base_facts)
                 except Contradiction:
                     continue
+
                 live_shapes_list: list[Shape] = []
+                live_layouts_list: list[Layout | None] | None = [] if no_copy else None
                 valid_shapes = True
                 for k in live_keys:
-                    sh: Shape = case.then.value if k == step_index else state.shapes[k]
+                    if no_copy:
+                        assert state.layouts is not None and live_layouts_list is not None
+                        lay_k = case_lay if k == step_index else state.layouts[k]
+                        if lay_k is not None:
+                            if pins:
+                                try:
+                                    lay_k = lay_k._substitute(pins)
+                                except ValueError:
+                                    valid_shapes = False
+                                    break
+                            live_layouts_list.append(lay_k)
+                            live_shapes_list.append(lay_k.shape)
+                            continue
+                        live_layouts_list.append(None)
+                    sh: Shape = case_shape if k == step_index else state.shapes[k]
                     if pins:
                         try:
                             sh = substitute_shape(sh, pins)
@@ -884,15 +1079,20 @@ def _requires_impl(
                     live_shapes_list.append(sh)
                 if not valid_shapes:
                     continue
-                candidates.append((new_when, tuple(live_shapes_list)))
+                candidates.append(
+                    (
+                        new_when,
+                        tuple(live_shapes_list),
+                        tuple(live_layouts_list) if live_layouts_list is not None else None,
+                    )
+                )
 
             if has_fresh:
                 step_open.append(Open(step_index, state.when, answer.reason))
                 continue
 
-            for new_when, key in candidates:
-                merged[key] = any_of(merged[key], new_when) if key in merged else new_when
-                if len(merged) > max_paths:
+            for new_when, s_tuple, l_tuple in candidates:
+                if record(new_when, s_tuple, l_tuple):
                     overflow = True
                     break
             if overflow:
@@ -905,16 +1105,16 @@ def _requires_impl(
 
         opened.extend(step_open)
         next_paths: list[_State] = []
-        for key, cond in merged.items():
+        for cond, shapes_tuple, layouts_tuple in merged.values():
             try:
                 path_facts = cond.facts_part(base_facts)
             except Contradiction:
                 continue
-            shapes_map = dict(zip(live_keys, key, strict=True))
-            next_paths.append(_State(cond, shapes_map, path_facts))
+            shapes_map = dict(zip(live_keys, shapes_tuple, strict=True))
+            layouts_map = dict(zip(live_keys, layouts_tuple, strict=True)) if layouts_tuple is not None else None
+            next_paths.append(_State(cond, shapes_map, path_facts, layouts_map))
         paths = next_paths
 
-    last_step = len(chain.steps) - 1
     finished: dict[Shape, Condition] = {}
     for state in paths:
         last_shape = state.shapes[last_step]
@@ -944,9 +1144,19 @@ def _requires_bound(
     facts: Facts | None = None,
     expect: ShapeLike | str | None = None,
     max_paths: int = 256,
+    *,
+    no_copy: bool = False,
 ) -> Precondition:
     """`requires` asking each step through `dialect`'s own rules."""
-    return _requires_impl(chain, facts, expect, max_paths, lambda rule: getattr(dialect, rule))
+    if no_copy and dialect.name != "numpy":
+        raise ValueError(f"no_copy is supported for numpy only, not {dialect.name}")
+
+    def lookup(rule: str) -> Callable[..., Outcome[Any]]:
+        if rule == "ravel":
+            return lambda shape, *, facts=None: dialect.reshape(shape, (-1,), facts=facts)
+        return getattr(dialect, rule)  # type: ignore[no-any-return]
+
+    return _requires_impl(chain, facts, expect, max_paths, lookup, no_copy=bool(no_copy))
 
 
 @gated
@@ -955,12 +1165,15 @@ def requires(
     facts: Facts | None = None,
     expect: ShapeLike | str | None = None,
     max_paths: int = 256,
+    *,
+    no_copy: bool = False,
 ) -> Precondition:
-    """The guard under which none of a chain's calls raises.
+    """The guard under which none of a chain's calls raises (or copies, when `no_copy=True`).
 
     Walks `chain` forward along each step's `Unknown.cases`, drops refusals,
     carries pinned sizes by substitution, merges paths whose remaining live
-    shapes agree, and stops if more than `max_paths` live paths arise.
+    shapes (and layouts under `no_copy=True`) agree, and stops if more than
+    `max_paths` live paths arise.
 
     Args:
         chain: The `Chain` of inputs and steps to check.
@@ -969,6 +1182,10 @@ def requires(
             size at that axis). None leaves the last shape unconstrained.
         max_paths: Maximum number of live paths followed at one step; above
             this the pass stops and marks the paths open with `"too many cases"`.
+        no_copy: When True, also requires that every `reshape` and `ravel` in
+            the chain keeps its buffer (no copy), carrying layouts through
+            `shaperules.layout`. NumPy only: raises `ValueError` on other
+            libraries.
 
     Returns:
         A `Precondition` holding `guard`, `necessary`, `paths`, `open` and
@@ -977,6 +1194,7 @@ def requires(
     Raises:
         UnsupportedArgument: When an argument is not of a supported form.
         TypeError: When `facts` is neither a `Facts` nor None.
-        ValueError: When `max_paths` is below 1, or `expect` is not a shape.
+        ValueError: When `max_paths` is below 1, `expect` is not a shape, or
+            `no_copy=True` is asked on a library other than NumPy.
     """
-    return _requires_impl(chain, facts, expect, max_paths, _SHAPE_RULES.__getitem__)
+    return _requires_impl(chain, facts, expect, max_paths, _SHAPE_RULES.__getitem__, no_copy=bool(no_copy))

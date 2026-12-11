@@ -1818,7 +1818,8 @@ def unwritten(groups: dict[str, Callable[[], Iterator[tuple[str, Callable[[], ob
 PIECE_WRITERS = {
     "either", "meet_split", "nonempty_split", "stretch_split", "stretch_to_split", "_slice_split", "_integer_split",
     "_two_cases", "_divided", "_zero_step_cases", "_signed_cases", "_shorten_split", "_tile_split",
-    "_repeat_one_split", "_repeat_many_split", "_pad_split",
+    "_repeat_one_split", "_repeat_many_split", "_pad_split", "_layout_contiguous_cases", "_layout_ravel_cases",
+    "_layout_reshape_cases", "_layout_index_cases", "_layout_squeeze_cases",
 }
 
 

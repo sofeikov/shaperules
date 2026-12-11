@@ -49,6 +49,8 @@ A copy is laid out in C order in a new buffer, at offset 0.
 
 **Ravel** is not reshape to `(-1,)`: NumPy's `PyArray_Ravel` in C order views the array only when its C-contiguous flag is set, and otherwise copies, even where `_attempt_nocopy_reshape` would find a view, as for every other element of a vector. So `ravel` asks `c_contiguous`, and its likely reading is the answer when every name is at least 2, or else the likely reading of `c_contiguous`.
 
+**Cases.** `c_contiguous`, `f_contiguous`, `ravel`, `reshape`, `index` and `squeeze` attach lazy `Unknown.cases` when sizes leave contiguity, a slice's first element, an axis of length 1, a product comparison or a C-order stride check undecided. For `reshape` and `ravel`, `.cases` record a copying branch as `Refused(kind="reshape-copies")` while keeping a direct proven copy as `Known(Reshaped(False, ...))`, so `sr.requires(..., no_copy=True)` drops copies alongside refusals. Each piece writer receives the precomputed shape answer from the rule call rather than reading the library context lazily.
+
 ## Overlap
 
 `overlap(a, b)` is `np.shares_memory` for two layouts. A layout does not say which buffer it is over, so the rule takes the caller's word that the two are over one. Whether two arrays share an element is the general question: the integer points of two boxes, each mapped into the buffer by its strides, and whether the images meet. NumPy's `solve_may_share_memory` answers it for integers with a bounded search, and it is hard even there. For formulas the rule has two proofs of `Known(False)`, which are sound and cover the cases a client fusing loops meets first, and one of `Known(True)`.

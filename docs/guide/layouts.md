@@ -121,6 +121,19 @@ False
 
 ```
 
+When `c_contiguous`, `f_contiguous`, `ravel`, `reshape`, `index` or `squeeze` answers `Unknown` because a size may be 0, 1, or past a slice bound, its [`.cases`](answers.md#the-cases) split the sizes into exact branches. Inside `.cases` of `reshape` and `ravel`, a branch that copies is marked `Refused` with kind `reshape-copies` (whereas a proven copy returned directly from the rule is `Known(Reshaped(view=False, ...))`), which lets [`sr.requires(..., no_copy=True)`](requires.md#no-copy) drop copying paths alongside raising ones:
+
+```python
+>>> t_mn = layout.transpose(layout.c_order(("m", "n"))).unwrap()
+>>> for case in layout.c_contiguous(t_mn).cases.expanded():
+...     print(case.when, "->", case.then)
+n == 0 or m == 0 or m == 1 or n == 1 -> Known(value=True)
+n >= 2 and m >= 2 -> Known(value=False)
+>>> print(layout.reshape(t_mn, (-1,)).cases.valid)
+n <= 1 or m <= 1
+
+```
+
 ## Overlap
 
 [`overlap(a, b)`][shaperules.layout.overlap] says whether two layouts over one buffer share an element: `np.shares_memory`, for arrays that do not exist yet. A client that fuses a write into its target needs `Known(False)` first. NumPy computes `u[1:] = u[:-1] + 1` as if the right side were finished before the write: from zeros it gives `[0, 1, 1, 1, 1, 1]`, where one pass that reads and writes as it goes gives `[0, 1, 2, 3, 4, 5]`.

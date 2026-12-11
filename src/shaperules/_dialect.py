@@ -343,12 +343,17 @@ _SCALAR_PRODUCTS = {"matmul-scalar": "matmul", "vecdot-scalar": "vecdot"}
 def _dialect_requires(dialect: Dialect, profile: Library) -> Callable[..., Precondition]:
     """`requires`, asking each step through `dialect`'s own rules (with its held set, bug guards and limits)."""
     gate = gate_of(_requires)
+    set_library, reset = LIBRARY.set, LIBRARY.reset
 
     @functools.wraps(_requires)
     def answer(*args: Any, **kwargs: Any) -> Precondition:
         if gate is not None:
             gate(args, kwargs, profile)
-        return _requires_bound(dialect, *args, **kwargs)
+        token = set_library(profile)
+        try:
+            return _requires_bound(dialect, *args, **kwargs)
+        finally:
+            reset(token)
 
     return answer
 
