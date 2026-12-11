@@ -108,7 +108,6 @@ NumPy compares the shapes of the arrays of `stack` before it looks at the axis. 
 | `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. A step that is a size, such as `k`, is 0 at one size only: before a refusal it makes the answer `Unknown`, likely that refusal, with this one where `k == 0`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. |
 | `index-negative-step` | `ValueError` | `index`, under a library that refuses a negative step; NumPy never does | A slice of the key has a negative step: torch's tensors take none, and `torch.flip` reverses an axis. |
 | `index-list` | `TypeError` | `index`, under a library that takes no list as a key; NumPy never does | The key is a list. Index with a tuple, or with an array of the list's positions. |
-| `index-float-list` | `TypeError` | `index`, under a library that reads a list of empty lists as floats; NumPy never does | Kept in the generated JAX exception map; nested empty lists now raise `sr.UnsupportedArgument` at the gate. |
 | `nonzero-scalar` | `ValueError` | `nonzero` | The mask has no axes. |
 
 ## Element types

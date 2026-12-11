@@ -4453,9 +4453,6 @@
     "index|index-ellipsis": [
      "IndexError"
     ],
-    "index|index-float-list": [
-     "TypeError"
-    ],
     "index|index-list": [
      "TypeError"
     ],
@@ -4468,6 +4465,9 @@
     ],
     "index|index-too-many": [
      "IndexError"
+    ],
+    "index|unclassified": [
+     "TypeError"
     ],
     "inner|inner-core": [
      "TypeError"
@@ -8120,9 +8120,6 @@
     "index|index-ellipsis": [
      "IndexError"
     ],
-    "index|index-float-list": [
-     "TypeError"
-    ],
     "index|index-list": [
      "TypeError"
     ],
@@ -8135,6 +8132,9 @@
     ],
     "index|index-too-many": [
      "IndexError"
+    ],
+    "index|unclassified": [
+     "TypeError"
     ],
     "inner|inner-core": [
      "TypeError"
