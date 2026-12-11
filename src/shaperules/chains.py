@@ -35,7 +35,7 @@ from types import MappingProxyType
 from typing import Any
 
 from . import axes, elementwise, forms, functions, indexing, layout, products, reshaping
-from ._gate import gated
+from ._gate import gated, is_scalar_int
 from .cases import (
     FALSE,
     TRUE,
@@ -837,7 +837,7 @@ def _c_order_or_none(shape: Shape) -> Layout | None:
 
 def _is_basic_index_key(key: Any) -> bool:
     items = key if isinstance(key, tuple) else (key,)
-    return all(item is None or item is Ellipsis or isinstance(item, slice) or layout._is_int(item) for item in items)
+    return all(item is None or item is Ellipsis or isinstance(item, slice) or is_scalar_int(item) for item in items)
 
 
 def _view_step(
