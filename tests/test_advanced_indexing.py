@@ -384,6 +384,11 @@ def test_a_slice_with_one_length_is_known(size: str, item: slice, length: int | 
         (slice(sr.dim("1 - k"), None), "k - 1"),
         (slice(sr.dim("k - n"), None), "n - k"),
         (slice(None, sr.dim("n + 1 - k")), "n + 1 - k"),
+        # Backward, with a bound that is a size (issue #190).
+        (slice(sr.dim("k"), None, -1), "k + 1"),
+        (slice(sr.dim("k"), None, -2), "(k + 2)//2"),
+        (slice(None, sr.dim("k"), -1), "n - 1 - k"),
+        (slice(sr.dim("n - k"), sr.dim("k"), -1), "n - 2*k"),
     ],
 )
 def test_a_likely_length_is_the_length_on_a_long_axis(item: slice, likely: int | str) -> None:
@@ -510,6 +515,15 @@ def test_index_arrays_where_the_axes_left_may_hold_one_element() -> None:
     assert sr.index((), (None,) * 129).refusal.kind == "index-too-many"  # type: ignore[union-attr]
     # NumPy reads the steps of the slices first.
     assert sr.index((2,), (True,) * 65 + (slice(None, None, 0),)).refusal.kind == "slice-step-zero"  # type: ignore[union-attr]
+    # A step that is a size may be 0, where NumPy raises its ValueError first: likely the IndexError (issue #190).
+    doubted = sr.index((5,), (True,) * 65 + (slice(None, None, sr.dim("k")),))
+    assert isinstance(doubted, Unknown) and isinstance(doubted.likely, Refused), doubted
+    assert doubted.likely.refusal.kind == "index-arrays" and doubted.cases is not None
+    for k, kind in ((0, "slice-step-zero"), (1, "index-arrays"), (2, "index-arrays")):
+        got = doubted.cases.at({"k": k})
+        assert isinstance(got, Refused) and got.refusal.kind == kind, (k, got)
+        with pytest.raises(ValueError if k == 0 else IndexError):
+            np.zeros(5)[(True,) * 65 + (slice(None, None, k),)]
 
 
 # The fault NumPy meets first: masks, then integers, then the broadcast, then each array's positions (issue #163).
