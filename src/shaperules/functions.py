@@ -12,6 +12,7 @@ import functools
 import operator
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, NamedTuple, cast
 
 from . import forms
@@ -24,8 +25,9 @@ from ._assemble import (
     doubted_empty,
     guarded,
     meet,
+    meet_split,
 )
-from ._cases import either, with_cases
+from ._cases import Later, either, holding, split, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import PadNegative, ScalarRepeat
@@ -45,7 +47,7 @@ from ._read import (
     wide_axes,
 )
 from .axes import _index, _normalize_axis
-from .cases import TRUE, Condition, compare
+from .cases import TRUE, Case, Condition, Split, all_of, any_of, compare, negate
 from .dims import (
     ANY,
     AnyDim,
@@ -77,7 +79,7 @@ from .dims import names as dim_names
 from .facts import Facts, uses_facts
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
-from .reshaping import _concatenate
+from .reshaping import _concatenate, _joined_parts
 
 Count = DimLike
 """A width of `pad`, a repetition of `tile` or a count of `repeat`: an integer, or a size such as `"k"`."""
@@ -188,25 +190,44 @@ def pad(
     maybe_negative: str | None = None
     if refuse_negative and not all(isinstance(width, AnyDim) or never_negative(width) for width in widths):
         maybe_negative = f"pad: a width in {_written(pad_width)} may be negative, which is refused first"
+    negative_refusal = refused("pad-width", f"pad: a negative width in {_written(pad_width)}")
     if mode not in PAD_MODES:
         unsupported = refused("pad-mode", f"pad: mode {mode!r} is not supported")
-        return unsupported if maybe_negative is None else Unknown(maybe_negative, unsupported)
+        if maybe_negative is None:
+            return unsupported
+        return with_cases(
+            Unknown(maybe_negative, unsupported),
+            [partial(_pad_split, operand, pairs, widths, negative_refusal, (), None, unsupported)],
+        )
     parts: list[Dim | Outcome[Dim]] = []
+    crop_pieces: list[Later] = []
+    empty_refusals: list[Refused | None] = []
     doubt: str | None = None
     likely_refused: Refused | None = None
+    has_crop = False
+    crop_unsure = False
     if maybe_negative is not None and not operand:
         # Refused wherever it is written, so on an array with no axes too.
         doubt = f"pad: a width in {_written(pad_width)} may be negative, which is refused"
     for axis, (size, (before, after)) in enumerate(zip(operand, pairs, strict=True)):
         if at_most(before, -1) or at_most(after, -1):
             if functions.pad_negative is not PadNegative.CROPS or mode != "constant":
-                return refused("pad-width", f"pad: a negative width in {_written(pad_width)}")
-            parts.append(_cropped(size, before, after, axis))
+                return negative_refusal
+            cropped, crop_piece, unsure = _cropped(size, before, after, axis)
+            parts.append(cropped)
+            crop_pieces.append(crop_piece)
+            empty_refusals.append(None)
+            has_crop = True
+            crop_unsure = crop_unsure or unsure
             continue
-        parts.append(add(add(size, before), after))
+        out_axis = add(add(size, before), after)
+        parts.append(out_axis)
+        crop_pieces.append(out_axis)
         if not all(isinstance(width, AnyDim) or never_negative(width) for width in (before, after)):
             doubt = doubt or f"pad: the widths {_written((before, after))} of axis {axis} may be negative"
+            crop_unsure = True
         if mode in ("constant", "empty") or (before == 0 and after == 0) or not can_be(size, 0):
+            empty_refusals.append(None)
             continue
         refusal = refused(
             "pad-empty-axis",
@@ -215,6 +236,7 @@ def pad(
         )
         if not at_most(size, 0):
             doubt = doubt or f"pad: mode {mode!r} refuses to extend axis {axis}, of size {fmt(size)}, when it is 0"
+            empty_refusals.append(refusal)
             if likely_refused is None and below_when_large(size, 1) and not (
                 below_when_large(before, 1) and below_when_large(after, 1)
             ):
@@ -225,12 +247,30 @@ def pad(
             doubt = doubt or f"pad: mode {mode!r} refuses to extend axis {axis}, which holds no element, by " + (
                 f"the widths {_written((before, after))}, unless both are 0"
             )
+            empty_refusals.append(refusal)
         else:
             # An axis of size 0, or one the facts hold to 0.
-            return refusal if maybe_negative is None else Unknown(maybe_negative, refusal)
+            if maybe_negative is None:
+                return refusal
+            return with_cases(
+                Unknown(maybe_negative, refusal),
+                [partial(_pad_split, operand, pairs, widths, negative_refusal, (), None, refusal)],
+            )
     answer = assemble(parts)
+    if has_crop:
+        if isinstance(answer, Unknown) and not crop_unsure:
+            return with_cases(answer, crop_pieces)
+        return answer
     if doubt is not None and isinstance(answer, Known):
-        return Unknown(doubt, answer if likely_refused is None else likely_refused)
+        unknown = Unknown(doubt, answer if likely_refused is None else likely_refused)
+        if functions.pad_negative is PadNegative.CROPS:
+            return unknown
+        checked_widths = widths if refuse_negative else [w for pair in pairs for w in pair]
+        return with_cases(
+            unknown,
+            [partial(_pad_split, operand, pairs, checked_widths, negative_refusal, empty_refusals,
+                     cast(Sizes, answer.value))],
+        )
     return answer
 
 
@@ -399,14 +439,32 @@ def diff(
             return refused("diff-ends", "diff: prepend and append must have as many axes as the array")
         if n == 0:
             ends = [ranked(end) for end in (prepend, append) if end is not None]
-            fits = _concatenate([*ends, operand], fixed)
+            all_ops = [*ends, operand]
+            fits = _concatenate(list(all_ops), fixed)
             if isinstance(fits, Refused):
                 return fits
-            return Known(operand) if isinstance(fits, Known) else Unknown(fits.reason, Known(operand))
+            if isinstance(fits, Known):
+                return Known(operand)
+            listing = " ".join(fmt_shape(s) for s in all_ops)
+            check_pieces: list[Later] = [
+                partial(
+                    meet_split,
+                    [s[i] for s in all_ops],
+                    Refusal(
+                        "join-mismatch",
+                        f"concatenate: shapes {listing} differ at axis {i}, which is not the axis joined",
+                        axis=i,
+                    ),
+                    keep=False,
+                )
+                for i in range(len(operand))
+                if i != fixed
+            ]
+            return with_cases(Unknown(fits.reason, Known(operand)), [*check_pieces, *operand])
     joined: Outcome[Shape] = Known(operand)
+    operands: list[Sizes] = []
     if prepend is not None or append is not None:
         edge = operand[:fixed] + (1,) + operand[fixed + 1:]
-        operands: list[Sizes] = []
         if prepend is not None:
             operands.append(ranked(prepend) or edge)
         operands.append(operand)
@@ -422,7 +480,19 @@ def diff(
         if isinstance(likely, Known):
             shortened = _shorten(cast(Sizes, likely.value), fixed, n)
             likely = shortened if isinstance(shortened, Known) else shortened.likely  # type: ignore[union-attr]
-        return Unknown(joined.reason, likely)
+        out_unknown = Unknown(joined.reason, likely)
+        if any(len(op) != len(operand) for op in operands):
+            return holding(out_unknown, joined._cases) if joined._cases is not None else out_unknown
+        listing = " ".join(fmt_shape(s) for s in operands)
+        _, pieces = _joined_parts(operands, fixed, listing)
+        total = cast(Dim, pieces[fixed])
+        if at_most(total, n):
+            pieces[fixed] = 0
+        elif at_least(total, n):
+            pieces[fixed] = sub(total, n)
+        else:
+            pieces[fixed] = partial(_shorten_split, total, n)
+        return with_cases(out_unknown, pieces)
     return _shorten(cast(Sizes, joined.value), fixed, n)
 
 
@@ -510,22 +580,26 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
         for size, count in zip(operand, counts, strict=True)
         if not isinstance(count, AnyDim) and not never_negative(count)
     )
+    message = f"tile: a negative repetition in {_written(tuple(counts))}"
+    negative = refused("negative-size", message)
     if not any(at_most(count, -1) for count in counts):
         if unread:
             return Known(emptied)
         # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
-        return Unknown(f"tile: a repetition in {_written(tuple(counts))} may be negative", Known(out))
-    message = f"tile: a negative repetition in {_written(tuple(counts))}"
+        return with_cases(
+            Unknown(f"tile: a repetition in {_written(tuple(counts))} may be negative", Known(out)),
+            [partial(_tile_split, operand, counts, refuses, negative)],
+        )
     if refuses:
-        return refused("negative-size", message)
+        return negative
     total = prod(operand)
     if at_least(total, 1):
-        return refused("negative-size", message)
+        return negative
     # An empty array is only reshaped to the sizes times the repetitions,
     # which is refused where one of them is negative: a negative
     # repetition of a size that is not 0.
     if any(at_least(size, 1) for size, count in zip(operand, counts, strict=True) if at_most(count, -1)):
-        return refused("negative-size", message)
+        return negative
     if unread:
         return Known(emptied)
     if at_most(total, 0) and all(
@@ -533,14 +607,20 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
     ):
         # Empty at every size, and each repetition negative at every size is of a size that may be 0: refused only
         # where a repetition that may be negative, such as `k - 1`, is negative beside a size that is not 0.
-        return Unknown(f"{message}: refused where one that may be negative is, beside a size that is not 0",
-                       Known(emptied))
-    likely: Known[Shape] | Refused = refused("negative-size", message)
+        return with_cases(
+            Unknown(f"{message}: refused where one that may be negative is, beside a size that is not 0",
+                    Known(emptied)),
+            [partial(_tile_split, operand, counts, refuses, negative)],
+        )
+    likely: Known[Shape] | Refused = negative
     if all(below_when_large(size, 1) for size, count in zip(operand, counts, strict=True) if at_most(count, -1)):
         # Each negative repetition is of a size that is 0 wherever no name is 0 or 1, as `2 - m` is: the empty
         # array is only reshaped, and each axis repeated a negative number of times is 0 wherever it fits.
         likely = Known(tuple(0 if at_most(count, -1) else d for d, count in zip(emptied, counts, strict=True)))
-    return Unknown(f"{message}: refused unless the array is empty", likely)
+    return with_cases(
+        Unknown(f"{message}: refused unless the array is empty", likely),
+        [partial(_tile_split, operand, counts, refuses, negative)],
+    )
 
 
 class _Reps(NamedTuple):
@@ -762,7 +842,11 @@ def repeat(
                 if at_most(count, -1):
                     return refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
                 if not isinstance(count, AnyDim) and not never_negative(count):
-                    return Unknown(f"repeat: the count {fmt(count)} may be negative", found)
+                    neg = refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
+                    return with_cases(
+                        Unknown(f"repeat: the count {fmt(count)} may be negative", found),
+                        [partial(either, compare(count, ">=", 0), found, neg)],
+                    )
             return found
         fixed = found
     counts = _counts(repeats)
@@ -771,12 +855,13 @@ def repeat(
     negative = refused("negative-size", f"repeat: a negative count in {_written(repeats)}")
     if len(counts) == 1:
         count = counts[0]
-        if at_most(count, -1) and functions.repeat_negative_refused and _one_count(repeats):
+        always_refused = functions.repeat_negative_refused and _one_count(repeats)
+        if at_most(count, -1) and always_refused:
             return negative
         answer: Known[Shape] = Known(before + (mul(size, count),) + after)
         # NumPy reads a count once for each element repeated: none for an empty axis. A library
         # that refuses a negative count given alone wherever it is written reads it there too.
-        unread = at_most(size, 0) and not (functions.repeat_negative_refused and _one_count(repeats))
+        unread = at_most(size, 0) and not always_refused
         if isinstance(count, AnyDim) or never_negative(count):
             return answer
         if unread:
@@ -784,42 +869,57 @@ def repeat(
             return Known(before + (0,) + after)
         if not at_most(count, -1):
             # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
-            return Unknown(f"repeat: the count {fmt(count)} may be negative", answer)
+            return with_cases(
+                Unknown(f"repeat: the count {fmt(count)} may be negative", answer),
+                [partial(_repeat_one_split, before, size, after, count, always_refused, negative)],
+            )
         if at_least(size, 1):
             return negative
-        return doubted_empty(
-            (size,),
-            negative,
-            Known(before + (0,) + after),
-            f"repeat: a negative count, refused unless axis {fixed} is empty",
-            refused_when="nonempty",
+        return with_cases(
+            doubted_empty(
+                (size,),
+                negative,
+                Known(before + (0,) + after),
+                f"repeat: a negative count, refused unless axis {fixed} is empty",
+                refused_when="nonempty",
+            ),
+            [partial(_repeat_one_split, before, size, after, count, always_refused, negative)],
         )
     message = f"repeat: {len(counts)} counts for an axis of size {fmt(size)}"
+    mismatch = refused("repeat-count", message, sizes=(size, len(counts)))
     # NumPy broadcasts the counts against the axis before it reads them for a negative one.
     if unequal(size, len(counts)):
-        return refused("repeat-count", message, sizes=(size, len(counts)))
+        return mismatch
     if any(at_most(count, -1) for count in counts):
         if equal(size, len(counts)):
             return negative
         # Refused for the number of counts at every size but one.
-        mismatch = refused("repeat-count", message, sizes=(size, len(counts)))
-        return Unknown(f"{message}, and where they fit, one is negative", mismatch)
+        return with_cases(
+            Unknown(f"{message}, and where they fit, one is negative", mismatch),
+            [partial(_repeat_many_split, before, size, after, counts, None, mismatch, negative)],
+        )
     total: Dim = 0
     for count in counts:
         total = add(total, count)
     likely: Known[Shape] | Refused = Known(before + (total,) + after)
     if apart_when_large(size, len(counts)):
         # The counts fit the axis only where a name is 0 or 1, as no counts fit `n`: likely refused.
-        likely = refused("repeat-count", message, sizes=(size, len(counts)))
+        likely = mismatch
     doubtful = [count for count in counts if not isinstance(count, AnyDim) and not never_negative(count)]
     if doubtful:
         message = f"repeat: the count {fmt(doubtful[0])} may be negative" + (
             "" if equal(size, len(counts)) else f"; {message}"
         )
-        return Unknown(message, likely)
+        return with_cases(
+            Unknown(message, likely),
+            [partial(_repeat_many_split, before, size, after, counts, total, mismatch, negative)],
+        )
     if equal(size, len(counts)):
         return Known(before + (total,) + after)
-    return Unknown(message, likely)
+    return with_cases(
+        Unknown(message, likely),
+        [partial(_repeat_many_split, before, size, after, counts, total, mismatch, negative)],
+    )
 
 
 @gated
@@ -1032,7 +1132,101 @@ def _shorten(shape: Sizes, axis: int, n: int) -> Outcome[Shape]:
     else:
         reason = f"diff: axis {axis}, of size {fmt(size)}, is {fmt(sub(size, n))} long only when it is at least {n}"
         length = Unknown(reason, Known(sub(size, n)))
-    return assemble([*shape[:axis], length, *shape[axis + 1:]])
+    answer = assemble([*shape[:axis], length, *shape[axis + 1:]])
+    if isinstance(length, Unknown):
+        return with_cases(answer, [*shape[:axis], partial(_shorten_split, size, n), *shape[axis + 1:]])
+    return answer
+
+
+def _shorten_split(size: Dim, n: int) -> Split | Known[Sizes] | Refused | None:
+    """The cases of one axis shortened by `n`, down to 0, for `diff`."""
+    if isinstance(size, AnyDim):
+        return None
+    return either(compare(size, ">=", n), Known((sub(size, n),)), Known((0,)))
+
+
+def _tile_split(
+    operand: Sizes, counts: Sequence[Dim], refuses: bool, negative: Refused
+) -> Split | Known[Sizes] | Refused | None:
+    """The cases of `tile` where a repetition is or may be negative."""
+    if any(isinstance(c, AnyDim) for c in counts):
+        return None
+    if not refuses and any(
+        isinstance(size, AnyDim) for size, count in zip(operand, counts, strict=True) if not never_negative(count)
+    ):
+        return None
+    checks = [
+        compare(count, ">=", 0) if refuses else any_of(compare(count, ">=", 0), compare(size, "==", 0))
+        for size, count in zip(operand, counts, strict=True)
+        if not never_negative(count)
+    ]
+    fits = all_of(*checks)
+    out = tuple(
+        0 if at_most(count, -1) else mul(size, count)
+        for size, count in zip(operand, counts, strict=True)
+    )
+    return either(fits, Known(out), negative)
+
+
+def _repeat_one_split(
+    before: Sizes, size: Dim, after: Sizes, count: Dim, always_refused: bool, negative: Refused
+) -> Split | Known[Sizes] | Refused | None:
+    """The cases of `repeat` by one count that is or may be negative."""
+    if isinstance(count, AnyDim) or (not always_refused and isinstance(size, AnyDim)):
+        return None
+    fits = compare(count, ">=", 0) if always_refused else any_of(compare(count, ">=", 0), compare(size, "==", 0))
+    new_size: Dim = 0 if at_most(count, -1) else mul(size, count)
+    return either(fits, Known(before + (new_size,) + after), negative)
+
+
+def _repeat_many_split(
+    before: Sizes, size: Dim, after: Sizes, counts: Sequence[Dim],
+    total: Dim | None, mismatch: Refused, negative: Refused,
+) -> Split | Known[Sizes] | Refused | None:
+    """The cases of `repeat` by a sequence of counts: count length first, then non-negative counts."""
+    if isinstance(size, AnyDim) or any(isinstance(c, AnyDim) for c in counts):
+        return None
+    right_len = compare(size, "==", len(counts))
+    if total is None:
+        return split([Case(negate(right_len), mismatch), Case(right_len, negative)])
+    nonneg = all_of(*(compare(c, ">=", 0) for c in counts if not never_negative(c)))
+    return split([
+        Case(all_of(right_len, nonneg), Known(before + (total,) + after)),
+        Case(negate(right_len), mismatch),
+        Case(all_of(right_len, negate(nonneg)), negative),
+    ])
+
+
+def _pad_split(
+    operand: Sizes,
+    pairs: Sequence[tuple[Dim, Dim]],
+    checked_widths: Sequence[Dim],
+    negative: Refused,
+    empty_refusals: Sequence[Refused | None],
+    out: Sizes | None,
+    always_refused: Refused | None = None,
+) -> Split | Known[Sizes] | Refused | None:
+    """The cases of `pad`: non-negative widths first, then non-empty extended axes in reading modes."""
+    if any(isinstance(w, AnyDim) for w in checked_widths):
+        return None
+    nonneg = all_of(*(compare(w, ">=", 0) for w in checked_widths if not never_negative(w)))
+    if always_refused is not None:
+        return split([Case(negate(nonneg), negative), Case(nonneg, always_refused)])
+    assert out is not None
+    cases: list[Case[Sizes]] = []
+    if nonneg != TRUE:
+        cases.append(Case(negate(nonneg), negative))
+    prefix = nonneg
+    for (size, (before, after)), refusal in zip(zip(operand, pairs, strict=True), empty_refusals, strict=True):
+        if refusal is None:
+            continue
+        if isinstance(size, AnyDim) or isinstance(before, AnyDim) or isinstance(after, AnyDim):
+            return None
+        ok = any_of(compare(size, ">=", 1), all_of(compare(before, "==", 0), compare(after, "==", 0)))
+        cases.append(Case(all_of(prefix, negate(ok)), refusal))
+        prefix = all_of(prefix, ok)
+    cases.insert(0, Case(prefix, Known(out)))
+    return split(cases)
 
 
 def _pad_pairs(
@@ -1083,7 +1277,7 @@ def _pad_pairs(
     return out, flat
 
 
-def _cropped(size: Dim, before: Dim, after: Dim, axis: int) -> Dim | Outcome[Dim]:
+def _cropped(size: Dim, before: Dim, after: Dim, axis: int) -> tuple[Dim | Outcome[Dim], Later, bool]:
     """An axis padded in constant mode by widths of which one is negative, as torch's `F.pad` crops it.
 
     The negative widths cut the axis first, and must leave it at least 0
@@ -1106,20 +1300,26 @@ def _cropped(size: Dim, before: Dim, after: Dim, axis: int) -> Dim | Outcome[Dim
         rest = sub(size, cut)
         fits = True if never_negative(rest) else False if at_most(rest, -1) else None
     if fits is False:
-        return refusal
+        return refusal, refusal, False
     unsure = [
         width
         for width in (before, after)
         if not at_most(width, -1) and not isinstance(width, AnyDim) and not never_negative(width)
     ]
     if fits is None:
-        return Unknown(
+        unknown = Unknown(
             f"pad: the widths {widths} cut axis {axis}, of size {fmt(size)}, below 0 unless it is at least {fmt(cut)}",
             Known(out),
         )
+        piece: Later = (
+            None
+            if unsure or isinstance(size, AnyDim) or isinstance(cut, AnyDim)
+            else partial(either, compare(size, ">=", cut), Known((out,)), refusal)
+        )
+        return unknown, piece, bool(unsure)
     if unsure:
-        return Unknown(f"pad: the widths {widths} of axis {axis} may be negative", Known(out))
-    return out
+        return Unknown(f"pad: the widths {widths} of axis {axis} may be negative", Known(out)), None, True
+    return out, out, False
 
 
 # Rules found by asking the function.

@@ -289,7 +289,7 @@ Known(value=(4,))
 
 !!! note "The cases are a trial"
 
-    `broadcast` (and `where`, `clip` and `broadcast_arrays`, which are broadcasts), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`, `dstack`, `index` with integers and slices, `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them. Every other rule leaves `cases` as None, and so do these where a size is `ANY` or a shape holds a run of axes. They are written the first time they are read, since writing them costs more than the rule. The design and its limits are in [Cases: design](../internals/cases.md).
+    `broadcast` (and `where`, `clip` and `broadcast_arrays`, which are broadcasts), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`, `dstack`, the reductions that need an element (`reduce`, `arg_reduce`, `reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `index` with integers and slices, `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them. Every other rule leaves `cases` as None, and so do these where a size is `ANY` or a shape holds a run of axes. They are written the first time they are read, since writing them costs more than the rule. The design and its limits are in [Cases: design](../internals/cases.md).
 
 ## Reading an answer in code
 

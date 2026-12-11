@@ -30,9 +30,11 @@ five axes in doubt has five places of two or three cases each.
 The cases are a trial. `broadcast` (and `where`, `clip` and
 `broadcast_arrays`), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`,
 `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`,
-`dstack`, `index` with integers and slices, `squeeze`, `reshape`, and
-`partition` and `argpartition` write them. Every other rule, and these
-where a size is `ANY` or a run of axes is involved, leave `cases` as None.
+`dstack`, the reductions that need an element (`reduce`, `arg_reduce`,
+`reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `index` with integers
+and slices, `squeeze`, `reshape`, and `partition` and `argpartition`
+write them. Every other rule, and these where a size is `ANY` or a run
+of axes is involved, leave `cases` as None.
 """
 from __future__ import annotations
 

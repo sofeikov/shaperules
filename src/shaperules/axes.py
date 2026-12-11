@@ -5,8 +5,8 @@ from collections.abc import Sequence
 from functools import partial
 from typing import NamedTuple, cast
 
-from ._assemble import apart_when_large, assemble, guarded
-from ._cases import Later, either, later
+from ._assemble import apart_when_large, assemble, guarded, nonempty_split
+from ._cases import Later, either, later, with_cases
 from ._context import ACTIVE, LIBRARY, current
 from ._gate import gated, ungated
 from ._libraries.records import (
@@ -36,7 +36,22 @@ from ._read import (
 )
 from ._runs import in_run, min_rank, place, settle
 from .cases import FALSE, TRUE, Condition, compare
-from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, at_least, at_most, fmt, fmt_shape, prod, ranked, run_at
+from .dims import (
+    AnyDim,
+    Dim,
+    Run,
+    Shape,
+    ShapeLike,
+    Sizes,
+    as_shape,
+    at_least,
+    at_most,
+    fmt,
+    fmt_shape,
+    prod,
+    ranked,
+    run_at,
+)
 from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refused, Unknown, refused
 
@@ -223,7 +238,7 @@ def _differing(library: Library) -> tuple[bool, bool, bool]:
 
 def _reduce(
     shape: ShapeLike | str, axis: Axis, keepdims: bool, needs_elements: bool, scalar_axis: bool,
-    range_first: bool | None = None,
+    range_first: bool | None = None, empty_refusal: Refused | None = None,
 ) -> Outcome[Shape]:
     """`reduce`, for `reduce_shape` to call without the keywords and the facts again.
 
@@ -258,7 +273,7 @@ def _reduce(
     )
     if not needs_elements:
         return Known(out)
-    return _needing_elements(cast("list[Dim]", [operand[i] for i in axes]), out)
+    return _needing_elements(cast("list[Dim]", [operand[i] for i in axes]), out, empty_refusal)
 
 
 @gated
@@ -443,7 +458,11 @@ def _reduce_shape(
             taken.likely if isinstance(taken, Unknown) else taken,
         )
     needs_elements = plan.needs_elements or (plan.on_an_axis and axis is not None)
-    answer = _reduce(shape, axis, keepdims, needs_elements, plan.scalar_axis, plan.range_first)
+    empty_refusal = (
+        refused("quantile-empty", f"{name}: the axes reduced hold no element", "IndexError")
+        if plan.index_empty else None
+    )
+    answer = _reduce(shape, axis, keepdims, needs_elements, plan.scalar_axis, plan.range_first, empty_refusal)
     return answer if plan.plain else _after(name, plan, shape, axis, keepdims, answer)
 
 
@@ -486,7 +505,19 @@ def _empty_in_c(
     if isinstance(found, Refused):
         text = found.refusal.message.removeprefix("nanmean: ")
         found = refused(found.refusal.kind, f"{message}: {text}", found.refusal.raises)
-    return guarded(operand, found, answer, lambda listing: f"{message}, and {listing} may be 0")
+    got = guarded(operand, found, answer, lambda listing: f"{message}, and {listing} may be 0")
+    if (
+        isinstance(got, Unknown)
+        and len(sizes) == len(operand)
+        and _settled_outcome(found)
+        and _settled_outcome(answer)
+    ):
+        return with_cases(
+            got,
+            [partial(nonempty_split, cast(Sizes, operand), cast("Known[Sizes] | Refused", answer),
+                     cast("Known[Sizes] | Refused", found))],
+        )
+    return got
 
 
 class _Plan(NamedTuple):
@@ -597,7 +628,7 @@ def _several_axes_empty_kept(
     there is `REFUSE`: refused where a kept axis is 0, and `Unknown`
     where one may be.
     """
-    if isinstance(answer, Unknown) or axis is None or _is_one_axis(axis):
+    if axis is None or _is_one_axis(axis):
         return answer
     operand = as_shape(shape)
     at = run_at(operand)
@@ -607,6 +638,10 @@ def _several_axes_empty_kept(
     kept = [d for i, d in enumerate(operand) if i not in axes]
     if len(axes) == 1 or all(not isinstance(d, Run) and at_least(d, 1) for d in kept):
         return answer
+    if isinstance(answer, Unknown):
+        # Where a kept axis may be empty, the non-empty branch still depends on the NumPy version,
+        # so the cases of the reduced axes alone do not hold across versions.
+        return Unknown(answer.reason, answer.likely, answer.doubts, answer.partial)
     if decision is Decision.REFUSE:
         message = f"{name} over several axes or none raises ValueError when an axis kept is empty"
         if any(not isinstance(d, Run) and at_most(d, 0) for d in kept):
@@ -618,34 +653,54 @@ def _several_axes_empty_kept(
     )
 
 
+def _settled_outcome(outcome: Outcome[Shape]) -> bool:
+    """Whether an outcome can stand as a case: a refusal, or a `Known` shape with no run of axes."""
+    return isinstance(outcome, Refused) or (isinstance(outcome, Known) and run_at(outcome.value) is None)
+
+
 def _with_an_element(name: str, out: Shape) -> Outcome[Shape]:
     """A reduction that divides by the number of results, as `numpy.average` does: none is a ZeroDivisionError."""
-    return guarded(
+    refusal = refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError")
+    answer = guarded(
         out,
-        refused("average-empty", f"{name}: the result has no elements", "ZeroDivisionError"),
+        refusal,
         Known(out),
         lambda listing: f"{name} needs a result with an element: {listing} must not be 0",
     )
+    if isinstance(answer, Unknown) and run_at(out) is None:
+        return with_cases(answer, [partial(nonempty_split, cast(Sizes, out), Known(cast(Sizes, out)), refusal)])
+    return answer
 
 
 def _holding_an_element(name: str, shape: ShapeLike | str, answer: Outcome[Shape]) -> Outcome[Shape]:
     """A reduction of an array that must hold an element whatever its axes reduced, as torch's `quantile`."""
-    return guarded(
-        as_shape(shape),
-        refused("reduce-empty-array", f"{name}: the array holds no element", "ValueError"),
+    operand = as_shape(shape)
+    refusal = refused("reduce-empty-array", f"{name}: the array holds no element", "ValueError")
+    got = guarded(
+        operand,
+        refusal,
         answer,
         lambda listing: f"{name} needs an array with an element: {listing} must not be 0",
     )
+    if isinstance(got, Unknown) and run_at(operand) is None and _settled_outcome(answer):
+        return with_cases(
+            got, [partial(nonempty_split, cast(Sizes, operand), cast("Known[Sizes] | Refused", answer), refusal)]
+        )
+    return got
 
 
-def _needing_elements(reduced: list[Dim], out: Shape) -> Outcome[Shape]:
+def _needing_elements(reduced: list[Dim], out: Shape, refusal: Refused | None = None) -> Outcome[Shape]:
     """A reduction with no identity: refused where the axes reduced hold no element."""
-    return guarded(
+    refusal = refusal or refused("reduce-empty", "the reduction has no identity and its axes hold no element")
+    answer = guarded(
         reduced,
-        refused("reduce-empty", "the reduction has no identity and its axes hold no element"),
+        refusal,
         Known(out),
         lambda listing: f"the reduction needs an element: {listing} must not be 0",
     )
+    if isinstance(answer, Unknown) and run_at(out) is None:
+        return with_cases(answer, [partial(nonempty_split, reduced, Known(cast(Sizes, out)), refusal)])
+    return answer
 
 
 @gated

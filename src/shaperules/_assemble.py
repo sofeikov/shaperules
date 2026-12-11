@@ -428,6 +428,25 @@ def stretch_to_split(have: Dim, want: Dim, refusal: Refusal) -> Split | Known[Si
     return split([Case(fits, Known((want,))), Case(negate(fits), Refused(refusal))])
 
 
+def nonempty_split(
+    dims: Sequence[Dim], full: Known[Sizes] | Refused, empty: Known[Sizes] | Refused
+) -> Split | Known[Sizes] | Refused | None:
+    """The cases of a check that every size of `dims` is at least 1.
+
+    Args:
+        dims: The sizes that must all be non-zero for `full` to hold.
+        full: The answer where every size is at least 1.
+        empty: The answer where some size is 0.
+
+    Returns:
+        The cases, or None when a size in `dims` is `ANY`.
+    """
+    if any(isinstance(d, AnyDim) for d in dims):
+        return None
+    fits = all_of(*(compare(d, ">=", 1) for d in dims))
+    return split([Case(fits, full), Case(negate(fits), empty)])
+
+
 def _distinct(dims: Sequence[Dim]) -> list[Dim]:
     out: list[Dim] = []
     for d in dims:

@@ -201,7 +201,7 @@ A refusal's message is written by shaperules. It is not NumPy's message and it m
 
 `Unknown.likely` is not a proof and is wrong for some assignments by construction. The tests check it only where no name is 0, 1 or equal to another, and do not check it for slices. Treat it as a reading for a diagnostic, never as a fact about a run.
 
-`Unknown.cases`, where a rule writes them, are checked at every assignment of small sizes. Only `broadcast` (and `where`, `clip` and `broadcast_arrays`, which broadcast through it), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`, `dstack`, `index` with integers and slices, `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them, and none of them does for `ANY` or a run of axes. See [Cases: design](cases.md).
+`Unknown.cases`, where a rule writes them, are checked at every assignment of small sizes. Only `broadcast` (and `where`, `clip` and `broadcast_arrays`, which broadcast through it), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`, `dstack`, the reductions that need an element (`reduce`, `arg_reduce`, `reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `index` with integers and slices, `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them, and none of them does for `ANY` or a run of axes. See [Cases: design](cases.md).
 
 ## Roadmap
 
