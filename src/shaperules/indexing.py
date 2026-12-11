@@ -268,15 +268,9 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
         return _advanced(operand, items, ix)
     if sum(1 for item in items if item is Ellipsis) > 1:
         return _several_ellipses(ix, items, operand)
-    consuming = sum(1 for item in items if item is not None and item is not Ellipsis)
-    if consuming > len(operand):
-        return refused(
-            "index-too-many",
-            f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
-            "IndexError",
-        )
-    if not any(item is Ellipsis for item in items):
-        items.append(Ellipsis)
+    walk = _slices.placed(items, len(operand))
+    if walk is None:
+        return _too_many(operand, items)
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = []
     # The same parts as the cases read them: a Split where a part is Unknown.
     pieces: list[Later] = []
@@ -285,16 +279,13 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     checked: list[Later] = []
     # The same with the steps that may be 0, in the order written.
     met: list[_Met] = []
-    axis = 0
-    for item in items:
+    for item, axis, count in walk:
         if item is None:
             parts.append(1)
             pieces.append(1)
         elif item is Ellipsis:
-            skipped = len(operand) - consuming
-            parts.extend(operand[axis:axis + skipped])
-            pieces.extend(operand[axis:axis + skipped])
-            axis += skipped
+            parts.extend(operand[axis:axis + count])
+            pieces.extend(operand[axis:axis + count])
         elif isinstance(item, slice):
             stopped = _stopped(item, ix, checks, met, checked)
             if stopped is not None:
@@ -302,7 +293,6 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
             length = _slices.length(operand[axis], item)
             parts.append(length)
             pieces.append(partial(length_split, operand[axis], item) if isinstance(length, Unknown) else length)
-            axis += 1
         else:
             needed = ix.int_needs(item)
             check = _integer(operand[axis], item, axis, needed)
@@ -313,8 +303,14 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
             checks.append(check)
             checked.append(pieces[-1])
             met.append((check, pieces[-1], False))
-            axis += 1
     return _with_steps(with_cases(assemble(parts), pieces), met)
+
+
+def _too_many(operand: Shape, items: list[Any]) -> Refused:
+    """NumPy's refusal of a key whose items take more axes than the array has."""
+    consuming = sum(_takes(item) for item in items)
+    message = f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given"
+    return refused("index-too-many", message, "IndexError")
 
 
 def _arrays(item: Any) -> int:
@@ -368,18 +364,12 @@ def _subspace(operand: Shape, items: list[Any]) -> tuple[Dim, bool] | None:
     names more axes than there are, or holds a slice whose length is not
     known.
     """
-    ellipses = [i for i, item in enumerate(items) if item is Ellipsis]
-    if len(ellipses) > 1:
+    if sum(1 for item in items if item is Ellipsis) > 1:
         return None
-    cut = ellipses[0] if ellipses else len(items)
-    before, after = items[:cut], items[cut + 1:]
-    front, back = sum(_takes(item) for item in before), sum(_takes(item) for item in after)
-    at = run_at(operand)
-    head, tail = (operand, ()) if at is None else (operand[:at], operand[at + 1:])
-    if at is None and front + back > len(operand):
+    sides = _sides(items, operand)
+    if sides is None:
         return None
-    if at is not None and (front > len(head) or back > len(tail)):
-        return None
+    before, after, front, back = sides
     sizes: list[Dim] = []
     run = False
     for part, start in ((before, 0), (after, len(operand) - back)):
@@ -400,6 +390,25 @@ def _subspace(operand: Shape, items: list[Any]) -> tuple[Dim, bool] | None:
                 else:
                     sizes.append(size)
     return prod(sizes), run
+
+
+def _sides(items: list[Any], operand: Shape) -> tuple[list[Any], list[Any], int, int] | None:
+    """The items of a key with one `...` at most before it and after it, and how many axes each side takes.
+
+    A key with no `...` has all its items before it. The items before take
+    axes from the front and those after from the back, and on a shape with
+    a run of axes neither side reaches the run. None where they take more
+    axes than that leaves them.
+    """
+    cut = next((i for i, item in enumerate(items) if item is Ellipsis), len(items))
+    before, after = items[:cut], items[cut + 1:]
+    front, back = sum(_takes(item) for item in before), sum(_takes(item) for item in after)
+    at = run_at(operand)
+    if at is None:
+        fits = front + back <= len(operand)
+    else:
+        fits = front <= at and back <= len(operand) - at - 1
+    return (before, after, front, back) if fits else None
 
 
 def _tuple_like(key: list[Any]) -> bool:
@@ -437,11 +446,7 @@ def _several_ellipses(ix: Indexing, items: list[Any], operand: Shape) -> Outcome
     fixed = sum(1 for entry in operand if not isinstance(entry, Run))
     if consuming > fixed:
         if fixed == len(operand):
-            return refused(
-                "index-too-many",
-                f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
-                "IndexError",
-            )
+            return _too_many(operand, items)
         return Unknown(
             f"an index with several '...' takes {consuming} axes of {fmt_shape(operand)}, "
             "too many or not as the run's length decides"
@@ -479,18 +484,15 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
     index with arrays or masks goes to `_advanced` with the run in place,
     where it is kept as one entry.
     """
-    ellipses = [i for i, item in enumerate(items) if item is Ellipsis]
-    if len(ellipses) > 1:
+    if sum(1 for item in items if item is Ellipsis) > 1:
         return _several_ellipses(ix, items, operand)
-    split = ellipses[0] if ellipses else len(items)
-    before, after = items[:split], items[split + 1:]
-    head, tail = cast(Sizes, operand[:at]), cast(Sizes, operand[at + 1:])
-    front = sum(_takes(item) for item in before)
-    back = sum(_takes(item) for item in after)
-    if front > len(head) or back > len(tail):
+    sides = _sides(items, operand)
+    if sides is None:
         return Unknown(
             f"the index takes axes of {fmt_shape(operand)} in its run, or as many as the run's length decides"
         )
+    before, after, front, back = sides
+    head, tail = cast(Sizes, operand[:at]), cast(Sizes, operand[at + 1:])
     if ix.negative_step is not None and _backward_step(items[:_first_integer(items)]):
         # Too many indices are refused first, which the axes taken rule out above. Refused before any
         # integer is checked; one after an integer is refused where it is met, below.
@@ -789,19 +791,13 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     """
     if sum(1 for item in items if item is Ellipsis) > 1:
         return _several_ellipses(ix, items, operand)
-    consuming = sum(_takes(item) for item in items)
 
     def label(axis: int) -> int:
         return axis if run is None or axis < run else axis - len(operand)
 
-    if consuming > len(operand):
-        return refused(
-            "index-too-many",
-            f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given",
-            "IndexError",
-        )
-    if not any(item is Ellipsis for item in items):
-        items = [*items, Ellipsis]
+    walk = _slices.placed(items, len(operand), _takes)
+    if walk is None:
+        return _too_many(operand, items)
     ints_first = ix.int_beside_arrays is IntRole.APPLIED_FIRST
     as_positions = ix.int_beside_arrays is IntRole.POSITION
     must_match = ix.mask_axis is MaskAxis.MUST_MATCH
@@ -835,10 +831,9 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     met: list[_Met] = []
     # Where a `...` that stands only for the run of axes is, which may be no axis at all.
     run_ellipsis: int | None = None
-    axis = 0
     # Where each item stands in the key, counting no integer applied first.
     position = -1
-    for item in items:
+    for item, axis, skipped in walk:
         if ints_first and isinstance(item, int):
             size = cast(Dim, operand[axis])
             needed = ix.int_needs(item)
@@ -851,21 +846,18 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             ordered.append(int_check)
             checks.append((int_check, int_check, False, int_piece))
             met.append((int_check, None, False))
-            axis += 1
             continue
         if ints_first and isinstance(item, IntArray) and not item.shape:
             # An array of no axes is an integer, applied first with them.
             arrays.append((cast(Dim, operand[axis]), item, label(axis)))
             ordered.append(_one_position(cast(Dim, operand[axis]), label(axis), ix))
             met.append((ordered[-1], None, False))
-            axis += 1
             continue
         position += 1
         if item is None:
             kept.append(1)
             kept_pieces.append(1)
         elif item is Ellipsis:
-            skipped = len(operand) - consuming
             if not ix.empty_ellipsis_separates:
                 if skipped == 0:
                     # It stands for no axis, and so stands for nothing between the advanced indices.
@@ -875,7 +867,6 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             kept.extend(operand[axis:axis + skipped])
             if run is None:
                 kept_pieces.extend(cast(Sizes, operand[axis:axis + skipped]))
-            axis += skipped
         elif isinstance(item, slice):
             refusal = _step_refusal(item, ix)
             if refusal is not None and zero is None:
@@ -892,7 +883,6 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 length = _slices.length(size, item)
                 kept.append(length)
                 kept_pieces.append(partial(length_split, size, item) if isinstance(length, Unknown) else length)
-            axis += 1
         else:
             if not positions or positions[-1] != position - 1:
                 kept.append(None)
@@ -915,7 +905,6 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 if not item.shape and not isinstance(item.length, int):
                     scalar_masks.append(len(shapes))
                 shapes.append((item.length,))
-                axis += len(item.shape)
             elif isinstance(item, IntArray):
                 size = cast(Dim, operand[axis])
                 if not item.shape and not as_positions:
@@ -934,13 +923,11 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                         ordered.append(_one_position(size, label(axis), ix))
                         met.append((ordered[-1], None, False))
                 shapes.append(item.shape)
-                axis += 1
             elif as_positions:
                 arrays.append((cast(Dim, operand[axis]), item, label(axis)))
                 ordered.append(_integer(cast(Dim, operand[axis]), item, label(axis), ix.int_needs(item)))
                 met.append((ordered[-1], None, False))
                 shapes.append(())
-                axis += 1
             else:
                 size = cast(Dim, operand[axis])
                 needed = ix.int_needs(item)
@@ -954,7 +941,6 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 checks.append((int_check, int_check, False, int_piece))
                 met.append((int_check, None, False))
                 shapes.append(())
-                axis += 1
     # NumPy reads the masks first, and the arrays of positions last. A library that refuses a
     # negative step, as torch does, reads the steps in order with the integers, and the masks later.
     masked: list[_Met] = [(check, None, False) for check in masks]
@@ -1138,19 +1124,34 @@ def _written(
     if not at_least(picked, 1):
         return Unknown(f"index {position} is out of bounds for axis {axis} unless the index arrays pick no element",
                        check)
-    empty = ix.written_positions
-    if empty is Decision.REFUSE or (isinstance(result, Known) and _has_elements(result.value)):
-        return check
-    if empty is Decision.ACCEPT:
+    where = f"index {position} is out of bounds for axis {axis}"
+    return _empty_result(
+        check,
+        result,
+        ix.written_positions,
+        f"{where}, which passes only when the result has no elements",
+        f"{where}: an IndexError from NumPy 2.3, which passes before it when the result may have no elements",
+    )
+
+
+def _empty_result(
+    refusal: Refused, result: Outcome[Shape], decision: Decision, accepted: str, depends: str
+) -> Outcome[Shape]:
+    """Positions out of bounds where the advanced indices pick an element, as the library reads them.
+
+    The library refuses them where the result has an element. Where it may
+    have none, `decision` says: `REFUSE` refuses them anyway, `ACCEPT` lets
+    them pass, `Unknown` for the reason `accepted` where the result may have
+    elements, and `DEPENDS`, NumPy's, is `Unknown` for the reason `depends`,
+    likely the refusal of the newer versions.
+    """
+    if decision is Decision.REFUSE or (isinstance(result, Known) and _has_elements(result.value)):
+        return refusal
+    if decision is Decision.ACCEPT:
         if isinstance(result, Known) and _no_elements(result.value):
             return Known(())
-        return Unknown(f"index {position} is out of bounds for axis {axis}, which passes only when the result "
-                       "has no elements", check)
-    return Unknown(
-        f"index {position} is out of bounds for axis {axis}: an IndexError from NumPy 2.3, which passes before it "
-        "when the result may have no elements",
-        check,
-    )
+        return Unknown(accepted, refusal)
+    return Unknown(depends, refusal)
 
 
 def _mask_axis(want: Dim, have: Dim, axis: int, mask: Mask, must_match: bool) -> Outcome[Shape]:
@@ -1332,20 +1333,15 @@ def _positions(
             refusal,
         )
     if at_most(size, 0):
-        if not array or (isinstance(result, Known) and _has_elements(result.value)):
+        if not array:
             return refusal
-        if empty is Decision.REFUSE:
-            return refusal
-        if empty is Decision.ACCEPT:
-            if isinstance(result, Known) and _no_elements(result.value):
-                return Known(())
-            return Unknown(
-                f"positions on axis {axis}, of size {fmt(size)}, pass only when the result has no elements", refusal
-            )
-        return Unknown(
-            f"positions on axis {axis}, of size {fmt(size)}, are an IndexError from NumPy 2.3, "
-            "and pass before it when the result may have no elements",
+        where = f"positions on axis {axis}, of size {fmt(size)},"
+        return _empty_result(
             refusal,
+            result,
+            empty,
+            f"{where} pass only when the result has no elements",
+            f"{where} are an IndexError from NumPy 2.3, and pass before it when the result may have no elements",
         )
     return doubted_empty(
         (size,), refusal, Known(()), f"positions on axis {axis} need its size {fmt(size)} to be at least 1"
