@@ -675,8 +675,11 @@ def _derive(
     within: list[tuple[str, Dim]] = []
     excluded: dict[str, set[int]] = {}
     divisors: dict[str, int] = {}
-    equations: list[tuple[str, PolyForm]] = []
+    raw_equations: list[tuple[str, PolyForm]] = []
+    max_bits = 64
     for who, relation, bound in stated:
+        if isinstance(bound, int):
+            max_bits = max(max_bits, bound.bit_length())
         if relation == ">=":
             assert isinstance(bound, int)
             low[who] = max(low.get(who, 0), bound)
@@ -689,23 +692,48 @@ def _derive(
             divisors[who] = lcm(divisors.get(who, 1), bound)
         elif relation == "==":
             assert isinstance(bound, PolyForm)
-            equations.append((who, bound))
-            if (who, bound) not in within:
-                within.append((who, bound))
-            for other, rest in _negated_linear_bounds(bound):
-                if isinstance(rest, int):
-                    high[other] = min(high.get(other, rest), rest)
-                elif (other, rest) not in within:
-                    within.append((other, rest))
+            raw_equations.append((who, bound))
         elif isinstance(bound, int):
             high[who] = min(high.get(who, bound), bound)
         else:
             within.append((who, bound))
+    plain = {(who, target) for who, bound in within if (target := forms.as_name(bound)) is not None}
+    plain_eq = tuple(sorted((a, b) for a, b in plain if a < b and (b, a) in plain))
+    equations: list[tuple[str, PolyForm]] = []
+    unsolved: list[PolyForm] = []
+    if raw_equations:
+        # Resolve formula equalities into an idempotent (acyclic) substitution first so cyclic
+        # systems such as `k == 2*m, m == 2*k` or `k == n+1, m == n+1, n == k*m` settle at once.
+        sub, unsolved = _reduce_equations(raw_equations, plain_eq)
+        for who, val in sub.items():
+            if isinstance(val, int):
+                low[who] = max(low.get(who, 0), val)
+                high[who] = min(high.get(who, val), val)
+            elif forms.as_name(val) is not None:
+                mine, theirs = forms.atom(who), val
+                other = forms.as_name(val)
+                assert other is not None
+                if (who, theirs) not in within:
+                    within.append((who, theirs))
+                if (other, mine) not in within:
+                    within.append((other, mine))
+            else:
+                equations.append((who, val))
+                if (who, val) not in within:
+                    within.append((who, val))
+                for other, rest in _negated_linear_bounds(val):
+                    if isinstance(rest, int):
+                        high[other] = min(high.get(other, rest), rest)
+                    elif (other, rest) not in within:
+                        within.append((other, rest))
+        plain = {(who, target) for who, bound in within if (target := forms.as_name(bound)) is not None}
+        plain_eq = tuple(sorted((a, b) for a, b in plain if a < b and (b, a) in plain))
     if excluded or divisors:
         _tighten_discrete(low, high, excluded, divisors)
     _check(low, high)
-    plain = {(who, target) for who, bound in within if (target := forms.as_name(bound)) is not None}
-    plain_eq = tuple(sorted((a, b) for a, b in plain if a < b and (b, a) in plain))
+    # Caps guard against divergent non-linear cycles growing unboundedly during bound propagation.
+    low_cap = max_bits + 256
+    div_cap = max((d.bit_length() for d in divisors.values()), default=0) + 128
     # The bounds made of each bound with a name replaced by a size it is at most, made once.
     falling = {who for who, bound in within if _falls(bound)}
     tried = [(who, bound, _tried(bound, tuple(within), falling) if falling else ()) for who, bound in within]
@@ -722,7 +750,7 @@ def _derive(
                 if a > 0:
                     # who <= a * other + c, so other >= (who - c) / a, rounded up.
                     need = -((c - low.get(who, 0)) // a)
-                    if need > low.get(other, 0):
+                    if need > low.get(other, 0) and (other in high or need.bit_length() <= low_cap):
                         low[other] = need
                         changed = True
                 else:
@@ -731,9 +759,9 @@ def _derive(
                     if other not in high or other_most < high[other]:
                         high[other] = other_most
                         changed = True
-        if equations and _propagate_equations(equations, low, high, excluded, divisors):
+        if equations and _propagate_equations(equations, low, high, excluded, divisors, low_cap, div_cap):
             changed = True
-        if (excluded or divisors) and plain_eq and _sync_plain_eq(plain_eq, excluded, divisors):
+        if (excluded or divisors) and plain_eq and _sync_plain_eq(plain_eq, excluded, divisors, div_cap):
             changed = True
         if (excluded or divisors) and _tighten_discrete(low, high, excluded, divisors):
             changed = True
@@ -742,7 +770,77 @@ def _derive(
             break
     else:
         raise Contradiction("the facts contradict each other: the bounds they imply never settle")
+    for diff in unsolved:
+        _check_zero(diff, low, high, divisors)
     return low, high, tuple(within), excluded, divisors, tuple(equations)
+
+
+def _reduce_equations(
+    raw_equations: Sequence[tuple[str, PolyForm]], plain_eq: Sequence[tuple[str, str]]
+) -> tuple[dict[str, int | PolyForm], list[PolyForm]]:
+    """Reduce formula equalities into an idempotent substitution map plus any unsolved zero-differences."""
+    sub: dict[str, int | PolyForm] = {}
+    parent: dict[str, str] = {}
+
+    def root(who: str) -> str:
+        while parent.get(who, who) != who:
+            who = parent[who]
+        return who
+
+    for a, b in plain_eq:
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    for who in list(parent):
+        first = root(who)
+        if first != who:
+            sub[who] = forms.atom(first)
+    unsolved: list[PolyForm] = []
+    for who, expr in raw_equations:
+        left = forms.substitute(forms.atom(who), sub)
+        right = forms.substitute(expr, sub)
+        diff = forms.sub(left, right)
+        if not diff.terms:
+            continue
+        if forms.as_constant(diff) is not None or forms.provably_ne(left, right):
+            raise Contradiction(f"the facts contradict each other: {who} cannot equal {fmt(expr)}")
+        linear = forms.as_linear(diff)
+        if linear is not None:
+            name, coeff, const = linear
+            if const % coeff != 0 or -const // coeff < 0:
+                raise Contradiction(f"the facts contradict each other: {who} cannot equal {fmt(expr)}")
+            _add_fixed(sub, name, -const // coeff)
+            continue
+        left_name = forms.as_name(left)
+        if left_name is not None and left_name not in sub and left_name not in forms.names(right):
+            _add_fixed(sub, left_name, right)
+            continue
+        solved = _solve_unit(diff)
+        if solved is not None:
+            _add_fixed(sub, solved[0], solved[1])
+            continue
+        unsolved.append(diff)
+    return sub, unsolved
+
+
+def _check_zero(
+    diff: PolyForm, low: Mapping[str, int], high: Mapping[str, int], divisors: Mapping[str, int]
+) -> None:
+    """Raise `Contradiction` when an unsolved equation `diff == 0` can never hold under the derived bounds."""
+    d_low, d_high, _ = _interval(diff, low, high)
+    if (d_low is not None and d_low > 0) or (d_high is not None and d_high < 0):
+        raise Contradiction(f"the facts contradict each other: {fmt(diff)} cannot be 0")
+    if divisors:
+        step = _form_divisor(diff, divisors)
+        if step > 1 and forms.constant(diff) % step != 0:
+            raise Contradiction(f"the facts contradict each other: {fmt(diff)} cannot be 0")
+    shifts = {x: least for x in forms.names(diff) if (least := low.get(x, 0)) > 0}
+    if shifts and not _has_floor(diff):
+        moved = forms.shifted(diff, shifts)
+        if moved is not None:
+            m_low, m_high = forms.lower_bound(moved), forms.upper_bound(moved)
+            if (m_low is not None and m_low > 0) or (m_high is not None and m_high < 0):
+                raise Contradiction(f"the facts contradict each other: {fmt(diff)} cannot be 0")
 
 
 def _negated_linear_bounds(expr: PolyForm) -> list[tuple[str, Dim | int]]:
@@ -766,19 +864,21 @@ def _propagate_equations(
     high: dict[str, int],
     excluded: dict[str, set[int]],
     divisors: dict[str, int],
+    low_cap: int,
+    div_cap: int,
 ) -> bool:
     """Propagate bounds, exclusions and divisors across `who == expr` equalities."""
     changed = False
     for who, expr in equations:
         least = _interval(expr, low, high)[0]
-        if least is not None and least > low.get(who, 0):
+        if least is not None and least > low.get(who, 0) and (who in high or least.bit_length() <= low_cap):
             low[who] = least
             changed = True
         if forms.constant(expr) == 0:
             step = _form_divisor(expr, divisors)
             if step > 1:
                 new_d = lcm(divisors.get(who, 1), step)
-                if new_d != divisors.get(who, 1):
+                if new_d != divisors.get(who, 1) and new_d.bit_length() <= div_cap:
                     divisors[who] = new_d
                     changed = True
         single = forms.as_linear(expr)
@@ -792,7 +892,7 @@ def _propagate_equations(
                         changed = True
                 else:
                     need = -((high[who] - c) // -a)
-                    if need > low.get(other, 0):
+                    if need > low.get(other, 0) and (other in high or need.bit_length() <= low_cap):
                         low[other] = need
                         changed = True
             if who in excluded:
@@ -819,7 +919,7 @@ def _propagate_equations(
                     need_d = d // g
                     if need_d > 1:
                         new_d = lcm(divisors.get(other, 1), need_d)
-                        if new_d != divisors.get(other, 1):
+                        if new_d != divisors.get(other, 1) and new_d.bit_length() <= div_cap:
                             divisors[other] = new_d
                             changed = True
         elif (
@@ -841,7 +941,7 @@ def _propagate_equations(
 
 
 def _sync_plain_eq(
-    plain_eq: Sequence[tuple[str, str]], excluded: dict[str, set[int]], divisors: dict[str, int]
+    plain_eq: Sequence[tuple[str, str]], excluded: dict[str, set[int]], divisors: dict[str, int], div_cap: int
 ) -> bool:
     """Share exclusions and divisors across pairs of names fixed equal to one another."""
     changed = False
@@ -857,9 +957,10 @@ def _sync_plain_eq(
             da, db = divisors.get(a, 1), divisors.get(b, 1)
             if da != db:
                 d = lcm(da, db)
-                divisors[a] = d
-                divisors[b] = d
-                changed = True
+                if d.bit_length() <= div_cap:
+                    divisors[a] = d
+                    divisors[b] = d
+                    changed = True
     return changed
 
 

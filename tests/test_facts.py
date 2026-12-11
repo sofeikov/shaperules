@@ -760,11 +760,17 @@ def test_equal_to_formula() -> None:
     h = sr.Facts().equal("n", "m - 1")
     assert h.low("m") == 1 and h.bounds("n*k") == (0, None) and not sr.dims.can_be("n*n", 5, h)
 
-    # Two equations can pin a name; consistent cycles stay valid.
+    # Two equations can pin a name; consistent cycles stay valid and settle quickly.
     pinned = sr.Facts().equal("a", "b + 1").equal("a", "2*b")
     assert pinned.bounds("b") == (1, 1) and pinned.bounds("a") == (2, 2)
     cycle = sr.Facts().equal("a", "b + 1").equal("b", "a - 1")
     assert cycle.holds({"a": 3, "b": 2}) and not cycle.holds({"a": 3, "b": 3})
+    zero_cycle = sr.Facts().equal("k", "2*m").equal("m", "2*k")
+    assert zero_cycle.bounds("k") == (0, 0) and zero_cycle.bounds("m") == (0, 0)
+    same_cycle = sr.Facts().equal("k", "2*m").equal("m", "k")
+    assert same_cycle.bounds("k") == (0, 0) and same_cycle.bounds("m") == (0, 0)
+    quad = sr.Facts().equal("k", "n").equal("m", "n").equal("n", "k*m")
+    assert quad.holds({"k": 0, "m": 0, "n": 0}) and quad.holds({"k": 1, "m": 1, "n": 1})
 
     # Contradictions.
     for bad in (
@@ -773,6 +779,8 @@ def test_equal_to_formula() -> None:
         lambda: sr.Facts().equal("a", "b + 1").equal("b", "a + 1"),
         lambda: sr.Facts().equal("b", "2*c + 1").multiple_of("b", 2),
         lambda: sr.Facts().equal("b", "2*c").at_most("b", "2*c - 1"),
+        lambda: sr.Facts().equal("k", "n + 1").equal("m", "n + 1").equal("n", "k*m"),
+        lambda: quad.at_least("n", 2),
     ):
         with pytest.raises(Contradiction):
             bad()

@@ -1186,10 +1186,11 @@ def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
     where `m == 0`. With the fact `m <= 1`, neither case is ruled out, and
     each gives 0 where it holds.
     """
+    if not all(isinstance(case.then, Known) for case in cases):
+        return None
     regions: list[tuple[Facts, Sizes]] = []
     for case in cases:
-        if not isinstance(case.then, Known):
-            return None
+        assert isinstance(case.then, Known)
         try:
             region = case.when.as_facts(facts)
         except Contradiction:
@@ -1254,8 +1255,10 @@ def _range_empty(parts: Sequence[Condition], facts: Facts) -> bool:
                 return True
         if d > 1:
             assert span.high is not None
-            while span.low <= span.high and (span.low % d != 0 or span.low in span.out):
-                span.low += 1
+            if span.low % d != 0:
+                span.low += d - (span.low % d)
+            while span.low <= span.high and span.low in span.out:
+                span.low += d
             if span.low > span.high:
                 return True
     return False
