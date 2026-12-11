@@ -416,6 +416,17 @@ def test_a_python_bool_takes_the_type_an_array_of_bool_does_not_promote_with() -
     assert _kind(torch.result_type("int8", "uint16", True)) == "no-promotion"
 
 
+def test_reduce_with_keepdims_is_unknown() -> None:
+    """torch's `count_nonzero` takes no `keepdims`, so `reduce` does not stand for it with `keepdims=True` (#188)."""
+    torch = _torch()
+    answer = torch.reduce((2, 3), 0, True)
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known((1, 3)), answer
+    assert isinstance(torch.reduce_shape("count_nonzero", (2, 3), 0, True), sr.Unknown)
+    assert torch.reduce_shape("sum", (2, 3), 0, True) == sr.Known((1, 3))
+    assert torch.reduce((2, 3), 0) == sr.Known((3,))
+    assert torch.arg_reduce((2, 3), 0, True) == sr.Known((1, 3))
+
+
 def test_a_reduction_that_answers_over_an_axis_is_unknown() -> None:
     """torch's `count_nonzero` of `uint16` is refused with no axis and is `int64` over one: the cell is `~`."""
     torch = _torch()

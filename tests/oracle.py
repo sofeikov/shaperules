@@ -179,6 +179,20 @@ def _dialect_of(name: str) -> Any:
     return _dialect.Dialect(profile, _dialect.RULES if HELD == "all" else held, bugs)
 
 
+def _dialect_profile(name: str) -> Any:
+    """The profile the rules answer for library `name` by."""
+    from shaperules import _dialect
+
+    return _dialect.MEASURED[name][0]
+
+
+def _dialect_kept(profile: Any, name: str, bug: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """`_dialect.kept`: the reason a bug guard keeps a call from its rule, or None."""
+    from shaperules import _dialect
+
+    return _dialect.kept(profile, name, bug, args, kwargs)
+
+
 class _Rules:
     """The module `shaperules`, its rules answering for the oracle's library: what the swapped tests ask.
 
@@ -203,9 +217,11 @@ class _Rules:
         if bug is None:
             return rule
 
+        profile = _dialect_profile(LIBRARY)
+
         def asked(*args: Any, **kwargs: Any) -> Any:
             answer = rule(*args, **kwargs)
-            if bug(args, kwargs) is not None:
+            if _dialect_kept(profile, name, bug, args, kwargs) is not None:
                 # The guard answered, before the rule: kept by the answer itself, so its id is not reused.
                 if len(_KEPT) > 4096:
                     _KEPT.clear()
@@ -397,7 +413,8 @@ def kept_by_guard(answer: object) -> bool:
     """Whether `answer` is the `Unknown` a bug guard of the oracle's library gave, before the rule was asked.
 
     Exact: `rules` asks the guard of the dialect's `bugs` again for each
-    call of a guarded rule, and keeps the answers it found a bug for.
+    call of a guarded rule, as the facade asks it (`_dialect.kept`), and
+    keeps the answers it found a bug for.
     """
     return isinstance(answer, Unknown) and _KEPT.get(id(answer)) is answer
 
@@ -406,7 +423,7 @@ UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
     "torch": (
         # torch takes several `...`, and which axes each stands for is not modelled.
         "an index with several '...' is taken",
-        # torch's reductions differ over a tuple of axes, `axis=()` and keepdims with no axis: `reduce` has no name.
+        # torch's reductions differ over a tuple of axes, `axis=()` and keepdims: `reduce` has no name.
         "the reductions of torch differ",
         # torch's broadcast_to makes a tensor of a negative size where the target holds a 0.
         "broadcast_to: torch makes a tensor of a negative size",
@@ -414,6 +431,9 @@ UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
         "torch's concatenate takes no axis=None",
         "torch's count_nonzero takes no keepdims",
     ),
+    # JAX's quantile family keeps an axis for keepdims=True on an array with no axes: `reduce` has no name.
+    "jax32": ("the reductions of jax differ",),
+    "jax64": ("the reductions of jax differ",),
 }
 """The reasons a library's rules give `Unknown` for known sizes by its own decisions, not for want of a rule."""
 
