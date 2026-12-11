@@ -1057,3 +1057,44 @@ def test_requires_no_copy_examples_and_errors() -> None:
         Chain({"x": ("n",)}, [Step("ravel", Ref("x"))], layouts={"x": f_lay})
     with pytest.raises(TypeError):
         Chain({"x": ("n", "m")}, [Step("ravel", Ref("x"))], layouts={"x": (1, 2)})  # type: ignore[dict-item]
+
+
+def test_requires_attention_reshape_and_advanced_index() -> None:
+    # Multi-head attention reshape `(b, s, d) -> (b, s, 4, -1) -> (b, 4, s, d//4)` is complete.
+    attn = Chain(
+        inputs={"x": ("b", "s", "d")},
+        steps=[
+            Step("reshape", Ref("x"), ("b", "s", 4, -1)),
+            Step("transpose", Ref(0), (0, 2, 1, 3)),
+        ],
+    )
+    pre = sr.requires(attn)
+    assert pre.complete is True
+    assert str(pre.guard) == "b*s >= 1 and d % 4 == 0"
+    assert pre.paths == (Path(pre.guard, sr.shape("b", 4, "s", "d//4")),)
+    parts = pre.parts()
+    assert [str(d) for d in parts.divides] == ["d % 4 == 0"]
+
+    # Chain with IntArray and Mask stays complete and agrees with NumPy.
+    adv = Chain(
+        inputs={"x": ("n", 4)},
+        steps=[
+            Step("index", Ref("x"), sr.IntArray(("k",))),
+            Step("index", Ref(0), sr.Mask(("m",), length="j")),
+        ],
+    )
+    adv_pre = sr.requires(adv)
+    assert adv_pre.complete is True
+    for n in range(3):
+        for k in range(3):
+            for m in range(3):
+                for j in range(min(m, 2) + 1):
+                    sizes = {"n": n, "k": k, "m": m, "j": j}
+                    try:
+                        a = np.zeros((n, 4))[np.zeros((k,), np.intp)]
+                        mask = np.arange(m) < j
+                        _ = a[mask]
+                        ok = True
+                    except IndexError:
+                        ok = False
+                    assert adv_pre.guard.holds(sizes) == ok, (sizes, ok)

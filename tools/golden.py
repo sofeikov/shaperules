@@ -272,7 +272,7 @@ def single_rules(shapes: Sequence[Any], named: bool) -> Iterator[Call]:
 
 RESHAPES: tuple[object, ...] = (
     *(-1, 0, 6, (), (-1,), (1,), (0,), (2, -1), (-1, -1), (3, 4)),
-    *((2, 2, -1), (-1, 0), (1, -1, 1), ("n", -1), ("2*n",), (-2,)),
+    *((2, 2, -1), (-1, 0), (1, -1, 1), ("n", -1), ("n", 2, -1), ("2*n",), (-2,)),
     # A size that may be negative, read as -1 where it is (#147).
     *(("n-1",), ("n-1", 2), (0, "n-1")),
 )
