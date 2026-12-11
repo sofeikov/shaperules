@@ -41,17 +41,16 @@ A function with no rule here can get one found from its calls, which `function_s
 
 Every rule accepts a shape as a tuple or list of sizes, or as one string such as `"batch, n, 3"`. Every rule returns one of [the three answers](answers.md), and takes what the caller knows about the names as [`facts=`](facts.md). A shape may hold a run of axes of unknown length, `"*B, n, 3"`, which some of the rules take: see [Runs of axes](runs.md).
 
-!!! note "The other arguments are read as NumPy reads them"
+!!! note "Supported arguments and refusals"
 
-    Each argument is first checked for its form: [Supported arguments](../reference/arguments.md) lists the forms, and any other raises `sr.UnsupportedArgument`. Axes, counts, widths, positions and the shapes asked for, in those forms:
+    Each argument is first checked for its form: [Supported arguments](../reference/arguments.md) lists the forms, and any other raises `sr.UnsupportedArgument`. Control arguments in those forms:
 
-    - A NumPy integer or an array of no axes is an integer, and a shape asked for may be one integer or an array.
-    - Several axes are a tuple where NumPy takes only a tuple, as `np.sum` does: a list or an array there is refused as `axis-not-integer`, with the `TypeError` NumPy raises.
-    - A bool is not an integer, but a bool in an index key is a mask, as in NumPy.
-    - An integer too large for the C type NumPy converts it to is refused as `argument-overflow`.
-    - A count or an index list NumPy converts another way is read as it converts it: a `uint64` count wraps around into `intp`, and the axis -2**31 is `axis=None` where NumPy reads it so. A NumPy bool `keepdims` is refused by the reductions written in C from NumPy 2.3 and read as an integer before: `Unknown`.
+    - Control integers are plain Python `int` or signed / small unsigned NumPy integer scalars (`np.int8`–`np.int64`, `np.uint8`–`np.uint32`), bounded to `[-2**31, 2**31 - 1]` for axes, ranks, `diff`'s `n` and `tensordot`'s count, and `[-2**63, 2**63 - 1]` (`intp`) for sizes, shapes, counts, widths, `kth`, slice bounds and index items. Values outside those ranges, `np.uint64`, `np.bool_`, `IntEnum`, `__index__` objects and NumPy arrays raise `sr.UnsupportedArgument`.
+    - Several axes of a reduction (`reduce` and `reduce_shape`) under NumPy and JAX are a `tuple` (a `list` raises `sr.UnsupportedArgument`); torch also accepts a `list`.
+    - A Python `bool` is not an integer, but a Python `bool` in an index key is a mask, as in NumPy. Boolean flags such as `keepdims` take only a Python `bool` (`True` or `False`).
+    - Lists inside an index key are non-empty, flat and homogeneous: all plain Python `int`s in `intp` or all plain Python `bool`s. Nested or empty lists, ragged `pad_width` sequences and mixed int/bool lists raise `sr.UnsupportedArgument`.
 
-    [Refusals](../reference/refusals.md) gives each. torch and JAX take fewer forms where their functions take fewer, and each other form raises `sr.UnsupportedArgument` there ([Supported arguments](../reference/arguments.md#under-torch-and-jax)): torch takes no NumPy array as an integer or several, nor a NumPy bool as `keepdims`, and JAX takes the axes of a reduction only as a tuple, since some of its reductions hash them. Integers past `int64` are read there as the rules read them before.
+    [Refusals](../reference/refusals.md) gives each refusal `kind` and exception. On a call with one fault, `refusal.raises` matches the exception the library raises; on a call with two or more faults at once, the rule returns `Refused` for one of them without promising which fault the library checks first. torch and JAX additionally narrow a few forms where their functions take fewer ([Supported arguments](../reference/arguments.md#under-torch-and-jax)).
 
 The examples print symbolic shapes with a small helper:
 
@@ -472,7 +471,7 @@ Known(value=(1, 5))
 
 ```
 
-Where an axis is named twice and another is out of range, the refusal is the one NumPy raises. `moveaxis` checks the sources fully first, every one brought into range and then compared for one named twice, and then the destinations, so a source named twice comes before a destination out of range, and a source out of range before a source named twice. `expand_dims` and the reductions bring every axis into range before they look for one named twice, so they raise `AxisError`. `transpose` and `squeeze` meet the axes in turn, as NumPy does:
+When a call has more than one fault—such as an axis named twice alongside another out of range—the rule returns `Refused` for one of them; the contract promises the exact refusal and exception on single-fault calls, not which of two faults a library raises first:
 
 ```python
 >>> sr.moveaxis((2, 3, 4), (0, 0, 5), (0, 1, 2)).refusal.kind
@@ -661,7 +660,7 @@ The refusals:
 
 ```
 
-A call with two faults is refused for the one NumPy raises. It looks at the first array for no axes and brings the axis into range for it, and then compares each other array with the first in turn, its rank and then its sizes:
+When a call has more than one fault—such as an out-of-range axis alongside a rank mismatch—the rule returns `Refused` for one of them (single-fault calls match NumPy's exception; multi-fault ordering is not part of the contract):
 
 ```python
 >>> sr.concatenate([(3,), (3, 4)], 5).refusal.kind
@@ -1001,7 +1000,7 @@ The values of an `IntArray` are not shown. They are taken to be valid positions,
 
 A mask axis of size 0 matches an axis of any size, as it does in NumPy.
 
-A key with several faults is refused for the one NumPy meets first. It reads the masks, then the integers and the steps of the slices in the order written, then broadcasts the arrays, and reads the positions of each array last, one array after another in the order written. Where a size in doubt comes before a fault that holds at every size, the answer is `Unknown`: NumPy raises the earlier fault where the sizes differ, and that is the likely reading, since sizes in doubt that must be equal differ at most sizes:
+When a key has several faults, the rule returns `Refused` for one of them (single-fault refusals match the library's exception; multi-fault ordering is not part of the contract). Where a size in doubt sits beside a fault that holds at every size, the answer is `Unknown`, with the refusal as its likely reading:
 
 ```python
 >>> sr.index((2, 2), (-5, sr.Mask((1,)))).refusal.kind
@@ -1124,7 +1123,7 @@ A step that is a size has no formula, since $\lceil n / k \rceil$ is not one, an
 
 ## Axis helpers
 
-[`normalize_axis(axis, rank)`][shaperules.axes.normalize_axis] brings one axis into `range(rank)`, counting a negative axis from the end, where `rank` is the number of axes. [`normalize_axes(axis, rank)`][shaperules.axes.normalize_axes] does the same for an `axis` argument that may be one axis, several, or `None`. Both return a `Refused` for an axis out of range or named twice, and for an axis past a C `int` as NumPy's `normalize_axis_index` and `normalize_axis_tuple` do, `argument-overflow` with `OverflowError`, reached in turn: `normalize_axes((5, 2**70), 1)` is refused for axis 5. They are the checks the rules above use, exported for a client that writes its own rule.
+[`normalize_axis(axis, rank)`][shaperules.axes.normalize_axis] brings one axis into `range(rank)`, counting a negative axis from the end, where `rank` is the number of axes. [`normalize_axes(axis, rank)`][shaperules.axes.normalize_axes] does the same for an `axis` argument that may be one axis, several, or `None`. Both return a `Refused` for an axis out of range or named twice; an axis or rank outside `[-2**31, 2**31 - 1]` raises `sr.UnsupportedArgument` at the gate. They are the checks the rules above use, exported for a client that writes its own rule.
 
 ```python
 >>> sr.normalize_axis(-1, 3)

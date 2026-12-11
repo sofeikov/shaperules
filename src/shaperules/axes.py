@@ -197,7 +197,7 @@ def reduce(
     wide = wide_axes("reduce", axis, _rank(shape, axis), in_turn)
     if wide is not None:
         return wide
-    keepdims = cast(bool, kept)
+    keepdims = kept
     answer = _reduce(shape, axis, keepdims, needs_elements, scalar_axis)
     differ = _DIFFER.get(library)
     if differ is None:
@@ -303,7 +303,7 @@ def arg_reduce(
     kept = keepdims_read("arg_reduce", keepdims)
     if isinstance(kept, (Refused, Unknown)):
         return kept
-    keepdims = cast(bool, kept)
+    keepdims = kept
     # Not `reduce`, whose doubts are of the other reductions: torch's `max` refuses `keepdims=True` with no
     # axis, and its `argmax` takes it.
     answer = _reduce(shape, axis, keepdims, True, True)
@@ -431,7 +431,7 @@ def _reduce_shape(
                 if isinstance(early, Refused) and early.refusal.kind in kinds:
                     return early
             return kept
-    keepdims = cast(bool, kept)
+    keepdims = kept
     if keepdims and not plan.keepdims_taken:
         return Unknown(f"{library.name}'s {name} takes no keepdims: keepdims=True has no counterpart")
     if keepdims and axis is None and plan.keepdims_needs_an_axis:

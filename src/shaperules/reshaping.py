@@ -217,14 +217,14 @@ def _one_size(newshape: object) -> bool:
     """Whether a new shape is written as one size rather than a sequence of them."""
     if isinstance(newshape, str):
         return "," not in newshape
-    return isinstance(newshape, AnyDim) or hasattr(newshape, "_fields") or is_one(newshape)
+    return isinstance(newshape, (AnyDim, PolyForm)) or is_one(newshape)
 
 
 def _items(newshape: object) -> Sequence[object]:
     """The sizes of a new shape as written: one, or each of a sequence or a text."""
     if isinstance(newshape, str) and "," in newshape:
         return listed(newshape)
-    if isinstance(newshape, (str, AnyDim)) or hasattr(newshape, "_fields") or is_one(newshape):
+    if isinstance(newshape, (str, AnyDim, PolyForm)) or is_one(newshape):
         return [newshape]
     return list(cast("Iterable[object]", newshape))
 

@@ -35,6 +35,8 @@ $$\text{offset} + i \cdot \text{strides}_0 + j \cdot \text{strides}_1.$$
 
 A layout claims where each element lies, and nothing else. The stride of an axis of length 1 is never used to find an element, and neither is anything about an array with no elements. NumPy gives those values that depend on how the array was made, and they are not part of an answer.
 
+`Layout(...)` and every public function in `shaperules.layout` validate their arguments through the same exact-type gate as the shape rules ([Supported arguments](../reference/arguments.md)): shapes, strides, offsets, axes and index keys require supported types and integer bounds (`[-2**63, 2**63 - 1]` for sizes, strides, offsets and indices; `[-2**31, 2**31 - 1]` for axes), and unsupported forms such as NumPy arrays, `np.uint64`, `np.bool_` or `__index__` objects raise `sr.UnsupportedArgument` (or `TypeError` in `Layout(...)`).
+
 ## Views
 
 Basic indexing and the calls that move axes give views: the same buffer, another layout.

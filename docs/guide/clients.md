@@ -124,7 +124,7 @@ TypeError: subtract has no loop for bool, bool
 
 ```
 
-The exception class is the one NumPy raises. The message is shaperules' own. A client that wants NumPy's message can make the call in place of the `raise` and let NumPy raise it: the proof says that it will.
+The exception class is the one NumPy raises on a single-fault call; when a call has two or more faults at once, the rule still proves that NumPy raises, returning `Refused` for one of the faults without promising which one NumPy checks first. The message is shaperules' own. A client that wants NumPy's message can make the call in place of the `raise` and let NumPy raise it: the proof says that it will.
 
 ### Unknown: ask NumPy
 

@@ -15,7 +15,6 @@ Nothing here imports NumPy: an array is known by its `ndim` and its `dtype`.
 """
 from __future__ import annotations
 
-import operator
 import sys
 from collections.abc import Iterable
 from typing import Any, cast
@@ -23,7 +22,7 @@ from typing import Any, cast
 from ._context import LIBRARY
 from ._libraries.records import SeveralAxes
 from .forms import PolyForm
-from .outcome import Refused, Unknown, refused
+from .outcome import Refused, refused
 
 C_INT = 2**31
 """An axis fits a C `int`: from -2**31 to 2**31 - 1."""
@@ -35,38 +34,30 @@ RAVEL_AXIS = -C_INT
 """NumPy's `NPY_RAVEL_AXIS`: the axis some functions read as `axis=None` (`Arguments.ravel_axis`)."""
 
 
-def is_bool(value: object) -> bool:
-    """Whether a value is a bool: a Python bool, a NumPy bool scalar, or a bool array with no axes."""
-    if isinstance(value, bool):
+def is_scalar_int(value: object) -> bool:
+    """One supported integer: an exact `int`, or a NumPy integer scalar other than 64-bit unsigned and `timedelta64`."""
+    if type(value) is int:
         return True
-    if isinstance(value, int):
+    numpy = sys.modules.get("numpy")
+    if numpy is None or not isinstance(value, numpy.integer) or isinstance(value, numpy.timedelta64):
         return False
-    dtype = getattr(value, "dtype", None)
-    return getattr(dtype, "kind", None) == "b" and getattr(value, "ndim", None) == 0
+    return not (isinstance(value, numpy.unsignedinteger) and value.itemsize >= 8)
+
+
+def is_bool(value: object) -> bool:
+    """Whether a value is an exact Python `bool`."""
+    return type(value) is bool
 
 
 def is_numpy_scalar(value: object) -> bool:
-    """Whether a value is a NumPy scalar, such as `np.uint64(2)`, rather than an array: NumPy converts them otherwise.
-
-    NumPy is not imported: a value that is one was made with NumPy loaded.
-    """
+    """Whether a value is a NumPy scalar, such as `np.int64(2)`, rather than an array."""
     numpy = sys.modules.get("numpy")
     return numpy is not None and isinstance(value, numpy.generic)
 
 
 def is_integral(value: object) -> bool:
-    """Whether a value is an integer NumPy's Python code computes with: not a bool, nor an object with only `__index__`.
-
-    An `int`, a subclass of it, a NumPy integer or an integer array with no
-    axes: what `tile`, `diff`, `broadcast_to` and `tensordot` multiply,
-    compare or negate (`Arguments.numpy_casts`).
-    """
-    if is_bool(value):
-        return False
-    if isinstance(value, int):
-        return True
-    dtype = getattr(value, "dtype", None)
-    return getattr(dtype, "kind", None) in ("i", "u") and getattr(value, "ndim", None) == 0
+    """Whether a value is a supported scalar integer (not a bool, subclass, `uint64`, array or `__index__` object)."""
+    return is_scalar_int(value)
 
 
 def casts() -> bool:
@@ -83,53 +74,36 @@ def is_array(value: object) -> bool:
 
 
 def is_one(value: object) -> bool:
-    """Whether an argument is one integer rather than several: anything `operator.index` takes, or a bool.
-
-    A bool counts as one, so that `integer` refuses it where it refuses it
-    elsewhere.
-    """
-    if isinstance(value, int):
-        return True
-    if isinstance(value, (tuple, list, str)):
-        return False
-    if is_bool(value):
-        return True
-    try:
-        operator.index(value)  # type: ignore[arg-type]
-    except TypeError:
-        return False
-    return True
+    """Whether an argument is one supported scalar integer (or a bool, left for `integer` to refuse)."""
+    return is_scalar_int(value) or type(value) is bool
 
 
 def integer(value: object, what: str = "an axis") -> int:
-    """One integer argument, read with `operator.index`: a bool, Python's or NumPy's, is refused.
+    """One supported scalar integer argument: a bool or any other type is refused.
 
     Args:
         value: The argument.
         what: What the argument is, for the message.
 
     Raises:
-        TypeError: When the value is a bool or not an integer.
+        TypeError: When the value is a bool or not a supported scalar integer.
     """
     if type(value) is int:
         return value
-    if is_bool(value):
-        # Python's and NumPy's are both named `bool`.
+    if type(value) is bool:
         raise TypeError(f"{what} is an integer, not bool")
-    try:
-        return operator.index(value)  # type: ignore[arg-type]
-    except TypeError:
-        raise TypeError(f"{what} is an integer, not {type(value).__name__}") from None
+    if is_scalar_int(value):
+        return int(cast(Any, value))
+    raise TypeError(f"{what} is an integer, not {type(value).__name__}")
 
 
 def as_integer(value: object) -> object:
-    """A value that is an integer of any kind as an `int`, and any other value as it is: a bool is not one."""
-    if type(value) is int or isinstance(value, (str, tuple, list)) or is_bool(value):
+    """A supported scalar integer as an exact `int`, and any other value as it is: a bool is not one."""
+    if type(value) is int:
         return value
-    index = getattr(type(value), "__index__", None)
-    if index is None:
-        return value
-    return operator.index(value)  # type: ignore[arg-type]
+    if is_scalar_int(value):
+        return int(cast(Any, value))
+    return value
 
 
 def ravelled(rule: str, axis: object) -> bool:
@@ -150,24 +124,9 @@ def one_axis(rule: str, axis: object) -> Refused | None:
     return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
 
 
-def keepdims_read(rule: str, keepdims: object, whole: bool = False) -> object:
-    """`keepdims` as the library's `rule` reads it: its truth, or `Unknown` for a NumPy bool it converts.
-
-    `keepdims` is a Python bool or a NumPy one (the gate takes no other).
-    Where the library converts it to an integer (`Arguments.keepdims_integer`),
-    a NumPy bool is `Unknown`: NumPy refuses it from 2.3, and reads it as
-    an integer before. Elsewhere it is read by its truth. `whole` says no
-    axis is given: a rule of `Arguments.keepdims_whole_unread` then reads
-    a false `keepdims` by its truth, never converting it.
-    """
-    arguments = LIBRARY.get().arguments
-    if isinstance(keepdims, bool) or rule not in arguments.keepdims_integer:
-        return keepdims
-    if whole and rule in arguments.keepdims_whole_unread and not keepdims:
-        return False
-    name = rule.removeprefix("reduce_shape:")
-    refusal = refused("argument-type", f"{name}: keepdims={keepdims!r} is not an integer", "TypeError")
-    return Unknown("keepdims is a NumPy bool, which NumPy refuses from 2.3 and reads as an integer before", refusal)
+def keepdims_read(rule: str, keepdims: object, whole: bool = False) -> bool:
+    """`keepdims` as a Python bool: the gate takes no other form."""
+    return bool(keepdims)
 
 
 def axes_listed(axis: object) -> list[object]:
@@ -206,39 +165,7 @@ def several_axes(rule: str, axis: object) -> Refused | None:
 
 
 def wide_axes(rule: str, axis: object, rank: int | None = None, in_turn: bool = False) -> Refused | None:
-    """The refusal of an axis that does not fit a C `int`, where the library converts it to one, or None.
-
-    `rule` is keyed as `Library.raises` is. The library's map names the
-    class raised for an axis that fits `intp`; past it, NumPy raises
-    `OverflowError` everywhere.
-
-    NumPy converts the axes in turn and brings each into range before it
-    converts the next, so with the `rank` given, an axis before the wide
-    one that is not an integer or out of range is left to the rule, which
-    refuses it: `sum` of a 1-d array over `(5, 2**70)` raises `AxisError`.
-    `in_turn` leaves the rule an axis named twice before the wide one too,
-    as `squeeze` compares each axis with those before it as it goes.
-    """
-    if axis is None or type(axis) is int and -C_INT <= axis < C_INT:
-        return None
-    widths = LIBRARY.get().arguments.c_integers
-    if widths is None:
-        return None
-    seen: set[int] = set()
-    for one in axes_listed(axis):
-        # Each axis is an integer (the gate takes no other).
-        value = one if type(one) is int else operator.index(cast(Any, one))
-        if not -C_INT <= value < C_INT:
-            raises = widths.get(rule, "OverflowError") if -INTP <= value < INTP else "OverflowError"
-            return refused("argument-overflow", f"axis {value} does not fit a C int", raises)
-        if rank is None:
-            continue
-        if not -rank <= value < rank:
-            return None
-        if in_turn:
-            if value % rank in seen:
-                return None
-            seen.add(value % rank)
+    """Always None: the gate rejects any axis outside C `int` `[-2**31, 2**31 - 1]` before the rule runs."""
     return None
 
 
@@ -291,15 +218,22 @@ def element_kind(values: Iterable[object]) -> str:
 
 
 def shape_argument(value: object) -> object:
-    """A shape argument as NumPy reads it: one integer of any kind is a shape of one axis.
+    """A shape argument as NumPy reads it: one size of any kind is a shape of one axis.
 
-    A sequence or an array keeps its items in order, each integer of any
-    kind read as an `int`; a text and a form are left to `as_shape`.
+    A sequence keeps its items in order, each integer of any kind read
+    as an `int`; a text is left to `as_shape`, and one form or `ANY`
+    becomes a one-element tuple.
     """
-    if isinstance(value, (str, PolyForm)):
+    if isinstance(value, str):
         return value
+    if isinstance(value, PolyForm):
+        return (value,)
     if is_one(value):
         return (as_integer(value),)
+    from .dims import AnyDim
+
+    if isinstance(value, AnyDim):
+        return (value,)
     return tuple(as_integer(item) for item in cast("Iterable[object]", value))
 
 

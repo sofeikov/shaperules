@@ -26,7 +26,6 @@ from .dims import (
     prod,
     sub,
     substitute,
-    sym,
     unequal,
 )
 from .facts import Facts
@@ -486,7 +485,7 @@ def _under_facts(*sizes: Dim) -> tuple[Dim, ...] | None:
     sizes = tuple(facts.simplify(size) for size in sizes)
     for size in sizes:
         for name in forms.names(size):
-            high = facts.high(sym(name))
+            high = facts.high(forms.atom(name))
             if high is not None and high < 2:
                 return None
     return sizes

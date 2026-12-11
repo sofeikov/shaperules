@@ -1,7 +1,8 @@
-"""The gate in front of every public rule: the forms of argument the rules support, and `UnsupportedArgument` (#186).
+"""The gate in front of every public rule and layout function: supported forms, bounds and `UnsupportedArgument`.
 
-docs/reference/arguments.md lists the forms. Every rule's parameters have a kind in `_gate.TABLE`; a value of
-another form is refused before the rule reads it, whatever NumPy, torch or JAX would do with it.
+docs/reference/arguments.md lists the forms. Every rule's parameters have a kind in `_gate.TABLE`, and every public
+function of `shaperules.layout` has one in `_gate.LAYOUT_TABLE`; a value of another form or outside the integer bounds
+is refused before the rule reads it, whatever NumPy, torch or JAX would do with it.
 """
 from __future__ import annotations
 
@@ -11,14 +12,16 @@ import inspect
 from collections.abc import Callable, Iterator
 from decimal import Decimal
 from fractions import Fraction
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
 import shaperules as sr
-from shaperules import _dialect, _gate
+from shaperules import _dialect, _gate, layout
 from shaperules.chains import Chain, Ref, Step
+from shaperules.dtypes import ZeroD
 from shaperules.indexing import IntArray, Mask
 
 # --- every rule and parameter has a kind --------------------------------------------------------------------
@@ -26,12 +29,9 @@ from shaperules.indexing import IntArray, Mask
 
 PASS_THROUGH = {
     _gate.FACTS: "facts",
-    _gate.DTYPE: "an element type",
-    _gate.DTYPE_NAME: "the name of a function of the element-type tables",
-    _gate.CASTING: "a casting rule",
     _gate.SETTINGS: "the settings of `function_shape`",
 }
-"""The kinds the gate passes through unchecked: none integer-like or sequence-like."""
+"""The kinds the gate passes through unchecked."""
 
 
 def test_every_rule_and_parameter_has_a_kind() -> None:
@@ -47,11 +47,23 @@ def test_every_public_rule_with_a_parameter_is_gated() -> None:
             assert getattr(sr, rule) is function, rule
 
 
+def test_every_public_layout_function_is_gated() -> None:
+    functions = {
+        name: value for name, value in vars(layout).items()
+        if not name.startswith("_") and inspect.isfunction(value) and value.__module__ == layout.__name__
+    }
+    assert set(_gate.LAYOUT_TABLE) == set(functions)
+    for name, function in functions.items():
+        assert _gate.gate_of(function) is not None, name
+        assert set(_gate.LAYOUT_TABLE[name]) == set(inspect.signature(function).parameters), name
+
+
 def test_only_the_listed_kinds_pass_through_and_each_says_why() -> None:
-    for rule, kinds in _gate.TABLE.items():
-        for parameter, kind in kinds.items():
-            if kind.check is None:
-                assert kind in PASS_THROUGH and kind.reason, (rule, parameter)
+    for table in (_gate.TABLE, _gate.LAYOUT_TABLE):
+        for rule, kinds in table.items():
+            for parameter, kind in kinds.items():
+                if kind.check is None:
+                    assert kind in PASS_THROUGH and kind.reason, (rule, parameter)
 
 
 def test_the_exception_is_a_type_error_and_names_the_rule_and_argument() -> None:
@@ -61,6 +73,11 @@ def test_the_exception_is_a_type_error_and_names_the_rule_and_argument() -> None
     assert (caught.value.rule, caught.value.argument) == ("reduce", "axis")
     assert str(caught.value).startswith("reduce: axis must be ") and str(caught.value).endswith("not float 1.5")
     assert "UnsupportedArgument" in sr.__all__
+
+
+def test_huge_int_is_formatted_without_hitting_str_digits_limit() -> None:
+    with pytest.raises(sr.UnsupportedArgument, match="int of 16610 bits"):
+        sr.reduce((2, 3), 10**5000)
 
 
 # --- every gated parameter refuses every form outside the list -----------------------------------------------
@@ -74,6 +91,7 @@ BASE: dict[str, dict[str, Any]] = {
     "broadcast_arrays": {"shapes": ((2, 3), (3,))},
     "broadcast_pair": {"a": 2, "b": 1},
     "broadcast_to": {"shape": (1,), "target": (2,)},
+    "can_cast": {"source": "int8", "target": "int16", "casting": "safe"},
     "clip": {"a": (2, 3), "a_min": None, "a_max": None},
     "column_stack": {"shapes": [(2,), (2,)]},
     "concatenate": {"shapes": [(2,), (2,)], "axis": 0},
@@ -97,7 +115,9 @@ BASE: dict[str, dict[str, Any]] = {
     "outer": {"a": (2,), "b": (3,)},
     "pad": {"shape": (3,), "pad_width": 1, "mode": "constant"},
     "partition": {"shape": (3,), "kth": 0, "axis": -1},
+    "product_dtype": {"name": "matmul", "a": "float32", "b": "float32"},
     "reduce": {"shape": (2, 3), "axis": 0, "keepdims": False, "needs_elements": False, "scalar_axis": False},
+    "reduce_dtype": {"name": "sum", "dtype": "int32"},
     "reduce_shape": {"name": "sum", "shape": (2, 3), "axis": 0, "keepdims": False},
     "repairs": {"rule": "concatenate", "operands": [(2, 3), (3, 3)], "expect": None, "axis": 1},
     "repeat": {"shape": (3,), "repeats": 2, "axis": None},
@@ -108,6 +128,7 @@ BASE: dict[str, dict[str, Any]] = {
         "max_paths": 256,
     },
     "reshape": {"shape": (6,), "newshape": (2, 3)},
+    "result_type": {"operands": ("int8", "int16")},
     "searchsorted": {"a": (3,), "v": (2,)},
     "slice_length": {"size": 5, "item": slice(1, 3)},
     "squeeze": {"shape": (1, 3), "axis": 0},
@@ -116,8 +137,10 @@ BASE: dict[str, dict[str, Any]] = {
     "tensordot": {"a": (2, 3), "b": (3, 4), "axes": 1},
     "tile": {"shape": (3,), "reps": 2},
     "transpose": {"shape": (2, 3), "axes": None},
+    "ufunc_arity": {"name": "add"},
     "ufunc_dtype": {"name": "add", "operands": (np.dtype("int8"), np.dtype("int8")), "operator": False},
     "ufunc_dtypes": {"name": "add", "operands": (np.dtype("int8"), np.dtype("int8")), "operator": False},
+    "ufunc_method_dtype": {"name": "add", "dtype": "int8"},
     "vecdot": {"a": (2, 3), "b": (2, 3), "axis": -1},
     "vstack": {"shapes": [(2,), (2,)]},
     "where": {"condition": (2, 3), "x": (2, 3), "y": (2, 3)},
@@ -210,16 +233,23 @@ CATALOGUE: dict[str, Callable[[], object]] = {
     "a masked array": lambda: np.ma.masked_array([1]),
     "a string array": lambda: np.array(["1"]),
     "a structured array": lambda: np.zeros(1, dtype=[("x", np.int64)]),
+    "a 0-d integer array": lambda: np.array(1),
+    "a 1-d integer array": lambda: np.array([1]),
+    "an np.uint64": lambda: np.uint64(1),
+    "an np.bool_": lambda: np.True_,
     "an np.str_": lambda: np.str_("n"),
     "an np.bytes_": lambda: np.bytes_(b"1"),
+    "a duck-typed dtype object": lambda: SimpleNamespace(name="float32"),
     "a bool": lambda: True,
 }
 """Forms no rule supports for any argument but those named in `TAKES`."""
 
 TAKES = {
-    "a bool": {_gate.BOOL, _gate.KEEPDIMS, _gate.INDEX_KEY},
+    "a bool": {_gate.BOOL, _gate.KEEPDIMS, _gate.INDEX_KEY, _gate.DTYPE},
+    "a float": {_gate.DTYPE},
+    "a complex": {_gate.DTYPE},
 }
-"""The kinds that take a form of the catalogue: a bool where the argument is one, and in an index key."""
+"""The kinds that take a form of the catalogue: Python scalars in `DTYPE`, and `bool` for flags and index keys."""
 
 
 @pytest.mark.parametrize("rule", sorted(BASE))
@@ -251,33 +281,37 @@ def test_a_form_outside_the_list_is_unsupported(rule: str, parameter: str, form:
 
 
 ACCEPTED: dict[_gate.Kind, list[object]] = {
-    _gate.INTEGER: [1, -1, 2**70, np.int8(1), np.uint64(2**63), np.array(1), np.array(1, np.uint8)],
-    _gate.AXES: [None, 0, np.int64(0), np.array(0), (0, 1), [0, 1], (np.int32(0),), np.array([0, 1]), ()],
-    _gate.REDUCED_AXES: [None, 0, np.int64(0), np.array(0), (0, 1), [0, 1], (np.array(0),), np.array([0, 1]), ()],
-    _gate.TRANSPOSE_AXES: [None, 0, np.int64(0), np.array(0), (1, 0), [1, 0], (np.array(1), 0), np.array([1, 0])],
-    _gate.BOOL: [True, False, np.True_, np.False_],
-    _gate.KEEPDIMS: [True, False, np.True_, np.False_],
-    _gate.SIZE: [3, np.int64(3), "n", "n + 1", sr.sym("k"), sr.ANY],
+    _gate.INTEGER: [1, -1, 2**31 - 1, -(2**31), np.int8(1), np.int32(-1), np.uint16(2)],
+    _gate.AXES: [None, 0, -1, 2**31 - 1, -(2**31), np.int64(0), (0, 1), [0, 1], (np.int32(0),), ()],
+    _gate.REDUCED_AXES: [None, 0, np.int64(0), (0, 1), [0, 1], ()],
+    _gate.TRANSPOSE_AXES: [None, 0, np.int64(0), (1, 0), [1, 0]],
+    _gate.BOOL: [True, False],
+    _gate.KEEPDIMS: [True, False],
+    _gate.SIZE: [3, 2**63 - 1, -(2**63), np.int64(3), np.uint32(5), "n", "n + 1", sr.sym("k"), sr.ANY],
     _gate.SHAPE: [(), (2, 3), [2, 3], ("n", 3), (sr.ANY, "*B"), "n, 3", (np.int64(2),), (sr.dim("m + 1"),)],
-    _gate.NEW_SHAPE: [6, -1, (2, 3), [2, -1], np.array([2, 3]), np.int64(6), ("n", 2)],
-    _gate.NEW_SHAPE_OR_NONE: [None, 6, (2, 3), np.array([2, 3]), np.int64(6)],
-    _gate.OPERAND: [(2, 3), [2, 3], 3, np.array([2, 3]), "n, 3"],
+    _gate.NEW_SHAPE: [6, -1, 3_000_000_000, (2, 3), [2, -1], np.int64(6), ("n", 2)],
+    _gate.NEW_SHAPE_OR_NONE: [None, 6, (2, 3), np.int64(6)],
+    _gate.OPERAND: [(2, 3), [2, 3], 3, np.int64(3), "n, 3"],
     _gate.SHAPES: [[(2,), (3,)], ((2,), "n"), []],
-    _gate.COUNTS: [2, np.int64(2), [1, 2], (1, 2), np.array([1, 2]), "k", ["k", 1]],
-    _gate.KTH: [0, -1, [0, 1], (0,), np.array([0, 1]), np.int64(1)],
-    _gate.PAD_WIDTH: [1, "k", (1, 2), [[1, 2], [3, 4]], ((1,),), np.array([[1, 2]]), np.int64(1)],
-    _gate.TENSORDOT_AXES: [
-        1, np.int64(1), (1, 0), ([1], [0]), [[1, 2], [0, 1]], np.array([1, 0]), np.array([[1], [0]]), ([], []),
-    ],
+    _gate.COUNTS: [2, np.int64(2), [1, 2], (1, 2), "k", ["k", 1]],
+    _gate.KTH: [0, -1, 3_000_000_000, [0, 1], (0,), np.int64(1)],
+    _gate.PAD_WIDTH: [1, "k", (1, 2), [[1, 2], [3, 4]], ((1,),), np.int64(1)],
+    _gate.TENSORDOT_AXES: [1, np.int64(1), (1, 0), ([1], [0]), [[1, 2], [0, 1]], ([], [])],
     _gate.INDEX_KEY: [
-        0, -1, np.int64(0), True, np.True_, None, Ellipsis, slice(1, None), slice(sr.dim("n"), None, 2), [0, 1],
-        [True, False],
-        (0, slice(None), None, Ellipsis), IntArray((2,)), Mask((3,)), ([0], [1]), (np.array(0), np.array(True)),
+        0, -1, 3_000_000_000, np.int64(0), True, None, Ellipsis, slice(1, None), slice(sr.dim("n"), None, 2),
+        [0, 1], [True, False], (0, slice(None), None, Ellipsis), IntArray((2,)), Mask((3,)), ([0], [1]),
     ],
     _gate.SLICE: [slice(None), slice(1, 3), slice(-1, None, -1), slice(sr.dim("k"), sr.ANY), slice(np.int64(1), None)],
     _gate.NAME: ["sum"],
     _gate.CHAIN: [Chain({"x": (2, 3)}, [Step("transpose", Ref("x"))])],
     _gate.LIMIT: [1, 256],
+    _gate.DTYPE: [
+        "float32", "numpy.int64", "f4", np.dtype("int8"), np.float32, np.longlong,
+        bool, int, float, complex, object, True, 1, 1.5, 1j, ZeroD("int8"),
+    ],
+    _gate.DTYPE_NAME: ["add", "matmul"],
+    _gate.CASTING: ["safe", "same_kind", "bogus"],
+    _gate.LAYOUT: [layout.c_order((2, 3))],
 }
 """Forms each kind takes, as docs/reference/arguments.md gives them."""
 
@@ -290,25 +324,34 @@ def test_a_kind_takes_its_forms(kind: _gate.Kind) -> None:
 
 
 REFUSED: dict[_gate.Kind, list[object]] = {
-    _gate.INTEGER: [True, np.True_, np.array([1]), np.array(1.0), (1,)],
-    _gate.AXES: [True, (True,), np.array([[0]]), range(1), (0, (1,)), np.array([0.0]), "0"],
-    _gate.BOOL: [1, 0, None, np.array(True), "yes"],
-    _gate.SHAPE: [None, 3, np.array([2, 3]), ((2,),), (2.0,), (True,), (np.str_("n"),)],
-    _gate.NEW_SHAPE: [None, np.array([[2, 3]]), np.array(["2", "3"]), (True,)],
-    _gate.COUNTS: [True, [[2]], np.array([[2]]), [True, 1], np.array([1.0])],
-    _gate.KTH: [True, [[0]], np.array([[0]]), np.array(True), [True]],
-    _gate.PAD_WIDTH: [True, [[[1, 2]]], np.array([[[1]]]), (True, 1), {0: 1}],
+    _gate.INTEGER: [True, np.True_, 2**31, -(2**31) - 1, np.uint32(2**31), np.uint64(1), np.array(1), (1,)],
+    _gate.AXES: [True, (True,), 2**31, -(2**31) - 1, (2**31,), np.array([0]), np.uint64(0), range(1), (0, (1,)), "0"],
+    _gate.BOOL: [1, 0, None, np.True_, np.False_, np.array(True), "yes"],
+    _gate.SHAPE: [None, 3, (2**63,), (-(2**63) - 1,), (np.uint64(2),), np.array([2, 3]), ((2,),), (2.0,), (True,)],
+    _gate.NEW_SHAPE: [None, 2**63, np.array([2, 3]), np.uint64(6), (True,)],
+    _gate.COUNTS: [True, 2**63, -(2**63) - 1, np.uint64(2), [[2]], np.array([2]), [True, 1]],
+    _gate.KTH: [True, 2**63, np.uint64(1), [[0]], np.array([0]), [True]],
+    _gate.PAD_WIDTH: [
+        True, 2**63, np.uint64(1), (), ((),), ([1], 1), ((1,), (2, 3)), [[[1, 2]]], np.array([[1, 2]]), (True, 1),
+    ],
     _gate.TENSORDOT_AXES: [
-        True, (True, False), np.array([[[1]]]), ((1,), ((0,),)), (), ([1],), ([1], [0], []), np.array([1]),
-        np.array([[1, 0]]),
+        True, 2**31, (2**31, 0), np.array([1, 0]), np.array([[1], [0]]), (True, False), (), ([1],), ([1], [0], []),
     ],
     _gate.INDEX_KEY: [
-        1.5, "x", np.array([0, 1]), range(2), [0, slice(None)], [0, None], (range(1),), slice(True, None),
+        1.5, "x", 2**63, -(2**63) - 1, np.True_, np.uint64(0), np.array(0), np.array(True), np.array([0, 1]),
+        range(2), [], [[]], [[0, 1]], ((0, 1),), [True, 1], [np.int64(0)], [2**63], [0, slice(None)], [0, None],
+        slice(True, None), slice(2**63, None),
     ],
-    _gate.SLICE: [0, slice(1.5, None), slice(True, None), slice("k", None)],
+    _gate.SLICE: [
+        0, slice(1.5, None), slice(True, None), slice("k", None), slice(2**63, None), slice(np.uint64(1), None),
+    ],
     _gate.NAME: [np.str_("sum"), b"sum", None],
     _gate.CHAIN: [None, {}, [], "x"],
     _gate.LIMIT: [True, False, np.int64(1), 1.0, "256"],
+    _gate.DTYPE: [None, object(), SimpleNamespace(name="float32"), np.array([1]), np.int64(1), Fraction(1), [1]],
+    _gate.DTYPE_NAME: [b"add", 123, None],
+    _gate.CASTING: [b"safe", 123, None],
+    _gate.LAYOUT: [(2, 3), None, "layout"],
 }
 """Forms near those a kind takes that it does not."""
 
@@ -321,33 +364,51 @@ def test_a_kind_refuses_the_forms_near_its_own(kind: _gate.Kind) -> None:
 
 
 def test_a_supported_value_the_library_refuses_is_still_refused() -> None:
-    # The gate checks the form, not the value: an axis out of range is NumPy's refusal, not an unsupported form.
     assert isinstance(sr.reduce((2, 3), 5), sr.Refused)
     assert isinstance(sr.repeat((3,), -1), sr.Refused)
     assert isinstance(sr.reduce_shape("argmax", (2, 3), (0,)), sr.Refused)
+    assert isinstance(sr.can_cast("int8", "int16", "bogus"), sr.Refused)
+
+
+def test_zero_d_validates_its_dtype() -> None:
+    for good in ("int8", bool, object, np.dtype("float32"), np.float32):
+        assert ZeroD(good).dtype == good
+    for bad in (300, 1.5, True, int, float, complex, ZeroD("int8"), None, object(), SimpleNamespace(name="int8")):
+        with pytest.raises(sr.UnsupportedArgument) as caught:
+            ZeroD(bad)
+        assert (caught.value.rule, caught.value.argument) == ("ZeroD", "dtype")
+
+
+def test_layout_and_helpers_reject_unsupported_forms() -> None:
+    a = layout.c_order((2, 3))
+    with pytest.raises(sr.UnsupportedArgument):
+        layout.text((2, 3))  # type: ignore[arg-type]
+    with pytest.raises(sr.UnsupportedArgument):
+        layout.index(a, np.array(0))
+    with pytest.raises(sr.UnsupportedArgument):
+        layout.transpose(a, 2**31)  # type: ignore[arg-type]
+    with pytest.raises(sr.UnsupportedArgument):
+        layout.Layout(range(2), (1, 1))  # type: ignore[arg-type]
+    with pytest.raises(sr.UnsupportedArgument):
+        layout.Layout((2, 3), range(2))  # type: ignore[arg-type]
+    with pytest.raises(sr.UnsupportedArgument):
+        layout.Layout((2, 3), (OnlyIndex(), 1))  # type: ignore[list-item]
+    with pytest.raises(TypeError):
+        sr.dim(OnlyIndex())  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        sr.dim(np.uint64(1))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        sr.as_shape(range(2))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        sr.IntArray({1, 2})  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        sr.Facts().at_least("n", OnlyIndex())  # type: ignore[arg-type]
 
 
 # --- the forms a library narrows ------------------------------------------------------------------------------
 
 
-LIBRARIES = {"torch": _dialect.TORCH, "jax32": _dialect.JAX32, "jax64": _dialect.JAX64}
-"""The libraries the rules answer for besides NumPy, by the name of their measurement."""
-
-NOT_ARGUMENTS = {
-    _gate.SHAPE: "an operand's shape, which the rules read, not the library",
-    _gate.SHAPE_OR_NONE: "an operand's shape",
-    _gate.SHAPES: "the operands' shapes",
-    _gate.SIZE: "a size of the rules' own: broadcast_pair, match_pair and slice_length are held by no other library",
-    _gate.INDEX_KEY: "a key, whose integer arrays are written IntArray(shape); a 0-d array is a key in all three",
-    _gate.SLICE: "a slice, whose bounds no NumPy array is",
-    _gate.OPERAND: "an operand of broadcast, narrowed by `Functions.int_as_shape`",
-    _gate.TABLE["function_shape"]["operands"]: "an operand's shape or size, held by no other library",
-}
-"""The kinds that take a NumPy array but no library narrows for it: none is an argument of the library's function."""
-
-
-def test_numpy_narrows_nothing() -> None:
-    assert _gate.narrowing(_dialect.NUMPY) == {}
+LIBRARIES = {"numpy": _dialect.NUMPY, "torch": _dialect.TORCH, "jax32": _dialect.JAX32, "jax64": _dialect.JAX64}
 
 
 @pytest.mark.parametrize("name", list(LIBRARIES))
@@ -358,56 +419,23 @@ def test_a_narrowed_kind_takes_fewer_of_the_same_forms(name: str) -> None:
     for kind, narrowed in narrower.items():
         assert kind in kinds and narrowed.check is not None and narrowed.name == kind.name, kind
         taken = [value for value in ACCEPTED[kind] if narrowed.check(value)]
-        # Each takes a form, and fewer than the kind it narrows: never one the kind refuses.
         assert taken and len(taken) < len(ACCEPTED[kind]), (name, kind.name)
         assert all(kind.check(value) for value in [*taken, *REFUSED.get(kind, [])] if narrowed.check(value))  # type: ignore[misc]
 
 
-def test_every_kind_that_takes_an_array_is_narrowed_where_arrays_are_not_arguments() -> None:
-    """A library that reads its arguments by their declared type takes no NumPy array: each kind decides (#186)."""
-    narrower = _gate.narrowing(_dialect.TORCH)
-    arrays = (np.array(0), np.array([0, 1]), np.array([[0, 1], [1, 0]]), (np.array(0),), ((np.array(0), 1),))
-    for rule, kinds in _gate.TABLE.items():
-        for parameter, kind in kinds.items():
-            if kind.check is None or not any(kind.check(value) for value in arrays):
-                continue
-            if kind in NOT_ARGUMENTS:
-                continue
-            assert kind in narrower and kind.plain, (rule, parameter)
-            assert not any(narrower[kind].check(value) for value in arrays), (rule, parameter)  # type: ignore[misc]
-
-
 NARROWED: dict[str, list[tuple[str, Callable[[Any], object]]]] = {
+    "numpy": [
+        ("a list of axes to reduce", lambda rules: rules.reduce((2, 3), [0])),
+        ("a list of axes to reduce_shape", lambda rules: rules.reduce_shape("sum", (2, 3), [0, 1])),
+    ],
     "torch": [
-        ("an array axis", lambda rules: rules.cumulative((2, 3), np.array(0))),
-        ("an array axis in a tuple", lambda rules: rules.reduce((2, 3), (np.array(0), 1))),
-        ("an array of axes", lambda rules: rules.expand_dims((2,), np.array([0]))),
-        ("an array of axes to reduce", lambda rules: rules.reduce_shape("sum", (2, 3), np.array([0]))),
-        ("an array of axes to transpose", lambda rules: rules.transpose((2, 3), np.array([1, 0]))),
-        ("an array n", lambda rules: rules.diff((3,), np.array(1))),
-        ("an array of counts", lambda rules: rules.repeat((3,), np.array([1, 2, 0]))),
-        ("an array of repetitions", lambda rules: rules.tile((3,), np.array([2]))),
-        ("an array shape", lambda rules: rules.reshape((6,), np.array([2, 3]))),
-        ("an array target", lambda rules: rules.broadcast_to((3,), np.array([2, 3]))),
-        ("an array new shape", lambda rules: rules.like((3,), np.array([2]))),
-        ("an array of widths", lambda rules: rules.pad((3,), np.array([1, 1]))),
-        ("an array of tensordot axes", lambda rules: rules.tensordot((2, 3), (3, 4), np.array([1, 0]))),
-        ("an array of positions", lambda rules: rules.partition((3,), np.array([0, 1]))),
-        ("a NumPy bool keepdims", lambda rules: rules.reduce((2, 3), 0, np.True_)),
-        ("a NumPy bool keepdims of argmax", lambda rules: rules.arg_reduce((2, 3), 0, np.True_)),
         ("one integer as the axes of transpose", lambda rules: rules.transpose((3,), 0)),
         ("a NumPy integer as an operand", lambda rules: rules.broadcast((2,), np.int64(2))),
-        ("an array as an operand", lambda rules: rules.broadcast((2,), np.array([2]))),
-        ("a NumPy bool in a key", lambda rules: rules.index((3,), np.True_)),
     ],
     "jax32": [
         ("a list of axes to reduce", lambda rules: rules.reduce_shape("sum", (2, 3), [0, 1])),
         ("a list of axes", lambda rules: rules.reduce((2, 3), [0])),
-        ("an array of axes to reduce", lambda rules: rules.reduce_shape("nansum", (2, 3), np.array([0]))),
-        ("an array axis to reduce", lambda rules: rules.reduce_shape("median", (2, 3), np.array(0))),
-        ("an array axis in a tuple to reduce", lambda rules: rules.reduce_shape("mean", (2, 3), (np.array(0),))),
         ("one integer as the axes of transpose", lambda rules: rules.transpose((3,), np.int64(0))),
-        ("a NumPy bool in a key", lambda rules: rules.index((3, 4), (0, np.False_))),
     ],
 }
 NARROWED["jax64"] = NARROWED["jax32"]
@@ -418,11 +446,9 @@ NARROWED["jax64"] = NARROWED["jax32"]
 def test_a_form_the_library_does_not_take_is_unsupported_under_it(name: str, call: Callable[[Any], object]) -> None:
     profile = LIBRARIES[name]
     rules = _dialect.Dialect(profile, _dialect.RULES)
-    with pytest.raises(sr.UnsupportedArgument, match=f"under {profile.name}, not "):
+    pattern = ", not " if profile is _dialect.NUMPY else f"under {profile.name}, not "
+    with pytest.raises(sr.UnsupportedArgument, match=pattern):
         call(rules)
-    # A form the rules support under NumPy, answered there.
-    call(sr)
-    # The gate under the library set is the same, whoever asks: the module's rules under `_context.LIBRARY`.
     token = sr._context.LIBRARY.set(profile)
     try:
         with pytest.raises(sr.UnsupportedArgument):
@@ -445,14 +471,14 @@ def test_every_narrowed_kind_has_an_example(name: str) -> None:
 
 def test_a_rule_not_held_checks_the_library_s_forms_too() -> None:
     torch = sr.library("torch")
-    with pytest.raises(sr.UnsupportedArgument, match="under torch"):
+    with pytest.raises(sr.UnsupportedArgument):
         torch.partition((3,), np.array([0, 1]))
     assert isinstance(torch.partition((3,), [0, 1]), sr.Unknown)
 
 
 def test_a_bug_guard_checks_the_library_s_forms_first() -> None:
     jax = sr.library("jax")
-    with pytest.raises(sr.UnsupportedArgument, match="under jax"):
+    with pytest.raises(sr.UnsupportedArgument):
         jax.index((3,), (None, np.True_))
     assert isinstance(jax.index((3,), (None, True)), sr.Unknown)
 
@@ -492,8 +518,19 @@ ROUND_4: dict[str, Callable[[], object]] = {
     "keepdims an array of two": lambda: sr.reduce((2, 3), 0, np.array([0, 1])),
     "keepdims an empty array": lambda: sr.reduce((2, 3), 0, np.array([])),
     "a 2-d empty array as a shape": lambda: sr.reshape((0,), np.zeros((0, 0), np.int64)),
+    "a 1-d int array as a shape": lambda: sr.reshape((6,), np.array([2, 3])),
+    "a list of axes to median": lambda: sr.reduce_shape("median", (2, 3), [0]),
+    "an axis past C int": lambda: sr.reduce((2, 3), 2**31),
+    "a size past intp": lambda: sr.reshape((6,), (2**63,)),
+    "a uint64 repeat count": lambda: sr.repeat((3,), np.uint64(2)),
+    "a NumPy bool keepdims": lambda: sr.reduce((2, 3), 0, np.True_),
+    "ragged pad widths": lambda: sr.pad((2, 3), ([1], 1)),
+    "mixed bool and int index list": lambda: sr.index((3,), [True, 1]),
+    "empty index list": lambda: sr.index((3,), []),
+    "nested index list": lambda: sr.index((3,), [[0, 1]]),
+    "bytes casting rule": lambda: sr.can_cast("int8", "int16", b"safe"),
 }
-"""The round-4 items of #186's family that NumPy-only calls reach: each is turned away."""
+"""Forms turned away at the gate."""
 
 
 @pytest.mark.filterwarnings("ignore::PendingDeprecationWarning")  # np.matrix
@@ -510,4 +547,4 @@ def test_round_4_in_the_forms_the_rules_support_answers_as_numpy() -> None:
     assert sr.pad((2, 3), ((1, 1), (0, 0))) == sr.Known(np.pad(z((2, 3)), ((1, 1), (0, 0))).shape)
     assert sr.pad((3,), 1) == sr.Known(np.pad(z(3), 1).shape)
     assert sr.repeat((3,), [1]) == sr.Known(np.repeat(z(3), [1]).shape)
-    assert sr.reshape((6,), np.array([2, 3])) == sr.Known(np.reshape(z(6), np.array([2, 3])).shape)
+    assert sr.library("torch").reduce_shape("sum", (2, 3), [0]) == sr.Known((3,))

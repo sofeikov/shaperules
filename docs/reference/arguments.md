@@ -2,7 +2,7 @@
 
 Every rule checks the form of each argument before it reads any of them. This page lists the forms each kind of argument takes. Every other form is unsupported: the rule raises `sr.UnsupportedArgument`, whatever NumPy, torch or JAX would do with it.
 
-The forms are the ones people write: ints, tuples, lists, NumPy integers, formulas and the arrays NumPy hands back. Reading every object a library happens to accept would mean modelling each library's conversions (`int()`, `operator.index`, `np.asarray`, truth values, iteration) version by version, and that kept giving wrong answers for spellings nobody uses ([#186](https://github.com/sofeikov/shaperules/issues/186)).
+The forms are the ones people write: Python ints, signed and small unsigned NumPy integer scalars, Python bools, tuples, lists, formulas and element types. Reading every object a library happens to accept—or modelling C-integer overflow, `np.uint64` wrap-around, NumPy arrays as control arguments, `np.bool_` flags or ragged nested lists—kept giving wrong answers for spellings nobody uses ([#186](https://github.com/sofeikov/shaperules/issues/186), [Supported arguments: design](../internals/supported-arguments-design.md)).
 
 ## The exception
 
@@ -13,7 +13,7 @@ The forms are the ones people write: ints, tuples, lists, NumPy integers, formul
 >>> sr.repeat((3,), 2.0)
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: repeat: repeats must be a count (an int, a NumPy integer, a 0-d integer array, or a size such as 'k'), or a tuple, list or 1-d integer array of them, not float 2.0
+shaperules.outcome.UnsupportedArgument: repeat: repeats must be a count (an int or signed/small NumPy integer in [-2**63, 2**63 - 1], or a size such as 'k'), or a tuple or list of them, not float 2.0
 >>> try:
 ...     sr.reduce((2, 3), axis={0})
 ... except sr.UnsupportedArgument as error:
@@ -32,81 +32,74 @@ A value of a supported form that the library refuses is still answered: an axis 
 
 ```
 
-## Integers
+## Integers and bounds
 
-An integer is a Python `int`, a NumPy integer scalar (`np.int64(1)`, `np.uint8(1)`), or an integer array with no axes (`np.array(1)`). The types are checked exactly: a `bool`, an `int` subclass such as an `IntEnum` member, a float, a `Fraction`, a `Decimal` and an object that has only `__index__` are not integers here.
+A control integer is a Python `int` or a signed or small unsigned NumPy integer scalar (`np.int8`–`np.int64`, `np.uint8`–`np.uint32`). The types are checked exactly: a `bool`, a `np.bool_`, a `np.uint64` (or any 64-bit unsigned NumPy scalar), an `int` subclass such as an `IntEnum` member, a float, a `Fraction`, a `Decimal`, a NumPy `ndarray` of any rank and an object that has only `__index__` are not integers here.
 
-- `n` of `diff`, and the `rank` of `normalize_axis` and `normalize_axes`, are one integer.
+Control integers are bounded at the gate:
+
+- **Axis-range integers (`[-2**31, 2**31 - 1]`):** `axis`, `axes`, `source`, `destination`, `axis1`, `axis2`, `tensordot`'s `axes`, `n` of `diff`, and `rank` of `normalize_axis` and `normalize_axes`.
+- **Size-range integers (`[-2**63, 2**63 - 1]`):** sizes, shapes, `repeats`, `reps`, `pad_width`, `kth`, slice bounds, integer index items, and layout strides and offsets.
 
 ## Sizes and shapes
 
-A size is an integer, a formula as text (`"n"`, `"2*n + 1"`), a form made by `sr.dim` or `sr.sym`, or `sr.ANY`.
+A size is a size-range integer, a formula as text (`"n"`, `"2*n + 1"`), a form made by `sr.dim` or `sr.sym`, or `sr.ANY`. Symbol names (`sr.sym`, `sr.Run` and the prefix of `sr.fresh`) are valid dot-separated Python identifiers that are not Python keywords (such as `"n"`, `"batch"`, `"pkg.mod.N"`).
 
 - A shape is a `tuple` or a `list` of sizes, with at most one run of axes such as `"*B"`, or the same as text such as `"(n, 3)"`. A `torch.Size` is a shape too. A `range`, a namedtuple, a generator, a set and a NumPy array are not.
 - `shapes` of the joins and stacks (`concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`) and the `operands` of `repairs` are a `tuple` or a `list` of shapes.
-- An operand of `broadcast` and `broadcast_arrays` is a shape, one integer, or an integer array with one axis, as NumPy's `broadcast_shapes` takes them. An operand of `function_shape` is a shape or a size.
-- A new shape, `newshape` of `reshape`, `target` of `broadcast_to` and `new_shape` of `like` (or `None` there), is one size, a `tuple` or a `list` of sizes, an integer array with one axis, or text.
+- An operand of `broadcast` and `broadcast_arrays` is a shape or one size-range integer. An operand of `function_shape` is a shape or a size.
+- A new shape, `newshape` of `reshape`, `target` of `broadcast_to` and `new_shape` of `like` (or `None` there), is one size, a `tuple` or a `list` of sizes, or text.
 - `a_min` and `a_max` of `clip`, `prepend` and `append` of `diff`, and `expect` of `repairs` and `requires` are a shape or `None`.
 - `a` and `b` of `broadcast_pair` and `match_pair`, and `size` of `slice_length`, are one size.
 
 ## Axes
 
-Every argument that names axes, `axis`, `axes` of `transpose`, `source` and `destination` of `moveaxis`, and `axis1` and `axis2` of `swapaxes`, is `None`, an integer, or a `tuple` or a `list` of integers, or an integer array with one axis. Whether a function takes `None` or several axes is the library's to decide: the form is supported everywhere, and a function that refuses it answers `Refused`.
+Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `destination` of `moveaxis`, and `axis1` and `axis2` of `swapaxes`—is `None`, an axis-range integer, or a `tuple` or a `list` of them. Under NumPy and JAX, `axis` of `reduce` and `reduce_shape` takes `None`, one axis-range integer, or a `tuple` of them, never a `list`. Whether a function takes `None` or several axes is the library's to decide: the form is supported, and a function that refuses it answers `Refused`.
 
 ## Counts, widths and positions
 
-- `repeats` of `repeat` and `reps` of `tile` are a count, or a `tuple`, a `list` or an integer array with one axis of counts. A count is an integer or a size.
-- `pad_width` of `pad` is a width, a `tuple` or a `list` of widths or of pairs of widths, or an integer array with at most two axes. A width is an integer or a size.
-- `kth` of `partition` and `argpartition` is an integer, or a `tuple`, a `list` or an integer array with one axis of integers.
-- `axes` of `tensordot` is an integer, the count; a pair of the axes of each operand, each an integer or a `tuple` or a `list` of integers; or an integer array of a pair, with one axis of length 2 or two rows. A sequence of any other length is no pair: NumPy unpacks it and raises `ValueError`.
+- `repeats` of `repeat` and `reps` of `tile` are a count, or a `tuple` or a `list` of counts. A count is a size-range integer or a size.
+- `pad_width` of `pad` is a width, a non-empty `tuple` or `list` of widths, or a non-empty regular `tuple` or `list` of non-empty width sequences all of the same length (never ragged such as `([1], 1)` and never empty). A width is a size-range integer or a size.
+- `kth` of `partition` and `argpartition` is a size-range integer, or a `tuple` or a `list` of them.
+- `axes` of `tensordot` is an axis-range integer, the count, or a 2-element `tuple` or `list` giving the axes of each operand, each an axis-range integer or a `tuple` or `list` of them.
 
 ## Index keys
 
-`key` of `index` is an index item or a `tuple` of them. An item is an integer, a `bool` or a NumPy bool, `None`, `...`, a `slice`, an `IntArray`, a `Mask`, or a `list` of integers and bools, which may hold more lists. The start, stop and step of a `slice` are `None`, integers, forms or `sr.ANY`; `item` of `slice_length` is such a slice. A NumPy array with axes is written `IntArray(shape)` or `Mask(shape)`, and a `range`, a float or a list that holds a slice, `None` or `...` is not an item.
+`key` of `index` (and `layout.index`) is an index item or a `tuple` of them. An item is a size-range integer, a Python `bool`, `None`, `...`, a `slice`, an `IntArray`, a `Mask`, or a non-empty flat `list` of plain Python `int`s in `[-2**63, 2**63 - 1]` or of plain Python `bool`s (never empty, never nested, never mixing ints and bools, and never holding NumPy scalars or arrays). The start, stop and step of a `slice` are `None`, size-range integers, forms or `sr.ANY`; `item` of `slice_length` is such a slice. A NumPy array with axes is written `IntArray(shape)` or `Mask(shape)`, and a `range`, a float, a `np.bool_` or a list holding slices or `None` is not an item.
 
-## Flags and names
+## Flags, names, element types and layouts
 
-- `keepdims` of the reductions, `needs_elements` and `scalar_axis` of `reduce`, and `operator` of `ufunc_dtype` and `ufunc_dtypes` are a `bool` or a NumPy bool, nothing else: not `0`, `1`, `None` or an array.
-- The name of a reduction in `reduce_shape`, the `name` of `function_shape` and `mode` of `pad` are a `str`.
+- `keepdims` of the reductions, `needs_elements` and `scalar_axis` of `reduce`, and `operator` of `ufunc_dtype` and `ufunc_dtypes` are a Python `bool`, nothing else: not `np.True_`, `0`, `1`, `None` or an array.
+- The name of a reduction in `reduce_shape`, the `name` of `function_shape`, `mode` of `pad`, the function names of the element-type rules (`ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `ufunc_arity`, `reduce_dtype`, `product_dtype`), and `casting` of `can_cast` are a `str` (never `bytes` such as `b"safe"`).
 - `rule` of `repairs` is a rule's name as a `str`, or the rule itself.
 - `chain` of `requires` is a `Chain`, and `max_paths` of `requires` is a Python `int`.
 - The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask`.
+- Element-type operands (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `reduce_dtype`, `product_dtype`) are a `str` name, a `np.dtype` or `torch.dtype`, a NumPy scalar type, a Python number (`bool`, `int`, `float`, `complex`) or its type (or `object`), or a `ZeroD`. `ZeroD(dtype)` takes only an array element type (`str`, `bool`, `object`, a NumPy or torch dtype, or a NumPy scalar type).
+- Every public function of `shaperules.layout` takes exact `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates its `shape`, `strides` and `offset` by exact type.
 
 ## Under torch and JAX
 
-The rules answering for another library, `sr.library("torch")` and `sr.library("jax")`, take fewer forms where that library's functions take fewer: a form NumPy takes and the library's function never does is unsupported there, and raises `sr.UnsupportedArgument` with the library's name after the forms. Each library's narrowing is read from its record, once per rule. A value of a form the library takes, but refuses, is still answered `Refused`, as under NumPy.
+The rules answering for another library, `sr.library("torch")` and `sr.library("jax")`, narrow a few remaining forms where that library's functions take fewer:
 
 ```python
 >>> import numpy as np
 >>> sr.library("jax").reduce((2, 3), axis=[0])
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or a NumPy integer, or a tuple of them under jax, not list [0]
->>> sr.library("torch").reduce((2, 3), axis=0, keepdims=np.True_)
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-2**31, 2**31 - 1], or a tuple of them under jax, not list [0]
+>>> sr.library("torch").transpose((3,), 0)
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: reduce: keepdims must be a Python bool under torch, not np.True_
+shaperules.outcome.UnsupportedArgument: transpose: axes must be None, or a tuple or list of integers (an int or signed/small NumPy integer in [-2**31, 2**31 - 1]) under torch, not int 0
 >>> sr.library("torch").reduce_shape("sum", (2, 3), [0])
 Known(value=(3,))
 
 ```
 
-torch reads each argument by the type its function declares (`Arguments.declared_types`):
+- Under **NumPy** and **JAX**, `axis` of `reduce` and `reduce_shape` takes `None`, one axis-range integer, or a `tuple` of them—never a `list` (`SeveralAxes.TUPLE` and `SeveralAxes.STATIC`). Under **torch**, `list` is supported.
+- Under **torch** and **JAX**, `axes` of `transpose` is `None`, a `tuple` or a `list`, not one integer (`Arguments.int_as_axes`).
+- Under **torch**, an operand of `broadcast` and `broadcast_arrays` is a shape or a Python `int`, not a NumPy integer scalar (`Functions.int_as_shape`).
 
-- No NumPy array, with axes or without, alone or inside a `tuple` or a `list`, is an integer there: not as an axis or axes, `n` of `diff`, `rank` of `normalize_axis`, counts, repetitions, a new shape, pad widths, `kth` or `tensordot`'s axes. An `int` and a NumPy integer scalar are integers, and a `tuple` or a `list` of them several.
-- `keepdims` is a Python `bool`, not a NumPy bool. `needs_elements` and `scalar_axis`, which are shaperules' own, take either.
-- An operand of `broadcast` and `broadcast_arrays` is a shape or an `int`, not a NumPy integer or an array (`Functions.int_as_shape`).
-- `axes` of `transpose` is `None`, a `tuple` or a `list`, not one integer (`Arguments.int_as_axes`).
-- A key of `index` holds no NumPy bool scalar (`Indexing.numpy_bool`); a `list` of them is an array of bools, and taken.
+## Read by the rule itself and helpers
 
-JAX:
-
-- `axis` of `reduce` and of `reduce_shape` is `None`, an `int` or a NumPy integer, or a `tuple` of them: JAX compiles some reductions, `nansum`, `count_nonzero`, `median` and the quantiles among them, with the axis as a static argument, which it hashes, and a list or an array has no hash (`SeveralAxes.STATIC`). The forms are the same for every reduction, so that `reduce`, which answers for them all, reads one list. The other arguments that name axes take NumPy's forms.
-- `axes` of `transpose` is `None` or several integers, not one.
-- A key of `index` holds no NumPy bool scalar.
-
-## Read by the rule itself
-
-Some arguments are not checked by form, because what reads them already takes or refuses each value: `facts` (a `Facts` or `None`, `TypeError` otherwise), the element types and function names of the element-type rules, which the library's tables answer for, the `casting` of `can_cast`, and the `settings` of `function_shape`, which are compared by value and never read.
-
-The rules hand each value on as it was given: a list stays a list and an array an array, since the libraries read them differently (NumPy's reductions written in C take several axes only as a tuple, and `expand_dims` and `moveaxis` a tuple or a list). The helpers that are not rules, such as `sr.dim`, `sr.shape` and `sr.as_shape`, are not checked this way.
+`facts` (a `Facts` or `None`, `TypeError` otherwise) and `settings` of `function_shape` (compared by value, never read) are checked by the rule itself. The non-rule helpers (`sr.dim`, `sr.shape`, `sr.as_shape`, `sr.sym`, `sr.Run`, `sr.fresh`, `sr.Facts`, `sr.IntArray`, `sr.Mask`) enforce the same exact types: no `__index__` duck typing, no `np.uint64`, no `np.ndarray`, and no `range`, set, dict, generator or namedtuple where a shape goes.

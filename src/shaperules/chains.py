@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from . import axes, elementwise, functions, indexing, products, reshaping
+from . import axes, elementwise, forms, functions, indexing, products, reshaping
 from ._gate import gated
 from .cases import (
     FALSE,
@@ -55,7 +55,6 @@ from .dims import (
     as_shape,
     names,
     substitute_shape,
-    sym,
 )
 from .facts import Contradiction, Facts
 from .outcome import Known, Outcome, Refused, Unknown
@@ -323,7 +322,7 @@ def _carry_pins(when: Condition) -> tuple[Condition, dict[str, int]]:
             return FALSE, {}
     if not pins:
         return when, {}
-    rebuilt = all_of(rest, *(compare(sym(name), "==", value) for name, value in pins.items()))
+    rebuilt = all_of(rest, *(compare(forms.atom(name), "==", value) for name, value in pins.items()))
     if rebuilt == FALSE:
         return FALSE, {}
     return rebuilt, pins

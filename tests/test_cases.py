@@ -678,21 +678,18 @@ def test_a_name_python_does_not_read_is_printed_between_backticks() -> None:
     assert guard.text(lambda n: n.replace("#", "_")) == f"{shown} == 3 or {shown} == 1"
     assert guard.holds({name: 3}) and not guard.holds({name: 5})
     assert str(divides(sr.dims.add(count, 1), 2)) == f"(`{name}`+1) % 2 == 0"
-    for keyword in ("if", "None", "lambda", "n.if"):
-        assert str(compare(sr.sym(keyword), ">=", 1)) == f"`{keyword}` >= 1"
     assert str(compare("pkg.mod.N", ">=", 1)) == "pkg.mod.N >= 1"
 
 
 def test_a_condition_on_a_fresh_name_is_a_fact() -> None:
     # Issue #164: `as_facts` read the name `k#1` back as text, which `parse` refuses.
     k = sr.fresh("k")
-    for other in (k, sr.sym("if")):
-        name = sr.fmt(other)
-        f = compare("m", "==", other).as_facts()
-        assert f == sr.Facts().equal("m", other)
-        assert f is not None and f.holds({"m": 2, name: 2}) and not f.holds({"m": 2, name: 3})
-        assert compare(other, "<=", "m").as_facts() == sr.Facts().at_most(other, "m")
-        assert compare(other, ">=", 2).as_facts() == sr.Facts().at_least(other, 2)
+    name = sr.fmt(k)
+    f = compare("m", "==", k).as_facts()
+    assert f == sr.Facts().equal("m", k)
+    assert f is not None and f.holds({"m": 2, name: 2}) and not f.holds({"m": 2, name: 3})
+    assert compare(k, "<=", "m").as_facts() == sr.Facts().at_most(k, "m")
+    assert compare(k, ">=", 2).as_facts() == sr.Facts().at_least(k, 2)
 
 
 def test_a_case_the_facts_cannot_read_is_not_taken_for_a_contradiction() -> None:
@@ -717,9 +714,10 @@ def test_a_name_python_reads_as_a_constant_is_printed_between_backticks() -> Non
     assert str(compare("pkg.__debug__", ">=", 1)) == "pkg.__debug__ >= 1"
     # Every other name Python's builtins hold is read as given, or is a keyword, which is between backticks.
     import builtins
+    import keyword
 
     for name in dir(builtins):
-        if name.isidentifier():
+        if name.isidentifier() and not keyword.iskeyword(name):
             text = str(compare(sr.sym(name), "==", 7))
             if not text.startswith("`"):
                 assert eval(text, {}, {name: 7}) is True, name

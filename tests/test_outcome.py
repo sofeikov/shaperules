@@ -99,15 +99,11 @@ def test_an_index_of_another_integer_type_is_an_integer() -> None:
     import numpy as np
 
     assert sr.index((3, 4), np.int64(1)).unwrap() == (4,)
-    assert sr.index((3, 4), (np.array(1), slice(None))).unwrap() == (4,)
-    # An array with axes and a float are no index items the rules support (#186); a ragged list is not an index.
-    for key in (np.array([0, 1]), 1.5):
+    assert sr.index((3, 4), (np.int32(1), slice(None))).unwrap() == (4,)
+    # Arrays, floats, nested/ragged lists and mixed bool+int lists are turned away at the gate.
+    for key in (np.array(1), np.array([0, 1]), 1.5, [[0], [1, 2]], [0, True]):
         with pytest.raises(sr.UnsupportedArgument, match="index: key must be"):
             sr.index((3, 4), key)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="not an index"):
-        sr.index((3, 4), [[0], [1, 2]])
-    # Bools beside integers are integers, as in the array NumPy makes of them (#146).
-    assert sr.index((3, 4), [0, True]) == sr.index((3, 4), [0, 1]) == sr.Known((2, 4))
 
 
 def test_slice_length_reads_a_size_like_every_rule() -> None:
@@ -118,14 +114,18 @@ def test_slice_length_reads_a_size_like_every_rule() -> None:
         sr.slice_length(True, slice(None))
 
 
-def test_slice_length_answers_past_the_platform_size() -> None:
-    # Issue #126: len() of a range raises OverflowError past sys.maxsize, and index answered there.
-    assert sr.slice_length(2**63, slice(None)) == Known(2**63)
-    assert sr.slice_length(2**64 + 1, slice(1, None, 2)) == Known(2**63)
-    assert sr.slice_length(2**64, slice(None, None, -1)) == Known(2**64)
-    assert sr.slice_length(2**65, slice(-3, None)) == Known(3)
-    assert sr.index((2**64, 3), (slice(None, None, 2), slice(None))) == Known((2**63, 3))
-    assert sr.index((2**64,), slice(1, None, -3)) == Known((1,))
+def test_slice_length_answers_for_large_intp_sizes_and_refuses_past_intp() -> None:
+    # Large 64-bit sizes within intp work; sizes past intp are turned away at the gate.
+    assert sr.slice_length(2**62, slice(None)) == Known(2**62)
+    assert sr.slice_length(2**62 + 1, slice(1, None, 2)) == Known(2**61)
+    assert sr.slice_length(2**62, slice(None, None, -1)) == Known(2**62)
+    assert sr.slice_length(2**62, slice(-3, None)) == Known(3)
+    assert sr.index((2**62, 3), (slice(None, None, 2), slice(None))) == Known((2**61, 3))
+    assert sr.index((2**62,), slice(1, None, -3)) == Known((1,))
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.slice_length(2**63, slice(None))
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.index((2**64, 3), (slice(None, None, 2), slice(None)))
     for size in range(9):
         for start in (None, -10, -3, 0, 2, 10):
             for stop in (None, -10, -2, 0, 3, 10):

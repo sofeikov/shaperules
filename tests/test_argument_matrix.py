@@ -66,10 +66,11 @@ def reduction(name: str) -> Callable[..., Any]:
 def reduction_slots(rule: str, ask: Callable[..., Any], numpy: Callable[..., Any]) -> list[Slot]:
     """The axis and `keepdims` of a reduction, on an array with elements and on one without."""
     out = []
+    axis_form = supported.axes if rule == "arg_reduce" else supported.reduced_axes
     for s in ((2, 3), (0, 3)):
         out.append(Slot(
             rule, f"axis on {s}", (0, 1, -1), lambda v, s=s: ask(s, v), lambda v, s=s: numpy(z(*s), axis=v),
-            answers=0 not in s,
+            answers=0 not in s, form=axis_form,
         ))
     for s, axis in (((2, 3), 0), ((2, 3), None), ((0, 3), 0)):
         out.append(Slot(
@@ -127,7 +128,7 @@ def slots() -> list[Slot]:
              lambda v: sr.cumulative((2, 3), v), lambda v: np.cumsum(a23, v)),
         # np.diff loops n times.
         Slot("diff", "n on (3,)", (0, 1, 2), lambda v: sr.diff((3,), v), lambda v: np.diff(z(3), v), big=False,
-             form=supported.integer),
+             form=supported.axis_int),
         Slot("diff", "axis on (2, 3)", (0, 1, -1), lambda v: sr.diff((2, 3), 1, v), lambda v: np.diff(a23, 1, v)),
         Slot("repeat", "count on (3,)", (0, 2), lambda v: sr.repeat((3,), v), lambda v: np.repeat(z(3), v),
              big=False, text=False, form=supported.counts),
@@ -274,8 +275,6 @@ KNOWN: list[Known_] = [
     # The families of #161 and #163 that #172 and #173 left were each of a form the rules no longer support (#186).
     # The ravel axis -2**31 on an empty array is refused out of range; NumPy reads it as axis=None (new).
     *every(("reduce_shape:nanargmax", "reduce_shape:nanargmin"), "axis on (0, 3) | *-2147483648*", "new"),
-    # tile: a 0-d uint64 array, which NumPy's repeat refuses to cast to intp.
-    Known_("tile", "* | np.array(*, uint64)", "new", why="Known(*TypeError(*"),
     # pad: widths whose sum is past intp are Known; NumPy raises ValueError.
     Known_("pad", "(v, v) on the last axis of (0, 3) | *9223372036854775807*", "new", why="Known(*ValueError(*"),
 ]

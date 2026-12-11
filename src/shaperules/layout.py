@@ -24,7 +24,6 @@ them to NumPy's.
 """
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from math import gcd
@@ -36,6 +35,7 @@ from . import indexing as _indexing
 from . import reshaping as _reshaping
 from ._assemble import apart_when_large
 from ._context import ACTIVE, LIBRARY
+from ._gate import _is_sequence, _shown, gated_layout, is_scalar_int, is_shape
 from ._libraries.records import SqueezeOther
 from .dims import (
     ANY,
@@ -63,13 +63,12 @@ from .dims import (
     normalize,
     ranked,
     sub,
-    sym,
     unequal,
 )
 from .elementwise import broadcast_to as _broadcast_to
 from .facts import Facts, _given, uses_facts
 from .forms import PolyForm
-from .outcome import Known, Outcome, Refused, Unknown
+from .outcome import Known, Outcome, Refused, Unknown, UnsupportedArgument
 
 Stride = Dim | int
 """A stride in elements: a size that may be negative, such as `-1` or `-n`."""
@@ -97,6 +96,12 @@ class Layout:
     def __init__(
         self, shape: ShapeLike | str, strides: Sequence[DimLike | int], offset: DimLike | int = 0
     ) -> None:
+        if not is_shape(shape):
+            raise UnsupportedArgument("Layout", "shape", f"Layout: shape must be a shape, not {_shown(shape)}")
+        if not _is_sequence(strides):
+            raise UnsupportedArgument(
+                "Layout", "strides", f"Layout: strides must be a tuple or list of strides, not {_shown(strides)}",
+            )
         sizes = ranked(shape)
         steps = tuple(_stride(s) for s in strides)
         if len(steps) != len(sizes):
@@ -112,7 +117,17 @@ def _stride(value: DimLike | int) -> Stride:
     `text` writes a stride of a reversed axis so, and an integer stride may
     be negative too.
     """
-    return _formula(value) if isinstance(value, str) else dim_or_int(value)
+    if type(value) is str:
+        return _formula(value)
+    if type(value) is int:
+        return value
+    if type(value) in (PolyForm, AnyDim):
+        return dim_or_int(value)
+    if is_scalar_int(value):
+        return int(cast(Any, value))
+    raise UnsupportedArgument(
+        "Layout", "stride", f"Layout: stride must be an integer, a formula or ANY, not {_shown(value)}",
+    )
 
 
 @dataclass(frozen=True)
@@ -129,6 +144,7 @@ class Reshaped:
     layout: Layout
 
 
+@gated_layout
 def c_order(shape: ShapeLike | str, offset: DimLike | int = 0) -> Layout:
     """The layout of an array in C order: the last axis varies fastest.
 
@@ -146,6 +162,7 @@ def c_order(shape: ShapeLike | str, offset: DimLike | int = 0) -> Layout:
     return Layout(sizes, _c_strides(sizes), offset)
 
 
+@gated_layout
 def f_order(shape: ShapeLike | str, offset: DimLike | int = 0) -> Layout:
     """The layout of an array in Fortran order: the first axis varies fastest.
 
@@ -160,6 +177,7 @@ def f_order(shape: ShapeLike | str, offset: DimLike | int = 0) -> Layout:
     return Layout(sizes, _c_strides(sizes[::-1])[::-1], offset)
 
 
+@gated_layout
 def text(layout: Layout) -> str:
     """A layout as one line: `shape (4, n), strides (n, 1), offset 0`."""
     strides = ", ".join(_show(s) for s in layout.strides)
@@ -175,6 +193,7 @@ def _show(value: Stride) -> str:
 # The view rules.
 
 
+@gated_layout
 @uses_facts
 def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[Layout]:
     """The layout of `a[key]` for a basic index, which NumPy answers with a view.
@@ -256,6 +275,7 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
     return Unknown("; ".join(reasons), likely)
 
 
+@gated_layout
 @uses_facts
 def transpose(layout: Layout, axes: Sequence[int] | None = None, *, facts: Facts | None = None) -> Outcome[Layout]:
     """The layout of `numpy.transpose(a, axes)`, a view with its axes reordered.
@@ -271,6 +291,7 @@ def transpose(layout: Layout, axes: Sequence[int] | None = None, *, facts: Facts
     return _moved(layout, lambda tags: _axes.transpose(tags, axes))
 
 
+@gated_layout
 @uses_facts
 def swapaxes(layout: Layout, axis1: int, axis2: int, *, facts: Facts | None = None) -> Outcome[Layout]:
     """The layout of `numpy.swapaxes(a, axis1, axis2)`.
@@ -287,6 +308,7 @@ def swapaxes(layout: Layout, axis1: int, axis2: int, *, facts: Facts | None = No
     return _moved(layout, lambda tags: _axes.swapaxes(tags, axis1, axis2))
 
 
+@gated_layout
 @uses_facts
 def moveaxis(
     layout: Layout,
@@ -309,6 +331,7 @@ def moveaxis(
     return _moved(layout, lambda tags: _axes.moveaxis(tags, source, destination))
 
 
+@gated_layout
 @uses_facts
 def expand_dims(layout: Layout, axis: int | Sequence[int], *, facts: Facts | None = None) -> Outcome[Layout]:
     """The layout of `numpy.expand_dims(a, axis)`: new axes of length 1.
@@ -324,6 +347,7 @@ def expand_dims(layout: Layout, axis: int | Sequence[int], *, facts: Facts | Non
     return _moved(layout, lambda tags: _axes.expand_dims(tags, axis))
 
 
+@gated_layout
 @uses_facts
 def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: Facts | None = None) -> Outcome[Layout]:
     """The layout of `numpy.squeeze(a, axis)`: axes of length 1 removed.
@@ -369,6 +393,7 @@ def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: F
 # Contiguity.
 
 
+@gated_layout
 @uses_facts
 def c_contiguous(layout: Layout, *, facts: Facts | None = None) -> Outcome[bool]:
     """Whether a layout is C-contiguous, as NumPy's `flags.c_contiguous` says.
@@ -387,6 +412,7 @@ def c_contiguous(layout: Layout, *, facts: Facts | None = None) -> Outcome[bool]
     return _contiguous(layout.shape, layout.strides, "C")
 
 
+@gated_layout
 @uses_facts
 def f_contiguous(layout: Layout, *, facts: Facts | None = None) -> Outcome[bool]:
     """Whether a layout is Fortran-contiguous, as NumPy's `flags.f_contiguous` says.
@@ -405,6 +431,7 @@ def f_contiguous(layout: Layout, *, facts: Facts | None = None) -> Outcome[bool]
 # Reshaping.
 
 
+@gated_layout
 @uses_facts
 def reshape(
     layout: Layout, newshape: Sequence[DimLike] | DimLike, *, facts: Facts | None = None
@@ -442,7 +469,8 @@ def _guess(layout: Layout, rule: Callable[[Layout], Outcome[Reshaped]]) -> Known
     guess = ACTIVE.get() or Facts()
     try:
         for name in sorted(found):
-            guess = guess.at_least(sym(name), max(2, guess.low(sym(name))))
+            atom = forms.atom(name)
+            guess = guess.at_least(atom, max(2, guess.low(atom)))
     except ValueError:
         return None
     answer = _given(guess, rule, layout)
@@ -477,6 +505,7 @@ def _reshape(layout: Layout, newshape: Sequence[DimLike] | DimLike) -> Outcome[R
     return Known(Reshaped(True, found.value))
 
 
+@gated_layout
 @uses_facts
 def ravel(layout: Layout, *, facts: Facts | None = None) -> Outcome[Reshaped]:
     """What `numpy.ravel(a)` gives: a view where the array is C-contiguous, a copy otherwise.
@@ -523,6 +552,7 @@ def _ravel(layout: Layout) -> Outcome[Reshaped]:
 # Overlap.
 
 
+@gated_layout
 @uses_facts
 def overlap(a: Layout, b: Layout, *, facts: Facts | None = None) -> Outcome[bool]:
     """Whether two layouts over one buffer share an element, as `numpy.shares_memory` says.
@@ -791,6 +821,7 @@ def _as_poly(value: int | PolyForm) -> PolyForm:
 # Loops in place.
 
 
+@gated_layout
 @uses_facts
 def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> Outcome[bool]:
     """Whether a loop in C order over the target can write it while it reads the operand.
@@ -1173,22 +1204,8 @@ def _index_text(index: Sequence[Stride]) -> str:
 
 
 def _is_int(item: object) -> bool:
-    """Whether an item of a key is an integer, which NumPy answers with a view.
-
-    A bool is a mask of no axes, and NumPy copies. So does an array of no
-    axes: `numpy.array(1)` has `__index__`, but it is an index array. A
-    NumPy scalar such as `numpy.int64(1)` has a shape too, and is an integer.
-    """
-    if isinstance(item, (bool, slice)):
-        return False
-    if isinstance(item, int):
-        return True
-    if not hasattr(item, "__index__"):
-        return False
-    if hasattr(item, "shape"):
-        numpy = sys.modules.get("numpy")
-        return numpy is not None and isinstance(item, numpy.integer)
-    return True
+    """Whether an item of a key is an integer, which NumPy answers with a view."""
+    return is_scalar_int(item)
 
 
 def _differ(a: Stride, b: Stride) -> bool:

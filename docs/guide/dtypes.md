@@ -35,10 +35,10 @@ Anything else answers `Unknown`. That includes `datetime64`, `timedelta64`, `lon
 A function on this page accepts an element type in any of these ways:
 
 - its full NumPy name, `"float32"`, with or without a leading `numpy.`;
-- a NumPy dtype or scalar type, `np.dtype("float32")` or `np.float32`, when NumPy is installed;
-- one of the Python types `int`, `float`, `complex` or `bool`, which stands for a Python number among the operands.
+- a NumPy dtype or scalar type, `np.dtype("float32")` or `np.float32`, when NumPy is installed, or a `torch.dtype` when torch is loaded;
+- one of the Python types `int`, `float`, `complex`, `bool` or `object`, a Python number (`bool`, `int`, `float` or `complex`), or a `ZeroD`.
 
-NumPy objects are recognised by their name, so shaperules does not import NumPy to read them. A NumPy scalar type whose name is not a type's, such as `np.longlong`, reads as the dtype NumPy makes of it, `int64`. Short codes and aliases such as `"f4"` and `"double"` are not read, and neither is a dtype not in the machine's byte order, `np.dtype(">i4")` on a little-endian machine: byte order is not covered, so every answer for one is `Unknown`.
+Types are checked exactly at the gate ([Supported arguments](../reference/arguments.md#flags-names-element-types-and-layouts)): an arbitrary object—even one with a `.name` attribute—or a NumPy scalar instance such as `np.int64(1)` raises `sr.UnsupportedArgument` rather than answering `Unknown`. A NumPy scalar type whose name is not a type's, such as `np.longlong`, reads as the dtype NumPy makes of it, `int64`. Short codes and aliases such as `"f4"` and `"double"` are not read, and neither is a dtype not in the machine's byte order, `np.dtype(">i4")` on a little-endian machine: byte order is not covered, so every answer for one is `Unknown`.
 
 ```python
 >>> import numpy as np
@@ -181,7 +181,7 @@ Known(value=True)
 
 Every rule is read from one table generated from NumPy's own `can_cast`, which holds for each pair of types the strictest rule that casts it. torch's `can_cast` takes no rule, so under torch the default is torch's own rule and the others answer `Unknown`.
 
-A Python number type answers `Unknown`. A Python number given as itself is refused, as `np.can_cast` in NumPy 2 refuses it, and so is a casting rule NumPy does not have:
+A Python number type answers `Unknown`. A Python number given as itself is refused, as `np.can_cast` in NumPy 2 refuses it, and so is an unknown casting rule string; a non-`str` casting rule such as `bytes` (`b"safe"`) raises `sr.UnsupportedArgument`:
 
 ```python
 >>> sr.can_cast(int, "int8")
@@ -302,7 +302,7 @@ With SciPy installed, `dtypes.register_ufunc("scipy.special.erf", dtypes.ufunc_t
 
 [`ufunc_table(ufunc)`][shaperules.dtypes.ufunc_table] calls the ufunc on a one-element array of each of the fourteen types and on each Python number, and writes down the result types: `17 ** nin` calls, a few milliseconds for a ufunc of two inputs. It needs NumPy, as [`functions.find_rule`](found-rules.md) does; nothing else in the package does. The table it returns, an [`UfuncTable`][shaperules.dtypes.UfuncTable], holds only strings and integers, so a client can store its `repr` and register it later without asking again.
 
-[`register_ufunc(name, table)`][shaperules.dtypes.register_ufunc] makes `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and `ufunc_method_dtype` answer for it: for a ufunc that is not of two inputs and one output the methods are refused, `ufunc-method`, as NumPy refuses them. A ufunc with object loops alone, as `np.frompyfunc` makes, gives back plain Python objects for Python numbers alone, whose type follows the value, so those cells are `Unknown`. The registry is one for the process. A name must have a dot, so that it never meets one of NumPy's names, and a name taken already is refused unless `replace=True` is passed:
+[`register_ufunc(name, table)`][shaperules.dtypes.register_ufunc] makes `ufunc_dtype`, `ufunc_dtypes`, `ufunc_arity`, `ufunc_names` and `ufunc_method_dtype` answer for it: for a ufunc that is not of two inputs and one output the methods are refused, `ufunc-method`, as NumPy refuses them. `ufunc_table` refuses ufuncs whose loops are all object loops (such as those made by `np.frompyfunc`) with `ValueError`, since their result type depends on runtime Python objects rather than array element types. The registry is one for the process. A name must have a dot, so that it never meets one of NumPy's names, and a name taken already is refused unless `replace=True` is passed:
 
 ```python
 >>> dtypes.register_ufunc("logaddexp", table)
@@ -529,7 +529,7 @@ Unknown(reason="add of Python numbers alone is Python's own operator: no array i
 
 ## Arrays with no axes
 
-An operand that is an array with no axes, `np.array(3)`, is written `sr.dtypes.ZeroD("int64")`, in `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype`. NumPy promotes it as any array of its type, so the answer is the one for the type; it is not a Python number, and is not judged by its value:
+An operand that is an array with no axes, `np.array(3)`, is written `sr.dtypes.ZeroD("int64")`, in `ufunc_dtype`, `ufunc_dtypes`, `result_type` and `product_dtype`. `ZeroD(dtype)` validates `dtype` at construction: it accepts only an array element type (`str`, `bool`, `object`, a NumPy or torch dtype, or a NumPy scalar type), raising `sr.UnsupportedArgument` for a Python value such as `300`, a weak number type such as `int`, or another `ZeroD`. NumPy promotes a 0-d array as any array of its type, so the answer is the one for the type; it is not a Python number, and is not judged by its value:
 
 ```python
 >>> zero = sr.dtypes.ZeroD("int64")

@@ -63,7 +63,7 @@ A name stands for one non-negative integer, the same one wherever the name appea
 
 Zero is a legal value. NumPy allows an axis of length 0, so a rule that claims something for every `n` has to be right at `n = 0` too. This is why taking `a[0]` from an axis of size `n` is not a proven success.
 
-A name is a Python identifier, and it can be dotted: `pkg.mod.N` is one name. `sym` makes a named size from its name directly, without parsing a formula:
+A name is a valid Python identifier that is not a Python keyword, and it can be dotted: `pkg.mod.N` is one name. `sym`, `Run` and the label of `fresh` enforce this directly—names such as `"if"`, `"3"`, `"a+b"` or `"k#1"` raise `ValueError`—so every name round-trips through `parse` and prints as valid Python:
 
 ```python
 >>> sr.sym("n") == sr.dim("n")
@@ -400,7 +400,7 @@ Both take a `display` function that maps a name to the text shown for it. A clie
 
 ```
 
-Each value given is an integer that is not negative: a float or a bool raises `TypeError`, and a negative integer `ValueError`. A name is given as text or as the size `sym` or `fresh` returned. Values that make a size negative are an error too, since no array has that size, and so are values that leave a formula negative whatever the other names are:
+Each value given is a non-negative scalar integer (a plain Python `int`, or a signed or small unsigned NumPy integer scalar): a float, a `bool`, a `np.bool_`, an `IntEnum`, a `np.uint64`, a NumPy array or an `__index__` object raises `TypeError`, and a negative integer raises `ValueError`. `dim`, `as_shape`, `shape`, `IntArray` and `Mask` enforce the same exact types—shapes accept only a `tuple`, a `list`, a `str` or a `torch.Size`, never a `range`, `set`, generator, namedtuple or NumPy array. A name is given as text or as the size `sym` or `fresh` returned. Values that make a size negative are an error too, since no array has that size, and so are values that leave a formula negative whatever the other names are:
 
 ```python
 >>> sr.substitute(sr.dim("n - 1"), {"n": 0})

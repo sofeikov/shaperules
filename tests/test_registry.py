@@ -117,15 +117,13 @@ def test_scipy_special() -> None:
                 assert answer == Known(expected), (name, args)
 
 
-def test_an_object_ufunc_of_python_numbers_alone_is_not_known_by_one_call() -> None:
-    """Issue #165: `np.frompyfunc` has object loops alone, whose type follows the value."""
+def test_an_object_only_ufunc_is_refused() -> None:
+    """`np.frompyfunc` has object loops alone, whose result type depends on the values."""
     import math
 
     floor = np.frompyfunc(math.floor, 1, 1)
-    dtypes.register_ufunc("test.floor", dtypes.ufunc_table(floor))
-    assert np.asarray(floor(1e300)).dtype == np.dtype("O")
-    for operand in (1e300, 1.0, 1, float, "float64"):
-        assert isinstance(dtypes.ufunc_dtype("test.floor", operand), Unknown), operand
+    with pytest.raises(ValueError, match="object loops"):
+        dtypes.ufunc_table(floor)
     # A ufunc of NumPy's own still answers for Python numbers alone.
     dtypes.register_ufunc("test.sqrt", dtypes.ufunc_table(np.sqrt))
     assert dtypes.ufunc_dtype("test.sqrt", 2.0) == Known("float64")

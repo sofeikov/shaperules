@@ -382,9 +382,12 @@ def test_a_layout_refuses_a_bool_and_an_array_of_no_axes() -> None:
     import pytest
 
     real = np.zeros((3, 4))
-    for key in (np.array(1), True, False, np.True_, np.array(True), (0, True), (True, 0), (np.array(1), slice(None))):
+    for key in (True, False, (0, True), (True, 0)):
         assert not np.shares_memory(real[key], real), key
         with pytest.raises(TypeError, match="basic indexing"):
+            L.index(L.c_order((3, 4)), key)
+    for key in (np.array(1), np.True_, np.array(True), (np.array(1), slice(None))):
+        with pytest.raises(sr.UnsupportedArgument):
             L.index(L.c_order((3, 4)), key)
     # The shape rule reads a bool as a mask of no axes, which adds an axis: NumPy's copy.
     assert sr.index((3, 4), True) == Known((1, 3, 4)) and real[True].shape == (1, 3, 4)

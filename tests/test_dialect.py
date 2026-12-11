@@ -499,15 +499,20 @@ def test_a_size_past_max_size_is_refused() -> None:
     for answer in (
         rules.broadcast((2**62,), (2**62, 1)),
         rules.broadcast((2**62,), (2, 1)),
-        rules.broadcast((2**63,), (1,)),
         rules.broadcast_to((1,), (2**62, 2**62)),
-        rules.broadcast_pair(2**63, 1),
-        rules.slice_length(2**63, slice(None)),
     ):
         assert isinstance(answer, sr.Refused), answer
         assert (answer.refusal.kind, answer.refusal.raises) == ("size-too-large", "ValueError")
     assert rules.broadcast((2**63 - 1,), (1,)) == sr.Known((2**63 - 1,))
-    assert rules.slice_length(2**63, slice(1, None)) == sr.Known(2**63 - 1)
+    capped = sr.library("numpy", max_size=100)
+    for answer in (
+        capped.broadcast((101,), (1,)),
+        capped.broadcast_pair(101, 1),
+        capped.slice_length(101, slice(None)),
+    ):
+        assert isinstance(answer, sr.Refused), answer
+        assert (answer.refusal.kind, answer.refusal.raises) == ("size-too-large", "ValueError")
+    assert capped.slice_length(101, slice(1, None)) == sr.Known(100)
     # A size that is a name may be 0 or 1: the rest are held to it alone.
     assert rules.broadcast((2**62,), ("n", 1)) == sr.Known((sr.dim("n"), 2**62))
     assert rules.broadcast((2**61, 2), ("n", 1, 1)) == sr.Known((sr.dim("n"), 2**61, 2))

@@ -96,7 +96,6 @@ def test_can_cast_under_same_kind() -> None:
 
 @pytest.mark.parametrize(("source", "target", "casting"), [
     ("int8", "int16", "nope"),
-    ("int8", "int16", None),
     (1, "int16", "nope"),
     (1, "int16", "safe"),
     (1.5, "float64", "safe"),
@@ -536,32 +535,19 @@ def test_a_python_bool_is_named_in_a_message() -> None:
     assert answer.refusal.message == "left_shift has no loop for float32, True"
 
 
-@pytest.mark.parametrize(("source", "target", "casting"), [
-    ("int8", "int16", b"nope"),
-    ("int8", "int16", b"\xff"),
-    ("int8", "int16", bytearray(b"safe")),
-    ("int8", 1, "nope"),
-    ("int8", 1.0, b"safe"),
-    ("int8", True, 3),
-    (1, "int8", b"same_kind"),
-])
-def test_can_cast_reads_the_target_then_the_rule_then_the_source(
-    source: object, target: object, casting: object
-) -> None:
-    # Issue #149: NumPy reads a rule given as bytes, and a target that is no type before the rule.
+def test_can_cast_reads_the_target_then_the_rule_then_the_source() -> None:
     with pytest.raises(Exception) as raised:
-        np.can_cast(source, target, casting)  # type: ignore[arg-type, call-overload]
-    answer = sr.can_cast(source, target, casting)  # type: ignore[arg-type]
-    assert isinstance(answer, Refused), answer
-    assert answer.refusal.raises == type(raised.value).__name__
-
-
-def test_can_cast_takes_a_rule_given_as_bytes() -> None:
-    for casting in dtypes.CASTINGS:
-        expected = bool(np.can_cast("int64", "int8", casting.encode()))  # type: ignore[call-overload]
-        assert sr.can_cast("int64", "int8", casting.encode()) == Known(expected), casting  # type: ignore[arg-type]
-    # A target NumPy may not understand is read before the rule: `np.can_cast("int8", "foo", "nope")` is a TypeError.
+        np.can_cast("int8", 1, "nope")  # type: ignore[arg-type, call-overload]
+    answer = sr.can_cast("int8", 1, "nope")  # type: ignore[arg-type]
+    assert isinstance(answer, Refused) and answer.refusal.raises == type(raised.value).__name__
     assert isinstance(sr.can_cast("int8", "complex256", "nope"), Unknown)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("casting", [None, 3, b"safe", b"nope", b"\xff", bytearray(b"safe")])
+def test_can_cast_rejects_non_str_casting_rule(casting: object) -> None:
+    with pytest.raises(sr.UnsupportedArgument) as caught:
+        sr.can_cast("int8", "int16", casting)  # type: ignore[arg-type]
+    assert (caught.value.rule, caught.value.argument) == ("can_cast", "casting")
 
 
 def test_an_int_too_long_to_print_is_named_by_its_size() -> None:
@@ -571,9 +557,8 @@ def test_an_int_too_long_to_print_is_named_by_its_size() -> None:
     for answer in (
         sr.reduce_dtype("sum", big),  # type: ignore[arg-type]
         dtypes.ufunc_method_dtype("add", big),  # type: ignore[arg-type]
-        sr.result_type(dtypes.ZeroD(big)),  # type: ignore[arg-type]
-        sr.ufunc_dtype("add", dtypes.ZeroD(big), "int8"),  # type: ignore[arg-type]
-        sr.product_dtype("dot", dtypes.ZeroD(big), "int8"),  # type: ignore[arg-type]
     ):
         assert isinstance(answer, Unknown) and "int of 16610 bits" in answer.reason, answer
+    with pytest.raises(sr.UnsupportedArgument, match="int of 16610 bits"):
+        dtypes.ZeroD(big)
     assert repr(dtypes.ZeroD("int8")) == "ZeroD(dtype='int8')"

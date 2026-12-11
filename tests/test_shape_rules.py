@@ -311,12 +311,10 @@ def test_every_check_of_an_empty_size_reads_2_minus_m_alike() -> None:
     for answer, made in [
         (sr.reduce_shape("max", ("2 - m",)), lambda: np.max(np.zeros(0))),
         (sr.reduce_shape("max", ("*B", "2 - m")), lambda: np.max(np.zeros((3, 0)))),
-        (sr.reduce_shape("nanmedian", ("2 - m",), axis=[0]), lambda: np.nanmedian(np.zeros(0), axis=[0])),
     ]:
         assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused), answer
         with pytest.raises((ValueError, TypeError)):
             made()
-    assert sr.reduce_shape("nanmedian", ("n",), axis=[0]).likely == sr.Known(())
     # A check that refuses unless the array is empty reads it the other way: a negative count of `repeat` and
     # `tile` is likely taken, beside an axis of `2 - m`, and NumPy gives the likely shape at `m = 2`.
     for answer, made in [
@@ -1580,7 +1578,7 @@ def test_stack_of_one_name_equal_to_two_sizes() -> None:
 
 
 @numpy_only
-@pytest.mark.parametrize("kind", [np.int64, np.intp, np.int32, np.uint8, np.array])
+@pytest.mark.parametrize("kind", [np.int64, np.intp, np.int32, np.uint8])
 def test_an_axis_of_any_integer_kind(kind: object) -> None:
     # NumPy reads an axis with `operator.index`; the calls of issue #65.
     one, zero, two = kind(1), kind(0), kind(2)  # type: ignore[operator]

@@ -27,15 +27,16 @@ from __future__ import annotations
 import ast
 import itertools
 import keyword
+import sys
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Final, TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, TypeAlias, TypeVar, cast
 
 from . import forms
 from ._context import ACTIVE
-from ._read import as_integer, integer, is_bool
+from ._read import as_integer, integer, is_bool, is_scalar_int
 from .forms import PolyForm
 
 if TYPE_CHECKING:
@@ -93,14 +94,12 @@ class Run:
     name: str | None
 
     def __post_init__(self) -> None:
-        if self.name is not None and not isinstance(self.name, str):
+        if self.name is not None and type(self.name) is not str:
             raise TypeError(f"a run's name is text or None, not {type(self.name).__name__}")
         if self.name is not None and not self.name.isascii():
             # Read in NFKC form, as `sym` reads a size's name: `*µ` is the run `*μ`.
             object.__setattr__(self, "name", unicodedata.normalize("NFKC", self.name))
-        if self.name is not None and (
-            not self.name or self.name.startswith("*") or any(ch.isspace() for ch in self.name)
-        ):
+        if self.name is not None and not _readable(self.name):
             raise ValueError(f"not a run name: {self.name!r}; the run *B is Run('B')")
 
     def __repr__(self) -> str:
@@ -186,11 +185,11 @@ def sym(name: str) -> Dim:
         ValueError: When the name is empty or holds whitespace.
         TypeError: When the name is not text.
     """
-    if not isinstance(name, str):
+    if type(name) is not str:
         raise TypeError(f"a size's name is text, not {type(name).__name__}")
     if not name.isascii():
         name = unicodedata.normalize("NFKC", name)
-    if not name or any(ch.isspace() for ch in name):
+    if not _readable(name):
         raise ValueError(f"not a size name: {name!r}")
     return forms.atom(name)
 
@@ -221,7 +220,13 @@ def fresh(label: str = "d") -> Dim:
     Returns:
         A new named size, `label#1`, `label#2`, and so on.
     """
-    return sym(f"{label}#{next(_fresh_ids)}")
+    if type(label) is not str:
+        raise TypeError(f"a size's label is text, not {type(label).__name__}")
+    if not label.isascii():
+        label = unicodedata.normalize("NFKC", label)
+    if not _readable(label):
+        raise ValueError(f"not a size label: {label!r}")
+    return forms.atom(f"{label}#{next(_fresh_ids)}")
 
 
 def dim(value: DimLike) -> Dim:
@@ -244,20 +249,22 @@ def dim(value: DimLike) -> Dim:
             return value
     if is_bool(value):
         raise TypeError("a size is an integer, a formula or ANY, not a bool")
-    if isinstance(value, int):
+    if type(value) is int:
         if value < 0:
             raise ValueError(f"a size is not negative: {value}")
         return value
-    if isinstance(value, str):
+    if type(value) is str:
         return parse(value)
-    if isinstance(value, (PolyForm, AnyDim)):
+    if type(value) is PolyForm or type(value) is AnyDim:
         out = normalize(value)
         if isinstance(out, int) and out < 0:
             raise ValueError(f"a size is not negative: {out}")
         return out
-    index = getattr(value, "__index__", None)
-    if index is not None:
-        return dim(int(index()))
+    if is_scalar_int(value):
+        whole = int(cast(Any, value))
+        if whole < 0:
+            raise ValueError(f"a size is not negative: {whole}")
+        return whole
     if isinstance(value, Run):
         raise TypeError(f"a run of axes is not a size: {fmt(value)} is written in a shape")
     raise TypeError(f"a size is an integer, a formula or ANY, not {type(value).__name__}")
@@ -294,15 +301,17 @@ def as_shape(value: ShapeLike | str) -> Shape:
             is not of a kind `dim` reads.
     """
     items: Sequence[DimLike | Run]
-    if isinstance(value, str):
-        items = listed(value)
-    elif type(value) is tuple:
+    kind = type(value)
+    if kind is str:
+        items = listed(cast(str, value))
+    elif kind is tuple or kind is list:
         items = value
     else:
-        try:
+        torch = sys.modules.get("torch")
+        if torch is not None and kind is getattr(torch, "Size", None):
             items = tuple(value)
-        except TypeError:
-            raise TypeError(f"a shape is a sequence of sizes or a text, not {type(value).__name__}") from None
+        else:
+            raise TypeError(f"a shape is a tuple, a list or a text, not {kind.__name__}")
     try:
         # Most shapes hold sizes only. `dim` refuses a run, and the loop below reads it.
         return tuple(map(dim, items))  # type: ignore[arg-type]
@@ -726,7 +735,7 @@ def dim_or_int(value: DimLike | int) -> Dim | int:
     Returns:
         The integer or the size.
     """
-    if isinstance(value, int) and not isinstance(value, bool):
+    if type(value) is int:
         return value
     value = as_integer(value)  # type: ignore[assignment]
     return value if type(value) is int else dim(value)
@@ -980,7 +989,7 @@ def _never_negative_shifted(value: PolyForm, known: Facts | None) -> bool:
     """Whether a form is at least 0 with each name written as its least size under the facts plus a new name."""
     if known is None or any(isinstance(a, forms.Floor) for m, _ in value.terms for a in m):
         return False
-    moved = forms.shifted(value, {x: low for x in forms.names(value) if (low := known.low(sym(x)))})
+    moved = forms.shifted(value, {x: low for x in forms.names(value) if (low := known.low(forms.atom(x)))})
     least = None if moved is None else forms.lower_bound(moved)
     return least is not None and least >= 0
 
@@ -1064,9 +1073,9 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
     for name, size in sizes.items():
         who = _size_name(name)
         if type(size) is not int:
-            if is_bool(size) or getattr(size, "__index__", None) is None:
+            if not is_scalar_int(size):
                 raise TypeError(f"the size of {who} is an integer, not {type(size).__name__}: {size!r}")
-            size = int(size.__index__())
+            size = int(cast(Any, size))
         if size < 0:
             raise ValueError(f"the size of {who} is not negative: {size}")
         if out.setdefault(who, size) != size:

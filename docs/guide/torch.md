@@ -62,7 +62,7 @@ The answer is torch's wherever the two differ. These are the main differences, e
 - **Several `...` are taken**, and the answer is then `Unknown`.
 - **Whether index arrays stand together is decided by the tensor's axes**, so a `...` that stands for no axis does not keep them apart: `(2, 3, 4)[:, i, ..., i]` is `(2, 5)` for `i` of 5 positions, where NumPy gives `(5, 2)`.
 - **A tuple key is counted before it is read**, so too many indices are refused before a negative step.
-- **A list as the whole key may be read as a tuple.** One of fewer than 32 items that holds a sequence, a slice, `...`, `None` or a tensor is read so, as NumPy read one before 1.23: `x[[[0], [1]]]` is `x[[0], [1]]`, `(1,)` of `(5, 4)`, where NumPy gives `(2, 1, 4)`, and `x[[[], []]]` of a 1-d tensor is too many indices. A list of integers or bools alone is an array of positions or a mask, as in NumPy.
+- **A flat list of integers or bools is an array of positions or a mask**, as in NumPy; nested or empty lists raise `sr.UnsupportedArgument` ([Supported arguments](../reference/arguments.md)).
 
 ```python
 >>> torch.index((5,), slice(None, None, -1)).refusal.kind
@@ -71,10 +71,8 @@ The answer is torch's wherever the two differ. These are the main differences, e
 Known(value=(5,))
 >>> print(torch.index((2, 3, 4), (..., 0, ...)).reason)
 an index with several '...' is taken, and which axes each stands for is not modelled
->>> torch.index((5, 4), [[0], [1]])
-Known(value=(1,))
->>> sr.index((5, 4), [[0], [1]])
-Known(value=(2, 1, 4))
+>>> torch.index((5, 4), [0, 1])
+Known(value=(2, 4))
 
 ```
 
@@ -83,7 +81,7 @@ Known(value=(2, 1, 4))
 - **A tensor with no axes has one** for every `dim` argument: `dim` 0 or -1 is taken in every function but `repeat_interleave` and `tensordot`, which refuse it as the rules do, and the result keeps no axis.
 - **`squeeze` of an axis whose size is not 1 leaves it**, where NumPy refuses.
 - **`concatenate` drops an operand of shape `(0,)`**, whatever the others' axes, as `torch.cat` does. `axis=None` has no counterpart in `torch.cat` and answers `Unknown`.
-- **Arguments read by their declared type.** One integer is a Python int or a NumPy integer, and several a tuple or a list of them: a NumPy array, alone or inside a sequence, is no argument torch takes, nor a NumPy bool as `keepdims`, and each raises `sr.UnsupportedArgument` ([Supported arguments](../reference/arguments.md#under-torch-and-jax)). A sequence where one axis is taken is refused with `TypeError`, as under NumPy.
+- **Arguments read by their declared type.** Across every library, NumPy arrays, `np.uint64`, `np.bool_` and out-of-range control integers raise `sr.UnsupportedArgument` ([Supported arguments](../reference/arguments.md#under-torch-and-jax)). Under torch, `transpose` takes no single integer (only `None` or a sequence of axes), `broadcast` takes only a Python `int` (not a NumPy integer scalar) for a single-axis shape, and reductions still accept a `list` of axes alongside a `tuple`. A sequence where one axis is taken is refused with `TypeError`, as under NumPy.
 
 ```python
 >>> torch.reduce_shape("mean", (), 0)

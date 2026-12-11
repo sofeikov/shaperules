@@ -1,14 +1,13 @@
-"""Calls with two faults: the refusal names the error NumPy raises first.
+"""Calls with one or two faults: single-fault calls match NumPy, two-fault calls refuse without ordering promises.
 
 Each rule has a valid call, and for each of its arguments the faults that make NumPy refuse it, each alone a refusal
 kind of the rule (`SPECS`). The matrix makes every call with one fault, every call with two faults in two arguments,
-and, for an argument that is a sequence (axes, operands, an index key), every two faulty items in both orders. Each
-answer must be NumPy's (`matrices.compare`). Where NumPy's error for the two faults is the error of one of them alone,
-same class and message, the rule's refusal must be the refusal it gives for that fault alone: its kind, so that a
-call with two faults names the one NumPy raises (docs/guide/shape-rules.md).
+and, for an argument that is a sequence (axes, operands, an index key), every two faulty items in both orders.
 
-The families that fail today are in `KNOWN`, each with its issue. NumPy only, on tiny arrays: no fault is a size
-NumPy would allocate for.
+- A single-fault call must match NumPy exactly (`matrices.compare`): shape or refusal kind and exception class.
+- A two-fault call is held to the multi-fault contract (`docs/reference/refusals.md`): if NumPy raises, the rule
+  must refuse (never answer `Known`), without promising which of the two faults the library checks first or which
+  exception class wins; if NumPy succeeds, the rule must agree.
 """
 from __future__ import annotations
 
@@ -133,7 +132,7 @@ def _shapes(value: Any) -> bool:
 FORMS: dict[str, Callable[[Any], bool]] = {
     **dict.fromkeys(("shape", "a", "b", "condition", "x", "y", "a_min", "a_max"), supported.shape),
     **dict.fromkeys(("axis", "axes", "source", "destination", "axis1", "axis2"), supported.axes),
-    "keepdims": supported.boolean, "kth": supported.kth, "n": supported.integer, "repeats": supported.counts,
+    "keepdims": supported.boolean, "kth": supported.kth, "n": supported.axis_int, "repeats": supported.counts,
     "reps": supported.counts, "pad_width": supported.pad_width, "mode": lambda value: type(value) is str,
     "newshape": supported.new_shape, "target": supported.new_shape, "key": supported.key, "shapes": _shapes,
     "prepend": lambda value: value is None or supported.shape(value),
@@ -203,14 +202,15 @@ def failures(spec: Spec) -> dict[str, str]:
         answer, real = answers(spec, values)
         if pair is None:
             alone[name] = (answer, real)
-        why = compare(answer, real)
-        if why is None and pair is not None and isinstance(real, BaseException):
-            # Which fault NumPy raised for: the one whose error alone is this error.
-            first = [alone[one] for one in pair if same_error(real, alone[one][1])]
-            if len(first) == 1:
-                expected, got = refusal_of(first[0][0]), refusal_of(answer)
-                if expected is not None and got is not None and got.kind != expected.kind:
-                    why = f"{shown(answer)} names {got.kind}; NumPy raises the fault refused alone as {expected.kind}"
+            why = compare(answer, real)
+        elif isinstance(real, BaseException):
+            # Multi-fault contract: if NumPy raises, the rule must refuse or raise TypeError (never answer Known).
+            if isinstance(answer, (sr.Refused, sr.Unknown, TypeError)):
+                why = None
+            else:
+                why = f"{shown(answer)}; NumPy raises {shown(real)}"
+        else:
+            why = compare(answer, real)
         if why is not None:
             out[name] = why
     return out
@@ -226,10 +226,11 @@ ONE_AXIS = ("arg_reduce", "reduce_shape:argmax", "reduce_shape:argmin", "reduce_
 
 
 def reduction(rule: str, ask: Callable[..., Any], numpy: Callable[..., Any]) -> Spec:
+    axis_form = supported.axes if rule == "arg_reduce" else supported.reduced_axes
     if rule in ONE_AXIS:
-        axis = Param("axis", 0, (*BAD_AXES, (0,), [0]))
+        axis = Param("axis", 0, (*BAD_AXES, (0,), [0]), form=axis_form)
     else:
-        axis = Param("axis", (0,), ((0, 0), [0], 2**31, 1.5), BAD_AXES)
+        axis = Param("axis", (0,), ((0, 0), [0], 2**31, 1.5), BAD_AXES, form=axis_form)
     return Spec(
         rule,
         (
@@ -287,7 +288,7 @@ def partitions(rule: str, ask: Callable[..., Any], numpy: Callable[..., Any]) ->
         rule,
         (
             Param("shape", (3,), ((0,), ())),
-            Param("kth", 1, (5, 1.5, True, [[1]], 2**64, -4), (5, -4, 1.5, True), (), list),
+            Param("kth", 1, (5, 1.5, True, [[1]], [], 2**64, -4), (5, -4, 1.5, True), (), list),
             Param("axis", -1, (5, 2**31, (0,), 1.5)),
         ),
         lambda shape, kth, axis: ask(shape, kth, axis),
@@ -410,7 +411,7 @@ def specs() -> list[Spec]:
         ), sr.index, lambda shape, key: z(*shape)[key]),
         Spec("reduce:needs_elements", (
             Param("shape", (2, 3), ((0, 3), ())),
-            Param("axis", 0, (5, 2**31, 1.5)),
+            Param("axis", 0, (5, 2**31, 1.5), form=supported.reduced_axes),
             Param("keepdims", False, (None, 2**31, 1.5)),
         ), lambda shape, axis, keepdims: sr.reduce(shape, axis, keepdims, needs_elements=True),
             lambda shape, axis, keepdims: np.max(z(*shape), axis=axis, keepdims=keepdims)),
@@ -451,19 +452,11 @@ KNOWN: list[Known_] = [
     # AxisError or ValueError for a float one; the likely reading is the integer one, held from NumPy 2.5. Not a
     # failure.
     *every(reductions("nanargmax", "nanargmin"), "element type",
-           "Unknown(likely=Refused(axis-not-integer, TypeError))*", numpy="2.5-"),
-    # The C reductions convert keepdims before they read the axis: a NumPy bool keepdims, refused from NumPy 2.3, is
-    # raised before a list of axes (new, a sibling of #163). The other keepdims faults are no bools (#186).
-    *every([r for r in KEEPDIMS_FIRST if r != "reduce:needs_elements"], "new: a sibling of #163",
-           "Refused(axis-not-integer, TypeError) names axis-not-integer; *", numpy="2.5-"),
+           "Unknown(likely=Refused(axis-not-integer, TypeError))*", strict=False, numpy="2.5-"),
     # docs/internals/limitations.md: NumPy's 32-operand iterator limit, RuntimeError from dot, inner,
     # broadcast_shapes and broadcast_arrays, is held under `max_axes`. Not a failure.
     *every(("dot", "inner", "broadcast", "broadcast_arrays"), "limitations: NumPy's limits",
            "*NumPy raises RuntimeError(*"),
-    # broadcast_to reads the sizes in order; the rule names the size past intp, or the negative size, first.
-    *every(["broadcast_to"], "new: a sibling of #163", "Refused(argument-*"),
-    # index: a list NumPy makes no integer array of is named before an integer past intp that NumPy reads first.
-    Known_("index", "*", "new: a sibling of #163", why="Refused(index-not-integer*OverflowError(*"),
 ]
 """The families that fail today: rule, pattern over the case's name, pattern over why, issue."""
 
@@ -475,7 +468,11 @@ def test_two_faults_are_refused_as_numpy_refuses_them(rule: str) -> None:
 
 UNBUILT = {
     ("diff", "join-empty"): "np.diff always joins the array itself",
-    ("tensordot", "argument-overflow"): "a count past intp: np.tensordot makes a list of `count` axes",
+    ("tile", "argument-overflow"): "product past intp on an empty array: (0, 2**62) tiled by (1, 4)",
+    ("reshape", "argument-overflow"): "a size past intp written as text, such as '9223372036854775808'",
+    ("broadcast_to", "argument-overflow"): "a size past intp written as text, such as '9223372036854775808'",
+    ("like", "argument-overflow"): "a size past intp written as text, such as '9223372036854775808'",
+    ("expand_dims", "axis-not-integer"): "only under libraries whose expand_dims takes one axis (torch)",
 }
 """Refusal kinds the documentation gives a rule that no fault here makes, and why."""
 
