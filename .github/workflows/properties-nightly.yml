@@ -7,6 +7,12 @@ name: Properties (nightly)
 # failure Hypothesis finds is filed as an issue, or commented on the open one
 # (tools/file_property_failures.py). NumPy only: no JAX or torch.
 #
+# The budgets are those of the local runs that found #227 to #231, which hit
+# the rarest branches (chains of `requires`, `tensordot` at k = 7) about once
+# in 10 to 20 runs: 8,000 examples a test, 3,000 for the chains and runs. At
+# 2,000 and 750 the job took about 7 minutes; at these, about 30, on one
+# runner a night.
+#
 # A pull request that changes this workflow or the filing tool runs it too,
 # to measure it; it files nothing then.
 
@@ -30,7 +36,7 @@ jobs:
   explore:
     name: NumPy (property tests, nightly, new draws)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
       issues: write
@@ -49,9 +55,9 @@ jobs:
         env:
           SHAPERULES_HYPOTHESIS: explore
           SHAPERULES_HYPOTHESIS_DATABASE: .hypothesis/nightly
-          SHAPERULES_EXAMPLES: "2000"
-          SHAPERULES_RUN_EXAMPLES: "750"
-          SHAPERULES_DECIDED_EXAMPLES: "750"
+          SHAPERULES_EXAMPLES: "8000"
+          SHAPERULES_RUN_EXAMPLES: "3000"
+          SHAPERULES_DECIDED_EXAMPLES: "3000"
         run: uv run pytest -p no:cacheprovider --junitxml=junit.xml
       - name: Keep the example database for the next night
         if: always() && github.event_name != 'pull_request'
