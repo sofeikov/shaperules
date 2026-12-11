@@ -171,7 +171,7 @@ TORCH = MappingProxyType({
     ("where", "broadcast"): "RuntimeError",
 })
 
-# JAX, 64-bit, version 0.12.1: 162 (rule, kind) pairs.
+# JAX, 64-bit, version 0.12.1: 161 (rule, kind) pairs.
 JAX64 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -203,7 +203,6 @@ JAX64 = MappingProxyType({
     ("hstack", "join-rank"): "TypeError",
     ("index", "index-broadcast"): "ValueError",
     ("index", "index-ellipsis"): "IndexError",
-    ("index", "index-float-list"): "TypeError",
     ("index", "index-list"): "TypeError",
     ("index", "index-mask-shape"): "IndexError",
     ("index", "index-out-of-bounds"): "Exception",
@@ -337,7 +336,7 @@ JAX64 = MappingProxyType({
     ("where", "broadcast"): "ValueError",
 })
 
-# JAX, 32-bit, version 0.12.1: 162 (rule, kind) pairs.
+# JAX, 32-bit, version 0.12.1: 161 (rule, kind) pairs.
 JAX32 = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -369,7 +368,6 @@ JAX32 = MappingProxyType({
     ("hstack", "join-rank"): "TypeError",
     ("index", "index-broadcast"): "ValueError",
     ("index", "index-ellipsis"): "IndexError",
-    ("index", "index-float-list"): "TypeError",
     ("index", "index-list"): "TypeError",
     ("index", "index-mask-shape"): "IndexError",
     ("index", "index-out-of-bounds"): "Exception",

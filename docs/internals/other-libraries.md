@@ -634,13 +634,12 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `hstack` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
 | `index` | `index-broadcast` | `IndexError` | `IndexError` | `ValueError` | `ValueError` | `IndexError` |
 | `index` | `index-ellipsis` | `IndexError` | none | `IndexError` | `IndexError` | `IndexError` |
-| `index` | `index-float-list` | none | none | `TypeError` | `TypeError` | none |
 | `index` | `index-list` | none | none | `TypeError` | `TypeError` | none |
 | `index` | `index-mask-shape` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` |
 | `index` | `index-negative-step` | none | `ValueError` | none | none | none |
 | `index` | `index-out-of-bounds` | `IndexError` | `IndexError` | `IndexError`, `TypeError` | `IndexError`, `TypeError` | `IndexError` |
 | `index` | `index-too-many` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` |
-| `index` | `unclassified` | `IndexError` | `IndexError` | none | none | `IndexError` |
+| `index` | `unclassified` | `IndexError` | `IndexError` | `TypeError` | `TypeError` | `IndexError` |
 | `inner` | `inner-core` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart |
 | `like` | `negative-size` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | none |
 | `matmul` | `matmul-batch` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` |
