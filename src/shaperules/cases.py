@@ -42,6 +42,7 @@ import functools
 import itertools
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from math import gcd
 from typing import Generic, TypeVar, cast
 
 from . import forms
@@ -54,6 +55,7 @@ from .dims import (
     _difference,
     _integers,
     _readable,
+    can_be,
     dim_or_int,
     equal,
     fmt,
@@ -61,7 +63,7 @@ from .dims import (
     substitute,
     unequal,
 )
-from .facts import Contradiction, Facts
+from .facts import Contradiction, Facts, _solve_unit
 from .forms import PolyForm
 from .outcome import Known, Refused
 
@@ -121,15 +123,18 @@ class Condition:
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
         """The condition as facts, for the branch of code it guards.
 
-        A condition is a fact when it is a bound: `n >= 1`, `n <= 4`,
-        `n == 3`, `k <= n`, or several of those joined by "and".
+        A condition becomes facts when it is a bound (`n >= 1`, `n <= 4`,
+        `k <= n`), an equality of a name with an integer, another name or a
+        formula (`n == 3`, `n == m`, `b == 2*c`), a name unequal to an
+        integer (`n != 1`), divisibility of a name (`a % 4 == 0`), or
+        several of those joined by "and".
 
         Args:
             facts: Facts to add the condition to. None starts from none.
 
         Returns:
-            The facts and the condition, or None when the condition is not
-            a bound: `n != 1`, `n % 2 == 0`, `n == 1 or n == 3`.
+            The facts and the condition, or None when facts cannot express
+            it: `n == 1 or n == 3`, `n % 2 != 0`, `n != m`.
 
         Raises:
             ValueError: When the condition contradicts the facts given.
@@ -138,21 +143,21 @@ class Condition:
         raise NotImplementedError
 
     def facts_part(self, facts: Facts | None = None) -> Facts:
-        """The facts of the bound parts of the condition, the rest left out.
+        """The facts of the parts of the condition that `as_facts` understands, the rest left out.
 
         Where `as_facts` returns None for the whole condition when one part
-        of an "and" is not a bound, this adds every bound part it finds and
-        leaves the rest out.
+        of an "and" cannot become a fact (such as an "or" or `% c != 0`),
+        this adds every part that can and leaves the rest out.
 
         Args:
-            facts: Facts to add the bound parts to. None starts from none.
+            facts: Facts to add those parts to. None starts from none.
 
         Returns:
-            The facts and each bound part of the condition.
+            The facts and each part of the condition that can become one.
 
         Raises:
-            ValueError: When the bound parts contradict each other or the
-                facts given.
+            ValueError: When those parts contradict each other or the facts
+                given.
             TypeError: When `facts` is neither a `Facts` nor None.
         """
         return self._facts_part(_given(facts))
@@ -276,9 +281,19 @@ class Compare(Condition):
     def under(self, facts: Facts | None = None) -> bool | None:
         known = _given(facts)
         a, b = self.left, self.right
-        if isinstance(b, int) and forms.as_name(a) is not None:
+        if isinstance(b, int) and (name := forms.as_name(a)) is not None:
             # The most common comparison, `n op c`, from the bounds of `n` alone.
-            return _against(known.bounds(a), self.op, b)
+            verdict = _against(known.bounds(a), self.op, b)
+            if verdict is not None:
+                return verdict
+            if self.op in ("==", "!="):
+                if known._excluded and b in known._excluded.get(name, ()):
+                    return self.op != "=="
+                if known._divisors and b % known._divisors.get(name, 1) != 0:
+                    return self.op != "=="
+                if known._fixed and name in known._fixed and not can_be(a, b, known):
+                    return self.op != "=="
+            return None
         if self.op in ("==", "!="):
             same = True if equal(a, b, known) else False if unequal(a, b, known) else None
             return same if same is None or self.op == "==" else not same
@@ -293,6 +308,10 @@ class Compare(Condition):
         out = _given(facts)
         left, right = forms.as_name(self.left), forms.as_name(self.right)
         if self.op == "!=":
+            if left is not None and isinstance(self.right, int):
+                return out.not_equal(self.left, self.right)
+            if right is not None and isinstance(self.left, int):
+                return out.not_equal(self.right, self.left)
             return None
         # The facts are given the sizes, not the text of their names, which `parse` refuses for `k#1` or `if`.
         if left is not None and isinstance(self.right, int):
@@ -301,13 +320,40 @@ class Compare(Condition):
             if self.op in ("==", "<="):
                 out = out.at_most(self.left, self.right)
             return out
-        if self.op == "==" and left is not None and right is not None:
-            return out.at_most(self.left, self.right).at_most(self.right, self.left)
+        if right is not None and isinstance(self.left, int):
+            if self.op in ("==", "<="):
+                out = out.at_least(self.right, self.left)
+            if self.op in ("==", ">="):
+                out = out.at_most(self.right, self.left)
+            return out
+        if self.op == "==":
+            if left is not None and right is not None:
+                return out.equal(self.left, self.right)
+            if left is not None and not isinstance(self.right, AnyDim) and left not in names(self.right):
+                if not isinstance(self.right, PolyForm) or (
+                    len(self.right.terms) <= forms.MAX_TERMS and forms.within(self.right)
+                ):
+                    return out.equal(self.left, self.right)
+            if right is not None and not isinstance(self.left, AnyDim) and right not in names(self.left):
+                if not isinstance(self.left, PolyForm) or (
+                    len(self.left.terms) <= forms.MAX_TERMS and forms.within(self.left)
+                ):
+                    return out.equal(self.right, self.left)
+            if not isinstance(self.left, AnyDim) and not isinstance(self.right, AnyDim):
+                diff = _difference(self.left, self.right)
+                if isinstance(diff, PolyForm):
+                    solved = _solve_unit(diff)
+                    if (
+                        solved is not None
+                        and len(solved[1].terms) <= forms.MAX_TERMS
+                        and forms.within(solved[1])
+                    ):
+                        return out.equal(forms.atom(solved[0]), solved[1])
+            return None
         small, large = (self.left, self.right) if self.op == "<=" else (self.right, self.left)
         name = forms.as_name(small)
         if (
-            self.op != "=="
-            and name is not None
+            name is not None
             and not isinstance(large, AnyDim)
             and not (isinstance(large, PolyForm) and len(large.terms) > forms.MAX_TERMS)
             and name not in names(large)
@@ -358,7 +404,16 @@ class Divides(Condition):
         return verdict if verdict is None else verdict != self.negated
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
-        _given(facts)
+        out = _given(facts)
+        if self.negated:
+            return None
+        if forms.as_name(self.size) is not None:
+            return out.multiple_of(self.size, self.divisor)
+        linear = forms.as_linear(self.size)
+        if linear is not None and linear[2] == 0:
+            who, a, _ = linear
+            need = self.divisor // gcd(abs(a), self.divisor)
+            return out.multiple_of(forms.atom(who), need) if need > 1 else out
         return None
 
     def _substitute(self, sizes: Mapping[str, int]) -> Condition:
@@ -407,11 +462,15 @@ class AllOf(Condition):
         return all(part._holds(sizes) for part in self.parts)
 
     def under(self, facts: Facts | None = None) -> bool | None:
-        _given(facts)
+        known = _given(facts)
         verdicts = [part.under(facts) for part in self.parts]
         if False in verdicts:
             return False
-        return True if all(verdicts) else None
+        if all(verdicts):
+            return True
+        if known._high and len(self.parts) > 1 and _range_empty(self.parts, known):
+            return False
+        return None
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
         out: Facts | None = _given(facts)
@@ -477,11 +536,15 @@ class AnyOf(Condition):
         return any(part._holds(sizes) for part in self.parts)
 
     def under(self, facts: Facts | None = None) -> bool | None:
-        _given(facts)
+        known = _given(facts)
         verdicts = [part.under(facts) for part in self.parts]
         if True in verdicts:
             return True
-        return False if all(verdict is False for verdict in verdicts) else None
+        if all(verdict is False for verdict in verdicts):
+            return False
+        if known._high and len(self.parts) > 1 and _range_empty(tuple(negate(p) for p in self.parts), known):
+            return True
+        return None
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
         _given(facts)
@@ -812,18 +875,32 @@ def _against(bounds: tuple[int | None, int | None], op: str, c: int) -> bool | N
 
 def _divides(size: Dim | int, divisor: int, facts: Facts) -> bool | None:
     """Whether `divisor` divides `size` at every assignment (True), at none (False), or neither."""
+    if facts._fixed and isinstance(size, PolyForm):
+        size = facts.simplify(size)
     if isinstance(size, int):
         return size % divisor == 0
     if isinstance(size, AnyDim):
         return None
-    if all(c % divisor == 0 for _, c in size.terms):
-        return True
-    if all(c % divisor == 0 for m, c in size.terms if m):
+    step = facts._step(size) if facts._divisors else _plain_step(size)
+    const = forms.constant(size)
+    if step % divisor == 0:
+        return const % divisor == 0
+    shared = gcd(step, divisor)
+    if shared > 1 and const % shared != 0:
         return False
     low, high = facts.bounds(size)
     if low is not None and low == high:
         return low % divisor == 0
     return None
+
+
+def _plain_step(size: PolyForm) -> int:
+    """The gcd of the coefficients of `size`'s non-constant terms."""
+    step = 0
+    for m, c in size.terms:
+        if m:
+            step = gcd(step, c)
+    return step
 
 
 # Building conditions. Each builder returns a simplified condition: what is
@@ -1109,10 +1186,11 @@ def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
     where `m == 0`. With the fact `m <= 1`, neither case is ruled out, and
     each gives 0 where it holds.
     """
+    if not all(isinstance(case.then, Known) for case in cases):
+        return None
     regions: list[tuple[Facts, Sizes]] = []
     for case in cases:
-        if not isinstance(case.then, Known):
-            return None
+        assert isinstance(case.then, Known)
         try:
             region = case.when.as_facts(facts)
         except Contradiction:
@@ -1140,13 +1218,50 @@ def _reduce(condition: Condition, facts: Facts) -> Condition:
     # A condition the facts leave as it was is kept, not built again.
     if isinstance(condition, (AllOf, AnyOf)):
         parts = [_reduce(part, facts) for part in condition.parts]
-        if all(new is old for new, old in zip(parts, condition.parts, strict=True)):
-            return condition
-        return all_of(*parts) if isinstance(condition, AllOf) else any_of(*parts)
+        same = all(new is old for new, old in zip(parts, condition.parts, strict=True))
+        reduced = condition if same else (all_of(*parts) if isinstance(condition, AllOf) else any_of(*parts))
+        if facts._high:
+            if isinstance(reduced, AllOf) and len(reduced.parts) > 1 and _range_empty(reduced.parts, facts):
+                return FALSE
+            if (
+                isinstance(reduced, AnyOf)
+                and len(reduced.parts) > 1
+                and _range_empty(tuple(negate(p) for p in reduced.parts), facts)
+            ):
+                return TRUE
+        return reduced
     verdict = condition.under(facts)
     if verdict is not None:
         return TRUE if verdict else FALSE
     return condition
+
+
+def _range_empty(parts: Sequence[Condition], facts: Facts) -> bool:
+    """Whether single-name comparisons among `parts` exhaust some bounded name's allowed values under `facts`."""
+    grouped: dict[str, list[tuple[str, int]]] = {}
+    for part in parts:
+        bound = _bound(part)
+        if bound is not None and bound[0] in facts._high:
+            grouped.setdefault(bound[0], []).append((bound[1], bound[2]))
+    for name, checks in grouped.items():
+        span = _Range()
+        span.low = facts._low.get(name, 0)
+        span.high = facts._high[name]
+        if facts._excluded and name in facts._excluded:
+            span.out.update(facts._excluded[name])
+        d = facts._divisors.get(name, 1) if facts._divisors else 1
+        for op, value in checks:
+            if not span.add(op, value):
+                return True
+        if d > 1:
+            assert span.high is not None
+            if span.low % d != 0:
+                span.low += d - (span.low % d)
+            while span.low <= span.high and span.low in span.out:
+                span.low += d
+            if span.low > span.high:
+                return True
+    return False
 
 
 def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:

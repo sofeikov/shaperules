@@ -32,7 +32,7 @@ A condition is made of:
 - `Divides(divisor, size)`: an integer divides a size, `size % divisor == 0`, or does not;
 - `AllOf(parts)` and `AnyOf(parts)`: "and" and "or". `TRUE` is the empty `AllOf` and `FALSE` the empty `AnyOf`.
 
-`Facts` hold bounds only. A fact cannot say "`n` is not 1", and the cases need that, so `!=` is here. `squeeze(("n", 3))` is `(3,)` when `n == 1` and `(n, 3)` when `n != 1`. Divisibility is what `reshape` with `-1` needs.
+`Cases` also needs what `Facts` does not keep: disjunctions (`n == 1 or n == 3`), non-divisibility (`n % 2 != 0`), and general inequalities (`n != m`). `squeeze(("n", 3))` is `(3,)` when `n == 1` and `(n, 3)` when `n != 1`. Divisibility is what `reshape` with `-1` needs.
 
 The language is closed under negation, which every "otherwise" case uses: the opposite of `x == y` is `x != y`, of `x >= y` is `x <= y - 1`, of "divides" is "does not divide", and "and" and "or" swap.
 
@@ -44,7 +44,7 @@ Three things a client does with a condition:
 
 - **print it** as a guard: `str(cases.valid)`;
 - **ask the facts**: `condition.under(facts)` is True, False, or None when the facts do not settle it;
-- **turn it into facts** for the branch it guards: `condition.as_facts()`, where it is a bound or bounds joined by "and", else None.
+- **turn it into facts** for the branch it guards: `condition.as_facts()`, for bounds, `name != c`, divisibility, `name == formula` and those joined by "and", else None.
 
 ## The questions and the answers taken
 
@@ -130,4 +130,3 @@ That is stricter than `likely`, which is checked only where no name is 0, 1 or e
 - **More rules.** `reshape` with names in the other sizes (`#185`), `index` with an `IntArray` or `Mask` (`#185`), and the layout rules for `no_copy=True` (`#184`).
 - **`ANY`.** A size nothing is known about has no condition. A place with `ANY` could keep the cases of its other sizes and say it is not complete, which is where the flag of Q2 would come back.
 - **Runs of axes.** A run's place in the result is fixed, so the cases of the sizes around it can be written. They are not checked against NumPy yet, so they are left out.
-- **Facts that hold conditions.** `Facts` keep bounds. A fact `n != 1`, or "2 divides `n`", would let a branch's whole condition become facts. Then `as_facts` would return them where it returns None now.

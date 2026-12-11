@@ -5,7 +5,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import partial
 from itertools import combinations, product
 from math import gcd
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from . import forms
 from ._assemble import (
@@ -26,7 +26,7 @@ from ._libraries.records import CheckOrder, EmptyOperand
 from ._read import INTP, as_integer, casts, checks_intp, is_one, one_axis, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
-from .cases import FALSE, TRUE, Case, Condition, Split, all_of, compare, divides
+from .cases import FALSE, TRUE, Case, Condition, Split, _divides, all_of, compare, divides
 from .dims import (
     ANY,
     AnyDim,
@@ -162,14 +162,23 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             return Refused(mismatch)
         fixed = 0 if isinstance(fixed_total, int) and fixed_total == 0 else exact_div(fixed_total, fixed_rest)
         if (
-            fixed_rest != rest
+            (fixed_rest != rest or not isinstance(rest, int))
             and fixed is not None
             and at_least(fixed_rest, 1)
             and (isinstance(fixed, AnyDim) or never_negative(fixed))
             and set(names(fixed)) <= {*names(total), *names(rest)}
         ):
-            # Only where the facts fix a name of the other sizes, which the rule's own checks then divide by.
+            # Only where the facts fix a name of the other sizes, or the other sizes are not an integer.
             return Known(filled(fixed))
+        if (
+            isinstance(fixed_rest, int)
+            and fixed_rest != rest
+            and fixed_rest > 0
+            and _divides(fixed_total, fixed_rest, known) is True
+        ):
+            hole = floordiv(total, fixed_rest)
+            if not isinstance(hole, AnyDim) and never_negative(hole):
+                return Known(filled(hole))
     quotient = 0 if isinstance(total, int) and total == 0 else exact_div(total, rest)
     if quotient is not None:
         if at_least(rest, 1):
@@ -187,6 +196,12 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         # where `p` is 0 the other sizes multiply to 0, so -1 has no one
         # value. NumPy raises either way.
         return Refused(mismatch)
+    if not isinstance(rest, int) and known is not None and (known._divisors or known._fixed):
+        factored = _factored_reshape(total, rest, known)
+        if factored is False:
+            return Refused(mismatch)
+        if factored is not None:
+            return Known(filled(factored))
     reason = f"reshape: {fmt(total)} elements must divide by {fmt(rest)}"
     if _fewer_when_large(total, rest):
         # Fewer elements than the other sizes hold, and some, wherever no name is 0 or 1: 1 element into
@@ -198,6 +213,38 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         # `n` elements into `(m, -1)` gives `n / m`, which is not a size formula.
         return answer
     return with_cases(answer, [partial(_divided, total, rest, asked, Refused(mismatch))])
+
+
+def _factored_reshape(total: Dim, rest: Dim, known: Facts) -> Dim | Literal[False] | None:
+    """Resolve `-1` when `rest` is `k * base` and `known`'s divisors or equalities settle `total / rest`."""
+    allowed = {*names(total), *names(rest)}
+    pairs: list[tuple[Dim, Dim]] = [(total, rest)]
+    if known._fixed:
+        fixed_total, fixed_rest = known.simplify(total), known.simplify(rest)
+        if (fixed_total, fixed_rest) != (total, rest):
+            pairs.append((fixed_total, fixed_rest))
+    for num, den in pairs:
+        if isinstance(num, AnyDim) or isinstance(den, AnyDim):
+            continue
+        k = _content(den)
+        if k <= 1:
+            continue
+        if _divides(num, k, known) is False:
+            return False
+        base = exact_div(den, k)
+        if base is None:
+            continue
+        q = exact_div(num, base)
+        if q is None:
+            continue
+        verdict = _divides(q, k, known)
+        if verdict is False:
+            return False
+        if verdict is True and at_least(den, 1) and (isinstance(q, AnyDim) or never_negative(q)):
+            hole = floordiv(q, k)
+            if not isinstance(hole, AnyDim) and set(names(hole)) <= allowed:
+                return hole
+    return None
 
 
 def _two_cases(
