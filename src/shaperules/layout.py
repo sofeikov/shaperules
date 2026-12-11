@@ -31,7 +31,7 @@ from functools import partial
 from math import gcd
 from typing import Any, cast
 
-from . import _cases, forms
+from . import _cases, _slices, forms
 from . import axes as _axes
 from . import indexing as _indexing
 from . import reshaping as _reshaping
@@ -272,10 +272,10 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
             axis += skipped
         elif isinstance(item, slice):
             size, stride = layout.shape[axis], layout.strides[axis]
-            step = _indexing._part(item.step)
-            step = 1 if step is None else step
-            if not isinstance(step, int) and not at_least(step, 1):
+            step = _slices.part(item.step)
+            if step is not None and not isinstance(step, int) and _slices.step_sign(step) != 1:
                 return Unknown(f"a slice whose step is the size {fmt(step)} may not step forward", None)
+            step = 1 if step is None else step
             first = _first(size, item, step)
             strides.append(mul(stride, step))
             if isinstance(first, Unknown):
@@ -1280,9 +1280,12 @@ def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
     """Where along its axis the first element a slice selects lies, when it selects one.
 
     The start may be a size, as `k` or `n - 1`; a step that is not an
-    integer is known to be positive.
+    integer is known to be positive. Where the start is in doubt, the
+    likely place is where it falls on a long axis, as `_slices.bound_at`
+    reads it, and 0 where nothing is selected there, as NumPy places a
+    view of no elements.
     """
-    start = _indexing._part(item.start)
+    start = _slices.part(item.start)
     if isinstance(start, AnyDim):
         return Unknown("the start of the slice is not known", None)
     if start is not None and never_positive(start) and not never_positive(add(start, 1)) and never_positive(
@@ -1290,56 +1293,27 @@ def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
     ):
         # At 0, or at or before the start of the axis, as `-n` is for `n`: the first element, if any, is at 0.
         return Known(0)
-    if not isinstance(step, int) or step > 0:
-        if start is None:
-            return Known(0)
-        moved = add(size, start)
-        if never_negative(start):
-            # A start past the end selects nothing, and nothing has a place.
-            return Known(start)
-        if never_positive(add(start, 1)):
-            if never_negative(moved):
-                return Known(moved)
-            if never_positive(moved):
-                return Known(0)
-            return Unknown(
-                f"the slice starts at {fmt(moved)} only when that is not negative", Known(_likely_first(size, start, 1))
-            )
-        return Unknown(
-            f"the slice starts at {fmt(start)} only when that is not negative", Known(_likely_first(size, start, 1))
-        )
-    if start is None:
-        return Known(add(size, -1))
-    if never_positive(add(start, 1)):
+    forward = _slices.step_sign(step) == 1
+    if start is not None and forward and never_negative(start):
+        # A start past the end selects nothing, and nothing has a place.
+        return Known(start)
+    if start is not None and not forward and never_positive(add(start, 1)):
         # A start before the beginning selects nothing.
         return Known(add(size, start))
+    where, sure = _slices.bound_at(size, start, forward, 0 if forward else add(size, -1))
+    if sure:
+        return Known(where)
+    if not forward and where == -1:
+        # Before the start of a long axis read backward: nothing is selected, and NumPy places that at 0.
+        where = 0
+    assert start is not None
     if never_negative(start):
-        if never_negative(sub(size, add(start, 1))):
-            return Known(start)
-        if never_positive(sub(size, add(start, 1))):
-            return Known(add(size, -1))
-        return Unknown(
-            f"the slice starts at {fmt(start)} only when the axis, of size {fmt(size)}, is longer", Known(start)
-        )
-    return Unknown(
-        f"the slice starts at {fmt(start)} only when that is not negative", Known(_likely_first(size, start, -1))
-    )
-
-
-def _likely_first(size: Dim, start: Dim, step: int) -> Dim:
-    """Where a slice likely starts: the start read with the sign it has on a long axis, clamped to the axis.
-
-    A negative start counts from the end, and one before the start of
-    the axis is 0, as `-n` is for an axis of `n` read backward; a start
-    past the end is the last element for a negative step and the end for
-    a positive one. Never negative.
-    """
-    on_long = _indexing._on_a_long_axis
-    if on_long(start, size) < 0:
-        moved = add(size, start)
-        return 0 if on_long(moved, size) < 0 or never_positive(moved) else moved
-    last = size if step > 0 else add(size, -1)
-    return last if on_long(sub(last, start), size) < 0 else start
+        reason = f"the slice starts at {fmt(start)} only when the axis, of size {fmt(size)}, is longer"
+    elif never_positive(add(start, 1)):
+        reason = f"the slice starts at {fmt(add(size, start))} only when that is not negative"
+    else:
+        reason = f"the slice starts at {fmt(start)} only when that is not negative"
+    return Unknown(reason, Known(where))
 
 
 def _moved(layout: Layout, rule: Callable[[Sizes], Outcome[Shape]]) -> Outcome[Layout]:
@@ -1923,7 +1897,7 @@ def _check_group_strides(
 
 def _first_cases(size: Dim, item: slice, step: Dim) -> list[tuple[Condition, Stride]] | None:
     """Cases for where along an axis the first element of a slice lies."""
-    start = _indexing._part(item.start)
+    start = _slices.part(item.start)
     if isinstance(start, AnyDim) or isinstance(size, AnyDim) or isinstance(step, AnyDim):
         return None
     if not isinstance(step, int) and not at_least(step, 1):
@@ -2000,7 +1974,7 @@ def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) 
             axis += skipped
         elif isinstance(item, slice):
             size, stride = layout.shape[axis], layout.strides[axis]
-            step = _indexing._part(item.step)
+            step = _slices.part(item.step)
             step = 1 if step is None else step
             choices = _first_cases(size, item, step)
             if choices is None:

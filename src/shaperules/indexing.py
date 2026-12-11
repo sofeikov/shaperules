@@ -9,14 +9,15 @@ from functools import partial
 from types import EllipsisType
 from typing import Any, cast
 
-from . import _fast, forms
+from . import _fast, _slices
 from ._assemble import assemble, below_when_large, between, check_only, doubted_empty, meet, stretch_split
 from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, is_scalar_int
-from .cases import FALSE, TRUE, Case, Condition, Split, all_of, any_of, compare
+from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral
+from ._slices import length_split
+from .cases import FALSE, TRUE, Case, Condition, Split, any_of, compare
 from .dims import (
     ANY,
     AnyDim,
@@ -26,20 +27,14 @@ from .dims import (
     Shape,
     ShapeLike,
     Sizes,
-    add,
     as_shape,
     at_least,
     at_most,
-    bounds,
     dim,
     equal,
-    floordiv,
     fmt,
     fmt_shape,
     fresh,
-    never_negative,
-    never_positive,
-    normalize,
     prod,
     ranked,
     run_at,
@@ -48,7 +43,6 @@ from .dims import (
 )
 from .elementwise import _broadcast
 from .facts import Facts, _given, uses_facts
-from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
 
 
@@ -192,10 +186,9 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         key = tuple(key)
     if ix.negative_step is not None and isinstance(key, slice):
         # A slice alone, not in a tuple, is read before the array is: torch refuses its step whatever the shape.
-        if _step_zero(key):
-            return _zero_step([])
-        if _backward_step([key]):
-            return Refused(ix.negative_step)
+        refusal = _step_refusal(key, ix)
+        if refusal is not None:
+            return refusal
     given = key if isinstance(key, tuple) else (key,)
     if ix.max_key is not None and len(given) > ix.max_key:
         # NumPy counts the items of a tuple before it reads any of them.
@@ -303,18 +296,12 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
             pieces.extend(operand[axis:axis + skipped])
             axis += skipped
         elif isinstance(item, slice):
-            if _step_zero(item):
-                zero = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
-                return _with_steps(_zero_step(checks, checked), [*met, (zero, zero, False)])
-            if ix.negative_step is not None and _backward_step([item]):
-                backward = Refused(ix.negative_step)
-                return _with_steps(_zero_step(checks, checked, backward), [*met, (backward, backward, False)])
-            doubt = _step_doubt(item)
-            if doubt is not None:
-                met.append(doubt)
-            length = _slice_length(operand[axis], item)
+            stopped = _stopped(item, ix, checks, met, checked)
+            if stopped is not None:
+                return stopped
+            length = _slices.length(operand[axis], item)
             parts.append(length)
-            pieces.append(partial(_slice_split, operand[axis], item) if isinstance(length, Unknown) else length)
+            pieces.append(partial(length_split, operand[axis], item) if isinstance(length, Unknown) else length)
             axis += 1
         else:
             needed = ix.int_needs(item)
@@ -345,13 +332,16 @@ def _too_many_arrays(answer: Outcome[Shape], operand: Shape, items: list[Any], c
     NumPy takes `most` only where the axes the index leaves besides the
     arrays, its subspace, do not hold exactly one element, and fewer
     elsewhere. It checks after the steps of the slices, whose `ValueError`
-    for a step of 0 comes first; every other refusal of an advanced index
+    for a step of 0 comes first, so a step that is a size that may be 0
+    puts this refusal in doubt; every other refusal of an advanced index
     is an `IndexError`, as this one is.
     """
     if isinstance(answer, Refused) or any(_step_zero(item) for item in items):
         return answer
+    steps = [doubt for doubt in map(_step_doubt, items) if doubt is not None]
     if count > most:
-        return refused("index-arrays", f"too many index arrays: {count}, more than {most}", "IndexError")
+        many = refused("index-arrays", f"too many index arrays: {count}, more than {most}", "IndexError")
+        return _with_steps(many, steps)
     message = f"too many index arrays: {count}, more than {most - 1} where the axes left hold one element"
     over = refused("index-arrays", message, "IndexError")
     left = _subspace(operand, items)
@@ -360,7 +350,7 @@ def _too_many_arrays(answer: Outcome[Shape], operand: Shape, items: list[Any], c
         if unequal(elements, 1):
             return answer
         if equal(elements, 1) and not run:
-            return over
+            return _with_steps(over, steps)
     reason = f"index: {count} index arrays are too many where the axes the index leaves hold one element"
     if isinstance(answer, Unknown):
         return Unknown(reason, answer.likely, answer.doubts, answer.partial)
@@ -398,7 +388,7 @@ def _subspace(operand: Shape, items: list[Any]) -> tuple[Dim, bool] | None:
             if item is None:
                 sizes.append(1)
             elif isinstance(item, slice):
-                length = _slice_length(cast(Dim, operand[axis]), item)
+                length = _slices.length(cast(Dim, operand[axis]), item)
                 if not isinstance(length, Known):
                     return None
                 sizes.append(length.value)
@@ -479,12 +469,7 @@ def _first_integer(items: list[Any]) -> int:
 
 def _backward_step(items: list[Any]) -> bool:
     """Whether a slice of the key has a negative step."""
-    for item in items:
-        if isinstance(item, slice):
-            step = _part(item.step)
-            if step is not None and never_positive(add(step, 1)):
-                return True
-    return False
+    return any(isinstance(item, slice) and _slices.step_sign(_slices.part(item.step)) == -1 for item in items)
 
 
 def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcome[Shape]:
@@ -517,26 +502,13 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
     checks: list[Outcome[Shape]] = []
     met: list[_Met] = []
 
-    def stopped(item: Any) -> Outcome[Shape] | None:
-        """The answer where NumPy refuses the step of this item, a slice; None where it reads on."""
-        if _step_zero(item):
-            zero = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
-            return _with_steps(_zero_step(checks), [*met, (zero, zero, False)], cased=False)
-        if ix.negative_step is not None and _backward_step([item]):
-            backward = Refused(ix.negative_step)
-            return _with_steps(_zero_step(checks, None, backward), [*met, (backward, backward, False)], cased=False)
-        doubt = _step_doubt(item)
-        if doubt is not None:
-            met.append(doubt)
-        return None
-
     for side, sizes, axis in ((before, head, 0), (after, tail, -back)):
         if side is after:
             parts.extend(head[front:])
             parts.append(operand[at])
             parts.extend(tail[:len(tail) - back])
         for item in side:
-            answer = stopped(item)
+            answer = _stopped(item, ix, checks, met)
             if answer is not None:
                 return answer
             parts.append(1 if item is None else _basic(item, axis, sizes[axis], ix))
@@ -550,13 +522,29 @@ def _with_run(operand: Shape, at: int, items: list[Any], ix: Indexing) -> Outcom
 def _basic(item: int | slice, axis: int, size: Dim, ix: Indexing) -> Outcome[Dim] | Outcome[Shape]:
     """What one integer or slice gives on one axis."""
     if isinstance(item, slice):
-        return _slice_length(size, item)
+        return _slices.length(size, item)
     return _integer(size, item, axis, ix.int_needs(item))
+
+
+_STEP_ZERO = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
+"""NumPy's refusal of a slice whose step is 0."""
 
 
 def _step_zero(item: object) -> bool:
     """Whether an item of the key is a slice whose step is 0."""
-    return isinstance(item, slice) and _part(item.step) == 0
+    return isinstance(item, slice) and _slices.part(item.step) == 0
+
+
+def _step_refusal(item: object, ix: Indexing) -> Refused | None:
+    """The refusal of a slice's step wherever it stands: a step of 0, or a negative one the library refuses."""
+    if not isinstance(item, slice):
+        return None
+    sign = _slices.step_sign(_slices.part(item.step))
+    if sign == 0:
+        return _STEP_ZERO
+    if sign == -1 and ix.negative_step is not None:
+        return Refused(ix.negative_step)
+    return None
 
 
 _Met = tuple[Outcome[Shape], Later, bool]
@@ -567,13 +555,33 @@ def _step_doubt(item: object) -> _Met | None:
     """The check of a slice whose step is a size that may be 0: NumPy's `ValueError` there. None for any other item."""
     if not isinstance(item, slice):
         return None
-    step = _part(item.step)
-    if step is None or isinstance(step, int) or at_least(step, 1):
+    step = _slices.part(item.step)
+    if step is None or _slices.step_sign(step) is not None:
         return None
-    zero = refused("slice-step-zero", "slice step cannot be zero", "ValueError")
     check: Unknown[Shape] = Unknown(f"the slice's step {fmt(step)} must not be 0", Known(()))
-    piece = None if isinstance(step, AnyDim) else partial(either, compare(step, "==", 0), zero, Known(()))
+    piece = None if isinstance(step, AnyDim) else partial(either, compare(step, "==", 0), _STEP_ZERO, Known(()))
     return check, piece, True
+
+
+def _stopped(
+    item: object, ix: Indexing, checks: Sequence[Outcome[Shape]], met: list[_Met], pieces: Sequence[Later] | None = None
+) -> Outcome[Shape] | None:
+    """The answer where the library refuses the step of this item, a slice, after the `checks` before it; else None.
+
+    `met` holds the checks so far with the steps that may be 0, and gains
+    this slice's step where it may be. With `pieces`, the cases of
+    `checks`, the answer has cases.
+    """
+    refusal = _step_refusal(item, ix)
+    if refusal is not None:
+        step = None if refusal is _STEP_ZERO else refusal
+        return _with_steps(
+            _zero_step(checks, pieces, step), [*met, (refusal, refusal, False)], cased=pieces is not None
+        )
+    doubt = _step_doubt(item)
+    if doubt is not None:
+        met.append(doubt)
+    return None
 
 
 def _with_steps(answer: Outcome[Shape], met: Sequence[_Met], cased: bool = True) -> Outcome[Shape]:
@@ -626,7 +634,7 @@ def _zero_step(
     that refuses one, as torch does, checks the integers before it too.
     `then`, where given, says in words what follows the checks.
     """
-    refusal = refused("slice-step-zero", "slice step cannot be zero", "ValueError") if step is None else step
+    refusal = _STEP_ZERO if step is None else step
     before = assemble(checks)
     if isinstance(before, Refused):
         return before
@@ -869,13 +877,11 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 kept_pieces.extend(cast(Sizes, operand[axis:axis + skipped]))
             axis += skipped
         elif isinstance(item, slice):
-            if zero is None and ix.negative_step is not None and _backward_step([item]):
-                zero, step = len(ordered), Refused(ix.negative_step)
-                met.append((step, step, False))
+            refusal = _step_refusal(item, ix)
+            if refusal is not None and zero is None:
+                zero, step = len(ordered), None if refusal is _STEP_ZERO else refusal
+                met.append((refusal, refusal, False))
             if _step_zero(item):
-                if zero is None:
-                    zero = len(ordered)
-                    met.append((refused("slice-step-zero", "slice step cannot be zero", "ValueError"), None, False))
                 kept.append(1)
                 kept_pieces.append(1)
             else:
@@ -883,9 +889,9 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 if doubt is not None and zero is None:
                     met.append(doubt)
                 size = cast(Dim, operand[axis])
-                length = _slice_length(size, item)
+                length = _slices.length(size, item)
                 kept.append(length)
-                kept_pieces.append(partial(_slice_split, size, item) if isinstance(length, Unknown) else length)
+                kept_pieces.append(partial(length_split, size, item) if isinstance(length, Unknown) else length)
             axis += 1
         else:
             if not positions or positions[-1] != position - 1:
@@ -1558,231 +1564,6 @@ def _integer_split(size: Dim, position: int, axis: int, needed: int) -> Split | 
     return either(fits, Known(()), refusal)
 
 
-def _slice_split(size: Dim, item: slice) -> Split | Known[Sizes] | Refused | None:
-    """The cases of a slice of an axis whose size is a formula.
-
-    Python clamps each end of a slice to the axis, and which way it clamps
-    changes at a few sizes set by the bounds. Between two of those sizes,
-    each end is a constant or the size plus a constant, so the length is a
-    constant or one formula in the size. Each stretch of sizes is a case:
-    `a[:5]` is 5 where the axis has at least 5 elements, and the size of
-    the axis where it has at most 4.
-    """
-    start, stop, step = (_part(item.start), _part(item.stop), _part(item.step))
-    if isinstance(size, AnyDim) or any(isinstance(part, AnyDim) for part in (start, stop, step)):
-        return None
-    if not isinstance(step, (int, type(None))):
-        return None
-    stride = 1 if step is None else step
-    if not isinstance(start, (int, type(None))) or not isinstance(stop, (int, type(None))):
-        return _sized_split(size, start, stop, stride)
-    if isinstance(size, int):
-        return Known((_fast.slice_count(size, slice(start, stop, stride)),))
-    found = _stretch_lengths(size, start, stop, stride)
-    cases: list[Case[Sizes]] = []
-    for low, high, length in reversed(found):
-        when = compare(size, ">=", low)
-        if high is not None:
-            when = all_of(when, compare(size, "<=", high))
-        cases.append(Case(when, Known((length,))))
-    return split(cases)
-
-
-Stretch = tuple[int, int | None, Dim, tuple[int, int] | None]
-"""Sizes from `low` to `high` (None: no end), the slice's length there, and its rate `(a, b)`, where the
-length is `ceil((a*size + b) / k)`, or None where it is a constant."""
-
-
-def _stretch_lengths(
-    size: Dim, start: int | None, stop: int | None, stride: int, least: int = 0, most: int | None = None
-) -> list[tuple[int, int | None, Dim]]:
-    """The length of a slice with integer bounds on each stretch of sizes, as `(low, high, length)`.
-
-    The stretches run from size `least` up to `most`, or with no end, and
-    two next to each other never have the same length.
-    """
-    marks = {least}
-    for bound in (start, stop):
-        if bound is not None:
-            marks.update(v for v in (bound, bound + 1, -bound, -bound - 1) if v >= least)
-    # Where the span crosses the point below which the length is 0.
-    k = abs(stride)
-    for low, _ in _stretches(marks):
-        alpha, beta = _span(low, start, stop, stride)
-        if alpha == 1:
-            marks.add(max(least, 1 - k - beta))
-        elif alpha == -1:
-            marks.add(max(least, beta + k))
-    found: list[Stretch] = []
-    for low, high in _stretches(marks):
-        if most is not None:
-            if low > most:
-                break
-            high = most if high is None else min(high, most)
-        alpha, beta = _span(low, start, stop, stride)
-        entry: Stretch
-        if alpha == 0 or alpha * low + beta <= -k:
-            entry = (low, high, max(0, -(-(alpha * low + beta) // k)), None)
-        elif alpha == 1:
-            entry = (low, high, floordiv(add(size, beta + k - 1), k), (alpha, beta))
-        else:
-            entry = (low, high, floordiv(sub(beta + k - 1, size), k), (alpha, beta))
-        if found and found[-1][2] == entry[2]:
-            found[-1] = (found[-1][0], high, entry[2], entry[3])
-        else:
-            found.append(entry)
-    joined: list[Stretch] = []
-    for entry in found:
-        while joined:
-            both = _joined(joined[-1], entry, k)
-            if both is None:
-                break
-            joined.pop()
-            entry = both
-        joined.append(entry)
-    return [(low, high, length) for low, high, length, _ in joined]
-
-
-def _joined(before: Stretch, after: Stretch, k: int) -> Stretch | None:
-    """Two stretches next to each other as one, where one length holds on both, or None.
-
-    A formula that is one integer on its stretch, as `2 - n` is 0 where
-    `n` is 2, is that integer. A formula that also gives the integer of
-    the stretch beside it, as `n // 2` gives 0 at size 0, holds on both.
-    """
-    one, other = _constant(before, k), _constant(after, k)
-    if one is not None and one == other:
-        return (before[0], after[1], one, None)
-    for value, ends, formula in ((one, before, after), (other, after, before)):
-        rate = formula[3]
-        if value is not None and rate is not None and ends[1] is not None:
-            if all(-(-(rate[0] * v + rate[1]) // k) == value for v in (ends[0], ends[1])):
-                return (before[0], after[1], formula[2], rate)
-    return None
-
-
-def _constant(stretch: Stretch, k: int) -> int | None:
-    """The length on a stretch where it is one integer: a constant, or a rate equal at both ends of the stretch.
-
-    A rate never falls or never rises, so equal at both ends it is equal on all of it.
-    """
-    low, high, length, rate = stretch
-    if rate is None:
-        return cast(int, length)
-    if high is None:
-        return None
-    first, last = (-(-(rate[0] * v + rate[1]) // k) for v in (low, high))
-    return first if first == last else None
-
-
-def _integer_bounds(size: Dim, start: int | None, stop: int | None, stride: int) -> Outcome[Dim]:
-    """A slice with integer bounds of an axis whose size is a formula, by its stretches of sizes.
-
-    Only the sizes the axis can take, by its bounds, are read. One length
-    on all of them is the answer. Otherwise the likely reading is the
-    length on a long axis, the last stretch, which is never negative.
-    """
-    low, high = bounds(size)
-    least = 0 if low is None else max(0, low)
-    found = _stretch_lengths(size, start, stop, stride, least, None if high is None or high < least else high)
-    if len(found) == 1:
-        return Known(found[0][2])
-    likely = found[-1][2]
-    if stride < 0 and (start is not None or stop is not None):
-        reason = f"a backward slice with bounds over an axis of size {fmt(size)} has no one formula"
-    else:
-        reason = f"the slice selects {fmt(likely)} elements only when the axis, of size {fmt(size)}, is long enough"
-    return Unknown(reason, Known(likely))
-
-
-def _sized_split(size: Dim, start: Dim | None, stop: Dim | None, stride: int) -> Split | Known[Sizes] | Refused | None:
-    """The cases of a slice with a bound that is a size: each end clamped one way or the other.
-
-    An end that is never negative is the bound where it is at most the
-    size, and the size beyond. One never above -1 counts from the end. One
-    of either sign has both. Each pair of ends gives the length, or 0
-    where they cross. Only a positive step is written.
-    """
-    if stride < 0:
-        return None
-    starts, stops = _clamped(size, start, 0), _clamped(size, stop, size)
-    if starts is None or stops is None:
-        return None
-    cases: list[Case[Sizes]] = []
-    for when_start, low in starts:
-        for when_stop, high in stops:
-            when = all_of(when_start, when_stop)
-            span = sub(high, low)
-            count = _ceil_div(span, stride)
-            if isinstance(span, AnyDim) or isinstance(count, AnyDim):
-                # Past `forms.MAX_TERMS` terms, which a condition cannot mention: no cases.
-                return None
-            if never_negative(span):
-                cases.append(Case(when, Known((count,))))
-            elif never_positive(span):
-                cases.append(Case(when, Known((0,))))
-            else:
-                cases.append(Case(all_of(when, compare(span, ">=", 1)), Known((count,))))
-                cases.append(Case(all_of(when, compare(span, "<=", 0)), Known((0,))))
-    return split(cases)
-
-
-def _clamped(size: Dim, bound: Dim | None, default: Dim) -> list[tuple[Condition, Dim]] | None:
-    """Where one end of a slice falls, by cases: `min(bound, size)` from 0 up, `max(size + bound, 0)` below.
-
-    None where `size + bound` or `size + 1` has more than `forms.MAX_TERMS`
-    terms, and so is `ANY`, which a condition cannot mention.
-    """
-    if bound is None:
-        return [(TRUE, default)]
-    moved, past = add(size, bound), add(size, 1)
-    if isinstance(moved, AnyDim) or isinstance(past, AnyDim):
-        return None
-    ahead: list[tuple[Condition, Dim]] = [(compare(bound, "<=", size), bound), (compare(bound, ">=", past), size)]
-    behind: list[tuple[Condition, Dim]] = [(compare(moved, ">=", 0), moved), (compare(moved, "<=", -1), 0)]
-    if never_negative(bound):
-        return ahead
-    if never_positive(add(bound, 1)):
-        return behind
-    return [
-        (all_of(compare(bound, ">=", 0), ahead[0][0]), bound),
-        ahead[1],
-        (all_of(compare(bound, "<=", -1), behind[0][0]), moved),
-        behind[1],
-    ]
-
-
-def _stretches(marks: set[int]) -> list[tuple[int, int | None]]:
-    """The stretches of sizes between the marks: `[(0, 2), (3, 4), (5, None)]` for marks 0, 3 and 5."""
-    ordered = sorted(marks)
-    return [(low, ordered[i + 1] - 1 if i + 1 < len(ordered) else None) for i, low in enumerate(ordered)]
-
-
-def _span(length: int, start: int | None, stop: int | None, stride: int) -> tuple[int, int]:
-    """The distance a slice covers at an axis of this length, as `(a, b)` for `a*length + b`.
-
-    It is the stop less the start for a positive step and the start less
-    the stop for a negative one, each end clamped as `slice.indices` does.
-    The pair holds for every length between the same two marks.
-    """
-    first = _end(length, start, stride, is_start=True)
-    last = _end(length, stop, stride, is_start=False)
-    if stride < 0:
-        first, last = last, first
-    return last[0] - first[0], last[1] - first[1]
-
-
-def _end(length: int, bound: int | None, stride: int, is_start: bool) -> tuple[int, int]:
-    """Where a start or a stop falls, as `(a, b)` for `a*length + b`: CPython's `PySlice_AdjustIndices`."""
-    forward = stride > 0
-    lower, upper = ((0, 0), (1, 0)) if forward else ((0, -1), (1, -1))
-    if bound is None:
-        return lower if is_start == forward else upper
-    if bound < 0:
-        return lower if length + bound < lower[1] else (1, bound)
-    return upper if bound > length + upper[1] else (0, bound)
-
-
 @gated
 @uses_facts
 def slice_length(size: DimLike, item: slice, *, facts: Facts | None = None) -> Outcome[Dim]:
@@ -1811,147 +1592,4 @@ def slice_length(size: DimLike, item: slice, *, facts: Facts | None = None) -> O
     """
     if not isinstance(item, slice):
         raise TypeError(f"slice_length takes a slice, not {type(item).__name__}: slice(start, stop, step)")
-    return _slice_length(dim(size), item)
-
-
-def _slice_length(size: Dim, item: slice) -> Outcome[Dim]:
-    start, stop, step = (_part(item.start), _part(item.stop), _part(item.step))
-    if step == 0:
-        raise ValueError("slice step cannot be zero")
-    if step is not None and not isinstance(step, int):
-        # `ceil(n / k)` has no formula here, and a step of 0 raises.
-        return Unknown(f"a slice whose step is the size {fmt(step)} has no formula", Known(ANY))
-    stride = 1 if step is None else step
-    if not isinstance(size, AnyDim) and bounds(size) == (0, 0):
-        # An empty axis, as the facts may hold a name to be: no slice selects anything.
-        return Known(0)
-    if isinstance(start, AnyDim) or isinstance(stop, AnyDim):
-        return Unknown("a bound of the slice is not known", Known(ANY))
-    if isinstance(size, int) and isinstance(start, (int, type(None))) and isinstance(stop, (int, type(None))):
-        return Known(_fast.slice_count(size, slice(start, stop, stride)))
-    if isinstance(size, AnyDim):
-        if start is None and stop is None and abs(stride) == 1:
-            return Known(ANY)
-        return Unknown("the size of the axis sliced is not known", Known(ANY))
-    if isinstance(start, (int, type(None))) and isinstance(stop, (int, type(None))):
-        return _integer_bounds(size, start, stop, stride)
-    if _crossed(start, stop, stride):
-        return Known(0)
-    if stride < 0:
-        return _backward(size, start, stop, -stride)
-    # Where each end falls, as a formula over the size, when one formula
-    # holds for every assignment; `sure` records whether it does.
-    low, low_sure = _forward_bound(size, start, default=0)
-    high, high_sure = _forward_bound(size, stop, default=None)
-    if low_sure and low == size:
-        # The start is at the end of the axis at every size, as `a` of at least 1 is for an axis of 1.
-        return Known(0)
-    span = sub(high, low)
-    if isinstance(span, AnyDim):
-        return Unknown(f"the slice of an axis of size {fmt(size)} has no formula", Known(ANY))
-    if isinstance(span, int):
-        count: Dim = _ceil_div(span, stride) if span > 0 else 0
-    else:
-        count = _ceil_div(span, stride)
-    if low_sure and high_sure:
-        if isinstance(span, int) or never_negative(span) or span == size:
-            # A span of the whole axis is never negative, as `(n - m)[-n:]` is.
-            return Known(count)
-        if never_positive(span):
-            return Known(0)
-    crossed = _on_a_long_axis(span, size) <= 0
-    if crossed or isinstance(count, int):
-        # One length at every size is likely here, as for a start past the end: the cases say whether.
-        one = _sized_split(size, start, stop, stride)
-        if isinstance(one, Known):
-            return Known(one.value[0])
-    if crossed:
-        # The ends cross on a long axis: no element is selected.
-        count = 0
-    return Unknown(
-        f"the slice selects {fmt(count)} elements only when the axis, of size {fmt(size)}, is long enough",
-        Known(count),
-    )
-
-
-def _crossed(start: Dim | None, stop: Dim | None, stride: int) -> bool:
-    """Whether a slice selects nothing at every size: two bounds of one sign, the stop not past the start.
-
-    Python clamps a bound of either sign to the axis without changing the
-    order of two bounds of the same sign.
-    """
-    if start is None or stop is None:
-        return False
-    if not never_positive(sub(stop, start) if stride > 0 else sub(start, stop)):
-        return False
-    if never_negative(start) and never_negative(stop):
-        return True
-    return never_positive(add(start, 1)) and never_positive(add(stop, 1))
-
-
-def _on_a_long_axis(value: Dim, size: Dim) -> int:
-    """The value of a formula where the axis is long: its size's names far larger than the other names."""
-    if not isinstance(value, PolyForm):
-        return value if isinstance(value, int) else 1
-    axis = set(forms.names(size))
-    return forms.evaluate(value, {name: 1 << 20 if name in axis else 1 << 10 for name in forms.names(value)})
-
-
-def _forward_bound(size: Dim, bound: Dim | None, default: int | None) -> tuple[Dim, bool]:
-    """Where a start or a stop falls for a positive step.
-
-    Returns the position as a formula and whether that formula is certain.
-    The clamped position is `min(bound, size)` for a non-negative bound
-    and `max(size + bound, 0)` for a negative one. A bound that is a
-    formula of either sign, such as `n - 1` or `-k`, is read with the sign
-    it has where no name is 0, and is not certain.
-    """
-    if bound is None:
-        return (size, True) if default is None else (default, True)
-    if never_negative(bound):
-        if never_negative(sub(size, bound)):
-            return bound, True
-        if never_positive(sub(size, bound)):
-            return size, True
-        # Past the end of the axis where the bound's names are large beside it, as `m` is for an axis of 3.
-        return (size if _on_a_long_axis(sub(size, bound), size) < 0 else bound), False
-    moved = add(size, bound)
-    if never_positive(bound) and never_positive(moved):
-        # At 0, or before the start of the axis, as `-2*n` is for `n`: clamped to 0 either way.
-        return 0, True
-    either = not never_positive(add(bound, 1))
-    if either and _on_a_long_axis(bound, size) >= 0:
-        # Of either sign, and not negative on a long axis, `k - 1`: read as it is there, clamped to the axis.
-        return (size if _on_a_long_axis(sub(size, bound), size) < 0 else bound), False
-    # Negative, or of either sign and negative on a long axis, `-k` or `1 - k`: counted from the end.
-    if never_negative(moved):
-        return moved, not either
-    if never_positive(moved):
-        return 0, not either
-    # Before the start of a long axis, as `-n` of `n - 1` is, the bound is clamped to 0.
-    return (0 if _on_a_long_axis(moved, size) < 0 else moved), False
-
-
-def _backward(size: Dim, start: Dim | None, stop: Dim | None, stride: int) -> Outcome[Dim]:
-    """A slice with a negative step and a bound that is a size: no one formula is written."""
-    return Unknown(
-        f"a backward slice with bounds over an axis of size {fmt(size)} has no one formula",
-        Known(ANY),
-    )
-
-
-def _ceil_div(value: Dim, stride: int) -> Dim:
-    if stride == 1:
-        return value
-    return floordiv(add(value, stride - 1), stride)
-
-
-def _part(value: object) -> Dim | None:
-    """A start, stop or step: an integer of either sign, a size such as `k` or `n - 1`, or None."""
-    if value is None:
-        return None
-    if isinstance(value, (PolyForm, AnyDim)):
-        return normalize(value)
-    if is_scalar_int(value):
-        return int(cast(Any, value))
-    raise TypeError(f"slice indices must be integers, sizes or None, not {type(value).__name__}")
+    return _slices.length(dim(size), item)
