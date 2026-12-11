@@ -117,7 +117,7 @@ NumPy is not needed to use shaperules. It is used by the tests, where it is the 
 - **Every shape rule is held to NumPy.** [Hypothesis](https://hypothesis.readthedocs.io/) draws shapes whose sizes are formulas over a few names. The test asks the rule, then makes the real NumPy call for every assignment of the sizes 0 to 3 to those names. A `Known` answer must be NumPy's shape every time, and a `Refused` answer must be an exception of the named class every time.
 - **Three rules are decided, not sampled.** For `broadcast`, `index` with integers and slices, and `reduce`, the test also computes from each question a finite set of assignments on which agreeing with NumPy is proven to mean agreeing at every assignment. See [From tested to proven](https://sofeikov.github.io/shaperules/internals/deciding/).
 - **Element types are compared cell by cell.** Promotion is compared with `np.result_type` for every single operand, every pair, every triple of different operands, and every combination of four array types. Every cell of every ufunc table and every reduction is compared with the NumPy call it stands for, and a test generates the tables again on the NumPy under test and fails on any difference.
-- **JAX and torch are measured, not assumed.** Of the 58 rules and helpers, 52 answer for JAX, in both of its modes, and 50 for torch. CI holds each of them against the library itself, and a rule a library does not hold answers `Unknown` and says why.
+- **JAX and torch are measured, not assumed.** Of the 59 rules and helpers, 53 answer for JAX, in both of its modes, and 51 for torch. CI holds each of them against the library itself, and a rule a library does not hold answers `Unknown` and says why.
 - **Two ends of NumPy 2.** CI runs the suite on NumPy 2.1, the oldest version modelled, and on the latest, and installs the wheel into an environment with no NumPy to check that it answers there.
 - **Every example is a test.** Each example in this README and in the documentation is run by the test suite.
 - **A question over integer sizes costs about a microsecond.** `sr.broadcast((1000, 500), (500,))` takes 0.79 µs where `np.broadcast_shapes` takes 0.82 µs on the same machine, with no compiled core. A question about names takes the general path, about 8 µs for a broadcast. See [Performance](https://sofeikov.github.io/shaperules/internals/performance/).
@@ -125,6 +125,56 @@ NumPy is not needed to use shaperules. It is used by the tests, where it is the 
 The full account is in [Checked against NumPy](https://sofeikov.github.io/shaperules/internals/checked-against-numpy/).
 
 ## A short tour
+
+### Preconditions of a chain
+
+The shape rules answer one call at a time. `sr.requires` walks a whole chain of calls along each step's cases and returns the exact precondition on the input sizes under which none of them raises — printed as Python, and decomposed into equivalence classes, solved formulas, bounds and divisibility checks for signature inference.
+
+```python
+>>> from shaperules.chains import Chain, Ref, Step
+
+>>> mlp = Chain(
+...     inputs={"x": ("n", "d"), "w": ("e", "h"), "bias": ("g",)},
+...     steps=[
+...         Step("matmul", Ref("x"), Ref("w")),
+...         Step("broadcast", Ref(0), Ref("bias")),
+...         Step("reduce_shape", "max", Ref(1), axis=-1),
+...     ],
+... )
+>>> pre = sr.requires(mlp)
+>>> print(pre.guard)
+(d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)
+>>> pre.complete
+True
+>>> parts = pre.paths[0].parts(generic=True)
+>>> [sorted(group) for group in parts.same], parts.bounds
+([['d', 'e'], ['g', 'h']], Facts(h >= 2))
+
+```
+
+It catches paths a hand-written check misses — above, when `h == 1` the bias stretches over `h`, so `max` needs `g >= 1` rather than `h >= 1`. It reduces symbolic common factors in `reshape(..., -1)`, tracks memory layouts with `no_copy=True` to guarantee no `reshape` or `ravel` copies under NumPy, and runs under `sr.library("jax").requires` and `sr.library("torch").requires` with each library's own semantics:
+
+```python
+>>> attn = Chain(
+...     inputs={"x": ("b", "s", "d")},
+...     steps=[
+...         Step("reshape", Ref("x"), ("b", "s", 4, -1)),
+...         Step("transpose", Ref(0), (0, 2, 1, 3)),
+...     ],
+... )
+>>> print(sr.requires(attn).guard)
+b*s >= 1 and d % 4 == 0
+
+>>> t_flat = Chain(
+...     inputs={"x": ("m", "n")},
+...     steps=[Step("transpose", Ref("x")), Step("reshape", Ref(0), (-1,))],
+... )
+>>> print(sr.requires(t_flat, no_copy=True).guard)
+n == 0 or m == 0 or n == 1 or (n >= 2 and m == 1)
+
+```
+
+See [Preconditions of a chain](https://sofeikov.github.io/shaperules/guide/requires/).
 
 ### Repairs
 
@@ -273,7 +323,7 @@ Each rule takes shapes or element types and answers with a shape, a size or an e
 | Indexing | `index`, `slice_length`, `IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere` | `a[key]` where the key holds integers, slices, `None`, `...`, index arrays, boolean masks, lists and bools; `np.nonzero`, `np.flatnonzero`, `np.argwhere` |
 | Element types | `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` | `np.result_type`, `np.can_cast`, the result type of every element-wise ufunc of one or two inputs, of sixteen reductions, and of `matmul`, `dot`, `vecdot`, `inner`, `outer` and `tensordot` |
 
-Beyond the rules: `repairs` gives the edits that make a refused call answer, `layout` gives the strides of a result, its contiguity and whether `reshape` copies, and `library` gives every rule answering for one library. Each rule is described with examples in the [guide to the shape rules](https://sofeikov.github.io/shaperules/guide/shape-rules/) and the [guide to element types](https://sofeikov.github.io/shaperules/guide/dtypes/).
+Beyond the rules: `requires` computes the precondition under which a chain of calls runs without raising or copying, `repairs` gives the edits that make a refused call answer, `layout` gives the strides of a result, its contiguity and whether `reshape` copies, and `library` gives every rule answering for one library. Each rule is described with examples in the [guide to the shape rules](https://sofeikov.github.io/shaperules/guide/shape-rules/) and the [guide to element types](https://sofeikov.github.io/shaperules/guide/dtypes/).
 
 ## Status and limits
 
@@ -296,6 +346,7 @@ The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy
 - [Sizes](https://sofeikov.github.io/shaperules/guide/sizes/): integers, names, formulas and the unknown size
 - [The three answers](https://sofeikov.github.io/shaperules/guide/answers/)
 - [Facts about names](https://sofeikov.github.io/shaperules/guide/facts/): what a caller knows about a size, given to the rules
+- [Preconditions of a chain](https://sofeikov.github.io/shaperules/guide/requires/): the guard under which a chain of calls runs without raising or copying
 - [Repairs](https://sofeikov.github.io/shaperules/guide/repairs/): the edits after which a refused or doubtful call is proven
 - [Found rules](https://sofeikov.github.io/shaperules/guide/found-rules/): a rule for a function with none, found by calling it on small shapes
 - [JAX](https://sofeikov.github.io/shaperules/guide/jax/): the rules answering for JAX, in its 32-bit and 64-bit modes
