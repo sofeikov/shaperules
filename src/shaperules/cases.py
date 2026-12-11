@@ -137,6 +137,75 @@ class Condition:
         """
         raise NotImplementedError
 
+    def facts_part(self, facts: Facts | None = None) -> Facts:
+        """The facts of the bound parts of the condition, the rest left out.
+
+        Where `as_facts` returns None for the whole condition when one part
+        of an "and" is not a bound, this adds every bound part it finds and
+        leaves the rest out.
+
+        Args:
+            facts: Facts to add the bound parts to. None starts from none.
+
+        Returns:
+            The facts and each bound part of the condition.
+
+        Raises:
+            ValueError: When the bound parts contradict each other or the
+                facts given.
+            TypeError: When `facts` is neither a `Facts` nor None.
+        """
+        return self._facts_part(_given(facts))
+
+    def _facts_part(self, facts: Facts) -> Facts:
+        found = self.as_facts(facts)
+        return facts if found is None else found
+
+    def pins(self) -> dict[str, int]:
+        """The names the condition fixes to one integer: `n == 3`, or one among parts joined by "and".
+
+        Returns:
+            Each pinned name and its integer value.
+        """
+        out: dict[str, int] = {}
+        self._pins(out)
+        return out
+
+    def _pins(self, out: dict[str, int]) -> None:
+        pass
+
+    def substitute(self, sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Condition:
+        """The condition with integers put in for some or all of its names, simplified.
+
+        Each comparison and divisibility check is rebuilt after putting the
+        integers in, so `k == n - 1` with `n` 2 is `k == 1` and `b == 2*c`
+        with `b` 1 is `FALSE`. Unlike `shaperules.dims.substitute`, a side
+        that falls below 0 is allowed, as `n//2 - 1` is at `n` 0.
+
+        Args:
+            sizes: A size for some or all of the names, as
+                `shaperules.dims.substitute` takes them: an integer, not
+                negative.
+
+        Returns:
+            The simplified condition: `TRUE` or `FALSE` once every name it
+            mentions has a value.
+
+        Raises:
+            TypeError: When `sizes` is not a mapping, a size is not an
+                integer (a bool among them), or a name is not text or a
+                name's size.
+            ValueError: When a size is negative, a name's size is not one
+                name, or two spellings of one name are given two sizes.
+        """
+        values = _integers(sizes)
+        if not values:
+            return self
+        return self._substitute(values)
+
+    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+        raise NotImplementedError
+
     def names(self) -> tuple[str, ...]:
         """The names the condition mentions, each once, sorted.
 
@@ -236,9 +305,26 @@ class Compare(Condition):
             return out.at_most(self.left, self.right).at_most(self.right, self.left)
         small, large = (self.left, self.right) if self.op == "<=" else (self.right, self.left)
         name = forms.as_name(small)
-        if self.op != "==" and name is not None and not isinstance(large, AnyDim) and name not in names(large):
+        if (
+            self.op != "=="
+            and name is not None
+            and not isinstance(large, AnyDim)
+            and not (isinstance(large, PolyForm) and len(large.terms) > forms.MAX_TERMS)
+            and name not in names(large)
+        ):
             return out.at_most(small, large)
         return None
+
+    def _pins(self, out: dict[str, int]) -> None:
+        bound = _bound(self)
+        if bound is not None and bound[1] == "==":
+            out[bound[0]] = bound[2]
+
+    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+        left, right = _sub_dim(self.left, sizes), _sub_dim(self.right, sizes)
+        if left is self.left and right is self.right:
+            return self
+        return _compare(left, self.op, right)
 
     def _collect(self, found: set[str]) -> None:
         for side in (self.left, self.right):
@@ -274,6 +360,12 @@ class Divides(Condition):
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
         _given(facts)
         return None
+
+    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+        size = _sub_dim(self.size, sizes)
+        if size is self.size:
+            return self
+        return _divides_condition(size, self.divisor, self.negated)
 
     def _collect(self, found: set[str]) -> None:
         if isinstance(self.size, PolyForm):
@@ -329,6 +421,27 @@ class AllOf(Condition):
                 return None
         return out
 
+    def _facts_part(self, facts: Facts) -> Facts:
+        for part in self.parts:
+            facts = part._facts_part(facts)
+        return facts
+
+    def _pins(self, out: dict[str, int]) -> None:
+        for part in self.parts:
+            part._pins(out)
+
+    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+        parts: list[Condition] = []
+        changed = False
+        for part in self.parts:
+            new = part._substitute(sizes)
+            if new == FALSE:
+                return FALSE
+            if new is not part:
+                changed = True
+            parts.append(new)
+        return all_of(*parts) if changed else self
+
     def _collect(self, found: set[str]) -> None:
         for part in self.parts:
             part._collect(found)
@@ -373,6 +486,25 @@ class AnyOf(Condition):
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
         _given(facts)
         return self.parts[0].as_facts(facts) if len(self.parts) == 1 else None
+
+    def _facts_part(self, facts: Facts) -> Facts:
+        return self.parts[0]._facts_part(facts) if len(self.parts) == 1 else facts
+
+    def _pins(self, out: dict[str, int]) -> None:
+        if len(self.parts) == 1:
+            self.parts[0]._pins(out)
+
+    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+        parts: list[Condition] = []
+        changed = False
+        for part in self.parts:
+            new = part._substitute(sizes)
+            if new == TRUE:
+                return TRUE
+            if new is not part:
+                changed = True
+            parts.append(new)
+        return any_of(*parts) if changed else self
 
     def _collect(self, found: set[str]) -> None:
         for part in self.parts:
@@ -646,6 +778,17 @@ def _value(value: Dim | int, sizes: Mapping[str, int]) -> int:
     return forms.evaluate(value, sizes)
 
 
+def _sub_dim(value: Dim | int, sizes: Mapping[str, int]) -> Dim | int:
+    """Replace names by integers in one side of a condition, a negative result allowed."""
+    if isinstance(value, (int, AnyDim)):
+        return value
+    out = forms.substitute(value, sizes)
+    if out is value:
+        return value
+    const = forms.as_constant(out)
+    return out if const is None else const
+
+
 def _against(bounds: tuple[int | None, int | None], op: str, c: int) -> bool | None:
     """Whether a value within the bounds is `op c` for every value (True), for none (False), or neither."""
     low, high = bounds
@@ -763,10 +906,14 @@ def divides(size: DimLike | int, divisor: int) -> Condition:
     size = dim_or_int(size)
     if isinstance(size, AnyDim):
         raise ValueError("a condition cannot mention ANY")
+    return _divides_condition(size, divisor)
+
+
+def _divides_condition(size: Dim | int, divisor: int, negated: bool = False) -> Condition:
     verdict = _divides(size, divisor, _NO_FACTS)
     if verdict is not None:
-        return TRUE if verdict else FALSE
-    return Divides(divisor, size)
+        return TRUE if verdict != negated else FALSE
+    return Divides(divisor, size, negated)
 
 
 def negate(condition: Condition) -> Condition:
@@ -885,26 +1032,6 @@ def _any_of(conditions: Sequence[Condition], opposites: Mapping[Condition, Condi
         return TRUE
     parts = tuple(flat)
     return parts[0] if len(parts) == 1 else AnyOf(parts)
-
-
-def _pins(condition: Condition) -> dict[str, int]:
-    """The names a condition fixes to one value: `n == 3`, or one among parts joined by "and".
-
-    Args:
-        condition: The condition.
-
-    Returns:
-        The value of each name it fixes.
-    """
-    bound = _bound(condition)
-    if bound is not None and bound[1] == "==":
-        return {bound[0]: bound[2]}
-    if isinstance(condition, AllOf):
-        out: dict[str, int] = {}
-        for part in condition.parts:
-            out.update(_pins(part))
-        return out
-    return {}
 
 
 def _plus(value: Dim | int, c: int) -> Dim | int:
@@ -1036,7 +1163,7 @@ def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:
         if case.when == FALSE:
             continue
         then = case.then
-        fixed = _pins(case.when)
+        fixed = case.when.pins()
         if fixed and isinstance(then, Known):
             try:
                 then = Known(tuple(substitute(d, fixed) for d in then.value))

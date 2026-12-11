@@ -63,6 +63,11 @@ def test_the_size_helpers_read_text_as_a_size() -> None:
         lambda: sr.cases.compare("n", ">=", 1).under(3),  # type: ignore[arg-type]
         lambda: sr.cases.compare("n", ">=", 1).as_facts(3),  # type: ignore[arg-type]
         lambda: sr.cases.divides("n", 2).as_facts(3),  # type: ignore[arg-type]
+        lambda: sr.cases.compare("n", ">=", 1).facts_part(3),  # type: ignore[arg-type]
+        lambda: sr.cases.compare("n", ">=", 1).substitute(3),  # type: ignore[arg-type]
+        lambda: sr.cases.compare("n", ">=", 1).substitute({"n": 2.5}),  # type: ignore[dict-item]
+        lambda: sr.cases.compare("n", ">=", 1).substitute({"n": True}),
+        lambda: sr.cases.compare("n", ">=", 1).substitute({3: 1}),  # type: ignore[dict-item]
         lambda: sr.cases.all_of(sr.cases.compare("n", ">=", 1)).under(3),  # type: ignore[arg-type]
         lambda: sr.broadcast(("n",), (3,)).cases.under(3),  # type: ignore[union-attr, arg-type]
         lambda: sr.cases.all_of("n"),  # type: ignore[arg-type]
@@ -104,6 +109,9 @@ def test_a_value_of_the_wrong_kind_is_a_type_error(call: Callable[[], object]) -
         lambda: sr.dim("-" * 5000 + "n"),
         # #151: negative sizes, and sizes that substitution leaves never a size.
         lambda: sr.cases.compare("n", ">=", 1).holds({"n": -2}),
+        lambda: sr.cases.compare("n", ">=", 1).substitute({"n": -1}),
+        lambda: sr.cases.compare("n", ">=", 1).substitute({sr.dim("n + m"): 1}),
+        lambda: sr.cases.compare("n", ">=", 1).substitute({"n": 1, sr.sym("n"): 2}),
         lambda: sr.Facts().holds({"n": -1}),
         lambda: sr.is_known(-1),
         lambda: sr.is_known("n +"),
