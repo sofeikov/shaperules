@@ -1036,10 +1036,27 @@ _MATMUL_NOT_C_ORDER = (
 )
 
 
+
+
+def _unlaid_merged(third: Step, run: StepRunner) -> tuple[Any, ...]:
+    """Two paths of `matmul`'s cases, of different shapes and one unknown layout, merged into one (#235)."""
+    inputs: dict[str, tuple[str | int, ...]] = {"x0": ("a", "b"), "x1": ("a",)}
+    steps = [Step("swapaxes", Ref("x0"), 0, 1), Step("matmul", Ref(0), Ref(0)), third, Step("reshape", Ref(2), (-1,))]
+    runners: list[tuple[bool, StepRunner]] = [
+        (False, lambda env: np.swapaxes(env["x0"], 0, 1)),
+        (False, lambda env: np.matmul(env[0], env[0])),
+        (False, run),
+        (True, lambda env: np.reshape(env[2], (-1,))),
+    ]
+    return ("a", "b"), inputs, Chain(inputs=inputs, steps=steps), runners
+
+
 @SMALL_RUNS
 @given(random_view_chain())
 @example(_TIDY_DROPPED_NO_COPY)
 @example(_MATMUL_NOT_C_ORDER)
+@example(_unlaid_merged(Step("transpose", Ref(1)), lambda env: np.transpose(env[1])))
+@example(_unlaid_merged(Step("swapaxes", Ref(1), 0, 0), lambda env: np.swapaxes(env[1], 0, 0)))
 def test_requires_no_copy_matches_numpy(
     drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[tuple[bool, StepRunner]]],
 ) -> None:
