@@ -12,7 +12,7 @@ When a call violates a single rule, `shaperules` returns `Refused` with that rul
 
 `AxisError` is `numpy.exceptions.AxisError`, a subclass of both `ValueError` and `IndexError`.
 
-The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusals NumPy never makes, whose column names torch's and JAX's classes.
+The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusals NumPy never makes, whose column names torch's and JAX's classes, and the `match-` kinds of [Matching shapes](#matching-shapes), which are shaperules' own.
 
 ## Under torch and JAX
 
@@ -155,6 +155,44 @@ A rule found by calling the function is evidence and not a proof, so this kind i
 |---|---|---|---|
 | `found` | the exception the function raised | `function_shape` | The sizes are among those the function raised for when its rule was found: two sizes that must be equal are not, or the sizes fall in a pattern where it raised. |
 
+## Matching shapes
+
+Given by `match_shapes` ([Matching shapes](../guide/matching.md)), which matches symbolic shapes against concrete ones. These refusals are shaperules' own: no library raises them, and `raises` is `ValueError`, the class a runtime checker would raise. Each message starts with the operand's name, and with its axis for a refusal about one axis. `axis` is that axis of the concrete shape, counted from the front, and `sizes` is the size expected and the size found: an integer where the pattern's size is evaluated, the formula with its bound names written as their sizes where it is solved.
+
+| Kind | Raises | Answered by | Meaning |
+|---|---|---|---|
+| `match-rank` | `ValueError` | `match_shapes` | A shape has another number of axes than its pattern, or, for a pattern with a run of axes, fewer than the pattern's other axes. `axis` is None and `sizes` holds the pattern's number of axes, or its fewest, and the shape's. |
+| `match-size` | `ValueError` | `match_shapes` | A size is not the integer of the pattern; or not its formula, evaluated under the names bound; or no sizes of the names left can give it, as `a + b + 2` is never 1; or two axes whose formula is the same once the names bound are written as their sizes have two sizes. |
+| `match-name` | `ValueError` | `match_shapes` | A size is not the size its name was bound to: at an earlier axis, in an earlier operand, or by `known`. |
+| `match-divisible` | `ValueError` | `match_shapes` | A formula of one name not yet bound, `a*n + c`, is solved, and the size less `c` is not a multiple of `a`: 5 is not `2*c`. |
+| `match-negative` | `ValueError` | `match_shapes` | A formula is negative under the names bound, as `n - 1` is at `n = 0`, or one solved for its name gives a negative size, as `n + 1` does for 0. |
+| `match-run` | `ValueError` | `match_shapes` | A named run of axes takes other axes than those it was bound to, in an earlier operand or by `known_runs`. `axis` is None and `sizes` holds the two tuples. |
+| `match-facts` | `ValueError` | `match_shapes` with `facts` | The bindings break the facts, as `Facts.holds` checks them. `axis` is None and `sizes` is empty. |
+
+```python
+>>> import shaperules as sr
+>>> pattern = {"x": ("batch", "2*c"), "w": ("c", "out")}
+>>> refused = [
+...     sr.match_shapes(pattern, {"x": (8,), "w": (3, 16)}),
+...     sr.match_shapes({"x": (3, "n")}, {"x": (4, 1)}),
+...     sr.match_shapes(pattern, {"x": (8, 4), "w": (3, 16)}),
+...     sr.match_shapes(pattern, {"x": (8, 5), "w": (3, 16)}),
+...     sr.match_shapes({"x": ("n + 1",)}, {"x": (0,)}),
+...     sr.match_shapes({"x": ("*B", "n"), "y": ("*B",)}, {"x": (2, 3), "y": (3,)}),
+...     sr.match_shapes({"x": ("n",)}, {"x": (0,)}, facts=sr.Facts().at_least("n", 1)),
+... ]
+>>> for answer in refused:
+...     print(f"{answer.refusal.kind:17}{answer.refusal.raises:12}{answer.refusal.message}")
+match-rank       ValueError  x: (8,) has 1 axis, (batch, 2*c) has 2
+match-size       ValueError  x axis 0: 4 is not 3
+match-name       ValueError  w axis 0: 3 is not c, with c = 2 from x axis 1
+match-divisible  ValueError  x axis 1: 5 is not 2*c for any size c: c would be 5/2
+match-negative   ValueError  x axis 0: 0 is not n+1 for any size n: n would be -1
+match-run        ValueError  y: *B is (3,), not (2,) from x
+match-facts      ValueError  n = 0 from x axis 0 breaks Facts(n >= 1)
+
+```
+
 ## One example of each
 
 Each call below gets the refusal named on its line. The test suite runs this block, so the list cannot drift from the code without a failure.
@@ -268,6 +306,7 @@ A refusal about one axis also carries that axis, for a caller that writes its ow
 - For `pad-empty-axis` it is the axis with no element, and for `pad-width` under a library whose constant mode crops, the axis cut below 0.
 - For `kth-out-of-bounds` it is the axis as written, or None for `axis=None`, and `sizes` holds the size of that axis, or of the flattened array, and the index of `kth` that falls outside it, as written: `(5, -6)` for a kth of -6, which NumPy's message gives as -1. With several out of bounds it is the first in the order written that is out of bounds at every size the refusal covers. With known sizes that is the index NumPy's message names. With a named size NumPy may name an earlier one at some sizes: the cases of `partition(("n",), (1, 3))` refuse `1 <= n <= 3` with kth 3, and NumPy names kth 1 at `n = 1`.
 - For `index-mask-shape` it is the axis the mask does not fit, and `sizes` holds the mask's size and the axis's.
+- For `match-size`, `match-name`, `match-divisible` and `match-negative` it is the axis of the concrete shape, counted from the front, and `sizes` holds the size expected and the size found ([Matching shapes](#matching-shapes)).
 - For `index-out-of-bounds` it is the axis as the message counts it: from the front, or from the back (-1 is the last) for an item after `...` on a shape with a run of axes. `sizes` holds the size of the axis and the integer as written, `(5, -6)` for an index of -6 on an axis of size 5, or the size alone for an array of positions on an axis of size 0, whose values are not known.
 
 For every other kind the axis is `None`.

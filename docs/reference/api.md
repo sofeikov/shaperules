@@ -108,6 +108,14 @@ Described in [Preconditions of a chain](../guide/requires.md) and [Preconditions
 
 ::: shaperules.chains
 
+## Matching shapes
+
+Module `shaperules.matching`. At the top level: `match_shapes`, `Bindings`. `shaperules.matching.KINDS` lists the kinds of refusal it gives.
+
+Described in [Matching shapes](../guide/matching.md).
+
+::: shaperules.matching
+
 ## Element types
 
 Module `shaperules.dtypes`. The module itself is exported, as `sr.dtypes`. At the top level: `DTYPES`, `result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype`. The rest is reached through the module: `shaperules.dtypes.ZeroD`, an operand that is an array with no axes, `np.array(3)`, which a NumPy scalar such as `np.float32(1)` is not, `shaperules.dtypes.ufunc_names`, `shaperules.dtypes.promote_all`, the registry of ufuncs outside NumPy (`shaperules.dtypes.ufunc_table`, `register_ufunc`, `unregister_ufunc`, `UfuncTable`) and the others.

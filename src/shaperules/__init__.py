@@ -77,6 +77,7 @@ from .forms import Floor, Form, PolyForm
 from .functions import FoundRule, argpartition, diff, function_shape, like, pad, partition, repeat, searchsorted, tile
 from .indexing import IntArray, Mask, argwhere, flatnonzero, index, nonzero, slice_length
 from .layout import Layout
+from .matching import Bindings, match_shapes
 from .outcome import (
     Doubt,
     Known,
@@ -100,6 +101,7 @@ __all__ = [
     "ANY_RUN",
     "DTYPES",
     "AnyDim",
+    "Bindings",
     "Dim",
     "DimLike",
     "Floor",
@@ -155,6 +157,7 @@ __all__ = [
     "inner",
     "is_known",
     "match_pair",
+    "match_shapes",
     "matmul",
     "moveaxis",
     "normalize_axes",

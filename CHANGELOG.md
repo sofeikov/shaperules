@@ -4,6 +4,10 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Added
+
+- `sr.match_shapes` matches symbolic shapes against concrete ones ([#236](https://github.com/sofeikov/shaperules/issues/236)): given each operand's pattern, `("batch", "2*c")`, and its shape, `(8, 6)`, it binds every name and named run of axes across the operands, checks every literal and formula, solves a formula of one name such as `2*n - 1`, and answers `Known(Bindings(dims, runs))`, `Refused` with a `match-` kind whose message names the operand, the axis and the binding in conflict, or `Unknown` where the shapes leave a name such as those of `a + b` unfixed; `known=` and `known_runs=` give sizes and runs already bound, and `facts=` facts the bindings must keep to. It is pure arithmetic, for runtime checkers and guards ([Matching shapes](https://sofeikov.github.io/shaperules/guide/matching/)).
+
 ### Fixed
 
 - `sr.requires(..., no_copy=True)` keeps apart the paths of different shapes whose layout it does not know ([#235](https://github.com/sofeikov/shaperules/issues/235)): it merges paths by the layout each value holds, and the unknown layout #230 added held no shape, so two paths of `matmul`'s cases merged into one with the other's shape. `matmul` of a transposed `(a, b)` with itself, then `transpose` and `reshape(-1)`, had one path `a == b` of shape `(1,)` and was complete, where the reshape copies at `a = b = 2`; the reshape is left open.
