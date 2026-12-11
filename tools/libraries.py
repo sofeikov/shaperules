@@ -40,6 +40,7 @@ TITLES = {
     "jax32": "JAX, 32-bit",
     "jax64": "JAX, 64-bit",
     "array-api-strict": "array-api-strict",
+    "mlx": "MLX",
 }
 
 # NumPy's fourteen element types, then the ones NumPy does not have, in the
@@ -987,8 +988,107 @@ def array_api_strict() -> Library:
     return _Strict()
 
 
+# MLX: measured by hand for now (`compare_libraries.py --one mlx OUT`), not
+# yet in `NAMES`, the pins or CI; see issue #244.
+
+
+class _Mlx(Library):
+    name = "mlx"
+
+    def __init__(self) -> None:
+        super().__init__()
+        import mlx.core as mx
+
+        # The CPU, the one device CI can hold and the one with float64.
+        mx.set_default_device(mx.cpu)
+        self._mx = mx
+        self.version = mx.__version__
+        self.types = tuple(name for name in NUMPY_TYPES + MORE_TYPES
+                           if hasattr(mx, "bool_" if name == "bool" else name))
+
+    def _calls(self, name: str) -> list[Call]:
+        mx = self._mx
+
+        def joined(function: Any) -> Any:
+            return lambda arrays, axis=0: function(list(arrays), axis=axis)
+
+        def repeat(a: Any, repeats: Any, axis: Any = None) -> Any:
+            if not isinstance(repeats, int):
+                raise NoCounterpart("mx.repeat takes one count")
+            return mx.repeat(a, repeats, axis=axis)
+
+        table: dict[str, list[Call]] = {
+            "index": [Call("a[key]", lambda a, key: a[self.native(key)], "index arrays as arrays")],
+            "concatenate": [Call("mx.concatenate", joined(mx.concatenate))],
+            "stack": [Call("mx.stack", joined(mx.stack))],
+            "repeat": [Call("mx.repeat", repeat, "one count only")],
+            "tile": [Call("mx.tile", lambda a, reps: mx.tile(a, reps if isinstance(reps, int) else list(reps)))],
+        }
+        if name in table:
+            return table[name]
+        if "." in name:
+            return []
+        for candidate in (name, *_ALIASES.get(name, ())):
+            for prefix, namespace in (("mx", mx), ("mx.linalg", mx.linalg)):
+                found = same(namespace, prefix, candidate)
+                if found:
+                    return found
+        return []
+
+    def dtype(self, name: str) -> Any:
+        return getattr(self._mx, "bool_" if name == "bool" else name)
+
+    def ones(self, shape: tuple[int, ...], dtype: str) -> Any:
+        return self._mx.ones(shape, dtype=self.dtype(dtype))
+
+    def zeros(self, shape: tuple[int, ...], dtype: str = "float32") -> Any:
+        return self._mx.zeros(shape, dtype=self.dtype(_numpy_style_dtype(dtype)))
+
+    def native(self, value: Any) -> Any:
+        if isinstance(value, tuple):
+            return tuple(self.native(item) for item in value)
+        if isinstance(value, np.ndarray):
+            return self._mx.array(value)
+        if isinstance(value, np.generic):
+            return value.item()
+        return value
+
+    def is_array(self, value: Any) -> bool:
+        return isinstance(value, self._mx.array)
+
+    def type_name(self, dtype: Any) -> str:
+        name = str(dtype).removeprefix("mlx.core.")
+        return "bool" if name == "bool_" else name
+
+    def kind(self, name: str) -> tuple[str, int]:
+        mx = self._mx
+        dtype = self.dtype(name)
+        for kind, category in (("b", mx.bool_), ("c", mx.complexfloating), ("f", mx.floating),
+                               ("u", mx.unsignedinteger), ("i", mx.signedinteger)):
+            if mx.issubdtype(dtype, category):
+                return kind, dtype.size
+        raise ValueError(name)
+
+    def result_type(self, *operands: Any) -> str:
+        return self.type_name(self._mx.result_type(*(self._operand(operand) for operand in operands)))
+
+    def can_cast(self, a: str, b: str, casting: str = "safe") -> bool:
+        assert casting == "safe", casting
+        return bool(self._mx.can_cast(self.dtype(a), self.dtype(b)))
+
+    def scalar_type(self, value: Any) -> str:
+        return self.type_name(self._mx.array(value).dtype)
+
+
+def mlx() -> Library:
+    """MLX, on the CPU."""
+    return _Mlx()
+
+
 def load(name: str, eager: bool = False) -> Library:
-    """The library of one of `NAMES`."""
+    """The library of one of `NAMES`, or `mlx`."""
+    if name == "mlx":
+        return mlx()
     if name == "numpy":
         return numpy()
     if name == "torch":
