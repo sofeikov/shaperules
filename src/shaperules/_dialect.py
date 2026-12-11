@@ -21,7 +21,7 @@ from __future__ import annotations
 import functools
 import inspect
 import operator
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, ParamSpec, TypeVar, cast
 
@@ -41,7 +41,7 @@ from .chains import requires as _requires
 from .dims import AnyDim, Dim, Run, as_shape, at_least, bounds, fmt, fmt_shape, never_negative
 from .facts import Facts
 from .indexing import Mask
-from .outcome import Known, Outcome, Refused, Unknown, refused
+from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 from .repairs import Repair
 from .repairs import _rule_name as _repaired_rule
 from .repairs import repairs as _repairs
@@ -49,13 +49,24 @@ from .repairs import repairs as _repairs
 P = ParamSpec("P")
 R = TypeVar("R")
 
-Bug = Callable[[tuple[Any, ...], dict[str, Any]], "str | None"]
-"""What finds the calls of a rule where a library has a bug, from the call's arguments: the reason, or None.
+Call = Mapping[str, Any]
+"""A call of a rule, bound once to the rule's signature: each parameter by its name, its default where not given.
+
+A rule's `*operands` are one tuple under their name, as `inspect.BoundArguments.arguments` has them.
+"""
+
+Bug = Callable[[Call, Any], "str | None"]
+"""What finds the calls of a rule where a library has a bug, from the call and the rule's answer: the reason, or None.
 
 A library's bug gets no decision in its profile. The rule is held for
 the library, and the narrow input the bug breaks answers `Unknown`. The
-facade asks it with the library set (`_context.LIBRARY`), so that one
-finder serves both of JAX's modes where the bug depends on the mode.
+facade asks the rule first, so that a call it raises for raises under
+every library, and then the finder, with the call bound once (`Call`)
+and the rule's answer, before the limits and the library's exceptions
+are put on it. Both are asked with the library set (`_context.LIBRARY`),
+so that one finder serves both of JAX's modes where the bug depends on
+the mode. A finder reads the answer for what the rule refuses, rather
+than asking the rule again.
 """
 
 
@@ -118,7 +129,7 @@ class Dialect:
     library and says why. A rule is held once its answers are checked
     against the library itself. A call where the library has a bug, which
     `bugs` finds, answers `Unknown` too, with a reason that names the
-    library and the bug, before the rule is asked. Every rule that returns a plain value, such as
+    library and the bug, in place of the rule's answer. Every rule that returns a plain value, such as
     `normalize_axis`, is held by every library. Each refusal names the
     exception the library raises, not NumPy's.
 
@@ -142,8 +153,9 @@ class Dialect:
             other than 0 a result may have, or None for no limit: a
             `Known` shape or size past it is refused, `size-too-large`.
         bugs: For each rule held where the library has a bug, what finds
-            the calls it answers `Unknown` for: given the call's
-            positional and keyword arguments, the bug in words, or None.
+            the calls it answers `Unknown` for: given the call, bound to
+            the rule's signature, and the rule's answer, the bug in
+            words, or None (`Bug`).
         dtypes: The library's element types under the names
             `shaperules.dtypes` gives NumPy's: `DTYPE_INFO`, `DTYPES`,
             `NAME_OF_KIND_SIZE`, `WEAK_DEFAULT`, `canonical`,
@@ -369,30 +381,12 @@ def _answering(
 
     The cases of an `Unknown` are written after the call returns, with the
     library no longer set; each rule binds what it needs into them. A call
-    `bug` finds answers `Unknown`, with the reason it gives, before the
-    rule is asked. `bug` is asked with the library set, as the rule is.
-    `limits` are the most axes and the largest size a `Known` result may
-    have (`_within`), None for no limit.
+    `bug` finds answers `Unknown`, with the reason it gives, in place of
+    the rule's answer: `bug` is asked after the rule, with the library
+    set, as the rule is (`Bug`). `limits` are the most axes and the
+    largest size a `Known` result may have (`_within`), None for no limit.
     """
     set_library, reset = LIBRARY.set, LIBRARY.reset
-    if bug is not None:
-        plain = _answering(name, rule, profile, limits=limits)
-        gate = gate_of(rule)
-
-        @functools.wraps(rule)
-        def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
-            if gate is not None:
-                # The guard reads the arguments: the gate checks them first, as it does for the rule.
-                gate(args, kwargs, profile)
-            token = set_library(profile)
-            try:
-                reason = bug(args, kwargs)
-            finally:
-                reset(token)
-            return plain(*args, **kwargs) if reason is None else cast(R, Unknown(f"{profile.name} {reason}"))
-
-        return guarded
-
     if limits != (None, None) and name == "repairs":
         max_axes, max_size = limits
 
@@ -421,19 +415,25 @@ def _answering(
 
         return repaired
 
-    if limits != (None, None) and (name in SHAPED or name in SIZED):
-        max_axes, max_size = limits
-        # The library's limit on the axes of an operand of this rule, held with the limit on a result's.
-        most = profile.operand_axes.get(name) if max_axes is not None else None
+    held = limits != (None, None) and (name in SHAPED or name in SIZED)
+    max_axes, max_size = limits
+    # The library's limit on the axes of an operand of this rule, held with the limit on a result's.
+    most = profile.operand_axes.get(name) if held and max_axes is not None else None
+    asked = None if bug is None else _bug_asker(rule, bug)
 
-        @functools.wraps(rule)
-        def limited(*args: P.args, **kwargs: P.kwargs) -> R:
-            token = set_library(profile)
-            try:
-                got = rule(*args, **kwargs)
-                past = None if most is None else _operands_within(name, got, args, kwargs, most, max_axes)
-            finally:
-                reset(token)
+    @functools.wraps(rule)
+    def answer(*args: P.args, **kwargs: P.kwargs) -> R:
+        token = set_library(profile)
+        try:
+            got = rule(*args, **kwargs)
+            if asked is not None:
+                reason = asked(args, kwargs, got)
+                if reason is not None:
+                    return cast(R, Unknown(f"{profile.name} {reason}"))
+            past = None if most is None else _operands_within(name, got, args, kwargs, most, max_axes)
+        finally:
+            reset(token)
+        if held:
             if isinstance(got, Known):
                 facts = kwargs.get("facts")
                 got = cast(R, _within(got, name, max_axes, max_size, facts if isinstance(facts, Facts) else None))
@@ -442,20 +442,37 @@ def _answering(
                     got = cast(R, past)
             elif past is not None:
                 got = cast(R, past)
-            return _relabel(got, profile, name, args, kwargs)
-
-        return limited
-
-    @functools.wraps(rule)
-    def answer(*args: P.args, **kwargs: P.kwargs) -> R:
-        token = set_library(profile)
-        try:
-            got = rule(*args, **kwargs)
-        finally:
-            reset(token)
         return _relabel(got, profile, name, args, kwargs)
 
     return answer
+
+
+def _bug_asker(rule: Callable[..., Any], bug: Bug) -> Callable[[tuple[Any, ...], dict[str, Any], Any], str | None]:
+    """What asks `bug` of one call of `rule` and its answer, binding the call once to the rule's signature."""
+    signature = inspect.signature(rule)
+
+    def asked(args: tuple[Any, ...], kwargs: dict[str, Any], answer: Any) -> str | None:
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return bug(MappingProxyType(bound.arguments), answer)
+
+    return asked
+
+
+def kept(profile: Library, name: str, bug: Bug, args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+    """The reason `bug` keeps a call of rule `name` from it under `profile`'s library, or None.
+
+    Asked as the facade asks it: the rule first, with the library set, then
+    `bug` with the call bound and the answer. What the rule raises, it
+    raises here. For the tools and the tests that count the calls a guard
+    keeps.
+    """
+    rule = _RULE_FUNCTIONS[name]
+    token = LIBRARY.set(profile)
+    try:
+        return _bug_asker(rule, bug)(args, kwargs, rule(*args, **kwargs))
+    finally:
+        LIBRARY.reset(token)
 
 
 SHAPED: frozenset[str] = frozenset({
@@ -609,7 +626,7 @@ def _not_held(name: str, rule: Callable[P, Any], profile: Library, why: str | No
     return answer
 
 
-def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+def _boolean_scalar_key(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's bug in `index`: a key with a boolean scalar and `None`.
 
     JAX places the boolean's axis wrongly there: `x[None, False]` of `(2,)`
@@ -617,30 +634,18 @@ def _boolean_scalar_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | 
     `x[None, True]` of an array with no axes. Beside integers and index
     arrays alone, a boolean scalar is answered: JAX's integers there are
     positions (`IntRole.POSITION`). A key the rule refuses for itself,
-    with two `...`, a slice of step 0 or more indices than axes, is
-    refused by JAX too, and is answered, as is one refused wherever the
-    boolean's axis goes (`_KEY_REFUSALS`). A bool array with no axes is a
-    boolean scalar too.
+    wherever the boolean's axis goes (`_KEY_REFUSALS`), such as one with
+    two `...`, a slice of step 0 or more indices than axes, is refused by
+    JAX too, and is answered. A bool array with no axes is a boolean
+    scalar too.
     """
-    key = args[1] if len(args) > 1 else kwargs.get("key")
-    # By identity: an item may be a NumPy array, which the rule refuses, and whose == is elementwise.
+    key = call["key"]
+    # By identity: an item may be a NumPy array, whose == is elementwise.
     if not isinstance(key, tuple) or not any(item is None for item in key):
         return None
-    try:
-        for item in key:
-            indexing.read_item(item)
-    except TypeError:
-        # Not a key: the rule raises its TypeError, as under every library.
-        return None
-    # A bool array with no axes is a boolean scalar too.
     if not any(type(item) is bool or (type(item) is Mask and item.shape == ()) or is_bool(item) for item in key):
         return None
-    try:
-        anyway = indexing.index(args[0] if args else kwargs["shape"], key, facts=kwargs.get("facts"))
-    except (KeyError, TypeError, ValueError):
-        # What the rule raises for, as under every library.
-        return None
-    if isinstance(anyway, Refused) and anyway.refusal.kind in _KEY_REFUSALS:
+    if isinstance(answer, Refused) and answer.refusal.kind in _KEY_REFUSALS:
         # Refused for the key alone, wherever the boolean's axis goes.
         return None
     return "places a boolean scalar in a key with None wrongly"
@@ -662,7 +667,7 @@ a `range` are refused before its place matters.
 _STATISTICS = frozenset({"maximum", "minimum", "mean", "median", "linear_ramp"})
 
 
-def _statistic_of_nothing(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+def _statistic_of_nothing(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's bug in `pad`: a mode that reads a statistic of the axis, on an array that may hold no element.
 
     JAX computes the statistic even where nothing is padded: `pad` of
@@ -670,37 +675,24 @@ def _statistic_of_nothing(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
     returns the array, and mode `"mean"` pads an empty axis with NaN, where
     NumPy refuses to extend it. Widths refused in every mode, such as a
     negative one, are refused before any statistic is read, and are
-    answered.
+    answered: the call is asked once more in mode `"constant"`.
     """
-    mode = args[2] if len(args) > 2 else kwargs.get("mode", "constant")
+    mode = call["mode"]
     if mode not in _STATISTICS:
         return None
-    try:
-        sizes = as_shape(args[0] if args else kwargs["shape"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    facts = kwargs.get("facts")
+    facts = call["facts"]
+    sizes = as_shape(call["shape"])
     if all(not isinstance(size, Run) and at_least(size, 1, facts) for size in sizes):
         return None
-    width: Any = args[1] if len(args) > 1 else kwargs.get("pad_width")
-    try:
-        anyway = functions.pad(sizes, width, "constant", facts=facts)
-        answer = functions.pad(sizes, width, mode, facts=facts)
-    except (TypeError, ValueError):
-        # What the rule raises for, as under every library.
-        return None
-    if isinstance(anyway, Refused) and isinstance(answer, Refused) and anyway.refusal.kind == answer.refusal.kind:
-        # Refused for the widths, in every mode, before any statistic is read.
-        return None
+    if isinstance(answer, Refused):
+        anyway = functions.pad(sizes, call["pad_width"], "constant", facts=facts)
+        if isinstance(anyway, Refused) and anyway.refusal.kind == answer.refusal.kind:
+            # Refused for the widths, in every mode, before any statistic is read.
+            return None
     return f"pads in mode {mode!r} an array that may hold no element by a statistic of nothing"
 
 
-def _several(value: object) -> bool:
-    """Whether a guard may read `value` as several items without using it up: a sequence or an array."""
-    return (isinstance(value, Sequence) and not isinstance(value, (str, bytes))) or hasattr(value, "shape")
-
-
-def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+def _negative_counts(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's bug in `repeat`: counts, one per element, with a negative one.
 
     JAX checks only their total: `repeat` of `(2,)` by `array([3, -1])`
@@ -708,84 +700,84 @@ def _negative_counts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | Non
     count. One count alone is checked. JAX refuses a Python list of counts
     as such; the rules read a list as the counts, as for every library. A
     count that is a size, such as `k - 1`, may be the negative one. Every
-    other refusal stands: the guard fires only where the call, its
-    negative counts made 0, is not refused, so an axis out of range, or as
-    many counts as the axis has not elements, which JAX checks, is refused.
+    other refusal stands: the rule looks for a negative count last, so a
+    refusal of another kind, an axis out of range, or as many counts as
+    the axis has not elements, which JAX checks, is answered. Where the
+    rule is not sure, the call is asked once more with the counts that may
+    be negative made 0, and the guard fires where that is not refused.
     """
-    repeats: Any = args[1] if len(args) > 1 else kwargs.get("repeats")
-    if not _several(repeats) or functions._one_count(repeats):
-        # One count (a size is a tuple, but one count), or an iterator the rule must have whole.
+    if isinstance(answer, Known) or (isinstance(answer, Refused) and answer.refusal.kind != "negative-size"):
         return None
-    facts = kwargs.get("facts")
-    if facts is not None and not isinstance(facts, Facts):
-        # The rule raises its TypeError, as under every library.
+    repeats = call["repeats"]
+    if functions._one_count(repeats):
+        # One count (a size is a tuple, but one count).
         return None
-    token = ACTIVE.set(facts) if facts is not None else None
+    facts = call["facts"]
+    token = ACTIVE.set(facts)
     try:
-        if hasattr(repeats, "shape") and len(repeats.shape) > 1:
-            # JAX reads an array of counts flat, as the rule does.
-            repeats = functions._leaves(repeats)[0]
         counts = functions._counts(repeats)
         # Not negative under the facts, so that `k - 1` with `k >= 1` stated is not in doubt.
         kept = [count if isinstance(count, AnyDim) or never_negative(count) else 0 for count in counts]
-    except (TypeError, ValueError):
-        # A 0-d array, or what the rule refuses as counts.
-        return None
     finally:
-        if token is not None:
-            ACTIVE.reset(token)
+        ACTIVE.reset(token)
     if all(count is given for count, given in zip(kept, counts, strict=True)):
         return None
-    axis: Any = args[2] if len(args) > 2 else kwargs.get("axis")
-    try:
-        anyway = functions.repeat(args[0] if args else kwargs["shape"], kept, axis, facts=facts)
-    except (KeyError, TypeError, ValueError):
-        # What the rule raises for, as under every library.
-        return None
-    if isinstance(anyway, Refused):
+    if isinstance(answer, Unknown) and isinstance(
+        functions.repeat(call["shape"], kept, call["axis"], facts=facts), Refused
+    ):
+        # Refused for the number of counts or the axis, whatever the counts are.
         return None
     return "checks only the total of several counts, not each one"
 
 
-def _repeated_destination(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+def _repeated_destination(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's bug in `moveaxis`: a destination that names one axis twice.
 
     JAX never looks for it: `moveaxis` of `(1, 2)` from `(0, 1)` to
     `(0, 0)` gives `(2, 1)`, and of `(2, 3, 4)` from `(0, 1)` to `(1, 1)`
-    gives `(4, 3, 2)`, where NumPy refuses the axis named twice. Every
-    other refusal stands: the guard fires only where the source is valid,
-    as many axes as the destination, and every axis of the destination is
-    in range. Where the rank is not known, two axes of the destination may
-    be one when they are equal or of opposite signs, and the source must
-    name no axis twice as written.
+    gives `(4, 3, 2)`, where NumPy refuses the axis named twice. The rule
+    looks at the source before the destination, and refuses an axis named
+    twice, `axis-repeated`, before it compares their numbers, which JAX
+    compares first: the guard fires where the rule refuses an axis named
+    twice, or is not sure, and the source moved onto itself is not
+    refused for one, and the two name as many axes. Where the rank is not
+    known, two axes of the destination may be one when they are of
+    opposite signs.
     """
-    source: Any = args[1] if len(args) > 1 else kwargs.get("source")
-    destination: Any = args[2] if len(args) > 2 else kwargs.get("destination")
-    if not _several(source) or not _several(destination):
-        # One axis each, or an iterator the rule must have whole.
+    if isinstance(answer, Known):
+        # Moved at every rank: no axis of the destination is named twice.
         return None
-    try:
-        sources = [operator.index(axis) for axis in source]
-        axes = [operator.index(axis) for axis in destination]
-        sizes = as_shape(args[0] if args else kwargs["shape"])
-    except (KeyError, TypeError, ValueError):
+    if isinstance(answer, Refused) and answer.refusal.kind != "axis-repeated":
         return None
-    if len(sources) != len(axes) or len(set(sources)) < len(sources):
+    refusal = answer.refusal if isinstance(answer, Refused) else _likely_refusal(answer)
+    source, destination = call["source"], call["destination"]
+    if not isinstance(source, (tuple, list)) or not isinstance(destination, (tuple, list)):
         return None
-    if any(isinstance(size, Run) for size in sizes):
-        same = len(set(axes)) < len(axes) or (any(a < 0 for a in axes) and any(a >= 0 for a in axes))
-    else:
-        rank = len(sizes)
-        if not all(-rank <= a < rank for a in [*sources, *axes]):
+    if len(source) != len(destination):
+        return None
+    if refusal is None or refusal.kind != "axis-repeated":
+        # Not sure, at a rank the run leaves open: two axes of opposite signs may be one.
+        places = [operator.index(axis) for axis in destination]
+        if not any(axis < 0 for axis in places) or not any(axis >= 0 for axis in places):
             return None
-        same = len({a % rank for a in sources}) == len(sources) and len({a % rank for a in axes}) < len(axes)
-    return "does not look for an axis named twice in the destination" if same else None
+    alone = axes.moveaxis(call["shape"], source, source, facts=call["facts"])
+    if isinstance(alone, Refused) or _likely_refusal(alone) is not None:
+        # The source is refused for itself, as JAX refuses it.
+        return None
+    return "does not look for an axis named twice in the destination"
+
+
+def _likely_refusal(answer: Outcome[Any]) -> Refusal | None:
+    """The refusal an `Unknown` is likely to be, or None."""
+    if isinstance(answer, Unknown) and isinstance(answer.likely, Refused):
+        return answer.likely.refusal
+    return None
 
 
 _CACHED = frozenset({"isfinite", "isinf"})
 
 
-def _int_past_the_default(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+def _int_past_the_default(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's bug in `isfinite` and `isinf`: a Python int outside its default integer's range.
 
     Traced, and in a new process, `jnp.isfinite(2**40)` raises
@@ -798,21 +790,18 @@ def _int_past_the_default(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str 
     that none depends on what ran before. The mode is read from the
     library the facade set.
     """
-    name = args[0] if args else kwargs.get("name")
-    if not isinstance(name, str) or name not in _CACHED or len(args) != 2 or type(args[1]) is not int:
+    name, operands = call["name"], call["operands"]
+    if name not in _CACHED or len(operands) != 1 or type(operands[0]) is not int:
         return None
     dtypes = LIBRARY.get().dtypes
     bound = 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
-    if -bound <= args[1] < bound:
+    if -bound <= operands[0] < bound:
         return None
     return (f"answers {name} of a Python int outside its default integer by what ran before: "
             "OverflowError, or bool where it has compiled the call for an int that fits")
 
 
-_INTEGER_POWERS = frozenset({"power", "pow"})
-
-
-def _integer_exponent_with_no_axes(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+def _integer_exponent_with_no_axes(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's `power` with an exponent that is an integer array with no axes: the answer depends on tracing.
 
     Called eagerly, `jnp.power` reads such an exponent's value and raises
@@ -825,23 +814,20 @@ def _integer_exponent_with_no_axes(args: tuple[Any, ...], kwargs: dict[str, Any]
     is traced. An exponent of `bool` or of a float is promoted as an array
     either way.
     """
-    name = args[0] if args else kwargs.get("name")
-    if not isinstance(name, str) or name not in _INTEGER_POWERS or len(args) != 3:
-        return None
-    exponent = args[2]
-    if not isinstance(exponent, _dtypes.ZeroD):
+    name, operands = call["name"], call["operands"]
+    if name not in _dtypes._POWER_OPERATOR or len(operands) != 2 or not isinstance(operands[1], _dtypes.ZeroD):
         return None
     dtypes = LIBRARY.get().dtypes
-    found = dtypes.canonical(exponent.dtype)
+    found = dtypes.canonical(operands[1].dtype)
     if not isinstance(found, str) or dtypes.DTYPE_INFO[found][0] not in "iu":
         return None
     return (f"answers {name} with an integer exponent that has no axes by whether the call is traced: "
             "the base's own type where the exponent's value is read, the promoted type under jit")
 
 
-def _ufunc_bugs(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
+def _ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's bugs in the ufuncs: each of the two finders in turn."""
-    return _int_past_the_default(args, kwargs) or _integer_exponent_with_no_axes(args, kwargs)
+    return _int_past_the_default(call, answer) or _integer_exponent_with_no_axes(call, answer)
 
 
 JAX_BUGS: dict[str, Bug] = {

@@ -107,7 +107,7 @@ Known(value=(2, 4))
 
 - **An axis of an array with no axes is refused in every function but `repeat`**, where NumPy takes axis 0 in `sum` and some others.
 - **Several axes are a tuple in every reduction.** JAX hashes the axes of `nansum`, `nanmean`, `nanmax`, `nanmin`, `nanprod`, `count_nonzero` and the quantile family, and a list has no hash. Under both NumPy and JAX, the axes of every reduction are `None`, an axis-range integer, or a `tuple` of them; a `list` raises `sr.UnsupportedArgument` ([Supported arguments](../reference/arguments.md#under-torch-and-jax)).
-- **The quantile family** (`quantile`, `percentile`, `median` and their `nan` forms) gives `(1,)` for `keepdims=True` on an array with no axes, and `median` refuses an empty axis.
+- **The quantile family** (`quantile`, `percentile`, `median` and their `nan` forms) gives `(1,)` for `keepdims=True` on an array with no axes, and `median` refuses an empty axis. The nameless `reduce` answers `Unknown` there, with `()` as the likely reading: ask `reduce_shape` by name.
 - **`nanargmax` and `nanargmin` refuse a tuple of axes** with `TypeError` whatever the element type, as `argmax` does, where NumPy looks along the axes of a float array for NaN first and may raise `AxisError` there.
 - **`stack` checks the axis first**, and `average` answers where its result is empty, where NumPy raises `ZeroDivisionError`.
 
@@ -213,7 +213,7 @@ A refusal names the class JAX raises for the call, not NumPy's. JAX has no `Axis
 
 ## JAX's bugs
 
-Where JAX has a bug, the answer is `Unknown`, naming JAX and the bug, before the rule is asked; NumPy's answer would not be JAX's, and JAX's is not one to rely on. Every other call of the same rule answers.
+Where JAX has a bug, the answer is `Unknown`, naming JAX and the bug, in place of the rule's answer; NumPy's answer would not be JAX's, and JAX's is not one to rely on. Every other call of the same rule answers.
 
 ```python
 >>> print(jax.moveaxis((1, 2), (0, 1), (0, 0)).reason)

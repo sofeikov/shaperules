@@ -15,7 +15,7 @@ that the two profiles differ only where JAX does.
 
 A JAX bug gets no value here. `x[None, False]` gives `(1, 0, 1)` where
 NumPy gives `(1, 0, 2)`: under JAX the facade answers `Unknown` for a key
-with a boolean scalar and `None` before `index` is asked
+with a boolean scalar and `None` in place of `index`'s answer
 (`shaperules._dialect.JAX_BUGS`), and `index` answers every other key.
 """
 from __future__ import annotations

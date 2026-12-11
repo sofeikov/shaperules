@@ -265,6 +265,31 @@ def test_the_moveaxis_guard_leaves_every_other_refusal() -> None:
         assert isinstance(jax.moveaxis(*call), sr.Refused), call
 
 
+def test_the_moveaxis_guard_reads_the_rules_answer() -> None:
+    """The rule is asked first (#188): what it raises for raises; where it moves the axes at every rank JAX does."""
+    jax = _jax()
+    with pytest.raises(TypeError):
+        jax.moveaxis((2, 3), (0, 1), (1, 1), facts="x")
+    with pytest.raises(TypeError):
+        jax.moveaxis((2, 3), (0, 1), (True, 1))
+    # With two axes past the run, 0 and -1 are two axes at every length of it.
+    assert jax.moveaxis(("a", "b", "*B"), (0, 1), (0, -1)) == sr.moveaxis(("a", "b", "*B"), (0, 1), (0, -1))
+    assert isinstance(jax.moveaxis(("a", "b", "*B"), (0, 1), (0, -1)), sr.Known)
+    assert isinstance(jax.moveaxis(("a", "*B"), (0, 1), (0, -1)), sr.Unknown)
+
+
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_reduce_of_an_array_with_no_axes_kept_is_unknown(name: str) -> None:
+    """JAX's quantile family gives `(1,)` for `keepdims=True` on an array with no axes, and `sum` gives `()` (#188)."""
+    jax = _jax(name)
+    assert jax.reduce_shape("median", (), None, True) == sr.Known((1,))
+    assert jax.reduce_shape("sum", (), None, True) == sr.Known(())
+    answer = jax.reduce((), None, True)
+    assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known(()), answer
+    assert jax.reduce((2,), None, True) == sr.Known((1,))
+    assert jax.reduce((), None, False) == sr.Known(())
+
+
 def test_the_gate_refuses_an_iterator_before_the_guards_read_it() -> None:
     """No guard reads an iterator: the gate refuses it first, under JAX as under every library (#186)."""
     jax = _jax()

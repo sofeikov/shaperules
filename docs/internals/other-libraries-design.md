@@ -200,9 +200,9 @@ Decisions are written as parameters of the mechanism where they can be, not as n
 | a 1-D `(0,)` operand of `concatenate` | joined | joined | dropped, even when every operand is 1-D | `Joins` |
 | an operand of `concatenate` with no axes after the first | the axis read, then the rank | the axis read, then the rank | refused first | `Joins.scalars_first` |
 | several `...` | refused | refused | accepted | `several_ellipses`: torch's answer is `Unknown` |
-| `x[None, False]` | `(1, 0, 2)` | `(1, 0, 1)`, a JAX bug | not measured | none: under JAX the facade answers `Unknown` for a key with a boolean scalar and `None` before `index` is asked (`_dialect.JAX_BUGS`) |
+| `x[None, False]` | `(1, 0, 2)` | `(1, 0, 1)`, a JAX bug | not measured | none: under JAX the facade answers `Unknown` for a key with a boolean scalar and `None` in place of `index`'s answer (`_dialect.JAX_BUGS`) |
 
-The last row is deliberate. A library bug gets no decision point. The narrow input it breaks stays `Unknown` for that library, and the page lists the bug. JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)) does this with the facade: `index` answers for JAX, and `Dialect` takes, beside `held`, the calls of a rule held where the library has a bug (`_dialect.JAX_BUGS`), which answer `Unknown` before the rule is asked. For `index` under JAX these are the keys with a boolean scalar and `None`; JAX's bugs in `moveaxis`, `pad` and `repeat` are kept out the same way.
+The last row is deliberate. A library bug gets no decision point. The narrow input it breaks stays `Unknown` for that library, and the page lists the bug. JAX's profile ([#55](https://github.com/sofeikov/shaperules/issues/55)) does this with the facade: `index` answers for JAX, and `Dialect` takes, beside `held`, the calls of a rule held where the library has a bug (`_dialect.JAX_BUGS`), which answer `Unknown` in place of the rule's answer. For `index` under JAX these are the keys with a boolean scalar and `None`; JAX's bugs in `moveaxis`, `pad` and `repeat` are kept out the same way.
 
 ### Element types: each library's own
 

@@ -82,8 +82,8 @@ GUARDED: Counter[str] = Counter()
 def _counted(rule: str, bug: Any) -> Any:
     """`bug`, counting in `GUARDED` the calls it keeps from `rule`."""
 
-    def guard(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str | None:
-        reason = bug(args, kwargs)
+    def guard(call: Any, answer: Any) -> str | None:
+        reason = bug(call, answer)
         if reason is not None:
             GUARDED[rule] += 1
         return reason
