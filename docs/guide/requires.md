@@ -92,6 +92,8 @@ n == 0 or m == 0 or n == 1 or (n >= 2 and m == 1)
 
 ```
 
+Every other step makes a new array. Most of NumPy's functions lay it out like their operands (`order="K"`): in C order where every operand is C-contiguous, but `matmul` of a transposed array need not be. `requires` follows such a result in C order only where it knows the operands are C-contiguous, or where the function always gives C order (`dot`, `outer`, `tensordot`, `repeat`, `searchsorted`, `arg_reduce`, `argpartition`, `flatnonzero`). Otherwise, and for `broadcast_to`, `broadcast_arrays`, `argwhere`, `nonzero` and an advanced index after a slice, a later `reshape` or `ravel` of it is left open.
+
 `Step("ravel", Ref(...))` follows NumPy's `np.ravel` in C order, which keeps the buffer only when the array is C-contiguous, whereas `reshape(..., (-1,))` also views a strided 1-d slice:
 
 ```python

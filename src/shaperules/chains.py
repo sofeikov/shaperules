@@ -84,6 +84,26 @@ _SCALAR_RULES: frozenset[str] = frozenset({
 _SCALAR_KEEPING: frozenset[str] = frozenset({"moveaxis", "squeeze", "swapaxes", "transpose"})
 """View rules that give a NumPy scalar back for a NumPy scalar: `numpy.transpose(x @ x)`."""
 
+_C_ORDER_RULES: frozenset[str] = frozenset({
+    "arg_reduce", "argpartition", "flatnonzero", "outer", "repeat", "searchsorted", "tensordot",
+})
+"""Rules whose NumPy result is a new array in C order, whatever the layout of the operands.
+
+The other rules that make a new array lay it out like their operands (the
+ufuncs' `order="K"`, and the joins, pads and copies built on them): in C
+order where every operand is C-contiguous, not always otherwise, so
+`numpy.matmul(numpy.transpose(x), y)` need not be in C order (#230). `dot`
+and `inner` are in C order unless an operand has no axes, where they multiply.
+"""
+
+_STRIDED_RULES: frozenset[str] = frozenset({"argwhere", "broadcast_arrays", "broadcast_to", "nonzero"})
+"""Rules whose NumPy result may not be in C order even from C-contiguous operands.
+
+`broadcast_to` and `broadcast_arrays` give views with a stride of 0 on an
+axis they stretch; `argwhere` gives an array in F order, and `nonzero`
+views of a larger one.
+"""
+
 
 @dataclass(frozen=True)
 class _Scalar:
@@ -104,8 +124,25 @@ class _Scalar:
 
 _SCALAR = _Scalar()
 
-_Held = Layout | _Scalar | None
-"""What `no_copy=True` follows of a value: its layout, a NumPy scalar, or None where a run of axes has none."""
+
+@dataclass(frozen=True)
+class _Unlaid:
+    """A result whose layout `no_copy=True` does not know, where it may not be in C order (#230).
+
+    A view of it is still a view, but a `reshape` or `ravel` of it may copy,
+    so that is left open, with `reason`.
+    """
+
+    reason: str
+    shape: Shape = ()
+
+    def _substitute(self, sizes: Mapping[str, int]) -> _Unlaid:
+        return self
+
+
+_Held = Layout | _Scalar | _Unlaid | None
+"""What `no_copy=True` follows of a value: its layout, a NumPy scalar, a layout it does not know, or None where a run
+of axes has none."""
 
 _SHAPE_RULES: Mapping[str, Callable[..., Outcome[Any]]] = MappingProxyType({
     # Axes.
@@ -570,7 +607,11 @@ def _tidy_guard(condition: Condition) -> Condition:
                         continue
                     sj = sets[j]
                     if all(p in sj for p in opp_parts) and all(p in sj for p in si if p != lit):
-                        drop = set(opp_parts)
+                        # Drop only what `not X` adds to `A`: `not (a >= 3 or a == 0)` is `a <= 2 and a >= 1`,
+                        # and where `A` holds `a >= 1` too, dropping that leaves `B` alone, which is wider.
+                        drop = set(opp_parts) - (si - {lit})
+                        if not drop:
+                            continue
                         clauses[j] = [p for p in clauses[j] if p not in drop]
                         sets[j] = sj - drop
                         if not sets[j]:
@@ -909,6 +950,11 @@ def _view_step(
             return True, refused("reshape-copies", f"{step.rule} copies a NumPy scalar")
         # Not a view of a buffer: the shape rule answers, and `_held` says what NumPy gives back.
         return False, None
+    if isinstance(operand_layout, _Unlaid):
+        if step.rule in ("reshape", "ravel"):
+            return True, Unknown(f"{step.rule} may copy: {operand_layout.reason}")
+        # A view of it: the shape rule answers, and `_held` keeps the layout unknown.
+        return False, None
 
     layout_fn = getattr(layout, step.rule)
     kwargs["facts"] = state.facts
@@ -944,13 +990,71 @@ def _gives_scalar(step: Step, state: _State) -> bool:
 
 
 def _held(step: Step, state: _State, shape: Shape) -> _Held:
-    """What `no_copy=True` follows of the result of a step the shape rule answered: C order, or a NumPy scalar."""
+    """What `no_copy=True` follows of the result of a step the shape rule answered.
+
+    C order, a NumPy scalar, or a layout it does not know where NumPy may
+    give one not in C order.
+    """
     if not shape:
         if step.rule == "function_shape":
             return _Scalar(maybe=True)
         if _gives_scalar(step, state):
             return _SCALAR
+        return _c_order_or_none(shape)
+    reason = _unlaid(step, state)
+    if reason is not None:
+        return _Unlaid(reason)
     return _c_order_or_none(shape)
+
+
+def _operands(value: Any) -> list[Ref]:
+    """Every `Ref` in a step's argument, in lists and tuples too."""
+    if isinstance(value, Ref):
+        return [value]
+    if type(value) in (list, tuple):
+        return [ref for item in value for ref in _operands(item)]
+    return []
+
+
+def _c_laid(held: _Held, facts: Facts) -> bool:
+    """Whether a value is known to be C-contiguous, or is a NumPy scalar, which a new array treats as one."""
+    if isinstance(held, _Scalar):
+        return True
+    if isinstance(held, Layout):
+        answer = layout.c_contiguous(held, facts=facts)
+        return isinstance(answer, Known) and answer.value is True
+    return False
+
+
+def _unlaid(step: Step, state: _State) -> str | None:
+    """Why the result of a step the shape rule answered may not be in C order, or None where it is."""
+    assert state.layouts is not None
+    held = state.layouts
+    refs = [ref for arg in (*step.args, *step.kwargs.values()) for ref in _operands(arg)]
+    if step.rule in _C_ORDER_RULES:
+        return None
+    if step.rule in ("dot", "inner") and all(state.shapes[ref.to] for ref in refs):
+        return None
+    if step.rule in _STRIDED_RULES:
+        return f"{step.rule} may give an array not in C order"
+    if step.rule in _VIEW_RULES:
+        first = held[refs[0].to] if refs and step.args and step.args[0] is refs[0] else None
+        if step.rule == "index" and not isinstance(first, _Unlaid):
+            # An advanced index: a new array, in C order from a C-contiguous operand where the first item of the key
+            # that is not None is an index array or an integer. `x[:, [0, 1]]` puts the axes before the index first.
+            key = step.args[1] if len(step.args) > 1 else step.kwargs.get("key")
+            items = [item for item in (key if isinstance(key, tuple) else (key,)) if item is not None]
+            leading = not items or not (isinstance(items[0], slice) or items[0] is Ellipsis)
+            if leading and first is not None and _c_laid(first, state.facts):
+                return None
+            return "an advanced index may give an array not in C order"
+        return first.reason if isinstance(first, _Unlaid) else None
+    if all(_c_laid(held[ref.to], state.facts) for ref in refs):
+        return None
+    return (
+        f"{step.rule} lays out its result like its operands (NumPy's order \"K\"), and an operand may not be "
+        "C-contiguous"
+    )
 
 
 def _requires_impl(
