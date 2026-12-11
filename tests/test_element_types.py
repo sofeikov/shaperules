@@ -401,7 +401,7 @@ def test_a_librarys_tables_fit_its_types(name: str) -> None:
         set(codes.CODES.values()) | codes.REFUSALS | {codes.OTHER, codes.NONE})
     assert set(types.weak_default.values()) <= set(types.names)
     assert set(types.aliases.values()) <= set(types.names) and not set(types.aliases) & set(types.names)
-    known = set(codes.CODES.values()) | codes.REFUSALS | {codes.OTHER, codes.NONE}
+    known = set(codes.CODES.values()) | codes.REFUSALS | {codes.OTHER, codes.VARIES, codes.NONE}
     for table, cells in [("promotion", types.promotion), *(("weak", c) for c in types.weak.values())]:
         assert set(cells) <= known, table
     assert set(types.can_cast) <= {codes.CASTINGS[c] for c in types.castings} | {codes.NONE}

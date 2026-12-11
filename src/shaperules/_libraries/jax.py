@@ -211,8 +211,6 @@ def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
         can_cast_as_numpy="JAX",
         python_int_words=None,
         ints_in_object_arrays=False,
-        reduce_over_an_axis={},
-        vector_products=frozenset(),
         # `jnp.negative` is the one `jnp.ufunc` of one input; JAX's other functions of one input are not ufuncs.
         methods_refused=frozenset({"negative"}),
         operand_axes={},

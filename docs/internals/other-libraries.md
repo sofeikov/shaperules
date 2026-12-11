@@ -802,14 +802,14 @@ Cells compared with NumPy over the inputs both have: cells, cells that differ, c
 
 #### torch
 
-By what changes: refused where NumPy answers 37,036, narrower 5,065, answers where NumPy refuses 2,438, another type 1,356, wider 250.
+By what changes: refused where NumPy answers 37,033, narrower 5,065, answers where NumPy refuses 2,438, another type 1,359, wider 250.
 
 | NumPy | torch | Cells | Tables | Example |
 |---|---|---|---|---|
 | bool | refused | 11,222 | ints 7,684, zero_d 1,509, binary 1,336, operators 666, unary 22, products 5 | `abs(bool)` |
 | float64 | refused | 9,309 | ints 6,354, zero_d 1,281, binary 1,031, products 378, operators 140, unary 78, reductions 31, result_type 16 | `abs(py:float)` |
 | float64 | float32 | 3,601 | ints 1,578, zero_d 984, binary 609, operators 237, unary 112, result_type 73, products 8 | `acos(int32)` |
-| int64 | refused | 3,160 | ints 2,045, zero_d 484, binary 268, products 179, operators 134, result_type 20, reductions 15, unary 15 | `abs(py:int)` |
+| int64 | refused | 3,157 | ints 2,045, zero_d 484, binary 268, products 179, operators 134, result_type 20, unary 15, reductions 12 | `abs(py:int)` |
 | float16 | refused | 2,496 | ints 2,158, zero_d 154, binary 142, products 30, operators 8, unary 4 | `frexp(bool (output 0))` |
 | float32 | refused | 2,495 | ints 1,884, zero_d 306, binary 205, products 80, operators 18, unary 2 | `frexp(int16 (output 0))` |
 | complex128 | refused | 2,385 | ints 836, zero_d 683, binary 361, products 354, operators 90, unary 36, result_type 20, reductions 5 | `acos(py:complex)` |
@@ -832,7 +832,7 @@ By what changes: refused where NumPy answers 37,036, narrower 5,065, answers whe
 | refused | uint16 | 136 | ints 136 | `bitwise_and(uint16, int -9223372036854775808)` |
 | refused | complex128 | 124 | zero_d 76, binary 48 | `ldexp(bool, complex128)` |
 
-54 more changes, of 1,510 cells, are in `tools/comparison.json`.
+55 more changes, of 1,513 cells, are in `tools/comparison.json`.
 
 #### JAX, 32-bit
 
@@ -943,7 +943,7 @@ A 0-d operand: the cells of the `zero_d` table that are not the cell of the same
 | Library | A 0-d operand changes a cell: of a ufunc | of a product | An operator differs from its function: with a Python number | with arrays alone |
 |---|---|---|---|---|
 | NumPy | 0 of 16,128 | 1,176 of 4,032 | 0 of 1,596 | 0 of 3,780 |
-| torch | 3,351 of 34,776 | 1,414 of 8,694 | 389 of 2,394 | 17 of 8,463 |
+| torch | 3,351 of 34,776 | 1,438 of 8,694 | 389 of 2,394 | 21 of 8,463 |
 | JAX, 32-bit | 0 of 41,400 | 2,718 of 10,350 | 0 of 2,622 | 0 of 10,143 |
 | JAX, 64-bit | 0 of 41,400 | 2,718 of 10,350 | 0 of 2,622 | 0 of 10,143 |
 | array-api-strict | 0 of 13,455 | 1,008 of 2,340 | 75 of 1,482 | 72 of 3,263 |

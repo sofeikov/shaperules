@@ -23,8 +23,8 @@ import numpy as np
 import pytest
 
 import shaperules as sr
-from shaperules import _context, _dialect
-from shaperules._libraries import NUMPY, generated, raises
+from shaperules import _dialect
+from shaperules._libraries import NUMPY, codes, generated, raises
 from shaperules._libraries.records import (
     AxesSpelling,
     AxesTaken,
@@ -428,26 +428,19 @@ def test_reduce_with_keepdims_is_unknown() -> None:
 
 
 def test_a_reduction_that_answers_over_an_axis_is_unknown() -> None:
-    """torch's `count_nonzero` of `uint16` is refused with no axis and is `int64` over one."""
+    """torch's `count_nonzero` of `uint16` is refused with no axis and is `int64` over one: the cell is `~`."""
     torch = _torch()
-    # Each is a cell refused with no axis, which the rule reads first.
-    cells = dataclasses.replace(TORCH, reduce_over_an_axis={})
-    for name, kind in TORCH.reduce_over_an_axis:
-        token = _context.LIBRARY.set(cells)
-        try:
-            assert isinstance(sr.dtypes.reduce_dtype(name, kind), sr.Refused), (name, kind)
-        finally:
-            _context.LIBRARY.reset(token)
     for name in ("uint16", "uint32", "uint64", "float8_e4m3fn", "float8_e8m0fnu"):
+        assert TORCH.types.reductions["count_nonzero"][TORCH.types.index[name]] == codes.VARIES, name
         answer = torch.reduce_dtype("count_nonzero", name)
-        assert isinstance(answer, sr.Unknown) and "int64 over an axis" in answer.reason, name
-        assert isinstance(answer.likely, sr.Refused) and answer.likely.refusal.raises == "RuntimeError"
+        assert isinstance(answer, sr.Unknown) and "some shapes or axes" in answer.reason, name
     assert torch.reduce_dtype("count_nonzero", "int8") == sr.Known("int64")
-    # Refused both ways, NotImplementedError with no axis and TypeError over one: the class both derive from.
+    # Refused both ways: NotImplementedError with no axis, as `reduce_dtype` asks, and TypeError over one. The cell
+    # names the first of `codes.ERRORS` the class derives from.
     for name in ("max", "min"):
         answer = torch.reduce_dtype(name, "complex64")
-        assert isinstance(answer, sr.Refused) and answer.refusal.raises == "Exception", name
-    assert NUMPY.reduce_over_an_axis == {}
+        assert isinstance(answer, sr.Refused) and answer.refusal.raises == "RuntimeError", name
+    assert codes.VARIES not in "".join(NUMPY.types.reductions.values())
 
 
 def test_a_size_that_may_be_negative_under_torch() -> None:
@@ -474,19 +467,20 @@ def test_a_size_that_may_be_negative_under_torch() -> None:
 
 
 def test_a_float8_product_refused_for_vectors_alone_is_unknown() -> None:
-    """torch's `matmul` and `inner` of two `float8_e4m3fn` vectors raise, and of two matrices answer."""
+    """torch's `matmul` and `inner` of two `float8_e4m3fn` vectors raise, and of two matrices answer: `~`."""
     torch = _torch()
+    width = len(TORCH.types.inputs)
     for name in ("matmul", "inner"):
         for kind in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz"):
-            assert (name, kind) in TORCH.vector_products
+            at = TORCH.types.input_index[kind] * (width + 1)
+            assert TORCH.types.products[name][at] == codes.VARIES, (name, kind)
             answer = torch.product_dtype(name, kind, kind)
-            assert isinstance(answer, sr.Unknown) and "some ranks" in answer.reason, (name, kind)
+            assert isinstance(answer, sr.Unknown) and "some shapes or axes" in answer.reason, (name, kind)
         # Refused at every rank: `float8_e8m0fnu`, and two float8 types of which neither promotes to the other.
         assert _kind(torch.product_dtype(name, "float8_e8m0fnu", "float8_e8m0fnu")) == "no-loop"
         assert _kind(torch.product_dtype(name, "float8_e4m3fn", "float8_e5m2")) == "no-loop"
     for name in ("dot", "vecdot"):
         assert _kind(torch.product_dtype(name, "float8_e4m3fn", "float8_e4m3fn")) == "no-loop"
-    assert NUMPY.vector_products == frozenset()
 
 
 def test_a_0d_tensor_beside_a_python_bool_is_its_own_type() -> None:
@@ -746,5 +740,5 @@ def test_a_cell_torch_answers_at_some_sizes_says_so() -> None:
     """Issue #165: torch multiplies two `float8` tensors of shape `(3,)` and refuses two of shape `(1,)`."""
     torch = _torch()
     answer = torch.ufunc_dtype("multiply", "float8_e4m3fn", "float8_e4m3fn")
-    assert isinstance(answer, sr.Unknown) and "at some sizes" in answer.reason
+    assert isinstance(answer, sr.Unknown) and "some shapes or axes" in answer.reason
     assert sr.ufunc_dtype("multiply", "float32", "float32") == sr.Known("float32")

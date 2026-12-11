@@ -237,9 +237,9 @@ class ValueCase:
 def value_cases(key: str) -> Iterator[ValueCase]:
     """Every refusal by value of one library's generated tables: the cells that are not the table's own.
 
-    But for a call the table does not cover, `#`, as where the library's
-    answer differs from one shape to the next: the rule answers `Unknown`
-    for it before any value is read.
+    But for a call the table does not cover, `#`, or where the library's
+    answer differs from one shape to the next, `~`: the rule answers
+    `Unknown` for it before any value is read.
     """
     types = generated.load(key)
     refusals = codes.REFUSALS
@@ -264,7 +264,7 @@ def value_cases(key: str) -> Iterator[ValueCase]:
                             continue
                         profile = values.profile(chars[slot])
                         slot += 1
-                        if codes.OTHER in own or codes.NONE in own:
+                        if codes.OTHER in own or codes.VARIES in own or codes.NONE in own:
                             continue
                         for at, probe in enumerate(values.probes):
                             cell = profile[at * nout:(at + 1) * nout]
@@ -291,7 +291,7 @@ def value_cases(key: str) -> Iterator[ValueCase]:
                     continue
                 profile = ints.profile(chars[slot])
                 slot += 1
-                if cells[position] == codes.OTHER:
+                if cells[position] in (codes.OTHER, codes.VARIES):
                     continue
                 for probe, cell in zip(ints.probes, profile, strict=True):
                     if cell in refusals and cell != cells[position]:
