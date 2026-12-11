@@ -1,0 +1,66 @@
+name: Properties (nightly)
+
+# The NumPy property tests with larger budgets and new draws every night, to
+# reach the rare inputs a pull request's fixed draws never try (#219). The
+# example database is kept between nights with actions/cache, so a failure
+# found once is replayed first every night until it is fixed, and each
+# failure Hypothesis finds is filed as an issue, or commented on the open one
+# (tools/file_property_failures.py). NumPy only: no JAX or torch.
+#
+# A pull request that changes this workflow or the filing tool runs it too,
+# to measure it; it files nothing then.
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/properties-nightly.yml
+      - tools/file_property_failures.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: properties-nightly-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  explore:
+    name: NumPy (property tests, nightly, new draws)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Restore the example database of earlier nights
+        uses: actions/cache/restore@v4
+        with:
+          path: .hypothesis/nightly
+          key: hypothesis-nightly-${{ github.run_id }}
+          restore-keys: hypothesis-nightly-
+      - name: Run the tests against NumPy, new draws, larger budgets
+        env:
+          SHAPERULES_HYPOTHESIS: explore
+          SHAPERULES_HYPOTHESIS_DATABASE: .hypothesis/nightly
+          SHAPERULES_EXAMPLES: "2000"
+          SHAPERULES_RUN_EXAMPLES: "750"
+          SHAPERULES_DECIDED_EXAMPLES: "750"
+        run: uv run pytest -p no:cacheprovider --junitxml=junit.xml
+      - name: Keep the example database for the next night
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: .hypothesis/nightly
+          key: hypothesis-nightly-${{ github.run_id }}
+      - name: File what Hypothesis found
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/file_property_failures.py junit.xml

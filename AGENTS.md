@@ -8,6 +8,7 @@ Short rules for agents working in this repository; Claude Code reads them throug
 - torch and JAX are not in the project's environment. To reproduce one failing test of CI, install the pinned versions into `.libraries` as [Compare with torch and JAX](docs/contributing.md#compare-with-torch-and-jax) says. It is not for routine checks: CI makes those (below).
 - Every Markdown file has each paragraph and each bullet on one line, never wrapped at 80 columns or any other width. `tests/test_markdown.py` fails on a wrapped line, and `python tools/markdown_lines.py FILE` joins one. Write pull request bodies the same way.
 - Every change gets a bullet in `CHANGELOG.md` under `## Unreleased`. A change to CI, the tests or the tools goes under `### Internal`; add that heading if it is missing. One line per bullet, in the file's voice.
+- A property-test failure is never "pre-existing on `main`" or "unrelated to this change": file it as an issue with the failing case Hypothesis printed (unless one is open), pin it with `@example(...)`, and fix it or leave it filed. Local runs replay every worktree's failures, so one another session found shows up in yours: that is a bug on `main`, not noise. [When a property test fails](docs/contributing.md#when-a-property-test-fails) gives the details.
 - Generated files are regenerated, never edited by hand: `_tables.py`, `_libraries/*_types.py`, `_libraries/raises.py`, `_found.py`, `tools/comparison.json`, the golden capture. [docs/contributing.md](docs/contributing.md) gives each command.
 
 ## Heavy checks run on CI, not locally

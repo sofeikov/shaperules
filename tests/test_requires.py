@@ -72,6 +72,8 @@ def _shape_matches(real: tuple[int, ...], expect: tuple[str | int | sr.AnyDim, .
 
 
 # --- Hypothesis chain generator ------------------------------------------------------------------------------
+# Each runner returns what NumPy returns, a NumPy scalar where it gives one, never wrapped in `np.asarray`,
+# which would make a new array where NumPy gives a scalar and hide that from the steps after it (#219).
 
 
 @st.composite
@@ -153,16 +155,16 @@ def random_chain(
         elif kind == "dot":
             r1, r2 = pick_ref(), pick_ref()
             steps.append(Step("dot", Ref(r1), Ref(r2)))
-            runners.append(lambda env, r1=r1, r2=r2: np.asarray(np.dot(env[r1], env[r2])))
+            runners.append(lambda env, r1=r1, r2=r2: np.dot(env[r1], env[r2]))
         elif kind == "inner":
             r1, r2 = pick_ref(), pick_ref()
             steps.append(Step("inner", Ref(r1), Ref(r2)))
-            runners.append(lambda env, r1=r1, r2=r2: np.asarray(np.inner(env[r1], env[r2])))
+            runners.append(lambda env, r1=r1, r2=r2: np.inner(env[r1], env[r2]))
         elif kind == "vecdot":
             r1, r2 = pick_ref(), pick_ref()
             axis = draw(st.integers(-2, 1))
             steps.append(Step("vecdot", Ref(r1), Ref(r2), axis=axis))
-            runners.append(lambda env, r1=r1, r2=r2, axis=axis: np.asarray(np.vecdot(env[r1], env[r2], axis=axis)))
+            runners.append(lambda env, r1=r1, r2=r2, axis=axis: np.vecdot(env[r1], env[r2], axis=axis))
         elif kind == "concatenate":
             r1, r2 = pick_ref(), pick_ref()
             axis = draw(st.one_of(st.none(), st.integers(-2, 2)))
@@ -188,8 +190,8 @@ def random_chain(
             keepdims = draw(st.booleans())
             steps.append(Step("reduce_shape", red, Ref(r1), axis=axis, keepdims=keepdims))
             runners.append(
-                lambda env, r1=r1, red=red, axis=axis, keepdims=keepdims: np.asarray(
-                    getattr(np, red)(env[r1], axis=axis, keepdims=keepdims)
+                lambda env, r1=r1, red=red, axis=axis, keepdims=keepdims: getattr(np, red)(
+                    env[r1], axis=axis, keepdims=keepdims
                 )
             )
         elif kind == "arg_reduce":
@@ -198,15 +200,13 @@ def random_chain(
             keepdims = draw(st.booleans())
             steps.append(Step("arg_reduce", Ref(r1), axis=axis, keepdims=keepdims))
             runners.append(
-                lambda env, r1=r1, axis=axis, keepdims=keepdims: np.asarray(
-                    np.argmax(env[r1], axis=axis, keepdims=keepdims)
-                )
+                lambda env, r1=r1, axis=axis, keepdims=keepdims: np.argmax(env[r1], axis=axis, keepdims=keepdims)
             )
         elif kind == "index_int":
             r1 = pick_ref()
             idx = draw(st.integers(-2, 2))
             steps.append(Step("index", Ref(r1), idx))
-            runners.append(lambda env, r1=r1, idx=idx: np.asarray(env[r1][idx]))
+            runners.append(lambda env, r1=r1, idx=idx: env[r1][idx])
         elif kind == "index_slice":
             r1 = pick_ref()
             start = draw(st.sampled_from([None, 0, 1, -1]))

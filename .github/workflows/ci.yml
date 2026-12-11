@@ -35,6 +35,12 @@ jobs:
     # A pull request runs the two ends, the oldest Python with the oldest
     # NumPy and the newest Python with the latest. A push to main runs all
     # six pairs. The matrix is JSON since only an expression can choose it.
+    #
+    # On a pull request the property tests draw the same examples every run
+    # (Hypothesis's ci profile), so a red is the change's own. On a push to
+    # main they draw new ones (SHAPERULES_HYPOTHESIS=explore, see
+    # tests/conftest.py), six jobs' worth at no added cost, and the report
+    # job files what Hypothesis finds there as an issue (#219).
     strategy:
       fail-fast: false
       matrix:
@@ -57,12 +63,46 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python }}
       - name: Run the tests against NumPy
+        env:
+          SHAPERULES_HYPOTHESIS: ${{ github.event_name == 'push' && 'explore' || '' }}
         run: |
           if [ "${{ matrix.numpy }}" = "latest" ]; then
-            uv run --python ${{ matrix.python }} pytest
+            uv run --python ${{ matrix.python }} pytest --junitxml=junit.xml
           else
-            uv run --python ${{ matrix.python }} --with 'numpy==${{ matrix.numpy }}' pytest
+            uv run --python ${{ matrix.python }} --with 'numpy==${{ matrix.numpy }}' pytest --junitxml=junit.xml
           fi
+      - name: Keep the test report for the report job
+        if: always() && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.python }}-${{ matrix.numpy == 'latest' && 'latest' || 'oldest' }}
+          path: junit.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    # Files each property test Hypothesis failed on a push to main as an
+    # issue, or comments on the open one, from every test job's report at
+    # once so six jobs make one issue (tools/file_property_failures.py). It
+    # runs only when a test job failed: about 20 s, no Python install.
+    needs: test
+    if: always() && github.event_name == 'push' && needs.test.result == 'failure'
+    name: report (file property-test failures as issues)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: junit-*
+          path: junit
+      - name: File what Hypothesis found
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/file_property_failures.py junit/*/junit.xml
 
   plan:
     # What the libraries checks, profile checks, shape property tests and

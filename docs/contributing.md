@@ -48,6 +48,25 @@ uv run --with 'numpy==2.1.*' python -m pytest
 
 On a push to `main` CI runs the suite on six pairs of Python and NumPy, Python 3.11 to 3.13 with NumPy 2.1 and Python 3.11, 3.13 and 3.14 with the latest. On a pull request it runs the two ends, Python 3.11 with NumPy 2.1 and Python 3.14 with the latest.
 
+### When a property test fails
+
+Where a property test draws its examples, and where a failure it finds goes, depends on the run. `tests/conftest.py` picks the Hypothesis profile before any test module makes its settings:
+
+- A pull request's CI draws the same examples on every run: Hypothesis's own `ci` profile, which it loads on CI, seeds each test from its source and keeps no database. A red on a pull request is then the change's own, never a new draw.
+- A push to `main` draws new examples in each of its six `test` jobs (`SHAPERULES_HYPOTHESIS=explore`), at the same budgets. When one fails, the `report` job files it.
+- The nightly workflow, `.github/workflows/properties-nightly.yml`, runs the NumPy suite with new draws and larger budgets (`SHAPERULES_EXAMPLES=2000`, `SHAPERULES_RUN_EXAMPLES=750`, `SHAPERULES_DECIDED_EXAMPLES=750`), and keeps its example database between nights with `actions/cache`, so a failure it found is replayed first every night until it is fixed.
+- A local run draws new examples, saves what fails in this checkout's `.hypothesis/examples`, and replays every other worktree's and the main checkout's database read only. A failure one worktree found fails in all of them; a replay that passes deletes it only from the checkout that ran it. `SHAPERULES_HYPOTHESIS=alone` uses this checkout's database only. The header of `pytest`'s output says which profile ran.
+
+On CI, `tools/file_property_failures.py` files each failure Hypothesis found as an issue titled `Property test fails: <file>::<test>`, or comments on the open one, with the failing case, the `@reproduce_failure` line, the run and the commit. `--dry-run` prints what it would file.
+
+A failure found anywhere is never left as "pre-existing" or "unrelated". Whoever sees it, on CI or locally, in their own change or not:
+
+1. Files it, unless an issue for it is open: the test, the failing case Hypothesis printed and the commit.
+2. Pins the case on the test with `@example(...)`, so every pull request's CI runs it from then on.
+3. Fixes the rule (or the test, where the test is wrong) and closes the issue.
+
+The `@reproduce_failure(...)` line Hypothesis prints replays a case exactly while you work, and is never committed.
+
 ## Lint and type-check
 
 ```sh
@@ -285,6 +304,7 @@ The workflow also runs on pull requests that touch the package, without the last
 | `tests/test_outcome.py` | The three answers, `unwrap` and `best`. |
 | `tools/release_verify.py`, `tests/test_release.py` | The check a release makes of its tag, version and changelog, and its test. |
 | `tools/markdown_lines.py`, `tests/test_markdown.py` | Every Markdown file one line per paragraph: the joiner and the test. |
+| `tools/file_property_failures.py`, `tests/test_property_failures.py`, `.github/workflows/properties-nightly.yml` | Property-test failures CI finds filed as issues, the nightly run with new draws, and their test, which also holds `tests/conftest.py`'s shared example database ([When a property test fails](#when-a-property-test-fails)). |
 | `docs/`, `mkdocs.yml` | This site. |
 | `tools/docs_hooks.py` | The MkDocs hook: the source zipped into the site, console sessions, and the answers and counts the home page shows before Python loads. |
 | `docs/javascripts/` | The live examples: `shaperules-live.js`, the Run control, the playground and the widget, and `sr_live.py`, the Python the browser and the hook both run. `math.js`, which typesets a page's mathematics with KaTeX. |
