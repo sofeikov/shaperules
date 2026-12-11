@@ -19,7 +19,7 @@ import shaperules as sr
 from shaperules import ANY, Known, Refused, Unknown
 from shaperules import layout as L
 
-from .oracle import EXCEPTIONS, LARGE, assignments, at, seen, shapes
+from .oracle import EXCEPTIONS, LARGE, assignments, at, satisfiable, seen, shapes
 from .test_facts import facts
 from .test_shape_rules import RUNS, keys
 
@@ -197,7 +197,8 @@ def test_layouts_of_views_with_facts(
     # The shape rules a layout rule calls read the same facts, and can
     # answer with the one case the facts leave.
     for sizes in assignments(base):
-        if f.holds(sizes):
+        # `holds` passes a fact over a name the base leaves out; `satisfiable` asks for some size of it (#222).
+        if f.holds(sizes) and satisfiable(f, sizes):
             held(base, ops, kind, sizes, likely=False, facts=f)
 
 

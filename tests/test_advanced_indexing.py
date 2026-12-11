@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from shaperules import Known, Refused, Unknown
@@ -23,6 +23,7 @@ from .oracle import (
     matches,
     numpy_only,
     refused_as,
+    satisfiable,
     seen,
     shapes,
     xp,
@@ -102,7 +103,8 @@ def check_advanced(
     cases = answer.cases if isinstance(answer, Unknown) else None
     for sizes in assignments(*inputs):
         sizes.setdefault(LENGTH, length if isinstance(length, int) else 0)
-        if facts is not None and not facts.holds(sizes):
+        # `holds` passes a fact over a name the sizes leave out; `satisfiable` asks for some size of it (#222).
+        if facts is not None and not (facts.holds(sizes) and satisfiable(facts, sizes)):
             continue
         real_shape = at(shape, sizes)
         key = real_key(spec, sizes)
@@ -139,6 +141,11 @@ def test_index_by_arrays_and_masks(shape: tuple[str, ...], spec: list[tuple[Any,
 
 @RUNS
 @given(shapes(max_rank=4), advanced_keys(), facts())
+@example(  # k == n == m: at k = 0, m = 2 NumPy refuses, and the facts rule that out (#222)
+    ("0", "0"),
+    [("array", ("k+k", "0")), ("array", ("k+m", "k")), ("basic", False)],
+    sr.Facts().at_most("k", "n").at_most("n", "k").at_most("n", "m").at_most("m", "n"),
+)
 def test_index_by_arrays_and_masks_with_facts(
     shape: tuple[str, ...], spec: list[tuple[Any, ...]], given: sr.Facts
 ) -> None:
