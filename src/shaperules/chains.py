@@ -63,7 +63,7 @@ from .dims import (
 from .facts import Contradiction, Facts
 from .forms import PolyForm
 from .layout import Layout, Reshaped
-from .outcome import Known, Outcome, Refused, Unknown
+from .outcome import Known, Outcome, Refused, Unknown, refused
 
 
 def _ravel_shape(shape: ShapeLike | str, *, facts: Facts | None = None) -> Outcome[Shape]:
@@ -75,6 +75,37 @@ _VIEW_RULES: frozenset[str] = frozenset({
     "index", "transpose", "swapaxes", "moveaxis", "expand_dims", "squeeze", "reshape", "ravel",
 })
 """Rules whose NumPy result is (or may be) a view followed through `shaperules.layout` under `no_copy=True`."""
+
+_SCALAR_RULES: frozenset[str] = frozenset({
+    "arg_reduce", "clip", "dot", "inner", "matmul", "reduce", "reduce_shape", "searchsorted", "vecdot",
+})
+"""Rules whose NumPy call gives a NumPy scalar, not an array, where the result has no axes: `x @ x` of 1-d `x`."""
+
+_SCALAR_KEEPING: frozenset[str] = frozenset({"moveaxis", "squeeze", "swapaxes", "transpose"})
+"""View rules that give a NumPy scalar back for a NumPy scalar: `numpy.transpose(x @ x)`."""
+
+
+@dataclass(frozen=True)
+class _Scalar:
+    """A NumPy scalar a step gives in place of an array with no axes, under `no_copy=True`.
+
+    A scalar has no buffer a later view could keep: `reshape` and `ravel`
+    of one always copy. `maybe` marks a call that may give a scalar or an
+    array with no axes, such as `function_shape` by name, so a view of its
+    result is left open.
+    """
+
+    maybe: bool = False
+    shape: Shape = ()
+
+    def _substitute(self, sizes: Mapping[str, int]) -> _Scalar:
+        return self
+
+
+_SCALAR = _Scalar()
+
+_Held = Layout | _Scalar | None
+"""What `no_copy=True` follows of a value: its layout, a NumPy scalar, or None where a run of axes has none."""
 
 _SHAPE_RULES: Mapping[str, Callable[..., Outcome[Any]]] = MappingProxyType({
     # Axes.
@@ -826,7 +857,7 @@ class _State:
     when: Condition
     shapes: dict[str | int, Shape]
     facts: Facts
-    layouts: dict[str | int, Layout | None] | None = None
+    layouts: dict[str | int, _Held] | None = None
 
 
 def _c_order_or_none(shape: Shape) -> Layout | None:
@@ -868,25 +899,58 @@ def _view_step(
     else:
         return False, None
 
-    if isinstance(first, Ref):
-        operand_layout = state.layouts[first.to]
-    else:
-        operand_layout = _c_order_or_none(as_shape(first))
+    operand_layout = state.layouts[first.to] if isinstance(first, Ref) else _c_order_or_none(as_shape(first))
     if operand_layout is None:
         return True, None
+    if isinstance(operand_layout, _Scalar):
+        if operand_layout.maybe:
+            return True, Unknown(f"{step.rule} of a result that may be a NumPy scalar, which has no buffer to keep")
+        if step.rule in ("reshape", "ravel"):
+            return True, refused("reshape-copies", f"{step.rule} copies a NumPy scalar")
+        # Not a view of a buffer: the shape rule answers, and `_held` says what NumPy gives back.
+        return False, None
 
     layout_fn = getattr(layout, step.rule)
     kwargs["facts"] = state.facts
     return True, layout_fn(operand_layout, *rest_args, **kwargs)
 
 
-def _extract_layout_outcome(value: Any, rule: str) -> Layout | None:
-    """Extract the resulting `Layout` from a `Known` layout-rule value, or None if it copied."""
-    if rule in ("reshape", "ravel"):
+def _extract_layout_outcome(value: Any, step: Step, state: _State) -> _Held:
+    """Extract the resulting `Layout` from a `Known` layout-rule value, or None if it copied.
+
+    An index that takes every axis with an integer, with no `...`, gives a
+    NumPy scalar: `x[0]` of 1-d `x`.
+    """
+    if step.rule in ("reshape", "ravel"):
         assert isinstance(value, Reshaped)
         return value.layout if value.view else None
     assert isinstance(value, Layout)
+    if not value.shape and _gives_scalar(step, state):
+        return _SCALAR
     return value
+
+
+def _gives_scalar(step: Step, state: _State) -> bool:
+    """Whether NumPy gives a NumPy scalar for this step where its result has no axes."""
+    if step.rule in _SCALAR_RULES:
+        return True
+    if step.rule == "index":
+        key = step.args[1] if len(step.args) > 1 else step.kwargs.get("key")
+        return all(item is not Ellipsis for item in (key if isinstance(key, tuple) else (key,)))
+    if step.rule in _SCALAR_KEEPING and state.layouts is not None:
+        first = step.args[0] if step.args else None
+        return isinstance(first, Ref) and isinstance(state.layouts[first.to], _Scalar)
+    return False
+
+
+def _held(step: Step, state: _State, shape: Shape) -> _Held:
+    """What `no_copy=True` follows of the result of a step the shape rule answered: C order, or a NumPy scalar."""
+    if not shape:
+        if step.rule == "function_shape":
+            return _Scalar(maybe=True)
+        if _gives_scalar(step, state):
+            return _SCALAR
+    return _c_order_or_none(shape)
 
 
 def _requires_impl(
@@ -910,7 +974,7 @@ def _requires_impl(
     input_names = frozenset(name for shape in chain.inputs.values() for name in names(shape))
     live_keys_by_step = _live_after(chain.steps)
     initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
-    initial_layouts: dict[str | int, Layout | None] | None = (
+    initial_layouts: dict[str | int, _Held] | None = (
         {k: chain.layouts[k] if k in chain.layouts else _c_order_or_none(v) for k, v in chain.inputs.items()}
         if no_copy
         else None
@@ -924,7 +988,7 @@ def _requires_impl(
         if not paths:
             break
         live_keys = live_keys_by_step[step_index]
-        merged: dict[tuple[Any, ...], tuple[Condition, tuple[Shape, ...], tuple[Layout | None, ...] | None]] = {}
+        merged: dict[tuple[Any, ...], tuple[Condition, tuple[Shape, ...], tuple[_Held, ...] | None]] = {}
         step_open: list[Open] = []
         overflow = False
 
@@ -933,10 +997,10 @@ def _requires_impl(
         def record(
             when: Condition,
             shapes_tuple: tuple[Shape, ...],
-            layouts_tuple: tuple[Layout | None, ...] | None,
+            layouts_tuple: tuple[_Held, ...] | None,
             *,
             _merged: dict[
-                tuple[Any, ...], tuple[Condition, tuple[Shape, ...], tuple[Layout | None, ...] | None]
+                tuple[Any, ...], tuple[Condition, tuple[Shape, ...], tuple[_Held, ...] | None]
             ] = merged,
             _track: bool = track_layouts,
         ) -> bool:
@@ -976,7 +1040,7 @@ def _requires_impl(
             if isinstance(answer, Known):
                 pins = state.when.pins()
                 if handled_view:
-                    result_lay = _extract_layout_outcome(answer.value, step.rule)
+                    result_lay = _extract_layout_outcome(answer.value, step, state)
                     if result_lay is None:
                         continue
                     if pins:
@@ -992,7 +1056,7 @@ def _requires_impl(
                             result_shape = substitute_shape(result_shape, pins)
                         except ValueError:
                             continue
-                    result_lay = _c_order_or_none(result_shape) if no_copy else None
+                    result_lay = _held(step, state, result_shape) if no_copy else None
 
                 shapes_tuple = tuple(result_shape if k == step_index else state.shapes[k] for k in live_keys)
                 layouts_tuple = (
@@ -1026,19 +1090,19 @@ def _requires_impl(
                 break
 
             expanded = cases.expanded()
-            candidates: list[tuple[Condition, tuple[Shape, ...], tuple[Layout | None, ...] | None]] = []
+            candidates: list[tuple[Condition, tuple[Shape, ...], tuple[_Held, ...] | None]] = []
             has_fresh = False
             for case in expanded:
                 if not isinstance(case.then, Known):
                     continue
                 if handled_view:
-                    case_lay = _extract_layout_outcome(case.then.value, step.rule)
+                    case_lay = _extract_layout_outcome(case.then.value, step, state)
                     if case_lay is None:
                         continue
                     case_shape: Shape = case_lay.shape
                 else:
                     case_shape = case.then.value
-                    case_lay = _c_order_or_none(case_shape) if no_copy else None
+                    case_lay = _held(step, state, case_shape) if no_copy else None
 
                 new_when, pins = _carry_pins(all_of(state.when, case.when))
                 if new_when == FALSE:
@@ -1052,7 +1116,7 @@ def _requires_impl(
                     continue
 
                 live_shapes_list: list[Shape] = []
-                live_layouts_list: list[Layout | None] | None = [] if no_copy else None
+                live_layouts_list: list[_Held] | None = [] if no_copy else None
                 valid_shapes = True
                 for k in live_keys:
                     if no_copy:

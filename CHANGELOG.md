@@ -2,6 +2,17 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- A slice's length under facts that bound the axis to one stretch of sizes is the integer its formula gives there ([#217](https://github.com/sofeikov/shaperules/issues/217)): `index(("m+1",), slice(-1, 0, 2), facts=sr.Facts().at_most("m", 1))` was `((m+1)//2 - m,)`, 0 at both sizes the facts leave, and is `(0,)`, as without facts.
+- `sr.requires(..., no_copy=True)` drops the paths where `reshape` or `ravel` takes a NumPy scalar, which it always copies ([#217](https://github.com/sofeikov/shaperules/issues/217)): NumPy gives a scalar, not an array with no axes, for `matmul`, `dot`, `inner`, `vecdot`, the reductions, `clip` and `searchsorted` where the result has no axes, for an index that takes every axis with an integer and has no `...`, and for `transpose`, `squeeze`, `moveaxis` and `swapaxes` of a scalar. `matmul` of two `(a,)` arrays then `reshape(-1)` had the guard `True`, and has `False`; a `function_shape` result with no axes, which may be either, leaves a view of it open.
+
+### Internal
+
+- `test_requires_no_copy_matches_numpy` runs NumPy's index by integers as NumPy gives it, a scalar where it takes every axis, where it wrapped it in `np.asarray`; `test_requires_no_copy_numpy_scalars` checks each kind of scalar against NumPy, and `test_index` of *Facts* pins the example Hypothesis found ([#217](https://github.com/sofeikov/shaperules/issues/217)).
+
 ## 0.18.0 (2026-12-11)
 
 ### Added

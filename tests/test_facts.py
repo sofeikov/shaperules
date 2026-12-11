@@ -187,6 +187,8 @@ def test_squeeze(shape: tuple[str, ...], axis: int | None, f: sr.Facts) -> None:
 
 @RUNS
 @given(shapes(), keys, facts())
+# One stretch of sizes, 1 and 2, where the length's formula is 0 at both: the answer is 0, as without facts.
+@example(("m+1",), slice(-1, 0, 2), sr.Facts().at_most("m", 1))
 def test_index(shape: tuple[str, ...], key: Any, f: sr.Facts) -> None:
     held(lambda **kw: sr.index(seen(shape), key, **kw), f, [shape], lambda real: empty(real[0])[key], likely=False)
 
