@@ -76,6 +76,7 @@ NumPy compares the shapes of the arrays of `stack` before it looks at the axis. 
 |---|---|---|---|
 | `reshape-size` | `ValueError` | `reshape` | The number of elements never matches the shape asked for, or `-1` has no one value. Under a library that reads only `-1` as the size to work out, as torch and JAX do, a negative size other than `-1`. |
 | `reshape-two-unknowns` | `ValueError` | `reshape` | More than one size of the new shape is `-1`. |
+| `reshape-copies` | `ValueError` | `layout.reshape`, `layout.ravel` (inside `Unknown.cases`) | The reshape or ravel cannot keep the buffer and must copy. Used inside `.cases` so `requires(..., no_copy=True)` drops copying paths; a proven copy returned directly from `layout.reshape` or `layout.ravel` is `Known(Reshaped(view=False, ...))`. |
 | `shape-not-a-tuple` | `TypeError` | `tile`, `reshape`, `broadcast_to`, under a library that takes no integer as a shape; NumPy never does | The shape, or the repetitions, are one integer where a sequence is wanted: torch's `torch.tile(t, 3)`. |
 | `join-empty` | `ValueError` | `concatenate`, `stack`, the stacks, `diff` | No array was given. |
 | `join-scalar` | `ValueError` | `concatenate` | The first array has no axes and so cannot be concatenated; under torch, any array. A later array with no axes under NumPy or JAX has another rank than the first, `join-rank`. |

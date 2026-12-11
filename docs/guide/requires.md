@@ -73,6 +73,65 @@ Pass `expect=` to require the last step's shape to equal a given shape. Paths of
 
 ```
 
+## No copy
+
+Pass `no_copy=True` to require that no `reshape` or `ravel` in the chain copies its buffer. `requires` then carries a [`Layout`](layouts.md) beside each shape — C-order by default for each input, or the layout given in `Chain(..., layouts=...)` (or directly in `inputs`) — routes view steps (`index` with basic keys, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `reshape`, `ravel`) through `shaperules.layout`, and drops every path where `reshape` or `ravel` copies:
+
+```python
+>>> flat = Chain(
+...     inputs={"x": ("m", "n")},
+...     steps=[
+...         Step("transpose", Ref("x")),
+...         Step("reshape", Ref(0), (-1,)),
+...     ],
+... )
+>>> print(sr.requires(flat).guard)
+True
+>>> print(sr.requires(flat, no_copy=True).guard)
+n == 0 or m == 0 or n == 1 or (n >= 2 and m == 1)
+
+```
+
+`Step("ravel", Ref(...))` follows NumPy's `np.ravel` in C order, which keeps the buffer only when the array is C-contiguous, whereas `reshape(..., (-1,))` also views a strided 1-d slice:
+
+```python
+>>> evens_reshape = Chain(
+...     inputs={"x": ("n",)},
+...     steps=[
+...         Step("index", Ref("x"), slice(None, None, 2)),
+...         Step("reshape", Ref(0), (-1,)),
+...     ],
+... )
+>>> evens_ravel = Chain(
+...     inputs={"x": ("n",)},
+...     steps=[
+...         Step("index", Ref("x"), slice(None, None, 2)),
+...         Step("ravel", Ref(0)),
+...     ],
+... )
+>>> print(sr.requires(evens_reshape, no_copy=True).guard)
+True
+>>> print(sr.requires(evens_ravel, no_copy=True).guard)
+(n+1)//2 == 0 or (n+1)//2 == 1
+
+```
+
+Pass non-default input layouts with `layouts=`, or directly as `Layout` values in `inputs`:
+
+```python
+>>> from shaperules import layout
+>>> f_flat = Chain(
+...     inputs={"x": ("m", "n")},
+...     layouts={"x": layout.f_order(("m", "n"))},
+...     steps=[Step("ravel", Ref("x"))],
+... )
+>>> print(sr.requires(f_flat, no_copy=True).guard)
+m == 0 or n == 0 or m == 1 or n == 1
+
+```
+
+Layouts model NumPy's memory views alone; calling `sr.library("jax").requires(..., no_copy=True)` or `sr.library("torch").requires(..., no_copy=True)` raises `ValueError`.
+
 ## Open paths and the path cap
 
 A path stops and enters `open` in three situations:

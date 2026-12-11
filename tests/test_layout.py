@@ -498,3 +498,167 @@ def test_contiguity_that_holds_at_one_small_size_is_likely_false() -> None:
     assert L.f_contiguous(k) == Unknown("the stride k must be 1 or the size 2 must be 1", Known(False))
     assert L.c_contiguous(L.Layout((2,), ("-k",))) == Known(False)
     assert not np.arange(6)[::3].flags.f_contiguous and np.arange(6)[:2].flags.f_contiguous
+
+
+# Cases for copy / contiguity / index / squeeze (#184).
+
+
+def test_layout_cases_for_copy_and_contiguity() -> None:
+    t = L.transpose(L.c_order(("n", "m"))).unwrap()
+
+    cc = L.c_contiguous(t)
+    assert isinstance(cc, Unknown) and cc.cases is not None
+    rv = L.ravel(t)
+    assert isinstance(rv, Unknown) and rv.cases is not None
+    rs = L.reshape(t, (-1,))
+    assert isinstance(rs, Unknown) and rs.cases is not None
+
+    for n in range(5):
+        for m in range(5):
+            sizes = {"n": n, "m": m}
+            base = np.arange(n * m, dtype=np.int64)
+            arr = base.reshape(n, m).T
+            assert cc.cases.at(sizes) == Known(bool(arr.flags.c_contiguous)), sizes
+            raveled = arr.ravel()
+            r_view = raveled.size == 0 or np.shares_memory(raveled, base)
+            assert rv.cases.valid.holds(sizes) == r_view, sizes
+            if r_view:
+                got = rv.cases.at(sizes)
+                assert isinstance(got, Known) and got.value.view is True
+                assert not lies_as(raveled, got.value.layout, base, sizes)
+            else:
+                got = rv.cases.at(sizes)
+                assert isinstance(got, Refused) and got.refusal.kind == "reshape-copies"
+
+            reshaped = arr.reshape(-1)
+            s_view = reshaped.size == 0 or np.shares_memory(reshaped, base)
+            assert rs.cases.valid.holds(sizes) == s_view, sizes
+            if s_view:
+                got = rs.cases.at(sizes)
+                assert isinstance(got, Known) and got.value.view is True
+                assert not lies_as(reshaped, got.value.layout, base, sizes)
+            else:
+                got = rs.cases.at(sizes)
+                assert isinstance(got, Refused) and got.refusal.kind == "reshape-copies"
+
+    # Product-order split (`_compare` in `_split`): non-contiguous (2, 3) reshaped to (n, m) with n*m == 6.
+    strided = L.Layout((2, 3), (6, 1), 0)
+    ans = L.reshape(strided, ("n", "m"))
+    assert isinstance(ans, Unknown) and ans.cases is not None
+    for n in range(7):
+        for m in range(7):
+            sizes = {"n": n, "m": m}
+            got = ans.cases.at(sizes)
+            if n * m != 6:
+                assert isinstance(got, Refused) and got.refusal.kind != "reshape-copies"
+            elif n == 2 and m == 3:
+                assert isinstance(got, Known) and got.value.view is True and got.value.layout.strides == (6, 1)
+            else:
+                assert isinstance(got, Refused) and got.refusal.kind == "reshape-copies"
+
+    # Stride-equality split: (n, 3) with stride (k, 1) flattened to (-1,) is a view iff n <= 1 or k == 3.
+    k_strided = L.Layout(("n", 3), ("k", 1), 0)
+    k_ans = L.reshape(k_strided, (-1,))
+    assert isinstance(k_ans, Unknown) and k_ans.cases is not None
+    for n in range(4):
+        for k in range(5):
+            assert k_ans.cases.valid.holds({"n": n, "k": k}) == (n <= 1 or k == 3)
+
+    # Slice offset cases in layout.index.
+    idx = L.index(L.c_order(("n", 4)), slice(-2, None))
+    assert isinstance(idx, Unknown) and idx.cases is not None
+    for n in range(6):
+        base = np.arange(n * 4, dtype=np.int64)
+        real = base.reshape(n, 4)[-2:]
+        got = idx.cases.at({"n": n})
+        assert isinstance(got, Known)
+        assert not lies_as(real, got.value, base, {"n": n})
+
+
+@RUNS
+@given(shapes(min_rank=1, max_rank=3), st.lists(shuffles, max_size=2), reshapes)
+def test_layout_reshape_ravel_and_contiguity_cases_match_numpy(
+    base: tuple[str, ...], ops: list[tuple[Any, ...]], kind: str
+) -> None:
+    lay: L.Layout | None = L.c_order(seen(base))
+    applied: list[tuple[Any, ...]] = []
+    for op in ops:
+        assert lay is not None
+        step_ans = rule_step(lay, op, None)
+        if not isinstance(step_ans, Known):
+            break
+        lay = step_ans.value
+        applied.append(op)
+    assert lay is not None
+    cc = L.c_contiguous(lay)
+    fc = L.f_contiguous(lay)
+    rv = L.ravel(lay)
+    target = rule_target(lay.shape, kind)
+    rs = None if target is None else L.reshape(lay, target)
+
+    for sizes in assignments(base):
+        real_base = at(base, sizes)
+        if real_base is None:
+            continue
+        owner = np.arange(int(np.prod(real_base)), dtype=np.int64)
+        arr: Any = owner.reshape(real_base)
+        for op in applied:
+            arr = real_step(arr, op)
+
+        for ans, flag in ((cc, "C_CONTIGUOUS"), (fc, "F_CONTIGUOUS")):
+            if isinstance(ans, Unknown) and ans.cases is not None:
+                assert ans.cases.at(sizes) == Known(bool(arr.flags[flag])), (base, applied, sizes, ans)
+
+        if isinstance(rv, Unknown) and rv.cases is not None:
+            raveled = arr.ravel()
+            r_view = raveled.size == 0 or np.shares_memory(raveled, owner)
+            assert rv.cases.valid.holds(sizes) == r_view, (base, applied, sizes, rv.cases.valid)
+            got = rv.cases.at(sizes)
+            if r_view:
+                assert isinstance(got, Known) and got.value.view is True
+                assert not lies_as(raveled, got.value.layout, owner, sizes)
+            else:
+                assert isinstance(got, Refused) and got.refusal.kind == "reshape-copies"
+
+        if isinstance(rs, Unknown) and rs.cases is not None:
+            try:
+                reshaped = arr.reshape(real_target(arr.shape, kind))
+            except Exception as err:  # noqa: BLE001
+                got = rs.cases.at(sizes)
+                assert isinstance(got, Refused) and isinstance(err, EXCEPTIONS[got.refusal.raises])
+            else:
+                s_view = reshaped.size == 0 or np.shares_memory(reshaped, owner)
+                assert rs.cases.valid.holds(sizes) == s_view, (base, applied, kind, sizes, rs.cases.valid)
+                got = rs.cases.at(sizes)
+                if s_view:
+                    assert isinstance(got, Known) and got.value.view is True
+                    assert not lies_as(reshaped, got.value.layout, owner, sizes)
+                else:
+                    assert isinstance(got, Refused) and got.refusal.kind == "reshape-copies"
+
+
+@RUNS
+@given(shapes(min_rank=1, max_rank=3), keys)
+def test_layout_index_cases_match_numpy(base: tuple[str, ...], key: Any) -> None:
+    lay = L.c_order(seen(base))
+    ans = L.index(lay, key)
+    if not isinstance(ans, Unknown) or ans.cases is None:
+        return
+    for sizes in assignments(base):
+        real_base = at(base, sizes)
+        if real_base is None:
+            continue
+        owner = np.arange(int(np.prod(real_base)), dtype=np.int64)
+        arr = owner.reshape(real_base)
+        try:
+            real = arr[key]
+        except Exception as err:  # noqa: BLE001
+            got = ans.cases.at(sizes)
+            assert isinstance(got, Refused) and isinstance(err, EXCEPTIONS[got.refusal.raises])
+            continue
+        got = ans.cases.at(sizes)
+        assert isinstance(got, Known), (base, key, sizes, got)
+        if isinstance(real, np.generic):
+            assert got.value.shape == () and value(got.value.offset, sizes) in (None, int(real))
+        else:
+            assert not lies_as(real, got.value, owner, sizes)

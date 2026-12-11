@@ -494,7 +494,7 @@ TABLE: dict[str, dict[str, Kind]] = {
     "slice_length": {"size": SIZE, "item": SLICE, "facts": FACTS},
     # Repairs and chains.
     "repairs": {"rule": RULE, "operands": SHAPES, "expect": SHAPE_OR_NONE, "axis": AXES, "facts": FACTS},
-    "requires": {"chain": CHAIN, "facts": FACTS, "expect": SHAPE_OR_NONE, "max_paths": LIMIT},
+    "requires": {"chain": CHAIN, "facts": FACTS, "expect": SHAPE_OR_NONE, "max_paths": LIMIT, "no_copy": BOOL},
     # Element types.
     "can_cast": {"source": DTYPE, "target": DTYPE, "casting": CASTING},
     "product_dtype": {"name": DTYPE_NAME, "a": DTYPE, "b": DTYPE},

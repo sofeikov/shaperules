@@ -43,7 +43,7 @@ import itertools
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from math import gcd
-from typing import Generic, TypeVar, cast
+from typing import Any, Generic, TypeVar, cast
 
 from . import forms
 from ._read import integer
@@ -629,7 +629,7 @@ class Split:
         cases: The cases.
     """
 
-    cases: tuple[Case[Sizes], ...]
+    cases: tuple[Case[Any], ...]
 
     @property
     def valid(self) -> Condition:
@@ -668,7 +668,7 @@ class Cases:
         """Where NumPy gives a result and does not raise: every place valid, joined by "and"."""
         return all_of(*(split.valid for split in self.splits))
 
-    def at(self, sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Known[Sizes] | Refused:
+    def at(self, sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Known[Any] | Refused:
         """The answer at one assignment.
 
         Args:
@@ -676,7 +676,7 @@ class Cases:
                 takes them.
 
         Returns:
-            The shape, with the sizes put in, or the refusal.
+            The answer, with the sizes put in, or the refusal.
 
         Raises:
             ValueError: When not exactly one case of a place holds, which
@@ -685,6 +685,14 @@ class Cases:
             TypeError: When a size given is not an integer.
         """
         sizes = _integers(sizes)
+        if _is_value_cases(self.parts):
+            split = self.parts[0]
+            assert isinstance(split, Split)
+            holding = [case for case in split.cases if case.when._holds(sizes)]
+            if len(holding) != 1:
+                raise ValueError(f"{len(holding)} cases hold at {dict(sizes)}, not one")
+            then = holding[0].then
+            return then if isinstance(then, Refused) else Known(_substitute_value(then.value, sizes))
         shape: list[Dim] = []
         refusal: Refused | None = None
         for part in self.parts:
@@ -701,7 +709,7 @@ class Cases:
                 shape.extend(substitute(d, sizes) for d in then.value)
         return refusal if refusal is not None else Known(tuple(shape))
 
-    def under(self, facts: Facts) -> Known[Sizes] | Refused | Cases:
+    def under(self, facts: Facts) -> Known[Any] | Refused | Cases:
         """The cases left once the facts are known.
 
         A case whose condition the facts rule out is dropped, and what the
@@ -720,6 +728,16 @@ class Cases:
         """
         if not isinstance(facts, Facts):
             raise TypeError(f"facts must be a Facts object, not {facts!r}")
+        if _is_value_cases(self.parts):
+            split = self.parts[0]
+            assert isinstance(split, Split)
+            left = [Case(when, case.then) for case in split.cases if (when := _reduce(case.when, facts)) != FALSE]
+            if not left:
+                left = list(split.cases)
+            tidied = _tidy_values(left)
+            if len(tidied) == 1:
+                return tidied[0].then
+            return Cases((Split(tuple(tidied)),))
         parts: list[Dim | Split] = []
         for part in self.parts:
             if not isinstance(part, Split):
@@ -747,19 +765,26 @@ class Cases:
             return Known(cast(Sizes, tuple(parts)))
         return Cases(tuple(parts))
 
-    def expanded(self) -> tuple[Case[Sizes], ...]:
+    def expanded(self) -> tuple[Case[Any], ...]:
         """Every case of the whole answer: the places multiplied out.
 
         A case is a choice of one answer at each place, its condition the
         conditions of those answers joined by "and". The refusal of a
         place is one case, under the condition that the places before it
-        are valid. Cases with the same shape are joined by "or". Exactly
+        are valid. Cases with the same answer are joined by "or". Exactly
         one case holds at every assignment.
 
         Returns:
-            The cases, those with a shape first. There are as many as the
-            product of the number of shapes at each place, and a few more.
+            The cases, those with a `Known` answer first. There are as many
+            as the product of the number of shapes at each place, and a few
+            more.
         """
+        if _is_value_cases(self.parts):
+            split = self.parts[0]
+            assert isinstance(split, Split)
+            known = [case for case in split.cases if isinstance(case.then, Known)]
+            refused = [case for case in split.cases if isinstance(case.then, Refused)]
+            return tuple(_tidy_values([*known, *refused]))
         splits = self.splits
         choices = [[case for case in split.cases if isinstance(case.then, Known)] for split in splits]
         out: list[Case[Sizes]] = []
@@ -1262,6 +1287,44 @@ def _range_empty(parts: Sequence[Condition], facts: Facts) -> bool:
             if span.low > span.high:
                 return True
     return False
+
+
+def _is_value_cases(parts: tuple[Dim | Split, ...]) -> bool:
+    """Whether `Cases.parts` holds a single `Split` of non-shape answers (`Layout`, `Reshaped`, `bool`)."""
+    return (
+        len(parts) == 1
+        and isinstance(parts[0], Split)
+        and any(isinstance(c.then, Known) and not isinstance(c.then.value, tuple) for c in parts[0].cases)
+    )
+
+
+def _substitute_value(value: Any, sizes: Mapping[str, int]) -> Any:
+    """Substitute integer sizes into a case answer (`Sizes`, `bool`, `Layout`, `Reshaped`)."""
+    if isinstance(value, tuple):
+        return tuple(substitute(d, sizes) for d in value)
+    if hasattr(value, "_substitute"):
+        return value._substitute(sizes)
+    return value
+
+
+def _tidy_values(cases: Iterable[Case[Any]]) -> list[Case[Any]]:
+    """Simplify value cases: drop `FALSE`, put pins into each answer, and join equal answers by "or"."""
+    whens: dict[Known[Any] | Refused, list[Condition]] = {}
+    for case in cases:
+        if case.when == FALSE:
+            continue
+        then = case.then
+        fixed = case.when.pins()
+        if fixed and isinstance(then, Known):
+            try:
+                then = Known(_substitute_value(then.value, fixed))
+            except ValueError:
+                continue
+        whens.setdefault(then, []).append(case.when)
+    return [
+        Case(conditions[0] if len(conditions) == 1 else any_of(*conditions), then)
+        for then, conditions in whens.items()
+    ]
 
 
 def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:

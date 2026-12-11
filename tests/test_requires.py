@@ -828,3 +828,232 @@ def test_guard_parts_fields_and_edge_cases() -> None:
     assert again == parts
     with pytest.raises(TypeError):
         parts.solved["z"] = 1  # type: ignore[index]
+
+
+# --- no_copy=True (#184) -------------------------------------------------------------------------------------
+
+
+@st.composite
+def random_view_chain(
+    draw: st.DrawFn,
+) -> tuple[
+    tuple[str, ...],
+    dict[str, tuple[str | int, ...]],
+    Chain,
+    list[tuple[bool, StepRunner]],
+]:
+    """A chain mixing view ops, C-order ops, and at least one reshape/ravel, paired with NumPy runners."""
+    n_names = draw(st.integers(2, 3))
+    names = ("a", "b", "c")[:n_names]
+    atom = st.sampled_from([*names, *names, 0, 1, 2, 3])
+    raw_inputs: dict[str, tuple[str | int, ...]] = {
+        "x0": tuple(draw(st.lists(atom, min_size=1, max_size=3))),
+        "x1": tuple(draw(st.lists(atom, min_size=1, max_size=3))),
+    }
+    n_steps = draw(st.integers(2, 4))
+    steps: list[Step] = []
+    runners: list[tuple[bool, StepRunner]] = []
+    available: list[str | int] = ["x0", "x1"]
+
+    for step_idx in range(n_steps):
+        def pick_ref(idx: int = step_idx) -> str | int:
+            if idx > 0 and draw(st.booleans()):
+                return idx - 1
+            return draw(st.sampled_from(available))
+
+        # Ensure the last step is a reshape or ravel so no_copy is actually exercised.
+        if step_idx == n_steps - 1:
+            kind = draw(st.sampled_from(["reshape_flat", "reshape_div", "ravel"]))
+        else:
+            kind = draw(
+                st.sampled_from([
+                    "transpose",
+                    "swapaxes",
+                    "expand_dims",
+                    "squeeze",
+                    "index_slice",
+                    "index_int",
+                    "broadcast",
+                    "matmul",
+                    "reshape_flat",
+                    "ravel",
+                ])
+            )
+
+        if kind == "transpose":
+            r1 = pick_ref()
+            steps.append(Step("transpose", Ref(r1)))
+            runners.append((False, lambda env, r1=r1: np.transpose(env[r1])))
+        elif kind == "swapaxes":
+            r1 = pick_ref()
+            a1, a2 = draw(st.integers(-2, 1)), draw(st.integers(-2, 1))
+            steps.append(Step("swapaxes", Ref(r1), a1, a2))
+            runners.append((False, lambda env, r1=r1, a1=a1, a2=a2: np.swapaxes(env[r1], a1, a2)))
+        elif kind == "expand_dims":
+            r1 = pick_ref()
+            axis = draw(st.integers(-2, 2))
+            steps.append(Step("expand_dims", Ref(r1), axis))
+            runners.append((False, lambda env, r1=r1, axis=axis: np.expand_dims(env[r1], axis)))
+        elif kind == "squeeze":
+            r1 = pick_ref()
+            axis = draw(st.one_of(st.none(), st.integers(-2, 1)))
+            steps.append(Step("squeeze", Ref(r1), axis=axis))
+            runners.append((False, lambda env, r1=r1, axis=axis: np.squeeze(env[r1], axis=axis)))
+        elif kind == "index_slice":
+            r1 = pick_ref()
+            start = draw(st.sampled_from([None, 0, 1, -1]))
+            stop = draw(st.sampled_from([None, 1, 2, -1]))
+            step = draw(st.sampled_from([None, 1, 2, -1]))
+            sl = slice(start, stop, step)
+            steps.append(Step("index", Ref(r1), sl))
+            runners.append((False, lambda env, r1=r1, sl=sl: env[r1][sl]))
+        elif kind == "index_int":
+            r1 = pick_ref()
+            idx = draw(st.integers(-2, 2))
+            steps.append(Step("index", Ref(r1), idx))
+            runners.append((False, lambda env, r1=r1, idx=idx: np.asarray(env[r1][idx])))
+        elif kind == "broadcast":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("broadcast", Ref(r1), Ref(r2)))
+            runners.append((False, lambda env, r1=r1, r2=r2: _arr(np.broadcast_shapes(env[r1].shape, env[r2].shape))))
+        elif kind == "matmul":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("matmul", Ref(r1), Ref(r2)))
+            runners.append((False, lambda env, r1=r1, r2=r2: np.matmul(env[r1], env[r2])))
+        elif kind == "reshape_flat":
+            r1 = pick_ref()
+            steps.append(Step("reshape", Ref(r1), (-1,)))
+            runners.append((True, lambda env, r1=r1: np.reshape(env[r1], (-1,))))
+        elif kind == "reshape_div":
+            r1 = pick_ref()
+            div = draw(st.integers(1, 3))
+            steps.append(Step("reshape", Ref(r1), (div, -1)))
+            runners.append((True, lambda env, r1=r1, div=div: np.reshape(env[r1], (div, -1))))
+        else:  # ravel
+            r1 = pick_ref()
+            steps.append(Step("ravel", Ref(r1)))
+            runners.append((True, lambda env, r1=r1: np.ravel(env[r1])))
+
+        available.append(step_idx)
+
+    return names, raw_inputs, Chain(raw_inputs, steps), runners
+
+
+def _run_numpy_no_copy(
+    inputs: dict[str, tuple[str | int, ...]],
+    steps: tuple[Step, ...],
+    runners: list[tuple[bool, StepRunner]],
+    sizes: dict[str, int],
+) -> tuple[bool, tuple[int, ...] | None]:
+    env: dict[str | int, np.ndarray[Any, Any]] = {}
+    for name, raw in inputs.items():
+        concrete = tuple(sizes[d] if isinstance(d, str) else d for d in raw)
+        env[name] = np.arange(int(np.prod(concrete)), dtype=np.int64).reshape(concrete)
+    last: np.ndarray[Any, Any] | None = None
+    for i, (step, (check_view, runner)) in enumerate(zip(steps, runners, strict=True)):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                out = runner(env)
+        except NUMPY_ERRORS:
+            return False, None
+        if check_view and out.size > 0:
+            src_ref = step.args[0]
+            assert isinstance(src_ref, Ref)
+            if not np.shares_memory(out, env[src_ref.to]):
+                return False, None
+        env[i] = out
+        last = out
+    assert last is not None
+    return True, tuple(last.shape)
+
+
+@SMALL_RUNS
+@given(random_view_chain())
+def test_requires_no_copy_matches_numpy(
+    drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[tuple[bool, StepRunner]]],
+) -> None:
+    names, raw_inputs, chain, runners = drawn
+    pre = sr.requires(chain, no_copy=True)
+    guard_code = _eval_compiled(str(pre.guard))
+    nec_code = _eval_compiled(str(pre.necessary))
+    for values in itertools.product(range(4), repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        g = pre.guard.holds(sizes)
+        n = pre.necessary.holds(sizes)
+        assert eval(guard_code, {}, sizes) == g
+        assert eval(nec_code, {}, sizes) == n
+        ok, real_shape = _run_numpy_no_copy(raw_inputs, chain.steps, runners, sizes)
+        if pre.complete:
+            assert g == ok, (chain, pre.guard, sizes, ok)
+        else:
+            if g:
+                assert ok, (chain, pre.guard, sizes)
+            if ok:
+                assert n, (chain, pre.necessary, sizes)
+        if g:
+            holding = [p for p in pre.paths if p.when.holds(sizes)]
+            assert holding
+            for p in holding:
+                assert sr.substitute_shape(p.shape, sizes) == real_shape
+
+
+def test_requires_no_copy_examples_and_errors() -> None:
+    # Transposed matrix flattened: without no_copy always runs; with no_copy needs m <= 1 or n <= 1.
+    t_flat = Chain(
+        inputs={"x": ("n", "m")},
+        steps=[Step("transpose", Ref("x")), Step("reshape", Ref(0), (-1,))],
+    )
+    assert sr.requires(t_flat).guard == TRUE
+    nc = sr.requires(t_flat, no_copy=True)
+    assert nc.complete is True
+    for n in range(4):
+        for m in range(4):
+            base = np.arange(n * m, dtype=np.int64).reshape(n, m)
+            out = base.T.reshape(-1)
+            assert nc.guard.holds({"n": n, "m": m}) == (out.size == 0 or np.shares_memory(out, base))
+
+    # Every other element of a 1-d array: reshape(-1) is a view, while ravel() copies unless length <= 1.
+    evens_reshape = Chain(
+        inputs={"x": ("n",)},
+        steps=[Step("index", Ref("x"), slice(None, None, 2)), Step("reshape", Ref(0), (-1,))],
+    )
+    evens_ravel = Chain(
+        inputs={"x": ("n",)},
+        steps=[Step("index", Ref("x"), slice(None, None, 2)), Step("ravel", Ref(0))],
+    )
+    assert sr.requires(evens_reshape, no_copy=True).guard == TRUE
+    rv_nc = sr.requires(evens_ravel, no_copy=True)
+    assert rv_nc.complete is True
+    for n in range(6):
+        base = np.arange(n, dtype=np.int64)
+        out = base[::2].ravel()
+        assert rv_nc.guard.holds({"n": n}) == (out.size == 0 or np.shares_memory(out, base))
+
+    # Non-C-order input layout given via `layouts=` or directly in `inputs=`.
+    f_lay = sr.layout.f_order(("n", "m"))
+    c_from_kw = Chain(inputs={"x": ("n", "m")}, steps=[Step("ravel", Ref("x"))], layouts={"x": f_lay})
+    c_from_in = Chain(inputs={"x": f_lay}, steps=[Step("ravel", Ref("x"))])
+    assert c_from_kw == c_from_in
+    assert pickle.loads(pickle.dumps(c_from_kw)) == c_from_kw
+    f_pre = sr.requires(c_from_kw, no_copy=True)
+    assert f_pre.complete is True
+    for n in range(4):
+        for m in range(4):
+            base = np.asfortranarray(np.arange(n * m, dtype=np.int64).reshape(n, m))
+            out = base.ravel()
+            assert f_pre.guard.holds({"n": n, "m": m}) == (out.size == 0 or np.shares_memory(out, base))
+
+    # no_copy=True works on NumPy Dialect, and raises ValueError on JAX and torch.
+    assert sr.library("numpy").requires(t_flat, no_copy=True) == nc
+    for lib in ("jax", "torch"):
+        with pytest.raises(ValueError, match="numpy"):
+            sr.library(lib).requires(t_flat, no_copy=True)
+
+    # Chain layout validation.
+    with pytest.raises(ValueError):
+        Chain({"x": ("n", "m")}, [Step("ravel", Ref("x"))], layouts={"missing": f_lay})
+    with pytest.raises(ValueError):
+        Chain({"x": ("n",)}, [Step("ravel", Ref("x"))], layouts={"x": f_lay})
+    with pytest.raises(TypeError):
+        Chain({"x": ("n", "m")}, [Step("ravel", Ref("x"))], layouts={"x": (1, 2)})  # type: ignore[dict-item]
