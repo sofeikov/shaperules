@@ -442,9 +442,12 @@ class Facts:
             # with n == 1 an interval cannot see that n*m - m is 0.
             value = forms.substitute(value, self._fixed)
         low, high, divided = _interval(value, self._low, self._high)
-        if original is not value and (low is None or high is None):
+        if original is not value:
             # A formula substitution such as `n == m - 1` can bring in negative terms
-            # that loosen the interval of `n*k` or `n*n`: keep the tighter of both.
+            # that loosen the interval of `n*k` or `n*n`: keep the tighter of both,
+            # whether or not the substituted one has an end (#224: `k*n + 1` with
+            # `n == k - 1` and `1 <= k <= 2` is `k*k - k + 1`, at least 0, where
+            # the original is at least 1).
             orig_low, orig_high, _ = _interval(original, self._low, self._high)
             if orig_low is not None and (low is None or orig_low > low):
                 low = orig_low

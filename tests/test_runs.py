@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 
 from shaperules import ANY_RUN, Known, Refused, Run, Unknown
@@ -688,6 +688,12 @@ def test_index(shape: tuple[str, ...], key: Any, long: dict[str, tuple[int, ...]
 
 @RUNS
 @given(run_shapes(most=3), advanced_keys(concrete=True), st.integers(0, 3), length_three())
+@example(  # likely 0, but 1 at m = 8 (#221)
+    ("m-1", "*B"), [("basic", slice(2, -6, -1))], 0, {"B": (0, 0, 0), "C": (0, 0, 0), "H": (0, 0, 0)}
+)
+@example(  # likely m-9, negative at m = 8 (#221)
+    ("m-1", "*B"), [("basic", slice(2, -6))], 0, {"B": (0, 0, 0), "C": (0, 0, 0), "H": (0, 0, 0)}
+)
 def test_index_by_arrays_and_masks(
     shape: tuple[str, ...], spec: list[tuple[Any, ...]], length: int, long: dict[str, tuple[int, ...]]
 ) -> None:
@@ -698,7 +704,12 @@ def test_index_by_arrays_and_masks(
     answer = sr.index(seen_runs(shape), rule_key(spec, length))
     if isinstance(answer, Unknown) and "from NumPy 2.3" in answer.reason:
         return
-    check_runs(answer, [shape], lambda real: xp.index(empty(real[0]), key), long)
+    # An integer or a slice is read for an axis long enough to hold it, and LARGE's axes are as short as 4: as
+    # `test_index` does, hold the likely reading only of keys of index arrays and masks (#221).
+    bounded = any(
+        entry[0] == "basic" and isinstance(entry[1], (int, slice)) and not isinstance(entry[1], bool) for entry in spec
+    )
+    check_runs(answer, [shape], lambda real: xp.index(empty(real[0]), key), long, likely=not bounded)
 
 
 @RUNS
