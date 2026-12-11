@@ -36,10 +36,14 @@ from .test_shape_rules import (
 
 @st.composite
 def facts(draw: st.DrawFn) -> sr.Facts:
-    """Facts about the names the shapes use: bounds, `name <= other`, and `name == value`."""
+    """Facts about the names the shapes use: bounds, `name <= other`, `name != c`, divisors and equalities."""
     out = sr.Facts()
     for name in NAMES:
-        kind = draw(st.sampled_from(["none", "none", "low", "low", "high", "both", "within", "fixed", "same"]))
+        kind = draw(
+            st.sampled_from(
+                ["none", "none", "low", "low", "high", "both", "within", "fixed", "same", "neq", "div", "formula"]
+            )
+        )
         try:
             if kind == "fixed":
                 out = out.equal(name, draw(st.integers(0, 2)))
@@ -53,6 +57,14 @@ def facts(draw: st.DrawFn) -> sr.Facts:
                 other = draw(st.sampled_from([n for n in NAMES if n != name]))
                 shift = draw(st.sampled_from(["", "", "-1", "+1", "*2"]))
                 out = out.at_most(name, f"{other}{shift}")
+            if kind == "neq":
+                out = out.not_equal(name, draw(st.integers(0, 3)))
+            if kind == "div":
+                out = out.multiple_of(name, draw(st.sampled_from([2, 3, 4])))
+            if kind == "formula":
+                other = draw(st.sampled_from([n for n in NAMES if n != name]))
+                expr = draw(st.sampled_from([f"2*{other}", f"{other}+1", f"{other}-1", f"2*{other}+1"]))
+                out = out.equal(name, expr)
         except ValueError:
             assume(False)
     return out
@@ -439,8 +451,10 @@ def test_a_name_fixed_twice() -> None:
         sr.Facts().equal("n", 1).equal("n", 2)
     with pytest.raises(ValueError, match="contradict"):
         sr.Facts().equal("n", "m").at_least("n", 3).at_most("m", 2)
-    with pytest.raises(ValueError, match="one name"):
-        sr.Facts().equal("n", "m + 1")
+    with pytest.raises(ValueError, match="in terms of itself"):
+        sr.Facts().equal("n", "n + 1")
+    with pytest.raises(ValueError, match="ANY"):
+        sr.Facts().equal("n", sr.ANY)
 
 
 def test_a_size_the_facts_pin_to_one_stretches() -> None:
@@ -624,3 +638,210 @@ def test_a_contradiction_is_told_from_an_argument_the_facts_refuse() -> None:
     with pytest.raises(ValueError) as refused:
         sr.Facts().at_most("m", "n+")
     assert not isinstance(refused.value, Contradiction)
+
+
+def test_not_equal() -> None:
+    import pickle
+
+    from shaperules.facts import Contradiction
+
+    n, m = sr.sym("n"), sr.sym("m")
+    # `n != 0` is stored as the bound `n >= 1`, and negative values change nothing.
+    assert sr.Facts().not_equal("n", 0) == sr.Facts().at_least("n", 1)
+    assert repr(sr.Facts().not_equal("n", 0)) == "Facts(n >= 1)"
+    assert sr.Facts().not_equal("n", -1) == sr.Facts()
+
+    # Bounds tighten past excluded integers.
+    assert sr.Facts().at_least("n", 1).not_equal("n", 1).low("n") == 2
+    assert sr.Facts().not_equal("n", 1).at_least("n", 1).low("n") == 2
+    assert sr.Facts().at_most("n", 2).not_equal("n", 2).high("n") == 1
+    assert sr.Facts().at_most("n", 1).not_equal("n", 1).bounds("n") == (0, 0)
+
+    # `squeeze`, `broadcast`, and `dims` read `n != 1`.
+    f = sr.Facts().not_equal("n", 1)
+    assert repr(f) == "Facts(n != 1)"
+    assert pickle.loads(pickle.dumps(f)) == f
+    assert f.holds({"n": 0}) and not f.holds({"n": 1}) and f.holds({"n": 2})
+    assert sr.squeeze(("n", 3), facts=f) == Known((n, 3))
+    assert isinstance(sr.squeeze(("n", 3), 0, facts=f), Refused)
+    assert not sr.dims.can_be("n", 1, f) and sr.dims.can_be("n", 0, f)
+    assert sr.dims.unequal("n", 1, f) and sr.dims.unequal("2*n + 1", 3, f)
+    assert isinstance(sr.broadcast(("n",), (3,), facts=f.not_equal("n", 3)), Refused)
+
+    # Shared across equal names and checked against fixed integers.
+    same = sr.Facts().equal("n", "m").not_equal("n", 1)
+    assert sr.squeeze(("m", 3), facts=same) == Known((m, 3))
+    assert not same.holds({"m": 1})
+    assert sr.dims.unequal("n", "m", sr.Facts().equal("n", 1).not_equal("m", 1))
+
+    # Contradictions and argument checks.
+    with pytest.raises(Contradiction):
+        sr.Facts().equal("n", 1).not_equal("n", 1)
+    with pytest.raises(Contradiction):
+        sr.Facts().at_least("n", 1).at_most("n", 2).not_equal("n", 1).not_equal("n", 2)
+    with pytest.raises(TypeError):
+        sr.Facts().not_equal("n", 1.5)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        sr.Facts().not_equal("n", True)
+    k = sr.fresh("k")
+    assert sr.squeeze((k, 3), facts=sr.Facts().not_equal(k, 1)) == Known((k, 3))
+
+
+def test_multiple_of() -> None:
+    import pickle
+
+    from shaperules.facts import Contradiction
+
+    n, b, s, d = sr.sym("n"), sr.sym("b"), sr.sym("s"), sr.sym("d")
+    f = sr.Facts().multiple_of("n", 4)
+    assert repr(f) == "Facts(n % 4 == 0)"
+    assert pickle.loads(pickle.dumps(f)) == f
+    assert sr.Facts().multiple_of("n", 1) == sr.Facts()
+    assert f.holds({"n": 0}) and f.holds({"n": 4}) and not f.holds({"n": 2})
+
+    # `reshape` with `-1` reads a divisor, including with a symbolic common factor.
+    assert sr.reshape(("n",), (4, -1), facts=f) == Known((4, sr.dims.floordiv(n, 4)))
+    assert sr.reshape(("n",), (2, -1), facts=f) == Known((2, sr.dims.floordiv(n, 2)))
+    assert isinstance(sr.reshape(("n + 1",), (4, -1), facts=f), Refused)
+    assert isinstance(sr.reshape(("n",), (6, -1), facts=f), Unknown)
+    assert sr.reshape(("n",), (6, -1), facts=sr.Facts().multiple_of("n", 2).multiple_of("n", 3)) == Known(
+        (6, sr.dims.floordiv(n, 6))
+    )
+    attn = sr.Facts().multiple_of("d", 4).at_least("b", 1).at_least("s", 1)
+    assert sr.reshape(("b", "s", "d"), ("b", "s", 4, -1), facts=attn) == Known((b, s, 4, sr.dims.floordiv(d, 4)))
+    assert isinstance(sr.reshape(("b", "s", "d + 1"), ("b", "s", 4, -1), facts=sr.Facts().multiple_of("d", 4)), Refused)
+
+    # `squeeze`, `broadcast` and `dims` use divisibility too.
+    assert sr.squeeze(("n", 3), facts=f) == Known((n, 3))
+    assert isinstance(sr.broadcast(("n",), (3,), facts=f), Refused)
+    assert sr.dims.unequal("n", "2*m + 1", sr.Facts().multiple_of("n", 2))
+    assert not sr.dims.can_be("n", 1, f)
+
+    # Bounds tighten to multiples of the divisor, and impossible intervals contradict.
+    assert sr.Facts().at_least("n", 1).multiple_of("n", 4).low("n") == 4
+    assert sr.Facts().at_most("n", 3).multiple_of("n", 4).bounds("n") == (0, 0)
+    with pytest.raises(Contradiction):
+        sr.Facts().equal("n", 6).multiple_of("n", 4)
+    with pytest.raises(Contradiction):
+        sr.Facts().at_least("n", 5).at_most("n", 7).multiple_of("n", 4)
+    with pytest.raises(ValueError, match="positive"):
+        sr.Facts().multiple_of("n", 0)
+    with pytest.raises(ValueError, match="positive"):
+        sr.Facts().multiple_of("n", -2)
+    with pytest.raises(TypeError):
+        sr.Facts().multiple_of("n", True)
+    with pytest.raises(TypeError):
+        sr.Facts().multiple_of("n", 2.5)  # type: ignore[arg-type]
+
+
+def test_equal_to_formula() -> None:
+    import pickle
+
+    from shaperules.facts import Contradiction
+
+    b, c = sr.sym("b"), sr.sym("c")
+    f = sr.Facts().equal("b", "2*c")
+    assert repr(f) == "Facts(b == 2*c)"
+    assert pickle.loads(pickle.dumps(f)) == f
+    assert f.simplify("b") == sr.parse("2*c")
+    assert f.holds({"b": 6, "c": 3}) and not f.holds({"b": 5, "c": 3}) and not f.holds({"b": 3})
+    assert sr.dims.equal("b", "2*c", f)
+    assert sr.dims.unequal("b", "2*m + 1", f)
+    assert sr.squeeze(("b", 3), facts=f) == Known((b, 3))
+    assert sr.reshape(("b",), (2, -1), facts=f) == Known((2, sr.dims.floordiv(b, 2)))
+    assert sr.reshape(("b",), ("c", -1), facts=f.at_least("c", 1)) == Known((c, 2))
+    assert sr.broadcast(("b",), ("2*c",), facts=f) == Known((sr.parse("2*c"),))
+
+    # Chains settle in either order, and bounds propagate both ways.
+    assert sr.Facts().equal("a", "b + 1").equal("b", "2*c").simplify("a") == sr.parse("2*c + 1")
+    assert sr.Facts().equal("b", "2*c").equal("a", "b + 1").simplify("a") == sr.parse("2*c + 1")
+    g = f.at_least("b", 3)
+    assert g.low("c") == 2 and g.low("b") == 4
+    h = sr.Facts().equal("n", "m - 1")
+    assert h.low("m") == 1 and h.bounds("n*k") == (0, None) and not sr.dims.can_be("n*n", 5, h)
+
+    # Two equations can pin a name; consistent cycles stay valid.
+    pinned = sr.Facts().equal("a", "b + 1").equal("a", "2*b")
+    assert pinned.bounds("b") == (1, 1) and pinned.bounds("a") == (2, 2)
+    cycle = sr.Facts().equal("a", "b + 1").equal("b", "a - 1")
+    assert cycle.holds({"a": 3, "b": 2}) and not cycle.holds({"a": 3, "b": 3})
+
+    # Contradictions.
+    for bad in (
+        lambda: sr.Facts().equal("b", "2*c").equal("b", 3),
+        lambda: sr.Facts().equal("b", "2*c").equal("b", "2*c + 1"),
+        lambda: sr.Facts().equal("a", "b + 1").equal("b", "a + 1"),
+        lambda: sr.Facts().equal("b", "2*c + 1").multiple_of("b", 2),
+        lambda: sr.Facts().equal("b", "2*c").at_most("b", "2*c - 1"),
+    ):
+        with pytest.raises(Contradiction):
+            bad()
+
+
+@st.composite
+def mixed_stated_facts(draw: st.DrawFn) -> list[tuple[str, str, str | int]]:
+    """Stated facts across all kinds: bounds, `name <= formula`, `name != c`, divisors and `name == formula`."""
+    out: list[tuple[str, str, str | int]] = []
+    for name in NAMES:
+        for _ in range(draw(st.integers(0, 2))):
+            kind = draw(st.sampled_from([">=", "<=", "within", "!=", "%", "=="]))
+            if kind in (">=", "<=", "!="):
+                out.append((name, kind, draw(st.integers(0, 3))))
+            elif kind == "%":
+                out.append((name, "%", draw(st.sampled_from([2, 3, 4]))))
+            elif kind == "==":
+                other = draw(st.sampled_from([n for n in NAMES if n != name]))
+                expr = draw(st.sampled_from([other, f"2*{other}", f"{other}+1", f"{other}-1", f"2*{other}+1"]))
+                out.append((name, "==", expr))
+            else:
+                a, b = draw(st.permutations([n for n in NAMES if n != name]))
+                shape = draw(st.sampled_from(["{a}", "{a} - 1", "{a} + {b}", "{a} - {b}"]))
+                out.append((name, "<=", shape.format(a=a, b=b)))
+    return out
+
+
+@RUNS
+@given(mixed_stated_facts())
+def test_extended_facts_contradict_only_where_nothing_satisfies_them(
+    stated: list[tuple[str, str, str | int]],
+) -> None:
+    def satisfied(sizes: dict[str, int]) -> bool:
+        for who, relation, bound in stated:
+            if relation == "%":
+                assert isinstance(bound, int)
+                if sizes[who] % bound != 0:
+                    return False
+                continue
+            value = bound if isinstance(bound, int) else sr.forms.evaluate(sr.parse(bound), sizes)
+            if (
+                (relation == ">=" and sizes[who] < value)
+                or (relation == "<=" and sizes[who] > value)
+                or (relation == "!=" and sizes[who] == value)
+                or (relation == "==" and sizes[who] != value)
+            ):
+                return False
+        return True
+
+    every = [dict(zip(NAMES, values, strict=True)) for values in itertools.product(range(9), repeat=len(NAMES))]
+    f = sr.Facts()
+    try:
+        for who, relation, bound in stated:
+            if relation == ">=":
+                f = f.at_least(who, bound)  # type: ignore[arg-type]
+            elif relation == "<=":
+                f = f.at_most(who, bound)
+            elif relation == "!=":
+                f = f.not_equal(who, bound)  # type: ignore[arg-type]
+            elif relation == "%":
+                f = f.multiple_of(who, bound)  # type: ignore[arg-type]
+            else:
+                f = f.equal(who, bound)
+    except ValueError:
+        assert not any(satisfied(sizes) for sizes in every), stated
+        return
+    for sizes in every:
+        assert f.holds(sizes) == satisfied(sizes), (stated, f, sizes)
+        if satisfied(sizes):
+            for name in NAMES:
+                low, high = f.bounds(name)
+                assert (low is None or sizes[name] >= low) and (high is None or sizes[name] <= high), (stated, sizes)

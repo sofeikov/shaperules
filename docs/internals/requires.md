@@ -147,12 +147,14 @@ Exactness. The cases of one call cover every assignment, one case each (`Cases` 
 
 The issue's prerequisite 2 asks for facts that hold a condition, so that a path's condition narrows the calls after it.
 
-**What `Facts` holds today.** Bounds: `name >= c`, `name <= c`, `name <= size` over other names, and a run's least rank. `equal` states a name fixed to an integer or to another name. `Condition.as_facts` turns a bound, or bounds joined by "and", into facts, and returns None for everything else:
+**What `Facts` holds.** Bounds (`name >= c`, `name <= c`, `name <= size` over other names), `name != c`, divisibility (`c` divides `name`), equalities (`name == value` for an integer, another name or a formula), and a run's least rank (extended in [#176](https://github.com/sofeikov/shaperules/issues/176)). `Condition.as_facts` turns any of those, or their "and", into facts, and returns None for disjunctions, non-divisibility and general inequalities:
 
 ```python
 >>> c = sr.cases
 >>> print(c.compare("n", "!=", 1).as_facts(), c.compare("b", "==", "2*c").as_facts(), c.divides("a", 4).as_facts())
-None None None
+Facts(n != 1) Facts(b == 2*c) Facts(a % 4 == 0)
+>>> print((c.compare("n", "==", 1) | c.compare("n", "==", 3)).as_facts(), (~c.divides("a", 4)).as_facts())
+None None
 >>> c.compare("n", ">=", 1).as_facts()
 Facts(n >= 1)
 

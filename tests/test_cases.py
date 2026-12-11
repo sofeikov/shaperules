@@ -288,12 +288,79 @@ def test_a_bound_is_a_fact_for_its_branch() -> None:
     assert compare("n", "==", 3).as_facts() == sr.Facts().at_least("n", 3).at_most("n", 3)
     assert compare("n", "==", "m").as_facts() == sr.Facts().at_most("n", "m").at_most("m", "n")
     assert compare("n", ">=", 2).as_facts(sr.Facts().at_most("k", 3)) == sr.Facts().at_most("k", 3).at_least("n", 2)
-    # Not a bound: a fact cannot say it.
-    assert compare("n", "!=", 1).as_facts() is None
-    assert divides("n", 2).as_facts() is None
+    # Non-bound facts: `!=`, divisibility and a name equal to a formula.
+    assert compare("n", "!=", 1).as_facts() == sr.Facts().not_equal("n", 1)
+    assert divides("a", 4).as_facts() == sr.Facts().multiple_of("a", 4)
+    assert divides("2*a", 4).as_facts() == sr.Facts().multiple_of("a", 2)
+    assert compare("b", "==", "2*c").as_facts() == sr.Facts().equal("b", "2*c")
+    assert compare("2*c", "==", "b").as_facts() == sr.Facts().equal("b", "2*c")
+    joined = all_of(compare("n", "!=", 1), divides("a", 4), compare("b", "==", "2*c")).as_facts()
+    assert joined == sr.Facts().not_equal("n", 1).multiple_of("a", 4).equal("b", "2*c")
+    # Conditions facts still cannot express: disjunctions, non-divisibility, general inequalities.
     assert any_of(compare("n", "==", 3), compare("n", "==", 1)).as_facts() is None
+    assert (~divides("n", 2)).as_facts() is None
+    assert compare("n", "!=", "m").as_facts() is None
+    assert compare("2*b", "==", "3*c").as_facts() is None
     with pytest.raises(ValueError):
         compare("n", "<=", 2).as_facts(sr.Facts().at_least("n", 5))
+    with pytest.raises(ValueError):
+        divides("n", 4).as_facts(sr.Facts().equal("n", 6))
+    with pytest.raises(ValueError):
+        compare("n", "!=", 1).as_facts(sr.Facts().equal("n", 1))
+
+
+def test_non_bound_facts_settle_cases_and_branches() -> None:
+    sq = sr.squeeze(("n", 3))
+    assert isinstance(sq, Unknown) and sq.cases is not None
+    not_one = sq.cases.expanded()[1].when.as_facts()
+    assert not_one == sr.Facts().not_equal("n", 1)
+    assert sq.cases.under(not_one) == Known((N, 3))
+    assert sr.squeeze(("n", 3), facts=not_one) == Known((N, 3))
+
+    rsh = sr.reshape(("n",), (4, -1))
+    assert isinstance(rsh, Unknown) and rsh.cases is not None
+    by_four = rsh.cases.expanded()[0].when.as_facts()
+    assert by_four == sr.Facts().multiple_of("n", 4)
+    assert rsh.cases.under(by_four) == Known((4, sr.dims.floordiv(N, 4)))
+    assert sr.reshape(("n",), (4, -1), facts=by_four) == Known((4, sr.dims.floordiv(N, 4)))
+
+    even = sr.Facts().equal("b", "2*c")
+    rsh_b = sr.reshape(("b",), (2, -1))
+    assert isinstance(rsh_b, Unknown) and rsh_b.cases is not None
+    assert rsh_b.cases.under(even) == Known((2, sr.dims.floordiv("b", 2)))
+
+    # Multiple exclusions and bounds exhaust a broadcast split.
+    bc = sr.broadcast(("m",), (3,))
+    assert isinstance(bc, Unknown) and bc.cases is not None
+    narrow = sr.Facts().at_least("m", 1).at_most("m", 3).not_equal("m", 2)
+    assert bc.cases.under(narrow) == Known((3,))
+    assert sr.broadcast(("m",), (3,), facts=narrow) == Known((3,))
+    assert any_of(compare("m", "==", 1), compare("m", "==", 3)).under(narrow) is True
+    assert all_of(compare("m", "!=", 1), compare("m", "!=", 3)).under(narrow) is False
+    assert divides("n", 4).under(sr.Facts().multiple_of("n", 4)) is True
+    assert divides("n + 1", 4).under(sr.Facts().multiple_of("n", 2)) is False
+
+
+@RUNS
+@given(conditions(), facts())
+def test_as_facts_and_under_agree_with_holds(condition: sr.Condition, f: sr.Facts) -> None:
+    """`as_facts` matches `holds` at every small assignment, and `under` never disagrees with it."""
+    from shaperules.facts import Contradiction
+
+    every = [{"n": n, "m": m, "k": k} for n in range(4) for m in range(4) for k in range(4)]
+    verdict = condition.under(f)
+    if verdict is not None:
+        for sizes in every:
+            if f.holds(sizes):
+                assert condition.holds(sizes) is verdict, (condition, f, sizes, verdict)
+    try:
+        combined = condition.as_facts(f)
+    except Contradiction:
+        assert not any(f.holds(sizes) and condition.holds(sizes) for sizes in every), (condition, f)
+        return
+    if combined is not None:
+        for sizes in every:
+            assert combined.holds(sizes) is (f.holds(sizes) and condition.holds(sizes)), (condition, f, combined, sizes)
 
 
 def test_a_rule_given_facts_takes_the_one_case_left() -> None:
@@ -1111,21 +1178,32 @@ def test_condition_pins() -> None:
 
 
 def test_condition_facts_part() -> None:
-    mixed = all_of(compare("n", ">=", 1), compare("n", "!=", 2), compare("k", "<=", "n"), divides("m", 2))
+    mixed = all_of(
+        compare("n", ">=", 1),
+        compare("n", "!=", 2),
+        compare("k", "<=", "n"),
+        divides("m", 2),
+        ~divides("k", 3),
+    )
     assert mixed.as_facts() is None
-    assert mixed.facts_part() == sr.Facts().at_least("n", 1).at_most("k", "n")
+    assert mixed.facts_part() == sr.Facts().at_least("n", 1).not_equal("n", 2).at_most("k", "n").multiple_of("m", 2)
     base = sr.Facts().at_most("m", 5)
-    assert mixed.facts_part(base) == base.at_least("n", 1).at_most("k", "n")
-    assert compare("n", "!=", 1).facts_part() == sr.Facts()
-    assert compare("n", "!=", 1).facts_part(base) == base
-    assert divides("n", 2).facts_part() == sr.Facts()
+    assert (
+        mixed.facts_part(base)
+        == base.at_least("n", 1).not_equal("n", 2).at_most("k", "n").multiple_of("m", 2)
+    )
+    assert compare("n", "!=", 1).facts_part() == sr.Facts().not_equal("n", 1)
+    assert compare("n", "!=", 1).facts_part(base) == base.not_equal("n", 1)
+    assert divides("n", 2).facts_part() == sr.Facts().multiple_of("n", 2)
+    assert (~divides("n", 2)).facts_part() == sr.Facts()
+    assert (~divides("n", 2)).facts_part(base) == base
     assert any_of(compare("n", "==", 1), compare("n", "==", 3)).facts_part() == sr.Facts()
     assert TRUE.facts_part() == sr.Facts()
     assert FALSE.facts_part() == sr.Facts()
     with pytest.raises(sr.facts.Contradiction):
-        all_of(compare("n", "<=", 2), compare("m", "!=", 1)).facts_part(sr.Facts().at_least("n", 5))
+        all_of(compare("n", "<=", 2), ~divides("m", 2)).facts_part(sr.Facts().at_least("n", 5))
     with pytest.raises(sr.facts.Contradiction):
-        all_of(compare("n", "<=", "m"), compare("m", "<=", "n - 1"), compare("k", "!=", 1)).facts_part()
+        all_of(compare("n", "<=", "m"), compare("m", "<=", "n - 1"), ~divides("k", 2)).facts_part()
     # A bound past MAX_TERMS is left out rather than failing with ANY.
     wide = "+".join(f"x{i}" for i in range(64))
     oversized = ~compare("n", ">=", wide)

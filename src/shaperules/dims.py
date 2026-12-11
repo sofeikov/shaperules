@@ -811,9 +811,31 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         return True
     if known is None:
         return False
-    low, high = known.bounds(_difference(a, b))
+    if known._fixed:
+        sa, sb = known.simplify(a), known.simplify(b)
+        if isinstance(sa, int):
+            return not can_be(sb, sa, known)
+        if isinstance(sb, int):
+            return not can_be(sa, sb, known)
+        if not isinstance(sa, AnyDim) and not isinstance(sb, AnyDim):
+            if forms.provably_ne(sa, sb):
+                return True
+            a, b = sa, sb
+    diff = _difference(a, b)
+    low, high = known.bounds(diff)
     if (low is not None and low > 0) or (high is not None and high < 0):
         return True
+    if isinstance(diff, PolyForm):
+        if known._divisors:
+            step = known._step(diff)
+            if step > 1 and forms.constant(diff) % step != 0:
+                return True
+        if known._excluded:
+            linear = forms.as_linear(diff)
+            if linear is not None:
+                name, coeff, const = linear
+                if const % coeff == 0 and -const // coeff in known._excluded.get(name, ()):
+                    return True
     (low_a, high_a), (low_b, high_b) = known.bounds(a), known.bounds(b)
     return (high_a is not None and low_b is not None and high_a < low_b) or (
         high_b is not None and low_a is not None and high_b < low_a
@@ -844,6 +866,8 @@ def can_be(value: DimLike, target: int, facts: Facts | None = None) -> bool:
         return target >= 0
     if isinstance(value, int):
         return value == target
+    if not forms.can_equal(value, target):
+        return False
     if known is not None:
         low, high = known.bounds(value)
         if (low is not None and target < low) or (high is not None and target > high):
@@ -853,7 +877,19 @@ def can_be(value: DimLike, target: int, facts: Facts | None = None) -> bool:
             return fixed == target
         if isinstance(fixed, PolyForm):
             value = fixed
-    return forms.can_equal(value, target)
+            if not forms.can_equal(value, target):
+                return False
+        if known._excluded:
+            linear = forms.as_linear(value)
+            if linear is not None:
+                name, a, c = linear
+                if (target - c) % a == 0 and (target - c) // a in known._excluded.get(name, ()):
+                    return False
+        if known._divisors:
+            step = known._step(value)
+            if step > 1 and (target - forms.constant(value)) % step != 0:
+                return False
+    return True
 
 
 def at_least(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
