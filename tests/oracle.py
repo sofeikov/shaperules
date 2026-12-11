@@ -43,6 +43,7 @@ import importlib.util
 import itertools
 import json
 import os
+import re
 import sys
 import warnings
 from collections.abc import Callable, Iterator, Sequence
@@ -438,6 +439,30 @@ UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
 """The reasons a library's rules give `Unknown` for known sizes by its own decisions, not for want of a rule."""
 
 
+_BEFORE_VERSION = re.compile(r"is an? (\w+) before NumPy (\d+)\.(\d+)")
+"""A reason of NumPy's rules for an answer that differs by NumPy's version: `... is a ValueError before NumPy 2.5`."""
+
+NUMPY_VERSION = tuple(int(part) for part in np.__version__.split(".")[:2])
+"""The version of the NumPy installed, as `(major, minor)`."""
+
+
+def by_version(answer: object) -> tuple[str, tuple[int, ...]] | None:
+    """The exception and the version of an `Unknown` NumPy's rules give where NumPy's answer depends on its version.
+
+    The rules answer for every NumPy supported, not the one installed
+    (#125), so a call whose answer changed between versions is `Unknown`,
+    with the newer answer as the likely reading, even for known sizes
+    (#229). The oracle holds it to the NumPy installed: the likely reading
+    from the version named, and the exception named before it.
+    """
+    if LIBRARY != "numpy" or not isinstance(answer, Unknown) or answer.likely is None:
+        return None
+    found = _BEFORE_VERSION.search(answer.reason)
+    if found is None:
+        return None
+    return found.group(1), (int(found.group(2)), int(found.group(3)))
+
+
 def by_design(answer: object) -> bool:
     """Whether `answer` is an `Unknown` the oracle's library gives for known sizes by its profile's decisions."""
     reasons = UNKNOWN_BY_DESIGN.get(LIBRARY, ())
@@ -488,7 +513,8 @@ def check(
             satisfy them are checked.
     """
     concrete = all(isinstance(sr.dim(d), int) for shape in inputs for d in shape)
-    if concrete and not kept_by_guard(answer) and not by_design(answer):
+    versions = by_version(answer) if concrete else None
+    if concrete and not kept_by_guard(answer) and not by_design(answer) and versions is None:
         # Another library's rules answer Unknown for known sizes only where a guard keeps a bug of the library.
         assert not isinstance(answer, Unknown), f"no answer for known sizes: {answer}"
     if isinstance(answer, Unknown) and answer.cases is not None:
@@ -508,6 +534,16 @@ def check(
             assert matches(answer.value, sizes, real), where
         elif isinstance(answer, Refused):
             assert refused_as(real, answer.refusal.raises), where
+        elif versions is not None:
+            raises, since = versions
+            likely = answer.likely
+            if NUMPY_VERSION < since:
+                assert refused_as(real, raises), where
+            elif isinstance(likely, Refused):
+                assert refused_as(real, likely.refusal.raises), where
+            else:
+                assert isinstance(likely, Known) and not isinstance(real, BaseException), where
+                assert matches(likely.value, sizes, real), where
     if facts is not None and not facts.holds(LARGE):
         return
     if likely and isinstance(answer, Unknown) and answer.likely is not None and not _mentions_hidden(inputs):

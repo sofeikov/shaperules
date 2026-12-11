@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 import shaperules as sr
@@ -543,6 +543,9 @@ def test_arg_reduce_through_the_cases(shape: tuple[str, ...], axis: int | None, 
     st.booleans(),
     facts(),
 )
+# NumPy 2.1 to 2.4 raise ValueError here and 2.5 gives (0,): Unknown for known sizes, held to the NumPy installed (#229)
+@example("quantile", ("0",), (), False, sr.Facts())
+@example("quantile", ("0", "0", "0"), (), False, sr.Facts())
 def test_reduce_shape_through_the_cases(
     name: str, shape: tuple[str, ...], axis: Any, keepdims: bool, f: sr.Facts
 ) -> None:
