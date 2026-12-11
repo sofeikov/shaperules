@@ -11,6 +11,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ### Internal
 
+- `test_index_by_arrays_and_masks_with_facts` and `test_layouts_of_views_with_facts` hold the rules to NumPy only at sizes the facts allow ([#222](https://github.com/sofeikov/shaperules/issues/222)): they skipped with `Facts.holds` alone, which passes a fact over a name the sizes leave out, so `k == n == m` let `k = 0, m = 2` through; they now also ask `satisfiable`, as the oracle's other checks do, and the first test pins the case the nightly run found.
 - `test_requires_no_copy_matches_numpy` runs NumPy's index by integers as NumPy gives it, a scalar where it takes every axis, where it wrapped it in `np.asarray`; `test_requires_no_copy_numpy_scalars` checks each kind of scalar against NumPy, and `test_index` of *Facts* pins the example Hypothesis found ([#217](https://github.com/sofeikov/shaperules/issues/217)).
 
 ## 0.18.0 (2026-12-11)
