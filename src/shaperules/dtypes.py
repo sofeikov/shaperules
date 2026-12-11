@@ -65,7 +65,7 @@ from . import _tables
 from ._context import LIBRARY
 from ._gate import gated, is_array_dtype, ungated
 from ._libraries import NUMPY, Library, codes
-from ._libraries.elements import Dtypes, given_name
+from ._libraries.elements import Dtypes
 from ._libraries.records import ComplexValues, ElementTypes, FloatValues, IntValues
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, UnsupportedArgument, refused
 
@@ -199,17 +199,7 @@ def canonical(dtype: DTypeLike) -> str | type | None:
         machine's byte order, `np.dtype(">i4")` on a little-endian
         machine, is None: byte order is not covered.
     """
-    if dtype is bool:
-        return "bool"
-    if dtype is int or dtype is float or dtype is complex:
-        assert isinstance(dtype, type)
-        return dtype
-    name = given_name(dtype, DTYPE_INFO)
-    if name is None:
-        return None
-    if name == "bool_":
-        name = "bool"
-    return name if name in DTYPE_INFO else None
+    return _NUMPY.canonical(dtype)
 
 
 def kind_bits_name(kind: str, bits: int) -> str | None:
@@ -262,19 +252,11 @@ def promote_all(names: Iterable[str]) -> str | None:
     Returns:
         The promoted name, or None when one is not covered or none is given.
     """
-    listed = list(names)
-    if not listed or any(name not in _RANK for name in listed):
-        return None
-    listed.sort(key=_RANK.__getitem__)
-    result = listed[0]
-    for name in listed[1:]:
-        result = _PAIRS[result, name]
-    return result
+    return _NUMPY.promote_all(names)
 
 
 _PAIRS: dict[tuple[str, str], str] = dict(_NUMPY.pairs)
-"""NumPy's promotion of every two types, from its generated table: read by `promote` and the fold."""
-_RANK: dict[str, int] = dict(_NUMPY.rank)
+"""NumPy's promotion of every two types, from its generated table: read by `promote`."""
 _WEAK_OF: dict[tuple[type, str], str] = dict(_NUMPY.weak_of)
 
 
@@ -432,7 +414,8 @@ def _result_type_zero_d(operands: tuple[DTypeLike, ...], library: Library) -> Ou
     if any(type(operand) is bool or operand is bool for operand in operands):
         other = operands[1] if type(operands[0]) is bool or operands[0] is bool else operands[0]
         if not isinstance(other, ZeroD):
-            return _bool_value(library)
+            taken = _python_bool("result_type", "result_type", 1, types.result_type_pairs, operands, library)
+            return _bool_value(library) if taken is None else taken
         # Beside a 0-d tensor, as beside one with axes, a Python bool, as itself or as the type `bool`, is a
         # number of the lowest kind: torch gives the tensor's own type, for each of its 21.
         name = dtypes.canonical(other.dtype)
@@ -513,21 +496,20 @@ def _result_type_by_value(
                 return Unknown(f"what result_type gives for {_the(operand)} is not tabulated", answer)
             if cell != small:
                 changed.append((operand, cell))
-    errors = {cell for _, cell in changed}
     found: Known[str] | Refused = answer
-    if errors:
-        # As `_combine` has it for a ufunc: an error of one int was found with the other small, and is
-        # the answer beside another that changes the cell, or may, only where it is an `OverflowError`.
-        theirs = {cell for cell in profile if cell in codes.REFUSALS} if doubt else set()
-        alone = len(changed) == 1 and not doubt
-        if not doubt and all(type(operand) is int for operand in operands):
+    if changed:
+        # Each change is an error, found with the other int small.
+        error = _combine_values(
+            [cell for _, cell in changed], [set(profile)] if doubt else [], small,
+            converted_first=library.ints_converted_first,
+        )
+        if error is None and not doubt and all(type(operand) is int for operand in operands):
             both = _python_ints(operands, changed, library, ints)
             if both is not None:
                 return both
-        if len(errors) > 1 or not (alone or (errors == {_OVERFLOW} and theirs <= errors)):
+        if error is None:
             reason = f"what result_type does with the Python ints {_listing(operands, library.dtypes)} is not tabulated"
             return Unknown(reason)
-        (error,) = errors
         culprits = [value for value, cell in changed if cell == error]
         return Refused(_value_refusal("result_type", error, operands, culprits, library))
     if doubt:
@@ -539,19 +521,17 @@ def _result_type_by_value(
 def _python_ints(
     operands: tuple[DTypeLike, ...], changed: list[tuple[int, str]], library: Library, ints: IntValues,
 ) -> Outcome[str] | None:
-    """`result_type` of two Python ints, each given by its value, where some value changes the answer, or None.
+    """`result_type` of two Python ints, each given by its value, that each change the answer, or None.
 
     The library makes a tensor of each before it promotes them, as torch
     does: an int it cannot hold refuses the call whatever the other,
-    `OverflowError`, and two ints it holds only in its unsigned 64-bit
-    type promote to it. That each is read so is in the tables: beside a
-    small int its cell is a refusal, and beside an array of that type it
-    is that type. torch's `result_type(2**63, 2**64 - 1)` is `uint64`,
-    and `result_type(2**63, 2**64)` raises `OverflowError`.
+    `OverflowError` (`_combine_values`, `Library.ints_converted_first`),
+    and two ints it holds only in its unsigned 64-bit type promote to it.
+    That each is read so is in the tables: beside a small int its cell is
+    a refusal, and beside an array of that type it is that type. torch's
+    `result_type(2**63, 2**64 - 1)` is `uint64`, and
+    `result_type(2**63, 2**64)` raises `OverflowError`.
     """
-    overflows = [value for value, cell in changed if cell == _OVERFLOW]
-    if overflows:
-        return Refused(_value_refusal("result_type", _OVERFLOW, operands, overflows, library))
     if len(changed) != len(operands):
         return None
     wide = library.dtypes.kind_bits_name("u", 64)
@@ -577,7 +557,6 @@ def _lone_int(operand: object, library: Library, ints: IntValues) -> Outcome[str
     words for NumPy's own are those it has always had.
     """
     profile = ints.profile(ints.result_type[-1])
-    numpys = library.types is NUMPY.types
     title = _title(library)
     if type(operand) is not int:
         small = _cell_at(ints.probes, profile, 1, 1)
@@ -585,8 +564,8 @@ def _lone_int(operand: object, library: Library, ints: IntValues) -> Outcome[str
         likely = _one(_decode(small, "", library))
         if profile == profile[0] * len(ints.probes) or isinstance(likely, Unknown):
             return likely
-        if numpys:
-            reason = "a Python int alone is int64, or uint64 or an object from 2**63; pass the value"
+        if library.python_int_words is not None:
+            reason = f"a Python int alone is {library.python_int_words}; pass the value"
         else:
             some = ", ".join(sorted({_describe(cell) for cell in profile} - {_describe(small)}))
             reason = f"a Python int alone depends on its value in {title}: some give {some}; pass the value"
@@ -655,10 +634,10 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     """
     library = LIBRARY.get()
     dtypes = library.dtypes
-    # A library whose `can_cast` takes NumPy's five rules reads its arguments as NumPy does: JAX's.
-    numpys = dtypes.castings == CASTINGS
+    # A library whose `can_cast` reads its arguments as NumPy's does: JAX's.
+    numpys = library.can_cast_as_numpy
     if casting not in CASTINGS:
-        if numpys:
+        if numpys is not None:
             # NumPy reads the target first, then the rule, then the source.
             if type(target) in _VALUE_KEYS:
                 return refused("cast-python-number", f"can_cast: the target is {_the_number(target)}, "
@@ -669,13 +648,12 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
             return refused("casting-rule", f"can_cast: casting {casting!r} is not one of "
                            f"{', '.join(map(repr, CASTINGS))}")
         return Unknown(f"can_cast: casting {casting!r} is not one of {', '.join(map(repr, CASTINGS))}")
-    if numpys:
+    if numpys is not None:
         for given, role in ((target, "target"), (source, "source")):
             if type(given) in _VALUE_KEYS:
                 return refused("cast-python-number", f"can_cast: the {role} is {_the_number(given)}, "
                                + ("which is not an element type" if role == "target"
-                                  else f"and {'NumPy 2' if library.types is NUMPY.types else _title(library)} "
-                                  "casts no Python number"), "TypeError")
+                                  else f"and {numpys} casts no Python number"), "TypeError")
     if casting not in dtypes.castings:
         return Unknown(f"can_cast: {library.name}'s can_cast takes no casting rule {casting!r}")
     a, b = dtypes.canonical(source), dtypes.canonical(target)
@@ -919,9 +897,10 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
         nout, cells = 1, row
     if operator and all(_is_number(operand) for operand in operands):
         return Unknown(f"{name} of Python numbers alone is Python's own operator: no array is among the operands")
-    if types is not NUMPY.types and any(type(operand) is bool for operand in operands):
-        refusal = _no_number_taken(name, nout, cells, operands, library)
-        return _bool_value(library) if refusal is None else refusal
+    if any(type(operand) is bool for operand in operands):
+        taken = _python_bool("ufunc_dtypes", name, nout, cells, operands, library)
+        if taken is not None:
+            return taken
     position = 0
     numbers = False
     width = len(types.inputs)
@@ -936,7 +915,7 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
     answer = _decode(cell, f"{name} has no loop for {_listing(operands, library.dtypes)}", library)
     if numbers and not isinstance(answer, Unknown):
         answer = _by_value(name, nout, position, cell, operands, answer, library, operator)
-    if operator and types is NUMPY.types and name in _POWER_OPERATOR:
+    if operator and library.power_operator_before_2_3 and name in _POWER_OPERATOR:
         return _power_before_2_3(name, operands, answer, library)
     return answer
 
@@ -1012,8 +991,9 @@ def _by_value(
     own probes. One whose cell is the table's own, `table`, changes
     nothing, as every one of NumPy's and JAX's is.
 
-    Under NumPy an int that does not fit is the answer whatever the
-    others: NumPy converts each before it runs the loop.
+    Where the library converts each Python int before it runs the loop,
+    as NumPy and torch do (`Library.ints_converted_first`), an int that
+    does not fit is the answer whatever the others.
 
     `operator` reads the profiles of the ufunc's operator, which the
     library was asked apart, `table` being the operator's own cell.
@@ -1066,30 +1046,20 @@ def _by_value(
             continue
         if key == _PY_INT or cell != table:
             found.append(cell)
-    if types is NUMPY.types:
-        overflow = next((cell for cell in found if cell[0] == _OVERFLOW), None)
-        if overflow is not None:
-            # NumPy converts every Python int before its loop runs, so one that does not fit raises
-            # `OverflowError` whatever the others are: `np.power(2**63, -1)` never reaches the negative power.
-            return _value_answer(name, overflow, table, answer, operands, given, library)
-    if not doubts:
-        if not found:
-            return answer
-        cell = _combine(found, table)
-        if cell is None:
-            return Unknown(f"what {name} does with the Python {_plural(operands, library)} "
-                           f"{_listing(operands, library.dtypes)} is not tabulated", answer)
+    if not found and not doubts:
+        return answer
+    converted_first = library.ints_converted_first
+    cell = _combine_values(
+        found, [_chunks(profile, nout) for profile, _, _ in doubts], table, converted_first=converted_first
+    )
+    if cell is not None:
         return _value_answer(name, cell, table, answer, operands, given, library)
-    errors = {cell for cell in found if _is_error(cell)}
-    if len(errors) == 1:
-        # A value meets an error that no value of the type `int` can change.
-        (error,) = errors
-        theirs = {cell for profile, _, _ in doubts for cell in _chunks(profile, nout) if _is_error(cell)}
-        if theirs <= errors and (not theirs or error[0] == _OVERFLOW):
-            return _value_answer(name, error, table, answer, operands, given, library)
+    if not doubts:
+        return Unknown(f"what {name} does with the Python {_plural(operands, library)} "
+                       f"{_listing(operands, library.dtypes)} is not tabulated", answer)
     likely: Known[tuple[str, ...]] | Refused | None = answer
     if found:
-        cell = _combine([*found, *(small for _, small, _ in doubts)], table)
+        cell = _combine_values([*found, *(small for _, small, _ in doubts)], [], table, converted_first=converted_first)
         guess = None if cell is None else _value_answer(name, cell, table, answer, operands, given, library)
         likely = None if isinstance(guess, Unknown) else guess
     others = sorted(
@@ -1176,25 +1146,48 @@ def _is_error(cell: str) -> bool:
     return cell[0] in codes.REFUSALS
 
 
-def _combine(cells: list[str], table: str) -> str | None:
-    """The cell of several Python numbers from each one's, or None where the tables do not hold it.
+def _combine_values(
+    found: list[str], doubts: list[set[str]], table: str, *, converted_first: bool
+) -> str | None:
+    """The cell of a call with several Python numbers, from each one's, or None where the tables do not hold it.
 
-    Each cell was found with the others small. One alone that is not the
-    table's own, `table`, is the answer, and so is an `OverflowError`
-    beside any type: a number that does not fit does not, whatever is
-    beside it. Two that change the cell otherwise are the answer only
-    where they agree on types: an error of one is for the other small, as
-    torch's for 2**63 beside an int64, which two of 2**63 do not meet.
+    The one rule of the ufuncs, `result_type` and the products. `found`
+    holds the cell of each number given by its value, each found with the
+    others small; `doubts` the cells each number given only by its type,
+    the type `int`, may give at its probes. `table` is the cell of the
+    call with every number small.
+
+    Where the library makes an array of each Python int before the call
+    (`converted_first`, `Library.ints_converted_first`), one that does not
+    fit raises `OverflowError` whatever the rest: `np.power(2**63, -1)`
+    never reaches the negative power. Otherwise an error is the answer
+    where nothing beside it can change it: it is the one cell that is not
+    the table's, or an `OverflowError`, a number that does not fit beside
+    any type; and every error a number in doubt may give is it, and is an
+    `OverflowError`, or such a number gives none. Two that change the cell
+    otherwise are the answer only where they agree on types: an error of
+    one is for the other small, as torch's for 2**63 beside an int64,
+    which two of 2**63 do not meet. With a number in doubt and no error,
+    the tables hold no one cell.
     """
-    errors = {cell for cell in cells if _is_error(cell)}
+    if converted_first:
+        overflow = next((cell for cell in found if cell[0] == _OVERFLOW), None)
+        if overflow is not None:
+            return overflow
+    errors = {cell for cell in found if _is_error(cell)}
     if len(errors) > 1:
         return None
-    changed = [cell for cell in cells if cell != table]
-    if errors and len(changed) > 1 and errors != {_OVERFLOW * len(table)}:
-        return None
     if errors:
-        return errors.pop()
-    return cells[0] if len(set(cells)) == 1 else None
+        (error,) = errors
+        fits = error[0] != _OVERFLOW
+        changed = [cell for cell in found if cell != table]
+        theirs = {cell for cells in doubts for cell in cells if _is_error(cell) and cell != table}
+        if (len(changed) <= 1 or not fits) and theirs <= errors and (not theirs or not fits):
+            return error
+        return None
+    if doubts or not found:
+        return None
+    return found[0] if len(set(found)) == 1 else None
 
 
 def _chunks(profile: str, nout: int) -> set[str]:
@@ -1558,12 +1551,13 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     values = [type(operand) is bool for operand in (a, b)]
     zero = [isinstance(operand, ZeroD) for operand in (a, b)]
     if (
-        name in _AXES_NEEDED and any(zero) and types is not NUMPY.types
+        name in _AXES_NEEDED and any(zero) and library.products_refuse_no_axes_first
         and not any(key.startswith(_ZERO_D) for key in keys)  # type: ignore[union-attr]
     ):
         return _product_no_axes_anyway(name, (a, b), keys, values, zero, library)  # type: ignore[arg-type]
-    if any(zero) and any(values) and types is not NUMPY.types:
-        return _bool_value(library)
+    taken = _python_bool("product_dtype", name, 1, cells, (a, b), library) if any(values) else None
+    if isinstance(taken, Refused) or (taken is not None and any(zero)):
+        return taken
     if name in _AXES_NEEDED and any(zero):
         found = _product_no_axes(name, (a, b), keys, zero, cells, library)  # type: ignore[arg-type]
         if found is not None:
@@ -1571,13 +1565,14 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     if name in ("matmul", "vecdot") and any(values) and not any(key in _WEAK_NAMES.values() for key in keys):
         which = values.index(True)
         number = [_PY_INT if value else key for value, key in zip(values, keys, strict=True)]
-        if types is not NUMPY.types and cells[index[number[0]] * width + index[number[1]]] == codes.REFUSED:  # type: ignore[index]
-            # The library takes no Python number here at all, as torch, whose `TypeError` is not for the axes.
-            return _bool_value(library)
+        if taken is not None and cells[index[number[0]] * width + index[number[1]]] == codes.REFUSED:  # type: ignore[index]
+            # The library takes no Python number here at all, whose `TypeError` is not for the axes.
+            return taken
         return refused(f"{name}-scalar", f"{name}: operand {which} is a Python bool, which has no axes")
-    if types is not NUMPY.types and any(values):
-        # But for that refusal, which each library was asked for, a Python bool is NumPy's reading alone.
-        return _bool_value(library)
+    if taken is not None:
+        # But for that refusal, which each library was asked for, a Python bool is read as an array of `bool`
+        # only where the library does so.
+        return taken
     cell = cells[index[keys[0]] * width + index[keys[1]]]  # type: ignore[index]
     if name in ("matmul", "vecdot") and cell == codes.OTHER and any(key in _WEAK_NAMES.values() for key in keys):
         # NumPy's table does not hold the `ValueError` its matmul and vecdot raise for a Python number.
@@ -1645,7 +1640,7 @@ def _product_no_axes(
             return None
         return Refused(Refusal(f"{name}-scalar", message, _measured_class(cell), measured=library.raises is not None))
     if any(numbers):
-        if types is NUMPY.types:
+        if library.no_axes_beside_number_tabulated:
             return None
         return Unknown(f"what {_title(library)}'s {name} does with an operand with no axes beside a Python number "
                        "is not tabulated")
@@ -1711,7 +1706,6 @@ def _product_by_value(
     """
     types = library.types
     index, width = types.input_index, len(types.inputs)
-    numpys = types is NUMPY.types
     slot = _slots(types.inputs, 2)[index[keys[0]] * width + index[keys[1]]]
     cells: list[tuple[int, str]] = []
     doubts: list[tuple[str, str]] = []
@@ -1734,16 +1728,14 @@ def _product_by_value(
     changed = [(i, cell) for i, cell in cells if cell != table]
     errors = {cell for _, cell in changed if cell in codes.REFUSALS}
     found: Outcome[str]
-    if len(errors) > 1:
-        reason = f"what {name} does with the Python ints {_listing(operands, library.dtypes)} is not tabulated"
-        return Unknown(reason, answer)
-    if errors and (len(changed) > 1 or doubts) and errors != {_OVERFLOW}:
-        # An error of one int was found with the other small: beside another that changes the cell,
-        # or may, it is the answer only where it is an `OverflowError`, as `_combine` has it.
-        reason = f"what {name} does with the Python ints {_listing(operands, library.dtypes)} is not tabulated"
-        return Unknown(reason)
     if errors:
-        (error,) = errors
+        # The product makes no array of each int first: `_as_arrays` reads where it does.
+        error = _combine_values(
+            [cell for _, cell in changed], [set(profile) for profile, _ in doubts], table, converted_first=False
+        )
+        if error is None:
+            reason = f"what {name} does with the Python ints {_listing(operands, library.dtypes)} is not tabulated"
+            return Unknown(reason, answer if len(errors) > 1 else None)
         values = [operands[i] for i, cell in changed if cell == error]
         found = Refused(_value_refusal(name, error, operands, values, library))
     elif not changed:
@@ -1756,8 +1748,8 @@ def _product_by_value(
         return found
     if not doubts:
         return found
-    if numpys:
-        return Unknown("a Python int is int64, or uint64 or an object from 2**63; pass the value", found)
+    if library.python_int_words is not None:
+        return Unknown(f"a Python int is {library.python_int_words}; pass the value", found)
     others = sorted({_describe(cell) for profile, _ in doubts for cell in profile} - {_describe(s) for _, s in doubts})
     return Unknown(f"{name} with a Python int depends on its value: some give {', '.join(others)}; pass the value",
                    found)
@@ -1807,9 +1799,10 @@ def _no_number_taken(
     A Python bool given as itself is not tabulated under a library other
     than NumPy. But where the library refuses a Python int, a float and a
     complex in its place beside the same operands, it refuses the bool
-    too: torch, asked for every ufunc and every input beside a bool, did
-    so in each such place, as `atan2(t, True)` raises `TypeError` where
-    `atan2(t, 1)` does. The class is the one measured for a Python int in
+    too: torch, asked for every ufunc and every product and every input
+    beside a bool, did so in each such place, as `atan2(t, True)` and
+    `matmul(t, True)` raise `TypeError` where `atan2(t, 1)` and
+    `matmul(t, 1)` do (`Library.bool_refused_with_numbers`). The class is the one measured for a Python int in
     that place, of which the bool's is the same or a subclass: `add` of a
     `float8_e4m3fn` tensor raises `RuntimeError` for 1 and
     `NotImplementedError` for `True`. Another bool among the operands is
@@ -1837,6 +1830,27 @@ def _no_number_taken(
     return None
 
 
+def _python_bool(
+    rule: str, name: str, nout: int, cells: str, operands: tuple[DTypeLike, ...], library: Library,
+) -> Refused | Unknown[Any] | None:
+    """The answer for a Python bool given as itself among `operands`, or None where the tables answer for it.
+
+    The tables answer where the library reads the bool as an array of
+    `bool` (`Library.bool_as_array`), as NumPy does. Elsewhere it is
+    refused where the library refuses every Python number in its place in
+    `rule`, where that was measured (`Library.bool_refused_with_numbers`,
+    `_no_number_taken`), and `Unknown` otherwise. `cells` and `nout` are
+    `name`'s row in the tables of `rule`.
+    """
+    if library.bool_as_array:
+        return None
+    if rule in library.bool_refused_with_numbers:
+        refusal = _no_number_taken(name, nout, cells, operands, library)
+        if refusal is not None:
+            return refusal
+    return _bool_value(library)
+
+
 def _bool_value(library: Library) -> Unknown[Any]:
     """The answer for a Python bool given as itself under a library other than NumPy.
 
@@ -1852,8 +1866,8 @@ def _bool_value(library: Library) -> Unknown[Any]:
 
 def _not_covered(value: int, library: Library) -> Unknown[str]:
     """The answer for a Python int the library makes what is not an array of a type covered."""
-    if library.types is NUMPY.types:
-        return Unknown(f"NumPy holds {_the(value)} in an object array, which is not covered")
+    if library.ints_in_object_arrays:
+        return Unknown(f"{_title(library)} holds {_the(value)} in an object array, which is not covered")
     return Unknown(f"what {_title(library)} makes of {_the(value)} is not one of the element types covered")
 
 

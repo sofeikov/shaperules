@@ -379,6 +379,28 @@ def test_an_empty_ellipsis_over_a_run_is_unknown() -> None:
     assert isinstance(answer, sr.Unknown)
 
 
+def test_a_python_bool_in_a_product_is_refused_as_a_python_int_is() -> None:
+    """torch's products refuse every Python number, and a Python bool with the same class (#188)."""
+    torch = _torch()
+    for name in torch.product_names():
+        for operands in (("float32", True), (False, "int8"), (sr.dtypes.ZeroD("float32"), True)):
+            answer = torch.product_dtype(name, *operands)
+            assert _kind(answer) == "no-loop", (name, operands, answer)
+            assert answer.refusal.raises == torch.product_dtype(name, *(1 if o is True or o is False else o
+                                                                      for o in operands)).refusal.raises
+    assert _kind(torch.ufunc_dtype("arctan2", "float32", True)) == "no-loop"
+
+
+def test_a_python_int_that_does_not_fit_refuses_a_ufunc_whatever_the_other() -> None:
+    """torch makes a tensor of each Python int first: `add(2**64, 2**63)` raises `OverflowError` (#188)."""
+    torch = _torch()
+    for operands in ((2**64, 2**63), (2**63, 2**64), (2**64, int), (int, -(2**63) - 1)):
+        answer = torch.ufunc_dtype("add", *operands)
+        assert _kind(answer) == "int-overflow" and answer.refusal.raises == "OverflowError", (operands, answer)
+    assert _kind(torch.ufunc_dtype("add", 2**63, 2)) == "int-value"
+    assert _kind(torch.result_type(2**64, 2**63)) == "int-overflow"
+
+
 def test_a_python_bool_takes_the_type_an_array_of_bool_does_not_promote_with() -> None:
     """torch reads `True` as a number of the lowest kind: `result_type(uint16 tensor, True)` is `uint16`."""
     torch = _torch()

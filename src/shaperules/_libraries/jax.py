@@ -200,6 +200,17 @@ def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
         functions=FUNCTIONS,
         # `jnp.result_type` makes no array of a Python int: the default integer, whatever the value.
         lone_int_by_value=False,
+        # Asked of the ufuncs, not of the products.
+        bool_as_array=False,
+        bool_refused_with_numbers=frozenset({"ufunc_dtypes"}),
+        ints_converted_first=False,
+        power_operator_before_2_3=False,
+        # JAX refuses every operand with no axes of `matmul` and `vecdot`, as asked when its tables were made.
+        products_refuse_no_axes_first=True,
+        no_axes_beside_number_tabulated=False,
+        can_cast_as_numpy="JAX",
+        python_int_words=None,
+        ints_in_object_arrays=False,
         reduce_over_an_axis={},
         vector_products=frozenset(),
         # `jnp.negative` is the one `jnp.ufunc` of one input; JAX's other functions of one input are not ufuncs.
