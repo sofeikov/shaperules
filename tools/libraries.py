@@ -14,10 +14,10 @@ NumPy only: `tests/oracle.py` imports it in the default suite, where torch
 and JAX are not installed. `tools/` is not a package; the file is loaded by
 path, like the table generator.
 
-The factories are `numpy()`, `torch()`, `jax(x64)` and `array_api_strict()`,
-and `load(name)` takes the names of `NAMES`. JAX's 64-bit mode is global to
-a process, so `jax(x64)` sets it, and the comparison runs each library in a
-process of its own.
+The factories are `numpy()`, `torch()`, `jax(x64)`, `array_api_strict()`
+and `mlx()`, and `load(name)` takes the names of `NAMES`. JAX's 64-bit mode
+is global to a process, so `jax(x64)` sets it, and the comparison runs each
+library in a process of its own.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-NAMES = ("numpy", "torch", "jax32", "jax64", "array-api-strict")
+NAMES = ("numpy", "torch", "jax32", "jax64", "array-api-strict", "mlx")
 """The libraries `load` knows: JAX once per mode."""
 
 TITLES = {
@@ -988,8 +988,7 @@ def array_api_strict() -> Library:
     return _Strict()
 
 
-# MLX: measured by hand for now (`compare_libraries.py --one mlx OUT`), not
-# yet in `NAMES`, the pins or CI; see issue #244.
+# MLX.
 
 
 class _Mlx(Library):
@@ -1013,16 +1012,44 @@ class _Mlx(Library):
             return lambda arrays, axis=0: function(list(arrays), axis=axis)
 
         def repeat(a: Any, repeats: Any, axis: Any = None) -> Any:
+            # `mx.repeat` takes one int: neither a list of counts nor an array of them.
             if not isinstance(repeats, int):
                 raise NoCounterpart("mx.repeat takes one count")
             return mx.repeat(a, repeats, axis=axis)
+
+        def moveaxis(a: Any, source: Any, destination: Any) -> Any:
+            if not (isinstance(source, int) and isinstance(destination, int)):
+                raise NoCounterpart("mx.moveaxis takes one axis each")
+            return mx.moveaxis(a, source, destination)
+
+        def pad(a: Any, pad_width: Any, mode: str = "constant") -> Any:
+            if mode not in ("constant", "edge"):
+                raise NoCounterpart(f"mx.pad has no mode {mode!r}")
+            if isinstance(pad_width, (list, tuple)) and any(
+                    isinstance(item, (list, tuple)) and len(item) != 2 for item in pad_width):
+                raise NoCounterpart("mx.pad takes widths in pairs")
+            return mx.pad(a, pad_width, mode=mode)
+
+        def zeros_like(a: Any, shape: Any = None) -> Any:
+            return mx.zeros_like(a) if shape is None else mx.zeros(shape, dtype=a.dtype)
 
         table: dict[str, list[Call]] = {
             "index": [Call("a[key]", lambda a, key: a[self.native(key)], "index arrays as arrays")],
             "concatenate": [Call("mx.concatenate", joined(mx.concatenate))],
             "stack": [Call("mx.stack", joined(mx.stack))],
+            "moveaxis": [Call("mx.moveaxis", moveaxis, "one axis each")],
             "repeat": [Call("mx.repeat", repeat, "one count only")],
-            "tile": [Call("mx.tile", lambda a, reps: mx.tile(a, reps if isinstance(reps, int) else list(reps)))],
+            "tile": [Call("mx.tile", lambda a, reps: mx.tile(a, reps if isinstance(reps, int) else list(reps)),
+                          "reps a sequence as a list")],
+            "pad": [Call("mx.pad", pad, "constant and edge only; widths in pairs")],
+            "zeros_like": [Call("mx.zeros_like", zeros_like, "shape=: mx.zeros(shape, dtype=a.dtype)")],
+            "divmod": [Call("mx.divmod", lambda a, b: tuple(mx.divmod(a, b)), "the list it returns as a tuple")],
+            # NumPy's names that MLX spells otherwise, and only MLX: an alias in `_ALIASES` would find
+            # array-api-strict's `max` for `amax` too.
+            "amax": [Call("mx.max", mx.max)],
+            "amin": [Call("mx.min", mx.min)],
+            "deg2rad": [Call("mx.radians", mx.radians)],
+            "rad2deg": [Call("mx.degrees", mx.degrees)],
         }
         if name in table:
             return table[name]
@@ -1086,9 +1113,7 @@ def mlx() -> Library:
 
 
 def load(name: str, eager: bool = False) -> Library:
-    """The library of one of `NAMES`, or `mlx`."""
-    if name == "mlx":
-        return mlx()
+    """The library of one of `NAMES`."""
     if name == "numpy":
         return numpy()
     if name == "torch":
@@ -1097,5 +1122,7 @@ def load(name: str, eager: bool = False) -> Library:
         return jax(x64=name == "jax64", eager=eager)
     if name == "array-api-strict":
         return array_api_strict()
+    if name == "mlx":
+        return mlx()
     raise ValueError(f"no library {name!r}; the libraries are {', '.join(NAMES)}")
 

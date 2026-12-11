@@ -1,7 +1,7 @@
 name: Libraries (weekly)
 
 # What is not required of a pull request: the comparison of NumPy with
-# torch, JAX and array-api-strict on their latest versions, and the shape
+# torch, JAX, array-api-strict and MLX on their latest versions, and the shape
 # property tests with each library as the oracle. A difference in the first
 # is news about a library: raise the pins in tools/libraries-pinned.txt and
 # regenerate tools/comparison.json. The second is for exploring; its report
@@ -29,7 +29,7 @@ jobs:
         run: |
           uv venv --python 3.12 /tmp/libraries
           uv pip install --python /tmp/libraries/bin/python --torch-backend cpu \
-            numpy torch jax array-api-strict hypothesis
+            numpy torch jax array-api-strict "mlx[cpu]" hypothesis
           uv pip install --python /tmp/libraries/bin/python -e .
       - name: Compare with the pinned comparison
         env:

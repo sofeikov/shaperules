@@ -9982,6 +9982,2967 @@
    ],
    "version": "0.12.1"
   },
+  "mlx": {
+   "calls": {
+    "abs": [
+     [
+      "mx.abs",
+      ""
+     ]
+    ],
+    "absolute": [
+     [
+      "mx.abs",
+      ""
+     ]
+    ],
+    "acos": [
+     [
+      "mx.acos",
+      ""
+     ]
+    ],
+    "acosh": [
+     [
+      "mx.acosh",
+      ""
+     ]
+    ],
+    "add": [
+     [
+      "mx.add",
+      ""
+     ]
+    ],
+    "all": [
+     [
+      "mx.all",
+      ""
+     ]
+    ],
+    "amax": [
+     [
+      "mx.max",
+      ""
+     ]
+    ],
+    "amin": [
+     [
+      "mx.min",
+      ""
+     ]
+    ],
+    "any": [
+     [
+      "mx.any",
+      ""
+     ]
+    ],
+    "arccos": [
+     [
+      "mx.arccos",
+      ""
+     ]
+    ],
+    "arccosh": [
+     [
+      "mx.arccosh",
+      ""
+     ]
+    ],
+    "arcsin": [
+     [
+      "mx.arcsin",
+      ""
+     ]
+    ],
+    "arcsinh": [
+     [
+      "mx.arcsinh",
+      ""
+     ]
+    ],
+    "arctan": [
+     [
+      "mx.arctan",
+      ""
+     ]
+    ],
+    "arctan2": [
+     [
+      "mx.arctan2",
+      ""
+     ]
+    ],
+    "arctanh": [
+     [
+      "mx.arctanh",
+      ""
+     ]
+    ],
+    "argmax": [
+     [
+      "mx.argmax",
+      ""
+     ]
+    ],
+    "argmin": [
+     [
+      "mx.argmin",
+      ""
+     ]
+    ],
+    "asin": [
+     [
+      "mx.asin",
+      ""
+     ]
+    ],
+    "asinh": [
+     [
+      "mx.asinh",
+      ""
+     ]
+    ],
+    "atan": [
+     [
+      "mx.atan",
+      ""
+     ]
+    ],
+    "atan2": [
+     [
+      "mx.atan2",
+      ""
+     ]
+    ],
+    "atanh": [
+     [
+      "mx.atanh",
+      ""
+     ]
+    ],
+    "average": [],
+    "bitwise_and": [
+     [
+      "mx.bitwise_and",
+      ""
+     ]
+    ],
+    "bitwise_count": [],
+    "bitwise_invert": [
+     [
+      "mx.bitwise_invert",
+      ""
+     ]
+    ],
+    "bitwise_left_shift": [
+     [
+      "mx.bitwise_left_shift",
+      ""
+     ]
+    ],
+    "bitwise_not": [
+     [
+      "mx.bitwise_invert",
+      ""
+     ]
+    ],
+    "bitwise_or": [
+     [
+      "mx.bitwise_or",
+      ""
+     ]
+    ],
+    "bitwise_right_shift": [
+     [
+      "mx.bitwise_right_shift",
+      ""
+     ]
+    ],
+    "bitwise_xor": [
+     [
+      "mx.bitwise_xor",
+      ""
+     ]
+    ],
+    "broadcast_arrays": [
+     [
+      "mx.broadcast_arrays",
+      ""
+     ]
+    ],
+    "broadcast_shapes": [
+     [
+      "mx.broadcast_shapes",
+      ""
+     ]
+    ],
+    "broadcast_to": [
+     [
+      "mx.broadcast_to",
+      ""
+     ]
+    ],
+    "can_cast": [
+     [
+      "mx.can_cast",
+      ""
+     ]
+    ],
+    "cbrt": [],
+    "ceil": [
+     [
+      "mx.ceil",
+      ""
+     ]
+    ],
+    "clip": [
+     [
+      "mx.clip",
+      ""
+     ]
+    ],
+    "column_stack": [],
+    "concatenate": [
+     [
+      "mx.concatenate",
+      ""
+     ]
+    ],
+    "conj": [
+     [
+      "mx.conj",
+      ""
+     ]
+    ],
+    "conjugate": [
+     [
+      "mx.conjugate",
+      ""
+     ]
+    ],
+    "copysign": [],
+    "cos": [
+     [
+      "mx.cos",
+      ""
+     ]
+    ],
+    "cosh": [
+     [
+      "mx.cosh",
+      ""
+     ]
+    ],
+    "count_nonzero": [
+     [
+      "mx.count_nonzero",
+      ""
+     ]
+    ],
+    "cumprod": [
+     [
+      "mx.cumprod",
+      ""
+     ]
+    ],
+    "cumsum": [
+     [
+      "mx.cumsum",
+      ""
+     ]
+    ],
+    "deg2rad": [
+     [
+      "mx.radians",
+      ""
+     ]
+    ],
+    "degrees": [
+     [
+      "mx.degrees",
+      ""
+     ]
+    ],
+    "diff": [
+     [
+      "mx.diff",
+      ""
+     ]
+    ],
+    "divide": [
+     [
+      "mx.divide",
+      ""
+     ]
+    ],
+    "divmod": [
+     [
+      "mx.divmod",
+      "the list it returns as a tuple"
+     ]
+    ],
+    "dot": [],
+    "dstack": [],
+    "equal": [
+     [
+      "mx.equal",
+      ""
+     ]
+    ],
+    "exp": [
+     [
+      "mx.exp",
+      ""
+     ]
+    ],
+    "exp2": [],
+    "expand_dims": [
+     [
+      "mx.expand_dims",
+      ""
+     ]
+    ],
+    "expm1": [
+     [
+      "mx.expm1",
+      ""
+     ]
+    ],
+    "fabs": [],
+    "float_power": [],
+    "floor": [
+     [
+      "mx.floor",
+      ""
+     ]
+    ],
+    "floor_divide": [
+     [
+      "mx.floor_divide",
+      ""
+     ]
+    ],
+    "fmax": [],
+    "fmin": [],
+    "fmod": [],
+    "frexp": [],
+    "gcd": [],
+    "greater": [
+     [
+      "mx.greater",
+      ""
+     ]
+    ],
+    "greater_equal": [
+     [
+      "mx.greater_equal",
+      ""
+     ]
+    ],
+    "heaviside": [],
+    "hstack": [],
+    "hypot": [],
+    "index": [
+     [
+      "a[key]",
+      "index arrays as arrays"
+     ]
+    ],
+    "inner": [
+     [
+      "mx.inner",
+      ""
+     ]
+    ],
+    "invert": [
+     [
+      "mx.bitwise_invert",
+      ""
+     ]
+    ],
+    "isfinite": [
+     [
+      "mx.isfinite",
+      ""
+     ]
+    ],
+    "isinf": [
+     [
+      "mx.isinf",
+      ""
+     ]
+    ],
+    "isnan": [
+     [
+      "mx.isnan",
+      ""
+     ]
+    ],
+    "isnat": [],
+    "lcm": [],
+    "ldexp": [],
+    "left_shift": [
+     [
+      "mx.left_shift",
+      ""
+     ]
+    ],
+    "less": [
+     [
+      "mx.less",
+      ""
+     ]
+    ],
+    "less_equal": [
+     [
+      "mx.less_equal",
+      ""
+     ]
+    ],
+    "log": [
+     [
+      "mx.log",
+      ""
+     ]
+    ],
+    "log10": [
+     [
+      "mx.log10",
+      ""
+     ]
+    ],
+    "log1p": [
+     [
+      "mx.log1p",
+      ""
+     ]
+    ],
+    "log2": [
+     [
+      "mx.log2",
+      ""
+     ]
+    ],
+    "logaddexp": [
+     [
+      "mx.logaddexp",
+      ""
+     ]
+    ],
+    "logaddexp2": [],
+    "logical_and": [
+     [
+      "mx.logical_and",
+      ""
+     ]
+    ],
+    "logical_not": [
+     [
+      "mx.logical_not",
+      ""
+     ]
+    ],
+    "logical_or": [
+     [
+      "mx.logical_or",
+      ""
+     ]
+    ],
+    "logical_xor": [
+     [
+      "mx.logical_xor",
+      ""
+     ]
+    ],
+    "matmul": [
+     [
+      "mx.matmul",
+      ""
+     ]
+    ],
+    "max": [
+     [
+      "mx.max",
+      ""
+     ]
+    ],
+    "maximum": [
+     [
+      "mx.maximum",
+      ""
+     ]
+    ],
+    "mean": [
+     [
+      "mx.mean",
+      ""
+     ]
+    ],
+    "median": [
+     [
+      "mx.median",
+      ""
+     ]
+    ],
+    "min": [
+     [
+      "mx.min",
+      ""
+     ]
+    ],
+    "minimum": [
+     [
+      "mx.minimum",
+      ""
+     ]
+    ],
+    "mod": [
+     [
+      "mx.remainder",
+      ""
+     ]
+    ],
+    "modf": [],
+    "moveaxis": [
+     [
+      "mx.moveaxis",
+      "one axis each"
+     ]
+    ],
+    "multiply": [
+     [
+      "mx.multiply",
+      ""
+     ]
+    ],
+    "nanargmax": [],
+    "nanargmin": [],
+    "nanmax": [],
+    "nanmean": [],
+    "nanmedian": [],
+    "nanmin": [],
+    "nanpercentile": [],
+    "nanprod": [],
+    "nanquantile": [],
+    "nanstd": [],
+    "nansum": [],
+    "nanvar": [],
+    "negative": [
+     [
+      "mx.negative",
+      ""
+     ]
+    ],
+    "nextafter": [],
+    "not_equal": [
+     [
+      "mx.not_equal",
+      ""
+     ]
+    ],
+    "outer": [
+     [
+      "mx.outer",
+      ""
+     ]
+    ],
+    "pad": [
+     [
+      "mx.pad",
+      "constant and edge only; widths in pairs"
+     ]
+    ],
+    "percentile": [],
+    "positive": [
+     [
+      "mx.positive",
+      ""
+     ]
+    ],
+    "pow": [
+     [
+      "mx.pow",
+      ""
+     ]
+    ],
+    "power": [
+     [
+      "mx.power",
+      ""
+     ]
+    ],
+    "prod": [
+     [
+      "mx.prod",
+      ""
+     ]
+    ],
+    "ptp": [],
+    "quantile": [],
+    "rad2deg": [
+     [
+      "mx.degrees",
+      ""
+     ]
+    ],
+    "radians": [
+     [
+      "mx.radians",
+      ""
+     ]
+    ],
+    "reciprocal": [
+     [
+      "mx.reciprocal",
+      ""
+     ]
+    ],
+    "remainder": [
+     [
+      "mx.remainder",
+      ""
+     ]
+    ],
+    "repeat": [
+     [
+      "mx.repeat",
+      "one count only"
+     ]
+    ],
+    "reshape": [
+     [
+      "mx.reshape",
+      ""
+     ]
+    ],
+    "result_type": [
+     [
+      "mx.result_type",
+      ""
+     ]
+    ],
+    "right_shift": [
+     [
+      "mx.right_shift",
+      ""
+     ]
+    ],
+    "rint": [
+     [
+      "mx.round",
+      ""
+     ]
+    ],
+    "searchsorted": [
+     [
+      "mx.searchsorted",
+      ""
+     ]
+    ],
+    "sign": [
+     [
+      "mx.sign",
+      ""
+     ]
+    ],
+    "signbit": [],
+    "sin": [
+     [
+      "mx.sin",
+      ""
+     ]
+    ],
+    "sinh": [
+     [
+      "mx.sinh",
+      ""
+     ]
+    ],
+    "spacing": [],
+    "sqrt": [
+     [
+      "mx.sqrt",
+      ""
+     ]
+    ],
+    "square": [
+     [
+      "mx.square",
+      ""
+     ]
+    ],
+    "squeeze": [
+     [
+      "mx.squeeze",
+      ""
+     ]
+    ],
+    "stack": [
+     [
+      "mx.stack",
+      ""
+     ]
+    ],
+    "std": [
+     [
+      "mx.std",
+      ""
+     ]
+    ],
+    "subtract": [
+     [
+      "mx.subtract",
+      ""
+     ]
+    ],
+    "sum": [
+     [
+      "mx.sum",
+      ""
+     ]
+    ],
+    "swapaxes": [
+     [
+      "mx.swapaxes",
+      ""
+     ]
+    ],
+    "tan": [
+     [
+      "mx.tan",
+      ""
+     ]
+    ],
+    "tanh": [
+     [
+      "mx.tanh",
+      ""
+     ]
+    ],
+    "tensordot": [
+     [
+      "mx.tensordot",
+      ""
+     ]
+    ],
+    "tile": [
+     [
+      "mx.tile",
+      "reps a sequence as a list"
+     ]
+    ],
+    "transpose": [
+     [
+      "mx.transpose",
+      ""
+     ]
+    ],
+    "true_divide": [
+     [
+      "mx.divide",
+      ""
+     ]
+    ],
+    "trunc": [
+     [
+      "mx.trunc",
+      ""
+     ]
+    ],
+    "var": [
+     [
+      "mx.var",
+      ""
+     ]
+    ],
+    "vecdot": [
+     [
+      "mx.vecdot",
+      ""
+     ]
+    ],
+    "vstack": [],
+    "where": [
+     [
+      "mx.where",
+      ""
+     ]
+    ],
+    "zeros_like": [
+     [
+      "mx.zeros_like",
+      "shape=: mx.zeros(shape, dtype=a.dtype)"
+     ]
+    ]
+   },
+   "element_types": {
+    "binary": {
+     "add": [
+      1,
+      "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFEifFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "arctan2": [
+      1,
+      "fffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVeeeeeeeeeefdVfeeVfffffffffffdVfffVddddddddddddVdddVVVVVVVVVVVVVVVVVVEEEEEEEEEffdVEEEVfffffffffefdVEffVfffffffffefdVEffVVVVVVVVVVVVVVVVVV"
+     ],
+     "atan2": [
+      1,
+      "fffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVfffffffffefdVEffVeeeeeeeeeefdVfeeVfffffffffffdVfffVddddddddddddVdddVVVVVVVVVVVVVVVVVVEEEEEEEEEffdVEEEVfffffffffefdVEffVfffffffffefdVEffVVVVVVVVVVVVVVVVVV"
+     ],
+     "bitwise_and": [
+      1,
+      "?bhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRiRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+     ],
+     "bitwise_left_shift": [
+      1,
+      "BbhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRiRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+     ],
+     "bitwise_or": [
+      1,
+      "?bhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRiRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+     ],
+     "bitwise_right_shift": [
+      1,
+      "BbhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRiRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+     ],
+     "bitwise_xor": [
+      1,
+      "?bhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRiRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+     ],
+     "copysign": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "divide": [
+      1,
+      "fffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFfffffffffefdFEffFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "divmod": [
+      2,
+      "??bbhhiiqqBBHHIIQQeeffddVVEEiiffVVbbbbhhiiqqhhiiqqffeeffddVVEEbbffVVhhhhhhiiqqhhiiqqffeeffddVVEEhhffVViiiiiiiiqqiiiiqqffeeffddVVEEiiffVVqqqqqqqqqqqqqqqqffeeffddVVEEqqffVVBBhhhhiiqqBBHHIIQQeeffddVVEEBBffVVHHiiiiiiqqHHHHIIQQeeffddVVEEHHffVVIIqqqqqqqqIIIIIIQQeeffddVVEEIIffVVQQffffffffQQQQQQQQeeffddVVEEQQffVVeeeeeeeeeeeeeeeeeeeeffddVVffeeeeVVffffffffffffffffffffffddVVffffffVVddddddddddddddddddddddddVVddddddVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVEEEEEEEEEEEEEEEEEEffffddVVEEEEEEVViibbhhiiqqBBHHIIQQeeffddVVEEiiffVVffffffffffffffffffeeffddVVEEffffVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"
+     ],
+     "equal": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "float_power": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "floor_divide": [
+      1,
+      "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFEifFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "fmax": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "fmin": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "fmod": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "gcd": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "greater": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "greater_equal": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "heaviside": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "hypot": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "lcm": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "ldexp": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "left_shift": [
+      1,
+      "BbhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRiRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+     ],
+     "less": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "less_equal": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "logaddexp": [
+      1,
+      "fffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFfffffffffefdFEffFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "logaddexp2": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "logical_and": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "logical_or": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "logical_xor": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "maximum": [
+      1,
+      "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFEifFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "minimum": [
+      1,
+      "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFEifFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "mod": [
+      1,
+      "?bhiqBHIQefdVEifVbbhiqhiqfefdVEbfVhhhiqhiqfefdVEhfViiiiqiiqfefdVEifVqqqqqqqqfefdVEqfVBhhiqBHIQefdVEBfVHiiiqHHIQefdVEHfVIqqqqIIIQefdVEIfVQffffQQQQefdVEQfVeeeeeeeeeefdVfeeVfffffffffffdVfffVddddddddddddVdddVVVVVVVVVVVVVVVVVVEEEEEEEEEffdVEEEVibhiqBHIQefdVEifVfffffffffefdVEffVVVVVVVVVVVVVVVVVV"
+     ],
+     "multiply": [
+      1,
+      "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFEifFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "nextafter": [
+      1,
+      "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"
+     ],
+     "not_equal": [
+      1,
+      "?????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????"
+     ],
+     "pow": [
+      1,
+      "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFEifFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "power": [
+      1,
+      "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFEifFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "remainder": [
+      1,
+      "?bhiqBHIQefdVEifVbbhiqhiqfefdVEbfVhhhiqhiqfefdVEhfViiiiqiiqfefdVEifVqqqqqqqqfefdVEqfVBhhiqBHIQefdVEBfVHiiiqHHIQefdVEHfVIqqqqIIIQefdVEIfVQffffQQQQefdVEQfVeeeeeeeeeefdVfeeVfffffffffffdVfffVddddddddddddVdddVVVVVVVVVVVVVVVVVVEEEEEEEEEffdVEEEVibhiqBHIQefdVEifVfffffffffefdVEffVVVVVVVVVVVVVVVVVV"
+     ],
+     "right_shift": [
+      1,
+      "BbhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRiRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+     ],
+     "subtract": [
+      1,
+      "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFEifFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ],
+     "true_divide": [
+      1,
+      "fffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFfffffffffefdFEffFfffffffffefdFEffFFFFFFFFFFFFFFFFFF"
+     ]
+    },
+    "can_cast": "TTTTTTTTTTTTTTFTTTTFFFFTTTTTFFTTTFFFFTTTTTFFFTTFFFFTTTTTFFFFTFFFFTTTTTFFTTTTTTTTTTTTFFFTTFTTTTTTTTFFFFTFFTTTTTTTFFFFFFFFTTTTTTFFFFFFFFFTTTTFFFFFFFFFFFTTTFFFFFFFFFFFFTTFFFFFFFFFFFFFTFFFFFFFFFFFTTTT",
+    "int_cells": {
+     "abs": "0",
+     "absolute": "0",
+     "acos": "1",
+     "acosh": "1",
+     "add": "23456789ab1cde23456789ab1cde001d1d",
+     "arccos": "1",
+     "arccosh": "1",
+     "arcsin": "1",
+     "arcsinh": "1",
+     "arctan": "1",
+     "arctan2": "1fgh1ijk1b1cle1fgh1ijk1b1cle111l1l",
+     "arctanh": "1",
+     "asin": "1",
+     "asinh": "1",
+     "atan": "1",
+     "atan2": "1fgh1ijk1b1cle1fgh1ijk1b1cle111l1l",
+     "atanh": "1",
+     "bitwise_and": "23456789ammmmm23456789ammmmm00mmmm",
+     "bitwise_invert": "0",
+     "bitwise_left_shift": "23456789ammmmm23456789ammmmm00mmmm",
+     "bitwise_not": "0",
+     "bitwise_or": "23456789ammmmm23456789ammmmm00mmmm",
+     "bitwise_right_shift": "23456789ammmmm23456789ammmmm00mmmm",
+     "bitwise_xor": "23456789ammmmm23456789ammmmm00mmmm",
+     "ceil": "0",
+     "conj": "0",
+     "conjugate": "0",
+     "cos": "1",
+     "cosh": "1",
+     "deg2rad": "1",
+     "degrees": "1",
+     "divide": "1fgh1ijk1b1cde1fgh1ijk1b1cde111d1d",
+     "divmod": "nopqrstuvwxyzAnopqrstuvwxyzABBxzxz",
+     "equal": "CDEFCGHICCCCCCCDEFCGHICCCCCCCCCCCC",
+     "exp": "1",
+     "expm1": "1",
+     "floor": "0",
+     "floor_divide": "23456789ab1cde23456789ab1cde001d1d",
+     "greater": "CDEFCGHICCCCCCCDEFCGHICCCCCCCCCCCC",
+     "greater_equal": "CDEFCGHICCCCCCCDEFCGHICCCCCCCCCCCC",
+     "invert": "0",
+     "isfinite": "C",
+     "isinf": "C",
+     "isnan": "C",
+     "left_shift": "23456789ammmmm23456789ammmmm00mmmm",
+     "less": "CDEFCGHICCCCCCCDEFCGHICCCCCCCCCCCC",
+     "less_equal": "CDEFCGHICCCCCCCDEFCGHICCCCCCCCCCCC",
+     "log": "1",
+     "log10": "1",
+     "log1p": "1",
+     "log2": "1",
+     "logaddexp": "1fgh1ijk1b1cde1fgh1ijk1b1cde111d1d",
+     "logical_and": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+     "logical_not": "C",
+     "logical_or": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+     "logical_xor": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+     "maximum": "23456789ab1cde23456789ab1cde001d1d",
+     "minimum": "23456789ab1cde23456789ab1cde001d1d",
+     "mod": "23456789ab1cle23456789ab1cle001l1l",
+     "multiply": "23456789ab1cde23456789ab1cde001d1d",
+     "negative": "0",
+     "not_equal": "CDEFCGHICCCCCCCDEFCGHICCCCCCCCCCCC",
+     "positive": "J",
+     "pow": "23456789ab1cde23456789ab1cde001d1d",
+     "power": "23456789ab1cde23456789ab1cde001d1d",
+     "rad2deg": "1",
+     "radians": "1",
+     "reciprocal": "1",
+     "remainder": "23456789ab1cle23456789ab1cle001l1l",
+     "right_shift": "23456789ammmmm23456789ammmmm00mmmm",
+     "rint": "0",
+     "sign": "0",
+     "sin": "1",
+     "sinh": "1",
+     "sqrt": "1",
+     "square": "0",
+     "subtract": "23456789ab1cde23456789ab1cde001d1d",
+     "tan": "1",
+     "tanh": "1",
+     "true_divide": "1fgh1ijk1b1cde1fgh1ijk1b1cde111d1d",
+     "trunc": "J"
+    },
+    "int_profiles": [
+     "RRRqqiiiiiiiiiiiiiiiiiiiiqqqqRRRRR",
+     "RRRffffffffffffffffffffffffffRRRRR",
+     "RRRiiiiiiiiiiiiiiiiiiiiiiiiiiRRRRR",
+     "RRRVVVVVVbbbbbbbbVVVVVVVVVVVVRRRRR",
+     "RRRVVVVhhhhhhhhhhhhhhVVVVVVVVRRRRR",
+     "RRRVViiiiiiiiiiiiiiiiiiiiVVVVRRRRR",
+     "RRRqqqqqqqqqqqqqqqqqqqqqqqqqqRRRRR",
+     "RRRVVVVVVVVVBBBBBBBVVVVVVVVVVRRRRR",
+     "RRRVVVVVVVVVHHHHHHHHHHHVVVVVVRRRRR",
+     "RRRVVVVVVVVVIIIIIIIIIIIIIIIVVRRRRR",
+     "RRRQQQQQQQQQQQQQQQQQQQQQQQQQQRRRRR",
+     "RRReeeeeeeeeeeeeeeeeeeeeeeeeeRRRRR",
+     "RRRddddddddddddddddddddddddddRRRRR",
+     "RRRFFFFFFFFFFFFFFFFFFFFFFFFFFRRRRR",
+     "RRREEEEEEEEEEEEEEEEEEEEEEEEEERRRRR",
+     "RRRVVVVVVffffffffVVVVVVVVVVVVRRRRR",
+     "RRRVVVVffffffffffffffVVVVVVVVRRRRR",
+     "RRRVVffffffffffffffffffffVVVVRRRRR",
+     "RRRVVVVVVVVVfffffffVVVVVVVVVVRRRRR",
+     "RRRVVVVVVVVVfffffffffffVVVVVVRRRRR",
+     "RRRVVVVVVVVVfffffffffffffffVVRRRRR",
+     "RRRVVVVVVVVVVVVVVVVVVVVVVVVVVRRRRR",
+     "RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
+     "RRRRRRiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiRRRRRRRRRR",
+     "RRRRRRVVVVVVVVVVVVbbbbbbbbbbbbbbbbVVVVVVVVVVVVVVVVVVVVVVVVRRRRRRRRRR",
+     "RRRRRRVVVVVVVVhhhhhhhhhhhhhhhhhhhhhhhhhhhhVVVVVVVVVVVVVVVVRRRRRRRRRR",
+     "RRRRRRVVVViiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiVVVVVVVVRRRRRRRRRR",
+     "RRRRRRqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqRRRRRRRRRR",
+     "RRRRRRVVVVVVVVVVVVVVVVVVBBBBBBBBBBBBBBVVVVVVVVVVVVVVVVVVVVRRRRRRRRRR",
+     "RRRRRRVVVVVVVVVVVVVVVVVVHHHHHHHHHHHHHHHHHHHHHHVVVVVVVVVVVVRRRRRRRRRR",
+     "RRRRRRVVVVVVVVVVVVVVVVVVIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIVVVVRRRRRRRRRR",
+     "RRRRRRQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQRRRRRRRRRR",
+     "RRRRRReeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeRRRRRRRRRR",
+     "RRRRRRffffffffffffffffffffffffffffffffffffffffffffffffffffRRRRRRRRRR",
+     "RRRRRRddddddddddddddddddddddddddddddddddddddddddddddddddddRRRRRRRRRR",
+     "RRRRRRVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVRRRRRRRRRR",
+     "RRRRRREEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEERRRRRRRRRR",
+     "RRRRRRqqqqiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiqqqqqqqqRRRRRRRRRR",
+     "RRR??????????????????????????RRRRR",
+     "RRRVVVVVV????????VVVVVVVVVVVVRRRRR",
+     "RRRVVVV??????????????VVVVVVVVRRRRR",
+     "RRRVV????????????????????VVVVRRRRR",
+     "RRRVVVVVVVVV???????VVVVVVVVVVRRRRR",
+     "RRRVVVVVVVVV???????????VVVVVVRRRRR",
+     "RRRVVVVVVVVV???????????????VVRRRRR",
+     "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    ],
+    "methods": {
+     "add": "--------------",
+     "arctan2": "--------------",
+     "atan2": "--------------",
+     "bitwise_and": "--------------",
+     "bitwise_left_shift": "--------------",
+     "bitwise_or": "--------------",
+     "bitwise_right_shift": "--------------",
+     "bitwise_xor": "--------------",
+     "copysign": "--------------",
+     "divide": "--------------",
+     "equal": "--------------",
+     "float_power": "--------------",
+     "floor_divide": "--------------",
+     "fmax": "--------------",
+     "fmin": "--------------",
+     "fmod": "--------------",
+     "gcd": "--------------",
+     "greater": "--------------",
+     "greater_equal": "--------------",
+     "heaviside": "--------------",
+     "hypot": "--------------",
+     "lcm": "--------------",
+     "ldexp": "--------------",
+     "left_shift": "--------------",
+     "less": "--------------",
+     "less_equal": "--------------",
+     "logaddexp": "--------------",
+     "logaddexp2": "--------------",
+     "logical_and": "--------------",
+     "logical_or": "--------------",
+     "logical_xor": "--------------",
+     "maximum": "--------------",
+     "minimum": "--------------",
+     "mod": "--------------",
+     "multiply": "--------------",
+     "nextafter": "--------------",
+     "not_equal": "--------------",
+     "pow": "--------------",
+     "power": "--------------",
+     "remainder": "--------------",
+     "right_shift": "--------------",
+     "subtract": "--------------",
+     "true_divide": "--------------"
+    },
+    "operators": {
+     "+a": "?bhiqBHIQefdFE---",
+     "-a": "VbhiqBHIQefdFE---",
+     "a != b": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????---??????????????---??????????????---",
+     "a % b": "?bhiqBHIQefdVEifVbbhiqhiqfefdVEbfVhhhiqhiqfefdVEhfViiiiqiiqfefdVEifVqqqqqqqqfefdVEqfVBhhiqBHIQefdVEBfVHiiiqHHIQefdVEHfVIqqqqIIIQefdVEIfVQffffQQQQefdVEQfVeeeeeeeeeefdVfeeVfffffffffffdVfffVddddddddddddVdddVVVVVVVVVVVVVVVVVVEEEEEEEEEffdVEEEVibhiqBHIQefdVE---fffffffffefdVE---VVVVVVVVVVVVVV---",
+     "a & b": "?bhiqBHIQVVVVViVVbbhiqhiqRVVVVVbVVhhhiqhiqRVVVVVhVViiiiqiiqRVVVVViVVqqqqqqqqRVVVVVqVVBhhiqBHIQVVVVVBVVHiiiqHHIQVVVVVHVVIqqqqIIIQVVVVVIVVQRRRRQQQQVVVVVQVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---",
+     "a * b": "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFE---fffffffffefdFE---FFFFFFFFFFFFFF---",
+     "a ** b": "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFE---fffffffffefdFE---FFFFFFFFFFFFFF---",
+     "a + b": "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFE---fffffffffefdFE---FFFFFFFFFFFFFF---",
+     "a - b": "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFE---fffffffffefdFE---FFFFFFFFFFFFFF---",
+     "a / b": "fffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFfffffffffefdFEffFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFfffffffffefdFE---fffffffffefdFE---FFFFFFFFFFFFFF---",
+     "a // b": "?bhiqBHIQefdFEifFbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhfFiiiiqiiqfefdFEifFqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIfFQffffQQQQefdFEQfFeeeeeeeeeefdFfeeFfffffffffffdFfffFddddddddddddFdddFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEFibhiqBHIQefdFE---fffffffffefdFE---FFFFFFFFFFFFFF---",
+     "a < b": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????---??????????????---??????????????---",
+     "a << b": "BbhiqBHIQVVVVViVVbbhiqhiqRVVVVVbVVhhhiqhiqRVVVVVhVViiiiqiiqRVVVVViVVqqqqqqqqRVVVVVqVVBhhiqBHIQVVVVVBVVHiiiqHHIQVVVVVHVVIqqqqIIIQVVVVVIVVQRRRRQQQQVVVVVQVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---",
+     "a <= b": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????---??????????????---??????????????---",
+     "a == b": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????---??????????????---??????????????---",
+     "a > b": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????---??????????????---??????????????---",
+     "a >= b": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????---??????????????---??????????????---",
+     "a >> b": "BbhiqBHIQVVVVViVVbbhiqhiqRVVVVVbVVhhhiqhiqRVVVVVhVViiiiqiiqRVVVVViVVqqqqqqqqRVVVVVqVVBhhiqBHIQVVVVVBVVHiiiqHHIQVVVVVHVVIqqqqIIIQVVVVVIVVQRRRRQQQQVVVVVQVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---",
+     "a @ b": "VVVVVVVVVefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVVefdFE!!!VVVVVVVVVefdFE!!!VVVVVVVVVefdFE!!!VffffVVVVefdFE!!!eeeeeeeeeefdFf!!!fffffffffffdFf!!!ddddddddddddFd!!!FFFFFFFFFFFFFF!!!EEEEEEEEEffdFE!!!!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---",
+     "a ^ b": "?bhiqBHIQVVVVViVVbbhiqhiqRVVVVVbVVhhhiqhiqRVVVVVhVViiiiqiiqRVVVVViVVqqqqqqqqRVVVVVqVVBhhiqBHIQVVVVVBVVHiiiqHHIQVVVVVHVVIqqqqIIIQVVVVVIVVQRRRRQQQQVVVVVQVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---",
+     "a | b": "?bhiqBHIQVVVVViVVbbhiqhiqRVVVVVbVVhhhiqhiqRVVVVVhVViiiiqiiqRVVVVViVVqqqqqqqqRVVVVVqVVBhhiqBHIQVVVVVBVVHiiiqHHIQVVVVVHVVIqqqqIIIQVVVVVIVVQRRRRQQQQVVVVVQVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---!!!!!!!!!!!!!!---",
+     "abs(a)": "?bhiqBHIQefdfE---",
+     "~a": "?bhiqBHIQVVVVV---"
+    },
+    "products": {
+     "dot": "-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------",
+     "inner": "VVVVVVVVVefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVVefdFE!!!VVVVVVVVVefdFE!!!VVVVVVVVVefdFE!!!VffffVVVVefdFE!!!eeeeeeeeeefdFf!!!fffffffffffdFf!!!ddddddddddddFd!!!FFFFFFFFFFFFFF!!!EEEEEEEEEffdFE!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+     "matmul": "VVVVVVVVVefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVVefdFE!!!VVVVVVVVVefdFE!!!VVVVVVVVVefdFE!!!VffffVVVVefdFE!!!eeeeeeeeeefdFf!!!fffffffffffdFf!!!ddddddddddddFd!!!FFFFFFFFFFFFFF!!!EEEEEEEEEffdFE!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+     "outer": "?bhiqBHIQefdFE!!!bbhiqhiqfefdFE!!!hhhiqhiqfefdFE!!!iiiiqiiqfefdFE!!!qqqqqqqqfefdFE!!!BhhiqBHIQefdFE!!!HiiiqHHIQefdFE!!!IqqqqIIIQefdFE!!!QffffQQQQefdFE!!!eeeeeeeeeefdFf!!!fffffffffffdFf!!!ddddddddddddFd!!!FFFFFFFFFFFFFF!!!EEEEEEEEEffdFE!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+     "tensordot": "VVVVVVVVVefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVfefdFE!!!VVVVVVVVVefdFE!!!VVVVVVVVVefdFE!!!VVVVVVVVVefdFE!!!VffffVVVVefdFE!!!eeeeeeeeeefdFf!!!fffffffffffdFf!!!ddddddddddddFd!!!FFFFFFFFFFFFFF!!!EEEEEEEEEffdFE!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+     "vecdot": "iiiiqIIIQefdFE!!!iiiiqiiqfefdFE!!!iiiiqiiqfefdFE!!!iiiiqiiqfefdFE!!!qqqqqqqqfefdFE!!!IiiiqIIIQefdFE!!!IiiiqIIIQefdFE!!!IqqqqIIIQefdFE!!!QffffQQQQefdFE!!!eeeeeeeeeefdFf!!!fffffffffffdFf!!!ddddddddddddFd!!!FFFFFFFFFFFFFF!!!EEEEEEEEEffdFE!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    },
+    "reductions": {
+     "all": "??????????????",
+     "any": "??????????????",
+     "argmax": "IIIIIIIIIIIIII",
+     "argmin": "IIIIIIIIIIIIII",
+     "count_nonzero": "iiiiiiiiiiiiii",
+     "cumprod": "?bhiqBHIQefdFE",
+     "cumsum": "ibhiqBHIQefdFE",
+     "max": "?bhiqBHIQefdFE",
+     "mean": "fffffffffefdFE",
+     "median": "fffffffffefdFE",
+     "min": "?bhiqBHIQefdFE",
+     "prod": "iiiiqIIIQefdFE",
+     "ptp": "--------------",
+     "std": "fffffffffefdfE",
+     "sum": "iiiiqIIIQefdFE",
+     "var": "fffffffffefdfE"
+    },
+    "result_type": "?bhiqBHIQefdFE?bhiqBHIQefdFEVVVbbhiqhiqfefdFEbbhiqhiqfefdFEVVVhhhiqhiqfefdFEhhhiqhiqfefdFEVVViiiiqiiqfefdFEiiiiqiiqfefdFEVVVqqqqqqqqfefdFEqqqqqqqqfefdFEVVVBhhiqBHIQefdFEBhhiqBHIQefdFEVVVHiiiqHHIQefdFEHiiiqHHIQefdFEVVVIqqqqIIIQefdFEIqqqqIIIQefdFEVVVQffffQQQQefdFEQffffQQQQefdFEVVVeeeeeeeeeefdFfeeeeeeeeeefdFfVVVfffffffffffdFffffffffffffdFfVVVddddddddddddFdddddddddddddFdVVVFFFFFFFFFFFFFFFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEEEEEEEEEEffdFEVVV?bhiqBHIQefdFE?bhiqBHIQefdFEVVVbbhiqhiqfefdFEbbhiqhiqfefdFEVVVhhhiqhiqfefdFEhhhiqhiqfefdFEVVViiiiqiiqfefdFEiiiiqiiqfefdFEVVVqqqqqqqqfefdFEqqqqqqqqfefdFEVVVBhhiqBHIQefdFEBhhiqBHIQefdFEVVVHiiiqHHIQefdFEHiiiqHHIQefdFEVVVIqqqqIIIQefdFEIqqqqIIIQefdFEVVVQffffQQQQefdFEQffffQQQQefdFEVVVeeeeeeeeeefdFfeeeeeeeeeefdFfVVVfffffffffffdFffffffffffffdFfVVVddddddddddddFdddddddddddddFdVVVFFFFFFFFFFFFFFFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV",
+    "result_type3": "?bhiqBHIQefdFEVVVbbhiqhiqfefdFEVVVhhhiqhiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVVBhhiqBHIQefdFEVVVHiiiqHHIQefdFEVVVIqqqqIIIQefdFEVVVQffffQQQQefdFEVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVbbhiqhiqfefdFEVVVbbhiqhiqfefdFEVVVhhhiqhiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVVhhhiqhiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVVfffffffffffdFfVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVhhhiqhiqfefdFEVVVhhhiqhiqfefdFEVVVhhhiqhiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVVhhhiqhiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVVfffffffffffdFfVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVViiiiqiiqfefdFEVVViiiiqiiqfefdFEVVViiiiqiiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVViiiiqiiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVVfffffffffffdFfVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVfffffffffffdFfVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVBhhiqBHIQefdFEVVVhhhiqhiqfefdFEVVVhhhiqhiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVVBhhiqBHIQefdFEVVVHiiiqHHIQefdFEVVVIqqqqIIIQefdFEVVVQffffQQQQefdFEVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVHiiiqHHIQefdFEVVViiiiqiiqfefdFEVVViiiiqiiqfefdFEVVViiiiqiiqfefdFEVVVqqqqqqqqfefdFEVVVHiiiqHHIQefdFEVVVHiiiqHHIQefdFEVVVIqqqqIIIQefdFEVVVQffffQQQQefdFEVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVIqqqqIIIQefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVqqqqqqqqfefdFEVVVIqqqqIIIQefdFEVVVIqqqqIIIQefdFEVVVIqqqqIIIQefdFEVVVQffffQQQQefdFEVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQffffQQQQefdFEVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVQffffQQQQefdFEVVVQffffQQQQefdFEVVVQffffQQQQefdFEVVVQffffQQQQefdFEVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVeeeeeeeeeefdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVfffffffffffdFfVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVfffffffffffdFfVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVddddddddddddFdVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVFFFFFFFFFFFFFFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVEEEEEEEEEffdFEVVVEEEEEEEEEffdFEVVVEEEEEEEEEffdFEVVVEEEEEEEEEffdFEVVVEEEEEEEEEffdFEVVVEEEEEEEEEffdFEVVVEEEEEEEEEffdFEVVVEEEEEEEEEffdFEVVVEEEEEEEEEffdFEVVVfffffffffffdFfVVVfffffffffffdFfVVVddddddddddddFdVVVFFFFFFFFFFFFFFVVVEEEEEEEEEffdFEVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV",
+    "unary": {
+     "abs": [
+      1,
+      "?bhiqBHIQefdfEiff"
+     ],
+     "absolute": [
+      1,
+      "?bhiqBHIQefdfEiff"
+     ],
+     "acos": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "acosh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "arccos": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "arccosh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "arcsin": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "arcsinh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "arctan": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "arctanh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "asin": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "asinh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "atan": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "atanh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "bitwise_count": [
+      1,
+      "-----------------"
+     ],
+     "bitwise_invert": [
+      1,
+      "?bhiqBHIQVVVVViVV"
+     ],
+     "bitwise_not": [
+      1,
+      "?bhiqBHIQVVVVViVV"
+     ],
+     "cbrt": [
+      1,
+      "-----------------"
+     ],
+     "ceil": [
+      1,
+      "?bhiqBHIQefdVEifV"
+     ],
+     "conj": [
+      1,
+      "?bhiqBHIQefdFEifF"
+     ],
+     "conjugate": [
+      1,
+      "?bhiqBHIQefdFEifF"
+     ],
+     "cos": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "cosh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "deg2rad": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "degrees": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "exp": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "exp2": [
+      1,
+      "-----------------"
+     ],
+     "expm1": [
+      1,
+      "fffffffffefdVEffV"
+     ],
+     "fabs": [
+      1,
+      "-----------------"
+     ],
+     "floor": [
+      1,
+      "?bhiqBHIQefdVEifV"
+     ],
+     "frexp": [
+      2,
+      "----------------------------------"
+     ],
+     "invert": [
+      1,
+      "?bhiqBHIQVVVVViVV"
+     ],
+     "isfinite": [
+      1,
+      "?????????????????"
+     ],
+     "isinf": [
+      1,
+      "?????????????????"
+     ],
+     "isnan": [
+      1,
+      "?????????????????"
+     ],
+     "isnat": [
+      1,
+      "-----------------"
+     ],
+     "log": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "log10": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "log1p": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "log2": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "logical_not": [
+      1,
+      "?????????????????"
+     ],
+     "modf": [
+      2,
+      "----------------------------------"
+     ],
+     "negative": [
+      1,
+      "VbhiqBHIQefdFEifF"
+     ],
+     "positive": [
+      1,
+      "?bhiqBHIQefdFE!!!"
+     ],
+     "rad2deg": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "radians": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "reciprocal": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "rint": [
+      1,
+      "?bhiqBHIQefdFEifF"
+     ],
+     "sign": [
+      1,
+      "?bhiqBHIQefdFEifF"
+     ],
+     "signbit": [
+      1,
+      "-----------------"
+     ],
+     "sin": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "sinh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "spacing": [
+      1,
+      "-----------------"
+     ],
+     "sqrt": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "square": [
+      1,
+      "?bhiqBHIQefdFEifF"
+     ],
+     "tan": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "tanh": [
+      1,
+      "fffffffffefdFEffF"
+     ],
+     "trunc": [
+      1,
+      "?bhiqBHIQefdVE!!!"
+     ]
+    },
+    "zero_d": {
+     "add": "?bhiqBHIQefdFEbbhiqhiqfefdFEhhhiqhiqfefdFEiiiiqiiqfefdFEqqqqqqqqfefdFEBhhiqBHIQefdFEHiiiqHHIQefdFEIqqqqIIIQefdFEQffffQQQQefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFE?bhiqBHIQefdFE?bhiqBHIQefdFEifFbbhiqhiqfefdFEbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhhhiqhiqfefdFEhfFiiiiqiiqfefdFEiiiiqiiqfefdFEifFqqqqqqqqfefdFEqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIqqqqIIIQefdFEIfFQffffQQQQefdFEQffffQQQQefdFEQfFeeeeeeeeeefdFfeeeeeeeeeefdFfeeFfffffffffffdFffffffffffffdFfffFddddddddddddFdddddddddddddFdddFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEEEEEEEEffdFEEEFibhiqBHIQefdFEfffffffffefdFEFFFFFFFFFFFFFF",
+     "arctan2": "fffffffffefdVEfffffffffefdVEfffffffffefdVEfffffffffefdVEfffffffffefdVEfffffffffefdVEfffffffffefdVEfffffffffefdVEfffffffffefdVEeeeeeeeeeefdVffffffffffffdVfddddddddddddVdVVVVVVVVVVVVVVEEEEEEEEEffdVEfffffffffefdVEfffffffffefdVEffVfffffffffefdVEfffffffffefdVEffVfffffffffefdVEfffffffffefdVEffVfffffffffefdVEfffffffffefdVEffVfffffffffefdVEfffffffffefdVEffVfffffffffefdVEfffffffffefdVEffVfffffffffefdVEfffffffffefdVEffVfffffffffefdVEfffffffffefdVEffVfffffffffefdVEfffffffffefdVEffVeeeeeeeeeefdVfeeeeeeeeeefdVfeeVfffffffffffdVffffffffffffdVfffVddddddddddddVdddddddddddddVdddVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVEEEEEEEEEffdVEEEEEEEEEEffdVEEEVfffffffffefdVEfffffffffefdVEVVVVVVVVVVVVVV",
+     "bitwise_and": "?bhiqBHIQRRRRRbbhiqhiqRRRRRRhhhiqhiqRRRRRRiiiiqiiqRRRRRRqqqqqqqqRRRRRRBhhiqBHIQRRRRRHiiiqHHIQRRRRRIqqqqIIIQRRRRRQRRRRQQQQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR?bhiqBHIQRRRRR?bhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
+     "bitwise_or": "?bhiqBHIQRRRRRbbhiqhiqRRRRRRhhhiqhiqRRRRRRiiiiqiiqRRRRRRqqqqqqqqRRRRRRBhhiqBHIQRRRRRHiiiqHHIQRRRRRIqqqqIIIQRRRRRQRRRRQQQQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR?bhiqBHIQRRRRR?bhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
+     "bitwise_xor": "?bhiqBHIQRRRRRbbhiqhiqRRRRRRhhhiqhiqRRRRRRiiiiqiiqRRRRRRqqqqqqqqRRRRRRBhhiqBHIQRRRRRHiiiqHHIQRRRRRIqqqqIIIQRRRRRQRRRRQQQQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR?bhiqBHIQRRRRR?bhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
+     "copysign": "------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------",
+     "dot": "------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------",
+     "equal": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????",
+     "floor_divide": "?bhiqBHIQefdFEbbhiqhiqfefdFEhhhiqhiqfefdFEiiiiqiiqfefdFEqqqqqqqqfefdFEBhhiqBHIQefdFEHiiiqHHIQefdFEIqqqqIIIQefdFEQffffQQQQefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFE?bhiqBHIQefdFE?bhiqBHIQefdFEifFbbhiqhiqfefdFEbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhhhiqhiqfefdFEhfFiiiiqiiqfefdFEiiiiqiiqfefdFEifFqqqqqqqqfefdFEqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIqqqqIIIQefdFEIfFQffffQQQQefdFEQffffQQQQefdFEQfFeeeeeeeeeefdFfeeeeeeeeeefdFfeeFfffffffffffdFffffffffffffdFfffFddddddddddddFdddddddddddddFdddFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEEEEEEEEffdFEEEFibhiqBHIQefdFEfffffffffefdFEFFFFFFFFFFFFFF",
+     "fmod": "------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------",
+     "greater": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????",
+     "greater_equal": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????",
+     "hypot": "------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------",
+     "inner": "?bhiqBHIQefdFEbbhiqhiqfefdFEhhhiqhiqfefdFEiiiiqiiqfefdFEqqqqqqqqfefdFEBhhiqBHIQefdFEHiiiqHHIQefdFEIqqqqIIIQefdFEQffffQQQQefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFE?bhiqBHIQefdFE?bhiqBHIQefdFE!!!bbhiqhiqfefdFEbbhiqhiqfefdFE!!!hhhiqhiqfefdFEhhhiqhiqfefdFE!!!iiiiqiiqfefdFEiiiiqiiqfefdFE!!!qqqqqqqqfefdFEqqqqqqqqfefdFE!!!BhhiqBHIQefdFEBhhiqBHIQefdFE!!!HiiiqHHIQefdFEHiiiqHHIQefdFE!!!IqqqqIIIQefdFEIqqqqIIIQefdFE!!!QffffQQQQefdFEQffffQQQQefdFE!!!eeeeeeeeeefdFfeeeeeeeeeefdFf!!!fffffffffffdFffffffffffffdFf!!!ddddddddddddFdddddddddddddFd!!!FFFFFFFFFFFFFFFFFFFFFFFFFFFF!!!EEEEEEEEEffdFEEEEEEEEEEffdFE!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+     "left_shift": "BbhiqBHIQRRRRRbbhiqhiqRRRRRRhhhiqhiqRRRRRRiiiiqiiqRRRRRRqqqqqqqqRRRRRRBhhiqBHIQRRRRRHiiiqHHIQRRRRRIqqqqIIIQRRRRRQRRRRQQQQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRBbhiqBHIQRRRRRBbhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
+     "less": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????",
+     "less_equal": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????",
+     "logaddexp": "fffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFEfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFeeeeeeeeeefdFfeeeeeeeeeefdFfeeFfffffffffffdFffffffffffffdFfffFddddddddddddFdddddddddddddFdddFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEEEEEEEEffdFEEEFfffffffffefdFEfffffffffefdFEFFFFFFFFFFFFFF",
+     "matmul": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+     "maximum": "?bhiqBHIQefdFEbbhiqhiqfefdFEhhhiqhiqfefdFEiiiiqiiqfefdFEqqqqqqqqfefdFEBhhiqBHIQefdFEHiiiqHHIQefdFEIqqqqIIIQefdFEQffffQQQQefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFE?bhiqBHIQefdFE?bhiqBHIQefdFEifFbbhiqhiqfefdFEbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhhhiqhiqfefdFEhfFiiiiqiiqfefdFEiiiiqiiqfefdFEifFqqqqqqqqfefdFEqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIqqqqIIIQefdFEIfFQffffQQQQefdFEQffffQQQQefdFEQfFeeeeeeeeeefdFfeeeeeeeeeefdFfeeFfffffffffffdFffffffffffffdFfffFddddddddddddFdddddddddddddFdddFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEEEEEEEEffdFEEEFibhiqBHIQefdFEfffffffffefdFEFFFFFFFFFFFFFF",
+     "multiply": "?bhiqBHIQefdFEbbhiqhiqfefdFEhhhiqhiqfefdFEiiiiqiiqfefdFEqqqqqqqqfefdFEBhhiqBHIQefdFEHiiiqHHIQefdFEIqqqqIIIQefdFEQffffQQQQefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFE?bhiqBHIQefdFE?bhiqBHIQefdFEifFbbhiqhiqfefdFEbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhhhiqhiqfefdFEhfFiiiiqiiqfefdFEiiiiqiiqfefdFEifFqqqqqqqqfefdFEqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIqqqqIIIQefdFEIfFQffffQQQQefdFEQffffQQQQefdFEQfFeeeeeeeeeefdFfeeeeeeeeeefdFfeeFfffffffffffdFffffffffffffdFfffFddddddddddddFdddddddddddddFdddFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEEEEEEEEffdFEEEFibhiqBHIQefdFEfffffffffefdFEFFFFFFFFFFFFFF",
+     "not_equal": "????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????",
+     "outer": "?bhiqBHIQefdFEbbhiqhiqfefdFEhhhiqhiqfefdFEiiiiqiiqfefdFEqqqqqqqqfefdFEBhhiqBHIQefdFEHiiiqHHIQefdFEIqqqqIIIQefdFEQffffQQQQefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFE?bhiqBHIQefdFE?bhiqBHIQefdFE!!!bbhiqhiqfefdFEbbhiqhiqfefdFE!!!hhhiqhiqfefdFEhhhiqhiqfefdFE!!!iiiiqiiqfefdFEiiiiqiiqfefdFE!!!qqqqqqqqfefdFEqqqqqqqqfefdFE!!!BhhiqBHIQefdFEBhhiqBHIQefdFE!!!HiiiqHHIQefdFEHiiiqHHIQefdFE!!!IqqqqIIIQefdFEIqqqqIIIQefdFE!!!QffffQQQQefdFEQffffQQQQefdFE!!!eeeeeeeeeefdFfeeeeeeeeeefdFf!!!fffffffffffdFffffffffffffdFf!!!ddddddddddddFdddddddddddddFd!!!FFFFFFFFFFFFFFFFFFFFFFFFFFFF!!!EEEEEEEEEffdFEEEEEEEEEEffdFE!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+     "power": "?bhiqBHIQefdFEbbhiqhiqfefdFEhhhiqhiqfefdFEiiiiqiiqfefdFEqqqqqqqqfefdFEBhhiqBHIQefdFEHiiiqHHIQefdFEIqqqqIIIQefdFEQffffQQQQefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFE?bhiqBHIQefdFE?bhiqBHIQefdFEifFbbhiqhiqfefdFEbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhhhiqhiqfefdFEhfFiiiiqiiqfefdFEiiiiqiiqfefdFEifFqqqqqqqqfefdFEqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIqqqqIIIQefdFEIfFQffffQQQQefdFEQffffQQQQefdFEQfFeeeeeeeeeefdFfeeeeeeeeeefdFfeeFfffffffffffdFffffffffffffdFfffFddddddddddddFdddddddddddddFdddFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEEEEEEEEffdFEEEFibhiqBHIQefdFEfffffffffefdFEFFFFFFFFFFFFFF",
+     "remainder": "?bhiqBHIQefdVEbbhiqhiqfefdVEhhhiqhiqfefdVEiiiiqiiqfefdVEqqqqqqqqfefdVEBhhiqBHIQefdVEHiiiqHHIQefdVEIqqqqIIIQefdVEQffffQQQQefdVEeeeeeeeeeefdVffffffffffffdVfddddddddddddVdVVVVVVVVVVVVVVEEEEEEEEEffdVE?bhiqBHIQefdVE?bhiqBHIQefdVEifVbbhiqhiqfefdVEbbhiqhiqfefdVEbfVhhhiqhiqfefdVEhhhiqhiqfefdVEhfViiiiqiiqfefdVEiiiiqiiqfefdVEifVqqqqqqqqfefdVEqqqqqqqqfefdVEqfVBhhiqBHIQefdVEBhhiqBHIQefdVEBfVHiiiqHHIQefdVEHiiiqHHIQefdVEHfVIqqqqIIIQefdVEIqqqqIIIQefdVEIfVQffffQQQQefdVEQffffQQQQefdVEQfVeeeeeeeeeefdVfeeeeeeeeeefdVfeeVfffffffffffdVffffffffffffdVfffVddddddddddddVdddddddddddddVdddVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVEEEEEEEEEffdVEEEEEEEEEEffdVEEEVibhiqBHIQefdVEfffffffffefdVEVVVVVVVVVVVVVV",
+     "right_shift": "BbhiqBHIQRRRRRbbhiqhiqRRRRRRhhhiqhiqRRRRRRiiiiqiiqRRRRRRqqqqqqqqRRRRRRBhhiqBHIQRRRRRHiiiqHHIQRRRRRIqqqqIIIQRRRRRQRRRRQQQQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRBbhiqBHIQRRRRRBbhiqBHIQRRRRRiRRbbhiqhiqRRRRRRbbhiqhiqRRRRRRbRRhhhiqhiqRRRRRRhhhiqhiqRRRRRRhRRiiiiqiiqRRRRRRiiiiqiiqRRRRRRiRRqqqqqqqqRRRRRRqqqqqqqqRRRRRRqRRBhhiqBHIQRRRRRBhhiqBHIQRRRRRBRRHiiiqHHIQRRRRRHiiiqHHIQRRRRRHRRIqqqqIIIQRRRRRIqqqqIIIQRRRRRIRRQRRRRQQQQRRRRRQRRRRQQQQRRRRRQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRibhiqBHIQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR",
+     "subtract": "?bhiqBHIQefdFEbbhiqhiqfefdFEhhhiqhiqfefdFEiiiiqiiqfefdFEqqqqqqqqfefdFEBhhiqBHIQefdFEHiiiqHHIQefdFEIqqqqIIIQefdFEQffffQQQQefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFE?bhiqBHIQefdFE?bhiqBHIQefdFEifFbbhiqhiqfefdFEbbhiqhiqfefdFEbfFhhhiqhiqfefdFEhhhiqhiqfefdFEhfFiiiiqiiqfefdFEiiiiqiiqfefdFEifFqqqqqqqqfefdFEqqqqqqqqfefdFEqfFBhhiqBHIQefdFEBhhiqBHIQefdFEBfFHiiiqHHIQefdFEHiiiqHHIQefdFEHfFIqqqqIIIQefdFEIqqqqIIIQefdFEIfFQffffQQQQefdFEQffffQQQQefdFEQfFeeeeeeeeeefdFfeeeeeeeeeefdFfeeFfffffffffffdFffffffffffffdFfffFddddddddddddFdddddddddddddFdddFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEEEEEEEEffdFEEEFibhiqBHIQefdFEfffffffffefdFEFFFFFFFFFFFFFF",
+     "tensordot": "VVVVVVVVVefdFEVVVVVVVVfefdFEVVVVVVVVfefdFEVVVVVVVVfefdFEVVVVVVVVfefdFEVVVVVVVVVefdFEVVVVVVVVVefdFEVVVVVVVVVefdFEVffffVVVVefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFEVVVVVVVVVefdFEVVVVVVVVVefdFE!!!VVVVVVVVfefdFEVVVVVVVVfefdFE!!!VVVVVVVVfefdFEVVVVVVVVfefdFE!!!VVVVVVVVfefdFEVVVVVVVVfefdFE!!!VVVVVVVVfefdFEVVVVVVVVfefdFE!!!VVVVVVVVVefdFEVVVVVVVVVefdFE!!!VVVVVVVVVefdFEVVVVVVVVVefdFE!!!VVVVVVVVVefdFEVVVVVVVVVefdFE!!!VffffVVVVefdFEVffffVVVVefdFE!!!eeeeeeeeeefdFfeeeeeeeeeefdFf!!!fffffffffffdFffffffffffffdFf!!!ddddddddddddFdddddddddddddFd!!!FFFFFFFFFFFFFFFFFFFFFFFFFFFF!!!EEEEEEEEEffdFEEEEEEEEEEffdFE!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+     "true_divide": "fffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEfffffffffefdFEeeeeeeeeeefdFffffffffffffdFfddddddddddddFdFFFFFFFFFFFFFFEEEEEEEEEffdFEfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFfffffffffefdFEfffffffffefdFEffFeeeeeeeeeefdFfeeeeeeeeeefdFfeeFfffffffffffdFffffffffffffdFfffFddddddddddddFdddddddddddddFdddFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEEEEEEEEEffdFEEEEEEEEEEffdFEEEFfffffffffefdFEfffffffffefdFEFFFFFFFFFFFFFF",
+     "vecdot": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!VVVVVVVVVVVVVVVVVVVVVVVVVVVV!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    }
+   },
+   "narrowed": {},
+   "raises": {
+    "broadcast_arrays|broadcast": [
+     "ValueError"
+    ],
+    "broadcast_to|broadcast-to": [
+     "ValueError"
+    ],
+    "broadcast_to|broadcast-to-rank": [
+     "ValueError"
+    ],
+    "broadcast|broadcast": [
+     "ValueError"
+    ],
+    "clip|broadcast": [
+     "ValueError"
+    ],
+    "concatenate|axis-out-of-range": [
+     "IndexError"
+    ],
+    "concatenate|join-empty": [
+     "ValueError"
+    ],
+    "concatenate|join-mismatch": [
+     "ValueError"
+    ],
+    "concatenate|join-rank": [
+     "ValueError"
+    ],
+    "concatenate|join-scalar": [
+     "IndexError"
+    ],
+    "cumulative|axis-out-of-range": [
+     "IndexError"
+    ],
+    "diff|axis-out-of-range": [
+     "IndexError"
+    ],
+    "diff|diff-order": [
+     "IndexError",
+     "ValueError"
+    ],
+    "diff|diff-scalar": [
+     "IndexError"
+    ],
+    "expand_dims|axis-out-of-range": [
+     "IndexError"
+    ],
+    "expand_dims|axis-repeated": [
+     "ValueError"
+    ],
+    "index|index-broadcast": [
+     "ValueError"
+    ],
+    "index|index-ellipsis": [
+     "ValueError"
+    ],
+    "index|index-mask-shape": [
+     "ValueError"
+    ],
+    "index|index-out-of-bounds": [
+     "ValueError"
+    ],
+    "index|index-too-many": [
+     "ValueError"
+    ],
+    "index|unclassified": [
+     "ValueError"
+    ],
+    "inner|inner-core": [
+     "ValueError"
+    ],
+    "like|negative-size": [
+     "ValueError"
+    ],
+    "matmul|matmul-batch": [
+     "ValueError"
+    ],
+    "matmul|matmul-core": [
+     "ValueError"
+    ],
+    "matmul|matmul-scalar": [
+     "ValueError"
+    ],
+    "moveaxis|axis-out-of-range": [
+     "IndexError"
+    ],
+    "pad|pad-empty-axis": [
+     "ValueError"
+    ],
+    "pad|pad-width": [
+     "ValueError"
+    ],
+    "reduce_shape:all|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:all|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:amax|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:amax|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:amax|reduce-empty": [
+     "ValueError"
+    ],
+    "reduce_shape:amin|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:amin|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:amin|reduce-empty": [
+     "ValueError"
+    ],
+    "reduce_shape:any|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:any|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:argmax|axis-not-integer": [
+     "TypeError"
+    ],
+    "reduce_shape:argmax|axis-out-of-range": [
+     "IndexError",
+     "ValueError"
+    ],
+    "reduce_shape:argmax|reduce-empty": [
+     "ValueError"
+    ],
+    "reduce_shape:argmin|axis-not-integer": [
+     "TypeError"
+    ],
+    "reduce_shape:argmin|axis-out-of-range": [
+     "IndexError",
+     "ValueError"
+    ],
+    "reduce_shape:argmin|reduce-empty": [
+     "ValueError"
+    ],
+    "reduce_shape:count_nonzero|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:count_nonzero|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:max|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:max|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:max|reduce-empty": [
+     "ValueError"
+    ],
+    "reduce_shape:mean|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:mean|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:median|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:median|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:min|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:min|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:min|reduce-empty": [
+     "ValueError"
+    ],
+    "reduce_shape:prod|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:prod|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:std|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:std|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:sum|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:sum|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:var|axis-out-of-range": [
+     "IndexError"
+    ],
+    "reduce_shape:var|axis-repeated": [
+     "ValueError"
+    ],
+    "repeat|axis-out-of-range": [
+     "IndexError"
+    ],
+    "repeat|negative-size": [
+     "IndexError",
+     "ValueError"
+    ],
+    "reshape|reshape-size": [
+     "ValueError"
+    ],
+    "reshape|reshape-two-unknowns": [
+     "ValueError"
+    ],
+    "searchsorted|searchsorted-rank": [
+     "ValueError"
+    ],
+    "squeeze|axis-out-of-range": [
+     "IndexError",
+     "ValueError"
+    ],
+    "squeeze|axis-repeated": [
+     "ValueError"
+    ],
+    "squeeze|squeeze-size": [
+     "ValueError"
+    ],
+    "stack|axis-out-of-range": [
+     "IndexError"
+    ],
+    "stack|join-empty": [
+     "ValueError"
+    ],
+    "stack|stack-mismatch": [
+     "ValueError"
+    ],
+    "swapaxes|axis-out-of-range": [
+     "IndexError"
+    ],
+    "tensordot|axis-out-of-range": [
+     "IndexError",
+     "ValueError"
+    ],
+    "tensordot|tensordot-size": [
+     "ValueError"
+    ],
+    "tile|negative-size": [
+     "ValueError"
+    ],
+    "transpose|axis-repeated": [
+     "ValueError"
+    ],
+    "transpose|transpose-count": [
+     "ValueError"
+    ],
+    "vecdot|vecdot-batch": [
+     "ValueError"
+    ],
+    "vecdot|vecdot-core": [
+     "ValueError"
+    ],
+    "vecdot|vecdot-scalar": [
+     "ValueError"
+    ],
+    "where|broadcast": [
+     "ValueError"
+    ]
+   },
+   "rows": [
+    "(3,)",
+    "(3,)",
+    "ValueError",
+    "(1,)",
+    "ValueError",
+    "(3,)",
+    "(0,)",
+    "(2, 3)",
+    "(5, 3)",
+    "ValueError",
+    "ValueError",
+    "ValueError",
+    "ValueError",
+    "(2, 3)",
+    "(2, 3)",
+    "(2, 3)",
+    "IndexError",
+    "IndexError",
+    "IndexError",
+    "IndexError",
+    "IndexError",
+    "()",
+    "()",
+    "()",
+    "ValueError",
+    "ValueError",
+    "no counterpart",
+    "no counterpart",
+    "ValueError",
+    "ValueError",
+    "IndexError",
+    "ValueError",
+    "no counterpart",
+    "(6, 4)",
+    "ValueError",
+    "ValueError",
+    "(1, 1, 2)",
+    "ValueError",
+    "ValueError",
+    "no counterpart",
+    "(0,)"
+   ],
+   "shapes": {
+    "broadcast": [
+     [
+      "mx.broadcast_shapes",
+      "same shape",
+      2479,
+      "broadcast_shapes((), ())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.broadcast_shapes",
+      "refused",
+      4746,
+      "broadcast_shapes((0,), (2,))",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "broadcast_arrays": [
+     [
+      "mx.broadcast_arrays",
+      "same shape",
+      2479,
+      "broadcast_arrays(a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.broadcast_arrays",
+      "refused",
+      4746,
+      "broadcast_arrays(a(0,), a(2,))",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "broadcast_to": [
+     [
+      "mx.broadcast_to",
+      "same shape",
+      820,
+      "broadcast_to(a(), ())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.broadcast_to",
+      "refused",
+      6405,
+      "broadcast_to(a(0,), ())",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "clip": [
+     [
+      "mx.clip",
+      "same shape",
+      2909,
+      "clip(a(), a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.clip",
+      "refused",
+      3976,
+      "clip(a(0,), a(2,), a())",
+      "ValueError",
+      "ValueError"
+     ],
+     [
+      "mx.clip",
+      "refused where NumPy answers",
+      85,
+      "clip(a(), None, None)",
+      "()",
+      "ValueError"
+     ]
+    ],
+    "column_stack": [
+     [
+      "no counterpart",
+      "no counterpart",
+      1686,
+      "column_stack([])",
+      "ValueError",
+      "no counterpart"
+     ]
+    ],
+    "concatenate": [
+     [
+      "mx.concatenate",
+      "same shape",
+      2275,
+      "concatenate([a()], axis=None)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "mx.concatenate",
+      "refused",
+      7664,
+      "concatenate([], axis=0)",
+      "ValueError",
+      "ValueError"
+     ],
+     [
+      "mx.concatenate",
+      "answers where NumPy refuses",
+      177,
+      "concatenate([a()], axis=0)",
+      "ValueError",
+      "()"
+     ]
+    ],
+    "cumulative": [
+     [
+      "mx.cumsum",
+      "same shape",
+      333,
+      "cumsum(a(), axis=None)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "mx.cumsum",
+      "refused",
+      175,
+      "cumsum(a(), axis=1)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.cumsum",
+      "refused where NumPy answers",
+      2,
+      "cumsum(a(), axis=0)",
+      "(1,)",
+      "IndexError"
+     ]
+    ],
+    "diff": [
+     [
+      "mx.diff",
+      "same shape",
+      672,
+      "diff(a(0,), n=0, axis=0)",
+      "(0,)",
+      "(0,)"
+     ],
+     [
+      "mx.diff",
+      "refused",
+      856,
+      "diff(a(), n=1, axis=0)",
+      "ValueError",
+      "IndexError"
+     ],
+     [
+      "mx.diff",
+      "refused where NumPy answers",
+      172,
+      "diff(a(), n=0, axis=0)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "dot": [
+     [
+      "no counterpart",
+      "no counterpart",
+      7225,
+      "dot(a(), a())",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "dstack": [
+     [
+      "no counterpart",
+      "no counterpart",
+      1686,
+      "dstack([])",
+      "ValueError",
+      "no counterpart"
+     ]
+    ],
+    "expand_dims": [
+     [
+      "mx.expand_dims",
+      "same shape",
+      722,
+      "expand_dims(a(), 0)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "mx.expand_dims",
+      "refused",
+      298,
+      "expand_dims(a(), 1)",
+      "AxisError",
+      "IndexError"
+     ]
+    ],
+    "hstack": [
+     [
+      "no counterpart",
+      "no counterpart",
+      1686,
+      "hstack([])",
+      "ValueError",
+      "no counterpart"
+     ]
+    ],
+    "index": [
+     [
+      "a[key]",
+      "same shape",
+      1643,
+      "a()[()]",
+      "()",
+      "()"
+     ],
+     [
+      "a[key]",
+      "refused",
+      1418,
+      "a()[0]",
+      "IndexError",
+      "ValueError"
+     ],
+     [
+      "a[key]",
+      "refused where NumPy answers",
+      992,
+      "a()[True]",
+      "(1,)",
+      "ValueError"
+     ],
+     [
+      "a[key]",
+      "answers where NumPy refuses",
+      367,
+      "a(1,)[2]",
+      "IndexError",
+      "()"
+     ]
+    ],
+    "inner": [
+     [
+      "mx.inner",
+      "same shape",
+      1933,
+      "inner(a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.inner",
+      "refused",
+      5292,
+      "inner(a(0,), a(1,))",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "like": [
+     [
+      "mx.zeros_like",
+      "same shape",
+      425,
+      "zeros_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "mx.zeros_like",
+      "refused",
+      85,
+      "zeros_like(a(), shape=-1)",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "matmul": [
+     [
+      "mx.matmul",
+      "same shape",
+      1380,
+      "matmul(a(0,), a(0,))",
+      "()",
+      "()"
+     ],
+     [
+      "mx.matmul",
+      "refused",
+      5845,
+      "matmul(a(), a())",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "moveaxis": [
+     [
+      "mx.moveaxis",
+      "same shape",
+      248,
+      "moveaxis(a(0,), 0, -1)",
+      "(0,)",
+      "(0,)"
+     ],
+     [
+      "mx.moveaxis",
+      "refused",
+      177,
+      "moveaxis(a(), 0, 1)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.moveaxis",
+      "no counterpart",
+      510,
+      "moveaxis(a(), (), ())",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "outer": [
+     [
+      "mx.outer",
+      "same shape",
+      7225,
+      "outer(a(), a())",
+      "(1, 1)",
+      "(1, 1)"
+     ]
+    ],
+    "pad": [
+     [
+      "mx.pad",
+      "same shape",
+      570,
+      "pad(a(), 0, mode='edge')",
+      "()",
+      "()"
+     ],
+     [
+      "mx.pad",
+      "refused",
+      313,
+      "pad(a(), [(0, 1), (1, 0)], mode='edge')",
+      "ValueError",
+      "ValueError"
+     ],
+     [
+      "mx.pad",
+      "answers where NumPy refuses",
+      137,
+      "pad(a(), -1, mode='edge')",
+      "ValueError",
+      "()"
+     ],
+     [
+      "mx.pad",
+      "no counterpart",
+      2550,
+      "pad(a(), 0, mode='wrap')",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:all": [
+     [
+      "mx.all",
+      "same shape",
+      1484,
+      "all(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.all",
+      "refused",
+      552,
+      "all(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.all",
+      "refused where NumPy answers",
+      4,
+      "all(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:amax": [
+     [
+      "mx.max",
+      "same shape",
+      1018,
+      "amax(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.max",
+      "refused",
+      1018,
+      "amax(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.max",
+      "refused where NumPy answers",
+      4,
+      "amax(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:amin": [
+     [
+      "mx.min",
+      "same shape",
+      1018,
+      "amin(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.min",
+      "refused",
+      1018,
+      "amin(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.min",
+      "refused where NumPy answers",
+      4,
+      "amin(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:any": [
+     [
+      "mx.any",
+      "same shape",
+      1484,
+      "any(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.any",
+      "refused",
+      552,
+      "any(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.any",
+      "refused where NumPy answers",
+      4,
+      "any(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:argmax": [
+     [
+      "mx.argmax",
+      "same shape",
+      308,
+      "argmax(a(), axis=None, keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.argmax",
+      "refused",
+      1584,
+      "argmax(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.argmax",
+      "refused where NumPy answers",
+      148,
+      "argmax(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:argmin": [
+     [
+      "mx.argmin",
+      "same shape",
+      308,
+      "argmin(a(), axis=None, keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.argmin",
+      "refused",
+      1584,
+      "argmin(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.argmin",
+      "refused where NumPy answers",
+      148,
+      "argmin(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:average": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2040,
+      "average(a(), axis=0, keepdims=True)",
+      "AxisError",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:count_nonzero": [
+     [
+      "mx.count_nonzero",
+      "same shape",
+      1484,
+      "count_nonzero(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.count_nonzero",
+      "refused",
+      552,
+      "count_nonzero(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.count_nonzero",
+      "refused where NumPy answers",
+      4,
+      "count_nonzero(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:max": [
+     [
+      "mx.max",
+      "same shape",
+      1018,
+      "max(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.max",
+      "refused",
+      1018,
+      "max(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.max",
+      "refused where NumPy answers",
+      4,
+      "max(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:mean": [
+     [
+      "mx.mean",
+      "same shape",
+      1484,
+      "mean(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.mean",
+      "refused",
+      556,
+      "mean(a(), axis=0, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:median": [
+     [
+      "mx.median",
+      "same shape",
+      850,
+      "median(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.median",
+      "refused",
+      556,
+      "median(a(), axis=0, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.median",
+      "refused where NumPy answers",
+      634,
+      "median(a(0,), axis=0, keepdims=True)",
+      "(1,)",
+      "ValueError"
+     ]
+    ],
+    "reduce_shape:min": [
+     [
+      "mx.min",
+      "same shape",
+      1018,
+      "min(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.min",
+      "refused",
+      1018,
+      "min(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.min",
+      "refused where NumPy answers",
+      4,
+      "min(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:nanargmax": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanargmax(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanargmin": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanargmin(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanmax": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanmax(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanmean": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanmean(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanmedian": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanmedian(a(), axis=0, keepdims=True)",
+      "AxisError",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanmin": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanmin(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanpercentile": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanpercentile(a(), 50.0, axis=0, keepdims=True)",
+      "AxisError",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanprod": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanprod(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanquantile": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanquantile(a(), 0.5, axis=0, keepdims=True)",
+      "AxisError",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanstd": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanstd(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nansum": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nansum(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:nanvar": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2380,
+      "nanvar(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:percentile": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2040,
+      "percentile(a(), 50.0, axis=0, keepdims=True)",
+      "AxisError",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:prod": [
+     [
+      "mx.prod",
+      "same shape",
+      1484,
+      "prod(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.prod",
+      "refused",
+      552,
+      "prod(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.prod",
+      "refused where NumPy answers",
+      4,
+      "prod(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:ptp": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2040,
+      "ptp(a(), axis=0, keepdims=True)",
+      "()",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:quantile": [
+     [
+      "no counterpart",
+      "no counterpart",
+      2040,
+      "quantile(a(), 0.5, axis=0, keepdims=True)",
+      "AxisError",
+      "no counterpart"
+     ]
+    ],
+    "reduce_shape:std": [
+     [
+      "mx.std",
+      "same shape",
+      1484,
+      "std(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.std",
+      "refused",
+      556,
+      "std(a(), axis=0, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:sum": [
+     [
+      "mx.sum",
+      "same shape",
+      1484,
+      "sum(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.sum",
+      "refused",
+      552,
+      "sum(a(), axis=1, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.sum",
+      "refused where NumPy answers",
+      4,
+      "sum(a(), axis=0, keepdims=True)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "reduce_shape:var": [
+     [
+      "mx.var",
+      "same shape",
+      1484,
+      "var(a(), axis=(), keepdims=True)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.var",
+      "refused",
+      556,
+      "var(a(), axis=0, keepdims=True)",
+      "AxisError",
+      "IndexError"
+     ]
+    ],
+    "repeat": [
+     [
+      "mx.repeat",
+      "same shape",
+      506,
+      "repeat(a(), 0, axis=None)",
+      "(0,)",
+      "(0,)"
+     ],
+     [
+      "mx.repeat",
+      "refused",
+      423,
+      "repeat(a(), 0, axis=3)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.repeat",
+      "refused where NumPy answers",
+      91,
+      "repeat(a(), 0, axis=0)",
+      "(0,)",
+      "IndexError"
+     ],
+     [
+      "mx.repeat",
+      "no counterpart",
+      1700,
+      "repeat(a(), [], axis=0)",
+      "ValueError",
+      "no counterpart"
+     ]
+    ],
+    "reshape": [
+     [
+      "mx.reshape",
+      "same shape",
+      379,
+      "reshape(a(), ())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.reshape",
+      "refused",
+      811,
+      "reshape(a(), (0,))",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "searchsorted": [
+     [
+      "mx.searchsorted",
+      "same shape",
+      16,
+      "searchsorted(a(0,), a())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.searchsorted",
+      "refused",
+      324,
+      "searchsorted(a(), a())",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "squeeze": [
+     [
+      "mx.squeeze",
+      "same shape",
+      258,
+      "squeeze(a(), axis=())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.squeeze",
+      "refused",
+      590,
+      "squeeze(a(), axis=1)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.squeeze",
+      "refused where NumPy answers",
+      2,
+      "squeeze(a(), axis=0)",
+      "()",
+      "IndexError"
+     ]
+    ],
+    "stack": [
+     [
+      "mx.stack",
+      "same shape",
+      555,
+      "stack([a()], axis=0)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "mx.stack",
+      "refused",
+      7875,
+      "stack([], axis=0)",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "swapaxes": [
+     [
+      "mx.swapaxes",
+      "same shape",
+      496,
+      "swapaxes(a(0,), 0, 0)",
+      "(0,)",
+      "(0,)"
+     ],
+     [
+      "mx.swapaxes",
+      "refused",
+      779,
+      "swapaxes(a(), 0, 0)",
+      "AxisError",
+      "IndexError"
+     ]
+    ],
+    "tensordot": [
+     [
+      "mx.tensordot",
+      "same shape",
+      3370,
+      "tensordot(a(), a(), 0)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.tensordot",
+      "refused",
+      6230,
+      "tensordot(a(), a(), 1)",
+      "IndexError",
+      "ValueError"
+     ]
+    ],
+    "tile": [
+     [
+      "mx.tile",
+      "same shape",
+      765,
+      "tile(a(), 0)",
+      "(0,)",
+      "(0,)"
+     ],
+     [
+      "mx.tile",
+      "refused",
+      128,
+      "tile(a(), -1)",
+      "ValueError",
+      "ValueError"
+     ],
+     [
+      "mx.tile",
+      "refused where NumPy answers",
+      42,
+      "tile(a(0,), -1)",
+      "(0,)",
+      "ValueError"
+     ]
+    ],
+    "transpose": [
+     [
+      "mx.transpose",
+      "same shape",
+      266,
+      "transpose(a(), ())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.transpose",
+      "refused",
+      754,
+      "transpose(a(), (0,))",
+      "ValueError",
+      "ValueError"
+     ]
+    ],
+    "vecdot": [
+     [
+      "mx.vecdot",
+      "same shape",
+      1098,
+      "vecdot(a(0,), a(0,), axis=0)",
+      "()",
+      "()"
+     ],
+     [
+      "mx.vecdot",
+      "refused",
+      12602,
+      "vecdot(a(), a(), axis=0)",
+      "ValueError",
+      "ValueError"
+     ],
+     [
+      "mx.vecdot",
+      "other shape",
+      90,
+      "vecdot(a(0,), a(0, 1), axis=0)",
+      "(1,)",
+      "(0,)"
+     ],
+     [
+      "mx.vecdot",
+      "refused where NumPy answers",
+      660,
+      "vecdot(a(0,), a(0, 0), axis=-1)",
+      "(0,)",
+      "ValueError"
+     ]
+    ],
+    "vstack": [
+     [
+      "no counterpart",
+      "no counterpart",
+      1686,
+      "vstack([])",
+      "ValueError",
+      "no counterpart"
+     ]
+    ],
+    "where": [
+     [
+      "mx.where",
+      "same shape",
+      1485,
+      "where(a(), a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.where",
+      "refused",
+      1715,
+      "where(a(), a(0,), a(2,))",
+      "ValueError",
+      "ValueError"
+     ]
+    ]
+   },
+   "title": "MLX",
+   "types": [
+    "bool",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "float16",
+    "float32",
+    "float64",
+    "complex64",
+    "bfloat16"
+   ],
+   "version": "0.32.5"
+  },
   "numpy": {
    "calls": {
     "abs": [
