@@ -294,7 +294,17 @@ def _stretch_lengths(
             joined.pop()
             entry = both
         joined.append(entry)
-    return [(low, high, count) for low, high, count, _ in joined]
+    out: list[tuple[int, int | None, Dim]] = []
+    for entry in joined:
+        # A formula that is one integer on all of its stretch is that integer, as `(n - 1)//2 - n + 1` is 0 for
+        # `n` of 1 or 2: where the facts bound the size, the formula need not hold beyond them.
+        constant = _constant(entry, k)
+        count = entry[2] if constant is None else constant
+        if out and out[-1][2] == count:
+            out[-1] = (out[-1][0], entry[1], count)
+        else:
+            out.append((entry[0], entry[1], count))
+    return out
 
 
 def _joined(before: Stretch, after: Stretch, k: int) -> Stretch | None:

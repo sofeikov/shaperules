@@ -911,7 +911,7 @@ def random_view_chain(
             r1 = pick_ref()
             idx = draw(st.integers(-2, 2))
             steps.append(Step("index", Ref(r1), idx))
-            runners.append((False, lambda env, r1=r1, idx=idx: np.asarray(env[r1][idx])))
+            runners.append((False, lambda env, r1=r1, idx=idx: env[r1][idx]))
         elif kind == "broadcast":
             r1, r2 = pick_ref(), pick_ref()
             steps.append(Step("broadcast", Ref(r1), Ref(r2)))
@@ -996,6 +996,47 @@ def test_requires_no_copy_matches_numpy(
             assert holding
             for p in holding:
                 assert sr.substitute_shape(p.shape, sizes) == real_shape
+
+
+@pytest.mark.parametrize(
+    ("inputs", "steps", "runner", "copies"),
+    [
+        # `x @ x` of 1-d `x` is a NumPy scalar at every size, which `reshape` copies.
+        ({"x": ("a",)}, [Step("matmul", Ref("x"), Ref("x")), Step("reshape", Ref(0), (-1,))],
+         lambda x: (x @ x, lambda r: np.reshape(r, (-1,))), True),
+        ({"x": ("a",)}, [Step("vecdot", Ref("x"), Ref("x")), Step("ravel", Ref(0))],
+         lambda x: (np.vecdot(x, x), np.ravel), True),
+        # `transpose` of a scalar is the scalar.
+        ({"x": ("a",)}, [Step("dot", Ref("x"), Ref("x")), Step("transpose", Ref(0)), Step("ravel", Ref(1))],
+         lambda x: (np.transpose(np.dot(x, x)), np.ravel), True),
+        ({"x": ("a", "b")}, [Step("reduce", Ref("x")), Step("reshape", Ref(0), (1,))],
+         lambda x: (np.sum(x), lambda r: np.reshape(r, (1,))), True),
+        # An index that takes every axis with an integer gives a scalar; with `...` it gives a view.
+        ({"x": ("a", "b")}, [Step("index", Ref("x"), (0, 0)), Step("ravel", Ref(0))],
+         lambda x: (x[0, 0], np.ravel), True),
+        ({"x": ("a", "b")}, [Step("index", Ref("x"), (0, 0, Ellipsis)), Step("ravel", Ref(0))],
+         lambda x: (x[0, 0, ...], np.ravel), False),
+        # `expand_dims` of a scalar is a new array, whose own buffer `ravel` keeps.
+        ({"x": ("a",)}, [Step("matmul", Ref("x"), Ref("x")), Step("expand_dims", Ref(0), 0), Step("ravel", Ref(1))],
+         lambda x: (np.expand_dims(x @ x, 0), np.ravel), False),
+        # A product of 2-d arrays is an array.
+        ({"x": ("a", "a")}, [Step("matmul", Ref("x"), Ref("x")), Step("ravel", Ref(0))],
+         lambda x: (x @ x, np.ravel), False),
+    ],
+)
+def test_requires_no_copy_numpy_scalars(
+    inputs: dict[str, tuple[str, ...]], steps: list[Step], runner: Callable[[Any], Any], copies: bool
+) -> None:
+    """NumPy gives a scalar, not an array, for some results with no axes, and `reshape` or `ravel` of one copies."""
+    pre = sr.requires(Chain(inputs=inputs, steps=steps), no_copy=True)
+    assert pre.complete
+    for a, b in itertools.product(range(1, 4), repeat=2):
+        sizes = {"a": a, "b": b}
+        shape = tuple(sizes[d] for d in inputs["x"])
+        before, last = runner(np.arange(int(np.prod(shape)), dtype=np.int64).reshape(shape))
+        kept = np.shares_memory(last(before), before)
+        assert kept is not copies
+        assert pre.guard.holds(sizes) is not copies, (steps, sizes, pre.guard)
 
 
 def test_requires_no_copy_examples_and_errors() -> None:

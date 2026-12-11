@@ -130,6 +130,8 @@ m == 0 or n == 0 or m == 1 or n == 1
 
 ```
 
+NumPy gives a scalar, not an array with no axes, for some results with no axes: `x @ x` of a 1-d `x`, the products, the reductions, `clip` and `searchsorted` there, and `x[0]` of a 1-d `x`, an index that takes every axis with an integer and has no `...` (`x[0, ...]` is a view). A scalar has no buffer to keep, so `requires` drops every path where `reshape` or `ravel` takes one; `transpose`, `squeeze`, `moveaxis` and `swapaxes` of a scalar give the scalar back, and `expand_dims` a new array.
+
 Layouts model NumPy's memory views alone; calling `sr.library("jax").requires(..., no_copy=True)` or `sr.library("torch").requires(..., no_copy=True)` raises `ValueError`.
 
 ## Open paths and the path cap
