@@ -1,0 +1,661 @@
+"""Preconditions of a chain of calls (`sr.requires`), held against NumPy (#182)."""
+from __future__ import annotations
+
+import itertools
+import os
+import pickle
+import warnings
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+import shaperules as sr
+from shaperules import _dialect
+from shaperules._libraries import NUMPY
+from shaperules.cases import FALSE, TRUE, all_of, any_of, compare
+from shaperules.chains import Chain, Path, Precondition, Ref, Step, _tidy_guard
+
+RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "200")), deadline=None)
+SMALL_RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "80")), deadline=None)
+
+NUMPY_ERRORS = (ValueError, IndexError, ZeroDivisionError, np.exceptions.AxisError)
+
+StepRunner = Callable[[dict[str | int, np.ndarray[Any, Any]]], np.ndarray[Any, Any]]
+
+
+def _arr(shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
+    return np.zeros(shape, dtype=np.float64)
+
+
+def _run_numpy(
+    inputs: dict[str, tuple[str | int, ...]],
+    runners: list[StepRunner],
+    sizes: dict[str, int],
+) -> tuple[bool, tuple[int, ...] | None]:
+    env: dict[str | int, np.ndarray[Any, Any]] = {}
+    for name, raw in inputs.items():
+        concrete = tuple(sizes[d] if isinstance(d, str) else d for d in raw)
+        env[name] = _arr(concrete)
+    last: np.ndarray[Any, Any] | None = None
+    for i, runner in enumerate(runners):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                last = runner(env)
+        except NUMPY_ERRORS:
+            return False, None
+        env[i] = last
+    assert last is not None
+    return True, tuple(last.shape)
+
+
+def _eval_compiled(text: str) -> Any:
+    return compile(text, "<guard>", "eval")
+
+
+def _shape_matches(real: tuple[int, ...], expect: tuple[str | int | sr.AnyDim, ...], sizes: dict[str, int]) -> bool:
+    if len(real) != len(expect):
+        return False
+    for got, want in zip(real, expect, strict=True):
+        if isinstance(want, sr.AnyDim):
+            continue
+        target = sizes[want] if isinstance(want, str) else want
+        if got != target:
+            return False
+    return True
+
+
+# --- Hypothesis chain generator ------------------------------------------------------------------------------
+
+
+@st.composite
+def random_chain(
+    draw: st.DrawFn,
+) -> tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[StepRunner]]:
+    n_names = draw(st.integers(2, 4))
+    names = ("a", "b", "c", "d")[:n_names]
+    atom = st.sampled_from([*names, *names, 0, 1, 2, 3])
+    n_inputs = draw(st.integers(2, 3))
+    input_names = [f"x{i}" for i in range(n_inputs)]
+    raw_inputs: dict[str, tuple[str | int, ...]] = {
+        name: tuple(draw(st.lists(atom, min_size=1, max_size=3))) for name in input_names
+    }
+    n_steps = draw(st.integers(2, 5))
+    steps: list[Step] = []
+    runners: list[StepRunner] = []
+    available: list[str | int] = list(input_names)
+
+    for step_idx in range(n_steps):
+        # Prefer reading the previous step often so the chain actually composes.
+        def pick_ref(idx: int = step_idx) -> str | int:
+            if idx > 0 and draw(st.booleans()):
+                return idx - 1
+            return draw(st.sampled_from(available))
+
+        kind = draw(
+            st.sampled_from([
+                "broadcast",
+                "where",
+                "clip",
+                "broadcast_to",
+                "matmul",
+                "dot",
+                "inner",
+                "vecdot",
+                "concatenate",
+                "stack",
+                "hstack",
+                "vstack",
+                "reduce_max",
+                "arg_reduce",
+                "index_int",
+                "index_slice",
+                "squeeze",
+                "reshape_div",
+                "diff",
+                "tile",
+                "repeat",
+                "pad",
+                "partition",
+                "transpose",
+                "expand_dims",
+            ])
+        )
+
+        if kind == "broadcast":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("broadcast", Ref(r1), Ref(r2)))
+            runners.append(lambda env, r1=r1, r2=r2: _arr(np.broadcast_shapes(env[r1].shape, env[r2].shape)))
+        elif kind == "where":
+            r1, r2, r3 = pick_ref(), pick_ref(), pick_ref()
+            steps.append(Step("where", Ref(r1), Ref(r2), Ref(r3)))
+            runners.append(
+                lambda env, r1=r1, r2=r2, r3=r3: np.where(env[r1].astype(bool), env[r2], env[r3])
+            )
+        elif kind == "clip":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("clip", Ref(r1), Ref(r2), None))
+            runners.append(lambda env, r1=r1, r2=r2: np.clip(env[r1], env[r2], None))
+        elif kind == "broadcast_to":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("broadcast_to", Ref(r1), Ref(r2)))
+            runners.append(lambda env, r1=r1, r2=r2: np.broadcast_to(env[r1], env[r2].shape))
+        elif kind == "matmul":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("matmul", Ref(r1), Ref(r2)))
+            runners.append(lambda env, r1=r1, r2=r2: np.matmul(env[r1], env[r2]))
+        elif kind == "dot":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("dot", Ref(r1), Ref(r2)))
+            runners.append(lambda env, r1=r1, r2=r2: np.asarray(np.dot(env[r1], env[r2])))
+        elif kind == "inner":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("inner", Ref(r1), Ref(r2)))
+            runners.append(lambda env, r1=r1, r2=r2: np.asarray(np.inner(env[r1], env[r2])))
+        elif kind == "vecdot":
+            r1, r2 = pick_ref(), pick_ref()
+            axis = draw(st.integers(-2, 1))
+            steps.append(Step("vecdot", Ref(r1), Ref(r2), axis=axis))
+            runners.append(lambda env, r1=r1, r2=r2, axis=axis: np.asarray(np.vecdot(env[r1], env[r2], axis=axis)))
+        elif kind == "concatenate":
+            r1, r2 = pick_ref(), pick_ref()
+            axis = draw(st.one_of(st.none(), st.integers(-2, 2)))
+            steps.append(Step("concatenate", [Ref(r1), Ref(r2)], axis=axis))
+            runners.append(lambda env, r1=r1, r2=r2, axis=axis: np.concatenate([env[r1], env[r2]], axis=axis))
+        elif kind == "stack":
+            r1, r2 = pick_ref(), pick_ref()
+            axis = draw(st.integers(-2, 2))
+            steps.append(Step("stack", [Ref(r1), Ref(r2)], axis=axis))
+            runners.append(lambda env, r1=r1, r2=r2, axis=axis: np.stack([env[r1], env[r2]], axis=axis))
+        elif kind == "hstack":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("hstack", [Ref(r1), Ref(r2)]))
+            runners.append(lambda env, r1=r1, r2=r2: np.hstack([env[r1], env[r2]]))
+        elif kind == "vstack":
+            r1, r2 = pick_ref(), pick_ref()
+            steps.append(Step("vstack", [Ref(r1), Ref(r2)]))
+            runners.append(lambda env, r1=r1, r2=r2: np.vstack([env[r1], env[r2]]))
+        elif kind == "reduce_max":
+            r1 = pick_ref()
+            red = draw(st.sampled_from(["max", "min", "average"]))
+            axis = draw(st.one_of(st.none(), st.integers(-2, 1)))
+            keepdims = draw(st.booleans())
+            steps.append(Step("reduce_shape", red, Ref(r1), axis=axis, keepdims=keepdims))
+            runners.append(
+                lambda env, r1=r1, red=red, axis=axis, keepdims=keepdims: np.asarray(
+                    getattr(np, red)(env[r1], axis=axis, keepdims=keepdims)
+                )
+            )
+        elif kind == "arg_reduce":
+            r1 = pick_ref()
+            axis = draw(st.one_of(st.none(), st.integers(-2, 1)))
+            keepdims = draw(st.booleans())
+            steps.append(Step("arg_reduce", Ref(r1), axis=axis, keepdims=keepdims))
+            runners.append(
+                lambda env, r1=r1, axis=axis, keepdims=keepdims: np.asarray(
+                    np.argmax(env[r1], axis=axis, keepdims=keepdims)
+                )
+            )
+        elif kind == "index_int":
+            r1 = pick_ref()
+            idx = draw(st.integers(-2, 2))
+            steps.append(Step("index", Ref(r1), idx))
+            runners.append(lambda env, r1=r1, idx=idx: np.asarray(env[r1][idx]))
+        elif kind == "index_slice":
+            r1 = pick_ref()
+            start = draw(st.sampled_from([None, 0, 1, -1]))
+            stop = draw(st.sampled_from([None, 1, 2, -1]))
+            step = draw(st.sampled_from([None, 1, 2]))
+            sl = slice(start, stop, step)
+            steps.append(Step("index", Ref(r1), sl))
+            runners.append(lambda env, r1=r1, sl=sl: env[r1][sl])
+        elif kind == "squeeze":
+            r1 = pick_ref()
+            axis = draw(st.one_of(st.none(), st.integers(-2, 1)))
+            steps.append(Step("squeeze", Ref(r1), axis=axis))
+            runners.append(lambda env, r1=r1, axis=axis: np.squeeze(env[r1], axis=axis))
+        elif kind == "reshape_div":
+            r1 = pick_ref()
+            div = draw(st.integers(1, 3))
+            steps.append(Step("reshape", Ref(r1), (div, -1)))
+            runners.append(lambda env, r1=r1, div=div: np.reshape(env[r1], (div, -1)))
+        elif kind == "diff":
+            r1 = pick_ref()
+            n = draw(st.integers(0, 2))
+            axis = draw(st.integers(-2, 1))
+            steps.append(Step("diff", Ref(r1), n=n, axis=axis))
+            runners.append(lambda env, r1=r1, n=n, axis=axis: np.diff(env[r1], n=n, axis=axis))
+        elif kind == "tile":
+            r1 = pick_ref()
+            reps = draw(st.sampled_from([(2,), (1, 2), (-1,), (0, 2)]))
+            steps.append(Step("tile", Ref(r1), reps))
+            runners.append(lambda env, r1=r1, reps=reps: np.tile(env[r1], reps))
+        elif kind == "repeat":
+            r1 = pick_ref()
+            rep = draw(st.sampled_from([0, 2, -1]))
+            axis = draw(st.one_of(st.none(), st.integers(-2, 1)))
+            steps.append(Step("repeat", Ref(r1), rep, axis=axis))
+            runners.append(lambda env, r1=r1, rep=rep, axis=axis: np.repeat(env[r1], rep, axis=axis))
+        elif kind == "pad":
+            r1 = pick_ref()
+            width = draw(st.sampled_from([0, 1]))
+            mode = draw(st.sampled_from(["constant", "edge", "reflect"]))
+            steps.append(Step("pad", Ref(r1), width, mode=mode))
+            runners.append(lambda env, r1=r1, width=width, mode=mode: np.pad(env[r1], width, mode=mode))
+        elif kind == "partition":
+            r1 = pick_ref()
+            kth = draw(st.integers(-2, 2))
+            axis = draw(st.one_of(st.none(), st.integers(-2, 1)))
+            steps.append(Step("partition", Ref(r1), kth, axis=axis))
+            runners.append(lambda env, r1=r1, kth=kth, axis=axis: np.partition(env[r1], kth, axis=axis))
+        elif kind == "transpose":
+            r1 = pick_ref()
+            steps.append(Step("transpose", Ref(r1)))
+            runners.append(lambda env, r1=r1: np.transpose(env[r1]))
+        else:  # expand_dims
+            r1 = pick_ref()
+            axis = draw(st.integers(-2, 2))
+            steps.append(Step("expand_dims", Ref(r1), axis))
+            runners.append(lambda env, r1=r1, axis=axis: np.expand_dims(env[r1], axis))
+
+        available.append(step_idx)
+
+    return names, raw_inputs, Chain(raw_inputs, steps), runners
+
+
+# --- Property tests against NumPy ----------------------------------------------------------------------------
+
+
+@RUNS
+@given(random_chain())
+def test_requires_matches_numpy(
+    drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[StepRunner]],
+) -> None:
+    names, raw_inputs, chain, runners = drawn
+    pre = sr.requires(chain)
+    guard_code = _eval_compiled(str(pre.guard))
+    nec_code = _eval_compiled(str(pre.necessary))
+    if pre.complete:
+        assert pre.guard == pre.necessary
+        assert pre.open == ()
+    for values in itertools.product(range(4), repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        g = pre.guard.holds(sizes)
+        n = pre.necessary.holds(sizes)
+        assert eval(guard_code, {}, sizes) == g, (chain, pre.guard, sizes)
+        assert eval(nec_code, {}, sizes) == n, (chain, pre.necessary, sizes)
+        ok, real_shape = _run_numpy(raw_inputs, runners, sizes)
+        if pre.complete:
+            assert g == ok, (chain, pre.guard, sizes, ok)
+        else:
+            if g:
+                assert ok, (chain, pre.guard, sizes)
+            if ok:
+                assert n, (chain, pre.necessary, sizes)
+        if g:
+            holding = [p for p in pre.paths if p.when.holds(sizes)]
+            assert holding, (chain, pre.paths, sizes)
+            for p in holding:
+                assert sr.substitute_shape(p.shape, sizes) == real_shape, (chain, p, sizes, real_shape)
+
+
+@SMALL_RUNS
+@given(random_chain(), st.data())
+def test_requires_expect_matches_numpy(
+    drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[StepRunner]],
+    data: st.DataObject,
+) -> None:
+    names, raw_inputs, chain, runners = drawn
+    rank = data.draw(st.integers(0, 3))
+    expect_atom = st.sampled_from([*names, 0, 1, 2, 3, sr.ANY])
+    expected: tuple[str | int | sr.AnyDim, ...] = tuple(data.draw(st.lists(expect_atom, min_size=rank, max_size=rank)))
+    pre = sr.requires(chain, expect=expected)
+    guard_code = _eval_compiled(str(pre.guard))
+    nec_code = _eval_compiled(str(pre.necessary))
+    for values in itertools.product(range(4), repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        g = pre.guard.holds(sizes)
+        n = pre.necessary.holds(sizes)
+        assert eval(guard_code, {}, sizes) == g
+        assert eval(nec_code, {}, sizes) == n
+        ok, real_shape = _run_numpy(raw_inputs, runners, sizes)
+        matched = ok and real_shape is not None and _shape_matches(real_shape, expected, sizes)
+        if pre.complete:
+            assert g == matched, (chain, expected, pre.guard, sizes, ok, real_shape)
+        else:
+            if g:
+                assert matched, (chain, expected, pre.guard, sizes, ok, real_shape)
+            if matched:
+                assert n, (chain, expected, pre.necessary, sizes, ok, real_shape)
+
+
+@SMALL_RUNS
+@given(random_chain(), st.data())
+def test_requires_with_facts_matches_numpy(
+    drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, list[StepRunner]],
+    data: st.DataObject,
+) -> None:
+    names, raw_inputs, chain, runners = drawn
+    base = sr.Facts()
+    for name in names:
+        choice = data.draw(st.sampled_from(["none", "ge1", "le2", "eq"]))
+        if choice == "ge1":
+            base = base.at_least(name, 1)
+        elif choice == "le2":
+            base = base.at_most(name, 2)
+        elif choice == "eq":
+            base = base.equal(name, data.draw(st.integers(0, 3)))
+    pre = sr.requires(chain, facts=base)
+    for values in itertools.product(range(4), repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        if not base.holds(sizes):
+            continue
+        ok, _ = _run_numpy(raw_inputs, runners, sizes)
+        if pre.complete:
+            assert pre.guard.holds(sizes) == ok, (chain, base, pre.guard, sizes, ok)
+        else:
+            if pre.guard.holds(sizes):
+                assert ok
+            if ok:
+                assert pre.necessary.holds(sizes)
+
+
+# --- Unit tests ----------------------------------------------------------------------------------------------
+
+
+def test_mlp_example_against_numpy() -> None:
+    chain = Chain(
+        inputs={"x": ("n", "d"), "w": ("e", "h"), "bias": ("g",)},
+        steps=[
+            Step("matmul", Ref("x"), Ref("w")),
+            Step("broadcast", Ref(0), Ref("bias")),
+            Step("reduce_shape", "max", Ref(1), axis=-1),
+        ],
+    )
+    pre = sr.requires(chain)
+    assert pre.complete is True
+    assert pre.open == ()
+    assert pre.guard == pre.necessary
+    assert str(pre.guard) == "(d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)"
+    code = _eval_compiled(str(pre.guard))
+    for n, d, e, h, g in itertools.product(range(4), repeat=5):
+        sizes = {"n": n, "d": d, "e": e, "h": h, "g": g}
+        held = pre.guard.holds(sizes)
+        assert eval(code, {}, sizes) == held
+        try:
+            y = np.matmul(_arr((n, d)), _arr((e, h)))
+            z = np.broadcast_to(y, np.broadcast_shapes(y.shape, (g,)))
+            out = np.max(z, axis=-1)
+            ok, real_shape = True, out.shape
+        except NUMPY_ERRORS:
+            ok, real_shape = False, None
+        assert held == ok, sizes
+        if ok:
+            matching = [p for p in pre.paths if p.when.holds(sizes)]
+            assert len(matching) == 1
+            assert sr.substitute_shape(matching[0].shape, sizes) == real_shape
+
+
+def test_two_layer_mlp_merges_paths() -> None:
+    chain = Chain(
+        inputs={"x": ("n", "d"), "w1": ("e", "h"), "b1": ("g",), "w2": ("h2", "o")},
+        steps=[
+            Step("matmul", Ref("x"), Ref("w1")),
+            Step("broadcast", Ref(0), Ref("b1")),
+            Step("matmul", Ref(1), Ref("w2")),
+        ],
+    )
+    pre = sr.requires(chain)
+    assert pre.complete is True
+    # Both the `h == 1` and `h != 1` branches yield `(n, o)` after step 2 and merge into one Path.
+    assert len(pre.paths) == 1
+    assert pre.paths[0].shape == sr.shape("n", "o")
+
+
+def test_facts_from_earlier_step_close_later_step() -> None:
+    chain = Chain(
+        inputs={"x": ("n", "m")},
+        steps=[
+            Step("index", Ref("x"), 0),
+            Step("reduce_shape", "max", Ref("x"), axis=0),
+        ],
+    )
+    pre = sr.requires(chain)
+    assert pre.complete is True
+    assert str(pre.guard) == "n >= 1"
+    # Caller facts narrow the guard to TRUE.
+    narrowed = sr.requires(chain, facts=sr.Facts().at_least("n", 1))
+    assert narrowed.complete is True and narrowed.guard == TRUE
+
+
+def test_expect_constrains_last_shape() -> None:
+    chain = Chain(
+        inputs={"x": ("n", "m")},
+        steps=[Step("squeeze", Ref("x"))],
+    )
+    pre = sr.requires(chain, expect=(3,))
+    assert pre.complete is True
+    for n, m in itertools.product(range(4), repeat=2):
+        sizes = {"n": n, "m": m}
+        real = np.squeeze(_arr((n, m))).shape
+        assert pre.guard.holds(sizes) == (real == (3,))
+
+    # ANY wildcard in expect.
+    any_pre = sr.requires(chain, expect=(sr.ANY,))
+    assert any_pre.complete is True
+    for n, m in itertools.product(range(4), repeat=2):
+        sizes = {"n": n, "m": m}
+        real = np.squeeze(_arr((n, m))).shape
+        assert any_pre.guard.holds(sizes) == (len(real) == 1)
+
+    # Wrong rank drops every path.
+    impossible = sr.requires(Chain({"x": ("n",)}, [Step("transpose", Ref("x"))]), expect=(2, 3))
+    assert impossible.complete is True and impossible.guard == FALSE and impossible.paths == ()
+
+
+def test_open_paths_and_necessary() -> None:
+    # A step whose rule writes no cases (symbolic divisor in reshape) leaves the path open.
+    chain = Chain(
+        inputs={"x": ("n", "k")},
+        steps=[
+            Step("index", Ref("x"), 0),
+            Step("reshape", Ref(0), ("m", -1)),
+        ],
+    )
+    pre = sr.requires(chain)
+    assert pre.complete is False
+    assert pre.guard == FALSE
+    assert str(pre.necessary) == "n >= 1"
+    assert len(pre.open) == 1 and pre.open[0].step == 1
+
+    # Partial completeness: n == 0 finishes (k >= 1 -> (k, 0)), while n >= 1 opens at reshape((n-1, m), (k, -1)).
+    mixed = Chain(
+        inputs={"x": ("n", "m")},
+        steps=[
+            Step("index", Ref("x"), slice(1, None)),
+            Step("reshape", Ref(0), ("k", -1)),
+        ],
+    )
+    pre_mixed = sr.requires(mixed)
+    assert pre_mixed.complete is False
+    assert str(pre_mixed.guard) == "k >= 1 and n == 0"
+    assert str(pre_mixed.necessary) == "k >= 1 or n >= 1"
+    for n, m, k in itertools.product(range(4), repeat=3):
+        sizes = {"n": n, "m": m, "k": k}
+        try:
+            _arr((n, m))[1:].reshape((k, -1))
+            ok = True
+        except NUMPY_ERRORS:
+            ok = False
+        if pre_mixed.guard.holds(sizes):
+            assert ok
+        if ok:
+            assert pre_mixed.necessary.holds(sizes)
+
+
+def test_fresh_name_from_mask_opens_unless_named() -> None:
+    # Unnamed Mask(("n",)) mints fresh `k#1`: step 1's broadcast condition mentions it -> open.
+    unnamed = Chain(
+        inputs={"x": ("n",)},
+        steps=[
+            Step("index", Ref("x"), sr.Mask(("n",))),
+            Step("broadcast", Ref(0), (3,)),
+        ],
+    )
+    pre_unnamed = sr.requires(unnamed)
+    assert pre_unnamed.complete is False
+    assert pre_unnamed.guard == FALSE
+    assert pre_unnamed.necessary == TRUE
+    assert len(pre_unnamed.open) == 1 and pre_unnamed.open[0].step == 1
+    assert "#" not in str(pre_unnamed.guard) and "#" not in str(pre_unnamed.necessary)
+
+    # Named Mask(("n",), length="k") makes `k` an input name: complete!
+    named = Chain(
+        inputs={"x": ("n",)},
+        steps=[
+            Step("index", Ref("x"), sr.Mask(("n",), length="k")),
+            Step("broadcast", Ref(0), (3,)),
+        ],
+    )
+    pre_named = sr.requires(named)
+    assert pre_named.complete is True
+    assert str(pre_named.guard) == "k == 3 or k == 1"
+
+    # Fresh name untouched by any condition stays complete.
+    untouched = Chain(
+        inputs={"x": ("n",)},
+        steps=[
+            Step("index", Ref("x"), sr.Mask(("n",))),
+            Step("transpose", Ref(0)),
+        ],
+    )
+    pre_untouched = sr.requires(untouched)
+    assert pre_untouched.complete is True and pre_untouched.guard == TRUE
+
+    # Fresh name constrained by expect opens at the last step.
+    exp_fresh = sr.requires(untouched, expect=(3,))
+    assert exp_fresh.complete is False and exp_fresh.guard == FALSE and exp_fresh.necessary == TRUE
+
+
+def test_max_paths_cap() -> None:
+    # squeeze of 4 names splits into 2**4 = 16 paths.
+    chain = Chain(
+        inputs={"x": ("a", "b", "c", "d")},
+        steps=[
+            Step("squeeze", Ref("x")),
+            Step("broadcast", Ref(0), (3,)),
+        ],
+    )
+    capped = sr.requires(chain, max_paths=4)
+    assert capped.complete is False
+    assert capped.guard == FALSE
+    assert capped.necessary == TRUE
+    assert len(capped.open) == 1
+    assert capped.open[0].step == 0 and capped.open[0].reason == "too many cases"
+
+    full = sr.requires(chain, max_paths=32)
+    assert full.complete is True
+
+
+def test_always_refuses_and_always_runs() -> None:
+    bad = Chain(inputs={"x": (2, 3), "w": (4, 5)}, steps=[Step("matmul", Ref("x"), Ref("w"))])
+    pre_bad = sr.requires(bad)
+    assert pre_bad == Precondition(guard=FALSE, necessary=FALSE, paths=(), open=(), complete=True)
+
+    good = Chain(inputs={"x": ("n", "m")}, steps=[Step("transpose", Ref("x")), Step("expand_dims", Ref(0), 0)])
+    pre_good = sr.requires(good)
+    assert pre_good.complete is True and pre_good.guard == TRUE and pre_good.necessary == TRUE
+    assert pre_good.paths == (Path(TRUE, sr.shape(1, "m", "n")),)
+
+
+def test_guard_tidying_rewrites() -> None:
+    a, b, x = compare("a", "==", 1), compare("b", "==", 2), compare("n", "==", 1)
+    # (A and X) or (A and ~X and B) -> (A and X) or (A and B)
+    raw = any_of(all_of(a, x), all_of(a, ~x, b))
+    tidied = _tidy_guard(raw)
+    assert str(tidied) == "(a == 1 and n == 1) or (a == 1 and b == 2)"
+    # A or (A and B) -> A
+    assert _tidy_guard(any_of(a, all_of(a, b))) == a
+    # n == 0 and n >= 1 cancel cleanly.
+    zero_split = any_of(all_of(a, compare("n", "==", 0)), all_of(a, compare("n", ">=", 1)))
+    assert _tidy_guard(zero_split) == a
+    # AnyOf opposite (g == 1 or g == h) vs (g != 1 and g != h).
+    g_ok = any_of(compare("g", "==", 1), compare("g", "==", "h"))
+    g_bad = ~g_ok
+    assert _tidy_guard(any_of(all_of(a, g_ok), all_of(a, g_bad))) == a
+
+
+def test_dialect_requires() -> None:
+    # JAX clamps an integer index out of range: x[5] needs n >= 1 under JAX vs n >= 6 under NumPy.
+    idx_chain = Chain(inputs={"x": ("n", 4)}, steps=[Step("index", Ref("x"), 5)])
+    np_pre = sr.library("numpy").requires(idx_chain)
+    jax_pre = sr.library("jax").requires(idx_chain)
+    assert np_pre == sr.requires(idx_chain)
+    assert str(np_pre.guard) == "n >= 6"
+    assert str(jax_pre.guard) == "n >= 1"
+
+    # torch squeeze with an axis ignores a size other than 1 where NumPy raises.
+    sq_chain = Chain(inputs={"x": ("n", 3)}, steps=[Step("squeeze", Ref("x"), 0)])
+    assert str(sr.requires(sq_chain).guard) == "n == 1"
+    torch_pre = sr.library("torch").requires(sq_chain)
+    assert torch_pre.complete is True and torch_pre.guard == TRUE
+
+    # An unheld rule on a custom Dialect opens the path at that step.
+    small_dialect = _dialect.Dialect(NUMPY, held=_dialect.PLAIN | {"matmul"})
+    chain = Chain(
+        inputs={"x": ("n", "d"), "w": ("e", "h")},
+        steps=[Step("matmul", Ref("x"), Ref("w")), Step("transpose", Ref(0))],
+    )
+    pre = small_dialect.requires(chain)
+    assert pre.complete is False
+    assert pre.guard == FALSE
+    assert str(pre.necessary) == "d == e"
+    assert len(pre.open) == 1 and pre.open[0].step == 1 and "transpose" in pre.open[0].reason
+
+    # Dialect limits (max_axes) refuse a step past the limit.
+    limited = sr.library("numpy", max_axes=2)
+    too_deep = Chain(inputs={"x": ("n", "m")}, steps=[Step("expand_dims", Ref("x"), 0)])
+    assert limited.requires(too_deep).guard == FALSE
+
+
+def test_chain_types_pickle_and_validate() -> None:
+    chain = Chain(
+        inputs={"x": ("n", "d"), "w": ("e", "h")},
+        steps=[Step("matmul", Ref("x"), Ref("w")), Step("reduce_shape", "max", Ref(0), axis=-1)],
+    )
+    again = pickle.loads(pickle.dumps(chain))
+    assert again == chain
+    assert sr.requires(again) == sr.requires(chain)
+
+    with pytest.raises(TypeError):
+        Ref(True)
+    with pytest.raises(TypeError):
+        Ref(1.5)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        Ref(-1)
+    with pytest.raises(TypeError):
+        Step(123)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        Step("matmul", Ref("x"), Ref("w"), facts=sr.Facts())
+    with pytest.raises(ValueError):
+        Chain({"x": ("n",)}, [])
+    with pytest.raises(ValueError):
+        Chain({"x": ("n",)}, [Step("not_a_rule", Ref("x"))])
+    with pytest.raises(ValueError):
+        Chain({"x": ("n",)}, [Step("transpose", Ref("missing"))])
+    with pytest.raises(ValueError):
+        Chain({"x": ("n",)}, [Step("transpose", Ref(0))])
+    with pytest.raises(ValueError):
+        Chain({"x": ("n",)}, [Step("transpose", Ref("x")), Step("transpose", Ref(2))])
+    with pytest.raises(ValueError):
+        sr.requires(chain, max_paths=0)
+    with pytest.raises(TypeError):
+        sr.requires(chain, facts=3)  # type: ignore[arg-type]
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.requires("not a chain")  # type: ignore[arg-type]
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.requires(chain, max_paths=True)

@@ -41,6 +41,7 @@ from typing import Any
 
 import shaperules as sr
 from shaperules import dtypes, functions, layout
+from shaperules.chains import Chain, Ref, Step
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = ROOT / "tests" / "golden" / "numpy.json.gz"
@@ -387,6 +388,22 @@ def repair_rules(pairs: Sequence[tuple[Any, Any]]) -> Iterator[Call]:
     yield call("repairs", sr.repairs, "nope", [(1,), (2,)])
 
 
+def chain_rules() -> Iterator[Call]:
+    mlp = Chain(
+        inputs={"x": ("n", "d"), "w": ("e", "h"), "bias": ("g",)},
+        steps=[
+            Step("matmul", Ref("x"), Ref("w")),
+            Step("broadcast", Ref(0), Ref("bias")),
+            Step("reduce_shape", "max", Ref(1), axis=-1),
+        ],
+    )
+    yield call("requires", sr.requires, mlp)
+    yield call("requires", sr.requires, mlp, facts=sr.Facts().at_least("h", 2))
+    yield call("requires", sr.requires, Chain({"x": ("n", "m")}, [Step("squeeze", Ref("x"))]), expect=(3,))
+    opened = Chain({"x": ("n", "k")}, [Step("index", Ref("x"), 0), Step("reshape", Ref(0), ("m", -1))])
+    yield call("requires", sr.requires, opened)
+
+
 def dtype_rules() -> Iterator[Call]:
     for a in OPERANDS:
         yield call("dtypes.canonical", dtypes.canonical, a)
@@ -487,6 +504,7 @@ GROUPS: dict[str, Callable[[], Iterable[Call]]] = {
     "symbolic/indexing": lambda: indexing_rules(NAMED, True),
     "symbolic/layout": lambda: layout_rules(SYMBOLIC),
     "symbolic/repairs": lambda: repair_rules(tuple(itertools.product(FEW + RUNS[:3] + ((3,),), repeat=2))),
+    "symbolic/chains": chain_rules,
 }
 """The calls, by group. A group is one test, so the groups run in parallel."""
 
