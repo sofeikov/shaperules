@@ -1,7 +1,8 @@
 """Rules that remove, add or reorder axes: reductions, running totals, transposes, squeezes."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+import functools
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import NamedTuple, cast
 
@@ -178,9 +179,11 @@ def reduce(
         The shape of the result. `Unknown`, with that shape as the likely
         answer, where the library's reductions answer differently: under
         torch, a tuple of axes, which `torch.max` refuses and `torch.amax`
-        takes; `axis=()`, every axis for `sum` and none for `any`; and
-        `keepdims=True` with no axis, which `torch.max` refuses. Ask
-        `reduce_shape` by name there.
+        takes; `axis=()`, every axis for `sum` and none for `any`;
+        `keepdims=True`, which `torch.count_nonzero` does not take; and
+        `keepdims=True` with no axis, which `torch.max` refuses. Under
+        JAX, `keepdims=True` on an array with no axes, which `median`
+        gives one axis. Ask `reduce_shape` by name there.
 
     Raises:
         TypeError: When an axis is not an integer. A bool is not one.
@@ -198,42 +201,100 @@ def reduce(
     if wide is not None:
         return wide
     keepdims = kept
-    answer = _reduce(shape, axis, keepdims, needs_elements, scalar_axis)
-    differ = _DIFFER.get(library)
-    if differ is None:
-        differ = _DIFFER[library] = _differing(library)
-    if not any(differ):
-        return answer
-    several, every, kept = differ
-    likely: Known[Shape] | Refused | None = answer.likely if isinstance(answer, Unknown) else answer
-    if every and axis is not None and not _is_one_axis(axis) and not axis:
-        reason = "axis=(), which is every axis for some and none for others"
-        likely = None
-    elif several and axis is not None and not _is_one_axis(axis):
-        reason = "a tuple of axes, which some take and some refuse"
-    elif kept and keepdims and axis is None:
-        reason = "keepdims=True with no axis, which some refuse"
-    else:
-        return answer
-    return Unknown(f"the reductions of {library.name} differ for {reason}: ask reduce_shape by name", likely)
+    return _family(library, False, shape, axis, keepdims, _reduce(shape, axis, keepdims, needs_elements, scalar_axis))
 
 
 _ARG_REDUCTIONS = frozenset({"argmax", "argmin", "nanargmax", "nanargmin"})
 """The reductions `arg_reduce` stands for; `reduce` stands for the others."""
 
-# Whether the reductions `reduce` stands for differ, by the library: over a tuple of axes, over `axis=()`, and
-# for `keepdims=True` with no axis.
-_DIFFER: dict[Library, tuple[bool, bool, bool]] = {}
+
+class _Difference(NamedTuple):
+    """A way the members of a family of reductions may answer one call differently: one row of `_DIFFERENCES`."""
+
+    fields: tuple[str, ...]
+    """The fields of the members' `ReductionRule`s: they differ where any of them is not one value among them."""
+    asked: Callable[[ShapeLike | str, Axis, bool], bool]
+    """Whether a call, `(shape, axis, keepdims)` with `keepdims` read, is one the fields decide."""
+    reason: str
+    keeps_likely: bool
+    """Whether the family's answer stays the likely reading: not where the members read the axes otherwise."""
 
 
-def _differing(library: Library) -> tuple[bool, bool, bool]:
-    rules = [rule for name, rule in library.reductions.items() if name not in _ARG_REDUCTIONS]
-    return (
-        len({rule.axes for rule in rules}) > 1
-        or len({rule.repeated_axis for rule in rules if rule.axes is AxesTaken.ANY}) > 1,
-        len({rule.empty_tuple for rule in rules if rule.axes is AxesTaken.ANY}) > 1,
-        len({rule.keepdims_needs_an_axis for rule in rules}) > 1,
-    )
+def _tuple_of_axes(axis: Axis) -> bool:
+    return axis is not None and not _is_one_axis(axis)
+
+
+_DIFFERENCES: tuple[_Difference, ...] = (
+    _Difference(
+        ("empty_tuple",),
+        lambda shape, axis, keepdims: _tuple_of_axes(axis) and not axis,
+        "axis=(), which is every axis for some and none for others",
+        False,
+    ),
+    _Difference(
+        ("axes", "repeated_axis"),
+        lambda shape, axis, keepdims: _tuple_of_axes(axis),
+        "a tuple of axes, which some take and some refuse",
+        True,
+    ),
+    _Difference(
+        ("keepdims_taken",),
+        lambda shape, axis, keepdims: keepdims,
+        "keepdims=True, which some do not take",
+        True,
+    ),
+    _Difference(
+        ("keepdims_needs_an_axis",),
+        lambda shape, axis, keepdims: keepdims and axis is None,
+        "keepdims=True with no axis, which some refuse",
+        True,
+    ),
+    _Difference(
+        ("keepdims_scalar_one",),
+        lambda shape, axis, keepdims: keepdims and as_shape(shape) == (),
+        "keepdims=True on an array with no axes, which some give one axis",
+        True,
+    ),
+)
+"""Where the members of a family of reductions differ, in the order `reduce` and `arg_reduce` ask: the first that
+applies to a call answers `Unknown`. `axis=()` comes first, since its members read the axes otherwise."""
+
+_READ_WITH_A_TUPLE = frozenset({"repeated_axis", "empty_tuple"})
+"""The fields of a reduction read only where it takes a tuple of axes (`AxesTaken.ANY`)."""
+
+
+@functools.cache
+def _members_differ(library: Library, arg: bool, field: str) -> bool:
+    """Whether the members of a family of `library`'s reductions hold `field` at more than one value.
+
+    The family is that of `arg_reduce` with `arg`, that of `reduce`
+    without. A field read only beside a tuple of axes is compared among
+    the members that take one.
+    """
+    rules = [rule for name, rule in library.reductions.items() if (name in _ARG_REDUCTIONS) == arg]
+    if field in _READ_WITH_A_TUPLE:
+        rules = [rule for rule in rules if rule.axes is AxesTaken.ANY]
+    return len({getattr(rule, field) for rule in rules}) > 1
+
+
+def _family(
+    library: Library, arg: bool, shape: ShapeLike | str, axis: Axis, keepdims: bool, answer: Outcome[Shape]
+) -> Outcome[Shape]:
+    """`answer` of the family `reduce` (or with `arg`, `arg_reduce`) stands for, or `Unknown` where its members differ.
+
+    The first row of `_DIFFERENCES` that applies to the call and whose
+    fields the members of `library`'s family hold at several values
+    answers, with `answer` as the likely reading where the row keeps it.
+    """
+    for difference in _DIFFERENCES:
+        if difference.asked(shape, axis, keepdims) and any(
+            _members_differ(library, arg, field) for field in difference.fields
+        ):
+            likely = (answer.likely if isinstance(answer, Unknown) else answer) if difference.keeps_likely else None
+            family = "arg reductions" if arg else "reductions"
+            reason = f"the {family} of {library.name} differ for {difference.reason}: ask reduce_shape by name"
+            return Unknown(reason, likely)
+    return answer
 
 
 def _reduce(
@@ -304,24 +365,9 @@ def arg_reduce(
     if isinstance(kept, (Refused, Unknown)):
         return kept
     keepdims = kept
-    # Not `reduce`, whose doubts are of the other reductions: torch's `max` refuses `keepdims=True` with no
-    # axis, and its `argmax` takes it.
-    answer = _reduce(shape, axis, keepdims, True, True)
-    if keepdims and axis is None:
-        library = LIBRARY.get()
-        differ = _ARG_DIFFER.get(library)
-        if differ is None:
-            rules = [rule for name, rule in library.reductions.items() if name in _ARG_REDUCTIONS]
-            differ = _ARG_DIFFER[library] = len({rule.keepdims_needs_an_axis for rule in rules}) > 1
-        if differ:
-            likely = answer.likely if isinstance(answer, Unknown) else answer
-            reason = f"the arg reductions of {library.name} differ for keepdims=True with no axis, which some refuse"
-            return Unknown(f"{reason}: ask reduce_shape by name", likely)
-    return answer
-
-
-# Whether the arg reductions differ for `keepdims=True` with no axis, by the library.
-_ARG_DIFFER: dict[Library, bool] = {}
+    # Not `reduce`'s family, whose doubts are of the other reductions: torch's `max` refuses `keepdims=True` with
+    # no axis, and its `argmax` takes it.
+    return _family(LIBRARY.get(), True, shape, axis, keepdims, _reduce(shape, axis, keepdims, True, True))
 
 
 def reduce_shape_names() -> tuple[str, ...]:

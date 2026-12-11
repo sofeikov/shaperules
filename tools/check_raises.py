@@ -247,13 +247,11 @@ def check_types(name: str) -> dict[str, Any]:
     for case in generate_raises.value_cases(name):
         args = case.operands
         if case.rule == "ufunc_dtypes":
-            token = _context.LIBRARY.set(profile)
-            try:
-                kept = "ufunc_dtypes" in bugs and bugs["ufunc_dtypes"]((case.row, *args), {}) is not None
-            finally:
-                _context.LIBRARY.reset(token)
-            if kept:
-                # A bug of the library's: the facade answers `Unknown` before the rule is asked.
+            bug = bugs.get("ufunc_dtypes")
+            if bug is not None and _dialect.kept(
+                profile, "ufunc_dtypes", bug, (case.row, *args), {"operator": True} if case.operator else {}
+            ) is not None:
+                # A bug of the library's: the facade answers `Unknown` in place of the rule's answer.
                 counts["kept from the rule by a bug guard"] += 1
                 continue
             rules = ["ufunc_dtypes", "ufunc_dtype"] if case.nout == 1 else ["ufunc_dtypes"]
