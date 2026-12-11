@@ -47,7 +47,8 @@ class Refusal:
             `numpy.exceptions.AxisError`, a `ValueError` and an `IndexError` both.
             Under another library, the class that library raises, or the
             narrowest class all it raises there derive from, down to
-            `"Exception"`.
+            `"Exception"`. The `match-` kinds of `match_shapes` are
+            shaperules' own, raised by no library, and name `"ValueError"`.
         axis: The axis at fault, for a refusal about one axis, else None.
             For `"axis-out-of-range"` and `"axis-repeated"` it is the
             axis as the caller wrote it (`-5`, not a normalised index).
@@ -61,8 +62,11 @@ class Refusal:
             the mask does not fit. For `"index-out-of-bounds"` it is the
             axis as the message counts it: from the front, or from the
             back (-1 is the last) for an item after `...` on a shape with
-            a run of axes. A caller that writes its own message reads it
-            here.
+            a run of axes. For `"match-size"`, `"match-name"`,
+            `"match-divisible"` and `"match-negative"` it is the axis of
+            the concrete shape, counted from the front; the operand is
+            named at the start of the message. A caller that writes its
+            own message reads it here.
         sizes: The sizes that disagree, for a refusal about sizes that met
             and never fit, else empty. For `"kth-out-of-bounds"` it is the
             size of the axis, or of the flattened array, and then the index
@@ -73,7 +77,13 @@ class Refusal:
             `"index-mask-shape"` it is the mask's size, then the axis's.
             For `"index-out-of-bounds"` it is the size of the axis, then
             the integer as written; for an array of positions on an axis
-            of size 0, whose values are not known, the size alone.
+            of size 0, whose values are not known, the size alone. For
+            the `match-` kinds about one axis it is the size the pattern
+            expects, then the size found: an integer where the pattern's
+            formula is evaluated, the formula with its bound names
+            written as their sizes where it is solved. For `"match-rank"`
+            it is the pattern's number of axes, or its fewest with a run,
+            then the shape's; for `"match-run"` the run's two tuples.
         measured: True when `raises` was read from the library's measured
             answer for these element types, a cell of its generated
             tables, rather than given by the rule. Left out of the repr
