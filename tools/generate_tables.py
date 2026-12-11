@@ -53,13 +53,14 @@ from __future__ import annotations
 
 import argparse
 import builtins
+import functools
 import importlib.util
 import itertools
 import operator as operators
 import sys
 import warnings
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,7 @@ MORE_CODES = {name: code for name, code in ALL_CODES.items() if name not in CODE
 ERRORS = codes.ERRORS
 OTHER_ERROR = codes.OTHER_ERROR  # Any other exception, asked of a library.
 NONE = codes.NONE  # The library has no counterpart for the call, or for one of its arguments.
+VARIES = codes.VARIES  # The library refuses the table's call and answers another with the same element types.
 
 # Python integers by value. NumPy raises for a Python int that does not fit
 # the type it is converted to, and a lone one sets its own type. Each ufunc
@@ -201,23 +203,36 @@ def common_error(found: set[str]) -> str:
     return ERRORS.get(base, OTHER_ERROR)
 
 
-def library_cell(function: object, calls: list[tuple[object, ...]], nout: int, library: Any) -> str:
+def library_cell(
+    function: object,
+    calls: list[tuple[object, ...]],
+    nout: int,
+    library: Any,
+    beside: Sequence[tuple[Any, tuple[object, ...]]] = (),
+) -> str:
     """A library's cell over several calls with the same element types, the first the table's own.
 
     A cell the first call answers is that answer. One it refuses is asked
     again with the others: where every call raises the same class it is
     that class; where the classes differ, the narrowest class they all
-    derive from; and where some call answers, `#`, since the element types
-    do not decide it. `ASKED_AGAIN` counts them.
+    derive from; and where some call answers, `~` (`codes.VARIES`), since
+    the element types do not decide it. `beside` holds other calls with the
+    same element types, each a function and its arguments, such as a
+    reduction over an axis: they are asked only where every call is
+    refused, and only whether one answers, which makes the cell `~` too.
+    `ASKED_AGAIN` counts them.
     """
     first = cell(function, calls[0], nout, library=library)
-    if not any(code in codes.REFUSALS for code in first) or len(calls) == 1:
+    if not any(code in codes.REFUSALS for code in first) or len(calls) + len(beside) == 1:
         return first
     ASKED_AGAIN["asked"] += 1
     found = [first, *(cell(function, args, nout, library=library) for args in calls[1:])]
-    if not all(code in codes.REFUSALS for answer in found for code in answer):
-        ASKED_AGAIN["answered"] += 1
-        return OTHER * nout
+    if not all(code in codes.REFUSALS for answer in found for code in answer) or any(
+        not any(code in codes.REFUSALS for code in cell(other, args, nout, library=library))
+        for other, args in beside
+    ):
+        ASKED_AGAIN["varies"] += 1
+        return VARIES * nout
     if len(set(found)) == 1:
         return first
     ASKED_AGAIN["differ"] += 1
@@ -318,12 +333,18 @@ def product_operand(name: str, shape: tuple[int, ...]) -> object:
     return WEAK[name] if name in WEAK else np.ones(shape, dtype=name)
 
 
+MATRIX = (2, 2)
+"""The shape a library's refused product is asked at beside its vectors: torch's `matmul` and `inner` refuse two
+vectors of some types and take two matrices."""
+
+
 def product_cells(name: str, library: Any = None, function: Any = None) -> str:
     """The result types of one product, for every pair of inputs.
 
     Asked of a library, `function` is the library's call for the product,
     and every operand has one axis: torch's `dot`, `inner` and `outer` take
-    no other, and the element type does not depend on it.
+    no other, and the element type does not depend on it. A refused cell
+    is asked with two matrices too, and is `~` where they answer.
     """
     shape = PRODUCTS[name]
     if library is not None:
@@ -333,7 +354,10 @@ def product_cells(name: str, library: Any = None, function: Any = None) -> str:
             def call(a: object, b: object) -> object:
                 return function(a, b, 0)
         return "".join(
-            library_cell(call, [(operand(a, library, size), operand(b, library, size)) for size in SHAPES], 1, library)
+            library_cell(
+                call, [(operand(a, library, size), operand(b, library, size)) for size in SHAPES], 1, library,
+                beside=[(call, (operand(a, library, MATRIX), operand(b, library, MATRIX)))],
+            )
             for a, b in itertools.product(inputs(library), repeat=2)
         )
     function = getattr(np, name)
@@ -703,7 +727,10 @@ def tables(library: Any = None, ints: bool = True) -> Tables:
                     binary[row] = (ufunc.nout, cells)
         reductions = {
             row: "".join(
-                library_cell(function, [(library.ones((2,), a),), (library.ones((3,), a),)], 1, library)
+                library_cell(
+                    function, [(library.ones((2,), a),), (library.ones((3,), a),)], 1, library,
+                    beside=[(functools.partial(function, axis=0), (library.ones((2,), a),))],
+                )
                 for a in library.types
             )
             for name in REDUCTIONS
@@ -1266,12 +1293,19 @@ def _render_operators(
 
 def _asked_again() -> list[str]:
     """The lines of a library's docstring on its refused cells, each asked by more than one call."""
-    return [
+    lines = [
         "",
         "Each refused cell of the ufunc, reduction and product tables was asked at a",
         "second shape, and a method's by `reduce`, `accumulate` and `reduceat`:",
         f"{ASKED_AGAIN['asked']:,} cells. {ASKED_AGAIN['differ']:,} raised different classes and hold the",
-        f"narrowest class they derive from; {ASKED_AGAIN['answered']:,} answered at one, and are `#`.",
+    ]
+    if not ASKED_AGAIN["varies"]:
+        return [*lines, f"narrowest class they derive from; {ASKED_AGAIN['answered']:,} answered at one, and are `#`."]
+    methods = f"{ASKED_AGAIN['answered']:,} methods answered at one, and are `#`; " if ASKED_AGAIN["answered"] else ""
+    return [
+        *lines,
+        f"narrowest class they derive from; {methods}{ASKED_AGAIN['varies']:,} answered at one, over",
+        "an axis or as matrices, and are `~`.",
     ]
 
 

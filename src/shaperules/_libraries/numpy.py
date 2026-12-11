@@ -284,8 +284,6 @@ NUMPY = Library(
     can_cast_as_numpy="NumPy 2",
     python_int_words="int64, or uint64 or an object from 2**63",
     ints_in_object_arrays=True,
-    reduce_over_an_axis={},
-    vector_products=frozenset(),
     # NumPy refuses the methods of every ufunc not of two inputs and one output.
     methods_refused=frozenset(_TYPES.unary) | {name for name, (nout, _) in _TYPES.binary.items() if nout != 1},
     # These go through NumPy's old iterator, which takes 32 axes: `RuntimeError` past them, under every version.

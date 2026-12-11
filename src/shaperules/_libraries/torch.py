@@ -130,26 +130,6 @@ def _reduction(name: str) -> Reduction:
 
 REDUCTIONS = MappingProxyType({name: _reduction(name) for name in NUMPY_REDUCTIONS if name not in _MISSING})
 
-REDUCE_OVER_AN_AXIS = MappingProxyType({
-    # No kernel counts the elements of these types over every axis; over an axis torch counts them.
-    **{("count_nonzero", name): "int64" for name in (
-        "uint16", "uint32", "uint64", "float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz",
-        "float8_e8m0fnu",
-    )},
-    # `torch.max(t, dim)` raises TypeError for a complex tensor, `torch.max(t)` NotImplementedError.
-    **{(name, kind): "TypeError" for name in ("max", "min") for kind in ("complex32", "complex64", "complex128")},
-})
-"""Where a reduction over an axis answers otherwise than its cell, asked with no axis: `Library.reduce_over_an_axis`."""
-
-VECTOR_PRODUCTS = frozenset(
-    (name, kind) for name in ("matmul", "inner")
-    for kind in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
-)
-"""`matmul` and `inner` of two vectors of one of these raise `NotImplementedError`, and answer at other ranks:
-`Library.vector_products`. `inner` answers where an operand has two axes or more; `matmul` only where the
-second has two axes and the first one or two, so `(2, 2) @ (2,)` and a batch raise too. `float8_e8m0fnu` is
-refused at every rank, and `dot` and `vecdot` too."""
-
 AXES = Axes(
     zero_d=ZeroDAxis.RANK_ONE,
     squeeze_other=SqueezeOther.IGNORE,
@@ -234,8 +214,6 @@ TORCH = Library(
     can_cast_as_numpy=None,
     python_int_words=None,
     ints_in_object_arrays=False,
-    reduce_over_an_axis=REDUCE_OVER_AN_AXIS,
-    vector_products=VECTOR_PRODUCTS,
     methods_refused=frozenset(),
     operand_axes={},
     arguments=ARGUMENTS,

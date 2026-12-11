@@ -52,7 +52,6 @@ own row of the library's tables: torch's `1 < t` answers where
 """
 from __future__ import annotations
 
-import builtins
 import itertools
 import math
 from bisect import bisect_left
@@ -1377,12 +1376,9 @@ def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     Returns:
         The result type, for the function's default arguments (no
         `dtype=`). `Refused`, raising `TypeError`, where NumPy refuses
-        the type (`np.ptp` of booleans). Where the library answers over
-        an axis otherwise than with none (`Library.reduce_over_an_axis`),
-        as torch's `count_nonzero` of `uint16` is refused with no axis
-        and is `int64` over one, the answer is `Unknown`, likely the
-        answer with no axis; where it refuses both ways with different
-        classes, the refusal names one both derive from.
+        the type (`np.ptp` of booleans). Where the library refuses it
+        with no axis and answers over one, as torch's `count_nonzero` of
+        `uint16`, the answer is `Unknown`.
 
     Example:
         >>> from shaperules import reduce_dtype
@@ -1399,28 +1395,7 @@ def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
     key = library.dtypes.canonical(dtype)
     if not isinstance(key, str):
         return Unknown(f"element type {_shown(dtype)} is not covered")
-    answer = _one(_decode(cells[types.index[key]], f"{name} is not defined for {key}", library))
-    over = library.reduce_over_an_axis.get((name, key))
-    if over is None:
-        return answer
-    # The cell of each such pair is a refusal: with no axis, as the cell asks.
-    assert isinstance(answer, Refused)
-    if over in library.dtypes.DTYPE_INFO:
-        return Unknown(f"{name} of {key} is refused with no axis and is {over} over an axis", answer)
-    # Refused both ways, with another class over an axis: the refusal names one both derive from.
-    raised = _common_class(answer.refusal.raises, over)
-    return Refused(Refusal("no-loop", answer.refusal.message, raised, measured=True))
-
-
-def _common_class(a: str, b: str) -> str:
-    """The narrowest of Python's exception classes that two classes, by their names, derive from."""
-    found = [getattr(builtins, name, None) for name in (a, b)]
-    first, second = found
-    if isinstance(first, type) and isinstance(second, type):
-        for base in first.__mro__:
-            if issubclass(second, base):
-                return base.__name__
-    return "Exception"
+    return _one(_decode(cells[types.index[key]], f"{name} is not defined for {key}", library))
 
 
 @gated
@@ -1590,9 +1565,6 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
         return scalar
     # The table holds what the library does with a Python number, its refusals included.
     found = _one(_decode(cell, f"{name} has no loop for {_listing((a, b), library.dtypes)}", library))
-    if isinstance(found, Refused) and keys[0] == keys[1] and (name, keys[0]) in library.vector_products:
-        return Unknown(f"{_title(library)}'s {name} refuses two {keys[0]} arrays at some ranks and takes them at "
-                       "others, and the element types do not say which")
     if _PY_INT not in keys or isinstance(found, Unknown):
         return found
     ints = types.int_values
@@ -1911,9 +1883,10 @@ def _decode(cell: str, message: str, library: Library) -> Outcome[tuple[str, ...
     A call that raises is refused with `TypeError`, NumPy's class. Under a
     library with its own exceptions (`Library.raises`) the refusal names
     the class the library raised for these element types, as the cell
-    records it, and says so (`Refusal.measured`). Its `#` is a call it
-    answered at one size and refused at another: torch multiplies two
-    `float8_e4m3fn` tensors of shape `(3,)` and refuses two of shape `(1,)`.
+    records it, and says so (`Refusal.measured`). A cell is `~`
+    (`codes.VARIES`) where the library refused the table's call and
+    answered another of the same element types: torch's `matmul` refuses
+    two `float8_e4m3fn` vectors and multiplies two matrices.
     """
     if len(cell) == 1:
         name = codes.NAMES.get(cell)
@@ -1928,11 +1901,9 @@ def _decode(cell: str, message: str, library: Library) -> Outcome[tuple[str, ...
         return Refused(Refusal("no-loop", message, _measured_class(cell), measured=True))
     if codes.NONE in cell:
         return Unknown(f"{library.name} has no counterpart for this call")
-    if library.raises is not None:
-        # Asked of a library, a cell is `#` where it answered at one of the sizes asked and refused at another:
-        # every type it gives is one of those covered.
-        return Unknown(f"{_title(library)} answers these element types at some sizes and refuses them at others, "
-                       "and the element types do not say which")
+    if codes.VARIES in cell:
+        return Unknown(f"{_title(library)} answers these element types at some shapes or axes and refuses them at "
+                       "others, and the element types do not say which")
     return Unknown("the result is not one of the element types covered")
 
 

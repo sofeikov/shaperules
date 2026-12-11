@@ -1018,24 +1018,6 @@ class Library:
     """
     ints_in_object_arrays: bool
     """Whether the library holds a Python int that no integer type holds in an array of objects, as NumPy does."""
-    reduce_over_an_axis: Mapping[tuple[str, str], str]
-    """Where a reduction over an axis gives another answer than its cell, which is asked with no axis.
-
-    By the reduction and the element type: the type it gives over an
-    axis, or the class it raises there where it refuses both ways.
-    torch's `count_nonzero` of a `uint16` tensor is refused with no axis
-    and is `int64` over one.
-    """
-    vector_products: frozenset[tuple[str, str]]
-    """The products and element types the library refuses for two vectors and takes at some other ranks.
-
-    By the product and the element type of both operands. The tables
-    measure the products of vectors, and `product_dtype` has no ranks, so
-    their refusal is `Unknown` here: torch's `inner` of two
-    `float8_e4m3fn` tensors raises for two vectors and answers where one
-    has two axes or more, and its `matmul` answers only where the second
-    is a matrix and the first has one or two axes.
-    """
     methods_refused: frozenset[str]
     """The ufuncs whose `reduce`, `accumulate` and `reduceat` the library refuses for every array.
 
@@ -1073,7 +1055,6 @@ class Library:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
-        object.__setattr__(self, "reduce_over_an_axis", MappingProxyType(dict(self.reduce_over_an_axis)))
         object.__setattr__(self, "operand_axes", MappingProxyType(dict(self.operand_axes)))
         if self.raises is not None:
             object.__setattr__(self, "raises", MappingProxyType(dict(self.raises)))

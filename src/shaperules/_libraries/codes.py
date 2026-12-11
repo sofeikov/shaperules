@@ -41,6 +41,9 @@ OTHER = "#"
 """A result that is not an array of a registered type."""
 NONE = "-"
 """The library has no counterpart for the call, or for one of its arguments."""
+VARIES = "~"
+"""The library refuses the table's call and answers another with the same element types: its tables asked a
+second shape, an array reduced over an axis and two matrices. The element types do not decide the answer."""
 
 REFUSALS = frozenset(ERRORS.values()) | {OTHER_ERROR}
 """The characters of a cell whose call raises."""
