@@ -576,17 +576,15 @@ def test_a_size_the_facts_fix_settles_a_call_that_fits() -> None:
 
 
 def test_facts_take_a_name_parse_refuses_without_reading_it_as_text() -> None:
-    # Issue #164: a fresh name, `k#1`, and a keyword name were read back as text, which `parse` refuses.
-    k, keyword = sr.fresh("k"), sr.sym("if")
-    for other in (k, keyword):
-        name = sr.fmt(other)
-        f = sr.Facts().equal("m", other)
-        assert f == sr.Facts().at_most("m", other).at_most(other, "m")
-        assert f.holds({"m": 3, name: 3}) and not f.holds({"m": 3, name: 4})
-        assert f.simplify(sr.dims.sub(other, "m")) == 0
-        assert sr.Facts().at_least(other, 2).equal("m", other).low("m") == 2
-        # The text of the name is that name, as `at_least` reads it.
-        assert sr.Facts().at_most("m", name) == sr.Facts().at_most("m", other)
+    # Issue #164: a fresh name, `k#1`, is kept without failing when read back as text.
+    k = sr.fresh("k")
+    name = sr.fmt(k)
+    f = sr.Facts().equal("m", k)
+    assert f == sr.Facts().at_most("m", k).at_most(k, "m")
+    assert f.holds({"m": 3, name: 3}) and not f.holds({"m": 3, name: 4})
+    assert f.simplify(sr.dims.sub(k, "m")) == 0
+    assert sr.Facts().at_least(k, 2).equal("m", k).low("m") == 2
+    assert sr.Facts().at_most("m", name) == sr.Facts().at_most("m", k)
     # At `k#1 = 2` and `m = 4`, NumPy gives one element, not `m`: the answer is not `Known((m,))`.
     answer = sr.index((sub(k, 1),), slice(None, sr.dim("m")), facts=sr.Facts().equal("m", 4))
     assert np.zeros(2 - 1)[:4].shape == (1,)
@@ -610,15 +608,10 @@ def test_facts_read_an_integer_written_as_text_as_the_integer() -> None:
         sr.Facts().equal("3", "m")
 
 
-def test_a_name_spelled_as_digits_is_still_a_name_to_the_rules() -> None:
-    # Issue #164: the rules ask the facts about a name by its form, so `sym("3")` is not read as the integer 3.
-    a, b = sr.sym("3"), sr.sym("4")
-    f = sr.Facts().at_least(a, 1).at_most(a, 5)
-    assert f.low(a) == 1 and f.high(a) == 5
-    assert isinstance(sr.broadcast((a,), (b,), facts=f), Unknown)
-    assert sr.index((a,), 0, facts=f) == Known(())
-    strided = sr.layout.index(sr.layout.c_order((a, b)), (slice(None), slice(None, None, 2))).unwrap()
-    sr.layout.reshape(strided, (-1,), facts=f)
+def test_a_name_spelled_as_digits_is_refused() -> None:
+    for bad in ("3", "4", "if", "None", "k#1"):
+        with pytest.raises(ValueError, match="not a size name"):
+            sr.sym(bad)
 
 
 def test_a_contradiction_is_told_from_an_argument_the_facts_refuse() -> None:

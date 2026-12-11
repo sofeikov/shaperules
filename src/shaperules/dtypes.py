@@ -63,11 +63,11 @@ from typing import Any, Literal, TypeAlias, cast
 
 from . import _tables
 from ._context import LIBRARY
-from ._gate import gated, ungated
+from ._gate import gated, is_array_dtype, ungated
 from ._libraries import NUMPY, Library, codes
-from ._libraries.elements import SWAPPED, Dtypes, numpy_scalar_name
+from ._libraries.elements import Dtypes, given_name
 from ._libraries.records import ComplexValues, ElementTypes, FloatValues, IntValues
-from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
+from .outcome import Known, Outcome, Refusal, Refused, Unknown, UnsupportedArgument, refused
 
 DTypeLike: TypeAlias = object
 """What the functions of this module accept for an element type.
@@ -117,6 +117,15 @@ class ZeroD:
     """
 
     dtype: DTypeLike
+
+    def __post_init__(self) -> None:
+        if not is_array_dtype(self.dtype):
+            raise UnsupportedArgument(
+                "ZeroD",
+                "dtype",
+                f"ZeroD: dtype must be a dtype name (str), a NumPy or torch dtype, a NumPy scalar type, "
+                f"bool or object, not {_shown(self.dtype)}",
+            )
 
     def __repr__(self) -> str:
         return f"ZeroD(dtype={_shown(self.dtype)})"
@@ -195,19 +204,9 @@ def canonical(dtype: DTypeLike) -> str | type | None:
     if dtype is int or dtype is float or dtype is complex:
         assert isinstance(dtype, type)
         return dtype
-    if isinstance(dtype, str):
-        name = dtype.removeprefix("numpy.")
-    elif isinstance(dtype, type):
-        name = dtype.__name__
-        if name not in DTYPE_INFO:
-            name = numpy_scalar_name(dtype) or name
-    else:
-        if getattr(dtype, "byteorder", None) in SWAPPED:
-            return None
-        found = getattr(dtype, "name", None)
-        if not isinstance(found, str):
-            return None
-        name = found
+    name = given_name(dtype, DTYPE_INFO)
+    if name is None:
+        return None
     if name == "bool_":
         name = "bool"
     return name if name in DTYPE_INFO else None
@@ -658,12 +657,6 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     dtypes = library.dtypes
     # A library whose `can_cast` takes NumPy's five rules reads its arguments as NumPy does: JAX's.
     numpys = dtypes.castings == CASTINGS
-    if numpys and isinstance(casting, bytes):
-        # NumPy reads a rule given as bytes as its ASCII text.
-        try:
-            casting = cast(Casting, casting.decode("ascii"))
-        except UnicodeDecodeError:
-            pass
     if casting not in CASTINGS:
         if numpys:
             # NumPy reads the target first, then the rule, then the source.
@@ -673,9 +666,6 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
             if not isinstance(dtypes.canonical(target), str):
                 return Unknown(f"can_cast: casting {casting!r} is not one of {', '.join(map(repr, CASTINGS))}, "
                                f"but {_title(library)} reads the target first, and the target is not covered")
-            if not isinstance(casting, (str, bytes)):
-                return refused("casting-rule", f"can_cast: casting must be a str, not {type(casting).__name__}",
-                               "TypeError")
             return refused("casting-rule", f"can_cast: casting {casting!r} is not one of "
                            f"{', '.join(map(repr, CASTINGS))}")
         return Unknown(f"can_cast: casting {casting!r} is not one of {', '.join(map(repr, CASTINGS))}")
@@ -754,6 +744,9 @@ def ufunc_table(ufunc: Any) -> UfuncTable:
         raise TypeError(f"not a ufunc: {ufunc!r}")
     if ufunc.signature is not None:
         raise ValueError(f"{ufunc.__name__} is a generalized ufunc ({ufunc.signature}); its table is not by element")
+    loops = getattr(ufunc, "types", None)
+    if loops and all("O" in signature for signature in loops):
+        raise ValueError(f"{ufunc.__name__} has only object loops, whose result type depends on the values")
     methods = _ask_numpy.method_cells(ufunc) if (ufunc.nin, ufunc.nout) == (2, 1) else ""
     return UfuncTable(ufunc.nin, ufunc.nout, _ask_numpy.call_cells(ufunc), methods)
 

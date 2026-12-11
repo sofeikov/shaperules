@@ -284,27 +284,25 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     ("index", ((2, 3, 4, 2), (slice(None), sr.IntArray((5,)), ..., sr.IntArray((5,)), slice(None))), {}, "(2, 5, 2)"),
     ("index", ((1,), (slice(None), False, Ellipsis, True)), {}, "(1, 0)"),
     ("index", ((2, 3, 4, 5), (slice(None), sr.IntArray((5,)), Ellipsis, sr.IntArray((5,)))), {}, "(5, 2, 4)"),
-    # A list of fewer than 32 items that holds a sequence, a slice, `...`, `None` or a tensor is a tuple.
-    ("index", ((5, 4), [[0], [1]]), {}, "(1,)"),
-    ("index", ((5,), [[], []]), {}, "IndexError"),
-    ("index", ((5, 4), [[], []]), {}, "(0,)"),
-    ("index", ((5, 4), [[0, 1], [1, 2]]), {}, "(2,)"),
-    ("index", ((5, 4), [[0, 1]]), {}, "(2, 4)"),
-    # A list that holds a slice, `None`, `...` or an `IntArray` is no index item the rules support (#186).
+    # Nested or empty lists, or lists holding slices/`None`/`...`/`IntArray`, are turned away at the gate.
+    ("index", ((5, 4), [[0], [1]]), {}, "UnsupportedArgument"),
+    ("index", ((5,), [[], []]), {}, "UnsupportedArgument"),
+    ("index", ((5, 4), [[], []]), {}, "UnsupportedArgument"),
+    ("index", ((5, 4), [[0, 1], [1, 2]]), {}, "UnsupportedArgument"),
+    ("index", ((5, 4), [[0, 1]]), {}, "UnsupportedArgument"),
     ("index", ((5, 4), [0, slice(None)]), {}, "UnsupportedArgument"),
     ("index", ((5, 4), [0, None]), {}, "UnsupportedArgument"),
     ("index", ((5, 4), [0, Ellipsis]), {}, "UnsupportedArgument"),
-    ("index", ((5, 4), [[0], 1]), {}, "(1,)"),
-    ("index", ((2, 3, 4), [[0, 1], [[0], [1]]]), {}, "(2, 2, 4)"),
+    ("index", ((5, 4), [[0], 1]), {}, "UnsupportedArgument"),
+    ("index", ((2, 3, 4), [[0, 1], [[0], [1]]]), {}, "UnsupportedArgument"),
     ("index", ((5, 4), [sr.IntArray(()), 1]), {}, "UnsupportedArgument"),
-    ("index", ((5, 4), [[[]]]), {}, "(1, 0, 4)"),
-    ("index", ((5,), [[0]] * 31), {}, "IndexError"),
-    # Of 32 items or more, or of integers or bools alone, it is an array; in a tuple, a list is an array.
-    ("index", ((5,), [[0]] * 32), {}, "(32, 1)"),
+    ("index", ((5, 4), [[[]]]), {}, "UnsupportedArgument"),
+    ("index", ((5,), [[0]] * 31), {}, "UnsupportedArgument"),
+    ("index", ((5,), [[0]] * 32), {}, "UnsupportedArgument"),
     ("index", ((5, 4), [0, 1]), {}, "(2, 4)"),
     ("index", ((5,), [True, False, True, False, True]), {}, "(3,)"),
-    ("index", ((5, 4), ([[], []],)), {}, "(2, 0, 4)"),
-    ("index", ((5, 4), ([[0], [1]],)), {}, "(2, 1, 4)"),
+    ("index", ((5, 4), ([[], []],)), {}, "UnsupportedArgument"),
+    ("index", ((5, 4), ([[0], [1]],)), {}, "UnsupportedArgument"),
     # argmax takes keepdim with no dim, where max refuses it.
     ("arg_reduce", ((2, 3), None, True), {}, "(1, 1)"),
     ("reduce_shape", ("argmax", (2, 3), None, True), {}, "(1, 1)"),
@@ -516,17 +514,17 @@ def test_an_axis_of_no_supported_form_is_unsupported_under_torch(axis: object) -
 
 @pytest.mark.parametrize("axis", [np.array([0]), np.array([0, 1]), np.array(0), (np.array(0),), [0, np.array(1)]])
 def test_a_numpy_array_is_no_axis_under_torch(axis: object) -> None:
-    """torch's `dim` is an int, or a tuple or list of them: a NumPy array, alone or in a sequence, is unsupported."""
+    """No NumPy array is an axis under any library."""
     torch = _torch()
     calls = [lambda name=name: torch.reduce_shape(name, (3, 2), axis) for name in ("sum", "amax", "count_nonzero",
                                                                                   "mean", "max")]
     calls += [lambda: torch.reduce((3, 2), axis), lambda: torch.squeeze((1, 3, 1), axis),
               lambda: torch.expand_dims((3, 2), axis), lambda: torch.transpose((3, 2), axis)]
     for call in calls:
-        with pytest.raises(sr.UnsupportedArgument, match="under torch"):
+        with pytest.raises(sr.UnsupportedArgument):
             call()
-    # Under NumPy each is a form of axes.
-    assert not isinstance(sr.reduce_shape("sum", (3, 2), axis), sr.Unknown)
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.reduce_shape("sum", (3, 2), axis)
 
 
 def test_torch_takes_an_axis_as_an_int_a_numpy_integer_or_a_tuple_or_list() -> None:
@@ -541,7 +539,7 @@ def test_torch_takes_an_axis_as_an_int_a_numpy_integer_or_a_tuple_or_list() -> N
 
 
 def test_a_numpy_array_is_no_argument_under_torch() -> None:
-    """torch reads each argument by its declared type: no NumPy array is an int or several (#186)."""
+    """No NumPy array is an integer argument under any library, and broadcast under torch takes no NumPy int."""
     torch = _torch()
     value, row = np.array(0), np.array([1, 2])
     calls = [
@@ -557,8 +555,10 @@ def test_a_numpy_array_is_no_argument_under_torch() -> None:
         lambda: torch.broadcast((2,), row), lambda: torch.broadcast((2,), np.int64(2)),
     ]
     for call in calls:
-        with pytest.raises(sr.UnsupportedArgument, match="under torch"):
+        with pytest.raises(sr.UnsupportedArgument):
             call()
+    with pytest.raises(sr.UnsupportedArgument, match="under torch"):
+        torch.broadcast((2,), np.int64(2))
     for call in (lambda: torch.diff((3,), _OnlyIndex()), lambda: torch.expand_dims((3, 2), _OnlyIndex())):
         with pytest.raises(sr.UnsupportedArgument):
             call()
@@ -575,12 +575,12 @@ def test_keepdims_that_is_not_a_bool_is_unsupported(keepdims: object) -> None:
         lambda: torch.reduce_shape("sum", (3, 2), 0, keepdims), lambda: torch.reduce((3, 2), 0, keepdims),
         lambda: torch.arg_reduce((3, 2), 0, keepdims),
     ):
-        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a (Python )?bool"):
+        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a Python bool"):
             call()
 
 
 def test_keepdims_that_is_a_numpy_bool_is_unsupported() -> None:
-    """torch's `keepdim` is a bool, and takes only Python's."""
+    """`keepdims` and rule flags are Python `bool`s under every library."""
     torch = _torch()
     keepdims = np.True_
     for call in (
@@ -588,12 +588,11 @@ def test_keepdims_that_is_a_numpy_bool_is_unsupported() -> None:
         lambda: torch.reduce_shape("median", (3, 2), 0, keepdims),
         lambda: torch.reduce((3, 2), 0, keepdims),
         lambda: torch.arg_reduce((3, 2), 0, keepdims),
+        lambda: torch.reduce((3, 2), 0, needs_elements=np.True_),
     ):
-        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a Python bool under torch, not np.True_"):
+        with pytest.raises(sr.UnsupportedArgument, match="must be a Python bool, not np.True_"):
             call()
     assert torch.arg_reduce((3, 2), 0, True) == sr.Known((1, 2))
-    # The rules' own flags take a NumPy bool under torch too.
-    assert torch.reduce((3, 2), 0, needs_elements=np.True_) == sr.Known((2,))
 
 
 def test_a_bool_count_is_unsupported() -> None:

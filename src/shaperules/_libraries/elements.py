@@ -49,20 +49,30 @@ def given_name(dtype: object, known: Mapping[str, object]) -> str | None:
 
     None for no name, or for a byte order not the machine's.
 
+    Only exact strings, NumPy dtypes or scalar types, and `torch.dtype`
+    objects are read: arbitrary objects with a `.name` attribute are not.
     A NumPy scalar type whose own name is not one of `known` reads as the
     dtype NumPy makes of it.
     """
-    if isinstance(dtype, str):
+    if type(dtype) is str:
         return dtype.removeprefix("numpy.")
-    if isinstance(dtype, type):
-        name = dtype.__name__
-        if name not in known:
-            name = numpy_scalar_name(dtype) or name
-        return name
-    if getattr(dtype, "byteorder", None) in SWAPPED:
-        return None
-    found = getattr(dtype, "name", None)
-    return found if isinstance(found, str) else None
+    numpy = sys.modules.get("numpy")
+    if numpy is not None:
+        if isinstance(dtype, numpy.dtype):
+            if dtype.byteorder in SWAPPED:
+                return None
+            return dtype.name if isinstance(dtype.name, str) else None
+        if isinstance(dtype, type) and issubclass(dtype, numpy.generic):
+            name = dtype.__name__
+            if name not in known:
+                name = numpy_scalar_name(dtype) or name
+            return name
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        torch_dtype = getattr(torch, "dtype", None)
+        if isinstance(torch_dtype, type) and isinstance(dtype, torch_dtype):
+            return str(dtype).removeprefix("torch.")
+    return None
 
 
 class Dtypes:

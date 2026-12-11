@@ -846,6 +846,122 @@ UNSUPPORTED = frozenset({
     'var, an axis out of range beside keepdims=1.5',
     'var, an axis out of range beside keepdims=None',
     'var, an axis past a C int beside keepdims=None',
+    # Tightened gate: arrays, uint64, np.bool_, overflowing control ints, lists in NumPy reductions,
+    # ragged/empty pad widths, and nested/mixed/uint64/overflowing index lists.
+    'argmax, an axis past a C int',
+    'argpartition, an axis past a C int',
+    'average, an axis named twice beside keepdims=np.True_',
+    'average, an axis out of range beside keepdims=np.True_',
+    'broadcast_to, a 1-d array',
+    'concatenate, an axis of no axes beside arrays with no axes',
+    'concatenate, an axis past a C int',
+    'cumsum, a list of one axis past a C int',
+    'cumsum, an axis past a C int',
+    'diff, a negative n before an axis past a C int',
+    'diff, an axis past intp',
+    'diff, n 0 and an axis past a C int',
+    'expand_dims, an array of axes',
+    'expand_dims, an axis named twice and one past a C int',
+    'expand_dims, an axis out of range before one from 2**31',
+    'expand_dims, an axis out of range before one past a C int',
+    'expand_dims, an axis past a C int',
+    'index, a list of 2**63',
+    'index, a list of 2**64 - 1',
+    'index, a list of uint64 in a tuple',
+    'index, a tuple in a tuple',
+    'index, an int beside a uint64',
+    'index, an int past intp',
+    'index, an int past uint64',
+    'index, integers and bools',
+    'index, np.True_',
+    'index, uint64s',
+    'like, a 0-d array',
+    'like, a size past intp',
+    'max, an array of axes',
+    'max, an axis out of range before one past a C int',
+    'mean, a list of axes',
+    'mean, an axis out of range before one past a C int',
+    'mean, an axis out of range beside keepdims=np.True_',
+    'mean, an axis past a C int',
+    'median, a list of axes',
+    'moveaxis, a destination out of range before one from 2**31',
+    'moveaxis, a source named twice before a destination past a C int',
+    'moveaxis, a source out of range before a destination past a C int',
+    'moveaxis, a source past a C int before a destination out of range',
+    'moveaxis, an array of axes',
+    'nanmedian, a list of axes on a full array',
+    'nanmedian, a list of axes on an empty array',
+    'nanstd, an axis named twice beside keepdims=np.True_',
+    'nanstd, an axis out of range beside keepdims=np.True_',
+    'nanvar, an axis named twice beside keepdims=np.True_',
+    'nanvar, an axis out of range beside keepdims=np.True_',
+    'normalize_axes, an axis from 2**31',
+    'normalize_axes, an axis out of range before one past a C int',
+    'normalize_axes, an axis past a C int',
+    'normalize_axis, an axis past a C int',
+    'normalize_axis, an axis past intp',
+    'pad, a 0-d array',
+    'pad, a width past intp',
+    'pad, an empty integer array',
+    'pad, an empty list in a list',
+    'pad, no widths',
+    'pad, ragged pairs',
+    'pad, ragged widths',
+    'partition, an axis past a C int',
+    'partition, kth past intp',
+    'quantile, an array of axes',
+    'reduce, a 0-d array',
+    'reduce, a list of axes',
+    'reduce, an axis out of range before one past a C int',
+    'repeat, a 0-d array',
+    'repeat, a count past intp',
+    'repeat, a uint32 array',
+    'repeat, a uint64 array',
+    'repeat, a uint64 of 2**63 on an empty array',
+    'repeat, a uint64 of 2**64 - 1',
+    'repeat, a uint64 past int64 in a list',
+    'repeat, a uint64 that fits',
+    'repeat, an axis past a C int',
+    'reshape, a size past intp',
+    'reshape, an array',
+    'squeeze, an axis named twice before one past a C int',
+    'squeeze, an axis out of range before one past a C int',
+    'squeeze, an axis past a C int',
+    'squeeze, an axis past a C int before one out of range',
+    'stack, an axis past a C int',
+    'stack, no arrays before an axis past a C int',
+    'stack, one shape and an axis past a C int',
+    'stack, ranks that differ before an axis past a C int',
+    'stack, shapes that differ before an axis past a C int',
+    'std, an axis named twice beside keepdims=np.True_',
+    'std, an axis out of range beside keepdims=np.True_',
+    'sum, a list of axes',
+    'sum, an axis named twice before one past a C int',
+    'sum, an axis out of range before one from 2**31',
+    'sum, an axis out of range before one past a C int',
+    'sum, an axis out of range on no axes before one past a C int',
+    'sum, an axis past a C int',
+    'sum, an axis past a C int before one out of range',
+    'sum, an axis past intp',
+    'sum, keepdims np.True_',
+    'swapaxes, an axis past a C int',
+    'tensordot, 0-d arrays among the axes',
+    'tensordot, an array of axes',
+    'tensordot, an array of two lists of axes',
+    'tile, a 0-d array',
+    'tile, a count past intp',
+    'tile, a count past intp on an empty array',
+    'tile, a negative repetition and one past intp on an empty array',
+    'tile, a negative repetition before one past intp',
+    'tile, a uint64 of 2**63',
+    'tile, a uint64 of 2**63 on an empty array',
+    'tile, the same on an empty array of two axes',
+    'transpose, an array of axes',
+    'transpose, an axis past a C int',
+    'var, an axis named twice beside keepdims=np.True_',
+    'var, an axis out of range beside keepdims=np.True_',
+    'var, an axis past a C int before one out of range',
+    'vecdot, an axis past a C int on no axes',
 })
 """The cases whose argument is of a form the rules do not support (docs/reference/arguments.md): each raises
 `sr.UnsupportedArgument`, whatever NumPy does with it (#186)."""
@@ -909,9 +1025,11 @@ def test_the_size_helpers_read_numpy_integers_as_ints() -> None:
 
 def test_a_large_count_of_tensordot_builds_no_lists() -> None:
     # A rule is asked before any array exists: a count past either rank is refused at once (#146).
-    answer = sr.tensordot((2, 2), (2, 2), 2**62)
+    answer = sr.tensordot((2, 2), (2, 2), 2**30)
     assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-out-of-range"
-    assert answer.refusal.axis == -(2**62) and "first operand" in answer.refusal.message
+    assert answer.refusal.axis == -(2**30) and "first operand" in answer.refusal.message
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.tensordot((2, 2), (2, 2), 2**62)
 
 
 def test_function_shape_matches_an_integer_setting_only_with_an_integer() -> None:
@@ -924,33 +1042,18 @@ def test_function_shape_matches_an_integer_setting_only_with_an_integer() -> Non
         assert isinstance(answer, sr.Unknown) and answer.likely is None, axis
 
 
-def test_a_numpy_bool_keepdims_depends_on_the_version() -> None:
-    # NumPy 2.1 and 2.2 read np.True_ as an integer where they convert keepdims to one; 2.3 refuses it.
-    answer = sr.reduce_shape("sum", (2, 3), 0, np.True_)
-    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
-    assert answer.likely.refusal.raises == "TypeError"
-    assert sr.reduce_shape("median", (2, 3), 0, np.True_) == sr.Known((1, 3))
+def test_a_numpy_bool_keepdims_is_unsupported() -> None:
+    for name in ("sum", "median", "var", "std", "mean"):
+        with pytest.raises(sr.UnsupportedArgument, match="keepdims must be a Python bool"):
+            sr.reduce_shape(name, (2, 3), 0, np.True_)
 
 
-def test_an_axis_out_of_range_comes_before_a_numpy_bool_keepdims() -> None:
-    # NumPy's var brings the axis into range in Python, before the reduction in C converts keepdims (#163).
-    answer = sr.reduce_shape("var", (2, 3), 2, np.True_)
-    assert isinstance(answer, sr.Refused) and answer.refusal.raises == "AxisError"
-    assert sr.reduce_shape("std", (2, 3), (0, 0), np.True_).refusal.kind == "axis-repeated"  # type: ignore[union-attr]
-    # mean leaves an axis named twice to the reduction in C, after keepdims, which NumPy 2.1 reads as 1.
-    assert isinstance(sr.reduce_shape("mean", (2, 3), (0, 0), np.True_), sr.Unknown)
-    # sum converts keepdims first, before even an axis past a C int.
-    assert isinstance(sr.reduce_shape("sum", (2, 3), 2, np.True_), sr.Unknown)
-    assert isinstance(sr.reduce_shape("sum", (2, 3), 2**70, np.True_), sr.Unknown)
-
-
-def test_normalize_axes_refuses_an_axis_past_a_c_int_as_normalize_axis_does() -> None:
-    for axis in (2**70, 2**40):
-        answer = sr.normalize_axes((axis,), 1)
-        assert answer == sr.normalize_axis(axis, 1)
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-overflow"
-        assert answer.refusal.raises == "OverflowError"
-    assert sr.normalize_axes((5, 2**70), 1).refusal.kind == "axis-out-of-range"  # type: ignore[union-attr]
+def test_normalize_axes_refuses_an_axis_past_a_c_int_at_the_gate() -> None:
+    for axis in (2**31, -(2**31) - 1, 2**40, 2**70):
+        with pytest.raises(sr.UnsupportedArgument):
+            sr.normalize_axes((axis,), 1)
+        with pytest.raises(sr.UnsupportedArgument):
+            sr.normalize_axis(axis, 1)
 
 
 def test_a_negative_width_is_refused_before_the_mode_and_the_empty_axis() -> None:
@@ -970,3 +1073,14 @@ def test_a_width_that_may_be_negative_leaves_the_mode_and_the_empty_axis_in_doub
         assert isinstance(answer.likely, sr.Refused) and answer.likely.refusal.kind == kind
     assert sr.pad((0, 1), (3, "n"), "edge").refusal.kind == "pad-empty-axis"  # type: ignore[union-attr]
     assert sr.pad((3,), "n", "foo").refusal.kind == "pad-mode"  # type: ignore[union-attr]
+
+
+def test_like_and_broadcast_to_take_one_form_as_whole_shape() -> None:
+    # A single PolyForm or ANY passes NEW_SHAPE and works as a 1-axis shape, matching reshape (#189).
+    n = sr.dim("n")
+    assert sr.like((2,), n) == sr.Known((n,))
+    assert sr.like((2,), sr.ANY) == sr.Known((sr.ANY,))
+    assert sr.broadcast_to((1,), n) == sr.Known((n,))
+    assert sr.broadcast_to((1,), sr.ANY) == sr.Known((sr.ANY,))
+    refused = sr.library("torch").broadcast_to((1,), n)
+    assert isinstance(refused, sr.Refused) and refused.refusal.kind == "shape-not-a-tuple"

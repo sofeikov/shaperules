@@ -171,7 +171,7 @@ class Facts:
                 each other.
         """
         bound = as_integer(bound)  # type: ignore[assignment]
-        if isinstance(bound, bool) or not isinstance(bound, int):
+        if type(bound) is not int:
             raise TypeError(f"a lower bound is an integer, not {bound!r}")
         return self._with((_name(name), ">=", bound))
 
@@ -192,7 +192,7 @@ class Facts:
         """
         who = _name(name)
         bound = as_integer(bound)  # type: ignore[assignment]
-        size = _size(bound) if not isinstance(bound, int) or isinstance(bound, bool) else bound
+        size = _size(bound) if type(bound) is not int else bound
         if isinstance(size, AnyDim):
             raise ValueError("a bound cannot be ANY")
         if isinstance(size, PolyForm) and who in names(size):
@@ -219,10 +219,10 @@ class Facts:
                 integer, or the facts contradict each other.
         """
         value = as_integer(value)  # type: ignore[assignment]
-        if isinstance(value, (str, PolyForm)):
+        if type(value) is str or type(value) is PolyForm:
             # Text is read as `dim` reads it: `"3"` is the integer 3, not a name.
             value = _size(value)
-        if isinstance(value, int) and not isinstance(value, bool):
+        if type(value) is int:
             return self.at_least(name, value).at_most(name, value)
         who, other = _name(name), _name(value)
         if who == other:
@@ -274,7 +274,7 @@ class Facts:
             ValueError: When `run` is not one named run, or `bound` is negative.
         """
         bound = as_integer(bound)  # type: ignore[assignment]
-        if isinstance(bound, bool) or not isinstance(bound, int):
+        if type(bound) is not int:
             raise TypeError(f"a rank is an integer, not {bound!r}")
         if bound < 0:
             raise ValueError(f"a rank is not negative: {bound}")
@@ -497,19 +497,17 @@ def _run_name(value: str | Run) -> str:
 
 
 def _size(value: DimLike) -> Dim:
-    """A size as a fact reads it: as `dim` does, and text that is one name `parse` refuses, `k#1` or `if`, as that name.
-
-    So `"3"` is the integer 3, as `dim` reads it, and `"k#1"`, the text of
-    a name `fresh` made, is that name.
-    """
-    if isinstance(value, str):
+    """A size as a fact reads it: as `dim` does, and a fresh name's text `k#1` as that name."""
+    if type(value) is str:
         try:
             return dim(value)
         except ValueError:
             text = value.strip()
-            if _OPERATORS & set(text):
-                raise
-            return sym(text)
+            if "#" in text:
+                prefix, suffix = text.split("#", 1)
+                if suffix.isdigit() and sym(prefix):
+                    return forms.atom(f"{forms.as_name(sym(prefix))}#{suffix}")
+            raise
     return dim(value)
 
 

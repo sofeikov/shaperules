@@ -649,12 +649,10 @@ def _numpy_reps(reps: object) -> _Reps:
     walked: list[object] = []
     shaped: list[object] = []
     for item in items:
-        # Each is a size or an integer (the gate takes no other).
+        # Each is a size or an integer in `intp` (the gate takes no other).
         whole = _count(item)
         shaped.append(whole)
-        # `repeat` wraps a NumPy `uint64` around into `intp`.
-        wraps = is_numpy_scalar(item) and getattr(cast(Any, item).dtype, "kind", "") == "u"
-        walked.append(whole - 2 * INTP if wraps and isinstance(whole, int) and whole >= INTP else whole)
+        walked.append(whole)
     return _Reps(walked, shaped)
 
 

@@ -67,7 +67,7 @@ from shaperules import _dialect  # noqa: E402
 PROFILES = {name: measured[0] for name, measured in _dialect.MEASURED.items()}
 """The profiles to check, by the libraries' names in `tools/libraries.py`."""
 
-AGREE, UNKNOWN, NO_COUNTERPART = "agrees", "Unknown", "no counterpart"
+AGREE, UNKNOWN, NO_COUNTERPART, UNSUPPORTED = "agrees", "Unknown", "no counterpart", "unsupported"
 OTHER_SHAPE = "wrong: another shape"
 REFUSES = "wrong: the library refuses where the rules answer"
 ANSWERS = "wrong: the library answers where the rules refuse"
@@ -101,13 +101,18 @@ def ask(rules: _dialect.Dialect, rule: Any, case: Any) -> Any:
     """`rule.ask(case)`, of the facade's rules rather than the module's."""
     with compare.answering(rules), warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return rule.ask(case)
+        try:
+            return rule.ask(case)
+        except sr.UnsupportedArgument:
+            return UNSUPPORTED
 
 
 def verdict(asked: Any, answer: Any) -> str:
     """How the rules' answer and the library's compare."""
     if isinstance(answer, libraries.NoCounterpart):
         return NO_COUNTERPART
+    if asked == UNSUPPORTED:
+        return UNSUPPORTED
     if isinstance(asked, sr.Unknown):
         return UNKNOWN
     if isinstance(asked, sr.Known):

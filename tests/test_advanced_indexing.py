@@ -50,7 +50,7 @@ def advanced_keys(draw: st.DrawFn, concrete: bool = False) -> list[tuple[Any, ..
         elif kind == "bool":
             spec.append(("basic", draw(st.booleans())))
         else:
-            spec.append(("list", draw(st.integers(0, 3))))
+            spec.append(("list", draw(st.integers(1, 3))))
     return spec
 
 
@@ -400,14 +400,9 @@ def test_a_slice_whose_bound_is_a_size_reads_it_as_numpy_does() -> None:
 
 
 @numpy_only
-def test_a_bound_past_intp_is_likely_refused() -> None:
-    # Issue #166: no axis is long enough for kth `2**63`, which NumPy reads into intp as `-2**63`.
-    answer = sr.partition(("n",), 2**63)
-    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
-    assert answer.likely.refusal.kind == "kth-out-of-bounds"
-    for n in range(1, 4):
-        with pytest.raises(ValueError):
-            np.partition(np.zeros(n), 2**63)
+def test_a_bound_past_intp_is_unsupported() -> None:
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.partition(("n",), 2**63)
     assert sr.partition(("n",), 2).likely == Known((sr.dim("n"),))  # type: ignore[union-attr]
 
 

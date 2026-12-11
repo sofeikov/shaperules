@@ -33,7 +33,7 @@ The element-type rules (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`
 | `equal(name, other)` | `name == other`, for another name: `at_most` it both ways |
 | `rank_at_least(run, c)` | the [run of axes](runs.md) `run` has at least `c` axes |
 
-A name is given as text or as the size `sym` or `fresh` returned. Its facts are about the name wherever it appears, in any formula:
+A name is given as text or as the size `sym` or `fresh` returned. Integer bounds follow the same exact scalar integer rules as the shape rules ([Supported arguments](../reference/arguments.md)): a plain Python `int` or a signed or small unsigned NumPy integer scalar (`bool`, `np.bool_`, `IntEnum`, `np.uint64`, NumPy arrays and `__index__` objects raise `TypeError`). A name's facts apply wherever it appears, in any formula:
 
 ```python
 >>> f = sr.Facts().at_least("n", 1).at_most("k", 5)

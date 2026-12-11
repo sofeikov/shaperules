@@ -59,7 +59,6 @@ from .dims import (
     as_shape,
     names,
     substitute_shape,
-    sym,
 )
 from .facts import Contradiction, Facts
 from .forms import PolyForm
@@ -405,7 +404,7 @@ def _carry_pins(when: Condition) -> tuple[Condition, dict[str, int]]:
             return FALSE, {}
     if not pins:
         return when, {}
-    rebuilt = all_of(rest, *(compare(sym(name), "==", value) for name, value in pins.items()))
+    rebuilt = all_of(rest, *(compare(forms.atom(name), "==", value) for name, value in pins.items()))
     if rebuilt == FALSE:
         return FALSE, {}
     return rebuilt, pins

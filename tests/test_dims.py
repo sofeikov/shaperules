@@ -457,13 +457,13 @@ def test_a_division_beside_a_multiple_of_its_dividend_is_folded() -> None:
             assert sr.substitute(size, {"n": n}) == (a * (n + k) + b * ((n + k) // p) + c) // d, (text, n)
 
 
-def test_sym_takes_names_parse_does_not_read_back() -> None:
-    # `sym` names a size as a client likes; `parse` reads Python identifiers that are not keywords, dotted (#151).
-    for name in ("if", "None", "lambda", "True", "n.if"):
-        assert sr.fmt(sr.sym(name)) == name
-        with pytest.raises(ValueError):
-            sr.parse(sr.fmt(sr.sym(name)))
-    assert sr.parse(sr.fmt(sr.sym("n+1"))) != sr.sym("n+1")
+def test_sym_requires_readable_identifier_names() -> None:
+    # `sym` and `Run` require valid dot-separated Python identifiers that are not keywords.
+    for name in ("if", "None", "lambda", "True", "n.if", "3", "n+1", "k#1"):
+        with pytest.raises(ValueError, match="not a size name"):
+            sr.sym(name)
+        with pytest.raises(ValueError, match="not a run name"):
+            sr.Run(name)
     for name in ("n", "n_1", "pkg.mod.N", "match", "_"):
         assert sr.parse(sr.fmt(sr.sym(name))) == sr.sym(name)
     assert dims._readable("pkg.mod.N") and not dims._readable("n.if") and not dims._readable("k#1")

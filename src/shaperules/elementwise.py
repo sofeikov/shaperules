@@ -50,6 +50,7 @@ from .dims import (
     unequal,
 )
 from .facts import Facts, _given, uses_facts
+from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
 
 
@@ -292,7 +293,7 @@ def broadcast_to(
         '(*B, 3)'
     """
     source = as_shape(shape)
-    if is_integer(target) and not LIBRARY.get().functions.int_as_shape:
+    if (is_integer(target) or isinstance(target, (PolyForm, AnyDim))) and not LIBRARY.get().functions.int_as_shape:
         message = f"broadcast_to: the target {target!r} is one size, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
     wanted: Any = shape_argument(target)

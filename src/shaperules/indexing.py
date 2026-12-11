@@ -15,7 +15,7 @@ from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral
+from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, is_scalar_int
 from .cases import TRUE, Case, Condition, Split, all_of, compare
 from .dims import (
     ANY,
@@ -1737,9 +1737,6 @@ def _part(value: object) -> Dim | None:
         return None
     if isinstance(value, (PolyForm, AnyDim)):
         return normalize(value)
-    if isinstance(value, bool):
-        # Python reads a bool in a slice as the integer it is; NumPy 2.5, torch and JAX refuse a NumPy bool.
-        return int(value)
-    if is_bool(value) or not hasattr(value, "__index__"):
-        raise TypeError(f"slice indices must be integers, sizes or None, not {type(value).__name__}")
-    return operator.index(value)
+    if is_scalar_int(value):
+        return int(cast(Any, value))
+    raise TypeError(f"slice indices must be integers, sizes or None, not {type(value).__name__}")

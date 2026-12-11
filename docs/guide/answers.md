@@ -37,7 +37,7 @@ The product of a `(2, n)` matrix and an `(n, 5)` matrix is `(2, 5)` whatever `n`
 |---|---|
 | `kind` | A stable identifier of the check that failed, such as `'broadcast'` or `'axis-out-of-range'`. Branch on this. |
 | `message` | The reason in words. `str(refusal)` gives the same text. |
-| `raises` | The name of the exception NumPy raises: `'ValueError'`, `'IndexError'`, `'AxisError'`, `'TypeError'`, `'OverflowError'` (a Python int that does not fit its type, `int-overflow`, or an argument too large for the C type NumPy converts it to, `argument-overflow`) or `'ZeroDivisionError'` (`average` of an empty result, `average-empty`). [Refusals](../reference/refusals.md) gives the exception of each kind. Under [JAX](jax.md#the-exceptions) and [torch](torch.md#the-exceptions) it is the class that library raises, such as `'RuntimeError'`. |
+| `raises` | The name of the exception NumPy raises on a single-fault call: `'ValueError'`, `'IndexError'`, `'AxisError'`, `'TypeError'`, `'OverflowError'` (a Python int that does not fit its type, `int-overflow`, or a shape-text or `tile` product past `intp`, `argument-overflow`) or `'ZeroDivisionError'` (`average` of an empty result, `average-empty`). [Refusals](../reference/refusals.md) gives the exception of each kind. Under [JAX](jax.md#the-exceptions) and [torch](torch.md#the-exceptions) it is the class that library raises, such as `'RuntimeError'`. |
 | `axis` | The axis at fault, for a refusal about one axis, else `None`: the axis as written for `'axis-out-of-range'` and `'axis-repeated'`, and the axis where the sizes disagree for `'broadcast'` and the joins, counted from the end for the two that broadcast. A caller that writes its own message reads it here. |
 | `sizes` | The sizes that met and never fit, for a refusal about sizes, else `()`. |
 | `measured` | True when `raises` was read from a library's generated tables for these element types, and not given by the rule. It is left out of the repr and of `==`. |
@@ -379,18 +379,18 @@ True
 
 ## Answers and exceptions
 
-A rule answers `Refused` when NumPy would raise for the shapes given. It raises an exception itself when the question is malformed: a size that is negative, a formula that does not parse. An argument in a form the rules do not support, such as a float or a bool for an axis, a generator, a set or a string for an index item, raises `sr.UnsupportedArgument`, a `TypeError`, before the rule reads anything: [Supported arguments](../reference/arguments.md) lists the forms each kind of argument takes. The helpers outside the rules do the same: `fmt`, `substitute`, `parse`, the comparisons of `shaperules.dims` and `Facts` raise `TypeError` for a value of the wrong kind and `ValueError` for a malformed one.
+A rule answers `Refused` when the library would raise for the shapes or element types given. On a call with one fault, `refusal.raises` names the exact exception class the library raises; on a call that violates two or more rules at once, the rule returns `Refused` for one of those faults without promising which fault the library checks first. It raises an exception itself when the question is malformed: a size that is negative, a formula that does not parse. An argument in a form the rules do not support—such as a float, a `bool`, a `np.bool_`, a `np.uint64`, a NumPy array, an integer outside the rule's supported range, a generator, a set or a string for an index item—raises `sr.UnsupportedArgument`, a `TypeError`, before the rule reads anything: [Supported arguments](../reference/arguments.md) lists the forms each kind of argument takes across the shape rules, `shaperules.dtypes` and `shaperules.layout`. The helpers outside the rules (`dim`, `sym`, `Run`, `fresh`, `as_shape`, `fmt`, `substitute`, `parse`, `IntArray`, `Mask`, `Layout` and `Facts`) enforce the same exact types, raising `TypeError` for an unsupported type and `ValueError` for a malformed value.
 
 ```python
 >>> sr.reduce((3,), axis=True)
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int, a NumPy integer or a 0-d integer array, or a tuple, list or 1-d integer array of them, not bool True
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-2**31, 2**31 - 1], or a tuple of them, not bool True
 
 >>> sr.index((3,), "x")
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: index: key must be an index item (an int, a NumPy integer, a bool, a slice of integers, forms or None, None, ..., an IntArray, a Mask, or a list of ints and bools) or a tuple of them, not str 'x'
+shaperules.outcome.UnsupportedArgument: index: key must be an index item (an int or NumPy integer in intp, a Python bool, a slice of integers, forms or None, None, ..., an IntArray, a Mask, or a non-empty flat list of plain ints or plain bools) or a tuple of them, not str 'x'
 
 >>> sr.slice_length(3, slice(None, None, 0))
 Traceback (most recent call last):

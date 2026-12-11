@@ -183,13 +183,6 @@ MEASURED_KEYS: list[tuple[tuple[int, ...], tuple[Any, ...], str]] = [
     # A mask that does not fit is refused before arrays that do not broadcast.
     ((2, 3), (sr.IntArray((3,)), sr.Mask((2,), 2)), "IndexError"),
     ((2, 3), (sr.IntArray((3,)), sr.Mask((3,), 2)), "ValueError"),
-    # A list of empty lists is an array of floats; a flat empty list is not.
-    ((3,), ([[], []],), "TypeError"),
-    ((3, 4), ([[]], 0), "TypeError"),
-    ((3,), ([[[]]],), "TypeError"),
-    ((3,), ([],), "(0,)"),
-    ((3, 4), (slice(None), []), "(3, 0)"),
-    ((3,), ([[0], [1]],), "(2, 1)"),
     # Whether the advanced indices stand together is decided without the boolean scalars.
     ((4, 5, 6), (slice(None), sr.IntArray((2,)), slice(None), True), "(4, 2, 6)"),
     ((4, 4, 4), (slice(None), sr.IntArray((1,)), Ellipsis, False), "(4, 0, 4)"),
@@ -287,10 +280,11 @@ def test_the_gate_refuses_an_iterator_before_the_guards_read_it() -> None:
 def test_jax_repeat_with_a_negative_count_among_several_is_unknown() -> None:
     """JAX checks only their total: `repeat` of `(2,)` by `[3, -1]` is `(2,)`, and NumPy refuses."""
     jax = _jax()
-    for counts in ([3, -1], (3, -1), [3, np.int64(-1)], np.array([3, -1])):
+    for counts in ([3, -1], (3, -1), [3, np.int64(-1)]):
         assert isinstance(jax.repeat((2,), counts, axis=0), sr.Unknown), counts
         assert isinstance(jax.repeat((2,), counts), sr.Unknown), counts
-    assert jax.repeat((2,), np.array([3, 1]), axis=0) == sr.Known((4,))
+    with pytest.raises(sr.UnsupportedArgument):
+        jax.repeat((2,), np.array([3, -1]), axis=0)
     assert isinstance(jax.repeat((2,), -1), sr.Refused)
     # Counts that are sizes: one negative whatever its names are, or one that may be.
     k = sr.sym("k")
@@ -532,20 +526,29 @@ def test_the_axes_of_a_reduction_are_what_hashes(name: str) -> None:
     if name != "argmax":
         assert jax.reduce_shape(name, (2, 3), (0,)) == jax.reduce_shape(name, (2, 3), (np.int64(0),)) == sr.Known((3,))
     assert jax.reduce_shape(name, (2, 3), np.int64(0)) == jax.reduce_shape(name, (2, 3), 0) == sr.Known((3,))
-    # Under NumPy a list is a form of axes, which its reductions written in C refuse.
-    assert isinstance(sr.reduce_shape(name, (2, 3), [0]), sr.Refused | sr.Known)
+    # Under NumPy too, a list of axes for a reduction is turned away at the gate.
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.reduce_shape(name, (2, 3), [0])
     assert jax.reduce((2, 3), (0,)) == sr.Known((3,))
 
 
-@pytest.mark.parametrize(("name", "bound"), [("jax32", 2**31), ("jax64", 2**63)])
-def test_an_index_past_the_default_integer_is_refused(name: str, bound: int) -> None:
-    """JAX makes the key's Python ints arrays of its default integer first: one past it is an OverflowError."""
-    jax = _jax(name)
+def test_an_index_past_the_default_integer_is_refused() -> None:
+    """JAX32 makes the key's Python ints int32 arrays first: one past int32 is an OverflowError; past intp is gated."""
+    jax32 = _jax("jax32")
+    bound = 2**31
     for key in (bound, -bound - 1, (bound, sr.IntArray((2,))), ([bound],), (slice(None), [0, -bound - 1])):
-        answer = jax.index((5, 3), key)
+        answer = jax32.index((5, 3), key)
         assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-overflow", key
-    assert jax.index((5,), bound - 1) == jax.index((5,), -bound) == jax.index((5,), np.int64(bound - 1)) == sr.Known(())
-    assert jax.index((5,), slice(bound, None)) == sr.Known((0,))
+    assert (
+        jax32.index((5,), bound - 1) == jax32.index((5,), -bound) == jax32.index((5,), np.int64(bound - 1))
+        == sr.Known(())
+    )
+    assert jax32.index((5,), slice(bound, None)) == sr.Known((0,))
+    jax64 = _jax("jax64")
+    for key in (2**63, -(2**63) - 1, ([2**63],)):
+        with pytest.raises(sr.UnsupportedArgument):
+            jax64.index((5, 3), key)
+    assert jax64.index((5,), 2**63 - 1) == jax64.index((5,), -(2**63)) == sr.Known(())
 
 
 def test_jax32_takes_a_numpy_integer_past_int32() -> None:
@@ -553,19 +556,12 @@ def test_jax32_takes_a_numpy_integer_past_int32() -> None:
     assert sr.library("jax").index((5,), 2**31).refusal.kind == "argument-overflow"  # type: ignore[union-attr]
 
 
-def test_a_range_in_a_tuple_key_is_unsupported_and_a_bool_array_is_a_mask() -> None:
+def test_a_range_in_a_tuple_key_is_unsupported_and_numpy_bools_are_unsupported() -> None:
     jax = _jax()
-    for key in ((range(2),), (0, range(2))):
+    for key in ((range(2),), (0, range(2)), np.array(True), np.True_, (np.False_, 0), ([np.True_, np.False_],)):
         with pytest.raises(sr.UnsupportedArgument):
             jax.index((5, 3), key)
-    assert jax.index((3,), np.array(True)) == sr.Known((1, 3))
-    assert jax.index((3,), np.array(False)) == sr.Known((0, 3))
-    assert jax.index((3, 4), (np.array(True), 0)) == sr.Known((1, 4))
-    # A NumPy bool scalar is no index JAX takes, alone or in a tuple: JAX fails inside. A list of them is an array.
-    for key in (np.True_, (np.False_, 0)):
-        with pytest.raises(sr.UnsupportedArgument, match="key must be .* under jax"):
-            jax.index((3, 4), key)
-    assert jax.index((3,), ([np.True_, np.False_, np.True_],)) == sr.Known((2,))
+    assert jax.index((3,), ([True, False, True],)) == sr.Known((2,))
 
 
 def test_pad_widths_with_a_bool_are_unsupported() -> None:
@@ -602,8 +598,7 @@ def test_the_index_guard_leaves_keys_refused_wherever_the_boolean_goes() -> None
     assert jax.index((3,), (None, False, sr.Mask((2,), 1))).refusal.kind == "index-mask-shape"  # type: ignore[union-attr]
     unfit = jax.index((3, 4), (None, True, sr.IntArray((2,)), sr.IntArray((3,))))
     assert unfit.refusal.kind == "index-broadcast"  # type: ignore[union-attr]
-    # A bool array with no axes is a boolean scalar too.
-    assert isinstance(jax.index((2,), (None, np.array(False))), sr.Unknown)
+    assert isinstance(jax.index((2,), (None, False)), sr.Unknown)
 
 
 def test_positions_on_an_empty_axis_pass_where_the_result_never_holds_an_element() -> None:
@@ -641,12 +636,13 @@ def test_jax_refuses_the_methods_of_negative() -> None:
 
 
 def test_jax_can_cast_reads_its_arguments_as_numpy() -> None:
-    """Issue #165: JAX reads a rule given as bytes, and refuses a bad rule and a Python number, as NumPy does."""
+    """Issue #165: JAX refuses a bad rule and a Python number as NumPy does; non-str casting is gated."""
     jax = _jax()
-    assert jax.can_cast("int8", "int16", b"safe") == sr.Known(True)
+    for bad in (b"safe", 5):
+        with pytest.raises(sr.UnsupportedArgument):
+            jax.can_cast("int8", "int16", bad)  # type: ignore[arg-type]
     for args, kind in (
         (("int8", "int16", "nope"), "casting-rule"),
-        (("int8", "int16", 5), "casting-rule"),
         ((1, "int8", "safe"), "cast-python-number"),
         (("int8", 1, "nope"), "cast-python-number"),
         ((True, "int8", "safe"), "cast-python-number"),
@@ -654,8 +650,8 @@ def test_jax_can_cast_reads_its_arguments_as_numpy() -> None:
         assert _kind(jax.can_cast(*args)) == kind, args
     # The target is read before the rule, and one that is not covered may not be understood.
     assert isinstance(jax.can_cast("int8", "foo", "nope"), sr.Unknown)
-    # torch's `can_cast` takes no rule.
-    assert isinstance(sr.library("torch").can_cast("int8", "int16", b"safe"), sr.Unknown)
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.library("torch").can_cast("int8", "int16", b"safe")  # type: ignore[arg-type]
 
 
 def test_jax_matmul_and_vecdot_refuse_an_operand_with_no_axes_beside_anything() -> None:
