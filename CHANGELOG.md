@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- `concatenate` of runs whose ranks differ names the axis as its likely reading when that axis is still out of range at a run of three ([#250](https://github.com/sofeikov/shaperules/issues/250)). `concatenate([("*B",), ("n", "*B"), ("*B",)], axis=3)` was likely `join-rank`, the refusal a longer run raises, while a run of three, the length a likely reading is held at, raises for the axis. NumPy's `AxisError` is a `ValueError`, the class recorded for `join-rank`, so the reading passed under NumPy and failed under MLX, which raises `IndexError`.
+
 ## 0.19.0 (2026-12-12)
 
 ### Added
