@@ -1011,37 +1011,27 @@ class _Mlx(Library):
         def joined(function: Any) -> Any:
             return lambda arrays, axis=0: function(list(arrays), axis=axis)
 
-        def repeat(a: Any, repeats: Any, axis: Any = None) -> Any:
-            # `mx.repeat` takes one int: neither a list of counts nor an array of them.
-            if not isinstance(repeats, int):
-                raise NoCounterpart("mx.repeat takes one count")
-            return mx.repeat(a, repeats, axis=axis)
-
-        def moveaxis(a: Any, source: Any, destination: Any) -> Any:
-            if not (isinstance(source, int) and isinstance(destination, int)):
-                raise NoCounterpart("mx.moveaxis takes one axis each")
-            return mx.moveaxis(a, source, destination)
-
         def pad(a: Any, pad_width: Any, mode: str = "constant") -> Any:
             if mode not in ("constant", "edge"):
                 raise NoCounterpart(f"mx.pad has no mode {mode!r}")
-            if isinstance(pad_width, (list, tuple)) and any(
-                    isinstance(item, (list, tuple)) and len(item) != 2 for item in pad_width):
-                raise NoCounterpart("mx.pad takes widths in pairs")
             return mx.pad(a, pad_width, mode=mode)
 
         def zeros_like(a: Any, shape: Any = None) -> Any:
             return mx.zeros_like(a) if shape is None else mx.zeros(shape, dtype=a.dtype)
 
+        def diff(a: Any, n: int = 1, axis: int = -1, prepend: Any = None, append: Any = None) -> Any:
+            if prepend is not None or append is not None:
+                raise NoCounterpart("mx.diff has no prepend or append")
+            return mx.diff(a, n=n, axis=axis)
+
         table: dict[str, list[Call]] = {
             "index": [Call("a[key]", lambda a, key: a[self.native(key)], "index arrays as arrays")],
             "concatenate": [Call("mx.concatenate", joined(mx.concatenate))],
             "stack": [Call("mx.stack", joined(mx.stack))],
-            "moveaxis": [Call("mx.moveaxis", moveaxis, "one axis each")],
-            "repeat": [Call("mx.repeat", repeat, "one count only")],
             "tile": [Call("mx.tile", lambda a, reps: mx.tile(a, reps if isinstance(reps, int) else list(reps)),
                           "reps a sequence as a list")],
-            "pad": [Call("mx.pad", pad, "constant and edge only; widths in pairs")],
+            "pad": [Call("mx.pad", pad, "constant and edge only")],
+            "diff": [Call("mx.diff", diff, "no prepend or append")],
             "zeros_like": [Call("mx.zeros_like", zeros_like, "shape=: mx.zeros(shape, dtype=a.dtype)")],
             "divmod": [Call("mx.divmod", lambda a, b: tuple(mx.divmod(a, b)), "the list it returns as a tuple")],
             # NumPy's names that MLX spells otherwise, and only MLX: an alias in `_ALIASES` would find

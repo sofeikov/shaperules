@@ -26,6 +26,7 @@ from .oracle import (
     satisfiable,
     seen,
     shapes,
+    takes_masks,
     xp,
 )
 from .oracle import rules as sr
@@ -179,6 +180,7 @@ def test_index_by_arrays_and_masks_of_known_sizes(
     check_advanced(shape, spec, length)
 
 
+@takes_masks
 def test_one_mask_one_length() -> None:
     n = sr.sym("n")
     mask = sr.Mask((n,))
@@ -259,6 +261,7 @@ def test_index_arrays_that_may_not_broadcast_name_their_axes() -> None:
 # Runs of axes beside index arrays and masks (issue #92).
 
 
+@takes_masks
 def test_index_arrays_beside_a_run() -> None:
     run, k, n = sr.Run("B"), sr.sym("k"), sr.sym("n")
     assert sr.index((7, run), (sr.IntArray((k,)),)) == Known((k, run))

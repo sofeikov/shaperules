@@ -5,7 +5,7 @@ import itertools
 import operator
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import cache, partial
 from types import EllipsisType
 from typing import Any, cast
 
@@ -190,6 +190,9 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         if refusal is not None:
             return refusal
     given = key if isinstance(key, tuple) else (key,)
+    if ix.lone_key_taken and not isinstance(key, tuple):
+        # One integer or index array, not in a tuple, as MLX's `take` reads it.
+        ix = _taken(ix)
     if ix.max_key is not None and len(given) > ix.max_key:
         # NumPy counts the items of a tuple before it reads any of them.
         message = f"too many indices for array: a key of {len(given)} items, more than {ix.max_key}"
@@ -199,6 +202,14 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         if past is not None:
             return past
     items = [_item(item) for item in given]
+    if ix.booleans is not None and any(isinstance(item, Mask) for item in items):
+        # A library that takes no boolean index, as MLX, refuses one before it reads the key's other items.
+        return Refused(ix.booleans)
+    if ix.zero_step_empty and any(isinstance(item, slice) and item.step is not None for item in items):
+        if any(_step_doubt(item) is not None for item in items):
+            return Unknown(f"index: {LIBRARY.get().name} takes a slice of step 0 as an empty one, and a step may be 0")
+        # A slice of step 0 selects nothing: as `0:0` does from an axis of any size.
+        items = [slice(0, 0) if _step_zero(item) else item for item in items]
     floats = next((item for item in items if isinstance(item, _Written) and item.kind not in ("i", "u", "b")), None)
     if floats is not None and casts():
         # NumPy makes an array of floats or of objects of the list, and indexes with no such array.
@@ -241,6 +252,17 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         return Unknown(reason, answer.likely)
     # The mask fits at every size: the elements differ only where an axis of the mask is 0 and the array's not.
     return Unknown(reason, limited.likely if isinstance(limited, Unknown) else limited)
+
+
+@cache
+def _taken(ix: Indexing) -> Indexing:
+    """`ix` for a key that is not a tuple, under a library that takes one (`Indexing.lone_key_taken`)."""
+    return replace(ix, int_needs=_on_an_element, empty_axis_positions=Decision.REFUSE)
+
+
+def _on_an_element(position: int) -> int:
+    """An integer taken: not checked against its axis, and refused on an axis of size 0."""
+    return 1
 
 
 def _whole_mask(operand: Shape, items: list[Any]) -> tuple[Dim, Dim] | None:
@@ -799,7 +821,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     if walk is None:
         return _too_many(operand, items)
     ints_first = ix.int_beside_arrays is IntRole.APPLIED_FIRST
-    as_positions = ix.int_beside_arrays is IntRole.POSITION
+    as_positions = ix.int_beside_arrays in (IntRole.POSITION, IntRole.GATHERED)
     must_match = ix.mask_axis is MaskAxis.MUST_MATCH
     # The checks made before the arrays are broadcast, in the order written: each as the rule
     # reads it, as it reads where the call is refused anyway (`_anyway`), whether it is a mask's,
@@ -989,8 +1011,9 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         answer = assemble(parts)
         empty = ix.empty_axis_positions
         # Under `IntRole.POSITION` integers and arrays of no axes are positions
-        # only beside an array of some axes; alone they are integers.
-        scalars = as_positions and any(shapes)
+        # only beside an array of some axes; alone they are integers. Under `IntRole.GATHERED` they are positions
+        # beside any index array, and this key holds one.
+        scalars = as_positions and (any(shapes) or ix.int_beside_arrays is IntRole.GATHERED)
         # An axis the key keeps whole, or a slice of known length, that is 0: the result holds no element in
         # any reading of the parts in doubt, such as a slice whose length is not known.
         nothing = any(
@@ -1336,13 +1359,13 @@ def _positions(
         if not array:
             return refusal
         where = f"positions on axis {axis}, of size {fmt(size)},"
-        return _empty_result(
-            refusal,
-            result,
-            empty,
-            f"{where} pass only when the result has no elements",
-            f"{where} are an IndexError from NumPy 2.3, and pass before it when the result may have no elements",
+        library = LIBRARY.get()
+        depends = (
+            f"{where} pass in {library.name} only where the slice it gathers holds no element"
+            if library.indexing.int_beside_arrays is IntRole.GATHERED
+            else f"{where} are an IndexError from NumPy 2.3, and pass before it when the result may have no elements"
         )
+        return _empty_result(refusal, result, empty, f"{where} pass only when the result has no elements", depends)
     return doubted_empty(
         (size,), refusal, Known(()), f"positions on axis {axis} need its size {fmt(size)} to be at least 1"
     )

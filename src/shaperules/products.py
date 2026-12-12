@@ -274,10 +274,10 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
     products = LIBRARY.get().products
     spelling = products.axes_spelling
     if spelling is not AxesSpelling.ANY_INTEGERS and not _spelled(axes, spelling):
-        written = (
-            "a Python int, or a pair of ints or of lists of them" if spelling is AxesSpelling.PYTHON_INT_OR_PAIR
-            else "a Python int, or a pair of lists of them"
-        )
+        written = {
+            AxesSpelling.PYTHON_INT_OR_PAIR: "a Python int, or a pair of ints or of lists of them",
+            AxesSpelling.ANY_INTEGERS_TWO_SEQUENCES: "an integer, or a pair of sequences of them",
+        }.get(spelling, "a Python int, or a pair of lists of them")
         return refused("tensordot-axes", f"tensordot: axes is {written}, not {axes!r}", "TypeError")
     if casts():
         read = _numpy_axes(axes)
@@ -714,10 +714,14 @@ def _tensordot_axes(axes: TensordotAxes, left: Shape) -> tuple[list[int], list[i
     if isinstance(axes, bool) or _is_one_axis(axes):
         # A bool is a count, as NumPy and torch read it: True sums one axis. NumPy negates the count as
         # given: an unsigned NumPy integer wraps around, and the first operand then has no axes summed over.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            negated = operator.index(-axes)  # type: ignore[operator]
+        # A library that reads no count through NumPy's conversions, MLX, reads it as a Python int.
         count = operator.index(axes)  # type: ignore[arg-type]
+        if casts():
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                negated = operator.index(-axes)  # type: ignore[operator]
+        else:
+            negated = -count
         if negated == -count and count > len(left) and run_at(left) is None:
             return [negated], [0]
         return list(range(negated, 0)), list(range(count))
@@ -751,7 +755,10 @@ def _axes_listed(axes: object) -> list[object]:
 
 
 def _spelled(axes: object, spelling: AxesSpelling) -> bool:
-    """Whether `axes` is spelled as a library that reads only Python ints and lists takes it: JAX or torch."""
+    """Whether `axes` is spelled as a library that reads only some spellings takes it: JAX, torch or MLX."""
+    if spelling is AxesSpelling.ANY_INTEGERS_TWO_SEQUENCES:
+        # MLX reads a count as NumPy does, and a pair only as two sequences.
+        return not (isinstance(axes, (tuple, list)) and len(axes) == 2 and any(map(_is_one_axis, axes)))
     if type(axes) is int or (isinstance(axes, int) and spelling is AxesSpelling.INT_OR_TWO_SEQUENCES):
         # torch takes a subclass of int, a bool and an `IntEnum` too; JAX only an int itself.
         return True

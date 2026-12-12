@@ -779,10 +779,13 @@ PYTHON_VALUES = {"bool": True, "int": 1, "float": 1.0, "complex": 1j}
 """The Python number of each type that stands for it."""
 
 TYPES_DIRECTORY = ROOT / "src" / "shaperules" / "_libraries"
-LIBRARIES = ("numpy", "torch", "jax32", "jax64")
+LIBRARIES = ("numpy", "torch", "jax32", "jax64", "mlx")
 """The libraries whose element types are written: JAX once per mode."""
-TITLES = {"numpy": "NumPy", "torch": "torch", "jax32": "JAX in its 32-bit mode", "jax64": "JAX in its 64-bit mode"}
-LEFT_FOLD = ("torch",)
+TITLES = {
+    "numpy": "NumPy", "torch": "torch", "jax32": "JAX in its 32-bit mode", "jax64": "JAX in its 64-bit mode",
+    "mlx": "MLX",
+}
+LEFT_FOLD = ("torch", "mlx")
 """The libraries that promote several types in the order given, rather than by kind."""
 
 
@@ -975,6 +978,9 @@ def prove(library: Any, types: dict[str, Any], kind_ordered: bool) -> dict[str, 
 
 def combined(dtypes: Dtypes, strong: tuple[str, ...], scalars: tuple[object, ...]) -> str | None:
     """What `shaperules.dtypes.result_type` does: the arrays folded, then each Python number in turn."""
+    if scalars and not dtypes.numbers_promoted:
+        # A library whose `result_type` takes no Python number, as MLX's, refuses it alone or beside arrays.
+        return None
     if not strong:
         top = max((type(value) for value in scalars), key=PYTHON_TYPES.index)
         return dtypes.WEAK_DEFAULT[top]

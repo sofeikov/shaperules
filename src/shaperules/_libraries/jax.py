@@ -91,6 +91,9 @@ INDEXING = Indexing(
     numpy_bool=False,
     max_key=None,
     max_index_arrays=None,
+    lone_key_taken=False,
+    zero_step_empty=False,
+    booleans=None,
     default_int_key=True,
 )
 
@@ -125,6 +128,7 @@ AXES = Axes(
     # `mean`, `std` and `var` raise IndexError for an axis out of range, the others ValueError.
     reduce_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
     moveaxis_alike=False,
+    moveaxis_one_axis=False,
     # An axis out of range is ValueError, an axis named twice TypeError.
     transpose_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
 )
@@ -147,16 +151,20 @@ FUNCTIONS = Functions(
     clip_needs_a_bound=False,
     expand_dims_one_axis=False,
     repeat_scalar_axis=ScalarRepeat.IGNORED,
+    repeat_one_count=False,
     repeat_negative_refused=True,
     tile_negative_refused=True,
     diff_needs_an_axis=False,
+    diff_axis_first=False,
     searchsorted_batched=False,
     pad_constant_only=False,
+    pad_modes=None,
     pad_negative=PadNegative.ON_AXES,
     pad_single_widths=False,
     diff_ends_strict=False,
     broadcast_to_keeps_size=False,
-    int_as_shape=True,
+    broadcast_needs_shapes=False,
+    int_as_shape=frozenset({"tile", "reshape", "broadcast_to", "broadcast"}),
 )
 
 VERSIONS = Versions(oldest=(0, 12), newest=(0, 12))

@@ -64,6 +64,14 @@ class IntRole(Enum):
     Beside no array of some axes, an index array, a mask or a boolean
     scalar, they are integers: `a(0, 0)[array(0)]` is refused as `a(0, 0)[0]`.
     """
+    GATHERED = "gathered"
+    """Positions as under `POSITION`, beside any index array, one of no axes too, as MLX's integers are.
+
+    MLX gathers every integer and index array of a key that holds an index
+    array: `a(3,)[array(5),]` is `()`, and `a(0, 0)[array(0),]` is `(0,)`,
+    the result holding no element. A key of integers alone is read by
+    `Indexing.int_needs`.
+    """
 
 
 class MaskAxis(Enum):
@@ -189,6 +197,11 @@ class AxesSpelling(Enum):
     `(1, 0)`, is a `TypeError` in torch, which reads it as a list and a
     count; a list or tuple may hold NumPy integers, and no bool, which
     NumPy refuses too, and JAX takes.
+    """
+    ANY_INTEGERS_TWO_SEQUENCES = "any-integers-two-sequences"
+    """Any integer as a count, as NumPy reads it, and a pair only of two sequences.
+
+    As MLX reads them: an integer in the pair, `(1, 0)`, is a `TypeError`.
     """
 
 
@@ -363,6 +376,28 @@ class Indexing:
     between them, as they do when there are none: `index-arrays`, an
     `IndexError`. torch and JAX take any number.
     """
+    lone_key_taken: bool
+    """Whether a key that is not a tuple, one integer or one index array, is read as MLX's `take` reads it.
+
+    An integer out of range is not checked, and is refused on an axis of
+    size 0, as `int_needs` 1 reads it: `a(1,)[2]` is `()`. An index array
+    is refused on an axis of size 0 wherever it holds a position, as
+    `empty_axis_positions` `REFUSE` reads it: `a(0, 0)[[0, 1]]`. The same
+    item in a tuple, `a(1,)[2,]`, is read as the rest of the record says.
+    """
+    zero_step_empty: bool
+    """Whether a slice of step 0 selects nothing, as MLX's does, where NumPy refuses it with `ValueError`.
+
+    MLX gives `a(3,)[::0]` the shape `(0,)`. A step that may be 0, a size
+    of names, has no answer then: `Unknown`.
+    """
+    booleans: Refusal | None
+    """The refusal of a key that holds a bool, a mask or a boolean scalar anywhere, or None where they are taken.
+
+    MLX takes no boolean index: `a()[True]`, `x[array([True, False])]` and
+    `x[None, False]` raise `ValueError`, before the key's other items are
+    read.
+    """
     default_int_key: bool
     """Whether each Python int of the key, alone or in a list, is made an array of the default integer first.
 
@@ -437,6 +472,12 @@ class Axes:
     torch's `moveaxis` takes two ints or two sequences: `moveaxis(t, 0, (1,))`
     is a `TypeError`, checked before anything else. NumPy reads one axis as
     a sequence of one.
+    """
+    moveaxis_one_axis: bool
+    """Whether `moveaxis` takes one axis each, an integer for `source` and one for `destination`, and no sequence.
+
+    MLX's `moveaxis` refuses a sequence of axes with `TypeError`, before it
+    reads anything else.
     """
     transpose_repeated_axis: RepeatedAxisOrder
     """In `transpose`, which refusal comes first: an axis named twice, or one out of range.
@@ -513,6 +554,11 @@ class Functions:
     expand_dims_one_axis: bool
     """Whether `expand_dims` takes one integer axis only, as torch's `unsqueeze` does, refusing any sequence."""
     repeat_scalar_axis: ScalarRepeat
+    repeat_one_count: bool
+    """Whether `repeat` takes one count only, refusing a sequence or an array of counts with `TypeError`, as MLX's does.
+
+    Refused before anything else is read.
+    """
     repeat_negative_refused: bool
     """Whether `repeat` refuses a negative count given alone even where no element reads it, on an empty axis.
 
@@ -527,6 +573,12 @@ class Functions:
     Such a library checks the array first, so a negative `n` is refused
     for the array too.
     """
+    diff_axis_first: bool
+    """Whether `diff` brings its axis into range before it reads `n`, and so even at `n` 0 or with `n` negative.
+
+    MLX's `diff(a(3,), n=0, axis=5)` raises `IndexError`, where NumPy returns
+    the array without reading the axis.
+    """
     searchsorted_batched: bool
     """Whether `searchsorted` takes a sorted array of several axes, as torch's does.
 
@@ -538,6 +590,12 @@ class Functions:
 
     torch's `F.pad` pads every axis in its constant mode only; its other
     modes pad the last one to three axes of a batch of arrays.
+    """
+    pad_modes: frozenset[str] | None
+    """The modes of NumPy's the library's `pad` has, or None for every one; a call in another answers `Unknown`.
+
+    MLX's `pad` has `"constant"` and `"edge"`. A mode it does not have is
+    no counterpart of NumPy's, as a call of a function it does not have.
     """
     pad_negative: PadNegative
     pad_single_widths: bool
@@ -556,10 +614,22 @@ class Functions:
 
     NumPy and JAX refuse any negative size in the target.
     """
-    int_as_shape: bool
-    """Whether `tile`, `reshape` and `broadcast_to` take one integer where a shape is wanted.
+    broadcast_needs_shapes: bool
+    """Whether `broadcast` needs one shape at least, each a sequence, as MLX's `broadcast_shapes` does.
 
-    torch refuses it with `TypeError`: its shape is a sequence, `(3,)`.
+    MLX refuses `broadcast_shapes()` with `ValueError`, and an integer as
+    a shape, a Python int too, with `RuntimeError`. NumPy, torch and JAX
+    give `()` for no shape.
+    """
+    int_as_shape: frozenset[str]
+    """The rules of `tile`, `reshape`, `broadcast_to` and `broadcast` that take one integer where a shape is wanted.
+
+    torch refuses it in every one with `TypeError`: its shape is a sequence,
+    `(3,)`. MLX's `tile` takes one count, and its `reshape` and
+    `broadcast_to` refuse one size with `TypeError`. A Python int is a
+    shape of `broadcast` under every library but one that needs shapes
+    (`broadcast_needs_shapes`), and this says whether a NumPy integer is
+    one too.
     """
 
 

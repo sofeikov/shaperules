@@ -298,8 +298,17 @@ def measured_indexing() -> dict[str, object]:
     def least(answer: Callable[[int, int], sr.Outcome[Any]]) -> tuple[int, ...]:
         return tuple(next((n for n in range(9) if not isinstance(answer(n, p), sr.Refused)), 9) for p in POSITIONS)
 
-    # The bound on each path that reads it: basic, a run, and beside an index array.
-    needs = least(lambda n, p: index((n,), p))
+    # The bound on each path that reads it: basic, a run, and beside an index array. In a tuple: an integer alone
+    # may be read otherwise (`lone_key_taken`).
+    needs = least(lambda n, p: index((n,), (p,)))
+    # A boolean index: a mask, and a bool, refused alike before the rest of the key; then no mask is measured
+    # below, and the record's values stand.
+    boolean = index((2,), (Mask((2,)),))
+    booleans: object = None
+    if isinstance(boolean, sr.Refused) and boolean.refusal.kind == "index-boolean":
+        booleans = boolean.refusal
+        assert index((2,), (True,)) == index((2, 3), (0, 9, Mask((3,)))) == boolean
+    record = _context.LIBRARY.get().indexing
     assert least(lambda n, p: index(("*B", n), (..., p))) == needs
     assert least(lambda n, p: index((n, 2), (p, IntArray((1,))))) == needs
     assert least(lambda n, p: index((2, n), (IntArray((1,)), p))) == needs
@@ -326,6 +335,11 @@ def measured_indexing() -> dict[str, object]:
         assert index((0, 3, 4), (0, slice(None), IntArray((0,)))) == sr.Known((0, 3))
         assert kind(index((0, 3, 4), (0, slice(None), IntArray((2,))))) == "index-out-of-bounds"
         assert index((2, 3, 4), (5, slice(None), IntArray((2,)))) == sr.Known((2, 3))
+        # Gathered, an array of no axes is positions alone too: none is read where the result holds no element.
+        if not isinstance(index((0, 0), (IntArray(()),)), sr.Refused):
+            role = IntRole.GATHERED
+            assert kind(index((0, 3), (IntArray(()),))) == "index-out-of-bounds"
+            assert kind(index((0, 0), (0,))) == "index-out-of-bounds"
     # Applied first, the int leaves one array, whose axis stays in place after the two slices.
     assert index((2, 3, 4, 5), (slice(None), 0, slice(None), IntArray((7,)))) == (
         sr.Known((2, 4, 7)) if role is IntRole.APPLIED_FIRST else sr.Known((7, 2, 4))
@@ -337,7 +351,9 @@ def measured_indexing() -> dict[str, object]:
     assert index((2, 3, 4, 5), (slice(None), IntArray((7,)), 0, IntArray((7,)))) == sr.Known((2, 7))
     mask = index((2, 3), Mask((0,), 0))
     mask_axis = MaskAxis.EMPTY_FITS_ANY if mask == sr.Known((0, 3)) else MaskAxis.MUST_MATCH
-    if mask_axis is MaskAxis.MUST_MATCH:
+    if booleans is not None:
+        mask_axis = record.mask_axis
+    elif mask_axis is MaskAxis.MUST_MATCH:
         assert kind(mask) == "index-mask-shape"
     ellipses = [index((2, 3), (..., ...)), index(("*B", 3), (..., 0, ...)), index((2, 3), (..., IntArray((1,)), ...))]
     if all(isinstance(answer, sr.Refused) for answer in ellipses):
@@ -347,9 +363,24 @@ def measured_indexing() -> dict[str, object]:
     else:
         assert all(isinstance(answer, sr.Unknown) and answer.likely is None for answer in ellipses), ellipses
         several = None
-    # An empty result, and one that holds an element: only the first is a decision.
-    assert isinstance(index((0, 3), IntArray((2,))), sr.Refused)
-    empty = decided(index((0, 0), IntArray((2,))))
+    # An empty result, and one that holds an element: only the first is a decision. In a tuple, as above.
+    assert isinstance(index((0, 3), (IntArray((2,)),)), sr.Refused)
+    empty = decided(index((0, 0), (IntArray((2,)),)))
+    # One integer or index array alone, not in a tuple, read as a take: unchecked, and refused on an empty axis.
+    taken = index((1,), 2) != index((1,), (2,)) or index((0, 0), IntArray((2,))) != index((0, 0), (IntArray((2,)),))
+    if taken:
+        assert index((1,), 2) == sr.Known(()) and kind(index((0,), 0)) == "index-out-of-bounds"
+        assert kind(index((0, 0), IntArray((2,)))) == "index-out-of-bounds"
+    else:
+        assert index((1,), 2) == index((1,), (2,))
+    # A slice of step 0: refused, or empty.
+    zero = index((3,), (slice(None, None, 0),))
+    zero_step_empty = zero == sr.Known((0,))
+    if zero_step_empty:
+        assert index((3, 4), (0, slice(None, None, 0))) == sr.Known((0,))
+        assert isinstance(index((3,), (slice(None, None, sr.dim("k")),)), sr.Unknown)
+    else:
+        assert kind(zero) == "slice-step-zero"
     listed = index((3,), [0, 1])
     if isinstance(listed, sr.Refused):
         assert index((3,), ([0, 1],)) == sr.Known((2,)) and index((3,), [True, False, True]) == listed
@@ -359,7 +390,9 @@ def measured_indexing() -> dict[str, object]:
         list_key = None
     apart = index((4, 5, 6), (slice(None), IntArray((2,)), slice(None), True))
     scalar_bool_adjacency = apart == sr.Known((2, 4, 6))
-    if scalar_bool_adjacency:
+    if booleans is not None:
+        scalar_bool_adjacency = record.scalar_bool_adjacency
+    elif scalar_bool_adjacency:
         assert index((4, 5, 6), (slice(None), 0, True, IntArray((2,)))) == sr.Known((4, 2))
     else:
         assert apart == sr.Known((4, 2, 6))
@@ -370,15 +403,19 @@ def measured_indexing() -> dict[str, object]:
     empty_ellipsis_separates = empty_apart == sr.Known((5, 2))
     if not empty_ellipsis_separates:
         assert empty_apart == sr.Known((2, 5))
-        assert index((1,), (slice(None), False, Ellipsis, True)) == sr.Known((1, 0))
+        if booleans is None:
+            assert index((1,), (slice(None), False, Ellipsis, True)) == sr.Known((1, 0))
         assert isinstance(index((2, 3, "*B", 4), (slice(None), IntArray((5,)), Ellipsis, IntArray((5,)))), sr.Unknown)
     # A `...` that stands for an axis keeps them apart either way.
     assert index((2, 3, 4, 5), (slice(None), IntArray((5,)), Ellipsis, IntArray((5,)))) == sr.Known((5, 2, 4))
     unfit = index((2, 3), (IntArray((3,)), Mask((2,), 2)))
     masks_before_broadcast = kind(unfit) == "index-mask-shape"
-    if not masks_before_broadcast:
-        assert kind(unfit) == "index-broadcast"
-    assert kind(index((2, 3), (IntArray((3,)), Mask((3,), 2)))) == "index-broadcast"
+    if booleans is not None:
+        masks_before_broadcast = record.masks_before_broadcast
+    else:
+        if not masks_before_broadcast:
+            assert kind(unfit) == "index-broadcast"
+        assert kind(index((2, 3), (IntArray((3,)), Mask((3,), 2)))) == "index-broadcast"
     # Nested or empty lists, lists holding slices/`None`/`...`/`IntArray`, `np.bool_` and 0-d bool arrays
     # are turned away at the gate under every library.
     for key in (
@@ -389,7 +426,8 @@ def measured_indexing() -> dict[str, object]:
         with pytest.raises(sr.UnsupportedArgument):
             index((5, 4), key)
     if list_key is None:
-        assert index((5, 4), [0, 1]) == sr.Known((2, 4)) and index((5,), [True, False] * 2 + [True]) == sr.Known((3,))
+        assert index((5, 4), [0, 1]) == sr.Known((2, 4))
+        assert booleans is not None or index((5,), [True, False] * 2 + [True]) == sr.Known((3,))
     # A Python int past the default integer is checked where the default integer is narrower than `intp` (JAX32).
     dtypes = _context.LIBRARY.get().dtypes
     bound = 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
@@ -425,7 +463,9 @@ def measured_indexing() -> dict[str, object]:
         return index((1,) * n + left, (Mask((1,) * n, 1), Ellipsis))
 
     arrays = next((n for n in range(1, 300) if isinstance(masked(n, (2,)), sr.Refused)), None)
-    if arrays is not None:
+    if booleans is not None:
+        arrays = None if record.max_index_arrays is None else record.max_index_arrays + 1
+    elif arrays is not None:
         assert kind(masked(arrays, (2,))) == "index-arrays"
         assert kind(masked(arrays - 1, ())) == kind(masked(arrays - 1, (1,))) == "index-arrays"
         assert masked(arrays - 2, ()) == sr.Known((1,)) and masked(arrays - 1, (0,)) == sr.Known((1, 0))
@@ -442,6 +482,7 @@ def measured_indexing() -> dict[str, object]:
         "list_as_tuple": _context.LIBRARY.get().indexing.list_as_tuple,
         "numpy_bool": _context.LIBRARY.get().indexing.numpy_bool,
         "written_positions": written, "default_int_key": default_int_key,
+        "lone_key_taken": taken, "zero_step_empty": zero_step_empty, "booleans": booleans,
     }
 
 
@@ -461,6 +502,7 @@ def test_the_indexing_decisions_are_as_the_rules_answer() -> None:
 TORCH_STEP = sr.Refusal("index-negative-step", "step must be greater than zero", "ValueError")
 JAX_LIST = sr.Refusal("index-list", "a list is not a key", "TypeError")
 JAX_FLOATS = sr.Refusal("index-float-list", "a list of empty lists is floats", "TypeError")
+MLX_BOOLEANS = sr.Refusal("index-boolean", "MLX takes no boolean index: no mask, and no bool", "ValueError")
 
 
 def indexing_variants() -> Iterator[Indexing]:
@@ -484,6 +526,9 @@ def indexing_variants() -> Iterator[Indexing]:
         "max_key": [None, 100],
         "max_index_arrays": [None, 8],
         "default_int_key": [True],
+        "lone_key_taken": [True],
+        "zero_step_empty": [True],
+        "booleans": [MLX_BOOLEANS],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
     for field, options in values.items():
@@ -491,6 +536,8 @@ def indexing_variants() -> Iterator[Indexing]:
             yield dataclasses.replace(NUMPY.indexing, **{field: value})
     # A position is clamped, so it goes with an integer alone needing one element.
     yield dataclasses.replace(NUMPY.indexing, int_beside_arrays=IntRole.POSITION, int_needs=lambda p: 1)
+    # Gathered, as MLX's, where the positions are unchecked too.
+    yield dataclasses.replace(NUMPY.indexing, int_beside_arrays=IntRole.GATHERED, int_needs=lambda p: 1)
 
 
 def indexed(ix: Indexing) -> Callable[..., sr.Outcome[Any]]:
@@ -586,6 +633,11 @@ def test_a_mask_that_must_match_an_axis_of_unknown_size() -> None:
 
 def measured_axes() -> Axes:
     """The axis decisions as the rules answer for them, each checked in every rule that reads it."""
+    # One axis each, as MLX's `moveaxis` takes them: a sequence is refused before anything else is read.
+    moveaxis_one_axis = kind(sr.moveaxis((2, 3, 4), (0,), (1,))) == "moveaxis-one-axis"
+    if moveaxis_one_axis:
+        assert kind(sr.moveaxis((), [0], [-1])) == kind(sr.moveaxis((2, 3), 0, [1])) == "moveaxis-one-axis"
+        assert sr.moveaxis((2, 3, 4), 0, 1) == sr.Known((3, 2, 4))
     zero = {
         "sum": sr.reduce_shape("sum", (), axis=0),
         "sum (0,)": sr.reduce_shape("sum", (), axis=(0,)),
@@ -601,6 +653,8 @@ def measured_axes() -> Axes:
         "moveaxis": sr.moveaxis((), 0, -1),
         "moveaxis [0]": sr.moveaxis((), [0], [-1]),
     }
+    if moveaxis_one_axis:
+        del zero["moveaxis [0]"]
     if zero["mean"] == sr.Known(()):
         zero_d = ZeroDAxis.RANK_ONE
         assert all(answer == sr.Known(()) for answer in zero.values()), zero
@@ -609,12 +663,17 @@ def measured_axes() -> Axes:
         assert all(kind(answer) == "axis-out-of-range" for answer in zero.values()), zero
     else:
         zero_d = ZeroDAxis.PER_FUNCTION
-        assert {name: kind(answer) if isinstance(answer, sr.Refused) else answer for name, answer in zero.items()} == {
+        expected = {
             "sum": sr.Known(()), "sum (0,)": "axis-out-of-range", "sum (-1,) keepdims": "axis-out-of-range",
             "mean": "axis-out-of-range", "nanmean": zero["nanmean"], "reduce": sr.Known(()), "argmax": sr.Known(()),
             "cumsum": sr.Known((1,)), "squeeze": sr.Known(()), "squeeze (0,)": "axis-out-of-range",
             "swapaxes": "axis-out-of-range", "moveaxis": "axis-out-of-range", "moveaxis [0]": "axis-out-of-range",
         }
+        if moveaxis_one_axis:
+            del expected["moveaxis [0]"]
+        assert {name: kind(answer) if isinstance(answer, sr.Refused) else answer for name, answer in zero.items()} == (
+            expected
+        )
         assert isinstance(zero["nanmean"], sr.Unknown)
     # An axis that one axis does not have is refused whatever the library.
     for answer in (sr.reduce_shape("sum", (), axis=1), sr.cumulative((), 1), sr.squeeze((), 1), sr.swapaxes((), 0, 1),
@@ -622,7 +681,7 @@ def measured_axes() -> Axes:
         assert isinstance(answer, sr.Refused), answer
     # Read as one axis, the counts are compared first, as torch does; with none, the axes are out of range.
     count = "moveaxis-count" if zero_d is ZeroDAxis.RANK_ONE else "axis-out-of-range"
-    assert kind(sr.moveaxis((), [0, 0], [0])) == count
+    assert kind(sr.moveaxis((), [0, 0], [0])) == ("moveaxis-one-axis" if moveaxis_one_axis else count)
 
     other = sr.squeeze((2, 1), axis=(0, 1))
     squeeze_other = {"squeeze-size": SqueezeOther.REFUSE, "Known": SqueezeOther.IGNORE}[kind(other)]
@@ -659,19 +718,23 @@ def measured_axes() -> Axes:
         assert kind(on_run) == "axis-repeated"
     mixed = sr.moveaxis((2, 3, 4), 0, (1,))
     moveaxis_alike = kind(mixed) == "moveaxis-alike"
-    if moveaxis_alike:
+    if moveaxis_one_axis:
+        moveaxis_alike = _context.LIBRARY.get().axes.moveaxis_alike
+    elif moveaxis_alike:
         assert kind(sr.moveaxis((2, 3, 4), (0,), 1)) == kind(sr.moveaxis((), 0, ())) == "moveaxis-alike"
         assert cast(sr.Refused, mixed).refusal.raises == "TypeError"
     else:
         assert mixed == sr.Known((3, 2, 4))
-    assert sr.moveaxis((2, 3, 4), (0,), [1]) == sr.moveaxis((2, 3, 4), 0, 1) == sr.Known((3, 2, 4))
+    if not moveaxis_one_axis:
+        assert sr.moveaxis((2, 3, 4), (0,), [1]) == sr.moveaxis((2, 3, 4), 0, 1) == sr.Known((3, 2, 4))
     transpose_repeated_axis = repeated[kind(sr.transpose((3, 1, 2), (0, 0, 5)))]
     assert repeated[kind(sr.transpose((3, 1, 2), (-2, -2, -4)))] is transpose_repeated_axis
     assert kind(sr.transpose((3, 1, 2), (0, 0, 1))) == "axis-repeated"
     assert kind(sr.transpose((3, 1, 2), (5, 0, 1))) == "axis-out-of-range"
     return Axes(
         zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order, reduce_repeated_axis=reduce_repeated_axis,
-        moveaxis_alike=moveaxis_alike, transpose_repeated_axis=transpose_repeated_axis,
+        moveaxis_alike=moveaxis_alike, moveaxis_one_axis=moveaxis_one_axis,
+        transpose_repeated_axis=transpose_repeated_axis,
     )
 
 
@@ -685,6 +748,7 @@ def axes_variants() -> Iterator[Axes]:
         "zero_d": list(ZeroDAxis), "squeeze_other": list(SqueezeOther), "check_order": list(CheckOrder),
         "reduce_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
         "moveaxis_alike": [False, True],
+        "moveaxis_one_axis": [False, True],
         "transpose_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Axes)}
@@ -997,6 +1061,12 @@ def measured_products() -> Products:
         else:
             assert pair == sr.Known((2, 4))
             spelling = AxesSpelling.PYTHON_INT_OR_PAIR
+    elif isinstance(pair, sr.Refused):
+        # Any integer as a count, and a pair only of two sequences, as MLX reads them.
+        assert written == sr.Known((2, 4)) and kind(pair) == "tensordot-axes" and pair.refusal.raises == "TypeError"
+        assert kind(sr.tensordot((2, 3), (3, 4), (1, [0]))) == "tensordot-axes"  # type: ignore[arg-type]
+        assert sr.tensordot((2, 3), (3, 4), ([np.int64(1)], [np.int64(0)])) == sr.Known((2, 4))
+        spelling = AxesSpelling.ANY_INTEGERS_TWO_SEQUENCES
     else:
         assert written == pair == sr.tensordot((2, 3), (3, 4), (np.int64(1), np.int64(0))) == sr.Known((2, 4))
         spelling = AxesSpelling.ANY_INTEGERS
@@ -1281,16 +1351,46 @@ def measured_functions() -> Functions:
     else:
         assert empty == sr.Known((0, 3)) and sr.repeat((0,), -1) == sr.Known((0,))
         assert isinstance(sr.repeat(("n",), -1), sr.Unknown)
-    assert kind(sr.repeat((2,), -1)) == kind(sr.repeat((2,), [1, -1])) == "negative-size"
-
-    one_int = sr.tile((2, 3), 2)
-    int_as_shape = isinstance(one_int, sr.Known)
-    if int_as_shape:
-        assert one_int == sr.Known((2, 6)) and sr.reshape((2, 3), 6) == sr.Known((6,))
-        assert sr.broadcast_to((1,), 4) == sr.Known((4,)) and sr.tile((2,), "k") == sr.tile((2,), ("k",))
+    assert kind(sr.repeat((2,), -1)) == "negative-size"
+    # One count only, as MLX's `repeat` takes: a sequence of counts is refused before anything else is read.
+    counts = sr.repeat((3,), [1, 1, 1])
+    repeat_one_count = isinstance(counts, sr.Refused)
+    if repeat_one_count:
+        assert kind(counts) == kind(sr.repeat((2,), [1, -1])) == kind(sr.repeat((), [2], axis=5)) == "repeat-one-count"
     else:
-        assert kind(one_int) == kind(sr.reshape((2, 3), 6)) == kind(sr.broadcast_to((1,), 4)) == "shape-not-a-tuple"
-        assert kind(sr.tile((2,), "k")) == kind(sr.reshape(("n",), "n")) == "shape-not-a-tuple"
+        assert counts == sr.Known((3,)) and kind(sr.repeat((2,), [1, -1])) == "negative-size"
+
+    # One integer as a shape, rule by rule.
+    int_as_shape: set[str] = set()
+    for name, one_int, shape in (
+        ("tile", sr.tile((2, 3), 2), (2, 6)), ("reshape", sr.reshape((2, 3), 6), (6,)),
+        ("broadcast_to", sr.broadcast_to((1,), 4), (4,)),
+    ):
+        if one_int == sr.Known(shape):
+            int_as_shape.add(name)
+        else:
+            assert kind(one_int) == "shape-not-a-tuple", name
+    if "tile" in int_as_shape:
+        assert sr.tile((2,), "k") == sr.tile((2,), ("k",))
+    else:
+        assert kind(sr.tile((2,), "k")) == "shape-not-a-tuple"
+    if "reshape" not in int_as_shape:
+        assert kind(sr.reshape(("n",), "n")) == "shape-not-a-tuple"
+    try:
+        numpy_int = sr.broadcast(np.int64(3), (2, 1))
+    except sr.UnsupportedArgument:
+        pass
+    else:
+        int_as_shape.add("broadcast")
+        assert numpy_int == sr.Known((2, 3)) or kind(numpy_int) == "broadcast-int-shape"
+    # No shape, and a Python int as one: taken, or refused as MLX refuses them.
+    nothing = sr.broadcast()
+    broadcast_needs_shapes = isinstance(nothing, sr.Refused)
+    if broadcast_needs_shapes:
+        assert kind(nothing) == "broadcast-no-shape" and kind(sr.broadcast(3, (2, 1))) == "broadcast-int-shape"
+    else:
+        assert nothing == sr.Known(()) and sr.broadcast(3, (2, 1)) == sr.Known((2, 3))
+    assert sr.broadcast_arrays() == sr.Known(())
     kept = sr.broadcast_to((2,), (3, -1))
     keeps_size = isinstance(kept, sr.Known)
     if keeps_size:
@@ -1312,6 +1412,13 @@ def measured_functions() -> Functions:
         assert emptied == sr.Known((0, 6)) and isinstance(sr.tile(("n",), (-1,)), sr.Unknown)
     assert kind(sr.tile((2,), (-1,))) == "negative-size"
 
+    beyond = sr.diff((2,), n=0, axis=3)
+    diff_axis_first = isinstance(beyond, sr.Refused)
+    if diff_axis_first:
+        assert kind(beyond) == kind(sr.diff((2,), n=-1, axis=3)) == "axis-out-of-range"
+        assert kind(sr.diff((2,), n=-1)) == "diff-order"
+    else:
+        assert beyond == sr.Known((2,))
     unchanged = sr.diff((), n=0)
     diff_needs_an_axis = isinstance(unchanged, sr.Refused)
     if diff_needs_an_axis:
@@ -1320,7 +1427,7 @@ def measured_functions() -> Functions:
         assert unchanged == sr.diff((), n=0, axis=5) == sr.Known(())
         assert kind(sr.diff((), n=-1)) == "diff-order"
     # An array with axes comes back as it is at n 0 whatever the library, and none is refused at n 1.
-    assert sr.diff((2,), n=0, axis=3) == sr.Known((2,)) and kind(sr.diff((), n=1)) == "diff-scalar"
+    assert sr.diff((2,), n=0) == sr.Known((2,)) and kind(sr.diff((), n=1)) == "diff-scalar"
     assert kind(sr.diff((2,), n=-1)) == "diff-order"
 
     with_scalar_end = sr.diff((3,), prepend=())
@@ -1352,12 +1459,18 @@ def measured_functions() -> Functions:
     assert sr.searchsorted((3,), ()) == sr.searchsorted((0,), ()) == sr.Known(())
     assert sr.searchsorted((3,), (2, 5)) == sr.Known((2, 5))
 
+    # The modes the library's pad has, where it has not all of NumPy's: the others are not covered.
+    missing = [mode for mode in PAD_MODES if isinstance(sr.pad((2, 3), 1, mode=mode), sr.Unknown)]
+    pad_modes = None if not missing else frozenset(PAD_MODES) - frozenset(missing)
+    for mode in missing:
+        assert "has no mode" in cast(sr.Unknown, sr.pad((2, 3), 1, mode=mode)).reason
     edge = sr.pad((2, 3), 1, mode="edge")
     constant_only = isinstance(edge, sr.Refused)
     if constant_only:
         for mode in PAD_MODES[1:]:
-            assert kind(sr.pad((2, 3), 1, mode=mode)) == kind(sr.pad((), 0, mode=mode)) == "pad-mode", mode
-    else:
+            if mode not in missing:
+                assert kind(sr.pad((2, 3), 1, mode=mode)) == kind(sr.pad((), 0, mode=mode)) == "pad-mode", mode
+    elif "reflect" not in missing:
         assert edge == sr.Known((4, 5)) and sr.pad((), 0, mode="reflect") == sr.Known(())
     assert sr.pad((2, 3), 1) == sr.Known((4, 5))
     # A mode the library does not have is read by the argument record: NumPy's `ValueError`, else not covered.
@@ -1401,16 +1514,20 @@ def measured_functions() -> Functions:
         clip_needs_a_bound=needs_a_bound,
         expand_dims_one_axis=one_axis,
         repeat_scalar_axis=scalar_axis,
+        repeat_one_count=repeat_one_count,
         repeat_negative_refused=repeat_negative,
         tile_negative_refused=tile_negative,
         diff_needs_an_axis=diff_needs_an_axis,
+        diff_axis_first=diff_axis_first,
         searchsorted_batched=searchsorted_batched,
         pad_constant_only=constant_only,
+        pad_modes=pad_modes,
         pad_negative=pad_negative,
         pad_single_widths=single_widths,
         diff_ends_strict=diff_ends_strict,
         broadcast_to_keeps_size=keeps_size,
-        int_as_shape=int_as_shape,
+        broadcast_needs_shapes=broadcast_needs_shapes,
+        int_as_shape=frozenset(int_as_shape),
     )
 
 
@@ -1424,16 +1541,20 @@ def functions_variants() -> Iterator[Functions]:
         "clip_needs_a_bound": [False, True],
         "expand_dims_one_axis": [False, True],
         "repeat_scalar_axis": list(ScalarRepeat),
+        "repeat_one_count": [False, True],
         "repeat_negative_refused": [False, True],
         "tile_negative_refused": [False, True],
         "diff_needs_an_axis": [False, True],
+        "diff_axis_first": [False, True],
         "searchsorted_batched": [False, True],
         "pad_constant_only": [False, True],
+        "pad_modes": [None, frozenset({"constant", "edge"})],
         "pad_negative": list(PadNegative),
         "pad_single_widths": [False, True],
         "diff_ends_strict": [False, True],
         "broadcast_to_keeps_size": [False, True],
-        "int_as_shape": [False, True],
+        "broadcast_needs_shapes": [False, True],
+        "int_as_shape": [frozenset(), frozenset({"tile"}), frozenset({"tile", "reshape", "broadcast_to", "broadcast"})],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Functions)}
     for field, options in values.items():
@@ -1442,7 +1563,15 @@ def functions_variants() -> Iterator[Functions]:
                 yield dataclasses.replace(NUMPY.functions, **{field: value})
 
 
-@pytest.mark.parametrize("functions", list(functions_variants()), ids=repr)
+def stable_id(record: object) -> str:
+    """A record's fields for a test id, each set sorted: the order of a set's items changes from process to process."""
+    fields = {field.name: getattr(record, field.name) for field in dataclasses.fields(record)}  # type: ignore[arg-type]
+    return ", ".join(
+        f"{name}={sorted(value) if isinstance(value, frozenset) else value!r}" for name, value in fields.items()
+    )
+
+
+@pytest.mark.parametrize("functions", list(functions_variants()), ids=stable_id)
 def test_the_functions_answer_by_their_record(functions: Functions) -> None:
     token = _context.LIBRARY.set(dataclasses.replace(NUMPY, functions=functions))
     try:

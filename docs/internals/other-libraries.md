@@ -1,6 +1,6 @@
 # Other libraries: measured
 
-The module functions of shaperules answer with NumPy's rules. This page says where torch, JAX and MLX answer otherwise, measured call by call. It is step 1 of [issue #31], built as Part 3 of [Other libraries: design](other-libraries-design.md) says, and the measurement itself changes nothing in what shaperules answers: it is what `sr.library("jax")` and `sr.library("torch")` were written from and are held against ([JAX](../guide/jax.md), [torch](../guide/torch.md)). MLX is measured and has no profile yet: it is step 1 of [#244](https://github.com/sofeikov/shaperules/issues/244), and [MLX](#mlx) below gives what a profile must decide.
+The module functions of shaperules answer with NumPy's rules. This page says where torch, JAX and MLX answer otherwise, measured call by call. It is step 1 of [issue #31], built as Part 3 of [Other libraries: design](other-libraries-design.md) says, and the measurement itself changes nothing in what shaperules answers: it is what `sr.library("jax")` and `sr.library("torch")` were written from and are held against ([JAX](../guide/jax.md), [torch](../guide/torch.md)). MLX has a profile, `_libraries/mlx.py`, checked against it as torch's and JAX's are and not yet public ([#244](https://github.com/sofeikov/shaperules/issues/244)): [MLX](#mlx) below gives its decisions and its bugs.
 
 The libraries are torch, JAX in its 32-bit mode and in its 64-bit mode, array-api-strict, the Array API standard with nothing else, and MLX, on its CPU device. Each is compared with NumPy, never with a rule of shaperules, so a change to a rule changes nothing here. The second half of the page, [The comparison](#the-comparison), is generated from `tools/comparison.json`, and the versions it was made with are at its top.
 
@@ -65,7 +65,7 @@ python tools/compare_libraries.py
 python tools/compare_libraries.py --render
 ```
 
-measure every library, each in a process of its own, and write `tools/comparison.json`, then this page from it. It needs torch, JAX, array-api-strict, MLX and NumPy at the versions of `tools/libraries-pinned.txt`, which are not in the project's lock file (see [Development](../contributing.md#compare-with-torch-and-jax)). `--check` measures again and compares the data with the file, not the page. The `libraries` jobs of CI run `--check` on those versions, each check on a runner of its own: NumPy, array-api-strict, torch and MLX together, and each JAX mode in two parts, its element types (`--only element-types`) and its shapes (`--only shapes`), beside jobs that check the generated tables of torch and of each JAX mode, and the exceptions of their element-type rules (`tools/check_raises.py --types-only`): eleven checks in all. A check that measures must match exactly. On a pull request a check measures only when the change touches a file it reads, and on main only for a state of those files that has not passed in the same week; otherwise it passes without measuring and starts no job ([Development](../contributing.md#compare-with-torch-and-jax)). A weekly job compares the latest versions with the file and is not required: a difference there is news about a library, and the fix is to raise the pins and regenerate.
+measure every library, each in a process of its own, and write `tools/comparison.json`, then this page from it. It needs torch, JAX, array-api-strict, MLX and NumPy at the versions of `tools/libraries-pinned.txt`, which are not in the project's lock file (see [Development](../contributing.md#compare-with-torch-and-jax)). `--check` measures again and compares the data with the file, not the page. The `libraries` jobs of CI run `--check` on those versions, each check on a runner of its own: NumPy, array-api-strict, torch and MLX together, and each JAX mode in two parts, its element types (`--only element-types`) and its shapes (`--only shapes`), beside jobs that check the generated tables of torch, of each JAX mode and of MLX, and the exceptions of their element-type rules (`tools/check_raises.py --types-only`): thirteen checks in all. A check that measures must match exactly. On a pull request a check measures only when the change touches a file it reads, and on main only for a state of those files that has not passed in the same week; otherwise it passes without measuring and starts no job ([Development](../contributing.md#compare-with-torch-and-jax)). A weekly job compares the latest versions with the file and is not required: a difference there is news about a library, and the fix is to raise the pins and regenerate.
 
 A test in the default suite renders the generated part from the file and compares it with this page, and needs neither torch nor JAX.
 
@@ -120,17 +120,26 @@ Any key with a boolean scalar and `None` is `Unknown` under JAX: JAX makes each 
 
 ### MLX
 
-MLX has no profile yet ([#244](https://github.com/sofeikov/shaperules/issues/244)). Beside the column of the table above, these are the places on the grid where it differs from NumPy, each with its count and smallest call in [Shapes, by rule](#shapes-by-rule), and what a profile must decide for each. None of them is a bug guarded against: each is how MLX's own call takes NumPy's arguments.
+MLX's profile (`shaperules._libraries.mlx.MLX`, part of [#244](https://github.com/sofeikov/shaperules/issues/244)) holds these places on the grid where MLX differs from NumPy, each with its count and smallest call in [Shapes, by rule](#shapes-by-rule), and the decision of the records that answers for it. A decision MLX needed and no other library did is a field of the records with NumPy's value in the other profiles, never a test of which library it is:
 
-- **`vecdot` of operands of different ranks.** With the ranks equal MLX answers as NumPy in every cell. With them different it does not move the axis to the end of each operand: it brings a negative axis into range by the larger rank and requires it in range of both, compares the two sizes at that position counted from the front of each operand, then broadcasts the operands as they are and sums over the axis. So `vecdot(a(0,), a(0, 0), axis=-1)` is refused, `ValueError`, where NumPy gives `(0,)` (660 cells, every negative axis of the grid with the ranks different and 180 with axis 0), and `vecdot(a(0,), a(0, 1), axis=0)` is `(0,)` where NumPy gives `(1,)` (90). The adapter passes NumPy's arguments as they are: the difference is MLX's, not a translation.
-- **No boolean index.** A mask or a boolean scalar anywhere in a key is refused, `ValueError`: `a()[True]` (992).
-- **An index out of range is not checked**, an integer or an index array, unless the axis is empty: `a(1,)[2]` is `()` (367). The values of such a result are undefined, and evaluating it reads outside the array.
-- **A 0-d array with an axis** is refused, `IndexError`, by every reduction, `cumsum`, `squeeze`, `repeat` and `diff` where NumPy takes axis 0 or -1: `sum(a(), axis=0)`, `repeat(a(), 0, axis=0)`; `diff` checks the axis even with `n=0`, `diff(a(), n=0, axis=0)` (172).
-- **An empty array.** `median` refuses an empty axis (634), and `argmax` and `argmin` any empty array, over an axis that is not empty too: `argmax(a(2, 0), axis=0)` is refused where NumPy gives `(0,)`. `pad` in mode `"edge"` extends an empty axis, `(0,)` padded by 1 is `(2,)` where NumPy refuses (135), and a 0-d array takes a negative width (2). `tile` and `repeat` refuse a negative count on an empty array too, `tile(a(0,), -1)` (42).
+- **No boolean index.** A mask or a boolean scalar anywhere in a key is refused, `ValueError`, before the rest of the key is read: `a()[True]` (992). `Indexing.booleans`, the refusal, `index-boolean`.
+- **An integer or index array alone is a take.** As the whole key it is not checked, unless the axis is empty: `a(1,)[2]` is `()` (367), and the values of such a result are undefined. In a tuple MLX checks an integer as NumPy does, and an int or a 0-d array beside an index array is gathered like the arrays' positions, unchecked. `Indexing.lone_key_taken` and `IntRole.GATHERED`. A gather from an empty axis is refused unless the slice it gathers holds no element, and MLX reads some slices of the key before the gather and others after, `a(2, 0)[:0, array([0, 0])]` is `(0, 2)` and `a(2, 0, 3)[:, array([0, 0]), :0]` refused, so such a key answers `Unknown` (`empty_axis_positions` is `Decision.DEPENDS`).
+- **A slice of step 0** selects nothing: `a(3,)[::0]` is `(0,)`, where NumPy refuses. `Indexing.zero_step_empty`; a step that may be 0 is `Unknown`.
+- **A 0-d array with an axis** is refused, `IndexError`, by every reduction, `cumsum`, `squeeze`, `repeat` and `diff` where NumPy takes axis 0 or -1: `sum(a(), axis=0)`, `repeat(a(), 0, axis=0)` (172). `Axes.zero_d` and `Functions.repeat_scalar_axis`; `diff` checks the axis even with `n=0`, `diff(a(), n=0, axis=0)`, `Functions.diff_axis_first`.
+- **An empty array.** `median` refuses an empty axis (634), and `argmax` and `argmin` any empty array, over an axis that is not empty too: `argmax(a(2, 0), axis=0)` is refused where NumPy gives `(0,)`, `Empty.REFUSE_ANY_EMPTY`. `pad` in mode `"edge"` extends an empty axis, `(0,)` padded by 1 is `(2,)` where NumPy refuses (135), and a 0-d array takes a negative width (2), `Functions.pad_negative`. `tile` and `repeat` refuse a negative count on an empty array too, `tile(a(0,), -1)` (42).
+- **`clip` with neither bound** is refused, `ValueError`: `clip(a(), None, None)` (85), `Functions.clip_needs_a_bound`.
+- **One axis in `moveaxis` and one count in `repeat`**: a sequence is refused, `TypeError` (`Axes.moveaxis_one_axis`, `Functions.repeat_one_count`). `pad` takes modes `"constant"` and `"edge"` only (`Functions.pad_modes`), and widths in pairs; another mode answers `Unknown`. `tile` takes one int as its count, `reshape` and `broadcast_to` take no int as a shape (`Functions.int_as_shape`), and `broadcast_shapes` takes neither no shape nor an int, `ValueError` and `RuntimeError` (`Functions.broadcast_needs_shapes`).
+- **`tensordot`'s `axes`**: any integer is a count, a NumPy integer read as it is, a negative count is refused, `ValueError`, and a pair must be of two sequences, `(1, 0)` refused, `TypeError` (`AxesSpelling.ANY_INTEGERS_TWO_SEQUENCES`, `Products.negative_count_refused`).
+- **No counterpart** for `dot`, `hstack`, `vstack`, `dstack`, `column_stack`, `average`, `ptp`, `percentile`, `quantile`, the reductions that skip NaNs, and 21 ufuncs, among them `cbrt`, `copysign`, `exp2`, `fmod`, `hypot` and `signbit`; `diff` has no `prepend` or `append`. `amax` and `amin` are `mx.max` and `mx.min`, `deg2rad` and `rad2deg` `mx.radians` and `mx.degrees`, and `mx.divmod` returns a list, taken as a tuple. The reductions MLX has not answer `Unknown`.
+
+Four are MLX's bugs, which answer `Unknown` (`shaperules._dialect.MLX_BUGS`), each guard keeping calls of the grid:
+
+- **`vecdot` of operands of different ranks.** With the ranks equal MLX answers as NumPy in every cell. With them different it does not move the axis to the end of each operand: it brings a negative axis into range by the larger rank and requires it in range of both, compares the two sizes at that position counted from the front of each operand, then broadcasts the operands as they are and sums over the axis. So `vecdot(a(0,), a(0, 0), axis=-1)` is refused, `ValueError`, where NumPy gives `(0,)` (660 cells, every negative axis of the grid with the ranks different and 180 with axis 0), and `vecdot(a(0,), a(0, 1), axis=0)` is `(0,)` where NumPy gives `(1,)` (90).
 - **`concatenate` of one operand** gives it back as it is, the axis unchecked: `concatenate([a()], axis=0)` is `()` and `concatenate([a(2,)], axis=3)` is `(2,)` (177).
-- **`clip` with neither bound** is refused, `ValueError`: `clip(a(), None, None)` (85).
-- **Arguments MLX has no form for**, counted as no counterpart: several counts in `repeat`, sequences of axes in `moveaxis`, `pad` modes other than `"constant"` and `"edge"` and widths not in pairs, `[(1,)]`. `zeros_like(..., shape=)` is `mx.zeros(shape, dtype=a.dtype)`, and answers as NumPy.
-- **No counterpart** for `dot`, `hstack`, `vstack`, `dstack`, `column_stack`, `average`, `ptp`, `percentile`, `quantile`, the reductions that skip NaNs, and 21 ufuncs, among them `cbrt`, `copysign`, `exp2`, `fmod`, `hypot` and `signbit`. `amax` and `amin` are `mx.max` and `mx.min`, `deg2rad` and `rad2deg` `mx.radians` and `mx.degrees`, and `mx.divmod` returns a list, taken as a tuple.
+- **`pad` in mode `"edge"` of an axis that may hold no element**, padded on one side only.
+- **`median` over no axes**, `axis=()`, of an array with axes is refused, where every other reduction takes it as no axes.
+
+MLX holds every rule its property tests pass for, the element-type rules and the plain helpers (`_dialect.MLX_HELD`). It does not hold `partition` and `argpartition`, since its `kth` must be one integer and is checked against the axis even of an empty array, nor the rules torch and JAX leave out (`_dialect.MLX_NOT_HELD`).
 
 In element types, of 73,338 cells compared, 22,299 differ, by the tables of [The comparison](#the-comparison):
 
@@ -154,7 +163,7 @@ Every call these tests make goes through `xp` and `empty` in `tests/oracle.py`, 
 
 Hypothesis's draws change with any edit to a test, so this run is for exploring and feeds this page's prose, never `--check`.
 
-For a library with a profile, JAX in either mode or torch, the tests without `SHAPERULES_RECORD` ask the rules answering for it rather than NumPy's: its profile, its bugs kept out, and the rules it holds (`shaperules._dialect.MEASURED`). A test that asks a rule the library does not hold is skipped, and a test that checks answers written out for NumPy is skipped too. A refusal must be of the class the library's map names (`Library.raises`), and an answer for known sizes may be `Unknown` only where a bug guard of the library gives it, a reason that begins with the library's name, or where the library's own decisions leave it so (`UNKNOWN_BY_DESIGN` in `tests/oracle.py`: torch's several `...`, its reductions that differ, and its `broadcast_to` of a negative size beside a 0). torch's arrays there are of `float32`, and a call torch has no counterpart for is skipped. JAX holds three kinds of rule: every rule these tests pass for in both modes; the element-type rules, whose tables CI asks of JAX again; and the plain helpers every profile holds (`normalize_axis`, `repairs`, `ufunc_names` and the others), which cannot answer `Unknown`. Six rules are not held. `partition` and `argpartition` are left out since JAX's `kth` must be one integer and its `axis` not `None`, and `broadcast_pair`, `match_pair`, `function_shape` and `slice_length` since no property test checks them against JAX; a test that asks `slice_length`, `test_a_slice_bound_that_is_a_size`, is skipped under JAX. torch holds the same kinds of rule, and not `partition`, `argpartition`, `flatnonzero` or `nonzero`, which it does not have as NumPy does, nor the four rules no property test checks. Three CI jobs, `JAX (property tests, jax32)`, `JAX (property tests, jax64)` and `torch (property tests)`, run them, each on a runner of its own, with fewer examples than the suite against NumPy. They run on a pull request that touches a file they read, the package among them, and on main for a state of those files not passed there before:
+For a library with a profile, JAX in either mode, torch or MLX, the tests without `SHAPERULES_RECORD` ask the rules answering for it rather than NumPy's: its profile, its bugs kept out, and the rules it holds (`shaperules._dialect.MEASURED`). A test that asks a rule the library does not hold is skipped, and a test that checks answers written out for NumPy is skipped too. A refusal must be of the class the library's map names (`Library.raises`), and an answer for known sizes may be `Unknown` only where a bug guard of the library gives it, a reason that begins with the library's name, or where the library's own decisions leave it so (`UNKNOWN_BY_DESIGN` in `tests/oracle.py`: torch's several `...`, its reductions that differ, and its `broadcast_to` of a negative size beside a 0). torch's arrays there are of `float32`, and a call torch has no counterpart for is skipped. JAX holds three kinds of rule: every rule these tests pass for in both modes; the element-type rules, whose tables CI asks of JAX again; and the plain helpers every profile holds (`normalize_axis`, `repairs`, `ufunc_names` and the others), which cannot answer `Unknown`. Six rules are not held. `partition` and `argpartition` are left out since JAX's `kth` must be one integer and its `axis` not `None`, and `broadcast_pair`, `match_pair`, `function_shape` and `slice_length` since no property test checks them against JAX; a test that asks `slice_length`, `test_a_slice_bound_that_is_a_size`, is skipped under JAX. torch holds the same kinds of rule, and not `partition`, `argpartition`, `flatnonzero` or `nonzero`, which it does not have as NumPy does, nor the four rules no property test checks. With `SHAPERULES_ORACLE=mlx` MLX's arrays are of `float32` too, since its `matmul` takes floats only, its calls are built and never evaluated, the tests of masks are skipped, and `UNKNOWN_BY_DESIGN` holds its reductions and arg reductions that differ and the `pad` modes it has not; it has no job of CI yet. Three CI jobs, `JAX (property tests, jax32)`, `JAX (property tests, jax64)` and `torch (property tests)`, run them, each on a runner of its own, with fewer examples than the suite against NumPy. They run on a pull request that touches a file they read, the package among them, and on main for a state of those files not passed there before:
 
 ```sh
 SHAPERULES_ORACLE=jax32 SHAPERULES_EXAMPLES=100 SHAPERULES_RUN_EXAMPLES=30 python -m pytest -n auto tests/test_shape_rules.py tests/test_runs.py tests/test_advanced_indexing.py
@@ -254,7 +263,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.cumsum` | `torch.cumsum` (dim=axis; axis=None: of a.flatten(), dim=0) | `jnp.cumsum` | `jnp.cumsum` | `xp.cumulative_sum` (axis=None: of the array reshaped to (-1,), axis=0) | `mx.cumsum` |
 | `np.deg2rad` | `torch.deg2rad` | `jnp.deg2rad` | `jnp.deg2rad` | none | `mx.radians` |
 | `np.degrees` | none | `jnp.degrees` | `jnp.degrees` | none | `mx.degrees` |
-| `np.diff` | `torch.diff` (dim=axis) | `jnp.diff` | `jnp.diff` | `xp.diff` | `mx.diff` |
+| `np.diff` | `torch.diff` (dim=axis) | `jnp.diff` | `jnp.diff` | `xp.diff` | `mx.diff` (no prepend or append) |
 | `np.divmod` | none | `jnp.divmod` | `jnp.divmod` | none | `mx.divmod` (the list it returns as a tuple) |
 | `np.dot` | `torch.dot` | `jnp.dot` | `jnp.dot` | none | none |
 | `np.dstack` | `torch.dstack` | `jnp.dstack` | `jnp.dstack` | none | none |
@@ -286,7 +295,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.min` | `torch.min` (dim=axis, keepdim=keepdims; .values); `torch.amin` (dim=axis, keepdim=keepdims) | `jnp.min` | `jnp.min` | `xp.min` | `mx.min` |
 | `np.mod` | `torch.remainder` | `jnp.mod` | `jnp.mod` | `xp.remainder` | `mx.remainder` |
 | `np.modf` | none | `jnp.modf` | `jnp.modf` | none | none |
-| `np.moveaxis` | `torch.moveaxis` | `jnp.moveaxis` | `jnp.moveaxis` | `xp.moveaxis` | `mx.moveaxis` (one axis each) |
+| `np.moveaxis` | `torch.moveaxis` | `jnp.moveaxis` | `jnp.moveaxis` | `xp.moveaxis` | `mx.moveaxis` |
 | `np.nanargmax` | none | `jnp.nanargmax` | `jnp.nanargmax` | none | none |
 | `np.nanargmin` | none | `jnp.nanargmin` | `jnp.nanargmin` | none | none |
 | `np.nanmax` | none | `jnp.nanmax` | `jnp.nanmax` | none | none |
@@ -301,7 +310,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.nanvar` | none | `jnp.nanvar` | `jnp.nanvar` | none | none |
 | `np.nextafter` | `torch.nextafter` | `jnp.nextafter` | `jnp.nextafter` | `xp.nextafter` | none |
 | `np.outer` | `torch.outer` | `jnp.outer` | `jnp.outer` | `xp.linalg.outer` | `mx.outer` |
-| `np.pad` | `torch.nn.functional.pad` (pad_width as a flat list, last axis first; edge: replicate, wrap: circular) | `jnp.pad` | `jnp.pad` | none | `mx.pad` (constant and edge only; widths in pairs) |
+| `np.pad` | `torch.nn.functional.pad` (pad_width as a flat list, last axis first; edge: replicate, wrap: circular) | `jnp.pad` | `jnp.pad` | none | `mx.pad` (constant and edge only) |
 | `np.percentile` | `torch.quantile` (q/100, dim=axis, keepdim=keepdims) | `jnp.percentile` | `jnp.percentile` | none | none |
 | `np.power` | `torch.pow` | `jnp.power` | `jnp.power` | `xp.pow` | `mx.power` |
 | `np.prod` | `torch.prod` (dim=axis, keepdim=keepdims) | `jnp.prod` | `jnp.prod` | `xp.prod` | `mx.prod` |
@@ -309,7 +318,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.quantile` | `torch.quantile` (dim=axis, keepdim=keepdims) | `jnp.quantile` | `jnp.quantile` | none | none |
 | `np.rad2deg` | `torch.rad2deg` | `jnp.rad2deg` | `jnp.rad2deg` | none | `mx.degrees` |
 | `np.radians` | none | `jnp.radians` | `jnp.radians` | none | `mx.radians` |
-| `np.repeat` | `torch.repeat_interleave` (dim=axis; a list of counts as a tensor) | `jnp.repeat` (a list of counts as an array) | `jnp.repeat` (a list of counts as an array) | `xp.repeat` (a list of counts as an int64 array) | `mx.repeat` (one count only) |
+| `np.repeat` | `torch.repeat_interleave` (dim=axis; a list of counts as a tensor) | `jnp.repeat` (a list of counts as an array) | `jnp.repeat` (a list of counts as an array) | `xp.repeat` (a list of counts as an int64 array) | `mx.repeat` |
 | `np.reshape` | `torch.reshape` (a shape as a tuple; one int as it is) | `jnp.reshape` | `jnp.reshape` | `xp.reshape` | `mx.reshape` |
 | `np.result_type` | `torch.result_type` (two operands only) | `jnp.result_type` | `jnp.result_type` | `xp.result_type` | `mx.result_type` |
 | `np.right_shift` | `torch.bitwise_right_shift` | `jnp.right_shift` | `jnp.right_shift` | `xp.bitwise_right_shift` | `mx.right_shift` |
@@ -379,7 +388,7 @@ Each row is one call, kept by name. A shape is the result's; a class name is the
 | several axes at once | `expand_dims(a(2,), (0, 1))` | (1, 1, 2) | TypeError | (1, 1, 2) | (1, 1, 2) | (1, 1, 2) | (1, 1, 2) |
 | negative counts | `tile(a(2,), -1)` | ValueError | TypeError | MLIRError | MLIRError | ValueError | ValueError |
 | negative counts | `repeat(a(2,), -1)` | ValueError | RuntimeError | TypeError | TypeError | ValueError | ValueError |
-| negative counts | `repeat(a(2,), [1, 2])` | (3,) | (3,) | (3,) | (3,) | (3,) | no counterpart |
+| negative counts | `repeat(a(2,), [1, 2])` | (3,) | (3,) | (3,) | (3,) | (3,) | TypeError |
 | negative counts | `diff(a(3,), n=5)` | (0,) | (0,) | (0,) | (0,) | (0,) | (0,) |
 
 ### Shapes, by rule
@@ -402,7 +411,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `cumulative` | 510 | 2 differ | 2 differ | 2 differ | agrees | 2 differ |
 | `transpose` | 1020 | agrees | agrees | agrees | agrees | agrees |
 | `swapaxes` | 1275 | 4 differ | agrees | agrees | no counterpart | agrees |
-| `moveaxis` | 935 | 2 differ | 144 differ | 144 differ | agrees | 0 differ, 510 none |
+| `moveaxis` | 935 | 2 differ | 144 differ | 144 differ | agrees | 165 differ |
 | `squeeze` | 850 | 325 differ | 2 differ | 2 differ | 0 differ, 85 none | 2 differ |
 | `expand_dims` | 1020 | 404 differ | agrees | agrees | agrees | agrees |
 | `reshape` | 1190 | agrees | agrees | agrees | agrees | agrees |
@@ -414,8 +423,8 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `column_stack` | 1686 | agrees | agrees | agrees | no counterpart | no counterpart |
 | `index` | 4420 | 456 differ | 957 differ | 957 differ | 2119 differ | 1359 differ |
 | `tile` | 935 | 276 differ | 42 differ | 42 differ | agrees | 42 differ |
-| `repeat` | 2720 | 93 differ | 138 differ | 138 differ | agrees | 91 differ, 1700 none |
-| `pad` | 3570 | 777 differ, 1466 none | 478 differ | 478 differ | no counterpart | 137 differ, 2550 none |
+| `repeat` | 2720 | 93 differ | 138 differ | 138 differ | agrees | 529 differ |
+| `pad` | 3570 | 777 differ, 1466 none | 478 differ | 478 differ | no counterpart | 262 differ, 2380 none |
 | `diff` | 1700 | 4 differ | agrees | agrees | agrees | 172 differ |
 | `searchsorted` | 340 | 4 differ | agrees | agrees | agrees | agrees |
 | `like` | 510 | agrees | agrees | agrees | 0 differ, 425 none | agrees |
@@ -634,16 +643,16 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `vecdot` | `mx.vecdot` | refused where NumPy answers | 660 | `vecdot(a(0,), a(0, 0), axis=-1)` | (0,) | ValueError |
 | `clip` | `mx.clip` | refused where NumPy answers | 85 | `clip(a(), None, None)` | () | ValueError |
 | `cumulative` | `mx.cumsum` | refused where NumPy answers | 2 | `cumsum(a(), axis=0)` | (1,) | IndexError |
-| `moveaxis` | `mx.moveaxis` | no counterpart | 510 | `moveaxis(a(), (), ())` | () | no counterpart |
+| `moveaxis` | `mx.moveaxis` | refused where NumPy answers | 165 | `moveaxis(a(), (), ())` | () | TypeError |
 | `squeeze` | `mx.squeeze` | refused where NumPy answers | 2 | `squeeze(a(), axis=0)` | () | IndexError |
 | `concatenate` | `mx.concatenate` | answers where NumPy refuses | 177 | `concatenate([a()], axis=0)` | ValueError | () |
 | `index` | `a[key]` | refused where NumPy answers | 992 | `a()[True]` | (1,) | ValueError |
 | `index` | `a[key]` | answers where NumPy refuses | 367 | `a(1,)[2]` | IndexError | () |
 | `tile` | `mx.tile` | refused where NumPy answers | 42 | `tile(a(0,), -1)` | (0,) | ValueError |
-| `repeat` | `mx.repeat` | refused where NumPy answers | 91 | `repeat(a(), 0, axis=0)` | (0,) | IndexError |
-| `repeat` | `mx.repeat` | no counterpart | 1700 | `repeat(a(), [], axis=0)` | ValueError | no counterpart |
+| `repeat` | `mx.repeat` | refused where NumPy answers | 529 | `repeat(a(), 0, axis=0)` | (0,) | IndexError |
+| `pad` | `mx.pad` | refused where NumPy answers | 125 | `pad(a(), [(1,)], mode='edge')` | () | TypeError |
 | `pad` | `mx.pad` | answers where NumPy refuses | 137 | `pad(a(), -1, mode='edge')` | ValueError | () |
-| `pad` | `mx.pad` | no counterpart | 2550 | `pad(a(), 0, mode='wrap')` | () | no counterpart |
+| `pad` | `mx.pad` | no counterpart | 2380 | `pad(a(), 0, mode='wrap')` | () | no counterpart |
 | `diff` | `mx.diff` | refused where NumPy answers | 172 | `diff(a(), n=0, axis=0)` | () | IndexError |
 | `reduce_shape:all` | `mx.all` | refused where NumPy answers | 4 | `all(a(), axis=0, keepdims=True)` | () | IndexError |
 | `reduce_shape:amax` | `mx.max` | refused where NumPy answers | 4 | `amax(a(), axis=0, keepdims=True)` | () | IndexError |
@@ -671,7 +680,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `broadcast_to` | `broadcast-to-rank` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `broadcast` | `broadcast` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `clip` | `broadcast` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` | `ValueError` |
-| `clip` | `clip-bounds` | none | `RuntimeError` | none | none | none | none |
+| `clip` | `clip-bounds` | none | `RuntimeError` | none | none | none | `ValueError` |
 | `column_stack` | `join-empty` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart | no counterpart |
 | `column_stack` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart | no counterpart |
 | `column_stack` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart | no counterpart |
@@ -682,7 +691,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `concatenate` | `join-scalar` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `IndexError` |
 | `cumulative` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` | `IndexError` |
 | `diff` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` | `IndexError` |
-| `diff` | `diff-order` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `IndexError`, `ValueError` |
+| `diff` | `diff-order` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `diff` | `diff-scalar` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `IndexError` |
 | `dot` | `dot-core` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart | no counterpart |
 | `dot` | `dot-vectors` | none | `RuntimeError` | none | none | no counterpart | no counterpart |
@@ -694,10 +703,11 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `hstack` | `join-empty` | `ValueError` | `RuntimeError` | `IndexError` | `IndexError` | no counterpart | no counterpart |
 | `hstack` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart | no counterpart |
 | `hstack` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart | no counterpart |
+| `index` | `index-boolean` | none | none | none | none | none | `ValueError` |
 | `index` | `index-broadcast` | `IndexError` | `IndexError` | `ValueError` | `ValueError` | `IndexError` | `ValueError` |
 | `index` | `index-ellipsis` | `IndexError` | none | `IndexError` | `IndexError` | `IndexError` | `ValueError` |
 | `index` | `index-list` | none | none | `TypeError` | `TypeError` | none | none |
-| `index` | `index-mask-shape` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `ValueError` |
+| `index` | `index-mask-shape` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | none |
 | `index` | `index-negative-step` | none | `ValueError` | none | none | none | none |
 | `index` | `index-out-of-bounds` | `IndexError` | `IndexError` | `IndexError`, `TypeError` | `IndexError`, `TypeError` | `IndexError` | `ValueError` |
 | `index` | `index-too-many` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `ValueError` |
@@ -710,10 +720,11 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `moveaxis` | `axis-out-of-range` | `AxisError` | `IndexError`, `RuntimeError` | `ValueError` | `ValueError` | `AxisError` | `IndexError` |
 | `moveaxis` | `axis-repeated` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` | none |
 | `moveaxis` | `moveaxis-count` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | none |
+| `moveaxis` | `moveaxis-one-axis` | none | none | none | none | none | `TypeError` |
 | `outer` | `outer-vectors` | none | `RuntimeError` | none | none | none | none |
 | `pad` | `pad-empty-axis` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart | `ValueError` |
 | `pad` | `pad-mode` | none | `NotImplementedError` | none | none | no counterpart | none |
-| `pad` | `pad-width` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart | `ValueError` |
+| `pad` | `pad-width` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart | `TypeError`, `ValueError` |
 | `reduce_shape:all` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` | `IndexError` |
 | `reduce_shape:all` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `reduce_shape:amax` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | no counterpart | `IndexError` |
@@ -726,10 +737,12 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:any` | `axis-repeated` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `reduce_shape:argmax` | `axis-not-integer` | `TypeError` | `TypeError` | `TypeError` | `TypeError` | `TypeError` | `TypeError` |
 | `reduce_shape:argmax` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError` | `IndexError` | `AxisError` | `IndexError`, `ValueError` |
-| `reduce_shape:argmax` | `reduce-empty` | `ValueError` | `IndexError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
+| `reduce_shape:argmax` | `reduce-empty` | `ValueError` | `IndexError` | `ValueError` | `ValueError` | `ValueError` | none |
+| `reduce_shape:argmax` | `reduce-empty-array` | none | none | none | none | none | `ValueError` |
 | `reduce_shape:argmin` | `axis-not-integer` | `TypeError` | `TypeError` | `TypeError` | `TypeError` | `TypeError` | `TypeError` |
 | `reduce_shape:argmin` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError` | `IndexError` | `AxisError` | `IndexError`, `ValueError` |
-| `reduce_shape:argmin` | `reduce-empty` | `ValueError` | `IndexError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
+| `reduce_shape:argmin` | `reduce-empty` | `ValueError` | `IndexError` | `ValueError` | `ValueError` | `ValueError` | none |
+| `reduce_shape:argmin` | `reduce-empty-array` | none | none | none | none | none | `ValueError` |
 | `reduce_shape:average` | `average-empty` | `ZeroDivisionError` | no counterpart | none | none | no counterpart | no counterpart |
 | `reduce_shape:average` | `axis-out-of-range` | `AxisError` | no counterpart | `ValueError` | `ValueError` | no counterpart | no counterpart |
 | `reduce_shape:average` | `axis-repeated` | `ValueError` | no counterpart | `ValueError` | `ValueError` | no counterpart | no counterpart |
@@ -746,7 +759,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `reduce_shape:median` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | no counterpart | `IndexError` |
 | `reduce_shape:median` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | no counterpart | `ValueError` |
 | `reduce_shape:median` | `keepdims-no-axis` | none | `TypeError` | none | none | no counterpart | none |
-| `reduce_shape:median` | `reduce-empty` | none | `IndexError` | `ValueError` | `ValueError` | no counterpart | none |
+| `reduce_shape:median` | `reduce-empty` | none | `IndexError` | `ValueError` | `ValueError` | no counterpart | `ValueError` |
 | `reduce_shape:min` | `axis-not-integer` | none | `IndexError`, `RuntimeError`, `TypeError` | none | none | none | none |
 | `reduce_shape:min` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` | `IndexError` |
 | `reduce_shape:min` | `axis-repeated` | `ValueError` | none | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
@@ -817,6 +830,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `repeat` | `axis-out-of-range` | `AxisError` | `IndexError` | `IndexError`, `ValueError` | `IndexError`, `ValueError` | `AxisError` | `IndexError` |
 | `repeat` | `negative-size` | `ValueError` | `IndexError`, `RuntimeError` | `TypeError` | `TypeError` | `ValueError` | `IndexError`, `ValueError` |
 | `repeat` | `repeat-count` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | none |
+| `repeat` | `repeat-one-count` | none | none | none | none | none | `TypeError` |
 | `reshape` | `reshape-size` | `ValueError` | `RuntimeError` | `TypeError`, `ZeroDivisionError` | `TypeError`, `ZeroDivisionError` | `ValueError` | `ValueError` |
 | `reshape` | `reshape-two-unknowns` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` | `ValueError` |
 | `searchsorted` | `searchsorted-batch` | none | `RuntimeError` | none | none | none | none |

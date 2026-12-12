@@ -32,6 +32,7 @@ from ._gate import gate_of
 from ._libraries import NUMPY, Library
 from ._libraries.elements import Dtypes
 from ._libraries.jax import JAX32, JAX64
+from ._libraries.mlx import MLX
 from ._libraries.torch import TORCH
 from ._raises import relabel
 from ._read import is_bool
@@ -667,6 +668,27 @@ a `range` are refused before its place matters.
 _STATISTICS = frozenset({"maximum", "minimum", "mean", "median", "linear_ramp"})
 
 
+def _pads_nothing(call: Call, answer: Outcome[Any], modes: frozenset[str]) -> bool:
+    """Whether `pad` of the call is in one of `modes` and of an array that may hold no element, refused or not.
+
+    Widths refused in every mode, such as a negative one, are refused before
+    the array is read: the call is asked once more in mode `"constant"`, and
+    where that is refused alike, the answer stands.
+    """
+    if call["mode"] not in modes:
+        return False
+    facts = call["facts"]
+    sizes = as_shape(call["shape"])
+    if all(not isinstance(size, Run) and at_least(size, 1, facts) for size in sizes):
+        return False
+    if isinstance(answer, Refused):
+        anyway = functions.pad(sizes, call["pad_width"], "constant", facts=facts)
+        if isinstance(anyway, Refused) and anyway.refusal.kind == answer.refusal.kind:
+            # Refused for the widths, in every mode, before the array is read.
+            return False
+    return True
+
+
 def _statistic_of_nothing(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's bug in `pad`: a mode that reads a statistic of the axis, on an array that may hold no element.
 
@@ -677,19 +699,9 @@ def _statistic_of_nothing(call: Call, answer: Outcome[Any]) -> str | None:
     negative one, are refused before any statistic is read, and are
     answered: the call is asked once more in mode `"constant"`.
     """
-    mode = call["mode"]
-    if mode not in _STATISTICS:
+    if not _pads_nothing(call, answer, _STATISTICS):
         return None
-    facts = call["facts"]
-    sizes = as_shape(call["shape"])
-    if all(not isinstance(size, Run) and at_least(size, 1, facts) for size in sizes):
-        return None
-    if isinstance(answer, Refused):
-        anyway = functions.pad(sizes, call["pad_width"], "constant", facts=facts)
-        if isinstance(anyway, Refused) and anyway.refusal.kind == answer.refusal.kind:
-            # Refused for the widths, in every mode, before any statistic is read.
-            return None
-    return f"pads in mode {mode!r} an array that may hold no element by a statistic of nothing"
+    return f"pads in mode {call['mode']!r} an array that may hold no element by a statistic of nothing"
 
 
 def _negative_counts(call: Call, answer: Outcome[Any]) -> str | None:
@@ -888,10 +900,115 @@ TORCH_NOT_HELD: dict[str, str] = {
 }
 """Why torch does not answer for a rule it does not hold, where there is more to say than that it is not checked."""
 
+def _ranks_apart(call: Call, answer: Outcome[Any]) -> str | None:
+    """MLX's bug in `vecdot`: operands of different ranks.
+
+    MLX does not move the axis to the end of each operand. It brings a
+    negative axis into range by the larger rank, needs it in range of both,
+    compares the two sizes at that place counted from the front of each,
+    and then broadcasts the operands as they are and sums over the axis:
+    `vecdot(a(0,), a(0, 1), axis=0)` is `(0,)` where NumPy gives `(1,)`, and
+    `vecdot(a(0,), a(0, 0), axis=-1)` is refused where NumPy gives `(0,)`.
+    With the ranks equal it answers as NumPy. A call the rule refuses for
+    the operands or the axis alone, an operand with no axes or an axis
+    that is not one integer, MLX refuses too, and is answered. A run of
+    axes leaves the ranks open.
+    """
+    if isinstance(answer, Refused) and answer.refusal.kind in ("vecdot-scalar", "axis-not-integer"):
+        return None
+    a, b = as_shape(call["a"]), as_shape(call["b"])
+    if not any(isinstance(size, Run) for size in (*a, *b)) and len(a) == len(b):
+        return None
+    return "reads the axis of operands of different ranks from the front of each, then broadcasts them as they are"
+
+
+def _lone_operand(call: Call, answer: Outcome[Any]) -> str | None:
+    """MLX's bug in `concatenate`: one operand, which it returns as it is.
+
+    `concatenate([a()], axis=0)` is `()` and `concatenate([a(2,)], axis=3)`
+    is `(2,)`, where NumPy, and MLX itself beside a second operand, refuse
+    the array with no axes and the axis out of range. Where the rule
+    answers, the result is the operand, as MLX's is; `axis=None` flattens
+    it, as NumPy does.
+    """
+    if len(call["shapes"]) != 1 or call["axis"] is None or isinstance(answer, Known):
+        return None
+    return "returns one operand as it is, reading neither the axis nor the operand's axes"
+
+
+def _edge_of_nothing(call: Call, answer: Outcome[Any]) -> str | None:
+    """MLX's bug in `pad`: mode `"edge"` of an array that may hold no element.
+
+    MLX pads an empty axis by its edge, which is not there, where both sides
+    are padded, and refuses it where one side alone is: `(0,)` padded by 1
+    is `(2,)` and by `(0, 1)` refused, `ValueError`, where NumPy refuses
+    both. Widths refused in every mode are answered.
+    """
+    if not _pads_nothing(call, answer, frozenset({"edge"})):
+        return None
+    return "pads in mode 'edge' an axis that may hold no element, by an edge it does not have"
+
+
+def _median_of_no_axes(call: Call, answer: Outcome[Any]) -> str | None:
+    """MLX's bug in `median`: `axis=()` on an array with axes.
+
+    MLX flattens the axes given to one before it takes the median, and
+    refuses to flatten none, `ValueError`: `median(a(2, 3), axis=())` is
+    refused where NumPy gives `(2, 3)`. An array with no axes is answered.
+    """
+    axis = call["axis"]
+    if call["name"] != "median" or not isinstance(axis, (tuple, list)) or len(axis) or not as_shape(call["shape"]):
+        return None
+    return "refuses median over no axes, axis=(), of an array with axes"
+
+
+MLX_BUGS: dict[str, Bug] = {
+    "concatenate": _lone_operand,
+    "pad": _edge_of_nothing,
+    "reduce_shape": _median_of_no_axes,
+    "vecdot": _ranks_apart,
+}
+"""The calls where MLX has a bug: they answer `Unknown` under MLX."""
+
+MLX_HELD: frozenset[str] = PLAIN | frozenset({
+    # Their property tests pass with MLX as the oracle.
+    "arg_reduce", "broadcast", "broadcast_arrays", "broadcast_to", "clip", "concatenate", "cumulative", "diff",
+    "expand_dims", "index", "inner", "like", "matmul", "moveaxis", "outer", "pad", "reduce", "reduce_shape",
+    "repeat", "reshape", "searchsorted", "squeeze", "stack", "swapaxes", "tensordot", "tile", "transpose", "vecdot",
+    "where",
+    # MLX's generated tables, asked of MLX again in CI (`tools/generate_tables.py --check`).
+    "can_cast", "product_dtype", "reduce_dtype", "result_type", "ufunc_dtype", "ufunc_dtypes", "ufunc_method_dtype",
+})
+"""The rules that answer for MLX.
+
+The plain helpers, those whose property tests pass with MLX as the
+oracle, and the element types. Not the rules of functions MLX does not
+have (`dot`, `hstack`, `vstack`, `dstack`, `column_stack`, `argwhere`,
+`nonzero` and `flatnonzero`), nor `partition` and `argpartition`, whose
+`kth` MLX reads otherwise (`MLX_NOT_HELD`), nor the four rules no property
+test checks against any library: `broadcast_pair`, `match_pair`, `slice_length`
+and `function_shape`.
+"""
+
+MLX_NOT_HELD: dict[str, str] = {
+    "dot": "MLX has no dot",
+    "hstack": "MLX has no hstack",
+    "vstack": "MLX has no vstack",
+    "dstack": "MLX has no dstack",
+    "column_stack": "MLX has no column_stack",
+    "argwhere": "MLX has no argwhere: a result whose shape is read from the values is not in MLX",
+    "nonzero": "MLX has no nonzero: a result whose shape is read from the values is not in MLX",
+    "flatnonzero": "MLX has no flatnonzero: a result whose shape is read from the values is not in MLX",
+    "partition": "MLX's partition takes one kth only, and checks it against the axis even of an empty array",
+    "argpartition": "MLX's argpartition takes one kth only, and checks it against the axis even of an empty array",
+}
+"""Why MLX does not answer for a rule it does not hold, where there is more to say than that it is not checked."""
+
 MEASURED: dict[str, tuple[Library, Mapping[str, Bug], frozenset[str]]] = {
     "jax32": (JAX32, JAX_BUGS, JAX_HELD),
     "jax64": (JAX64, JAX_BUGS, JAX_HELD),
     "torch": (TORCH, TORCH_BUGS, TORCH_HELD),
+    "mlx": (MLX, MLX_BUGS, MLX_HELD),
 }
 """Each profile, its bugs and its rules held, by the name the measurement gives the library (`tools/libraries.py`)."""
 

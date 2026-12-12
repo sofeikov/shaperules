@@ -12,7 +12,7 @@ When a call violates a single rule, `shaperules` returns `Refused` with that rul
 
 `AxisError` is `numpy.exceptions.AxisError`, a subclass of both `ValueError` and `IndexError`.
 
-The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusals NumPy never makes, whose column names torch's and JAX's classes, and the `match-` kinds of [Matching shapes](#matching-shapes), which are shaperules' own.
+The Raises column is NumPy's, apart from `no-promotion` and `int-value`, refusals NumPy never makes, whose column names torch's, JAX's and MLX's classes, and the `match-` kinds of [Matching shapes](#matching-shapes), which are shaperules' own.
 
 ## Under torch and JAX
 
@@ -39,13 +39,15 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `inner-core` | `ValueError` | `inner` | The last axes of the two operands are never equal. |
 | `outer-vectors` | `ValueError` | `outer`, under a library whose `outer` takes only vectors; NumPy never does | An operand does not have exactly one axis. |
 | `tensordot-size` | `ValueError` | `tensordot` | Two sizes summed together are never equal, and, under a library where a size of 1 summed broadcasts, neither is 1; or no value of the names makes every pair summed equal at once, as for `(n, n)` summed against `(2, 3)`. |
-| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice; or, under a library that refuses one, the count is negative. Under a library that takes fewer spellings of `axes`, as torch and JAX do, one it does not take; that refusal names `Exception`, since JAX raises `TypeError` and torch `RuntimeError` for `np.int64(1)`. A sequence of axes that is not a pair is no form the rules support ([Supported arguments](arguments.md)). |
+| `tensordot-axes` | `ValueError` | `tensordot` | The two lists of axes have different lengths, or an axis is named twice; or, under a library that refuses one, the count is negative. Under a library that takes fewer spellings of `axes`, as torch, JAX and MLX do, one it does not take, such as the pair of two ints `(1, 0)`, which MLX refuses; that refusal names `Exception`, since JAX raises `TypeError` and torch `RuntimeError` for `np.int64(1)`. A sequence of axes that is not a pair is no form the rules support ([Supported arguments](arguments.md)). |
 | `vecdot-scalar` | `ValueError` | `vecdot`, `product_dtype` | An operand has no axes. A library whose `vecdot` broadcasts first takes one. |
 | `vecdot-core` | `ValueError` | `vecdot` | The two sizes summed over are never equal. Under a library that broadcasts first, only two operands of one axis each are summed so. |
 | `vecdot-batch` | `ValueError` | `vecdot` | The other axes do not broadcast; under a library that broadcasts first, the operands do not. |
 | `broadcast-to` | `ValueError` | `broadcast_to` | A size of the array is never 1 and never the target's. |
 | `broadcast-to-rank` | `ValueError` | `broadcast_to` | The array has more axes than the target. |
 | `broadcast-to-negative` | `ValueError` | `broadcast_to` | The target has a negative size, or a size negative whatever its names are. Under a library that keeps the array's size for `-1`, as torch's `expand` does, a `-1` at an axis the array has not, or another negative size. A size that may be negative, such as `n - 1`, answers `Unknown`, unless the call is refused where the size is not negative: `broadcast_to((0, 0), ("n-1",))` is refused for its ranks at every `n`, as `reshape` is for its sizes. |
+| `broadcast-no-shape` | `ValueError` | `broadcast`, under a library whose `broadcast_shapes` needs a shape, as MLX's does; NumPy never does | No shape was given: NumPy gives `()`. |
+| `broadcast-int-shape` | `RuntimeError` | `broadcast`, under a library whose `broadcast_shapes` needs a shape, as MLX's does; NumPy never does | An integer stands for a shape, a Python int too: MLX's `broadcast_shapes(3, (2, 1))` raises `std::bad_cast`. |
 
 ## Axes
 
@@ -58,12 +60,13 @@ A refusal stays a refusal whatever the class, since the call still raises.
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
 | `average-empty` | `ZeroDivisionError` | `reduce_shape` for `average` | The result has no elements, and `np.average` divides by their number. |
 | `quantile-empty` | `IndexError` | `reduce_shape` for `quantile` and `percentile` | The axes reduced hold no element. |
-| `reduce-empty-array` | `ValueError` | `reduce_shape`, under a library whose reduction needs an element whatever the axes; NumPy never does | The array holds no element: torch's `quantile` refuses an empty tensor over any axis. |
+| `reduce-empty-array` | `ValueError` | `reduce_shape`, and `arg_reduce` where every arg reduction needs one, under a library whose reduction needs an element whatever the axes; NumPy never does | The array holds no element: torch's `quantile` refuses an empty tensor over any axis, and MLX's `argmax` and `argmin` an empty array. |
 | `keepdims-no-axis` | `TypeError` | `reduce_shape`, under a library whose reduction takes `keepdims` only beside an axis; NumPy never does | `keepdims=True` with no axis, which `torch.max(t, keepdim=True)` refuses. |
 | `reduce-empty-kept` | `ValueError` | `reduce_shape`, under a library that refuses it; NumPy never does | Several axes, or none, are reduced and an axis kept has size 0. |
 | `transpose-count` | `ValueError` | `transpose` | The number of axes given is not the number of axes of the array. |
 | `moveaxis-count` | `ValueError` | `moveaxis` | `source` and `destination` name different numbers of axes. |
 | `moveaxis-alike` | `TypeError` | `moveaxis`, under a library whose `moveaxis` takes one axis each or a sequence each; NumPy never does | One of `source` and `destination` is one axis and the other a sequence. |
+| `moveaxis-one-axis` | `TypeError` | `moveaxis`, under a library whose `moveaxis` takes one axis each, as MLX's does; NumPy never does | `source` or `destination` is a sequence. |
 | `squeeze-size` | `ValueError` | `squeeze` | An axis named for removal has a size that is never 1. |
 
 NumPy compares the shapes of the arrays of `stack` before it looks at the axis. When the axis is out of range and the shapes are not proven equal, NumPy raises either `ValueError` for the shapes or `AxisError` for the axis, depending on the sizes, and the answer is `Unknown`. Its likely reading is the refusal of the shapes, which NumPy raises wherever the sizes in doubt differ.
@@ -91,6 +94,7 @@ NumPy compares the shapes of the arrays of `stack` before it looks at the axis. 
 | `diff-ends` | `ValueError` | `diff`, under a library that takes `prepend` and `append` only with the array's axes; NumPy never does | `prepend` or `append` has another number of axes than the array, none included. |
 | `diff-scalar` | `ValueError` | `diff` | The array has no axes, and `n` is positive; under a library whose `diff` needs an axis, whatever `n` is, a negative `n` included. |
 | `repeat-count` | `ValueError` | `repeat` | The number of counts is neither 1 nor the size of the axis. |
+| `repeat-one-count` | `TypeError` | `repeat`, under a library whose `repeat` takes one count, as MLX's does; NumPy never does | The counts are a sequence or an array. It is read before the array and the axis. |
 | `searchsorted-rank` | `ValueError` | `searchsorted` | The sorted array does not have exactly one axis; under a library that takes a batch of sorted arrays, it has none, or the values have another number of axes. |
 | `searchsorted-batch` | `ValueError` | `searchsorted`, under a library that takes a batch of sorted arrays; NumPy never does | An axis before the last of the sorted array is never the size of the values' axis there. |
 | `kth-out-of-bounds` | `ValueError` | `partition`, `argpartition` | An index of `kth` is outside the axis, for an array that holds an element. `axis` is the axis as written, None for `axis=None`, and `sizes` is the size of the axis, or of the flattened array, then the index, as written: the first, in the order written, outside the axis at every size the refusal covers. |
@@ -106,8 +110,9 @@ NumPy compares the shapes of the arrays of `stack` before it looks at the axis. 
 | `index-ellipsis` | `IndexError` | `index` | The key holds more than one `...`. |
 | `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
 | `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. NumPy checks the masks against their axes and the integers against theirs first, so a mask that does not fit or an integer out of bounds is the refusal. Where the sizes may not broadcast, the likely refusal is this one too. |
-| `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. A step that is a size, such as `k`, is 0 at one size only: before a refusal it makes the answer `Unknown`, likely that refusal, with this one where `k == 0`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. |
+| `slice-step-zero` | `ValueError` | `index` | A slice of the key has a step of 0. NumPy reads the masks first, then the integers and the steps in the order written, and the arrays last: an integer out of bounds before the slice is `index-out-of-bounds`, and where it may be, the answer is `Unknown`. A step that is a size, such as `k`, is 0 at one size only: before a refusal it makes the answer `Unknown`, likely that refusal, with this one where `k == 0`. `slice_length` raises `ValueError` for a step of 0 instead, as Python's `slice.indices` does. MLX takes a step of 0 as an empty slice (`Indexing.zero_step_empty`). |
 | `index-negative-step` | `ValueError` | `index`, under a library that refuses a negative step; NumPy never does | A slice of the key has a negative step: torch's tensors take none, and `torch.flip` reverses an axis. |
+| `index-boolean` | `ValueError` | `index`, under a library that takes no boolean index, as MLX does; NumPy never does | The key holds a mask, a list of bools or a bool. It is read before every other item of the key. |
 | `index-list` | `TypeError` | `index`, under a library that takes no list as a key; NumPy never does | The key is a list. Index with a tuple, or with an array of the list's positions. |
 | `nonzero-scalar` | `ValueError` | `nonzero` | The mask has no axes. |
 
@@ -120,7 +125,7 @@ NumPy compares the shapes of the arrays of `stack` before it looks at the axis. 
 | `int-overflow` | `OverflowError`, under every library | `ufunc_dtype`, `ufunc_dtypes`, `product_dtype`, and `result_type` under torch or JAX | A Python int given by its value does not fit the type the library casts it to: `np.uint8(1) + 300`. Each library has its own window: torch wraps an int that fits int64 into an integer array's type and refuses one from 2**64, and JAX refuses one outside its default integer, `int32` or `int64` by its mode. |
 | `negative-power` | `ValueError`; `RuntimeError` under torch, `TypeError` under JAX | `ufunc_dtype`, `ufunc_dtypes` | An integer to a negative integer power, given by its value. |
 | `int-value` | the class measured for the value (`AS_MEASURED`): `RuntimeError` under torch, `ValueError` for a Python int alone | `ufunc_dtype`, `ufunc_dtypes`, `result_type`, under a library that refuses a Python number by its value in some other way; NumPy never does, nor JAX | The library refuses the call for the value of a Python number, and not as one of the kinds above: torch's `power` of an `int8` array to 128, of a `float16` array to the Python float `1e300`, and its sum of a `bool` array and 2**63. |
-| `no-promotion` | `RuntimeError` under torch, `ValueError` under JAX | `result_type`, under a library whose promotion refuses some types; NumPy never does | The library promotes no type from these element types: torch refuses `uint16` with `int8`, JAX a `float8` type with `float16`. |
+| `no-promotion` | `RuntimeError` under torch, `ValueError` under JAX and MLX | `result_type`, under a library whose promotion refuses some types; NumPy never does | The library promotes no type from these element types: torch refuses `uint16` with `int8`, JAX a `float8` type with `float16`. MLX's `result_type` promotes no Python number, alone or beside a type, and takes arrays and element types only. |
 | `casting-rule` | `ValueError` | `can_cast`, under NumPy and JAX | The casting rule is not one of NumPy's five, `"no"`, `"equiv"`, `"safe"`, `"same_kind"` and `"unsafe"`. Under JAX it names `Exception`; under torch, whose `can_cast` takes no rule, the answer is `Unknown`. A non-`str` casting argument raises `sr.UnsupportedArgument`. |
 | `cast-python-number` | `TypeError` | `can_cast`, under NumPy and JAX | The source or the target is a Python number given as itself, `1`, `1.5` or `True`: NumPy 2's `can_cast` takes none, since its answer used to depend on the value, and nor does JAX's. Under JAX it names `Exception`; under torch the answer is `Unknown`. |
 

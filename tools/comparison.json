@@ -10268,7 +10268,7 @@
     "diff": [
      [
       "mx.diff",
-      ""
+      "no prepend or append"
      ]
     ],
     "divide": [
@@ -10508,7 +10508,7 @@
     "moveaxis": [
      [
       "mx.moveaxis",
-      "one axis each"
+      ""
      ]
     ],
     "multiply": [
@@ -10551,7 +10551,7 @@
     "pad": [
      [
       "mx.pad",
-      "constant and edge only; widths in pairs"
+      "constant and edge only"
      ]
     ],
     "percentile": [],
@@ -10608,7 +10608,7 @@
     "repeat": [
      [
       "mx.repeat",
-      "one count only"
+      ""
      ]
     ],
     "reshape": [
@@ -11470,6 +11470,9 @@
     "clip|broadcast": [
      "ValueError"
     ],
+    "clip|clip-bounds": [
+     "ValueError"
+    ],
     "concatenate|axis-out-of-range": [
      "IndexError"
     ],
@@ -11492,7 +11495,6 @@
      "IndexError"
     ],
     "diff|diff-order": [
-     "IndexError",
      "ValueError"
     ],
     "diff|diff-scalar": [
@@ -11504,13 +11506,13 @@
     "expand_dims|axis-repeated": [
      "ValueError"
     ],
+    "index|index-boolean": [
+     "ValueError"
+    ],
     "index|index-broadcast": [
      "ValueError"
     ],
     "index|index-ellipsis": [
-     "ValueError"
-    ],
-    "index|index-mask-shape": [
      "ValueError"
     ],
     "index|index-out-of-bounds": [
@@ -11540,10 +11542,14 @@
     "moveaxis|axis-out-of-range": [
      "IndexError"
     ],
+    "moveaxis|moveaxis-one-axis": [
+     "TypeError"
+    ],
     "pad|pad-empty-axis": [
      "ValueError"
     ],
     "pad|pad-width": [
+     "TypeError",
      "ValueError"
     ],
     "reduce_shape:all|axis-out-of-range": [
@@ -11583,7 +11589,7 @@
      "IndexError",
      "ValueError"
     ],
-    "reduce_shape:argmax|reduce-empty": [
+    "reduce_shape:argmax|reduce-empty-array": [
      "ValueError"
     ],
     "reduce_shape:argmin|axis-not-integer": [
@@ -11593,7 +11599,7 @@
      "IndexError",
      "ValueError"
     ],
-    "reduce_shape:argmin|reduce-empty": [
+    "reduce_shape:argmin|reduce-empty-array": [
      "ValueError"
     ],
     "reduce_shape:count_nonzero|axis-out-of-range": [
@@ -11621,6 +11627,9 @@
      "IndexError"
     ],
     "reduce_shape:median|axis-repeated": [
+     "ValueError"
+    ],
+    "reduce_shape:median|reduce-empty": [
      "ValueError"
     ],
     "reduce_shape:min|axis-out-of-range": [
@@ -11662,6 +11671,9 @@
     "repeat|negative-size": [
      "IndexError",
      "ValueError"
+    ],
+    "repeat|repeat-one-count": [
+     "TypeError"
     ],
     "reshape|reshape-size": [
      "ValueError"
@@ -11763,7 +11775,7 @@
     "(1, 1, 2)",
     "ValueError",
     "ValueError",
-    "no counterpart",
+    "TypeError",
     "(0,)"
    ],
    "shapes": {
@@ -12083,18 +12095,18 @@
      [
       "mx.moveaxis",
       "refused",
-      177,
+      522,
       "moveaxis(a(), 0, 1)",
       "AxisError",
       "IndexError"
      ],
      [
       "mx.moveaxis",
-      "no counterpart",
-      510,
+      "refused where NumPy answers",
+      165,
       "moveaxis(a(), (), ())",
       "()",
-      "no counterpart"
+      "TypeError"
      ]
     ],
     "outer": [
@@ -12119,10 +12131,18 @@
      [
       "mx.pad",
       "refused",
-      313,
+      358,
       "pad(a(), [(0, 1), (1, 0)], mode='edge')",
       "ValueError",
       "ValueError"
+     ],
+     [
+      "mx.pad",
+      "refused where NumPy answers",
+      125,
+      "pad(a(), [(1,)], mode='edge')",
+      "()",
+      "TypeError"
      ],
      [
       "mx.pad",
@@ -12135,7 +12155,7 @@
      [
       "mx.pad",
       "no counterpart",
-      2550,
+      2380,
       "pad(a(), 0, mode='wrap')",
       "()",
       "no counterpart"
@@ -12679,7 +12699,7 @@
      [
       "mx.repeat",
       "refused",
-      423,
+      1685,
       "repeat(a(), 0, axis=3)",
       "AxisError",
       "IndexError"
@@ -12687,18 +12707,10 @@
      [
       "mx.repeat",
       "refused where NumPy answers",
-      91,
+      529,
       "repeat(a(), 0, axis=0)",
       "(0,)",
       "IndexError"
-     ],
-     [
-      "mx.repeat",
-      "no counterpart",
-      1700,
-      "repeat(a(), [], axis=0)",
-      "ValueError",
-      "no counterpart"
      ]
     ],
     "reshape": [

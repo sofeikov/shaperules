@@ -277,6 +277,17 @@ def _members_differ(library: Library, arg: bool, field: str) -> bool:
     return len({getattr(rule, field) for rule in rules}) > 1
 
 
+@functools.cache
+def _members_need_an_element(library: Library, arg: bool) -> bool:
+    """Whether every member of a family of `library`'s reductions refuses an empty array (`Empty.REFUSE_ANY_EMPTY`).
+
+    The family is that of `arg_reduce` with `arg`, that of `reduce`
+    without, as `_members_differ` reads it.
+    """
+    rules = [rule for name, rule in library.reductions.items() if (name in _ARG_REDUCTIONS) == arg]
+    return bool(rules) and all(rule.empty is Empty.REFUSE_ANY_EMPTY for rule in rules)
+
+
 def _family(
     library: Library, arg: bool, shape: ShapeLike | str, axis: Axis, keepdims: bool, answer: Outcome[Shape]
 ) -> Outcome[Shape]:
@@ -367,7 +378,12 @@ def arg_reduce(
     keepdims = kept
     # Not `reduce`'s family, whose doubts are of the other reductions: torch's `max` refuses `keepdims=True` with
     # no axis, and its `argmax` takes it.
-    return _family(LIBRARY.get(), True, shape, axis, keepdims, _reduce(shape, axis, keepdims, True, True))
+    library = LIBRARY.get()
+    answer = _family(library, True, shape, axis, keepdims, _reduce(shape, axis, keepdims, True, True))
+    if _members_need_an_element(library, True) and not isinstance(answer, Refused):
+        # MLX's `argmax` and `argmin` refuse an empty array whatever the axis searched.
+        answer = _holding_an_element("arg_reduce", shape, answer)
+    return answer
 
 
 def reduce_shape_names() -> tuple[str, ...]:
@@ -912,6 +928,8 @@ def moveaxis(
     """
     operand = as_shape(shape)
     library_axes = LIBRARY.get().axes
+    if library_axes.moveaxis_one_axis and not (_is_one_axis(source) and _is_one_axis(destination)):
+        return refused("moveaxis-one-axis", "moveaxis: source and destination are one axis each", "TypeError")
     if library_axes.moveaxis_alike and _is_one_axis(source) != _is_one_axis(destination):
         return refused(
             "moveaxis-alike", "moveaxis: source and destination are both one axis or both sequences", "TypeError"

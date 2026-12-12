@@ -8,9 +8,9 @@ of it and values between, each call is made on the library itself. A
 the library raises, and an answer for the type `int`, `float` or `complex`
 that is not `Unknown` must hold at every value.
 
-By default the library is NumPy. `SHAPERULES_ORACLE=torch`, `jax32` or
-`jax64` asks the rules answering for that library, as `sr.library` gives
-them, and calls it, JAX eagerly, where it is installed
+By default the library is NumPy. `SHAPERULES_ORACLE=torch`, `jax32`,
+`jax64` or `mlx` asks the rules answering for that library, as
+`sr.library` gives them, and calls it, JAX eagerly, where it is installed
 (`docs/contributing.md`, "Compare with torch and JAX"); CI runs them with
 the swapped property tests.
 """
@@ -402,7 +402,10 @@ def test_result_type_of_python_int_values_is_the_librarys() -> None:
                 assert agrees(answer, got), (operands, answer, got)
     typed = rules.result_type(int)
     default = Known(PROFILE.dtypes.WEAK_DEFAULT[int])
-    if PROFILE.lone_int_by_value:
+    if not PROFILE.dtypes.numbers_promoted:
+        # MLX's `result_type` takes arrays and element types only.
+        assert isinstance(typed, Refused) and typed.refusal.kind == "no-promotion"
+    elif PROFILE.lone_int_by_value:
         assert isinstance(typed, Unknown) and typed.likely == default
     else:
         # JAX's `result_type` makes no array of the int: the default integer, whatever the value.
@@ -415,7 +418,9 @@ def test_result_type_of_python_int_values_is_the_librarys() -> None:
             # Only where the library makes what is not an array of a type covered.
             assert got == (OTHER,), (value, answer, got)
     for value in [*FLOAT_VALUES, *COMPLEX_VALUES, True, False]:
-        assert agrees(rules.result_type(value), alone(value)), value
+        # MLX's `result_type` refuses any Python number, alone too.
+        got = alone(value) if PROFILE.dtypes.numbers_promoted else promoted(value)
+        assert agrees(rules.result_type(value), got), value
 
 
 @pytest.mark.parametrize("name", _product_params())
@@ -483,6 +488,21 @@ def test_a_refusal_by_value_names_its_kind_and_class() -> None:
         lone = rules.result_type(2**63)
         assert (lone.refusal.kind, lone.refusal.raises) == ("int-value", "ValueError")
         assert isinstance(rules.product_dtype("dot", "int8", 5), Refused)
+    elif LIBRARY == "mlx":
+        # A Python int is converted to the array's type, checked: 1000 does not fit an int8.
+        assert rules.ufunc_dtype("add", "int8", 127) == Known("int8")
+        overflow = rules.ufunc_dtype("add", "int8", 1000)
+        assert (overflow.refusal.kind, overflow.refusal.raises) == ("int-value", "ValueError")
+        assert "mlx" in overflow.refusal.message
+        assert rules.ufunc_dtype("add", "float32", 2**31) == Known("float32")
+        # An int past int64 is a `RuntimeError`, `std::bad_cast`.
+        wide = rules.ufunc_dtype("add", "float32", 2**63)
+        assert (wide.refusal.kind, wide.refusal.raises) == ("int-value", "RuntimeError")
+        assert rules.ufunc_dtype("power", "int8", -1) == Known("int8")
+        assert rules.ufunc_dtype("power", "float16", 1e300) == Known("float16")
+        typed = rules.ufunc_dtype("add", "float32", int)
+        assert isinstance(typed, Unknown) and typed.likely == Known("float32")
+        assert rules.result_type("int8", 1).refusal.kind == "no-promotion"  # type: ignore[union-attr]
     else:
         default = PROFILE.dtypes.WEAK_DEFAULT[int]
         edge = 2**31 if default == "int32" else 2**63
@@ -608,7 +628,8 @@ def filled(dtype: str, shape: tuple[int, ...], value: Any) -> Any:
         if value == 1:
             _filled[key] = ones
         else:
-            xp = importlib.import_module({"numpy": "numpy", "torch": "torch"}.get(LIBRARY, "jax.numpy"))
+            module = {"numpy": "numpy", "torch": "torch", "mlx": "mlx.core"}.get(LIBRARY, "jax.numpy")
+            xp = importlib.import_module(module)
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
@@ -934,6 +955,17 @@ def test_operators_and_operands_with_no_axes_by_example() -> None:
         assert (scalar.refusal.kind, scalar.refusal.raises) == ("matmul-scalar", "RuntimeError")
         assert rules.product_dtype("vecdot", "float32", ZeroD("float32")) == Known("float32")
         assert TYPES.operators_reflect and "0d:int64" in TYPES.inputs
+    elif LIBRARY == "mlx":
+        # A 0-d array promotes as any array of its type, and a Python int beside it is converted to its type.
+        assert rules.ufunc_dtype("add", "int8", zero) == Known("int64")
+        assert rules.ufunc_dtype("add", ZeroD("int8"), 1000).refusal.kind == "int-value"  # type: ignore[union-attr]
+        assert rules.ufunc_dtype("less", 1, "int8", operator=True) == Known("bool")
+        scalar = rules.product_dtype("matmul", "float32", ZeroD("float32"))
+        assert (scalar.refusal.kind, scalar.refusal.raises) == ("matmul-scalar", "ValueError")
+        scalar = rules.product_dtype("vecdot", "float32", ZeroD("float32"))
+        assert (scalar.refusal.kind, scalar.refusal.raises) == ("vecdot-scalar", "ValueError")
+        # MLX's matmul takes no integers.
+        assert rules.product_dtype("matmul", "int8", "int8").refusal.kind == "no-loop"  # type: ignore[union-attr]
     else:
         assert rules.ufunc_dtype("add", "int8", zero) == Known(PROFILE.dtypes.canonical("int64"))
         assert rules.ufunc_dtype("less", 1, "int8", operator=True) == Known("bool")

@@ -178,6 +178,8 @@ def pad(
     elif mode not in PAD_MODES:
         return Unknown(f"pad: mode {mode!r} is not covered")
     functions = library.functions
+    if functions.pad_modes is not None and mode in PAD_MODES and mode not in functions.pad_modes:
+        return Unknown(f"pad: {library.name}'s pad has no mode {mode!r}")
     if mode in PAD_MODES and mode != "constant" and functions.pad_constant_only:
         return refused("pad-mode", f"pad: mode {mode!r} does not pad every axis; only 'constant' does")
     refuse_negative = functions.pad_negative is PadNegative.REFUSED
@@ -410,7 +412,7 @@ def diff(
     """
     operand = ranked(shape)
     functions = LIBRARY.get().functions
-    if casts() and not functions.diff_needs_an_axis and not (
+    if casts() and not functions.diff_needs_an_axis and not functions.diff_axis_first and not (
         functions.diff_ends_strict and (prepend is not None or append is not None)
     ):
         early = _numpy_diff_order(operand, n, axis)
@@ -423,6 +425,11 @@ def diff(
     if not operand and functions.diff_needs_an_axis:
         # Such a library checks the array before the order, so a negative `n` is refused for it too.
         return refused("diff-scalar", "diff: the array has no axes")
+    if functions.diff_axis_first and operand:
+        # Such a library brings the axis into range before it reads `n`, even at 0.
+        first = _normalize_axis(axis, len(operand))
+        if isinstance(first, Refused):
+            return first
     strict = functions.diff_ends_strict and (prepend is not None or append is not None)
     if n == 0 and not strict:
         return Known(operand)
@@ -542,7 +549,7 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
         '(2, n, 6)'
     """
     operand = ranked(shape)
-    if _one_count(reps) and not LIBRARY.get().functions.int_as_shape:
+    if _one_count(reps) and "tile" not in LIBRARY.get().functions.int_as_shape:
         message = f"tile: the repetitions {reps!r} are one count, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
     if not casts():
@@ -808,6 +815,8 @@ def repeat(
         '(n, 6)'
     """
     operand = ranked(shape)
+    if LIBRARY.get().functions.repeat_one_count and not _one_count(repeats):
+        return refused("repeat-one-count", f"repeat: the counts {_written(repeats)} are not one count", "TypeError")
     if ravelled("repeat", axis):
         axis = None
     wide = one_axis("repeat", axis) or wide_axes("repeat", axis)

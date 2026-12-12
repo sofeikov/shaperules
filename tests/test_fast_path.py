@@ -11,6 +11,7 @@ import shaperules as sr
 from shaperules import _context, dtypes, elementwise, indexing
 from shaperules._libraries import NUMPY, Library
 from shaperules._libraries.jax import JAX32
+from shaperules._libraries.mlx import MLX
 from shaperules._libraries.records import Decision, Indexing, IntRole, MaskAxis
 
 from .oracle import concrete_shapes
@@ -38,6 +39,16 @@ def outcome(function: object, *args: object) -> object:
 @given(st.lists(st.one_of(concrete_shapes(max_rank=4), mixed_shapes), max_size=4))
 def test_broadcast(operands: list[tuple[object, ...]]) -> None:
     same(outcome(sr.broadcast, *operands), outcome(elementwise.general_broadcast, *operands))
+
+
+@RUNS
+@given(st.lists(st.one_of(concrete_shapes(max_rank=4), mixed_shapes), max_size=4))
+def test_broadcast_under_a_library_that_needs_a_shape(operands: list[tuple[object, ...]]) -> None:
+    token = _context.LIBRARY.set(MLX)
+    try:
+        same(outcome(sr.broadcast, *operands), outcome(elementwise.general_broadcast, *operands))
+    finally:
+        _context.LIBRARY.reset(token)
 
 
 @RUNS
@@ -74,13 +85,17 @@ OTHER = dataclasses.replace(
         numpy_bool=False,
         max_key=None,
         max_index_arrays=None,
+        lone_key_taken=True,
+        zero_step_empty=True,
+        # NumPy's, so that the decisions of the masks are read: MLX's profile, which refuses them, is asked below.
+        booleans=None,
         default_int_key=False,
     ),
 )
 
 
 @RUNS
-@given(st.one_of(concrete_shapes(), mixed_shapes), keys, st.sampled_from([OTHER, JAX32]))
+@given(st.one_of(concrete_shapes(), mixed_shapes), keys, st.sampled_from([OTHER, JAX32, MLX]))
 def test_index_under_another_library(shape: tuple[object, ...], key: object, profile: Library) -> None:
     token = _context.LIBRARY.set(profile)
     try:
