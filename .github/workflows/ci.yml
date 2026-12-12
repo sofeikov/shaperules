@@ -159,9 +159,9 @@ jobs:
           LIBRARIES: |
             [
               {
-                "check": "numpy, array-api-strict, torch",
-                "pins": "numpy|array-api-strict|torch",
-                "run": "tools/compare_libraries.py --check --libraries numpy,array-api-strict,torch",
+                "check": "numpy, array-api-strict, torch, mlx",
+                "pins": "numpy|array-api-strict|torch|mlx|mlx-cpu",
+                "run": "tools/compare_libraries.py --check --libraries numpy,array-api-strict,torch,mlx",
                 "reads": "tools/compare_libraries.py tools/generate_tables.py tools/libraries.py tools/comparison.json",
                 "on_main": "src/shaperules"
               },
@@ -444,9 +444,10 @@ jobs:
           echo "by_value=$by_value" >> "$GITHUB_OUTPUT"
 
   libraries:
-    # NumPy beside torch, JAX in both modes and array-api-strict, call by
-    # call, on the versions in tools/libraries-pinned.txt. Those versions are
-    # outside pyproject.toml and uv.lock, and torch comes from its CPU index.
+    # NumPy beside torch, JAX in both modes, array-api-strict and MLX, call
+    # by call, on the versions in tools/libraries-pinned.txt. Those versions
+    # are outside pyproject.toml and uv.lock, torch comes from its CPU index,
+    # and MLX is its CPU build, mlx-cpu, pinned for Linux beside mlx.
     # tools/compare_libraries.py measures again and must match
     # tools/comparison.json exactly, and tools/generate_tables.py asks torch
     # and JAX again for their element types and must match
