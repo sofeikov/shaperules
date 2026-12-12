@@ -9,9 +9,9 @@ They do four things, under `mkdocs build` and `mkdocs serve` alike:
   and output told apart, and colour the `Known`, `Refused` and `Unknown` of its output;
 - fill in what a page shows before Python has loaded, from the source: the rules, presets and
   answers of the "Ask a rule" widget (`<!-- sr:ask-data -->`) and the table of one question
-  asked of three libraries (`<!-- sr:compare -->`);
-- replace the counts a page quotes, written `{sr:rules}`, `{sr:jax}`, `{sr:torch}` and
-  `{sr:examples}`, with the numbers counted now.
+  asked of four libraries (`<!-- sr:compare -->`);
+- replace the counts a page quotes, written `{sr:rules}`, `{sr:jax}`, `{sr:torch}`, `{sr:mlx}`
+  and `{sr:examples}`, with the numbers counted now.
 
 The Python side of the live examples is `docs/javascripts/sr_live.py`: the browser runs that
 file, and this one imports it, so a page and its widget cannot disagree.
@@ -92,6 +92,7 @@ def counts(docs: Path) -> dict[str, str]:
         "rules": str(len(sr.library("numpy").held)),
         "jax": str(len(sr.library("jax").held)),
         "torch": str(len(sr.library("torch").held)),
+        "mlx": str(len(sr.library("mlx").held)),
         "examples": f"{examples:,}",
     }
 
@@ -109,7 +110,7 @@ def cell(answer: dict[str, Any]) -> str:
 
 
 def comparison() -> str:
-    """The table of one question asked of three libraries."""
+    """The table of one question asked of four libraries."""
     module = live()
     head = "".join(f"<th>{escape(name)}</th>" for name, _, _ in module.LIBRARIES)
     rows = []

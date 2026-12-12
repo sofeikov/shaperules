@@ -114,12 +114,13 @@ def sources(text: str) -> str:
     return "".join(example.source for example in PARSER.get_examples(text))
 
 
-# Asking one rule of three libraries
+# Asking one rule of four libraries
 
 LIBRARIES: list[tuple[str, str, Callable[[], Any]]] = [
     ("NumPy", "sr", lambda: sr),
     ("JAX", 'sr.library("jax")', lambda: sr.library("jax")),
     ("torch", 'sr.library("torch")', lambda: sr.library("torch")),
+    ("MLX", 'sr.library("mlx")', lambda: sr.library("mlx")),
 ]
 
 REDUCTIONS = ["sum", "mean", "max", "min", "prod", "std", "var", "any", "all", "argmax", "argmin"]
@@ -249,15 +250,18 @@ PRESETS: list[dict[str, Any]] = [
     {"label": "Types differ", "rule": "result_type", "values": {"a": "int64", "b": "float32"}},
     {"label": "squeeze differs", "rule": "squeeze", "values": {"a": "3, 4", "axis": "0"}},
     {"label": "A reversed slice", "rule": "index", "values": {"a": "5", "key": "::-1"}},
+    {"label": "A boolean index", "rule": "index", "values": {"a": "5", "key": "True"}},
 ]
 
-# One question, three libraries: the rows of the home page's table.
+# One question, four libraries: the rows of the home page's table.
 COMPARE = [
     'sr.result_type("int64", "float32")',
     'sr.ufunc_dtype("true_divide", "int32", "int32")',
     'sr.reduce_dtype("sum", "int8")',
     "sr.squeeze((3, 4), 0)",
     "sr.index((5,), slice(None, None, -1))",
+    "sr.index((5,), True)",
+    'sr.product_dtype("matmul", "int32", "int32")',
     'sr.matmul(("batch", "n", 64), (64, 10))',
 ]
 
@@ -432,7 +436,7 @@ def _ask_library(library: Any, rule: dict[str, Any], args: list[Any], keywords: 
 
 
 def ask(request: str) -> str:
-    """Ask one rule of NumPy, JAX and torch: `{"rule": name, "values": {field: text}, "facts": text}`."""
+    """Ask one rule of NumPy, JAX, torch and MLX: `{"rule": name, "values": {field: text}, "facts": text}`."""
     asked = json.loads(request)
     rule = next(rule for rule in RULES if rule["name"] == asked["rule"])
     try:
@@ -464,7 +468,7 @@ def widget() -> dict[str, Any]:
 
 
 def compare() -> list[dict[str, Any]]:
-    """Each call of `COMPARE` answered by the three libraries."""
+    """Each call of `COMPARE` answered by the four libraries."""
     rows = []
     for call in COMPARE:
         answers = [_answer(eval(call, {"sr": library()})) for _, _, library in LIBRARIES]
