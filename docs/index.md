@@ -18,7 +18,7 @@ hide:
 
 </div>
 
-<div id="sr-ask" class="sr-ask"><noscript>The widget that stands here asks a rule of NumPy, JAX and torch, and needs JavaScript. The examples below give the same answers.</noscript></div>
+<div id="sr-ask" class="sr-ask"><noscript>The widget that stands here asks a rule of NumPy, JAX, torch and MLX, and needs JavaScript. The examples below give the same answers.</noscript></div>
 
 <!-- sr:ask-data -->
 
@@ -120,13 +120,13 @@ The element type of a result, its dtype, is answered the same way: promotion, ev
 
 [Element types](guide/dtypes.md) has the rest.
 
-## One question, three libraries
+## One question, four libraries
 
-NumPy, JAX and torch agree on most shapes and part ways on element types, on a few shapes and on what they raise. `sr.library("jax")` and `sr.library("torch")` return the same rules, under the same names, answering as each library does. Neither needs to be installed: the rules read what was measured of each, and CI holds them against the real library whenever a rule or a table changes.
+NumPy, JAX, torch and MLX agree on most shapes and part ways on element types, on a few shapes and on what they raise. `sr.library("jax")`, `sr.library("torch")` and `sr.library("mlx")` return the same rules, under the same names, answering as each library does, MLX on its CPU device. None of them needs to be installed: the rules read what was measured of each, and CI holds them against the real library whenever a rule or a table changes.
 
 <!-- sr:compare -->
 
-The table is made from the rules when the site is built. A bar at the left marks a question the three answer differently.
+The table is made from the rules when the site is built. A bar at the left marks a question the four answer differently.
 
 ```python
 >>> jax, torch = sr.library("jax"), sr.library("torch")
@@ -137,7 +137,7 @@ The table is made from the rules when the site is built. A bar at the left marks
 
 ```
 
-`sr.library("mlx")` answers for MLX the same way, on its CPU device, though the table above asks the other three. MLX takes no boolean index, and its `matmul` takes floats only:
+The last two rows are MLX's: it takes no boolean index, and its `matmul` takes floats only:
 
 ```python
 >>> mlx = sr.library("mlx")
@@ -224,13 +224,13 @@ The rules themselves cover broadcasting, the matrix product and the other produc
 
 ## Why trust it
 
-<div class="sr-stats"><div><b>{sr:rules}</b><span>rules, each standing for NumPy calls and held against them</span></div><div><b>{sr:jax} · {sr:torch}</b><span>of them also answer for JAX and for torch, held against each in CI</span></div><div><b>3</b><span>rules decided: agreeing on a finite set of sizes proves agreeing on all</span></div><div><b>{sr:examples}</b><span>examples on this site, every one run by the test suite</span></div><div><b>0.8 µs</b><span>for a broadcast of integer sizes, what <code>np.broadcast_shapes</code> takes</span></div></div>
+<div class="sr-stats"><div><b>{sr:rules}</b><span>rules, each standing for NumPy calls and held against them</span></div><div><b>{sr:jax} · {sr:torch} · {sr:mlx}</b><span>of them also answer for JAX, for torch and for MLX, held against each in CI</span></div><div><b>3</b><span>rules decided: agreeing on a finite set of sizes proves agreeing on all</span></div><div><b>{sr:examples}</b><span>examples on this site, every one run by the test suite</span></div><div><b>0.8 µs</b><span>for a broadcast of integer sizes, what <code>np.broadcast_shapes</code> takes</span></div></div>
 
 No library is needed to use shaperules. Each is the reference in the tests. Every shape rule is run against real NumPy calls for every assignment of small sizes to the names: a `Known` must be NumPy's shape every time, and a `Refused` an exception of the named class every time. Every element-type answer is compared with NumPy for every combination covered. JAX, torch and MLX take NumPy's place as the reference for their own rules.
 
 ```python
->>> len(sr.library("numpy").held), len(jax.held), len(torch.held)
-(59, 53, 51)
+>>> len(sr.library("numpy").held), len(jax.held), len(torch.held), len(mlx.held)
+(59, 53, 51, 45)
 
 ```
 
@@ -256,7 +256,7 @@ No library is needed to use shaperules. Each is the reference in the tests. Ever
 
     ---
 
-    The same question asked of NumPy, JAX and torch shows where a port changes an element type, a shape or an exception, before any of the three runs.
+    The same question asked of NumPy, JAX, torch and MLX shows where a port changes an element type, a shape or an exception, before any of the four runs.
 
 </div>
 

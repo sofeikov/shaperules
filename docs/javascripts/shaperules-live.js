@@ -624,7 +624,7 @@
       call.textContent = result.call;
       cards.replaceChildren(...result.answers.map(card));
       const same = new Set(result.answers.map(({ library, written, ...rest }) => JSON.stringify(rest))).size === 1;
-      verdict.textContent = same ? "The three libraries agree." : "The libraries differ here.";
+      verdict.textContent = same ? "The four libraries agree." : "The libraries differ here.";
       verdict.dataset.same = same;
     }
 

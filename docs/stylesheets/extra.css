@@ -543,7 +543,7 @@
 }
 .sr-ask__cards {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.7rem;
   padding: 0.9rem;
   transition: opacity 0.15s;
@@ -950,6 +950,13 @@
 }
 
 /* Narrow screens */
+
+/* Four answers side by side want the full width: two rows of two below it. */
+@media screen and (max-width: 59.9375em) {
+  .sr-ask__cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 
 @media screen and (max-width: 44.9375em) {
   .sr-hero {
