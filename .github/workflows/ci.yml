@@ -213,6 +213,13 @@ jobs:
                 "on_main": "src/shaperules/_libraries/records.py"
               },
               {
+                "check": "mlx tables",
+                "pins": "numpy|mlx|mlx-cpu",
+                "run": "tools/generate_tables.py --check --library mlx",
+                "reads": "tools/generate_tables.py tools/libraries.py src/shaperules/_libraries/elements.py src/shaperules/_libraries/mlx_types.py",
+                "on_main": "src/shaperules/_libraries/records.py"
+              },
+              {
                 "check": "torch element-type exceptions",
                 "pins": "numpy|torch",
                 "run": "tools/check_raises.py --types-only --library torch",
@@ -231,6 +238,13 @@ jobs:
                 "pins": "numpy|jax|jaxlib|ml_dtypes",
                 "run": "tools/check_raises.py --types-only --library jax64",
                 "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_gate.py src/shaperules/_raises.py src/shaperules/_libraries/jax64_types.py",
+                "on_main": "src/shaperules"
+              },
+              {
+                "check": "mlx element-type exceptions",
+                "pins": "numpy|mlx|mlx-cpu",
+                "run": "tools/check_raises.py --types-only --library mlx",
+                "reads": "tools/check_raises.py tools/generate_raises.py tools/generate_tables.py tools/compare_libraries.py tools/libraries.py src/shaperules/_libraries/raises.py src/shaperules/dtypes.py src/shaperules/_dialect.py src/shaperules/_gate.py src/shaperules/_raises.py src/shaperules/_libraries/mlx_types.py",
                 "on_main": "src/shaperules"
               }
             ]
@@ -449,8 +463,8 @@ jobs:
     # are outside pyproject.toml and uv.lock, torch comes from its CPU index,
     # and MLX is its CPU build, mlx-cpu, pinned for Linux beside mlx.
     # tools/compare_libraries.py measures again and must match
-    # tools/comparison.json exactly, and tools/generate_tables.py asks torch
-    # and JAX again for their element types and must match
+    # tools/comparison.json exactly, and tools/generate_tables.py asks torch,
+    # JAX and MLX again for their element types and must match
     # src/shaperules/_libraries/*_types.py. tools/check_raises.py --types-only
     # makes each call the tables refuse again, a Python number by its value
     # among them, and the class the rules name must be the one raised.

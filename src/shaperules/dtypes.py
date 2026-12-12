@@ -316,7 +316,9 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
         `int`, that one is `Unknown`, likely `int64`. Under another
         library, `Refused` for a Python int it refuses by its value, and
         `Unknown` for the type `int` where some value is refused, likely
-        the answer for a small one.
+        the answer for a small one. Under a library whose `result_type`
+        takes no Python number, as MLX's, `Refused` for any, as itself or
+        as its type.
 
     Raises:
         ValueError: When no operand is given, as NumPy does.
@@ -333,6 +335,14 @@ def result_type(*operands: DTypeLike) -> Outcome[str]:
     library = LIBRARY.get()
     dtypes = library.dtypes
     ints = library.types.int_values
+    if not dtypes.numbers_promoted and any(
+        type(operand) in _VALUE_KEYS or (isinstance(operand, type) and operand in _VALUE_KEYS) for operand in operands
+    ):
+        # MLX's `result_type` takes arrays and element types only: a Python number, as itself or as its type, is
+        # refused wherever it stands, alone or beside them.
+        message = (f"{library.name} promotes no Python number: its result_type takes arrays and element types only, "
+                   f"not {_listing(operands, dtypes)}")
+        return refused("no-promotion", message, "ValueError")
     if any(isinstance(operand, ZeroD) for operand in operands):
         keys = [_input_key(operand, dtypes) if isinstance(operand, ZeroD) else "" for operand in operands]
         for operand, key in zip(operands, keys, strict=True):

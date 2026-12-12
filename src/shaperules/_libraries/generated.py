@@ -13,7 +13,7 @@ from types import ModuleType
 from .elements import PYTHON_TYPES
 from .records import ComplexValues, ElementTypes, FloatValues, IntValues
 
-MODULES = ("numpy", "torch", "jax32", "jax64")
+MODULES = ("numpy", "torch", "jax32", "jax64", "mlx")
 """The libraries whose types are generated: JAX once per mode."""
 
 

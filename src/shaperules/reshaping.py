@@ -92,7 +92,7 @@ def reshape(
     if newshape is None and casts():
         # `ndarray.reshape(None)` returns the array as it is; `numpy.reshape(a, None)` does on NumPy 2.5, not 2.1.
         return Unknown("reshape: NumPy 2.5 returns the array for the shape None, and 2.1 refuses it", Known(operand))
-    if _one_size(newshape) and not LIBRARY.get().functions.int_as_shape:
+    if _one_size(newshape) and "reshape" not in LIBRARY.get().functions.int_as_shape:
         return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is one size, not a sequence", "TypeError")
     arguments = LIBRARY.get().arguments
     if arguments.c_integers is not None:

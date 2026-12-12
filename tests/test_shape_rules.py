@@ -521,6 +521,7 @@ def test_moveaxis(shape: tuple[str, ...], source: object, destination: object) -
 
 @RUNS
 @given(shapes(), axis_arguments)
+@example(("0", "0", "k", "0"), (2, 2, 4))  # MLX brings every axis into range first: IndexError for axis 4
 def test_squeeze(shape: tuple[str, ...], axis: object) -> None:
     answer = sr.squeeze(seen(shape), axis)  # type: ignore[arg-type]
     check(answer, [shape], lambda real: xp.squeeze(empty(real[0]), axis=axis))  # type: ignore[arg-type]
@@ -796,6 +797,7 @@ keys = st.one_of(items, st.lists(items, max_size=5).map(tuple))
 
 @RUNS
 @given(shapes(), keys)
+@example(("0", "k", "0", "0"), (slice(None), -4))  # MLX takes -4 of an axis of 2 as 0: into range twice (#249)
 def test_index(shape: tuple[str, ...], key: object) -> None:
     answer = sr.index(seen(shape), key)  # type: ignore[arg-type]
     check(answer, [shape], lambda real: xp.index(empty(real[0]), key), likely=False)  # type: ignore[index]

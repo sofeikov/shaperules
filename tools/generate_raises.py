@@ -68,7 +68,7 @@ COMPARISON = ROOT / "tools" / "comparison.json"
 TARGET = ROOT / "src" / "shaperules" / "_libraries" / "raises.py"
 
 # The libraries mapped, as (constant in the module, key in comparison.json).
-LIBRARIES = (("TORCH", "torch"), ("JAX64", "jax64"), ("JAX32", "jax32"))
+LIBRARIES = (("TORCH", "torch"), ("JAX64", "jax64"), ("JAX32", "jax32"), ("MLX", "mlx"))
 
 # The classes a library raises that are neither Python's nor NumPy's, with
 # their bases as the library defines them, checked by `tools/check_raises.py`.
@@ -178,7 +178,7 @@ def as_operand(key: str) -> Any:
     return dtypes.ZeroD(key.removeprefix(ZERO_D)) if key.startswith(ZERO_D) else key
 
 
-LEFT_FOLD = ("torch",)
+LEFT_FOLD = ("torch", "mlx")
 """The libraries that promote several types in the order given, as `tools/generate_tables.py` lists them."""
 PYTHON = {"py:int": int, "py:float": float, "py:complex": complex}
 # The Python numbers by value: each one's table in a library's types, and the value that stands for

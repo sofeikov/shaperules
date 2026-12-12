@@ -110,10 +110,11 @@ def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[S
     meets another size, another run, or itself at other axes.
 
     Args:
-        *shapes: The shapes of the operands. None at all gives `()`. One
+        *shapes: The shapes of the operands. None at all gives `()`,
+            and is refused under a library that needs a shape. One
             integer is a shape of one axis, as `numpy.broadcast_shapes`
-            reads it: a Python int under every library, and a NumPy
-            integer where the library takes one as a shape.
+            reads it: a Python int under every library but such a one,
+            and a NumPy integer where the library takes one as a shape.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -127,7 +128,8 @@ def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[S
         >>> fmt_shape(broadcast(("*B", "n"), ("*B", 1)).value)
         '(*B, n)'
     """
-    fast = _fast.broadcast(shapes)
+    # No shape at all is the general path's: a library may need one.
+    fast = _fast.broadcast(shapes) if shapes else None
     if fast is not None:
         return fast
     return _given(facts, general_broadcast, *shapes)
@@ -143,7 +145,7 @@ def _one_axis(shape: object) -> object:
     """
     if type(shape) is int or (
         not isinstance(shape, (tuple, list, str)) and is_integer(shape) and not is_bool(shape)
-        and LIBRARY.get().functions.int_as_shape
+        and "broadcast" in LIBRARY.get().functions.int_as_shape
     ):
         return (as_integer(shape),)
     return shape
@@ -151,6 +153,11 @@ def _one_axis(shape: object) -> object:
 
 def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
     """`broadcast` without the fast path for integer shapes; the same answer, slower."""
+    if LIBRARY.get().functions.broadcast_needs_shapes:
+        if not shapes:
+            return refused("broadcast-no-shape", "broadcast: no shape, where one at least is needed", "ValueError")
+        if any(not isinstance(s, (tuple, list, str)) and is_integer(s) and not is_bool(s) for s in shapes):
+            return refused("broadcast-int-shape", "broadcast: an integer is not a shape here", "RuntimeError")
     every = [as_shape(_one_axis(s)) for s in shapes]  # type: ignore[arg-type]
     listing = " ".join(fmt_shape(s) for s in every)
     if any_run(every):
@@ -185,9 +192,10 @@ def broadcast_arrays(*shapes: ShapeLike | str, facts: Facts | None = None) -> Ou
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
-        The common shape, with `broadcast`'s answers.
+        The common shape, with `broadcast`'s answers, and `()` for no
+        operand under every library.
     """
-    return _broadcast(*shapes)
+    return _broadcast(*shapes) if shapes else Known(())
 
 
 def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | tuple[object, ...]:
@@ -293,7 +301,9 @@ def broadcast_to(
         '(*B, 3)'
     """
     source = as_shape(shape)
-    if (is_integer(target) or isinstance(target, (PolyForm, AnyDim))) and not LIBRARY.get().functions.int_as_shape:
+    if (is_integer(target) or isinstance(target, (PolyForm, AnyDim))) and "broadcast_to" not in (
+        LIBRARY.get().functions.int_as_shape
+    ):
         message = f"broadcast_to: the target {target!r} is one size, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
     wanted: Any = shape_argument(target)

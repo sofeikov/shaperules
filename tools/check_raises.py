@@ -75,7 +75,7 @@ from shaperules import _context, _dialect, dtypes  # noqa: E402
 from shaperules._libraries import NUMPY, codes, raises  # noqa: E402
 from shaperules._raises import relabel  # noqa: E402
 
-MAPS = {"torch": raises.TORCH, "jax64": raises.JAX64, "jax32": raises.JAX32}
+MAPS = {"torch": raises.TORCH, "jax64": raises.JAX64, "jax32": raises.JAX32, "mlx": raises.MLX}
 
 
 def resolve(name: str, error: BaseException) -> bool:
@@ -287,9 +287,14 @@ def check_one(name: str) -> dict[str, Any]:
         for case in rule.cases():
             if not isinstance(reference.answer(case.function(numpy_call), case.operands()), BaseException):
                 continue
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                asked = rule.ask(case)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    asked = rule.ask(case)
+            except sr.UnsupportedArgument:
+                # A call the rules take no argument of, `a()[[]]`: nothing to relabel.
+                counts["the rules take no such argument"] += 1
+                continue
             if not isinstance(asked, sr.Refused):
                 counts["the rules do not refuse"] += 1
                 continue
@@ -300,6 +305,9 @@ def check_one(name: str) -> dict[str, Any]:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
                         own = rule.ask(case)
+                except sr.UnsupportedArgument:
+                    # The profile's rules take no such argument: NumPy's kind stands.
+                    own = None
                 finally:
                     _context.LIBRARY.reset(token)
                 if isinstance(own, sr.Refused):

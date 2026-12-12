@@ -74,6 +74,10 @@ INDEXING = Indexing(
     numpy_bool=False,
     max_key=None,
     max_index_arrays=None,
+    lone_key_taken=False,
+    zero_step_unknown=None,
+    negative_doubled=False,
+    booleans=None,
     default_int_key=False,
 )
 
@@ -136,7 +140,9 @@ AXES = Axes(
     check_order=CheckOrder.AXIS_FIRST,
     reduce_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
     moveaxis_alike=True,
+    moveaxis_one_axis=False,
     transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
+    squeeze_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
 )
 
 JOINS = Joins(empty_1d_operand=EmptyOperand.DROPPED, scalars_first=True, flat_axis=False)
@@ -155,16 +161,20 @@ FUNCTIONS = Functions(
     clip_needs_a_bound=True,
     expand_dims_one_axis=True,
     repeat_scalar_axis=ScalarRepeat.REFUSED,
+    repeat_one_count=False,
     repeat_negative_refused=True,
     tile_negative_refused=False,
     diff_needs_an_axis=True,
+    diff_axis_first=False,
     searchsorted_batched=True,
     pad_constant_only=True,
+    pad_modes=None,
     pad_negative=PadNegative.CROPS,
     pad_single_widths=True,
     diff_ends_strict=True,
     broadcast_to_keeps_size=True,
-    int_as_shape=False,
+    broadcast_needs_shapes=False,
+    int_as_shape=frozenset(),
 )
 
 VERSIONS = Versions(oldest=(2, 15), newest=(2, 15))

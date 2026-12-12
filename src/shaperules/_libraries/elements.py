@@ -135,6 +135,13 @@ class Dtypes:
             if code in NAMES
         }
         """An array of a type beside a Python number of a type, where the library promotes them."""
+        self.numbers_promoted: bool = bool(self.weak_of)
+        """Whether `result_type` takes a Python number: False where it promotes none beside an array of any type.
+
+        MLX's `result_type` takes arrays and element types only, and refuses
+        a Python number with `ValueError`, alone or beside them, every cell
+        of its `weak` table.
+        """
         self.rank: dict[str, int] = {name: KIND_ORDER.index(kind) for name, (kind, _) in types.kinds.items()}
         self.by_value: bool = types.int_values is not None
         """Whether what a Python int does by its value is tabulated."""

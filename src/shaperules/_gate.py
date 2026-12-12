@@ -602,7 +602,7 @@ def narrowing(library: Library) -> Mapping[Kind, Kind]:
         narrower[TRANSPOSE_AXES] = _restricted(
             TRANSPOSE_AXES, f"None, or a tuple or list of integers ({_AXIS_INT})", _not_one_axis,
         )
-    if not library.functions.int_as_shape:
+    if "broadcast" not in library.functions.int_as_shape:
         forms = f"a shape (a tuple or list of {_SIZES}, or text), or an int in [-2**63, 2**63 - 1]"
         narrower[OPERAND] = _restricted(OPERAND, forms, _shape_or_int)
     return MappingProxyType(narrower)

@@ -26,6 +26,7 @@ from .oracle import (
     satisfiable,
     seen,
     shapes,
+    takes_masks,
     xp,
 )
 from .oracle import rules as sr
@@ -146,6 +147,7 @@ def test_index_by_arrays_and_masks(shape: tuple[str, ...], spec: list[tuple[Any,
     [("array", ("k+k", "0")), ("array", ("k+m", "k")), ("basic", False)],
     sr.Facts().at_most("k", "n").at_most("n", "k").at_most("n", "m").at_most("m", "n"),
 )
+@example(("k", "j"), [("basic", -4)], sr.Facts())  # MLX takes -4 of an axis of 2 as 0: into range twice (#249)
 def test_index_by_arrays_and_masks_with_facts(
     shape: tuple[str, ...], spec: list[tuple[Any, ...]], given: sr.Facts
 ) -> None:
@@ -154,6 +156,9 @@ def test_index_by_arrays_and_masks_with_facts(
 
 @RUNS
 @given(concrete_shapes(max_rank=4), advanced_keys(concrete=True), st.integers(0, 4))
+@example((0, 0), [("array", ())], 0)  # MLX's gather from an empty axis: Unknown by its profile
+@example((2, 0), [("basic", -4)], 0)  # MLX takes -4 of an axis of 2 as 0: into range twice (#249)
+@example((3,), [("basic", slice(None, 5, 0))], 0)  # MLX's step of 0 ends its process on x86-64 (#249)
 def test_index_by_arrays_and_masks_of_known_sizes(
     shape: tuple[int, ...], spec: list[tuple[Any, ...]], length: int
 ) -> None:
@@ -179,6 +184,7 @@ def test_index_by_arrays_and_masks_of_known_sizes(
     check_advanced(shape, spec, length)
 
 
+@takes_masks
 def test_one_mask_one_length() -> None:
     n = sr.sym("n")
     mask = sr.Mask((n,))
@@ -259,6 +265,7 @@ def test_index_arrays_that_may_not_broadcast_name_their_axes() -> None:
 # Runs of axes beside index arrays and masks (issue #92).
 
 
+@takes_masks
 def test_index_arrays_beside_a_run() -> None:
     run, k, n = sr.Run("B"), sr.sym("k"), sr.sym("n")
     assert sr.index((7, run), (sr.IntArray((k,)),)) == Known((k, run))

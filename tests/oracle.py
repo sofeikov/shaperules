@@ -17,7 +17,7 @@ A run of axes, `*B`, is given every tuple of length 0 to 3 with sizes 0 to
 run: the rule sees `ANY_RUN`.
 
 Another library as the oracle, for exploring: `SHAPERULES_ORACLE=torch`
-(or `jax32`, `jax64`, `array-api-strict`) makes the calls of
+(or `jax32`, `jax64`, `mlx`, `array-api-strict`) makes the calls of
 `test_shape_rules.py`, `test_runs.py` and `test_advanced_indexing.py`,
 which go through `xp` and `empty`, on that library too, by its adapter in
 `tools/libraries.py`. `call` makes each call on NumPy and on the library.
@@ -244,6 +244,18 @@ numpy_only = pytest.mark.skipif(LIBRARY != "numpy", reason="NumPy's own answers,
 """For a test of the swapped files that checks answers written out for NumPy, rather than against the oracle."""
 
 
+def _takes_no_mask() -> bool:
+    """Whether the oracle's library refuses every boolean index (`Indexing.booleans`), as MLX does."""
+    from shaperules import _dialect
+
+    made = _dialect.MEASURED.get(LIBRARY)
+    return made is not None and made[0].indexing.booleans is not None
+
+
+takes_masks = pytest.mark.skipif(_takes_no_mask(), reason="the library takes no boolean index")
+"""For a test of the swapped files that checks answers written out for masks: none holds for MLX, which refuses them."""
+
+
 def _library() -> Any:
     """The adapter of `LIBRARY`, loaded by path on first use: torch and JAX are not imported before."""
     if _state["library"] is None:
@@ -435,6 +447,19 @@ UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
     # JAX's quantile family keeps an axis for keepdims=True on an array with no axes: `reduce` has no name.
     "jax32": ("the reductions of jax differ",),
     "jax64": ("the reductions of jax differ",),
+    "mlx": (
+        # MLX's reductions differ over empty arrays: `argmax` refuses any, `median` one whose axes reduced are empty.
+        "the reductions of mlx differ",
+        "the arg reductions of mlx differ",
+        # MLX's pad has the modes constant and edge only: the rules answer no other.
+        "pad: mlx's pad has no mode",
+        # MLX's gather from an empty axis reads some slices of the key before it and others after.
+        "index: mlx takes positions",
+        # MLX's slice divides by its step: a step of 0 is `(0,)` on Apple silicon and ends the process on x86-64.
+        "index: mlx's slice divides by its step",
+        # MLX brings a negative integer of a tuple into range twice: the rules answer an axis that may be so.
+        "index: mlx brings a negative integer of a tuple into range twice",
+    ),
 }
 """The reasons a library's rules give `Unknown` for known sizes by its own decisions, not for want of a rule."""
 
@@ -473,7 +498,8 @@ def unmeasured(real: object) -> bool:
     """Whether the library has no counterpart of the call made, so that nothing is held against it.
 
     torch has no `partition`, and its `F.pad` none of NumPy's modes but
-    four: the rules answer there for torch, and no call holds them.
+    four: the rules answer there for torch, and no call holds them. MLX
+    has no `partition` either, and `pad` in the modes constant and edge.
     """
     if LIBRARY == "numpy" or not isinstance(real, BaseException):
         return False
@@ -654,11 +680,12 @@ def at_most_elements(*sizes: int) -> None:
         raise TooLarge(f"a result of {sizes} would hold more than {MOST_ELEMENTS:,} elements")
 
 
-ELEMENT = {"torch": "float32"}
+ELEMENT = {"torch": "float32", "mlx": "float32"}
 """The element type of `empty`'s arrays in a library whose functions refuse `int8` for its type, not for a shape.
 
 torch's `mean`, `std` and `var` refuse an integer tensor with `NotImplementedError`,
-and `quantile` with `RuntimeError`; `median` takes one.
+and `quantile` with `RuntimeError`; `median` takes one. MLX's `matmul`,
+and so `inner`, `dot` and `tensordot`, refuse integers with `ValueError`.
 """
 
 
