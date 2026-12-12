@@ -27,6 +27,7 @@ from .oracle import (
     seen,
     shapes,
     takes_masks,
+    unmeasured,
     xp,
 )
 from .oracle import rules as sr
@@ -112,6 +113,8 @@ def check_advanced(
         if real_shape is None or key is None:
             continue
         real = call(lambda real_shape=real_shape, key=key: xp.index(empty(real_shape), key))  # type: ignore[misc]
+        if unmeasured(real):
+            continue
         where = f"at {sizes}, shape {real_shape}, key {key}: numpy gave {real!r}, rule said {answer}"
         if cases is not None:
             for split in cases.splits:

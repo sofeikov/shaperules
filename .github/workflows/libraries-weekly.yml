@@ -42,14 +42,18 @@ jobs:
     # every call and both answers recorded (SHAPERULES_ORACLE and
     # SHAPERULES_RECORD, see tests/oracle.py). JAX's calls are made eagerly
     # (SHAPERULES_ORACLE_EAGER), as they were before the oracle traced them:
-    # the records are of what JAX does when the call is run.
+    # the records are of what JAX does when the call is run. The setting is
+    # JAX's alone: torch's calls are run either way, and MLX's are lazy,
+    # built and never evaluated either way, so MLX needs no eager job of its
+    # own. MLX's tests take about half a minute recording, over four workers on
+    # the machine that measured MLX, beside the install of every pin.
     name: libraries (swapped property tests)
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        library: [torch, jax32, jax64]
+        library: [torch, jax32, jax64, mlx]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5

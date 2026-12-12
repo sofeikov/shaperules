@@ -1024,8 +1024,16 @@ class _Mlx(Library):
                 raise NoCounterpart("mx.diff has no prepend or append")
             return mx.diff(a, n=n, axis=axis)
 
+        def index(a: Any, key: Any) -> Any:
+            # MLX's slice divides by the step as an integer (`normalize_slice`): a step of 0 ends the process
+            # with SIGFPE on x86-64 Linux, where CI runs, and selects nothing on Apple silicon. Never asked.
+            items = key if isinstance(key, tuple) else (key,)
+            if any(isinstance(item, slice) and item.step == 0 for item in items):
+                raise NoCounterpart("a slice of step 0 ends MLX's process on x86-64 (SIGFPE)")
+            return a[self.native(key)]
+
         table: dict[str, list[Call]] = {
-            "index": [Call("a[key]", lambda a, key: a[self.native(key)], "index arrays as arrays")],
+            "index": [Call("a[key]", index, "index arrays as arrays")],
             "concatenate": [Call("mx.concatenate", joined(mx.concatenate))],
             "stack": [Call("mx.stack", joined(mx.stack))],
             "tile": [Call("mx.tile", lambda a, reps: mx.tile(a, reps if isinstance(reps, int) else list(reps)),
