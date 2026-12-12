@@ -504,13 +504,10 @@ def concatenate(
         the same axes and the axis joined falls before it, counted from
         the front, or after it, counted from the back. Shapes that each
         hold the same run with different numbers of other axes are
-        refused, since their ranks differ at every length of the run,
-        unless the first array has no axes where its run is empty, or the
-        axis is out of range for it while its run is short: the answer is
-        then `Unknown`, likely the refusal a run of three axes meets, the
-        ranks' or the axis'. A first shape with no run beside a shape with
-        a run that always has more axes is refused too. A first array with
-        no axes is refused whatever the others hold.
+        refused, since their ranks differ at every length of the run, and
+        so is a first shape with no run beside a shape with a run that
+        always has more axes. A first array with no axes is refused
+        whatever the others hold.
 
         A library that leaves out each operand of shape `(0,)`, as torch
         does, joins the others, and gives `(0,)` when none is left. An
@@ -945,10 +942,6 @@ def _concatenate_runs(operands: list[Shape], axis: int | None) -> Outcome[Shape]
     return assemble(parts)
 
 
-_LIKELY_RUN = 3
-"""How many axes a run has where a likely reading is held, as the oracle holds one."""
-
-
 def _ranks_apart(operands: list[Shape], axis: int, listing: str, run: Run) -> Outcome[Shape]:
     """`concatenate` of shapes that hold one run beside different numbers of other axes: their ranks always differ.
 
@@ -958,13 +951,9 @@ def _ranks_apart(operands: list[Shape], axis: int, listing: str, run: Run) -> Ou
     axes where the run is empty, and an axis may be in range for the first
     array only once its run is long enough, so the ranks are refused at
     every length only where neither can happen. Otherwise NumPy raises
-    another refusal while the run is short, and the answer is `Unknown`.
-    The likely reading is what a run of `_LIKELY_RUN` axes raises: the
-    ranks, once the axis is in range for the first array, and the axis
-    while those axes still leave it out of range. A run the facts keep
-    longer than that keeps the ranks' refusal, which is what a longer run
-    raises. The arrays before the first of another rank are compared
-    first, as they are without a run.
+    another refusal while the run is short, and the answer is `Unknown`,
+    likely the refusal of long runs. The arrays before the first of
+    another rank are compared first, as they are without a run.
     """
     ranks = refused(
         "join-rank",
@@ -988,19 +977,7 @@ def _ranks_apart(operands: list[Shape], axis: int, listing: str, run: Run) -> Ou
         reason = f"concatenate: axis {axis} is out of range for {fmt_shape(first)} while its run is short"
     else:
         return answer
-    # A likely reading is held at a run of three. The ranks' refusal is what a longer run raises, and it is
-    # wrong while the axis is still out of range there (#250): NumPy's AxisError is a ValueError, so the class
-    # hid it, and MLX's IndexError did not.
-    indexed = _index(axis)
-    floor = least - (len(first) - 1)
-    long_rank = len(first) - 1 + _LIKELY_RUN
-    likely: Known[Shape] | Refused | None
-    if floor <= _LIKELY_RUN and not -long_rank <= indexed < long_rank:
-        out_of_range = _normalize_axis(indexed, long_rank)
-        assert isinstance(out_of_range, Refused)
-        likely = out_of_range
-    else:
-        likely = answer.likely if isinstance(answer, Unknown) else answer
+    likely = answer.likely if isinstance(answer, Unknown) else answer
     return Unknown(f"{reason}, and the ranks of {listing} differ at every length of {fmt(run)}", likely)
 
 
