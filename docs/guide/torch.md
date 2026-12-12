@@ -270,5 +270,6 @@ What is not modelled for NumPy is not modelled for torch either ([Limitations](.
 ## Next
 
 - [JAX](jax.md): the same rules answering for JAX, in its two modes.
+- [MLX](mlx.md): the same rules answering for MLX, on its CPU device.
 - [Element types](dtypes.md): the functions the tables answer through, with `operator=True` and `ZeroD`.
 - [Other libraries: measured](../internals/other-libraries.md): every decision in which torch differs, with the calls that show it.
