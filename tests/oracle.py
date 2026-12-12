@@ -453,9 +453,11 @@ UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
         "the arg reductions of mlx differ",
         # MLX's pad has the modes constant and edge only: the rules answer no other.
         "pad: mlx's pad has no mode",
+        # MLX's gather reads positions on an empty axis before some slices and not others: `index` leaves them open.
+        "pass in mlx only where the slice it gathers holds no element",
     ),
 }
-"""The reasons a library's rules give `Unknown` for known sizes by its own decisions, not for want of a rule."""
+"""Phrases in the reasons a library's rules give `Unknown` for known sizes by its decisions, not for want of a rule."""
 
 
 _BEFORE_VERSION = re.compile(r"is an? (\w+) before NumPy (\d+)\.(\d+)")
@@ -485,7 +487,7 @@ def by_version(answer: object) -> tuple[str, tuple[int, ...]] | None:
 def by_design(answer: object) -> bool:
     """Whether `answer` is an `Unknown` the oracle's library gives for known sizes by its profile's decisions."""
     reasons = UNKNOWN_BY_DESIGN.get(LIBRARY, ())
-    return isinstance(answer, Unknown) and answer.reason.startswith(reasons)
+    return isinstance(answer, Unknown) and any(reason in answer.reason for reason in reasons)
 
 
 def unmeasured(real: object) -> bool:
@@ -493,7 +495,8 @@ def unmeasured(real: object) -> bool:
 
     torch has no `partition`, and its `F.pad` none of NumPy's modes but
     four: the rules answer there for torch, and no call holds them. MLX
-    has no `partition` either, and `pad` in the modes constant and edge.
+    has no `partition` either, and `pad` in the modes constant and edge;
+    a slice of step 0, which ends MLX's process on x86-64, is never asked.
     """
     if LIBRARY == "numpy" or not isinstance(real, BaseException):
         return False
