@@ -31,6 +31,8 @@ Where JAX runs in CI:
 - `JAX (profile)` in `ci.yml`: `tools/check_profile.py` for both modes, on every pull request; the `plan` job does not gate it.
 - `.github/workflows/libraries-weekly.yml`: `JAX (property tests, eager, jax32)` and `(…, jax64)` run the `properties` command with every call run, about twenty minutes a mode, beside the latest versions and the recording job.
 
+MLX runs no JAX, but its checks share the `plan` job: `MLX (profile, property tests, by-value tests)` in `ci.yml` is one runner whose three steps are MLX's profile, property tests and by-value tests, each decided by `plan` with the other libraries' checks of its kind (an entry with `"job": "mlx"`), about a minute in all; the weekly recording job runs MLX too.
+
 The runners are GitHub-hosted, 4 vCPUs each. The account runs about 20 jobs at once, and waiting for a runner, not running, was the bottleneck. The target is each JAX property job and each `libraries` job under about ten minutes on CI, about 1,100 CPU-seconds over four workers. `tests/test_by_value.py` calls JAX eagerly on purpose, since some of JAX's bugs are differences between a call traced and the same call run, and it is the largest share of the JAX property jobs: check its cost on CI before adding to it.
 
 The cheap paths are already there, in `_Jax` of `tools/libraries.py`:
@@ -47,7 +49,7 @@ The cheap paths are already there, in `_Jax` of `tools/libraries.py`:
 2. In anything that runs on a pull request, use the traced paths above, not eager calls. A check only an eager call can make, such as a refusal JAX makes only when lowering or compiling, goes in `libraries-weekly.yml`.
 3. Where running the call is the point of a test, say why in the test, keep the number of calls small, and give its cost on CI in the pull request.
 4. Take the before and after from CI, not from local runs: the after from the pull request's run, the before from the latest run on `main` in which the same job ran. Put both durations in the pull request body.
-5. Add every new file a JAX check or the property tests read to the `plan` job in `ci.yml`: to the entry's `reads` (and `pins` for a new library) for a `libraries` check, to the one `reads=` line of the step for the property tests. A file not listed never measures a check again on a pull request. A file every entry reads, `tools/libraries.py`, `tools/generate_tables.py`, the pins or `ci.yml` itself, makes all thirteen `libraries` checks and all three property jobs measure when touched.
+5. Add every new file a JAX check or the property tests read to the `plan` job in `ci.yml`: to the entry's `reads` (and `pins` for a new library) for a `libraries` check, to the one `reads=` line of the step for the property tests. A file not listed never measures a check again on a pull request. A file every entry reads, `tools/libraries.py`, `tools/generate_tables.py`, the pins or `ci.yml` itself, makes all thirteen `libraries` checks, all three property jobs and MLX's property tests measure when touched.
 6. When the cost changes, update the numbers in the comments of `ci.yml` and `libraries-weekly.yml` and in the two docs pages above.
 7. Add no CI job or matrix entry without saying in the pull request what it costs in runner minutes a run and in places in the queue. Prefer adding to a job that exists.
 
