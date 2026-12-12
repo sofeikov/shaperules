@@ -86,7 +86,8 @@ OTHER = dataclasses.replace(
         max_key=None,
         max_index_arrays=None,
         lone_key_taken=True,
-        zero_step_empty=True,
+        zero_step_unknown="index: a step of 0 gives no answer here",
+        negative_doubled=True,
         # NumPy's, so that the decisions of the masks are read: MLX's profile, which refuses them, is asked below.
         booleans=None,
         default_int_key=False,

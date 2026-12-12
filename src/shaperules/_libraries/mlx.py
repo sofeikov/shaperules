@@ -85,8 +85,13 @@ INDEXING = Indexing(
     max_index_arrays=None,
     # One integer or index array, not in a tuple, MLX takes: `a(1,)[2]` is `()`, and `a(0, 0)[[0, 1]]` refused.
     lone_key_taken=True,
-    # `a(3,)[::0]` is `(0,)`.
-    zero_step_empty=True,
+    # `a(3,)[::0]` is `(0,)` on Apple silicon, and ends the process on x86-64.
+    zero_step_unknown=(
+        "index: mlx's slice divides by its step: a step of 0 gives an empty slice on Apple silicon and ends the "
+        "process on x86-64"
+    ),
+    # `a(2, 3)[-4,]` is `(3,)`: -4 brought into range twice, as -4 + 2*2.
+    negative_doubled=True,
     booleans=Refusal("index-boolean", "MLX takes no boolean index: no mask, and no bool", "ValueError"),
     default_int_key=False,
 )
@@ -123,6 +128,8 @@ AXES = Axes(
     moveaxis_alike=False,
     moveaxis_one_axis=True,
     transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
+    # `squeeze` of `(0, 0, 1, 0)` by `(2, 2, 4)` raises `IndexError` for axis 4.
+    squeeze_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
 )
 
 JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True)

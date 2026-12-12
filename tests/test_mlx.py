@@ -97,12 +97,12 @@ def test_the_types_and_exceptions_are_mlxs_own() -> None:
 
 def test_mlx_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.indexing, MLX.indexing) == {
-        "booleans", "int_beside_arrays", "lone_key_taken", "max_index_arrays", "max_key", "written_positions",
-        "zero_step_empty",
+        "booleans", "int_beside_arrays", "lone_key_taken", "max_index_arrays", "max_key", "negative_doubled",
+        "written_positions", "zero_step_unknown",
     }
     assert MLX.indexing.int_beside_arrays is IntRole.GATHERED
     assert MLX.indexing.booleans is not None and MLX.indexing.booleans.raises == "ValueError"
-    assert differing(NUMPY.axes, MLX.axes) == {"moveaxis_one_axis", "zero_d"}
+    assert differing(NUMPY.axes, MLX.axes) == {"moveaxis_one_axis", "squeeze_repeated_axis", "zero_d"}
     assert MLX.axes.zero_d is ZeroDAxis.REFUSE
     assert differing(NUMPY.joins, MLX.joins) == set()
     assert differing(NUMPY.products, MLX.products) == {
@@ -188,9 +188,19 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     ("index", ((3, 4), (sr.IntArray(()), 9)), {}, "()"),
     ("index", ((3,), (sr.IntArray(()),)), {}, "()"),
     ("index", ((0, 3), (sr.IntArray(()),)), {}, "ValueError"),
-    # A slice of step 0 selects nothing.
-    ("index", ((3,), slice(None, None, 0)), {}, "(0,)"),
-    ("index", ((3, 4), (0, slice(None, None, 0))), {}, "(0,)"),
+    # A negative integer of a tuple with no index array is brought into range twice: -2n <= i <= -n - 2 is taken.
+    ("index", ((2, 3), (-4,)), {}, "(3,)"),
+    ("index", ((2, 0), (-4,)), {}, "(0,)"),
+    ("index", ((0, 2, 0, 0), (slice(None), -4)), {}, "(0, 0, 0)"),
+    ("index", ((3, 2), (-5,)), {}, "(2,)"),
+    ("index", ((3, 2), (-6, 0)), {}, "()"),
+    ("index", ((2, 3, 4), (..., -6)), {}, "(2, 3)"),
+    ("index", ((1, 2), (None, -2)), {}, "ValueError"),
+    ("index", ((2, 3), (-3,)), {}, "ValueError"),
+    ("index", ((2, 3), (-5,)), {}, "ValueError"),
+    ("index", ((4, 2), (-5,)), {}, "ValueError"),
+    ("index", ((4, 2), (-6,)), {}, "(2,)"),
+    ("index", ((2, 3), (-4, sr.IntArray((2,)))), {}, "(2,)"),
     # No boolean index, a mask or a bool, read before the rest of the key.
     ("index", ((2,), sr.Mask((2,))), {}, "ValueError"),
     ("index", ((2,), (True,)), {}, "ValueError"),
@@ -265,13 +275,36 @@ def test_a_take_from_an_empty_axis_that_picks_nothing_is_unknown() -> None:
         ((2, 0, 3), (slice(None), sr.IntArray((2,)), slice(None, 0))),
     ):
         answer = mlx.index(shape, key)
-        assert isinstance(answer, sr.Unknown) and "mlx only where the slice it gathers" in answer.reason, answer
+        assert isinstance(answer, sr.Unknown) and "index: mlx takes positions" in answer.reason, answer
     assert _kind(mlx.index((0, 3), (sr.IntArray((2,)),))) == "index-out-of-bounds"
 
 
-def test_a_step_that_may_be_0_is_unknown() -> None:
-    answer = _mlx().index(("n",), slice(None, None, sr.dim("k")))
-    assert isinstance(answer, sr.Unknown) and "step 0" in answer.reason
+def test_a_step_of_0_is_unknown() -> None:
+    """MLX divides by the step: `(0,)` on Apple silicon, and on x86-64 the process ends with SIGFPE (#249)."""
+    mlx = _mlx()
+    for shape, key in (
+        ((3,), slice(None, None, 0)), ((3, 4), (0, slice(None, None, 0))), (("n",), slice(None, None, sr.dim("k"))),
+        ((3,), (slice(None, 5, 0),)),
+    ):
+        answer = mlx.index(shape, key)
+        assert isinstance(answer, sr.Unknown) and "x86-64" in answer.reason and answer.likely is None, (shape, key)
+    assert mlx.index((3,), slice(None, None, 2)) == sr.Known((2,))
+
+
+def test_a_negative_integer_that_may_be_brought_into_range_twice_is_unknown() -> None:
+    """`-4` of an axis of size `k` is taken at `k == 2`, refused at 0, 1 and 3, and in range from 4 (#249)."""
+    mlx = _mlx()
+    answer = mlx.index(("k", 3), (-4,))
+    assert isinstance(answer, sr.Unknown) and "into range twice" in answer.reason and "k is 2" in answer.reason
+    answer = mlx.index(("0", "k", "0", "0"), (slice(None), -4))
+    assert isinstance(answer, sr.Unknown) and "into range twice" in answer.reason
+    # From -1 to -3 the stretch is empty, and an axis known long enough, or too short for it, is read as NumPy's.
+    assert mlx.index(("k", 3), (-3,)) == sr.index(("k", 3), (-3,))
+    assert mlx.index(("k+4", 3), (-4,)) == sr.Known((3,))
+    assert isinstance(mlx.index(("*b", 3), (-5,)), sr.Unknown)
+    assert mlx.index(("*b", 3), (..., -5)) == sr.Known((sr.Run("b"),))
+    # A lone integer is a take, not a tuple's: unchecked.
+    assert mlx.index((2, 3), -3) == sr.Known((3,))
 
 
 def test_a_pad_mode_mlx_has_not_is_unknown() -> None:

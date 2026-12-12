@@ -1017,7 +1017,8 @@ def squeeze(shape: ShapeLike | str, axis: Axis = None, *, facts: Facts | None = 
     wanted = axis if operand else _no_axes(axis, True)
     if isinstance(wanted, Refused):
         return wanted
-    axes = _in_turn(wanted, len(operand))
+    range_first = LIBRARY.get().axes.squeeze_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
+    axes = (_normalize_axes if range_first else _in_turn)(wanted, len(operand))
     if isinstance(axes, Refused):
         return axes
     parts: list[Dim | Outcome[Dim] | Outcome[Shape]] = []

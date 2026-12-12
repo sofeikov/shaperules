@@ -75,7 +75,8 @@ INDEXING = Indexing(
     max_key=None,
     max_index_arrays=None,
     lone_key_taken=False,
-    zero_step_empty=False,
+    zero_step_unknown=None,
+    negative_doubled=False,
     booleans=None,
     default_int_key=False,
 )
@@ -141,6 +142,7 @@ AXES = Axes(
     moveaxis_alike=True,
     moveaxis_one_axis=False,
     transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
+    squeeze_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
 )
 
 JOINS = Joins(empty_1d_operand=EmptyOperand.DROPPED, scalars_first=True, flat_axis=False)

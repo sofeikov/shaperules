@@ -69,7 +69,8 @@ INDEXING = Indexing(
     max_key=128,
     max_index_arrays=64,
     lone_key_taken=False,
-    zero_step_empty=False,
+    zero_step_unknown=None,
+    negative_doubled=False,
     booleans=None,
     default_int_key=False,
 )
@@ -248,6 +249,7 @@ NUMPY = Library(
     axes=Axes(zero_d=ZeroDAxis.PER_FUNCTION, squeeze_other=SqueezeOther.REFUSE, check_order=CheckOrder.SHAPES_FIRST,
         reduce_repeated_axis=RepeatedAxisOrder.RANGE_FIRST, moveaxis_alike=False, moveaxis_one_axis=False,
         transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
+        squeeze_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
     ),
     joins=Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True),
     # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.

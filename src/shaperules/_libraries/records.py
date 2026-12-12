@@ -385,11 +385,26 @@ class Indexing:
     `empty_axis_positions` `REFUSE` reads it: `a(0, 0)[[0, 1]]`. The same
     item in a tuple, `a(1,)[2,]`, is read as the rest of the record says.
     """
-    zero_step_empty: bool
-    """Whether a slice of step 0 selects nothing, as MLX's does, where NumPy refuses it with `ValueError`.
+    zero_step_unknown: str | None
+    """Why a key with a slice of step 0, or of a step that may be 0, is `Unknown`; None where it is refused.
 
-    MLX gives `a(3,)[::0]` the shape `(0,)`. A step that may be 0, a size
-    of names, has no answer then: `Unknown`.
+    NumPy, torch and JAX refuse a step of 0 with `ValueError`
+    (`slice-step-zero`). MLX divides by the step: on Apple silicon the
+    division gives 0, and `a(3,)[::0]` is `(0,)`, while on x86-64 it traps
+    and the process ends (SIGFPE). A crash is not an answer, and the shape
+    depends on the CPU, so the rules answer `Unknown` with this reason.
+    """
+    negative_doubled: bool
+    """Whether a negative integer of a tuple key with no index array is brought into range twice, as MLX's is.
+
+    MLX makes such an integer `i` of an axis of size `n` the slice
+    `i + n : i + n + 1`, and the slice adds `n` again to a bound still
+    negative. So `i` with `-2n <= i <= -n - 2` is taken as `i + 2n`:
+    `a(2, 3)[-4,]` is `(3,)`, where NumPy refuses. `-n - 1` gives an empty
+    slice, refused, and so does any `i` below `-2n`. An axis whose size is
+    not known and may fall in that stretch is `Unknown`. A lone integer,
+    not in a tuple, is a take (`lone_key_taken`), and beside an index
+    array an integer is gathered (`int_beside_arrays`): neither is read so.
     """
     booleans: Refusal | None
     """The refusal of a key that holds a bool, a mask or a boolean scalar anywhere, or None where they are taken.
@@ -487,6 +502,14 @@ class Axes:
     `ValueError` for axis 5, where it raises `TypeError` for an axis named
     twice. NumPy looks for the axis named twice first, `REPEATED_FIRST`, and
     raises `ValueError` for it. Not `DEPENDS`.
+    """
+    squeeze_repeated_axis: RepeatedAxisOrder
+    """In `squeeze`, which refusal comes first: an axis named twice, or one out of range.
+
+    NumPy walks the axes in turn, `REPEATED_FIRST`: `squeeze` of
+    `(0, 0, 1, 0)` by `(2, 2, 4)` raises `ValueError` for axis 2 named
+    twice, as torch and JAX do. MLX brings every axis into range first,
+    `RANGE_FIRST`, and raises `IndexError` for axis 4. Not `DEPENDS`.
     """
 
 
