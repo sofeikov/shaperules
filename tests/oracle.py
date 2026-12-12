@@ -453,8 +453,12 @@ UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
         "the arg reductions of mlx differ",
         # MLX's pad has the modes constant and edge only: the rules answer no other.
         "pad: mlx's pad has no mode",
-        # MLX's gather reads positions on an empty axis before some slices and not others: `index` leaves them open.
-        "pass in mlx only where the slice it gathers holds no element",
+        # MLX's gather from an empty axis reads some slices of the key before it and others after.
+        "index: mlx takes positions",
+        # MLX's slice divides by its step: a step of 0 is `(0,)` on Apple silicon and ends the process on x86-64.
+        "index: mlx's slice divides by its step",
+        # MLX brings a negative integer of a tuple into range twice: the rules answer an axis that may be so.
+        "index: mlx brings a negative integer of a tuple into range twice",
     ),
 }
 """Phrases in the reasons a library's rules give `Unknown` for known sizes by its decisions, not for want of a rule."""

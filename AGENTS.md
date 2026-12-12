@@ -28,7 +28,7 @@ Where JAX runs in CI:
 
 - `properties` in `.github/workflows/ci.yml`: `JAX (property tests, jax32)`, `JAX (property tests, jax64)` and torch's, each on a runner of its own, run `tests/test_shape_rules.py`, `tests/test_runs.py`, `tests/test_advanced_indexing.py` and `tests/test_by_value.py` with `-n auto --dist worksteal`, `SHAPERULES_EXAMPLES=100` and `SHAPERULES_RUN_EXAMPLES=30`.
 - `libraries` in `ci.yml`: one job per entry of the `plan` job's `LIBRARIES` list that must measure, eight of them JAX's (shapes, element types, tables and element-type exceptions, per mode).
-- `JAX (profile)` in `ci.yml`: `tools/check_profile.py` for both modes, on every pull request; the `plan` job does not gate it.
+- `JAX (profile, jax32)` and `JAX (profile, jax64)` in `ci.yml`: `tools/check_profile.py`, one mode on each runner. The `plan` job gates them as it gates the others: they run when a pull request touches what they read (`profile_reads`), and a state that has passed in the same week starts no job.
 - `.github/workflows/libraries-weekly.yml`: `JAX (property tests, eager, jax32)` and `(…, jax64)` run the `properties` command with every call run, about twenty minutes a mode, beside the latest versions and the recording job.
 
 MLX runs no JAX, but its checks share the `plan` job: `MLX (profile, property tests, by-value tests)` in `ci.yml` is one runner whose three steps are MLX's profile, property tests and by-value tests, each decided by `plan` with the other libraries' checks of its kind (an entry with `"job": "mlx"`), about a minute in all; the weekly recording job runs MLX too.

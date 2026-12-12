@@ -296,7 +296,11 @@ def measured_indexing() -> dict[str, object]:
     index = sr.index
 
     def least(answer: Callable[[int, int], sr.Outcome[Any]]) -> tuple[int, ...]:
-        return tuple(next((n for n in range(9) if not isinstance(answer(n, p), sr.Refused)), 9) for p in POSITIONS)
+        # The least size from which every larger one is taken: MLX also takes some shorter (`negative_doubled`).
+        def fits(n: int, p: int) -> bool:
+            return all(not isinstance(answer(m, p), sr.Refused) for m in range(n, 9))
+
+        return tuple(next((n for n in range(9) if fits(n, p)), 9) for p in POSITIONS)
 
     # The bound on each path that reads it: basic, a run, and beside an index array. In a tuple: an integer alone
     # may be read otherwise (`lone_key_taken`).
@@ -373,14 +377,23 @@ def measured_indexing() -> dict[str, object]:
         assert kind(index((0, 0), IntArray((2,)))) == "index-out-of-bounds"
     else:
         assert index((1,), 2) == index((1,), (2,))
-    # A slice of step 0: refused, or empty.
+    # A slice of step 0: refused, or Unknown for the reason the record gives.
     zero = index((3,), (slice(None, None, 0),))
-    zero_step_empty = zero == sr.Known((0,))
-    if zero_step_empty:
-        assert index((3, 4), (0, slice(None, None, 0))) == sr.Known((0,))
-        assert isinstance(index((3,), (slice(None, None, sr.dim("k")),)), sr.Unknown)
+    zero_step_unknown = zero.reason if isinstance(zero, sr.Unknown) else None
+    if zero_step_unknown is not None:
+        assert index((3, 4), (0, slice(None, None, 0))) == zero
+        assert index((3,), (slice(None, None, sr.dim("k")),)) == zero
     else:
         assert kind(zero) == "slice-step-zero"
+    # A negative integer of a tuple brought into range twice: -4 of an axis of 2 taken as 0.
+    doubled, below = index((2, 3), (-4,)), index((2, 3), (-3,))
+    negative_doubled = doubled == sr.Known((3,)) and isinstance(below, sr.Refused)
+    if negative_doubled:
+        assert kind(below) == kind(index((2, 3), (-5,))) == "index-out-of-bounds"
+        assert index((3, 2), (slice(None), -4)) == sr.Known((3,))
+        assert "twice" in str(index(("k",), (-4,))) and "twice" not in str(index(("k",), (-3,)))
+    else:
+        assert type(doubled) is type(below)
     listed = index((3,), [0, 1])
     if isinstance(listed, sr.Refused):
         assert index((3,), ([0, 1],)) == sr.Known((2,)) and index((3,), [True, False, True]) == listed
@@ -482,7 +495,8 @@ def measured_indexing() -> dict[str, object]:
         "list_as_tuple": _context.LIBRARY.get().indexing.list_as_tuple,
         "numpy_bool": _context.LIBRARY.get().indexing.numpy_bool,
         "written_positions": written, "default_int_key": default_int_key,
-        "lone_key_taken": taken, "zero_step_empty": zero_step_empty, "booleans": booleans,
+        "lone_key_taken": taken, "zero_step_unknown": zero_step_unknown,
+        "negative_doubled": negative_doubled, "booleans": booleans,
     }
 
 
@@ -527,7 +541,8 @@ def indexing_variants() -> Iterator[Indexing]:
         "max_index_arrays": [None, 8],
         "default_int_key": [True],
         "lone_key_taken": [True],
-        "zero_step_empty": [True],
+        "zero_step_unknown": ["index: a step of 0 gives no answer here"],
+        "negative_doubled": [True],
         "booleans": [MLX_BOOLEANS],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Indexing)}
@@ -731,10 +746,13 @@ def measured_axes() -> Axes:
     assert repeated[kind(sr.transpose((3, 1, 2), (-2, -2, -4)))] is transpose_repeated_axis
     assert kind(sr.transpose((3, 1, 2), (0, 0, 1))) == "axis-repeated"
     assert kind(sr.transpose((3, 1, 2), (5, 0, 1))) == "axis-out-of-range"
+    squeeze_repeated_axis = repeated[kind(sr.squeeze((0, 0, 1, 0), (2, 2, 4)))]
+    assert repeated[kind(sr.squeeze((1, 1), (-1, -1, -3)))] is squeeze_repeated_axis
+    assert kind(sr.squeeze((1, 1), (0, 0))) == "axis-repeated"
     return Axes(
         zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order, reduce_repeated_axis=reduce_repeated_axis,
         moveaxis_alike=moveaxis_alike, moveaxis_one_axis=moveaxis_one_axis,
-        transpose_repeated_axis=transpose_repeated_axis,
+        transpose_repeated_axis=transpose_repeated_axis, squeeze_repeated_axis=squeeze_repeated_axis,
     )
 
 
@@ -750,6 +768,7 @@ def axes_variants() -> Iterator[Axes]:
         "moveaxis_alike": [False, True],
         "moveaxis_one_axis": [False, True],
         "transpose_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
+        "squeeze_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Axes)}
     for field, options in values.items():
