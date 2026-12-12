@@ -344,7 +344,16 @@ def test_the_rules_not_held_say_why() -> None:
     assert held.result_type("int8", "float16") == sr.Known("float16")
 
 
-def test_mlx_is_measured_but_not_public() -> None:
+def test_mlx_is_public_as_measured() -> None:
+    """`sr.library("mlx")` is the profile measured, with its bugs and its rules held, and takes only the limits."""
     assert _dialect.MEASURED["mlx"] == (MLX, _dialect.MLX_BUGS, _dialect.MLX_HELD)
-    with pytest.raises(ValueError):
-        sr.library("mlx")
+    mlx = sr.library("mlx")
+    assert mlx is sr.library("mlx") and mlx.name == "mlx" and repr(mlx) == "shaperules.library('mlx')"
+    assert mlx.held == _dialect.MLX_HELD and dict(mlx.bugs) == _dialect.MLX_BUGS and len(mlx.held) == 45
+    assert _kind(mlx.index((2,), sr.Mask((2,)))) == "index-boolean"
+    assert mlx.partition((3,), 1) == _held().partition((3,), 1)
+    with pytest.raises(TypeError, match=r"library\('mlx'\) does not take the settings given: device"):
+        sr.library("mlx", device="cpu")
+    small = sr.library("mlx", max_axes=8)
+    assert small is sr.library("mlx", max_axes=8) and small is not mlx
+    assert _kind(small.expand_dims((1,) * 8, 0)) == "too-many-axes"

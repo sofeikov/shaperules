@@ -1061,11 +1061,22 @@ def _torch(*, max_axes: int | None = None, max_size: int | None = None) -> Diale
     return _torch_limited(_limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
-_PROFILES: dict[str, Callable[..., Dialect]] = {"numpy": _numpy, "jax": _jax, "torch": _torch}
+@functools.cache
+def _mlx_limited(max_axes: int | None, max_size: int | None) -> Dialect:
+    return Dialect(MLX, MLX_HELD, MLX_BUGS, why_not=MLX_NOT_HELD, max_axes=max_axes, max_size=max_size)
+
+
+def _mlx(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
+    """MLX's rules, on its CPU device, where it was measured: no setting of its own, only the limits."""
+    return _mlx_limited(_limit("max_axes", max_axes), _limit("max_size", max_size))
+
+
+_PROFILES: dict[str, Callable[..., Dialect]] = {"numpy": _numpy, "jax": _jax, "torch": _torch, "mlx": _mlx}
 """What makes each library's `Dialect`, by name, from its settings as keywords.
 
 A library is added here once its profile and its `held` set are checked
-against it: JAX in both modes (#55), torch (#56). Tests add their own.
+against it: JAX in both modes (#55), torch (#56), MLX (#244). Tests add
+their own.
 """
 
 
@@ -1082,8 +1093,10 @@ def library(name: str, **settings: Any) -> Dialect:
     setting of its own; with no limits its rules give exactly the module
     functions' answers. `"jax"` answers for JAX's 32-bit mode, its
     default, and `x64=True` for its 64-bit mode, where JAX runs with
-    `jax_enable_x64`. `"torch"` takes no setting of its own. Neither
-    library need be installed: the rules read what was measured of it.
+    `jax_enable_x64`. `"torch"` takes no setting of its own, and `"mlx"`
+    none either: it answers for MLX on its CPU device, where it was
+    measured. No library need be installed: the rules read what was
+    measured of it.
 
     Every library takes two limits, off by default: by default a result
     past the library's limits is answered, as the rules prove it.
@@ -1092,7 +1105,7 @@ def library(name: str, **settings: Any) -> Dialect:
     than 0, as NumPy counts the elements. A rule held to them that
     answers `Known` with more is refused instead: `too-many-axes` or
     `size-too-large`, each a `ValueError` (from `index` and `stack`, too
-    many axes is an `IndexError`), named under torch and JAX as
+    many axes is an `IndexError`), named under torch, JAX and MLX as
     `Exception`, which they were not measured for. A size that is a
     formula is held by its least value, and an `Unknown`'s likely reading
     is not held; `repairs` returns only the repairs whose result passes.
@@ -1112,11 +1125,14 @@ def library(name: str, **settings: Any) -> Dialect:
         Known(value='float64')
         >>> sr.library("torch").index((2, 3), (slice(None, None, -1),)).refusal.kind
         'index-negative-step'
+        >>> sr.library("mlx").index((2,), sr.Mask((2,))).refusal.kind
+        'index-boolean'
         >>> sr.library("numpy", max_axes=64).expand_dims((1,) * 64, 0).refusal.kind
         'too-many-axes'
 
     Args:
-        name: The library, as its module is imported: `"numpy"`, `"jax"` or `"torch"`.
+        name: The library, as its module is imported: `"numpy"`, `"jax"`,
+            `"torch"` or `"mlx"`.
         **settings: The library's settings. Every library takes
             `max_axes` and `max_size`, each a non-negative integer or None,
             the default, for no limit. JAX has `x64` too, False by

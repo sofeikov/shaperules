@@ -1,6 +1,6 @@
 ---
-title: The shape and dtype of a NumPy, JAX or torch call, before it runs
-description: shaperules answers with the shape and element type of a NumPy, JAX or torch call without running it, for every value the sizes can take. Pure Python, no dependencies, checked against each library.
+title: The shape and dtype of a NumPy, JAX, torch or MLX call, before it runs
+description: shaperules answers with the shape and element type of a NumPy, JAX, torch or MLX call without running it, for every value the sizes can take. Pure Python, no dependencies, checked against each library.
 hide:
   - navigation
   - toc
@@ -12,9 +12,9 @@ hide:
 
 # The shape and dtype of a call, <span class="sr-accent">before it runs</span>
 
-<p class="sr-lead">shaperules is the shape and dtype rules of NumPy, JAX and torch as plain functions. Give a rule the shapes of the operands, with names for the sizes you do not know, and its answer is proven for every value the names can take. Nothing is computed, and none of the three is installed.</p>
+<p class="sr-lead">shaperules is the shape and dtype rules of NumPy, JAX, torch and MLX as plain functions. Give a rule the shapes of the operands, with names for the sizes you do not know, and its answer is proven for every value the names can take. Nothing is computed, and none of the four is installed.</p>
 
-[Get started](get-started.md){ .md-button .md-button--primary } [Playground](playground.md){ .md-button } [JAX](guide/jax.md){ .md-button } [torch](guide/torch.md){ .md-button }
+[Get started](get-started.md){ .md-button .md-button--primary } [Playground](playground.md){ .md-button } [JAX](guide/jax.md){ .md-button } [torch](guide/torch.md){ .md-button } [MLX](guide/mlx.md){ .md-button }
 
 </div>
 
@@ -137,7 +137,18 @@ The table is made from the rules when the site is built. A bar at the left marks
 
 ```
 
-[JAX](guide/jax.md) and [torch](guide/torch.md) list what each answers for and where it differs from NumPy.
+`sr.library("mlx")` answers for MLX the same way, on its CPU device, though the table above asks the other three. MLX takes no boolean index, and its `matmul` takes floats only:
+
+```python
+>>> mlx = sr.library("mlx")
+>>> mlx.index((5,), True).refusal.kind
+'index-boolean'
+>>> mlx.product_dtype("matmul", "int32", "int32").refusal.raises
+'ValueError'
+
+```
+
+[JAX](guide/jax.md), [torch](guide/torch.md) and [MLX](guide/mlx.md) list what each answers for and where it differs from NumPy.
 
 ## What is in it
 
@@ -183,13 +194,13 @@ The table is made from the rules when the site is built. A bar at the left marks
 
     [:octicons-arrow-right-24: Runs of axes](guide/runs.md)
 
-- :material-swap-horizontal: **JAX and torch**
+- :material-swap-horizontal: **JAX, torch and MLX**
 
     ---
 
     The same rules answering for another library: its shapes, its element types and its exceptions.
 
-    [:octicons-arrow-right-24: JAX](guide/jax.md) · [torch](guide/torch.md)
+    [:octicons-arrow-right-24: JAX](guide/jax.md) · [torch](guide/torch.md) · [MLX](guide/mlx.md)
 
 - :material-magnify-scan: **Found rules**
 
@@ -215,7 +226,7 @@ The rules themselves cover broadcasting, the matrix product and the other produc
 
 <div class="sr-stats"><div><b>{sr:rules}</b><span>rules, each standing for NumPy calls and held against them</span></div><div><b>{sr:jax} · {sr:torch}</b><span>of them also answer for JAX and for torch, held against each in CI</span></div><div><b>3</b><span>rules decided: agreeing on a finite set of sizes proves agreeing on all</span></div><div><b>{sr:examples}</b><span>examples on this site, every one run by the test suite</span></div><div><b>0.8 µs</b><span>for a broadcast of integer sizes, what <code>np.broadcast_shapes</code> takes</span></div></div>
 
-No library is needed to use shaperules. Each is the reference in the tests. Every shape rule is run against real NumPy calls for every assignment of small sizes to the names: a `Known` must be NumPy's shape every time, and a `Refused` an exception of the named class every time. Every element-type answer is compared with NumPy for every combination covered. JAX and torch take NumPy's place as the reference for their own rules.
+No library is needed to use shaperules. Each is the reference in the tests. Every shape rule is run against real NumPy calls for every assignment of small sizes to the names: a `Known` must be NumPy's shape every time, and a `Refused` an exception of the named class every time. Every element-type answer is compared with NumPy for every combination covered. JAX, torch and MLX take NumPy's place as the reference for their own rules.
 
 ```python
 >>> len(sr.library("numpy").held), len(jax.held), len(torch.held)

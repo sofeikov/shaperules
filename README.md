@@ -1,7 +1,7 @@
 <h1 align="center">shaperules</h1>
 
 <p align="center">
-  <b>The shape and dtype of a NumPy, JAX or torch call, before it runs.</b><br>
+  <b>The shape and dtype of a NumPy, JAX, torch or MLX call, before it runs.</b><br>
   Answers that hold for every <code>n</code>, not only the one you tested. Pure Python, no dependencies.
 </p>
 
@@ -11,6 +11,7 @@
   <a href="https://sofeikov.github.io/shaperules/playground/">Playground</a> ·
   <a href="https://sofeikov.github.io/shaperules/guide/jax/">JAX</a> ·
   <a href="https://sofeikov.github.io/shaperules/guide/torch/">torch</a> ·
+  <a href="https://sofeikov.github.io/shaperules/guide/mlx/">MLX</a> ·
   <a href="https://sofeikov.github.io/shaperules/internals/limitations/">Limitations</a>
 </p>
 
@@ -78,7 +79,7 @@ It needs Python 3.11 or later and installs nothing else. To try it with nothing 
 
 - **Type checkers and linters.** A static tool cannot run the code it reads. It asks a rule for the shape of each call and reports the ones NumPy would refuse. [numty](https://github.com/sofeikov/numty), a mypy plugin that checks NumPy shapes, takes its size algebra and its dtype promotion from shaperules.
 - **Lazy and graph layers.** A library that records calls and computes them later needs the shape and element type of each result without computing it, and must agree with NumPy exactly. It acts on the proofs and asks NumPy for the rest.
-- **Code that moves between NumPy, JAX and torch.** The three libraries disagree about element types, about what they refuse and sometimes about shapes. The same question can be put to each, with none of them installed.
+- **Code that moves between NumPy, JAX, torch and MLX.** The four libraries disagree about element types, about what they refuse and sometimes about shapes. The same question can be put to each, with none of them installed.
 
 ## Three answers, two of them proofs
 
@@ -117,7 +118,7 @@ NumPy is not needed to use shaperules. It is used by the tests, where it is the 
 - **Every shape rule is held to NumPy.** [Hypothesis](https://hypothesis.readthedocs.io/) draws shapes whose sizes are formulas over a few names. The test asks the rule, then makes the real NumPy call for every assignment of the sizes 0 to 3 to those names. A `Known` answer must be NumPy's shape every time, and a `Refused` answer must be an exception of the named class every time.
 - **Three rules are decided, not sampled.** For `broadcast`, `index` with integers and slices, and `reduce`, the test also computes from each question a finite set of assignments on which agreeing with NumPy is proven to mean agreeing at every assignment. See [From tested to proven](https://sofeikov.github.io/shaperules/internals/deciding/).
 - **Element types are compared cell by cell.** Promotion is compared with `np.result_type` for every single operand, every pair, every triple of different operands, and every combination of four array types. Every cell of every ufunc table and every reduction is compared with the NumPy call it stands for, and a test generates the tables again on the NumPy under test and fails on any difference.
-- **JAX and torch are measured, not assumed.** Of the 59 rules and helpers, 53 answer for JAX, in both of its modes, and 51 for torch. CI holds each of them against the library itself, and a rule a library does not hold answers `Unknown` and says why.
+- **JAX, torch and MLX are measured, not assumed.** Of the 59 rules and helpers, 53 answer for JAX, in both of its modes, 51 for torch and 45 for MLX. CI holds each of them against the library itself, and a rule a library does not hold answers `Unknown` and says why.
 - **Two ends of NumPy 2.** CI runs the suite on NumPy 2.1, the oldest version modelled, and on the latest, and installs the wheel into an environment with no NumPy to check that it answers there.
 - **Every example is a test.** Each example in this README and in the documentation is run by the test suite.
 - **A question over integer sizes costs about a microsecond.** `sr.broadcast((1000, 500), (500,))` takes 0.79 µs where `np.broadcast_shapes` takes 0.82 µs on the same machine, with no compiled core. A question about names takes the general path, about 8 µs for a broadcast. See [Performance](https://sofeikov.github.io/shaperules/internals/performance/).
@@ -204,21 +205,23 @@ Known(value=(4,))
 
 See [Facts about names](https://sofeikov.github.io/shaperules/guide/facts/).
 
-### One question, three libraries
+### One question, four libraries
 
-`sr.library("jax")` and `sr.library("torch")` return the same rules, under the same names and signatures, answering for that library: its shapes, its element types and the exceptions it raises. Neither library needs to be installed.
+`sr.library("jax")`, `sr.library("torch")` and `sr.library("mlx")` return the same rules, under the same names and signatures, answering for that library: its shapes, its element types and the exceptions it raises. None of them needs to be installed.
 
-| | NumPy | JAX | torch |
-|---|---|---|---|
-| `int64` with `float32` | `float64` | `float32` | `float32` |
-| `int32 / int32` | `float64` | `float32` | `float32` |
-| `sum` of `int8` | `int64` | `int32` | `int64` |
-| `squeeze` of `(3, 4)` at axis 0 | `ValueError` | `ValueError` | `(3, 4)` |
-| `a[::-1]` of `(5,)` | `(5,)` | `(5,)` | `ValueError` |
+| | NumPy | JAX | torch | MLX |
+|---|---|---|---|---|
+| `int64` with `float32` | `float64` | `float32` | `float32` | `float32` |
+| `int32 / int32` | `float64` | `float32` | `float32` | `float32` |
+| `sum` of `int8` | `int64` | `int32` | `int64` | `int32` |
+| `squeeze` of `(3, 4)` at axis 0 | `ValueError` | `ValueError` | `(3, 4)` | `ValueError` |
+| `a[::-1]` of `(5,)` | `(5,)` | `(5,)` | `ValueError` | `(5,)` |
+| `a[True]` of `(5,)` | `(1, 5)` | `(1, 5)` | `(1, 5)` | `ValueError` |
+| `matmul` of two `int32` arrays | `int32` | `int32` | `int32` | `ValueError` |
 
 ```python
->>> jax, torch = sr.library("jax"), sr.library("torch")
->>> for lib in (sr, jax, torch):
+>>> jax, torch, mlx = sr.library("jax"), sr.library("torch"), sr.library("mlx")
+>>> for lib in (sr, jax, torch, mlx):
 ...     print(
 ...         lib.result_type("int64", "float32").value,
 ...         lib.ufunc_dtype("true_divide", "int32", "int32").value,
@@ -227,14 +230,19 @@ See [Facts about names](https://sofeikov.github.io/shaperules/guide/facts/).
 float64 float64 int64
 float32 float32 int32
 float32 float32 int64
->>> [type(lib.squeeze((3, 4), 0)).__name__ for lib in (sr, jax, torch)]
-['Refused', 'Refused', 'Known']
->>> [type(lib.index((5,), slice(None, None, -1))).__name__ for lib in (sr, jax, torch)]
-['Known', 'Known', 'Refused']
+float32 float32 int32
+>>> [type(lib.squeeze((3, 4), 0)).__name__ for lib in (sr, jax, torch, mlx)]
+['Refused', 'Refused', 'Known', 'Refused']
+>>> [type(lib.index((5,), slice(None, None, -1))).__name__ for lib in (sr, jax, torch, mlx)]
+['Known', 'Known', 'Refused', 'Known']
+>>> [type(lib.index((5,), True)).__name__ for lib in (sr, jax, torch, mlx)]
+['Known', 'Known', 'Known', 'Refused']
+>>> [type(lib.product_dtype("matmul", "int32", "int32")).__name__ for lib in (sr, jax, torch, mlx)]
+['Known', 'Known', 'Known', 'Refused']
 
 ```
 
-JAX is answered for in its default 32-bit mode, and `sr.library("jax", x64=True)` answers for its 64-bit mode. See [JAX](https://sofeikov.github.io/shaperules/guide/jax/) and [torch](https://sofeikov.github.io/shaperules/guide/torch/).
+JAX is answered for in its default 32-bit mode, and `sr.library("jax", x64=True)` answers for its 64-bit mode; MLX for its CPU device. See [JAX](https://sofeikov.github.io/shaperules/guide/jax/), [torch](https://sofeikov.github.io/shaperules/guide/torch/) and [MLX](https://sofeikov.github.io/shaperules/guide/mlx/).
 
 ### Rules found by calling the function
 
@@ -351,6 +359,7 @@ The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy
 - [Found rules](https://sofeikov.github.io/shaperules/guide/found-rules/): a rule for a function with none, found by calling it on small shapes
 - [JAX](https://sofeikov.github.io/shaperules/guide/jax/): the rules answering for JAX, in its 32-bit and 64-bit modes
 - [torch](https://sofeikov.github.io/shaperules/guide/torch/): the rules answering for torch
+- [MLX](https://sofeikov.github.io/shaperules/guide/mlx/): the rules answering for MLX, on its CPU device
 - [Layouts](https://sofeikov.github.io/shaperules/guide/layouts/): strides, offsets, and whether a call copies
 - [Runs of axes](https://sofeikov.github.io/shaperules/guide/runs/): shapes with any number of leading axes
 - [Writing a client](https://sofeikov.github.io/shaperules/guide/clients/): a run-time client and a static one

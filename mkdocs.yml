@@ -1,5 +1,5 @@
 site_name: shaperules
-site_description: The shape and dtype of a NumPy, JAX or torch call before it runs. Symbolic sizes, three answers, pure Python with no dependencies.
+site_description: The shape and dtype of a NumPy, JAX, torch or MLX call before it runs. Symbolic sizes, three answers, pure Python with no dependencies.
 site_url: https://sofeikov.github.io/shaperules/
 repo_url: https://github.com/sofeikov/shaperules
 repo_name: sofeikov/shaperules
@@ -143,6 +143,7 @@ nav:
       - Other libraries:
           - JAX: guide/jax.md
           - torch: guide/torch.md
+      - MLX: guide/mlx.md
       - Beyond one answer:
           - Repairs: guide/repairs.md
           - Preconditions: guide/requires.md
