@@ -1,9 +1,11 @@
 """Tests for `shaperules.graph`: bidirectional whole-DAG repair and NumPy soundness."""
 from __future__ import annotations
 
+import copy
 import functools
 import itertools
 import os
+import pickle
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
@@ -1270,6 +1272,26 @@ def test_an_exchange_of_axes_in_the_words_of_the_library() -> None:
     chain = Chain({"x": ("B", "T", "D"), "w": ("K", "D")}, [Step("matmul", Ref("x"), Ref("w"))])
     found = sr.library("array-api-strict").repair_graph(chain)
     assert str(found[0]) == "edge w -> node 0[1]: moveaxis(1, 0)"
+
+
+@pytest.mark.parametrize(("chain", "options", "kind"), [
+    (Chain({"x": (2, 3)}, [Step("transpose", Ref("x"))]), {}, None),
+    (Chain({"x": (2, 3)}, [Step("reduce", Ref("x"), axis=0)]), {"expect": (2,)}, StepEdit),
+    (Chain({"x": ("B", "T", "D"), "w": ("K", "D")}, [Step("matmul", Ref("x"), Ref("w"))]), {}, EdgeEdit),
+    (Chain({"x": ("A", "B")}, [Step("index", Ref("x"), (..., 0))]), {"allow_guarded": True}, StepEdit),
+])
+@pytest.mark.parametrize("again", [lambda value: pickle.loads(pickle.dumps(value)), copy.deepcopy])
+def test_a_repair_is_pickled_and_copied(
+    chain: Chain, options: dict[str, Any], kind: Any, again: Callable[[Any], Any]
+) -> None:
+    found = sr.repair_graph(chain, **options)
+    assert {type(edit) for repair in found for edit in repair.edits} >= ({kind} if kind else set())
+    assert any(repair.guard != TRUE for repair in found) == bool(options.get("allow_guarded"))
+    for repair in found:
+        made = again(repair)
+        assert made == repair and str(made) == str(repair)
+        with pytest.raises(TypeError):
+            made.shapes["x"] = (1,)
 
 
 def test_no_repair_holds_a_smaller_one() -> None:

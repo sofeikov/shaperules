@@ -262,6 +262,12 @@ class EdgeEdit:
         return f"edge {self.source_ref.to} -> node {self.consumer}[{self.arg_index}]: {self.adapter}"
 
 
+def _graph_repair(
+    edits: tuple[Edit, ...], chain: Chain, shapes: dict[str | int, Shape], result: Shape, guard: Condition
+) -> GraphRepair:
+    return GraphRepair(edits, chain, MappingProxyType(shapes), result, guard)
+
+
 @dataclass(frozen=True, slots=True)
 class GraphRepair:
     """One proven repair of a `Chain`, with the shape of every step and the guard they hold under.
@@ -288,6 +294,15 @@ class GraphRepair:
     shapes: Mapping[str | int, Shape]
     result: Shape
     guard: Condition = field(default=TRUE)
+
+    def __reduce__(
+        self,
+    ) -> tuple[
+        Callable[[tuple[Edit, ...], Chain, dict[str | int, Shape], Shape, Condition], GraphRepair],
+        tuple[tuple[Edit, ...], Chain, dict[str | int, Shape], Shape, Condition],
+    ]:
+        # A read-only mapping is not pickled: the repair is rebuilt from a plain one.
+        return (_graph_repair, (self.edits, self.chain, dict(self.shapes), self.result, self.guard))
 
     def __str__(self) -> str:
         """Format all edits separated by semicolons, or `no edit`."""
