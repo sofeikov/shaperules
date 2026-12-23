@@ -45,6 +45,7 @@ from .cases import (
     Compare,
     Condition,
     Divides,
+    _is_small,
     all_of,
     any_of,
     compare,
@@ -464,8 +465,9 @@ class Open:
         step: The 0-based index of the step that left this path open.
         when: The path's condition when it stopped.
         reason: Why it stopped: the step's `Unknown.reason`, `"too many cases"`
-            when the pass exceeded `max_paths`, `"too many layout cases"` when
-            the cases of one view did under `no_copy=True`, or a note about a
+            when the pass exceeded `max_paths`, `"too many comparisons"` when
+            the conditions of its paths grew too long, `"too many layout cases"`
+            when the cases of one view did under `no_copy=True`, or a note about a
             fresh size.
     """
 
@@ -715,16 +717,45 @@ def _factor_common(condition: Condition) -> list[Condition]:
     if not isinstance(condition, AnyOf) or len(condition.parts) <= 1:
         return [condition]
 
-    clauses = [_clause_parts(part) for part in condition.parts]
-    key_maps = [{_conjunct_key(lit): lit for lit in clause} for clause in clauses]
-    shared_keys = [key for key in key_maps[0] if all(key in km for km in key_maps[1:])]
-    if not shared_keys:
+    common, rests = _split_common(condition.parts)
+    if not common:
         return [condition]
-    shared_set = set(shared_keys)
-    common = [key_maps[0][key] for key in shared_keys]
-    remainders = [all_of(*(lit for lit in clause if _conjunct_key(lit) not in shared_set)) for clause in clauses]
-    rest = _tidy_guard(any_of(*remainders))
+    rest = _tidy_guard(any_of(*rests))
     return common if rest == TRUE else [*common, rest]
+
+
+def _split_common(conditions: Sequence[Condition]) -> tuple[list[Condition], list[Condition]]:
+    """The parts that every one of `conditions` states, and what each of them states besides."""
+    clauses = [{_conjunct_key(part): part for part in _clause_parts(condition)} for condition in conditions]
+    common = {key: part for key, part in clauses[0].items() if all(key in clause for clause in clauses[1:])}
+    if not common:
+        return [], list(conditions)
+    rests = [all_of(*(part for key, part in clause.items() if key not in common)) for clause in clauses]
+    return list(common.values()), rests
+
+
+def _either(*conditions: Condition) -> Condition:
+    """The conditions joined by "or", a long one with what they all state written once: `A and (B or C)`.
+
+    Paths that meet share the steps before they split. As `(A and B) or (A and C)`, with `A` the condition of those
+    steps, a guard would double at each step where paths split and meet again. A short one is written out, a clause for
+    each path: it reads well, and `_tidy_guard` simplifies clauses beside each other.
+    """
+    if _is_small(AnyOf(conditions)):
+        return any_of(*conditions)
+    common, rests = _split_common(conditions)
+    return all_of(*common, any_of(*rests))
+
+
+def _ways(when: Condition, depth: int = 2) -> tuple[Condition, ...]:
+    """The conditions that `_either` joined, and those joined in them, `depth` levels down.
+
+    The "or" of a joined condition comes last, and each way states the parts before it too.
+    """
+    *common, last = _clause_parts(when) or [when]
+    if not depth or not isinstance(last, AnyOf):
+        return (when,)
+    return tuple(way for part in last.parts for way in _ways(all_of(*common, part), depth - 1))
 
 
 def _two_name_equal(left: Dim | int, right: Dim | int) -> tuple[str, str] | None:
@@ -949,6 +980,10 @@ def _match_expect(
 
 _MAX_TRAILS = 8
 """The most ways to write the steps' shapes that one path of `_walk` keeps."""
+
+
+_PATH_LENGTH = 256
+"""`_walk` stops where its paths together hold more comparisons than this many for each of `max_paths`, at least 256."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1291,14 +1326,12 @@ def _kept_or_copied(step: Step, state: _State, shape: Shape) -> _Held:
     return _Unlaid(answer.reason if isinstance(answer, Unknown) else "layout does not support runs of axes", shape)
 
 
-_Merged: TypeAlias = tuple[Condition, tuple[Shape, ...], "tuple[_Held, ...] | None", tuple[_Trail, ...]]
-"""What the paths with the same shapes still needed share: `(when, shapes, layouts, trails)`."""
+_Met: TypeAlias = tuple[Condition, tuple[Shape, ...], "tuple[_Held, ...] | None", tuple[_Trail, ...]]
+"""One of the paths that meet after a step, `(when, shapes, layouts, trails)`: the shapes still needed are the same."""
 
 
 def _writes(shapes: tuple[Shape, ...], trail: _Trail, facts: Facts) -> bool:
     """Whether `shapes` are proven the shapes of `trail` too, wherever its condition holds."""
-    if isinstance(trail.when, AnyOf):
-        return all(_writes(shapes, _Trail(part, trail.shapes), facts) for part in trail.when.parts)
     pairs = [
         (ours, theirs)
         for one, two in zip(shapes, trail.shapes, strict=True) if one != two
@@ -1306,32 +1339,40 @@ def _writes(shapes: tuple[Shape, ...], trail: _Trail, facts: Facts) -> bool:
     ]
     if not pairs:
         return True
-    try:
-        known = trail.when.facts_part(facts)
-    except Contradiction:
-        return True
-    return all(
-        isinstance(ours, (int, PolyForm)) and isinstance(theirs, (int, PolyForm)) and equal(ours, theirs, known)
-        for ours, theirs in pairs
-    )
+    for way in _ways(trail.when):
+        try:
+            known = way.facts_part(facts)
+        except Contradiction:
+            continue
+        if not all(
+            isinstance(ours, (int, PolyForm)) and isinstance(theirs, (int, PolyForm)) and equal(ours, theirs, known)
+            for ours, theirs in pairs
+        ):
+            return False
+    return True
 
 
-def _joined(trails: tuple[_Trail, ...], more: tuple[_Trail, ...], facts: Facts) -> tuple[_Trail, ...]:
-    """The trails of two paths that became one: two trails are one where the shapes of either are right for both.
+def _joined(paths: Sequence[tuple[_Trail, ...]], facts: Facts) -> tuple[_Trail, ...]:
+    """The trails of paths that became one: two trails are one where the shapes of either are right for both.
 
     So `(n, h)` where `h != 1` takes in `(n, 1)` where `h == 1`, and a chain does not split in two at each such step.
     """
-    out = list(trails)
-    for new in more:
-        for at, old in enumerate(out):
-            shapes = old.shapes if _writes(old.shapes, new, facts) else new.shapes
-            if shapes is old.shapes or _writes(shapes, old, facts):
-                out[at] = _Trail(any_of(old.when, new.when), shapes)
+    if len(paths) == 1:
+        return paths[0]
+    groups: list[list[_Trail]] = []
+    for new in itertools.chain.from_iterable(paths):
+        for group in groups:
+            # Every trail of a group has the shapes that are right for all of it.
+            if _writes(group[0].shapes, new, facts):
+                group.append(_Trail(new.when, group[0].shapes))
+                break
+            if all(_writes(new.shapes, old, facts) for old in group):
+                group[:] = [*(_Trail(old.when, new.shapes) for old in group), new]
                 break
         else:
-            if len(out) < _MAX_TRAILS:
-                out.append(new)
-    return tuple(out)
+            if len(groups) < _MAX_TRAILS:
+                groups.append([new])
+    return tuple(_Trail(_either(*(trail.when for trail in group)), group[0].shapes) for group in groups)
 
 
 def _narrowed(trail: _Trail, case: Condition, shape: Shape, facts: Facts) -> _Trail | None:
@@ -1382,13 +1423,14 @@ def _walk(
     paths: list[_State] = [_State(TRUE, initial_shapes, base_facts, initial_layouts, first_trails)]
     opened: list[Open] = []
     huge_cases = max(4096, max_paths * 16)
+    longest = _PATH_LENGTH * max(256, max_paths)
     last_step = len(chain.steps) - 1
 
     for step_index, step in enumerate(chain.steps):
         if not paths:
             break
         live_keys = live_keys_by_step[step_index]
-        merged: dict[tuple[Any, ...], _Merged] = {}
+        merged: dict[tuple[Any, ...], list[_Met]] = {}
         step_open: list[Open] = []
         overflow = False
 
@@ -1400,7 +1442,7 @@ def _walk(
             layouts_tuple: tuple[_Held, ...] | None,
             trails: tuple[_Trail, ...],
             *,
-            _merged: dict[tuple[Any, ...], _Merged] = merged,
+            _merged: dict[tuple[Any, ...], list[_Met]] = merged,
             _track: bool = track_layouts,
         ) -> bool:
             merge_key: tuple[Any, ...] = (
@@ -1411,12 +1453,7 @@ def _walk(
                 if layouts_tuple is not None and _track
                 else shapes_tuple
             )
-            if merge_key in _merged:
-                old_when, old_shapes, old_layouts, old_trails = _merged[merge_key]
-                joined = _joined(old_trails, trails, base_facts)
-                _merged[merge_key] = (any_of(old_when, when), old_shapes, old_layouts, joined)
-            else:
-                _merged[merge_key] = (when, shapes_tuple, layouts_tuple, trails)
+            _merged.setdefault(merge_key, []).append((when, shapes_tuple, layouts_tuple, trails))
             return len(_merged) > max_paths
 
         for state in paths:
@@ -1492,7 +1529,7 @@ def _walk(
                 break
 
             expanded = cases.expanded()
-            candidates: list[_Merged] = []
+            candidates: list[_Met] = []
             has_fresh = False
             for case in expanded:
                 if not isinstance(case.then, Known):
@@ -1569,14 +1606,11 @@ def _walk(
             if overflow:
                 break
 
-        if overflow:
-            opened.extend(Open(step_index, state.when, "too many cases") for state in paths)
-            paths = []
-            break
-
-        opened.extend(step_open)
         next_paths: list[_State] = []
-        for cond, shapes_tuple, layouts_tuple, trails in merged.values():
+        for met in () if overflow else merged.values():
+            _, shapes_tuple, layouts_tuple, _ = met[0]
+            cond = _either(*(when for when, *_ in met))
+            trails = _joined([more for *_, more in met], base_facts)
             try:
                 path_facts = cond.facts_part(base_facts)
             except Contradiction:
@@ -1584,6 +1618,13 @@ def _walk(
             shapes_map = dict(zip(live_keys, shapes_tuple, strict=True))
             layouts_map = dict(zip(live_keys, layouts_tuple, strict=True)) if layouts_tuple is not None else None
             next_paths.append(_State(cond, shapes_map, path_facts, layouts_map, trails))
+        too_large = not _is_small(AnyOf(tuple(path.when for path in next_paths)), longest)
+        if overflow or too_large:
+            reason = "too many cases" if overflow else "too many comparisons"
+            opened.extend(Open(step_index, state.when, reason) for state in paths)
+            paths = []
+            break
+        opened.extend(step_open)
         paths = next_paths
 
     finished: dict[Shape, tuple[Condition, tuple[_Trail, ...]]] = {}
@@ -1604,7 +1645,7 @@ def _walk(
             )
         if last_shape in finished:
             old_when, old_trails = finished[last_shape]
-            when, trails = any_of(old_when, when), _joined(old_trails, trails, base_facts)
+            when, trails = _either(old_when, when), _joined((old_trails, trails), base_facts)
         finished[last_shape] = (when, trails)
 
     return (
@@ -1705,7 +1746,7 @@ def requires(
     Walks `chain` forward along each step's `Unknown.cases`, drops refusals,
     carries pinned sizes by substitution, merges paths whose remaining live
     shapes (and layouts under `no_copy=True`) agree, and stops if more than
-    `max_paths` live paths arise.
+    `max_paths` live paths arise or their conditions grow too long.
 
     Args:
         chain: The `Chain` of inputs and steps to check.
@@ -1714,6 +1755,9 @@ def requires(
             size at that axis). None leaves the last shape unconstrained.
         max_paths: Maximum number of live paths followed at one step; above
             this the pass stops and marks the paths open with `"too many cases"`.
+            It also stops, with `"too many comparisons"`, where the
+            conditions of those paths together hold more than 256
+            comparisons for each of `max_paths`, which counts as 256 at least.
         no_copy: When True, also requires that every `reshape` and `ravel` in
             the chain keeps its buffer (no copy), carrying layouts through
             `shaperules.layout`. NumPy only: raises `ValueError` on other

@@ -16,7 +16,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import _dialect
+from shaperules import _dialect, chains
 from shaperules._libraries import NUMPY
 from shaperules.cases import FALSE, TRUE, all_of, any_of, compare, divides
 from shaperules.chains import Chain, GuardParts, Path, Precondition, Ref, Step, _tidy_guard
@@ -630,6 +630,73 @@ def test_an_open_path_says_that_the_layout_cases_ran_out() -> None:
     # Where a size is unknown, the reason of the shape rule is the right one.
     unknown = Chain({"x": ("a", "b")}, [Step("transpose", Ref("x")), Step("reshape", Ref(0), ("m", -1))])
     assert [o.reason for o in sr.requires(unknown, no_copy=True).open] == ["reshape: a*b elements must divide by m"]
+
+
+def _layers(count: int, residual: bool = False) -> Chain:
+    """`x = x @ w + b`, or `x = x + (x @ w + b)`, again and again. Every size has a name of its own."""
+    inputs: dict[str, tuple[str, ...]] = {"x": ("n", "d")}
+    steps: list[Step] = []
+    last = Ref("x")
+    for i in range(count):
+        inputs[f"w{i}"], inputs[f"b{i}"] = (f"p{i}", f"q{i}"), (f"g{i}",)
+        start = last
+        for rule, other in (("matmul", f"w{i}"), ("broadcast", f"b{i}")):
+            steps.append(Step(rule, last, Ref(other)))
+            last = Ref(len(steps) - 1)
+        if residual:
+            steps.append(Step("broadcast", start, last))
+            last = Ref(len(steps) - 1)
+    return Chain(inputs, steps)
+
+
+@pytest.mark.parametrize("no_copy", [False, True])
+def test_the_guard_of_a_stack_of_layers_grows_with_the_layers(no_copy: bool) -> None:
+    # Two paths meet at each product. Written once for each of them, the condition of the layers before would double:
+    # the guard of 16 layers had 6 million characters.
+    guards = {}
+    for count in (8, 16, 24):
+        pre = sr.requires(_layers(count), no_copy=no_copy)
+        assert pre.complete and len(pre.paths) == 2 and pre.necessary == pre.guard
+        guards[count] = str(pre.guard)
+    assert len(guards[16]) < 3000
+    assert len(guards[24]) - len(guards[16]) < 1.1 * (len(guards[16]) - len(guards[8]))
+
+
+@pytest.mark.parametrize("residual", [False, True])
+def test_the_guard_of_two_layers_is_exact(residual: bool) -> None:
+    chain = _layers(2, residual)
+    pre = sr.requires(chain)
+    assert pre.complete
+    guard = _eval_compiled(str(pre.guard))
+    runners: list[StepRunner] = []
+    for step in chain.steps:
+        one, two = (arg.to for arg in step.args)
+        run = np.matmul if step.rule == "matmul" else np.add
+        runners.append(lambda env, run=run, one=one, two=two: run(env[one], env[two]))
+    names = pre.guard.names()
+    assert len(names) == 7
+    for values in itertools.product(range(3), repeat=len(names)):
+        sizes = {"n": 2, **dict(zip(names, values, strict=True))}
+        inputs = {name: sr.substitute_shape(given, sizes) for name, given in chain.inputs.items()}
+        ran, shape = _run_numpy(inputs, runners, sizes)
+        assert eval(guard, {}, sizes) == pre.guard.holds(sizes) == ran, sizes
+        assert [sr.substitute_shape(path.shape, sizes) for path in pre.paths if path.when.holds(sizes)] == [shape] * ran
+
+
+def test_too_many_comparisons_leave_the_paths_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chains, "_PATH_LENGTH", 1)
+    chain = _layers(4, residual=True)
+    short = sr.requires(chain)
+    assert not short.complete and short.guard == FALSE and short.paths == ()
+    assert {(one.step, one.reason) for one in short.open} == {(10, "too many comparisons")}
+    full = sr.requires(chain, max_paths=1024)
+    assert full.complete
+    names = full.guard.names()
+    for name, other in itertools.product(names, names):
+        for size in (0, 1, 3):
+            sizes = {**dict.fromkeys(names, 1), name: size, other: size}
+            assert short.necessary.holds(sizes) or not full.guard.holds(sizes)
+    assert short.necessary.holds(dict.fromkeys(names, 3))
 
 
 def test_always_refuses_and_always_runs() -> None:

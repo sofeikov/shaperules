@@ -63,7 +63,7 @@ from .dims import (
     substitute,
     unequal,
 )
-from .facts import Contradiction, Facts, _solve_unit
+from .facts import Contradiction, Facts, _solve_unit, _stated
 from .forms import PolyForm
 from .outcome import Known, Refused
 
@@ -483,9 +483,11 @@ class AllOf(Condition):
         return out
 
     def _facts_part(self, facts: Facts) -> Facts:
-        for part in self.parts:
-            facts = part._facts_part(facts)
-        return facts
+        # Each part is read by itself, and what the facts imply together is then worked out once, not once a part.
+        given = set(facts._stated)
+        found = [fact for part in self.parts for fact in part._facts_part(facts)._stated]
+        new = dict.fromkeys(fact for fact in found if fact not in given)
+        return _stated((*facts._stated, *new)) if new else facts
 
     def _pins(self, out: dict[str, int]) -> None:
         for part in self.parts:
@@ -942,8 +944,8 @@ What rules one out is nearly always found within it, and 50 times as much work i
 """
 
 
-def _is_small(condition: Condition) -> bool:
-    """Whether `condition` joins at most `_SMALL` comparisons, counted no further than that."""
+def _is_small(condition: Condition, most: int = _SMALL) -> bool:
+    """Whether `condition` joins at most `most` comparisons, counted no further than that."""
     stack, found = [condition], 0
     while stack:
         item = stack.pop()
@@ -951,7 +953,7 @@ def _is_small(condition: Condition) -> bool:
             stack.extend(item.parts)
         else:
             found += 1
-        if found + len(stack) > _SMALL:
+        if found + len(stack) > most:
             return False
     return True
 
