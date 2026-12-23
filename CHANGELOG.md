@@ -64,6 +64,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - `repair_graph` has one search for any number of edits, in place of `_search_single_edit` and `_search_multi_edit` ([#284](https://github.com/sofeikov/shaperules/issues/284)). It keeps the answers of the rules by step and operand shapes, compares drafts by the target shape of an adapter, and makes the adapters last, only for the repairs it returns. Property tests spoil one or two calls of chains that run and ask for a repair, and rebuild every repaired chain from its edits. With `allow_guarded=True` it follows the paths of fewer drafts, those that the demands ask for. The golden capture is recorded again.
 - The guide and the docstring of `repair_graph` say that a chain for torch names its reductions with `reduce_shape`, since `reduce` with `keepdims=True` is `Unknown` there ([#286](https://github.com/sofeikov/shaperules/issues/286)).
 - The three traces in the design of `repair_graph` give the demands that the code computes: a batch axis of a `matmul` operand may be 1 or left out ([#284](https://github.com/sofeikov/shaperules/issues/284)).
+- `test_the_edit_that_was_removed_is_found` draws calls that are one edit away from a proven one, in place of rejecting most of its draws, which failed a health check of Hypothesis at some seeds ([#335](https://github.com/sofeikov/shaperules/issues/335)).
 
 ## 0.20.1 (2026-12-22)
 
