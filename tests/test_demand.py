@@ -1,33 +1,47 @@
 """Property tests for `shaperules._demand`: lattice laws and Galois soundness."""
 from __future__ import annotations
 
+import importlib
+import itertools
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
-from hypothesis import example, given, settings
+import pytest
+from hypothesis import HealthCheck, example, given, reject, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
 from shaperules import Known
+from shaperules._context import LIBRARY
 from shaperules._demand import (
     BOT_DEMAND,
     BOT_SLOT,
     TOP_DEMAND,
     TOP_SLOT,
+    PatternKind,
     ShapeDemand,
     SlotDemand,
+    _options,
     at_least_slot,
+    at_most_slot,
     backward_demands,
     bcast_slot,
     demand_accepts,
+    demand_from_shape,
     exact_slot,
     fixed_demand,
+    join_demand,
     meet_demand,
     meet_slot,
     numel_demand,
+    slot_accepts,
     suffix_demand,
 )
+from shaperules._libraries import Library
 from shaperules.chains import _SHAPE_RULES, Ref, Step
+from shaperules.graph import _ask_step
 
 EXAMPLES = settings(max_examples=max(20, int(os.environ.get("SHAPERULES_EXAMPLES", "100"))), deadline=None)
 
@@ -37,13 +51,15 @@ _CONC_SHAPES = st.lists(st.integers(min_value=1, max_value=4), min_size=1, max_s
 
 @st.composite
 def _slot_strategy(draw: st.DrawFn) -> SlotDemand:
-    kind = draw(st.sampled_from(["top", "bot", "at_least", "bcast", "exact"]))
+    kind = draw(st.sampled_from(["top", "bot", "at_least", "at_most", "bcast", "exact"]))
     if kind == "top":
         return TOP_SLOT
     if kind == "bot":
         return BOT_SLOT
     if kind == "at_least":
         return at_least_slot(draw(st.integers(min_value=1, max_value=4)))
+    if kind == "at_most":
+        return at_most_slot(draw(st.integers(min_value=0, max_value=4)))
     d = draw(_DIMS)
     if kind == "bcast":
         return bcast_slot(d)
@@ -52,7 +68,11 @@ def _slot_strategy(draw: st.DrawFn) -> SlotDemand:
 
 @st.composite
 def _demand_strategy(draw: st.DrawFn) -> ShapeDemand:
-    kind = draw(st.sampled_from(["top", "bot", "fixed", "suffix", "numel"]))
+    kind = draw(st.sampled_from(["top", "bot", "fixed", "suffix", "numel", "join"]))
+    if kind == "join":
+        return join_demand(*(
+            fixed_demand(draw(st.lists(_slot_strategy(), max_size=3))) for _ in range(draw(st.integers(2, 3)))
+        ))
     if kind == "top":
         return TOP_DEMAND
     if kind == "bot":
@@ -74,11 +94,17 @@ def test_slot_meet_commutative_and_idempotent(a: SlotDemand, b: SlotDemand) -> N
     assert meet_slot(a, BOT_SLOT) == BOT_SLOT
 
 
+def _spelled(demand: ShapeDemand) -> set[str]:
+    """The options of `demand` as text, in no order."""
+    return {str(option) for option in _options(demand)}
+
+
 @EXAMPLES
 @given(_demand_strategy(), _demand_strategy())
 def test_demand_meet_commutative_and_idempotent(a: ShapeDemand, b: ShapeDemand) -> None:
-    assert meet_demand(a, b) == meet_demand(b, a)
-    assert meet_demand(a, a) == a
+    # The options of a join stand likeliest first, so their order follows that of the two.
+    assert _spelled(meet_demand(a, b)) == _spelled(meet_demand(b, a))
+    assert _spelled(meet_demand(a, a)) == _spelled(a)
     assert meet_demand(a, TOP_DEMAND) == a
     assert meet_demand(a, BOT_DEMAND) == BOT_DEMAND
 
@@ -209,3 +235,458 @@ def test_broadcast_to_demand_with_any() -> None:
     edges = backward_demands(step, TOP_DEMAND, env)
     assert len(edges) == 1
     assert demand_accepts(edges[0][2], (1, 3))
+
+
+# --- A demand comes from the output, the parameters and the other operands alone (#284) ---
+
+LIBRARIES = ("numpy", "torch", "jax", "mlx", "array-api-strict")
+
+_SIZES = st.one_of(st.integers(min_value=0, max_value=4), st.sampled_from([sr.dim("n"), sr.dim("m"), sr.dim("n*m")]))
+_SHAPES: st.SearchStrategy[sr.Shape] = st.lists(_SIZES, max_size=4).map(tuple)
+
+
+def _profile(name: str) -> Library:
+    """The profile the rules read for the library `name`."""
+    module = importlib.import_module(f"shaperules._libraries.{name.replace('-', '_')}")
+    found = [value for value in vars(module).values() if isinstance(value, Library)]
+    return next(value for value in found if value.name == name)
+
+
+@contextmanager
+def _library(name: str) -> Iterator[Any]:
+    """Answer for the library `name`, as its `repair_graph` does, and give what `_ask_step` asks."""
+    token = LIBRARY.set(_profile(name))
+    try:
+        yield None if name == "numpy" else sr.library(name)
+    finally:
+        LIBRARY.reset(token)
+
+
+def _asked(library: str, step: Step, out: ShapeDemand | sr.Shape, **known: sr.Shape) -> ShapeDemand:
+    """The demand on operand `x` of `step`, for an output `out`."""
+    demand = out if isinstance(out, ShapeDemand) else demand_from_shape(out)
+    with _library(library):
+        return next(found for _, ref, found in backward_demands(step, demand, dict(known)) if ref.to == "x")
+
+
+@st.composite
+def _axes_of(draw: st.DrawFn, rank: int) -> Any:
+    """An `axis` argument for an array of `rank` axes: in range or not, one or several, or None."""
+    one = st.integers(min_value=-rank - 1, max_value=rank)
+    return draw(st.one_of(one, one, st.none(), st.lists(one, max_size=3).map(tuple)))
+
+
+@st.composite
+def _shape_near(draw: st.DrawFn, shape: sr.Shape) -> sr.Shape:
+    """A shape that often fits beside `shape`: some axes 1, some gone, one resized, or any shape."""
+    if draw(st.integers(0, 3)) == 0:
+        return draw(_SHAPES)
+    sizes = [draw(st.sampled_from([size, size, size, 1])) for size in shape]
+    if sizes and draw(st.booleans()):
+        sizes[draw(st.integers(0, len(sizes) - 1))] = draw(_SIZES)
+    return tuple(sizes[draw(st.sampled_from([0, 0, 0, 1])):])
+
+
+@st.composite
+def _contracted_with(draw: st.DrawFn, rule: str, x: sr.Shape, x_is_left: bool) -> sr.Shape:
+    """A shape a product of `rule` takes beside `x`: the axes joined agree, and the others are often not those of `x`.
+
+    A shape near `x` seldom does, unless its sizes are equal or 1.
+    """
+    if not x or draw(st.integers(0, 4)) == 0:
+        return draw(_shape_near(x))
+    if rule == "vecdot":
+        return (*draw(_shape_near(x[:-1])), x[-1])
+    if rule == "inner":
+        return (*draw(st.lists(_SIZES, max_size=2)), x[-1])
+    # `matmul` and `dot` join the last axis of the left operand to the last but one of the right.
+    joined = x[-1] if x_is_left or len(x) == 1 else x[-2]
+    if draw(st.integers(0, 3)) == 0:
+        return (joined,)
+    pair = (joined, draw(_SIZES)) if x_is_left else (draw(_SIZES), joined)
+    batch = draw(_shape_near(x[:-2])) if rule == "matmul" else tuple(draw(st.lists(_SIZES, max_size=1)))
+    return (*batch, *pair)
+
+
+@st.composite
+def _call(draw: st.DrawFn, rule: str, x: sr.Shape) -> tuple[Step, dict[str | int, sr.Shape]]:
+    """A call of `rule` with the operand `x` under repair and its other operands, `y` and `z`."""
+    rank = len(x)
+    y, z = draw(_shape_near(x)), draw(_shape_near(x))
+    env: dict[str | int, sr.Shape] = {"x": x, "y": y, "z": z}
+    one = st.integers(min_value=-rank - 1, max_value=rank)
+    axis = draw(_axes_of(rank))
+    flag = draw(st.booleans())
+    count = st.integers(min_value=0, max_value=3)
+    others = [Ref("x"), draw(st.sampled_from([Ref("y"), Ref("x"), y])), draw(st.sampled_from([Ref("z"), z]))]
+    operands = draw(st.permutations(others[:draw(st.integers(1, 3))]))
+    args: tuple[tuple[str, Any], ...]
+    if rule in ("reduce", "arg_reduce"):
+        args = (("shape", Ref("x")), ("axis", axis), ("keepdims", flag))
+    elif rule == "reduce_shape":
+        name = draw(st.sampled_from(sorted(sr.reduce_shape_names())))
+        args = (("name", name), ("shape", Ref("x")), ("axis", axis), ("keepdims", flag))
+    elif rule == "transpose":
+        axes = draw(st.one_of(st.none(), st.permutations(range(rank)).map(tuple), st.lists(one, max_size=3).map(tuple)))
+        args = (("shape", Ref("x")), ("axes", axes))
+    elif rule == "swapaxes":
+        args = (("shape", Ref("x")), ("axis1", draw(one)), ("axis2", draw(one)))
+    elif rule == "moveaxis":
+        args = (("shape", Ref("x")), ("source", draw(one)), ("destination", draw(one)))
+        if rank > 1 and draw(st.booleans()):
+            args = (("shape", Ref("x")), ("source", (0, 1)), ("destination", (draw(one), draw(one))))
+    elif rule in ("squeeze", "expand_dims", "cumulative"):
+        args = (("shape", Ref("x")), ("axis", axis))
+    elif rule in ("partition", "argpartition"):
+        args = (("shape", Ref("x")), ("kth", draw(st.integers(-2, 2))), ("axis", axis))
+    elif rule == "diff":
+        ends = [draw(st.sampled_from([None, Ref("y"), y, Ref("x"), ()])), draw(st.sampled_from([None, Ref("z"), z]))]
+        data: Any = Ref("x")
+        if flag and draw(st.booleans()):
+            data, ends[0] = Ref("y"), Ref("x")
+        args = (("shape", data), ("n", draw(count)), ("axis", draw(one)), ("prepend", ends[0]), ("append", ends[1]))
+    elif rule == "pad":
+        pair = st.tuples(count, count)
+        width = draw(st.one_of(count, pair, st.lists(pair, min_size=rank, max_size=rank).map(tuple), st.just("n")))
+        args = (("shape", Ref("x")), ("pad_width", width), ("mode", draw(st.sampled_from(["constant", "edge"]))))
+    elif rule == "repeat":
+        repeats = draw(st.one_of(count, st.lists(count, max_size=3).map(tuple), st.just("n")))
+        args = (("shape", Ref("x")), ("repeats", repeats), ("axis", axis))
+    elif rule == "tile":
+        args = (("shape", Ref("x")), ("reps", draw(st.one_of(count, st.lists(count, max_size=5).map(tuple)))))
+    elif rule == "concatenate":
+        args = (("shapes", operands), ("axis", draw(st.one_of(one, one, st.none()))))
+    elif rule == "stack":
+        args = (("shapes", operands), ("axis", draw(one)))
+    elif rule in ("broadcast", "broadcast_arrays"):
+        return Step(rule, *operands), env
+    elif rule == "where":
+        args = tuple(zip(("condition", "x", "y"), draw(st.permutations(others)), strict=True))
+    elif rule == "clip":
+        ends = [others[1], draw(st.sampled_from([None, others[2]]))]
+        args = (("a", Ref("x")), *zip(("a_min", "a_max"), draw(st.permutations(ends)), strict=True))
+        if flag:
+            args = (("a", ends[0]), ("a_min", Ref("x")), ("a_max", ends[1]))
+    elif rule == "broadcast_to":
+        args = (("shape", Ref("x")), ("target", draw(st.sampled_from([x, (2, *x), y, Ref("y")]))))
+    elif rule == "reshape":
+        turned = draw(st.permutations(x))
+        news = [(-1,), tuple(turned), (*turned, 1), (*x[1:], -1)]
+        args = (("shape", Ref("x")), ("newshape", draw(st.sampled_from(news))))
+    elif rule == "ravel":
+        args = (("shape", Ref("x")),)
+    elif rule == "outer":
+        args = tuple(zip(("a", "b"), draw(st.permutations(others[:2])), strict=True))
+    else:
+        y = env["y"] = draw(_contracted_with(rule, x, flag))
+        pair = (Ref("x"), draw(st.sampled_from([Ref("y"), Ref("y"), Ref("y"), Ref("x"), y])))
+        args = tuple(zip(("a", "b"), pair if flag else pair[::-1], strict=True))
+    # Some of the arguments by position, the rest by keyword.
+    split = draw(st.integers(0, len(args)))
+    return Step(rule, *(value for _, value in args[:split]), **dict(args[split:])), env
+
+
+@st.composite
+def _demand_around(draw: st.DrawFn, result: sr.Shape) -> ShapeDemand:
+    """A demand that accepts `result`: often its sizes, some of them loosened, or any other demand that does."""
+    exact = demand_from_shape(result)
+    kind = draw(st.sampled_from(["exact", "tail", "loose", "suffix", "tail", "numel", "join", "any"]))
+    rank = len(result)
+    if kind == "exact":
+        return exact
+    if kind == "numel":
+        return numel_demand(sr.dims.prod(result), min_rank=draw(st.integers(0, rank)))
+    if kind == "join":
+        return join_demand(draw(_demand_strategy()), exact)
+    if kind == "any":
+        found = draw(_demand_strategy())
+        return found if demand_accepts(found, result) else TOP_DEMAND
+    if kind == "tail":
+        # A step after this one often asks for the last axis or two only, and for as many axes as there are.
+        return suffix_demand(exact.slots[max(0, rank - draw(st.integers(1, 2))):], min_rank=rank)
+    slots = [
+        draw(st.sampled_from([exact_slot(size), exact_slot(size), bcast_slot(size), TOP_SLOT]))
+        if not isinstance(size, int) else
+        draw(st.sampled_from([exact_slot(size), bcast_slot(size), at_least_slot(size), at_most_slot(size), TOP_SLOT]))
+        for size in result if not isinstance(size, sr.Run)
+    ]
+    if kind == "loose":
+        return fixed_demand(slots)
+    return suffix_demand(slots[draw(st.integers(0, len(slots))):], min_rank=draw(st.integers(0, len(slots))))
+
+
+_BACKWARD_RULES = (
+    "transpose", "swapaxes", "moveaxis", "reduce", "reduce_shape", "arg_reduce", "squeeze", "expand_dims",
+    "cumulative", "partition", "argpartition", "diff", "pad", "repeat", "tile", "concatenate", "stack",
+    "broadcast", "broadcast_arrays", "where", "clip", "broadcast_to", "matmul", "dot", "inner", "outer", "vecdot",
+    "reshape", "ravel",
+)
+
+
+@st.composite
+def _case(draw: st.DrawFn) -> tuple[str, Step, sr.Shape, ShapeDemand, dict[str | int, sr.Shape]]:
+    """A library, a call it takes, its right operand `x`, a demand on its output, and shapes known of its operands.
+
+    The shape known of `x` is any shape, as the shape a broken chain gives it is, or none. That of `y` and `z` is
+    the right one or none, as for an operand whose own step is refused.
+    """
+    library = draw(st.sampled_from(LIBRARIES))
+    x = draw(_SHAPES)
+    step, env = draw(_call(draw(st.sampled_from(_BACKWARD_RULES)), x))
+    with _library(library) as dialect:
+        try:
+            outcome = _ask_step(step, env, None, dialect)
+        except (TypeError, ValueError):
+            reject()
+    if not isinstance(outcome, Known):
+        reject()
+    known = {name: shape for name, shape in env.items() if name != "x" and draw(st.integers(0, 3))}
+    wrong = draw(st.one_of(st.none(), _SHAPES))
+    if wrong is not None:
+        known["x"] = wrong
+    return library, step, x, draw(_demand_around(outcome.value)), known
+
+
+_XY = (Ref("x"), Ref("y"))
+_ROWS_OPEN = ShapeDemand(PatternKind.SUFFIX, (exact_slot(5),), None, 2)
+_EMPTY_OR_NOT = join_demand(demand_from_shape((0, 0, 1)), fixed_demand((TOP_SLOT,)))
+
+
+@settings(EXAMPLES, max_examples=5 * EXAMPLES.max_examples, suppress_health_check=[HealthCheck.filter_too_much])
+@given(_case())
+# The four cases of #284: a wrong rank, `axis` None, `prepend`, and an operand with no shape.
+@example(("numpy", Step("reduce", Ref("x"), axis=-1), (2, 3, 4), demand_from_shape((2, 3)), {"x": (2, 12)}))
+@example(("numpy", Step("cumulative", Ref("x"), axis=None), ("A", "B"), demand_from_shape(("A*B",)), {"x": ("B", "C")}))
+@example(("numpy", Step("partition", Ref("x"), 0, axis=None), (2, 3), demand_from_shape((6,)), {"x": (3, 4)}))
+@example(("numpy", Step("argpartition", Ref("x"), 0, axis=None), (2, 3), demand_from_shape((6,)), {"x": (3, 4)}))
+@example(("numpy", Step("diff", Ref("x"), 1, 0, prepend=(1,)), (4,), demand_from_shape((4,)), {"x": (7,)}))
+@example(("numpy", Step("where", (1, 1), *_XY), (7, 1), demand_from_shape((7, 5)), {"x": (7, "D")}))
+# An operand with no axes: torch reduces it over axis 0, JAX keeps no axis, and NumPy accumulates it to one.
+@example(("torch", Step("reduce_shape", "sum", Ref("x"), axis=(0,), keepdims=True), (), demand_from_shape(()), {}))
+@example(("jax", Step("reduce_shape", "median", Ref("x"), keepdims=True), (), demand_from_shape((1,)), {}))
+@example(("numpy", Step("cumulative", Ref("x"), axis=0), (), demand_from_shape((1,)), {}))
+# torch squeezes no axis but one of size 1, and takes `axis=()` as every axis in a reduction.
+@example(("torch", Step("squeeze", Ref("x"), axis=0), (2, 3), demand_from_shape((2, 3)), {"x": (2, 3, 4)}))
+@example(("torch", Step("reduce_shape", "sum", Ref("x"), axis=()), (2, 3), demand_from_shape(()), {"x": (2,)}))
+# With `n` 0, NumPy's `diff` returns the array and does not read its ends.
+@example(("numpy", Step("diff", Ref("x"), n=0, prepend=Ref("x")), (2, 12), demand_from_shape((2, 12)), {"x": (4, 6)}))
+@example(("numpy", Step("diff", Ref("y"), n=0, axis=0, prepend=Ref("x")), (0,), demand_from_shape(()), {}))
+# The last axis of a product is the right operand's, so it says nothing of the left one.
+@example(("numpy", Step("matmul", *_XY), (3, 4), _ROWS_OPEN, {"y": (4, 5)}))
+# torch leaves an operand of shape (0,) out of a join, whatever the axis, even where it is the only one.
+@example(("torch", Step("concatenate", [*_XY], axis=-2), (0,), _EMPTY_OR_NOT, {"y": (0,)}))
+@example(("torch", Step("concatenate", [Ref("x")], axis=2), (0,), demand_from_shape((0,)), {"x": (3, 0)}))
+# A volume with no rank asked for is one size only where the result has one axis.
+@example(("numpy", Step("pad", Ref("x"), 1), (0, 1), numel_demand(6), {}))
+@example(("numpy", Step("broadcast", *_XY), (2, 1), numel_demand(6), {"y": (3,)}))
+def test_demand_accepts_the_right_operand_whatever_the_known_shapes(
+    case: tuple[str, Step, sr.Shape, ShapeDemand, dict[str | int, sr.Shape]],
+) -> None:
+    """A wrong shape, or none, at the operand under repair never prunes the right one, nor does a sibling unknown."""
+    library, step, right, out_demand, known = case
+    right = sr.shape(*right)
+    known = {name: sr.shape(*shape) for name, shape in known.items()}
+    with _library(library):
+        for loc, ref, demand in backward_demands(step, out_demand, known):
+            assert ref.to != "x" or demand_accepts(demand, right), (
+                f"{library}: {step} gives {out_demand} from x={sr.fmt_shape(right)}, but at {loc}, with {known}, "
+                f"the demand is {demand}"
+            )
+
+
+_SMALL = [shape for rank in range(4) for shape in itertools.product((1, 2, 3), repeat=rank) if len({*shape}) == rank]
+
+
+@pytest.mark.parametrize("step", [
+    Step("matmul", *_XY), Step("matmul", *_XY[::-1]), Step("dot", *_XY), Step("dot", *_XY[::-1]), Step("inner", *_XY),
+    Step("outer", *_XY), Step("vecdot", *_XY), Step("broadcast", *_XY), Step("stack", [*_XY], -1),
+    Step("concatenate", [*_XY], 0), Step("concatenate", [*_XY], -1),
+], ids=repr)
+def test_demand_of_a_step_of_two_operands_on_every_small_shape(step: Step) -> None:
+    """Every pair of shapes with no two axes of one size, and every tail of the result with every least rank.
+
+    Such pairs tell each axis from the others, and random shapes seldom give one that fits.
+    """
+    fitting = 0
+    for x, y in itertools.product(_SMALL, repeat=2):
+        outcome = _ask_step(step, {"x": x, "y": y}, None, None)
+        if not isinstance(outcome, Known):
+            continue
+        fitting += 1
+        slots, rank = demand_from_shape(outcome.value).slots, len(outcome.value)
+        for kept, least in itertools.product(range(rank + 1), repeat=2):
+            out_demand = suffix_demand(slots[rank - kept:], min_rank=least)
+            for _, ref, demand in backward_demands(step, out_demand, {"x": (9,), "y": y}):
+                assert ref.to != "x" or demand_accepts(demand, x), (x, y, str(out_demand), str(demand))
+    assert fitting > 10
+
+
+@pytest.mark.parametrize("wrong", [None, (), (5,), (2, 12), (9, 9, 9, 9)])
+def test_demand_is_as_sharp_as_the_output_whatever_the_known_shape(wrong: sr.Shape | None) -> None:
+    """The formulas of the design, for an operand of no known shape or of any wrong one."""
+    known: dict[str, sr.Shape] = {} if wrong is None else {"x": wrong}
+    b, d, n = sr.dim("B"), sr.dim("D"), sr.dim("n")
+
+    def asked(step: Step, out: sr.Shape, **others: sr.Shape) -> ShapeDemand:
+        return _asked("numpy", step, sr.shape(*out), **known, **others)
+
+    x = Ref("x")
+    assert asked(Step("reduce", x, axis=-1), (2, 3)) == fixed_demand((exact_slot(2), exact_slot(3), TOP_SLOT))
+    assert asked(Step("reduce", x, axis=0), (b, d)) == fixed_demand((TOP_SLOT, exact_slot(b), exact_slot(d)))
+    assert asked(Step("reduce", x, axis=0, keepdims=True), (1, d)) == fixed_demand((TOP_SLOT, exact_slot(d)))
+    assert asked(Step("reduce", x, axis=0, keepdims=True), (2, d)).is_bot()
+    assert asked(Step("transpose", x, (1, 2, 0)), (b, d, n)) == demand_from_shape((n, b, d))
+    assert asked(Step("transpose", x), (b, d)) == demand_from_shape((d, b))
+    assert asked(Step("swapaxes", x, 0, -1), (b, d, n)) == demand_from_shape((n, d, b))
+    assert asked(Step("moveaxis", x, 0, -1), (b, d, n)) == demand_from_shape((n, b, d))
+    assert asked(Step("expand_dims", x, 1), (b, 1, d)) == demand_from_shape((b, d))
+    assert asked(Step("expand_dims", x, 1), (b, 2, d)).is_bot()
+    assert asked(Step("squeeze", x, axis=1), (b, d)) == demand_from_shape((b, 1, d))
+    assert asked(Step("diff", x, 2), (b, 3)) == demand_from_shape((b, 5))
+    assert asked(Step("pad", x, ((1, 2), (0, 1))), (b, d)) == demand_from_shape(sr.shape("B - 3", "D - 1"))
+    assert asked(Step("repeat", x, 2, axis=0), ("2*n", d)) == demand_from_shape((n, d))
+    assert asked(Step("cumulative", x, axis=0), (b, d)) == demand_from_shape((b, d))
+    assert asked(Step("partition", x, 0), (4, d)) == demand_from_shape((4, d))
+    for step in (Step("cumulative", x, axis=None), Step("reshape", x, (-1,))):
+        assert asked(step, (6,)) == numel_demand(6)
+    assert asked(Step("concatenate", [x, Ref("y")], 0), (b, d), y=(2, d)) == demand_from_shape(sr.shape("B - 2", "D"))
+    assert asked(Step("stack", [x, Ref("y")], 1), (b, 2, d)) == demand_from_shape((b, d))
+    where = asked(Step("where", (1, 1), x, Ref("y")), (7, 5))
+    assert where == suffix_demand((bcast_slot(7), bcast_slot(5)))
+
+
+def test_demand_reads_the_ends_of_diff() -> None:
+    """`prepend` and `append` take their lengths off the array's, and the array takes its own off an end's."""
+    step = Step("diff", Ref("x"), 1, 0, prepend=Ref("p"), append=(2,))
+    assert _asked("numpy", step, (4,), p=(1,)) == demand_from_shape((2,))
+    assert _asked("numpy", step, (4,), p=()) == demand_from_shape((2,))
+    # An end of unknown length leaves the array's open, but not its rank.
+    assert _asked("numpy", step, (4,)) == fixed_demand((TOP_SLOT,))
+    # One end alone is longer than the output allows.
+    assert _asked("numpy", step, (4,), p=(10,)).is_bot()
+    end = _asked("numpy", Step("diff", Ref("y"), axis=0, prepend=Ref("x")), (3, "D"), y=(3, "D"))
+    # One with no axes counts as one element.
+    assert demand_accepts(end, (1, "D")) and demand_accepts(end, ()) and not demand_accepts(end, (2, "D"))
+
+
+def test_demand_of_a_product_with_open_rows() -> None:
+    """The left operand of `matmul` has the output's rows, and the right one its columns."""
+    x, y = _XY
+    assert _asked("numpy", Step("matmul", x, y), _ROWS_OPEN, y=(4, 5)) == suffix_demand(
+        (TOP_SLOT, exact_slot(4)), min_rank=2
+    )
+    assert _asked("numpy", Step("matmul", y, x), _ROWS_OPEN, y=(3, 4)) == suffix_demand(
+        (exact_slot(4), exact_slot(5)), min_rank=2
+    )
+
+
+def test_demand_of_a_join_reads_the_output_and_the_siblings() -> None:
+    x, y = _XY
+    open_axis = fixed_demand((exact_slot(2), TOP_SLOT, exact_slot(2), exact_slot(3)))
+    assert _asked("numpy", Step("stack", [y, x], 0), open_axis, y=(5, 2, 3)) == demand_from_shape((5, 2, 3))
+    alone = _asked("numpy", Step("stack", [x, y], 0), open_axis)
+    assert alone == fixed_demand((TOP_SLOT, exact_slot(2), exact_slot(3)))
+    open_axis = fixed_demand((TOP_SLOT, exact_slot(4), exact_slot(3)))
+    assert _asked("numpy", Step("concatenate", [y, x], 1), open_axis, y=(5, 2, 3)) == demand_from_shape((5, 2, 3))
+    # A volume settles the axis joined once a sibling settles the others.
+    assert _asked("numpy", Step("concatenate", [y, x], 0), numel_demand(12), y=(1, 3)) == demand_from_shape((3, 3))
+    # Where a sibling does not fit the output, either is at fault: the demand accepts what fits one of them.
+    apart = _asked("numpy", Step("stack", [y, x], 0), demand_from_shape((2, 5)), y=(3,))
+    assert _spelled(apart) == {str(demand_from_shape((5,))), str(demand_from_shape((3,)))}
+
+
+def test_demand_of_a_join_that_leaves_an_operand_out() -> None:
+    """torch's `concatenate` of `(0,)` alone, or beside others, reads no axis of it."""
+    x, y = _XY
+    demand = _asked("torch", Step("concatenate", [x, y], axis=-2), _EMPTY_OR_NOT, y=(0,))
+    assert demand_accepts(demand, (0,)) and demand_accepts(demand, (0, 0, 1)) and not demand_accepts(demand, (2,))
+    assert _asked("torch", Step("concatenate", [x], axis=2), (0,)) == demand_from_shape((0,))
+
+
+def test_demand_keeps_a_volume() -> None:
+    """A step that keeps the volume, or multiplies it, passes it on whatever the rank of its output."""
+    x, y = _XY
+    kept = (
+        Step("diff", x, 0, prepend=(2,)), Step("cumulative", x, axis=0), Step("transpose", x),
+        Step("squeeze", x, axis=0), Step("where", (1,), x, ()), Step("broadcast", x, y), Step("tile", x, (1, 1)),
+    )
+    for step in kept:
+        demand = _asked("numpy", step, numel_demand(6), y=(1, 1))
+        assert demand_accepts(demand, (1, 2, 3)) and not demand_accepts(demand, (1, 5)), step
+    for step in (Step("tile", x, (2, 1)), Step("repeat", x, 2, axis=0), Step("stack", [x, y], 0)):
+        demand = _asked("numpy", step, numel_demand(12))
+        assert demand_accepts(demand, (2, 3)) and not demand_accepts(demand, (3, 4)), step
+    # Two axes repeated by an unknown count, or resized, keep no volume.
+    assert demand_accepts(_asked("numpy", Step("tile", x, "k"), numel_demand(12)), (5, 5))
+
+
+def test_demand_of_a_volume_is_a_size_where_there_is_one_axis() -> None:
+    """`pad` keeps no volume, but a result of one axis and 6 elements has the length 6."""
+    demand = _asked("numpy", Step("pad", Ref("x"), 1), numel_demand(6))
+    assert demand_accepts(demand, (4,)) and not demand_accepts(demand, (5,)) and demand_accepts(demand, (0, 1))
+    demand = _asked("numpy", Step("reduce", Ref("x"), axis=0), numel_demand(6))
+    assert demand_accepts(demand, (3, 6)) and not demand_accepts(demand, (6, 3)) and demand_accepts(demand, (5, 2, 3))
+
+
+def test_demand_of_a_step_that_is_empty_or_not() -> None:
+    """`diff` stops at 0, so an output of 0 asks for a length of at most `n`."""
+    demand = _asked("numpy", Step("diff", Ref("x"), 2), (0,))
+    assert [demand_accepts(demand, (size,)) for size in range(4)] == [True, True, True, False]
+
+
+def test_demand_joins_the_ranks_an_operand_may_have() -> None:
+    """torch reduces an operand with no axes over axis 0, and JAX does not."""
+    step = Step("reduce", Ref("x"), axis=0)
+    assert _spelled(_asked("torch", step, ())) == {str(fixed_demand((TOP_SLOT,))), str(fixed_demand(()))}
+    assert _asked("jax", step, ()) == fixed_demand((TOP_SLOT,))
+
+
+def test_demand_of_every_operand_wherever_it_stands() -> None:
+    """An operand given by keyword, in a list or in a keyword's list has the demand of one given by position."""
+    x, y = _XY
+    out, known = demand_from_shape((5, 3)), {"y": (3, 3)}
+    for step, where in (
+        (Step("concatenate", [x, y], 0), (0, 0)),
+        (Step("concatenate", shapes=[x, y], axis=0), ("shapes", 0)),
+    ):
+        found = {ref.to: (loc, demand) for loc, ref, demand in backward_demands(step, out, known)}
+        assert found["x"] == (where, demand_from_shape((2, 3)))
+    found = {ref.to: (loc, demand) for loc, ref, demand in backward_demands(Step("transpose", shape=x), out, {})}
+    assert found["x"] == ("shape", demand_from_shape((3, 5)))
+
+
+def test_demand_of_one_edge_keeps_the_other_operand() -> None:
+    """A repair of a producer changes both operands that read it; a repair of one edge leaves the other."""
+    step = Step("concatenate", [Ref("x"), Ref("x")], 0)
+    out, known = demand_from_shape((5, 3)), {"x": (2, 3)}
+    both = [demand for *_, demand in backward_demands(step, out, known)]
+    one = [demand for *_, demand in backward_demands(step, out, known, one_edge=True)]
+    assert both == [fixed_demand((TOP_SLOT, exact_slot(3)))] * 2
+    assert one == [demand_from_shape((3, 3))] * 2
+
+
+def test_at_most_slot() -> None:
+    assert at_most_slot(-1) == BOT_SLOT
+    assert meet_slot(at_most_slot(3), at_most_slot(1)) == at_most_slot(1)
+    assert meet_slot(at_most_slot(1), at_least_slot(2)) == BOT_SLOT
+    assert meet_slot(at_most_slot(1), exact_slot(1)) == exact_slot(1)
+    assert meet_slot(at_most_slot(1), exact_slot(2)) == BOT_SLOT
+    assert [slot_accepts(at_most_slot(1), size) for size in (0, 1, 2, sr.dim("n"))] == [True, True, False, True]
+
+
+def test_join_of_demands() -> None:
+    one, two = demand_from_shape((2, 3)), demand_from_shape((6,))
+    assert join_demand() == BOT_DEMAND
+    assert join_demand(one, BOT_DEMAND) == one
+    assert join_demand(one, TOP_DEMAND) == TOP_DEMAND
+    assert join_demand(one, fixed_demand((exact_slot(2), TOP_SLOT))) == fixed_demand((exact_slot(2), TOP_SLOT))
+    both = join_demand(one, two)
+    assert demand_accepts(both, (2, 3)) and demand_accepts(both, (6,)) and not demand_accepts(both, (3, 2))
+    assert meet_demand(both, fixed_demand((TOP_SLOT,))) == two
+
+
+@EXAMPLES
+@given(_demand_strategy(), _demand_strategy(), _CONC_SHAPES)
+def test_join_accepts_what_its_options_accept(a: ShapeDemand, b: ShapeDemand, shape: sr.Shape) -> None:
+    joined = join_demand(a, b)
+    assert demand_accepts(joined, shape) or not (demand_accepts(a, shape) or demand_accepts(b, shape))

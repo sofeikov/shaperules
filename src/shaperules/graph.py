@@ -35,10 +35,9 @@ from ._demand import (
     ShapeDemand,
     _argument,
     _operand_refs,
-    _step_permutation,
     backward_demands,
-    demand_accepts,
     demand_from_shape,
+    demand_proven,
     instantiate_targets,
     meet_demand,
     solve_step_edits,
@@ -76,8 +75,12 @@ ShapeList: TypeAlias = tuple[Shape, ...]
 RankedRepair: TypeAlias = tuple[RepairOrder, "GraphRepair"]
 """One repair with its sort key."""
 
-SearchItem: TypeAlias = tuple[int, int, Chain, tuple[Edit, ...]]
-"""Priority-queue item `(cost, serial, chain, edits)` for multi-edit search."""
+SearchItem: TypeAlias = tuple[int, int, int, Chain, tuple[Edit, ...]]
+"""Priority-queue item `(cost, late, serial, chain, edits)` for multi-edit search.
+
+`late` is 1 where an edit gives what the steps after it do not take yet, so
+that such items come after the others of their cost.
+"""
 
 
 class _Proof(IntEnum):
@@ -134,8 +137,10 @@ class EdgeEdit:
 
     Attributes:
         consumer: The 0-based index of the consumer step receiving the adapter.
-        arg_index: Operand location in `consumer.args`, either position `i` or
-            `(i, j)` for joins taking a list of operands.
+        arg_index: Operand location in the consumer: a position `i` in
+            `consumer.args` or a name in `consumer.kwargs`, or a tuple of
+            that and an index for joins taking a list of operands: `(0, 1)`
+            or `("shapes", 1)`.
         source_ref: The original producer `Ref` adapted by `adapter`.
         adapter: The proven view pipeline inserted on this edge.
     """
@@ -329,6 +334,7 @@ def _search_single_edit(
 
     found: list[RankedRepair] = []
     seen_chains: set[str] = set()
+    reached: dict[tuple[int, Shape], bool] = {}
 
     for node_idx in range(limit_node + 1):
         # Stop past the proven prefix; no later edit can fix an earlier unproven node.
@@ -368,11 +374,17 @@ def _search_single_edit(
                 edge_demand = edge_demands.get((node_idx, loc), TOP_DEMAND)
                 if edge_demand.is_bot():
                     continue
-                if demand_accepts(edge_demand, src_shape, facts) and node_idx < first_fail:
+                # Where the shape only may fit, as an axis of `n` that could be 0, the edge may still be at fault.
+                if demand_proven(edge_demand, src_shape, facts) and node_idx < first_fail:
                     continue
                 src_layout = chain.layouts.get(ref.to) if isinstance(ref.to, str) else None
                 for target in _edge_targets(edge_demand, src_shape, facts):
                     if run_at(target) is not None:
+                        continue
+                    fed = _replace_operand(step, loc, target)
+                    if not allow_guarded and not _reaches(
+                        chain, node_idx, fed, known_map, wanted, facts, dialect, reached
+                    ):
                         continue
                     adapters = _synthesize_adapter_bound(
                         dialect, src_shape, target, facts=facts, layout=src_layout, max_candidates=4
@@ -404,16 +416,17 @@ def _search_multi_edit(
     expect_ones: int,
 ) -> list[RankedRepair]:
     """Bounded best-first search for repairs of up to `max_edits` edits."""
-    heap: list[SearchItem] = [(0, 0, chain, ())]
+    heap: list[SearchItem] = [(0, 0, 0, chain, ())]
     serial = 1
     visited_states: set[str] = {_chain_key(chain)}
     found: list[RankedRepair] = []
+    made: dict[str, tuple[Adapter, ...]] = {}
     expanded = 0
     # With `allow_guarded`, where each chain already checked runs, by its key: under its own guards or with fewer edits.
     runs_where: dict[str, tuple[Condition, ...]] = {}
 
     while heap and expanded < _MAX_STATES:
-        cost, _, current_chain, edits = heapq.heappop(heap)
+        cost, late, _, current_chain, edits = heapq.heappop(heap)
         expanded += 1
 
         if edits:
@@ -450,6 +463,12 @@ def _search_multi_edit(
         shared_d, shared_e = _backward_pass(current_chain, wanted, cur_known, facts, blame_node=None, reach=cur_reach)
         limit_node = min(cur_fail, len(current_chain.steps) - 1)
 
+        # No edit follows the last one, so its result must hold as it is. Asking that first costs little: it saves
+        # the search for adapters to shapes that mend nothing, and keeps such states out of the count of `_MAX_STATES`.
+        # A guard may still make a step hold that is not proven, so guarded repairs are left to `_verify_candidate`.
+        check = cost + 1 == max_edits and not allow_guarded
+        reached: dict[tuple[int, Shape], bool] = {}
+
         # Track edited indices so we avoid repeating identical edits.
         edited_nodes = {e.step for e in edits if isinstance(e, StepEdit)}
         for node_idx in range(limit_node + 1):
@@ -463,18 +482,29 @@ def _search_multi_edit(
             else:
                 node_d, edge_d = shared_d, shared_e
 
+            # The demand holds for the steps after this one as they are. Where the budget leaves an edit for one
+            # of them, this step may also give what they do not take yet: such edits are tried last.
             out_demand = node_d[node_idx]
-            if out_demand.is_bot():
-                continue
-
-            for candidate in _step_solutions(step, out_demand, cur_known, facts, min(12, _MAX_LOCAL_SOLUTIONS)):
+            next_cands = [
+                (max(late, relaxed), candidate)
+                for relaxed, demand in enumerate((out_demand, TOP_DEMAND) if cost + 1 < max_edits else (out_demand,))
+                if not demand.is_bot()
+                for candidate in _step_solutions(step, demand, cur_known, facts, min(12, _MAX_LOCAL_SOLUTIONS))
+            ]
+            for place, candidate in next_cands:
+                if candidate == step:
+                    continue
+                if check and not _reaches(
+                    current_chain, node_idx, candidate, cur_known, wanted, facts, dialect, reached
+                ):
+                    continue
                 nxt_chain = _with_step(current_chain, node_idx, candidate)
                 nxt_key = _chain_key(nxt_chain)
                 if nxt_key in visited_states:
                     continue
                 visited_states.add(nxt_key)
                 nxt_edits = (*edits, StepEdit(node_idx, step, candidate))
-                heapq.heappush(heap, (cost + 1, serial, nxt_chain, nxt_edits))
+                heapq.heappush(heap, (cost + 1, place, serial, nxt_chain, nxt_edits))
                 serial += 1
 
             if allow_insert:
@@ -489,10 +519,18 @@ def _search_multi_edit(
                     for target in _edge_targets(ed, src_shape, facts)[:4]:
                         if run_at(target) is not None:
                             continue
-                        adapters = _synthesize_adapter_bound(
-                            dialect, src_shape, target, facts=facts, layout=src_layout, max_candidates=2
-                        )
-                        for adapter in adapters:
+                        fed = _replace_operand(step, loc, target)
+                        if check and not _reaches(
+                            current_chain, node_idx, fed, cur_known, wanted, facts, dialect, reached
+                        ):
+                            continue
+                        # Many states ask for one adapter, and finding it is most of the work of the search.
+                        asked = f"{src_shape!r} {target!r} {src_layout!r}"
+                        if asked not in made:
+                            made[asked] = _synthesize_adapter_bound(
+                                dialect, src_shape, target, facts=facts, layout=src_layout, max_candidates=2
+                            )
+                        for adapter in made[asked]:
                             if not adapter.steps:
                                 continue
                             nxt_chain = _splice_adapter(current_chain, node_idx, loc, ref, adapter)
@@ -501,7 +539,7 @@ def _search_multi_edit(
                                 continue
                             visited_states.add(nxt_key)
                             nxt_edits = (*edits, EdgeEdit(node_idx, loc, ref, adapter))
-                            heapq.heappush(heap, (cost + 1, serial, nxt_chain, nxt_edits))
+                            heapq.heappush(heap, (cost + 1, late, serial, nxt_chain, nxt_edits))
                             serial += 1
 
     return found
@@ -529,6 +567,44 @@ def _forward_pass(chain: Chain, facts: Facts | None, dialect: Any | None) -> tup
         values[index] = outcome.value
         shapes.append(outcome.value)
     return tuple(shapes), len(chain.steps)
+
+
+def _reaches(
+    chain: Chain,
+    index: int,
+    step: Step,
+    known: Mapping[str | int, Shape],
+    wanted: Shape | None,
+    facts: Facts | None,
+    dialect: Any | None,
+    reached: dict[tuple[int, Shape], bool],
+) -> bool:
+    """Return True when `chain` with `step` at `index` is proven from there on and gives `wanted`.
+
+    The steps before it are as `known`. An operand of `step` may be a shape
+    written out, which stands for what any adapter to that shape gives.
+    `reached` remembers the answer by the shape `step` gives, since the steps
+    after it see no more of it.
+    """
+    values = {name: shape for name, shape in known.items() if isinstance(name, str) or name < index}
+    try:
+        outcome = _ask_step(step, values, facts, dialect)
+        if not isinstance(outcome, Known):
+            return False
+        key = (index, outcome.value)
+        if key not in reached:
+            # Until a later step is proven to work, this shape is one that does not.
+            reached[key] = False
+            values[index] = outcome.value
+            for later in range(index + 1, len(chain.steps)):
+                outcome = _ask_step(chain.steps[later], values, facts, dialect)
+                if not isinstance(outcome, Known):
+                    return False
+                values[later] = outcome.value
+            reached[key] = wanted is None or _matches(values[len(chain.steps) - 1], wanted, facts)
+    except (TypeError, ValueError):
+        return False
+    return reached[key]
 
 
 def _known_map(chain: Chain, shapes: Sequence[Shape]) -> dict[str | int, Shape]:
@@ -629,6 +705,12 @@ def _backward_pass(
             edge_demands[(idx, loc)] = demand
             if isinstance(ref.to, int):
                 demands[ref.to] = meet_demand(demands[ref.to], demand, facts)
+        if len({ref.to for _, ref, _ in edges}) < len(edges):
+            # A producer read twice: an adapter on one of its edges leaves the other operand as it is.
+            alone = backward_demands(
+                step, demands[idx], known_map, facts=facts, self_interfering=self_int, one_edge=True
+            )
+            edge_demands.update({(idx, loc): demand for loc, _, demand in alone})
     return demands, edge_demands
 
 
@@ -944,10 +1026,21 @@ def _permutation(step: Step, call: Mapping[str, Any], rank: int) -> Any:
             for to, axis in sorted(zip(target, source, strict=True)):
                 order.insert(to, axis)
             return order
-        found = _step_permutation(step, rank)
+        if step.rule == "swapaxes":
+            pair = [normalize_axes(axis, rank) for axis in written]
+            if any(not isinstance(axis, tuple) or len(axis) != 1 for axis in pair):
+                return written
+            order = list(range(rank))
+            (first,), (second,) = cast(list[tuple[int]], pair)
+            order[first], order[second] = second, first
+            return order
+        (axes,) = written
+        if axes is None:
+            return list(range(rank))[::-1]
+        found = normalize_axes(axes, rank)
     except (TypeError, ValueError):
         return written
-    return written if found is None else list(found)
+    return list(found) if isinstance(found, tuple) and len(found) == rank else written
 
 
 def _contracted(axes: Any, rank_a: int, rank_b: int) -> Any:
@@ -1059,17 +1152,27 @@ def _shift_value(value: Any, threshold: int, delta: int) -> Any:
     return value
 
 
-def _replace_operand(step: Step, loc: ArgLoc, new_ref: Ref) -> Step:
-    """Return a copy of `step` replacing the operand at `loc` with `new_ref`."""
+def _replace_operand(step: Step, loc: ArgLoc, new_ref: Ref | Shape) -> Step:
+    """Return a copy of `step` replacing the operand at `loc` with `new_ref`, a reference or a shape written out."""
+    path = loc if isinstance(loc, tuple) else (loc,)
     args = list(step.args)
-    if isinstance(loc, tuple):
-        i, j = loc
-        seq = list(args[i])
-        seq[j] = new_ref
-        args[i] = tuple(seq) if isinstance(args[i], tuple) else seq
+    kwargs = dict(step.kwargs)
+    first = path[0]
+    if isinstance(first, str):
+        kwargs[first] = _with_item(kwargs[first], path[1:], new_ref)
     else:
-        args[loc] = new_ref
-    return Step(step.rule, *args, **dict(step.kwargs))
+        args[first] = _with_item(args[first], path[1:], new_ref)
+    return Step(step.rule, *args, **kwargs)
+
+
+def _with_item(value: Any, path: tuple[int | str, ...], new_ref: Ref | Shape) -> Any:
+    """Return a copy of the argument `value` with `new_ref` at `path` inside it, or `new_ref` for no path."""
+    if not path:
+        return new_ref
+    items = list(value)
+    index = cast(int, path[0])
+    items[index] = _with_item(items[index], path[1:], new_ref)
+    return tuple(items) if isinstance(value, tuple) else items
 
 
 def _first_edit_step(edits: Sequence[Edit]) -> int:

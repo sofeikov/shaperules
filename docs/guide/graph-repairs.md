@@ -24,7 +24,7 @@
 
 ## Non-sink upstream repairs
 
-Because demands flow backward from the sink and failing nodes, `repair_graph` solves upstream `reshape`, `broadcast_to`, `transpose`, `reduce`, `squeeze`, `expand_dims`, and `index` parameters directly at any depth in the graph.
+Because demands flow backward from the sink and failing nodes, `repair_graph` solves upstream `reshape`, `broadcast_to`, `transpose`, `reduce`, `squeeze`, `expand_dims`, and `index` parameters directly at any depth in the graph. The demand on a step never reads the shape the step gives now, so a step that gives the wrong rank is repaired too.
 
 ```python
 >>> bad_reshape = Chain(

@@ -168,10 +168,11 @@ A **bounded meet-semilattice** $(\mathcal{L}, \sqsubseteq, \sqcap, \top, \bot)$ 
 
 *Example:* $\operatorname{Exact}(8) \sqsubseteq \operatorname{Bcast}(8) \sqsubseteq \top_{\text{slot}}$, $\operatorname{Bcast}(8) \sqcap \operatorname{AtLeast}(2) = \operatorname{Exact}(8)$, and $\operatorname{Exact}(8) \sqcap \operatorname{Exact}(4) = \bot_{\text{slot}}$.
 
-**Axis-slot semilattice $\mathcal{S}$.** An axis constraint is an element of $\mathcal{S} = \{\bot_{\text{slot}}, \operatorname{Exact}(d), \operatorname{Bcast}(d), \operatorname{AtLeast}(k), \top_{\text{slot}}\}$ ($d \in \mathcal{D}$, $k \in \mathbb{Z}_{\ge 1}$), with concretization $\gamma_{\text{slot}} : \mathcal{S} \to \mathcal{P}(\mathcal{D})$:
+**Axis-slot semilattice $\mathcal{S}$.** An axis constraint is an element of $\mathcal{S} = \{\bot_{\text{slot}}, \operatorname{Exact}(d), \operatorname{Bcast}(d), \operatorname{AtLeast}(k), \operatorname{AtMost}(k), \top_{\text{slot}}\}$ ($d \in \mathcal{D}$, $k \in \mathbb{Z}_{\ge 0}$), with concretization $\gamma_{\text{slot}} : \mathcal{S} \to \mathcal{P}(\mathcal{D})$:
 
 - $\gamma_{\text{slot}}(\top_{\text{slot}}) = \mathcal{D}$ (any size);
 - $\gamma_{\text{slot}}(\operatorname{AtLeast}(k)) = \{x \in \mathcal{D} \mid \text{at\_least}_F(x, k)\}$;
+- $\gamma_{\text{slot}}(\operatorname{AtMost}(k)) = \{x \in \mathcal{D} \mid \text{at\_most}_F(x, k)\}$ (`diff(x, n=2)` gives an axis of size 0 from any size up to 2);
 - $\gamma_{\text{slot}}(\operatorname{Bcast}(d)) = \{x \in \mathcal{D} \mid x \equiv_F 1 \lor x \equiv_F d\}$ (normalized with $\operatorname{Bcast}(1) = \operatorname{Exact}(1)$; in `broadcast(x, y)` against sibling `1`, `x` is unconstrained so it gets $\top_{\text{slot}}$, while `broadcast_to(x, 1)` gives $\operatorname{Exact}(1)$);
 - $\gamma_{\text{slot}}(\operatorname{Exact}(d)) = \{x \in \mathcal{D} \mid x \equiv_F d\}$;
 - $\gamma_{\text{slot}}(\bot_{\text{slot}}) = \emptyset$.
@@ -184,6 +185,8 @@ The slot meet $s_1 \sqcap_{\text{slot}} s_2$ is commutative, associative, and id
 | $\operatorname{AtLeast}(k_1)$ | $\operatorname{AtLeast}(k_1)$ | $\operatorname{AtLeast}(\max(k_1, k_2))$ | $\operatorname{Exact}(d_2)$ if $k_1 \ge 2 \land \text{at\_least}_F(d_2, k_1)$; $\bot_{\text{slot}}$ if $k_1 \ge 2 \land \text{at\_most}_F(d_2, k_1-1)$; else $\operatorname{Bcast}(d_2)$ | $\operatorname{Exact}(d_2)$ if $\text{at\_least}_F(d_2, k_1)$; $\bot_{\text{slot}}$ if $\text{at\_most}_F(d_2, k_1 - 1)$; else $\operatorname{Exact}(d_2)$ |
 | $\operatorname{Bcast}(d_1)$ | $\operatorname{Bcast}(d_1)$ | (symmetric) | $\operatorname{Bcast}(d_1)$ if $d_1 \equiv_F d_2$; $\operatorname{Exact}(1)$ if $d_1 \not\equiv_F d_2$ and both can be $1$; else $\bot_{\text{slot}}$ | $\operatorname{Exact}(d_2)$ if $d_2 \equiv_F 1 \lor d_2 \equiv_F d_1$; $\bot_{\text{slot}}$ if proven apart and $d_2 \not\equiv_F 1$; else $\operatorname{Exact}(d_2)$ |
 | $\operatorname{Exact}(d_1)$ | $\operatorname{Exact}(d_1)$ | (symmetric) | (symmetric) | $\operatorname{Exact}(d_1)$ if $d_1 \equiv_F d_2$; $\bot_{\text{slot}}$ if $\text{unequal}_F(d_1, d_2)$; else keep symbolic check |
+
+$\operatorname{AtMost}$ meets the others as $\operatorname{AtLeast}$ does, with the order turned round. $\operatorname{AtLeast}(k_1) \sqcap_{\text{slot}} \operatorname{AtMost}(k_2)$ is $\bot_{\text{slot}}$ if $k_1 > k_2$ and $\operatorname{Exact}(k_1)$ if they are equal. Otherwise the result would be an interval, which $\mathcal{S}$ does not hold, so it is one of the two.
 
 **Shape-demand semilattice $\mathcal{L}$.** A shape demand $D \in \mathcal{L}$ is a triple $(P, \nu, r_{\min})$:
 
@@ -200,6 +203,8 @@ The slot meet $s_1 \sqcap_{\text{slot}} s_2$ is commutative, associative, and id
 2. **Volume meet $\nu_1 \sqcap \nu_2$:** $\operatorname{Numel}(N_1) \sqcap \operatorname{Numel}(N_2) = \bot$ if $\text{unequal}_F(N_1, N_2)$, else $\operatorname{Numel}(N_1)$.
 3. **Cross-tightening ($\text{Fixed} \leftrightarrow \text{Numel}$):** If $P = \operatorname{Fixed}(s_0, \dots, s_{r-1})$ has $r - 1$ axes set to $\operatorname{Exact}(d_i)$ ($d_i \not\equiv_F 0$) and one open axis $s_j \in \{\top_{\text{slot}}, \operatorname{AtLeast}(k)\}$, and $\nu = \operatorname{Numel}(N)$ has quotient $q = N /_F \prod_{i \neq j} d_i$ from `dims.exact_div`, update $s_j \leftarrow s_j \sqcap_{\text{slot}} \operatorname{Exact}(q)$. If all $r$ axes are $\operatorname{Exact}(d_i)$, check $\prod_i d_i$ against $\nu$ and return $\bot$ if unequal.
 
+**Joins.** One step may take operands of several ranks. torch's `reduce(x, axis=0)` gives `()` from `(n,)` and from `()`. Its demand is a finite join $D_1 \sqcup \dots \sqcup D_m$ (`PatternKind.ANY_OF`), which accepts what any of its options accepts. The options stay apart, likeliest first, so each one can still be solved for and turned into a target shape. A meet with a join is the join of the meets. An option that another one covers is dropped. More than 12 options are widened to one demand that accepts them all.
+
 *Example:* Meeting $\operatorname{Fixed}(\operatorname{Exact}(B), \top_{\text{slot}}) \sqcap \operatorname{Suffix}(\operatorname{Bcast}(T))$ gives $\operatorname{Fixed}(\operatorname{Exact}(B), \operatorname{Bcast}(T))$; meeting $\operatorname{Fixed}(\operatorname{Exact}(B), \top_{\text{slot}}) \sqcap (\top_{\text{rank}}, \operatorname{Numel}(B \cdot D))$ cross-tightens the open axis to $\operatorname{Exact}(D)$.
 
 **Galois soundness invariant.** For every rule $f$, the backward adjoint $\overleftarrow{f}_j$ on operand $j$ must be a **sound over-approximation**:
@@ -207,6 +212,10 @@ The slot meet $s_1 \sqcap_{\text{slot}} s_2$ is commutative, associative, and id
 $$\forall S_1, \dots, S_m, \forall \theta \in \Theta_f:\quad \vec{f}(S_1, \dots, S_m; \theta) = \text{Known}(R) \land R \in \gamma(D_{\text{out}}) \implies S_j \in \gamma\big(\overleftarrow{f}_j(D_{\text{out}}, S_{\neq j}; \theta)\big).$$
 
 *Example:* For `reshape(x, (B, D))` under $D_{\text{out}} = \operatorname{Fixed}(\operatorname{Exact}(B), \operatorname{Exact}(D))$, the adjoint returns $(\top_{\text{rank}}, \operatorname{Numel}(B \cdot D))$, which accepts `(B*D,)`, `(B, D)`, and `(D, B)` so no valid upstream shape is dropped.
+
+The adjoint takes $S_{\neq j}$, not $S_j$. The shape operand $j$ has now is what the repair may change, and in a broken chain it is often wrong. The code binds the step's arguments by name and puts a marker in the place of operand $j$, so no adjoint can read its shape. A sibling whose shape is not known gets a marker too, and may then have any shape.
+
+*Example:* In `[reshape(x, (2, 12)), reduce(0, axis=-1)]` with `expect=(2, 3)`, the demand on step `0` is $\operatorname{Fixed}(\operatorname{Exact}(2), \operatorname{Exact}(3), \top_{\text{slot}})$. The rank 3 comes from the rank of the output and the one axis reduced, not from the rank 2 that step `0` has.
 
 Backward propagation uses two modes:
 
@@ -219,13 +228,25 @@ Nearly all 41 rules in `_SHAPE_RULES` group into **7 algebraic families**. Each 
 
 | Family | Rules in `_SHAPE_RULES` | Backward adjoint $\overleftarrow{f}(D_{\text{out}})$ | Local solver $\text{solve}_f(S_{\text{in}}, D_{\text{out}})$ |
 |---|---|---|---|
-| **Group actions** | `transpose`, `swapaxes`, `moveaxis` | Apply $\pi^{-1}$ to `Fixed` slots (or $\top_{\text{rank}}$ with $\nu$ preserved if `Suffix`) | Bipartite matching of $S_{\text{in}}$ against $D_{\text{out}}$ in $O(r^2)$ — any rank |
-| **Broadcast monoid** | `broadcast`, `where`, `clip`, `broadcast_to`, `broadcast_arrays` | Suffix-aligned inverse against sibling $B$: $\operatorname{Bcast}(t)$ if $B_j \equiv_F 1$, else $\top_{\text{slot}}$ if $B_j \equiv_F t$ | For `broadcast_to`: solve `target` from $D_{\text{out}}$ at any DAG depth |
+| **Group actions** | `transpose`, `swapaxes`, `moveaxis` | Ask the rule for the axis map: $\pi^{-1}$ on `Fixed` slots (or $\top_{\text{rank}}$ with $\nu$ preserved if `Suffix`) | Bipartite matching of $S_{\text{in}}$ against $D_{\text{out}}$ in $O(r^2)$ — any rank |
+| **Broadcast monoid** | `broadcast`, `where`, `clip`, `broadcast_to`, `broadcast_arrays` | Suffix-aligned inverse against sibling $B$: $\operatorname{Bcast}(t)$ if $B_j \equiv_F 1$, else $\top_{\text{slot}}$ if $B_j \equiv_F t$; with a sibling of unknown shape, $\operatorname{Bcast}(t)$ on every axis | For `broadcast_to`: solve `target` from $D_{\text{out}}$ at any DAG depth |
 | **Contractions** | `matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `outer` | Fix contracted axis to sibling's contracted size, slice free axes from $D_{\text{out}}$, invert batch dims | Exchange operands (`matmul`, `dot`, `inner`, `tensordot`), or solve `axes` (`tensordot`) |
-| **Projections & injections** | `reduce`, `reduce_shape`, `arg_reduce`, `squeeze`, `expand_dims`, `index` | Insert $\top_{\text{slot}}$ / $\operatorname{AtLeast}(1)$ at dropped axes; require $\operatorname{Exact}(1)$ at squeezed axes or slice length | DP subsequence alignment of $S_{\text{in}}$ against $D_{\text{out}}$ in $O(\lvert S_{\text{in}} \rvert \cdot \lvert D_{\text{out}} \rvert)$ — any rank; toggles `keepdims`, solves `axis`, swaps `i` $\leftrightarrow$ `slice(i, i+1)` / `None` in `index` |
+| **Projections & injections** | `reduce`, `reduce_shape`, `arg_reduce`, `squeeze`, `expand_dims`, `index` | Ask the rule for the axis map: $\top_{\text{slot}}$ / $\operatorname{AtLeast}(1)$ at dropped axes, $\operatorname{Exact}(1)$ at squeezed axes; $\top$ for `index` | DP subsequence alignment of $S_{\text{in}}$ against $D_{\text{out}}$ in $O(\lvert S_{\text{in}} \rvert \cdot \lvert D_{\text{out}} \rvert)$ — any rank; toggles `keepdims`, solves `axis`, swaps `i` $\leftrightarrow$ `slice(i, i+1)` / `None` in `index` |
 | **Volume-preserving** | `reshape`, `ravel` | Push $\operatorname{Numel}(\operatorname{vol}(D_{\text{out}}))$ upstream when $D_{\text{out}}$ is `Fixed` with exact slots | Solve `newshape` from $S_{\text{in}}$ and $D_{\text{out}}$ (filling one $\top_{\text{slot}}$ with `-1` via `exact_div`) at any DAG depth |
-| **Affine / additive axes** | `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`, `diff`, `pad`, `tile`, `repeat` | Exact match off-axis; exact inverse on `axis` ($t_a - \sum_{i \neq j} S_i[a]$, $t_a + n$, $t_a - l_a - r_a$, $t_a /_F \text{rep}$) | Match off-axis dims to solve `axis` in $O(r)$; solve `pad_width` or `repeats` where single-axis |
-| **Shape-preserving** | `cumulative`, `partition`, `argpartition`, `like`, `searchsorted` | Identity $D_{\text{in}} = D_{\text{out}}$ (with `MinRank` where axis-indexed) | Solve `axis` / `kth` bounds when out of range |
+| **Affine / additive axes** | `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`, `diff`, `pad`, `tile`, `repeat` | Exact match off-axis; exact inverse on `axis` ($t_a - \sum_{i \neq j} S_i[a]$ for `concatenate`, $t_a + n - p_a - q_a$ for `diff` with `prepend` $p$ and `append` $q$, $t_a - l_a - r_a$, $t_a /_F \text{rep}$) | Match off-axis dims to solve `axis` in $O(r)$; solve `pad_width` or `repeats` where single-axis |
+| **Shape-preserving** | `cumulative`, `partition`, `argpartition`, `like`, `searchsorted` | Identity $D_{\text{in}} = D_{\text{out}}$; with `axis=None`, which flattens the operand first, $\operatorname{Numel}(t_0)$ | Solve `axis` / `kth` bounds when out of range |
+
+**One place solves the axis maps.** The group actions, the reductions, `squeeze`, `expand_dims`, `cumulative`, `partition`, `argpartition`, `diff`, `pad`, `tile` and `repeat` all map axes of the operand to axes of the output. `_axiswise_backward` handles all of them, in three steps:
+
+1. **Ranks.** The operand's rank comes from the rank of $D_{\text{out}}$ and the number of axes the parameters name. Rank 0 is always tried too, since some libraries read an operand with no axes as one with one.
+2. **The map.** For each rank $r$, the forward rule itself is called, for the active library, on an operand of $r$ fresh names $a_0, \dots, a_{r-1}$. Its answer holds for every size. Each output axis is then a formula $c \cdot a_i + e$, and an `Unknown` answer with cases gives one map for each case. `diff(x, n=2)` of rank 1 has two: $(a_0 - 2)$ where $a_0 \ge 2$, and $(0)$ where $a_0 \le 1$. Where the rule refuses, the rank is dropped. Where it does not answer, the axes stay open.
+3. **The inverse.** $D_{\text{out}}$ is solved for each $a_i$: $\operatorname{Exact}(d)$ on $c \cdot a_i + e$ gives $\operatorname{Exact}((d - e) /_F c)$. The demand is the join over the ranks and the cases.
+
+**An output of open rank.** $D_{\text{out}}$ often gives no rank. `_unranked_backward` then asks the rule for its map at each rank up to two more than the parameters name. Where every map is the identity, $D_{\text{out}}$ passes unchanged. Otherwise the volume and the least rank pass. The maps give the factor of the volume: `tile(x, (2, 1))` has the map $(2 a_0, a_1)$ and so the factor 2, and `diff` has none. A bare volume $\operatorname{Numel}(N)$ that a step does not keep is asked again for an output of one axis, where it is the size $N$. So `pad(x, 1)` before a step that flattens to 6 elements asks for $\operatorname{Fixed}(\operatorname{Exact}(4))$, or for more than one axis.
+
+So the adjoint has no table of what each library does. That torch squeezes only an axis of size 1, that JAX drops `keepdims` for an operand with no axes, and that NumPy's `diff` does not read its ends at `n=0`, all come from the rule. An answer is kept in a cache by library, arguments and rank.
+
+A step whose parameters fit no operand at any rank is itself at fault. Its demand is then $\top$, or the rank and the volume for a permutation, so that an edit upstream can still be found together with an edit of this step.
 
 Core backward formulas:
 
@@ -233,19 +254,19 @@ Core backward formulas:
 
 $$\overleftarrow{\pi}\big(\operatorname{Fixed}(t_0, \dots, t_{r-1}), \nu\big) = \big(\operatorname{Fixed}(t_{\pi^{-1}(0)}, \dots, t_{\pi^{-1}(r-1)}),\, \nu\big),$$
 
-and $\overleftarrow{\pi}(\operatorname{Suffix}(\dots), \nu) = (\top_{\text{rank}}, \nu,\, r_{\min}=r)$ otherwise. To solve $\theta'$ locally from $S_{\text{in}}$ and $D_{\text{out}} = \operatorname{Fixed}(t_0, \dots, t_{r-1})$, build the bipartite graph $E_{\text{match}} = \{(i, j) \mid d_i \in \gamma_{\text{slot}}(t_j)\}$ and find perfect matchings $\pi$ (`swapaxes` takes 2-cycles; `moveaxis` takes single shifts; `transpose` takes general matchings, capped at `max_candidates` on symmetric shapes).
+and $\overleftarrow{\pi}(\operatorname{Suffix}(\dots), \nu, r_{\min}) = (\top_{\text{rank}}, \nu,\, r_{\min})$ otherwise. To solve $\theta'$ locally from $S_{\text{in}}$ and $D_{\text{out}} = \operatorname{Fixed}(t_0, \dots, t_{r-1})$, build the bipartite graph $E_{\text{match}} = \{(i, j) \mid d_i \in \gamma_{\text{slot}}(t_j)\}$ and find perfect matchings $\pi$ (`swapaxes` takes 2-cycles; `moveaxis` takes single shifts; `transpose` takes general matchings, capped at `max_candidates` on symmetric shapes).
 
 **2. Broadcast monoid (`broadcast`, `broadcast_to`).** Align `a`, sibling `B`, and $D_{\text{out}}$ from the right. At back-offset $k \ge 1$ with sibling size $b = B[-k]$ ($1$ if $k > \lvert B \rvert$) and target slot $t = D_{\text{out}}[-k] = \operatorname{Exact}(d)$:
 
 $$\text{slot}_a[-k] = \begin{cases} \operatorname{Bcast}(d) & \text{if } b \equiv_F d \text{ (or } b \text{ may be } 1 \text{ or } d\text{)}, \\ \operatorname{Exact}(d) & \text{if } b \equiv_F 1, \\ \bot_{\text{slot}} & \text{if } \text{unequal}_F(b, d) \land \text{unequal}_F(b, 1). \end{cases}$$
 
-Any leading prefix where $b$ already satisfies $t$ collapses into a `Suffix` demand, because a missing leading axis of `a` broadcasts as $1$. For `broadcast_to(a, target)`, the backward adjoint is $\operatorname{Suffix}(\operatorname{Bcast}(\text{target}_0), \dots, \operatorname{Bcast}(\text{target}_{r-1}))$, and the local solver writes `target'` directly from $D_{\text{out}}$ at any node in the DAG.
+Any leading prefix where $b$ already satisfies $t$ collapses into a `Suffix` demand, because a missing leading axis of `a` broadcasts as $1$. When a sibling's shape is not known, it may stretch any axis and add leading ones, so the demand is $\operatorname{Suffix}$ with $\operatorname{Bcast}(d)$ for each $\operatorname{Exact}(d)$ of $D_{\text{out}}$. Where every sibling has only axes of size 1, the output has the volume of the operand, so $\nu$ passes too. An output with no axes asks for an operand with no axes. For `broadcast_to(a, target)`, the backward adjoint is $\operatorname{Suffix}(\operatorname{Bcast}(\text{target}_0), \dots, \operatorname{Bcast}(\text{target}_{r-1}))$, and the local solver writes `target'` directly from $D_{\text{out}}$ at any node in the DAG.
 
 **3. Contractions (`matmul`).** For operands of rank $\ge 2$, split each shape into $(\text{batch}, \text{row}, \text{col})$. Given right operand $B = (*B_{\text{batch}}, k_B, n)$ and $D_{\text{out}}$ with tail $(t_{-2}, t_{-1})$:
 
 $$\overleftarrow{\text{matmul}}_0(D_{\text{out}}, B) = \operatorname{Suffix}\big(D_{\text{batch}} \text{ inverted against } B_{\text{batch}},\; t_{-2},\; \operatorname{Exact}(k_B)\big),$$
 
-and symmetrically for operand $1$ (with 1-D vector promotion rules dropping $t_{-2}$ or $t_{-1}$). Even when $D_{\text{sink}} = \top$, `matmul` injects $\operatorname{Exact}(k_B)$ onto the upstream inner axis.
+and symmetrically for operand $1$ (with 1-D vector promotion rules dropping $t_{-2}$ or $t_{-1}$). The slots count from the right in both. Where $D_{\text{out}} = \operatorname{Suffix}(t_{-1})$ says nothing of the rows, $t_{-2}$ is $\top_{\text{slot}}$ for operand $0$. Even when $D_{\text{sink}} = \top$, `matmul` injects $\operatorname{Exact}(k_B)$ onto the upstream inner axis.
 
 **4. Projections and injections (`reduce`, `squeeze`, `expand_dims`, `index`).** For a reduction over axes $A$ with `keepdims=False`:
 
@@ -259,7 +280,9 @@ $$\overleftarrow{\text{reshape}}(D_{\text{out}}) = \begin{cases} \big(\top_{\tex
 
 At any node in the DAG, the local solver compares $\operatorname{vol}(S_{\text{in}})$ to $D_{\text{out}}$ and builds `newshape` directly, filling one open slot with `-1` or the exact quotient via `dims.exact_div`.
 
-**6. Affine / additive axis ops (`concatenate`, `stack`, `diff`, `pad`, `tile`, `repeat`).** Off-axis dims copy directly from $D_{\text{out}}$. On `axis=a` with $t_a = \operatorname{Exact}(d)$: `concatenate` requires $\operatorname{Exact}(d - \sum_{k \neq j} X_k[a])$, `diff` requires $\operatorname{Exact}(d + n)$, `pad` requires $\operatorname{Exact}(d_i - l_i - r_i)$, and `tile` / `repeat` require $\operatorname{Exact}(d_i /_F \text{rep}_i)$ via `dims.exact_div`.
+**6. Affine / additive axis ops (`concatenate`, `stack`, `diff`, `pad`, `tile`, `repeat`).** Off-axis dims copy directly from $D_{\text{out}}$. On `axis=a` with $t_a = \operatorname{Exact}(d)$: `concatenate` requires $\operatorname{Exact}(d - \sum_{k \neq j} X_k[a])$ (with `axis=None`, the volume of operand $j$ is what the volumes of the others leave of $d$), `diff` requires $\operatorname{Exact}(d + n - p - q)$, where $p$ and $q$ are the lengths `prepend` and `append` add, `pad` requires $\operatorname{Exact}(d_i - l_i - r_i)$, and `tile` / `repeat` require $\operatorname{Exact}(d_i /_F \text{rep}_i)$ via `dims.exact_div`.
+
+For `concatenate` and `stack`, $D_{\text{out}}$ first meets what each known sibling asks of the output: its rank, and its size at every axis but the joined one. *Example:* `stack([y, x])` with `y` of shape `(5, 2, 3)` and $D_{\text{out}} = \operatorname{Fixed}(\operatorname{Exact}(2), \top_{\text{slot}}, \operatorname{Exact}(2), \operatorname{Exact}(3))$ asks `x` for `(5, 2, 3)`. Where they do not agree, no shape of operand $j$ fits, and $D_{\text{out}}$ or a sibling is at fault. The demand is then the join of what each one asks alone, so that multi-edit search can mend the other. torch leaves an operand of shape `(0,)` out of `concatenate`, so $\operatorname{Fixed}(\operatorname{Exact}(0))$ joins the demand where the output allows it, and a sibling that may be `(0,)` asks for nothing.
 
 ### 3.3 Whole-DAG blame propagation, diamond fan-outs, and self-interference
 
@@ -274,7 +297,7 @@ $$D_u = \prod_{k=1}^{c} D_{u \leftarrow w_k} \qquad (\text{meet in } \mathcal{L}
 
 If $D_u = \bot$, prune $u$ and any strictly upstream path that passes only through $u$.
 
-5. **Diamond self-interference:** If node $v$ reaches two or more operands of a downstream node $w$ (for instance `broadcast(v, transpose(v))`), changing $v$ changes both operands at once. Mark any such node $w$ as self-interfering and replace its fixed-sibling adjoint with its sibling-free over-approximation (keeping rank, volume, and intrinsic constraints). Forward verification still checks the full edited chain, so soundness and completeness both hold.
+5. **Diamond self-interference:** If node $v$ reaches two or more operands of a downstream node $w$ (for instance `broadcast(v, transpose(v))`), changing $v$ changes both operands at once. Mark any such node $w$ as self-interfering and replace its fixed-sibling adjoint with its sibling-free over-approximation (keeping rank, volume, and intrinsic constraints). A step that takes one producer twice has two demands on each of those operands. The demand on the node counts neither as known. The demand on one edge counts the other as known, since an adapter on one edge leaves the other as it is. Forward verification still checks the full edited chain, so soundness and completeness both hold.
 
 **Three end-to-end DAG traces:**
 
@@ -286,8 +309,8 @@ If $D_u = \bot$, prune $u$ and any strictly upstream path that passes only throu
 
 Because every edge $e = (u \to v)$ holds both its proven shape $S_u$ and its backward demand $D_e$:
 
-- **Edge-adapter insertion (`EdgeEdit`):** When $S_u \notin \gamma(D_e)$, instantiate target shape(s) $T_e$ solving $D_e$ and call **Part I (`synthesize_adapter(S_u, T_e, layout=L_u, facts=facts)`)**. Inserting the adapter along edge $e$ turns `matmul((B, T, D), (K, D))` into `swapaxes(w, -2, -1); matmul(x, 0)`, making single-call `sr.repairs` a special case of `repair_graph`.
-- **Multi-edit search (`max_edits >= 1`):** Run bounded best-first search over `(cost, edits, active_demands)`. When a local edit $\theta'_v$ at node $v$ satisfies $D_v$ only under a refined input demand $D'_u = \overleftarrow{f}_v(D_v; \theta'_v)$, push $(D'_u, \text{budget} - 1)$ upstream.
+- **Edge-adapter insertion (`EdgeEdit`):** When $S_u$ is not proven to be in $\gamma(D_e)$, instantiate target shape(s) $T_e$ solving $D_e$ and call **Part I (`synthesize_adapter(S_u, T_e, layout=L_u, facts=facts)`)**. Inserting the adapter along edge $e$ turns `matmul((B, T, D), (K, D))` into `swapaxes(w, -2, -1); matmul(x, 0)`, making single-call `sr.repairs` a special case of `repair_graph`.
+- **Multi-edit search (`max_edits >= 1`):** Run bounded best-first search over `(cost, edits, active_demands)`. When a local edit $\theta'_v$ at node $v$ satisfies $D_v$ only under a refined input demand $D'_u = \overleftarrow{f}_v(D_v; \theta'_v)$, push $(D'_u, \text{budget} - 1)$ upstream. While the budget leaves one more edit, a node may also get an edit that $D_v$ refuses, for the next edit to mend. The search tries such edits after the others of the same cost. The last edit of the budget must mend the chain by itself. `_reaches` therefore runs the rest of the chain on its result first, with the target shape in the place of an adapter. Only what passes gets an adapter synthesized or enters the queue, so states that mend nothing do not count towards `max_states`.
 - **Optional guarded repairs (`allow_guarded=True`):** Where the `Known`-only forward check fails, walk the edited chain as `sr.requires(edited_chain, facts=facts, expect=expect)` does. That walk answers with one path for each combination of a condition and the shapes under it, so each path is one repair: its condition is the guard, and its shapes are the shapes. A guard joined over all paths would not fit the shapes of any one. The paths are exactly those of `requires`, which merges paths once the shapes still needed agree. Beside each path the walk (`chains._step_paths`) carries its trails: the shape of every step, each trail under its own condition. For example, `x[..., 0:1]` of `(A, B)` is `(A, 1)` where `B >= 1` and `(A, 0)` where `B == 0`: two repairs. A path the facts contradict is dropped, and a path they prove has the guard `TRUE`. A step whose arguments no rule takes fails the candidate.
 - **Trails do not multiply:** When two paths merge, a trail whose shapes are proven right under the condition of another takes it in. For example, a broadcast of `(n, h)` with `(g,)` gives `(n, h)` where `h != 1` and `(n, g)` where `h == 1`. A product with an `(h, k)` matrix then runs only where the last size is `h`, so `(n, h)` is right on both sides. A stack of such layers has two paths at any depth, not two for each layer. Where no single shape is proven to fit, as when a sum drops the axis with two possible sizes, the path keeps one trail for each, up to 8. Each trail is one repair. Trails past the limit are dropped, which narrows the guards but leaves each one right.
 - **The unedited chain and edits that change nothing:** With `allow_guarded=True` the chain as written is checked first, and each guard it runs under is a repair with no edit. Once a candidate is verified, each edited step is compared with the step it replaces, over the same operands, after both calls are normalized: defaults written out, axes counted from the front, a transpose as its permutation, a `reshape` or `broadcast_to` as the shape it gives. If the two are one call, the edit changes nothing and the candidate is dropped. The comparison is made under the facts of each path, since an edit can change nothing there alone: `reshape(x, (A, -1))` for `reshape(x, (A, B))` where `A >= 1`. It is made among all the other edits of the candidate, since another edit can make a difference of two spellings: axes 0 and -1 are one axis of a vector and two of a matrix. A spelling the active library refuses is never the same call as one it accepts: `axis=0` repairs NumPy's `sum(x, axis=[0])`.
@@ -334,7 +357,7 @@ def synthesize_adapter(
 @dataclass(frozen=True, slots=True)
 class EdgeEdit:
     consumer: int
-    arg_index: int | tuple[int, int]  # positional arg, or (arg_index, list_index) for joins
+    arg_index: int | str | tuple[int | str, ...]  # position or keyword; (arg, index in the list) for joins
     source_ref: Ref
     adapter: Adapter
 
@@ -401,6 +424,7 @@ Every test in Milestones 1–4 runs against NumPy in CI's existing `test` job (a
 2. **Lattice laws & Galois soundness tests (`tests/test_demand.py`):**
    - Hypothesis checks commutativity, associativity, idempotence, and cross-tightening soundness of `meet` on sampled shapes.
    - **Galois soundness invariant:** Across all 7 op families, for random operands $S_1, \dots, S_m$, parameters $\theta$, and demand $D_{\text{out}}$, whenever $\vec{f}(S_1, \dots, S_m; \theta) = \text{Known}(R)$ and $R \in \gamma(D_{\text{out}})$, assert $S_j \in \gamma(\overleftarrow{f}_j(D_{\text{out}}, S_{\neq j}; \theta))$.
+   - **Independence of the operand's own shape:** The same is drawn for every rule with an adjoint and every library, with a wrong shape or none for operand $j$ and with siblings left unknown. The demand must still accept the right operand.
 3. **Whole-DAG soundness & mutation completeness (`tests/test_graph_repairs.py`):**
    - Execute every returned `GraphRepair` step-by-step on NumPy arrays across small assignments satisfying `Facts`, checking every intermediate shape and the sink.
    - Hypothesis draws short chains without a look at the shapes, some with malformed arguments, and calls `repair_graph(..., allow_guarded=True)`. At every size from 0 to 3 where a repair's guard and the facts hold, the repaired chain is run with integer sizes and compared with `shapes` and `result`. The repairs of the plain call must come first, in the same order.
