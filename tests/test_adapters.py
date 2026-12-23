@@ -291,6 +291,43 @@ def test_no_view_is_claimed_where_buffers_are_not_modelled(name: str) -> None:
     assert (identity.view, identity.guard, identity.complete) == (Known(True), TRUE, True)
 
 
+@pytest.mark.parametrize("name", ["torch", "jax", "mlx", "array-api-strict"])
+def test_every_library_keeps_the_axes_where_numpy_does(name: str) -> None:
+    library = sr.library(name)
+    for source in [(2, 3), ("n", "m"), ("a", "b", "c"), ("a", 2, "b*c")]:
+        for order in itertools.permutations(source):
+            for places in [(), (0,), (len(source),), (0, 0), (0, 2), (1, len(source) + 1), (0, 1, 2)]:
+                target = list(order)
+                for place in places:
+                    target.insert(place, 1)
+                for ends in [(source, target), (target, source)]:
+                    first = library.synthesize_adapter(*ends, max_candidates=1)[0]
+                    assert not first.mixes_axes, (ends, str(first))
+                    if name in ("jax", "mlx"):
+                        assert first.steps == sr.synthesize_adapter(*ends, max_candidates=1)[0].steps
+
+
+@pytest.mark.parametrize(("name", "source", "target", "first"), [
+    ("array-api-strict", (2, 3), (3, 2), "moveaxis(1, 0)"),
+    ("array-api-strict", ("n", "m"), ("m", "n"), "moveaxis(1, 0)"),
+    ("array-api-strict", ("a", "b", "c"), ("a", "c", "b"), "moveaxis(2, 1)"),
+    ("array-api-strict", ("a", "b", "c"), ("c", "b", "a"), "transpose((2, 1, 0))"),
+    ("array-api-strict", (2, 3), (3, 2, 1, 1), "moveaxis(1, 0); expand_dims((2, 3))"),
+    ("torch", (2, 3), (3, 2, 1, 1), "swapaxes(0, 1); expand_dims(2); expand_dims(3)"),
+    ("torch", ("a", "b", "c"), ("b", "c", "a", 1, 1), "moveaxis(0, 2); expand_dims(3); expand_dims(4)"),
+    ("torch", ("a", "b"), (1, "a", 1, "b"), "reshape((1, a, 1, b))"),
+])
+def test_a_step_is_spelled_as_the_library_takes_it(
+    name: str, source: tuple[Any, ...], target: tuple[Any, ...], first: str
+) -> None:
+    adapter = sr.library(name).synthesize_adapter(source, target)[0]
+    assert (str(adapter), adapter.mixes_axes) == (first, False)
+    sizes = {"a": 2, "b": 3, "c": 5, "n": 2, "m": 3}
+    shape, wanted = (sr.substitute_shape(sr.dims.as_shape(s), sizes) for s in (source, target))
+    array = np.zeros([int(size) for size in shape])  # type: ignore[arg-type]
+    assert _execute(adapter, array, sizes).shape == wanted
+
+
 def test_numpy_view_guard_and_complete_agree() -> None:
     copied = sr.synthesize_adapter((2, 3, 4, 5), expect=(2, 4, 15))[0]
     assert (copied.view, copied.guard, copied.complete) == (Known(False), FALSE, True)

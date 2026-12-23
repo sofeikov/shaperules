@@ -91,6 +91,19 @@ Only NumPy's buffers are modelled. For every other library, `view` is `Unknown`,
 
 NumPy always reshapes an array with no elements into a view. So `guard` holds where a size is 0, and `Known(False)` is given only where the facts leave no such size.
 
+## Under another library
+
+An object of [`sr.library`](torch.md) has `synthesize_adapter` too, and uses only the steps that its own rules prove. The Array API has no `swapaxes`, so there two axes are exchanged by a `moveaxis` or a `transpose`. torch adds one axis at a time, so there each new axis is an `expand_dims` of its own:
+
+```python
+>>> for name in ("numpy", "array-api-strict", "torch"):
+...     print(sr.library(name).synthesize_adapter((2, 3), expect=(3, 2, 1, 1))[0])
+swapaxes(0, 1); expand_dims((2, 3))
+moveaxis(1, 0); expand_dims((2, 3))
+swapaxes(0, 1); expand_dims(2); expand_dims(3)
+
+```
+
 ## Ranking and guarantees
 
 Valid pipelines are ordered deterministically by:

@@ -1266,6 +1266,12 @@ def test_two_sets_of_edits_that_make_one_chain_are_listed_once() -> None:
     assert len(made) == len(set(made))
 
 
+def test_an_exchange_of_axes_in_the_words_of_the_library() -> None:
+    chain = Chain({"x": ("B", "T", "D"), "w": ("K", "D")}, [Step("matmul", Ref("x"), Ref("w"))])
+    found = sr.library("array-api-strict").repair_graph(chain)
+    assert str(found[0]) == "edge w -> node 0[1]: moveaxis(1, 0)"
+
+
 def test_no_repair_holds_a_smaller_one() -> None:
     chain = Chain({"x": ("B", "T", "D"), "w": ("D", "D")}, [
         Step("matmul", Ref("x"), Ref("w")), Step("reduce", Ref("x"), axis=1, keepdims=True),
