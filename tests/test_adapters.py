@@ -13,7 +13,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import Known, Layout, Unknown
+from shaperules import Known, Layout, Unknown, adapters
 from shaperules.adapters import Adapter, AdapterOp, AdapterStep
 from shaperules.cases import FALSE, TRUE
 
@@ -190,6 +190,8 @@ def test_validation_errors() -> None:
         sr.synthesize_adapter(("n",), expect=("n",), facts="bad")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         sr.synthesize_adapter(("n",), expect=("n",), layout="bad")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="-1"):
+        sr.synthesize_adapter(("A", "B"), expect=("A", -1))
     with pytest.raises(ValueError):
         AdapterStep("invalid")
 
@@ -306,7 +308,7 @@ def test_adapter_keeps_equality_repr_and_pickling() -> None:
     adapter = sr.synthesize_adapter(("B", "H", "T", "D"), expect=("B", "T", "H*D"))[0]
     left_open = Adapter(adapter.steps, adapter.result, adapter.view, adapter.guard, complete=False)
     assert adapter.complete and adapter != left_open
-    assert repr(left_open).endswith("complete=False)")
+    assert repr(left_open).endswith("complete=False, mixes_axes=False)")
     for one in (adapter, left_open):
         assert pickle.loads(pickle.dumps(one)) == one
 
@@ -315,6 +317,8 @@ _VIEW_DIM = st.sampled_from(["A", "B", "C", "A", "B", "C", "A+1", "2*A", "A*B", 
 _VIEW_FACTS = st.sampled_from([
     None, None, sr.Facts().at_least("A", 1).at_least("B", 1).at_least("C", 1), sr.Facts().at_least("B", 2),
     sr.Facts().at_least("A", 2).at_least("B", 2).at_least("C", 2), sr.Facts().equal("A", 1),
+    sr.Facts().at_most("B", 1), sr.Facts().at_most("A", 1).at_most("C", 1), sr.Facts().at_least("B", 1).at_most("B", 1),
+    sr.Facts().at_least("A", 1).at_most("B", 1), sr.Facts().at_most("A", 0),
 ])
 
 
@@ -382,3 +386,371 @@ def test_property_view_guard_and_complete_against_shares_memory(
     for adapter in found:
         assert (adapter.view == Known(True)) == (adapter.guard == TRUE)
         assert (adapter.view == Known(False)) == (adapter.guard == FALSE and adapter.complete)
+
+
+def _texts(source: Sequence[Any], target: Sequence[Any], **options: Any) -> list[str]:
+    return [str(adapter) for adapter in sr.synthesize_adapter(tuple(source), expect=tuple(target), **options)]
+
+
+@pytest.mark.parametrize(("source", "target", "first"), [
+    (("N*M", 4, 3), ("N", "M", 3, 4), "reshape((N, M, 4, 3)); swapaxes(2, 3)"),
+    (("B*2", 3, 5), ("B", 2, 5, 3), "reshape((B, 2, 3, 5)); swapaxes(2, 3)"),
+])
+def test_a_pipeline_that_keeps_the_axes_comes_first(
+    source: tuple[Any, ...], target: tuple[Any, ...], first: str
+) -> None:
+    found = sr.synthesize_adapter(source, expect=target)
+    assert str(found[0]) == first
+    # The bare reshape is one step shorter, and mixes the two literal axes.
+    bare = next(adapter for adapter in found if len(adapter.steps) == 1)
+    assert (found[0].mixes_axes, bare.mixes_axes) == (False, True)
+
+
+@pytest.mark.parametrize(("source", "target", "mixed"), [
+    (("B", "T", "H*D"), ("B", "H", "T", "D"), {False}),  # A cut only.
+    ((2, 3), (6,), {False}),  # A join only.
+    ((6,), (3, 2), {False}),
+    (("B", "H", "T", "D"), ("B", "T", "H*D"), {False}),
+    ((3, 4), (2, 6), {True}),
+    (("B*H", "T", "D"), ("B", "T", "H*D"), {True}),  # H is cut from B and joined with D.
+    ((1, 4, 1), (1, 1, 2, 2), {False}),  # Unit axes have no piece to mix.
+    ((0, 5), (0, 6), {True}),  # No size says where the axis is cut.
+])
+def test_mixes_axes(source: tuple[Any, ...], target: tuple[Any, ...], mixed: set[bool]) -> None:
+    assert {adapter.mixes_axes for adapter in sr.synthesize_adapter(source, expect=target)} == mixed
+
+
+def _mixes(source: tuple[Any, ...], *steps: tuple[str, *tuple[Any, ...]], facts: sr.Facts | None = None) -> bool:
+    """What `mixes_axes` says about steps the search does not give itself."""
+    shape = tuple(sr.dim(size) for size in source)
+    made = tuple(AdapterStep(op, args) for op, *args in steps)
+    return adapters._mixes_axes(made, shape, adapters._Sizes(shape, sr.layout.c_order(shape), shape, facts))
+
+
+def test_mixes_axes_follows_the_steps() -> None:
+    assert _mixes((4, 3), ("reshape", (3, 4)))
+    assert _mixes((3, 4), ("reshape", (2, 6)))
+    # Whole axes joined and cut again at the same place, or cut and joined again.
+    assert not _mixes((4, 3), ("reshape", (12,)), ("reshape", (4, 3)))
+    assert not _mixes((4, 3), ("reshape", (2, 2, 3)), ("reshape", (4, 3)), ("swapaxes", 0, 1))
+    assert not _mixes(("A", "B"), ("reshape", (sr.dim("A*B"),)), ("reshape", (sr.dim("A"), sr.dim("B"))))
+    assert _mixes((4, 3), ("reshape", (12,)), ("reshape", (3, 4)))
+    # The pieces of the axis of 4 lie on both sides of the axis of 3.
+    assert _mixes((4, 3), ("reshape", (2, 2, 3)), ("swapaxes", 1, 2), ("reshape", (12,)))
+    assert not _mixes((4, 3), ("moveaxis", 0, 1), ("expand_dims", 1), ("squeeze", 1), ("transpose", (1, 0)))
+    # Nothing relates A to C, so the cut is not known; with A == 2*C it is.
+    source, target = ("A", "B"), (sr.dim("C"), sr.dim("2*B"))
+    assert _mixes(source, ("reshape", target))
+    assert _mixes(source, ("reshape", target), facts=sr.Facts().equal("A", "2*C"))
+    assert not _mixes(("A",), ("reshape", (sr.dim("C"), 2)), facts=sr.Facts().equal("A", "2*C"))
+
+
+def test_sizes_that_are_negatives_of_each_other() -> None:
+    assert _texts(("A-B", "B-A"), ("A-B", "B-A")) == ["identity"]
+    assert _texts(("A-B", "B-A", "C"), ("C", "A-B", "B-A"))[0] == "moveaxis(2, 0)"
+    assert _texts(("(A-B)*C", "B-A"), ("A-B", "C", "B-A"), facts=sr.Facts().at_least("C", 1)) != []
+
+
+@pytest.mark.parametrize(("source", "target", "first"), [
+    ((1, "A", "B"), ("B", 1, "A"), "moveaxis(2, 0)"),
+    ((1, "A", "B", 1), ("B", 1, "A"), "squeeze(3); moveaxis(2, 0)"),
+    (("A", "B", 1), (1, "B", 1, "A"), "swapaxes(0, 2); expand_dims(2)"),
+    ((1, "A", 1, "B"), ("A", 1, "B"), "squeeze(0)"),
+    (("B", "T", "H*D"), ("B", 1, "H", "T", "D"), "reshape((B, 1, T, H, D)); swapaxes(2, 3)"),
+    # Unit axes are interchangeable, so the simplest move that gives the shape is taken.
+    ((1, "A", 1), ("A", 1, 1), "swapaxes(0, 1)"),
+    ((1, "A", 1, "B"), ("A", 1, 1, "B"), "swapaxes(0, 1)"),
+    ((1, "A", 1, "B", "C"), ("C", "A", 1, "B", 1), "swapaxes(0, 4)"),
+    (("A*B", 2), ("B", 2, 1, "A"), "reshape((B, A, 1, 2)); swapaxes(1, 3)"),
+])
+def test_unit_axes_move_with_the_others(source: tuple[Any, ...], target: tuple[Any, ...], first: str) -> None:
+    found = sr.synthesize_adapter(source, expect=target)[0]
+    assert (str(found), found.view, found.mixes_axes) == (first, Known(True), False)
+
+
+_MOVES = (AdapterOp.SWAPAXES, AdapterOp.MOVEAXIS, AdapterOp.TRANSPOSE)
+"""The axis moves, the simplest first."""
+
+
+def _dropped(shape: tuple[Any, ...], count: int) -> set[tuple[Any, ...]]:
+    """Every shape that is left when `count` unit axes go."""
+    units = [at for at, size in enumerate(shape) if size == 1]
+    return {
+        tuple(size for at, size in enumerate(shape) if at not in gone)
+        for gone in itertools.combinations(units, max(count, 0))
+    }
+
+
+def _simplest_move(source: tuple[Any, ...], target: tuple[Any, ...]) -> int | None:
+    """The index in `_MOVES` of the simplest move that gives `target`, before or after unit axes go or come.
+
+    It runs every swap and every move with NumPy. The names in the shapes are distinct. None says that no move is
+    needed.
+    """
+    starts = _dropped(source, len(source) - len(target))
+    ends = _dropped(target, len(target) - len(source))
+    if starts & ends:
+        return None
+    for index, move in enumerate((np.swapaxes, np.moveaxis)):
+        for shape in starts:
+            for i, j in itertools.permutations(range(len(shape)), 2):
+                # Each axis has its own index as its size.
+                moved = move(np.empty(range(len(shape))), i, j)
+                if tuple(shape[at] for at in moved.shape) in ends:
+                    return index
+    return 2
+
+
+@st.composite
+def _with_unit_axes(draw: st.DrawFn) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """Two shapes of the same distinct names, each with up to three unit axes."""
+    names = ["A", "B", "C"][:draw(st.integers(1, 3))]
+    source, target = (tuple(draw(st.permutations([*names, *[1] * draw(st.integers(0, 3))]))) for _ in range(2))
+    return source, target
+
+
+@EXAMPLES
+@example(((1, "A", 1), ("A", 1, 1)))
+@example(((1, "A", 1, "B", "C"), ("C", "A", 1, "B", 1)))
+@example((("A", "B", 1), (1, "B", 1, "A")))
+@given(_with_unit_axes())
+def test_property_the_axis_move_is_the_simplest(drawn: tuple[tuple[Any, ...], tuple[Any, ...]]) -> None:
+    source, target = drawn
+    found = next(
+        adapter for adapter in sr.synthesize_adapter(source, expect=target)
+        if all(step.op is not AdapterOp.RESHAPE for step in adapter.steps)
+    )
+    moves = [_MOVES.index(step.op) for step in found.steps if step.op in _MOVES]
+    wanted = _simplest_move(source, target)
+    assert moves == ([] if wanted is None else [wanted]), (source, target, str(found))
+    assert len(found.steps) == len(moves) + (len(source) != len(target)), (source, target, str(found))
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count the pipelines the search proves."""
+    proofs = [0]
+    prove = adapters._prove
+
+    def counting(*args: Any) -> Adapter | None:
+        proofs[0] += 1
+        return prove(*args)
+
+    monkeypatch.setattr(adapters, "_prove", counting)
+    return proofs
+
+
+@pytest.mark.parametrize(("source", "target"), [
+    (("C*H*W", "C*H*W", "N"), ("N", "C*H*W", "C*H*W")),
+    (("A*12", "B*12", "C*12"), ("A*B*12", "C*144")),
+    (("B", "H", "T", "D"), ("B", "T", "H*D")),  # No view: the first may be one, and copies at a witness.
+])
+def test_one_candidate_takes_one_proof(
+    monkeypatch: pytest.MonkeyPatch, source: tuple[str, ...], target: tuple[str, ...]
+) -> None:
+    proofs = _counted(monkeypatch)
+    assert len(sr.synthesize_adapter(source, expect=target, max_candidates=1)) == 1
+    assert proofs == [1]
+
+
+@pytest.mark.parametrize("count", [10, 14])
+def test_broadcast_axes_do_not_blow_up_the_search(count: int) -> None:
+    shape, strides = (2,) * count, (0,) * count
+    joined, = sr.synthesize_adapter((*shape, 3), expect=(2**count * 3,), layout=Layout((*shape, 3), (*strides, 1)))
+    assert (str(joined), joined.view) == (f"reshape(({2**count * 3},))", Known(False))
+    # Among themselves axes of stride 0 lie in any order.
+    split = (2 ** (count // 2), 3, 2 ** (count - count // 2))
+    found, = sr.synthesize_adapter((*shape, 3), split, layout=Layout((*shape, 3), (*strides, 1)), max_candidates=1)
+    assert found.view == Known(True)
+    x = np.broadcast_to(np.arange(3), (*shape, 3))
+    assert np.shares_memory(x, _execute(found, x, {}))
+
+
+def test_a_join_in_memory_order_is_a_proven_view() -> None:
+    # `F` and `G` stay beside each other, which `requires` gives up on: each of the other sizes may be 1.
+    source, target = ("A*B*C*D*E*F", "G"), ("F*G", "A", "E", "B*D", "C")
+    found = sr.synthesize_adapter(source, expect=target, max_candidates=1)[0]
+    assert (found.view, found.guard, found.mixes_axes) == (Known(True), TRUE, True)
+    for sizes in ({"A": 2, "B": 3, "C": 2, "D": 1, "E": 3, "F": 2, "G": 5}, dict.fromkeys("ABCDEFG", 2)):
+        x = np.zeros(tuple(sr.substitute_shape(sr.as_shape(source), sizes)))
+        assert np.shares_memory(x, _execute(found, x, sizes))
+
+
+def _reads_mixed(source: Sequence[int], result: np.ndarray[Any, Any]) -> bool:
+    """Whether the elements of `np.arange(...).reshape(source)`, as `result` holds them, mix two source axes.
+
+    It reads only where each element went. A source axis is cut where its index changes along two axes of the result,
+    and joined with another where both change along one. Axes joined whole are read one inside the other.
+    """
+    index = np.unravel_index(result, tuple(source))
+    along = {
+        i: {j for j, size in enumerate(result.shape) if size > 1 and np.diff(index[i], axis=j).any()}
+        for i, size in enumerate(source) if size > 1
+    }
+    for j in range(result.ndim):
+        joined = [i for i, places in along.items() if j in places]
+        if len(joined) < 2:
+            continue
+        if any(len(along[i]) > 1 for i in joined):
+            return True
+        line = tuple(slice(None) if at == j else 0 for at in range(result.ndim))
+        read = list(zip(*(index[i][line].tolist() for i in joined), strict=True))
+        orders = itertools.permutations(range(len(joined)))
+        if not any(read == sorted(read, key=lambda at, order=order: [at[k] for k in order]) for order in orders):
+            return True
+    return False
+
+
+@st.composite
+def _concrete(draw: st.DrawFn) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+    """A shape in C order, the axes to transpose it by, the axes to broadcast, and a target of as many elements."""
+    base = tuple(draw(st.lists(st.sampled_from([1, 2, 3, 4, 5, 6, 8]), min_size=1, max_size=4)
+                      .filter(lambda sizes: int(np.prod(sizes)) <= 720)))
+    axes = tuple(draw(st.permutations(range(len(base))))) if draw(st.booleans()) else tuple(range(len(base)))
+    still = tuple(draw(st.sets(st.sampled_from(axes), max_size=2))) if draw(st.integers(0, 3)) == 0 else ()
+    factors = [prime for size in base for prime in {1: (), 4: (2, 2), 6: (2, 3), 8: (2, 2, 2)}.get(size, (size,))]
+    target = [1] * draw(st.integers(1, 4))
+    for factor in factors:
+        target[draw(st.integers(0, len(target) - 1))] *= factor
+    return base, axes, still, tuple(target)
+
+
+def _array(
+    base: tuple[int, ...], axes: tuple[int, ...], still: tuple[int, ...]
+) -> tuple[np.ndarray[Any, Any], Layout]:
+    """`base` in C order with the axes of `still` broadcast, transposed by `axes`: the array and its layout."""
+    owner = np.zeros([1 if i in still else size for i, size in enumerate(base)], np.int8)
+    array = np.broadcast_to(owner, base).transpose(axes)
+    return array, Layout(array.shape, array.strides)
+
+
+_PLAIN = (0, 1, 2), ()
+_ANSWERS = settings(EXAMPLES, max_examples=2 * EXAMPLES.max_examples)
+
+
+@_ANSWERS
+@example(((3, 4), (0, 1), (), (2, 6)))
+@example(((4, 3), (0, 1), (), (3, 4)))
+@example(((7, 30, 11), *_PLAIN, (22, 21, 5)))
+@example(((5, 4, 3, 2), (0, 1, 2, 3), (), (5, 2, 2, 6)))
+@given(_concrete())
+def test_property_results_and_mixed_axes_against_numpy(
+    drawn: tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...], tuple[int, ...]]
+) -> None:
+    base, axes, still, target = drawn
+    array, layout = _array(base, axes, still)
+    numbered = np.arange(array.size).reshape(array.shape)
+    found = sr.synthesize_adapter(array.shape, expect=target, layout=layout)
+    assert found
+    for adapter in found:
+        told = (array.shape, layout.strides, target, str(adapter))
+        read = _execute(adapter, numbered, {})
+        assert read.shape == target, told
+        assert np.array_equal(np.sort(read, axis=None), numbered.ravel()), told
+        assert adapter.mixes_axes == _reads_mixed(array.shape, read), told
+        assert adapter.view == Known(np.shares_memory(array, _execute(adapter, array, {}))), told
+
+
+@_ANSWERS
+@given(st.data())
+def test_property_axes_said_to_be_kept_are_kept(data: st.DataObject) -> None:
+    source, _, _, target = data.draw(_concrete())
+    steps: list[tuple[str, Any]] = []
+    shape = source
+    for _ in range(data.draw(st.integers(1, 3))):
+        wanted = data.draw(st.permutations(target))
+        steps += [("reshape", tuple(wanted)), ("transpose", tuple(data.draw(st.permutations(range(len(wanted))))))]
+        shape = tuple(wanted)
+    made = Adapter(tuple(AdapterStep(op, (arg,)) for op, arg in steps), shape, Known(True))
+    read = _execute(made, np.arange(int(np.prod(source))).reshape(source), {})
+    assert _mixes(source, *steps) or not _reads_mixed(source, read), (source, steps)
+
+
+@EXAMPLES
+@example((("A", 1, "B"), (0, 1, 2), ("B", "A")), None)
+@example((("A*B", 2, "C"), (0, 1, 2), ("A", "2*B", "C")), None)
+@given(_regrouping(), _VIEW_FACTS)
+def test_property_kept_axes_are_kept_at_every_size(
+    drawn: tuple[Sequence[Any], tuple[int, ...], Sequence[Any]], facts: sr.Facts | None
+) -> None:
+    base, _, target = drawn
+    found = sr.synthesize_adapter(tuple(base), expect=tuple(target), facts=facts, max_candidates=8)
+    for values in itertools.product((1, 2, 3), repeat=3):
+        sizes = dict(zip("ABC", values, strict=True))
+        if facts is not None and not facts.holds(sizes):
+            continue
+        source = tuple(sr.substitute_shape(sr.as_shape(tuple(base)), sizes))
+        numbered = np.arange(int(np.prod(source))).reshape(source)
+        for adapter in found:
+            if not adapter.mixes_axes:
+                assert not _reads_mixed(source, _execute(adapter, numbered, sizes)), (base, target, adapter, sizes)
+
+
+@EXAMPLES
+@example((("B", 4, 3), (0, 1, 2), ("B", 3, 4)), None)
+@example((("B", 2, 2), (0, 1, 2), (2, "B", 2)), None)
+@given(_regrouping(), _VIEW_FACTS)
+def test_property_no_reshape_leaves_the_shape_as_it_is(
+    drawn: tuple[Sequence[Any], tuple[int, ...], Sequence[Any]], facts: sr.Facts | None
+) -> None:
+    base, _, target = drawn
+    for adapter in sr.synthesize_adapter(tuple(base), expect=tuple(target), facts=facts, max_candidates=12):
+        shape = sr.as_shape(tuple(base))
+        for step in adapter.steps:
+            made = getattr(sr, step.op.value)(shape, *step.args, facts=facts).unwrap()
+            if step.op is AdapterOp.RESHAPE:
+                assert len(made) != len(shape) or not all(
+                    sr.dims.equal(old, new, facts) for old, new in zip(shape, made, strict=True)
+                ), (base, target, str(adapter))
+            shape = made
+
+
+def _documented_key(adapter: Adapter) -> tuple[Any, ...]:
+    """The documented order, up to the text of the steps."""
+    ops = [step.op.value for step in adapter.steps]
+    simplest = ("swapaxes", "moveaxis", "transpose")
+    moves = [simplest.index(op) for op in ops if op in simplest]
+    view = {True: 0, None: 1, False: 2}[adapter.zero_copy]
+    return adapter.mixes_axes, view, len(ops), ops.count("reshape"), max(moves, default=-1)
+
+
+@EXAMPLES
+@example((("A*12", "B*12", "C*12"), (0, 1, 2), ("A*B*12", "C*144")), None, 1)
+@example((("N*M", 4, 3), (0, 1, 2), ("N", "M", 3, 4)), None, 1)
+@example(((3, "A", 2), (0, 1, 2), ("A", 6)), None, 1)
+@example((("3*B", 2), (1, 0), ("2*B", 3)), sr.Facts().at_most("B", 1), 1)
+@example((("B", 2, 2), (0, 1, 2), (2, "2*B")), sr.Facts().at_most("B", 1), 1)
+@given(_regrouping(), _VIEW_FACTS, st.integers(1, 6))
+def test_property_fewer_candidates_are_the_first_of_more(
+    drawn: tuple[Sequence[Any], tuple[int, ...], Sequence[Any]], facts: sr.Facts | None, count: int
+) -> None:
+    base, axes, target = drawn
+    layout = sr.layout.transpose(sr.layout.c_order(tuple(base)), axes).unwrap()
+    options: dict[str, Any] = {"expect": tuple(target), "layout": layout, "facts": facts}
+    found = sr.synthesize_adapter(layout.shape, max_candidates=12, **options)
+    assert sr.synthesize_adapter(layout.shape, max_candidates=count, **options) == found[:count]
+    keys = [_documented_key(adapter) for adapter in found]
+    assert keys == sorted(keys)
+    if len(found) < 12:
+        kept = tuple(adapter for adapter in found if adapter.zero_copy is not False)
+        assert sr.synthesize_adapter(layout.shape, zero_copy=True, max_candidates=12, **options) == kept
+
+
+@_ANSWERS
+@example(((7, 30, 11), *_PLAIN, (21, 22, 5)), [1, 0, 2])
+@example(((5, 30, 7), *_PLAIN, (10, 3, 35)), [2, 0, 1])
+@given(_concrete(), st.none())
+def test_property_the_order_of_the_target_axes_loses_no_view(
+    drawn: tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...], tuple[int, ...]], order: list[int] | None
+) -> None:
+    base, axes, still, target = drawn
+    array, layout = _array(base, axes, still)
+    orders = itertools.permutations(range(len(target))) if order is None else [range(len(target)), order]
+    views = {
+        tuple(target[j] for j in places): any(
+            adapter.zero_copy for adapter in sr.synthesize_adapter(
+                array.shape, expect=tuple(target[j] for j in places), layout=layout, zero_copy=True
+            )
+        )
+        for places in orders
+    }
+    assert len(set(views.values())) == 1, (array.shape, layout.strides, views)

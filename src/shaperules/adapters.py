@@ -12,19 +12,22 @@ coordinate-preserving map into three canonical phases over strided row-major
 
 Every candidate is checked forward through the active shape rules and
 `shaperules.layout` (and `sr.requires(..., no_copy=True)` where a `reshape` is
-in doubt). Emitted `AdapterStep`s use `shaperules`'s library-neutral canonical
-operation names rather than any single runtime's syntax.
+in doubt). The search is best-first: `_Search` proves a pipeline only when no
+other one can come before it in the documented order. Emitted `AdapterStep`s
+use `shaperules`'s library-neutral canonical operation names rather than any
+single runtime's syntax.
 """
 from __future__ import annotations
 
+import heapq
 import itertools
 import math
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from operator import itemgetter
-from typing import Any, TypeAlias, cast
+from typing import Any, NamedTuple, TypeAlias, cast
 
 from . import forms
 from . import layout as _layout
@@ -40,39 +43,44 @@ from .dims import (
     Sizes,
     as_shape,
     at_least,
+    dim,
     equal,
     fmt_shape,
     mul,
     normalize,
     prod,
     run_at,
+    substitute,
 )
-from .facts import Facts, _given
+from .facts import _RANK, Facts, _given
 from .forms import PolyForm
 from .layout import Layout, Reshaped, Stride
 from .outcome import Known, Outcome, Unknown
 from .reshaping import reshape
 
-_MAX_REFINEMENTS = 256
-"""Maximum number of multiplicative transport plans explored for one shape pair."""
+_MAX_PLANS = 256
+"""Most transport plans explored in one pass of the search."""
 
-_MAX_CHUNK_ORDERS = 16
-"""Maximum number of chunk orderings tried for one split source mode."""
+_MAX_PLAN_NODES = 20_000
+"""Most partial transport plans visited in one pass of the search."""
 
-StepKey: TypeAlias = tuple["AdapterOp", tuple[Any, ...]]
-"""Identity of one adapter step for deduplication."""
+_MAX_CHUNK_ORDERS = 36
+"""Most orders of the pieces of the split source modes tried for one transport plan."""
+
+_MAX_PIPELINES = 512
+"""Most distinct pipelines one pass of the search adds."""
+
+_MAX_PATH_NODES = 1000
+"""Most partial paths visited in one search for a Hamiltonian path."""
+
+_MAX_SPARE_PROOFS = 128
+"""Most pipelines proven in one call beyond the ones it has returned."""
 
 Pipeline: TypeAlias = tuple["AdapterStep", ...]
 """Sequence of canonical adapter steps; empty for the identity."""
 
-PipelineKey: TypeAlias = tuple[StepKey, ...]
-"""Identity of one pipeline for deduplication."""
-
-CandidateEntry: TypeAlias = tuple[bool, int, Pipeline]
-"""Candidate pipeline tagged with `(is_opaque, semantic_class, steps)`."""
-
-AdapterOrder: TypeAlias = tuple[bool, int, int, int, int, int, tuple[tuple[str, str], ...]]
-"""Deterministic sort key: opaque, view class, semantic tier, length, reshapes, perm cost, steps."""
+AdapterOrder: TypeAlias = tuple[bool, int, int, int, int, tuple[tuple[str, str], ...]]
+"""Deterministic sort key: mixed axes, view class, steps, reshapes, cost of the axis move, step text."""
 
 Atom: TypeAlias = tuple[Dim, Stride]
 """One refined mode `(size, stride)`."""
@@ -80,8 +88,11 @@ Atom: TypeAlias = tuple[Dim, Stride]
 Chunk: TypeAlias = tuple[int, int, Dim, Stride]
 """One split chunk `(source_index, target_index, size, induced_stride)`."""
 
-TransportPlan: TypeAlias = tuple[tuple[tuple[Dim, ...], ...], ...]
-"""Matrix `plan[i][j]` of atomic factors moving from source mode `i` to target axis `j`."""
+Piece: TypeAlias = tuple[int, tuple[int, ...], Dim]
+"""A piece of a source axis, `(axis, position, size)`; the positions of one axis sort from the outermost piece in."""
+
+Counts: TypeAlias = tuple[int, ...]
+"""How many times a mode, or a part of one, holds each atomic factor."""
 
 BufferProof: TypeAlias = tuple[Condition, bool, Unknown[bool]]
 """When a pipeline keeps the buffer: `(guard, complete, doubt)`, with the view to give where these settle nothing."""
@@ -173,6 +184,21 @@ class Adapter:
             wherever `guard` fails. When False, it may still be a view there.
             It is False when `shaperules.requires` left a path open, and for
             a library whose buffers are not modelled.
+        mixes_axes: Whether the pipeline cuts an axis of the source and joins
+            a piece of it with a piece of another axis. False says that each
+            axis of the result is one piece of one source axis, or a join of
+            whole source axes, at every size the facts allow. True says that
+            some axes are mixed, or that they are not proven apart.
+
+    `mixes_axes` compares the source with the result, so it does not count
+    what a later step undoes: axes joined whole and cut again at the same
+    place are not mixed. An axis proven to have size 1 has no piece, so
+    moving, dropping or adding one mixes nothing. A plain
+    `reshape((3, 4))` of `(4, 3)` reads the elements across the border of
+    the two axes, so it mixes them. A join of whole axes, `(2, 3)` to
+    `(6,)`, and a cut, `(6,)` to `(2, 3)`, do not. Where the sizes of a
+    `reshape` do not show where it cuts, as for names no fact relates or for
+    a size of 0, the answer is True.
 
     An array with no elements is always reshaped into a view: NumPy only
     relabels it. A `guard` therefore holds where a size is 0, and
@@ -186,6 +212,7 @@ class Adapter:
     view: Outcome[bool]
     guard: Condition = field(default=TRUE)
     complete: bool = True
+    mixes_axes: bool = False
 
     @property
     def zero_copy(self) -> bool | None:
@@ -212,12 +239,22 @@ def synthesize_adapter(
     Models strided row-major (C-order) memory layouts using a three-phase
     factorization (drop units and split, permute using the coalescence digraph,
     merge and insert units) over a uniform content-primitive `PolyForm`
-    factorization. Emits a flat opaque `reshape(expect)` fallback only when no
-    semantic axis-preserving or block-coalesced pipeline exists.
+    factorization. A `reshape(expect)` that reads the whole tensor as one
+    axis follows no axis, so it is given only when no other pipeline is
+    proven. One that reads neighbouring axes of literal sizes in another way
+    can be listed too, with `mixes_axes` True, after every pipeline that keeps
+    the axes.
+
+    The search takes the pipelines in the order of the result and proves only
+    those it has to, so a small `max_candidates` costs less and gives the
+    first adapters of the full list. Every part of it stops at a fixed count
+    of plans, pipelines and proofs, so for many equal axes the list may miss
+    some pipelines.
 
     Args:
         source: Producer shape without a run of axes.
-        expect: Target consumer shape without a run of axes.
+        expect: Target consumer shape without a run of axes. Every size is
+            given: `-1` is refused.
         facts: Facts restricting admissible dimension assignments, or None.
         layout: Producer buffer `Layout`. None assumes C order.
         zero_copy: When True, drop pipelines proven to copy. A pipeline whose
@@ -225,24 +262,28 @@ def synthesize_adapter(
         max_candidates: Maximum number of ranked adapters returned.
 
     Returns:
-        Proven adapters ordered by: non-opaque before opaque, `Known(True)`
-        before `Unknown` before `Known(False)`, semantic tier (uncoalesced
-        before block-coalesced before opaque), fewer steps, fewer reshapes,
-        and canonical step text.
+        Proven adapters ordered by: `mixes_axes` False before True,
+        `Known(True)` before `Unknown` before `Known(False)`, fewer steps,
+        fewer reshapes, the simpler axis move (none, `swapaxes`, `moveaxis`,
+        `transpose`), and canonical step text.
 
     Raises:
         TypeError: When `facts` is not a `Facts` or None, or `layout` is not a
             `Layout` or None.
         ValueError: When `max_candidates < 1`, either shape contains a run of
-            axes, or `layout.shape` does not match `source`.
+            axes or a negative size, such as `-1`, or `layout.shape` does not
+            match `source`.
 
     Example:
         >>> import shaperules as sr
         >>> found = sr.synthesize_adapter(("B", "T", "H*D"), expect=("B", "H", "T", "D"))
         >>> str(found[0])
         'reshape((B, T, H, D)); swapaxes(1, 2)'
-        >>> found[0].zero_copy
-        True
+        >>> found[0].zero_copy, found[0].mixes_axes
+        (True, False)
+        >>> regrouped = sr.synthesize_adapter((3, 4), expect=(2, 6))[0]
+        >>> str(regrouped), regrouped.mixes_axes
+        ('reshape((3, 2, 2)); moveaxis(2, 0); reshape((2, 6))', True)
     """
     return _synthesize_adapter_bound(
         None,
@@ -282,179 +323,473 @@ def _synthesize_adapter_bound(
     if layout is not None and layout.shape != source_shape:
         raise ValueError(f"layout has shape {fmt_shape(layout.shape)}, expected {fmt_shape(source_shape)}")
     initial_layout = _layout.c_order(source_shape) if layout is None else layout
-
-    entries: list[CandidateEntry] = []
-    seen: set[PipelineKey] = set()
-
-    if _shapes_equal(source_shape, target, facts):
-        _add_entry(entries, seen, False, 0, ())
-
-    tier1_entries = _tier1_candidates(source_shape, target, initial_layout, facts)
-    for is_opaque, semantic_class, pipeline in tier1_entries:
-        _add_entry(entries, seen, is_opaque, semantic_class, pipeline)
-
-    # Prove Tier 1 candidates first so Tier 2 opaque flat reshape is only used
-    # when no semantic axis-preserving or block-coalesced pipeline succeeds.
-    proven: list[tuple[AdapterOrder, Adapter]] = []
-    tier1_shape_valid = False
-    for is_opaque, semantic_class, pipeline in entries:
-        adapter = _prove(pipeline, source_shape, target, initial_layout, facts, dialect)
-        if adapter is None:
-            continue
-        tier1_shape_valid = True
-        if zero_copy and isinstance(adapter.view, Known) and adapter.view.value is False:
-            continue
-        proven.append((_adapter_order(adapter, is_opaque, semantic_class), adapter))
-
-    if not proven and not tier1_shape_valid:
-        fallback: Pipeline = (AdapterStep(AdapterOp.RESHAPE, (target,)),)
-        adapter = _prove(fallback, source_shape, target, initial_layout, facts, dialect)
-        if adapter is not None and not (zero_copy and isinstance(adapter.view, Known) and adapter.view.value is False):
-            proven.append((_adapter_order(adapter, True, 2), adapter))
-
-    proven.sort(key=itemgetter(0))
-    return tuple(adapter for _, adapter in proven[:max_candidates])
+    search = _Search(source_shape, target, initial_layout, facts, dialect, zero_copy)
+    return tuple(itertools.islice(search.ranked(), max_candidates))
 
 
-def _add_entry(
-    entries: list[CandidateEntry],
-    seen: set[PipelineKey],
-    is_opaque: bool,
-    semantic_class: int,
-    steps: Pipeline,
-) -> None:
-    """Append a candidate pipeline if its canonical step sequence is new."""
-    key: PipelineKey = tuple((step.op, step.args) for step in steps)
-    if key not in seen:
-        seen.add(key)
-        entries.append((is_opaque, semantic_class, steps))
+def _adapter_order(steps: Pipeline, mixes_axes: bool, view_class: int) -> AdapterOrder:
+    """Compute the documented sort key of a pipeline from its steps and the two facts proven about it."""
+    reshapes = sum(1 for step in steps if step.op is AdapterOp.RESHAPE)
+    move_costs = {AdapterOp.SWAPAXES: 1, AdapterOp.MOVEAXIS: 2, AdapterOp.TRANSPOSE: 3}
+    move_cost = sum(move_costs.get(step.op, 0) for step in steps)
+    canonical = tuple((step.op.value, repr(step.args)) for step in steps)
+    return (mixes_axes, view_class, len(steps), reshapes, move_cost, canonical)
 
 
-def _adapter_order(adapter: Adapter, is_opaque: bool, semantic_class: int) -> AdapterOrder:
-    """Compute the deterministic sort key for a proven adapter."""
-    if isinstance(adapter.view, Known):
-        view_rank = 0 if adapter.view.value else 2
-    else:
-        view_rank = 1
-    reshapes = sum(1 for step in adapter.steps if step.op is AdapterOp.RESHAPE)
-    perm_costs = {AdapterOp.SWAPAXES: 1, AdapterOp.MOVEAXIS: 2, AdapterOp.TRANSPOSE: 3}
-    perm_cost = sum(perm_costs.get(step.op, 0) for step in adapter.steps)
-    canonical = tuple((step.op.value, repr(step.args)) for step in adapter.steps)
-    return (is_opaque, view_rank, semantic_class, len(adapter.steps), reshapes, perm_cost, canonical)
+def _view_class(view: Outcome[bool]) -> int:
+    """Rank a proven view before an open question, and that before a proven copy."""
+    if isinstance(view, Known):
+        return 0 if view.value else 2
+    return 1
 
 
-def _tier1_candidates(
-    source: Sizes,
-    target: Sizes,
-    initial_layout: Layout,
-    facts: Facts | None,
-) -> list[CandidateEntry]:
-    """Generate Tier 1a (uncoalesced) and Tier 1b (constant-coalesced) pipelines."""
-    out: list[CandidateEntry] = []
-    if not source:
-        if target and all(equal(d, 1, facts) for d in target):
-            holes = tuple(range(len(target)))
-            axis: Any = holes[0] if len(holes) == 1 else holes
-            out.append((False, 0, (AdapterStep(AdapterOp.EXPAND_DIMS, (axis,)),)))
-        return out
+class _Sizes:
+    """Questions about sizes under the facts of one search, each asked once.
 
-    # Strip axes proven equal to 1.
-    src_kept_idx = [i for i, d in enumerate(source) if not equal(d, 1, facts)]
-    dropped_idx = [i for i, d in enumerate(source) if equal(d, 1, facts)]
-    tgt_kept_idx = [j for j, d in enumerate(target) if not equal(d, 1, facts)]
+    `witness` is one assignment that keeps to the facts and leaves the source
+    with elements, or None where none was found. Sizes that differ there are
+    not equal, which settles most questions without a proof.
+    """
 
-    src_modes: list[Atom] = [(source[i], initial_layout.strides[i]) for i in src_kept_idx]
-    tgt_dims: list[Dim] = [target[j] for j in tgt_kept_idx]
+    def __init__(self, source: Sizes, layout: Layout, target: Sizes, facts: Facts | None) -> None:
+        self.facts = facts
+        self._equal: dict[tuple[Stride, Stride], bool] = {}
+        self._apart: dict[tuple[Dim, Stride, Dim, Stride], bool] = {}
+        self._quotients: dict[tuple[Dim, Dim], Dim | None] = {}
+        self._values: dict[Stride, int | None] = {}
+        self.witness = self._find_witness(source, (*source, *layout.strides, *target))
+        self.concrete = all(type(value) is int for value in (*source, *layout.strides))
+        self.nonempty = all(at_least(size, 1, facts) for size in source)
 
-    if not src_modes or not tgt_dims:
-        if not src_modes and not tgt_dims:
-            steps: list[AdapterStep] = []
-            if dropped_idx:
-                sq_axis: Any = dropped_idx[0] if len(dropped_idx) == 1 else tuple(dropped_idx)
-                steps.append(AdapterStep(AdapterOp.SQUEEZE, (sq_axis,)))
-            if target:
-                ex_axis: Any = 0 if len(target) == 1 else tuple(range(len(target)))
-                steps.append(AdapterStep(AdapterOp.EXPAND_DIMS, (ex_axis,)))
-            if steps:
-                out.append((False, 0, tuple(steps)))
-        return out
+    def _find_witness(self, source: Sizes, values: Sequence[Stride]) -> dict[str, int] | None:
+        """Try a few assignments: distinct sizes of at least 2 where the facts allow it."""
+        if any(isinstance(value, AnyDim) for value in values):
+            return None
+        facts = self.facts
+        found = {name for value in values for name in forms.names(value)}
+        if facts is not None:
+            for who, relation, bound in facts._stated:
+                if relation != _RANK:
+                    found.update(forms.names(dim(who)), forms.names(bound))
+        named = sorted(found)
+        for shift in (0, 1, 7, 100):
+            sizes = {name: _PRIMES[(at + shift) % len(_PRIMES)] + shift for at, name in enumerate(named)}
+            if facts is not None:
+                for name, size in sizes.items():
+                    step, high = facts._divisors.get(name, 1), facts.high(name)
+                    size = -(-max(size, facts.low(name)) // step) * step
+                    sizes[name] = size if high is None or size <= high else high // step * step
+                try:
+                    fixed = {name: substitute(facts.simplify(name), sizes) for name in named}
+                    sizes = {name: value for name, value in fixed.items() if type(value) is int}
+                    if len(sizes) < len(named) or not facts.holds(sizes):
+                        continue
+                except ValueError:
+                    continue
+            if all((value := _value_at(size, sizes)) is not None and value >= 1 for size in source):
+                return sizes
+        return None
 
-    # Sub-tier 1a: uncoalesced source modes.
-    for pipeline in _refine_and_lower(source, target, src_modes, tgt_dims, dropped_idx, tgt_kept_idx, facts, False):
-        out.append((False, 0, pipeline))
+    def at_witness(self, value: Stride) -> int | None:
+        """Give a size or a stride at the witness, or None without one."""
+        if type(value) is int:
+            return value
+        if self.witness is None:
+            return None
+        if value not in self._values:
+            self._values[value] = _value_at(value, self.witness)
+        return self._values[value]
 
-    # Sub-tier 1b: coalesce adjacent contiguous constant modes (e.g. (4, 3) -> 12),
-    # without collapsing the entire tensor into a single opaque flat mode.
-    const_coal_modes, const_changed = _coalesce_constant_blocks(src_modes, facts)
-    if const_changed and len(const_coal_modes) > 1:
-        tier = 0 if any(type(size) is not int for size, _ in src_modes) else 1
-        for pipeline in _refine_and_lower(
-            source, target, const_coal_modes, tgt_dims, dropped_idx, tgt_kept_idx, facts, True
-        ):
-            out.append((False, tier, pipeline))
+    def equal(self, a: Stride, b: Stride) -> bool:
+        """Say whether two sizes or strides are proven equal."""
+        if type(a) is int and type(b) is int:
+            return a == b
+        key = (a, b)
+        if key not in self._equal:
+            here, there = self.at_witness(a), self.at_witness(b)
+            settled = here is not None and there is not None and here != there
+            self._equal[key] = not settled and equal(a, b, self.facts)
+        return self._equal[key]
 
-    # Sub-tier 1b (general): coalesce adjacent contiguous modes only when 1a found nothing.
-    if not out:
-        coal_modes, coal_changed = _coalesce_blocks(src_modes, facts)
-        if coal_changed and len(coal_modes) > 1 and coal_modes != const_coal_modes:
-            for pipeline in _refine_and_lower(
-                source, target, coal_modes, tgt_dims, dropped_idx, tgt_kept_idx, facts, True
-            ):
-                out.append((False, 1, pipeline))
+    def same_shape(self, a: Sizes, b: Sizes) -> bool:
+        """Say whether two shapes are proven equal."""
+        return len(a) == len(b) and all(map(self.equal, a, b))
 
-    return out
+    def linked(self, tau_u: Stride, a_v: Dim, tau_v: Stride) -> bool:
+        """Say whether a mode of stride `tau_u` is proven to continue the mode `(a_v, tau_v)` outwards."""
+        return self.equal(tau_u, mul(a_v, tau_v))
 
+    def apart(self, u: Atom, v: Atom) -> bool:
+        """Say whether joining `u` before `v` is proven to copy an array with elements."""
+        key = (*u, *v)
+        if key not in self._apart:
+            wanted = mul(*v)
+            self._apart[key] = (
+                not isinstance(u[1], AnyDim)
+                and not isinstance(wanted, AnyDim)
+                and at_least(u[0], 2, self.facts)
+                and at_least(v[0], 2, self.facts)
+                and _given(self.facts, _layout._differ, u[1], wanted)
+            )
+        return self._apart[key]
 
-def _coalesce_constant_blocks(modes: Sequence[Atom], facts: Facts | None) -> tuple[list[Atom], bool]:
-    """Coalesce adjacent contiguous modes that are both literal integers."""
-    out: list[Atom] = []
-    changed = False
-    for size, stride in modes:
-        if (
-            out
-            and type(out[-1][0]) is int
-            and type(size) is int
-            and equal(out[-1][1], mul(size, stride), facts)
-        ):
-            out[-1] = (out[-1][0] * size, stride)
-            changed = True
-        else:
-            out.append((size, stride))
-    return out, changed
-
-
-def _coalesce_blocks(modes: Sequence[Atom], facts: Facts | None) -> tuple[list[Atom], bool]:
-    """Compute the full block-coalesced normal form of non-unit modes."""
-    out: list[Atom] = []
-    changed = False
-    for size, stride in modes:
-        if out and equal(out[-1][1], mul(size, stride), facts):
-            out[-1] = (mul(out[-1][0], size), stride)
-            changed = True
-        else:
-            out.append((size, stride))
-    return out, changed
+    def quotient(self, whole: Dim, part: Dim) -> Dim | None:
+        """Divide one size by another where the quotient is proven to be a size, as `_quotient` does."""
+        key = (whole, part)
+        if key not in self._quotients:
+            top, bottom = (_to_poly(self.facts.simplify(d) if self.facts is not None else d) for d in key)
+            found = None if top is None or bottom is None else _quotient(top, bottom)
+            self._quotients[key] = None if found is None else normalize(found)
+        return self._quotients[key]
 
 
-def _refine_and_lower(
-    source: Sizes,
-    target: Sizes,
-    src_modes: Sequence[Atom],
-    tgt_dims: Sequence[Dim],
-    dropped_idx: Sequence[int],
-    tgt_kept_idx: Sequence[int],
-    facts: Facts | None,
-    coalesced_phase1: bool,
-) -> list[Pipeline]:
-    """Compute multiplicative transport plans and lower them to canonical pipelines."""
-    src_dims = tuple(mode[0] for mode in src_modes)
-    plans = _transport_plans(src_dims, tuple(tgt_dims), facts)
-    pipelines: list[Pipeline] = []
-    for plan in plans:
-        pipelines.extend(
-            _lower_plan(source, target, src_modes, plan, dropped_idx, tgt_kept_idx, facts, coalesced_phase1)
+_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53)
+"""Sizes for the names of a witness, distinct so that two products are rarely equal by chance."""
+
+
+def _value_at(value: Stride, sizes: Mapping[str, int]) -> int | None:
+    """Give a size or a stride at concrete sizes, or None where a name is left."""
+    if isinstance(value, AnyDim):
+        return None
+    return value if isinstance(value, int) else forms.as_constant(forms.substitute(value, sizes))
+
+
+class _Search:
+    """One best-first search for the pipelines from a source shape to a target.
+
+    `ranked` gives the proven adapters in the documented order, one at a
+    time. A pipeline waits in a heap under a lower bound of its key, and is
+    proven only when no other can come before it. Whoever takes fewer
+    adapters therefore takes a prefix of the same list, for less work.
+    """
+
+    def __init__(
+        self, source: Sizes, target: Sizes, layout: Layout, facts: Facts | None, dialect: Any | None, zero_copy: bool
+    ) -> None:
+        self.source = source
+        self.target = target
+        self.layout = layout
+        self.facts = facts
+        self.dialect = dialect
+        self.zero_copy = zero_copy
+        self.models_buffers = dialect is None or dialect.name == "numpy"
+        self.sizes = _Sizes(source, layout, target, facts)
+        self.seen: set[Pipeline] = set()
+        self.heap: list[tuple[AdapterOrder, Pipeline, Adapter | None]] = []
+        self.src_kept = [i for i, size in enumerate(source) if not self.sizes.equal(size, 1)]
+        self.tgt_kept = [j for j, size in enumerate(target) if not self.sizes.equal(size, 1)]
+
+    def ranked(self) -> Iterator[Adapter]:
+        """Yield the proven adapters, the first of the documented order first."""
+        if self.sizes.same_shape(self.source, self.target):
+            self._push((), 0)
+        passes = self._passes()
+        coming = next(passes, None)
+        spare = _MAX_SPARE_PROOFS
+        shape_proven = False
+        while True:
+            while coming is not None and (not self.heap or self.heap[0][0][:3] >= coming[0]):
+                room = _MAX_PIPELINES
+                for steps, view_class in coming[1]:
+                    room -= self._push(steps, view_class)
+                    if room <= 0:
+                        break
+                coming = next(passes, None)
+            if not self.heap or spare <= 0:
+                break
+            key, steps, adapter = heapq.heappop(self.heap)
+            if adapter is not None:
+                spare += 1
+                yield adapter
+                continue
+            if self.zero_copy and shape_proven and key[1] == 2:
+                continue
+            spare -= 1
+            adapter = self._prove(steps, key[0])
+            if adapter is None:
+                continue
+            shape_proven = True
+            view_class = _view_class(adapter.view)
+            if self.zero_copy and view_class == 2:
+                continue
+            heapq.heappush(self.heap, ((key[0], view_class, *key[2:]), steps, adapter))
+        yield from (adapter for *_, adapter in sorted(self.heap, key=itemgetter(0)) if adapter is not None)
+        if not shape_proven:
+            # No pipeline follows the axes: only then is the bare reshape given.
+            steps = (AdapterStep(AdapterOp.RESHAPE, (self.target,)),)
+            adapter = self._prove(steps, _mixes_axes(steps, self.source, self.sizes))
+            if adapter is not None and not (self.zero_copy and adapter.zero_copy is False):
+                yield adapter
+
+    def _push(self, steps: Pipeline, view_class: int) -> int:
+        """Add a pipeline whose view class is at least `view_class`; give how many were added, 0 or 1."""
+        if steps in self.seen:
+            return 0
+        self.seen.add(steps)
+        key = _adapter_order(steps, _mixes_axes(steps, self.source, self.sizes), view_class)
+        heapq.heappush(self.heap, (key, steps, None))
+        return 1
+
+    def _prove(self, steps: Pipeline, mixes_axes: bool) -> Adapter | None:
+        return _prove(
+            steps, self.source, self.target, self.layout, self.facts, self.dialect, self.sizes, mixes_axes
         )
-    return pipelines
+
+    def _passes(self) -> Iterator[tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]]]:
+        """Yield the passes of the search, each with a lower bound of the keys it can add.
+
+        Pipelines that keep the axes come first, and the plans that show a
+        view before the others. Every pass is one enumeration of the transport
+        plans under other rules, so a later pass finds the pipelines of an
+        earlier one again. The bound does not tell the two kinds of plan
+        apart: a proof can find a view that no plan shows, where a size may be
+        0 or 1.
+        """
+        if not self.src_kept or not self.tgt_kept:
+            if not self.src_kept and not self.tgt_kept:
+                yield (False, 0, 1), ((steps, 0) for steps in self._unit_moves(()))
+            return
+        modes: list[Atom] = [(self.source[i], self.layout.strides[i]) for i in self.src_kept]
+        # Adjacent literal axes, such as (4, 3), are read as one of 12 too, but never the whole tensor as one axis:
+        # that reading follows no axis.
+        joined = self._coalesced(modes, literal=True)
+        blocks = [joined] if 1 < len(joined) < len(modes) else []
+        for views in (True, False):
+            found = [self._pipelines(modes, keep=True, views=views), *(self._pipelines(b, views=views) for b in blocks)]
+            yield (False, 0, 1), itertools.chain(*found)
+        for views in (True, False):
+            yield (True, 0, 1), self._pipelines(modes, views=views)
+        if not self.seen:
+            joined = self._coalesced(modes, literal=False)
+            if 1 < len(joined) < len(modes):
+                yield (False, 0, 1), self._pipelines(joined)
+
+    def _coalesced(self, modes: Sequence[Atom], *, literal: bool) -> list[Atom]:
+        """Join adjacent contiguous modes, or only those whose sizes are both literal integers."""
+        out: list[Atom] = []
+        for size, stride in modes:
+            if (
+                out
+                and (not literal or (type(out[-1][0]) is int and type(size) is int))
+                and self.sizes.linked(out[-1][1], size, stride)
+            ):
+                out[-1] = (mul(out[-1][0], size), stride)
+            else:
+                out.append((size, stride))
+        return out
+
+    def _pipelines(
+        self, modes: Sequence[Atom], *, keep: bool = False, views: bool = False
+    ) -> Iterator[tuple[Pipeline, int]]:
+        """Yield the pipelines of each transport plan from `modes`, each with a lower bound of its view class."""
+        refined = _refine([size for size, _ in modes], [self.target[j] for j in self.tgt_kept], self.facts)
+        if refined is None:
+            return
+        plans = _Plans(modes, refined, self.sizes, keep=keep, views=views)
+        for plan in itertools.islice(plans.found(), _MAX_PLANS):
+            for rows in _chunk_orders(plan):
+                yield from self._lower(modes, rows)
+
+    def _lower(
+        self, modes: Sequence[Atom], rows: Sequence[Sequence[tuple[int, Dim]]]
+    ) -> Iterator[tuple[Pipeline, int]]:
+        """Lower one order of the pieces of each mode, `(target_index, size)` from the outermost in, to pipelines."""
+        chunks: list[Chunk] = []
+        for i, row in enumerate(rows):
+            stride = modes[i][1]
+            inner_first: list[Chunk] = []
+            for j, size in reversed(row):
+                inner_first.append((i, j, size, stride))
+                stride = mul(stride, size)
+            chunks.extend(reversed(inner_first))
+        groups: list[list[int]] = [[] for _ in self.tgt_kept]
+        for at, chunk in enumerate(chunks):
+            groups[chunk[1]].append(at)
+        groups = [self._memory_order(group, chunks) for group in groups]
+        atoms = tuple(chunk[2] for chunk in chunks)
+        # A coalesced mode can be cut back into the axes it joins, and a reshape to them does nothing.
+        split = not self.sizes.same_shape(atoms, tuple(self.source[i] for i in self.src_kept))
+        view_class = self._view_bound(groups, chunks)
+        for steps in self._emit(atoms, groups, split):
+            yield steps, 0 if not steps else view_class
+
+    def _memory_order(self, group: Sequence[int], chunks: Sequence[Chunk]) -> list[int]:
+        """Order the chunks of one target axis so that the join is proven a view, or else may be one."""
+        if len(group) <= 1:
+            return list(group)
+        after = {u: [v for v in group if v != u and self.sizes.linked(chunks[u][3], *chunks[v][2:])] for u in group}
+        path = _hamiltonian_path(group, after)
+        if path is None:
+            for u in group:
+                after[u] = [
+                    v for v in group
+                    if v != u and (v in after[u] or not self.sizes.apart(chunks[u][2:], chunks[v][2:]))
+                ]
+            path = _hamiltonian_path(group, after)
+        return list(group) if path is None else path
+
+    def _view_bound(self, groups: Sequence[Sequence[int]], chunks: Sequence[Chunk]) -> int:
+        """Give a lower bound of the view class of a pipeline without a proof.
+
+        The bound is 1 where the join copies at the witness, so no proof can say that it is always a view, and 2
+        where it copies at every size.
+        """
+        if not self.models_buffers:
+            return 1
+        bound = 0
+        for group in groups:
+            last: tuple[int, int] | None = None
+            for at in group:
+                size, stride = (self.sizes.at_witness(value) for value in chunks[at][2:])
+                if size is None or stride is None:
+                    break
+                if size == 1:
+                    continue
+                if last is not None and last[1] != size * stride:
+                    if self.sizes.concrete:
+                        return 2
+                    bound = 1
+                last = (size, stride)
+        if self.sizes.nonempty and (bound or self.sizes.witness is None):
+            joins = (join for group in groups for join in itertools.pairwise(group))
+            if any(self.sizes.apart(chunks[u][2:], chunks[v][2:]) for u, v in joins):
+                return 2
+        return bound
+
+    def _emit(self, atoms: Sizes, groups: Sequence[Sequence[int]], split: bool) -> Iterator[Pipeline]:
+        """Yield the shortest pipelines that cut the source into `atoms`, order them by `groups` and join each group."""
+        target = self.target
+        perm = tuple(at for group in groups for at in group)
+        merge = any(len(group) > 1 for group in groups)
+        join = AdapterStep(AdapterOp.RESHAPE, (target,))
+        if perm == tuple(range(len(atoms))):
+            if self.sizes.same_shape(self.source, target):
+                yield ()
+                return
+            yield (join,)
+            if not split and not merge:
+                yield from self._unit_moves(perm)
+        elif merge:
+            if split:
+                yield (AdapterStep(AdapterOp.RESHAPE, (atoms,)), *_axis_move(range(len(atoms)), perm), join)
+                return
+            # The last reshape drops the unit axes of the source, wherever the move leaves them.
+            axes = self._axes_of(self.source, self.src_kept, range(len(atoms)))
+            yield (*_axis_move(axes, _placed(axes, perm)), join)
+        elif split:
+            # The first reshape makes the unit axes of the target too, where the simplest move takes them from.
+            axes = self._axes_of(target, self.tgt_kept, perm)
+            made = _placed(axes, range(len(atoms)))
+            shape = tuple(1 if at == _UNIT else atoms[at] for at in made)
+            yield (AdapterStep(AdapterOp.RESHAPE, (shape,)), *_axis_move(made, axes))
+        else:
+            yield from self._unit_moves(perm)
+
+    def _axes_of(self, shape: Sizes, kept: Sequence[int], names: Sequence[int]) -> tuple[int, ...]:
+        """Name the axes of `shape`: those at `kept` by `names` in turn, and each unit axis `_UNIT`."""
+        named = dict(zip(kept, names, strict=True))
+        return tuple(named.get(at, _UNIT) for at in range(len(shape)))
+
+    def _unit_moves(self, perm: Sequence[int]) -> Iterator[Pipeline]:
+        """Yield the pipeline that moves unit axes with the others, and drops or adds only those in excess."""
+        source = self._axes_of(self.source, self.src_kept, range(len(perm)))
+        target = self._axes_of(self.target, self.tgt_kept, perm)
+        # Every move can be undone by one of its kind, so the search starts from the side with fewer unit axes and
+        # stops where the other side has all it needs.
+        adds = len(source) <= len(target)
+        few, many = (source, target) if adds else (target, source)
+        order = perm if adds else range(len(perm))
+        units = [at for at, axis in enumerate(many) if axis == _UNIT]
+        last = units[len(units) - (len(many) - len(few)):]
+        held = tuple(axis for at, axis in enumerate(many) if at not in last)
+        if last:
+            held = next((made for made in _one_move_away(few, order) if _left_out(made, many) is not None), held)
+        extra = _left_out(held, many)
+        assert extra is not None
+        named = (extra[0] if len(extra) == 1 else extra,)
+        if adds:
+            yield (*_axis_move(source, held), *([AdapterStep(AdapterOp.EXPAND_DIMS, named)] if extra else []))
+        else:
+            yield (AdapterStep(AdapterOp.SQUEEZE, named), *_axis_move(held, target))
+
+
+def _mixes_axes(steps: Pipeline, source: Sizes, sizes: _Sizes) -> bool:
+    """Say whether the net effect of `steps` cuts an axis and joins a piece of it with a piece of another one.
+
+    Each axis of the array is followed as the list of pieces of source axes it is made of, the outermost first. A size
+    proven 1 has no piece. An axis is whole, not cut, while its pieces lie beside each other in their order. False is
+    a proof for every size. True is given also where the sizes of a reshape do not say where it cuts.
+    """
+    axes: list[list[Piece]] = [[] if sizes.equal(size, 1) else [(i, (), size)] for i, size in enumerate(source)]
+    for step in steps:
+        rank = len(axes)
+        if step.op is AdapterOp.RESHAPE:
+            regrouped = _regroup([piece for axis in axes for piece in axis], step.args[0], sizes)
+            if regrouped is None:
+                return True
+            axes = regrouped
+        elif step.op is AdapterOp.SQUEEZE:
+            named = _named_axes(step.args[0], rank)
+            axes = [axis for at, axis in enumerate(axes) if at not in named]
+        elif step.op is AdapterOp.EXPAND_DIMS:
+            given = step.args[0]
+            rank += len(given) if isinstance(given, tuple) else 1
+            named = _named_axes(given, rank)
+            kept = iter(axes)
+            axes = [[] if at in named else next(kept) for at in range(rank)]
+        elif step.op is AdapterOp.TRANSPOSE:
+            axes = [axes[at] for at in step.args[0]]
+        else:
+            first, second = (at % rank for at in step.args)
+            if step.op is AdapterOp.SWAPAXES:
+                axes[first], axes[second] = axes[second], axes[first]
+            else:
+                axes.insert(second, axes.pop(first))
+    pieces: dict[int, list[Piece]] = {}
+    for piece in sorted((piece for axis in axes for piece in axis), key=itemgetter(0, 1)):
+        pieces.setdefault(piece[0], []).append(piece)
+    for axis in axes:
+        joined = dict.fromkeys(piece[0] for piece in axis)
+        if len(joined) > 1 and axis != [piece for i in joined for piece in pieces[i]]:
+            return True
+    return False
+
+
+def _named_axes(axis: Any, rank: int) -> set[int]:
+    """Give the axes an `axis` argument names, counted from the front."""
+    return {at % rank for at in (axis if isinstance(axis, tuple) else (axis,))}
+
+
+def _regroup(pieces: list[Piece], shape: Sizes, sizes: _Sizes) -> list[list[Piece]] | None:
+    """Share pieces, in order, among the axes of a reshape, cutting them where its sizes do; None where that is open."""
+    groups: list[list[Piece]] = [[] for _ in shape]
+    wanted = [at for at, size in enumerate(shape) if not sizes.equal(size, 1)]
+    if len(wanted) == 1:
+        groups[wanted[0]] = pieces
+        return groups
+    if len(pieces) == 1:
+        axis, position, _ = pieces[0]
+        for order, at in enumerate(wanted):
+            groups[at] = [(axis, (*position, order), shape[at])]
+        return groups
+    left = pieces[::-1]
+    for at in wanted:
+        need: Dim = shape[at]
+        while not sizes.equal(need, 1):
+            if not left:
+                return None
+            axis, position, size = left.pop()
+            if sizes.equal(size, need):
+                need = 1
+            elif (rest := sizes.quotient(need, size)) is not None:
+                need = rest
+            elif (rest := sizes.quotient(size, need)) is not None:
+                left.append((axis, (*position, 1), rest))
+                position, size, need = (*position, 0), need, 1
+            else:
+                return None
+            groups[at].append((axis, position, size))
+    return None if left else groups
 
 
 def _to_poly(value: Dim) -> PolyForm | None:
@@ -489,38 +824,47 @@ def _factor_poly(poly: PolyForm) -> tuple[int, Counter[PolyForm], PolyForm]:
     return content, sym_factors, prim
 
 
+def _quotient(whole: PolyForm, part: PolyForm) -> PolyForm | None:
+    """Divide one size by another where the quotient can be a size.
+
+    A quotient without a positive term is never one: `A - B` and `B - A` are both sizes only where both are 0, and
+    neither is a factor of the other.
+    """
+    found = forms.exact_div(whole, part)
+    return found if found is not None and any(coeff > 0 for _, coeff in found.terms) else None
+
+
 def _refine_primitives(
     factors_list: Sequence[Counter[PolyForm]],
-) -> tuple[list[Counter[PolyForm]], bool]:
+) -> list[Counter[PolyForm]]:
     """Refine distinct primitive polynomial factors by pairwise exact division."""
     all_prims = {
         p for counter in factors_list for p in counter if len(p.terms) > 1
     }
     if len(all_prims) <= 1:
-        return [Counter(c) for c in factors_list], True
+        return [Counter(c) for c in factors_list]
 
     split_map: dict[PolyForm, Counter[PolyForm]] = {}
     changed = True
     while changed:
         changed = False
-        ordered = sorted(all_prims, key=_prim_sort_key)
-        for small in ordered:
-            for big in list(all_prims):
+        for small in sorted(all_prims, key=_prim_sort_key):
+            for big in sorted(all_prims, key=_prim_sort_key):
+                # A factor split earlier in this round no longer divides others, so `split_map` has no cycle.
+                if small not in all_prims:
+                    break
                 if big == small or len(big.terms) < len(small.terms):
                     continue
-                quot = forms.exact_div(big, small)
-                if quot is not None and quot != forms.const(1):
+                quot = _quotient(big, small)
+                if quot is not None:
                     c_q, sym_q, prim_q = _factor_poly(quot)
-                    if c_q == 0:
-                        return [], False
                     piece = Counter(sym_q)
                     if c_q > 1:
                         piece[forms.const(c_q)] += 1
                     if prim_q != forms.const(1):
                         piece[prim_q] += 1
-                        if len(prim_q.terms) > 1 and prim_q not in all_prims:
+                        if len(prim_q.terms) > 1:
                             all_prims.add(prim_q)
-                            changed = True
                     piece[small] += 1
                     split_map[big] = piece
                     all_prims.discard(big)
@@ -534,7 +878,7 @@ def _refine_primitives(
             for atom, count in expanded.items():
                 refined[atom] += count * mult
         out.append(refined)
-    return out, True
+    return out
 
 
 def _expand_factor(factor: PolyForm, split_map: Mapping[PolyForm, Counter[PolyForm]]) -> Counter[PolyForm]:
@@ -563,313 +907,227 @@ def _prime_factors(value: int) -> Counter[int]:
     return out
 
 
-def _transport_plans(
-    src_dims: tuple[Dim, ...],
-    tgt_dims: tuple[Dim, ...],
-    facts: Facts | None,
-) -> list[TransportPlan]:
-    """Find multiplicative transport plans assigning source factors to target axes."""
-    src_norm = tuple(facts.simplify(d) if facts is not None else d for d in src_dims)
-    tgt_norm = tuple(facts.simplify(d) if facts is not None else d for d in tgt_dims)
+class _Refined(NamedTuple):
+    """The atomic factors shared by source modes and target axes, and how often each side holds each of them."""
 
-    src_polys = [_to_poly(d) for d in src_norm]
-    tgt_polys = [_to_poly(d) for d in tgt_norm]
-    if any(p is None for p in src_polys) or any(p is None for p in tgt_polys):
-        return []
+    atoms: tuple[Dim, ...]
+    supply: tuple[Counts, ...]
+    demand: tuple[Counts, ...]
 
-    src_raw: list[FactoredMode] = []
-    tgt_raw: list[FactoredMode] = []
-    for poly in src_polys:
-        assert poly is not None
-        c, syms, prim = _factor_poly(poly)
-        if c == 0:
-            return []
+
+def _refine(src_dims: Sequence[Dim], tgt_dims: Sequence[Dim], facts: Facts | None) -> _Refined | None:
+    """Split source modes and target axes into common atomic factors, or None where their products do not match."""
+    n_src = len(src_dims)
+    factored: list[FactoredMode] = []
+    for size in (*src_dims, *tgt_dims):
+        poly = _to_poly(facts.simplify(size) if facts is not None else size)
+        if poly is None:
+            return None
+        content, syms, prim = _factor_poly(poly)
+        if content == 0:
+            return None
         if prim != forms.const(1):
             syms[prim] += 1
-        src_raw.append((c, syms))
-    for poly in tgt_polys:
-        assert poly is not None
-        c, syms, prim = _factor_poly(poly)
-        if c == 0:
-            return []
-        if prim != forms.const(1):
-            syms[prim] += 1
-        tgt_raw.append((c, syms))
+        factored.append((content, syms))
 
     # Cross-axis primitive division refinement (handles (n*n - 1) vs (n - 1, n + 1)).
-    combined, ok = _refine_primitives([item[1] for item in src_raw] + [item[1] for item in tgt_raw])
-    if not ok:
-        return []
-    n_src = len(src_raw)
-    n_tgt = len(tgt_raw)
-    src_syms: list[Counter[PolyForm]] = []
-    tgt_syms: list[Counter[PolyForm]] = []
-    src_ints: list[int] = [item[0] for item in src_raw]
-    tgt_ints: list[int] = [item[0] for item in tgt_raw]
-
-    for i in range(n_src):
-        counter: Counter[PolyForm] = Counter()
-        for atom, mult in combined[i].items():
-            const_val = forms.as_constant(atom)
-            if const_val is not None:
-                src_ints[i] *= const_val**mult
+    ints: list[int] = []
+    factors: list[Counter[Dim]] = []
+    for (content, _), refined in zip(factored, _refine_primitives([syms for _, syms in factored]), strict=True):
+        counts: Counter[Dim] = Counter()
+        for factor, times in refined.items():
+            value = forms.as_constant(factor)
+            if value is None:
+                counts[normalize(factor)] += times
             else:
-                counter[atom] += mult
-        src_syms.append(counter)
-    for j in range(n_tgt):
-        counter = Counter()
-        for atom, mult in combined[n_src + j].items():
-            const_val = forms.as_constant(atom)
-            if const_val is not None:
-                tgt_ints[j] *= const_val**mult
-            else:
-                counter[atom] += mult
-        tgt_syms.append(counter)
-
-    # Check total symbolic multiset equality and total integer content equality.
-    total_src_sym: Counter[PolyForm] = Counter()
-    total_tgt_sym: Counter[PolyForm] = Counter()
-    for sym_c in src_syms:
-        total_src_sym += sym_c
-    for sym_c in tgt_syms:
-        total_tgt_sym += sym_c
-    if total_src_sym != total_tgt_sym:
-        return []
-    if math.prod(src_ints) != math.prod(tgt_ints):
-        return []
+                content *= value**times
+        ints.append(content)
+        factors.append(counts)
 
     # Keep integer contents unsplit when their multisets (>1) already match 1-to-1.
-    src_int_multi = Counter(v for v in src_ints if v > 1)
-    tgt_int_multi = Counter(v for v in tgt_ints if v > 1)
-    src_atoms: list[Counter[Dim]] = []
-    tgt_atoms: list[Counter[Dim]] = []
-    if src_int_multi == tgt_int_multi:
-        for i in range(n_src):
-            merged: Counter[Dim] = Counter({normalize(p): m for p, m in src_syms[i].items()})
-            if src_ints[i] > 1:
-                merged[src_ints[i]] += 1
-            src_atoms.append(merged)
-        for j in range(n_tgt):
-            merged = Counter({normalize(p): m for p, m in tgt_syms[j].items()})
-            if tgt_ints[j] > 1:
-                merged[tgt_ints[j]] += 1
-            tgt_atoms.append(merged)
-    else:
-        for i in range(n_src):
-            merged = Counter({normalize(p): m for p, m in src_syms[i].items()})
-            if src_ints[i] > 1:
-                for prime, exp in _prime_factors(src_ints[i]).items():
-                    merged[prime] += exp
-            src_atoms.append(merged)
-        for j in range(n_tgt):
-            merged = Counter({normalize(p): m for p, m in tgt_syms[j].items()})
-            if tgt_ints[j] > 1:
-                for prime, exp in _prime_factors(tgt_ints[j]).items():
-                    merged[prime] += exp
-            tgt_atoms.append(merged)
+    matched = Counter(v for v in ints[:n_src] if v > 1) == Counter(v for v in ints[n_src:] if v > 1)
+    for content, counts in zip(ints, factors, strict=True):
+        if content > 1:
+            counts.update({content: 1} if matched else _prime_factors(content))
 
-    # Order distinct atomic symbols deterministically and solve per-atom transport.
-    all_atoms = sorted({a for c in src_atoms for a in c}, key=_dim_sort_key)
-    per_atom_solutions: list[list[list[tuple[int, int, int]]]] = []
-    for sym_atom in all_atoms:
-        supply = [src_atoms[i].get(sym_atom, 0) for i in range(n_src)]
-        demand = [tgt_atoms[j].get(sym_atom, 0) for j in range(n_tgt)]
-        sols: list[list[tuple[int, int, int]]] = []
-        _solve_atom_transport(supply, demand, 0, [], sols, _MAX_REFINEMENTS)
-        if not sols:
-            return []
-        per_atom_solutions.append(sols)
-
-    plans: list[TransportPlan] = []
-    for combo in itertools.product(*per_atom_solutions):
-        matrix: list[list[list[Dim]]] = [[[] for _ in range(n_tgt)] for _ in range(n_src)]
-        for sym_atom, triples in zip(all_atoms, combo, strict=True):
-            for i, j, count in triples:
-                matrix[i][j].extend([sym_atom] * count)
-        plans.append(tuple(tuple(tuple(cell) for cell in row) for row in matrix))
-        if len(plans) >= _MAX_REFINEMENTS:
-            break
-    return plans
+    # Order the distinct atoms deterministically.
+    atoms = tuple(sorted({atom for counts in factors for atom in counts}, key=_dim_sort_key))
+    rows = [tuple(counts[atom] for atom in atoms) for counts in factors]
+    supply, demand = tuple(rows[:n_src]), tuple(rows[n_src:])
+    if [sum(column) for column in zip(*supply, strict=True)] != [sum(column) for column in zip(*demand, strict=True)]:
+        return None
+    return _Refined(atoms, supply, demand)
 
 
-def _solve_atom_transport(
-    supply: list[int],
-    demand: list[int],
-    src_idx: int,
-    chosen: list[tuple[int, int, int]],
-    out: list[list[tuple[int, int, int]]],
-    limit: int,
-) -> None:
-    """Backtrack all non-negative integer matrices matching `supply` and `demand`."""
-    if len(out) >= limit:
-        return
-    while src_idx < len(supply) and supply[src_idx] == 0:
-        src_idx += 1
-    if src_idx == len(supply):
-        if all(d == 0 for d in demand):
-            out.append(list(chosen))
-        return
-    need = supply[src_idx]
-    active_targets = [j for j, d in enumerate(demand) if d > 0]
-    _assign_supply(supply, demand, src_idx, need, active_targets, 0, chosen, out, limit)
+class _Plan(NamedTuple):
+    """One transport plan: the pieces of each source mode, and which of them must be at an end of it for a view."""
+
+    rows: tuple[tuple[tuple[int, Dim], ...], ...]
+    """For each source mode, `(target_index, size)` of its pieces, in the order of the target axes."""
+
+    outer: Mapping[int, int]
+    """The target axis that must take the outermost piece of a source mode."""
+
+    inner: Mapping[int, int]
+    """The target axis that must take the innermost piece of a source mode."""
 
 
-def _assign_supply(
-    supply: list[int],
-    demand: list[int],
-    src_idx: int,
-    rem: int,
-    targets: list[int],
-    t_pos: int,
-    chosen: list[tuple[int, int, int]],
-    out: list[list[tuple[int, int, int]]],
-    limit: int,
-) -> None:
-    """Distribute `rem` units of supply from `src_idx` across `targets`."""
-    if len(out) >= limit:
-        return
-    if rem == 0:
-        old = supply[src_idx]
-        supply[src_idx] = 0
-        _solve_atom_transport(supply, demand, src_idx + 1, chosen, out, limit)
-        supply[src_idx] = old
-        return
-    if t_pos == len(targets):
-        return
-    j = targets[t_pos]
-    max_take = min(rem, demand[j])
-    # Try taking as much as possible first (prefers diagonal/identity matchings).
-    for take in range(max_take, -1, -1):
-        if take > 0:
-            demand[j] -= take
-            chosen.append((src_idx, j, take))
-        _assign_supply(supply, demand, src_idx, rem - take, targets, t_pos + 1, chosen, out, limit)
-        if take > 0:
-            chosen.pop()
-            demand[j] += take
-        if len(out) >= limit:
+class _Plans:
+    """The transport plans from source modes to target axes, found by filling one target axis after the other.
+
+    The target axes are filled in the order of their sizes, not of their places, so that a budget cuts the search off
+    at the same plans however the target is permuted.
+
+    With `keep`, a target axis takes whole modes or one piece of one mode, so no axis is both cut and joined. With
+    `views`, the modes a target axis joins must be proven to lie one after the other in memory: the ones between the
+    ends of that chain are taken whole, the first gives its innermost piece and the last its outermost piece. A mode
+    of stride 0 goes beside any other one of stride 0, in any pieces.
+    """
+
+    def __init__(self, modes: Sequence[Atom], refined: _Refined, sizes: _Sizes, *, keep: bool, views: bool) -> None:
+        self.atoms, self.supply, self.demand = refined
+        self.keep = keep
+        self.views = views
+        self.nodes = 0
+        self.left = list(self.supply)
+        self.taken: dict[int, tuple[tuple[int, Counts], ...]] = {}
+        self.outer: dict[int, int] = {}
+        self.inner: dict[int, int] = {}
+        self.still = {i for i, (_, stride) in enumerate(modes) if stride == 0}
+        self.order = sorted(range(len(self.demand)), key=lambda j: [-count for count in self.demand[j]])
+        self.links = {
+            (u, v) for u, v in itertools.permutations(range(len(modes)), 2)
+            if views and sizes.linked(modes[u][1], *modes[v])
+        }
+
+    def found(self, depth: int = 0) -> Iterator[_Plan]:
+        """Yield each plan that fills the target axes from `order[depth]` on."""
+        if depth == len(self.order):
+            cells: list[list[tuple[int, Dim]]] = [[] for _ in self.supply]
+            for j in range(len(self.order)):
+                for i, part in self.taken[j]:
+                    cells[i].append((j, prod(itertools.chain(*map(itertools.repeat, self.atoms, part)))))
+            yield _Plan(tuple(map(tuple, cells)), dict(self.outer), dict(self.inner))
             return
-
-
-def _lower_plan(
-    source: Sizes,
-    target: Sizes,
-    src_modes: Sequence[Atom],
-    plan: TransportPlan,
-    dropped_idx: Sequence[int],
-    tgt_kept_idx: Sequence[int],
-    facts: Facts | None,
-    coalesced_phase1: bool,
-) -> list[Pipeline]:
-    """Build lowered canonical pipelines from one multiplicative transport plan."""
-    n_src = len(src_modes)
-    n_tgt = len(plan[0])
-
-    # Coalesce multiple atoms sharing the same (source_idx, target_idx) cell into one chunk.
-    src_chunks: list[list[tuple[int, Dim]]] = []
-    for i in range(n_src):
-        row: list[tuple[int, Dim]] = []
-        for j in range(n_tgt):
-            atoms = plan[i][j]
-            if atoms:
-                row.append((j, prod(atoms)))
-        src_chunks.append(row)
-
-    # Order outgoing chunks inside each split source mode (natural target order first).
-    chunk_orders = _source_chunk_orders(src_chunks, n_tgt)
-    out: list[Pipeline] = []
-    for order_choice in chunk_orders:
-        atom_list: list[Chunk] = []
-        for i, ordered_row in enumerate(order_choice):
-            stride: Stride = src_modes[i][1]
-            # Compute induced strides from the last (innermost) chunk to the first.
-            rev_chunks: list[Chunk] = []
-            for j, size in reversed(ordered_row):
-                rev_chunks.append((i, j, size, stride))
-                stride = mul(stride, size)
-            atom_list.extend(reversed(rev_chunks))
-
-        # Group atoms by target axis j and order each group via the coalescence digraph.
-        aligned_indices: list[int] = []
-        groups: list[list[int]] = [[] for _ in range(n_tgt)]
-        for idx, chunk in enumerate(atom_list):
-            groups[chunk[1]].append(idx)
-        for group in groups:
-            aligned_indices.extend(_order_group_by_coalescence(group, atom_list, facts))
-
-        s_atoms = tuple(chunk[2] for chunk in atom_list)
-        perm = tuple(aligned_indices)
-        any_split = coalesced_phase1 or any(len(row) > 1 for row in order_choice)
-        any_merge = any(len(group) > 1 for group in groups)
-        identity_perm = perm == tuple(range(len(atom_list)))
-
-        out.extend(
-            _emit_pipelines(
-                source, target, s_atoms, perm, groups, dropped_idx, tgt_kept_idx,
-                any_split=any_split, any_merge=any_merge, identity_perm=identity_perm, facts=facts,
-            )
-        )
-    return out
-
-
-def _source_chunk_orders(
-    src_chunks: Sequence[Sequence[tuple[int, Dim]]],
-    n_tgt: int,
-) -> list[list[list[tuple[int, Dim]]]]:
-    """Return candidate orderings of outgoing chunks for each source mode."""
-    per_source: list[list[list[tuple[int, Dim]]]] = []
-    for row in src_chunks:
-        base = list(row)
-        if len(base) <= 1 or len(base) > 4:
-            per_source.append([base])
-        else:
-            variants = [base, list(reversed(base))]
-            if len(base) <= 3:
-                for p in itertools.permutations(base):
-                    cand = list(p)
-                    if cand not in variants:
-                        variants.append(cand)
-            per_source.append(variants[:4])
-    del n_tgt
-    choices: list[list[list[tuple[int, Dim]]]] = []
-    for combo in itertools.product(*per_source):
-        choices.append([list(row) for row in combo])
-        if len(choices) >= _MAX_CHUNK_ORDERS:
-            break
-    return choices
-
-
-def _order_group_by_coalescence(
-    group: Sequence[int],
-    chunks: Sequence[Chunk],
-    facts: Facts | None,
-) -> list[int]:
-    """Order atoms in one target group along a directed Hamiltonian path if one exists."""
-    if len(group) <= 1:
-        return list(group)
-    # Tier 1: proven edges E+ only.
-    proven_adj: dict[int, list[int]] = {u: [] for u in group}
-    cond_adj: dict[int, list[int]] = {u: [] for u in group}
-    for u in group:
-        a_u, tau_u = chunks[u][2], chunks[u][3]
-        for v in group:
-            if u == v:
+        j = self.order[depth]
+        for column in self._columns(0, self.demand[j], ()):
+            ends = self._ends(column) if self.views and len(column) > 1 else (None, None)
+            if ends is None:
                 continue
-            a_v, tau_v = chunks[v][2], chunks[v][3]
-            wanted = mul(a_v, tau_v)
-            if equal(tau_u, wanted, facts):
-                proven_adj[u].append(v)
-                cond_adj[u].append(v)
-            elif not _proven_copy_edge(a_u, tau_u, a_v, wanted, facts):
-                cond_adj[u].append(v)
+            first, last = ends
+            before = [self.left[i] for i, _ in column]
+            for i, part in column:
+                self.left[i] = _less(self.left[i], part)
+            self.taken[j] = column
+            if first is not None:
+                self.inner[first] = j
+            if last is not None:
+                self.outer[last] = j
+            yield from self.found(depth + 1)
+            if first is not None:
+                del self.inner[first]
+            if last is not None:
+                del self.outer[last]
+            for (i, _), row in zip(column, before, strict=True):
+                self.left[i] = row
 
-    path = _hamiltonian_path(group, proven_adj)
-    if path is not None:
-        return path
-    path = _hamiltonian_path(group, cond_adj)
-    if path is not None:
-        return path
-    return list(group)
+    def _columns(
+        self, i: int, need: Counts, column: tuple[tuple[int, Counts], ...]
+    ) -> Iterator[tuple[tuple[int, Counts], ...]]:
+        """Yield each way for the modes from `i` on to give `need`, the largest part of the first mode first."""
+        self.nodes += 1
+        if self.nodes > _MAX_PLAN_NODES:
+            return
+        if not any(need):
+            yield column
+            return
+        if any(count > sum(row[at] for row in self.left[i:]) for at, count in enumerate(need)):
+            return
+        for part in self._parts(i, need, column):
+            yield from self._columns(i + 1, _less(need, part), (*column, (i, part)))
+        yield from self._columns(i + 1, need, column)
+
+    def _parts(self, i: int, need: Counts, column: tuple[tuple[int, Counts], ...]) -> Iterator[Counts]:
+        """Yield the parts of mode `i` that may go to a target axis that still wants `need`."""
+        row, whole = self.left[i], self.supply[i]
+        whole_fits = row == whole and all(map(int.__le__, whole, need))
+        cut = [k for k, part in column if part != self.supply[k] and k not in self.still]
+        if self.keep:
+            if whole_fits:
+                yield whole
+            elif not column and all(map(int.__le__, need, row)):
+                yield need
+            return
+        if self.views and len(cut) == 2 and i not in self.still:
+            if whole_fits:
+                yield whole
+            return
+        for part in itertools.product(*(range(min(pair), -1, -1) for pair in zip(row, need, strict=True))):
+            if any(part):
+                yield part
+
+    def _ends(self, column: Sequence[tuple[int, Counts]]) -> tuple[int | None, int | None] | None:
+        """Find the order in memory of the modes one target axis joins, and give the cut ones at its two ends.
+
+        None says that no order is proven to keep the buffer.
+        """
+        cut = {i for i, part in column if part != self.supply[i] and i not in self.still}
+        after = {
+            u: [
+                v for v, _ in column
+                if (u, v) in self.links and not (u in cut and u in self.inner) and not (v in cut and v in self.outer)
+            ]
+            for u, _ in column
+        }
+        path = _hamiltonian_path([i for i, _ in column], after, cut)
+        if path is None:
+            return None
+        return (path[0] if path[0] in cut else None), (path[-1] if path[-1] in cut else None)
+
+
+def _less(row: Counts, part: Counts) -> Counts:
+    """Take one row of counts from another."""
+    return tuple(map(int.__sub__, row, part))
+
+
+def _chunk_orders(plan: _Plan) -> Iterator[tuple[tuple[tuple[int, Dim], ...], ...]]:
+    """Yield orders of the pieces of each source mode, the order of the target axes first.
+
+    A piece the plan needs at an end of its mode stays there.
+    """
+    choices: list[list[tuple[tuple[int, Dim], ...]]] = []
+    for i, row in enumerate(plan.rows):
+        first = [piece for piece in row if piece[0] == plan.outer.get(i)]
+        last = [piece for piece in row if piece[0] == plan.inner.get(i)]
+        free = [piece for piece in row if piece not in first and piece not in last]
+        orders = itertools.islice(itertools.permutations(free), _MAX_CHUNK_ORDERS)
+        choices.append([(*first, *order, *last) for order in orders])
+    return itertools.islice(itertools.product(*choices), _MAX_CHUNK_ORDERS)
+
+
+def _kept_layout(layout: Layout, shape: Sizes, sizes: _Sizes) -> Layout | None:
+    """Give the layout of the view that a reshape makes, where the join of every new axis is proven to keep the buffer.
+
+    `layout.reshape` cannot prove it where a size may be 1 or not, since it matches the axes from the front by their
+    products. A join is a view at every size when each axis is proven to continue the next one in memory. None says
+    that this is not proven.
+    """
+    pieces: list[Piece] = [(i, (), size) for i, size in enumerate(layout.shape) if not sizes.equal(size, 1)]
+    groups = _regroup(pieces, shape, sizes)
+    if groups is None:
+        return None
+    # A piece at the start of a join is the innermost of its axis and one at the end the outermost: `_regroup` cuts so.
+    for group in groups:
+        for (u, _, _), (v, _, _) in itertools.pairwise(group):
+            if not sizes.linked(layout.strides[u], layout.shape[v], layout.strides[v]):
+                return None
+    inner = list(layout.strides)
+    strides: list[Stride] = []
+    for group in reversed(groups):
+        strides.append(inner[group[-1][0]] if group else 0)
+        for axis, _, size in reversed(group):
+            inner[axis] = mul(inner[axis], size)
+    return Layout(shape, strides[::-1], layout.offset)
 
 
 def _prim_sort_key(poly: PolyForm) -> tuple[int, str]:
@@ -877,152 +1135,97 @@ def _prim_sort_key(poly: PolyForm) -> tuple[int, str]:
     return (len(poly.terms), repr(poly))
 
 
-def _proven_copy_edge(a_u: Dim, tau_u: Stride, a_v: Dim, wanted: Stride, facts: Facts | None) -> bool:
-    """Return True when merging `u` before `v` provably copies on non-empty tensors."""
-    if isinstance(tau_u, AnyDim) or isinstance(wanted, AnyDim):
-        return False
-    if at_least(a_u, 2, facts) and at_least(a_v, 2, facts):
-        return _given(facts, _layout._differ, tau_u, wanted)
-    return False
+def _hamiltonian_path(
+    nodes: Sequence[int], after: Mapping[int, Sequence[int]], ends: Collection[int] = ()
+) -> list[int] | None:
+    """Find a path through all `nodes` along `after`, with the nodes of `ends` only at its two ends.
 
-
-def _hamiltonian_path(nodes: Sequence[int], adj: Mapping[int, Sequence[int]]) -> list[int] | None:
-    """Find a directed Hamiltonian path through `nodes`, stopping at the first match."""
-    target_len = len(nodes)
-    # Prefer starting from nodes with in-degree 0 or natural order.
-    in_deg = {u: 0 for u in nodes}
-    for u in nodes:
-        for v in adj[u]:
-            in_deg[v] += 1
-    starts = [u for _, u in sorted((in_deg[u], u) for u in nodes)]
-    for start in starts:
-        visited = {start}
-        path = [start]
-        if _dfs_ham(start, target_len, adj, visited, path):
+    None says that there is none, or that none was found within `_MAX_PATH_NODES` steps.
+    """
+    entered = Counter(v for u in nodes for v in after[u])
+    if sum(not entered[u] for u in nodes) > 1 or sum(not after[u] for u in nodes) > 1:
+        # Only the first node can go without one before it, and only the last without one after it.
+        return None
+    budget = _MAX_PATH_NODES
+    # Prefer starting from nodes that no other one leads to, then the natural order.
+    stack = [[u] for _, u in sorted(((entered[u], u) for u in nodes), reverse=True)]
+    while stack and budget:
+        budget -= 1
+        path = stack.pop()
+        if len(path) == len(nodes):
             return path
+        if len(path) == 1 or path[-1] not in ends:
+            stack += [[*path, v] for v in reversed(after[path[-1]]) if v not in path]
     return None
 
 
-def _dfs_ham(
-    current: int,
-    target_len: int,
-    adj: Mapping[int, Sequence[int]],
-    visited: set[int],
-    path: list[int],
-) -> bool:
-    """Depth-first search for a Hamiltonian path extending `path`."""
-    if len(path) == target_len:
-        return True
-    for nxt in adj[current]:
-        if nxt in visited:
-            continue
-        visited.add(nxt)
-        path.append(nxt)
-        if _dfs_ham(nxt, target_len, adj, visited, path):
-            return True
-        path.pop()
-        visited.remove(nxt)
-    return False
+_UNIT = -1
+"""The name of every unit axis among the names of the axes of an array: unit axes are interchangeable."""
 
 
-def _emit_pipelines(
-    source: Sizes,
-    target: Sizes,
-    s_atoms: tuple[Dim, ...],
-    perm: tuple[int, ...],
-    groups: Sequence[Sequence[int]],
-    dropped_idx: Sequence[int],
-    tgt_kept_idx: Sequence[int],
-    *,
-    any_split: bool,
-    any_merge: bool,
-    identity_perm: bool,
-    facts: Facts | None,
-) -> list[Pipeline]:
-    """Emit canonical lowered pipelines for one aligned atom permutation."""
-    out: list[Pipeline] = []
+def _axis_move(before: Sequence[int], after: Sequence[int]) -> Pipeline:
+    """Give the simplest single step from one order of named axes to another, or none where they are the same."""
+    moved = [at for at, (old, new) in enumerate(zip(before, after, strict=True)) if old != new]
+    if not moved:
+        return ()
+    low, high = moved[0], moved[-1]
+    if len(moved) == 2:
+        return (AdapterStep(AdapterOp.SWAPAXES, (low, high)),)
+    old, new = tuple(before[low:high + 1]), tuple(after[low:high + 1])
+    if new == (old[-1], *old[:-1]):
+        return (AdapterStep(AdapterOp.MOVEAXIS, (high, low)),)
+    if new == (*old[1:], old[0]):
+        return (AdapterStep(AdapterOp.MOVEAXIS, (low, high)),)
+    # A unit axis with one at its index in both orders stays there.
+    units = iter([at for at in moved if before[at] == _UNIT])
+    places = {axis: at for at, axis in enumerate(before)}
+    perm = tuple(
+        at if before[at] == axis else next(units) if axis == _UNIT else places[axis] for at, axis in enumerate(after)
+    )
+    return (AdapterStep(AdapterOp.TRANSPOSE, (perm,)),)
 
-    if identity_perm:
-        if _shapes_equal(source, target, facts):
-            out.append(())
-            return out
-        if not any_split and not any_merge:
-            # Pure unit insert/delete without permutation.
-            steps: list[AdapterStep] = []
-            if dropped_idx:
-                sq_axis: Any = dropped_idx[0] if len(dropped_idx) == 1 else tuple(dropped_idx)
-                steps.append(AdapterStep(AdapterOp.SQUEEZE, (sq_axis,)))
-            holes = tuple(j for j in range(len(target)) if j not in tgt_kept_idx)
-            if holes:
-                ex_axis: Any = holes[0] if len(holes) == 1 else holes
-                steps.append(AdapterStep(AdapterOp.EXPAND_DIMS, (ex_axis,)))
-            if steps:
-                out.append(tuple(steps))
-        out.append((AdapterStep(AdapterOp.RESHAPE, (target,)),))
-        return out
 
-    # Non-identity permutation: emit Phase 1 -> Phase 2 -> Phase 3.
-    phase1_steps: list[AdapterStep] = []
-    if any_split:
-        phase1_steps.append(AdapterStep(AdapterOp.RESHAPE, (s_atoms,)))
-    elif dropped_idx:
-        sq_axis = dropped_idx[0] if len(dropped_idx) == 1 else tuple(dropped_idx)
-        phase1_steps.append(AdapterStep(AdapterOp.SQUEEZE, (sq_axis,)))
+def _one_move_away(axes: tuple[int, ...], order: Sequence[int]) -> Iterator[tuple[int, ...]]:
+    """Yield the arrangements at most one `swapaxes` or `moveaxis` from `axes` with the kept axes in `order`.
 
-    move = _permute_step(perm, len(s_atoms))
-    phase2_steps: list[AdapterStep] = [] if move is None else [move]
+    `axes` itself comes first, then the swaps, then the moves.
+    """
+    kept = [axis for axis in axes if axis != _UNIT]
+    if any(step.op is AdapterOp.TRANSPOSE for step in _axis_move(kept, order)):
+        # Neither a swap nor a move, with a unit axis or without, puts the kept axes in this order.
+        return
+    made = [axes]
+    for i, j in itertools.combinations(range(len(axes)), 2):
+        made.append((*axes[:i], axes[j], *axes[i + 1:j], axes[i], *axes[j + 1:]))
+    for i, j in itertools.combinations(range(len(axes)), 2):
+        made.append((*axes[:i], *axes[i + 1:j + 1], axes[i], *axes[j + 1:]))
+        made.append((*axes[:i], axes[j], *axes[i:j], *axes[j + 1:]))
+    wanted = list(order)
+    yield from (one for one in made if [axis for axis in one if axis != _UNIT] == wanted)
 
-    aligned_shape = tuple(s_atoms[i] for i in perm)
-    phase3_steps: list[AdapterStep] = []
-    if not _shapes_equal(aligned_shape, target, facts):
-        if all(len(g) <= 1 for g in groups):
-            holes = tuple(j for j in range(len(target)) if j not in tgt_kept_idx)
-            if holes:
-                ex_axis = holes[0] if len(holes) == 1 else holes
-                phase3_steps.append(AdapterStep(AdapterOp.EXPAND_DIMS, (ex_axis,)))
-            else:
-                phase3_steps.append(AdapterStep(AdapterOp.RESHAPE, (target,)))
+
+def _placed(axes: tuple[int, ...], order: Sequence[int]) -> tuple[int, ...]:
+    """Put the kept axes of `axes` in `order` by the simplest move, wherever it leaves the unit axes."""
+    if _UNIT not in axes:
+        return tuple(order)
+    rest = iter(order)
+    in_place = tuple(axis if axis == _UNIT else next(rest) for axis in axes)
+    if all(step.op is AdapterOp.SWAPAXES for step in _axis_move(axes, in_place)):
+        return in_place
+    return next(_one_move_away(axes, order), in_place)
+
+
+def _left_out(part: Sequence[int], whole: Sequence[int]) -> tuple[int, ...] | None:
+    """Give the places of `whole` that `part`, the same axes in the same order, leaves out; None where it is not so."""
+    rest = iter(part)
+    wanted = next(rest, None)
+    out: list[int] = []
+    for at, axis in enumerate(whole):
+        if axis == wanted:
+            wanted = next(rest, None)
         else:
-            phase3_steps.append(AdapterStep(AdapterOp.RESHAPE, (target,)))
-
-    out.append(tuple(phase1_steps + phase2_steps + phase3_steps))
-
-    # Alternative when units were dropped without splitting: fuse drop into trailing reshape.
-    if dropped_idx and not any_split and phase3_steps and phase3_steps[0].op is AdapterOp.RESHAPE:
-        rank = len(source)
-        kept_positions = [i for i in range(rank) if i not in dropped_idx]
-        mapped_order = tuple(kept_positions[p] for p in perm)
-        for full_perm in (tuple(dropped_idx) + mapped_order, mapped_order + tuple(dropped_idx)):
-            alt_move = _permute_step(full_perm, rank)
-            alt_steps: list[AdapterStep] = [] if alt_move is None else [alt_move]
-            alt_steps.append(AdapterStep(AdapterOp.RESHAPE, (target,)))
-            out.append(tuple(alt_steps))
-
-    return out
-
-
-def _permute_step(perm: tuple[int, ...], rank: int) -> AdapterStep | None:
-    """Return the shortest single step for `perm`, or None for the identity."""
-    identity = tuple(range(rank))
-    if perm == identity:
-        return None
-    # Check single swap (2-cycle).
-    diffs = [i for i in range(rank) if perm[i] != i]
-    if len(diffs) == 2 and perm[diffs[0]] == diffs[1] and perm[diffs[1]] == diffs[0]:
-        return AdapterStep(AdapterOp.SWAPAXES, (diffs[0], diffs[1]))
-    # Check single axis move.
-    for src in range(rank):
-        for dst in range(rank):
-            if src != dst and _moveaxis_perm(rank, src, dst) == perm:
-                return AdapterStep(AdapterOp.MOVEAXIS, (src, dst))
-    return AdapterStep(AdapterOp.TRANSPOSE, (perm,))
-
-
-def _moveaxis_perm(rank: int, source: int, destination: int) -> tuple[int, ...]:
-    """Return the permutation tuple produced by `moveaxis(a, source, destination)`."""
-    order = [i for i in range(rank) if i != source]
-    order.insert(destination, source)
-    return tuple(order)
+            out.append(at)
+    return tuple(out) if wanted is None else None
 
 
 def _shapes_equal(a: Shape, b: Shape, facts: Facts | None) -> bool:
@@ -1039,6 +1242,8 @@ def _prove(
     initial_layout: Layout,
     facts: Facts | None,
     dialect: Any | None,
+    sizes: _Sizes,
+    mixes_axes: bool,
 ) -> Adapter | None:
     """Verify shape soundness (under `dialect`) and strided zero-copy status."""
     shape: Shape = source
@@ -1051,7 +1256,7 @@ def _prove(
     if not _shapes_equal(shape, target, facts):
         return None
 
-    proof = _prove_buffer(steps, source, target, initial_layout, facts, dialect)
+    proof = _prove_buffer(steps, source, target, initial_layout, facts, dialect, sizes)
     if proof is None:
         return None
     guard, complete, doubt = proof
@@ -1062,7 +1267,7 @@ def _prove(
         view = Known(False)
     else:
         view = doubt
-    return Adapter(steps, target, view, guard, complete)
+    return Adapter(steps, target, view, guard, complete, mixes_axes)
 
 
 def _prove_buffer(
@@ -1072,6 +1277,7 @@ def _prove_buffer(
     initial_layout: Layout,
     facts: Facts | None,
     dialect: Any | None,
+    sizes: _Sizes,
 ) -> BufferProof | None:
     """Say when `steps` keep the buffer: `(guard, complete, doubt)`, or None where a layout rule refuses.
 
@@ -1095,6 +1301,8 @@ def _prove_buffer(
                 copies = copies or not outcome.value.view
             else:
                 current_layout = outcome.value
+        elif step.op is AdapterOp.RESHAPE and (kept := _kept_layout(current_layout, step.args[0], sizes)) is not None:
+            current_layout = kept
         elif isinstance(outcome, Unknown):
             likely: Known[bool] | None = None
             if isinstance(outcome.likely, Known) and isinstance(outcome.likely.value, Reshaped):

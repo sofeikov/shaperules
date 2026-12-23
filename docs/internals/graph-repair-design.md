@@ -91,9 +91,7 @@ $$L_{\text{src}} \xrightarrow{\;\text{Phase 1: Drop 1s + Split into atoms }\math
 
 ### 2.4 Common multiplicative refinement over `PolyForm` and `Facts`
 
-To build the Three-Phase Factorization, we compute a **common multiplicative refinement** between source modes and target modes over $(\mathcal{D}, \cdot, 1)$ under $F$. We separate two tiers so axis-preserving pipelines always beat accidental flat reshapes:
-
-**Tier 1 — Semantic (axis-respecting) refinement:** Keeps source-axis correspondence intact:
+To build the Three-Phase Factorization, we compute a **common multiplicative refinement** between source modes and target modes over $(\mathcal{D}, \cdot, 1)$ under $F$. The refinement keeps the correspondence between source axes and target axes, so each pipeline can say what it does to the axes:
 
 1. **Normalize under $F$:** Substitute equalities from $F$ that bind one name to another or to a constant or monomial, and drop axes with $d_i \equiv_F 1$ from $S$ (giving $S'$) and $t_j \equiv_F 1$ from $T$ (giving $T'$).
 2. **Factor modes into `PolyForm` atoms:** Treat plain integers as constant `PolyForm`s (no separate integer branch is needed). Apply one uniform content-primitive factorization to every mode $p \in S' \cup T'$:
@@ -104,18 +102,27 @@ To build the Three-Phase Factorization, we compute a **common multiplicative ref
 
 3. **Integer-content refinement:** Only when integer contents $c$ do not match 1-to-1 across matching symbolic factors, refine them by pairwise $\gcd$ (for example, matching `(6)` against `(2, 3)`, or `(4, 3)` against `(2, 6)` inside a coalesced block). Keeping $c$ intact first avoids needlessly splitting coarse sizes like `6` in `(6, n) -> (n, 6)`.
 4. **Partition atoms into target axes:** Each $t_j \in T'$ claims a disjoint subset $G_j \subseteq \mathcal{A}$ whose product equals $t_j$ under $F$:
-   - **Sub-tier 1a (Uncoalesced refinement):** $\mathcal{A}$ refines the original source axes $S'$ directly. This handles `(B, T, H*D) -> (B, H, T, D)` and `(B, H, T, D) -> (B, T, H*D)`.
-   - **Sub-tier 1b (Block-coalesced refinement):** $\mathcal{A}$ refines the coalesced super-modes $L_{\text{src}}^{\text{coal}}$. This handles contiguous block re-factoring such as `(B, 4, 3, T) -> (B, 2, T, 6)`.
+   - **From the source axes:** $\mathcal{A}$ refines the original source axes $S'$ directly. This handles `(B, T, H*D) -> (B, H, T, D)` and `(B, H, T, D) -> (B, T, H*D)`.
+   - **From contiguous blocks:** $\mathcal{A}$ also refines the modes in which adjacent literal sizes are joined, as $L_{\text{src}}^{\text{coal}}$ joins them. This handles contiguous block re-factoring such as `(B, 4, 3, T) -> (B, 2, T, 6)`. The whole tensor is never read as one block. Blocks of symbolic sizes are tried only when nothing else is found.
 
-**Tier 2 — Opaque flat-reshape fallback:** When $\operatorname{vol}(S) \equiv_F \operatorname{vol}(T)$ holds globally (or $T$ uses `-1`) and no Tier 1 refinement succeeds, emit `reshape(T)` directly and check it via `layout.reshape` and `requires(..., no_copy=True)`. This keeps data-scrambling flat reshapes from competing with valid semantic adapters.
+**Mixed axes.** `Adapter.mixes_axes` says whether a pipeline cuts an axis and joins a piece of it with a piece of another axis. It is a fact about the steps, not about how the search found them. `_mixes_axes` follows each source axis through the steps as a list of pieces. A `reshape` reads all pieces in row-major order and shares them among the new axes: a piece goes to an axis whole where its size divides what the axis still needs, and is cut where the size still needed divides the piece. At the end, an axis is whole when its pieces lie beside each other, in their order, in one axis. The pipeline mixes axes when an axis of the result holds pieces of two source axes and one of the two is not whole.
+
+- Only the net effect counts. `(4, 3) -> (12,) -> (4, 3)` mixes nothing, since the second step cuts where the first one joined.
+- An axis proven to be 1 has no piece, so it is never cut or joined.
+- A plain `reshape((3, 4))` of `(4, 3)` cuts at 3 and at 4, neither of which divides the other. Its elements cross the border of the two axes, so it mixes them.
+- `False` is a proof for every size that $F$ allows. Where neither size is proven to divide the other, as for names that no fact relates or for `(0, 5) -> (0, 6)`, the answer is `True`.
+
+*Example:* `(3, 4) -> (2, 6)` has no pipeline that keeps the axes: 4 is cut into 2 and 2, and one of the two joins 3.
+
+**Flat-reshape fallback:** When $\operatorname{vol}(S) \equiv_F \operatorname{vol}(T)$ holds and no other pipeline passes the shape proof, emit `reshape(T)` directly and prove it as the others. A target gives every size: `-1` is refused with `ValueError`, as every negative size is, since the shape rule of `reshape` already works it out for a caller who wants a flat reshape.
 
 **Scope of volume-conserving size changes.** Three cases arise when sizes change while $\operatorname{vol}(S) = \operatorname{vol}(T)$:
 
 - Dropping and re-adding a size-$1$ axis (such as `(B, 1, D) -> (B, D, 1)`) conserves every element and is handled cleanly by Phases 1 and 3.
-- Equal-volume view reshapes—concrete `(3, 2) -> (2, 3)` (Tier 1a `swapaxes` ranked ahead of Tier 2 `reshape`), polynomial identities `(n*n - 1,) -> (n - 1, n + 1)` (factored via `forms.exact_div`, with the forward proof enforcing `n >= 1`), or empty shapes `(0, 5) -> (0, 6)` (Tier 2 zero-copy)—all satisfy the view model.
+- Equal-volume view reshapes—concrete `(3, 2) -> (2, 3)` (`swapaxes`, never the bare `reshape`), polynomial identities `(n*n - 1,) -> (n - 1, n + 1)` (factored via `forms.exact_div`, with the forward proof enforcing `n >= 1`), or empty shapes `(0, 5) -> (0, 6)` (the zero-copy fallback)—all satisfy the view model.
 - Non-view pairs that discard and re-add elements (such as `diff` then `pad` taking `n -> n - 1 -> n`, or `reduce` then `broadcast_to`) alter data values. They are outside `synthesize_adapter` and are handled by `repair_graph` using each op's backward adjoint.
 
-Separating Tier 1 from Tier 2 is critical. On `(B, T, H*D) -> (B, H, T, D)`, a bare `reshape((B, H, T, D))` is both shorter (1 step vs. 2 steps) and unconditionally zero-copy, yet it **scrambles the axes** `T` and `H`. Ranking Tier 1a before Tier 1b before Tier 2 ensures `reshape((B, T, H, D)); swapaxes(1, 2)` always comes first.
+Ranking by what a pipeline does to the axes is critical. On `(N*M, 4, 3) -> (N, M, 3, 4)`, a bare `reshape((N, M, 3, 4))` is shorter than `reshape((N, M, 4, 3)); swapaxes(2, 3)` and as zero-copy, yet it **scrambles the axes** 4 and 3. Ranking pipelines that keep the axes first ensures that the second one comes first.
 
 ### 2.5 Constructive ordering, canonical op lowering, and worked examples
 
@@ -125,20 +132,25 @@ Given a partition $(G_0, \dots, G_{q'-1})$ of the refined atoms $\mathcal{A}$:
    - Order $G_j$ along a directed Hamiltonian path in $E_{\text{coal}}^{+}$ first (unconditional zero-copy);
    - Else order along a directed Hamiltonian path in $E_{\text{coal}}^{+} \cup E_{\text{coal}}^{?}$ (guarded zero-copy);
    - Else fall back to canonical index order (proven copy).
-2. **Global permutation $\pi$:** Concatenating the ordered groups gives the aligned atom sequence $\tilde{\mathcal{A}} = G_0^{\text{ord}} \mathbin{\Vert} \dots \mathbin{\Vert} G_{q'-1}^{\text{ord}}$, which fixes $\pi \in S_m$ directly with no $m!$ search. When repeated dims allow several matchings (such as `(n, n) -> (n, n)`), emit candidates in canonical order up to `max_candidates`, with the identity first.
-3. **Lowering to canonical view ops (`AdapterStep`):** Lower the three phases into `shaperules`'s library-neutral op IR (`AdapterStep`, using the same op names as `Chain`—rendering `np.`, `torch.`, `jnp.`, or `mx.` syntax belongs in a thin client formatter, not in the solver):
-   - **Phase 1:** If any source axis splits (or block-coalesces and splits), emit one `reshape(S_atoms)`; else if unit axes are dropped and $\pi \neq \text{id}$, emit `squeeze`.
-   - **Phase 2:** Lower $\pi$ to the shortest single op: `None` for $\pi = \text{id}$, `swapaxes(i, j)` for a single swap, `moveaxis(s, d)` for a single axis move, or `transpose(pi)` otherwise.
-   - **Phase 3:** If every group has size $\le 1$, insert target unit axes with `expand_dims`; else emit one `reshape(T)`. When $\pi = \text{id}$, collapse Phases 1 and 3 into a single `reshape(T)` (or `squeeze` / `expand_dims` / empty identity).
+
+   The search for a path stops after `_MAX_PATH_NODES = 1000` partial paths. It does not start when two atoms have no edge in, or two have no edge out: only the first atom of a path can lack the one and only the last the other.
+2. **Order of the pieces of a split axis:** Each order of the atoms that one source axis is cut into gives another layout, and only some of them keep a view. For a view, a target axis that joins atoms of several modes takes the innermost atom of the first mode, the modes between whole, and the outermost atom of the last mode. The search derives these places from the edges between the source modes and tries every order of the atoms left free. Modes of stride 0 are interchangeable: any atom of one can stand beside any atom of another. Without the demand for a view, the order of the target axes comes first and then the other orders, up to `_MAX_CHUNK_ORDERS = 36` for each partition.
+3. **Order of the partitions:** One depth-first enumeration fills the target axes one after the other. It runs in passes: partitions that keep the axes and give a view, partitions that keep the axes, partitions that give a view, and all partitions. It takes the target axes in the order of their factors, not of their places. A budget therefore cuts it off at the same partitions however the target is permuted, so swapping two target axes does not lose a view.
+4. **Global permutation $\pi$:** Concatenating the ordered groups gives the aligned atom sequence $\tilde{\mathcal{A}} = G_0^{\text{ord}} \mathbin{\Vert} \dots \mathbin{\Vert} G_{q'-1}^{\text{ord}}$, which fixes $\pi \in S_m$ directly with no $m!$ search. When repeated dims allow several matchings (such as `(n, n) -> (n, n)`), each one is a candidate, with the identity first.
+5. **Lowering to canonical view ops (`AdapterStep`):** Lower the three phases into `shaperules`'s library-neutral op IR (`AdapterStep`, using the same op names as `Chain`—rendering `np.`, `torch.`, `jnp.`, or `mx.` syntax belongs in a thin client formatter, not in the solver):
+   - **Phase 1:** If any source axis splits (or block-coalesces and splits), emit one `reshape(S_atoms)`. A block that is cut back into the axes it joins is not split, so no step reshapes to the shape the array already has.
+   - **Phase 2:** Lower $\pi$ to the cheapest single op: `None` for $\pi = \text{id}$, `swapaxes(i, j)` for a single swap, `moveaxis(s, d)` for a single axis move, or `transpose(pi)` otherwise.
+   - **Phase 3:** If any group has two atoms or more, emit one `reshape(T)`, which also places the unit axes. When $\pi = \text{id}$, collapse Phases 1 and 3 into a single `reshape(T)` (or an empty identity).
+   - **Unit axes:** Without a `reshape(T)` at the end, unit axes stay in the array and move with the others: $\pi$ is taken over them too. Phase 1 makes the unit axes of $T$ when it is there. Otherwise the unit axes of $S$ become those of $T$, and only the ones in excess need a `squeeze` before the move or an `expand_dims` after it. So `(1, A, B) -> (B, 1, A)` is `moveaxis(2, 0)`. Unit axes are interchangeable, so $\pi$ is not unique. `_axis_move` compares the two orders with one name for every unit axis, and so finds a swap or a move wherever one gives the shape: `(1, A, 1) -> (A, 1, 1)` is `swapaxes(0, 1)`. Where the unit axes have some freedom (some are in excess, Phase 1 makes them or Phase 3 drops them), `_one_move_away` tries every swap and every move.
 
 **Four worked examples:**
 
 | Source $L_{\text{src}}$ (strides) | Target $T$ | Coalescence / Refinement | Canonical steps (`AdapterStep`) | `view` / `guard` |
 |---|---|---|---|---|
-| `(B, T, H*D)` C-order `(T*H*D, H*D, 1)` | `(B, H, T, D)` | Tier 1a splits `H*D -> (H, D)` with strides `(D, 1)`; $\pi = (0, 2, 1, 3)$ | `reshape((B, T, H, D)); swapaxes(1, 2)` | `Known(True)` |
-| `(B, H, T, D)` C-order `(H*T*D, T*D, D, 1)` | `(B, T, H*D)` | Tier 1a atoms `(B, H, T, D)`, $\pi = (0, 2, 1, 3)$, merge `(H, D)` needs $H \to D$ ($\tau_H = T D$ vs $D \cdot 1$) | `swapaxes(1, 2); reshape((B, T, H*D))` | `Unknown`, guard $B = 0 \lor H = 0 \lor T \le 1 \lor D = 0 \lor H = 1 \lor D = 1$ |
+| `(B, T, H*D)` C-order `(T*H*D, H*D, 1)` | `(B, H, T, D)` | Splits `H*D -> (H, D)` with strides `(D, 1)`; $\pi = (0, 2, 1, 3)$ | `reshape((B, T, H, D)); swapaxes(1, 2)` | `Known(True)` |
+| `(B, H, T, D)` C-order `(H*T*D, T*D, D, 1)` | `(B, T, H*D)` | Atoms `(B, H, T, D)`, $\pi = (0, 2, 1, 3)$, merge `(H, D)` needs $H \to D$ ($\tau_H = T D$ vs $D \cdot 1$) | `swapaxes(1, 2); reshape((B, T, H*D))` | `Unknown`, guard $B = 0 \lor H = 0 \lor T \le 1 \lor D = 0 \lor H = 1 \lor D = 1$ |
 | `Layout((B, D, H), (D*H, 1, D))` | `(B, H*D)` | $\tau_H = D = D \cdot \tau_D \implies (H \to D) \in E_{\text{coal}}^{+}$; path orders `(H, D)` | `swapaxes(1, 2); reshape((B, H*D))` | `Known(True)` |
-| `(B, 4, 3, T)` C-order `(12*T, 3*T, T, 1)` | `(B, 2, T, 6)` | Tier 1b coalesces `(4, 3) -> (12, T)`; refines `12 -> (2, 6)` with strides `(6*T, T)`; $\pi = (0, 1, 3, 2)$ | `reshape((B, 2, 6, T)); swapaxes(2, 3)` | `Known(True)` |
+| `(B, 4, 3, T)` C-order `(12*T, 3*T, T, 1)` | `(B, 2, T, 6)` | Coalesces `(4, 3) -> (12, T)`; refines `12 -> (2, 6)` with strides `(6*T, T)`; $\pi = (0, 1, 3, 2)$ | `reshape((B, 2, 6, T)); swapaxes(2, 3)` | `Known(True)` |
 
 ### 2.6 Ranking contract and proof verification
 
@@ -147,11 +159,15 @@ Every lowered pipeline is checked in two clean layers:
 1. **Shape proof (dialect-aware):** Walk every step forward through the active `Dialect`'s shape rules under `facts`. Drop any pipeline where a step is not `Known` or the final shape does not equal `target` under `facts`.
 2. **Layout proof (strided row-major model):** Walk the pipeline through `shaperules.layout` from `initial_layout`. If a `Reshaped` step answers `Unknown`, call `sr.requires(_adapter_chain(steps, source, initial_layout), facts=facts, expect=target, no_copy=True)` to obtain a `Precondition`. Its `guard` is sufficient for a view, and exact only where its `complete` is True, so `Adapter` carries both fields. `view` follows from the two in one place: `TRUE` gives `Known(True)`, `FALSE` with `complete` gives `Known(False)`, and everything else gives `Unknown`. A guard of `FALSE` with paths left open is not a proven copy. For example, `(a, b, c, d, e, f, g, h) -> (a*c*e*g, b*d*f*h)` is a view where `b`, `d`, `f` and `h` are 1, but `requires` stops at too many cases. Dialects other than NumPy have no buffer model here: the guard is `FALSE`, `complete` is False and `view` is `Unknown`, except for the identity. They still get the same shape-proven pipelines from the 3-phase algebra.
 
+   One case is proven here and not by `layout.reshape`. A join in which every axis is proven to continue the next one ($E_{\text{coal}}^{+}$, part 1 of the lemma in 2.2) keeps the buffer at every size. `layout.reshape` matches the axes from the front by their products, and gives up where a size may be 1 or not. `_kept_layout` checks the step itself, from the layout before it and the new shape, and gives the layout of the view.
+
 Valid adapters are sorted deterministically by:
 
-$$\text{order}(A) = (\text{is\_opaque},\; \text{view\_class},\; \text{semantic\_class},\; \lvert A.\text{steps} \rvert,\; \text{reshapes}(A),\; \text{canonical}(A.\text{steps})),$$
+$$\text{order}(A) = (\text{mixes\_axes},\; \text{view\_class},\; \lvert A.\text{steps} \rvert,\; \text{reshapes}(A),\; \text{move}(A),\; \text{canonical}(A.\text{steps})),$$
 
-where `is_opaque` is `False` for Tier 1 and `True` for Tier 2, `view_class` is `0` (`Known(True)`), `1` (`Unknown` guarded), `2` (`Known(False)`), and `semantic_class` is `0` (Tier 1a axis-preserving), `1` (Tier 1b block-coalesced), `2` (Tier 2 opaque flat reshape).
+where `mixes_axes` is the field of 2.4 (`False` first), `view_class` is `0` (`Known(True)`), `1` (`Unknown`), `2` (`Known(False)`), `move` is `0` without an axis move, `1` for `swapaxes`, `2` for `moveaxis` and `3` for `transpose`, and `canonical` is the text of the steps. The order says nothing about how a pipeline was found.
+
+**Best-first search.** A proof can take most of a second, so candidates are proven only as they are needed. Each one waits in a heap under a lower bound of its key. All parts of the key but `view_class` are read from the steps. The lower bound of `view_class` comes from a **witness**, one assignment of sizes that $F$ allows: a pipeline that copies there is not a view at every size. A candidate is proven when it comes to the top of the heap, goes back under its true key, and is returned when it comes to the top again. A pass of the enumeration starts only when no candidate at hand is sure to come before all it can add. The lower bound of a pass says whether it keeps the axes, and nothing about views: the passes that look for views read them from proven strides, and a proof can find more where a size may be 0 or 1. For `(B, 2, 2) -> (2, 2*B)` with $B \le 1$, `swapaxes(0, 1); reshape((2, 2*B))` is a proven view that only the later pass finds. The result is one stream, and `max_candidates` says how much of it to take: a smaller number gives a prefix of the same list for less work. `("C*H*W", "C*H*W", "N") -> ("N", "C*H*W", "C*H*W")` with `max_candidates=1` takes one proof.
 
 ## 3. Part II: Bidirectional abstract interpretation on a shape-demand semilattice (`repair_graph`)
 
@@ -343,6 +359,7 @@ class Adapter:
     view: Outcome[bool]
     guard: Condition = TRUE
     complete: bool = True  # whether guard is exact
+    mixes_axes: bool = False  # whether a piece of a cut axis is joined with another axis
 
 def synthesize_adapter(
     source: ShapeLike | str,
@@ -398,8 +415,10 @@ When symbolic dims are distinct, both algorithms run in low-degree polynomial ti
 | Stage | Complexity (distinct dims) | Symmetry worst case (e.g. `(n, n, ..., n)`) | Deterministic cap / bound |
 |---|---|---|---|
 | Layout coalescence & atom factoring | $O(r \cdot \text{terms})$ | $O(r \cdot \text{terms})$ | Bounded by `forms.MAX_TERMS` |
-| Atom partitioning into target groups | $O(m \cdot q)$ | Exponential in $m$ for identical atoms | `max_refinements = 256`, `max_candidates = 64` |
-| Coalescence-graph ordering | $O(\ell^2)$ for unique path; $O(\ell!)$ if degenerate | Bounded per group | Stop at first proven Hamiltonian path, else guarded, else canonical |
+| Atom partitioning into target groups | $O(m \cdot q)$ | Exponential in $m$ for identical atoms | In each of the passes: 256 partitions, 20,000 partial ones, 512 new pipelines |
+| Coalescence-graph ordering | $O(\ell^2)$ for unique path; $O(\ell!)$ if degenerate | Bounded per group | 1000 partial paths; stop at first proven Hamiltonian path, else guarded, else canonical |
+| Order of the pieces of split axes | $O(1)$ | $O(\ell!)$ for each split axis | 36 orders for each partition, those that keep a view first |
+| Proofs of adapters | One for each adapter returned | One for each candidate | `max_candidates = 64`, and at most 128 beyond the adapters returned |
 | Forward + backward lattice pass | $O(\lvert V \rvert \cdot r_{\max})$ | $O(\lvert V \rvert \cdot r_{\max})$ | Single linear pass per state |
 | Local solver (permutation / subsequence) | $O(r^2)$ | Exponential if all axes identical | `max_local_solutions = 32` per node |
 | Multi-edit search | $O((b \cdot \lvert V \rvert)^k)$ for $k = \text{max\_edits}$ | Controlled by demand pruning ($\bot$) | `max_edits` (default `1`), `max_states = 512` |
@@ -409,7 +428,7 @@ When symbolic dims are distinct, both algorithms run in low-degree polynomial ti
 - **`repair_graph` ($k = 1$), typical case (distinct dims, no self-interfering diamonds):** One forward pass $O(n r)$, one reverse pass $O((n + \lvert E \rvert) r)$, $O(r^2)$ local solving per node, and $O(M n r)$ forward checks for the $M$ surviving candidates (typically $M = O(1)$), giving $O(n r^2 + M n r)$ end-to-end (at most $O(n^2 r)$ when each node yields $O(1)$ candidates).
 - **`repair_graph` ($k = 1$), worst case (identical dims such as `(n, ..., n)` and self-interfering diamonds):** Uncapped search is exponential in $r$ ($r!$ matchings). With deterministic caps (`max_local_solutions = L`, `max_candidates = C`), runtime is strictly polynomial at $O((L + C) \cdot n (n + \lvert E \rvert) r)$, or $O((L + C) n^2 r)$ for bounded-arity ops.
 - **`repair_graph` ($k > 1$), end-to-end:** Uncapped search is $O((b n)^k)$ for branching factor $b$. Capped at `max_states = S`, runtime is bounded by $O(S (n + \lvert E \rvert + L n) r)$.
-- **`synthesize_adapter`, end-to-end:** For distinct dims and $m$ atoms, runtime is $O(r \cdot \text{terms} + m^2)$. Uncapped worst case is $O(m!)$. With `max_refinements = R` and `max_candidates = C`, runtime is bounded by $O(R m^2 + C r)$, plus `requires` guard cost only when a reshape is `Unknown` (capped by `requires`'s `max_paths`).
+- **`synthesize_adapter`, end-to-end:** For distinct dims and $m$ atoms, runtime is $O(r \cdot \text{terms} + m^2)$. Uncapped worst case is $O(m!)$. With at most $R$ partitions and $W$ orders of each, and `max_candidates = C`, the search is bounded by $O(R W m^2)$ and the proofs by $O((C + 128) r)$, plus `requires` guard cost only when a reshape is `Unknown` (capped by `requires`'s `max_paths`).
 
 All caps stop deterministically in canonical order.
 
@@ -420,6 +439,8 @@ Every test in Milestones 1–4 runs against NumPy in CI's existing `test` job (a
 1. **Adapter soundness & arbitrary-layout tests (`tests/test_adapters.py`):**
    - Hypothesis draws symbolic shape pairs, random view chains producing non-trivial strided `Layout`s, and consistent `Facts`.
    - On every small concrete assignment satisfying `Facts`: running the emitted steps produces exact shape `target`; whenever `adapter.view == Known(True)` (or `adapter.guard.holds(sizes)`), `np.shares_memory(x, y)` holds on non-empty arrays; whenever `adapter.view == Known(False)` (or `adapter.complete` and `not adapter.guard.holds(sizes)`), `not np.shares_memory(x, y)` holds on non-empty arrays. An empty array is always a view, by its chain of `base`s, since `np.shares_memory` is False without elements.
+   - On concrete shapes, with transposed and broadcast layouts, each pipeline runs on `np.arange`. The place of each element says, without the code under test, whether axes were mixed. This is compared with `mixes_axes`.
+   - `max_candidates=k` gives the first $k$ of a longer list, the list is in the documented order, and no order of the target axes loses a proven view.
    - Regression tests cover split-then-permute (`(B, T, H*D) -> (B, H, T, D)`), non-C-order coalescence (`Layout((B, D, H), (D*H, 1, D)) -> (B, H*D)`), and block re-factoring (`(B, 4, 3, T) -> (B, 2, T, 6)`).
 2. **Lattice laws & Galois soundness tests (`tests/test_demand.py`):**
    - Hypothesis checks commutativity, associativity, idempotence, and cross-tightening soundness of `meet` on sampled shapes.
@@ -434,7 +455,7 @@ Every test in Milestones 1–4 runs against NumPy in CI's existing `test` job (a
 
 These five decisions should be settled before Milestone 1 starts:
 
-1. **Semantic vs. opaque reshape visibility in `synthesize_adapter`:** *Decision:* Tier 2 opaque flat reshapes are emitted only when no Tier 1 semantic adapter succeeds, so `zero_copy=True` never surfaces a data-scrambling flat `reshape` when a semantic view pipeline exists.
+1. **Semantic vs. opaque reshape visibility in `synthesize_adapter`:** *Decision:* The flat `reshape(T)` that follows no axis is emitted only when no other pipeline passes the shape proof. A `reshape` that reads a block of literal sizes in another way can be listed, with `mixes_axes=True` and after every pipeline that keeps the axes.
 2. **Edge-adapter insertions in `repair_graph` by default:** Should `repair_graph` enable `allow_insert=True` by default (ranking `StepEdit` ahead of `EdgeEdit` at equal edit count) or require opting in? *Proposed default:* `allow_insert=True`, because missing transposes or reshapes before `matmul` are common failures and `StepEdit` wins ties.
 3. **Guarded repairs in v1 vs. Milestone 5:** Should `repair_graph` expose `allow_guarded: bool = False` in Milestone 3/4, or stay strictly `Known`-only until Milestone 5? *Proposed default:* stay `Known`-only through Milestone 4 and add `allow_guarded` in Milestone 5.
 4. **Stride-0 `broadcast_to` in `synthesize_adapter`:** Should `synthesize_adapter` stay volume-preserving (`allow_broadcast=False` default) and add `allow_broadcast=True` (using `(1, *) -> (d, 0)`) in Milestone 5, keeping multi-input `concatenate` synthesis separate? *Proposed default:* yes.
