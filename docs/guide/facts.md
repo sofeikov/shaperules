@@ -50,7 +50,7 @@ Facts(n >= 1, k <= 5)
 
 ```
 
-Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in. A `Facts` pickles, to send it to a worker process or keep it in a cache, and `copy` returns the object itself, since it cannot change.
+Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in. They also imply the same bounds and give a rule the same answer. A `Facts` pickles, to send it to a worker process or keep it in a cache, and `copy` returns the object itself, since it cannot change.
 
 ## What the facts imply
 
@@ -89,6 +89,8 @@ shaperules.facts.Contradiction: the facts contradict each other: n would be at l
 
 The check is sound and not complete, as the bounds below are: facts it accepts may still allow no assignment, but the bounds it gives each name never have a least above the greatest.
 
+Some facts tighten the bounds only by a small step at a time: `x <= y` and `y <= 99*x//100 + 1` with `x <= 1000` lower `x` by about a hundredth in each round. The work stops after a limited number of rounds and keeps the bounds found so far. They hold, but a tighter bound may exist.
+
 ## A name fixed to a value
 
 Bounds alone do not see that `n*m` is `m` when `n` is 1, or that `b` is even when `b == 2*c`: the interval of `n*m - m` is not $[0, 0]$. A name the facts fix, to an integer, to another name or to a formula over other names, is written as its value before any proof, so every rule uses it:
@@ -122,7 +124,7 @@ Known(value=(3,))
 
 ```
 
-A name is fixed to an integer when its least and greatest size are that integer, however the facts said so, to another name when each is at most the other, and to a formula when `equal` sets it; a condition `n == m` or `b == 2*c` of a rule's [cases](answers.md#the-cases) gives the same facts through `Condition.as_facts`. Names fixed to one another are written as the first of them in alphabetical order. Where two sizes are one size only by the facts, as `n*m` and `m` above, the answer gives the one written without a fixed name, the first where both have one; it is always one of the sizes given, and a size the facts were not needed for stays as it was written. `Facts.simplify(size)` writes a size as the proofs see it:
+A name is fixed to an integer when its least and greatest size are that integer, however the facts said so, to another name when each is at most the other, and to a formula when `equal` sets it; a condition `n == m` or `b == 2*c` of a rule's [cases](answers.md#the-cases) gives the same facts through `Condition.as_facts`. Names fixed to one another are written as the first of them in alphabetical order, and a name `equal` sets to two formulas is written as the shorter one: `4*h` before `a*b`. Where two sizes are one size only by the facts, as `n*m` and `m` above, the answer gives the one written without a fixed name, the first where both have one; it is always one of the sizes given, and a size the facts were not needed for stays as it was written. `Facts.simplify(size)` writes a size as the proofs see it:
 
 ```python
 >>> sr.fmt(same.simplify("n*k - m"))

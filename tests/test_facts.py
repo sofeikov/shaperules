@@ -7,6 +7,9 @@ checked for every assignment of small sizes that satisfies them, and a
 from __future__ import annotations
 
 import itertools
+import os
+import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -16,7 +19,8 @@ from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import Known, Refused, Unknown
+from shaperules import Known, Refused, Unknown, layout
+from shaperules.chains import Chain, Ref, Step
 from shaperules.dims import sub
 
 from .oracle import NAMES, SIZES, check, empty, formulas, integers, seen, shapes, xp
@@ -991,6 +995,23 @@ def mixed_stated_facts(draw: st.DrawFn) -> list[tuple[str, str, str | int]]:
     return out
 
 
+def build(stated: Sequence[tuple[str, str, str | int]]) -> sr.Facts:
+    """The facts, stated one by one in the order given."""
+    f = sr.Facts()
+    for who, relation, bound in stated:
+        if relation == ">=":
+            f = f.at_least(who, bound)  # type: ignore[arg-type]
+        elif relation == "<=":
+            f = f.at_most(who, bound)
+        elif relation == "!=":
+            f = f.not_equal(who, bound)
+        elif relation == "%":
+            f = f.multiple_of(who, bound)  # type: ignore[arg-type]
+        else:
+            f = f.equal(who, bound)
+    return f
+
+
 @RUNS
 @given(mixed_stated_facts())
 def test_extended_facts_contradict_only_where_nothing_satisfies_them(
@@ -1014,19 +1035,8 @@ def test_extended_facts_contradict_only_where_nothing_satisfies_them(
         return True
 
     every = [dict(zip(NAMES, values, strict=True)) for values in itertools.product(range(9), repeat=len(NAMES))]
-    f = sr.Facts()
     try:
-        for who, relation, bound in stated:
-            if relation == ">=":
-                f = f.at_least(who, bound)  # type: ignore[arg-type]
-            elif relation == "<=":
-                f = f.at_most(who, bound)
-            elif relation == "!=":
-                f = f.not_equal(who, bound)  # type: ignore[arg-type]
-            elif relation == "%":
-                f = f.multiple_of(who, bound)  # type: ignore[arg-type]
-            else:
-                f = f.equal(who, bound)
+        f = build(stated)
     except ValueError:
         assert not any(satisfied(sizes) for sizes in every), stated
         return
@@ -1036,3 +1046,161 @@ def test_extended_facts_contradict_only_where_nothing_satisfies_them(
             for name in NAMES:
                 low, high = f.bounds(name)
                 assert (low is None or sizes[name] >= low) and (high is None or sizes[name] <= high), (stated, sizes)
+
+
+M_N = [("m", ">=", 1), ("n", ">=", 1)]
+
+
+@pytest.mark.parametrize(
+    ("stated", "ask", "want"),
+    [
+        (
+            [*M_N, ("k", "==", "3*n"), ("k", "==", "2*m")],
+            lambda f: sr.reshape(("k",), ("m", -1), facts=f),
+            Known((sr.sym("m"), 2)),
+        ),
+        (
+            [*M_N, ("k", "==", "2*n"), ("k", "==", "3*m")],
+            lambda f: type(sr.reshape(("2*n",), ("n", "k*m"), facts=f)),
+            Refused,
+        ),
+        (
+            [("h", ">=", 1), ("d", "==", "a*b"), ("d", "==", "4*h")],
+            lambda f: sr.reshape(("d",), ("h", -1), facts=f),
+            Known((sr.sym("h"), 4)),
+        ),
+        ([("b", "==", "a - c"), ("a", "==", "b*c")], lambda f: sr.squeeze(("a",), facts=f), Known((sr.sym("a"),))),
+        (
+            [("b", "==", "a*a//4"), ("a", "==", "2*b")],
+            lambda f: sr.broadcast(("b",), ("a",), facts=f),
+            Known((sr.sym("a"),)),
+        ),
+        ([("a", "==", "b + 3"), ("a", "==", "b*b*c")], lambda f: f.bounds("b"), (1, 1)),
+        ([("c", "%", 2), ("b", "==", "a + c"), ("a", "==", "b*b"), ("b", "<=", 4)], lambda f: f.high("a"), 4),
+    ],
+)
+def test_equal_facts_prove_the_same(
+    stated: list[tuple[str, str, str | int]], ask: Callable[[sr.Facts], object], want: object
+) -> None:
+    # sofeikov/shaperules#314: the first equation stated gave a name its value, and the bounds followed from it.
+    for order in itertools.permutations(stated):
+        assert ask(build(order)) == want, order
+
+
+@st.composite
+def two_orders(draw: st.DrawFn) -> tuple[list[tuple[str, str, str | int]], list[tuple[str, str, str | int]]]:
+    """The same facts in two orders, products and divisions of names among them."""
+    stated = draw(mixed_stated_facts())
+    for name in draw(st.lists(st.sampled_from(NAMES), max_size=2)):
+        a, b = draw(st.permutations([n for n in NAMES if n != name]))
+        shape = draw(st.sampled_from(["{a}*{b}", "{a}*{a}", "{a} + {b}", "{a} - {b}", "3*{a}", "{a}*{a}//4"]))
+        stated.append((name, "==", shape.format(a=a, b=b)))
+    return stated, draw(st.permutations(stated))
+
+
+@RUNS
+@given(two_orders(), formulas(), shapes(max_rank=2), shapes(max_rank=2))
+def test_the_order_of_the_facts_changes_nothing(
+    orders: tuple[list[tuple[str, str, str | int]], list[tuple[str, str, str | int]]],
+    text: str,
+    one: tuple[str, ...],
+    two: tuple[str, ...],
+) -> None:
+    def answers(stated: list[tuple[str, str, str | int]]) -> object:
+        try:
+            f = build(stated)
+        except ValueError:
+            return None
+        a, b = seen(one), seen(two)
+        return (
+            [(f.low(name), f.high(name), f.simplify(name)) for name in NAMES],
+            f.bounds(text),
+            f.simplify(text),
+            sr.broadcast(a, b, facts=f),
+            sr.reshape(a, b, facts=f),
+            sr.squeeze(a, facts=f),
+            sr.index((*a, "k"), (..., slice(1, None)), facts=f),
+        )
+
+    first, second = orders
+    assert answers(first) == answers(second), orders
+
+
+SLOW = "99*x//100 + 1"  # x <= y and y <= SLOW lower x and y by a small step in each round.
+
+
+def test_bounds_that_settle_slowly_are_no_contradiction() -> None:
+    # sofeikov/shaperules#304: facts that needed more than 200 rounds raised `Contradiction`, and a case was dropped.
+    from shaperules.facts import Contradiction
+
+    f = sr.Facts().at_most("x", "y").at_most("y", SLOW).at_most("x", "z")
+    assert isinstance(sr.index(("z",), slice(0, 1000), facts=f), Unknown)
+    assert isinstance(layout.index(layout.c_order(("z",)), slice(0, 1000), facts=f), Unknown)
+    chain = Chain({"z": ("z",)}, [Step("index", Ref("z"), slice(0, 1000)), Step("broadcast", Ref(0), (5,))])
+    five = {"x": 0, "y": 0, "z": 5}
+    assert f.holds(five) and sr.requires(chain, facts=f).guard.holds(five)
+    assert any(r.shapes[1] == (5,) for r in sr.repair_graph(chain, facts=f, allow_guarded=True))
+    assert sr.Facts().at_most("x", 1000).at_most("x", "y").at_most("y", SLOW).holds({"x": 0, "y": 0})
+    g = sr.Facts().equal("k", "50*b").at_most("a", "b").at_most("k", "51*a - 1000")
+    assert g.holds({"a": 1000, "b": 1000, "k": 50000})
+    with pytest.raises(Contradiction):
+        sr.Facts().equal("b", "2*a + 1").at_most("b", "a")
+
+
+def test_a_long_chain_gives_the_same_bounds_in_each_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    from shaperules import facts as module
+
+    chain: list[tuple[str, str, Any]] = [(f"x{i}", "<=", sr.sym(f"x{i + 1}")) for i in range(201)]
+    # The names of the second chain fall: one round over the sorted facts takes a bound one name further.
+    falling: list[tuple[str, str, Any]] = [(f"x{90 - i}", "<=", sr.sym(f"x{89 - i}")) for i in range(30)]
+    for stated, first, last in ((chain, "x0", "x201"), (falling, "x90", "x60")):
+        for order in (stated, stated[::-1]):
+            assert isinstance(sr.index((first,), slice(1, None), facts=module._stated(tuple(order))), Unknown)
+            assert module._stated(((first, ">=", 1), *order)).low(last) == 1
+        # However few the rounds for each set of facts, there is one for each bound.
+        monkeypatch.setattr(module, "_ROUNDS", 0)
+
+
+def test_facts_do_not_depend_on_the_hash_seed() -> None:
+    # The pairs `x != y` were gone through in the order of a set: this chain raised for the seed 4 and not for 0.
+    code = """
+from shaperules.dims import sym
+from shaperules.facts import _stated
+names = [f"x{i}" for i in range(391)]
+pairs = [(a, b) for a, b in zip(names, names[1:])]
+f = _stated((*((a, "<=", sym(b)) for a, b in pairs), *((min(p), "!=", sym(max(p))) for p in pairs)))
+print(f.low("x390"), f.bounds("x200"))
+"""
+    for seed in ("0", "4"):
+        done = subprocess.run(
+            [sys.executable, "-c", code], env={**os.environ, "PYTHONHASHSEED": seed}, capture_output=True, text=True
+        )
+        assert done.stdout == "390 (200, None)\n", done.stderr
+
+
+@RUNS
+@given(
+    st.lists(
+        st.sampled_from(
+            [("x", "<=", "z"), ("z", "<=", "x + 40"), ("z", ">=", 3), ("w", "==", "x + z"), ("x", "<=", 1000)]
+        ),
+        unique=True,
+    ),
+    st.sampled_from(["z", "x", "y", "w", "z + 1"]),
+    st.sampled_from([slice(0, 1000), slice(1, None), slice(0, 300), slice(-1, None), slice(500, 1000)]),
+)
+def test_facts_that_settle_slowly_against_numpy(
+    more: list[tuple[str, str, str | int]], size: str, key: slice
+) -> None:
+    f = build([("x", "<=", "y"), ("y", "<=", SLOW), *more])
+    answer = sr.index((size,), key, facts=f)
+    held = 0
+    for x, y, z in itertools.product((0, 1, 2, 40, 90, 101), (0, 1, 2, 40, 90, 101), (0, 1, 3, 5, 41, 301, 1200)):
+        sizes = {"x": x, "y": y, "z": z, "w": x + z}
+        if f.holds(sizes):
+            held += 1
+            want = np.empty(sr.forms.evaluate(sr.parse(size), sizes))[key].shape
+            assert not isinstance(answer, Refused)
+            if isinstance(answer, Known):
+                assert sr.dims.substitute_shape(answer.value, sizes) == want, (f, size, key, sizes)
+    assert held

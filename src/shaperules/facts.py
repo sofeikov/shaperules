@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from math import gcd, lcm
 from typing import ParamSpec, TypeVar, cast
 
-from . import forms
+from . import _smt, forms
 from ._context import ACTIVE
 from ._read import as_integer
 from .dims import (
@@ -52,9 +52,9 @@ from .dims import (
 from .forms import Floor, PolyForm
 from .outcome import Unknown
 
-# How many times the derived bounds are tightened before the facts are
-# judged to contradict each other. A consistent set settles in about as
-# many rounds as it has names.
+# How many times the derived bounds are tightened, beside one round for each
+# bound: a chain of `n` facts settles in at most `n` rounds. Each round gives
+# bounds that are true, so facts that need more keep the bounds they have.
 _ROUNDS = 200
 _OPERATORS = frozenset("+-*/() ")
 
@@ -136,7 +136,8 @@ class Facts:
         self._set(())
 
     def _set(self, stated: tuple[tuple[str, str, Dim], ...]) -> None:
-        sizes = tuple(fact for fact in stated if fact[1] != _RANK)
+        # Sorted, each once: equal facts imply the same, whatever the order they were stated in.
+        sizes = _smt._canonical(stated)
         low, high, within, excluded, divisors, equations, neq_pairs = _derive(sizes)
         fixed = _fixed(low, high, within, equations, excluded, divisors)
         if equations or neq_pairs:
@@ -742,14 +743,14 @@ def _derive(
     dict[str, set[int]],
     dict[str, int],
     tuple[tuple[str, PolyForm], ...],
-    set[tuple[str, str]],
+    list[tuple[str, str]],
 ]:
     """The least and greatest size of each name, `name <= size`, exclusions, divisors, equations and `!=` pairs."""
     low: dict[str, int] = {}
     high: dict[str, int] = {}
     within: list[tuple[str, Dim]] = []
     excluded: dict[str, set[int]] = {}
-    neq_pairs: set[tuple[str, str]] = set()
+    neq_pairs: list[tuple[str, str]] = []
     divisors: dict[str, int] = {}
     raw_equations: list[tuple[str, PolyForm]] = []
     max_bits = 64
@@ -768,7 +769,7 @@ def _derive(
                 assert other is not None
                 if who == other:
                     raise Contradiction(f"the facts contradict each other: {who} cannot differ from itself")
-                neq_pairs.add((who, other) if who < other else (other, who))
+                neq_pairs.append((who, other) if who < other else (other, who))
         elif relation == _DIVIDES:
             assert isinstance(bound, int)
             divisors[who] = lcm(divisors.get(who, 1), bound)
@@ -786,6 +787,8 @@ def _derive(
     if raw_equations:
         # Resolve formula equalities into an idempotent (acyclic) substitution first so cyclic
         # systems such as `k == 2*m, m == 2*k` or `k == n+1, m == n+1, n == k*m` settle at once.
+        # The shortest goes first, since the first gives its name the value the rules read: `4*h` tells more than `a*b`.
+        raw_equations.sort(key=lambda fact: sum(len(mono) or 1 for mono, _ in fact[1].terms))
         sub, unsolved = _reduce_equations(raw_equations, plain_eq)
         for who, val in sub.items():
             if isinstance(val, int):
@@ -819,7 +822,11 @@ def _derive(
     # The bounds made of each bound with a name replaced by a size it is at most, made once.
     falling = {who for who, bound in within if _falls(bound)}
     tried = [(who, bound, _tried(bound, tuple(within), falling) if falling else ()) for who, bound in within]
-    for _ in range(_ROUNDS):
+    # An equation reduced away still bounds its names: `b == a + c` gives `a <= b` where `a` is written as `b*b`.
+    reduced = tuple(equations)
+    equations += [equation for equation in raw_equations if equation not in equations]
+    tried += [(who, expr, ()) for who, expr in equations[len(reduced) :]]
+    for _ in range(_ROUNDS + len(tried)):
         changed = False
         for who, bound, forms_tried in tried:
             most = _most(who, bound, forms_tried, low, high) if forms_tried else _interval(bound, low, high)[1]
@@ -852,16 +859,14 @@ def _derive(
         _check(low, high)
         if not changed:
             break
-    else:
-        raise Contradiction("the facts contradict each other: the bounds they imply never settle")
     for diff in unsolved:
         _check_zero(diff, low, high, divisors)
     has_non_int_within = any(isinstance(b, PolyForm) for _, b in within)
     needs_smt_check = (
         bool(unsolved)
-        or len(equations) >= 2
+        or len(reduced) >= 2
         or (
-            bool(equations)
+            bool(reduced)
             and (
                 bool(divisors)
                 or bool(excluded)
@@ -884,15 +889,10 @@ def _derive(
         or (bool(neq_pairs) and (bool(high) or bool(equations) or bool(raw_equations) or bool(within)))
     )
     if needs_smt_check:
-        from . import _smt
-
         candidates: set[str] = set()
         for diff in unsolved:
             candidates.update(forms.names(diff))
         for who, expr in equations:
-            candidates.add(who)
-            candidates.update(forms.names(expr))
-        for who, expr in raw_equations:
             candidates.add(who)
             candidates.update(forms.names(expr))
         if has_non_int_within and (len(within) >= 3 or bool(excluded) or bool(divisors)):
@@ -924,7 +924,7 @@ def _derive(
 
 
 def _propagate_neq(
-    neq_pairs: set[tuple[str, str]],
+    neq_pairs: Sequence[tuple[str, str]],
     plain: set[tuple[str, str]],
     low: dict[str, int],
     high: dict[str, int],
@@ -1474,7 +1474,7 @@ def _check_fixed(
     high: Mapping[str, int],
     excluded: Mapping[str, set[int]],
     divisors: Mapping[str, int],
-    neq_pairs: set[tuple[str, str]],
+    neq_pairs: Sequence[tuple[str, str]],
 ) -> None:
     """Check inequalities, exclusions, `!=` pairs and divisors once fixed names are written as their values."""
     for a, b in neq_pairs:
