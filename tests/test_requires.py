@@ -1244,6 +1244,7 @@ def test_requires_no_copy_of_a_view_of_what_may_be_a_scalar(
 
 _CUT = (Ellipsis, slice(0, 0))
 _SUM = Step("reduce", Ref(1), -1)
+_JOIN = Step("vstack", [Ref(2), Ref("y"), Ref("y")])
 
 
 @pytest.mark.parametrize(("inputs", "steps", "run"), [
@@ -1291,12 +1292,31 @@ _SUM = Step("reduce", Ref(1), -1)
     ({"x": ("n", 2, 4)},
      [Step("swapaxes", Ref("x"), 0, 1), Step("index", Ref(0), (Ellipsis, slice(sr.dim("k"), None))), _SUM],
      lambda x: np.swapaxes(x, 0, 1)[..., 4:].sum(-1)),
+    # A `reshape` to the same shape keeps the strides (4, 1), also of an array in C order. A new array has (1, 1).
+    ({"x": (3, 4), "y": (1, 3)},
+     [Step("index", Ref("x"), _CUT), Step("reshape", Ref(0), (3, 0)), Step("transpose", Ref(1)), _JOIN],
+     lambda x, y: np.vstack([np.reshape(x[..., 0:0], (3, 0)).T, y, y])),
+    ({"x": ("a", 4), "y": (1, "a")},
+     [Step("index", Ref("x"), _CUT), Step("reshape", Ref(0), ("a", 0)), Step("transpose", Ref(1)), _JOIN],
+     lambda x, y: np.vstack([np.reshape(x[..., 0:0], (len(x), 0)).T, y, y])),
+    # The new shape is the old one at some sizes only.
+    ({"x": ("a", 4), "y": (1, "b")},
+     [Step("index", Ref("x"), _CUT), Step("reshape", Ref(0), ("b", 0)), Step("transpose", Ref(1)), _JOIN],
+     lambda x, y: np.vstack([np.reshape(x[..., 0:0], (y.shape[1], 0)).T, y, y])),
+    ({"x": (3, 4), "y": (1, 3)},
+     [Step("index", Ref("x"), _CUT), Step("expand_dims", Ref(0), ()), Step("transpose", Ref(1)), _JOIN],
+     lambda x, y: np.vstack([np.expand_dims(x[..., 0:0], ()).T, y, y])),
+    # The layout of the sum of two arrays not in C order is not known, and a cut and a `reshape` do not make it known.
+    ({"x": (4, 3, 5)},
+     [Step("swapaxes", Ref("x"), 1, 2), Step("broadcast", Ref(0), Ref(0)), Step("index", Ref(1), slice(0, 0)),
+      Step("reshape", Ref(2), (0, 5, 3)), Step("reduce", Ref(3), 0)],
+     lambda x: np.reshape((np.swapaxes(x, 1, 2) + np.swapaxes(x, 1, 2))[0:0], (0, 5, 3)).sum(0)),
 ])
 def test_requires_no_copy_follows_the_strides_of_an_array_with_no_elements(
     inputs: dict[str, Any], steps: list[Step], run: Callable[..., Any]
 ) -> None:
     """A reduction or a product over an axis of size 0 has elements, and NumPy orders them by the operand's strides."""
-    sizes = {"n": 3 if steps[-1].args[1:] == (-1,) else 0, "k": 4}
+    sizes = {"n": 3 if steps[-1].args[1:] == (-1,) else 0, "k": 4, "a": 3, "b": 3}
     chain = Chain(inputs, [*steps, Step("reshape", Ref(len(steps) - 1), (-1,))])
     made = run(*(np.zeros(sr.substitute_shape(shape, sizes)) for shape in chain.inputs.values()))
     assert made.size and not np.shares_memory(made, np.reshape(made, (-1,)))

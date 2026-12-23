@@ -1081,20 +1081,28 @@ def _reshaped(step: Step, operand: _Laid, made: Layout, facts: Facts) -> _Laid:
     """The result of a step of `_RESHAPES` that gives the layout `made`.
 
     NumPy gives an array with no elements new strides, in C order, unless
-    the new shape is written out in full and is the one it has.
+    the new shape is written out in full and is the one it has: the array
+    then keeps its strides.
     """
-    if not _c_laid(operand, facts):
-        if all(at_least(size, 1, facts) for size in operand.layout.shape):
-            return _Laid(made)
-        asked = _argument(step, 1, "newshape")
-        renewed = (
-            len(made.shape) != len(operand.shape)
-            or -1 in (asked if isinstance(asked, (tuple, list)) else (asked,))
-            or any(unequal(new, old, facts) for new, old in zip(made.shape, operand.layout.shape, strict=True))
-        )
-        if not (renewed and _empty(operand.shape, facts)):
-            return _Laid(made, unsure=True)
-    return _in_c_order(made.shape, made.offset)
+    old = operand.layout
+    asked = _argument(step, 1, "newshape")
+    pairs = list(zip(made.shape, old.shape, strict=False))
+    may_keep = (
+        step.rule != "ravel"
+        and len(made.shape) == len(old.shape)
+        and -1 not in (asked if isinstance(asked, (tuple, list)) else (asked,))
+        and not any(unequal(new, size, facts) for new, size in pairs)
+    )
+    if may_keep and all(equal(new, size, facts) for new, size in pairs):
+        return _Laid(Layout(made.shape, old.strides, made.offset), operand.unsure)
+    renewed = _in_c_order(made.shape, made.offset)
+    if _c_laid(operand, facts) and (not may_keep or old.strides == _in_c_order(old.shape).layout.strides):
+        return renewed
+    if all(at_least(size, 1, facts) for size in old.shape):
+        return _Laid(made)
+    if not may_keep and _empty(operand.shape, facts):
+        return renewed
+    return _Laid(made, unsure=True)
 
 
 def _gives_scalar(step: Step, state: _State) -> bool:
