@@ -35,7 +35,8 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - `sr.synthesize_adapter` no longer raises `RecursionError` for sizes that are negatives of each other ([#282](https://github.com/sofeikov/shaperules/issues/282)): `("A-B", "B-A")` to itself is the identity.
 - Permuting the axes of the target no longer loses a view ([#282](https://github.com/sofeikov/shaperules/issues/282)): `sr.synthesize_adapter((7, 30, 11), expect=(22, 21, 5), zero_copy=True)` finds one, as `(21, 22, 5)` did.
 - `sr.synthesize_adapter` proves only the adapters it needs, and every part of its search stops at a fixed count of work ([#282](https://github.com/sofeikov/shaperules/issues/282)): `max_candidates=1` gives the first adapter of the full list after one proof for `("C*H*W", "C*H*W", "N")` to `("N", "C*H*W", "C*H*W")`, which took 13 s, and joining 10 broadcast axes with another one takes milliseconds instead of 8 s.
-- `sr.synthesize_adapter` moves unit axes with the others where that is shorter ([#282](https://github.com/sofeikov/shaperules/issues/282)): `(1, "A", "B")` to `("B", 1, "A")` is `moveaxis(2, 0)`, where it was `squeeze(0); swapaxes(0, 1); expand_dims(1)`.
+- `sr.synthesize_adapter` moves unit axes with the others where that is shorter ([#282](https://github.com/sofeikov/shaperules/issues/282)): `(1, "A", "B")` to `("B", 1, "A")` is `moveaxis(2, 0)`, where it was `squeeze(0); swapaxes(0, 1); expand_dims(1)`. Unit axes are interchangeable, so the simplest move is given: `(1, "A", 1)` to `("A", 1, 1)` is `swapaxes(0, 1)`.
+- `sr.synthesize_adapter` no longer lists a pipeline that starts with a reshape to the shape the array already has ([#282](https://github.com/sofeikov/shaperules/issues/282)): `("B", 4, 3)` to `("B", 3, 4)` gave `reshape((B, 4, 3)); swapaxes(1, 2)` beside `swapaxes(1, 2)`.
 - `Adapter.view` is `Known(True)` for a join of axes that are proven to follow each other in memory, however many other sizes may be 1 ([#282](https://github.com/sofeikov/shaperules/issues/282)): moving `F` and `G` together out of `("A*B*C*D*E*F", "G")` was `Unknown`.
 - The docstring of `sr.synthesize_adapter` and the design say that a target takes no `-1`, which raises `ValueError` as before ([#282](https://github.com/sofeikov/shaperules/issues/282)).
 
@@ -47,7 +48,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 ### Internal
 
 - `chains._step_paths` follows the same paths as `requires` and keeps the shape of every step beside them ([#283](https://github.com/sofeikov/shaperules/issues/283)). Two property tests hold the answers at concrete sizes: `Adapter.guard`, `complete` and `view` against `numpy.shares_memory`, and each repair of `allow_guarded=True` against the rules with integer sizes. The golden capture is recorded again for the new fields in the repr of `Adapter`.
-- Property tests run each adapter with NumPy on small concrete shapes ([#282](https://github.com/sofeikov/shaperules/issues/282), [#289](https://github.com/sofeikov/shaperules/issues/289)): the place of each element gives `Adapter.mixes_axes` without the code under test, `max_candidates=k` gives the first `k` adapters of a longer list, and no order of the target axes loses a view.
+- Property tests run each adapter with NumPy on small concrete shapes ([#282](https://github.com/sofeikov/shaperules/issues/282), [#289](https://github.com/sofeikov/shaperules/issues/289)): the place of each element gives `Adapter.mixes_axes` without the code under test, `max_candidates=k` gives the first `k` adapters of a longer list, no order of the target axes loses a view, the axis move is the simplest one among unit axes, and no reshape leaves the shape as it is.
 
 ## 0.20.1 (2026-12-22)
 

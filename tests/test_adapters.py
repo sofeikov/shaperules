@@ -317,6 +317,8 @@ _VIEW_DIM = st.sampled_from(["A", "B", "C", "A", "B", "C", "A+1", "2*A", "A*B", 
 _VIEW_FACTS = st.sampled_from([
     None, None, sr.Facts().at_least("A", 1).at_least("B", 1).at_least("C", 1), sr.Facts().at_least("B", 2),
     sr.Facts().at_least("A", 2).at_least("B", 2).at_least("C", 2), sr.Facts().equal("A", 1),
+    sr.Facts().at_most("B", 1), sr.Facts().at_most("A", 1).at_most("C", 1), sr.Facts().at_least("B", 1).at_most("B", 1),
+    sr.Facts().at_least("A", 1).at_most("B", 1), sr.Facts().at_most("A", 0),
 ])
 
 
@@ -455,10 +457,73 @@ def test_sizes_that_are_negatives_of_each_other() -> None:
     (("A", "B", 1), (1, "B", 1, "A"), "swapaxes(0, 2); expand_dims(2)"),
     ((1, "A", 1, "B"), ("A", 1, "B"), "squeeze(0)"),
     (("B", "T", "H*D"), ("B", 1, "H", "T", "D"), "reshape((B, 1, T, H, D)); swapaxes(2, 3)"),
+    # Unit axes are interchangeable, so the simplest move that gives the shape is taken.
+    ((1, "A", 1), ("A", 1, 1), "swapaxes(0, 1)"),
+    ((1, "A", 1, "B"), ("A", 1, 1, "B"), "swapaxes(0, 1)"),
+    ((1, "A", 1, "B", "C"), ("C", "A", 1, "B", 1), "swapaxes(0, 4)"),
+    (("A*B", 2), ("B", 2, 1, "A"), "reshape((B, A, 1, 2)); swapaxes(1, 3)"),
 ])
 def test_unit_axes_move_with_the_others(source: tuple[Any, ...], target: tuple[Any, ...], first: str) -> None:
     found = sr.synthesize_adapter(source, expect=target)[0]
     assert (str(found), found.view, found.mixes_axes) == (first, Known(True), False)
+
+
+_MOVES = (AdapterOp.SWAPAXES, AdapterOp.MOVEAXIS, AdapterOp.TRANSPOSE)
+"""The axis moves, the simplest first."""
+
+
+def _dropped(shape: tuple[Any, ...], count: int) -> set[tuple[Any, ...]]:
+    """Every shape that is left when `count` unit axes go."""
+    units = [at for at, size in enumerate(shape) if size == 1]
+    return {
+        tuple(size for at, size in enumerate(shape) if at not in gone)
+        for gone in itertools.combinations(units, max(count, 0))
+    }
+
+
+def _simplest_move(source: tuple[Any, ...], target: tuple[Any, ...]) -> int | None:
+    """The index in `_MOVES` of the simplest move that gives `target`, before or after unit axes go or come.
+
+    It runs every swap and every move with NumPy. The names in the shapes are distinct. None says that no move is
+    needed.
+    """
+    starts = _dropped(source, len(source) - len(target))
+    ends = _dropped(target, len(target) - len(source))
+    if starts & ends:
+        return None
+    for index, move in enumerate((np.swapaxes, np.moveaxis)):
+        for shape in starts:
+            for i, j in itertools.permutations(range(len(shape)), 2):
+                # Each axis has its own index as its size.
+                moved = move(np.empty(range(len(shape))), i, j)
+                if tuple(shape[at] for at in moved.shape) in ends:
+                    return index
+    return 2
+
+
+@st.composite
+def _with_unit_axes(draw: st.DrawFn) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """Two shapes of the same distinct names, each with up to three unit axes."""
+    names = ["A", "B", "C"][:draw(st.integers(1, 3))]
+    source, target = (tuple(draw(st.permutations([*names, *[1] * draw(st.integers(0, 3))]))) for _ in range(2))
+    return source, target
+
+
+@EXAMPLES
+@example(((1, "A", 1), ("A", 1, 1)))
+@example(((1, "A", 1, "B", "C"), ("C", "A", 1, "B", 1)))
+@example((("A", "B", 1), (1, "B", 1, "A")))
+@given(_with_unit_axes())
+def test_property_the_axis_move_is_the_simplest(drawn: tuple[tuple[Any, ...], tuple[Any, ...]]) -> None:
+    source, target = drawn
+    found = next(
+        adapter for adapter in sr.synthesize_adapter(source, expect=target)
+        if all(step.op is not AdapterOp.RESHAPE for step in adapter.steps)
+    )
+    moves = [_MOVES.index(step.op) for step in found.steps if step.op in _MOVES]
+    wanted = _simplest_move(source, target)
+    assert moves == ([] if wanted is None else [wanted]), (source, target, str(found))
+    assert len(found.steps) == len(moves) + (len(source) != len(target)), (source, target, str(found))
 
 
 def _counted(monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -620,6 +685,25 @@ def test_property_kept_axes_are_kept_at_every_size(
                 assert not _reads_mixed(source, _execute(adapter, numbered, sizes)), (base, target, adapter, sizes)
 
 
+@EXAMPLES
+@example((("B", 4, 3), (0, 1, 2), ("B", 3, 4)), None)
+@example((("B", 2, 2), (0, 1, 2), (2, "B", 2)), None)
+@given(_regrouping(), _VIEW_FACTS)
+def test_property_no_reshape_leaves_the_shape_as_it_is(
+    drawn: tuple[Sequence[Any], tuple[int, ...], Sequence[Any]], facts: sr.Facts | None
+) -> None:
+    base, _, target = drawn
+    for adapter in sr.synthesize_adapter(tuple(base), expect=tuple(target), facts=facts, max_candidates=12):
+        shape = sr.as_shape(tuple(base))
+        for step in adapter.steps:
+            made = getattr(sr, step.op.value)(shape, *step.args, facts=facts).unwrap()
+            if step.op is AdapterOp.RESHAPE:
+                assert len(made) != len(shape) or not all(
+                    sr.dims.equal(old, new, facts) for old, new in zip(shape, made, strict=True)
+                ), (base, target, str(adapter))
+            shape = made
+
+
 def _documented_key(adapter: Adapter) -> tuple[Any, ...]:
     """The documented order, up to the text of the steps."""
     ops = [step.op.value for step in adapter.steps]
@@ -633,6 +717,8 @@ def _documented_key(adapter: Adapter) -> tuple[Any, ...]:
 @example((("A*12", "B*12", "C*12"), (0, 1, 2), ("A*B*12", "C*144")), None, 1)
 @example((("N*M", 4, 3), (0, 1, 2), ("N", "M", 3, 4)), None, 1)
 @example(((3, "A", 2), (0, 1, 2), ("A", 6)), None, 1)
+@example((("3*B", 2), (1, 0), ("2*B", 3)), sr.Facts().at_most("B", 1), 1)
+@example((("B", 2, 2), (0, 1, 2), (2, "2*B")), sr.Facts().at_most("B", 1), 1)
 @given(_regrouping(), _VIEW_FACTS, st.integers(1, 6))
 def test_property_fewer_candidates_are_the_first_of_more(
     drawn: tuple[Sequence[Any], tuple[int, ...], Sequence[Any]], facts: sr.Facts | None, count: int

@@ -535,9 +535,12 @@ class _Search:
     def _passes(self) -> Iterator[tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]]]:
         """Yield the passes of the search, each with a lower bound of the keys it can add.
 
-        Pipelines that keep the axes come first, and views before the others.
-        Every pass is one enumeration of the transport plans under other
-        rules, so a later pass finds the pipelines of an earlier one again.
+        Pipelines that keep the axes come first, and the plans that show a
+        view before the others. Every pass is one enumeration of the transport
+        plans under other rules, so a later pass finds the pipelines of an
+        earlier one again. The bound does not tell the two kinds of plan
+        apart: a proof can find a view that no plan shows, where a size may be
+        0 or 1.
         """
         if not self.src_kept or not self.tgt_kept:
             if not self.src_kept and not self.tgt_kept:
@@ -548,12 +551,11 @@ class _Search:
         # that reading follows no axis.
         joined = self._coalesced(modes, literal=True)
         blocks = [joined] if 1 < len(joined) < len(modes) else []
-        found = [self._pipelines(modes, keep=True, views=True), *(self._pipelines(b, views=True) for b in blocks)]
-        yield (False, 0, 1), itertools.chain(*found)
-        found = [self._pipelines(modes, keep=True), *(self._pipelines(b) for b in blocks)]
-        yield (False, 1, 1), itertools.chain(*found)
-        yield (True, 0, 1), self._pipelines(modes, views=True)
-        yield (True, 1, 1), self._pipelines(modes)
+        for views in (True, False):
+            found = [self._pipelines(modes, keep=True, views=views), *(self._pipelines(b, views=views) for b in blocks)]
+            yield (False, 0, 1), itertools.chain(*found)
+        for views in (True, False):
+            yield (True, 0, 1), self._pipelines(modes, views=views)
         if not self.seen:
             joined = self._coalesced(modes, literal=False)
             if 1 < len(joined) < len(modes):
@@ -601,10 +603,11 @@ class _Search:
         for at, chunk in enumerate(chunks):
             groups[chunk[1]].append(at)
         groups = [self._memory_order(group, chunks) for group in groups]
-        # A coalesced mode is joined by the first reshape even where it is not split.
-        split = len(modes) < len(self.src_kept) or any(len(row) > 1 for row in rows)
+        atoms = tuple(chunk[2] for chunk in chunks)
+        # A coalesced mode can be cut back into the axes it joins, and a reshape to them does nothing.
+        split = not self.sizes.same_shape(atoms, tuple(self.source[i] for i in self.src_kept))
         view_class = self._view_bound(groups, chunks)
-        for steps in self._emit(tuple(chunk[2] for chunk in chunks), groups, split):
+        for steps in self._emit(atoms, groups, split):
             yield steps, 0 if not steps else view_class
 
     def _memory_order(self, group: Sequence[int], chunks: Sequence[Chunk]) -> list[int]:
@@ -665,73 +668,46 @@ class _Search:
                 yield from self._unit_moves(perm)
         elif merge:
             if split:
-                yield (AdapterStep(AdapterOp.RESHAPE, (atoms,)), *_permute_step(perm), join)
+                yield (AdapterStep(AdapterOp.RESHAPE, (atoms,)), *_axis_move(range(len(atoms)), perm), join)
                 return
-            # The last reshape drops the unit axes of the source, wherever the move puts them.
-            units = tuple(i for i in range(len(self.source)) if i not in self.src_kept)
-            moved = tuple(self.src_kept[at] for at in perm)
-            for order in dict.fromkeys((units + moved, moved + units)):
-                yield (*_permute_step(order), join)
+            # The last reshape drops the unit axes of the source, wherever the move leaves them.
+            axes = self._axes_of(self.source, self.src_kept, range(len(atoms)))
+            yield (*_axis_move(axes, _placed(axes, perm)), join)
         elif split:
-            for shape, order in self._units_among(atoms, perm):
-                yield (AdapterStep(AdapterOp.RESHAPE, (shape,)), *_permute_step(order))
+            # The first reshape makes the unit axes of the target too, where the simplest move takes them from.
+            axes = self._axes_of(target, self.tgt_kept, perm)
+            made = _placed(axes, range(len(atoms)))
+            shape = tuple(1 if at == _UNIT else atoms[at] for at in made)
+            yield (AdapterStep(AdapterOp.RESHAPE, (shape,)), *_axis_move(made, axes))
         else:
             yield from self._unit_moves(perm)
 
-    def _units_among(self, atoms: Sizes, perm: Sequence[int]) -> Iterator[tuple[Sizes, tuple[int, ...]]]:
-        """Yield ways for the first reshape to make the unit axes of the target too, so that the move places them.
-
-        A unit axis is made at the index it has in the target, or beside the atom it follows there. Which of the two
-        leaves the cheaper move depends on the move.
-        """
-        aligned: list[int | None] = []
-        moved = iter(perm)
-        for j in range(len(self.target)):
-            aligned.append(next(moved) if j in self.tgt_kept else None)
-        in_place: list[int] = []
-        rest = iter(sorted(perm))
-        for j, at in enumerate(aligned):
-            in_place.append(~j if at is None else next(rest))
-        beside: list[int] = []
-        follows: dict[int | None, list[int]] = {}
-        last: int | None = None
-        for j, at in enumerate(aligned):
-            if at is None:
-                follows.setdefault(last, []).append(~j)
-            else:
-                last = at
-        for before in (None, *range(len(atoms))):
-            beside += [*([] if before is None else [before]), *follows.get(before, [])]
-        # A unit axis is `~j`, for its index `j` in the target.
-        wanted = [~j if at is None else at for j, at in enumerate(aligned)]
-        for made in (in_place, beside):
-            yield tuple(1 if at < 0 else atoms[at] for at in made), tuple(made.index(at) for at in wanted)
+    def _axes_of(self, shape: Sizes, kept: Sequence[int], names: Sequence[int]) -> tuple[int, ...]:
+        """Name the axes of `shape`: those at `kept` by `names` in turn, and each unit axis `_UNIT`."""
+        named = dict(zip(kept, names, strict=True))
+        return tuple(named.get(at, _UNIT) for at in range(len(shape)))
 
     def _unit_moves(self, perm: Sequence[int]) -> Iterator[Pipeline]:
         """Yield the pipeline that moves unit axes with the others, and drops or adds only those in excess."""
-        source, target = range(len(self.source)), range(len(self.target))
-        spare = [i for i in source if i not in self.src_kept]
-        holes = [j for j in target if j not in self.tgt_kept]
-        # A unit axis with as many axes before it in both shapes can stay where it is.
-        filled: dict[int, int] = {}
-        for near in (True, False):
-            for j in holes:
-                for i in spare:
-                    if j not in filled and i not in filled.values() and (
-                        not near or sum(k < i for k in self.src_kept) == sum(k < j for k in self.tgt_kept)
-                    ):
-                        filled[j] = i
-        dropped = tuple(i for i in spare if i not in filled.values())
-        added = tuple(j for j in holes if j not in filled)
-        filled.update(zip(self.tgt_kept, (self.src_kept[at] for at in perm), strict=True))
-        left = [i for i in source if i not in dropped]
-        steps: list[AdapterStep] = []
-        if dropped:
-            steps.append(AdapterStep(AdapterOp.SQUEEZE, (dropped[0] if len(dropped) == 1 else dropped,)))
-        steps += _permute_step(tuple(left.index(filled[j]) for j in target if j in filled))
-        if added:
-            steps.append(AdapterStep(AdapterOp.EXPAND_DIMS, (added[0] if len(added) == 1 else added,)))
-        yield tuple(steps)
+        source = self._axes_of(self.source, self.src_kept, range(len(perm)))
+        target = self._axes_of(self.target, self.tgt_kept, perm)
+        # Every move can be undone by one of its kind, so the search starts from the side with fewer unit axes and
+        # stops where the other side has all it needs.
+        adds = len(source) <= len(target)
+        few, many = (source, target) if adds else (target, source)
+        order = perm if adds else range(len(perm))
+        units = [at for at, axis in enumerate(many) if axis == _UNIT]
+        last = units[len(units) - (len(many) - len(few)):]
+        held = tuple(axis for at, axis in enumerate(many) if at not in last)
+        if last:
+            held = next((made for made in _one_move_away(few, order) if _left_out(made, many) is not None), held)
+        extra = _left_out(held, many)
+        assert extra is not None
+        named = (extra[0] if len(extra) == 1 else extra,)
+        if adds:
+            yield (*_axis_move(source, held), *([AdapterStep(AdapterOp.EXPAND_DIMS, named)] if extra else []))
+        else:
+            yield (AdapterStep(AdapterOp.SQUEEZE, named), *_axis_move(held, target))
 
 
 def _mixes_axes(steps: Pipeline, source: Sizes, sizes: _Sizes) -> bool:
@@ -1180,20 +1156,73 @@ def _hamiltonian_path(
     return None
 
 
-def _permute_step(perm: tuple[int, ...]) -> tuple[AdapterStep, ...]:
-    """Give the cheapest single step for `perm`, or none for the identity."""
-    moved = [at for at, axis in enumerate(perm) if at != axis]
+_UNIT = -1
+"""The name of every unit axis among the names of the axes of an array: unit axes are interchangeable."""
+
+
+def _axis_move(before: Sequence[int], after: Sequence[int]) -> Pipeline:
+    """Give the simplest single step from one order of named axes to another, or none where they are the same."""
+    moved = [at for at, (old, new) in enumerate(zip(before, after, strict=True)) if old != new]
     if not moved:
         return ()
     low, high = moved[0], moved[-1]
     if len(moved) == 2:
         return (AdapterStep(AdapterOp.SWAPAXES, (low, high)),)
-    between = tuple(range(low, high + 1))
-    if perm[low:high + 1] == (high, *between[:-1]):
+    old, new = tuple(before[low:high + 1]), tuple(after[low:high + 1])
+    if new == (old[-1], *old[:-1]):
         return (AdapterStep(AdapterOp.MOVEAXIS, (high, low)),)
-    if perm[low:high + 1] == (*between[1:], low):
+    if new == (*old[1:], old[0]):
         return (AdapterStep(AdapterOp.MOVEAXIS, (low, high)),)
+    # A unit axis with one at its index in both orders stays there.
+    units = iter([at for at in moved if before[at] == _UNIT])
+    places = {axis: at for at, axis in enumerate(before)}
+    perm = tuple(
+        at if before[at] == axis else next(units) if axis == _UNIT else places[axis] for at, axis in enumerate(after)
+    )
     return (AdapterStep(AdapterOp.TRANSPOSE, (perm,)),)
+
+
+def _one_move_away(axes: tuple[int, ...], order: Sequence[int]) -> Iterator[tuple[int, ...]]:
+    """Yield the arrangements at most one `swapaxes` or `moveaxis` from `axes` with the kept axes in `order`.
+
+    `axes` itself comes first, then the swaps, then the moves.
+    """
+    kept = [axis for axis in axes if axis != _UNIT]
+    if any(step.op is AdapterOp.TRANSPOSE for step in _axis_move(kept, order)):
+        # Neither a swap nor a move, with a unit axis or without, puts the kept axes in this order.
+        return
+    made = [axes]
+    for i, j in itertools.combinations(range(len(axes)), 2):
+        made.append((*axes[:i], axes[j], *axes[i + 1:j], axes[i], *axes[j + 1:]))
+    for i, j in itertools.combinations(range(len(axes)), 2):
+        made.append((*axes[:i], *axes[i + 1:j + 1], axes[i], *axes[j + 1:]))
+        made.append((*axes[:i], axes[j], *axes[i:j], *axes[j + 1:]))
+    wanted = list(order)
+    yield from (one for one in made if [axis for axis in one if axis != _UNIT] == wanted)
+
+
+def _placed(axes: tuple[int, ...], order: Sequence[int]) -> tuple[int, ...]:
+    """Put the kept axes of `axes` in `order` by the simplest move, wherever it leaves the unit axes."""
+    if _UNIT not in axes:
+        return tuple(order)
+    rest = iter(order)
+    in_place = tuple(axis if axis == _UNIT else next(rest) for axis in axes)
+    if all(step.op is AdapterOp.SWAPAXES for step in _axis_move(axes, in_place)):
+        return in_place
+    return next(_one_move_away(axes, order), in_place)
+
+
+def _left_out(part: Sequence[int], whole: Sequence[int]) -> tuple[int, ...] | None:
+    """Give the places of `whole` that `part`, the same axes in the same order, leaves out; None where it is not so."""
+    rest = iter(part)
+    wanted = next(rest, None)
+    out: list[int] = []
+    for at, axis in enumerate(whole):
+        if axis == wanted:
+            wanted = next(rest, None)
+        else:
+            out.append(at)
+    return tuple(out) if wanted is None else None
 
 
 def _shapes_equal(a: Shape, b: Shape, facts: Facts | None) -> bool:
