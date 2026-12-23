@@ -1058,14 +1058,30 @@ def _unlaid(step: Step, state: _State) -> str | None:
     )
 
 
-def _requires_impl(
+@dataclass(frozen=True, slots=True)
+class _StepPath:
+    """One way a chain reaches its end, with the shape of each step kept: right wherever `when` holds."""
+
+    when: Condition
+    shapes: tuple[Shape, ...]
+
+
+def _walk(
     chain: Chain,
     facts: Facts | None,
     expect: ShapeLike | str | None,
     max_paths: int,
     lookup: Callable[[str], Callable[..., Outcome[Any]]],
     no_copy: bool = False,
-) -> Precondition:
+    keep_shapes: bool = False,
+) -> tuple[list[_StepPath], list[Open]]:
+    """Follow the chain forward: the paths that reach the end, and those left open.
+
+    Paths are merged where the shapes still needed agree. A path's `shapes`
+    then holds the last step's shape alone. With `keep_shapes` every step's
+    shape stays needed to the end, so `shapes` holds one shape for each step
+    and paths that differ in any of them stay apart.
+    """
     if facts is None:
         base_facts = Facts()
     elif isinstance(facts, Facts):
@@ -1093,6 +1109,8 @@ def _requires_impl(
         if not paths:
             break
         live_keys = live_keys_by_step[step_index]
+        if keep_shapes:
+            live_keys = tuple(dict.fromkeys((*live_keys, *range(step_index + 1))))
         merged: dict[tuple[Any, ...], tuple[Condition, tuple[Shape, ...], tuple[_Held, ...] | None]] = {}
         step_open: list[Open] = []
         overflow = False
@@ -1284,27 +1302,76 @@ def _requires_impl(
             next_paths.append(_State(cond, shapes_map, path_facts, layouts_map))
         paths = next_paths
 
-    finished: dict[Shape, Condition] = {}
+    finished: dict[tuple[Shape, ...], Condition] = {}
     for state in paths:
-        last_shape = state.shapes[last_step]
+        last_shape, when = state.shapes[last_step], state.when
+        earlier = tuple(state.shapes[index] for index in range(last_step)) if keep_shapes else ()
         if expected is not None:
-            matched = _match_expect(last_shape, expected, state.when, base_facts, input_names, last_step)
+            matched = _match_expect(last_shape, expected, when, base_facts, input_names, last_step)
             if matched is None:
                 continue
             if isinstance(matched, Open):
                 opened.append(matched)
                 continue
             last_shape, when = matched.shape, matched.when
-        else:
-            when = state.when
-        finished[last_shape] = any_of(finished[last_shape], when) if last_shape in finished else when
+            if earlier and (pins := when.pins()):
+                try:
+                    earlier = tuple(substitute_shape(shape, pins) for shape in earlier)
+                except ValueError:
+                    continue
+        shapes = (*earlier, last_shape)
+        finished[shapes] = any_of(finished[shapes], when) if shapes in finished else when
 
-    out_paths = tuple(Path(_tidy_guard(when), shape) for shape, when in finished.items())
-    out_open = tuple(Open(o.step, _tidy_guard(o.when), o.reason) for o in opened)
+    return (
+        [_StepPath(_tidy_guard(when), shapes) for shapes, when in finished.items()],
+        [Open(o.step, _tidy_guard(o.when), o.reason) for o in opened],
+    )
+
+
+def _requires_impl(
+    chain: Chain,
+    facts: Facts | None,
+    expect: ShapeLike | str | None,
+    max_paths: int,
+    lookup: Callable[[str], Callable[..., Outcome[Any]]],
+    no_copy: bool = False,
+) -> Precondition:
+    paths, opened = _walk(chain, facts, expect, max_paths, lookup, no_copy)
+    out_paths = tuple(Path(path.when, path.shapes[-1]) for path in paths)
+    out_open = tuple(opened)
     complete = not out_open
     guard = _tidy_guard(any_of(*(p.when for p in out_paths)))
     necessary = guard if complete else _tidy_guard(any_of(guard, *(o.when for o in out_open)))
     return Precondition(guard=guard, necessary=necessary, paths=out_paths, open=out_open, complete=complete)
+
+
+def _step_paths(
+    dialect: Any | None,
+    chain: Chain,
+    facts: Facts | None = None,
+    expect: ShapeLike | str | None = None,
+    max_paths: int = 256,
+) -> tuple[_StepPath, ...]:
+    """The paths of `requires`, each with the shape of every step, asked through `dialect`'s rules when provided.
+
+    A path is split where an earlier shape differs, even one no later step
+    reads, so more paths are followed than `requires` follows.
+    """
+    paths, _ = _walk(chain, facts, expect, max_paths, _lookup_in(dialect), keep_shapes=True)
+    return tuple(paths)
+
+
+def _lookup_in(dialect: Any | None) -> Callable[[str], Callable[..., Outcome[Any]]]:
+    """How a step's rule is found by name: NumPy's rules, or those of `dialect` when provided."""
+    if dialect is None:
+        return _SHAPE_RULES.__getitem__
+
+    def lookup(rule: str) -> Callable[..., Outcome[Any]]:
+        if rule == "ravel":
+            return lambda shape, *, facts=None: dialect.reshape(shape, (-1,), facts=facts)
+        return getattr(dialect, rule)  # type: ignore[no-any-return]
+
+    return lookup
 
 
 def _requires_bound(
@@ -1319,13 +1386,7 @@ def _requires_bound(
     """`requires` asking each step through `dialect`'s own rules."""
     if no_copy and dialect.name != "numpy":
         raise ValueError(f"no_copy is supported for numpy only, not {dialect.name}")
-
-    def lookup(rule: str) -> Callable[..., Outcome[Any]]:
-        if rule == "ravel":
-            return lambda shape, *, facts=None: dialect.reshape(shape, (-1,), facts=facts)
-        return getattr(dialect, rule)  # type: ignore[no-any-return]
-
-    return _requires_impl(chain, facts, expect, max_paths, lookup, no_copy=bool(no_copy))
+    return _requires_impl(chain, facts, expect, max_paths, _lookup_in(dialect), no_copy=bool(no_copy))
 
 
 @gated
@@ -1366,4 +1427,4 @@ def requires(
         ValueError: When `max_paths` is below 1, `expect` is not a shape, or
             `no_copy=True` is asked on a library other than NumPy.
     """
-    return _requires_impl(chain, facts, expect, max_paths, _SHAPE_RULES.__getitem__, no_copy=bool(no_copy))
+    return _requires_impl(chain, facts, expect, max_paths, _lookup_in(None), no_copy=bool(no_copy))

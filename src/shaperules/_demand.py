@@ -1539,7 +1539,7 @@ def _mrv_match(
 def _local_perm_neighbors(step: Step, rank: int, limit: int) -> list[tuple[int, ...]]:
     """Return identity, reverse, swaps, and single moves around a step's written axes."""
     written = _argument(step, "axes")
-    if isinstance(written, Sequence) and not isinstance(written, (str, bytes)):
+    if rank and isinstance(written, Sequence) and not isinstance(written, (str, bytes)):
         try:
             base_list = [int(a) % rank for a in written]
             if len(base_list) == rank and sorted(base_list) == list(range(rank)):

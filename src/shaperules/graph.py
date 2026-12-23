@@ -12,14 +12,19 @@ shape-demand meet-semilattice in `shaperules._demand`:
    constraints at fan-outs and relaxing self-interfering diamond nodes.
 3. Local algebraic solvers generate in-place `StepEdit`s, while
    `synthesize_adapter` generates structural `EdgeEdit`s on blamed edges.
-4. Every candidate is verified forward through the active `Dialect`'s rules
-   (or `sr.requires` when `allow_guarded=True`).
+4. Every candidate is verified forward through the active `Dialect`'s rules.
+   With `allow_guarded=True` a candidate they do not prove is walked as
+   `sr.requires` walks it, and each path that reaches the end is one repair
+   under that path's condition.
 """
 from __future__ import annotations
 
+import functools
 import heapq
-from collections.abc import Callable, Mapping, Sequence
+import inspect
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import IntEnum
 from operator import itemgetter
 from types import MappingProxyType
 from typing import Any, TypeAlias, cast
@@ -30,6 +35,7 @@ from ._demand import (
     ShapeDemand,
     _argument,
     _operand_refs,
+    _step_permutation,
     backward_demands,
     demand_accepts,
     demand_from_shape,
@@ -39,10 +45,11 @@ from ._demand import (
 )
 from ._gate import gated
 from .adapters import Adapter, _synthesize_adapter_bound
-from .cases import FALSE, TRUE, Condition
-from .chains import _SHAPE_RULES, Chain, Ref, Step, _requires_bound, _resolve, requires
-from .dims import AnyDim, Run, Shape, ShapeLike, as_shape, equal, fmt_shape, names, run_at, run_names
-from .facts import Facts
+from .axes import normalize_axes
+from .cases import TRUE, Condition
+from .chains import _SHAPE_RULES, Chain, Ref, Step, _resolve, _step_paths
+from .dims import AnyDim, Run, Shape, ShapeLike, as_shape, can_be, equal, fmt_shape, names, run_at, run_names
+from .facts import Contradiction, Facts
 from .outcome import Known, Outcome, Unknown
 
 _MAX_STATES = 512
@@ -57,14 +64,33 @@ _MAX_TARGETS_PER_EDGE = 12
 Edit: TypeAlias = "StepEdit | EdgeEdit"
 """One repair edit: an in-place argument change or an edge-adapter insertion."""
 
-RepairOrder: TypeAlias = tuple[int, int, int, bool, int, int, bool, int, str]
+RepairOrder: TypeAlias = tuple["_Proof", int, int, int, bool, int, int, bool, int, str]
 """Deterministic sort key for a `GraphRepair`."""
 
 ShapeList: TypeAlias = tuple[Shape, ...]
 """Proven output shape of every step in topological order."""
 
-SearchItem: TypeAlias = tuple[int, int, Chain, tuple[Edit, ...]]
-"""Priority-queue item `(cost, serial, chain, edits)` for multi-edit search."""
+RankedRepair: TypeAlias = tuple[RepairOrder, "GraphRepair"]
+"""One repair with its sort key."""
+
+SearchItem: TypeAlias = tuple[int, int, Chain, tuple[Edit, ...], bool]
+"""Priority-queue item `(cost, serial, chain, edits, guarded)` for multi-edit search.
+
+`guarded` says that fewer of these edits already gave a conditional repair.
+"""
+
+
+class _Proof(IntEnum):
+    """How a repair was verified, best first: the first key of the ranking."""
+
+    RULES = 0
+    """Every step is `Known`: what the call without `allow_guarded` returns."""
+
+    CASES = 1
+    """A path of the cases whose condition the facts prove: the guard is `TRUE` too."""
+
+    GUARD = 2
+    """A path of the cases that holds only under its condition."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,16 +136,19 @@ class EdgeEdit:
 
 @dataclass(frozen=True, slots=True)
 class GraphRepair:
-    """One proven repair of a `Chain`, with all intermediate shapes and optional guard.
+    """One proven repair of a `Chain`, with the shape of every step and the guard they hold under.
 
     Attributes:
         edits: The edits applied, empty when the original graph already passed.
         chain: The repaired `Chain`.
-        shapes: Read-only mapping from input names and 0-based step indices to
-            their proven `Shape`s.
-        result: The proven shape of the sink step.
-        guard: `TRUE` for unconditional `Known` proofs, or the exact `Condition`
-            under which a guarded repair (`allow_guarded=True`) runs.
+        shapes: Read-only mapping from each input name and each 0-based step
+            index of `chain` to its `Shape`, right wherever `guard` holds.
+        result: The shape of the sink step, right wherever `guard` holds.
+        guard: `TRUE` for a repair that runs at every size the facts allow.
+            Otherwise (`allow_guarded=True`) a `Condition` that suffices:
+            wherever it and the facts hold, every step of `chain` runs and
+            gives `shapes`. It need not be exact. The same edits may also run
+            elsewhere with other shapes, which is then a repair of its own.
     """
 
     edits: tuple[Edit, ...]
@@ -149,7 +178,8 @@ def repair_graph(
     Propagates shape demands backward from `expect` and failing nodes over a
     bounded meet-semilattice, synthesizes in-place `StepEdit`s and optional
     `EdgeEdit` adapter insertions, and verifies every candidate forward through
-    the shape rules (or `sr.requires` when `allow_guarded=True`).
+    the shape rules. An edit that writes the same call in another way, such as
+    `axis=-1` for the last axis by its number, is never proposed.
 
     Args:
         chain: The computation graph to repair.
@@ -158,15 +188,19 @@ def repair_graph(
         facts: Facts restricting admissible dimension assignments, or None.
         max_edits: Maximum number of edits in one repair (must be >= 1).
         allow_insert: When True, also propose `EdgeEdit` adapter insertions.
-        allow_guarded: When True, also return conditional repairs verified via
-            `sr.requires` with their exact `Condition` guard.
+        allow_guarded: When True, also return conditional repairs, after every
+            repair the call without it returns. Each path `sr.requires` finds
+            through a candidate gives one repair, with the condition of that
+            path as `guard` and the shapes of that path. A chain that already
+            runs under a guard is returned with no edit.
         max_candidates: Maximum number of ranked repairs returned.
 
     Returns:
-        Repairs sorted by: fewer edits, `StepEdit` before `EdgeEdit`, adapter
-        view class (`Known(True)` before `Unknown` before `Known(False)`),
-        input-name preservation, minimal node disturbance, no extra size-1 axes,
-        earliest edited step index, and canonical edit text.
+        Repairs sorted by: proven before conditional, fewer edits, `StepEdit`
+        before `EdgeEdit`, adapter view class (`Known(True)` before `Unknown`
+        before `Known(False)`), input-name preservation, minimal node
+        disturbance, no extra size-1 axes, earliest edited step index, and
+        canonical edit text.
 
     Raises:
         TypeError: When `chain` is not a `Chain`, or `facts` is neither `Facts`
@@ -232,19 +266,24 @@ def _repair_graph_bound(
         if wanted is None or _matches(orig_shapes[-1], wanted, facts):
             return (_build_repair((), chain, orig_shapes, TRUE),)
 
-    # Single-edit pass uses exact bidirectional demands.
+    ranked: list[RankedRepair] = []
+    if allow_guarded:
+        # The chain may already run under a guard, with nothing edited.
+        proof, repairs = _verify_candidate((), chain, wanted, facts, dialect, True)
+        known_map = _known_map(chain, orig_shapes)
+        ranked.extend((_repair_order(proof, r, 0, known_map, input_names, expect_ones), r) for r in repairs)
+
+    # Single-edit pass uses exact bidirectional demands; more edits need a bounded best-first search over residual ones.
     if max_edits == 1:
-        results = _search_single_edit(
+        ranked += _search_single_edit(
             chain, wanted, facts, dialect, allow_insert, allow_guarded, input_names, expect_ones
         )
-        results.sort(key=itemgetter(0))
-        return tuple(repair for _, repair in results[:max_candidates])
-
-    # Multi-edit bounded best-first search over residual demands.
-    return _search_multi_edit(
-        chain, wanted, facts, dialect, max_edits, allow_insert, allow_guarded,
-        max_candidates, input_names, expect_ones,
-    )
+    else:
+        ranked += _search_multi_edit(
+            chain, wanted, facts, dialect, max_edits, allow_insert, allow_guarded, input_names, expect_ones
+        )
+    ranked.sort(key=itemgetter(0))
+    return tuple(repair for _, repair in ranked[:max_candidates])
 
 
 def _search_single_edit(
@@ -256,7 +295,7 @@ def _search_single_edit(
     allow_guarded: bool,
     input_names: set[str],
     expect_ones: int,
-) -> list[tuple[RepairOrder, GraphRepair]]:
+) -> list[RankedRepair]:
     """Find all valid single-edit (`StepEdit` or `EdgeEdit`) repairs for `chain`."""
     known_shapes, first_fail = _forward_pass(chain, facts, dialect)
     known_map = _known_map(chain, known_shapes)
@@ -264,7 +303,7 @@ def _search_single_edit(
     limit_node = min(first_fail, len(chain.steps) - 1)
     shared_demands, shared_edges = _backward_pass(chain, wanted, known_map, facts, blame_node=None, reach=reach)
 
-    found: list[tuple[RepairOrder, GraphRepair]] = []
+    found: list[RankedRepair] = []
     seen_chains: set[str] = set()
 
     for node_idx in range(limit_node + 1):
@@ -284,21 +323,21 @@ def _search_single_edit(
             continue
 
         # 1. In-place parameter edits (`StepEdit`).
-        for candidate in solve_step_edits(step, out_demand, known_map, facts=facts, max_solutions=_MAX_LOCAL_SOLUTIONS):
-            if candidate == step:
+        for candidate in _step_solutions(step, out_demand, known_map, facts, _MAX_LOCAL_SOLUTIONS):
+            if _same_call(step, candidate, known_map, facts, dialect):
                 continue
             edited = _with_step(chain, node_idx, candidate)
             chain_key = _chain_key(edited)
             if chain_key in seen_chains:
                 continue
-            repair = _verify_candidate(
+            proof, repairs = _verify_candidate(
                 (StepEdit(node_idx, step, candidate),), edited, wanted, facts, dialect, allow_guarded
             )
-            if repair is None:
-                continue
-            seen_chains.add(chain_key)
-            order = _repair_order(repair, node_idx, known_map, input_names, expect_ones)
-            found.append((order, repair))
+            if repairs:
+                seen_chains.add(chain_key)
+            for repair in repairs:
+                order = _repair_order(proof, repair, node_idx, known_map, input_names, expect_ones)
+                found.append((order, repair))
 
         # 2. Structural edge-adapter insertions (`EdgeEdit`).
         if allow_insert:
@@ -326,12 +365,12 @@ def _search_single_edit(
                         if chain_key in seen_chains:
                             continue
                         edit = EdgeEdit(node_idx, loc, ref, adapter)
-                        repair = _verify_candidate((edit,), edited, wanted, facts, dialect, allow_guarded)
-                        if repair is None:
-                            continue
-                        seen_chains.add(chain_key)
-                        order = _repair_order(repair, node_idx, known_map, input_names, expect_ones)
-                        found.append((order, repair))
+                        proof, repairs = _verify_candidate((edit,), edited, wanted, facts, dialect, allow_guarded)
+                        if repairs:
+                            seen_chains.add(chain_key)
+                        for repair in repairs:
+                            order = _repair_order(proof, repair, node_idx, known_map, input_names, expect_ones)
+                            found.append((order, repair))
     return found
 
 
@@ -343,32 +382,35 @@ def _search_multi_edit(
     max_edits: int,
     allow_insert: bool,
     allow_guarded: bool,
-    max_candidates: int,
     input_names: set[str],
     expect_ones: int,
-) -> tuple[GraphRepair, ...]:
+) -> list[RankedRepair]:
     """Bounded best-first search for repairs of up to `max_edits` edits."""
-    heap: list[SearchItem] = [(0, 0, chain, ())]
+    heap: list[SearchItem] = [(0, 0, chain, (), False)]
     serial = 1
     visited_states: set[str] = {_chain_key(chain)}
-    found: list[tuple[RepairOrder, GraphRepair]] = []
-    seen_repairs: set[str] = set()
+    found: list[RankedRepair] = []
     expanded = 0
 
     while heap and expanded < _MAX_STATES:
-        cost, _, current_chain, edits = heapq.heappop(heap)
+        cost, _, current_chain, edits, guarded = heapq.heappop(heap)
         expanded += 1
 
         if edits:
-            repair = _verify_candidate(edits, current_chain, wanted, facts, dialect, allow_guarded)
-            if repair is not None:
-                key = _chain_key(current_chain)
-                if key not in seen_repairs:
-                    seen_repairs.add(key)
-                    known_map = _known_map(chain, ())
-                    order = _repair_order(repair, _first_edit_step(edits), known_map, input_names, expect_ones)
-                    found.append((order, repair))
+            # A repair the rules prove ends this branch. A conditional one does not: the search goes on as it does
+            # without `allow_guarded`, so it finds the same proven repairs. Further edits of a conditional repair are
+            # then kept only where they prove it.
+            proof, repairs = _verify_candidate(
+                edits, current_chain, wanted, facts, dialect, allow_guarded and not guarded
+            )
+            for repair in repairs:
+                order = _repair_order(
+                    proof, repair, _first_edit_step(edits), _known_map(chain, ()), input_names, expect_ones
+                )
+                found.append((order, repair))
+            if repairs and proof is _Proof.RULES:
                 continue
+            guarded = guarded or bool(repairs)
 
         if cost >= max_edits:
             continue
@@ -397,11 +439,8 @@ def _search_multi_edit(
             if out_demand.is_bot():
                 continue
 
-            next_cands = solve_step_edits(
-                step, out_demand, cur_known, facts=facts, max_solutions=min(12, _MAX_LOCAL_SOLUTIONS)
-            )
-            for candidate in next_cands:
-                if candidate == step:
+            for candidate in _step_solutions(step, out_demand, cur_known, facts, min(12, _MAX_LOCAL_SOLUTIONS)):
+                if _same_call(step, candidate, cur_known, facts, dialect):
                     continue
                 nxt_chain = _with_step(current_chain, node_idx, candidate)
                 nxt_key = _chain_key(nxt_chain)
@@ -409,7 +448,7 @@ def _search_multi_edit(
                     continue
                 visited_states.add(nxt_key)
                 nxt_edits = (*edits, StepEdit(node_idx, step, candidate))
-                heapq.heappush(heap, (cost + 1, serial, nxt_chain, nxt_edits))
+                heapq.heappush(heap, (cost + 1, serial, nxt_chain, nxt_edits, guarded))
                 serial += 1
 
             if allow_insert:
@@ -436,11 +475,10 @@ def _search_multi_edit(
                                 continue
                             visited_states.add(nxt_key)
                             nxt_edits = (*edits, EdgeEdit(node_idx, loc, ref, adapter))
-                            heapq.heappush(heap, (cost + 1, serial, nxt_chain, nxt_edits))
+                            heapq.heappush(heap, (cost + 1, serial, nxt_chain, nxt_edits, guarded))
                             serial += 1
 
-    found.sort(key=itemgetter(0))
-    return tuple(repair for _, repair in found[:max_candidates])
+    return found
 
 
 def _input_map(inputs: Mapping[str, Shape]) -> dict[str | int, Shape]:
@@ -556,12 +594,26 @@ def _backward_pass(
         if reachable is not None and idx != blame_node and idx in reachable:
             hits = sum(1 for _, ref in _operand_refs(step) if isinstance(ref.to, int) and ref.to in reachable)
             self_int = hits >= 2
-        edges = backward_demands(step, demands[idx], known_map, facts=facts, self_interfering=self_int)
+        try:
+            edges = backward_demands(step, demands[idx], known_map, facts=facts, self_interfering=self_int)
+        except (TypeError, ValueError):
+            # A malformed argument, such as `axes="bad"`: the step says nothing of its operands.
+            continue
         for loc, ref, demand in edges:
             edge_demands[(idx, loc)] = demand
             if isinstance(ref.to, int):
                 demands[ref.to] = meet_demand(demands[ref.to], demand, facts)
     return demands, edge_demands
+
+
+def _step_solutions(
+    step: Step, out_demand: ShapeDemand, values: Mapping[str | int, Shape], facts: Facts | None, limit: int
+) -> list[Step]:
+    """The candidate edits of `step`, or none where its arguments cannot be read."""
+    try:
+        return solve_step_edits(step, out_demand, values, facts=facts, max_solutions=limit)
+    except (TypeError, ValueError):
+        return []
 
 
 def _edge_targets(demand: ShapeDemand, src_shape: Shape, facts: Facts | None) -> list[Shape]:
@@ -578,26 +630,270 @@ def _verify_candidate(
     facts: Facts | None,
     dialect: Any | None,
     allow_guarded: bool,
-) -> GraphRepair | None:
-    """Verify `edited` forward through shape rules (or `requires` when `allow_guarded=True`)."""
+) -> tuple[_Proof, tuple[GraphRepair, ...]]:
+    """Verify `edited` forward: the one repair the rules prove, else one for each path when `allow_guarded=True`.
+
+    No repair is returned where a step cannot be asked, such as a `reshape` to None, whatever path reaches it.
+    """
     shapes, fail_at = _forward_pass(edited, facts, dialect)
     if fail_at == len(edited.steps) and (wanted is None or _matches(shapes[-1], wanted, facts)):
-        return _build_repair(edits, edited, shapes, TRUE)
+        return _Proof.RULES, (_build_repair(edits, edited, shapes, TRUE),)
     if not allow_guarded:
+        return _Proof.RULES, ()
+    try:
+        paths = _step_paths(dialect, edited, facts=facts, expect=wanted)
+    except (TypeError, ValueError):
+        return _Proof.GUARD, ()
+    conditional: list[GraphRepair] = []
+    for path in paths:
+        verdict = path.when.under(facts)
+        if verdict is False or _undone_by(path.when, edits, edited, path.shapes, facts, dialect):
+            continue
+        if verdict is True:
+            # Paths exclude one another, so no other one is left.
+            return _Proof.CASES, (_build_repair(edits, edited, path.shapes, TRUE),)
+        conditional.append(_build_repair(edits, edited, path.shapes, path.when))
+    return _Proof.GUARD, tuple(conditional)
+
+
+def _undone_by(
+    when: Condition,
+    edits: tuple[Edit, ...],
+    edited: Chain,
+    shapes: ShapeList,
+    facts: Facts | None,
+    dialect: Any | None,
+) -> bool:
+    """Whether some edit changes nothing where `when` holds, as `axis=None` for `axis=0` where only axis 0 has size 1.
+
+    The chain without that edit then runs under `when` too, with the same shapes.
+    """
+    try:
+        known = when.facts_part(facts)
+    except Contradiction:
+        return True
+    values = _known_map(edited, shapes)
+    return any(
+        _same_call(before, edited.steps[index], values, known, dialect, gives=shapes[index])
+        for index, before in _written_before(edits)
+    )
+
+
+def _written_before(edits: tuple[Edit, ...]) -> Iterator[tuple[int, Step]]:
+    """For each `StepEdit`, its step's index in the final chain and the step as it would stand there unedited."""
+    for position, edit in enumerate(edits):
+        if not isinstance(edit, StepEdit):
+            continue
+        index, step = edit.step, edit.before
+        for later in edits[position + 1:]:
+            if not isinstance(later, EdgeEdit) or later.consumer > index:
+                continue
+            added = len(later.adapter.steps)
+            if later.consumer == index:
+                step = _replace_operand(step, later.arg_index, Ref(index + added - 1))
+            else:
+                step = _shift_step(step, later.consumer, added)
+            index += added
+        yield index, step
+
+
+@functools.cache
+def _signature(rule: str) -> inspect.Signature:
+    """The signature of a shape rule."""
+    return inspect.signature(_SHAPE_RULES[rule])
+
+
+def _same_call(
+    before: Step,
+    after: Step,
+    values: Mapping[str | int, Shape],
+    facts: Facts | None,
+    dialect: Any | None,
+    gives: Shape | None = None,
+) -> bool:
+    """Whether two steps over the same operands are one call written in two ways.
+
+    `values` holds the operands' shapes, and `gives` the shape `after` gives where it is known. False where the calls
+    differ, and where one of them cannot be read. Calls are compared by their text, as `_chain_key` compares chains: an
+    index array has no plain equality.
+    """
+    if before.rule != after.rule:
+        return False
+    if repr(before) == repr(after):
+        return True
+    one, two = (_normal_call(step, values, facts) for step in (before, after))
+    if one is None or two is None:
+        return False
+    if before.rule not in ("reshape", "broadcast_to"):
+        return repr(one) == repr(two)
+    # The operand and the shape these give are all there is to the call.
+    if one["shape"] != two["shape"]:
+        return False
+    first = _given_shape(before, values, facts, dialect)
+    second = _given_shape(after, values, facts, dialect) if gives is None else gives
+    return first is not None and second is not None and _same_shape(first, second, facts)
+
+
+def _given_shape(
+    step: Step, values: Mapping[str | int, Shape], facts: Facts | None, dialect: Any | None
+) -> Shape | None:
+    """The shape a `reshape` or `broadcast_to` gives: the one proven, else the one written, or None for neither."""
+    try:
+        outcome = _ask_step(step, values, facts, dialect)
+        if isinstance(outcome, Known):
+            return outcome.value
+        written = _argument(step, "newshape" if step.rule == "reshape" else "target")
+        return as_shape((written,) if isinstance(written, int) else written)
+    except (TypeError, ValueError):
         return None
-    if dialect is not None:
-        pre = _requires_bound(dialect, edited, facts=facts, expect=wanted)
-    else:
-        pre = requires(edited, facts=facts, expect=wanted)
-    if not pre.paths or pre.guard == FALSE:
+
+
+def _same_shape(one: Shape, two: Shape, facts: Facts | None) -> bool:
+    """Whether two shapes are proven the same on every axis."""
+    return len(one) == len(two) and all(
+        a == b or not (isinstance(a, (Run, AnyDim)) or isinstance(b, (Run, AnyDim))) and equal(a, b, facts)
+        for a, b in zip(one, two, strict=True)
+    )
+
+
+def _normal_call(step: Step, values: Mapping[str | int, Shape], facts: Facts | None) -> dict[str, Any] | None:
+    """A step's arguments by name, each default written out and each axis counted from the front.
+
+    None where the arguments do not fit the rule. An argument that cannot be
+    read, such as an axis out of range, is left as written.
+    """
+    try:
+        bound = _signature(step.rule).bind(*step.args, **step.kwargs)
+        bound.apply_defaults()
+    except TypeError:
         return None
-    # Keep a guard-verified repair with its first proven path's sink shape.
-    sink = pre.paths[0].shape
-    shape_map = _input_map(edited.inputs)
-    for i, s in enumerate(shapes):
-        shape_map[i] = s
-    shape_map[len(edited.steps) - 1] = sink
-    return GraphRepair(edits, edited, MappingProxyType(shape_map), sink, pre.guard)
+    call = dict(bound.arguments)
+    try:
+        if "keepdims" in call:
+            call["keepdims"] = bool(call["keepdims"])
+        operands = _operand_shapes(call, values)
+    except (KeyError, TypeError, ValueError):
+        return call
+    if not operands or any(run_at(operand) is not None for operand in operands):
+        return call
+    shape = operands[0]
+    rank = len(shape)
+    if step.rule in ("transpose", "swapaxes", "moveaxis"):
+        return {"shape": call["shape"], "axes": _permutation(step, call, rank)}
+    if step.rule in ("reduce", "reduce_shape", "arg_reduce"):
+        call["axis"] = tuple(range(rank)) if call["axis"] is None else _axes_from_front(call["axis"], rank)
+    elif step.rule == "squeeze":
+        ones = tuple(i for i, d in enumerate(shape) if equal(cast(Any, d), 1, facts))
+        if call["axis"] is not None:
+            call["axis"] = _axes_from_front(call["axis"], rank)
+        elif not any(can_be(cast(Any, d), 1, facts) for i, d in enumerate(shape) if i not in ones):
+            call["axis"] = ones
+    elif step.rule == "expand_dims":
+        axis = call["axis"]
+        call["axis"] = _axes_from_front(axis, rank + (len(axis) if isinstance(axis, (tuple, list)) else 1))
+    elif step.rule == "concatenate" and call["axis"] is not None:
+        call["axis"] = _axes_from_front(call["axis"], rank)
+    elif step.rule == "stack":
+        call["axis"] = _axes_from_front(call["axis"], rank + 1)
+    elif step.rule == "vecdot" and len({len(operand) for operand in operands}) == 1:
+        call["axis"] = _axes_from_front(call["axis"], rank)
+    elif step.rule == "tensordot":
+        call["axes"] = _contracted(call["axes"], rank, len(operands[1]))
+    elif step.rule == "index":
+        call["key"] = _normal_key(call["key"], shape, facts)
+    return call
+
+
+def _operand_shapes(call: Mapping[str, Any], values: Mapping[str | int, Shape]) -> list[Shape]:
+    """The shapes of a call's operands, from its arguments by name."""
+    if "shapes" in call:
+        return [as_shape(_resolve(shape, values)) for shape in call["shapes"]]
+    return [as_shape(_resolve(call[name], values)) for name in ("shape", "a", "b") if name in call]
+
+
+def _axes_from_front(axis: Any, rank: int) -> Any:
+    """Axes as a sorted tuple counted from the front, or as written where they are not axes of `rank`."""
+    try:
+        found = normalize_axes(axis, rank)
+    except (TypeError, ValueError):
+        return axis
+    return tuple(sorted(found)) if isinstance(found, tuple) else axis
+
+
+def _permutation(step: Step, call: Mapping[str, Any], rank: int) -> Any:
+    """The order of the operand's axes a transpose, swapaxes or moveaxis gives, or the arguments as written."""
+    written = tuple(value for name, value in call.items() if name not in ("shape", "facts"))
+    try:
+        if step.rule == "moveaxis":
+            source, target = (normalize_axes(axis, rank) for axis in written)
+            if not isinstance(source, tuple) or not isinstance(target, tuple) or len(source) != len(target):
+                return written
+            order = [i for i in range(rank) if i not in source]
+            for to, axis in sorted(zip(target, source, strict=True)):
+                order.insert(to, axis)
+            return order
+        found = _step_permutation(step, rank)
+    except (TypeError, ValueError):
+        return written
+    return written if found is None else list(found)
+
+
+def _contracted(axes: Any, rank_a: int, rank_b: int) -> Any:
+    """The pairs of axes `tensordot` sums over, sorted, or `axes` as written where they cannot be read."""
+    try:
+        if isinstance(axes, int):
+            return [(rank_a - axes + i, i) for i in range(axes)] if 0 <= axes <= min(rank_a, rank_b) else axes
+        first, second = axes
+        one, two = normalize_axes(first, rank_a), normalize_axes(second, rank_b)
+        return sorted(zip(one, two, strict=True)) if isinstance(one, tuple) and isinstance(two, tuple) else axes
+    except (TypeError, ValueError):
+        return axes
+
+
+def _normal_key(key: Any, shape: Shape, facts: Facts | None) -> Any:
+    """A basic index as what it takes of each axis and where the axes and the new ones land, else its text."""
+    items = list(key) if isinstance(key, tuple) else [key]
+    if not all(item is None or item is Ellipsis or type(item) in (int, slice) for item in items):
+        return repr(items)
+    if items.count(Ellipsis) > 1:
+        return repr(items)
+    free = len(shape) - sum(1 for item in items if item is not None and item is not Ellipsis)
+    if free < 0:
+        return repr(items)
+    if Ellipsis not in items:
+        items.append(Ellipsis)
+    at = items.index(Ellipsis)
+    items[at:at + 1] = [slice(None)] * free
+
+    taken: list[Any] = []
+    landed: list[int | None] = []
+    for item in items:
+        if item is None:
+            landed.append(None)
+            continue
+        size = cast(Any, shape[len(taken)])
+        if equal(size, 1, facts):
+            size = 1
+        if isinstance(item, slice):
+            landed.append(len(taken))
+            taken.append(_normal_slice(item, size, facts))
+        else:
+            taken.append(item + size if isinstance(size, int) and -size <= item < 0 else item)
+    return taken, landed
+
+
+def _normal_slice(item: slice, size: Any, facts: Facts | None) -> Any:
+    """What a slice takes of an axis: its range where the sizes are integers, else its parts with defaults written."""
+    parts = (item.start, item.stop, item.step)
+    if isinstance(size, int) and all(part is None or type(part) is int for part in parts) and item.step != 0:
+        return range(*item.indices(size))
+    step = 1 if item.step is None else item.step
+    if type(step) is not int or step <= 0:
+        return (item.start, item.stop, step)
+    stop = item.stop
+    if stop is not None and equal(stop, size, facts):
+        stop = None
+    return (0 if item.start is None else item.start, stop, step)
 
 
 def _build_repair(edits: tuple[Edit, ...], chain: Chain, shapes: ShapeList, guard: Condition) -> GraphRepair:
@@ -672,6 +968,7 @@ def _first_edit_step(edits: Sequence[Edit]) -> int:
 
 
 def _repair_order(
+    proof: _Proof,
     repair: GraphRepair,
     first_step: int,
     known_map: Mapping[str | int, Shape],
@@ -701,7 +998,7 @@ def _repair_order(
             out_shape = repair.shapes.get(e.step, ())
             lost += len(set(_shape_names(in_shape or ())) - set(_shape_names(out_shape)))
             rank_change += abs(len(out_shape) - len(in_shape or ()))
-    return (n_edits, has_edge, edge_view_rank, not kept, lost, rank_change, extra_ones, first_step, str(repair))
+    return (proof, n_edits, has_edge, edge_view_rank, not kept, lost, rank_change, extra_ones, first_step, str(repair))
 
 
 def _matches(result: Shape, wanted: Shape, facts: Facts | None = None) -> bool:

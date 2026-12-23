@@ -1,17 +1,24 @@
 """Tests for `shaperules.adapters`: layout morphism algebra and NumPy soundness."""
 from __future__ import annotations
 
+import itertools
 import os
+import pickle
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
 from shaperules import Known, Layout, Unknown
 from shaperules.adapters import Adapter, AdapterOp, AdapterStep
+from shaperules.cases import FALSE, TRUE
+
+_INTERLEAVED = tuple("abcdefgh"), ("a*c*e*g", "b*d*f*h")
+"""A shape and a target `requires` gives up on, with too many cases: a view wherever b, d, f and h are 1."""
 
 
 def _concrete_arg(arg: Any, sizes: dict[str, int]) -> Any:
@@ -245,3 +252,133 @@ def test_property_arbitrary_strided_layouts(base_shape: list[int], data: st.Data
             assert np.shares_memory(arr, y), (lay, target, adapter)
         elif adapter.view == Known(False):
             assert not np.shares_memory(arr, y), (lay, target, adapter)
+
+
+def test_a_pipeline_left_open_is_not_a_proven_copy() -> None:
+    source, target = _INTERLEAVED
+    adapter = sr.synthesize_adapter(source, expect=target)[0]
+    assert isinstance(adapter.view, Unknown)
+    assert (adapter.guard, adapter.complete, adapter.zero_copy) == (FALSE, False, None)
+    assert adapter in sr.synthesize_adapter(source, expect=target, zero_copy=True)
+    x = np.zeros((2, 1, 3, 1, 4, 1, 5, 1))
+    assert np.shares_memory(x, _execute(adapter, x, dict(zip(source, x.shape, strict=True))))
+
+
+def test_guard_that_is_only_sufficient_says_so() -> None:
+    source = ("(A+1)*(B-1)", "A+1")
+    layout = Layout(source, (1, "(A+1)*(B-1)"))
+    found = sr.synthesize_adapter(source, expect=(1, "(A+1)*(B-1)", "A+1"), layout=layout)
+    sizes = {"A": 0, "B": 4}
+    x = np.arange(3).reshape(1, 3).T
+    missed = [adapter for adapter in found if not adapter.guard.holds(sizes)]
+    assert missed
+    for adapter in missed:
+        assert np.shares_memory(x, _execute(adapter, x, sizes))
+        assert not adapter.complete and isinstance(adapter.view, Unknown)
+
+
+@pytest.mark.parametrize("name", ["torch", "jax", "mlx", "array-api-strict"])
+def test_no_view_is_claimed_where_buffers_are_not_modelled(name: str) -> None:
+    library = sr.library(name)
+    copied, = library.synthesize_adapter((2, 3, 4, 5), (2, 4, 15), max_candidates=1)
+    assert isinstance(copied.view, Unknown) and "numpy only" in copied.view.reason
+    assert (copied.guard, copied.complete) == (FALSE, False)
+    assert copied in library.synthesize_adapter((2, 3, 4, 5), (2, 4, 15), zero_copy=True)
+    identity = library.synthesize_adapter((2, 3), (2, 3))[0]
+    assert identity.steps == ()
+    assert (identity.view, identity.guard, identity.complete) == (Known(True), TRUE, True)
+
+
+def test_numpy_view_guard_and_complete_agree() -> None:
+    copied = sr.synthesize_adapter((2, 3, 4, 5), expect=(2, 4, 15))[0]
+    assert (copied.view, copied.guard, copied.complete) == (Known(False), FALSE, True)
+    # With `n >= 2` left out, `n` may be 0, and NumPy reshapes an array with no elements into a view.
+    facts = sr.Facts().at_least("n", 2)
+    assert sr.synthesize_adapter(("n", 3, 5), expect=("n", 15), facts=facts)[0].view == Known(True)
+    assert sr.synthesize_adapter((3, "n", 5), expect=("n", 15), facts=facts)[0].view == Known(False)
+    maybe_empty = sr.synthesize_adapter((3, "n", 5), expect=("n", 15))[0]
+    assert isinstance(maybe_empty.view, Unknown) and maybe_empty.complete
+    assert [n for n in range(5) if maybe_empty.guard.holds({"n": n})] == [0, 1]
+
+
+def test_adapter_keeps_equality_repr_and_pickling() -> None:
+    assert Adapter((), (2,), Known(True)).complete is True
+    adapter = sr.synthesize_adapter(("B", "H", "T", "D"), expect=("B", "T", "H*D"))[0]
+    left_open = Adapter(adapter.steps, adapter.result, adapter.view, adapter.guard, complete=False)
+    assert adapter.complete and adapter != left_open
+    assert repr(left_open).endswith("complete=False)")
+    for one in (adapter, left_open):
+        assert pickle.loads(pickle.dumps(one)) == one
+
+
+_VIEW_DIM = st.sampled_from(["A", "B", "C", "A", "B", "C", "A+1", "2*A", "A*B", 1, 2, 3])
+_VIEW_FACTS = st.sampled_from([
+    None, None, sr.Facts().at_least("A", 1).at_least("B", 1).at_least("C", 1), sr.Facts().at_least("B", 2),
+    sr.Facts().at_least("A", 2).at_least("B", 2).at_least("C", 2), sr.Facts().equal("A", 1),
+])
+
+
+@st.composite
+def _regrouping(draw: st.DrawFn) -> tuple[tuple[Any, ...], tuple[int, ...], tuple[Any, ...]]:
+    """A shape in C order, the axes to transpose it by, and a target that permutes and joins or splits the result."""
+    # Two or more products can take seconds each.
+    base = tuple(draw(st.lists(_VIEW_DIM, min_size=1, max_size=3).filter(lambda dims: dims.count("A*B") < 2)))
+    axes = tuple(range(len(base)))
+    if draw(st.booleans()):
+        axes = tuple(draw(st.permutations(axes)))
+    target: list[Any] = [base[axis] for axis in axes]
+    if draw(st.booleans()):
+        target = list(draw(st.permutations(target)))
+    if len(target) > 1 and draw(st.integers(0, 3)):
+        at = draw(st.integers(0, len(target) - 2))
+        target[at:at + 2] = [sr.dims.mul(sr.dim(target[at]), sr.dim(target[at + 1]))]
+    if draw(st.booleans()):
+        target.insert(draw(st.integers(0, len(target))), 1)
+    if draw(st.booleans()):
+        target = [part for dim in target for part in (("A", "B") if dim == "A*B" else (dim,))]
+    return base, axes, tuple(target)
+
+
+def _is_view(result: np.ndarray[Any, Any], owner: np.ndarray[Any, Any]) -> bool:
+    """Whether `result` is a view of `owner`, also with no elements, where `numpy.shares_memory` says False."""
+    held: Any = result
+    while held is not owner and held.base is not None:
+        held = held.base
+    return held is owner
+
+
+@EXAMPLES
+@example((("A+1", "(A+1)*(B-1)"), (1, 0), (1, "(A+1)*(B-1)", "A+1")), None)
+@example((("A", "B", "C", 2), (0, 1, 2, 3), ("A", "C", "2*B")), None)
+@example(((2, 3, 4, 5), (0, 1, 2, 3), (2, 4, 15)), None)
+@given(_regrouping(), _VIEW_FACTS)
+def test_property_view_guard_and_complete_against_shares_memory(
+    drawn: tuple[Sequence[Any], tuple[int, ...], Sequence[Any]], facts: sr.Facts | None
+) -> None:
+    base, axes, target = drawn
+    layout = sr.layout.transpose(sr.layout.c_order(base), axes).unwrap()
+    found = sr.synthesize_adapter(layout.shape, expect=target, layout=layout, facts=facts)
+    for values in itertools.product(range(5), repeat=3):
+        sizes = dict(zip("ABC", values, strict=True))
+        if facts is not None and not facts.holds(sizes):
+            continue
+        try:
+            owner = np.zeros(sr.substitute_shape(base, sizes))
+        except ValueError:  # `B - 1` where B is 0.
+            continue
+        x = owner.transpose(axes)
+        for adapter in found:
+            y = _execute(adapter, x, sizes)
+            told = (base, axes, target, adapter, sizes)
+            view = _is_view(y, owner)
+            if x.size:
+                assert view == np.shares_memory(x, y), told
+            else:
+                assert view, told
+            holds = adapter.guard.holds(sizes)
+            assert view or not holds, told
+            assert holds or not (view and adapter.complete), told
+            assert isinstance(adapter.view, Unknown) or adapter.view.unwrap() == view, told
+    for adapter in found:
+        assert (adapter.view == Known(True)) == (adapter.guard == TRUE)
+        assert (adapter.view == Known(False)) == (adapter.guard == FALSE and adapter.complete)
