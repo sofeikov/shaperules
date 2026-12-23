@@ -145,7 +145,7 @@ Given a partition $(G_0, \dots, G_{q'-1})$ of the refined atoms $\mathcal{A}$:
 Every lowered pipeline is checked in two clean layers:
 
 1. **Shape proof (dialect-aware):** Walk every step forward through the active `Dialect`'s shape rules under `facts`. Drop any pipeline where a step is not `Known` or the final shape does not equal `target` under `facts`.
-2. **Layout proof (strided row-major model):** Walk the pipeline through `shaperules.layout` from `initial_layout`. If a `Reshaped` step answers `Unknown`, call `sr.requires(_adapter_chain(steps, source, initial_layout), facts=facts, expect=target, no_copy=True)` to obtain the exact `Condition` `guard` and sharpen `view` (`TRUE -> Known(True)`, `FALSE -> Known(False)`, else `Unknown(..., guard)`). For non-aliased or compiled dialects where strided buffer sharing does not apply, callers pass `zero_copy=False` and still get exact shape-proven pipelines from the same 3-phase algebra.
+2. **Layout proof (strided row-major model):** Walk the pipeline through `shaperules.layout` from `initial_layout`. If a `Reshaped` step answers `Unknown`, call `sr.requires(_adapter_chain(steps, source, initial_layout), facts=facts, expect=target, no_copy=True)` to obtain a `Precondition`. Its `guard` is sufficient for a view, and exact only where its `complete` is True, so `Adapter` carries both fields. `view` follows from the two in one place: `TRUE` gives `Known(True)`, `FALSE` with `complete` gives `Known(False)`, and everything else gives `Unknown`. A guard of `FALSE` with paths left open is not a proven copy. For example, `(a, b, c, d, e, f, g, h) -> (a*c*e*g, b*d*f*h)` is a view where `b`, `d`, `f` and `h` are 1, but `requires` stops at too many cases. Dialects other than NumPy have no buffer model here: the guard is `FALSE`, `complete` is False and `view` is `Unknown`, except for the identity. They still get the same shape-proven pipelines from the 3-phase algebra.
 
 Valid adapters are sorted deterministically by:
 
@@ -288,7 +288,10 @@ Because every edge $e = (u \to v)$ holds both its proven shape $S_u$ and its bac
 
 - **Edge-adapter insertion (`EdgeEdit`):** When $S_u \notin \gamma(D_e)$, instantiate target shape(s) $T_e$ solving $D_e$ and call **Part I (`synthesize_adapter(S_u, T_e, layout=L_u, facts=facts)`)**. Inserting the adapter along edge $e$ turns `matmul((B, T, D), (K, D))` into `swapaxes(w, -2, -1); matmul(x, 0)`, making single-call `sr.repairs` a special case of `repair_graph`.
 - **Multi-edit search (`max_edits >= 1`):** Run bounded best-first search over `(cost, edits, active_demands)`. When a local edit $\theta'_v$ at node $v$ satisfies $D_v$ only under a refined input demand $D'_u = \overleftarrow{f}_v(D_v; \theta'_v)$, push $(D'_u, \text{budget} - 1)$ upstream.
-- **Optional guarded repairs (`allow_guarded=True`):** Replace the `Known`-only forward check with `sr.requires(edited_chain, facts=facts, expect=expect)` to return conditional repairs with their exact `Condition` guard.
+- **Optional guarded repairs (`allow_guarded=True`):** Where the `Known`-only forward check fails, walk the edited chain as `sr.requires(edited_chain, facts=facts, expect=expect)` does. That walk answers with one path for each combination of a condition and the shapes under it, so each path is one repair: its condition is the guard, and its shapes are the shapes. A guard joined over all paths would not fit the shapes of any one. The paths are exactly those of `requires`, which merges paths once the shapes still needed agree. Beside each path the walk (`chains._step_paths`) carries its trails: the shape of every step, each trail under its own condition. For example, `x[..., 0:1]` of `(A, B)` is `(A, 1)` where `B >= 1` and `(A, 0)` where `B == 0`: two repairs. A path the facts contradict is dropped, and a path they prove has the guard `TRUE`. A step whose arguments no rule takes fails the candidate.
+- **Trails do not multiply:** When two paths merge, a trail whose shapes are proven right under the condition of another takes it in. For example, a broadcast of `(n, h)` with `(g,)` gives `(n, h)` where `h != 1` and `(n, g)` where `h == 1`. A product with an `(h, k)` matrix then runs only where the last size is `h`, so `(n, h)` is right on both sides. A stack of such layers has two paths at any depth, not two for each layer. Where no single shape is proven to fit, as when a sum drops the axis with two possible sizes, the path keeps one trail for each, up to 8. Each trail is one repair. Trails past the limit are dropped, which narrows the guards but leaves each one right.
+- **The unedited chain and edits that change nothing:** With `allow_guarded=True` the chain as written is checked first, and each guard it runs under is a repair with no edit. Once a candidate is verified, each edited step is compared with the step it replaces, over the same operands, after both calls are normalized: defaults written out, axes counted from the front, a transpose as its permutation, a `reshape` or `broadcast_to` as the shape it gives. If the two are one call, the edit changes nothing and the candidate is dropped. The comparison is made under the facts of each path, since an edit can change nothing there alone: `reshape(x, (A, -1))` for `reshape(x, (A, B))` where `A >= 1`. It is made among all the other edits of the candidate, since another edit can make a difference of two spellings: axes 0 and -1 are one axis of a vector and two of a matrix. A spelling the active library refuses is never the same call as one it accepts: `axis=0` repairs NumPy's `sum(x, axis=[0])`.
+- **Conditional repairs do not steer the multi-edit search:** The search stops at a repair the rules prove, and goes on past a conditional one. It therefore expands the same states with and without `allow_guarded`, and finds the same proven repairs. A conditional repair of several edits is kept unless its guard is known to imply that fewer of its edits are a repair. Fewer edits are found by undoing each edit in the final chain, not from the path the search took, so the order of the edits makes no difference. For example, `sum(x, axis=None)` then `reshape((2, B))` on `(3, C)` runs with `axis=0` alone where `C == 2*B`. With `(2, -1)` as well it runs at every even `C`, so both are listed.
 
 ## 4. Proposed API and module structure
 
@@ -316,6 +319,7 @@ class Adapter:
     result: Shape
     view: Outcome[bool]
     guard: Condition = TRUE
+    complete: bool = True  # whether guard is exact
 
 def synthesize_adapter(
     source: ShapeLike | str,
@@ -349,17 +353,20 @@ def repair_graph(
     facts: Facts | None = None,
     max_edits: int = 1,
     allow_insert: bool = True,
+    allow_guarded: bool = False,
     max_candidates: int = 64,
 ) -> tuple[GraphRepair, ...]: ...
 ```
 
 **Graph repair ranking contract:** Valid repairs sort deterministically by:
 
-1. **Edit count** $\lvert \text{edits} \rvert$ (`0` first for valid graphs);
-2. **Edit kind** (`StepEdit` before `EdgeEdit` at equal count, with `EdgeEdit` sub-ranked by `adapter.view` class: proven view $\prec$ guarded view $\prec$ copy);
-3. **Name preservation** (keeping all input dim names in `result` first);
-4. **Minimal node disturbance** (fewer lost names and smaller rank change at edited nodes, plus no extra size-$1$ axes);
-5. **Upstream causal order** (earliest edited step index first, then canonical string order).
+1. **Proof** (repairs the rules prove, then repairs proven from a path of the cases, then conditional ones), so `allow_guarded=True` only adds repairs after those of the plain call;
+2. **Turn** (the first 4 conditional repairs of each candidate, then the rest), so one candidate with many paths does not fill `max_candidates`;
+3. **Edit count** $\lvert \text{edits} \rvert$ (`0` first for valid graphs);
+4. **Edit kind** (`StepEdit` before `EdgeEdit` at equal count, with `EdgeEdit` sub-ranked by `adapter.view` class: proven view $\prec$ guarded view $\prec$ copy);
+5. **Name preservation** (keeping all input dim names in `result` first);
+6. **Minimal node disturbance** (fewer lost names and smaller rank change at edited nodes, plus no extra size-$1$ axes);
+7. **Upstream causal order** (earliest edited step index first, then canonical string order).
 
 ## 5. Complexity, pruning, and caps
 
@@ -389,13 +396,14 @@ Every test in Milestones 1–4 runs against NumPy in CI's existing `test` job (a
 
 1. **Adapter soundness & arbitrary-layout tests (`tests/test_adapters.py`):**
    - Hypothesis draws symbolic shape pairs, random view chains producing non-trivial strided `Layout`s, and consistent `Facts`.
-   - On every small concrete assignment satisfying `Facts`: running the emitted steps produces exact shape `target`; whenever `adapter.view == Known(True)` (or `adapter.guard.holds(sizes)`), `np.shares_memory(x, y)` holds on non-empty arrays; whenever `adapter.view == Known(False)`, `not np.shares_memory(x, y)` holds on non-empty arrays.
+   - On every small concrete assignment satisfying `Facts`: running the emitted steps produces exact shape `target`; whenever `adapter.view == Known(True)` (or `adapter.guard.holds(sizes)`), `np.shares_memory(x, y)` holds on non-empty arrays; whenever `adapter.view == Known(False)` (or `adapter.complete` and `not adapter.guard.holds(sizes)`), `not np.shares_memory(x, y)` holds on non-empty arrays. An empty array is always a view, by its chain of `base`s, since `np.shares_memory` is False without elements.
    - Regression tests cover split-then-permute (`(B, T, H*D) -> (B, H, T, D)`), non-C-order coalescence (`Layout((B, D, H), (D*H, 1, D)) -> (B, H*D)`), and block re-factoring (`(B, 4, 3, T) -> (B, 2, T, 6)`).
 2. **Lattice laws & Galois soundness tests (`tests/test_demand.py`):**
    - Hypothesis checks commutativity, associativity, idempotence, and cross-tightening soundness of `meet` on sampled shapes.
    - **Galois soundness invariant:** Across all 7 op families, for random operands $S_1, \dots, S_m$, parameters $\theta$, and demand $D_{\text{out}}$, whenever $\vec{f}(S_1, \dots, S_m; \theta) = \text{Known}(R)$ and $R \in \gamma(D_{\text{out}})$, assert $S_j \in \gamma(\overleftarrow{f}_j(D_{\text{out}}, S_{\neq j}; \theta))$.
 3. **Whole-DAG soundness & mutation completeness (`tests/test_graph_repairs.py`):**
    - Execute every returned `GraphRepair` step-by-step on NumPy arrays across small assignments satisfying `Facts`, checking every intermediate shape and the sink.
+   - Hypothesis draws short chains without a look at the shapes, some with malformed arguments, and calls `repair_graph(..., allow_guarded=True)`. At every size from 0 to 3 where a repair's guard and the facts hold, the repaired chain is run with integer sizes and compared with `shapes` and `result`. The repairs of the plain call must come first, in the same order.
    - Inject 1 or 2 upstream bugs into valid multi-op pipelines (dropped `keepdims=True`, wrong `axis`, non-sink `reshape`, rank-8 `transpose`, missing `swapaxes` edge, dropped `None` in `index`, diamond graphs) and assert the original pipeline (or an equivalent) appears among the top repairs.
 
 ## 7. Open design decisions

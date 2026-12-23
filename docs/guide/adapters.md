@@ -29,7 +29,7 @@ True
 
 ## Guarded views and `zero_copy`
 
-When whether a `reshape` copies depends on sizes, `view` is `Unknown` and `guard` gives the exact `Condition` under which the pipeline stays zero-copy. Passing `zero_copy=True` drops pipelines proven to copy while keeping proven and guarded views.
+Three fields say whether a pipeline copies. `guard` is a `Condition` that suffices for a view: wherever it holds, no step copies. `complete` says whether `guard` is exact: when it is True, the pipeline copies wherever `guard` fails. `view` follows from the two. It is `Known(True)` when `guard` is `TRUE`, `Known(False)` when `guard` is `FALSE` and `complete` is True, and `Unknown` otherwise. Passing `zero_copy=True` drops the pipelines proven to copy and keeps every other one.
 
 ```python
 >>> regroup = sr.synthesize_adapter(("B", "H", "T", "D"), expect=("B", "T", "H*D"))[0]
@@ -41,8 +41,30 @@ True
 False
 >>> regroup.guard.holds({"B": 2, "H": 1, "T": 4, "D": 5})
 True
+>>> regroup.complete
+True
 
 ```
+
+`complete` is False when `sr.requires` met too many cases and left some open. The pipeline below is a view wherever `b`, `d`, `f` and `h` are 1, but no such size is proven, so `guard` is `FALSE`. That is not a proven copy: `view` stays `Unknown`, and `zero_copy=True` keeps the pipeline.
+
+```python
+>>> many = sr.synthesize_adapter(tuple("abcdefgh"), expect=("a*c*e*g", "b*d*f*h"))[0]
+>>> many.zero_copy, str(many.guard), many.complete
+(None, 'False', False)
+
+```
+
+Only NumPy's buffers are modelled. For every other library, `view` is `Unknown`, `guard` is `FALSE` and `complete` is False, except for the identity, which has no step and is a proven view.
+
+```python
+>>> on_torch = sr.library("torch").synthesize_adapter((2, 3, 4), expect=(4, 3, 2))[0]
+>>> on_torch.zero_copy, str(on_torch.guard), on_torch.complete
+(None, 'False', False)
+
+```
+
+NumPy always reshapes an array with no elements into a view. So `guard` holds where a size is 0, and `Known(False)` is given only where the facts leave no such size.
 
 ## Ranking and guarantees
 

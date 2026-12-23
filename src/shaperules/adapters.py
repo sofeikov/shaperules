@@ -83,6 +83,9 @@ Chunk: TypeAlias = tuple[int, int, Dim, Stride]
 TransportPlan: TypeAlias = tuple[tuple[tuple[Dim, ...], ...], ...]
 """Matrix `plan[i][j]` of atomic factors moving from source mode `i` to target axis `j`."""
 
+BufferProof: TypeAlias = tuple[Condition, bool, Unknown[bool]]
+"""When a pipeline keeps the buffer: `(guard, complete, doubt)`, with the view to give where these settle nothing."""
+
 FactoredMode: TypeAlias = tuple[int, Counter[PolyForm]]
 """Uniform content-primitive factorization `(integer_content, symbolic_factor_counts)`."""
 
@@ -158,19 +161,31 @@ class Adapter:
     Attributes:
         steps: The steps in execution order; empty for the identity.
         result: The target shape, proven equal to the final output under `facts`.
-        view: `Known(True)` when every step keeps the buffer for every admissible
-            assignment, `Known(False)` when a `reshape` is proven to copy, and
-            `Unknown` when the answer depends on sizes (with `guard` saying when
-            the pipeline stays a view).
-        guard: The `Condition` under which the pipeline runs without copying:
-            `TRUE` for proven views, `FALSE` for proven copies, and the exact
-            guard for `Unknown` views.
+        view: Whether the pipeline keeps the buffer, as `guard` and `complete`
+            say it. `Known(True)` when it does at every size the facts allow,
+            `Known(False)` when it is proven to copy at every size the facts
+            allow that has elements, and `Unknown` otherwise.
+        guard: A `Condition` under which the pipeline is a view: wherever it
+            and the facts hold, no step copies. `TRUE` exactly when `view` is
+            `Known(True)`. `FALSE` says that no size is proven to give a view,
+            which is a proven copy only where `complete` is True.
+        complete: Whether `guard` is exact: when True, the pipeline copies
+            wherever `guard` fails. When False, it may still be a view there.
+            It is False when `shaperules.requires` left a path open, and for
+            a library whose buffers are not modelled.
+
+    An array with no elements is always reshaped into a view: NumPy only
+    relabels it. A `guard` therefore holds where a size is 0, and
+    `Known(False)` is given only where the facts leave no such size.
+    `numpy.shares_memory` says False for a view with no elements, since there
+    is no element to share.
     """
 
     steps: Pipeline
     result: Shape
     view: Outcome[bool]
     guard: Condition = field(default=TRUE)
+    complete: bool = True
 
     @property
     def zero_copy(self) -> bool | None:
@@ -205,7 +220,8 @@ def synthesize_adapter(
         expect: Target consumer shape without a run of axes.
         facts: Facts restricting admissible dimension assignments, or None.
         layout: Producer buffer `Layout`. None assumes C order.
-        zero_copy: When True, drop pipelines proven to copy.
+        zero_copy: When True, drop pipelines proven to copy. A pipeline whose
+            view is `Unknown` is kept.
         max_candidates: Maximum number of ranked adapters returned.
 
     Returns:
@@ -1035,61 +1051,73 @@ def _prove(
     if not _shapes_equal(shape, target, facts):
         return None
 
-    if not steps:
-        return Adapter((), target, Known(True), TRUE)
+    proof = _prove_buffer(steps, source, target, initial_layout, facts, dialect)
+    if proof is None:
+        return None
+    guard, complete, doubt = proof
+    view: Outcome[bool]
+    if guard == TRUE:
+        view = Known(True)
+    elif guard == FALSE and complete:
+        view = Known(False)
+    else:
+        view = doubt
+    return Adapter(steps, target, view, guard, complete)
 
+
+def _prove_buffer(
+    steps: Pipeline,
+    source: Sizes,
+    target: Sizes,
+    initial_layout: Layout,
+    facts: Facts | None,
+    dialect: Any | None,
+) -> BufferProof | None:
+    """Say when `steps` keep the buffer: `(guard, complete, doubt)`, or None where a layout rule refuses.
+
+    `guard` is sufficient for a view, and exact where `complete` is True. It is `TRUE` or `FALSE` wherever the facts
+    settle it, so `Adapter.view` follows from the two; `doubt` is the view where they settle nothing.
+    """
+    if not steps:
+        return TRUE, True, Unknown("the identity has no step to copy")
     if dialect is not None and dialect.name != "numpy":
-        return Adapter(
-            steps,
-            target,
-            Unknown(f"zero-copy layout proofs are supported for numpy only, not {dialect.name}", None),
-            TRUE,
-        )
+        reason = f"zero-copy layout proofs are supported for numpy only, not {dialect.name}"
+        return FALSE, False, Unknown(reason)
 
     current_layout: Any = initial_layout
-    view: bool | None = True
-    unknown_reason: str | None = None
-    likely_view: bool | None = None
+    copies = False
+    doubt: Unknown[bool] | None = None
     for step in steps:
-        if unknown_reason is not None:
-            break
         outcome = _layout_rule(step.op, current_layout, *step.args, facts=facts)
         if isinstance(outcome, Known):
             if isinstance(outcome.value, Reshaped):
                 current_layout = outcome.value.layout
-                if not outcome.value.view:
-                    view = False
+                copies = copies or not outcome.value.view
             else:
                 current_layout = outcome.value
         elif isinstance(outcome, Unknown):
-            unknown_reason = outcome.reason
-            view = None
+            likely: Known[bool] | None = None
             if isinstance(outcome.likely, Known) and isinstance(outcome.likely.value, Reshaped):
-                likely_view = outcome.likely.value.view
+                likely = Known(outcome.likely.value.view)
+            doubt = Unknown(outcome.reason, likely)
+            break
         else:
             return None
+    if copies:
+        # A layout rule answers `Known` for a copy only where every size of the array is at least 1, so there is no
+        # view at any size, whatever the other steps do.
+        return FALSE, True, Unknown("a step copies")
+    if doubt is None:
+        return TRUE, True, Unknown("every step is a view")
 
-    if view is True:
-        return Adapter(steps, target, Known(True), TRUE)
-    if view is False:
-        return Adapter(steps, target, Known(False), FALSE)
-
-    chain = _adapter_chain(steps, source, initial_layout)
-    pre = requires(chain, facts=facts, expect=target, no_copy=True)
-    guard = pre.guard
-    verdict = guard.under(facts)
+    pre = requires(_adapter_chain(steps, source, initial_layout), facts=facts, expect=target, no_copy=True)
+    verdict = pre.guard.under(facts)
     if verdict is True:
-        return Adapter(steps, target, Known(True), TRUE)
-    if verdict is False:
-        return Adapter(steps, target, Known(False), FALSE)
-    if not pre.paths:
-        reason = pre.open[0].reason if pre.open else (unknown_reason or "no path keeps the buffer")
-        if guard == FALSE:
-            return Adapter(steps, target, Known(False), FALSE)
-        return Adapter(steps, target, Unknown(reason, None), guard)
-    reason = unknown_reason or "whether the reshape keeps the buffer depends on the sizes"
-    likely = None if likely_view is None else Known(likely_view)
-    return Adapter(steps, target, Unknown(reason, likely), guard)
+        return TRUE, True, doubt
+    if verdict is False or not pre.paths:
+        # No path keeps the buffer. That proves a copy only where no path was left open.
+        return FALSE, pre.complete, Unknown(pre.open[0].reason) if pre.open else doubt
+    return pre.guard, pre.complete, doubt
 
 
 def _adapter_chain(steps: Pipeline, source: Sizes, initial_layout: Layout) -> Chain:
