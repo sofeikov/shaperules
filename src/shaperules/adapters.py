@@ -1319,14 +1319,17 @@ def _prove_buffer(
     copies = False
     doubt: Unknown[bool] | None = None
     for step in steps:
-        if step.op is AdapterOp.RESHAPE and isinstance(held, _Unlaid):
-            # `layout.reshape` proves no more here, and its cases would only tell of the unknown strides.
-            empty = any(sizes.equal(size, 0) for size in source)
-            kept = _layout.c_order(step.args[0]) if empty else _kept_layout(current_layout, step.args[0], sizes)
-            if kept is None:
-                return FALSE, False, Unknown(held.reason)
-            current_layout = kept
-            continue
+        if step.op is AdapterOp.RESHAPE:
+            # First, since it costs much less than `layout.reshape` and settles most of the views.
+            kept = _kept_layout(current_layout, step.args[0], sizes)
+            if kept is None and isinstance(held, _Unlaid):
+                # `layout.reshape` proves no more here, and its cases would only tell of the unknown strides.
+                if not any(sizes.equal(size, 0) for size in source):
+                    return FALSE, False, Unknown(held.reason)
+                kept = _layout.c_order(step.args[0])
+            if kept is not None:
+                current_layout = kept
+                continue
         outcome = _layout_rule(step.op, current_layout, *step.args, facts=facts)
         if isinstance(outcome, Known):
             if isinstance(outcome.value, Reshaped):
@@ -1334,8 +1337,6 @@ def _prove_buffer(
                 copies = copies or not outcome.value.view
             else:
                 current_layout = outcome.value
-        elif step.op is AdapterOp.RESHAPE and (kept := _kept_layout(current_layout, step.args[0], sizes)) is not None:
-            current_layout = kept
         elif isinstance(outcome, Unknown):
             likely: Known[bool] | None = None
             if isinstance(outcome.likely, Known) and isinstance(outcome.likely.value, Reshaped):

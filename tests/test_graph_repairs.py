@@ -1796,3 +1796,25 @@ def test_property_views_of_the_adapters_of_results_against_numpy(drawn: tuple[Ch
         if edges and not copies and all(edit.adapter.view == sr.Known(True) for edit in edges):
             pre = sr.requires(repair.chain, no_copy=True)
             assert pre.necessary != FALSE, str(repair)
+
+
+def test_an_adapter_of_a_sum_over_an_axis_cut_to_nothing() -> None:
+    """The sum has elements, in the order of the strides of the array it reads, which has none."""
+    cut = [Step("index", Ref(0), (Ellipsis, slice(0, 0))), Step("reduce", Ref(1), axis=-1), Step("broadcast", Ref(2))]
+    turned = Chain({"x": (3, 2, 4)}, [Step("swapaxes", Ref("x"), 0, 1), *cut])
+    assert isinstance(_views(turned, (6,))["edge 2 -> node 3[0]: reshape((6,))"][0], sr.Unknown)
+    straight = Chain({"x": (3, 2, 4)}, [Step("swapaxes", Ref("x"), 0, 0), *cut])
+    assert _views(straight, (6,))["edge 2 -> node 3[0]: reshape((6,))"] == [sr.Known(True)]
+
+
+def test_an_adapter_of_a_median_that_keeps_no_axes() -> None:
+    """NumPy 2.5 gives an array for `keepdims=True` of an array with no axes. Every other reduction gives a scalar."""
+    views = {}
+    for name in ("max", "median"):
+        reduced = Step("reduce_shape", name, Ref("x"), keepdims=True)
+        chain = Chain({"x": (), "y": (3,)}, [reduced, Step("concatenate", [Ref(0), Ref("y")], 0)])
+        found = {str(repair): repair.edits[0] for repair in sr.repair_graph(chain, expect=(4,))}
+        edit = found["edge 0 -> node 1[(0, 0)]: expand_dims(0)"]
+        assert isinstance(edit, EdgeEdit)
+        views[name] = str(edit.adapter.view)[:7]
+    assert views == {"max": "Known(v", "median": "Unknown"}

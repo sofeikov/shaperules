@@ -60,10 +60,10 @@ from .chains import (
     Step,
     _fresh_in,
     _given_by,
-    _Held,
     _lookup_in,
     _resolve,
     _Scalar,
+    _Source,
     _step_paths,
     _Unlaid,
 )
@@ -441,8 +441,8 @@ class _Search:
         self._edges: dict[tuple[Any, ...], list[tuple[ArgLoc, Ref, ShapeDemand, ShapeDemand]]] = {}
         self._solutions: dict[tuple[Any, ...], list[Step]] = {}
         self._targets: dict[tuple[ShapeDemand, Shape, int], list[tuple[Shape, int]]] = {}
-        self._held: dict[tuple[Any, ...], _Held] = {}
-        self._adapters: dict[tuple[_Held, Shape, Shape], tuple[Adapter, ...]] = {}
+        self._held: dict[tuple[Any, ...], _Source] = {}
+        self._adapters: dict[tuple[_Source, Shape, Shape], tuple[Adapter, ...]] = {}
         self._adaptable: dict[tuple[Shape, Shape], bool] = {}
         self._runs: dict[tuple[int, ...], _Run] = {}
         self._paths: dict[tuple[Any, ...], tuple[tuple[Condition, ShapeList], ...]] = {}
@@ -548,7 +548,7 @@ class _Search:
             self._adapters[key] = tuple(adapter for adapter in made if adapter.steps)
         return self._adapters[key]
 
-    def held(self, to: str | int, shape: Shape, edits: Sequence[Edit]) -> _Held:
+    def held(self, to: str | int, shape: Shape, edits: Sequence[Edit]) -> _Source:
         """What NumPy gives for an input, or for a step of the user's chain with `edits`. None stands for C order."""
         if isinstance(to, str):
             return self.chain.layouts.get(to)

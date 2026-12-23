@@ -59,8 +59,12 @@ from .dims import (
     _difference,
     as_shape,
     equal,
+    mul,
     names,
+    never_negative,
+    sub,
     substitute_shape,
+    unequal,
 )
 from .facts import Contradiction, Facts
 from .forms import PolyForm
@@ -83,8 +87,17 @@ _SCALAR_RULES: frozenset[str] = frozenset({
 })
 """Rules whose NumPy call gives a NumPy scalar, not an array, where the result has no axes: `x @ x` of 1-d `x`."""
 
-_SCALAR_KEEPING: frozenset[str] = frozenset({"moveaxis", "squeeze", "swapaxes", "transpose"})
-"""View rules that give a NumPy scalar back for a NumPy scalar: `numpy.transpose(x @ x)`."""
+_SCALAR_KEEPING: frozenset[str] = frozenset({"diff", "moveaxis", "squeeze", "swapaxes", "transpose"})
+"""Rules that give their operand back where it has no axes, a NumPy scalar for a NumPy scalar: `numpy.transpose(x @ x)`.
+
+`numpy.diff` takes an operand with no axes for `n=0` only, and gives back
+what it was given.
+"""
+
+_ARRAY_KEEPING: frozenset[str] = frozenset({
+    "median", "nanmedian", "nanpercentile", "nanquantile", "percentile", "quantile",
+})
+"""Reductions that give an array, not a NumPy scalar, for `keepdims=True` of an operand with no axes (NumPy 2.5)."""
 
 _C_ORDER_RULES: frozenset[str] = frozenset({
     "arg_reduce", "argpartition", "flatnonzero", "outer", "repeat", "searchsorted", "tensordot",
@@ -112,10 +125,12 @@ class _Scalar:
     """A NumPy scalar a step gives in place of an array with no axes, under `no_copy=True`.
 
     A scalar has no buffer a later view could keep: `reshape` and `ravel`
-    of one always copy. `maybe` marks a call that may give a scalar or an
-    array with no axes, such as `function_shape` by name, so a view of its
-    result is left open. So does `broadcast`, which stands for a ufunc such
-    as `x + y`, a scalar, and for the shape alone.
+    of one always copy. `maybe` marks the result of a call that may give a
+    scalar or an array with no axes, so a `reshape` or `ravel` of it is left
+    open. Three kinds of call do: `function_shape`, which takes any name;
+    `broadcast`, which stands for a ufunc such as `x + y`, a scalar, and for
+    the shape alone; and `median` or a quantile with `keepdims=True`, an
+    array in NumPy 2.5, also where `reduce` stands for it.
     """
 
     maybe: bool = False
@@ -144,9 +159,36 @@ class _Unlaid:
         return _Unlaid(self.reason, substitute_shape(self.shape, sizes))
 
 
-_Held = Layout | _Scalar | _Unlaid | None
+@dataclass(frozen=True)
+class _Laid:
+    """An array of a known layout, under `no_copy=True`.
+
+    The layout says where the elements lie. Where the array has none, NumPy
+    still gives it strides, and `numpy.sum` over an empty axis lays out its
+    result, which has elements, by them (#301). They need not be those of
+    `layout`: a `reshape` of an array with no elements makes new ones, in C
+    order. `order` tells them apart then: the place of each axis in the C
+    order they were made in, -1 where a slice with a step made that place
+    unsure. None says that the strides are those of `layout`.
+    """
+
+    layout: Layout
+    order: tuple[int, ...] | None = None
+
+    @property
+    def shape(self) -> Shape:
+        return self.layout.shape
+
+    def _substitute(self, sizes: Mapping[str, int]) -> _Laid:
+        return _Laid(self.layout._substitute(sizes), self.order)
+
+
+_Held = _Laid | _Scalar | _Unlaid | None
 """What `no_copy=True` follows of a value: its layout, a NumPy scalar, a layout it does not know, or None where a run
 of axes has none."""
+
+_Source = Layout | _Scalar | _Unlaid | None
+"""What an adapter reads: a `_Held`, with the layout alone, which settles every view of it."""
 
 _SHAPE_RULES: Mapping[str, Callable[..., Outcome[Any]]] = MappingProxyType({
     # Axes.
@@ -926,10 +968,26 @@ class _State:
     trails: tuple[_Trail, ...] = ()
 
 
-def _c_order_or_none(shape: Shape) -> Layout | None:
+def _in_c_order(shape: Shape) -> _Laid | None:
+    """An array of `shape` in C order, or None where a run of axes has no layout."""
     if any(isinstance(d, Run) for d in shape):
         return None
-    return layout.c_order(shape)
+    return _laid(layout.c_order(shape), tuple(range(len(shape))))
+
+
+def _laid(made: Layout, order: tuple[int, ...] | None) -> _Laid:
+    """The `_Laid` of a layout, without an `order` that says nothing: the array has elements, or at most one axis."""
+    if len(made.shape) < 2 or all(type(d) is int and d for d in made.shape):
+        order = None
+    return _Laid(made, order)
+
+
+def _given(chain: Chain) -> dict[str | int, _Held]:
+    """How each input is laid out: as the chain says, or in C order."""
+    return {
+        name: _Laid(chain.layouts[name]) if name in chain.layouts else _in_c_order(shape)
+        for name, shape in chain.inputs.items()
+    }
 
 
 def _is_basic_index_key(key: Any) -> bool:
@@ -937,9 +995,16 @@ def _is_basic_index_key(key: Any) -> bool:
     return all(item is None or item is Ellipsis or isinstance(item, slice) or is_scalar_int(item) for item in items)
 
 
-def _viewed(step: Step) -> Any:
-    """The operand of a view step, given by position or by its name."""
-    return step.args[0] if step.args else step.kwargs.get("shape")
+def _argument(step: Step, at: int, name: str, default: Any = None) -> Any:
+    """An argument of a step, given by position or by its name."""
+    return step.args[at] if len(step.args) > at else step.kwargs.get(name, default)
+
+
+def _viewed(step: Step, state: _State) -> _Held:
+    """What the operand of a view step is, or None where it is a shape written out with a run of axes."""
+    assert state.layouts is not None
+    first = _argument(step, 0, "shape", ())
+    return state.layouts[first.to] if isinstance(first, Ref) else _in_c_order(as_shape(first))
 
 
 def _view_step(
@@ -951,71 +1016,121 @@ def _view_step(
     view (e.g. advanced indexing, which copies to C order and uses the shape
     rule); `answer=None` when the operand layout has a run of axes.
     """
-    assert state.layouts is not None
-    if step.rule not in _VIEW_RULES:
+    if step.rule not in _VIEW_RULES or not (step.args or "shape" in step.kwargs):
         return False, None
-    if step.rule == "index":
-        key = step.args[1] if len(step.args) > 1 else step.kwargs.get("key")
-        if not _is_basic_index_key(key):
-            return False, None
-
-    if step.args:
-        first = step.args[0]
-        rest_args = tuple(_resolve(arg, state.shapes) for arg in step.args[1:])
-        kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items()}
-    elif "shape" in step.kwargs:
-        first = step.kwargs["shape"]
-        rest_args = ()
-        kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items() if k != "shape"}
-    else:
+    if step.rule == "index" and not _is_basic_index_key(_argument(step, 1, "key")):
         return False, None
-
-    operand_layout = state.layouts[first.to] if isinstance(first, Ref) else _c_order_or_none(as_shape(first))
-    if operand_layout is None:
+    operand = _viewed(step, state)
+    if operand is None:
         return True, None
-    if isinstance(operand_layout, _Scalar):
-        if operand_layout.maybe:
+    if isinstance(operand, _Laid):
+        args, kwargs = _view_arguments(step, state)
+        return True, getattr(layout, step.rule)(operand.layout, *args, **kwargs, facts=state.facts)
+    if step.rule in ("reshape", "ravel"):
+        if isinstance(operand, _Unlaid):
+            return True, Unknown(f"{step.rule} may copy: {operand.reason}")
+        if operand.maybe:
             return True, Unknown(f"{step.rule} of a result that may be a NumPy scalar, which has no buffer to keep")
-        if step.rule in ("reshape", "ravel"):
-            return True, refused("reshape-copies", f"{step.rule} copies a NumPy scalar")
-        # Not a view of a buffer: the shape rule answers, and `_held` says what NumPy gives back.
-        return False, None
-    if isinstance(operand_layout, _Unlaid):
-        if step.rule in ("reshape", "ravel"):
-            return True, Unknown(f"{step.rule} may copy: {operand_layout.reason}")
-        # A view of it: the shape rule answers, and `_held` keeps the layout unknown.
-        return False, None
+        return True, refused("reshape-copies", f"{step.rule} copies a NumPy scalar")
+    # A view, or a scalar given back: the shape rule answers, and `_held` says what is known of the result.
+    return False, None
 
-    layout_fn = getattr(layout, step.rule)
-    kwargs["facts"] = state.facts
-    return True, layout_fn(operand_layout, *rest_args, **kwargs)
+
+def _view_arguments(step: Step, state: _State) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """The arguments of a view step after its operand."""
+    return (
+        tuple(_resolve(arg, state.shapes) for arg in step.args[1:]),
+        {key: _resolve(value, state.shapes) for key, value in step.kwargs.items() if step.args or key != "shape"},
+    )
 
 
 def _extract_layout_outcome(value: Any, step: Step, state: _State) -> _Held:
-    """Extract the resulting `Layout` from a `Known` layout-rule value, or None if it copied.
+    """What a `Known` layout-rule value says of the result, or None if it copied.
 
     An index that takes every axis with an integer, with no `...`, gives a
     NumPy scalar: `x[0]` of 1-d `x`.
     """
+    operand = _viewed(step, state)
+    assert isinstance(operand, _Laid)
     if step.rule in ("reshape", "ravel"):
         assert isinstance(value, Reshaped)
-        return value.layout if value.view else None
+        return _reshaped(operand, value.layout, state.facts) if value.view else None
     assert isinstance(value, Layout)
     if not value.shape and _gives_scalar(step, state):
         return _SCALAR
-    return value
+    return _laid(value, _moved(step, state, operand, len(value.shape)))
+
+
+def _reshaped(operand: _Laid, made: Layout, facts: Facts) -> _Laid:
+    """The result of a `reshape` that gives the layout `made`.
+
+    NumPy gives an array with no elements new strides, in C order, unless
+    the shape stays as it is: it then keeps those it had.
+    """
+    if made.shape == operand.shape:
+        return operand
+    differs = len(made.shape) != len(operand.shape) or any(
+        unequal(new, old, facts) for new, old in zip(made.shape, operand.layout.shape, strict=True)
+    )
+    known = differs or _c_laid(operand, facts)
+    return _laid(made, tuple(range(len(made.shape))) if known else (-1,) * len(made.shape))
+
+
+def _moved(step: Step, state: _State, operand: _Laid, rank: int) -> tuple[int, ...] | None:
+    """The `order` of a view of `operand` with `rank` axes, from where the step puts each axis.
+
+    The rule is asked for an array whose axis `i` has size 1 and stride
+    `i + 1`, so each stride of its answer names the axis it was.
+    """
+    if operand.order is None:
+        return None
+    if step.rule == "squeeze" and operand.order == tuple(range(len(operand.order))):
+        # Which axes are taken out may depend on their sizes, but the others stay in their order.
+        return tuple(range(rank))
+    args, kwargs = _view_arguments(step, state)
+    sizes = (1,) * len(operand.shape)
+    if step.rule == "index":
+        # A step other than 1 turns the stride, which marks the axis. The other integers and bounds fit any axis.
+        key = _argument(step, 1, "key")
+        args, kwargs = (tuple(map(_mark, key if isinstance(key, tuple) else (key,))),), {}
+    elif step.rule == "squeeze" and _argument(step, 1, "axis") is None:
+        sizes = tuple(1 if d == 1 else 2 for d in operand.shape)
+    answer = getattr(layout, step.rule)(Layout(sizes, tuple(range(1, len(sizes) + 1))), *args, **kwargs)
+    if not isinstance(answer, Known) or len(answer.value.shape) != rank:
+        # `squeeze` took out an axis whose size is 1 on this path only.
+        return (-1,) * rank
+    return tuple(-1 if at < 0 else operand.order[at - 1] if at else 0 for at in answer.value.strides)
+
+
+def _mark(item: Any) -> Any:
+    """An item of a basic key for `_moved`: the same axes, with the step -1 for each step that is not 1."""
+    if isinstance(item, slice):
+        return slice(None, None, None if item.step is None or item.step == 1 else -1)
+    return item if item is None or item is Ellipsis else 0
 
 
 def _gives_scalar(step: Step, state: _State) -> bool:
-    """Whether NumPy gives a NumPy scalar for this step where its result has no axes."""
-    if step.rule in _SCALAR_RULES:
+    """Whether NumPy may give a NumPy scalar for this step where its result has no axes."""
+    if step.rule in _SCALAR_RULES or step.rule in ("broadcast", "function_shape"):
         return True
     if step.rule == "index":
-        key = step.args[1] if len(step.args) > 1 else step.kwargs.get("key")
+        key = _argument(step, 1, "key")
         return all(item is not Ellipsis for item in (key if isinstance(key, tuple) else (key,)))
-    if step.rule in _SCALAR_KEEPING and state.layouts is not None:
-        first = _viewed(step)
-        return isinstance(first, Ref) and isinstance(state.layouts[first.to], _Scalar)
+    return step.rule in _SCALAR_KEEPING and isinstance(_viewed(step, state), _Scalar)
+
+
+def _may_give_array(step: Step, state: _State) -> bool:
+    """Whether a step that may give a NumPy scalar (`_gives_scalar`) may give an array with no axes too."""
+    if step.rule in ("broadcast", "function_shape"):
+        return True
+    if step.rule == "reduce_shape":
+        return _argument(step, 0, "name") in _ARRAY_KEEPING and bool(_argument(step, 3, "keepdims"))
+    if step.rule == "reduce":
+        # It stands for `numpy.median` too, but not where it needs elements, as `max` does.
+        return bool(_argument(step, 2, "keepdims")) and not step.kwargs.get("needs_elements")
+    if step.rule in _SCALAR_KEEPING:
+        operand = _viewed(step, state)
+        return isinstance(operand, _Scalar) and operand.maybe
     return False
 
 
@@ -1026,15 +1141,13 @@ def _held(step: Step, state: _State, shape: Shape) -> _Held:
     give one not in C order.
     """
     if not shape:
-        if step.rule in ("broadcast", "function_shape"):
-            return _Scalar(maybe=True)
         if _gives_scalar(step, state):
-            return _SCALAR
-        return _c_order_or_none(shape)
+            return _Scalar(maybe=True) if _may_give_array(step, state) else _SCALAR
+        return _in_c_order(shape)
     reason = _unlaid(step, state)
     if reason is not None:
         return _Unlaid(reason, shape)
-    return _c_order_or_none(shape)
+    return _in_c_order(shape)
 
 
 def _operands(value: Any) -> list[Ref]:
@@ -1047,13 +1160,36 @@ def _operands(value: Any) -> list[Ref]:
 
 
 def _c_laid(held: _Held, facts: Facts) -> bool:
-    """Whether a value is known to be C-contiguous, or is a NumPy scalar, which a new array treats as one."""
+    """Whether the strides of a value are known to be those of C order, or it is a NumPy scalar, which has none.
+
+    `layout.c_contiguous` asks less: it holds for every array with no
+    elements, but NumPy lays out a new array by the strides of such an
+    operand too. `x[..., 0:0].sum(-1)` has elements, in the order of `x`.
+    """
     if isinstance(held, _Scalar):
         return True
-    if isinstance(held, Layout):
-        answer = layout.c_contiguous(held, facts=facts)
-        return isinstance(answer, Known) and answer.value is True
-    return False
+    if not isinstance(held, _Laid):
+        return False
+    sizes, strides = held.layout.shape, held.layout.strides
+    # Where a size is 0 the strides are still those of the array it was cut from: each at least the one after it.
+    empty = 0 in sizes
+    place = len(sizes)
+    step: Dim | int = 1
+    least: Dim | int = 1
+    for axis in reversed(range(len(sizes))):
+        size, stride = sizes[axis], strides[axis]
+        if equal(size, 1, facts):
+            continue
+        if held.order is not None:
+            if not 0 <= held.order[axis] < place:
+                return False
+            place = held.order[axis]
+        if not equal(stride, step, facts) and not (
+            empty and never_negative(sub(least, 1), facts) and never_negative(sub(stride, least), facts)
+        ):
+            return False
+        step, least = mul(stride, size), stride
+    return True
 
 
 def _unlaid(step: Step, state: _State) -> str | None:
@@ -1068,15 +1204,14 @@ def _unlaid(step: Step, state: _State) -> str | None:
     if step.rule in _STRIDED_RULES:
         return f"{step.rule} may give an array not in C order"
     if step.rule in _VIEW_RULES:
-        viewed = _viewed(step)
-        first = held[viewed.to] if isinstance(viewed, Ref) else None
+        first = _viewed(step, state)
         if step.rule == "index" and not isinstance(first, _Unlaid):
             # An advanced index: a new array, in C order from a C-contiguous operand where the first item of the key
             # that is not None is an index array or an integer. `x[:, [0, 1]]` puts the axes before the index first.
-            key = step.args[1] if len(step.args) > 1 else step.kwargs.get("key")
+            key = _argument(step, 1, "key")
             items = [item for item in (key if isinstance(key, tuple) else (key,)) if item is not None]
             leading = not items or not (isinstance(items[0], slice) or items[0] is Ellipsis)
-            if leading and first is not None and _c_laid(first, state.facts):
+            if leading and _c_laid(first, state.facts):
                 return None
             return "an advanced index may give an array not in C order"
         return first.reason if isinstance(first, _Unlaid) else None
@@ -1090,7 +1225,7 @@ def _unlaid(step: Step, state: _State) -> str | None:
 
 def _given_by(
     chain: Chain, index: int, facts: Facts | None, lookup: Callable[[str], Callable[..., Outcome[Any]]]
-) -> _Held:
+) -> _Source:
     """What NumPy gives for the step at `index` of a chain in which it, and every step it reads, is `Known`.
 
     It is followed as under `no_copy=True`, but here a `reshape` or `ravel`
@@ -1101,10 +1236,7 @@ def _given_by(
         if at in needed:
             step = chain.steps[at]
             needed.update(ref.to for ref in _refs((step.args, *step.kwargs.values())) if isinstance(ref.to, int))
-    layouts: dict[str | int, _Held] = {
-        name: chain.layouts[name] if name in chain.layouts else _c_order_or_none(shape)
-        for name, shape in chain.inputs.items()
-    }
+    layouts = _given(chain)
     shapes: dict[str | int, Shape] = {name: shape for name, shape in chain.inputs.items()}
     state = _State(TRUE, shapes, Facts() if facts is None else facts, layouts)
     for at in sorted(needed):
@@ -1116,13 +1248,13 @@ def _given_by(
             return _Unlaid(f"the shape {step.rule} gives is not proven", ())
         state.shapes[at] = answer.value
         layouts[at] = _kept_or_copied(step, state, answer.value)
-    return layouts[index]
+    held = layouts[index]
+    return held.layout if isinstance(held, _Laid) else held
 
 
 def _kept_or_copied(step: Step, state: _State, shape: Shape) -> _Held:
     """What NumPy gives for a step of result `shape`, where a `reshape` or `ravel` may copy."""
-    assert state.layouts is not None
-    new = _c_order_or_none(shape)
+    new = _in_c_order(shape)
     if new is None:
         return None
     handled, answer = _view_step(step, state)
@@ -1131,13 +1263,14 @@ def _kept_or_copied(step: Step, state: _State, shape: Shape) -> _Held:
     if step.rule == "ravel":
         # A view of stride 1 or a copy: C order either way.
         return new
-    first = _viewed(step)
-    operand = state.layouts[first.to] if isinstance(first, Ref) else None
+    operand = _viewed(step, state)
     if isinstance(operand, _Scalar):
         # `reshape` to no axes gives a scalar back. Any other result has axes of size 1 alone.
         return new if shape else operand
     if isinstance(answer, Known):
-        return answer.value.layout if step.rule == "reshape" else _extract_layout_outcome(answer.value, step, state)
+        made = _extract_layout_outcome(answer.value, step, state)
+        # None is a copy.
+        return new if made is None else made
     if not shape:
         if step.rule == "reshape":
             return new
@@ -1231,11 +1364,7 @@ def _walk(
     input_names = frozenset(name for shape in chain.inputs.values() for name in names(shape))
     live_keys_by_step = _live_after(chain.steps)
     initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
-    initial_layouts: dict[str | int, _Held] | None = (
-        {k: chain.layouts[k] if k in chain.layouts else _c_order_or_none(v) for k, v in chain.inputs.items()}
-        if no_copy
-        else None
-    )
+    initial_layouts = _given(chain) if no_copy else None
     first_trails = (_Trail(TRUE, ()),) if keep_shapes else ()
     paths: list[_State] = [_State(TRUE, initial_shapes, base_facts, initial_layouts, first_trails)]
     opened: list[Open] = []
