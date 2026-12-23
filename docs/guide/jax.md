@@ -192,7 +192,7 @@ JAX's operators are its functions, and a 0-d array promotes as any array of its 
 ```python
 >>> jax.ufunc_dtype("power", "bool", 2, operator=True)
 Known(value='int32')
->>> sr.ufunc_dtype("power", "bool", 2, operator=True)
+>>> sr.ufunc_dtype("power", "bool", 2, operator=True).likely
 Known(value='int8')
 
 ```

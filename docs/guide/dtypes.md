@@ -489,12 +489,12 @@ A ufunc registered with `register_ufunc` has no table by value: a Python int the
 
 `a + b` is not always `np.add(a, b)`. `operator=True`, on `ufunc_dtype` and `ufunc_dtypes`, asks for the operator of a ufunc that has one: `add` for `+`, `less` for `<`, `power` for `**`, `negative` for `-a`, `invert` for `~a`, `absolute` for `abs(a)` and the others. The answers come from rows of their own in the tables, asked of the operator.
 
-In NumPy the two differ in one place. `**` sends the exponents 2, 0.5, -1 and a few others to `square`, `sqrt` and `reciprocal`, so a `bool` array to the Python int 2 is `int8`, where `np.power` gives `int64`:
+In NumPy the two differ in one place. `**` sends the exponents 2, 0.5, -1 and a few others to `square`, `sqrt` and `reciprocal`, so a `bool` array to the Python int 2 is `int8`, where `np.power` gives `int64`. NumPy 2.3.0 and 2.3.1 did not send 2 to `square` for a `bool` array, and give `int64`. The rule does not know which NumPy you run, so the answer is `Unknown`, likely `int8`:
 
 ```python
 >>> sr.ufunc_dtype("power", "bool", 2)
 Known(value='int64')
->>> sr.ufunc_dtype("power", "bool", 2, operator=True)
+>>> sr.ufunc_dtype("power", "bool", 2, operator=True).likely
 Known(value='int8')
 >>> sr.ufunc_dtype("power", "bool", 3, operator=True)
 Known(value='int64')

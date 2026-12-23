@@ -1161,7 +1161,7 @@ class Library:
     cells of each int alone.
     """
     power_operator_before_2_3: bool
-    """Whether the versions the tables describe include NumPy 2.1 and 2.2, whose `**` read an exponent's value.
+    """Whether the versions the tables describe include NumPy 2.1 to 2.3.1, whose `**` read an exponent otherwise.
 
     `dtypes._power_before_2_3` answers `Unknown` where those versions gave
     another type than the tables' newest one.
