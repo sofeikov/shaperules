@@ -9,19 +9,26 @@ array with an element, the stride of an axis longer than 1.
 """
 from __future__ import annotations
 
+import copy
+import pickle
+import threading
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import ANY, Known, Refused, Unknown
+from shaperules import ANY, Known, Refused, Unknown, _smt
 from shaperules import layout as L
+from shaperules.facts import _given
 
 from .oracle import EXCEPTIONS, LARGE, assignments, at, satisfiable, seen, shapes
 from .test_facts import facts
 from .test_shape_rules import RUNS, keys
+from .test_smt import _forget
 
 ITEM = np.dtype(np.int64).itemsize
 
@@ -584,6 +591,65 @@ def test_layout_cases_for_copy_and_contiguity() -> None:
         got = idx.cases.at({"n": n})
         assert isinstance(got, Known)
         assert not lies_as(real, got.value, base, {"n": n})
+
+
+def z3_checks(monkeypatch: pytest.MonkeyPatch, call: Callable[[], Any]) -> tuple[int, Any]:
+    """How many checks a call makes of Z3 when nothing was asked before, and what it returns."""
+    _forget()
+    made: list[str] = []
+    check = _smt._check
+    with monkeypatch.context() as patched:
+        patched.setattr(_smt, "_check", lambda *args: made.append(check(*args)) or made[-1])
+        out = call()
+    return len(made), out
+
+
+def test_facts_do_not_make_a_reshape_write_its_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #322: a fact about another name made this call take 30 s."""
+    before = L.f_order(("w",) * 4)
+    plain, _ = z3_checks(monkeypatch, lambda: L.reshape(before, ("n",) * 4))
+    checks, answer = z3_checks(
+        monkeypatch, lambda: L.reshape(before, ("n",) * 4, facts=sr.Facts().at_least("other", 1))
+    )
+    assert isinstance(answer, Unknown) and callable(answer._cases) and checks <= plain + 5
+    checks, cases = z3_checks(monkeypatch, lambda: answer.cases)
+    assert checks < 1000 and len(cases.expanded()) <= 5
+    for w in range(4):
+        for n in range(4):
+            arr = np.zeros((w,) * 4, order="F")
+            view = w == n and (w <= 1 or np.shares_memory(arr, arr.reshape((n,) * 4)))
+            assert cases.valid.holds({"w": w, "n": n, "other": 1}) == view
+
+
+def test_layout_cases_are_narrowed_by_the_facts_of_the_call() -> None:
+    """Issue #322: the cases are written when they are read, under the facts the call was given and no others."""
+    t = L.transpose(L.c_order(("n", "m"))).unwrap()
+    two, one = sr.Facts().at_least("n", 2), sr.Facts().at_least("n", 1).at_most("n", 1)
+
+    def ask() -> Unknown[Any]:
+        answer = L.reshape(t, (-1,), facts=two)
+        assert isinstance(answer, Unknown) and callable(answer._cases)
+        return answer
+
+    want = ask().cases
+    assert want is not None and str(want.valid) == "m <= 1"
+    assert _given(one, lambda: ask().cases) == want
+    answer = ask()
+    assert answer.cases is answer.cases
+    for made in (pickle.loads(pickle.dumps(ask())), copy.deepcopy(ask()), copy.copy(ask())):
+        assert made == answer and made.cases == want
+    read: list[Any] = []
+    shared = ask()
+    threads = [threading.Thread(target=lambda: read.append(shared.cases)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert read == [want] * 4
+    # Facts that leave one case do not change the answer, only its cases.
+    settled = L.reshape(L.f_order((4, "a+1", "a")), ("4*a+4", "a"), facts=sr.Facts().at_least("a", 1))
+    assert isinstance(settled, Unknown) and settled.cases is not None
+    assert [(str(c.when), type(c.then)) for c in settled.cases.expanded()] == [("True", Refused)]
 
 
 @RUNS

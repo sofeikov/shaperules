@@ -2090,8 +2090,9 @@ def test_every_piece_writer_is_known() -> None:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "partial":
                 first = node.args[0] if node.args else None
                 # `_written` joins the pieces; `_cases_relabelled` renames cases already written
-                # (`_raises.py`), and `tests/test_raises.py` writes them with the library unreadable.
-                if isinstance(first, ast.Name) and first.id not in {"_written", "_cases_relabelled"}:
+                # (`_raises.py`), and `tests/test_raises.py` writes them with the library unreadable;
+                # `_narrowed` calls one of the writers of `layout.py`, and narrows its cases by facts.
+                if isinstance(first, ast.Name) and first.id not in {"_written", "_cases_relabelled", "_narrowed"}:
                     found.add(first.id)
     assert found == PIECE_WRITERS
 

@@ -49,7 +49,9 @@ A copy is laid out in C order in a new buffer, at offset 0.
 
 **Ravel** is not reshape to `(-1,)`: NumPy's `PyArray_Ravel` in C order views the array only when its C-contiguous flag is set, and otherwise copies, even where `_attempt_nocopy_reshape` would find a view, as for every other element of a vector. So `ravel` asks `c_contiguous`, and its likely reading is the answer when every name is at least 2, or else the likely reading of `c_contiguous`.
 
-**Cases.** `c_contiguous`, `f_contiguous`, `ravel`, `reshape`, `index` and `squeeze` attach lazy `Unknown.cases` when sizes leave contiguity, a slice's first element, an axis of length 1, a product comparison or a C-order stride check undecided. For `reshape` and `ravel`, `.cases` record a copying branch as `Refused(kind="reshape-copies")` while keeping a direct proven copy as `Known(Reshaped(False, ...))`, so `sr.requires(..., no_copy=True)` drops copies alongside refusals. Each piece writer receives the precomputed shape answer from the rule call rather than reading the library context lazily.
+**Cases.** `c_contiguous`, `f_contiguous`, `ravel`, `reshape`, `index` and `squeeze` attach lazy `Unknown.cases` when sizes leave contiguity, a slice's first element, an axis of length 1, a product comparison or a C-order stride check undecided. For `reshape` and `ravel`, `.cases` record a copying branch as `Refused(kind="reshape-copies")` while keeping a direct proven copy as `Known(Reshaped(False, ...))`, so `sr.requires(..., no_copy=True)` drops copies alongside refusals. Each piece writer receives the precomputed shape answer from the rule call rather than reading the library context lazily. Facts change nothing in when the cases are written: the writer keeps the facts of the call, and narrows the cases by them on the first read.
+
+`Cases.under` asks Z3 about the whole condition of a layout's case with a small resource limit (`cases._LAYOUT_RLIMIT`). The condition is a long "and" of products: Z3 rules it out early or not at all. A case that never holds can then stay in the list.
 
 ## Overlap
 

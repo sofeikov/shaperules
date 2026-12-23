@@ -725,7 +725,11 @@ class Cases:
         if _is_value_cases(self.parts):
             split = self.parts[0]
             assert isinstance(split, Split)
-            left = [Case(when, case.then) for case in split.cases if (when := _reduce(case.when, facts)) != FALSE]
+            left = [
+                Case(when, case.then)
+                for case in split.cases
+                if (when := _reduce(case.when, facts, rlimit=_LAYOUT_RLIMIT)) != FALSE
+            ]
             if not left:
                 left = list(split.cases)
             tidied = _tidy_values(left)
@@ -929,6 +933,13 @@ def _needs_smt(expr: Dim | int, facts: Facts) -> bool:
 
 _SMALL = 32
 """A part of a condition is put to Z3 by itself up to this many comparisons; the whole condition always is."""
+
+
+_LAYOUT_RLIMIT = 2_000
+"""Z3's resource limit for the whole condition of a case of a layout, a long "and" of products.
+
+What rules one out is nearly always found within it, and 50 times as much work is spent in vain on the others.
+"""
 
 
 def _is_small(condition: Condition) -> bool:
@@ -1316,13 +1327,13 @@ def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
     return None
 
 
-def _reduce(condition: Condition, facts: Facts, inner: bool = False) -> Condition:
-    """The condition with what the facts settle taken out."""
+def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int | None = None) -> Condition:
+    """The condition with what the facts settle taken out, asking Z3 about joined parts within `rlimit`, if given."""
     # From the parts up, so that each comparison is asked once: "and" is
     # decided where its parts are, as `AllOf.under` decides it, and "or" too.
     # A condition the facts leave as it was is kept, not built again.
     if isinstance(condition, (AllOf, AnyOf)):
-        parts = [_reduce(part, facts, True) for part in condition.parts]
+        parts = [_reduce(part, facts, True, rlimit) for part in condition.parts]
         same = all(new is old for new, old in zip(parts, condition.parts, strict=True))
         reduced = condition if same else (all_of(*parts) if isinstance(condition, AllOf) else any_of(*parts))
         if facts._high:
@@ -1342,7 +1353,7 @@ def _reduce(condition: Condition, facts: Facts, inner: bool = False) -> Conditio
         ):
             from . import _smt
 
-            verdict = _smt.prove_condition(facts._stated, reduced)
+            verdict = _smt.prove_condition(facts._stated, reduced, rlimit=rlimit or _smt.DEFAULT_RLIMIT)
             if verdict is not None:
                 return TRUE if verdict else FALSE
         return reduced

@@ -517,7 +517,7 @@ def _reshape(
     if isinstance(answer, Unknown):
         return Unknown(answer.reason)
     target = cast(Sizes, answer.value)
-    if any(_is_zero(d) for d in layout.shape) or _proven(c_contiguous(layout)):
+    if _in_c_order(layout.shape, layout.strides):
         # No element, or every element in place: NumPy only relabels.
         return Known(Reshaped(True, Layout(target, _c_strides(target), layout.offset)))
     kept = _without_ones(layout)
@@ -1251,10 +1251,6 @@ def _is_zero(d: Dim) -> bool:
     return at_most(d, 0)
 
 
-def _proven(answer: Outcome[bool]) -> bool:
-    return isinstance(answer, Known) and answer.value
-
-
 def _c_strides(shape: Sizes) -> tuple[Stride, ...]:
     """The strides of C order: each the product of the sizes after it."""
     out: list[Stride] = []
@@ -1365,6 +1361,18 @@ def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcom
     return _with_layout_cases(
         Unknown("; ".join(reasons), Known(likely)), partial(_layout_contiguous_cases, shape, strides)
     )
+
+
+def _in_c_order(shape: Sizes, strides: tuple[Stride, ...]) -> bool:
+    """Whether `_contiguous` answers `Known(True)`: it stops at the first axis that is not proven to fit."""
+    if any(_is_zero(d) for d in shape):
+        return True
+    step: Stride = 1
+    for d, s in zip(reversed(shape), reversed(strides), strict=True):
+        if not (equal(d, 1) or equal(s, step)):
+            return False
+        step = mul(step, d)
+    return True
 
 
 def _apart_when_large(a: Stride, b: Stride) -> bool:
@@ -1481,21 +1489,19 @@ def _copy_refusal(message: str = "reshape copies the array") -> Refused:
 
 
 def _with_layout_cases(answer: Unknown[Any], writer: Callable[[], Split | None]) -> Unknown[Any]:
-    """Attach lazy layout cases to an `Unknown`, narrowed by active facts if any (keeping `answer` itself)."""
+    """The `Unknown` with its cases, written when they are first read, and narrowed by the facts active now, if any."""
     facts = ACTIVE.get()
-    if facts is None:
-        return cast("Unknown[Any]", _cases.later(answer, [writer]))
-    token = ACTIVE.set(None)
-    try:
-        made = writer()
-    finally:
-        ACTIVE.reset(token)
+    return cast(
+        "Unknown[Any]", _cases.later(answer, [writer if facts is None else partial(_narrowed, writer, facts)])
+    )
+
+
+def _narrowed(writer: Callable[[], Split | None], facts: Facts) -> Split | None:
+    made = writer()
     if made is None:
-        return answer
-    narrowed = Cases((made,)).under(facts)
-    if isinstance(narrowed, Cases):
-        return _cases.holding(answer, narrowed)
-    return _cases.holding(answer, Cases((Split((Case(TRUE, narrowed),)),)))
+        return None
+    left = Cases((made,)).under(facts)
+    return left.splits[0] if isinstance(left, Cases) else Split((Case(TRUE, left),))
 
 
 def _contiguous_condition(shape: Sizes, strides: tuple[Stride, ...]) -> Condition | None:
@@ -1643,10 +1649,7 @@ def _reshape_tree(
         raise _NoLayoutCases
 
     # Place 0: already empty or C-contiguous under branch facts.
-    if (
-        any(at_most(d, 0, facts) for d in lay.shape)
-        or _given(facts, _contiguous, lay.shape, lay.strides, "C") == Known(True)
-    ):
+    if any(at_most(d, 0, facts) for d in lay.shape) or _given(facts, _in_c_order, lay.shape, lay.strides):
         out.append(Case(when, Known(Reshaped(True, _c_layout(target, lay.offset)))))
         return
 
