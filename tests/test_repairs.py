@@ -7,6 +7,7 @@ repair states, and the call must succeed with its result.
 """
 from __future__ import annotations
 
+import itertools
 import os
 import sys
 from collections.abc import Callable, Iterator
@@ -390,6 +391,63 @@ def test_facts_reach_the_rule() -> None:
     found = sr.repairs(sr.broadcast, [("n", "u"), ("n",)], expect=("n",), facts=pinned)
     assert str(found[0]) == "operand 0: drop axis -1, of size 1"
     hold("broadcast", [("n", "u"), ("n",)], 0, found, facts=pinned)
+
+
+N_IS_M = sr.Facts().equal("n", "m")
+
+
+@pytest.mark.parametrize(("facts", "rule", "operands", "expects", "found"), [
+    (N_IS_M, "broadcast", [("n",)], [("n",), ("m",)], ["no edit"]),
+    (sr.Facts().equal("n", 4), "broadcast", [("n",)], [("n",), (4,)], ["no edit"]),
+    (N_IS_M, "matmul", [("m", "k"), ("n", "k")], [("m", "n"), ("n", "n"), ("m", "m")], [
+        "operand 1: swap axes -2 and -1",
+    ]),
+    (sr.Facts().equal("n", "2*m"), "matmul", [("n", "k"), ("n", "k")], [("n", "n"), ("2*m", "n")], [
+        "operand 1: swap axes -2 and -1",
+    ]),
+])
+def test_expect_is_compared_under_the_facts(
+    facts: sr.Facts, rule: str, operands: list[Any], expects: list[Any], found: list[str]
+) -> None:
+    for expect in expects:
+        assert [str(repair) for repair in sr.repairs(rule, operands, expect=expect, facts=facts)] == found
+
+
+def test_results_and_operands_are_compared_under_the_facts() -> None:
+    swaps = [r for r in sr.repairs("broadcast", [("n", "m")], facts=N_IS_M) if "swap" in str(r)]
+    assert swaps == []
+    # `b @ a.T` gives the shapes of `a @ b.T`.
+    products = [str(repair) for repair in sr.repairs("matmul", [("m", "k"), ("n", "k")], facts=N_IS_M)]
+    assert "operand 1: swap axes -2 and -1" in products
+    assert "operand 0: swap axes -2 and -1; exchange the two operands" not in products
+
+
+def alike(one: sr.Shape, other: sr.Shape, facts: sr.Facts) -> bool:
+    return len(one) == len(other) and all(
+        a == b or sr.dims.equal(a, b, facts) for a, b in zip(one, other, strict=True)  # type: ignore[arg-type]
+    )
+
+
+@RUNS
+@given(calls(), st.sampled_from([
+    N_IS_M, sr.Facts().equal("n", 2), sr.Facts().equal("n", "m+1"), sr.Facts().equal("m", 1).at_least("n", 1),
+]))
+def test_no_two_repairs_are_one_under_the_facts(
+    drawn: tuple[str, list[tuple[str, ...]], int | None], facts: sr.Facts
+) -> None:
+    rule, operands, axis = drawn
+    shapes = [seen(s) for s in operands]
+    found = sr.repairs(rule, shapes, axis=axis, facts=facts)
+    hold(rule, operands, axis, found, facts=facts)
+    for one, other in itertools.combinations(found, 2):
+        assert not all(alike(a, b, facts) for a, b in zip(one.operands, other.operands, strict=True)), (one, other)
+        assert not (set(one.edits) < set(other.edits) and alike(one.result, other.result, facts)), (one, other)
+    for expect in {repair.result for repair in found if ANY not in repair.result}:
+        # The same shape in other words: each size as the facts simplify it.
+        plain = tuple(facts.simplify(size) for size in expect)  # type: ignore[arg-type]
+        wanted = [repair for repair in found if alike(repair.result, expect, facts)]
+        for spelled in (expect, plain):
+            assert list(sr.repairs(rule, shapes, expect=spelled, axis=axis, facts=facts)) == wanted
 
 
 def test_the_rule_by_function_or_by_name() -> None:

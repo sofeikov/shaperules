@@ -1237,6 +1237,35 @@ def test_one_call_is_listed_in_one_way_only() -> None:
         assert found == [f"node 0 (index): key {before} -> {after}"]
 
 
+def test_shapes_are_compared_under_the_facts() -> None:
+    same = sr.Facts().equal("n", "m")
+    whole = Chain({"x": ("n",)}, [Step("broadcast", Ref("x"))])
+    for expect in [("n",), ("m",)]:
+        assert _texts(sr.repair_graph(whole, expect=expect, facts=same)) == ["no edit"]
+    # The adapter of `w` may give `(H*K, C)` or `(B, C)`, which are one shape.
+    facts = sr.Facts().equal("B", "H*K")
+    chain = Chain({"x": ("A", "B"), "w": ("C", "B")}, [Step("matmul", Ref("x"), Ref("w"))])
+    for guarded in (False, True):
+        texts = _texts(sr.repair_graph(chain, expect=("A", "C"), facts=facts, allow_guarded=guarded))
+        assert texts.count("edge w -> node 0[1]: swapaxes(0, 1)") == 1
+    assert len(sr.repair_graph(chain, expect=("A", "C"), facts=facts, max_candidates=2)) == 1
+    # A `newshape` in the words of `expect`, and no other one for the same shape.
+    joined = Chain({"x": ("A", "B")}, [Step("reshape", Ref("x"), (7,))])
+    found = sr.repair_graph(joined, expect=("A*B",), facts=sr.Facts().equal("A", "B"), allow_insert=False)
+    assert _texts(found) == ["node 0 (reshape): newshape (7,) -> (A*B,)"]
+
+
+def test_two_sets_of_edits_that_make_one_chain_are_listed_once() -> None:
+    # An adapter after the `transpose`, or one before it that does what the `transpose` did.
+    chain = Chain({"x": ("C", "B", "B"), "y": ("C", "B", "B"), "w": (2, "A")}, [
+        Step("stack", [Ref("x"), Ref("y")], axis=0), Step("transpose", Ref(0), (2, 3, 0, 1)),
+        Step("matmul", Ref(1), Ref("w")),
+    ])
+    found = sr.repair_graph(chain, expect=("B", "B", "C", "A"), max_edits=2)
+    made = [(repr(repair.chain), repr(repair.guard), repr(repair.shapes)) for repair in found]
+    assert len(made) == len(set(made))
+
+
 def test_no_repair_holds_a_smaller_one() -> None:
     chain = Chain({"x": ("B", "T", "D"), "w": ("D", "D")}, [
         Step("matmul", Ref("x"), Ref("w")), Step("reduce", Ref("x"), axis=1, keepdims=True),

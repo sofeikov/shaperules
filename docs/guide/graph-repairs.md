@@ -69,7 +69,7 @@ edge w -> node 0[0]: swapaxes(0, 1)
 
 A repair holds no more edits than it needs: none of its edits can be left out, no edit changes an argument it need not change, and no result contains another one.
 
-An edit that writes the same call in another way is never a repair: `axis=-1` for the last axis by its number, or `keepdims=False` where it was left out. Two edits that write one call in two ways are listed once, in the way closest to yours. A spelling the library refuses is another call. NumPy takes no list of axes in a sum, so `axis=0` repairs `axis=[0]`.
+An edit that writes the same call in another way is never a repair: `axis=-1` for the last axis by its number, or `keepdims=False` where it was left out. Two edits that write one call in two ways are listed once, in the way closest to yours. Shapes that the facts make equal count as one shape here. A spelling the library refuses is another call. NumPy takes no list of axes in a sum, so `axis=0` repairs `axis=[0]`.
 
 ## Open axes in the expected shape
 

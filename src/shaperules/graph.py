@@ -90,6 +90,7 @@ from .facts import Contradiction, Facts
 from .forms import PolyForm
 from .layout import Layout, c_order
 from .outcome import Known, Outcome, Unknown
+from .repairs import _one_spelling
 
 _MAX_STATES = 512
 """Maximum number of drafts expanded in one search."""
@@ -319,7 +320,7 @@ def repair_graph(
     No repair holds another one: it is left out where fewer of its edits do,
     or an edit of fewer of the arguments that one changes. Two that write the
     same calls in two ways are given once, in the way nearest to the user's
-    own.
+    own. Two shapes that `facts` make equal are one here.
 
     For torch, name a reduction: `Step("reduce_shape", "sum", x, axis=-1)`
     and not `Step("reduce", x, axis=-1)`. torch's reductions do not agree on
@@ -436,6 +437,7 @@ class _Search:
         self.wanted = wanted
         self.facts = facts
         self.dialect = dialect
+        self.same = _one_spelling(facts)
         self._nodes: dict[str, _Node] = {}
         self._answers: dict[tuple[int, tuple[Shape | None, ...]], Outcome[Shape] | None] = {}
         self._edges: dict[tuple[Any, ...], list[tuple[ArgLoc, Ref, ShapeDemand, ShapeDemand]]] = {}
@@ -938,13 +940,25 @@ class _Search:
             (order(one, self.changes(one.draft), ()), next(serial), one) for _, one in nearest.values()
         ]
         heapq.heapify(heap)
+        listed: set[tuple[Any, ...]] = set()
         while heap:
             _, _, best = heapq.heappop(heap)
             if isinstance(best, GraphRepair):
-                yield best
+                # Two sets of edits can make one chain, and the facts can make two spellings of a shape one.
+                steps = [(step.rule, step.args, sorted(step.kwargs.items())) for step in best.chain.steps]
+                calls = best.guard, *map(self.same, best.shapes.values()), _text(self.alike(steps))
+                if calls not in listed:
+                    listed.add(calls)
+                    yield best
                 continue
             for repair in self.built(best):
                 heapq.heappush(heap, (order(best, self.changes(best.draft), repair.edits), next(serial), repair))
+
+    def alike(self, value: Any) -> Any:
+        """An argument of a step with each size as `same` writes it, those in lists and tuples too."""
+        if type(value) in (list, tuple):
+            return type(value)(map(self.alike, value))
+        return self.same((value,))[0] if type(value) is int or isinstance(value, PolyForm) else value
 
     def call(self, change: _Change, found: _Found) -> str:
         """The text of a changed call, the same for two ways to write one call over the operands of `found`."""

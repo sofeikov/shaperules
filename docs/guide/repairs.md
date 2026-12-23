@@ -96,6 +96,17 @@ Every repair is a proof in the way a `Known` is. The edited call succeeds in Num
 
 A repair holds no edit that it does not need. If fewer of its edits give the same result, only the shorter repair is returned. Two repairs that leave the operands with the same shapes are returned once. `b @ a.T` gives the shapes of `a @ b.T`, so only the first is listed.
 
+Two shapes that the facts make equal are one shape, here and in `expect`. Where `n == m`, `(n, m)` with its axes swapped is no new shape, and `expect=("m",)` asks for `(n,)`:
+
+```python
+>>> same = sr.Facts().equal("n", "m")
+>>> show(sr.repairs(sr.broadcast, [("n",)], expect=("m",), facts=same))
+(n,)         no edit
+>>> show(sr.repairs(sr.matmul, [("m", "k"), ("n", "k")], expect=("n", "n"), facts=same))
+(m, n)       operand 1: swap axes -2 and -1
+
+```
+
 The tests hold every repair to NumPy. They make each edit to real arrays with NumPy's own functions, at every assignment of small sizes to the names and of small tuples to the runs. The edited arrays must have the shapes the repair states, and the call must give its result. A second test takes a call that is one edit away from a proven one and checks that the edit is among the repairs when the proven result is expected. See [Checked against NumPy](../internals/checked-against-numpy.md#repairs).
 
 ## The order
