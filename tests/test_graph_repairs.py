@@ -1,6 +1,7 @@
 """Tests for `shaperules.graph`: bidirectional whole-DAG repair and NumPy soundness."""
 from __future__ import annotations
 
+import functools
 import itertools
 import os
 from collections.abc import Callable, Iterator, Sequence
@@ -8,12 +9,12 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
 from shaperules import graph
-from shaperules.cases import TRUE
+from shaperules.cases import FALSE, TRUE
 from shaperules.chains import _MAX_TRAILS, _SHAPE_RULES, Chain, Ref, Step, _resolve, _step_paths
 from shaperules.dims import names
 from shaperules.graph import (
@@ -25,6 +26,7 @@ from shaperules.graph import (
     _matches,
     _normal_call,
     _operand_refs,
+    _places,
     _replace_fields,
     _spread,
     _with_edits,
@@ -54,7 +56,8 @@ def _run_step(step: Step, arrays: dict[str | int, np.ndarray[Any, Any]], sizes: 
     kwargs = concrete(kwargs)
     rule = step.rule
     if rule == "broadcast":
-        return np.zeros(np.broadcast_shapes(*[a.shape for a in args]))
+        # A ufunc of the operands, so that the result is laid out like them.
+        return functools.reduce(np.add, args, 0.0)
     if rule == "broadcast_to":
         return np.broadcast_to(args[0], kwargs.get("target", args[1] if len(args) > 1 else ()))
     if rule == "matmul":
@@ -91,6 +94,8 @@ def _run_step(step: Step, arrays: dict[str | int, np.ndarray[Any, Any]], sizes: 
         return np.concatenate(args[0], axis=kwargs.get("axis", args[1] if len(args) > 1 else 0))
     if rule == "stack":
         return np.stack(args[0], axis=kwargs.get("axis", args[1] if len(args) > 1 else 0))
+    if rule == "ravel":
+        return np.ravel(args[0])
     if rule == "diff":
         return np.diff(*args, **kwargs)
     raise AssertionError(f"unsupported rule in executor: {rule}")
@@ -1575,3 +1580,219 @@ def test_property_a_run_in_expect_loses_no_repair(broken: tuple[Chain, Any], sta
     chain, expect = broken
     start, stop = sorted((min(start, len(expect)), min(stop, len(expect))))
     assert sr.repair_graph(chain, expect=(*expect[:start], sr.ANY_RUN, *expect[stop:]))
+
+
+# --- The view of an adapter that reads the result of a step (#301) ---------------------------------------------
+
+
+def _owner(array: Any) -> Any:
+    """The array that owns the buffer of `array`, which tells a view from a copy with no elements too."""
+    while isinstance(array.base, np.ndarray):
+        array = array.base
+    return array
+
+
+def _hold_views(chain: Chain, repair: GraphRepair, sizes: dict[str, int]) -> list[bool]:
+    """Run a repaired chain, and hold the `view`, `guard` and `complete` of each adapter to what NumPy does.
+
+    Gives whether NumPy keeps the buffer, for each adapter.
+    """
+    env: dict[str | int, Any] = {}
+    for name, shape in chain.inputs.items():
+        env[name] = np.zeros(sr.substitute_shape(shape, sizes))
+        if name in chain.layouts:
+            layout = chain.layouts[name]._substitute(sizes)
+            strides = [8 * stride for stride in layout.strides if isinstance(stride, int)]
+            env[name] = np.lib.stride_tricks.as_strided(np.zeros(env[name].size), env[name].shape, strides)
+    for at, step in enumerate(repair.chain.steps):
+        env[at] = _run_step(step, env, sizes)
+    places = _places(len(chain.steps), repair.edits)
+    edges = [edit for edit in repair.edits if isinstance(edit, EdgeEdit)]
+    views = []
+    for index, edit in enumerate(edges):
+        # The adapters of one step stand right before it, in the order of the edits.
+        end = places[edit.consumer] - sum(
+            len(later.adapter.steps) for later in edges[index + 1:] if later.consumer == edit.consumer
+        )
+        read = repair.chain.steps[end - len(edit.adapter.steps)].args[0]
+        before, after = env[read.to], env[end - 1]
+        view = isinstance(before, np.ndarray) and _owner(after) is _owner(before)
+        if np.size(before):
+            assert view == np.shares_memory(before, after)
+        told = (str(repair), edit.adapter, sizes)
+        holds = edit.adapter.guard.holds(sizes)
+        assert view or not holds, told
+        assert holds or not (view and edit.adapter.complete), told
+        assert isinstance(edit.adapter.view, sr.Unknown) or edit.adapter.view.unwrap() == view, told
+        assert "#" not in repr(edit.adapter), told
+        views.append(view)
+    return views
+
+
+def _views(chain: Chain, expect: Any, max_edits: int = 1) -> dict[str, list[sr.Outcome[bool]]]:
+    """The views of the adapters of each repair, by the repair's text. All of them are held to NumPy."""
+    out = {}
+    for repair in sr.repair_graph(chain, expect=expect, max_edits=max_edits):
+        for sizes in _assignments(chain, repair.result):
+            _hold_views(chain, repair, sizes)
+        out[str(repair)] = [edit.adapter.view for edit in repair.edits if isinstance(edit, EdgeEdit)]
+    return out
+
+
+def test_an_adapter_of_a_swapped_result_follows_its_layout() -> None:
+    """The bare `reshape((1, 12))` of the array, which is not in C order, copies."""
+    chain = Chain({"x": (4, 3), "w": (12, 5)}, [Step("swapaxes", Ref("x"), 0, 1), Step("matmul", Ref(0), Ref("w"))])
+    assert _views(chain, (1, 5)) == {"edge 0 -> node 1[0]: swapaxes(0, 1); reshape((1, 12))": [sr.Known(True)]}
+    # Every other row: the rows left do not follow each other in memory, so a join of them with the columns copies.
+    rows = Step("index", Ref("x"), (slice(None), slice(None, None, 2)))
+    chain = Chain({"x": (5, 4, 6)}, [rows, Step("broadcast", Ref(0))])
+    assert _views(chain, (5, 12))["edge 0 -> node 1[0]: reshape((5, 12))"] == [sr.Known(False)]
+
+
+def test_an_adapter_of_a_result_whose_layout_is_not_known() -> None:
+    """A join of its axes is left open, with the reason. A cut and another order of the axes are views at any layout."""
+    chain = Chain({"x": ("A", 6)}, [Step("broadcast_to", Ref("x"), (2, "A", 6)), Step("broadcast", Ref(0))])
+    joined = sr.repair_graph(chain, expect=(2, "6*A"))[0].edits[0]
+    assert isinstance(joined, EdgeEdit)
+    reason = "broadcast_to may give an array not in C order"
+    assert (joined.adapter.view, joined.adapter.guard, joined.adapter.complete) == (sr.Unknown(reason), FALSE, False)
+    assert _views(chain, (2, "6*A")) == {"edge 0 -> node 1[0]: reshape((2, 6*A))": [sr.Unknown(reason)]}
+    assert _views(chain, (2, "A", 2, 3))["edge 0 -> node 1[0]: reshape((2, A, 2, 3))"] == [sr.Known(True)]
+    assert _views(chain, ("A", 2, 6)) == {"edge 0 -> node 1[0]: swapaxes(0, 1)": [sr.Known(True)]}
+
+
+def test_the_edits_before_a_step_settle_the_layout_its_adapter_reads() -> None:
+    """A sum is laid out like its operands: in C order only where the first edit leaves both of them so."""
+    steps = [
+        Step("transpose", Ref("x"), (0, 2, 1)), Step("broadcast", Ref(0), Ref("y")), Step("broadcast", Ref(1)),
+    ]
+    found = _views(Chain({"x": ("B", 4, 3), "y": ("B", 4, 3)}, steps), ("B", 12), max_edits=2)
+    last = {text.split("; edge 1")[0]: views[-1] for text, views in found.items()}
+    assert last.pop("node 0 (transpose): axes (0, 2, 1) -> (0, 1, 2)") == sr.Known(True)
+    assert last.pop("edge x -> node 0[0]: swapaxes(1, 2)") == sr.Known(True)
+    assert last.pop("edge 0 -> node 1[0]: swapaxes(1, 2)") == sr.Known(True)
+    assert {text: str(view)[:7] for text, view in last.items()} == {
+        "edge y -> node 1[1]: swapaxes(1, 2)": "Unknown",
+        "edge x -> node 0[0]: reshape((B, 3, 4))": "Unknown",
+        "edge y -> node 1[1]: reshape((B, 3, 4))": "Unknown",
+    }
+
+
+def test_a_reshape_of_the_chain_that_copies_gives_a_new_array() -> None:
+    steps = [Step("swapaxes", Ref("x"), 0, 1), Step("reshape", Ref(0), (2, 3, 2)), Step("broadcast", Ref(1))]
+    chain = Chain({"x": (4, 3)}, steps)
+    assert sr.requires(chain, no_copy=True).guard == FALSE
+    assert _views(chain, (2, 6))["edge 1 -> node 2[0]: reshape((2, 6))"] == [sr.Known(True)]
+    # `ravel` gives C order at any layout, by a view or by a copy.
+    steps = [Step("broadcast_to", Ref("x"), (2, 4, 3)), Step("ravel", Ref(0)), Step("broadcast", Ref(1))]
+    assert _views(Chain({"x": (4, 3)}, steps), (4, 6))["edge 1 -> node 2[0]: reshape((4, 6))"] == [sr.Known(True)]
+
+
+@pytest.mark.parametrize(("step", "view"), [
+    (Step("matmul", Ref("x"), Ref("x")), sr.Known(False)),
+    (Step("index", Ref("x"), 0), sr.Known(False)),
+    (Step("index", Ref("x"), (0, Ellipsis)), sr.Known(True)),
+    # The rule stands for `x + y`, a scalar, and for the shape alone.
+    (Step("broadcast", Ref("one"), Ref("one")), sr.Unknown("the operand may be a NumPy scalar, which has no buffer")),
+])
+def test_an_adapter_of_a_numpy_scalar_has_no_buffer_to_keep(step: Step, view: sr.Outcome[bool]) -> None:
+    chain = Chain({"x": (3,), "one": ()}, [step, Step("concatenate", [Ref(0), Ref("x")], 0)])
+    found = _views(chain, (4,))["edge 0 -> node 1[(0, 0)]: expand_dims(0)"]
+    assert str(found[0]).startswith(str(view).split(",")[0])
+
+
+def test_the_layout_of_an_input_is_followed_through_the_steps() -> None:
+    """`swapaxes` puts the axes of `x` in the order they have in memory, so that a join of them is a view."""
+    layout = sr.layout.swapaxes(sr.layout.c_order((2, "B", "A")), 1, 2).unwrap()
+    steps = [Step("swapaxes", Ref("x"), 1, 2), Step("broadcast", Ref(0))]
+    assert _views(Chain({"x": layout}, steps), (2, "A*B")) == {
+        "edge 0 -> node 1[0]: reshape((2, A*B))": [sr.Known(True)]
+    }
+    assert _views(Chain({"x": layout.shape}, steps), (2, "A*B")) == {
+        "edge 0 -> node 1[0]: swapaxes(1, 2); reshape((2, A*B))": [sr.Known(True)]
+    }
+
+
+def test_no_layout_is_followed_for_another_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The layouts are NumPy's, so the others keep their one answer and do not pay for the walk."""
+    chain = Chain({"x": (4, 3), "w": (12, 5)}, [Step("swapaxes", Ref("x"), 0, 1), Step("matmul", Ref(0), Ref("w"))])
+    assert sr.library("numpy").repair_graph(chain, expect=(1, 5)) == sr.repair_graph(chain, expect=(1, 5))
+    monkeypatch.setattr(graph, "_given_by", None)
+    edit = sr.library("torch").repair_graph(chain, expect=(1, 5))[0].edits[0]
+    assert isinstance(edit, EdgeEdit)
+    assert "numpy only" in str(edit.adapter.view) and not edit.adapter.complete
+
+
+@st.composite
+def _read_by_adapters(draw: st.DrawFn) -> tuple[Chain, Any, int]:
+    """A chain whose last call asks another shape of the step before it, that shape, and how many edits it needs."""
+    built = _Built()
+    sizes = st.sampled_from(draw(st.sampled_from([(2, 3, 4), (2, 3, 4), (1, 2, 3), ("A", "B", 2)])))
+    last = built.operand(draw(st.lists(sizes, min_size=2, max_size=3)))
+    if draw(st.booleans()):
+        axes = tuple(draw(st.permutations(range(len(built.shapes[last.to])))))
+        built.inputs["i0"] = sr.layout.transpose(sr.layout.c_order(built.shapes["i0"]), axes).unwrap()
+        built.shapes["i0"] = built.inputs["i0"].shape
+    for _ in range(draw(st.integers(1, 3))):
+        shape = built.shapes[last.to]
+        rank = len(shape)
+        axis = st.integers(0, max(0, rank - 1))
+        rule = draw(st.sampled_from([
+            "transpose", "swapaxes", "index", "index", "broadcast_to", "broadcast", "sum", "reduce", "reshape", "ravel",
+            "matmul",
+        ]))
+        if rule == "transpose":
+            last = built.then(Step(rule, last, tuple(draw(st.permutations(range(rank))))))
+        elif rule == "swapaxes" and rank > 1:
+            last = built.then(Step(rule, last, 0, draw(axis)))
+        elif rule == "index" and rank:
+            item = draw(st.sampled_from([slice(None, None, -1), slice(None, None, 2), slice(1, None), 0, -1]))
+            if type(shape[at := draw(axis)]) is int:
+                last = built.then(Step(rule, last, (*[slice(None)] * at, item)))
+        elif rule == "broadcast_to" and rank < 4:
+            last = built.then(Step(rule, last, (2, *shape)))
+        elif rule == "broadcast":
+            last = built.then(Step(rule, last, last))
+        elif rule == "sum" and rank > 1:
+            turned = (*range(1, rank), 0)
+            other = built.then(Step("transpose", built.operand((shape[-1], *shape[:-1])), turned))
+            last = built.then(Step("broadcast", last, other))
+        elif rule == "reduce" and rank > 1:
+            last = built.then(Step(rule, last, axis=draw(axis), keepdims=draw(st.booleans())))
+        elif rule == "reshape" and rank > 1:
+            last = built.then(Step(rule, last, (sr.dims.prod(shape[1:]), shape[0])))
+        elif rule == "ravel":
+            last = built.then(Step(rule, last))
+        elif rule == "matmul" and rank == 1:
+            last = built.then(Step(rule, last, last))
+    if not built.steps:
+        last = built.then(Step("swapaxes", last, 0, 1))
+    steps, shape, edits = list(built.steps), built.shapes[last.to], 1
+    if len(shape) > 1 and draw(st.integers(0, 3)) == 0:
+        turned_shape = tuple(draw(st.permutations(shape)))
+        steps.append(Step("broadcast", last, built.operand(turned_shape)))
+        last, shape, edits = Ref(len(steps) - 1), turned_shape, 2
+    target = list(draw(st.permutations(shape)) if draw(st.integers(0, 3)) == 0 else shape)
+    if len(target) > 1 and draw(st.integers(0, 7)):
+        at = draw(st.integers(0, len(target) - 2))
+        target[at:at + 2] = [sr.dims.prod(target[at:at + 2])]
+    if draw(st.integers(0, 3)) == 0 or not target:
+        target.insert(draw(st.integers(0, len(target))), 1)
+    return Chain(built.inputs, [*steps, Step("broadcast", last)]), tuple(target), edits
+
+
+@EXAMPLES
+@given(_read_by_adapters())
+def test_property_views_of_the_adapters_of_results_against_numpy(drawn: tuple[Chain, Any, int]) -> None:
+    chain, expect, edits = drawn
+    for repair in sr.repair_graph(chain, expect=expect, max_edits=edits, max_candidates=6):
+        edges = [edit for edit in repair.edits if isinstance(edit, EdgeEdit)]
+        for sizes in _assignments(chain, repair.result):
+            _hold_views(chain, repair, sizes)
+        for edit in edges:
+            if isinstance(edit.source_ref.to, int):
+                event(f"the result of a step: {str(edit.adapter.view)[:17]}")
+        copies = any(step.rule in ("reshape", "ravel") for step in chain.steps)
+        if edges and not copies and all(edit.adapter.view == sr.Known(True) for edit in edges):
+            pre = sr.requires(repair.chain, no_copy=True)
+            assert pre.necessary != FALSE, str(repair)

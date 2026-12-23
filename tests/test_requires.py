@@ -1096,6 +1096,9 @@ def test_requires_no_copy_matches_numpy(
         # `transpose` of a scalar is the scalar.
         ({"x": ("a",)}, [Step("dot", Ref("x"), Ref("x")), Step("transpose", Ref(0)), Step("ravel", Ref(1))],
          lambda x: (np.transpose(np.dot(x, x)), np.ravel), True),
+        # So it is where the operand is given by its name.
+        ({"x": ("a",)}, [Step("dot", Ref("x"), Ref("x")), Step("transpose", shape=Ref(0)), Step("ravel", Ref(1))],
+         lambda x: (np.transpose(np.dot(x, x)), np.ravel), True),
         ({"x": ("a", "b")}, [Step("reduce", Ref("x")), Step("reshape", Ref(0), (1,))],
          lambda x: (np.sum(x), lambda r: np.reshape(r, (1,))), True),
         # An index that takes every axis with an integer gives a scalar; with `...` it gives a view.
@@ -1124,6 +1127,23 @@ def test_requires_no_copy_numpy_scalars(
         kept = np.shares_memory(last(before), before)
         assert kept is not copies
         assert pre.guard.holds(sizes) is not copies, (steps, sizes, pre.guard)
+
+
+@pytest.mark.parametrize(("shape", "steps"), [
+    # `y` with `y` is `y + y`, in the order of `y`, and a view of it given by its name keeps that.
+    (("a", "a"), [
+        Step("transpose", Ref("x")), Step("broadcast", Ref(0), Ref(0)), Step("expand_dims", shape=Ref(1), axis=0),
+    ]),
+    # `x + x` of arrays with no axes is a NumPy scalar.
+    ((), [Step("broadcast", Ref("x"), Ref("x"))]),
+])
+def test_requires_no_copy_leaves_open_what_may_copy(shape: tuple[str, ...], steps: list[Step]) -> None:
+    pre = sr.requires(Chain({"x": shape}, [*steps, Step("reshape", Ref(len(steps) - 1), (-1,))]), no_copy=True)
+    assert not pre.complete and pre.necessary == TRUE
+    x = np.zeros((2,) * len(shape))
+    y = np.expand_dims(x.T + x.T, 0) if shape else x + x
+    assert not np.shares_memory(y, np.reshape(y, (-1,)))
+    assert not pre.guard.holds({"a": 2})
 
 
 def test_requires_no_copy_examples_and_errors() -> None:
