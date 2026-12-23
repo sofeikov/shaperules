@@ -13,6 +13,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
+from shaperules import graph
 from shaperules.cases import TRUE
 from shaperules.chains import _MAX_TRAILS, _SHAPE_RULES, Chain, Ref, Step, _resolve, _step_paths
 from shaperules.dims import names
@@ -93,6 +94,8 @@ def _run_step(step: Step, arrays: dict[str | int, np.ndarray[Any, Any]], sizes: 
         return np.concatenate(args[0], axis=kwargs.get("axis", args[1] if len(args) > 1 else 0))
     if rule == "stack":
         return np.stack(args[0], axis=kwargs.get("axis", args[1] if len(args) > 1 else 0))
+    if rule == "diff":
+        return np.diff(*args, **kwargs)
     raise AssertionError(f"unsupported rule in executor: {rule}")
 
 
@@ -749,3 +752,306 @@ def test_property_guarded_repairs_hold_at_concrete_sizes(
     chain: Chain, expect: Any, facts: sr.Facts | None, max_edits: int
 ) -> None:
     _check_guarded(chain, expect, facts, max_edits)
+
+
+# --- The demand of a step does not read the shape its operand has now (#284) ---
+
+
+def _step_edits(found: tuple[GraphRepair, ...]) -> list[Step]:
+    """The steps the repairs of one edit write, where they edit a step."""
+    return [r.edits[0].after for r in found if len(r.edits) == 1 and isinstance(r.edits[0], StepEdit)]
+
+
+def test_wrong_reshape_rank_before_a_reduction() -> None:
+    chain = Chain({"x": (2, 3, 4)}, [Step("reshape", Ref("x"), (2, 12)), Step("reduce", Ref(0), axis=-1)])
+    found = sr.repair_graph(chain, expect=(2, 3))
+    assert _step_edits(found) == [Step("reshape", Ref("x"), (2, 3, -1)), Step("reshape", Ref("x"), (2, 3, 4))]
+    for repair in found:
+        _hold_repair(chain, repair)
+
+
+@pytest.mark.parametrize(("rule", "args"), [("cumulative", ()), ("partition", (0,)), ("argpartition", (0,))])
+def test_step_before_a_flattening_one(rule: str, args: tuple[int, ...]) -> None:
+    chain = Chain({"x": ("A", "B", "C")}, [Step("reduce", Ref("x"), axis=0), Step(rule, Ref(0), *args, axis=None)])
+    found = sr.repair_graph(chain, expect=("A*B",))
+    assert Step("reduce", Ref("x"), axis=2) in _step_edits(found)
+    assert all(repair.result == sr.shape("A*B") for repair in found)
+
+
+def test_step_before_a_partition_of_the_last_axis() -> None:
+    chain = Chain({"x": (2, 3, 4)}, [Step("reshape", Ref("x"), (4, 6)), Step("partition", Ref(0), 0)])
+    assert Step("reshape", Ref("x"), (2, 12)) in _step_edits(sr.repair_graph(chain, expect=(2, 12)))
+
+
+@pytest.mark.parametrize("end", ["prepend", "append"])
+def test_step_before_a_diff_with_an_end(end: str) -> None:
+    chain = Chain(
+        {"x": (4, 7), "p": (1,)},
+        [Step("reduce", Ref("x"), axis=0), Step("diff", Ref(0), 1, 0, **{end: Ref("p")})],
+    )
+    found = sr.repair_graph(chain, expect=(4,))
+    assert Step("reduce", Ref("x"), axis=1) in _step_edits(found)
+    for repair in found:
+        _hold_repair(chain, repair)
+
+
+def test_step_that_gives_an_end_of_diff() -> None:
+    chain = Chain({"x": (4, 7)}, [Step("reduce", Ref("x"), axis=0), Step("diff", (4,), axis=0, prepend=Ref(0))])
+    found = sr.repair_graph(chain, expect=(7,), allow_insert=False)
+    assert Step("reduce", Ref("x"), axis=1) in _step_edits(found)
+
+
+def test_ends_longer_than_the_result_leave_no_repair() -> None:
+    chain = Chain({"x": (2,), "p": (10,)}, [Step("diff", Ref("x"), axis=0, prepend=Ref("p"))])
+    assert sr.repair_graph(chain, expect=(1,)) == ()
+
+
+def test_diff_of_order_0_does_not_read_its_ends() -> None:
+    chain = Chain(
+        {"x": (2, 3, 4)}, [Step("reshape", Ref("x"), (4, 6)), Step("diff", Ref(0), n=0, prepend=Ref(0))]
+    )
+    found = sr.repair_graph(chain, expect=(2, 12), allow_insert=False)
+    assert _step_edits(found) == [Step("reshape", Ref("x"), (2, 12))]
+
+
+def test_diff_that_leaves_nothing() -> None:
+    chain = Chain({"x": (1, 3)}, [Step("reduce", Ref("x"), axis=0), Step("diff", Ref(0), axis=0)])
+    found = sr.repair_graph(chain, expect=(0,), allow_insert=False)
+    assert Step("reduce", Ref("x"), axis=1) in _step_edits(found)
+
+
+def test_order_of_steps_does_not_change_the_repairs() -> None:
+    """A sibling of a later step has no shape yet when the bad step refuses, wherever it stands."""
+    inputs = {"x": (1, "D"), "L": (7, "D"), "y": (5, 7)}
+    bad, turned = Step("swapaxes", Ref("x"), 0, 0), Step("transpose", Ref("y"))
+    late = Chain(inputs, [bad, Step("matmul", Ref("L"), Ref(0)), turned, Step("where", (1, 1), Ref(1), Ref(2))])
+    early = Chain(inputs, [turned, bad, Step("matmul", Ref("L"), Ref(1)), Step("where", (1, 1), Ref(2), Ref(0))])
+    found = [sr.repair_graph(chain, expect=(7, 5)) for chain in (late, early)]
+    assert len(found[0]) == len(found[1]) == 5
+    assert _step_edits(found[0]) == _step_edits(found[1]) == [Step("swapaxes", Ref("x"), 0, 1)]
+
+
+@pytest.mark.parametrize(("library", "last", "expect"), [
+    ("torch", Step("reduce_shape", "sum", Ref(0), axis=(0,), keepdims=True), ()),
+    ("torch", Step("reduce", Ref(0), axis=0), ()),
+    ("jax", Step("reduce_shape", "median", Ref(0), keepdims=True), (1,)),
+])
+def test_reduction_of_an_operand_with_no_axes(library: str, last: Step, expect: sr.Shape) -> None:
+    chain = Chain({"x": ()}, [Step("reduce", Ref("x"), axis=9), last])
+    found = sr.library(library).repair_graph(chain, expect=expect, allow_insert=False)
+    assert Step("reduce", Ref("x"), axis=None) in _step_edits(found)
+
+
+def test_torch_squeeze_that_keeps_its_axis() -> None:
+    chain = Chain({"x": (2, 3, 4)}, [Step("reduce", Ref("x"), axis=9), Step("squeeze", Ref(0), axis=0)])
+    found = sr.library("torch").repair_graph(chain, expect=(2, 3), allow_insert=False)
+    assert Step("reduce", Ref("x"), axis=2) in _step_edits(found)
+
+
+def test_torch_reduction_over_no_axis_named() -> None:
+    chain = Chain({"x": (2, 3)}, [Step("swapaxes", Ref("x"), 9, 0), Step("reduce_shape", "sum", Ref(0), axis=())])
+    found = sr.library("torch").repair_graph(chain, expect=(), allow_insert=False)
+    assert Step("swapaxes", Ref("x"), 0, 1) in _step_edits(found)
+
+
+def test_operands_given_by_keyword() -> None:
+    # torch leaves an empty array of one axis out of the join.
+    joined = Step("concatenate", shapes=[Ref(0), (2, 3)], axis=0)
+    chain = Chain({"x": (0, 3)}, [Step("reduce", Ref("x"), axis=9), joined])
+    found = sr.library("torch").repair_graph(chain, expect=(2, 3), allow_insert=False)
+    assert Step("reduce", Ref("x"), axis=1) in _step_edits(found)
+
+    chain = Chain({"x": (2, 3)}, [Step("reduce", Ref("x"), axis=9), Step("concatenate", shapes=[Ref(0), (3,)], axis=0)])
+    found = sr.repair_graph(chain, expect=(5,), allow_insert=False)
+    assert Step("reduce", Ref("x"), axis=1) in _step_edits(found)
+
+
+@pytest.mark.parametrize(("step", "location"), [
+    (Step("matmul", a=Ref("x"), b=Ref("w")), "b"),
+    (Step("concatenate", shapes=[Ref("x"), Ref("w")], axis=0), ("shapes", 1)),
+])
+def test_adapter_on_an_operand_given_by_keyword(step: Step, location: Any) -> None:
+    chain = Chain({"x": (3, 4), "w": (5, 4)}, [step])
+    expect = (3, 5) if step.rule == "matmul" else (8, 4)
+    if step.rule == "concatenate":
+        chain = Chain({"x": (3, 4), "w": (4, 5)}, [step])
+    found = sr.repair_graph(chain, expect=expect)
+    edges = [r for r in found if len(r.edits) == 1 and isinstance(r.edits[0], EdgeEdit)]
+    assert [r for r in edges if isinstance(r.edits[0], EdgeEdit) and r.edits[0].arg_index == location]
+    assert all(r.result == expect for r in edges)
+
+
+def test_two_edits_where_the_later_step_is_wrong_for_the_first() -> None:
+    """The first edit may give a shape the later step does not take yet, for the second edit to mend."""
+    chain = Chain(
+        {"x": (2, 4)}, [Step("reduce", Ref("x"), axis=0, keepdims=True), Step("transpose", Ref(0), (1, 0, 2))]
+    )
+    found = sr.repair_graph(chain, expect=(4,), max_edits=2)
+    assert any(len(repair.edits) == 2 and repair.result == (4,) for repair in found)
+
+
+# --- What a later step asks for reaches the step at fault through the steps between them (#284) ---
+
+
+@pytest.mark.parametrize("library", ["numpy", "torch"])
+@pytest.mark.parametrize(("inputs", "first", "last", "expect", "mended"), [
+    ({"x": (3, 4)}, Step("transpose", Ref("x"), (1, 0)), 0, (7,), Step("transpose", Ref("x"), (0, 1))),
+    ({"x": (3, 4)}, Step("transpose", Ref("x"), (1, 0)), None, (sr.ANY, 7), Step("transpose", Ref("x"), (0, 1))),
+    ({"x": (2, 3, 4)}, Step("reduce", Ref("x"), axis=2), 0, (7,), Step("reduce", Ref("x"), axis=1)),
+])
+def test_step_before_two_products_whose_rows_are_open(
+    library: str, inputs: dict[str, sr.Shape], first: Step, last: int | None, expect: sr.Shape, mended: Step
+) -> None:
+    """The last axis of a product is the right operand's, and says nothing of the left one's rows."""
+    steps = [first, Step("matmul", Ref(0), Ref("B")), Step("matmul", Ref(1), Ref("C"))]
+    if last is not None:
+        steps.append(Step("reduce", Ref(2), axis=last))
+    ask = sr if library == "numpy" else sr.library(library)
+    found = ask.repair_graph(Chain({**inputs, "B": (4, 5), "C": (5, 7)}, steps), expect=expect)
+    assert mended in _step_edits(found)
+
+
+@pytest.mark.parametrize(("inputs", "join", "axis", "expect"), [
+    ({"x": (2, 3), "y": (5, 2, 3)}, Step("stack", [Ref("y"), Ref(0)], axis=0), 1, (2, 2, 3)),
+    ({"x": (2, 3), "y": (5, 2, 3)}, Step("concatenate", [Ref("y"), Ref(0)], axis=1), 0, (4, 3)),
+])
+def test_step_before_a_join_whose_sibling_settles_a_size(
+    inputs: dict[str, sr.Shape], join: Step, axis: int, expect: sr.Shape
+) -> None:
+    """The reduction leaves the size it takes away open, and the other operand of the join has it."""
+    chain = Chain(inputs, [Step("broadcast_to", Ref("x"), (4, 2, 3)), join, Step("reduce", Ref(1), axis=axis)])
+    found = sr.repair_graph(chain, expect=expect, allow_insert=False)
+    assert _step_edits(found) == [Step("broadcast_to", Ref("x"), (5, 2, 3))]
+
+
+_FLAT = Step("partition", Ref(1), 0, axis=None)
+
+
+@pytest.mark.parametrize(("inputs", "steps", "expect", "mended"), [
+    (
+        {"x": ()}, [Step("broadcast_to", Ref("x"), (5,)), Step("where", (1,), Ref("x"), Ref(0)), _FLAT], (2,),
+        Step("broadcast_to", Ref("x"), (2,)),
+    ),
+    (
+        {"x": (0, 5, 7, 2)}, [Step("reduce", Ref("x"), axis=None), Step("diff", Ref(0), 0, 0, prepend=(2,)), _FLAT],
+        (2,), Step("reduce", Ref("x"), axis=(0, 1, 2)),
+    ),
+    (
+        {"x": ()}, [Step("broadcast_to", Ref("x"), (5,)), Step("pad", Ref(0), 1), _FLAT], (4,),
+        Step("broadcast_to", Ref("x"), (2,)),
+    ),
+    (
+        {"x": ()}, [Step("broadcast_to", Ref("x"), (5,)), Step("concatenate", [Ref(0), (3,)]), _FLAT], (4,),
+        Step("broadcast_to", Ref("x"), (1,)),
+    ),
+    (
+        {"x": (3, 1, 0)},
+        [Step("reduce", Ref("x"), axis=(0, 2)), Step("cumulative", Ref(0), axis=None), Step("broadcast", Ref(1), (1,))],
+        (0,), Step("reduce", Ref("x"), axis=1, keepdims=True),
+    ),
+])
+def test_step_far_before_a_flattening_one(
+    inputs: dict[str, sr.Shape], steps: list[Step], expect: sr.Shape, mended: Step
+) -> None:
+    """The number of elements a flattening step asks for goes back through the steps before it."""
+    found = sr.repair_graph(Chain(inputs, steps), expect=expect, allow_insert=False)
+    assert mended in _step_edits(found)
+    assert all(repair.result == expect for repair in found)
+
+
+def test_reduction_where_little_is_asked() -> None:
+    """A reduction is also tried over one axis with `keepdims` turned, and over two axes."""
+    chain = Chain(
+        {"x": (1, 2, 2), "w": (4, 1)},
+        [Step("reduce", Ref("x")), Step("dot", Ref("w"), Ref(0)), Step("cumulative", Ref(1), axis=None)],
+    )
+    found = sr.repair_graph(chain, expect=(8,), allow_insert=False)
+    assert Step("reduce", Ref("x"), axis=1, keepdims=True) in _step_edits(found)
+
+    # torch leaves `(B,)` out of the join where B is 0, so it does not settle the rank of the other operand.
+    joined = Step("concatenate", [Ref("w"), Ref(0)], axis=0)
+    chain = Chain({"x": ("B", 4, 0), "w": ("B",)}, [Step("reduce_shape", "sum", Ref("x")), joined])
+    found = sr.library("torch").repair_graph(chain, allow_insert=False)
+    assert Step("reduce_shape", "sum", Ref("x"), axis=(0, 2)) in _step_edits(found)
+
+
+def test_reduction_to_fewer_axes_than_a_broadcast_gives() -> None:
+    """The axes a broadcast adds are of size 1, so an operand with fewer axes fits as well."""
+    chain = Chain(
+        {"x": (1, 5, 2, 7), "y": (1, 5, 2)},
+        [
+            Step("reduce", Ref("x"), axis=-2, keepdims=True), Step("cumulative", Ref(0), axis=-2),
+            Step("broadcast", Ref("y"), Ref(1)), Step("arg_reduce", Ref(2), axis=2),
+        ],
+    )
+    axes = [step.kwargs["axis"] for step in _step_edits(sr.repair_graph(chain, expect=(1, 5), allow_insert=False))]
+    assert {3, (0, 3), (1, 3)} <= {*axes}
+
+
+def test_adapter_on_an_edge_that_only_may_fit() -> None:
+    """`(A, 0, n)` could fit the `diff` where `n` is 0, but nothing proves it, so the edge is asked about too."""
+    chain = Chain({"x": ("A", 0, "n")}, [Step("diff", Ref("x"), 1, 1), Step("swapaxes", Ref(0), 0, -3)])
+    found = sr.repair_graph(chain, expect=("A", "n", 0))
+    assert "edge x -> node 0[0]: reshape((A, n+1, 0))" in map(str, itertools.chain(*(repair.edits for repair in found)))
+
+
+def test_transpose_whose_order_does_not_matter() -> None:
+    chain = Chain({"x": (5, "A", "n")}, [Step("transpose", Ref("x"), (3, 0, 2, 1)), Step("ravel", Ref(0))])
+    orders = {step.args[1] for step in _step_edits(sr.repair_graph(chain, allow_insert=False))}
+    assert orders == {None, *itertools.permutations(range(3))}
+
+
+def _pairs(found: tuple[GraphRepair, ...]) -> list[tuple[str, ...]]:
+    """The repairs of two edits, each edit as text."""
+    return [tuple(map(str, repair.edits)) for repair in found if len(repair.edits) == 2]
+
+
+def test_two_edits_around_a_join() -> None:
+    """Where two operands of a join do not fit each other and the output, the edit may be to either."""
+    chain = Chain(
+        {"x": ("n",), "y": ("n", 1)},
+        [
+            Step("reshape", Ref("x"), ("n", 1, 1)), Step("stack", [Ref(0), Ref("y")], axis=0),
+            Step("reduce", Ref(1), axis=-3),
+        ],
+    )
+    found = sr.repair_graph(chain, expect=("n", 1), max_edits=2)
+    assert any("edge y -> node 1[(0, 1)]" in edge and "axis -3 -> (0, 2)" in step for edge, step in _pairs(found))
+
+
+def test_two_edits_that_move_an_axis_and_reduce_it() -> None:
+    chain = Chain(
+        {"x": (1, 5, 0, 4), "y": (1, 1, 0)},
+        [Step("moveaxis", Ref("x"), -3, 3), Step("broadcast", Ref("y"), Ref(0)), Step("arg_reduce", Ref(1), axis=2)],
+    )
+    found = sr.repair_graph(chain, expect=(1, 5, 0), max_edits=2, allow_insert=False)
+    pair = ("node 0 (moveaxis): source -3 -> 3, destination 3 -> 0", "node 2 (arg_reduce): axis 2 -> 0")
+    assert pair in _pairs(found)
+
+
+def test_search_makes_no_adapter_that_mends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last edit is an adapter only to a shape the rest of the chain takes, since adapters are dear to find."""
+    made: list[tuple[sr.Shape, sr.Shape]] = []
+    synthesize = graph._synthesize_adapter_bound
+
+    def counted(dialect: Any, source: sr.Shape, target: sr.Shape, **options: Any) -> Any:
+        made.append((source, target))
+        return synthesize(dialect, source, target, **options)
+
+    monkeypatch.setattr(graph, "_synthesize_adapter_bound", counted)
+    chain = Chain(
+        {"x": ("n", "n", 3, "n"), "y": ("n", "n", "2*n", 3)},
+        [Step("transpose", Ref("x"), (2, 0, 1, 3)), Step("tile", Ref(0), (2, 1)), Step("stack", [Ref("y"), Ref(1)], 3)],
+    )
+    assert len(sr.repair_graph(chain, expect=("n", "n", "2*n", 2, 3), max_edits=2)) == 64
+    assert len(made) == len({*made}) < 30
+
+
+@pytest.mark.parametrize("axis", [0, 3])
+def test_an_arg_reduction_can_keep_its_axis(axis: int) -> None:
+    # `arg_reduce` has `keepdims` as `reduce` has: only a tuple of axes is not for it.
+    kept = Step("arg_reduce", Ref("x"), axis=axis, keepdims=True)
+    squeezed = Chain({"x": (4, 5, 6)}, [kept, Step("squeeze", Ref(0), axis=2)])
+    assert f"node 0 (arg_reduce): axis {axis} -> 2" in map(str, sr.repair_graph(squeezed, expect=(4, 5)))
+    dropped = Chain({"x": (3, 4)}, [Step("arg_reduce", Ref("x"), axis=1), Step("broadcast", Ref(0), Ref("x"))])
+    assert "node 0 (arg_reduce): keepdims None -> True" in map(str, sr.repair_graph(dropped, expect=(3, 4)))
