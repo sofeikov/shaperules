@@ -182,8 +182,8 @@ def reduce(
         takes; `axis=()`, every axis for `sum` and none for `any`;
         `keepdims=True`, which `torch.count_nonzero` does not take; and
         `keepdims=True` with no axis, which `torch.max` refuses. Under
-        JAX, `keepdims=True` on an array with no axes, which `median`
-        gives one axis. Ask `reduce_shape` by name there.
+        JAX, `keepdims=True` on an array that may have no axes, which
+        `median` gives one axis. Ask `reduce_shape` by name there.
 
     Raises:
         TypeError: When an axis is not an integer. A bool is not one.
@@ -251,7 +251,9 @@ _DIFFERENCES: tuple[_Difference, ...] = (
     ),
     _Difference(
         ("keepdims_scalar_one",),
-        lambda shape, axis, keepdims: keepdims and as_shape(shape) == (),
+        # An axis named in a run is open already, so a run that may be empty is asked about only where none is.
+        lambda shape, axis, keepdims: keepdims and min_rank(as_shape(shape)) == 0
+        and (not as_shape(shape) or (_tuple_of_axes(axis) and not axis)),
         "keepdims=True on an array with no axes, which some give one axis",
         True,
     ),
@@ -671,8 +673,11 @@ def _after(
         answer = _with_an_element(name, answer.value)
     if plan.any_empty and not isinstance(answer, Refused):
         answer = _holding_an_element(name, shape, answer)
-    if plan.keepdims_scalar_one and keepdims and isinstance(answer, Known) and not as_shape(shape):
-        answer = Known((1,))
+    if plan.keepdims_scalar_one and keepdims and isinstance(answer, Known) and min_rank(as_shape(shape)) == 0:
+        answer = Known((1,)) if not as_shape(shape) else Unknown(
+            f"{name} with keepdims=True gives (1,) for no axes, and {fmt_shape(as_shape(shape))} may have none",
+            answer,
+        )
     if plan.several_axes_empty_kept is None:
         return answer
     return _several_axes_empty_kept(name, plan.several_axes_empty_kept, shape, axis, answer)

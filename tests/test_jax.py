@@ -12,8 +12,10 @@ import ast
 import builtins
 import dataclasses
 import importlib.util
+import itertools
 import json
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -288,6 +290,32 @@ def test_reduce_of_an_array_with_no_axes_kept_is_unknown(name: str) -> None:
     assert isinstance(answer, sr.Unknown) and answer.likely == sr.Known(()), answer
     assert jax.reduce((2,), None, True) == sr.Known((1,))
     assert jax.reduce((), None, False) == sr.Known(())
+
+
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_a_reduction_of_a_run_holds_at_every_length_of_it(name: str) -> None:
+    """A run may be empty, where the quantile family gives `(1,)` for `axis=()` and `keepdims=True` (#307)."""
+    jax = _jax(name)
+    run = sr.Known((sr.Run("B"),))
+    one_axis = sr.Facts().rank_at_least("B", 1)
+    for reduction in ["reduce", *sorted(NUMPY.reductions)]:
+        ask = jax.reduce if reduction == "reduce" else partial(jax.reduce_shape, reduction)
+        for before, after, axis, keepdims, facts in itertools.product(
+            [(), (3,)], [(), (3,)], [None, (), 0, -1, (0, -1)], [False, True], [None, one_axis],
+        ):
+            answer = ask((*before, "*B", *after), axis=axis, keepdims=keepdims, facts=facts)
+            if not isinstance(answer, sr.Known):
+                continue
+            for sizes in [(), (2,), (2, 4)][facts is not None:]:
+                expected = tuple(d for e in answer.value for d in (sizes if e == sr.Run("B") else (e,)))
+                got = ask((*before, *sizes, *after), axis=axis, keepdims=keepdims)
+                assert got == sr.Known(expected), (reduction, before, sizes, after, axis, keepdims)
+        if reduction == "reduce" or reduction in QUANTILE_FAMILY:
+            answer = ask(("*B",), axis=(), keepdims=True)
+            assert isinstance(answer, sr.Unknown) and answer.likely == run, (reduction, answer)
+            assert ask(("*B",), axis=(), keepdims=True, facts=one_axis) == run
+            assert ask(("*B", "n"), axis=(), keepdims=True) == sr.Known((sr.Run("B"), sr.sym("n")))
+            assert ask(("*B",), axis=()) == run
 
 
 def test_the_gate_refuses_an_iterator_before_the_guards_read_it() -> None:
