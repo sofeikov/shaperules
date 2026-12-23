@@ -34,7 +34,7 @@ from . import layout as _layout
 from ._gate import gated
 from .axes import expand_dims, moveaxis, squeeze, swapaxes, transpose
 from .cases import FALSE, TRUE, Condition
-from .chains import Chain, Ref, Step, requires
+from .chains import Chain, Ref, Step, _Scalar, _Unlaid, requires
 from .dims import (
     AnyDim,
     Dim,
@@ -303,10 +303,18 @@ def _synthesize_adapter_bound(
     *,
     facts: Facts | None = None,
     layout: Layout | None = None,
+    held: _Scalar | _Unlaid | None = None,
     zero_copy: bool = False,
     max_candidates: int = 64,
 ) -> tuple[Adapter, ...]:
-    """Run `synthesize_adapter` verifying shapes through `dialect` when provided."""
+    """Run `synthesize_adapter` verifying shapes through `dialect` when provided.
+
+    `held` stands in for `layout` where the source is a NumPy scalar or its
+    layout is not known. An unknown layout is searched with an unknown stride
+    for each axis: what is proven a view is one for every layout. The rest is
+    left open, since a `reshape` of an array of one element broadcast to the
+    whole shape is always a view.
+    """
     if facts is not None and not isinstance(facts, Facts):
         raise TypeError(f"facts must be a Facts object, not {facts!r}")
     if layout is not None and not isinstance(layout, Layout):
@@ -322,8 +330,11 @@ def _synthesize_adapter_bound(
     target = cast(Sizes, raw_target)
     if layout is not None and layout.shape != source_shape:
         raise ValueError(f"layout has shape {fmt_shape(layout.shape)}, expected {fmt_shape(source_shape)}")
-    initial_layout = _layout.c_order(source_shape) if layout is None else layout
-    search = _Search(source_shape, target, initial_layout, facts, dialect, zero_copy)
+    if isinstance(held, _Unlaid):
+        initial_layout = Layout(source_shape, [forms.atom(f"stride#{axis}") for axis in range(len(source_shape))])
+    else:
+        initial_layout = _layout.c_order(source_shape) if layout is None else layout
+    search = _Search(source_shape, target, initial_layout, facts, dialect, zero_copy, held)
     return tuple(itertools.islice(search.ranked(), max_candidates))
 
 
@@ -464,7 +475,14 @@ class _Search:
     """
 
     def __init__(
-        self, source: Sizes, target: Sizes, layout: Layout, facts: Facts | None, dialect: Any | None, zero_copy: bool
+        self,
+        source: Sizes,
+        target: Sizes,
+        layout: Layout,
+        facts: Facts | None,
+        dialect: Any | None,
+        zero_copy: bool,
+        held: _Scalar | _Unlaid | None = None,
     ) -> None:
         self.source = source
         self.target = target
@@ -472,6 +490,7 @@ class _Search:
         self.facts = facts
         self.dialect = dialect
         self.zero_copy = zero_copy
+        self.held = held
         self.models_buffers = dialect is None or dialect.name == "numpy"
         self.sizes = _Sizes(source, layout, target, facts)
         self.seen: set[Pipeline] = set()
@@ -532,7 +551,7 @@ class _Search:
 
     def _prove(self, steps: Pipeline, mixes_axes: bool) -> Adapter | None:
         return _prove(
-            steps, self.source, self.target, self.layout, self.facts, self.dialect, self.sizes, mixes_axes
+            steps, self.source, self.target, self.layout, self.facts, self.dialect, self.sizes, mixes_axes, self.held
         )
 
     def _passes(self) -> Iterator[tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]]]:
@@ -1244,6 +1263,7 @@ def _prove(
     dialect: Any | None,
     sizes: _Sizes,
     mixes_axes: bool,
+    held: _Scalar | _Unlaid | None = None,
 ) -> Adapter | None:
     """Verify shape soundness (under `dialect`) and strided zero-copy status."""
     shape: Shape = source
@@ -1256,7 +1276,7 @@ def _prove(
     if not _shapes_equal(shape, target, facts):
         return None
 
-    proof = _prove_buffer(steps, source, target, initial_layout, facts, dialect, sizes)
+    proof = _prove_buffer(steps, source, target, initial_layout, facts, dialect, sizes, held)
     if proof is None:
         return None
     guard, complete, doubt = proof
@@ -1278,6 +1298,7 @@ def _prove_buffer(
     facts: Facts | None,
     dialect: Any | None,
     sizes: _Sizes,
+    held: _Scalar | _Unlaid | None = None,
 ) -> BufferProof | None:
     """Say when `steps` keep the buffer: `(guard, complete, doubt)`, or None where a layout rule refuses.
 
@@ -1289,11 +1310,26 @@ def _prove_buffer(
     if dialect is not None and dialect.name != "numpy":
         reason = f"zero-copy layout proofs are supported for numpy only, not {dialect.name}"
         return FALSE, False, Unknown(reason)
+    if isinstance(held, _Scalar):
+        if held.maybe:
+            return FALSE, False, Unknown("the operand may be a NumPy scalar, which has no buffer to keep")
+        return FALSE, True, Unknown("the operand is a NumPy scalar, which has no buffer to keep")
 
     current_layout: Any = initial_layout
     copies = False
     doubt: Unknown[bool] | None = None
     for step in steps:
+        if step.op is AdapterOp.RESHAPE:
+            # First, since it costs much less than `layout.reshape` and settles most of the views.
+            kept = _kept_layout(current_layout, step.args[0], sizes)
+            if kept is None and isinstance(held, _Unlaid):
+                # `layout.reshape` proves no more here, and its cases would only tell of the unknown strides.
+                if not any(sizes.equal(size, 0) for size in source):
+                    return FALSE, False, Unknown(held.reason)
+                kept = _layout.c_order(step.args[0])
+            if kept is not None:
+                current_layout = kept
+                continue
         outcome = _layout_rule(step.op, current_layout, *step.args, facts=facts)
         if isinstance(outcome, Known):
             if isinstance(outcome.value, Reshaped):
@@ -1301,8 +1337,6 @@ def _prove_buffer(
                 copies = copies or not outcome.value.view
             else:
                 current_layout = outcome.value
-        elif step.op is AdapterOp.RESHAPE and (kept := _kept_layout(current_layout, step.args[0], sizes)) is not None:
-            current_layout = kept
         elif isinstance(outcome, Unknown):
             likely: Known[bool] | None = None
             if isinstance(outcome.likely, Known) and isinstance(outcome.likely.value, Reshaped):

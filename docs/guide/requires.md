@@ -92,7 +92,7 @@ n == 0 or m == 0 or n == 1 or (n >= 2 and m == 1)
 
 ```
 
-Every other step makes a new array. Most of NumPy's functions lay it out like their operands (`order="K"`): in C order where every operand is C-contiguous, but `matmul` of a transposed array need not be. `requires` follows such a result in C order only where it knows the operands are C-contiguous, or where the function always gives C order (`dot`, `outer`, `tensordot`, `repeat`, `searchsorted`, `arg_reduce`, `argpartition`, `flatnonzero`). Otherwise, and for `broadcast_to`, `broadcast_arrays`, `argwhere`, `nonzero` and an advanced index after a slice, a later `reshape` or `ravel` of it is left open.
+Every other step makes a new array. Most of NumPy's functions lay it out like their operands (`order="K"`): in C order where every operand is C-contiguous, but `matmul` of a transposed array need not be. `requires` follows such a result in C order only where it knows that the strides of the operands are those of C order, or where the function always gives C order (`dot`, `outer`, `tensordot`, `repeat`, `searchsorted`, `arg_reduce`, `argpartition`, `flatnonzero`). Otherwise, and for `broadcast_to`, `broadcast_arrays`, `argwhere`, `nonzero` and an advanced index after a slice, a later `reshape` or `ravel` of it is left open. The strides count also where an operand has no elements: with `y = swapaxes(x, 0, 1)` of 3-d `x`, the sum of `y[..., 0:0]` over its last axis has elements, and NumPy lays them out like `y`, not in C order. So an input with no layout given is taken as a new array, such as `numpy.zeros` makes: for an empty cut of a larger array, give the layout of the cut with `layouts=`.
 
 `Step("ravel", Ref(...))` follows NumPy's `np.ravel` in C order, which keeps the buffer only when the array is C-contiguous, whereas `reshape(..., (-1,))` also views a strided 1-d slice:
 
@@ -132,7 +132,12 @@ m == 0 or n == 0 or m == 1 or n == 1
 
 ```
 
-NumPy gives a scalar, not an array with no axes, for some results with no axes: `x @ x` of a 1-d `x`, the products, the reductions, `clip` and `searchsorted` there, and `x[0]` of a 1-d `x`, an index that takes every axis with an integer and has no `...` (`x[0, ...]` is a view). A scalar has no buffer to keep, so `requires` drops every path where `reshape` or `ravel` takes one; `transpose`, `squeeze`, `moveaxis` and `swapaxes` of a scalar give the scalar back, and `expand_dims` a new array.
+NumPy gives a scalar, not an array with no axes, for some results with no axes. A scalar has no buffer to keep, so `requires` drops every path where `reshape` or `ravel` takes one. What NumPy gives where a result has no axes:
+
+- A scalar: `matmul`, `dot`, `inner` and `vecdot`, as in `x @ x` of a 1-d `x`; the reductions, but for those below; `clip` and `searchsorted`; and an index that takes every axis with an integer and has no `...`, as in `x[0]` of a 1-d `x`.
+- What the operand is, a scalar or an array: `transpose`, `squeeze`, `moveaxis`, `swapaxes`, and `diff` with `n=0`.
+- A scalar or an array, so that a later `reshape` or `ravel` is left open: `broadcast`, which stands for `x + y`, a scalar, and for the shape alone; `function_shape`; and `median`, `nanmedian`, `quantile`, `percentile`, `nanquantile` and `nanpercentile` with `keepdims=True`, which give an array in NumPy 2.5. `reduce` with `keepdims=True` may stand for `median`, so it is left open too, unless `needs_elements=True`.
+- An array: every other rule, such as `where`, `tensordot`, and an index with `...`, as in `x[0, ...]`. `expand_dims` of a scalar is a new array.
 
 Layouts model NumPy's memory views alone; calling `sr.library("jax").requires(..., no_copy=True)` or `sr.library("torch").requires(..., no_copy=True)` raises `ValueError`.
 

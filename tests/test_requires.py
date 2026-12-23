@@ -1096,6 +1096,9 @@ def test_requires_no_copy_matches_numpy(
         # `transpose` of a scalar is the scalar.
         ({"x": ("a",)}, [Step("dot", Ref("x"), Ref("x")), Step("transpose", Ref(0)), Step("ravel", Ref(1))],
          lambda x: (np.transpose(np.dot(x, x)), np.ravel), True),
+        # So it is where the operand is given by its name.
+        ({"x": ("a",)}, [Step("dot", Ref("x"), Ref("x")), Step("transpose", shape=Ref(0)), Step("ravel", Ref(1))],
+         lambda x: (np.transpose(np.dot(x, x)), np.ravel), True),
         ({"x": ("a", "b")}, [Step("reduce", Ref("x")), Step("reshape", Ref(0), (1,))],
          lambda x: (np.sum(x), lambda r: np.reshape(r, (1,))), True),
         # An index that takes every axis with an integer gives a scalar; with `...` it gives a view.
@@ -1124,6 +1127,280 @@ def test_requires_no_copy_numpy_scalars(
         kept = np.shares_memory(last(before), before)
         assert kept is not copies
         assert pre.guard.holds(sizes) is not copies, (steps, sizes, pre.guard)
+
+
+@pytest.mark.parametrize(("shape", "steps"), [
+    # `y` with `y` is `y + y`, in the order of `y`, and a view of it given by its name keeps that.
+    (("a", "a"), [
+        Step("transpose", Ref("x")), Step("broadcast", Ref(0), Ref(0)), Step("expand_dims", shape=Ref(1), axis=0),
+    ]),
+    # `x + x` of arrays with no axes is a NumPy scalar.
+    ((), [Step("broadcast", Ref("x"), Ref("x"))]),
+])
+def test_requires_no_copy_leaves_open_what_may_copy(shape: tuple[str, ...], steps: list[Step]) -> None:
+    pre = sr.requires(Chain({"x": shape}, [*steps, Step("reshape", Ref(len(steps) - 1), (-1,))]), no_copy=True)
+    assert not pre.complete and pre.necessary == TRUE
+    x = np.zeros((2,) * len(shape))
+    y = np.expand_dims(x.T + x.T, 0) if shape else x + x
+    assert not np.shares_memory(y, np.reshape(y, (-1,)))
+    assert not pre.guard.holds({"a": 2})
+
+
+_REDUCED_WITH_KEEPDIMS = [
+    (name, axis, keepdims)
+    for name in sr.reduce_shape_names() for axis in (None, ()) for keepdims in (False, True)
+    if not (name in ("argmax", "argmin", "nanargmax", "nanargmin") and axis == ())
+]
+
+
+def _reduced(name: str, axis: Any, keepdims: bool) -> Callable[[Any], Any]:
+    middle = (0.5,) if name.endswith("ile") else ()
+    return lambda x: getattr(np, name)(x, *middle, axis=axis, keepdims=keepdims)
+
+
+_NO_AXES: list[tuple[Step, Callable[[Any], Any]]] = [
+    *((Step("reduce_shape", name, Ref("x"), axis, kept), _reduced(name, axis, kept))
+      for name, axis, kept in _REDUCED_WITH_KEEPDIMS),
+    (Step("reduce_shape", name="median", shape=Ref("x"), keepdims=True), _reduced("median", None, True)),
+    (Step("reduce", Ref("x"), None, True), _reduced("sum", None, True)),
+    (Step("reduce", Ref("x"), None, True), _reduced("nanmedian", None, True)),
+    (Step("reduce", Ref("x"), keepdims=True, needs_elements=True), _reduced("max", None, True)),
+    (Step("arg_reduce", Ref("x"), None, True), _reduced("argmax", None, True)),
+    (Step("broadcast", Ref("x"), Ref("x")), lambda x: x + x),
+    (Step("broadcast_to", Ref("x"), ()), lambda x: np.broadcast_to(x, ())),
+    (Step("clip", Ref("x"), None, Ref("x")), lambda x: np.clip(x, None, x)),
+    (Step("diff", Ref("x"), 0), lambda x: np.diff(x, 0)),
+    (Step("diff", shape=Ref("x"), n=0), lambda x: np.diff(x, n=0)),
+    (Step("dot", Ref("x"), Ref("x")), lambda x: np.dot(x, x)),
+    (Step("expand_dims", Ref("x"), ()), lambda x: np.expand_dims(x, ())),
+    (Step("index", Ref("x"), ()), lambda x: x[()]),
+    (Step("index", Ref("x"), Ellipsis), lambda x: x[...]),
+    (Step("inner", Ref("x"), Ref("x")), lambda x: np.inner(x, x)),
+    (Step("like", Ref("x")), np.zeros_like),
+    (Step("moveaxis", Ref("x"), (), ()), lambda x: np.moveaxis(x, (), ())),
+    (Step("pad", Ref("x"), 1), lambda x: np.pad(x, 1)),
+    (Step("searchsorted", (3,), Ref("x")), lambda x: np.searchsorted(np.ones(3), x)),
+    (Step("squeeze", Ref("x")), np.squeeze),
+    (Step("tensordot", Ref("x"), Ref("x"), 0), lambda x: np.tensordot(x, x, 0)),
+    (Step("tile", Ref("x"), ()), lambda x: np.tile(x, ())),
+    (Step("transpose", Ref("x")), np.transpose),
+    (Step("where", Ref("x"), Ref("x"), Ref("x")), lambda x: np.where(x, x, x)),
+]
+"""A call of each rule whose result has no axes where its operand has none, and what NumPy runs for it."""
+
+
+@pytest.mark.parametrize(("step", "call"), _NO_AXES, ids=lambda value: str(value.rule) if type(value) is Step else "")
+@pytest.mark.parametrize("scalar", [False, True])
+def test_requires_no_copy_knows_which_results_with_no_axes_are_scalars(
+    step: Step, call: Callable[[Any], Any], scalar: bool
+) -> None:
+    """`ravel` copies a NumPy scalar and keeps the buffer of an array with no axes (#301)."""
+    x: Any = np.float64(1) if scalar else np.array(1.0)
+    before = call(x)
+    assert np.shape(before) == ()
+    kept = isinstance(before, np.ndarray) and np.shares_memory(before, np.ravel(before))
+    chain = Chain({"x": ()}, [step, Step("ravel", Ref(0))])
+    if scalar:
+        def of_scalar(value: Any) -> Any:
+            return Ref(0) if isinstance(value, Ref) else value
+
+        after = Step(step.rule, *map(of_scalar, step.args), **{k: of_scalar(v) for k, v in step.kwargs.items()})
+        chain = Chain({"x": ("n",)}, [Step("matmul", Ref("x"), Ref("x")), after, Step("ravel", Ref(1))])
+    pre = sr.requires(chain, no_copy=True)
+    assert pre.guard == (TRUE if kept and pre.complete else FALSE)
+    assert pre.necessary == (TRUE if kept or not pre.complete else FALSE)
+    # Left open: `reduce` and `broadcast`, which stand for more than one call, and what differs with NumPy's version.
+    name = step.kwargs.get("name", step.args[0] if step.args else None)
+    keepdims = True in (*step.args[3:], step.kwargs.get("keepdims"))
+    differs = step.rule == "reduce_shape" and keepdims and str(name).endswith(("median", "ile"))
+    stands_for_more = step.rule == "broadcast" or (step.rule == "reduce" and "needs_elements" not in step.kwargs)
+    assert pre.complete is not (differs or stands_for_more)
+
+
+@pytest.mark.parametrize("scalar", [
+    Step("broadcast", Ref("x"), Ref("x")), Step("reduce_shape", "median", Ref("x"), keepdims=True),
+])
+@pytest.mark.parametrize(("view", "shape", "last"), [
+    (Step("expand_dims", Ref(0), 0), (1,), True),
+    (Step("index", Ref(0), None), (1,), True),
+    (Step("index", Ref(0), Ellipsis), (), True),
+    (Step("transpose", Ref(0)), (), None),
+    (Step("moveaxis", Ref(0), (), ()), (), None),
+    (Step("squeeze", Ref(0)), (), None),
+    (Step("diff", Ref(0), 0), (), None),
+    (Step("index", Ref(0), ()), (), False),
+])
+def test_requires_no_copy_of_a_view_of_what_may_be_a_scalar(
+    scalar: Step, view: Step, shape: tuple[int, ...], last: bool | None
+) -> None:
+    """No view of it calls `reshape` or `ravel`. `last` says whether a `ravel` of the view keeps a buffer, if known."""
+    pre = sr.requires(Chain({"x": ()}, [scalar, view]), no_copy=True)
+    assert (pre.guard, pre.complete, [path.shape for path in pre.paths]) == (TRUE, True, [shape])
+    then = sr.requires(Chain({"x": ()}, [scalar, view, Step("ravel", Ref(1))]), no_copy=True)
+    assert then.complete is (last is not None)
+    assert then.guard == (TRUE if last else FALSE)
+    assert then.necessary == (FALSE if last is False else TRUE)
+
+
+_CUT = (Ellipsis, slice(0, 0))
+_SUM = Step("reduce", Ref(1), -1)
+_JOIN = Step("vstack", [Ref(2), Ref("y"), Ref("y")])
+
+
+@pytest.mark.parametrize(("inputs", "steps", "run"), [
+    # The strides of the array cut to nothing are those of `x` with its axes swapped, and the sum follows them.
+    ({"x": (3, 2, 4)}, [Step("swapaxes", Ref("x"), 0, 1), Step("index", Ref(0), _CUT), _SUM],
+     lambda x: np.swapaxes(x, 0, 1)[..., 0:0].sum(-1)),
+    ({"x": (3, 2, 6, 4), "w": (0, 5)},
+     [Step("swapaxes", Ref("x"), 0, 1), Step("index", Ref(0), _CUT), Step("matmul", Ref(1), Ref("w"))],
+     lambda x, w: np.swapaxes(x, 0, 1)[..., 0:0] @ w),
+    # A `reshape` to the same shape keeps the strides.
+    ({"x": (3, 2, 4)},
+     [Step("index", Ref("x"), _CUT), Step("swapaxes", Ref(0), 0, 1), Step("reshape", Ref(1), (2, 3, 0)),
+      Step("reduce", Ref(2), -1)],
+     lambda x: np.reshape(np.swapaxes(x[..., 0:0], 0, 1), (2, 3, 0)).sum(-1)),
+    # A `reshape` to another shape gives strides that are not 0, where a new array has strides of 0.
+    ({"x": (3, 2, 0)}, [Step("reshape", Ref("x"), (2, 3, 0)), Step("swapaxes", Ref(0), 0, 1), _SUM],
+     lambda x: np.swapaxes(np.reshape(x, (2, 3, 0)), 0, 1).sum(-1)),
+    # So does one with a -1, also where the shape stays the same.
+    ({"x": (3, 2, 4)},
+     [Step("index", Ref("x"), _CUT), Step("swapaxes", Ref(0), 0, 1), Step("reshape", Ref(1), (2, 3, -1)),
+      Step("swapaxes", Ref(2), 0, 1), Step("reduce", Ref(3), -1)],
+     lambda x: np.swapaxes(np.reshape(np.swapaxes(x[..., 0:0], 0, 1), (2, 3, -1)), 0, 1).sum(-1)),
+    ({"x": (3, 2, 0)},
+     [Step("swapaxes", Ref("x"), 0, 1), Step("reshape", Ref(0), newshape=(2, 3, -1)), Step("swapaxes", Ref(1), 0, 1),
+      Step("reduce", Ref(2), -1)],
+     lambda x: np.swapaxes(np.reshape(np.swapaxes(x, 0, 1), (2, 3, -1)), 0, 1).sum(-1)),
+    # `numpy.expand_dims` is a `reshape`.
+    ({"x": (3, 2, 4)},
+     [Step("index", Ref("x"), _CUT), Step("swapaxes", Ref(0), 0, 1), Step("expand_dims", Ref(1), 0),
+      Step("swapaxes", Ref(2), 1, 2), Step("reduce", Ref(3), -1)],
+     lambda x: np.swapaxes(np.expand_dims(np.swapaxes(x[..., 0:0], 0, 1), 0), 1, 2).sum(-1)),
+    ({"x": ("n", 3, 5)},
+     [Step("swapaxes", Ref("x"), 1, 2), Step("expand_dims", Ref(0), 0), Step("swapaxes", Ref(1), 2, 3),
+      Step("reduce", Ref(2), 1)],
+     lambda x: np.swapaxes(np.expand_dims(np.swapaxes(x, 1, 2), 0), 2, 3).sum(1)),
+    # The strides (0, 0, 1) of `c_order((3, 2, 0))` stay the same when the axes are swapped, those of an array need not.
+    ({"x": sr.layout.c_order((3, 2, 0))}, [Step("swapaxes", Ref("x"), 0, 1), Step("reduce", Ref(0), -1)],
+     lambda x: np.swapaxes(np.reshape(x, (2, 3, 0)).reshape(3, 2, 0), 0, 1).sum(-1)),
+    # The layout has the strides (15, 5, 1) of C order for `(0, 3, 5)`; the array NumPy gives there has not.
+    ({"x": ("n", 3, 5)},
+     [Step("swapaxes", Ref("x"), 1, 2), Step("reshape", Ref(0), ("n", 1, 5, 3)), Step("swapaxes", Ref(1), 2, 3),
+      Step("reduce", Ref(2), 0)],
+     lambda x: np.swapaxes(np.reshape(np.swapaxes(x, 1, 2), (len(x), 1, 5, 3)), 2, 3).sum(0)),
+    # Cut to nothing where `k` is at least the size of the axis.
+    ({"x": ("n", 2, 4)},
+     [Step("swapaxes", Ref("x"), 0, 1), Step("index", Ref(0), (Ellipsis, slice(sr.dim("k"), None))), _SUM],
+     lambda x: np.swapaxes(x, 0, 1)[..., 4:].sum(-1)),
+    # A `reshape` to the same shape keeps the strides (4, 1), also of an array in C order. A new array has (1, 1).
+    ({"x": (3, 4), "y": (1, 3)},
+     [Step("index", Ref("x"), _CUT), Step("reshape", Ref(0), (3, 0)), Step("transpose", Ref(1)), _JOIN],
+     lambda x, y: np.vstack([np.reshape(x[..., 0:0], (3, 0)).T, y, y])),
+    ({"x": ("a", 4), "y": (1, "a")},
+     [Step("index", Ref("x"), _CUT), Step("reshape", Ref(0), ("a", 0)), Step("transpose", Ref(1)), _JOIN],
+     lambda x, y: np.vstack([np.reshape(x[..., 0:0], (len(x), 0)).T, y, y])),
+    # The new shape is the old one at some sizes only.
+    ({"x": ("a", 4), "y": (1, "b")},
+     [Step("index", Ref("x"), _CUT), Step("reshape", Ref(0), ("b", 0)), Step("transpose", Ref(1)), _JOIN],
+     lambda x, y: np.vstack([np.reshape(x[..., 0:0], (y.shape[1], 0)).T, y, y])),
+    ({"x": (3, 4), "y": (1, 3)},
+     [Step("index", Ref("x"), _CUT), Step("expand_dims", Ref(0), ()), Step("transpose", Ref(1)), _JOIN],
+     lambda x, y: np.vstack([np.expand_dims(x[..., 0:0], ()).T, y, y])),
+    # A slice with a step that leaves nothing keeps the stride of its axis, here 1 and not 2.
+    ({"x": sr.layout.f_order((2, 3, 1)), "y": (1, 1, 3)},
+     [Step("index", Ref("x"), slice(0, 0)), Step("swapaxes", Ref(0), 1, 2), Step("index", Ref(1), slice(None, None, 2)),
+      _JOIN],
+     lambda x, y: np.vstack([np.swapaxes(np.asfortranarray(x)[0:0], 1, 2)[::2], y, y])),
+    ({"x": (3, 2, 1), "y": (1, 3, 2)},
+     [Step("index", Ref("x"), _CUT), Step("transpose", Ref(0), (2, 0, 1)), Step("index", Ref(1), slice(None, None, 2)),
+      _JOIN],
+     lambda x, y: np.vstack([np.transpose(x[..., 0:0], (2, 0, 1))[::2], y, y])),
+    # The strides (4, 2) of an array cut to nothing stay where a case then gives `a` a size.
+    ({"x": sr.Layout(("a", 3, 2), (12, 4, 2)), "y": (1, "3*a")},
+     [Step("reshape", Ref("x"), (3, "a", 2)), Step("reshape", Ref(0), ("3*a", 2)), Step("index", Ref(1), _CUT),
+      Step("transpose", Ref(2)), Step("vstack", [Ref(3), Ref("y"), Ref("y")])],
+     lambda x, y: np.vstack([np.zeros((len(x), 3, 4))[..., ::2].reshape(3 * len(x), 2)[..., 0:0].T, y, y])),
+    # The layout of the sum of two arrays not in C order is not known, and a cut and a `reshape` do not make it known.
+    ({"x": (4, 3, 5)},
+     [Step("swapaxes", Ref("x"), 1, 2), Step("broadcast", Ref(0), Ref(0)), Step("index", Ref(1), slice(0, 0)),
+      Step("reshape", Ref(2), (0, 5, 3)), Step("reduce", Ref(3), 0)],
+     lambda x: np.reshape((np.swapaxes(x, 1, 2) + np.swapaxes(x, 1, 2))[0:0], (0, 5, 3)).sum(0)),
+])
+def test_requires_no_copy_follows_the_strides_of_an_array_with_no_elements(
+    inputs: dict[str, Any], steps: list[Step], run: Callable[..., Any]
+) -> None:
+    """A reduction or a product over an axis of size 0 has elements, and NumPy orders them by the operand's strides."""
+    sizes = {"n": 3 if steps[-1].args[1:] == (-1,) else 0, "k": 4, "a": 3, "b": 3}
+    chain = Chain(inputs, [*steps, Step("reshape", Ref(len(steps) - 1), (-1,))])
+    made = run(*(np.zeros(sr.substitute_shape(shape, sizes)) for shape in chain.inputs.values()))
+    assert made.size and not np.shares_memory(made, np.reshape(made, (-1,)))
+    pre = sr.requires(chain, no_copy=True)
+    assert not pre.guard.holds(sizes) and pre.necessary.holds(sizes)
+
+
+@pytest.mark.parametrize(("inputs", "steps", "run"), [
+    ({"x": (3, 2, 0)}, [Step("reduce", Ref("x"), -1)], lambda x: x.sum(-1)),
+    ({"x": sr.layout.c_order((3, 2, 0))}, [Step("reduce", Ref("x"), -1)], lambda x: x.sum(-1)),
+    ({"x": (3, 2, 4)}, [Step("index", Ref("x"), _CUT), Step("reduce", Ref(0), -1)], lambda x: x[..., 0:0].sum(-1)),
+    ({"x": (3, "b", 4)}, [Step("index", Ref("x"), _CUT), Step("reduce", Ref(0), -1)], lambda x: x[..., 0:0].sum(-1)),
+    # `expand_dims` and a `reshape` to another shape give an array with no elements new strides, in C order.
+    ({"x": (3, 2, 4)},
+     [Step("index", Ref("x"), _CUT), Step("swapaxes", Ref(0), 0, 1), Step("expand_dims", Ref(1), 0),
+      Step("reduce", Ref(2), -1)],
+     lambda x: np.expand_dims(np.swapaxes(x[..., 0:0], 0, 1), 0).sum(-1)),
+    ({"x": (3, 2, 4)},
+     [Step("index", Ref("x"), _CUT), Step("swapaxes", Ref(0), 0, 1), Step("reshape", Ref(1), (3, 2, 0)),
+      Step("reduce", Ref(2), -1)],
+     lambda x: np.reshape(np.swapaxes(x[..., 0:0], 0, 1), (3, 2, 0)).sum(-1)),
+    ({"x": ("a", "b", "c")},
+     [Step("swapaxes", Ref("x"), 0, 1), Step("swapaxes", Ref(0), 0, 1), _SUM],
+     lambda x: np.swapaxes(np.swapaxes(x, 0, 1), 0, 1).sum(-1)),
+    ({"x": ("a", "b", "c")},
+     [Step("reshape", Ref("x"), ("a*b", 1, "c")), Step("transpose", Ref(0), (2, 0, 1)), Step("squeeze", Ref(1), 2),
+      Step("index", Ref(2), (slice(None), None)), Step("moveaxis", Ref(3), 0, 2), Step("broadcast", Ref(4))],
+     lambda x: np.moveaxis(np.squeeze(np.transpose(
+         np.reshape(x, (x.shape[0] * x.shape[1], 1, x.shape[2])), (2, 0, 1)), 2)[:, None], 0, 2) + 1),
+])
+def test_requires_no_copy_knows_c_order_where_sizes_may_be_0(
+    inputs: dict[str, Any], steps: list[Step], run: Callable[..., Any]
+) -> None:
+    """Strides in C order give a result in C order, whether the array has elements or not."""
+    chain = Chain(inputs, [*steps, Step("reshape", Ref(len(steps) - 1), (-1,))])
+    pre = sr.requires(chain, no_copy=True)
+    assert pre.complete and pre.guard == TRUE
+    for values in itertools.product((0, 2, 3), repeat=3):
+        made = run(np.zeros(sr.substitute_shape(chain.inputs["x"], dict(zip("abc", values, strict=True)))))
+        assert not made.size or np.shares_memory(made, np.reshape(made, (-1,)))
+
+
+@pytest.mark.parametrize(("shape", "steps", "run"), [
+    ((3, 2, 0), [Step("broadcast", Ref(0), Ref(0))], lambda x: x + x),
+    (("a", 2, 0), [Step("broadcast", Ref(0), Ref(0))], lambda x: x + x),
+    ((3, 2, 0), [Step("concatenate", [Ref(0), Ref(0)], 0)], lambda x: np.concatenate([x, x], 0)),
+    ((3, 2, 4), [Step("index", Ref(0), _CUT), Step("broadcast", Ref(1), Ref(1))], lambda x: x[..., 0:0] + 1),
+    ((3, 2, 0), [Step("broadcast_to", Ref(0), (4, 2, 3, 0))], lambda x: np.broadcast_to(x, (4, 2, 3, 0))),
+])
+def test_requires_no_copy_of_an_unknown_layout_with_no_elements(
+    shape: tuple[Any, ...], steps: list[Step], run: Callable[[Any], Any]
+) -> None:
+    """NumPy always gives a view of an array with no elements, so its layout need not be known."""
+    def base(array: Any) -> Any:
+        return array if array.base is None else base(array.base)
+
+    x = np.zeros(sr.substitute_shape(shape, {"a": 3}))
+    made = run(np.swapaxes(x, 0, 1))
+    before = [Step("swapaxes", Ref("x"), 0, 1), *steps]
+    for step, viewed in (
+        (Step("ravel", Ref(len(steps))), np.ravel(made)),
+        (Step("reshape", Ref(len(steps)), (-1,)), np.reshape(made, (-1,))),
+        (Step("reshape", Ref(len(steps)), (0, 7)), np.reshape(made, (0, 7))),
+    ):
+        assert base(viewed) is base(made)
+        pre = sr.requires(Chain({"x": shape}, [*before, step]), no_copy=True)
+        assert (pre.guard, pre.complete, [path.shape for path in pre.paths]) == (TRUE, True, [viewed.shape])
+    # The shape is still checked.
+    pre = sr.requires(Chain({"x": shape}, [*before, Step("reshape", Ref(len(steps)), (7,))]), no_copy=True)
+    assert (pre.guard, pre.complete) == (FALSE, True)
 
 
 def test_requires_no_copy_examples_and_errors() -> None:

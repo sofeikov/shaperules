@@ -50,10 +50,23 @@ from ._demand import (
     solve_step_edits,
 )
 from ._gate import gated
-from .adapters import Adapter, _synthesize_adapter_bound
+from .adapters import Adapter, _shapes_equal, _synthesize_adapter_bound
 from .axes import normalize_axes
 from .cases import TRUE, AllOf, AnyOf, Condition, any_of
-from .chains import _SHAPE_RULES, Chain, Ref, Step, _fresh_in, _resolve, _step_paths
+from .chains import (
+    _SHAPE_RULES,
+    Chain,
+    Ref,
+    Step,
+    _fresh_in,
+    _given_by,
+    _lookup_in,
+    _resolve,
+    _Scalar,
+    _Source,
+    _step_paths,
+    _Unlaid,
+)
 from .dims import (
     ANY,
     AnyDim,
@@ -61,6 +74,7 @@ from .dims import (
     Run,
     Shape,
     ShapeLike,
+    Sizes,
     as_shape,
     can_be,
     equal,
@@ -74,6 +88,7 @@ from .dims import (
 )
 from .facts import Contradiction, Facts
 from .forms import PolyForm
+from .layout import Layout, c_order
 from .outcome import Known, Outcome, Unknown
 
 _MAX_STATES = 512
@@ -229,7 +244,11 @@ class EdgeEdit:
             that and an index for joins taking a list of operands: `(0, 1)`
             or `("shapes", 1)`.
         source_ref: The original producer `Ref` adapted by `adapter`.
-        adapter: The proven view pipeline inserted on this edge.
+        adapter: The proven view pipeline inserted on this edge. Its `view`,
+            `guard` and `complete` are those of the array it reads in the
+            repaired chain: an input as `Chain.layouts` lays it out, or the
+            result of a step as NumPy lays it out after the other edits.
+            `view` is `Unknown` where that layout is not known and matters.
     """
 
     consumer: int
@@ -290,7 +309,9 @@ def repair_graph(
     Propagates shape demands backward from `expect` and failing nodes over a
     bounded meet-semilattice, synthesizes in-place `StepEdit`s and optional
     `EdgeEdit` adapter insertions, and verifies every candidate forward through
-    the shape rules. An edit that writes the same call in another way, such as
+    the shape rules. For NumPy the layout of what an adapter reads is followed
+    through the repaired chain, so `Adapter.view` says whether that call keeps
+    the buffer. An edit that writes the same call in another way, such as
     `axis=-1` for the last axis by its number, is never proposed. A spelling
     the library refuses is another call: NumPy takes no `axis=[0]` in a sum,
     so `axis=0` repairs it.
@@ -420,7 +441,8 @@ class _Search:
         self._edges: dict[tuple[Any, ...], list[tuple[ArgLoc, Ref, ShapeDemand, ShapeDemand]]] = {}
         self._solutions: dict[tuple[Any, ...], list[Step]] = {}
         self._targets: dict[tuple[ShapeDemand, Shape, int], list[tuple[Shape, int]]] = {}
-        self._adapters: dict[tuple[Ref | None, Shape, Shape], tuple[Adapter, ...]] = {}
+        self._held: dict[tuple[Any, ...], _Source] = {}
+        self._adapters: dict[tuple[_Source, Shape, Shape], tuple[Adapter, ...]] = {}
         self._adaptable: dict[tuple[Shape, Shape], bool] = {}
         self._runs: dict[tuple[int, ...], _Run] = {}
         self._paths: dict[tuple[Any, ...], tuple[tuple[Condition, ShapeList], ...]] = {}
@@ -505,17 +527,52 @@ class _Search:
             self._adaptable[key] = equal(before, after, self.facts) and not _matches(source, target, self.facts)
         return self._adaptable[key]
 
-    def adapters(self, fed: _Fed, values: Mapping[str | int, Shape]) -> tuple[Adapter, ...]:
-        """The adapters that give what `fed` stands for. Dear to find, so asked only of a repair to be listed."""
+    def adapters(
+        self, fed: _Fed, values: Mapping[str | int, Shape], edits: Sequence[Edit]
+    ) -> tuple[Adapter, ...]:
+        """The adapters that give what `fed` stands for. Dear to find, so asked only of a repair to be listed.
+
+        `edits` are those made before the step that `fed` feeds: they settle
+        the layout an adapter of an earlier step's result reads.
+        """
         source = values[fed.source.to]
-        layout = self.chain.layouts.get(fed.source.to) if isinstance(fed.source.to, str) else None
-        key = (None if layout is None else fed.source, source, fed.target)
+        held = self.held(fed.source.to, source, edits)
+        key = (held, source, fed.target)
         if key not in self._adapters:
+            layout = held if isinstance(held, Layout) else None
+            other = held if isinstance(held, (_Scalar, _Unlaid)) else None
             made = _synthesize_adapter_bound(
-                self.dialect, source, fed.target, facts=self.facts, layout=layout, max_candidates=_MAX_ADAPTERS[0]
+                self.dialect, source, fed.target, facts=self.facts, layout=layout, held=other,
+                max_candidates=_MAX_ADAPTERS[0],
             )
             self._adapters[key] = tuple(adapter for adapter in made if adapter.steps)
         return self._adapters[key]
+
+    def held(self, to: str | int, shape: Shape, edits: Sequence[Edit]) -> _Source:
+        """What NumPy gives for an input, or for a step of the user's chain with `edits`. None stands for C order."""
+        if isinstance(to, str):
+            return self.chain.layouts.get(to)
+        if self.dialect is not None and self.dialect.name != "numpy":
+            return None
+        before = [edit for edit in edits if (edit.step if isinstance(edit, StepEdit) else edit.consumer) <= to]
+        key = (to, shape, *(
+            self.node(edit.step, edit.after).number if isinstance(edit, StepEdit)
+            else (edit.consumer, edit.arg_index, edit.adapter.steps)
+            for edit in before
+        ))
+        if key not in self._held:
+            made = _with_edits(Chain(self.chain.inputs, self.chain.steps[:to + 1], layouts=self.chain.layouts), before)
+            held = _given_by(made, _places(to + 1, before)[to], self.facts, _lookup_in(self.dialect))
+            if isinstance(held, Layout) and (held.shape == shape or _shapes_equal(held.shape, shape, self.facts)):
+                # In the names the adapter is made for. Where the first element lies says nothing of a view.
+                held = Layout(cast(Sizes, shape), held.strides)
+                held = None if held == c_order(shape) else held
+            elif not isinstance(held, _Scalar):
+                # A result with no axes may be a scalar where the walk does not settle it.
+                reason = held.reason if isinstance(held, _Unlaid) else "the layout of the operand is not known"
+                held = _Unlaid(reason, shape) if shape else _Scalar(maybe=True)
+            self._held[key] = held
+        return self._held[key]
 
     def run(self, draft: Draft) -> _Run:
         """Follow `draft` forward from its first step, as if each shape that may be adapted has an adapter."""
@@ -912,17 +969,7 @@ class _Search:
         # The guard may give a size, such as `D == 1`. The adapters are made for the shapes as they are without it.
         values = self.run(found.draft).values
         most = _MAX_ADAPTERS[0 if len(changes) == 1 else 1]
-        choices: list[list[Edit]] = []
-        for change in changes:
-            if change.fed is None:
-                choices.append([StepEdit(change.step, self.chain.steps[change.step], cast(Step, change.after))])
-            else:
-                fed = change.fed
-                choices.append([
-                    EdgeEdit(change.step, change.loc, fed.source, adapter)
-                    for adapter in self.adapters(fed, values)[:most]
-                ])
-        for edits in itertools.product(*choices):
+        for edits in self.chosen(changes, values, most, ()):
             if any(map(self.mends, _fewer_edits(edits))):
                 continue
             chain = _with_edits(self.chain, edits)
@@ -932,6 +979,30 @@ class _Search:
                     yield _build_repair(edits, chain, shapes, TRUE)
                 continue
             yield _build_repair(edits, chain, self.all_shapes(edits, chain, found), found.guard)
+
+    def chosen(
+        self, changes: Sequence[_Change], values: Mapping[str | int, Shape], most: int, edits: tuple[Edit, ...]
+    ) -> Iterator[tuple[Edit, ...]]:
+        """The edits that make `changes`, one tuple for each choice of adapters, after the `edits` chosen already.
+
+        `changes` are in the order of the steps, so what an adapter reads is
+        settled by the edits chosen before it.
+        """
+        if len(edits) == len(changes):
+            yield edits
+            return
+        change = changes[len(edits)]
+        fed = change.fed
+        options: list[Edit]
+        if fed is None:
+            options = [StepEdit(change.step, self.chain.steps[change.step], cast(Step, change.after))]
+        else:
+            options = [
+                EdgeEdit(change.step, change.loc, fed.source, adapter)
+                for adapter in self.adapters(fed, values, edits)[:most]
+            ]
+        for edit in options:
+            yield from self.chosen(changes, values, most, (*edits, edit))
 
     def mends(self, edits: Sequence[Edit]) -> bool:
         """Whether the rules prove the user's chain with `edits`, when an adapter in them may read another shape.
