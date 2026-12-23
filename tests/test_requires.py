@@ -1306,6 +1306,15 @@ _JOIN = Step("vstack", [Ref(2), Ref("y"), Ref("y")])
     ({"x": (3, 4), "y": (1, 3)},
      [Step("index", Ref("x"), _CUT), Step("expand_dims", Ref(0), ()), Step("transpose", Ref(1)), _JOIN],
      lambda x, y: np.vstack([np.expand_dims(x[..., 0:0], ()).T, y, y])),
+    # A slice with a step that leaves nothing keeps the stride of its axis, here 1 and not 2.
+    ({"x": sr.layout.f_order((2, 3, 1)), "y": (1, 1, 3)},
+     [Step("index", Ref("x"), slice(0, 0)), Step("swapaxes", Ref(0), 1, 2), Step("index", Ref(1), slice(None, None, 2)),
+      _JOIN],
+     lambda x, y: np.vstack([np.swapaxes(np.asfortranarray(x)[0:0], 1, 2)[::2], y, y])),
+    ({"x": (3, 2, 1), "y": (1, 3, 2)},
+     [Step("index", Ref("x"), _CUT), Step("transpose", Ref(0), (2, 0, 1)), Step("index", Ref(1), slice(None, None, 2)),
+      _JOIN],
+     lambda x, y: np.vstack([np.transpose(x[..., 0:0], (2, 0, 1))[::2], y, y])),
     # The layout of the sum of two arrays not in C order is not known, and a cut and a `reshape` do not make it known.
     ({"x": (4, 3, 5)},
      [Step("swapaxes", Ref("x"), 1, 2), Step("broadcast", Ref(0), Ref(0)), Step("index", Ref(1), slice(0, 0)),

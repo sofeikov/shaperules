@@ -169,7 +169,8 @@ class _Laid:
     elements, by them (#301). They are those of `layout`, with a size 0 read
     as 1 in each product of sizes, or all 0. `unsure` says that they may be
     others where the array has no elements: a `reshape` may have made new
-    ones, in C order, where `layout` says another order.
+    ones, in C order, where `layout` says another order, and a slice with a
+    step that leaves nothing keeps the stride of its axis.
     """
 
     layout: Layout
@@ -1074,7 +1075,20 @@ def _extract_layout_outcome(value: Any, step: Step, state: _State) -> _Held:
         return _reshaped(step, operand, value, state.facts)
     if not value.shape and _gives_scalar(step, state):
         return _SCALAR
-    return _Laid(value, operand.unsure)
+    return _Laid(value, operand.unsure or _steps_to_nothing(step, value.shape, state.facts))
+
+
+def _steps_to_nothing(step: Step, shape: Shape, facts: Facts) -> bool:
+    """Whether a slice of an index of result `shape` may cut an axis to nothing with a step.
+
+    NumPy then leaves the stride of the axis as it is, where the layout has
+    it times the step: `x[0:0][::2]` has the strides of `x`.
+    """
+    if step.rule != "index":
+        return False
+    key = _argument(step, 1, "key")
+    steps = [item.step for item in (key if isinstance(key, tuple) else (key,)) if isinstance(item, slice)]
+    return any(by not in (None, 1) for by in steps) and not all(at_least(cast(Dim, size), 1, facts) for size in shape)
 
 
 def _reshaped(step: Step, operand: _Laid, made: Layout, facts: Facts) -> _Laid:
