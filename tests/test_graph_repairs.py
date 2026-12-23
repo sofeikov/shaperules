@@ -16,8 +16,19 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 from shaperules import graph
-from shaperules.cases import FALSE, TRUE
-from shaperules.chains import _MAX_TRAILS, _SHAPE_RULES, Chain, Ref, Step, _resolve, _step_paths
+from shaperules.cases import FALSE, TRUE, Condition, all_of, any_of, compare
+from shaperules.chains import (
+    _MAX_TRAILS,
+    _SHAPE_RULES,
+    Chain,
+    Ref,
+    Step,
+    _joined,
+    _resolve,
+    _step_paths,
+    _Trail,
+    _ways,
+)
 from shaperules.dims import names
 from shaperules.graph import (
     EdgeEdit,
@@ -25,6 +36,7 @@ from shaperules.graph import (
     StepEdit,
     _changed_fields,
     _forward_pass,
+    _implies,
     _matches,
     _normal_call,
     _operand_refs,
@@ -669,6 +681,80 @@ def test_a_path_is_given_again_only_where_no_one_shape_fits() -> None:
     assert len(sr.requires(chain).paths) == 1
     found = [repair for repair in _check_guarded(chain) if not repair.edits]
     assert [sr.fmt_shape(repair.shapes[0]) for repair in found] == ["(A, B)", "(A, C)"]
+
+
+def test_a_long_condition_is_split_to_see_that_one_shape_fits() -> None:
+    """The paths that end in `(2, 3)` or `(1, 3)` meet with what they share written once (#326)."""
+    first = slice(None, 2)
+    chain = Chain({"x": ("A", "B"), "y": ("B", "A"), "c": ("C",), "d": ("D",), "e": (3,), "f": ("F",)}, [
+        Step("broadcast", Ref("x"), Ref("y")), Step("index", Ref(0), first), Step("where", Ref("c"), Ref(1), Ref("d")),
+        Step("broadcast", Ref(2), Ref(1)), Step("index", Ref(3), first), Step("where", Ref("e"), Ref(4), Ref("f")),
+    ])
+    paths = _step_paths(None, chain)
+    assert sorted(sr.fmt_shape(path.shapes[-1]) for path in paths) == ["(1, 3)", "(1, 3)", "(2, 3)", "(2, 3)"]
+    assert max(len(str(path.when)) for path in paths) > 250
+    pre = sr.requires(chain)
+    for values in itertools.product((0, 1, 2, 3), repeat=5):
+        sizes = dict(zip("ABCDF", values, strict=True))
+        arrays: dict[str | int, Any] = {
+            name: np.zeros(sr.substitute_shape(shape, sizes)) for name, shape in chain.inputs.items()
+        }
+        ran = True
+        try:
+            for index, step in enumerate(chain.steps):
+                if step.rule == "where":
+                    arrays[index] = np.where(*(arrays[arg.to] for arg in step.args))
+                else:
+                    arrays[index] = _run_step(step, arrays, sizes)
+        except ValueError:
+            ran = False
+        held = [path for path in paths if path.when.holds(sizes)]
+        assert bool(held) == pre.guard.holds(sizes) == ran, sizes
+        for path in held:
+            assert [sr.substitute_shape(shape, sizes) for shape in path.shapes] == [
+                arrays[index].shape for index in range(len(chain.steps))
+            ], sizes
+
+
+def test_the_ways_of_a_joined_condition_state_what_it_shares() -> None:
+    one, two, three, four, five = (compare(name, ">=", 2) for name in "ABCDE")
+    inner = all_of(two, any_of(three, four))
+    assert _ways(all_of(one, two)) == (all_of(one, two),)
+    assert _ways(any_of(one, two)) == (one, two)
+    assert _ways(all_of(one, any_of(inner, five))) == (
+        all_of(one, two, three), all_of(one, two, four), all_of(one, five)
+    )
+
+
+def test_trails_join_only_where_the_shape_fits_all_of_them() -> None:
+    same, other, unit = compare("A", "==", "B"), compare("A", "!=", "B"), compare("C", "==", 1)
+    left, right = (sr.dims.as_shape(("A",)),), (sr.dims.as_shape(("B",)),)
+
+    def joined(*trails: tuple[Condition, Any]) -> list[tuple[str, Any]]:
+        *old, new = (_Trail(when, shapes) for when, shapes in trails)
+        return [(str(trail.when), trail.shapes) for trail in _joined([tuple(old), (new,)], sr.Facts())]
+
+    # `(A,)` is right for the first trail, where `A == B`, and not for the second, where only `C == 1` is known.
+    assert joined((same, right), (unit, right), (other, left)) == [
+        (str(any_of(same, unit)), right), (str(other), left)
+    ]
+    # Here it is right for both, so the three are one.
+    first, second = all_of(same, unit), all_of(same, compare("C", "==", 3))
+    assert joined((first, right), (second, right), (other, left)) == [(str(any_of(first, second, other)), left)]
+
+
+def test_a_guard_is_implied_case_by_case() -> None:
+    known, one, three = compare("A", ">=", 2), compare("n", "==", 1), compare("n", "==", 3)
+    # No fact can hold these two, so they are known only as they are written.
+    left, right = compare("A*B", "!=", "C*D"), compare("A*C", "!=", "B*D")
+    written = all_of(known, any_of(left, right))
+    assert _implies(written, [written], None)
+    assert _implies(written, [left, right], None)
+    assert not _implies(written, [left], None)
+    # Each case states a fact of its own.
+    either = all_of(known, any_of(one, three))
+    assert _implies(either, [compare("n", "<=", 2), three], None)
+    assert not _implies(either, [compare("n", "<=", 2)], None)
 
 
 def test_one_candidate_does_not_fill_the_repairs() -> None:

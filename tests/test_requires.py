@@ -658,7 +658,8 @@ def test_the_guard_of_a_stack_of_layers_grows_with_the_layers(no_copy: bool) -> 
         pre = sr.requires(_layers(count), no_copy=no_copy)
         assert pre.complete and len(pre.paths) == 2 and pre.necessary == pre.guard
         guards[count] = str(pre.guard)
-    assert len(guards[16]) < 3000
+        # Checked at each count, since a guard that doubles would fill the memory at the last one.
+        assert len(guards[count]) < 190 * count
     assert len(guards[24]) - len(guards[16]) < 1.1 * (len(guards[16]) - len(guards[8]))
 
 
@@ -697,6 +698,16 @@ def test_too_many_comparisons_leave_the_paths_open(monkeypatch: pytest.MonkeyPat
             sizes = {**dict.fromkeys(names, 1), name: size, other: size}
             assert short.necessary.holds(sizes) or not full.guard.holds(sizes)
     assert short.necessary.holds(dict.fromkeys(names, 3))
+
+
+def test_a_small_max_paths_does_not_lower_the_limit_on_comparisons(monkeypatch: pytest.MonkeyPatch) -> None:
+    chain = _layers(4, residual=True)
+    whole = sr.requires(chain)
+    # The paths of this chain hold 342 comparisons at most: over 2 for each of 16 paths, below 2 for each of 256.
+    monkeypatch.setattr(chains, "_PATH_LENGTH", 2)
+    assert whole.complete and sr.requires(chain, max_paths=16) == whole
+    monkeypatch.setattr(chains, "_PATH_LENGTH", 1)
+    assert not sr.requires(chain, max_paths=16).complete
 
 
 def test_always_refuses_and_always_runs() -> None:
