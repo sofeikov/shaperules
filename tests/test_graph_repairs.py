@@ -1746,8 +1746,10 @@ def _read_by_adapters(draw: st.DrawFn) -> tuple[Chain, Any, int]:
         elif rule == "swapaxes" and rank > 1:
             last = built.then(Step(rule, last, 0, draw(axis)))
         elif rule == "index" and rank:
-            item = draw(st.sampled_from([slice(None, None, -1), slice(None, None, 2), slice(1, None), 0, -1]))
             if type(shape[at := draw(axis)]) is int:
+                # `slice(1, None)` may have left no element for an integer to take.
+                one = [0, -1] if shape[at] else []
+                item = draw(st.sampled_from([slice(None, None, -1), slice(None, None, 2), slice(1, None), *one]))
                 last = built.then(Step(rule, last, (*[slice(None)] * at, item)))
         elif rule == "broadcast_to" and rank < 4:
             last = built.then(Step(rule, last, (2, *shape)))

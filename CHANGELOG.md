@@ -65,6 +65,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - The guide and the docstring of `repair_graph` say that a chain for torch names its reductions with `reduce_shape`, since `reduce` with `keepdims=True` is `Unknown` there ([#286](https://github.com/sofeikov/shaperules/issues/286)).
 - The three traces in the design of `repair_graph` give the demands that the code computes: a batch axis of a `matmul` operand may be 1 or left out ([#284](https://github.com/sofeikov/shaperules/issues/284)).
 - `test_the_edit_that_was_removed_is_found` draws calls that are one edit away from a proven one, in place of rejecting most of its draws, which failed a health check of Hypothesis at some seeds ([#335](https://github.com/sofeikov/shaperules/issues/335)).
+- The property test of the views of `repair_graph`'s adapters no longer draws an integer index into an axis that `slice(1, None)` left with no elements, a call that NumPy refuses ([#337](https://github.com/sofeikov/shaperules/issues/337)). The draw failed about once in 10,000 examples.
 
 ## 0.20.1 (2026-12-22)
 
