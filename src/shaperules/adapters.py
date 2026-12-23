@@ -239,8 +239,11 @@ def synthesize_adapter(
     Models strided row-major (C-order) memory layouts using a three-phase
     factorization (drop units and split, permute using the coalescence digraph,
     merge and insert units) over a uniform content-primitive `PolyForm`
-    factorization. Emits a bare `reshape(expect)` that does not follow the
-    axes only when no other pipeline exists.
+    factorization. A `reshape(expect)` that reads the whole tensor as one
+    axis follows no axis, so it is given only when no other pipeline is
+    proven. One that reads neighbouring axes of literal sizes in another way
+    can be listed too, with `mixes_axes` True, after every pipeline that keeps
+    the axes.
 
     The search takes the pipelines in the order of the result and proves only
     those it has to, so a small `max_candidates` costs less and gives the
