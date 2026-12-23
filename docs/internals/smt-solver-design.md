@@ -205,6 +205,11 @@ Concrete examples solved by one `joint_unsat` call:
 - `sr.matmul(("n-5", 2, "n"), (3, 4, 5))` $\to$ `Refused("matmul-core", ...)` (core alone is `unsat` under `n - 5 >= 0`).
 - `sr.tensordot(("a+b", "a-b"), (10, 3), axes=2)` $\to$ `unsat` $\to$ `Refused("tensordot-size", ...)`.
 
+What a rule asks must not depend on the facts, so that a proof without facts stands with them ([#295](https://github.com/sofeikov/shaperules/issues/295)):
+
+- The constraints are those of every axis whose sizes differ as written, also of an axis that the facts settle. The facts then only add to the question, and where Z3 answers `unknown`, the fallback to `stated=()` is the question asked without facts. For example, with `m == 3`, `sr.tensordot(("n-5", "m", "n+m"), (3, 7), 2)` still asks about the pair `m` and 3. Without that pair, `n+m` against 7 fits at `m = 0`.
+- `matmul` and `vecdot` ask about the sizes summed over by themselves also where the facts refuse the leading axes (`elementwise.fit_at_once`). For example, `sr.vecdot((0, 0, 0), (0, "n-1", "k+n"))` is `Refused("vecdot-core")` with and without `n % 3 == 0`.
+
 Fast-path gate: call `joint_unsat` only when a rule has at least two undecided axes (or one undecided axis with `facts` that did not already settle it) and no axis is already `Refused`. Concrete shapes (`_fast.py`) and 0- or 1-doubt calls pay zero Z3 cost.
 
 ### 6.2 Multi-library exception-class soundness

@@ -173,7 +173,7 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
     rank = max((len(s) for s in operands), default=0)
     parts: list[Outcome[Dim]] = []
     pieces: list[Later] = []
-    doubtful: dict[int, Refusal] = {}
+    refusals: dict[int, Refusal] = {}
     constraints: list[AxisConstraints] = []
     for axis in range(rank):
         back = rank - axis
@@ -185,9 +185,9 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
         )
         part = stretch(column, refusal, f"sizes at axis {axis - rank}")
         parts.append(part)
+        constraints.append((axis - rank, broadcast_constraints(column)))
+        refusals[axis - rank] = refusal
         if isinstance(part, Unknown):
-            constraints.append((axis - rank, broadcast_constraints(column)))
-            doubtful[axis - rank] = refusal
             pieces.append(partial(stretch_split, column, refusal))
         else:
             pieces.append(part)
@@ -198,7 +198,7 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
 
         def never(axes: tuple[int, ...]) -> Refused:
             if len(axes) == 1:
-                return Refused(doubtful[axes[0]])
+                return Refused(refusals[axes[0]])
             return refused(
                 "broadcast", f"shapes {listing} do not broadcast: no sizes fit {at_once(axes)} at once"
             )
@@ -381,7 +381,7 @@ def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:
     shared = min(len(tail), len(goal_tail))
     back: list[Dim | Outcome[Dim]] = []
     pieces: list[Later] = []
-    doubtful: dict[int, Refusal] = {}
+    refusals: dict[int, Refusal] = {}
     constraints: list[AxisConstraints] = []
     no_runs = at is None and goal_at is None
     for p in range(shared, 0, -1):
@@ -396,24 +396,24 @@ def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:
             axis=-p,
             sizes=(have, want),
         )
-        if isinstance(part, Unknown):
-            if not isinstance(have, AnyDim) and not isinstance(want, AnyDim):
-                constraints.append((-p, [("broadcast_to", have, want)]))
-                doubtful[-p] = refusal
+        if not isinstance(have, AnyDim) and not isinstance(want, AnyDim) and have not in (want, 1):
+            constraints.append((-p, [("broadcast_to", have, want)]))
+            refusals[-p] = refusal
         if no_runs:
             pieces.append(partial(stretch_to_split, have, want, refusal) if isinstance(part, Unknown) else part)
     all_sizes = [d for s in (source, goal) for d in s if not isinstance(d, Run)]
 
     def never(axes: tuple[int, ...]) -> Refused:
         if len(axes) == 1:
-            return Refused(doubtful[axes[0]])
+            return Refused(refusals[axes[0]])
         return refused(
             "broadcast-to",
             f"broadcast_to: {fmt_shape(source)} does not stretch to {fmt_shape(goal)}: "
             f"no sizes fit {at_once(axes)} at once",
         )
 
-    conflict = joint_conflict(constraints, sizes=all_sizes, facts=ACTIVE.get())
+    in_doubt = any(isinstance(part, Unknown) for part in back)
+    conflict = joint_conflict(constraints, sizes=all_sizes, facts=ACTIVE.get()) if in_doubt else None
     if conflict is not None:
         return _ranks_first(source, goal, never(conflict))
     if no_runs:
@@ -691,36 +691,7 @@ def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     answer = checked_first(check_only(core), assemble(parts), apart)
     if any_run((left, right)):
         return answer
-    if isinstance(answer, Unknown) and not isinstance(core, Refused) and not isinstance(leading, Refused):
-        by_axis = batch_constraints(rows[:-2], columns[:-2])
-        all_sizes = [d for s in (left, right) for d in s if not isinstance(d, Run)]
-        facts = ACTIVE.get()
-        if isinstance(core, Known):
-            conflict = joint_conflict(by_axis, sizes=all_sizes, facts=facts)
-            if conflict is not None:
-                return Refused(batch_refusal("matmul", left, right, conflict))
-            if not isinstance(answer.likely, Refused):
-                conflict = joint_conflict(by_axis, sizes=all_sizes, facts=facts, assume_large=True)
-                if conflict is not None:
-                    never = Refused(batch_refusal("matmul", left, right, conflict))
-                    answer = Unknown(answer.reason, never, answer.doubts, answer.partial)
-        elif isinstance(core, Unknown):
-            # Issue #150: return Refused("matmul-core") only when core itself never holds.
-            # When core can hold on some assignment and only core+batch is unsat, keep Unknown
-            # with likely=Refused(core) so the refusal kind matches every assignment.
-            core_pair = (
-                [("meet", core_sizes[0], core_sizes[1])]
-                if not isinstance(core_sizes[0], AnyDim) and not isinstance(core_sizes[1], AnyDim)
-                else []
-            )
-            if core_pair and joint_unsat(core_pair, sizes=all_sizes, facts=facts):
-                return Refused(refusal)
-            constraints = [*core_pair, *(c for _, cs in by_axis for c in cs)]
-            if not isinstance(answer.likely, Refused) and constraints and (
-                joint_unsat(constraints, sizes=all_sizes, facts=facts)
-                or joint_unsat(constraints, sizes=all_sizes, facts=facts, assume_large=True)
-            ):
-                answer = Unknown(answer.reason, Refused(refusal), answer.doubts, answer.partial)
+    answer = fit_at_once(answer, core, core_sizes, refusal, (rows[:-2], columns[:-2]), left, right, "matmul")
     core_pieces: list[Later] = (
         [partial(meet_split, core_sizes, refusal, keep=False)] if isinstance(core, Unknown) else []
     )
@@ -779,6 +750,64 @@ def batch(a: Shape, b: Shape, left: Shape, right: Shape, name: str = "matmul") -
         pieces.append(partial(stretch_split, column, refusal) if isinstance(part, Unknown) else part)
     answer = assemble(_last_refusal_first(parts))
     return answer, ([answer] if isinstance(answer, Refused) else pieces)
+
+
+def fit_at_once(
+    answer: Outcome[Shape],
+    core: Outcome[Dim],
+    core_sizes: Sequence[Dim],
+    refusal: Refusal,
+    leading: tuple[Shape, Shape],
+    left: Shape,
+    right: Shape,
+    name: str,
+) -> Outcome[Shape]:
+    """`answer` of a generalized ufunc without runs, once all the sizes are asked to fit at once.
+
+    NumPy checks the sizes summed over first, so they decide the refusal.
+    Where they may fit, the leading axes that never do refuse the call only
+    if the sizes summed over are known to be equal. Where they are in
+    doubt, they are asked about alone, whatever the leading axes answer:
+    facts that refuse the leading axes must not hide that the sizes summed
+    over never fit (#295). For both together, only the likely reading is the
+    refusal: which of the two NumPy raises depends on the sizes (#150).
+
+    Args:
+        answer: The answer so far, which is given back where it is settled.
+        core: The answer about the sizes summed over.
+        core_sizes: Those two sizes.
+        refusal: Their refusal.
+        leading: The leading axes of the two operands.
+        left: The whole first operand.
+        right: The whole second operand.
+        name: The function, which names the refusal: `matmul-batch`.
+    """
+    if not isinstance(answer, Unknown) or isinstance(core, Refused):
+        return answer
+    facts = ACTIVE.get()
+    sizes = [_size(d) for s in (left, right) for d in s]
+    by_axis = batch_constraints(*leading)
+    if isinstance(core, Known):
+        conflict = joint_conflict(by_axis, sizes=sizes, facts=facts)
+        if conflict is not None:
+            return Refused(batch_refusal(name, left, right, conflict))
+        if not isinstance(answer.likely, Refused):
+            conflict = joint_conflict(by_axis, sizes=sizes, facts=facts, assume_large=True)
+            if conflict is not None:
+                never = Refused(batch_refusal(name, left, right, conflict))
+                return Unknown(answer.reason, never, answer.doubts, answer.partial)
+        return answer
+    a, b = core_sizes
+    core_pair = [] if isinstance(a, AnyDim) or isinstance(b, AnyDim) else [("meet", a, b)]
+    if joint_unsat(core_pair, sizes=sizes, facts=facts):
+        return Refused(refusal)
+    constraints = [*core_pair, *(c for _, cs in by_axis for c in cs)]
+    if not isinstance(answer.likely, Refused) and (
+        joint_unsat(constraints, sizes=sizes, facts=facts)
+        or joint_unsat(constraints, sizes=sizes, facts=facts, assume_large=True)
+    ):
+        return Unknown(answer.reason, Refused(refusal), answer.doubts, answer.partial)
+    return answer
 
 
 def _last_refusal_first(parts: list[Outcome[Dim]]) -> list[Outcome[Dim]]:

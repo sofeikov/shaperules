@@ -208,6 +208,8 @@ def test_broadcast_pair(a: str, b: str | int, f: sr.Facts) -> None:
 
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=3), facts())
+# As in test_vecdot: the fact refuses the leading axis, 0 against n-1, before the sizes multiplied are settled (#295).
+@example(("0", "0", "0"), ("n-1", "k+n", "0"), sr.Facts().multiple_of("n", 3))
 def test_matmul(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
     held(lambda **kw: sr.matmul(seen(a), seen(b), **kw), f, [a, b],
          lambda real: np.matmul(empty(real[0]), empty(real[1])))
@@ -231,6 +233,9 @@ def test_inner(a: tuple[str, ...], b: tuple[str, ...], f: sr.Facts) -> None:
 @given(shapes(max_rank=3), shapes(max_rank=3), integers(-4, 3), facts())
 # Core (k*m == k+1) holds at k=1, m=2 while batch fails, so both plain and with m>=1 stay Unknown (Issue #150).
 @example(("0", "k*m", "0"), ("m+1", "k+1", "0"), 1, sr.Facts().at_least("m", 1))
+# n-1 is a size, so n >= 1 and k+n is never 0. With n % 3 == 0 the leading axes, 0 and n-1, never broadcast either,
+# and the rule then no longer asked about 0 and k+n: the refusal without facts was lost (#295).
+@example(("0", "0", "0"), ("0", "n-1", "k+n"), -1, sr.Facts().multiple_of("n", 3))
 def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int, f: sr.Facts) -> None:
     held(lambda **kw: sr.vecdot(seen(a), seen(b), axis, **kw), f, [a, b],
          lambda real: np.vecdot(empty(real[0]), empty(real[1]), axis=axis))
@@ -239,6 +244,8 @@ def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int, f: sr.Facts) 
 @RUNS
 @given(shapes(max_rank=3), shapes(max_rank=3), tensordot_axes, facts())
 @example(("0", "k//3+1", "0"), ("3",), 2, sr.Facts())  # k//3 + 1 and 3 meet at k = 7 (#231)
+# m == 3 settles the pair (m, 3), and the pair left was not asked about beside the size n-5 (#295).
+@example(("n-5", "m", "n+m"), ("3", "7"), ([1, 2], [0, 1]), sr.Facts().equal("m", 3))
 def test_tensordot(a: tuple[str, ...], b: tuple[str, ...], axes: object, f: sr.Facts) -> None:
     plain = sr.tensordot(seen(a), seen(b), axes)  # type: ignore[arg-type]
     if isinstance(plain, Unknown) and "depends on the NumPy version" in plain.reason:
