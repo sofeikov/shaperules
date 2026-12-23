@@ -892,7 +892,10 @@ def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> 
     The operand is broadcast to the target's shape as an assignment does:
     as `numpy.broadcast_to` does, after dropping leading axes of length 1
     past the target's. The element a step reads is the operand's at that
-    step's index. A client with several operands asks about each. As for
+    step's index. Where the facts leave a size at 1 or the target's, as
+    `1 <= n <= 2` does beside 2, the answer is the one that holds both with
+    that axis stretched and without. With more than three such sizes it is
+    `Unknown`. A client with several operands asks about each. As for
     `overlap`, the caller vouches that the two layouts are over one buffer.
 
     Args:
@@ -918,9 +921,17 @@ def in_place(target: Layout, operand: Layout, *, facts: Facts | None = None) -> 
         is `False`: the safe one for a client deciding whether to fuse, not
         a claim that the loop goes wrong.
     """
-    reader = _stretched(operand, target.shape)
-    if not isinstance(reader, Layout):
-        return reader
+    readers = _stretched(operand, target.shape)
+    if not isinstance(readers, list):
+        return readers
+    answer = _fused(target, readers[0])
+    if isinstance(answer, Unknown) or all(_fused(target, reader) == answer for reader in readers[1:]):
+        return answer
+    return _stretch_unknown(operand, target.shape)
+
+
+def _fused(target: Layout, reader: Layout) -> Outcome[bool]:
+    """`in_place` for an operand already broadcast to the target's shape."""
     if any(_is_zero(d) for d in target.shape) or all(at_most(d, 1) for d in target.shape):
         return Known(True)
     once = _once(target)
@@ -1022,11 +1033,29 @@ def _written_twice(target: Layout, reader: Layout) -> list[tuple[list[Stride], l
     return out
 
 
-def _stretched(operand: Layout, shape: Sizes) -> Layout | Refused | Unknown[bool]:
+_MOST_OPEN_SIZES = 3
+"""The most sizes that may be stretched or not whose readings `in_place` compares."""
+
+
+def _stretch_unknown(operand: Layout, shape: Sizes) -> Unknown[bool]:
+    return Unknown(
+        "the loop in place is not proven safe; the facts leave open over which axes"
+        f" {fmt_shape(operand.shape)} is stretched to {fmt_shape(shape)}",
+        Known(False),
+    )
+
+
+def _stretched(operand: Layout, shape: Sizes) -> list[Layout] | Refused | Unknown[bool]:
     """The operand as an assignment into a target of a shape reads it: stride 0 along each axis it is stretched over.
 
     An assignment broadcasts its right side as `numpy.broadcast_to` does,
     and also drops leading axes of length 1 past the target's.
+
+    Returns:
+        Each reading the facts allow, most often one. An axis whose size
+        they leave at 1 or the target's is read with stride 0 and with its
+        own; axes of one size over one size of the target go together.
+        `Unknown` past `_MOST_OPEN_SIZES` such sizes.
     """
     sizes, steps = operand.shape, operand.strides
     extra = len(sizes) - len(shape)
@@ -1050,9 +1079,20 @@ def _stretched(operand: Layout, shape: Sizes) -> Layout | Refused | Unknown[bool
         return Unknown(answer.reason, Known(False))
     lead_count = len(shape) - len(sizes)
     strides: list[Stride] = [0] * lead_count
+    open_axes: dict[tuple[object, object], list[int]] = {}
     for have, want, s in zip(sizes, shape[lead_count:], steps, strict=True):
-        strides.append(s if equal(have, want) else 0)
-    return Layout(shape, strides, operand.offset)
+        if equal(have, want):
+            strides.append(s)
+            continue
+        if not (s == 0 or equal(have, 1) or at_most(want, 1)):
+            open_axes.setdefault((have, want), []).append(len(strides))
+        strides.append(0)
+    if len(open_axes) > _MOST_OPEN_SIZES:
+        return _stretch_unknown(operand, shape)
+    readers = [strides]
+    for axes in open_axes.values():
+        readers += [[steps[i - lead_count] if i in axes else s for i, s in enumerate(read)] for read in readers]
+    return [Layout(shape, read, operand.offset) for read in readers]
 
 
 def _negated(layout: Layout) -> Layout:

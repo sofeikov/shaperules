@@ -218,6 +218,15 @@ The operand is broadcast to the target's shape as an assignment broadcasts its r
 
 ```
 
+Where the facts leave a size of the operand at 1 or the target's, that axis may be stretched or not, and a `Known` holds for both. Reading `u[:n]` backward into `u[:2]` is safe at `n = 1` and not at `n = 2`:
+
+```python
+>>> short = sr.Facts().at_least("n", 1).at_most("n", 2)
+>>> layout.in_place(layout.Layout((2,), (1,)), layout.Layout(("n",), (-1,), 1), facts=short)
+Unknown(reason='the loop in place is not proven safe; the facts leave open over which axes (n,) is stretched to (2,)', likely=Known(value=False))
+
+```
+
 `Known(True)` has these proofs. The loop has at most one step. The two share no element, as `overlap` proves, and the target holds each element once, or two steps that write one element read one element. Each step reads the element it writes. The target's elements rise in the buffer in C order, and each step reads at or past the element it writes, as for `u[:-1] = u[1:]`; or they fall, and it reads at or before. Or the operand's strides are the target's, and the first axis on which a step and the step that writes what it reads differ says the reader comes first; that covers views whose axes run in opposite directions, such as rows reversed and columns not.
 
 `Known(False)` needs a step named that reads what an earlier step wrote, or two steps named that write one element from two, for every assignment. Anything else is `Unknown`, and the reason names the pair of steps that would settle it:

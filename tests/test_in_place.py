@@ -16,6 +16,7 @@ else may be. Targets that hold an element twice are made with
 """
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 import numpy as np
@@ -327,8 +328,12 @@ def made(buffer: np.ndarray[Any, Any], layout: L.Layout) -> np.ndarray[Any, Any]
     return as_strided(buffer[offset:], tuple(int(d) for d in layout.shape), strides)  # type: ignore[no-any-return]
 
 
-def held_strided(target: L.Layout, operand: L.Layout) -> sr.Outcome[bool]:
-    answer = L.in_place(target, operand)
+def held_strided(
+    target: L.Layout, operand: L.Layout, answer: sr.Outcome[bool] | None = None
+) -> sr.Outcome[bool]:
+    """Hold the answer for two layouts of known sizes to NumPy, or `answer`, given for sizes that may be these."""
+    if answer is None:
+        answer = L.in_place(target, operand)
     if not isinstance(answer, Known):
         return answer
     reach = [
@@ -403,3 +408,76 @@ def test_a_target_that_writes_an_element_twice_from_one_element() -> None:
     assert held_strided(L.Layout((3,), (0,)), L.Layout((1,), (0,), 4)) == Known(True)
     # A view of a C-order array holds each element once, even where a stride may be 0 at no element.
     assert L.in_place(L.c_order(("m", "m")), L.Layout(("m", "m"), ("m", 1), "m*m")) == Known(True)
+
+
+# Sizes the facts leave at 1 or the target's (#305): at one of them the
+# operand is stretched along the axis, and at the other it is not.
+
+OPEN: dict[str, tuple[Any, int, Any, list[int]]] = {
+    # The target's size, as written and as an integer, the operand's, and the sizes it may have.
+    "below 2": (2, 2, "a", [1, 2]),
+    "not 2": (3, 3, "b", [1, 3]),
+    "a target the facts fix": ("m", 2, "c", [1, 2]),
+    "not 2 or 3": (4, 4, "d", [1, 4]),
+    "1 for certain": (3, 3, 1, [1]),
+    "the target's for certain": (3, 3, 3, [3]),
+}
+OPEN_FACTS = (
+    sr.Facts().at_least("a", 1).at_most("a", 2).at_least("b", 1).at_most("b", 3).not_equal("b", 2)
+    .equal("m", 2).at_least("c", 1).at_most("c", 2)
+    .at_least("d", 1).at_most("d", 4).not_equal("d", 2).not_equal("d", 3)
+)
+
+
+def held_open(
+    kinds: list[str], strides_t: tuple[int, ...], strides_o: tuple[int, ...], margin_t: int, margin_o: int
+) -> sr.Outcome[bool]:
+    """Ask about an operand whose sizes are left open, and hold a `Known` to NumPy at each size they may have."""
+    written_t, shape_t, written_o, sizes = zip(*(OPEN[kind] for kind in kinds), strict=True)
+    target, full = placed(shape_t, strides_t, margin_t), placed(shape_t, strides_o, margin_o)
+    answer = L.in_place(
+        L.Layout(written_t, strides_t, target.offset), L.Layout(written_o, strides_o, full.offset), facts=OPEN_FACTS
+    )
+    if isinstance(answer, Unknown):
+        assert answer.likely == Known(False)
+        return answer
+    names = [size for size in dict.fromkeys(written_o) if isinstance(size, str)]
+    for values in itertools.product(*(sizes[written_o.index(name)] for name in names)):
+        at_sizes = dict(zip(names, values, strict=True))
+        shape_o = tuple(at_sizes.get(size, size) for size in written_o)
+        held_strided(target, L.Layout(shape_o, strides_o, full.offset), answer)
+    return answer
+
+
+@RUNS
+@given(st.data(), st.lists(st.sampled_from(sorted(OPEN)), min_size=1, max_size=4))
+def test_in_place_of_an_operand_that_may_be_stretched(data: st.DataObject, kinds: list[str]) -> None:
+    steps = st.lists(st.integers(-3, 3), min_size=len(kinds), max_size=len(kinds)).map(tuple)
+    held_open(kinds, data.draw(steps), data.draw(steps), data.draw(st.integers(0, 6)), data.draw(st.integers(0, 24)))
+
+
+def test_an_operand_that_may_be_stretched() -> None:
+    for kind in ("below 2", "not 2", "a target the facts fix"):
+        # Safe at 1 and not at the target's size; then the other way round.
+        for step in (-1, 1):
+            assert isinstance(held_open([kind], (1,), (step,), 0, 0), Unknown), (kind, step)
+        # Safe at both: the operand lies past the target, or at both it is read at or past the element written.
+        assert held_open([kind], (1,), (1,), 0, 5) == Known(True), kind
+        assert held_open([kind], (1,), (-1,), 0, 2) == Known(True), kind
+        # Unsafe at both: each step of the first axis reads the element the first step wrote.
+        assert held_open(["1 for certain", kind], (1, 3), (0, 3), 0, 0) == Known(False), kind
+    n_of_2 = sr.Facts().at_least("n", 1).at_most("n", 2)
+    assert L.in_place(L.Layout((2,), (1,)), L.Layout(("n",), (-1,), 1), facts=n_of_2) == Unknown(
+        "the loop in place is not proven safe; the facts leave open over which axes (n,) is stretched to (2,)",
+        Known(False),
+    )
+    assert held_open(["1 for certain"], (1,), (1,), 0, 0) == Known(False)
+    assert held_open(["the target's for certain"], (1,), (1,), 0, 0) == Known(True)
+    # The readings of three such sizes are compared, and no more.
+    three = ["below 2", "not 2", "a target the facts fix"]
+    assert held_open(three, (6, 2, 1), (6, 2, 1), 0, 12) == Known(True)
+    assert isinstance(held_open(["not 2 or 3", *three], (12, 6, 2, 1), (12, 6, 2, 1), 0, 48), Unknown)
+    # One size on several axes is stretched on all of them or on none.
+    assert held_open(["below 2"] * 4, (8, 4, 2, 1), (8, 4, 2, 1), 0, 16) == Known(True)
+    assert held_open(["below 2"] * 2, (2, 1), (2, -1), 0, 0) == Known(False)
+    assert held_open(["below 2"] * 2, (2, 1), (2, -1), 0, 2) == Known(True)

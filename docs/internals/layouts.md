@@ -96,7 +96,7 @@ A target that holds an element twice, made with `as_strided` or a stride of 0, b
 
 **The loop order** is C order over the target, the one a client writes first. It is the one order the rule knows; a client that loops in another order permutes the axes of both layouts first, which the axis movers do.
 
-**The operand** is broadcast to the target's shape as an assignment does: as `broadcast_to` does, after dropping leading axes of length 1 past the target's rank. Its layout then has stride 0 along each axis it is stretched over, and the element step `j` reads lies at the operand's offset plus `j` times its strides. Where the shapes never broadcast the answer is `Refused`, with `broadcast_to`'s refusal, and where that depends on a size it is `Unknown`.
+**The operand** is broadcast to the target's shape as an assignment does: as `broadcast_to` does, after dropping leading axes of length 1 past the target's rank. Its layout then has stride 0 along each axis it is stretched over, and the element step `j` reads lies at the operand's offset plus `j` times its strides. Where the shapes never broadcast the answer is `Refused`, with `broadcast_to`'s refusal, and where that depends on a size it is `Unknown`. The facts can leave a size of the operand at 1 or the target's, as `1 <= n <= 2` does beside 2. The shapes then broadcast, but the stride along that axis is 0 at `n = 1` and the operand's own at `n = 2`. The rule asks with each stride, and answers `Known` only where the answers are one. Axes of one size over one size of the target are stretched together. With more than three such sizes it answers `Unknown` at once, since each doubles the readings.
 
 `Known(True)` has five proofs, each sound alone:
 
