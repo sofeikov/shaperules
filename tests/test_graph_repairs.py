@@ -1807,6 +1807,22 @@ def test_an_adapter_of_a_sum_over_an_axis_cut_to_nothing() -> None:
     assert _views(straight, (6,))["edge 2 -> node 3[0]: reshape((6,))"] == [sr.Known(True)]
 
 
+@pytest.mark.parametrize(("renewed", "axes", "expect"), [
+    (Step("reshape", Ref(1), (2, 3, -1)), (0, 1), (6,)), (Step("expand_dims", Ref(1), 0), (1, 2), (1, 6)),
+])
+def test_an_adapter_after_new_strides_of_an_array_with_no_elements(
+    renewed: Step, axes: tuple[int, int], expect: tuple[int, ...]
+) -> None:
+    """`reshape` with a -1 and `expand_dims` give an array with no elements the strides of C order (#301)."""
+    cut = [Step("index", Ref("x"), (Ellipsis, slice(0, 0))), Step("swapaxes", Ref(0), 0, 1), renewed]
+    turned = [Step("swapaxes", Ref(2), *axes), Step("reduce", Ref(3), axis=-1), Step("broadcast", Ref(4))]
+    joined = f"reshape({sr.fmt_shape(expect)})"
+    view, = _views(Chain({"x": (3, 2, 4)}, [*cut, *turned]), expect)[f"edge 4 -> node 5[0]: {joined}"]
+    assert isinstance(view, sr.Unknown)
+    straight = Chain({"x": (3, 2, 4)}, [*cut, Step("reduce", Ref(2), axis=-1), Step("broadcast", Ref(3))])
+    assert _views(straight, expect)[f"edge 3 -> node 4[0]: {joined}"] == [sr.Known(True)]
+
+
 def test_an_adapter_of_a_median_that_keeps_no_axes() -> None:
     """NumPy 2.5 gives an array for `keepdims=True` of an array with no axes. Every other reduction gives a scalar."""
     views = {}
