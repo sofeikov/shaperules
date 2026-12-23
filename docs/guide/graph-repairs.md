@@ -53,7 +53,7 @@ When no existing upstream parameter can fix a mismatch, `allow_insert=True` (the
 
 ```
 
-An edit that writes the same call in another way is never a repair: `axis=-1` for the last axis by its number, or `keepdims=False` where it was left out.
+An edit that writes the same call in another way is never a repair: `axis=-1` for the last axis by its number, or `keepdims=False` where it was left out. A spelling the library refuses is another call. NumPy takes no list of axes in a sum, so `axis=0` repairs `axis=[0]`.
 
 ## Conditional repairs
 
@@ -79,5 +79,9 @@ One edit can give several shapes, each at its own sizes. Each is then a repair o
 (A, 1) | B >= 1
 
 ```
+
+A repair is also given once for each shape of a middle step that no single text fits, up to 8 for one result. The first 4 repairs of each edit come before the rest, so one edit does not fill `max_candidates`.
+
+With `max_edits=2` or higher, a conditional repair of two edits is listed only where it adds sizes. It is left out where one of its edits alone is a repair at every size its guard allows.
 
 A guard suffices, but it need not be exact: the same edits may also run at sizes that no guard names, where the cases were too many to follow.
