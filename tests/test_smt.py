@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import random
 import threading
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -16,7 +17,7 @@ from shaperules.cases import all_of, any_of, compare, divides
 from shaperules.dims import ANY, Dim
 from shaperules.facts import Contradiction, Facts
 from shaperules.matching import Bindings
-from shaperules.outcome import Known, Refused, Unknown
+from shaperules.outcome import Known, Outcome, Refused, Unknown
 
 
 def test_floor_division_matches_python_on_negative_dividends() -> None:
@@ -457,3 +458,72 @@ def test_proofs_hold_at_every_small_size(
     solutions = [s for s in allowed if _at(size, s) == 0]
     assert not (verdict == "unsat" and solutions)
     assert all(s[name] == value for s in solutions for name, value in pinned.items())
+
+
+_THREE = Facts().multiple_of("n", 3)
+_SETTLED = Facts().equal("m", 3)
+_TORCH = sr.library("torch")
+
+
+@pytest.mark.parametrize("only_without_facts", [False, True])
+@pytest.mark.parametrize(
+    ("rule", "f", "kind"),
+    [
+        # The fact refuses the leading axes, and the sizes summed over never fit by themselves.
+        (lambda **kw: sr.vecdot((0, 0, 0), (0, "n-1", "k+n"), -1, **kw), _THREE, "vecdot-core"),
+        (lambda **kw: sr.matmul((0, 0, 0), ("n-1", "k+n", 0), **kw), _THREE, "matmul-core"),
+        # The fact settles one axis, or one pair, of those that never fit at once.
+        (lambda **kw: sr.tensordot(("n-5", "m", "n+m"), (3, 7), 2, **kw), _SETTLED, "tensordot-size"),
+        (lambda **kw: sr.tensordot(("n-5", "n+m", "m"), (7, 3), 2, **kw), _SETTLED, "tensordot-size"),
+        (lambda **kw: _TORCH.tensordot(("n-5", "m+2", "n+m+2"), (5, 9), 2, **kw), _SETTLED, "tensordot-size"),
+        (lambda **kw: sr.broadcast(("n-5", "m+2", "n+m+2"), (5, 9), **kw), _SETTLED, "broadcast"),
+        (lambda **kw: sr.where(("n-5", "m+2", "n+m+2"), (5, 9), (), **kw), _SETTLED, "broadcast"),
+        (lambda **kw: sr.clip(("n-5", "m+2", "n+m+2"), (5, 9), (), **kw), _SETTLED, "broadcast"),
+        (lambda **kw: sr.broadcast_to(("m+2", "n+m+2"), ("n-5", 5, 9), **kw), _SETTLED, "broadcast-to"),
+        (lambda **kw: sr.matmul(("n-5", "m+2", "n+m+2", 1, 4), (5, 9, 4, 1), **kw), _SETTLED, "matmul-batch"),
+        (lambda **kw: sr.vecdot(("n-5", "m+2", "n+m+2", 4), (5, 9, 4), **kw), _SETTLED, "vecdot-batch"),
+        (lambda **kw: _TORCH.vecdot(("n-5", "m+2", "n+m+2", 4), (5, 9, 4), **kw), _SETTLED, "vecdot-batch"),
+        (lambda **kw: sr.concatenate([("m", "n+m", "n-5", 1), (3, 7, "k", 1)], -1, **kw), _SETTLED, "join-mismatch"),
+        (lambda **kw: sr.stack([("m", "n+m", "n-5"), (3, 7, "k")], **kw), _SETTLED, "stack-mismatch"),
+    ],
+)
+def test_a_refusal_without_facts_stands_with_them(
+    rule: Callable[..., Outcome[Any]], f: Facts, kind: str, only_without_facts: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Issue #295: a fact changed what the rule asked Z3, so the proof without facts was lost.
+    if only_without_facts:
+        # Z3 may leave any question open once facts are stated, and the question without them then decides (#273).
+        asked = _smt._joint_unsat_cached
+        monkeypatch.setattr(_smt, "_joint_unsat_cached", lambda cs, sizes, stated, *rest: asked(cs, sizes, (), *rest))
+    for facts in (None, Facts(), f):
+        answer = rule(facts=facts)
+        assert isinstance(answer, Refused) and answer.refusal.kind == kind, (facts, answer)
+
+
+@pytest.mark.parametrize(
+    ("rule", "asks"),
+    [
+        # The answer is settled, or no name is shared: nothing to ask.
+        (lambda: sr.broadcast((2, 3), (2, 1)), False),
+        (lambda: sr.broadcast(("n", "n", 2), (2, 3, 3)), False),
+        (lambda: sr.broadcast(("n", "n"), ("m", "m"), facts=Facts().equal("n", "m")), False),
+        (lambda: sr.broadcast(("n",), ("m",)), False),
+        (lambda: sr.broadcast(("n", "k"), ("m", "l")), False),
+        # Two axes share a name, one shares it with the size n-5, or the facts relate the names.
+        (lambda: sr.broadcast(("n", "n"), (2, 3)), True),
+        (lambda: sr.broadcast(("n-5", "n"), ("n-5", 4)), True),
+        (lambda: sr.broadcast(("n",), ("m",), facts=Facts().not_equal("n", "m")), True),
+        # Refused leading axes do not settle the sizes summed over, and a pair the facts settle counts too (#295).
+        (lambda: sr.vecdot((0, 0, 0), (0, "n-1", "k+n"), facts=_THREE), True),
+        (lambda: sr.tensordot(("m", "n+m"), (3, 7), 2, facts=_SETTLED), True),
+    ],
+)
+def test_the_sizes_are_asked_to_fit_at_once_only_in_doubt(
+    rule: Callable[[], Outcome[Any]], asks: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The gate that section 6.1 of docs/internals/smt-solver-design.md describes.
+    calls = []
+    joint_unsat = _smt.joint_unsat
+    monkeypatch.setattr(_smt, "joint_unsat", lambda *args, **kw: calls.append(args) or joint_unsat(*args, **kw))
+    rule()
+    assert bool(calls) is asks

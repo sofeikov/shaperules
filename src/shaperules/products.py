@@ -11,15 +11,12 @@ from typing import cast
 from ._assemble import (
     assemble,
     at_once,
-    batch_constraints,
-    batch_refusal,
     between,
     broadcast_constraints,
     check_only,
     checked_first,
     forced,
     joint_conflict,
-    joint_unsat,
     meet,
     meet_split,
     stretch,
@@ -57,7 +54,7 @@ from .dims import (
     substitute,
     unequal,
 )
-from .elementwise import _with_runs, batch
+from .elementwise import _with_runs, batch, fit_at_once
 from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
@@ -331,6 +328,8 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
     check_pieces: list[Later] = []
     # The pairs of sizes in doubt, by their axes as written: the call is valid only where each pair fits.
     pending: list[tuple[int, int, Dim, Dim]] = []
+    # Those pairs and the ones only the facts settle, which a proof asks about too (`joint_conflict`).
+    unlike: list[tuple[int, int, Dim, Dim]] = []
     doubtful = False
     # The refusal of the first pair of sizes in doubt, which NumPy raises wherever they differ, where they likely
     # differ (`apart_when_large`, `n` and 0); None where the first doubt is which sizes a run puts there, or where
@@ -379,15 +378,18 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
                 first_apart = between(refusal, *sizes)
             doubtful = True
             pending.append((x, y, *sizes))
-            # Each pair may fit on its own and no size fit them all: NumPy then raises at one of them, every time.
-            all_sizes = [d for d in (*left, *right) if not isinstance(d, Run)]
-            never = _never_all(pending, broadcasts, listing, unless, proof=True, sizes=all_sizes)
-            if never is not None:
-                return never
             if broadcasts:
                 check_pieces.append(partial(stretch_split, list(sizes), refusal, keep=False))
             else:
                 check_pieces.append(partial(meet_split, list(sizes), refusal, keep=False))
+        if sizes[0] != sizes[1] and not (broadcasts and 1 in sizes):
+            unlike.append((x, y, *sizes))
+            if pending:
+                # Each pair may fit on its own and no size fit them all: NumPy then raises at one of them, every time.
+                all_sizes = [d for d in (*left, *right) if not isinstance(d, Run)]
+                never = _never_all(unlike, broadcasts, listing, unless, proof=True, sizes=all_sizes)
+                if never is not None:
+                    return never
         checks.append(check)
         fixed_a.append(i)
         fixed_b.append(j)
@@ -502,34 +504,7 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
     answer = checked_first(check_only(core), leading, apart)
     if any_run((left, right)):
         return answer
-    if isinstance(answer, Unknown) and not isinstance(core, Refused) and not isinstance(leading, Refused):
-        by_axis = batch_constraints(rest_a, rest_b)
-        all_sizes = [d for s in (left, right) for d in s if not isinstance(d, Run)]
-        facts = ACTIVE.get()
-        if isinstance(core, Known):
-            conflict = joint_conflict(by_axis, sizes=all_sizes, facts=facts)
-            if conflict is not None:
-                return Refused(batch_refusal("vecdot", left, right, conflict))
-            if not isinstance(answer.likely, Refused):
-                conflict = joint_conflict(by_axis, sizes=all_sizes, facts=facts, assume_large=True)
-                if conflict is not None:
-                    never = Refused(batch_refusal("vecdot", left, right, conflict))
-                    answer = Unknown(answer.reason, never, answer.doubts, answer.partial)
-        elif isinstance(core, Unknown):
-            # Issue #150: return Refused("vecdot-core") only when core itself never holds.
-            core_pair = (
-                [("meet", core_sizes[0], core_sizes[1])]
-                if not isinstance(core_sizes[0], AnyDim) and not isinstance(core_sizes[1], AnyDim)
-                else []
-            )
-            if core_pair and joint_unsat(core_pair, sizes=all_sizes, facts=facts):
-                return Refused(refusal)
-            constraints = [*core_pair, *(c for _, cs in by_axis for c in cs)]
-            if not isinstance(answer.likely, Refused) and constraints and (
-                joint_unsat(constraints, sizes=all_sizes, facts=facts)
-                or joint_unsat(constraints, sizes=all_sizes, facts=facts, assume_large=True)
-            ):
-                answer = Unknown(answer.reason, Refused(refusal), answer.doubts, answer.partial)
+    answer = fit_at_once(answer, core, core_sizes, refusal, (rest_a, rest_b), left, right, "vecdot")
     core_pieces: list[Later] = (
         [partial(meet_split, core_sizes, refusal, keep=False)] if isinstance(core, Unknown) else []
     )
@@ -617,11 +592,7 @@ def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
         return with_cases(unknown, [*pieces, place])
     answer = assemble([check_only(part) if t == place else part for t, part in enumerate(parts)])
     if isinstance(answer, Unknown):
-        by_axis = [
-            (t - rank, broadcast_constraints(column))
-            for t, (part, (column, _)) in enumerate(zip(parts, columns, strict=True))
-            if isinstance(part, Unknown)
-        ]
+        by_axis = [(t - rank, broadcast_constraints(column)) for t, (column, _) in enumerate(columns)]
         all_sizes = [d for s in (left, right) for d in s if not isinstance(d, Run)]
         facts = ACTIVE.get()
 

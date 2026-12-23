@@ -205,7 +205,17 @@ Concrete examples solved by one `joint_unsat` call:
 - `sr.matmul(("n-5", 2, "n"), (3, 4, 5))` $\to$ `Refused("matmul-core", ...)` (core alone is `unsat` under `n - 5 >= 0`).
 - `sr.tensordot(("a+b", "a-b"), (10, 3), axes=2)` $\to$ `unsat` $\to$ `Refused("tensordot-size", ...)`.
 
-Fast-path gate: call `joint_unsat` only when a rule has at least two undecided axes (or one undecided axis with `facts` that did not already settle it) and no axis is already `Refused`. Concrete shapes (`_fast.py`) and 0- or 1-doubt calls pay zero Z3 cost.
+What a rule asks must not depend on the facts, so that a proof without facts stands with them ([#295](https://github.com/sofeikov/shaperules/issues/295)):
+
+- The constraints are those of every axis whose sizes differ as written, also of an axis that the facts settle. The facts then only add to the question, and where Z3 answers `unknown`, the fallback to `stated=()` is the question asked without facts. For example, with `m == 3`, `sr.tensordot(("n-5", "m", "n+m"), (3, 7), 2)` still asks about the pair `m` and 3. Without that pair, `n+m` against 7 fits at `m = 0`.
+- `matmul` and `vecdot` ask about the sizes summed over by themselves also where the facts refuse the leading axes (`elementwise.fit_at_once`). For example, `sr.vecdot((0, 0, 0), (0, "n-1", "k+n"))` is `Refused("vecdot-core")` with and without `n % 3 == 0`.
+
+Fast-path gate, in two steps:
+
+- A rule calls `joint_unsat` only while its answer is in doubt. An answer that is already `Known` or `Refused` asks nothing. Refused leading axes do not settle `matmul` or `vecdot` while the sizes summed over are in doubt, so the rule still asks about those sizes.
+- `joint_unsat` then skips Z3 unless it finds something that ties the sizes together. It asks when two constraints share a name, when the only constraint shares a name with a size that has a negative term (`n-5`), or when the facts say more than integer bounds and values (a divisor, an excluded value, a relation between names). The constraints of axes that the facts settle count here too.
+
+So this check costs no Z3 call for concrete shapes, for `("n",)` against `("m",)`, or for `("n", "k")` against `("m", "l")`. The predicates of `dims` that decide each axis have their own gate.
 
 ### 6.2 Multi-library exception-class soundness
 

@@ -13,6 +13,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - `dims.unequal` asks Z3 when no facts are given, as the other predicates of `dims` do ([#280](https://github.com/sofeikov/shaperules/issues/280)): `sr.matmul(("a", "n*n"), ("2*n+1", "b"))` is `Refused` with `facts=None` as with `facts=Facts()`.
 - A refusal for sizes that fit no value of the names at once names an axis only where that axis fails on its own ([#280](https://github.com/sofeikov/shaperules/issues/280)). Otherwise `Refusal.axis` is `None`, `Refusal.sizes` is empty, and the message lists the axes that conflict: `sr.concatenate([("a+b", "a-b", "k", 1), (10, 3, "m", 1)], axis=3)` says `no sizes make axes 0 and 1 ... agree at once`, where it blamed axis 2.
 - `match_shapes` binds a name the facts fix when the other sizes take it out of its axis ([#280](https://github.com/sofeikov/shaperules/issues/280)): `{"x": ("n", "n*m")}` against `(0, 0)` with `m == 2` binds both.
+- A refusal proven without facts stands when facts are stated ([#295](https://github.com/sofeikov/shaperules/issues/295)): `vecdot` and `matmul` ask whether the sizes summed over ever fit also where the facts refuse the leading axes, so `sr.vecdot((0, 0, 0), (0, "n-1", "k+n"))` stays `Refused` with `n % 3 == 0`, where it became `Unknown`. `broadcast`, `where`, `clip`, `broadcast_to`, `matmul`, `vecdot` and `tensordot` ask Z3 about every axis, also one the facts settle: `sr.tensordot(("n-5", "m", "n+m"), (3, 7), 2)` stays `Refused` with `m == 3`.
 
 ## 0.20.1 (2026-12-22)
 

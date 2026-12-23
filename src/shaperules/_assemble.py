@@ -828,15 +828,22 @@ def joint_unsat(
 
 
 def broadcast_constraints(column: Sequence[Dim], kind: str = "broadcast") -> list[tuple[str, Dim, Dim]]:
-    """Pairwise broadcast constraints for the non-`ANY` distinct sizes of one axis."""
+    """Pairwise broadcast constraints for the non-`ANY` distinct sizes of one axis.
+
+    None where all that differ from one size are 1s: they always broadcast.
+    """
     named = [d for d in dict.fromkeys(column) if not isinstance(d, AnyDim)]
-    if len(named) < 2:
+    if sum(not (isinstance(d, int) and d == 1) for d in named) < 2:
         return []
     return [(kind, named[i], named[j]) for i in range(len(named)) for j in range(i + 1, len(named))]
 
 
 AxisConstraints = tuple[int, Sequence[tuple[str, Dim, Dim]]]
-"""An axis, and the constraints its sizes put on the names."""
+"""An axis, and the constraints its sizes put on the names.
+
+They are the sizes' as written, whatever the facts of the rule prove of
+them: see `joint_conflict`.
+"""
 
 
 def joint_conflict(
@@ -852,6 +859,13 @@ def joint_conflict(
     Otherwise an axis is given only where the others alone are not known
     to conflict: with `a+b` against 10, `a-b` against 3 and `k` against
     `m`, the first two axes and not the third.
+
+    `axes` must hold every axis whose sizes differ as written, also one
+    that the facts settle. The question without the facts is then the
+    question with them less `stated`, so a conflict proven without facts
+    is proven with them (#295). With `n+m` against 7, `m` against 3 and a
+    size `n-5`, the fact `m == 3` settles the second axis, and the first
+    alone, without that fact, fits.
     """
     held = [(axis, constraints) for axis, constraints in axes if constraints]
 
@@ -882,10 +896,9 @@ def batch_constraints(a: Sequence[Dim | Run], b: Sequence[Dim | Run]) -> list[Ax
     for axis in range(rank):
         back = rank - axis
         column = [cast(Dim, s[len(s) - back]) for s in (a, b) if len(s) >= back]
-        if len(column) >= 2 and not any(is_one(d) for d in column) and not equal(column[0], column[1]):
-            added = broadcast_constraints(column)
-            if added:
-                out.append((axis - rank, added))
+        added = broadcast_constraints(column)
+        if added:
+            out.append((axis - rank, added))
     return out
 
 
