@@ -498,3 +498,32 @@ def test_a_refusal_without_facts_stands_with_them(
     for facts in (None, Facts(), f):
         answer = rule(facts=facts)
         assert isinstance(answer, Refused) and answer.refusal.kind == kind, (facts, answer)
+
+
+@pytest.mark.parametrize(
+    ("rule", "asks"),
+    [
+        # The answer is settled, or no name is shared: nothing to ask.
+        (lambda: sr.broadcast((2, 3), (2, 1)), False),
+        (lambda: sr.broadcast(("n", "n", 2), (2, 3, 3)), False),
+        (lambda: sr.broadcast(("n", "n"), ("m", "m"), facts=Facts().equal("n", "m")), False),
+        (lambda: sr.broadcast(("n",), ("m",)), False),
+        (lambda: sr.broadcast(("n", "k"), ("m", "l")), False),
+        # Two axes share a name, one shares it with the size n-5, or the facts relate the names.
+        (lambda: sr.broadcast(("n", "n"), (2, 3)), True),
+        (lambda: sr.broadcast(("n-5", "n"), ("n-5", 4)), True),
+        (lambda: sr.broadcast(("n",), ("m",), facts=Facts().not_equal("n", "m")), True),
+        # Refused leading axes do not settle the sizes summed over, and a pair the facts settle counts too (#295).
+        (lambda: sr.vecdot((0, 0, 0), (0, "n-1", "k+n"), facts=_THREE), True),
+        (lambda: sr.tensordot(("m", "n+m"), (3, 7), 2, facts=_SETTLED), True),
+    ],
+)
+def test_the_sizes_are_asked_to_fit_at_once_only_in_doubt(
+    rule: Callable[[], Outcome[Any]], asks: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The gate that section 6.1 of docs/internals/smt-solver-design.md describes.
+    calls = []
+    joint_unsat = _smt.joint_unsat
+    monkeypatch.setattr(_smt, "joint_unsat", lambda *args, **kw: calls.append(args) or joint_unsat(*args, **kw))
+    rule()
+    assert bool(calls) is asks
