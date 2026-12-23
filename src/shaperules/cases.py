@@ -894,19 +894,20 @@ def _against(bounds: tuple[int | None, int | None], op: str, c: int) -> bool | N
 
 def _divides(size: Dim | int, divisor: int, facts: Facts) -> bool | None:
     """Whether `divisor` divides `size` at every assignment (True), at none (False), or neither."""
-    if facts._fixed and isinstance(size, PolyForm):
-        size = facts.simplify(size)
-    if isinstance(size, int):
-        return size % divisor == 0
-    if isinstance(size, AnyDim):
-        return None
-    step = facts._step(size) if facts._divisors else _plain_step(size)
-    const = forms.constant(size)
-    if step % divisor == 0:
-        return const % divisor == 0
-    shared = gcd(step, divisor)
-    if shared > 1 and const % shared != 0:
-        return False
+    ways = [way for (way,) in facts._ways(size)]
+    for way in ways:
+        if isinstance(way, int):
+            return way % divisor == 0
+        if isinstance(way, AnyDim):
+            continue
+        step = facts._step(way) if facts._divisors else _plain_step(way)
+        const = forms.constant(way)
+        if step % divisor == 0:
+            return const % divisor == 0
+        shared = gcd(step, divisor)
+        if shared > 1 and const % shared != 0:
+            return False
+    size = ways[0]
     low, high = facts.bounds(size)
     if low is not None and low == high:
         return low % divisor == 0

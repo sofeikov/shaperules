@@ -50,7 +50,7 @@ Facts(n >= 1, k <= 5)
 
 ```
 
-Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in. They also imply the same bounds and give a rule the same answer. A `Facts` pickles, to send it to a worker process or keep it in a cache, and `copy` returns the object itself, since it cannot change.
+Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in. They also imply the same bounds and give a rule the same answer; only a message that prints the facts lists them as they were stated. A `Facts` pickles, to send it to a worker process or keep it in a cache, and `copy` returns the object itself, since it cannot change.
 
 ## What the facts imply
 
@@ -124,7 +124,7 @@ Known(value=(3,))
 
 ```
 
-A name is fixed to an integer when its least and greatest size are that integer, however the facts said so, to another name when each is at most the other, and to a formula when `equal` sets it; a condition `n == m` or `b == 2*c` of a rule's [cases](answers.md#the-cases) gives the same facts through `Condition.as_facts`. Names fixed to one another are written as the first of them in alphabetical order, and a name `equal` sets to two formulas is written as the shorter one: `4*h` before `a*b`. Where two sizes are one size only by the facts, as `n*m` and `m` above, the answer gives the one written without a fixed name, the first where both have one; it is always one of the sizes given, and a size the facts were not needed for stays as it was written. `Facts.simplify(size)` writes a size as the proofs see it:
+A name is fixed to an integer when its least and greatest size are that integer, however the facts said so, to another name when each is at most the other, and to a formula when `equal` sets it; a condition `n == m` or `b == 2*c` of a rule's [cases](answers.md#the-cases) gives the same facts through `Condition.as_facts`. Names fixed to one another are written as the first of them in alphabetical order. A name that `equal` sets to two formulas is written as one of them, the same one in whatever order they were stated, and the proofs try the other too: with `d == h*w` and `d == 64*g`, `reshape` from `(n, d)` to `(n, h, w)` and to `(n, g, 64)` are both proven. Where two sizes are one size only by the facts, as `n*m` and `m` above, the answer gives the one written without a fixed name, the first where both have one; it is always one of the sizes given, and a size the facts were not needed for stays as it was written. `Facts.simplify(size)` writes a size as the proofs see it:
 
 ```python
 >>> sr.fmt(same.simplify("n*k - m"))
