@@ -182,7 +182,8 @@ class _Laid:
 
     def _substitute(self, sizes: Mapping[str, int]) -> _Laid:
         made = self.layout._substitute(sizes)
-        if 0 in made.shape and _c_laid(self, Facts()):
+        if 0 in made.shape and 0 not in self.shape and _c_laid(self, Facts()):
+            # The strides are products with this size in them, which NumPy reads as 1.
             return _in_c_order(made.shape, made.offset)
         return _Laid(made, self.unsure)
 

@@ -1315,6 +1315,11 @@ _JOIN = Step("vstack", [Ref(2), Ref("y"), Ref("y")])
      [Step("index", Ref("x"), _CUT), Step("transpose", Ref(0), (2, 0, 1)), Step("index", Ref(1), slice(None, None, 2)),
       _JOIN],
      lambda x, y: np.vstack([np.transpose(x[..., 0:0], (2, 0, 1))[::2], y, y])),
+    # The strides (4, 2) of an array cut to nothing stay where a case then gives `a` a size.
+    ({"x": sr.Layout(("a", 3, 2), (12, 4, 2)), "y": (1, "3*a")},
+     [Step("reshape", Ref("x"), (3, "a", 2)), Step("reshape", Ref(0), ("3*a", 2)), Step("index", Ref(1), _CUT),
+      Step("transpose", Ref(2)), Step("vstack", [Ref(3), Ref("y"), Ref("y")])],
+     lambda x, y: np.vstack([np.zeros((len(x), 3, 4))[..., ::2].reshape(3 * len(x), 2)[..., 0:0].T, y, y])),
     # The layout of the sum of two arrays not in C order is not known, and a cut and a `reshape` do not make it known.
     ({"x": (4, 3, 5)},
      [Step("swapaxes", Ref("x"), 1, 2), Step("broadcast", Ref(0), Ref(0)), Step("index", Ref(1), slice(0, 0)),
