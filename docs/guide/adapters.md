@@ -13,6 +13,31 @@ Known(value=True)
 
 ```
 
+## Mixed axes
+
+A pipeline can have the right shape and still join elements that do not belong together. `mixes_axes` tells the two apart: it is True when the pipeline cuts an axis and joins a piece of it with a piece of another axis. No pipeline from `(3, 4)` to `(2, 6)` keeps the meaning of the axes: each one cuts the axis of 4 into 2 and 2, and joins one piece with the axis of 3. A tool that suggests such a pipeline can hide a shape error.
+
+```python
+>>> for found in sr.synthesize_adapter((3, 4), expect=(2, 6)):
+...     print(found, found.mixes_axes)
+reshape((3, 2, 2)); moveaxis(2, 0); reshape((2, 6)) True
+reshape((3, 2, 2)); swapaxes(0, 1); reshape((2, 6)) True
+
+```
+
+A cut alone, a join of whole axes and a move of axes mix nothing.
+
+| From | To | First pipeline | `mixes_axes` |
+|---|---|---|---|
+| `(B, T, H*D)` | `(B, H, T, D)` | `reshape((B, T, H, D)); swapaxes(1, 2)` | False: cut only |
+| `(2, 3)` | `(6,)` | `reshape((6,))` | False: join only |
+| `(3, 4)` | `(2, 6)` | `reshape((3, 2, 2)); moveaxis(2, 0); reshape((2, 6))` | True |
+
+- A plain `reshape((3, 4))` of `(4, 3)` reads the elements across the border of the two axes, so it mixes them.
+- Axes joined whole and cut again at the same place are not mixed: only the result counts.
+- An axis proven to have size 1 mixes with nothing.
+- False is proven for every size the facts allow. True is given also where the sizes do not show where an axis is cut, as for `(0, 5)` to `(0, 6)`.
+
 ## Non-C-order layouts and coalescence
 
 When the producer has a non-C-order `Layout`, the solver follows the coalescence digraph of the refined modes to pick a zero-copy merge order directly.
@@ -68,4 +93,26 @@ NumPy always reshapes an array with no elements into a view. So `guard` holds wh
 
 ## Ranking and guarantees
 
-Valid pipelines are ordered deterministically by: non-opaque semantic refinement before flat opaque fallback, `Known(True)` before `Unknown` before `Known(False)`, uncoalesced refinement before block-coalesced refinement, fewer steps, fewer `reshape` steps, and canonical step text. Every returned adapter is verified forward through the active `Dialect`'s shape rules and (for NumPy) `shaperules.layout` and `sr.requires(..., no_copy=True)`.
+Valid pipelines are ordered deterministically by:
+
+1. `mixes_axes`, False before True;
+2. `view`, `Known(True)` before `Unknown` before `Known(False)`;
+3. fewer steps;
+4. fewer `reshape` steps;
+5. the simpler axis move: none, `swapaxes`, `moveaxis`, `transpose`;
+6. canonical step text.
+
+The first pipeline below is one step longer than the bare `reshape`, but keeps the axes of 4 and 3 apart.
+
+```python
+>>> for found in sr.synthesize_adapter(("N*M", 4, 3), expect=("N", "M", 3, 4), max_candidates=3):
+...     print(found, found.mixes_axes)
+reshape((N, M, 4, 3)); swapaxes(2, 3) False
+reshape((M, N, 4, 3)); transpose((1, 0, 3, 2)) False
+reshape((N, M, 3, 4)) True
+
+```
+
+`max_candidates=1` gives the first pipeline of the full list and proves little else, so ask for as many as you need. The search stops at a fixed amount of work, never at a time, so an answer does not depend on the machine. For a shape with many equal axes it may leave some pipelines out.
+
+A target gives every size: `-1` raises `ValueError`. Every returned adapter is verified forward through the active `Dialect`'s shape rules and (for NumPy) `shaperules.layout` and `sr.requires(..., no_copy=True)`.
