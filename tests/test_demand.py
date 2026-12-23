@@ -13,7 +13,7 @@ from hypothesis import HealthCheck, example, given, reject, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import Known
+from shaperules import Known, _demand
 from shaperules._context import LIBRARY
 from shaperules._demand import (
     BOT_DEMAND,
@@ -23,6 +23,7 @@ from shaperules._demand import (
     PatternKind,
     ShapeDemand,
     SlotDemand,
+    _bipartite_perms,
     _options,
     at_least_slot,
     at_most_slot,
@@ -32,11 +33,16 @@ from shaperules._demand import (
     demand_from_shape,
     exact_slot,
     fixed_demand,
+    instantiate_targets,
     join_demand,
     meet_demand,
     meet_slot,
     numel_demand,
+    rearranged_targets,
+    resized_targets,
     slot_accepts,
+    slot_proven,
+    solve_step_edits,
     suffix_demand,
 )
 from shaperules._libraries import Library
@@ -690,3 +696,119 @@ def test_join_of_demands() -> None:
 def test_join_accepts_what_its_options_accept(a: ShapeDemand, b: ShapeDemand, shape: sr.Shape) -> None:
     joined = join_demand(a, b)
     assert demand_accepts(joined, shape) or not (demand_accepts(a, shape) or demand_accepts(b, shape))
+
+
+# --- Targets and orders of axes for a repair (#284, #287, #288) ---
+
+
+_AXIS_SIZES = st.sampled_from([1, 2, 3, "A", "B"]).map(sr.dim)
+_ASKED = st.one_of(st.just(TOP_SLOT), _AXIS_SIZES.map(exact_slot), _AXIS_SIZES.map(bcast_slot))
+
+
+@EXAMPLES
+@given(st.integers(0, 5).flatmap(lambda rank: st.tuples(
+    st.lists(_AXIS_SIZES, min_size=rank, max_size=rank).map(tuple), st.lists(_ASKED, min_size=rank, max_size=rank),
+)))
+def test_every_order_that_fits_is_found(asked: tuple[sr.Shape, list[SlotDemand]]) -> None:
+    shape, slots = asked
+    every = [
+        order for order in itertools.permutations(range(len(shape)))
+        if all(slot_accepts(slot, shape[axis]) for slot, axis in zip(slots, order, strict=True))
+    ]
+    proven = {
+        order for order in every if all(slot_proven(slot, shape[axis]) for slot, axis in zip(slots, order, strict=True))
+    }
+    found = _bipartite_perms(shape, slots, None, 1000)
+    assert sorted(found) == every
+    assert {*found[:len(proven)]} == proven, "what is proven comes before what only may fit"
+    few = _bipartite_perms(shape, slots, None, 8)
+    assert len(few) == len({*few}) == min(8, len(every)) and {*few} <= {*every}
+    results = {tuple(shape[axis] for axis in order) for order in proven}
+    if len(results) <= 8:
+        assert results <= {tuple(shape[axis] for axis in order) for order in few}, "a new shape before a second way"
+
+
+@pytest.mark.parametrize("rank", [12, 24, 64])
+def test_orders_of_a_high_rank(rank: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The work grows with the rank, not with the number of orders: counted in sizes compared, not in seconds."""
+    asked = [0]
+    accepts = _demand.slot_accepts
+
+    def counted(*args: Any) -> bool:
+        asked[0] += 1
+        return accepts(*args)
+
+    monkeypatch.setattr(_demand, "slot_accepts", counted)
+    assert _bipartite_perms((2,) * (rank - 1) + (3,), [exact_slot(2)] * rank, None, 32) == []
+    ends = [bcast_slot(2), *[bcast_slot(3)] * (rank - 1)]
+    found = _bipartite_perms((1,) * (rank - 2) + (2, 3), ends, None, 32)
+    assert len(found) == 32 and all(order[0] == rank - 2 for order in found[:rank - 1])
+    assert asked[0] <= 2 * rank * rank
+
+
+def test_an_adapter_target_with_a_one() -> None:
+    """A slot that takes 1 or `D` is given the 1 where the sizes of the operand are to be kept (#288)."""
+    asked = fixed_demand((bcast_slot(sr.dim("N")), bcast_slot(sr.dim("D"))))
+    assert sr.shape("N", 1) in instantiate_targets(asked, sr.shape("N"))
+    assert sr.shape("A", "C*D") in instantiate_targets(
+        suffix_demand((bcast_slot(sr.dim("A")), bcast_slot(sr.dim("C*D")))), sr.shape("A", "C", "D")
+    ), "as few axes as the demand allows"
+
+
+def test_other_orders_of_the_axes() -> None:
+    """An exchange of two axes comes first, then a move of one, then the rest (#287)."""
+    found = rearranged_targets(TOP_DEMAND, (2, 3, 4), limit=10)
+    assert found == [(2, 4, 3), (4, 3, 2), (3, 2, 4), (2, 3, 4), (3, 4, 2), (4, 2, 3)]
+    assert rearranged_targets(suffix_demand((exact_slot(2),)), (2, 3, 4)) == [(4, 3, 2), (3, 4, 2)]
+    assert len(rearranged_targets(TOP_DEMAND, tuple(range(2, 32)), limit=5)) == 5
+    assert rearranged_targets(TOP_DEMAND, None) == []
+
+
+@EXAMPLES
+@given(_demand_strategy(), _CONC_SHAPES)
+def test_targets_may_be_as_large_as_the_operand(demand: ShapeDemand, shape: sr.Shape) -> None:
+    volume = sr.dims.prod(shape)
+    assert not any(sr.dims.unequal(sr.dims.prod(target), volume) for target in instantiate_targets(demand, shape))
+    orders = rearranged_targets(demand, shape)
+    assert all(sorted(order) == sorted(shape) and demand_accepts(demand, order) for order in orders)
+
+
+@pytest.mark.parametrize(("expect", "takes", "refuses"), [
+    ((sr.ANY_RUN, "D"), [("D",), ("B", "D"), ("B", "T", "D")], [()]),
+    (("B", sr.ANY_RUN), [("B",), ("B", "T", "D")], [()]),
+    (("B", sr.ANY_RUN, 3), [("B", 3), ("B", 4, 3)], [(3,), ("B", 3, 4)]),
+])
+def test_demand_of_a_shape_with_a_run(expect: Any, takes: list[Any], refuses: list[Any]) -> None:
+    """The axes after the run are asked for, and as many axes as there are beside it."""
+    demand = demand_from_shape(sr.dims.as_shape(expect))
+    assert all(demand_accepts(demand, sr.dims.as_shape(shape)) for shape in takes)
+    assert not any(demand_accepts(demand, sr.dims.as_shape(shape)) for shape in refuses)
+
+
+def test_axes_before_a_run_have_a_place_in_a_shape_of_each_rank() -> None:
+    demand = demand_from_shape(sr.dims.as_shape(("B", sr.ANY_RUN, 3)), most_axes=4)
+    assert [len(option.slots) for option in _options(demand)] == [2, 3, 4, 1]
+    for shape, fits in ((("B", 4, 3), True), ((5, 4, 3), True), ((3,), False), (("B", 3, 4), False)):
+        assert demand_accepts(demand, sr.dims.as_shape(shape)) is fits
+    first = demand_from_shape(sr.dims.as_shape((2, sr.ANY_RUN)), most_axes=3)
+    assert not demand_accepts(first, (4, 5, 6)) and demand_accepts(first, (2, 5, 6))
+    assert demand_accepts(first, (4, 5, 6, 7)), "past `most_axes` only the number of axes is asked for"
+
+
+def test_a_wide_join_keeps_the_last_axes_it_shares() -> None:
+    ranks = [fixed_demand((*(TOP_SLOT,) * count, exact_slot(count + 5), exact_slot("K"))) for count in range(14)]
+    assert join_demand(*ranks) == suffix_demand((exact_slot("K"),), min_rank=2)
+
+
+def test_one_axis_of_1_more_or_less() -> None:
+    assert resized_targets(TOP_DEMAND, (2, 3)) == [(2, 1, 3), (2, 3, 1)]
+    assert resized_targets(ShapeDemand(PatternKind.TOP, min_rank=3), (2, 3)) == [(1, 2, 3), (2, 1, 3), (2, 3, 1)]
+    assert resized_targets(fixed_demand((TOP_SLOT,)), (1, 3)) == [(3,)]
+    assert resized_targets(TOP_DEMAND, ()) == []
+
+
+@pytest.mark.parametrize(("shape", "first"), [((), None), ((3,), "()"), ((3, 1), None)])
+def test_a_sum_over_no_axis(shape: sr.Shape, first: str | None) -> None:
+    """Where the operand has the shape asked for already, `axis=()` keeps it, if no axis of 1 can be summed instead."""
+    edits = solve_step_edits(Step("reduce", Ref("x")), demand_from_shape(shape), {"x": shape})
+    assert any(edit.kwargs.get("axis") == () for edit in edits) is (first is not None)

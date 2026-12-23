@@ -53,7 +53,50 @@ When no existing upstream parameter can fix a mismatch, `allow_insert=True` (the
 
 ```
 
-An edit that writes the same call in another way is never a repair: `axis=-1` for the last axis by its number, or `keepdims=False` where it was left out. A spelling the library refuses is another call. NumPy takes no list of axes in a sum, so `axis=0` repairs `axis=[0]`.
+Edits name your own chain: `step`, `consumer` and every `Ref` in an edit are steps and inputs of the chain you gave, also where another edit of the repair adds an adapter. `repair.chain` is the chain with all edits made.
+
+```python
+>>> turned = Chain(inputs={"x": ("A", "B"), "w": ("A", "C")}, steps=[Step("matmul", Ref("x"), Ref("w"))])
+>>> repair = sr.repair_graph(turned, expect=("C", "B"), max_edits=2)[0]
+>>> for edit in repair.edits:
+...     print(edit)
+node 0 (matmul): args (Ref(to='x'), Ref(to='w')) -> (Ref(to='w'), Ref(to='x'))
+edge w -> node 0[0]: swapaxes(0, 1)
+>>> [step.rule for step in repair.chain.steps]
+['swapaxes', 'matmul']
+
+```
+
+A repair holds no more edits than it needs: none of its edits can be left out, no edit changes an argument it need not change, and no result contains another one.
+
+An edit that writes the same call in another way is never a repair: `axis=-1` for the last axis by its number, or `keepdims=False` where it was left out. Two edits that write one call in two ways are listed once, in the way closest to yours. A spelling the library refuses is another call. NumPy takes no list of axes in a sum, so `axis=0` repairs `axis=[0]`.
+
+## Open axes in the expected shape
+
+`sr.ANY` in `expect` takes any size of one axis. `sr.ANY_RUN` takes any number of axes, none included. It may stand first, last or between other axes, once in a shape. The named axes on both sides of it still guide the search. A run with a name, such as `"*S"`, stands for the run of that name only.
+
+```python
+>>> str(sr.repair_graph(mat, expect=(sr.ANY_RUN, "T", "K"))[0])
+'edge w -> node 0[1]: swapaxes(0, 1)'
+
+```
+
+## Reductions for torch
+
+For torch, name a reduction with `reduce_shape`, not with `reduce`. torch's reductions do not agree on `keepdims`: `torch.sum` takes it, and other functions do not. `reduce` has no function name, so for torch it answers `Unknown` with `keepdims=True`, and `repair_graph` cannot propose that edit.
+
+```python
+>>> torch = sr.library("torch")
+>>> def centred(reduction):
+...     return Chain(inputs={"x": ("B", "N")}, steps=[reduction, Step("broadcast", Ref("x"), Ref(0))])
+>>> named = centred(Step("reduce_shape", "sum", Ref("x"), axis=-1, keepdims=False))
+>>> str(torch.repair_graph(named, expect=("B", "N"))[0])
+'node 0 (reduce_shape): keepdims False -> True'
+>>> unnamed = centred(Step("reduce", Ref("x"), axis=-1, keepdims=False))
+>>> any("keepdims" in str(repair) for repair in torch.repair_graph(unnamed, expect=("B", "N")))
+False
+
+```
 
 ## Conditional repairs
 
@@ -82,6 +125,6 @@ One edit can give several shapes, each at its own sizes. Each is then a repair o
 
 A repair is also given once for each shape of a middle step that no single text fits, up to 8 for one result. The first 4 repairs of each edit come before the rest, so one edit does not fill `max_candidates`.
 
-With `max_edits=2` or higher, a conditional repair of two edits is listed only where it adds sizes. It is left out where one of its edits alone is a repair at every size its guard allows.
+A conditional repair is listed only where it adds sizes. It is left out where fewer of its edits, or none, already run at every size its guard allows.
 
 A guard suffices, but it need not be exact: the same edits may also run at sizes that no guard names, where the cases were too many to follow.

@@ -22,7 +22,7 @@ from __future__ import annotations
 import functools
 import inspect
 import itertools
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import Any, TypeAlias, cast
@@ -423,7 +423,7 @@ def join_demand(*demands: ShapeDemand) -> ShapeDemand:
     The demands are kept apart, in the order given, which is the order the
     solvers try them in. More than `_MAX_OPTIONS` of them are widened to one
     demand: axis by axis where they have one rank, else to what they share of
-    the volume and the least rank.
+    the last axes, the volume and the least rank.
     """
     kept: list[ShapeDemand] = []
     for demand in demands:
@@ -446,13 +446,30 @@ def join_demand(*demands: ShapeDemand) -> ShapeDemand:
             for column in zip(*(d.slots for d in kept), strict=True)
         )
         return ShapeDemand(PatternKind.FIXED, slots, numel, len(slots))
-    return ShapeDemand(PatternKind.TOP, (), numel, min(d.min_rank for d in kept))
+    shared = [
+        column[0] if all(slot == column[0] for slot in column) else TOP_SLOT
+        for column in zip(*(reversed(d.slots) for d in kept), strict=False)
+    ]
+    return suffix_demand(shared[::-1], numel=numel, min_rank=min(d.min_rank for d in kept))
 
 
-def demand_from_shape(shape: Shape, facts: Facts | None = None) -> ShapeDemand:
-    """Convert an expected `Shape` (possibly containing `ANY` or `Run`) into a `ShapeDemand`."""
-    if run_at(shape) is not None:
-        return ShapeDemand(PatternKind.TOP, (), None, len(shape) - 1)
+def demand_from_shape(shape: Shape, facts: Facts | None = None, *, most_axes: int = 0) -> ShapeDemand:
+    """Convert an expected `Shape` (possibly containing `ANY` or `Run`) into a `ShapeDemand`.
+
+    A run may have any number of axes, so only the axes after it have a known
+    place, counted from the end. Those before it have one in a shape of a
+    known rank: each rank up to `most_axes` is one option of the demand, and a
+    longer shape another one that keeps the count of those axes only.
+    """
+    at = run_at(shape)
+    if at is not None:
+        before, after = ([exact_slot(cast(Dim, d), facts) for d in part] for part in (shape[:at], shape[at + 1:]))
+        least = len(before) + len(after)
+        ranks = range(least, min(most_axes + 1, least + _MAX_OPTIONS - 1)) if before else ()
+        return join_demand(
+            *(fixed_demand((*before, *(TOP_SLOT,) * (rank - least), *after), facts=facts) for rank in ranks),
+            suffix_demand(after, min_rank=least + len(ranks)),
+        )
     slots = tuple(exact_slot(cast(Dim, d), facts) for d in shape)
     return fixed_demand(slots, facts=facts)
 
@@ -1886,63 +1903,103 @@ def _bipartite_perms(
     facts: Facts | None,
     limit: int,
 ) -> list[tuple[int, ...]]:
-    """Find permutations `perm` with `in_shape[perm[j]]` accepted by `target_slots[j]`."""
-    rank = len(in_shape)
-    compat: list[list[int]] = []
-    for j in range(rank):
-        proven = [i for i in range(rank) if slot_proven(target_slots[j], in_shape[i], facts)]
-        maybe = [
-            i for i in range(rank)
-            if i not in proven and slot_accepts(target_slots[j], in_shape[i], facts)
-        ]
-        allowed = proven + maybe
-        if not allowed:
-            return []
-        compat.append(allowed)
-    results: list[tuple[int, ...]] = []
-    assignment = [-1] * rank
-    used = [False] * rank
-    # Order positions by proven match count then Minimum Remaining Values (MRV).
-    order = [
-        j for _, _, j in sorted(
-            (
-                0 if any(slot_proven(target_slots[j], in_shape[i], facts) for i in range(rank)) else 1,
-                len(compat[j]),
-                j,
-            )
-            for j in range(rank)
-        )
+    """Find permutations `perm` with `in_shape[perm[j]]` accepted by `target_slots[j]`.
+
+    Those proven at every axis come first, then those that only may fit.
+    Axes of one size that fit the same slots are interchangeable: every order
+    of the sizes is found before a second way to write one of them.
+    """
+    axes = range(len(in_shape))
+    proven = [[i for i in axes if slot_proven(slot, in_shape[i], facts)] for slot in target_slots]
+    fitting = [
+        [*sure, *(i for i in axes if i not in sure and slot_accepts(slot, in_shape[i], facts))]
+        for slot, sure in zip(target_slots, proven, strict=True)
     ]
-    _mrv_match(0, order, compat, used, assignment, results, limit)
-    return results
+    found: dict[tuple[int, ...], None] = {}
+    for options in (proven, fitting):
+        kinds: list[int] = []
+        for i in axes:
+            alike = (
+                k for k in range(i)
+                if in_shape[k] == in_shape[i] and all((k in row) == (i in row) for row in options)
+            )
+            kinds.append(next(alike, i))
+        # Each may repeat an order found before, of which there are fewer than `limit`.
+        orders = list(itertools.islice(_matchings(options, kinds), 2 * limit))
+        again = (_same_sizes(order, kinds, limit) for order in orders)
+        for order in itertools.chain(orders, itertools.islice(itertools.chain.from_iterable(again), 3 * limit)):
+            if len(found) >= limit:
+                return list(found)
+            found[order] = None
+    return list(found)
 
 
-def _mrv_match(
-    depth: int,
-    order: Sequence[int],
-    compat: Sequence[Sequence[int]],
-    used: list[bool],
-    assignment: list[int],
-    out: list[tuple[int, ...]],
-    limit: int,
-) -> None:
-    """MRV backtracking for perfect bipartite matchings."""
-    if len(out) >= limit:
+def _matchings(options: Sequence[Sequence[int]], kinds: Sequence[int]) -> Iterator[tuple[int, ...]]:
+    """Give each slot one of its `options`, all different: every way, up to axes of one kind.
+
+    A perfect matching is kept at every step, and a choice that leaves none is
+    not entered. So the search ends at once where there is no matching, and
+    each `len(options)` steps give one where there is.
+    """
+    rank = len(options)
+    match = [-1] * rank
+    fixed: set[int] = set()
+
+    def place(slot: int, seen: set[int]) -> bool:
+        """Find `slot` an axis, moving slots that are not fixed to others of their axes."""
+        for axis in options[slot]:
+            if axis in seen:
+                continue
+            seen.add(axis)
+            holder = match.index(axis) if axis in match else None
+            if holder is None or (holder not in fixed and place(holder, seen)):
+                match[slot] = axis
+                return True
+        return False
+
+    if not all(place(slot, set()) for slot in range(rank)):
         return
-    if depth == len(order):
-        out.append(tuple(assignment))
-        return
-    pos = order[depth]
-    for src_idx in compat[pos]:
-        if used[src_idx]:
-            continue
-        used[src_idx] = True
-        assignment[pos] = src_idx
-        _mrv_match(depth + 1, order, compat, used, assignment, out, limit)
-        used[src_idx] = False
-        assignment[pos] = -1
-        if len(out) >= limit:
+    # The slots with the fewest choices first.
+    by_choice = sorted(range(rank), key=lambda slot: (len({kinds[axis] for axis in options[slot]}), slot))
+
+    def choose(depth: int) -> Iterator[tuple[int, ...]]:
+        if depth == rank:
+            yield _in_order(match, kinds)
             return
+        slot = by_choice[depth]
+        taken = {match[other] for other in fixed}
+        tried: set[int] = set()
+        for axis in options[slot]:
+            if axis in taken or kinds[axis] in tried:
+                continue
+            tried.add(kinds[axis])
+            before = list(match)
+            holder = match.index(axis)
+            fixed.add(slot)
+            if holder != slot:
+                match[slot], match[holder] = axis, -1
+            if holder == slot or place(holder, {axis}):
+                yield from choose(depth + 1)
+            fixed.discard(slot)
+            match[:] = before
+
+    yield from choose(0)
+
+
+def _in_order(match: Sequence[int], kinds: Sequence[int]) -> tuple[int, ...]:
+    """`match` with the axes of each kind in the order they have in the operand."""
+    axes = {kind: iter(sorted(axis for axis in match if kinds[axis] == kind)) for kind in {*kinds}}
+    return tuple(next(axes[kinds[axis]]) for axis in match)
+
+
+def _same_sizes(order: Sequence[int], kinds: Sequence[int], limit: int) -> Iterator[tuple[int, ...]]:
+    """The orders that give the sizes `order` gives: axes of one kind change places, up to `limit` ways for each."""
+    groups = [[axis for axis in sorted(order) if kinds[axis] == kind] for kind in sorted({*kinds})]
+    # `product` holds all that it is given, so it is not given each order of ten axes.
+    ways = [list(itertools.islice(itertools.permutations(group), limit)) for group in groups]
+    for shuffled in itertools.product(*ways):
+        moved = dict(zip(itertools.chain(*groups), itertools.chain(*shuffled), strict=True))
+        yield tuple(moved[axis] for axis in order)
 
 
 def _local_perm_neighbors(step: Step, rank: int, limit: int) -> list[tuple[int, ...]]:
@@ -1977,19 +2034,21 @@ def _solve_swapaxes(
     facts: Facts | None,
     limit: int,
 ) -> list[Step]:
-    """Solve `swapaxes` pairs matching `out_demand`, falling back to all pairs."""
+    """Solve `swapaxes` pairs matching `out_demand`: two axes, or last one axis with itself, which leaves all as is."""
     if in_shape is None or run_at(in_shape) is not None:
         return []
     rank = len(in_shape)
+    first, second = _argument(step, "axis1"), _argument(step, "axis2")
     edits: list[Step] = []
-    for i in range(rank):
-        for j in range(i + 1, rank):
-            swapped = list(in_shape)
-            swapped[i], swapped[j] = swapped[j], swapped[i]
-            if demand_accepts(out_demand, tuple(swapped), facts):
-                edits.append(_replace_fields(step, ("axis1", i), ("axis2", j)))
-                if len(edits) >= limit:
-                    return edits
+    for i, j in (*itertools.combinations(range(rank), 2), *((i, i) for i in range(rank))):
+        swapped = list(in_shape)
+        swapped[i], swapped[j] = swapped[j], swapped[i]
+        if demand_accepts(out_demand, tuple(swapped), facts):
+            # An axis the user wrote stays where he wrote it.
+            turned = i != first and j != second and (j == first or i == second)
+            edits.append(_replace_fields(step, ("axis1", j if turned else i), ("axis2", i if turned else j)))
+            if len(edits) >= limit:
+                return edits
     return edits
 
 
@@ -2068,6 +2127,10 @@ def _solve_reduce(
             if len(edits) >= limit:
                 return edits
         edits += _single_reductions(step, in_shape, out_demand, facts)
+        if rank and not one_axis and demand_proven(out_demand, in_shape, facts):
+            # The operand is what is asked for. Where none of its axes is 1, only a reduction over no axis gives it.
+            if not any(equal(cast(Dim, size), 1, facts) for size in in_shape):
+                edits.append(_reduction(step, (), keepdims))
     elif out_demand.kind is PatternKind.SUFFIX:
         t_slots = out_demand.slots
         # For suffix demands (like broadcast upstream), check keepdims=True first.
@@ -2234,22 +2297,9 @@ def _solve_expand_dims(
     rank = len(in_shape)
     edits: list[Step] = []
     if out_demand.kind is PatternKind.FIXED and len(out_demand.slots) > rank:
-        m = len(out_demand.slots)
-        # Align in_shape as a subsequence of out_demand.slots; gaps must accept 1.
-        dp = [[False] * (rank + 1) for _ in range(m + 1)]
-        dp[m][rank] = True
-        for i in range(m - 1, -1, -1):
-            dp[i][rank] = slot_accepts(out_demand.slots[i], 1, facts) and dp[i + 1][rank]
-            for j in range(rank - 1, -1, -1):
-                skip = slot_accepts(out_demand.slots[i], 1, facts) and dp[i + 1][j]
-                take = slot_accepts(out_demand.slots[i], in_shape[j], facts) and dp[i + 1][j + 1]
-                dp[i][j] = skip or take
-        if dp[0][0]:
-            inserted_list: list[tuple[int, ...]] = []
-            _collect_expand_positions(0, 0, in_shape, out_demand.slots, dp, facts, [], inserted_list, limit)
-            for ins in inserted_list:
-                axis_val: Any = ins[0] if len(ins) == 1 else ins
-                edits.append(_replace_fields(step, ("axis", axis_val)))
+        for inserted in _unit_positions(in_shape, out_demand.slots, facts, limit):
+            axis_val: Any = inserted[0] if len(inserted) == 1 else inserted
+            edits.append(_replace_fields(step, ("axis", axis_val)))
     if not edits:
         new_rank = rank + 1
         for i in range(-new_rank, new_rank):
@@ -2259,10 +2309,32 @@ def _solve_expand_dims(
     return edits
 
 
+def _unit_positions(
+    sizes: Sequence[Dim | Run], slots: Sequence[SlotDemand], facts: Facts | None, limit: int
+) -> list[tuple[int, ...]]:
+    """Where to put axes of size 1 so that `sizes`, in their order, and those fit `slots`: one tuple for each way."""
+    m, rank = len(slots), len(sizes)
+    if m < rank:
+        return []
+    # Align the sizes as a subsequence of the slots; gaps must accept 1.
+    dp = [[False] * (rank + 1) for _ in range(m + 1)]
+    dp[m][rank] = True
+    for i in range(m - 1, -1, -1):
+        dp[i][rank] = slot_accepts(slots[i], 1, facts) and dp[i + 1][rank]
+        for j in range(rank - 1, -1, -1):
+            skip = slot_accepts(slots[i], 1, facts) and dp[i + 1][j]
+            take = slot_accepts(slots[i], sizes[j], facts) and dp[i + 1][j + 1]
+            dp[i][j] = skip or take
+    out: list[tuple[int, ...]] = []
+    if dp[0][0]:
+        _collect_expand_positions(0, 0, sizes, slots, dp, facts, [], out, limit)
+    return out
+
+
 def _collect_expand_positions(
     i: int,
     j: int,
-    in_shape: Shape,
+    in_shape: Sequence[Dim | Run],
     target_slots: Sequence[SlotDemand],
     dp: Sequence[Sequence[bool]],
     facts: Facts | None,
@@ -2321,17 +2393,32 @@ def _solve_reshape(
                     exact_spec[idx] = quot
                     edits.append(_replace_fields(step, ("newshape", tuple(exact_spec))))
 
-    # Standard -1 rewrites of the written newshape.
+    # One entry of the written newshape anew: the size the others leave it, and -1.
     newshape = _argument(step, "newshape")
     if isinstance(newshape, Sequence) and not isinstance(newshape, (str, bytes)):
         dims = list(newshape)
         if -1 not in dims and "-1" not in dims:
             for i in range(len(dims)):
-                changed = list(dims)
-                changed[i] = -1
-                edits.append(_replace_fields(step, ("newshape", tuple(changed))))
+                left = _size_left(in_shape, (*dims[:i], *dims[i + 1:]))
+                for size in (-1,) if left is None else (left, -1):
+                    edits.append(_replace_fields(step, ("newshape", (*dims[:i], size, *dims[i + 1:]))))
     edits.append(_replace_fields(step, ("newshape", (-1,))))
+    for target in rearranged_targets(out_demand, in_shape, facts=facts, limit=limit):
+        edits.append(_replace_fields(step, ("newshape", target)))
     return edits
+
+
+def _size_left(in_shape: Shape | None, others: Sequence[Any]) -> Dim | None:
+    """The size that one more axis has where `others` and it hold the elements of `in_shape`, None where not known."""
+    if in_shape is None or run_at(in_shape) is not None:
+        return None
+    try:
+        sizes = as_shape(tuple(others))
+    except (TypeError, ValueError):
+        return None
+    if run_at(sizes) is not None or any(isinstance(size, AnyDim) for size in sizes):
+        return None
+    return exact_div(prod(cast(tuple[Dim, ...], in_shape)), prod(cast(tuple[Dim, ...], sizes)))
 
 
 def _solve_broadcast_to(
@@ -2485,6 +2572,10 @@ def _solve_vecdot(
     return edits
 
 
+_MAX_CONSIDERED = 256
+"""How many shapes of one kind are looked at for the targets of one demand, fitting or not."""
+
+
 def instantiate_targets(
     demand: ShapeDemand,
     source_shape: Shape | None,
@@ -2492,104 +2583,152 @@ def instantiate_targets(
     facts: Facts | None = None,
     limit: int = 16,
 ) -> list[Shape]:
-    """Instantiate concrete candidate target shapes satisfying `demand`."""
-    if demand.kind is PatternKind.ANY_OF:
-        found: list[Shape] = []
-        for option in demand.options:
-            found += [
-                target for target in instantiate_targets(option, source_shape, facts=facts, limit=limit)
-                if target not in found
-            ]
-        return found
-    if demand.is_bot() or demand.kind is PatternKind.TOP:
-        if demand.numel is not None:
-            return [(demand.numel,)]
-        return []
-
-    if demand.kind is PatternKind.FIXED:
-        out: list[Shape] = []
-        choices = [
-            _slot_options(slot, source_shape, idx, len(demand.slots), facts) for idx, slot in enumerate(demand.slots)
-        ]
-        for combo in itertools.product(*choices):
-            cand = tuple(combo)
-            if demand.numel is not None and unequal(prod(cand), demand.numel, facts):
-                continue
-            if cand not in out:
-                out.append(cand)
-            if len(out) >= limit:
-                return out
-        return _rearranged_targets(demand, source_shape, out, facts, limit)
-
-    # SUFFIX demand: align against source_shape if available.
-    k = len(demand.slots)
-    if source_shape is None or run_at(source_shape) is not None:
-        if all(s.kind is SlotKind.EXACT and s.dim is not None for s in demand.slots):
-            return [tuple(s.dim for s in demand.slots if s.dim is not None)]
-        return []
-
-    r = len(source_shape)
-    rank = max(r, k)
-    choices = []
-    for pos in range(rank):
-        si = pos - (rank - r)
-        di = pos - (rank - k)
-        src_d = cast(Dim, source_shape[si]) if si >= 0 else None
-        if di >= 0:
-            slot = demand.slots[di]
-            if slot.kind is SlotKind.EXACT and slot.dim is not None:
-                choices.append([slot.dim])
-            elif slot.kind is SlotKind.BCAST and slot.dim is not None:
-                opts = [slot.dim]
-                if src_d is not None and equal(src_d, 1, facts):
-                    opts = [1, slot.dim]
-                choices.append(opts)
-            elif src_d is not None:
-                choices.append([src_d])
-            else:
-                choices.append([1])
-        else:
-            choices.append([src_d if src_d is not None else 1])
-
-    out = []
-    for combo in itertools.product(*choices):
-        cand = tuple(combo)
-        if cand not in out:
-            out.append(cand)
-        if len(out) >= limit:
-            break
-
-    return _rearranged_targets(demand, source_shape, out, facts, limit)
+    """Instantiate target shapes satisfying `demand`, as large as `source_shape` where that is known."""
+    found = [
+        target for option in _options(demand)
+        for target in _kept_targets(_demanded_shapes(option, source_shape, facts), source_shape, facts, limit)
+    ]
+    return list(dict.fromkeys(found))
 
 
-def _rearranged_targets(
-    demand: ShapeDemand, source_shape: Shape | None, out: list[Shape], facts: Facts | None, limit: int
+def rearranged_targets(
+    demand: ShapeDemand,
+    source_shape: Shape | None,
+    *,
+    facts: Facts | None = None,
+    limit: int = 16,
 ) -> list[Shape]:
-    """Add to `out` the shapes with the elements of `source_shape` that `demand` accepts: one axis filled, or a swap."""
+    """The shapes `demand` accepts that hold the axes of `source_shape` in another order.
+
+    They serve where `demand` gives no shape to aim at, such as `rank>=1`
+    from a product whose other sizes are open. Two axes exchanged come first,
+    the last ones before others, then one axis moved, then the other orders.
+    """
     if source_shape is None or run_at(source_shape) is not None:
-        return out
-    more: list[Shape] = []
-    open_axes = [i for i, slot in enumerate(demand.slots) if slot.kind is not SlotKind.EXACT]
-    if demand.kind is PatternKind.FIXED and len(open_axes) == 1:
-        rest = prod(tuple(slot.dim for slot in demand.slots if slot.kind is SlotKind.EXACT and slot.dim is not None))
-        size = exact_div(prod(cast(tuple[Dim, ...], source_shape)), rest)
-        if size is not None:
-            filled: list[Dim] = [size if slot.dim is None else slot.dim for slot in demand.slots]
-            filled[open_axes[0]] = size
-            more.append(tuple(filled))
+        return []
+    orders = dict.fromkeys(itertools.islice(_rearranged(source_shape), _MAX_CONSIDERED))
+    return list(itertools.islice((shape for shape in orders if demand_accepts(demand, shape, facts)), limit))
+
+
+def resized_targets(demand: ShapeDemand, source_shape: Shape, *, facts: Facts | None = None) -> list[Shape]:
+    """The shapes `demand` accepts that `source_shape` gives with one axis of size 1 put in, then with one taken out."""
     rank = len(source_shape)
-    if rank <= 6:
-        for i in range(rank):
-            for j in range(i + 1, rank):
-                swapped = list(source_shape)
-                swapped[i], swapped[j] = swapped[j], swapped[i]
-                more.append(tuple(swapped))
-    for shape in more:
+    # A missing axis in front counts as a 1, so one is put there only where the rank asks for it.
+    places = range(0 if demand.min_rank > rank else 1, rank + 1)
+    ones = [at for at, size in enumerate(source_shape) if equal(cast(Dim, size), 1, facts)]
+    shapes = [(*source_shape[:at], 1, *source_shape[at:]) for at in places]
+    shapes += [(*source_shape[:at], *source_shape[at + 1:]) for at in ones]
+    return [shape for shape in dict.fromkeys(shapes) if demand_accepts(demand, shape, facts)]
+
+
+def _kept_targets(
+    shapes: Iterator[Shape], source_shape: Shape | None, facts: Facts | None, limit: int
+) -> list[Shape]:
+    """The first `limit` different `shapes` that may be as large as `source_shape`, where it is known."""
+    volume = None
+    if source_shape is not None and run_at(source_shape) is None:
+        volume = prod(cast(tuple[Dim, ...], source_shape))
+    out: dict[Shape, None] = {}
+    for shape in shapes:
+        if shape in out or (volume is not None and unequal(prod(cast(tuple[Dim, ...], shape)), volume, facts)):
+            continue
+        out[shape] = None
         if len(out) >= limit:
             break
-        if shape not in out and demand_accepts(demand, shape, facts):
-            out.append(shape)
-    return out
+    return list(out)
+
+
+def _rearranged(shape: Shape) -> Iterator[Shape]:
+    """Every order of the axes of `shape`: one exchange first, then one move, then all."""
+    axes = range(len(shape))
+    for j in reversed(axes):
+        for i in reversed(range(j)):
+            order = list(axes)
+            order[i], order[j] = j, i
+            yield tuple(shape[k] for k in order)
+    for source in axes:
+        for destination in axes:
+            yield tuple(shape[k] for k in _moveaxis_perm(len(shape), source, destination))
+    yield from itertools.permutations(shape)
+
+
+def _demanded_shapes(demand: ShapeDemand, source_shape: Shape | None, facts: Facts | None) -> Iterator[Shape]:
+    """The shapes that `demand`, which is no join, writes out by itself, likeliest first."""
+    if demand.kind is PatternKind.TOP:
+        if demand.numel is not None:
+            yield (demand.numel,)
+        return
+    source = None if source_shape is None or run_at(source_shape) is not None else source_shape
+    slots = demand.slots
+    if demand.kind is PatternKind.FIXED:
+        yield from _sized_shapes(slots, source, demand.numel, facts)
+        return
+    if source is None:
+        if all(s.kind is SlotKind.EXACT and s.dim is not None for s in slots):
+            yield tuple(s.dim for s in slots if s.dim is not None)
+        return
+
+    # A suffix is lined up with the last axes of the source.
+    rank = max(len(source), len(slots), demand.min_rank)
+    aligned = (*(TOP_SLOT,) * (rank - len(slots)), *slots)
+    have = (*(1,) * (rank - len(source)), *cast(tuple[Dim, ...], source))
+    choices = []
+    for slot, size in zip(aligned, have, strict=True):
+        if slot.dim is None:
+            choices.append([size])
+        elif slot.kind is SlotKind.EXACT:
+            choices.append([slot.dim])
+        else:
+            choices.append([1, slot.dim] if equal(size, 1, facts) else [slot.dim])
+    shapes: list[Iterator[Shape]] = [itertools.islice(itertools.product(*choices), _MAX_CONSIDERED)]
+    # The source may also give as few axes as the demand allows, `(A, C*D)` from `(A, C, D)`.
+    least = max(len(slots), demand.min_rank)
+    shapes.append(_sized_shapes(aligned[rank - least:], source, demand.numel, facts))
+    shapes += [_with_unit_axes(source, aligned[rank - length:], facts) for length in range(least, rank + 1)]
+    for shape in itertools.chain(*shapes):
+        # A missing axis in front counts as a 1, so the source gets no new one there.
+        new = _leading_ones(shape) - _leading_ones(source)
+        yield shape[max(0, min(new, len(shape) - max(demand.min_rank, len(source)))):]
+
+
+def _leading_ones(shape: Shape) -> int:
+    """How many axes of size 1 `shape` starts with."""
+    return sum(1 for _ in itertools.takewhile(lambda size: size == 1, shape))
+
+
+def _sized_shapes(
+    slots: Sequence[SlotDemand], source: Shape | None, numel: Dim | None, facts: Facts | None
+) -> Iterator[Shape]:
+    """The shapes with one axis for each of `slots`, of the sizes these ask for and those of `source`."""
+    choices = [_slot_options(slot, source, idx, len(slots), facts) for idx, slot in enumerate(slots)]
+    for sizes in itertools.islice(itertools.product(*choices), _MAX_CONSIDERED):
+        if numel is None or not unequal(prod(sizes), numel, facts):
+            yield sizes
+    if source is not None:
+        yield from _with_unit_axes(source, slots, facts)
+        yield from _with_open_axis_filled(source, slots, facts)
+
+
+def _with_unit_axes(source: Shape, slots: Sequence[SlotDemand], facts: Facts | None) -> Iterator[Shape]:
+    """The axes of `source` that are not 1, in their order, with a 1 in each slot left over: `(n, 1)` from `(n,)`."""
+    kept = [size for size in cast(tuple[Dim, ...], source) if not equal(size, 1, facts)]
+    for ones in _unit_positions(kept, slots, facts, 32):
+        sizes = iter(kept)
+        yield tuple(1 if i in ones else next(sizes) for i in range(len(slots)))
+
+
+def _with_open_axis_filled(source: Shape, slots: Sequence[SlotDemand], facts: Facts | None) -> Iterator[Shape]:
+    """The sizes `slots` ask for, with the one open axis as large as the elements of `source` leave it."""
+    open_axes = [i for i, slot in enumerate(slots) if slot.dim is None] or [
+        i for i, slot in enumerate(slots) if slot.kind is not SlotKind.EXACT
+    ]
+    if len(open_axes) != 1:
+        return
+    sizes = [1 if i in open_axes or slot.dim is None else slot.dim for i, slot in enumerate(slots)]
+    size = exact_div(prod(cast(tuple[Dim, ...], source)), prod(sizes))
+    if size is not None and slot_accepts(slots[open_axes[0]], size, facts):
+        sizes[open_axes[0]] = size
+        yield tuple(sizes)
 
 
 def _slot_options(

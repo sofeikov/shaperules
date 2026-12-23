@@ -10,9 +10,12 @@ shape-demand meet-semilattice in `shaperules._demand`:
 1. A forward pass computes `Known` shapes on valid prefixes and branches.
 2. A reverse topological pass propagates shape demands backward, meeting
    constraints at fan-outs and relaxing self-interfering diamond nodes.
-3. Local algebraic solvers generate in-place `StepEdit`s, while
-   `synthesize_adapter` generates structural `EdgeEdit`s on blamed edges.
-4. Every candidate is verified forward through the active `Dialect`'s rules.
+3. Local algebraic solvers generate in-place `StepEdit`s, while the demands
+   and new orders of the axes give the shapes for `EdgeEdit`s on blamed
+   edges. `synthesize_adapter` makes the adapters for the repairs returned.
+4. One search tries sets of up to `max_edits` edits, the smallest first. All
+   edits name steps of the user's chain.
+5. Every candidate is verified forward through the active `Dialect`'s rules.
    With `allow_guarded=True` a candidate they do not prove is walked as
    `sr.requires` walks it, and each path that reaches the end is one repair
    under that path's condition.
@@ -22,10 +25,11 @@ from __future__ import annotations
 import functools
 import heapq
 import inspect
+import itertools
+import operator
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
-from operator import itemgetter
 from types import MappingProxyType
 from typing import Any, TypeAlias, cast
 
@@ -35,30 +39,60 @@ from ._demand import (
     ShapeDemand,
     _argument,
     _operand_refs,
+    _replace_fields,
     backward_demands,
     demand_from_shape,
-    demand_proven,
     instantiate_targets,
     meet_demand,
+    numel_demand,
+    rearranged_targets,
+    resized_targets,
     solve_step_edits,
 )
 from ._gate import gated
 from .adapters import Adapter, _synthesize_adapter_bound
 from .axes import normalize_axes
 from .cases import TRUE, AllOf, AnyOf, Condition, any_of
-from .chains import _SHAPE_RULES, Chain, Ref, Step, _resolve, _step_paths
-from .dims import AnyDim, Run, Shape, ShapeLike, as_shape, can_be, equal, fmt_shape, names, run_at, run_names
+from .chains import _SHAPE_RULES, Chain, Ref, Step, _fresh_in, _resolve, _step_paths
+from .dims import (
+    ANY,
+    AnyDim,
+    Dim,
+    Run,
+    Shape,
+    ShapeLike,
+    as_shape,
+    can_be,
+    equal,
+    fmt_shape,
+    names,
+    prod,
+    run_at,
+    run_names,
+    substitute_shape,
+    unequal,
+)
 from .facts import Contradiction, Facts
-from .outcome import Known, Outcome, Refused, Unknown
+from .forms import PolyForm
+from .outcome import Known, Outcome, Unknown
 
 _MAX_STATES = 512
-"""Maximum number of search states expanded during multi-edit repair."""
+"""Maximum number of drafts expanded in one search."""
 
-_MAX_LOCAL_SOLUTIONS = 32
-"""Maximum number of local parameter edits explored per node."""
+_MAX_WALKS = (256, 32)
+"""Maximum number of drafts that `allow_guarded` follows path by path: those of one edit or none, and longer ones."""
 
-_MAX_TARGETS_PER_EDGE = 12
-"""Maximum number of target shapes instantiated for one blamed edge."""
+_MAX_GUESSES = 2
+"""Maximum number of drafts that `allow_guarded` follows for an order of axes that no step asks for."""
+
+_MAX_LOCAL_SOLUTIONS = (32, 12)
+"""Maximum number of edits of one step tried for one demand: on the user's chain, and on one edited already."""
+
+_MAX_TARGETS_PER_EDGE = (12, 8)
+"""Maximum number of shapes one edge is adapted to: those its demand writes out, then as many new orders of axes."""
+
+_MAX_ADAPTERS = (4, 2)
+"""Maximum number of adapters to one shape listed: for a repair of one edit, and for a longer one."""
 
 _LEADING_PATHS = 4
 """How many conditional repairs of one candidate are ranked before the rest of every candidate."""
@@ -66,21 +100,17 @@ _LEADING_PATHS = 4
 Edit: TypeAlias = "StepEdit | EdgeEdit"
 """One repair edit: an in-place argument change or an edge-adapter insertion."""
 
-RepairOrder: TypeAlias = tuple["_Proof", bool, int, int, int, bool, int, int, bool, int, str]
+RepairOrder: TypeAlias = tuple["_Proof", bool, int, bool, bool, int, bool, int, int, bool, int, str]
 """Deterministic sort key for a `GraphRepair`."""
 
 ShapeList: TypeAlias = tuple[Shape, ...]
 """Proven output shape of every step in topological order."""
 
-RankedRepair: TypeAlias = tuple[RepairOrder, "GraphRepair"]
-"""One repair with its sort key."""
+Values: TypeAlias = dict["str | int", Shape]
+"""The shape of each input, by name, and of each step, by index."""
 
-SearchItem: TypeAlias = tuple[int, int, int, Chain, tuple[Edit, ...]]
-"""Priority-queue item `(cost, late, serial, chain, edits)` for multi-edit search.
-
-`late` is 1 where an edit gives what the steps after it do not take yet, so
-that such items come after the others of their cost.
-"""
+Draft: TypeAlias = tuple["_Node", ...]
+"""The user's chain with some edits made: its steps, each at the index the user gave it."""
 
 
 class _Proof(IntEnum):
@@ -97,19 +127,74 @@ class _Proof(IntEnum):
 
 
 class _Standing(IntEnum):
-    """How far a rule accepts a call, worst first."""
+    """How far a draft runs, worst first."""
 
     REFUSED = 0
-    """The rule refuses it, or raises."""
+    """A step is refused, raises or is `Unknown` without cases, or the result is another shape than `expect`."""
 
-    OPEN = 1
-    """`Unknown`, with no cases that say when it runs."""
+    CASES = 1
+    """A step is `Unknown` with cases, or the result may be `expect`: it may run under a guard."""
 
-    CASES = 2
-    """`Unknown`, with the cases in which it runs."""
+    PROVEN = 2
+    """Every step is `Known`, and the result is `expect`."""
 
-    PROVEN = 3
-    """`Known`."""
+
+@dataclass(frozen=True, slots=True)
+class _Fed(Ref):
+    """What a step reads where an adapter feeds it: a shape of its own, by a name no input has.
+
+    Attributes:
+        source: The operand of the user's chain that the adapter reads.
+        target: The shape the adapter gives. Any adapter to it will do.
+    """
+
+    source: Ref
+    target: Shape
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Node:
+    """One step of a draft. The search makes one for each step it meets, and knows it by `number`.
+
+    Attributes:
+        step: The step, reading a `_Fed` where an adapter feeds it.
+        number: What tells it from the other nodes of the search.
+        reads: Its operands, each with its place.
+    """
+
+    step: Step
+    number: int
+    reads: tuple[tuple[ArgLoc, Ref], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Run:
+    """How a draft runs: the shapes proven, the first step that is not or the number of steps, and how far it stands."""
+
+    values: Values
+    fail: int
+    standing: _Standing
+
+
+@dataclass(frozen=True, slots=True)
+class _Change:
+    """One edit of a draft, before an adapter is chosen: a step written anew, or a place in it that is fed."""
+
+    step: int
+    after: Step | None = None
+    loc: ArgLoc = 0
+    fed: _Fed | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Found:
+    """A draft that runs under `guard`, with the shape of each of its steps."""
+
+    draft: Draft
+    proof: _Proof
+    guard: Condition
+    values: Values
+    position: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,9 +202,9 @@ class StepEdit:
     """One in-place edit replacing the step at `step` in `chain.steps`.
 
     Attributes:
-        step: The 0-based index of the edited step.
+        step: The 0-based index of the edited step in the chain given to `repair_graph`.
         before: The original step.
-        after: The edited step.
+        after: The edited step. Its `Ref`s name operands of the chain given, also where an `EdgeEdit` adapts one.
     """
 
     step: int
@@ -136,8 +221,10 @@ class EdgeEdit:
     """One structural edit inserting an `Adapter` along an operand edge.
 
     Attributes:
-        consumer: The 0-based index of the consumer step receiving the adapter.
-        arg_index: Operand location in the consumer: a position `i` in
+        consumer: The 0-based index, in the chain given to `repair_graph`, of
+            the consumer step receiving the adapter.
+        arg_index: Operand location in the consumer, as its own `StepEdit`
+            leaves it where the repair has one: a position `i` in
             `consumer.args` or a name in `consumer.kwargs`, or a tuple of
             that and an index for joins taking a list of operands: `(0, 1)`
             or `("shapes", 1)`.
@@ -160,8 +247,12 @@ class GraphRepair:
     """One proven repair of a `Chain`, with the shape of every step and the guard they hold under.
 
     Attributes:
-        edits: The edits applied, empty when the original graph already passed.
-        chain: The repaired `Chain`.
+        edits: The edits, empty when the original graph already passed. Each
+            names steps of the chain given to `repair_graph`, by their index
+            there, so they can be made in any order. A step has one
+            `StepEdit` at most, and an operand one `EdgeEdit`.
+        chain: The repaired `Chain`: the chain given with its edited steps,
+            and the steps of each adapter right before the step it feeds.
         shapes: Read-only mapping from each input name and each 0-based step
             index of `chain` to its `Shape`, right wherever `guard` holds.
         result: The shape of the sink step, right wherever `guard` holds.
@@ -204,10 +295,23 @@ def repair_graph(
     the library refuses is another call: NumPy takes no `axis=[0]` in a sum,
     so `axis=0` repairs it.
 
+    No repair holds another one: it is left out where fewer of its edits do,
+    or an edit of fewer of the arguments that one changes. Two that write the
+    same calls in two ways are given once, in the way nearest to the user's
+    own.
+
+    For torch, name a reduction: `Step("reduce_shape", "sum", x, axis=-1)`
+    and not `Step("reduce", x, axis=-1)`. torch's reductions do not agree on
+    `keepdims`, so without a name `keepdims=True` is `Unknown` there and is
+    not proposed.
+
     Args:
         chain: The computation graph to repair.
-        expect: Optional target shape for the sink (`ANY` and `ANY_RUN` match
-            any size/run). None requires only that every step is proven.
+        expect: Optional target shape for the sink. `ANY` matches any size of
+            one axis. `ANY_RUN` matches any number of axes, none included, at
+            the front, at the end or between others; a shape holds one run at
+            most. A run with a name, `"*S"`, matches that run only. None
+            requires only that every step is proven.
         facts: Facts restricting admissible dimension assignments, or None.
         max_edits: Maximum number of edits in one repair (must be >= 1).
         allow_insert: When True, also propose `EdgeEdit` adapter insertions.
@@ -217,19 +321,19 @@ def repair_graph(
             path as `guard` and the shapes of that path. Where no single shape
             is known to fit some step on the whole path, the path gives one
             repair for each shape, up to 8. A chain that already runs under a
-            guard is returned with no edit. A repair of several edits is left
-            out where fewer of them are a repair at every size its guard
-            allows.
+            guard is returned with no edit. A repair is left out where fewer
+            of its edits, or none, do at every size its guard allows.
         max_candidates: Maximum number of ranked repairs returned.
 
     Returns:
         Repairs sorted by: proven before conditional, fewer edits, `StepEdit`
-        before `EdgeEdit`, adapter view class (`Known(True)` before `Unknown`
-        before `Known(False)`), input-name preservation, minimal node
-        disturbance, no extra size-1 axes, earliest edited step index, and
-        canonical edit text. Of the conditional repairs of one candidate, the
-        first 4 are ranked so, and the others come after those of every other
-        candidate.
+        before `EdgeEdit`, adapters that keep the axes before those that mix
+        them (`Adapter.mixes_axes`), adapter view class (`Known(True)` before
+        `Unknown` before `Known(False)`), input-name preservation, minimal
+        node disturbance, no extra size-1 axes, earliest edited step index,
+        and canonical edit text. Of the conditional repairs of one candidate,
+        the first 4 are ranked so, and the others come after those of every
+        other candidate.
 
     Raises:
         TypeError: When `chain` is not a `Chain`, or `facts` is neither `Facts`
@@ -251,6 +355,9 @@ def repair_graph(
         >>> found = sr.repair_graph(broken, expect=("B", "H", "T", "K"))
         >>> str(found[0])
         'node 0 (reduce): keepdims False -> True'
+        >>> turned = Chain({"x": ("B", "T", "D"), "w": ("K", "D")}, [Step("matmul", Ref("x"), Ref("w"))])
+        >>> str(sr.repair_graph(turned, expect=(sr.ANY_RUN, "T", "K"))[0])
+        'edge w -> node 0[1]: swapaxes(0, 1)'
     """
     return _repair_graph_bound(
         None,
@@ -286,263 +393,575 @@ def _repair_graph_bound(
         raise ValueError(f"max_candidates must be a positive int, not {max_candidates!r}")
 
     wanted = None if expect is None else as_shape(expect)
-    input_names = {n for shape in chain.inputs.values() for n in (*names(shape), *run_names(shape))}
-    expect_ones = max((_ones(s) for s in (*chain.inputs.values(), *(() if wanted is None else (wanted,)))), default=0)
-
-    # Check if the original graph is already proven and matches `expect`.
-    orig_shapes, first_fail = _forward_pass(chain, facts, dialect)
-    if first_fail == len(chain.steps):
-        if wanted is None or _matches(orig_shapes[-1], wanted, facts):
-            return (_build_repair((), chain, orig_shapes, TRUE),)
-
-    ranked: list[RankedRepair] = []
-    if allow_guarded:
-        # The chain may already run under a guard, with nothing edited.
-        proof, repairs = _verify_candidate((), chain, wanted, facts, dialect, True)
-        known_map = _known_map(chain, orig_shapes)
-        ranked += _ranked(proof, repairs, 0, known_map, input_names, expect_ones)
-
-    # Single-edit pass uses exact bidirectional demands; more edits need a bounded best-first search over residual ones.
-    if max_edits == 1:
-        ranked += _search_single_edit(
-            chain, wanted, facts, dialect, allow_insert, allow_guarded, input_names, expect_ones
-        )
-    else:
-        ranked += _search_multi_edit(
-            chain, wanted, facts, dialect, max_edits, allow_insert, allow_guarded, input_names, expect_ones
-        )
-    ranked.sort(key=itemgetter(0))
-    return tuple(repair for _, repair in ranked[:max_candidates])
+    search = _Search(chain, wanted, facts, dialect)
+    if search.run(search.user).standing is _Standing.PROVEN:
+        return (_build_repair((), chain, _forward_pass(chain, facts, dialect)[0], TRUE),)
+    found = search.repairs(max_edits, allow_insert, allow_guarded)
+    return tuple(itertools.islice(search.ranked(found), max_candidates))
 
 
-def _search_single_edit(
-    chain: Chain,
-    wanted: Shape | None,
-    facts: Facts | None,
-    dialect: Any | None,
-    allow_insert: bool,
-    allow_guarded: bool,
-    input_names: set[str],
-    expect_ones: int,
-) -> list[RankedRepair]:
-    """Find all valid single-edit (`StepEdit` or `EdgeEdit`) repairs for `chain`."""
-    known_shapes, first_fail = _forward_pass(chain, facts, dialect)
-    known_map = _known_map(chain, known_shapes)
-    reach = _forward_reachability(chain)
-    limit_node = min(first_fail, len(chain.steps) - 1)
-    shared_demands, shared_edges = _backward_pass(chain, wanted, known_map, facts, blame_node=None, reach=reach)
+class _Search:
+    """One call of `repair_graph`: the chain, what is asked of it, and every answer had so far.
 
-    found: list[RankedRepair] = []
-    seen_chains: set[str] = set()
-    reached: dict[tuple[int, Shape], bool] = {}
+    A draft is the user's chain with some edits made. It has the steps the
+    user's chain has, so an index means the same step in all of them: an
+    adapter adds no step, and the step it feeds reads a `_Fed` instead. Most
+    drafts differ in one step, so the rules' answers are kept by step and
+    operand shapes, and each question is asked once.
+    """
 
-    for node_idx in range(limit_node + 1):
-        # Stop past the proven prefix; no later edit can fix an earlier unproven node.
-        if node_idx > first_fail:
-            break
-        step = chain.steps[node_idx]
-        if _has_self_interference(chain, node_idx, reach):
-            node_demands, edge_demands = _backward_pass(
-                chain, wanted, known_map, facts, blame_node=node_idx, reach=reach
-            )
-        else:
-            node_demands, edge_demands = shared_demands, shared_edges
+    def __init__(self, chain: Chain, wanted: Shape | None, facts: Facts | None, dialect: Any | None) -> None:
+        self.chain = chain
+        self.wanted = wanted
+        self.facts = facts
+        self.dialect = dialect
+        self._nodes: dict[str, _Node] = {}
+        self._answers: dict[tuple[int, tuple[Shape | None, ...]], Outcome[Shape] | None] = {}
+        self._edges: dict[tuple[Any, ...], list[tuple[ArgLoc, Ref, ShapeDemand, ShapeDemand]]] = {}
+        self._solutions: dict[tuple[Any, ...], list[Step]] = {}
+        self._targets: dict[tuple[ShapeDemand, Shape, int], list[tuple[Shape, int]]] = {}
+        self._adapters: dict[tuple[Ref | None, Shape, Shape], tuple[Adapter, ...]] = {}
+        self._adaptable: dict[tuple[Shape, Shape], bool] = {}
+        self._runs: dict[tuple[int, ...], _Run] = {}
+        self._paths: dict[tuple[Any, ...], tuple[tuple[Condition, ShapeList], ...]] = {}
+        self._walks = [0, 0]
+        self.user: Draft = tuple(self.node(index, step) for index, step in enumerate(chain.steps))
+        # A run in `expect` may have one axis more than any shape of the chain has.
+        most = 1 + max(map(len, self.run(self.user).values.values()), default=0)
+        self.asked_for = TOP_DEMAND if wanted is None else demand_from_shape(wanted, facts, most_axes=most)
 
-        out_demand = node_demands[node_idx]
-        if out_demand.is_bot():
-            continue
+    # --- Drafts and their edits ---
 
-        # 1. In-place parameter edits (`StepEdit`).
-        for candidate in _step_solutions(step, out_demand, known_map, facts, _MAX_LOCAL_SOLUTIONS):
-            edited = _with_step(chain, node_idx, candidate)
-            chain_key = _chain_key(edited)
-            if chain_key in seen_chains:
+    def node(self, index: int, step: Step) -> _Node:
+        """The one node of `step` at `index`."""
+        text = f"{index} {step.rule}({_text(step.args)}, {_text(sorted(step.kwargs.items()))})"
+        if text not in self._nodes:
+            self._nodes[text] = _Node(step, len(self._nodes), tuple(_operand_refs(step)))
+        return self._nodes[text]
+
+    def unfed(self, index: int, node: _Node) -> _Node:
+        """`node` without the adapters that feed it: it reads operands of the user's chain only."""
+        return self.node(index, _with_refs(node.step, lambda ref: ref.source if isinstance(ref, _Fed) else ref))
+
+    def changes(self, draft: Draft) -> tuple[_Change, ...]:
+        """The edits that make `draft` of the user's chain, by step, the edit of a step before what feeds it."""
+        out: list[_Change] = []
+        for index, node in enumerate(draft):
+            if node is self.user[index]:
                 continue
-            proof, repairs = _verify_candidate(
-                (StepEdit(node_idx, step, candidate),), edited, wanted, facts, dialect, allow_guarded
-            )
-            if repairs:
-                seen_chains.add(chain_key)
-            found += _ranked(proof, repairs, node_idx, known_map, input_names, expect_ones)
+            if self.unfed(index, node) is not self.user[index]:
+                out.append(_Change(index, self.unfed(index, node).step))
+            out += [_Change(index, loc=loc, fed=ref) for loc, ref in node.reads if isinstance(ref, _Fed)]
+        return tuple(out)
 
-        # 2. Structural edge-adapter insertions (`EdgeEdit`).
-        if allow_insert:
-            for loc, ref in _operand_refs(step):
-                src_shape = known_map.get(ref.to)
-                if src_shape is None or run_at(src_shape) is not None:
-                    continue
-                edge_demand = edge_demands.get((node_idx, loc), TOP_DEMAND)
-                if edge_demand.is_bot():
-                    continue
-                # Where the shape only may fit, as an axis of `n` that could be 0, the edge may still be at fault.
-                if demand_proven(edge_demand, src_shape, facts) and node_idx < first_fail:
-                    continue
-                src_layout = chain.layouts.get(ref.to) if isinstance(ref.to, str) else None
-                for target in _edge_targets(edge_demand, src_shape, facts):
-                    if run_at(target) is not None:
-                        continue
-                    fed = _replace_operand(step, loc, target)
-                    if not allow_guarded and not _reaches(
-                        chain, node_idx, fed, known_map, wanted, facts, dialect, reached
-                    ):
-                        continue
-                    adapters = _synthesize_adapter_bound(
-                        dialect, src_shape, target, facts=facts, layout=src_layout, max_candidates=4
-                    )
-                    for adapter in adapters:
-                        if not adapter.steps:
-                            continue
-                        edited = _splice_adapter(chain, node_idx, loc, ref, adapter)
-                        chain_key = _chain_key(edited)
-                        if chain_key in seen_chains:
-                            continue
-                        edit = EdgeEdit(node_idx, loc, ref, adapter)
-                        proof, repairs = _verify_candidate((edit,), edited, wanted, facts, dialect, allow_guarded)
-                        if repairs:
-                            seen_chains.add(chain_key)
-                        found += _ranked(proof, repairs, node_idx, known_map, input_names, expect_ones)
-    return found
-
-
-def _search_multi_edit(
-    chain: Chain,
-    wanted: Shape | None,
-    facts: Facts | None,
-    dialect: Any | None,
-    max_edits: int,
-    allow_insert: bool,
-    allow_guarded: bool,
-    input_names: set[str],
-    expect_ones: int,
-) -> list[RankedRepair]:
-    """Bounded best-first search for repairs of up to `max_edits` edits."""
-    heap: list[SearchItem] = [(0, 0, 0, chain, ())]
-    serial = 1
-    visited_states: set[str] = {_chain_key(chain)}
-    found: list[RankedRepair] = []
-    made: dict[str, tuple[Adapter, ...]] = {}
-    expanded = 0
-    # With `allow_guarded`, where each chain already checked runs, by its key: under its own guards or with fewer edits.
-    runs_where: dict[str, tuple[Condition, ...]] = {}
-
-    while heap and expanded < _MAX_STATES:
-        cost, late, _, current_chain, edits = heapq.heappop(heap)
-        expanded += 1
-
-        if edits:
-            # A repair the rules prove ends this branch. A conditional one does not: the search goes on as it does
-            # without `allow_guarded`, so it finds the same proven repairs.
-            # Chains with fewer edits are checked first, so the order of the edits that led here makes no difference.
-            fewer: tuple[Condition, ...] = tuple(dict.fromkeys(
-                guard
-                for less in (_with_one_edit_less(edits, current_chain) if allow_guarded else ())
-                for guard in runs_where.get(_chain_key(less), ())
-            ))
-            proof, repairs = _verify_candidate(
-                edits, current_chain, wanted, facts, dialect, allow_guarded and TRUE not in fewer
-            )
-            if proof is _Proof.RULES:
-                fewer = (TRUE,)
-            else:
-                repairs = tuple(repair for repair in repairs if not _implies(repair.guard, fewer, facts))
-                fewer += tuple(repair.guard for repair in repairs)
-            runs_where[_chain_key(current_chain)] = fewer
-            found += _ranked(
-                proof, repairs, _first_edit_step(edits), _known_map(chain, ()), input_names, expect_ones
-            )
-            if proof is _Proof.RULES:
+    def draft(self, changes: Sequence[_Change]) -> Draft | None:
+        """The user's chain with `changes` made, or None where one of them needs another that is not among them."""
+        steps = list(self.chain.steps)
+        for change in changes:
+            if change.after is not None:
+                steps[change.step] = change.after
+        for change in changes:
+            if change.fed is None:
                 continue
+            step, source = steps[change.step], change.fed.source
+            places = [loc for loc, ref in _operand_refs(step) if ref == source]
+            if not places:
+                return None
+            # Where the edit that exchanged the operands is not among `changes`, the operand is in its old place.
+            place = change.loc if change.loc in places else places[0]
+            steps[change.step] = _replace_operand(step, place, change.fed)
+        return tuple(self.node(index, step) for index, step in enumerate(steps))
 
-        if cost >= max_edits:
-            continue
+    def fewer(self, draft: Draft) -> Iterator[Draft]:
+        """The drafts with a part of the edits of `draft`: fewer of them, or of the arguments that one changes."""
+        choices: list[list[_Change | None]] = []
+        for change in self.changes(draft):
+            steps = [] if change.after is None else _partial_steps(self.chain.steps[change.step], change.after)
+            choices.append([None, *(_Change(change.step, step) for step in steps), change])
+        for some in list(itertools.product(*choices))[:-1]:
+            less = self.draft([change for change in some if change is not None])
+            if less is not None:
+                yield less
 
-        # Generate next single-edit transitions from `current_chain`.
-        cur_shapes, cur_fail = _forward_pass(current_chain, facts, dialect)
-        cur_known = _known_map(current_chain, cur_shapes)
-        cur_reach = _forward_reachability(current_chain)
-        shared_d, shared_e = _backward_pass(current_chain, wanted, cur_known, facts, blame_node=None, reach=cur_reach)
-        limit_node = min(cur_fail, len(current_chain.steps) - 1)
+    # --- Forward ---
 
-        # No edit follows the last one, so its result must hold as it is. Asking that first costs little: it saves
-        # the search for adapters to shapes that mend nothing, and keeps such states out of the count of `_MAX_STATES`.
-        # A guard may still make a step hold that is not proven, so guarded repairs are left to `_verify_candidate`.
-        check = cost + 1 == max_edits and not allow_guarded
-        reached: dict[tuple[int, Shape], bool] = {}
+    def answer(self, node: _Node, values: Mapping[str | int, Shape]) -> Outcome[Shape] | None:
+        """What the rule says of a step over the shapes in `values`, or None where it raises."""
+        key = (node.number, tuple(values.get(ref.to) for _, ref in node.reads))
+        if key not in self._answers:
+            try:
+                self._answers[key] = _ask_step(node.step, values, self.facts, self.dialect)
+            except (TypeError, ValueError):
+                self._answers[key] = None
+        return self._answers[key]
 
-        # Track edited indices so we avoid repeating identical edits.
-        edited_nodes = {e.step for e in edits if isinstance(e, StepEdit)}
-        for node_idx in range(limit_node + 1):
-            if node_idx in edited_nodes:
-                continue
-            step = current_chain.steps[node_idx]
-            if _has_self_interference(current_chain, node_idx, cur_reach):
-                node_d, edge_d = _backward_pass(
-                    current_chain, wanted, cur_known, facts, blame_node=node_idx, reach=cur_reach
+    def adaptable(self, source: Shape | None, target: Shape) -> bool:
+        """Whether views of `source` give `target`: another shape with as many elements."""
+        if source is None or run_at(source) is not None:
+            return False
+        key = (source, target)
+        if key not in self._adaptable:
+            before, after = (prod(cast(tuple[Dim, ...], shape)) for shape in key)
+            self._adaptable[key] = equal(before, after, self.facts) and not _matches(source, target, self.facts)
+        return self._adaptable[key]
+
+    def adapters(self, fed: _Fed, values: Mapping[str | int, Shape]) -> tuple[Adapter, ...]:
+        """The adapters that give what `fed` stands for. Dear to find, so asked only of a repair to be listed."""
+        source = values[fed.source.to]
+        layout = self.chain.layouts.get(fed.source.to) if isinstance(fed.source.to, str) else None
+        key = (None if layout is None else fed.source, source, fed.target)
+        if key not in self._adapters:
+            made = _synthesize_adapter_bound(
+                self.dialect, source, fed.target, facts=self.facts, layout=layout, max_candidates=_MAX_ADAPTERS[0]
+            )
+            self._adapters[key] = tuple(adapter for adapter in made if adapter.steps)
+        return self._adapters[key]
+
+    def run(self, draft: Draft) -> _Run:
+        """Follow `draft` forward from its first step, as if each shape that may be adapted has an adapter."""
+        key = tuple(node.number for node in draft)
+        if key not in self._runs:
+            self._runs[key] = self.run_on(draft, _input_map(self.chain.inputs), 0)
+        return self._runs[key]
+
+    def run_on(self, draft: Draft, before: Values, start: int) -> _Run:
+        """Follow `draft` forward from the step at `start`, with the shapes of what comes before it."""
+        values = dict(before)
+        for index in range(start, len(draft)):
+            node = draft[index]
+            for _, ref in node.reads:
+                if isinstance(ref, _Fed):
+                    if not self.adaptable(values.get(ref.source.to), ref.target):
+                        return _Run(values, index, _Standing.REFUSED)
+                    values[ref.to] = ref.target
+            outcome = self.answer(node, values)
+            if not isinstance(outcome, Known):
+                return _Run(values, index, _split(outcome))
+            values[index] = outcome.value
+        return _Run(values, len(draft), self.result(values[len(draft) - 1]))
+
+    def beyond(self, draft: Draft, run: _Run) -> Values:
+        """The shapes `run` proves, and those of later steps that read nothing of the first step it does not prove."""
+        values = dict(run.values)
+        for index in range(run.fail + 1, len(draft)):
+            node = draft[index]
+            fed = [ref for _, ref in node.reads if isinstance(ref, _Fed)]
+            values.update({ref.to: ref.target for ref in fed if self.adaptable(values.get(ref.source.to), ref.target)})
+            if all(ref.to in values for _, ref in node.reads):
+                outcome = self.answer(node, values)
+                if isinstance(outcome, Known):
+                    values[index] = outcome.value
+        return values
+
+    def result(self, shape: Shape) -> _Standing:
+        """How well the shape of the last step fits what is asked for."""
+        if self.wanted is None or _matches(shape, self.wanted, self.facts):
+            return _Standing.PROVEN
+        return _Standing.CASES if _may_match(shape, self.wanted, self.facts) else _Standing.REFUSED
+
+    # --- Backward ---
+
+    def demands(
+        self, draft: Draft, values: Mapping[str | int, Shape], reach: Sequence[frozenset[int]], blame: int | None
+    ) -> tuple[list[ShapeDemand], dict[tuple[int, ArgLoc], ShapeDemand]]:
+        """What the steps after each step ask of its result, and what each step asks of each operand.
+
+        With `blame` the demands are for a repair of that step, which may change
+        more than one operand of a later one.
+        """
+        demands: list[ShapeDemand] = [TOP_DEMAND] * len(draft)
+        demands[-1] = self.asked_for
+        edges: dict[tuple[int, ArgLoc], ShapeDemand] = {}
+        for index in range(len(draft) - 1, -1, -1):
+            changed = blame is not None and index != blame and _reads_twice(draft[index], reach[blame])
+            for loc, ref, demand, alone in self.asked(draft[index], demands[index], values, changed):
+                edges[index, loc] = alone
+                if isinstance(ref, _Fed):
+                    # The adapter gives what is asked for, from any shape with as many elements.
+                    demand = numel_demand(prod(cast(tuple[Dim, ...], ref.target)), facts=self.facts)
+                    ref = ref.source
+                if isinstance(ref.to, int):
+                    demands[ref.to] = meet_demand(demands[ref.to], demand, self.facts)
+        return demands, edges
+
+    def asked(
+        self, node: _Node, demand: ShapeDemand, values: Mapping[str | int, Shape], changed: bool
+    ) -> list[tuple[ArgLoc, Ref, ShapeDemand, ShapeDemand]]:
+        """`backward_demands` of one step: for each operand the demand on what gives it, and that on its edge alone."""
+        key = (node.number, demand, tuple(values.get(ref.to) for _, ref in node.reads), changed)
+        if key not in self._edges:
+            ask = functools.partial(
+                backward_demands, node.step, demand, values, facts=self.facts, self_interfering=changed
+            )
+            try:
+                edges = ask()
+                # A producer read twice: an adapter on one of its edges leaves the other operand as it is.
+                twice = len({ref.to for _, ref, _ in edges}) < len(edges)
+                alone = {loc: on_edge for loc, _, on_edge in (ask(one_edge=True) if twice else edges)}
+                self._edges[key] = [(loc, ref, on_result, alone[loc]) for loc, ref, on_result in edges]
+            except (TypeError, ValueError):
+                # A malformed argument, such as `axes="bad"`: the step says nothing of its operands.
+                self._edges[key] = []
+        return self._edges[key]
+
+    # --- The search ---
+
+    def repairs(self, max_edits: int, allow_insert: bool, allow_guarded: bool) -> list[_Found]:
+        """Every draft found that runs, of up to `max_edits` edits.
+
+        The drafts are expanded in the order of their edits' number. One the
+        rules prove is a repair and is not expanded. The others are, whether
+        they run under a guard or not, so the search with `allow_guarded` is
+        the search without it, and more is told of what it meets.
+        """
+        proven: dict[Draft, None] = {}
+        # The drafts not proven, each with how far its edits are a guess.
+        others: dict[Draft, int] = {self.user: 0}
+        # `(edits, late, serial, draft)`. `late` is 1 where an edit gives what the steps after it do not take yet.
+        serial = itertools.count()
+        heap: list[tuple[int, int, int, Draft]] = [(0, 0, next(serial), self.user)]
+        for _ in range(_MAX_STATES):
+            if not heap:
+                break
+            count, late, _, draft = heapq.heappop(heap)
+            for place, guess, child in self.children(draft, max_edits - count, allow_insert, allow_guarded):
+                guess = max(others[draft], guess)
+                if child in others:
+                    others[child] = min(others[child], guess)
+                    continue
+                if child in proven:
+                    continue
+                if self.run(child).standing is _Standing.PROVEN:
+                    proven[child] = None
+                    continue
+                others[child] = guess
+                if count + 1 < max_edits:
+                    heapq.heappush(heap, (count + 1, max(late, place), next(serial), child))
+
+        found: dict[Draft, _Found] = {}
+        for draft in proven:
+            # Where fewer of the edits are a repair already, that is the one to list.
+            smaller = [less for less in self.fewer(draft) if self.run(less).standing is _Standing.PROVEN]
+            for least in [less for less in smaller if not any(sub in smaller for sub in self.fewer(less))] or [draft]:
+                found.setdefault(least, _Found(least, _Proof.RULES, TRUE, self.run(least).values))
+        listed = list(found.values())
+        if allow_guarded:
+            # An order of axes that no step asks for fits where enough sizes are equal, and a path costs much to follow.
+            # So only the likeliest are followed, each as the one edit, and none where a repair is proven.
+            alone = [draft for draft, guess in others.items() if guess and len(self.changes(draft)) == 1]
+            guesses = () if proven else sorted(alone, key=others.__getitem__)[:_MAX_GUESSES]
+            waiting = [*(draft for draft, guess in others.items() if not guess), *guesses]
+            told = set(others)
+            for draft in waiting:
+                listed += self.guarded(draft)
+                # The search makes some edits of two arguments and never the one of them that does as well.
+                for less in self.fewer(draft) if self.paths(draft) else ():
+                    if less not in told and self.paths(less):
+                        told.add(less)
+                        waiting.append(less)
+        return listed
+
+    def children(
+        self, draft: Draft, left: int, allow_insert: bool, allow_guarded: bool
+    ) -> Iterator[tuple[int, int, Draft]]:
+        """The drafts one edit on from `draft`, with 1 where the edit is `late` and how far it is a guess.
+
+        `left` edits may still be made. A repair edits the first step that is
+        not proven or one before it: none after it makes it run. The last edit
+        must leave a chain that runs, or that may run under a guard where
+        those are asked for.
+        """
+        run = self.run(draft)
+        values = self.beyond(draft, run)
+        deep = 0 if draft is self.user else 1
+        reach = _forward_reachability(draft)
+        shared = self.demands(draft, values, reach, None)
+        # The steps after an edited one see its result only, so one answer serves for every edit that gives it.
+        ends: dict[tuple[int, Shape], _Standing] = {}
+        least = _Standing.CASES if allow_guarded else _Standing.PROVEN
+
+        def serves(index: int, node: _Node, fed: _Fed | None = None) -> bool:
+            """Whether to keep `draft` with `node` at `index`."""
+            if left > 1:
+                return True
+            outcome = self.answer(node, {**values, fed.to: fed.target} if fed is not None else values)
+            if not isinstance(outcome, Known):
+                return _split(outcome) >= least
+            key = (index, outcome.value)
+            if key not in ends:
+                changed = (*draft[:index], node, *draft[index + 1:])
+                ends[key] = self.run_on(changed, {**values, index: outcome.value}, index + 1).standing
+            return ends[key] >= least
+
+        for index in range(min(run.fail, len(draft) - 1) + 1):
+            node = draft[index]
+            on_steps, on_edges = (
+                self.demands(draft, values, reach, index) if _interferes(draft, index, reach) else shared
+            )
+            # The demand holds for the steps after this one as they are. Where an edit is left for one of them, this
+            # step may also give what they do not take yet.
+            if self.unfed(index, node) is self.user[index]:
+                for late, demand in enumerate((on_steps[index], TOP_DEMAND)[:left]):
+                    for step in self.solutions(node, demand, values, _MAX_LOCAL_SOLUTIONS[deep]):
+                        edited = self.node(index, step)
+                        if edited is not node and serves(index, edited):
+                            yield late, 0, (*draft[:index], edited, *draft[index + 1:])
+            # What the step asks of an operand by itself, whatever is asked of its result.
+            own = {
+                loc: alone for loc, _, _, alone in self.asked(node, TOP_DEMAND, values, False)
+            } if allow_insert and left > 1 else {}
+            for loc, ref in node.reads if allow_insert else ():
+                source = values.get(ref.to)
+                if isinstance(ref, _Fed) or source is None or run_at(source) is not None:
+                    continue
+                exact = on_edges.get((index, loc), TOP_DEMAND)
+                for late, demand in enumerate((exact, own.get(loc, TOP_DEMAND))[:left]):
+                    for target, guess in self.targets(demand, source, _MAX_TARGETS_PER_EDGE[deep]):
+                        fed = _Fed(f"\0{ref.to!r} as {target!r}", ref, target)
+                        edited = self.node(index, _replace_operand(node.step, loc, fed))
+                        if serves(index, edited, fed):
+                            yield late, guess, (*draft[:index], edited, *draft[index + 1:])
+
+    def solutions(
+        self, node: _Node, demand: ShapeDemand, values: Mapping[str | int, Shape], limit: int
+    ) -> list[Step]:
+        """The edits of a step to try for `demand`, none where its arguments cannot be read."""
+        if demand.is_bot():
+            return []
+        key = (node.number, demand, tuple(values.get(ref.to) for _, ref in node.reads), limit)
+        if key not in self._solutions:
+            try:
+                self._solutions[key] = solve_step_edits(
+                    node.step, demand, values, facts=self.facts, max_solutions=limit
                 )
-            else:
-                node_d, edge_d = shared_d, shared_e
+            except (TypeError, ValueError):
+                self._solutions[key] = []
+        return self._solutions[key]
 
-            # The demand holds for the steps after this one as they are. Where the budget leaves an edit for one
-            # of them, this step may also give what they do not take yet: such edits are tried last.
-            out_demand = node_d[node_idx]
-            next_cands = [
-                (max(late, relaxed), candidate)
-                for relaxed, demand in enumerate((out_demand, TOP_DEMAND) if cost + 1 < max_edits else (out_demand,))
-                if not demand.is_bot()
-                for candidate in _step_solutions(step, demand, cur_known, facts, min(12, _MAX_LOCAL_SOLUTIONS))
+    def targets(self, demand: ShapeDemand, source: Shape, limit: int) -> list[tuple[Shape, int]]:
+        """The shapes to adapt `source` to, the likeliest first, each with how far it is a guess.
+
+        Those `demand` writes out are none, with 0, and neither are two axes
+        exchanged where it asks for the size of some axis. The other orders of
+        the axes count from 1 on. So do the axes with one of size 1 more or
+        less, which are tried where `demand` writes out no shape at all.
+        """
+        key = (demand, source, limit)
+        if key not in self._targets:
+            # Some shapes only may be as large as the source, so more are written out than are kept.
+            written = instantiate_targets(demand, source, facts=self.facts, limit=4 * limit)
+            found = dict.fromkeys([shape for shape in written if self.adaptable(source, shape)][:limit], 0)
+            guesses = rearranged_targets(demand, source, facts=self.facts, limit=limit)
+            if not written:
+                guesses += resized_targets(demand, source, facts=self.facts)
+            told = any(option.slots for option in (demand, *demand.options))
+            for place, shape in enumerate(guesses, 1):
+                if self.adaptable(source, shape):
+                    found.setdefault(shape, 0 if told and _exchanged(source, shape) else place)
+            self._targets[key] = list(found.items())
+        return self._targets[key]
+
+    # --- Conditional repairs ---
+
+    def guarded(self, draft: Draft) -> list[_Found]:
+        """The paths by which a draft the rules do not prove runs, less those by which fewer of its edits do."""
+        smaller = [less for less in self.fewer(draft) if less != self.user]
+        if any(self.run(less).standing is _Standing.PROVEN for less in smaller):
+            return []
+        paths = self.paths(draft)
+        if not paths:
+            return []
+        as_written = self.paths(self.user)
+        # A part that runs just as the chain given does, such as `axis=1` for `axis=-1`, is no edit at all.
+        real = [gives for less in smaller if (gives := self.paths(less)) != as_written]
+        fewer = dict.fromkeys(when for gives in real for when, _ in gives)
+        run = self.run(draft)
+        around = dict(run.values)
+        around.update({ref.to: ref.target for node in draft for _, ref in node.reads if isinstance(ref, _Fed)})
+        out: list[_Found] = []
+        for when, shapes in paths:
+            verdict = when.under(self.facts)
+            # Where no shape is asked for, an edit that gives another result than the chain as written is news.
+            plain = [] if draft == self.user else [
+                guard for guard, gives in as_written if self.wanted is not None or gives[-1] == shapes[-1]
             ]
-            for place, candidate in next_cands:
-                if candidate == step:
-                    continue
-                if check and not _reaches(
-                    current_chain, node_idx, candidate, cur_known, wanted, facts, dialect, reached
-                ):
-                    continue
-                nxt_chain = _with_step(current_chain, node_idx, candidate)
-                nxt_key = _chain_key(nxt_chain)
-                if nxt_key in visited_states:
-                    continue
-                visited_states.add(nxt_key)
-                nxt_edits = (*edits, StepEdit(node_idx, step, candidate))
-                heapq.heappush(heap, (cost + 1, place, serial, nxt_chain, nxt_edits))
-                serial += 1
+            if verdict is False or _implies(when, (*fewer, *plain), self.facts):
+                continue
+            values = dict(around)
+            values.update(enumerate(shapes))
+            if verdict is True:
+                # Paths exclude one another, so no other one is left.
+                return [_Found(draft, _Proof.CASES, TRUE, values)]
+            out.append(_Found(draft, _Proof.GUARD, when, values, len(out)))
+        return out
 
-            if allow_insert:
-                for loc, ref in _operand_refs(step):
-                    src_shape = cur_known.get(ref.to)
-                    if src_shape is None or run_at(src_shape) is not None:
-                        continue
-                    ed = edge_d.get((node_idx, loc), TOP_DEMAND)
-                    if ed.is_bot():
-                        continue
-                    src_layout = current_chain.layouts.get(ref.to) if isinstance(ref.to, str) else None
-                    for target in _edge_targets(ed, src_shape, facts)[:4]:
-                        if run_at(target) is not None:
-                            continue
-                        fed = _replace_operand(step, loc, target)
-                        if check and not _reaches(
-                            current_chain, node_idx, fed, cur_known, wanted, facts, dialect, reached
-                        ):
-                            continue
-                        # Many states ask for one adapter, and finding it is most of the work of the search.
-                        asked = f"{src_shape!r} {target!r} {src_layout!r}"
-                        if asked not in made:
-                            made[asked] = _synthesize_adapter_bound(
-                                dialect, src_shape, target, facts=facts, layout=src_layout, max_candidates=2
-                            )
-                        for adapter in made[asked]:
-                            if not adapter.steps:
-                                continue
-                            nxt_chain = _splice_adapter(current_chain, node_idx, loc, ref, adapter)
-                            nxt_key = _chain_key(nxt_chain)
-                            if nxt_key in visited_states:
-                                continue
-                            visited_states.add(nxt_key)
-                            nxt_edits = (*edits, EdgeEdit(node_idx, loc, ref, adapter))
-                            heapq.heappush(heap, (cost + 1, late, serial, nxt_chain, nxt_edits))
-                            serial += 1
+    def paths(self, draft: Draft) -> tuple[tuple[Condition, ShapeList], ...]:
+        """The paths of `sr.requires` through a draft, each with the shape of every step.
 
-    return found
+        The steps the rules prove add no condition, so the walk starts at the
+        first one they do not. Drafts that are alike from there on share it.
+        """
+        run = self.run(draft)
+        if run.standing is not _Standing.CASES:
+            return ()
+        start = min(run.fail, len(draft) - 1)
+        inputs: dict[str, Shape] = {}
+
+        def renamed(ref: Ref) -> Ref:
+            """The operand in the chain of the steps from `start` on."""
+            if isinstance(ref.to, int) and ref.to >= start:
+                return Ref(ref.to - start)
+            name = ref.to if isinstance(ref.to, str) else f"\0{ref.to}"
+            inputs[name] = ref.target if isinstance(ref, _Fed) else run.values[ref.to]
+            return Ref(name)
+
+        later = [ref for node in draft[start:] for _, ref in node.reads if isinstance(ref, _Fed)]
+        if not all(self.adaptable(run.values.get(ref.source.to), ref.target) for ref in later):
+            return ()
+        steps = [_with_refs(node.step, renamed) for node in draft[start:]]
+        key = (tuple(node.number for node in draft[start:]), tuple(inputs.items()))
+        if key not in self._paths:
+            longer = len(self.changes(draft)) > 1
+            if self._walks[longer] >= _MAX_WALKS[longer]:
+                return ()
+            self._walks[longer] += 1
+            self._paths[key] = self.walk(Chain(inputs, steps))
+        found = []
+        for when, shapes in self._paths[key]:
+            pins = when.pins()
+            try:
+                before = [run.values[index] for index in range(start)]
+                found.append((when, (*(substitute_shape(shape, pins) if pins else shape for shape in before), *shapes)))
+            except ValueError:
+                continue
+        return tuple(found)
+
+    def walk(self, chain: Chain) -> tuple[tuple[Condition, ShapeList], ...]:
+        """The paths through `chain` that give the shape asked for, none where a step cannot be asked."""
+        ask = functools.partial(_step_paths, self.dialect, chain, facts=self.facts)
+        wanted = self.wanted
+        try:
+            if wanted is None or _open_run(wanted) is None:
+                trails = ask(expect=wanted)
+            else:
+                # A run has one length on each path: ask again for each length there is.
+                ends = {trail.shapes[-1]: None for trail in ask()}
+                spread = dict.fromkeys(_spread(wanted, end) for end in ends)
+                trails = tuple(trail for goal in spread if goal is not None for trail in ask(expect=goal))
+        except (TypeError, ValueError):
+            return ()
+        given = frozenset(name for shape in self.chain.inputs.values() for name in names(shape))
+        return tuple((trail.when, trail.shapes) for trail in trails if not _fresh_in(trail.when, given))
+
+    # --- What is told of them ---
+
+    def ranked(self, found: Sequence[_Found]) -> Iterator[GraphRepair]:
+        """The repairs in the order of their rank, one for each set of calls: the one nearest to what the user wrote.
+
+        Adapters are dear to find, so a draft waits at the best rank any adapter could give it.
+        """
+        shapes = (*self.chain.inputs.values(), *(() if self.wanted is None else (self.wanted,)))
+        input_names = {n for shape in self.chain.inputs.values() for n in (*names(shape), *run_names(shape))}
+        most_ones = max(map(_ones, shapes), default=0)
+        nearest: dict[tuple[Any, ...], tuple[tuple[int, int, str], _Found]] = {}
+        for one in found:
+            changes = self.changes(one.draft)
+            key = (
+                one.guard, tuple(one.values[index] for index in range(len(one.draft))),
+                tuple(self.call(change, one) for change in changes),
+            )
+            distance = _distance([
+                (self.chain.steps[change.step], change.after) for change in changes if change.after is not None
+            ])
+            if key not in nearest or distance < nearest[key][0]:
+                nearest[key] = distance, one
+        order = functools.partial(_repair_order, user=self.user, input_names=input_names, most_ones=most_ones)
+        serial = itertools.count()
+        heap: list[tuple[RepairOrder, int, _Found | GraphRepair]] = [
+            (order(one, self.changes(one.draft), ()), next(serial), one) for _, one in nearest.values()
+        ]
+        heapq.heapify(heap)
+        while heap:
+            _, _, best = heapq.heappop(heap)
+            if isinstance(best, GraphRepair):
+                yield best
+                continue
+            for repair in self.built(best):
+                heapq.heappush(heap, (order(best, self.changes(best.draft), repair.edits), next(serial), repair))
+
+    def call(self, change: _Change, found: _Found) -> str:
+        """The text of a changed call, the same for two ways to write one call over the operands of `found`."""
+        if change.after is None:
+            return f"{change.step} {change.loc!r} {change.fed!r}"
+        try:
+            known = found.guard.facts_part(self.facts)
+        except Contradiction:
+            known = self.facts or Facts()
+        node = found.draft[change.step]
+        call = _normal_call(node.step, found.values, known)
+        if call is None:
+            return f"{change.step} {node.number}"
+        if node.step.rule in ("reshape", "broadcast_to"):
+            # The operand and the shape these give, which is part of the key, are all there is to the call.
+            call = {"shape": call["shape"]}
+        return f"{change.step} {_text(sorted(call.items()))}"
+
+    def built(self, found: _Found) -> Iterator[GraphRepair]:
+        """The repairs of one draft: one for each choice of its adapters."""
+        changes = self.changes(found.draft)
+        # The guard may give a size, such as `D == 1`. The adapters are made for the shapes as they are without it.
+        values = self.run(found.draft).values
+        most = _MAX_ADAPTERS[0 if len(changes) == 1 else 1]
+        choices: list[list[Edit]] = []
+        for change in changes:
+            if change.fed is None:
+                choices.append([StepEdit(change.step, self.chain.steps[change.step], cast(Step, change.after))])
+            else:
+                fed = change.fed
+                choices.append([
+                    EdgeEdit(change.step, change.loc, fed.source, adapter)
+                    for adapter in self.adapters(fed, values)[:most]
+                ])
+        for edits in itertools.product(*choices):
+            if any(map(self.mends, _fewer_edits(edits))):
+                continue
+            chain = _with_edits(self.chain, edits)
+            if found.proof is _Proof.RULES:
+                shapes, fail = _forward_pass(chain, self.facts, self.dialect)
+                if fail == len(chain.steps) and (self.wanted is None or _matches(shapes[-1], self.wanted, self.facts)):
+                    yield _build_repair(edits, chain, shapes, TRUE)
+                continue
+            yield _build_repair(edits, chain, self.all_shapes(edits, chain, found), found.guard)
+
+    def mends(self, edits: Sequence[Edit]) -> bool:
+        """Whether the rules prove the user's chain with `edits`, when an adapter in them may read another shape.
+
+        The search compares drafts by the shape an adapter gives. Without the
+        edit before it, `squeeze(0)` gives another one, which may do as well.
+        """
+        fed = [edit for edit in edits if isinstance(edit, EdgeEdit)]
+        steps = dict(enumerate(self.chain.steps))
+        steps.update({edit.step: edit.after for edit in edits if isinstance(edit, StepEdit)})
+        if not fed or any((edit.arg_index, edit.source_ref) not in _operand_refs(steps[edit.consumer]) for edit in fed):
+            return False
+        chain = _with_edits(self.chain, edits)
+        shapes, fail = _forward_pass(chain, self.facts, self.dialect)
+        return fail == len(chain.steps) and self.result(shapes[-1]) is _Standing.PROVEN
+
+    def all_shapes(self, edits: Sequence[Edit], chain: Chain, found: _Found) -> ShapeList:
+        """The shape of every step of `chain`, those of the adapters' steps among them."""
+        places = _places(len(self.chain.steps), edits)
+        pins = found.guard.pins()
+        without = self.run(found.draft).values
+        values = _input_map(chain.inputs)
+        values.update({at: without[index] for index, at in enumerate(places) if index in without})
+        shapes = {at: found.values[index] for index, at in enumerate(places)}
+        for index, step in enumerate(chain.steps):
+            if index not in shapes:
+                # An adapter's step is `Known` over the shape it was made for.
+                values[index] = cast("Known[Shape]", _ask_step(step, values, self.facts, self.dialect)).value
+                shapes[index] = substitute_shape(values[index], pins) if pins else values[index]
+        return tuple(shapes[index] for index in range(len(chain.steps)))
 
 
 def _input_map(inputs: Mapping[str, Shape]) -> dict[str | int, Shape]:
@@ -569,50 +988,9 @@ def _forward_pass(chain: Chain, facts: Facts | None, dialect: Any | None) -> tup
     return tuple(shapes), len(chain.steps)
 
 
-def _reaches(
-    chain: Chain,
-    index: int,
-    step: Step,
-    known: Mapping[str | int, Shape],
-    wanted: Shape | None,
-    facts: Facts | None,
-    dialect: Any | None,
-    reached: dict[tuple[int, Shape], bool],
-) -> bool:
-    """Return True when `chain` with `step` at `index` is proven from there on and gives `wanted`.
-
-    The steps before it are as `known`. An operand of `step` may be a shape
-    written out, which stands for what any adapter to that shape gives.
-    `reached` remembers the answer by the shape `step` gives, since the steps
-    after it see no more of it.
-    """
-    values = {name: shape for name, shape in known.items() if isinstance(name, str) or name < index}
-    try:
-        outcome = _ask_step(step, values, facts, dialect)
-        if not isinstance(outcome, Known):
-            return False
-        key = (index, outcome.value)
-        if key not in reached:
-            # Until a later step is proven to work, this shape is one that does not.
-            reached[key] = False
-            values[index] = outcome.value
-            for later in range(index + 1, len(chain.steps)):
-                outcome = _ask_step(chain.steps[later], values, facts, dialect)
-                if not isinstance(outcome, Known):
-                    return False
-                values[later] = outcome.value
-            reached[key] = wanted is None or _matches(values[len(chain.steps) - 1], wanted, facts)
-    except (TypeError, ValueError):
-        return False
-    return reached[key]
-
-
-def _known_map(chain: Chain, shapes: Sequence[Shape]) -> dict[str | int, Shape]:
-    """Combine `chain.inputs` and proven step shapes into one lookup mapping."""
-    out = _input_map(chain.inputs)
-    for index, shape in enumerate(shapes):
-        out[index] = shape
-    return out
+def _split(outcome: Outcome[Shape] | None) -> _Standing:
+    """How far a step stands that is not `Known`."""
+    return _Standing.CASES if isinstance(outcome, Unknown) and outcome.cases is not None else _Standing.REFUSED
 
 
 def _ask_step(
@@ -641,313 +1019,54 @@ def _lookup_rule(name: str, dialect: Any | None) -> Callable[..., Outcome[Any]]:
     return cast("Callable[..., Outcome[Any]]", getattr(dialect, name))
 
 
-def _forward_reachability(chain: Chain) -> tuple[frozenset[int], ...]:
-    """Compute for each step `v` the set of steps reachable from `v` (including `v`)."""
-    n = len(chain.steps)
-    consumers: list[list[int]] = [[] for _ in range(n)]
-    for i, step in enumerate(chain.steps):
-        for _, ref in _operand_refs(step):
+def _forward_reachability(draft: Draft) -> tuple[frozenset[int], ...]:
+    """Compute for each step `v` the set of steps reachable from `v` (including `v`), but through no adapter."""
+    reach: list[frozenset[int]] = [frozenset((index,)) for index in range(len(draft))]
+    for index in range(len(draft) - 1, -1, -1):
+        for _, ref in draft[index].reads:
             if isinstance(ref.to, int):
-                consumers[ref.to].append(i)
-    reach: list[frozenset[int]] = [frozenset() for _ in range(n)]
-    for i in range(n - 1, -1, -1):
-        items = {i}
-        for c in consumers[i]:
-            items.update(reach[c])
-        reach[i] = frozenset(items)
+                reach[ref.to] |= reach[index]
     return tuple(reach)
 
 
-def _has_self_interference(chain: Chain, blame_node: int, reach: Sequence[frozenset[int]]) -> bool:
-    """Return True when `blame_node` reaches two or more operands of some downstream step."""
-    reachable = reach[blame_node]
-    for idx in reachable:
-        if idx == blame_node:
-            continue
-        hits = 0
-        for _, ref in _operand_refs(chain.steps[idx]):
-            if isinstance(ref.to, int) and ref.to in reachable:
-                hits += 1
-                if hits >= 2:
-                    return True
-    return False
+def _reads_twice(node: _Node, reachable: frozenset[int]) -> bool:
+    """Whether a step reads two or more operands that a repair of one step may change, all of them in `reachable`."""
+    return sum(ref.to in reachable for _, ref in node.reads) >= 2
 
 
-def _backward_pass(
-    chain: Chain,
-    wanted: Shape | None,
-    known_map: Mapping[str | int, Shape],
-    facts: Facts | None,
-    *,
-    blame_node: int | None,
-    reach: Sequence[frozenset[int]],
-) -> tuple[list[ShapeDemand], dict[tuple[int, ArgLoc], ShapeDemand]]:
-    """Run reverse topological demand propagation across `chain`."""
-    n = len(chain.steps)
-    demands: list[ShapeDemand] = [TOP_DEMAND] * n
-    edge_demands: dict[tuple[int, ArgLoc], ShapeDemand] = {}
-    if wanted is not None:
-        demands[n - 1] = demand_from_shape(wanted, facts)
-
-    reachable = reach[blame_node] if blame_node is not None else None
-    for idx in range(n - 1, -1, -1):
-        step = chain.steps[idx]
-        self_int = False
-        if reachable is not None and idx != blame_node and idx in reachable:
-            hits = sum(1 for _, ref in _operand_refs(step) if isinstance(ref.to, int) and ref.to in reachable)
-            self_int = hits >= 2
-        try:
-            edges = backward_demands(step, demands[idx], known_map, facts=facts, self_interfering=self_int)
-        except (TypeError, ValueError):
-            # A malformed argument, such as `axes="bad"`: the step says nothing of its operands.
-            continue
-        for loc, ref, demand in edges:
-            edge_demands[(idx, loc)] = demand
-            if isinstance(ref.to, int):
-                demands[ref.to] = meet_demand(demands[ref.to], demand, facts)
-        if len({ref.to for _, ref, _ in edges}) < len(edges):
-            # A producer read twice: an adapter on one of its edges leaves the other operand as it is.
-            alone = backward_demands(
-                step, demands[idx], known_map, facts=facts, self_interfering=self_int, one_edge=True
-            )
-            edge_demands.update({(idx, loc): demand for loc, _, demand in alone})
-    return demands, edge_demands
-
-
-def _step_solutions(
-    step: Step, out_demand: ShapeDemand, values: Mapping[str | int, Shape], facts: Facts | None, limit: int
-) -> list[Step]:
-    """The candidate edits of `step`, or none where its arguments cannot be read."""
-    try:
-        return solve_step_edits(step, out_demand, values, facts=facts, max_solutions=limit)
-    except (TypeError, ValueError):
-        return []
-
-
-def _edge_targets(demand: ShapeDemand, src_shape: Shape, facts: Facts | None) -> list[Shape]:
-    """Instantiate candidate target shapes for adapting `src_shape` to satisfy `demand`."""
-    targets = instantiate_targets(demand, src_shape, facts=facts, limit=_MAX_TARGETS_PER_EDGE)
-    # Remove the no-op source shape when present.
-    return [t for t in targets if t != src_shape]
-
-
-def _verify_candidate(
-    edits: tuple[Edit, ...],
-    edited: Chain,
-    wanted: Shape | None,
-    facts: Facts | None,
-    dialect: Any | None,
-    allow_guarded: bool,
-) -> tuple[_Proof, tuple[GraphRepair, ...]]:
-    """Verify `edited` forward: the one repair the rules prove, else one for each path when `allow_guarded=True`.
-
-    An edit is compared with the call it replaced here alone, among the other edits: `axis` 0 and -1 are one axis of
-    a vector, and two once another edit makes that vector a matrix. No repair is returned where a step cannot be
-    asked, such as a `reshape` to None, whatever path reaches it.
-    """
-    shapes, fail_at = _forward_pass(edited, facts, dialect)
-    if fail_at == len(edited.steps) and (wanted is None or _matches(shapes[-1], wanted, facts)):
-        if _undone_by(TRUE, edits, edited, shapes, facts, dialect, _Standing.PROVEN):
-            return _Proof.RULES, ()
-        return _Proof.RULES, (_build_repair(edits, edited, shapes, TRUE),)
-    if not allow_guarded:
-        return _Proof.GUARD, ()
-    try:
-        paths = _step_paths(dialect, edited, facts=facts, expect=wanted)
-    except (TypeError, ValueError):
-        return _Proof.GUARD, ()
-    conditional: list[GraphRepair] = []
-    for path in paths:
-        verdict = path.when.under(facts)
-        if verdict is False or _undone_by(
-            path.when, edits, edited, path.shapes, facts, dialect, _Standing.CASES
-        ):
-            continue
-        if verdict is True:
-            # Paths exclude one another, so no other one is left.
-            return _Proof.CASES, (_build_repair(edits, edited, path.shapes, TRUE),)
-        conditional.append(_build_repair(edits, edited, path.shapes, path.when))
-    return _Proof.GUARD, tuple(conditional)
-
-
-def _undone_by(
-    when: Condition,
-    edits: tuple[Edit, ...],
-    edited: Chain,
-    shapes: ShapeList,
-    facts: Facts | None,
-    dialect: Any | None,
-    runs: _Standing,
-) -> bool:
-    """Whether some edit changes nothing where `when` holds, as `axis=None` for `axis=0` where only axis 0 has size 1.
-
-    The chain without that edit then runs under `when` too, with the same shapes. `runs` says how the edited steps
-    were found to run: the replaced call must stand as well as that.
-    """
-    try:
-        known = when.facts_part(facts)
-    except Contradiction:
-        return True
-    values = _known_map(edited, shapes)
-    return any(
-        _same_call(before, edited.steps[index], values, known, dialect, shapes[index], runs)
-        for index, before in _written_before(edits)
-    )
-
-
-def _with_one_edit_less(edits: tuple[Edit, ...], edited: Chain) -> Iterator[Chain]:
-    """The chains that `edited` is with one of its edits undone, each edit that others build on left in."""
-    for index, before in _written_before(edits):
-        yield _with_step(edited, index, before)
-    for position, edit in enumerate(edits):
-        if not isinstance(edit, EdgeEdit):
-            continue
-        start, count, source = edit.consumer, len(edit.adapter.steps), edit.source_ref
-        for later in edits[position + 1:]:
-            if isinstance(later, StepEdit):
-                if start <= later.step < start + count:
-                    break
-                continue
-            if start <= later.consumer < start + count:
-                break
-            added = len(later.adapter.steps)
-            source = cast(Ref, _shift_value(source, later.consumer, added))
-            if later.consumer < start:
-                start += added
-        else:
-            yield _without_steps(edited, start, count, source)
-
-
-def _without_steps(chain: Chain, start: int, count: int, source: Ref) -> Chain:
-    """`chain` without `count` steps from `start` on, what read the last of them reading `source`."""
-    last = start + count - 1
-    kept = [
-        Step(step.rule, *(_reread(arg, last, source) for arg in step.args),
-             **{key: _reread(value, last, source) for key, value in step.kwargs.items()})
-        for step in chain.steps[start + count:]
-    ]
-    steps = [*chain.steps[:start], *(_shift_step(step, last, -count) for step in kept)]
-    return Chain(dict(chain.inputs), steps, layouts=dict(chain.layouts) if chain.layouts else None)
-
-
-def _reread(value: Any, index: int, source: Ref) -> Any:
-    """`value` with every reference to step `index` replaced by `source`."""
-    if isinstance(value, Ref):
-        return source if value.to == index else value
-    if type(value) in (list, tuple):
-        return type(value)(_reread(item, index, source) for item in value)
-    return value
+def _interferes(draft: Draft, blame: int, reach: Sequence[frozenset[int]]) -> bool:
+    """Return True when the step `blame` reaches two or more operands of some later step."""
+    return any(index != blame and _reads_twice(draft[index], reach[blame]) for index in reach[blame])
 
 
 def _implies(when: Condition, guards: Sequence[Condition], facts: Facts | None) -> bool:
     """Whether one of `guards` is known to hold wherever `when` and the facts do, one for each case of `when`."""
     if isinstance(when, AnyOf):
         return all(_implies(part, guards, facts) for part in when.parts)
-    parts = when.parts if isinstance(when, AllOf) else (when,)
-    if any(guard == when or guard in parts for guard in guards):
-        return True
     if not guards:
         return False
+    stated = _parts(when)
+    if any(all(part in stated for part in _parts(guard)) for guard in guards):
+        return True
     try:
         known = when.facts_part(facts)
     except Contradiction:
         return True
-    return any_of(*guards).under(known) is True
+    # What `when` states may be more than facts can hold, such as `A == 0 or A+1 == B`.
+    if any(all(part in stated or part.under(known) is True for part in _parts(guard)) for guard in guards):
+        return True
+    return len(guards) > 1 and any_of(*guards).under(known) is True
 
 
-def _written_before(edits: tuple[Edit, ...]) -> Iterator[tuple[int, Step]]:
-    """For each `StepEdit`, its step's index in the final chain and the step as it would stand there unedited."""
-    for position, edit in enumerate(edits):
-        if not isinstance(edit, StepEdit):
-            continue
-        index, step = edit.step, edit.before
-        for later in edits[position + 1:]:
-            if not isinstance(later, EdgeEdit) or later.consumer > index:
-                continue
-            added = len(later.adapter.steps)
-            if later.consumer == index:
-                step = _replace_operand(step, later.arg_index, Ref(index + added - 1))
-            else:
-                step = _shift_step(step, later.consumer, added)
-            index += added
-        yield index, step
+def _parts(when: Condition) -> tuple[Condition, ...]:
+    """The conditions that `when` states together."""
+    return when.parts if isinstance(when, AllOf) else (when,)
 
 
 @functools.cache
 def _signature(rule: str) -> inspect.Signature:
     """The signature of a shape rule."""
     return inspect.signature(_SHAPE_RULES[rule])
-
-
-def _same_call(
-    before: Step,
-    after: Step,
-    values: Mapping[str | int, Shape],
-    facts: Facts | None,
-    dialect: Any | None,
-    gives: Shape,
-    runs: _Standing,
-) -> bool:
-    """Whether two steps over the same operands are one call written in two ways.
-
-    `values` holds the operands' shapes, and `gives` the shape `after` gives. False where the calls differ, where one
-    of them cannot be read, and where `before` stands below `runs`: a spelling the library refuses, such as NumPy's
-    `axis=[0]`, is not the call it runs for `axis=0`. Calls are compared by their text, as `_chain_key` compares
-    chains: an index array has no plain equality.
-    """
-    if before.rule != after.rule:
-        return False
-    if repr(before) == repr(after):
-        return True
-    one, two = (_normal_call(step, values, facts) for step in (before, after))
-    if one is None or two is None:
-        return False
-    if before.rule not in ("reshape", "broadcast_to"):
-        if repr(one) != repr(two):
-            return False
-    else:
-        # The operand and the shape these give are all there is to the call.
-        if one["shape"] != two["shape"]:
-            return False
-        given = _given_shape(before, values, facts, dialect)
-        if given is None or not _same_shape(given, gives, facts):
-            return False
-    return _standing(before, values, facts, dialect) >= runs
-
-
-def _standing(step: Step, values: Mapping[str | int, Shape], facts: Facts | None, dialect: Any | None) -> _Standing:
-    """How far the library's rule accepts a step as it is written."""
-    try:
-        outcome = _ask_step(step, values, facts, dialect)
-    except (TypeError, ValueError):
-        return _Standing.REFUSED
-    if isinstance(outcome, Known):
-        return _Standing.PROVEN
-    if isinstance(outcome, Refused):
-        return _Standing.REFUSED
-    return _Standing.OPEN if outcome.cases is None else _Standing.CASES
-
-
-def _given_shape(
-    step: Step, values: Mapping[str | int, Shape], facts: Facts | None, dialect: Any | None
-) -> Shape | None:
-    """The shape a `reshape` or `broadcast_to` gives: the one proven, else the one written, or None for neither."""
-    try:
-        outcome = _ask_step(step, values, facts, dialect)
-        if isinstance(outcome, Known):
-            return outcome.value
-        written = _argument(step, "newshape" if step.rule == "reshape" else "target")
-        return as_shape((written,) if isinstance(written, int) else written)
-    except (TypeError, ValueError):
-        return None
-
-
-def _same_shape(one: Shape, two: Shape, facts: Facts | None) -> bool:
-    """Whether two shapes are proven the same on every axis."""
-    return len(one) == len(two) and all(
-        a == b or not (isinstance(a, (Run, AnyDim)) or isinstance(b, (Run, AnyDim))) and equal(a, b, facts)
-        for a, b in zip(one, two, strict=True)
-    )
 
 
 def _normal_call(step: Step, values: Mapping[str | int, Shape], facts: Facts | None) -> dict[str, Any] | None:
@@ -1059,12 +1178,12 @@ def _normal_key(key: Any, shape: Shape, facts: Facts | None) -> Any:
     """A basic index as what it takes of each axis and where the axes and the new ones land, else its text."""
     items = list(key) if isinstance(key, tuple) else [key]
     if not all(item is None or item is Ellipsis or type(item) in (int, slice) for item in items):
-        return repr(items)
+        return items
     if items.count(Ellipsis) > 1:
-        return repr(items)
+        return items
     free = len(shape) - sum(1 for item in items if item is not None and item is not Ellipsis)
     if free < 0:
-        return repr(items)
+        return items
     if Ellipsis not in items:
         items.append(Ellipsis)
     at = items.index(Ellipsis)
@@ -1088,10 +1207,15 @@ def _normal_key(key: Any, shape: Shape, facts: Facts | None) -> Any:
 
 
 def _normal_slice(item: slice, size: Any, facts: Facts | None) -> Any:
-    """What a slice takes of an axis: its range where the sizes are integers, else its parts with defaults written."""
+    """What a slice takes of an axis: where the sizes are integers the first one, how many and their step.
+
+    Else its parts, with the defaults written out.
+    """
     parts = (item.start, item.stop, item.step)
     if isinstance(size, int) and all(part is None or type(part) is int for part in parts) and item.step != 0:
-        return range(*item.indices(size))
+        # Two ranges are one where they take the same axes: `[0:1]` and `[0:1:2]`.
+        taken = range(*item.indices(size))
+        return (*taken[:1], len(taken), taken.step if len(taken) > 1 else 1)
     step = 1 if item.step is None else item.step
     if type(step) is not int or step <= 0:
         return (item.start, item.stop, step)
@@ -1109,47 +1233,73 @@ def _build_repair(edits: tuple[Edit, ...], chain: Chain, shapes: ShapeList, guar
     return GraphRepair(edits, chain, MappingProxyType(shape_map), shapes[-1], guard)
 
 
-def _with_step(chain: Chain, index: int, step: Step) -> Chain:
-    """Return a copy of `chain` replacing step `index` with `step`."""
+def _partial_steps(before: Step, after: Step) -> list[Step]:
+    """The steps with some of the arguments that `after` changes in `before`, and not all."""
+    updates = [(name, new) for name, _, new in _changed_fields(before, after)]
+    counts = range(1, len(updates))
+    return [_replace_fields(before, *some) for count in counts for some in itertools.combinations(updates, count)]
+
+
+def _fewer_edits(edits: Sequence[Edit]) -> list[tuple[Edit, ...]]:
+    """The parts of `edits`, one of them at least: fewer edits, or fewer of the arguments that one changes."""
+    choices: list[list[Edit | None]] = []
+    for edit in edits:
+        parts: list[Edit] = []
+        if isinstance(edit, StepEdit):
+            parts += [StepEdit(edit.step, edit.before, step) for step in _partial_steps(edit.before, edit.after)]
+        choices.append([None, *parts, edit])
+    return [tuple(edit for edit in some if edit is not None) for some in list(itertools.product(*choices))[1:-1]]
+
+
+def _with_edits(chain: Chain, edits: Sequence[Edit]) -> Chain:
+    """The chain that `edits` make of the user's `chain`: each step edited, then the adapters put before what they feed.
+
+    This is what the indices and the `Ref`s of an edit mean: all of them name steps of `chain`.
+    """
     steps = list(chain.steps)
-    steps[index] = step
-    return Chain(dict(chain.inputs), steps, layouts=dict(chain.layouts) if chain.layouts else None)
+    for edit in edits:
+        if isinstance(edit, StepEdit):
+            steps[edit.step] = edit.after
+    places = _places(len(steps), edits)
+
+    def moved(ref: Ref) -> Ref:
+        return Ref(places[ref.to]) if isinstance(ref.to, int) else ref
+
+    out: list[Step] = []
+    for index, step in enumerate(steps):
+        step = _with_refs(step, moved)
+        for edit in edits:
+            if isinstance(edit, EdgeEdit) and edit.consumer == index:
+                source = moved(edit.source_ref)
+                for adapting in edit.adapter.steps:
+                    out.append(adapting.to_step(source))
+                    source = Ref(len(out) - 1)
+                step = _replace_operand(step, edit.arg_index, source)
+        out.append(step)
+    return Chain(dict(chain.inputs), out, layouts=dict(chain.layouts) if chain.layouts else None)
 
 
-def _splice_adapter(chain: Chain, consumer: int, loc: ArgLoc, source_ref: Ref, adapter: Adapter) -> Chain:
-    """Splice `adapter.steps` immediately before `consumer`, shifting later step references."""
-    k = len(adapter.steps)
-    prefix = [_shift_step(s, 0, 0) for s in chain.steps[:consumer]]
-    inserted: list[Step] = []
-    for i, astep in enumerate(adapter.steps):
-        operand = source_ref if i == 0 else Ref(consumer + i - 1)
-        inserted.append(astep.to_step(operand))
-    new_consumer = _replace_operand(chain.steps[consumer], loc, Ref(consumer + k - 1))
-    suffix = [_shift_step(s, consumer, k) for s in chain.steps[consumer + 1:]]
-    all_steps = [*prefix, *inserted, new_consumer, *suffix]
-    return Chain(dict(chain.inputs), all_steps, layouts=dict(chain.layouts) if chain.layouts else None)
+def _places(count: int, edits: Sequence[Edit]) -> list[int]:
+    """Where each of the user's `count` steps stands in the chain `edits` make."""
+    added = [0] * count
+    for edit in edits:
+        if isinstance(edit, EdgeEdit):
+            added[edit.consumer] += len(edit.adapter.steps)
+    return [index + total for index, total in enumerate(itertools.accumulate(added))]
 
 
-def _shift_step(step: Step, threshold: int, delta: int) -> Step:
-    """Shift integer `Ref` targets `>= threshold` by `+delta`."""
-    if delta == 0:
-        return step
-    args = tuple(_shift_value(arg, threshold, delta) for arg in step.args)
-    kwargs = {key: _shift_value(val, threshold, delta) for key, val in step.kwargs.items()}
-    return Step(step.rule, *args, **kwargs)
-
-
-def _shift_value(value: Any, threshold: int, delta: int) -> Any:
-    """Recursively shift integer `Ref` targets `>= threshold` by `+delta`."""
-    if isinstance(value, Ref):
-        if isinstance(value.to, int) and value.to >= threshold:
-            return Ref(value.to + delta)
+def _with_refs(step: Step, change: Callable[[Ref], Ref]) -> Step:
+    """Return a copy of `step` with each `Ref` changed, those in lists and tuples too."""
+    def changed(value: Any) -> Any:
+        if isinstance(value, Ref):
+            return change(value)
+        if type(value) is list:
+            return [changed(item) for item in value]
+        if type(value) is tuple:
+            return tuple(changed(item) for item in value)
         return value
-    if type(value) is list:
-        return [_shift_value(item, threshold, delta) for item in value]
-    if type(value) is tuple:
-        return tuple(_shift_value(item, threshold, delta) for item in value)
-    return value
+
+    return Step(step.rule, *map(changed, step.args), **{key: changed(value) for key, value in step.kwargs.items()})
 
 
 def _replace_operand(step: Step, loc: ArgLoc, new_ref: Ref | Shape) -> Step:
@@ -1175,86 +1325,87 @@ def _with_item(value: Any, path: tuple[int | str, ...], new_ref: Ref | Shape) ->
     return tuple(items) if isinstance(value, tuple) else items
 
 
-def _first_edit_step(edits: Sequence[Edit]) -> int:
-    """Return the earliest step index touched by `edits`."""
-    if not edits:
-        return 0
-    return min(e.step if isinstance(e, StepEdit) else e.consumer for e in edits)
-
-
-def _ranked(
-    proof: _Proof,
-    repairs: Sequence[GraphRepair],
-    first_step: int,
-    known_map: Mapping[str | int, Shape],
-    input_names: set[str],
-    expect_ones: int,
-) -> list[RankedRepair]:
-    """The repairs of one candidate with their sort keys."""
-    return [
-        (_repair_order(proof, at, repair, first_step, known_map, input_names, expect_ones), repair)
-        for at, repair in enumerate(repairs)
-    ]
-
-
 def _repair_order(
-    proof: _Proof,
-    position: int,
-    repair: GraphRepair,
-    first_step: int,
-    known_map: Mapping[str | int, Shape],
-    input_names: set[str],
-    expect_ones: int,
+    found: _Found, changes: Sequence[_Change], edits: Sequence[Edit], user: Draft, input_names: set[str], most_ones: int
 ) -> RepairOrder:
-    """Compute the deterministic ranking key for `repair`, the one at `position` among those of its candidate."""
-    n_edits = len(repair.edits)
-    has_edge = 1 if any(isinstance(e, EdgeEdit) for e in repair.edits) else 0
-    edge_view_rank = 0
-    for e in repair.edits:
-        if isinstance(e, EdgeEdit):
-            if isinstance(e.adapter.view, Known):
-                vr = 0 if e.adapter.view.value else 2
-            else:
-                vr = 1
-            edge_view_rank = max(edge_view_rank, vr)
-    kept = input_names <= {*names(repair.result), *run_names(repair.result)}
-    extra_ones = _ones(repair.result) > expect_ones
-
+    """The rank of the repair of `found` that makes `edits`, or without them a rank none of its repairs is before."""
+    adapters = [edit.adapter for edit in edits if isinstance(edit, EdgeEdit)]
+    # An adapter that mixes axes has the right shape and other elements in it, so it may hide the fault.
+    mixes_axes = any(adapter.mixes_axes for adapter in adapters)
+    views = [adapter.view for adapter in adapters]
+    edge_view_rank = max([(0 if view.value else 2) if isinstance(view, Known) else 1 for view in views], default=0)
     lost = 0
     rank_change = 0
-    for e in repair.edits:
-        if isinstance(e, StepEdit):
-            refs = _operand_refs(e.before)
-            in_shape = known_map.get(refs[0][1].to) if refs else None
-            out_shape = repair.shapes.get(e.step, ())
-            lost += len(set(_shape_names(in_shape or ())) - set(_shape_names(out_shape)))
-            rank_change += abs(len(out_shape) - len(in_shape or ()))
+    for change in changes:
+        if change.fed is not None:
+            continue
+        reads = user[change.step].reads
+        in_shape = found.values.get(reads[0][1].to, ()) if reads else ()
+        out_shape = found.values[change.step]
+        lost += len(set(_shape_names(in_shape)) - set(_shape_names(out_shape)))
+        rank_change += abs(len(out_shape) - len(in_shape))
+    result = found.values[len(user) - 1]
+    kept = input_names <= {*names(result), *run_names(result)}
     # Paths past the first few of a candidate come last, so that one candidate cannot fill `max_candidates`.
-    crowded = position >= _LEADING_PATHS
+    crowded = found.position >= _LEADING_PATHS
     return (
-        proof, crowded, n_edits, has_edge, edge_view_rank, not kept, lost, rank_change, extra_ones, first_step,
-        str(repair),
+        found.proof, crowded, len(changes), any(change.fed is not None for change in changes), mixes_axes,
+        edge_view_rank, not kept, lost, rank_change, _ones(result) > most_ones,
+        min((change.step for change in changes), default=0), "; ".join(map(str, edits)),
     )
 
 
 def _matches(result: Shape, wanted: Shape, facts: Facts | None = None) -> bool:
-    """Return True when `result` matches `wanted`, allowing `ANY` and `ANY_RUN`."""
+    """Return True when `result` is proven to match `wanted`, allowing `ANY` and `ANY_RUN`."""
+    return _fits(result, wanted, lambda got, want: equal(got, want, facts))
+
+
+def _may_match(result: Shape, wanted: Shape, facts: Facts | None) -> bool:
+    """Return True where `result` is not proven to differ from `wanted`, so it may match it under a guard."""
+    return _fits(result, wanted, lambda got, want: not unequal(got, want, facts))
+
+
+def _fits(result: Shape, wanted: Shape, alike: Callable[[Dim, Dim], bool]) -> bool:
+    """Compare two shapes axis by axis. An unnamed run in `wanted` takes any stretch of `result`, an empty one too."""
+    at = _open_run(wanted)
+    if at is not None:
+        before, after = wanted[:at], wanted[at + 1:]
+        rest = len(result) - len(after)
+        return at <= rest and _fits(result[:at], before, alike) and _fits(result[rest:], after, alike)
     if len(result) != len(wanted):
         return False
     for got, want in zip(result, wanted, strict=True):
-        if isinstance(want, Run):
-            if not isinstance(got, Run) or (want.name is not None and got != want):
+        if isinstance(got, Run) or isinstance(want, Run):
+            if got != want:
                 return False
-        elif isinstance(got, Run) or (
-            not isinstance(want, AnyDim) and (isinstance(got, AnyDim) or not equal(got, want, facts))
-        ):
+        elif not isinstance(want, AnyDim) and (isinstance(got, AnyDim) or not alike(got, want)):
             return False
     return True
+
+
+def _open_run(wanted: Shape) -> int | None:
+    """Where `wanted` holds a run of any length: one with a name is an axis like the others."""
+    at = run_at(wanted)
+    return at if at is not None and cast(Run, wanted[at]).name is None else None
+
+
+def _spread(wanted: Shape, end: Shape) -> Shape | None:
+    """`wanted` with its unnamed run written as the axes it takes of a result `end`, None where `end` is too short."""
+    at = _open_run(wanted)
+    if at is None or len(end) < len(wanted) - 1:
+        return None
+    taken = end[at:len(end) - (len(wanted) - 1 - at)]
+    return (*wanted[:at], *(size if isinstance(size, Run) else ANY for size in taken), *wanted[at + 1:])
 
 
 def _ones(shape: Shape) -> int:
     """Count literal size-1 axes in `shape`."""
     return sum(1 for dim in shape if isinstance(dim, int) and dim == 1)
+
+
+def _exchanged(source: Shape, target: Shape) -> bool:
+    """Whether `target` is `source` with two axes exchanged."""
+    return len(source) == len(target) and sum(one != two for one, two in zip(source, target, strict=True)) == 2
 
 
 def _shape_names(shape: Shape) -> tuple[str, ...]:
@@ -1265,35 +1416,62 @@ def _shape_names(shape: Shape) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _chain_key(chain: Chain) -> str:
-    """Return a deterministic structural key for deduplicating candidate chains."""
-    parts = [f"{s.rule}({s.args!r}, {sorted(s.kwargs.items())!r})" for s in chain.steps]
-    return "|".join(parts)
+def _text(value: Any) -> str:
+    """A step's argument as text that two arguments share only where they are one: `1` is not `True`.
+
+    An array is known by the object it is: the repr of a large one leaves elements out.
+    """
+    if type(value) in (list, tuple):
+        inside = ", ".join(map(_text, value))
+        return f"[{inside}]" if type(value) is list else f"({inside},)"
+    if isinstance(value, slice):
+        return f"slice({_text(value.start)}, {_text(value.stop)}, {_text(value.step)})"
+    if value is None or value is Ellipsis or isinstance(value, (bool, int, float, str, PolyForm, AnyDim, Run, Ref)):
+        return repr(value)
+    try:
+        return f"{type(value).__name__}({operator.index(value)})"
+    except TypeError:
+        return f"{type(value).__name__} at {id(value)}"
+
+
+def _changed_fields(before: Step, after: Step) -> list[tuple[str, Any, Any]]:
+    """The arguments two calls of one rule differ in, as `(name, before, after)`."""
+    changed: list[tuple[str, Any, Any]] = []
+    for name in ("keepdims", "axis", "axes", "source", "destination", "axis1", "axis2", "newshape", "target", "key"):
+        old, new = _argument(before, name), _argument(after, name)
+        if (bool(old) != bool(new)) if name == "keepdims" else (_text(old) != _text(new)):
+            changed.append((name, old, new))
+    return changed
 
 
 def _describe_step(before: Step, after: Step) -> str:
     """Describe how `after` differs from `before`."""
     if before.rule != after.rule:
         return f"{before.rule} -> {after.rule}"
-
-    changed: list[str] = []
-    for field_name in (
-        "keepdims", "axis", "axes", "source", "destination", "axis1", "axis2", "newshape", "target", "key"
-    ):
-        old_val = _argument(before, field_name)
-        new_val = _argument(after, field_name)
-        if field_name == "keepdims" and bool(old_val) == bool(new_val):
-            continue
-        if old_val != new_val:
-            if field_name in ("newshape", "target"):
-                changed.append(f"{field_name} {_format_shape_arg(old_val)} -> {_format_shape_arg(new_val)}")
-            else:
-                changed.append(f"{field_name} {old_val!r} -> {new_val!r}")
+    changed = _changed_fields(before, after)
     if changed:
-        return ", ".join(changed)
+        return ", ".join(
+            f"{name} {_format_shape_arg(old)} -> {_format_shape_arg(new)}" if name in ("newshape", "target")
+            else f"{name} {old!r} -> {new!r}"
+            for name, old, new in changed
+        )
     if before.args != after.args:
         return f"args {before.args!r} -> {after.args!r}"
     return "edit"
+
+
+def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, str]:
+    """How far edited calls are from what the user wrote, to choose between two ways to write the same calls.
+
+    Fewer changed arguments are nearer, then those in the user's own style:
+    no axis from the end and no -1 where he wrote none, and no None for an
+    argument he gave.
+    """
+    changed = [field for before, after in steps for field in _changed_fields(before, after)]
+    foreign = sum(
+        (new is None and old is not None) + ("-" in _text(new) and "-" not in _text(old)) for _, old, new in changed
+    )
+    return len(changed), foreign, "; ".join(_text(new) for _, _, new in changed)
 
 
 def _format_shape_arg(value: Any) -> str:

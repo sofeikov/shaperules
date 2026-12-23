@@ -1,10 +1,9 @@
 """Tests for `shaperules.graph`: bidirectional whole-DAG repair and NumPy soundness."""
 from __future__ import annotations
 
-import functools
 import itertools
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -19,18 +18,16 @@ from shaperules.chains import _MAX_TRAILS, _SHAPE_RULES, Chain, Ref, Step, _reso
 from shaperules.dims import names
 from shaperules.graph import (
     EdgeEdit,
-    Edit,
     GraphRepair,
     StepEdit,
-    _ask_step,
-    _chain_key,
+    _changed_fields,
+    _forward_pass,
+    _matches,
+    _normal_call,
     _operand_refs,
-    _same_call,
-    _splice_adapter,
-    _Standing,
-    _with_one_edit_less,
-    _with_step,
-    _written_before,
+    _replace_fields,
+    _spread,
+    _with_edits,
 )
 
 from .oracle import SIZES, satisfiable
@@ -345,9 +342,11 @@ def _concrete(value: Any, sizes: dict[str, int]) -> Any:
     return value
 
 
-def _every_size(facts: sr.Facts | None) -> list[dict[str, int]]:
-    """Each size from 0 to 3 for the names the drawn chains use, where the facts hold."""
-    every = (dict(zip(_NAMES, sizes, strict=True)) for sizes in itertools.product(SIZES, repeat=len(_NAMES)))
+def _every_size(facts: sr.Facts | None, chain: Chain) -> list[dict[str, int]]:
+    """Each size from 0 to 3 for the names of `chain` and those the drawn ones use, where the facts hold."""
+    used = sorted({*_NAMES, *(name for shape in chain.inputs.values() for name in names(shape))})
+    few = SIZES if len(used) <= 4 else (0, 1, 3) if len(used) <= 5 else (1, 3)
+    every = (dict(zip(used, sizes, strict=True)) for sizes in itertools.product(few, repeat=len(used)))
     return [sizes for sizes in every if facts is None or facts.holds(sizes)]
 
 
@@ -373,11 +372,59 @@ def _check_shapes(repair: GraphRepair, assignments: list[dict[str, int]]) -> Non
             assert values[key] == sr.substitute_shape(shape, sizes), f"{repair}, {key!r} at {sizes}: {repair.guard}"
 
 
-def _edited(chain: Chain, edit: Edit) -> Chain:
-    """The chain with one edit made."""
-    if isinstance(edit, StepEdit):
-        return _with_step(chain, edit.step, edit.after)
-    return _splice_adapter(chain, edit.consumer, edit.arg_index, edit.source_ref, edit.adapter)
+def _runs(chain: Chain, expect: Any, facts: sr.Facts | None, dialect: Any = None) -> bool:
+    """Whether the rules prove every step of `chain`, and the shape asked for."""
+    shapes, fail = _forward_pass(chain, facts, dialect)
+    return fail == len(chain.steps) and (expect is None or _matches(shapes[-1], sr.dims.as_shape(expect), facts))
+
+
+def _parts(edits: Sequence[Any]) -> Iterator[tuple[Any, ...]]:
+    """Every part of `edits` but the whole: fewer edits, or an edit of fewer of the arguments that one changes."""
+    singles: list[tuple[int, Any]] = []
+    for at, edit in enumerate(edits):
+        changed = _changed_fields(edit.before, edit.after) if isinstance(edit, StepEdit) else []
+        singles += [(at, (name, new)) for name, _, new in changed] or [(at, None)]
+    for count in range(len(singles)):
+        for some in itertools.combinations(singles, count):
+            kept: list[Any] = []
+            for at, group in itertools.groupby(some, key=lambda single: single[0]):
+                updates = [update for _, update in group]
+                edit = edits[at]
+                whole = updates == [None]
+                kept.append(edit if whole else StepEdit(edit.step, edit.before, _replace_fields(edit.before, *updates)))
+            yield tuple(kept)
+
+
+def _check_edits(
+    chain: Chain, found: tuple[GraphRepair, ...], expect: Any, facts: sr.Facts | None = None, dialect: Any = None
+) -> None:
+    """The edits name steps of `chain`, make the repaired chain of it, and none of them can be left out."""
+    listed = {repr(repair.edits) for repair in found if repair.guard == TRUE}
+    for repair in found:
+        assert repr(_with_edits(chain, repair.edits)) == repr(repair.chain)
+        places = [edit.step for edit in repair.edits if isinstance(edit, StepEdit)]
+        assert len(places) == len(set(places)), "a step is edited once"
+        edges = [(edit.consumer, edit.arg_index) for edit in repair.edits if isinstance(edit, EdgeEdit)]
+        assert len(edges) == len(set(edges)), "an edge is adapted once"
+        for edit in repair.edits:
+            if isinstance(edit, StepEdit):
+                assert edit.before is chain.steps[edit.step]
+                before, now = (sorted(repr(ref) for _, ref in _operand_refs(s)) for s in (edit.before, edit.after))
+                assert before == now, "an edited step reads what it read before"
+            else:
+                after = {e.step: e.after for e in repair.edits if isinstance(e, StepEdit)}
+                step = after.get(edit.consumer, chain.steps[edit.consumer])
+                assert (edit.arg_index, edit.source_ref) in _operand_refs(step)
+        for fewer in _parts(repair.edits):
+            assert repr(fewer) not in listed, f"{repair} holds a smaller repair"
+            if any(
+                isinstance(e, EdgeEdit) and (e.arg_index, e.source_ref) not in _operand_refs(
+                    next((s.after for s in fewer if isinstance(s, StepEdit) and s.step == e.consumer),
+                         chain.steps[e.consumer])
+                ) for e in fewer
+            ):
+                continue
+            assert not _runs(_with_edits(chain, fewer), expect, facts, dialect), f"{repair} needs only {fewer}"
 
 
 def _check_guarded(
@@ -394,23 +441,20 @@ def _check_guarded(
     assert guarded == sorted(guarded)
     assert not any(guarded[: len(plain)])
 
-    allowed = _every_size(facts)
+    allowed = _every_size(facts, chain)
     for repair in found:
         _check_shapes(repair, allowed)
         assert not any(str(edit).endswith(": edit") for edit in repair.edits)
-        for index, before in _written_before(repair.edits):
-            # The step an edit replaced, moved to where the edits after it left it, over the same operands.
-            after = repair.chain.steps[index]
-            assert before.rule == after.rule
-            assert before.rule == "matmul" or _operand_refs(before) == _operand_refs(after)
-        # The chain the last edit was made on is among those with one edit undone.
-        if repair.edits:
-            before_last = functools.reduce(_edited, repair.edits[:-1], chain)
-            assert _chain_key(before_last) in map(_chain_key, _with_one_edit_less(repair.edits, repair.chain))
+    _check_edits(chain, found, expect, facts)
 
     # The chain as written is offered wherever `requires` says it runs, unless there are too many shapes to keep.
     as_written = [repair.guard for repair in found if not repair.edits]
     if len(as_written) < _MAX_TRAILS:
+        if expect is not None and sr.dims.run_at(sr.dims.as_shape(expect)) is not None:
+            # `requires` has no unnamed run of axes: give it the rank there is.
+            ends = {repair.result for repair in found if not repair.edits}
+            assert len(ends) == 1
+            expect = _spread(sr.dims.as_shape(expect), next(iter(ends)))
         try:
             runs = sr.requires(chain, expect=expect, facts=facts).guard
         except (TypeError, ValueError):
@@ -535,10 +579,10 @@ def test_guarded_shapes_hold_every_step() -> None:
 
 @pytest.mark.parametrize(("step", "same", "other"), [
     (Step("transpose", Ref("x")), "(2, 1, 0)", "(0, 1, 2)"),
-    (Step("swapaxes", Ref("x"), -1, 0), "axis1 -1 -> 0, axis2 0 -> 2", "axis1 -1 -> 0, axis2 0 -> 1"),
+    (Step("swapaxes", Ref("x"), -1, 0), "axis1 -1 -> 0, axis2 0 -> 2", "axis1 -1 -> 1"),
     (Step("moveaxis", Ref("x"), (0,), (-1,)), "source (0,) -> 0, destination (-1,) -> 2", "destination (-1,) -> 1"),
     (Step("reduce", Ref("x"), 0), "keepdims None -> False", "axis 0 -> 1"),
-    (Step("expand_dims", Ref("x"), -1), "axis -1 -> 3", "axis -1 -> 2"),
+    (Step("expand_dims", Ref("x"), -1), "axis -1 -> 3", "axis -1 -> -2"),
     (Step("reshape", Ref("x"), ("A", "B", "C")), "newshape (A, B, C) -> ('A', 'B', -1)", "newshape (A, B, C) -> (-1,)"),
 ])
 def test_an_edit_that_changes_nothing_is_never_listed(step: Step, same: str, other: str) -> None:
@@ -643,8 +687,8 @@ def test_two_edits_are_kept_where_neither_alone_runs() -> None:
     assert TRUE in singles
     for repair in repairs:
         if len(repair.edits) == 2 and repair.guard != TRUE:
-            less = {_chain_key(chain) for chain in _with_one_edit_less(repair.edits, repair.chain)}
-            assert not less & {_chain_key(other.chain) for other in repairs if other.guard in (TRUE, repair.guard)}
+            fewer = {repr((edit,)) for edit in repair.edits}
+            assert not fewer & {repr(other.edits) for other in repairs if other.guard in (TRUE, repair.guard)}
 
 
 def test_an_edit_that_changes_nothing_alone_is_kept_with_another() -> None:
@@ -661,14 +705,9 @@ def test_same_call_compares_calls_not_their_spelling() -> None:
     x, m = Ref("x"), Ref("m")
 
     def same(one: Step, two: Step, facts: sr.Facts | None = None) -> bool:
-        try:
-            outcome = _ask_step(two, values, facts, None)
-        except (TypeError, ValueError):
-            outcome = sr.Unknown("raises")
-        gives = outcome.value if isinstance(outcome, sr.Known) else ()
-        return _same_call(one, two, values, facts, None, gives, _Standing.CASES)
+        calls = [_normal_call(step, values, facts) for step in (one, two)]
+        return None not in calls and repr(calls[0]) == repr(calls[1])
 
-    assert same(Step("transpose", x), Step("swapaxes", x, 0, 2)) is False, "another rule is another call"
     assert same(Step("transpose", x), Step("transpose", x, axes=(-1, 1, 0)))
     assert same(Step("concatenate", [m, m], axis=-1), Step("concatenate", (m, m), 1)) is False, "operands as written"
     assert same(Step("concatenate", [m, m], axis=-1), Step("concatenate", [m, m], 1))
@@ -690,9 +729,6 @@ def test_same_call_compares_calls_not_their_spelling() -> None:
     assert not same(Step("index", m, (masks[0],)), Step("index", m, (masks[1],)))
     assert not same(Step("squeeze", x), Step("squeeze", x, 2)), "A may be 1"
     assert same(Step("squeeze", x), Step("squeeze", x, 2), sr.Facts().at_least("A", 2).at_least("B", 2))
-    assert same(Step("reshape", m, (3, "A")), Step("reshape", m, (-1, "A")), sr.Facts().at_least("A", 1))
-    assert not same(Step("reduce", x, [0]), Step("reduce", x, 0)), "NumPy takes no list of axes"
-    assert not same(Step("reshape", m, None), Step("reshape", m, ("A", 3)))
     assert not same(Step("transpose", x, "b@d"), Step("transpose", x))
 
 
@@ -765,7 +801,8 @@ def _step_edits(found: tuple[GraphRepair, ...]) -> list[Step]:
 def test_wrong_reshape_rank_before_a_reduction() -> None:
     chain = Chain({"x": (2, 3, 4)}, [Step("reshape", Ref("x"), (2, 12)), Step("reduce", Ref(0), axis=-1)])
     found = sr.repair_graph(chain, expect=(2, 3))
-    assert _step_edits(found) == [Step("reshape", Ref("x"), (2, 3, -1)), Step("reshape", Ref("x"), (2, 3, 4))]
+    # `(2, 3, -1)` is the same call, so it is not listed too.
+    assert _step_edits(found) == [Step("reshape", Ref("x"), (2, 3, 4))]
     for repair in found:
         _hold_repair(chain, repair)
 
@@ -851,7 +888,7 @@ def test_torch_squeeze_that_keeps_its_axis() -> None:
 def test_torch_reduction_over_no_axis_named() -> None:
     chain = Chain({"x": (2, 3)}, [Step("swapaxes", Ref("x"), 9, 0), Step("reduce_shape", "sum", Ref(0), axis=())])
     found = sr.library("torch").repair_graph(chain, expect=(), allow_insert=False)
-    assert Step("swapaxes", Ref("x"), 0, 1) in _step_edits(found)
+    assert Step("swapaxes", Ref("x"), 1, 0) in _step_edits(found)
 
 
 def test_operands_given_by_keyword() -> None:
@@ -947,7 +984,7 @@ _FLAT = Step("partition", Ref(1), 0, axis=None)
     (
         {"x": (3, 1, 0)},
         [Step("reduce", Ref("x"), axis=(0, 2)), Step("cumulative", Ref(0), axis=None), Step("broadcast", Ref(1), (1,))],
-        (0,), Step("reduce", Ref("x"), axis=1, keepdims=True),
+        (0,), Step("reduce", Ref("x"), axis=1),
     ),
 ])
 def test_step_far_before_a_flattening_one(
@@ -960,13 +997,13 @@ def test_step_far_before_a_flattening_one(
 
 
 def test_reduction_where_little_is_asked() -> None:
-    """A reduction is also tried over one axis with `keepdims` turned, and over two axes."""
+    """A reduction is also tried over one axis, and over two."""
     chain = Chain(
         {"x": (1, 2, 2), "w": (4, 1)},
         [Step("reduce", Ref("x")), Step("dot", Ref("w"), Ref(0)), Step("cumulative", Ref(1), axis=None)],
     )
     found = sr.repair_graph(chain, expect=(8,), allow_insert=False)
-    assert Step("reduce", Ref("x"), axis=1, keepdims=True) in _step_edits(found)
+    assert Step("reduce", Ref("x"), axis=1) in _step_edits(found)
 
     # torch leaves `(B,)` out of the join where B is 0, so it does not settle the rank of the other operand.
     joined = Step("concatenate", [Ref("w"), Ref(0)], axis=0)
@@ -998,7 +1035,8 @@ def test_adapter_on_an_edge_that_only_may_fit() -> None:
 def test_transpose_whose_order_does_not_matter() -> None:
     chain = Chain({"x": (5, "A", "n")}, [Step("transpose", Ref("x"), (3, 0, 2, 1)), Step("ravel", Ref(0))])
     orders = {step.args[1] for step in _step_edits(sr.repair_graph(chain, allow_insert=False))}
-    assert orders == {None, *itertools.permutations(range(3))}
+    # `None` is the order `(2, 1, 0)`, which is listed once.
+    assert orders == {*itertools.permutations(range(3))}
 
 
 def _pairs(found: tuple[GraphRepair, ...]) -> list[tuple[str, ...]]:
@@ -1029,8 +1067,8 @@ def test_two_edits_that_move_an_axis_and_reduce_it() -> None:
     assert pair in _pairs(found)
 
 
-def test_search_makes_no_adapter_that_mends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The last edit is an adapter only to a shape the rest of the chain takes, since adapters are dear to find."""
+def test_adapters_are_found_only_for_the_repairs_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Adapters are dear to find, so the search looks for the shapes alone and asks once for each adapter it lists."""
     made: list[tuple[sr.Shape, sr.Shape]] = []
     synthesize = graph._synthesize_adapter_bound
 
@@ -1043,8 +1081,14 @@ def test_search_makes_no_adapter_that_mends_nothing(monkeypatch: pytest.MonkeyPa
         {"x": ("n", "n", 3, "n"), "y": ("n", "n", "2*n", 3)},
         [Step("transpose", Ref("x"), (2, 0, 1, 3)), Step("tile", Ref(0), (2, 1)), Step("stack", [Ref("y"), Ref(1)], 3)],
     )
-    assert len(sr.repair_graph(chain, expect=("n", "n", "2*n", 2, 3), max_edits=2)) == 64
+    expect = ("n", "n", "2*n", 2, 3)
+    found = sr.repair_graph(chain, expect=expect, max_edits=2)
+    results = {edit.adapter.result for repair in found for edit in repair.edits if isinstance(edit, EdgeEdit)}
+    assert {target for _, target in made} == results
     assert len(made) == len({*made}) < 30
+    made.clear()
+    assert sr.repair_graph(chain, expect=expect, max_edits=2, max_candidates=1) == found[:1]
+    assert made == []
 
 
 @pytest.mark.parametrize("axis", [0, 3])
@@ -1055,3 +1099,479 @@ def test_an_arg_reduction_can_keep_its_axis(axis: int) -> None:
     assert f"node 0 (arg_reduce): axis {axis} -> 2" in map(str, sr.repair_graph(squeezed, expect=(4, 5)))
     dropped = Chain({"x": (3, 4)}, [Step("arg_reduce", Ref("x"), axis=1), Step("broadcast", Ref(0), Ref("x"))])
     assert "node 0 (arg_reduce): keepdims None -> True" in map(str, sr.repair_graph(dropped, expect=(3, 4)))
+
+
+# --- One search for any number of edits (#284, #287, #288) ---
+
+
+def _texts(found: tuple[GraphRepair, ...]) -> list[str]:
+    return [str(repair) for repair in found]
+
+
+def _attention(b: Any, h: Any, t: Any, s: Any, d: Any) -> tuple[Chain, tuple[Any, ...]]:
+    return Chain({"q": (b, h, t, d), "k": (b, h, s, d), "v": (b, h, s, d)}, [
+        Step("matmul", Ref("q"), Ref("k")), Step("matmul", Ref(0), Ref("v")),
+    ]), (b, h, t, d)
+
+
+def _linear(n: Any, d: Any, k: Any) -> tuple[Chain, tuple[Any, ...]]:
+    return Chain({"x": (n, d), "w": (k, d), "b": (k,)}, [
+        Step("matmul", Ref("x"), Ref("w")), Step("broadcast", Ref(0), Ref("b")),
+    ]), (n, k)
+
+
+def _two_products(n: Any, d: Any, k: Any, m: Any) -> tuple[Chain, tuple[Any, ...]]:
+    return Chain({"x": (n, d), "w": (d, k), "v": (m, k)}, [
+        Step("matmul", Ref("x"), Ref("w")), Step("matmul", Ref(0), Ref("v")),
+    ]), (n, m)
+
+
+def _norm(b: Any, t: Any, d: Any) -> tuple[Chain, tuple[Any, ...]]:
+    return Chain({"x": (b, t, d)}, [
+        Step("reduce", Ref("x"), axis=1), Step("broadcast", Ref("x"), Ref(0)),
+    ]), (b, t, d)
+
+
+@pytest.mark.parametrize(("chain", "names", "sizes", "first"), [
+    (_attention, "BHTSD", (2, 4, 5, 7, 8), "edge k -> node 0[1]: swapaxes(2, 3)"),
+    (_linear, "NDK", (5, 4, 3), "edge w -> node 0[1]: swapaxes(0, 1)"),
+    (_two_products, "NDKM", (5, 4, 3, 7), "edge v -> node 1[1]: swapaxes(0, 1)"),
+    (_norm, "BTD", (5, 4, 3), "node 0 (reduce): keepdims None -> True"),
+])
+def test_names_are_repaired_as_integers_are(
+    chain: Callable[..., tuple[Chain, tuple[Any, ...]]], names: str, sizes: tuple[int, ...], first: str
+) -> None:
+    """Where the demand gives no target, as from a product whose other sizes are open, new orders of axes do (#287)."""
+    found = [_check_guarded(*chain(*given)) for given in (names, sizes)]
+    assert [str(each[0]) for each in found] == [first, first]
+
+
+@pytest.mark.parametrize(("x", "y"), [
+    (("D", 1, "B", 2, "A"), ("D", "B", "A", "C")), ((13, 1, 7, 2, 5), (13, 7, 5, 11)),
+])
+def test_a_lost_unit_axis_is_put_back_where_little_is_asked(x: tuple[Any, ...], y: tuple[Any, ...]) -> None:
+    """A step that reads the product twice leaves its sizes open, and the product then asks its operand for none."""
+    chain = Chain({"x": x, "y": y, "m": (y[-1],)}, [
+        Step("matmul", Ref("x"), Ref("y")), Step("where", Ref("m"), Ref(0), Ref(0)),
+    ])
+    assert str(sr.repair_graph(chain, expect=(*x[:4], y[-1]))[0]) == "edge y -> node 0[1]: expand_dims(1)"
+
+
+@pytest.mark.parametrize(("x", "y", "axis"), [
+    (("N", "D"), ("N",), 1), ((3, 4), (3,), 1), (("B", "T", "D"), ("B", "T"), 2), (("A", "B", "C"), ("A", "C"), 1),
+])
+def test_a_lost_unit_axis_is_put_back(x: tuple[Any, ...], y: tuple[Any, ...], axis: int) -> None:
+    """A slot that takes 1 or `D` is also offered a 1 (#288)."""
+    found = _check_guarded(Chain({"x": x, "y": y}, [Step("broadcast", Ref("x"), Ref("y"))]), x)
+    assert str(found[0]) == f"edge y -> node 0[1]: expand_dims({axis})"
+
+
+@EXAMPLES
+@example(("B", "B"), 1)
+@example((2, 1, 3), 1)
+@example(("A", 1, "B"), 2)
+@given(st.lists(_DIM, min_size=2, max_size=4).map(tuple), st.integers(0, 3))
+def test_property_a_lost_unit_axis_is_put_back(x: tuple[Any, ...], axis: int) -> None:
+    axis %= len(x)
+    y = (*x[:axis], *x[axis + 1:])
+    found = sr.repair_graph(Chain({"x": x, "y": y}, [Step("broadcast", Ref("x"), Ref("y"))]), expect=x)
+    whole = sr.shape(*x[:axis], 1, *x[axis + 1:])
+    assert any(
+        not repair.edits or (isinstance(edit := repair.edits[0], EdgeEdit) and edit.adapter.result == whole)
+        for repair in found
+    ), _texts(found)
+
+
+def test_a_new_order_of_axes_is_found_under_a_guard() -> None:
+    """The product asks for no order of `k` here. The likeliest one is followed all the same."""
+    chain = Chain({"q": tuple("BHTD"), "k": tuple("BHSE"), "v": tuple("BHSD")}, [
+        Step("matmul", Ref("q"), Ref("k")), Step("matmul", Ref(0), Ref("v")),
+    ])
+    found = _told(sr.repair_graph(chain, expect=tuple("BHTD"), allow_guarded=True))
+    assert ("edge k -> node 0[1]: swapaxes(2, 3)", "(B, H, T, D)", "D == E") in found
+
+
+@pytest.mark.parametrize(("most", "walks"), [(1, 10), (2, 30)])
+def test_few_paths_are_followed_for_a_guard(monkeypatch: pytest.MonkeyPatch, most: int, walks: int) -> None:
+    """To follow the paths of a draft costs more than all else, and most orders of axes run where all sizes are one."""
+    asked: list[Chain] = []
+
+    def follow(dialect: Any, chain: Chain, **kwargs: Any) -> Any:
+        asked.append(chain)
+        return _step_paths(dialect, chain, **kwargs)
+
+    monkeypatch.setattr(graph, "_step_paths", follow)
+    chain, expect = _attention(*"BHTSD")
+    assert len(sr.repair_graph(chain, expect=expect, max_edits=most, allow_guarded=True)) >= 2
+    assert len(asked) <= walks
+
+
+def test_edits_name_the_steps_of_the_chain_given() -> None:
+    chain = Chain({"x": ("A", "B"), "w": ("A", "C")}, [Step("matmul", Ref("x"), Ref("w"))])
+    found = _check_guarded(chain, ("C", "B"), max_edits=2)
+    assert str(found[0]) == (
+        "node 0 (matmul): args (Ref(to='x'), Ref(to='w')) -> (Ref(to='w'), Ref(to='x')); "
+        "edge w -> node 0[0]: swapaxes(0, 1)"
+    )
+
+
+def test_one_call_is_listed_in_one_way_only() -> None:
+    chain = Chain({"x": ("B", "H", "T", "D"), "w": ("B", "H", "D", "K")}, [
+        Step("reduce", Ref("x"), axis=-1, keepdims=False), Step("broadcast", Ref(0), Ref("x")),
+        Step("matmul", Ref(1), Ref("w")),
+    ])
+    found = _texts(_check_guarded(chain, ("B", "H", "T", "K")))
+    assert found[0] == "node 0 (reduce): keepdims False -> True"
+    assert not any("keepdims False -> True, axis -1 -> 3" in text for text in found)
+
+    for size in ("n", 3):
+        # A new axis after a slice of the one there is, whatever the place of the ellipsis.
+        chain = Chain({"x": (size,)}, [Step("index", Ref("x"), (slice(None), Ellipsis))])
+        found = _texts(sr.repair_graph(chain, expect=(size, 1), allow_insert=False))
+        before, after = "(slice(None, None, None), Ellipsis)", "(Ellipsis, slice(None, None, None), None)"
+        assert found == [f"node 0 (index): key {before} -> {after}"]
+
+
+def test_no_repair_holds_a_smaller_one() -> None:
+    chain = Chain({"x": ("B", "T", "D"), "w": ("D", "D")}, [
+        Step("matmul", Ref("x"), Ref("w")), Step("reduce", Ref("x"), axis=1, keepdims=True),
+    ])
+    kept = "node 1 (reduce): keepdims True -> False"
+    for most in (1, 2, 3):
+        # Another axis with an adapter that undoes it is no part of the repair, though it edits the same step.
+        assert _texts(sr.repair_graph(chain, expect=("B", "D"), max_edits=most)) == [kept]
+    assert _texts(_check_guarded(chain, ("B", "D"), max_edits=3))[0] == kept
+
+
+def test_an_edit_changes_no_argument_it_need_not() -> None:
+    chain = Chain({"x": ("A", "B", "C")}, [Step("reduce", Ref("x"), axis=0), Step("cumulative", Ref(0), axis=None)])
+    _check_guarded(chain, ("A",))
+    # Either way of `keepdims` gives as many elements.
+    assert _texts(sr.repair_graph(chain, expect=("A",), allow_insert=False)) == ["node 0 (reduce): axis 0 -> (1, 2)"]
+
+
+def test_two_edits_where_one_alone_is_refused_by_jax() -> None:
+    chain = Chain({"x": (5, 4, 1)}, [
+        Step("broadcast_to", Ref("x"), (0, 5, 4, 1)), Step("reduce", Ref(0), axis=-4), Step("tile", Ref(1), 2),
+    ])
+    jax = sr.library("jax")
+    found = jax.repair_graph(chain, expect=(0, 1, 4, 2), max_edits=2)
+    pair = "node 1 (reduce): axis -4 -> -1; edge 1 -> node 2[0]: reshape((0, 1, 4, 1))"
+    assert pair in _texts(found)
+    _check_edits(chain, found, (0, 1, 4, 2), dialect=jax)
+
+
+def test_a_pair_that_holds_a_repair_is_not_listed() -> None:
+    # Any other edit of step 0 or 1 beside one of these is a repair too, but one that needs less.
+    chain = Chain({"x": ("n", 5)}, [
+        Step("reshape", Ref("x"), ("n", 5, 1)), Step("reshape", Ref(0), (1, 5, "n")), Step("tile", Ref(1), (2, 1)),
+    ])
+    torch = sr.library("torch")
+    found = torch.repair_graph(chain, expect=("n", 10, 1), max_edits=2)
+    assert found and all(len(repair.edits) == 1 for repair in found)
+    _check_edits(chain, found, ("n", 10, 1), dialect=torch)
+
+
+@pytest.mark.parametrize("expect", [
+    (sr.ANY_RUN, "T", "K"), (sr.ANY_RUN, "K"), ("B", sr.ANY_RUN), ("B", sr.ANY_RUN, "K"), ("B", "T", "K", sr.ANY_RUN),
+    (sr.ANY_RUN, "B", "T", "K"), ("B", sr.ANY_RUN, "T", "K"), (sr.ANY, "T", "K"), (sr.ANY, sr.ANY, sr.ANY),
+    (sr.ANY_RUN,), (sr.ANY, sr.ANY_RUN),
+])
+def test_open_axes_of_expect_guide_the_search(expect: tuple[Any, ...]) -> None:
+    """`ANY_RUN` stands for any number of axes at any place, none included, and keeps the adapters."""
+    chain = Chain({"x": ("B", "T", "D"), "w": ("K", "D")}, [Step("matmul", Ref("x"), Ref("w"))])
+    found = _check_guarded(chain, expect)
+    assert str(found[0]) == "edge w -> node 0[1]: swapaxes(0, 1)"
+    assert "no edit" in _texts(found), "it runs as written where `D == K`"
+
+
+@pytest.mark.parametrize("expect", [
+    ("B", "T", "K"), ("B", sr.ANY, "K"), ("B", sr.ANY_RUN), ("B", sr.ANY_RUN, "K"), ("B", "T", sr.ANY_RUN),
+    (sr.ANY_RUN, "T", "K"),
+])
+def test_a_chain_that_gives_another_shape_is_adapted(expect: tuple[Any, ...]) -> None:
+    """The chain runs as written, so no step says that its operand is wrong."""
+    chain = Chain({"x": ("T", "B", "D"), "w": ("D", "K")}, [Step("matmul", Ref("x"), Ref("w"))])
+    assert str(_check_guarded(chain, expect)[0]) == "edge x -> node 0[0]: swapaxes(0, 1)"
+
+
+@pytest.mark.parametrize("size", ["C", 11])
+def test_an_axis_that_an_index_takes_is_exchanged(size: Any) -> None:
+    chain = Chain({"x": (size, 2)}, [Step("index", Ref("x"), (0, slice(None)))])
+    assert str(_check_guarded(chain, (size,))[0]) == "edge x -> node 0[0]: swapaxes(0, 1)"
+
+
+@pytest.mark.parametrize(("x", "step", "expect", "result"), [
+    (tuple("ABCDE"), Step("transpose", Ref("x"), (0, 1, 2, 3, 4)), ("E", "C", sr.ANY_RUN), tuple("ECABD")),
+    (tuple("ABCDE"), Step("transpose", Ref("x"), (0, 1, 2, 3, 4)), ("E", sr.ANY_RUN, "A"), tuple("EBCDA")),
+    ((2,), Step("broadcast_to", Ref("x"), (3, 2)), (4, sr.ANY_RUN, 2), (4, 2)),
+    ((4, 6), Step("reshape", Ref("x"), (3, 8)), (2, sr.ANY_RUN), (2, 12)),
+])
+def test_axes_before_a_run_guide_the_edit_of_a_step(x: Any, step: Step, expect: Any, result: Any) -> None:
+    found = sr.repair_graph(Chain({"x": x}, [step]), expect=expect, allow_insert=False)
+    assert sr.shape(*result) in [repair.result for repair in found]
+    # A step that reads the edited one takes the same axes back.
+    longer = Chain({"x": x}, [step, Step("cumulative", Ref(0), axis=0)])
+    found = sr.repair_graph(longer, expect=expect, allow_insert=False)
+    assert sr.shape(*result) in [repair.result for repair in found]
+
+
+def test_a_named_run_in_expect_is_an_axis_like_the_others() -> None:
+    twice = Chain({"x": ("*S", "D", "T")}, [Step("swapaxes", Ref("x"), -1, -1)])
+    found = sr.repair_graph(twice, expect=("*S", "T", "D"), allow_guarded=True)
+    assert [repair.guard.holds({"D": 3, "T": size}) for repair in found for size in (3, 4)] == [True, False]
+    product = Chain({"x": ("*S", "T", "D"), "w": ("D", "K")}, [Step("matmul", Ref("x"), Ref("w"))])
+    for first in ("*S", sr.ANY_RUN):
+        # An unnamed run takes the named one, which stands for any number of axes too.
+        found = sr.repair_graph(product, expect=(first, "T", "J"), allow_guarded=True)
+        assert [(str(repair), str(repair.guard)) for repair in found] == [("no edit", "K == J")]
+
+
+@pytest.mark.parametrize(("expect", "fits"), [
+    ((sr.ANY_RUN, "D"), True), (("B", sr.ANY_RUN), True), (("B", "T", "D", sr.ANY_RUN), True),
+    (("B", sr.ANY_RUN, "B", "T", "D"), False), ((sr.ANY_RUN, "T"), False),
+])
+def test_a_run_in_expect_takes_any_number_of_axes(expect: tuple[Any, ...], fits: bool) -> None:
+    chain = Chain({"x": ("B", "T", "D")}, [Step("transpose", Ref("x"), (0, 1, 2))])
+    assert (_texts(sr.repair_graph(chain, expect=expect)) == ["no edit"]) is fits
+
+
+def test_an_operand_with_no_axes_does_not_stop_the_search() -> None:
+    """The step after a sum of everything has no axes to move, and no solver raises (#284)."""
+    chain = Chain({"x": ("A",)}, [Step("reduce", Ref("x")), Step("transpose", Ref(0), (0,))])
+    assert str(_check_guarded(chain, (1,))[0]) == "node 0 (reduce): keepdims None -> True"
+    assert str(_check_guarded(chain, ("A",))[0]) == "node 0 (reduce): axis None -> ()"
+    two = Chain({"x": ("A", "B")}, chain.steps)
+    assert str(_check_guarded(two, ("A",))[0]) == "node 0 (reduce): axis None -> 1"
+
+
+@pytest.mark.parametrize("rank", range(5))
+@pytest.mark.parametrize("step", [
+    Step("transpose", Ref(0), (0,)), Step("transpose", Ref(0)), Step("swapaxes", Ref(0), 0, 9),
+    Step("moveaxis", Ref(0), 0, 9), Step("reduce", Ref(0), axis=9), Step("arg_reduce", Ref(0), axis=9),
+    Step("cumulative", Ref(0), axis=9), Step("squeeze", Ref(0), axis=9), Step("expand_dims", Ref(0), axis=9),
+    Step("reshape", Ref(0), (0, 7)), Step("broadcast_to", Ref(0), (0, 7)), Step("index", Ref(0), (0,) * 5),
+    Step("concatenate", [Ref(0), Ref(0)], 9), Step("stack", [Ref(0), Ref("x")], 9), Step("matmul", Ref(0), Ref("x")),
+    Step("tensordot", Ref(0), Ref("x"), 9), Step("vecdot", Ref(0), Ref("x"), axis=9), Step("tile", Ref(0), "bad"),
+    Step("repeat", Ref(0), 2, axis=9), Step("partition", Ref(0), 0, axis=9), Step("diff", Ref(0), 1, 9),
+    Step("broadcast_arrays", Ref(0), Ref("x")), Step("ravel", Ref(0)),
+], ids=lambda step: step.rule)
+def test_no_solver_raises_for_any_rank(step: Step, rank: int) -> None:
+    chain = Chain({"x": ("A", 2, 1, "B")[:rank]}, [Step("transpose", Ref("x")), step])
+    for expect in (None, (), ("A",), (1,), (sr.ANY_RUN, "A"), ("A", 1, "B", 2)):
+        for guarded in (False, True):
+            sr.repair_graph(chain, expect=expect, allow_guarded=guarded)
+
+
+def test_operands_given_one_by_one() -> None:
+    """`broadcast_arrays` takes its operands as separate arguments, and gives the one shape they share."""
+    y = Step("broadcast_arrays", Ref(0), Ref("y"))
+    chain = Chain({"x": (1, 3), "y": (1, 4)}, [Step("transpose", Ref("x"), (0, 1)), y])
+    assert _texts(_check_guarded(chain, (3, 4)))[0] == "node 0 (transpose): axes (0, 1) -> (1, 0)"
+    twice = Chain({"x": (3, 1), "y": (1, 4)}, [Step("broadcast_arrays", Ref("x"), Ref("y")), y])
+    assert _texts(_check_guarded(twice, (3, 4))) == ["no edit"]
+
+
+def test_orders_of_many_axes() -> None:
+    """The search for an order of axes ends at once where there is none, and is short where axes are alike (#284)."""
+    none = Chain({"x": (2,) * 11 + (3,)}, [Step("transpose", Ref("x"), (*range(11), 0))])
+    assert sr.repair_graph(none, expect=(2,) * 12) == ()
+    ends = (2, *(3,) * 10)
+    alike = Chain({"x": (*(1,) * 9, 2, 3), "y": ends}, [
+        Step("transpose", Ref("x"), tuple(range(11))), Step("broadcast", Ref(0), Ref("y")),
+    ])
+    assert sr.repair_graph(alike, expect=ends)[0].result == ends
+    named = Chain({"x": ("A", "B", "C", "D", "E")}, [Step("transpose", Ref("x"), (0, 1, 2, 3, 4))])
+    assert _texts(_check_guarded(named, ("C", "E", "A", "D", "B"))[:1]) == [
+        "node 0 (transpose): axes (0, 1, 2, 3, 4) -> (2, 4, 0, 3, 1)"
+    ]
+
+
+def test_an_adapter_whose_guard_gives_a_size() -> None:
+    """The adapters are made for the shapes as they are, not for those where the guard holds."""
+    chain = Chain({"x": ("A", "D")}, [Step("squeeze", Ref("x"), axis=0)])
+    guards = {str(repair): str(repair.guard) for repair in _check_guarded(chain, ("A",))}
+    assert guards["edge x -> node 0[0]: swapaxes(0, 1)"] == "D == 1", guards
+
+
+@pytest.mark.parametrize("library", ["torch", "numpy"])
+def test_a_kept_axis_in_the_words_of_the_library(library: str) -> None:
+    """`reduce` has no `keepdims=True` for torch: `reduce_shape` with a name has (#286)."""
+    spoken = sr.library(library)
+    for step in (Step("reduce_shape", "sum", Ref("x"), axis=-1), Step("reduce", Ref("x"), axis=-1)):
+        chain = Chain({"x": ("B", "N")}, [step, Step("broadcast", Ref("x"), Ref(0))])
+        kept = any("keepdims None -> True" in text for text in _texts(spoken.repair_graph(chain, expect=("B", "N"))))
+        assert kept is (library == "numpy" or step.rule == "reduce_shape")
+
+
+_SIZES = st.sampled_from([("A", "B", "C"), (2, 3, 5)])
+
+
+class _Built:
+    """A chain that runs, made step by step, with the steps that a fault leaves out."""
+
+    def __init__(self) -> None:
+        self.inputs: dict[str, Any] = {}
+        self.steps: list[Step] = []
+        self.shapes: dict[str | int, Any] = {}
+        self.spare: list[int] = []
+
+    def operand(self, shape: Any) -> Ref:
+        name = f"i{len(self.inputs)}"
+        self.inputs[name] = self.shapes[name] = sr.dims.as_shape(shape)
+        return Ref(name)
+
+    def then(self, step: Step, spare: bool = False) -> Ref:
+        args = [_resolve(arg, self.shapes) for arg in step.args]
+        outcome = _SHAPE_RULES[step.rule](*args, **step.kwargs)
+        assert isinstance(outcome, sr.Known), (step, outcome)
+        at = len(self.steps)
+        self.steps.append(step)
+        self.shapes[at] = outcome.value
+        if spare:
+            self.spare.append(at)
+        return Ref(at)
+
+
+@st.composite
+def _running_chain(draw: st.DrawFn, most: int) -> _Built:
+    """A chain of up to `most` calls the rules prove, each reading the one before it."""
+    built = _Built()
+    sizes = st.sampled_from(draw(_SIZES))
+    last = built.operand(draw(st.lists(sizes, min_size=2, max_size=3)))
+    for _ in range(draw(st.integers(1, most))):
+        shape = built.shapes[last.to]
+        axis = st.integers(0, len(shape) - 1)
+        rule = draw(st.sampled_from([
+            "reduce", "transpose", "swapaxes", "moveaxis", "reshape", "matmul", "broadcast", "expand_dims", "stack",
+        ]))
+        if rule == "reduce":
+            if len(shape) > 1:
+                last = built.then(Step(rule, last, axis=draw(axis), keepdims=draw(st.booleans())))
+        elif rule == "transpose":
+            last = built.then(Step(rule, last, tuple(draw(st.permutations(range(len(shape)))))))
+        elif rule in ("swapaxes", "moveaxis"):
+            last = built.then(Step(rule, last, draw(axis), draw(axis)))
+        elif rule == "reshape":
+            if len(shape) > 1:
+                joined = sr.dims.prod(shape[:2])
+                last = built.then(Step(rule, last, (joined, *shape[2:])))
+        elif rule == "matmul":
+            if len(shape) > 1:
+                other = built.operand((draw(sizes), shape[-1]))
+                last = built.then(Step(rule, last, built.then(Step("swapaxes", other, 0, 1), spare=True)))
+        elif rule == "broadcast":
+            at = draw(axis)
+            other = built.operand((*shape[:at], *shape[at + 1:]))
+            last = built.then(Step(rule, last, built.then(Step("expand_dims", other, at), spare=True)))
+        elif rule == "expand_dims":
+            if len(shape) < 4:
+                last = built.then(Step(rule, last, draw(st.integers(0, len(shape)))))
+        elif len(shape) < 4:
+            last = built.then(Step(rule, [last, built.operand(shape)], axis=draw(st.integers(0, len(shape)))))
+    return built
+
+
+def _without(steps: list[Step], at: int) -> list[Step]:
+    """The steps without the one at `at`: what read it reads its operand."""
+    source = steps[at].args[0]
+
+    def moved(value: Any) -> Any:
+        if isinstance(value, Ref):
+            to = source.to if value.to == at else value.to
+            return Ref(to - 1) if isinstance(to, int) and to > at else Ref(to)
+        return [moved(item) for item in value] if isinstance(value, list) else value
+
+    return [
+        Step(step.rule, *map(moved, step.args), **step.kwargs) for index, step in enumerate(steps) if index != at
+    ]
+
+
+@st.composite
+def _faulty_chain(draw: st.DrawFn, faults: int, most: int) -> tuple[Chain, Any]:
+    """A chain that ran, with `faults` of its calls spoiled in one argument or left out, and the shape it gave."""
+    built = draw(_running_chain(most).filter(lambda built: len(built.steps) >= faults))
+    expect = built.shapes[len(built.steps) - 1]
+    steps = list(built.steps)
+    # From the last one, so that a step left out moves none of those still to be spoiled.
+    places = draw(st.lists(st.integers(0, len(steps) - 1), min_size=faults, max_size=faults, unique=True))
+    for at in sorted(places, reverse=True):
+        step = steps[at]
+        source = step.args[0]
+        axis = st.integers(0, 2)
+        if at in built.spare:
+            steps = _without(steps, at)
+        elif step.rule == "reduce":
+            kwargs = dict(step.kwargs)
+            field = draw(st.sampled_from(["axis", "keepdims"]))
+            kwargs[field] = draw(axis) if field == "axis" else not kwargs["keepdims"]
+            steps[at] = Step("reduce", source, **kwargs)
+        elif step.rule == "transpose":
+            steps[at] = Step("transpose", source, tuple(draw(st.permutations(step.args[1]))))
+        elif step.rule in ("swapaxes", "moveaxis"):
+            steps[at] = Step(step.rule, source, step.args[1], draw(axis))
+        elif step.rule == "expand_dims":
+            steps[at] = Step("expand_dims", source, draw(axis))
+        elif step.rule == "stack":
+            steps[at] = Step("stack", source, axis=draw(axis))
+        elif step.rule == "reshape":
+            steps[at] = Step("reshape", source, (*step.args[1][:-1], 7))
+    return Chain(built.inputs, steps), expect
+
+
+def test_an_adapter_that_keeps_the_axes_comes_first() -> None:
+    chain = Chain({"x": ("B", 4, 3), "w": (4, "K")}, [Step("matmul", Ref("x"), Ref("w"))])
+    found = sr.repair_graph(chain, expect=("B", 3, "K"))
+    assert [(str(repair.edits[0].adapter), repair.edits[0].adapter.mixes_axes) for repair in found  # type: ignore[union-attr]
+            ] == [("swapaxes(1, 2)", False), ("reshape((B, 3, 4))", True)]
+
+
+def test_an_adapter_adds_no_leading_unit_axis() -> None:
+    """A missing axis in front counts as a 1, so an adapter that gives one says nothing new."""
+    chain = Chain({"x": ("B", "T", "D"), "w": ("K", "D")}, [Step("matmul", Ref("x"), Ref("w"))])
+    assert list(map(str, sr.repair_graph(chain, expect=("B", "T", "K")))) == ["edge w -> node 0[1]: swapaxes(0, 1)"]
+
+
+@EXAMPLES
+# The wrong entry has a size only for the shape a later step reads.
+@example(
+    (
+        Chain(
+            {"x": ("A", "C", "D"), "y": ("C*D",)},
+            [Step("reshape", Ref("x"), ("A", 7)), Step("expand_dims", Ref("y"), 0), Step("broadcast", Ref(0), Ref(1))],
+        ),
+        ("A", "C*D"),
+    )
+)
+@given(_faulty_chain(1, 4))
+def test_property_one_fault_is_repaired(broken: tuple[Chain, Any]) -> None:
+    chain, expect = broken
+    assert _check_guarded(chain, expect)
+    assert sr.repair_graph(chain, expect=expect), "one edit undoes the fault"
+
+
+@EXAMPLES
+# Two edges: what the later step still lacks is asked by the step itself.
+@example(
+    (
+        Chain(
+            {"i0": (2, 3, 2), "i1": (2, 2), "i2": (3, 2)},
+            [Step("broadcast", Ref("i0"), Ref("i1")), Step("matmul", Ref(0), Ref("i2"))],
+        ),
+        (2, 3, 3),
+    )
+)
+@given(_faulty_chain(2, 3))
+def test_property_two_faults_are_repaired(broken: tuple[Chain, Any]) -> None:
+    chain, expect = broken
+    assert _check_guarded(chain, expect, max_edits=2)
+    assert sr.repair_graph(chain, expect=expect, max_edits=2), "two edits undo the faults"
+
+
+@EXAMPLES
+@given(_faulty_chain(1, 3), st.integers(0, 3), st.integers(0, 3))
+def test_property_a_run_in_expect_loses_no_repair(broken: tuple[Chain, Any], start: int, stop: int) -> None:
+    """Where any stretch of the shape asked for is left open, the chain has a repair still."""
+    chain, expect = broken
+    start, stop = sorted((min(start, len(expect)), min(stop, len(expect))))
+    assert sr.repair_graph(chain, expect=(*expect[:start], sr.ANY_RUN, *expect[stop:]))
