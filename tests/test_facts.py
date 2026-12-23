@@ -1090,6 +1090,11 @@ TWO = [("d", "==", "h*w"), ("d", "==", "64*g")]
             known("h", "w", "c"),
         ),
         (
+            [("g", ">=", 1), *TWO],
+            lambda f: sr.reshape(("n", "d"), ("g", 64, -1), facts=f),
+            known("g", 64, "n"),
+        ),
+        (
             [("d", "==", "p*q"), ("d", "==", "4*h")],
             lambda f: sr.reshape(("n", "d"), (4, -1), facts=f),
             known(4, "d*n//4"),
@@ -1103,6 +1108,23 @@ TWO = [("d", "==", "h*w"), ("d", "==", "64*g")]
             [*TWO, ("x", "<=", "h*w"), ("y", "<=", "64*g")],
             lambda f: (f.bounds("n*d - n*x"), f.bounds("n*d - n*y")),
             ((0, None), (0, None)),
+        ),
+        (
+            [*TWO, ("x", "<=", "d")],
+            lambda f: [f.bounds(f"n*{value} - n*x{more}") for value in ("h*w", "64*g") for more in ("", " + m - m//2")],
+            [(0, None)] * 4,
+        ),
+        ([*TWO, ("x", "<=", "d")], lambda f: f.bounds("n*x - n*64*g - m + m//2"), (None, 0)),
+        ([*TWO, ("d", "<=", 128), ("n", "<=", 4)], lambda f: f.bounds("n*d - n*64*g"), (0, 0)),
+        (
+            [*TWO, ("e", "==", "a*b")],
+            lambda f: [f.bounds(f"n*d + n*e - n*{value} - n*a*b") for value in ("h*w", "64*g")],
+            [(0, 0)] * 2,
+        ),
+        (
+            [("g", ">=", 1), ("b", "%", 2), *TWO],
+            lambda f: sr.reshape(("b", "d"), ("g", 128, -1), facts=f),
+            known("g", 128, "b//2"),
         ),
         (
             [("d", "==", "h*w"), ("h", "==", "2*g"), ("d", "==", "8*q")],

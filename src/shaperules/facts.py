@@ -157,7 +157,6 @@ class Facts:
         if fixed:
             _check_fixed(within, fixed, low, high, excluded, divisors, neq_pairs)
             for other in _other_values(fixed, _equations(sizes), low, high, within, excluded, divisors):
-                _check_fixed(within, other, low, high, excluded, divisors, neq_pairs)
                 others.append((other, _rewritten(within, other)))
             within = _rewritten(within, fixed)
         pruned_neq: set[tuple[str, str]] = set()
@@ -423,6 +422,8 @@ class Facts:
 
     def _ways(self, *sizes: Dim) -> tuple[tuple[Dim, ...], ...]:
         """The sizes as `simplify` writes them, and as each other value of a name two equations fix writes them."""
+        if not self._fixed:
+            return (sizes,)
         ways = [self._written(sizes, values) for values in (self._fixed, *(other for other, _ in self._others))]
         return tuple(dict.fromkeys(ways))
 
