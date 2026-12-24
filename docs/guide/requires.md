@@ -92,7 +92,25 @@ n == 0 or m == 0 or n == 1 or (n >= 2 and m == 1)
 
 ```
 
-Every other step makes a new array. Most of NumPy's functions lay it out like their operands (`order="K"`): in C order where every operand is C-contiguous, but `matmul` of a transposed array need not be. `requires` follows such a result in C order only where it knows that the strides of the operands are those of C order, or where the function always gives C order (`dot`, `outer`, `tensordot`, `repeat`, `searchsorted`, `arg_reduce`, `argpartition`, `flatnonzero`). Otherwise, and for `broadcast_to`, `broadcast_arrays`, `argwhere`, `nonzero` and an advanced index after a slice, a later `reshape` or `ravel` of it is left open. The strides count also where an operand has no elements: with `y = swapaxes(x, 0, 1)` of 3-d `x`, the sum of `y[..., 0:0]` over its last axis has elements, and NumPy lays them out like `y`, not in C order. So an input with no layout given is taken as a new array, such as `numpy.zeros` makes: for an empty cut of a larger array, give the layout of the cut with `layouts=`.
+Every other step makes a new array. Most of NumPy's functions lay it out like their operands (`order="K"`): in C order where every operand is C-contiguous, but `matmul` of a transposed array need not be. `requires` follows such a result in C order only where it knows that the strides of the operands are those of C order, or where the function always gives C order (`dot`, `outer`, `tensordot`, `repeat`, `searchsorted`, `arg_reduce`, `argpartition`, `flatnonzero`). Otherwise, and for `broadcast_to`, `broadcast_arrays`, `argwhere`, `nonzero` and an advanced index after a slice, a later `reshape` or `ravel` of it is left open, unless it is a `reshape` proven to join no two axes, such as `(b, t, k)` to `(b, t, 1, k)`. A new array with at most one axis longer than 1 has no order to give, so `sum(-1)` of a 2-d `matmul` result is in C order whatever its operands are. The strides count also where an operand has no elements: with `y = swapaxes(x, 0, 1)` of 3-d `x`, the sum of `y[..., 0:0]` over its last axis has elements, and NumPy lays them out like `y`, not in C order. So an input with no layout given is taken as a new array, such as `numpy.zeros` makes: for an empty cut of a larger array, give the layout of the cut with `layouts=`.
+
+An advanced index is in C order where the axes it leaves hold a number of elements other than 1. Where they hold one, or there are none, NumPy lays the result out like the index arrays, and `sr.IntArray` does not say how the array of ids is laid out: it may be `ids.T`. So `weights[ids].reshape(-1)` of 1-d `weights` and 2-d `ids` may copy, and so may `table[ids]` where `d` is 1. `requires` gives the sizes at which the order of `ids` does not matter, and leaves the others open:
+
+```python
+>>> lookup = Chain(
+...     inputs={"table": ("n", "d")},
+...     steps=[Step("index", Ref("table"), sr.IntArray(("b", "t"))), Step("reshape", Ref(0), (-1, "d"))],
+... )
+>>> facts = sr.Facts().at_least("n", 1).at_least("d", 1).at_least("b", 1).at_least("t", 1)
+>>> pre = sr.requires(lookup, facts=facts, no_copy=True)
+>>> print(pre.guard)
+d != 1 or t == 1 or b == 1
+>>> pre.complete
+False
+
+```
+
+State that `d` is at least 2, and the guard is `True` and complete. An index array with one axis longer than 1 at most, a mask and a list never change the order.
 
 `Step("ravel", Ref(...))` follows NumPy's `np.ravel` in C order, which keeps the buffer only when the array is C-contiguous, whereas `reshape(..., (-1,))` also views a strided 1-d slice:
 
