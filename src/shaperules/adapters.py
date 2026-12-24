@@ -32,6 +32,7 @@ from typing import Any, NamedTuple, TypeAlias, cast
 from . import forms
 from . import layout as _layout
 from ._gate import gated
+from ._points import seeing
 from .axes import expand_dims, moveaxis, squeeze, swapaxes, transpose
 from .cases import _LAYOUT_RLIMIT, FALSE, TRUE, Condition, _reduce
 from .chains import Chain, Ref, Step, _Scalar, _Unlaid, requires
@@ -47,6 +48,7 @@ from .dims import (
     equal,
     fmt_shape,
     mul,
+    names,
     normalize,
     prod,
     run_at,
@@ -1367,8 +1369,11 @@ def _prove_buffer(
     if doubt is None:
         return TRUE, True, Unknown("every step is a view")
 
-    pre = requires(_adapter_chain(steps, source, initial_layout), facts=facts, expect=target, no_copy=True)
-    left = _reduce(pre.guard, Facts() if facts is None else facts, rlimit=_LAYOUT_RLIMIT)
+    # With points, most of the questions of the walk are answered without Z3.
+    sizes_of = (*source, *initial_layout.shape, *initial_layout.strides, initial_layout.offset)
+    seen = seeing(Facts() if facts is None else facts, (name for size in sizes_of for name in names(size)))
+    pre = requires(_adapter_chain(steps, source, initial_layout), facts=seen, expect=target, no_copy=True)
+    left = _reduce(pre.guard, seen, rlimit=_LAYOUT_RLIMIT)
     if left == TRUE:
         return TRUE, True, doubt
     if left == FALSE or not pre.paths:
