@@ -122,7 +122,7 @@ the reductions of torch differ for a tuple of axes, which some take and some ref
 
 - **Products.** `dot` and `outer` take vectors only; `tensordot` refuses a negative count of axes, and takes `axes` as an int or a pair of sequences; `vecdot` broadcasts its operands first.
 - **`clip`** needs a bound, and **`expand_dims`** takes one axis.
-- **`pad`** pads every axis only in mode `"constant"`, and a negative width crops.
+- **`pad`** pads every axis only in mode `"constant"`. Modes `"reflect"`, `"edge"` (torch's `replicate`) and `"wrap"` (`circular`) pad the last axes of a batch: the last three at most of an array of two to five axes, and never the first. Write a width of 0 for each axis before them, which stands for the short list `F.pad` takes. Any other call in these modes is refused, as is every other mode. Each width must be less than the axis for `"reflect"`, and at most the axis for `"wrap"`. `"reflect"` and `"edge"` refuse an empty axis, but for the first of three axes or more where axis 1 is not padded. A negative width crops in all four modes. Where `"wrap"` crops one side of an axis and pads the other by more than what is left, the answer is `Unknown`. torch has these three modes for most element types only, and refuses `bool` in `"reflect"` and `"edge"`: a shape rule does not read the element type.
 - **`diff`** needs a tensor with an axis, and takes `prepend` and `append` only with the tensor's axes.
 - **`searchsorted`** takes a batch of sorted arrays.
 - **Shapes asked for.** `tile`, `reshape` and `broadcast_to` take a shape as a sequence, never one integer, and `-1` in `broadcast_to`'s target keeps the tensor's size at that axis, as `expand` does.
@@ -136,6 +136,14 @@ Known(value=(2,))
 'clip-bounds'
 >>> torch.pad((5,), -1)
 Known(value=(3,))
+>>> images = ("b", 3, "h", "w")
+>>> widths = ((0, 0), (0, 0), (1, 1), (1, 1))
+>>> sr.fmt_shape(torch.pad(images, widths, "edge", facts=sr.Facts().at_least("h", 1).at_least("w", 1)).value)
+'(b, 3, h+2, w+2)'
+>>> torch.pad(images, widths, "reflect").reason
+"pad: mode 'reflect' refuses the widths (1, 1) of axis 2, of size h, unless the axis is at least 2 long"
+>>> torch.pad((2, 3, 8, 8), 1, "reflect").refusal.kind
+'pad-mode'
 >>> torch.searchsorted((2, 5), (2, 3))
 Known(value=(2, 3))
 >>> torch.tile((3,), 2).refusal.kind

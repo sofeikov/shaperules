@@ -244,7 +244,7 @@ class PadNegative(Enum):
     CROPS = "crops"
     """In mode `"constant"`, cuts the axis, and is refused where the cuts leave less than nothing.
 
-    In the other modes it is refused where it falls on an axis.
+    In the other modes it is refused where it falls on an axis, but for those of `Functions.pad_last_axes`.
     """
 
 
@@ -683,11 +683,14 @@ class Functions:
     Its axes before the last must then be those of the values, which have
     as many axes; a sorted array of one axis takes values of any shape.
     """
-    pad_constant_only: bool
-    """Whether `pad` pads every axis only in mode `"constant"`, refusing the other modes.
+    pad_last_axes: frozenset[str] | None
+    """The modes that pad only the last axes of a batch, every other mode but `"constant"` refused; None for no limit.
 
-    torch's `F.pad` pads every axis in its constant mode only; its other
-    modes pad the last one to three axes of a batch of arrays.
+    torch's `F.pad` pads every axis in its constant mode only. `reflect`,
+    `replicate` (NumPy's `"edge"`) and `circular` (`"wrap"`) take an array
+    of two to five axes, pad its last three at most and never its first,
+    and need the padded axes to be long enough for the widths. A negative
+    width crops in these modes too.
     """
     pad_modes: frozenset[str] | None
     """The modes of NumPy's the library's `pad` has, or None for every one; a call in another answers `Unknown`.

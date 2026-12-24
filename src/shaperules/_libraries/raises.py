@@ -19,7 +19,7 @@ from types import MappingProxyType
 AS_MEASURED = "as measured"
 """For a (rule, kind): the class the library raised for the element types, read from the cell."""
 
-# torch, version 2.15.0: 148 (rule, kind) pairs.
+# torch, version 2.15.0: 149 (rule, kind) pairs.
 TORCH = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "IndexError",
@@ -65,6 +65,7 @@ TORCH = MappingProxyType({
     ("moveaxis", "axis-repeated"): "Exception",
     ("moveaxis", "moveaxis-count"): "RuntimeError",
     ("outer", "outer-vectors"): "RuntimeError",
+    ("pad", "pad-empty-axis"): "RuntimeError",
     ("pad", "pad-mode"): "NotImplementedError",
     ("pad", "pad-width"): "RuntimeError",
     ("product_dtype", "no-loop"): "as measured",

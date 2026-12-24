@@ -409,6 +409,11 @@ class _Torch(Library):
                 pairs = np.broadcast_to(np.asarray(pad_width, dtype=np.intp), (a.ndim, 2)).tolist()
             except ValueError as error:
                 raise NoCounterpart("a pad width with no form as F.pad's list") from error
+            if mode != "constant":
+                # These modes pad only the last axes, one to three by the number of axes: the shortest list there is
+                # that holds every width but 0.
+                while len(pairs) > max(1, a.ndim - 2) and pairs[0] == [0, 0]:
+                    del pairs[0]
             return functional.pad(a, [width for pair in reversed(pairs) for width in pair], mode=modes[mode])
 
         def zeros_like(a: Any, shape: Any = None) -> Any:
@@ -477,7 +482,8 @@ class _Torch(Library):
             "clip": [Call("torch.clamp", torch.clamp)],
             "zeros_like": [Call("torch.zeros_like", zeros_like, "shape=: a.new_zeros(shape)")],
             "pad": [Call("torch.nn.functional.pad", pad,
-                         "pad_width as a flat list, last axis first; edge: replicate, wrap: circular")],
+                         "pad_width as a flat list, last axis first; edge: replicate, wrap: circular; "
+                         "but in constant, no widths of 0 for the first axes")],
             "diff": [Call("torch.diff", lambda a, n=1, axis=-1, prepend=None, append=None:
                           torch.diff(a, n=n, dim=axis, prepend=prepend, append=append), "dim=axis")],
             "tile": [Call("torch.tile", tile, "reps a sequence as a tuple")],

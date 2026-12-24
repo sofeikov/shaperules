@@ -2025,7 +2025,7 @@
      [
       "no counterpart",
       "no counterpart",
-      3570,
+      4080,
       "pad(a(), 0, mode='edge')",
       "()",
       "no counterpart"
@@ -5244,7 +5244,7 @@
      [
       "jnp.pad",
       "same shape",
-      1381,
+      1454,
       "pad(a(), 0, mode='edge')",
       "()",
       "()"
@@ -5252,7 +5252,7 @@
      [
       "jnp.pad",
       "refused",
-      1711,
+      2141,
       "pad(a(), [(0, 1), (1, 0)], mode='edge')",
       "ValueError",
       "ValueError"
@@ -5260,7 +5260,7 @@
      [
       "jnp.pad",
       "refused where NumPy answers",
-      330,
+      333,
       "pad(a(), [(1,)], mode='edge')",
       "()",
       "ValueError"
@@ -5268,7 +5268,7 @@
      [
       "jnp.pad",
       "answers where NumPy refuses",
-      148,
+      152,
       "pad(a(), -1, mode='edge')",
       "ValueError",
       "()"
@@ -8911,7 +8911,7 @@
      [
       "jnp.pad",
       "same shape",
-      1381,
+      1454,
       "pad(a(), 0, mode='edge')",
       "()",
       "()"
@@ -8919,7 +8919,7 @@
      [
       "jnp.pad",
       "refused",
-      1711,
+      2141,
       "pad(a(), [(0, 1), (1, 0)], mode='edge')",
       "ValueError",
       "ValueError"
@@ -8927,7 +8927,7 @@
      [
       "jnp.pad",
       "refused where NumPy answers",
-      330,
+      333,
       "pad(a(), [(1,)], mode='edge')",
       "()",
       "ValueError"
@@ -8935,7 +8935,7 @@
      [
       "jnp.pad",
       "answers where NumPy refuses",
-      148,
+      152,
       "pad(a(), -1, mode='edge')",
       "ValueError",
       "()"
@@ -12149,7 +12149,7 @@
      [
       "mx.pad",
       "same shape",
-      570,
+      598,
       "pad(a(), 0, mode='edge')",
       "()",
       "()"
@@ -12157,7 +12157,7 @@
      [
       "mx.pad",
       "refused",
-      358,
+      496,
       "pad(a(), [(0, 1), (1, 0)], mode='edge')",
       "ValueError",
       "ValueError"
@@ -12173,7 +12173,7 @@
      [
       "mx.pad",
       "answers where NumPy refuses",
-      137,
+      141,
       "pad(a(), -1, mode='edge')",
       "ValueError",
       "()"
@@ -12181,7 +12181,7 @@
      [
       "mx.pad",
       "no counterpart",
-      2380,
+      2720,
       "pad(a(), 0, mode='wrap')",
       "()",
       "no counterpart"
@@ -14701,7 +14701,7 @@
     "matmul": 7225,
     "moveaxis": 935,
     "outer": 7225,
-    "pad": 3570,
+    "pad": 4080,
     "reduce_shape:all": 2040,
     "reduce_shape:amax": 2040,
     "reduce_shape:amin": 2040,
@@ -15935,7 +15935,7 @@
     "pad": [
      [
       "torch.nn.functional.pad",
-      "pad_width as a flat list, last axis first; edge: replicate, wrap: circular"
+      "pad_width as a flat list, last axis first; edge: replicate, wrap: circular; but in constant, no widths of 0 for the first axes"
      ]
     ],
     "percentile": [
@@ -17003,6 +17003,9 @@
     "outer|outer-vectors": [
      "RuntimeError"
     ],
+    "pad|pad-empty-axis": [
+     "RuntimeError"
+    ],
     "pad|pad-mode": [
      "NotImplementedError"
     ],
@@ -17756,7 +17759,7 @@
      [
       "torch.nn.functional.pad",
       "same shape",
-      441,
+      647,
       "pad(a(), 0, mode='constant')",
       "()",
       "()"
@@ -17764,7 +17767,7 @@
      [
       "torch.nn.functional.pad",
       "refused",
-      886,
+      898,
       "pad(a(), -1, mode='edge')",
       "ValueError",
       "NotImplementedError"
@@ -17772,7 +17775,7 @@
      [
       "torch.nn.functional.pad",
       "refused where NumPy answers",
-      762,
+      608,
       "pad(a(), 0, mode='edge')",
       "()",
       "NotImplementedError"
@@ -17788,7 +17791,7 @@
      [
       "torch.nn.functional.pad",
       "no counterpart",
-      1466,
+      1912,
       "pad(a(), 0, mode='mean')",
       "()",
       "no counterpart"

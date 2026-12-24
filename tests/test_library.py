@@ -1588,11 +1588,14 @@ def measured_functions() -> Functions:
     for mode in missing:
         assert "has no mode" in cast(sr.Unknown, sr.pad((2, 3), 1, mode=mode)).reason
     edge = sr.pad((2, 3), 1, mode="edge")
-    constant_only = isinstance(edge, sr.Refused)
-    if constant_only:
+    last_axes = None
+    if isinstance(edge, sr.Refused):
         for mode in PAD_MODES[1:]:
             if mode not in missing:
                 assert kind(sr.pad((2, 3), 1, mode=mode)) == kind(sr.pad((), 0, mode=mode)) == "pad-mode", mode
+        last_axes = frozenset(
+            mode for mode in PAD_MODES[1:] if sr.pad((2, 3), ((0, 0), (1, 1)), mode) == sr.Known((2, 5))
+        )
     elif "reflect" not in missing:
         assert edge == sr.Known((4, 5)) and sr.pad((), 0, mode="reflect") == sr.Known(())
     assert sr.pad((2, 3), 1) == sr.Known((4, 5))
@@ -1615,7 +1618,7 @@ def measured_functions() -> Functions:
     else:
         pad_negative = PadNegative.REFUSED
         assert kind(on_scalar) == kind(cropped) == "pad-width"
-    if not constant_only:
+    if last_axes is None:
         assert kind(sr.pad((3,), -1, mode="edge")) == "pad-width"
 
     singles = sr.pad((2, 3), [(1,), (2,)])
@@ -1651,7 +1654,7 @@ def measured_functions() -> Functions:
         diff_needs_an_axis=diff_needs_an_axis,
         diff_axis_first=diff_axis_first,
         searchsorted_batched=searchsorted_batched,
-        pad_constant_only=constant_only,
+        pad_last_axes=last_axes,
         pad_modes=pad_modes,
         pad_negative=pad_negative,
         pad_single_widths=single_widths,
@@ -1681,7 +1684,7 @@ def functions_variants() -> Iterator[Functions]:
         "diff_needs_an_axis": [False, True],
         "diff_axis_first": [False, True],
         "searchsorted_batched": [False, True],
-        "pad_constant_only": [False, True],
+        "pad_last_axes": [None, frozenset(), frozenset({"edge", "reflect", "wrap"})],
         "pad_modes": [None, frozenset({"constant", "edge"})],
         "pad_negative": list(PadNegative),
         "pad_single_widths": [False, True],
@@ -2129,6 +2132,7 @@ PIECE_WRITERS = {
     "either", "meet_split", "nonempty_split", "stretch_split", "stretch_to_split", "length_split", "_integer_split",
     "_mask_axis_split", "_positions_split", "_two_cases", "_divided", "_divided_factored", "_zero_step_cases",
     "_signed_cases", "_shorten_split", "_tile_split", "_repeat_one_split", "_repeat_many_split", "_pad_split",
+    "_pad_needs_split",
     "_layout_contiguous_cases", "_layout_ravel_cases", "_layout_reshape_cases", "_layout_index_cases",
     "_layout_squeeze_cases",
 }
@@ -2142,6 +2146,9 @@ def writers(answer: sr.Unknown[Any]) -> set[str]:
 
 def test_no_case_is_written_from_the_library() -> None:
     answers = list(unwritten(golden().GROUPS))
+    # The golden calls are NumPy's: torch's modes that pad the last axes write theirs in a piece of its own.
+    batched = functions_under(pad_last_axes=frozenset({"reflect"}), pad_negative=PadNegative.CROPS)
+    answers.append(batched(lambda: sr.pad(("b", 3, "h"), ((0, 0), ("k", 0), (1, 1)), "reflect")))
     reached = set().union(*(writers(answer) for answer in answers))
     assert reached >= PIECE_WRITERS, f"the golden calls no longer reach {sorted(PIECE_WRITERS - reached)}"
     written_unreadable(answers)

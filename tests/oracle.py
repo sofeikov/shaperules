@@ -459,6 +459,8 @@ UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
         # torch.cat has no dim=None and torch.count_nonzero no keepdim: no call stands for them (#162).
         "torch's concatenate takes no axis=None",
         "torch's count_nonzero takes no keepdims",
+        # torch refuses some wraps longer than the rest of a cropped axis, by where the copies overlap in memory (#354).
+        "pad: mode 'wrap' may crop and pad at once",
     ),
     # JAX's quantile family keeps an axis for keepdims=True on an array with no axes: `reduce` has no name.
     "jax32": ("the reductions of jax differ",),
