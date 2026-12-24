@@ -25,7 +25,8 @@ included (`Indexing.empty_axis_positions`). Its own choices are the
 standard's: no bool, list or tuple in a key, every axis named or a `...`,
 index arrays beside integers only, a mask only as the whole key, a slice's
 bounds within its axis, `outer` of vectors, `vecdot` over a negative axis
-of the operands padded to one rank, `squeeze` with its axes named, no
+of the operands padded to one rank, `squeeze` with its axes named, a tuple
+as the shape of `reshape`, a Python int as the one count of `repeat`, no
 `shape=` in `zeros_like`, and `result_type` with an array or a type among
 its operands. Its element types are the standard's, which has no
 `float16` and promotes no integer with a float.
@@ -88,7 +89,16 @@ PRODUCTS = replace(
     vecdot_pads=True,
 )
 
-FUNCTIONS = replace(NUMPY.functions, like_shape=False)
+FUNCTIONS = replace(
+    NUMPY.functions,
+    like_shape=False,
+    # `xp.reshape(x, 6)` and `xp.reshape(x, [6])` raise `TypeError`; `xp.broadcast_to` takes both. `tile` stays: the
+    # adapter gives `xp.tile` one repetition as a tuple, as the guide's table says.
+    int_as_shape=NUMPY.functions.int_as_shape - {"reshape"},
+    reshape_takes_list=False,
+    # `xp.repeat(x, np.int64(2))` raises `TypeError`.
+    repeat_python_count=True,
+)
 
 VERSIONS = Versions(oldest=(2, 6), newest=(2, 6))
 

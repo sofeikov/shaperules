@@ -36,8 +36,8 @@ Each rule keeps NumPy's name and arguments. The answer is what the standard's co
 | `transpose` | `xp.permute_dims`, the axes reversed for `axes=None` |
 | `cumulative` | `xp.cumulative_sum`, of the array flattened for `axis=None` |
 | `outer` | `xp.linalg.outer` |
-| `tile` | `xp.tile`, its repetitions a tuple |
-| `repeat` | `xp.repeat`, several counts as an array of `int64` |
+| `tile` | `xp.tile`, its repetitions a tuple: one repetition `2` stands for `(2,)`, and a list for a tuple |
+| `repeat` | `xp.repeat`, several counts, a tuple or a list, as an array of `int64` |
 | ufuncs | the standard's names: `acos` for `arccos`, `pow` for `power`, `bitwise_invert` for `invert`, `round` for `rint` |
 
 ## What it answers for
@@ -112,6 +112,8 @@ index: array-api-strict refuses a slice bound outside its axis, and 5 may be out
 - **`vecdot`** takes a negative axis only, `ValueError` for 0 or more, and pads the shorter operand's shape with 1s in front before it reads the axis: the two padded sizes there must be equal, with no stretching of a 1, and the rest broadcast. So an operand with no axes is taken beside one whose axis has one element, and two with no axes are refused, `IndexError`. Where each operand has the axis among its own, the answer is NumPy's.
 - **`outer`** takes two operands of one axis each.
 - **`squeeze`** needs its axes named: `axis=None` is refused, `ValueError`.
+- **`reshape`** takes a tuple only: one integer, `-1` too, and a list are refused, `TypeError`. `broadcast_to` takes both.
+- **`repeat`** takes a Python int as its one count: a NumPy integer is refused, `TypeError`.
 - **`zeros_like`** and its kin take no `shape=`: a shape given answers `Unknown`, since no call stands for it.
 
 ```python
@@ -129,6 +131,17 @@ Known(value=(3,))
 'squeeze-no-axis'
 >>> strict.squeeze((1, 2), 0)
 Known(value=(2,))
+>>> strict.reshape((2, 3), -1).refusal.kind
+'shape-not-a-tuple'
+>>> strict.reshape((2, 3), [6]).refusal.kind
+'shape-not-a-tuple'
+>>> strict.reshape((2, 3), (-1,))
+Known(value=(6,))
+>>> import numpy as np
+>>> strict.repeat((2, 3), np.int64(2), axis=0).refusal.kind
+'repeat-count-type'
+>>> strict.repeat((2, 3), 2, axis=0)
+Known(value=(4, 3))
 >>> print(strict.like((2, 3), (4,)).reason)
 like: array-api-strict's zeros_like takes no shape=, so no call stands for this one
 

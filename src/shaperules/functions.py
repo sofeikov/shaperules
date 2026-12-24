@@ -820,8 +820,11 @@ def repeat(
         '(n, 6)'
     """
     operand = ranked(shape)
-    if LIBRARY.get().functions.repeat_one_count and not _one_count(repeats):
+    functions = LIBRARY.get().functions
+    if functions.repeat_one_count and not _one_count(repeats):
         return refused("repeat-one-count", f"repeat: the counts {_written(repeats)} are not one count", "TypeError")
+    if functions.repeat_python_count and is_numpy_scalar(repeats):
+        return refused("repeat-count-type", f"repeat: the count {repeats!r} is not a Python int", "TypeError")
     if ravelled("repeat", axis):
         axis = None
     wide = one_axis("repeat", axis) or wide_axes("repeat", axis)
@@ -837,7 +840,6 @@ def repeat(
         large = next((count for count in written if type(count) is int and not -INTP <= count < INTP), None)
         if large is not None:
             return refused("argument-overflow", f"repeat: the count {large} does not fit intp", "OverflowError")
-    functions = LIBRARY.get().functions
     if axis is None:
         operand, fixed = (prod(operand),), 0
     elif not operand and functions.repeat_scalar_axis is ScalarRepeat.IGNORED:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import os
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -543,16 +544,25 @@ def reshape_targets(draw: st.DrawFn) -> tuple[str | int, ...]:
     return tuple(target)
 
 
+def _one_or_tuple(sizes: list[Any]) -> Any:
+    """One size alone as it is, and any other number of them as a tuple."""
+    return sizes[0] if len(sizes) == 1 else tuple(sizes)
+
+
 @RUNS
-@given(shapes(max_rank=3), reshape_targets())
-def test_reshape(shape: tuple[str, ...], target: tuple[str | int, ...]) -> None:
-    asked = [-1 if d == -1 else seen([d])[0] for d in target]
-    answer = sr.reshape(seen(shape), asked)
+@given(shapes(max_rank=3), reshape_targets(), st.sampled_from([tuple, list, _one_or_tuple]))
+@example(("2", "3"), (-1,), _one_or_tuple)  # array-api-strict takes only a tuple (#353)
+@example(("2", "3"), ("2", -1), list)
+def test_reshape(
+    shape: tuple[str, ...], target: tuple[str | int, ...], written: Callable[[list[Any]], Any]
+) -> None:
+    # The library is given the shape written as the rule is: a tuple, a list or one size.
+    answer = sr.reshape(seen(shape), written([-1 if d == -1 else seen([d])[0] for d in target]))
     named = [d for d in target if d != -1]
 
     def numpy_call(real: list[tuple[int, ...]]) -> object:
         rest = iter(real[1])
-        return xp.reshape(empty(real[0]), tuple(-1 if d == -1 else next(rest) for d in target))
+        return xp.reshape(empty(real[0]), written([-1 if d == -1 else next(rest) for d in target]))
 
     check(answer, [shape, tuple(named)], numpy_call)
 
@@ -1167,7 +1177,8 @@ def test_tile_of_known_sizes(shape: tuple[int, ...], repetitions: object) -> Non
     check(sr.tile(shape, repetitions), [shape], lambda real: xp.tile(empty(real[0]), repetitions))  # type: ignore[arg-type]
 
 
-counts = st.one_of(st.integers(-1, 3), st.lists(st.integers(-1, 3), max_size=4))
+# array-api-strict takes no NumPy integer as the one count (#353).
+counts = st.one_of(integers(-1, 3), st.lists(st.integers(-1, 3), max_size=4))
 
 
 @RUNS

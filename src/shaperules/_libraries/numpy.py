@@ -275,6 +275,7 @@ NUMPY = Library(
         expand_dims_one_axis=False,
         repeat_scalar_axis=ScalarRepeat.ONE_AXIS,
         repeat_one_count=False,
+        repeat_python_count=False,
         repeat_negative_refused=False,
         tile_negative_refused=False,
         diff_needs_an_axis=False,
@@ -289,6 +290,7 @@ NUMPY = Library(
         broadcast_needs_shapes=False,
         like_shape=True,
         int_as_shape=frozenset({"tile", "reshape", "broadcast_to", "broadcast"}),
+        reshape_takes_list=True,
     ),
     arguments=ARGUMENTS,
     # The rules name NumPy's exceptions.

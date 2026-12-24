@@ -160,6 +160,7 @@ FUNCTIONS = Functions(
     expand_dims_one_axis=False,
     repeat_scalar_axis=ScalarRepeat.REFUSED,
     repeat_one_count=True,
+    repeat_python_count=False,
     repeat_negative_refused=True,
     tile_negative_refused=True,
     diff_needs_an_axis=True,
@@ -176,6 +177,7 @@ FUNCTIONS = Functions(
     like_shape=True,
     # `mx.tile` takes one count; `mx.reshape` and `mx.broadcast_to` refuse one size with `TypeError`.
     int_as_shape=frozenset({"tile"}),
+    reshape_takes_list=True,
 )
 
 VERSIONS = Versions(oldest=(0, 32), newest=(0, 32))
