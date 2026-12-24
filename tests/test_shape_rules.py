@@ -1133,6 +1133,43 @@ def test_pad_of_known_sizes(shape: tuple[int, ...], pad_width: object, mode: str
     check(answer, [shape], lambda real: xp.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
 
 
+@st.composite
+def pads_of_the_last_axes(draw: st.DrawFn, sizes: st.SearchStrategy[Any]) -> list[tuple[Any, Any]]:
+    """Widths of two to five axes, most often 0 for the first of them, as a batch is padded."""
+    rank = draw(st.integers(2, 5))
+    first = draw(st.integers(0, rank))
+    return [(0, 0)] * first + [(draw(sizes), draw(sizes)) for _ in range(rank - first)]
+
+
+@pytest.mark.skipif(LIBRARY.startswith("jax"), reason="JAX pads every axis in every mode, which test_pad asks")
+@RUNS
+@given(st.data(), pads_of_the_last_axes(st.integers(-2, 3)), st.sampled_from(["edge", "reflect", "wrap"]))
+def test_pad_of_the_last_axes(data: st.DataObject, pad_width: list[tuple[int, int]], mode: str) -> None:
+    # torch's F.pad takes these modes for the last axes only, by a form of its own for each number of axes (#354).
+    rank = len(pad_width)
+    shape = data.draw(st.one_of(concrete_shapes(rank, rank), shapes(rank, rank)))
+    answer = sr.pad(seen(shape), pad_width, mode)
+    check(answer, [shape], lambda real: xp.pad(empty(real[0]), pad_width, mode=mode))  # type: ignore[call-overload]
+
+
+@pytest.mark.skipif(LIBRARY.startswith("jax"), reason="JAX pads every axis in every mode, which test_pad asks")
+@RUNS
+@given(
+    st.data(),
+    pads_of_the_last_axes(st.one_of(formulas(), st.integers(0, 2))),
+    st.sampled_from(["edge", "reflect", "wrap"]),
+)
+def test_pad_of_the_last_axes_by_sizes(data: st.DataObject, pad_width: list[tuple[Any, Any]], mode: str) -> None:
+    rank = len(pad_width)
+    shape = data.draw(shapes(rank, rank))
+    answer = sr.pad(seen(shape), _counts_seen(pad_width), mode)  # type: ignore[arg-type]
+    check(
+        answer,
+        [shape, _formulas_in(pad_width)],
+        lambda real: xp.pad(empty(real[0]), _counts_at(pad_width, real[1]), mode=mode),  # type: ignore[call-overload]
+    )
+
+
 optional_shapes = st.one_of(st.none(), shapes(max_rank=3))
 
 
@@ -1271,6 +1308,9 @@ size_widths = st.one_of(
 
 @RUNS
 @given(shapes(max_rank=3), size_widths, st.sampled_from(["constant", "edge", "reflect", "wrap", "empty", "maximum"]))
+@example(("n", "3"), [(0, "k - 2"), (0, -1)], "constant")
+@example(("0",), "k", "edge")
+@example(("3",), "1 - k", "constant")
 def test_pad_by_sizes(shape: tuple[str, ...], pad_width: object, mode: str) -> None:
     answer = sr.pad(seen(shape), _counts_seen(pad_width), mode)  # type: ignore[arg-type]
     check(

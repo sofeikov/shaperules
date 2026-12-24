@@ -367,7 +367,7 @@ def _rules() -> list[Rule]:
             0, 2, -1, [1, 2], [], [0, 1, 2], [2], [3, -1]) for a in (None, 0, -1, 3)]),
              lambda c: sr.repeat(c.shapes[0], c.args[0], dict(c.keywords).get("axis"))),
         Rule("pad", "pad", _cases(_one(SHAPES), [((w,), _kw(mode=m)) for w in (
-            0, 1, -1, (1, 2), [(1, 1)], [(0, 1), (1, 0)], [(1,)])
+            0, 1, -1, (1, 2), [(1, 1)], [(0, 1), (1, 0)], [(0, 0), (2, 1)], [(1,)])
             for m in ("constant", "edge", "reflect", "wrap", "maximum", "mean")]),
              lambda c: sr.pad(c.shapes[0], c.args[0], dict(c.keywords)["mode"])),
         Rule("diff", "diff", _cases(_one(SHAPES), [((), _kw(n=n, axis=a)) for n in (0, 1, 2, 4, -1)

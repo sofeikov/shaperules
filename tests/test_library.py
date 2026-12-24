@@ -1588,11 +1588,14 @@ def measured_functions() -> Functions:
     for mode in missing:
         assert "has no mode" in cast(sr.Unknown, sr.pad((2, 3), 1, mode=mode)).reason
     edge = sr.pad((2, 3), 1, mode="edge")
-    constant_only = isinstance(edge, sr.Refused)
-    if constant_only:
+    last_axes = None
+    if isinstance(edge, sr.Refused):
         for mode in PAD_MODES[1:]:
             if mode not in missing:
                 assert kind(sr.pad((2, 3), 1, mode=mode)) == kind(sr.pad((), 0, mode=mode)) == "pad-mode", mode
+        last_axes = frozenset(
+            mode for mode in PAD_MODES[1:] if sr.pad((2, 3), ((0, 0), (1, 1)), mode) == sr.Known((2, 5))
+        )
     elif "reflect" not in missing:
         assert edge == sr.Known((4, 5)) and sr.pad((), 0, mode="reflect") == sr.Known(())
     assert sr.pad((2, 3), 1) == sr.Known((4, 5))
@@ -1615,7 +1618,7 @@ def measured_functions() -> Functions:
     else:
         pad_negative = PadNegative.REFUSED
         assert kind(on_scalar) == kind(cropped) == "pad-width"
-    if not constant_only:
+    if last_axes is None:
         assert kind(sr.pad((3,), -1, mode="edge")) == "pad-width"
 
     singles = sr.pad((2, 3), [(1,), (2,)])
@@ -1651,7 +1654,7 @@ def measured_functions() -> Functions:
         diff_needs_an_axis=diff_needs_an_axis,
         diff_axis_first=diff_axis_first,
         searchsorted_batched=searchsorted_batched,
-        pad_constant_only=constant_only,
+        pad_last_axes=last_axes,
         pad_modes=pad_modes,
         pad_negative=pad_negative,
         pad_single_widths=single_widths,
@@ -1681,7 +1684,7 @@ def functions_variants() -> Iterator[Functions]:
         "diff_needs_an_axis": [False, True],
         "diff_axis_first": [False, True],
         "searchsorted_batched": [False, True],
-        "pad_constant_only": [False, True],
+        "pad_last_axes": [None, frozenset(), frozenset({"edge", "reflect", "wrap"})],
         "pad_modes": [None, frozenset({"constant", "edge"})],
         "pad_negative": list(PadNegative),
         "pad_single_widths": [False, True],
@@ -1743,6 +1746,51 @@ def test_named_sizes_cropped_by_pad() -> None:
     # A cut is only taken in constant mode; the other modes refuse it where it falls on an axis.
     assert kind(run(lambda: sr.pad((3,), -1, mode="edge"))) == "pad-width"
     assert run(lambda: sr.pad((), -1, mode="edge")) == sr.Known(())
+
+
+def test_a_cropped_axis_leaves_the_doubt_of_another() -> None:
+    """Issue #351: a width certain to crop one axis hid that a width of another may be negative."""
+    run = functions_under(pad_negative=PadNegative.CROPS)
+    long = sr.Facts().at_least("n", 8)
+    for widths, likely in (([(0, "n-8"), (0, -1)], ("n-4", 5)), ([(0, -1), (0, "n-8")], (3, "n-2"))):
+        answer = run(lambda widths=widths: sr.pad((4, 6), widths))
+        assert isinstance(answer, sr.Unknown) and answer.reason.endswith("may be negative"), widths
+        assert answer.likely == sr.Known(as_shape(likely)), widths
+        # A width that is a size, or that the facts hold to one, leaves none.
+        assert run(lambda widths=widths: sr.pad((4, 6), widths, facts=long)) == sr.Known(as_shape(likely)), widths
+    assert run(lambda: sr.pad((4, 6), [(0, "n"), (0, -1)])) == sr.Known(as_shape(("n+4", 5)))
+    # Two axes in doubt are both named, and a likely refusal of either is the answer's.
+    both = run(lambda: sr.pad(("m", 6), [(0, -1), (0, "n-8")]))
+    assert "of size m, below 0" in both.reason and "(0, n-8) of axis 1" in both.reason
+    assert both.likely == sr.Known(as_shape(("m-1", "n-2")))
+    assert kind(run(lambda: sr.pad(("m", 1), [(0, -1), (0, "-n")])).likely) == "pad-width"
+    # Any width that leaves each axis at least 0 long crops, whichever its sign.
+    assert run(lambda: sr.pad((8, "n"), [(0, "n-8"), (0, "k")])) == sr.Known(as_shape(("n", "k+n")))
+    # The axis is cut before it is padded: 3 more after do not help the 2 elements that 3 before cut.
+    assert kind(run(lambda: sr.pad((2, 6), [(-3, 3), (0, "n-8")]))) == "pad-width"
+    # A certain refusal of one axis stands beside the doubt of another.
+    assert kind(run(lambda: sr.pad((4, 6), [(0, "n-8"), (0, -7)]))) == "pad-width"
+
+
+def test_a_pad_that_fits_only_at_0_or_1_is_likely_refused() -> None:
+    """Issue #351: the likely reading of an axis of 0 extended by `k`, which NumPy accepts at `k = 0` only."""
+    for mode in ("edge", "reflect", "symmetric", "wrap", "mean"):
+        for widths in ("k", (0, "k"), ("k", 0)):
+            answer = sr.pad((0,), widths, mode)
+            assert isinstance(answer, sr.Unknown) and kind(answer.likely) == "pad-empty-axis", (mode, widths)
+    assert sr.pad(("n",), "k", "edge").likely == sr.Known(as_shape(("n + 2*k",)))  # type: ignore[union-attr]
+    # `1 - k` is negative at every size but 0 and 1 of `k`; `k - 1` is not.
+    for shape in ((3,), ()):
+        assert kind(sr.pad(shape, "1 - k").likely) == "pad-width", shape  # type: ignore[union-attr]
+        assert isinstance(sr.pad(shape, "k - 1").likely, sr.Known), shape  # type: ignore[union-attr]
+    # Neither width is negative at every size, and one of the two is at each.
+    assert kind(sr.pad((2,), [("k - 9", "-k")])) == "pad-width"
+    assert isinstance(sr.pad((2,), [("k - 2", "-k")]), sr.Unknown)
+    # Where a negative width crops, the call is refused only where the axis is cut below 0.
+    run = functions_under(pad_negative=PadNegative.CROPS)
+    assert run(lambda: sr.pad((3,), [(0, "1 - k")])).likely == sr.Known(as_shape(("4 - k",)))
+    assert kind(run(lambda: sr.pad(("2 - m",), -1)).likely) == "pad-width"
+    assert kind(run(lambda: sr.pad(("k",), [(-1, "-k")]))) == "pad-width"
 
 
 def test_named_sizes_in_batched_searchsorted() -> None:
@@ -2084,6 +2132,7 @@ PIECE_WRITERS = {
     "either", "meet_split", "nonempty_split", "stretch_split", "stretch_to_split", "length_split", "_integer_split",
     "_mask_axis_split", "_positions_split", "_two_cases", "_divided", "_divided_factored", "_zero_step_cases",
     "_signed_cases", "_shorten_split", "_tile_split", "_repeat_one_split", "_repeat_many_split", "_pad_split",
+    "_pad_needs_split",
     "_layout_contiguous_cases", "_layout_ravel_cases", "_layout_reshape_cases", "_layout_index_cases",
     "_layout_squeeze_cases",
 }
@@ -2097,6 +2146,9 @@ def writers(answer: sr.Unknown[Any]) -> set[str]:
 
 def test_no_case_is_written_from_the_library() -> None:
     answers = list(unwritten(golden().GROUPS))
+    # The golden calls are NumPy's: torch's modes that pad the last axes write theirs in a piece of its own.
+    batched = functions_under(pad_last_axes=frozenset({"reflect"}), pad_negative=PadNegative.CROPS)
+    answers.append(batched(lambda: sr.pad(("b", 3, "h"), ((0, 0), ("k", 0), (1, 1)), "reflect")))
     reached = set().union(*(writers(answer) for answer in answers))
     assert reached >= PIECE_WRITERS, f"the golden calls no longer reach {sorted(PIECE_WRITERS - reached)}"
     written_unreadable(answers)

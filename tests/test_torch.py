@@ -123,12 +123,13 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     assert TORCH.products.repeated_axis_out_of_range is RepeatedAxisOrder.RANGE_FIRST
     assert differing(NUMPY.functions, TORCH.functions) == {
         "clip_needs_a_bound", "expand_dims_one_axis", "repeat_scalar_axis", "repeat_negative_refused",
-        "diff_needs_an_axis", "searchsorted_batched", "pad_constant_only", "pad_negative", "diff_ends_strict",
+        "diff_needs_an_axis", "searchsorted_batched", "pad_last_axes", "pad_negative", "diff_ends_strict",
         "broadcast_to_keeps_size",
         "int_as_shape",
     }
     assert TORCH.functions.repeat_scalar_axis is ScalarRepeat.REFUSED
     assert TORCH.functions.pad_negative is PadNegative.CROPS
+    assert TORCH.functions.pad_last_axes == {"edge", "reflect", "wrap"}
 
 
 NO_COUNTERPART = {"average", "nanargmax", "nanargmin", "nanmax", "nanmin", "nanprod", "nanstd", "nanvar", "ptp"}
@@ -752,3 +753,97 @@ def test_a_cell_torch_answers_at_some_sizes_says_so() -> None:
     answer = torch.ufunc_dtype("multiply", "float8_e4m3fn", "float8_e4m3fn")
     assert isinstance(answer, sr.Unknown) and "some shapes or axes" in answer.reason
     assert sr.ufunc_dtype("multiply", "float32", "float32") == sr.Known("float32")
+
+
+def _last(count: int, rank: int, pair: tuple[Any, Any] = (1, 1)) -> tuple[tuple[Any, Any], ...]:
+    """The widths of a call that pads the last `count` axes of `rank` alone."""
+    return ((0, 0),) * (rank - count) + (pair,) * count
+
+
+def test_pad_of_the_last_axes_under_torch() -> None:
+    """Issue #354: `reflect`, `edge` and `wrap` of a batch of signals, images and volumes were refused."""
+    torch = _torch()
+    # Every form of `F.pad` in these modes, by the number of axes: 2 pad the last, 3 the last one or two, and so on.
+    taken = {(2, 1), (3, 1), (3, 2), (4, 1), (4, 2), (4, 3), (5, 1), (5, 2), (5, 3)}
+    for mode in ("reflect", "edge", "wrap"):
+        for rank in range(7):
+            for count in range(rank + 1):
+                answer = torch.pad((8,) * rank, _last(count, rank) if rank else 1, mode)
+                if (rank, count) in taken or (count == 0 and 2 <= rank <= 5):
+                    assert answer == sr.Known((8,) * (rank - count) + (10,) * count), (mode, rank, count)
+                else:
+                    assert _kind(answer) == "pad-mode", (mode, rank, count)
+                    assert answer.refusal.raises == "NotImplementedError"  # type: ignore[union-attr]
+    # torch has no other mode, however few axes are padded.
+    for mode in ("symmetric", "maximum", "mean", "empty"):
+        assert _kind(torch.pad((2, 3, 8), _last(1, 3), mode)) == "pad-mode", mode
+
+
+def test_the_widths_torch_takes_by_mode() -> None:
+    torch = _torch()
+
+    def pad(size: Any, pair: tuple[Any, Any], mode: str) -> sr.Outcome[Any]:
+        return torch.pad((2, 3, size), _last(1, 3, pair), mode)
+
+    # `reflect` needs more elements than each width, `wrap` as many, and `edge` one.
+    for mode, longest in (("reflect", 3), ("wrap", 4), ("edge", 50)):
+        assert pad(4, (longest, longest), mode) == sr.Known((2, 3, 4 + 2 * longest)), mode
+    for mode, too_long in (("reflect", 4), ("wrap", 5)):
+        for pair in ((too_long, 0), (0, too_long)):
+            answer = pad(4, pair, mode)
+            assert _kind(answer) == "pad-width" and answer.refusal.raises == "RuntimeError", (mode, pair)  # type: ignore[union-attr]
+    # A negative width crops: to one element at least, and to none in `wrap`.
+    for mode in ("reflect", "edge"):
+        assert pad(4, (-4, 1), mode) == sr.Known((2, 3, 1)) and _kind(pad(4, (-2, -2), mode)) == "pad-width", mode
+    assert pad(4, (-2, -2), "wrap") == sr.Known((2, 3, 0)) and _kind(pad(4, (-3, -2), "wrap")) == "pad-width"
+    # `wrap` that crops one side and pads the other: taken where the rest is as long as the width, else by where the
+    # copies overlap in memory, so open. torch takes `(-2, 3)` for (2, 3, 4) and refuses it for (1, 1, 4).
+    for pair in ((-2, 2), (2, -2), (-1, 3), (1, -3)):
+        assert pad(4, pair, "wrap") == sr.Known((2, 3, 4 + sum(pair))), pair
+    for pair in ((-2, 3), (3, -2)):
+        assert isinstance(pad(4, pair, "wrap"), sr.Unknown), pair
+    assert isinstance(pad("n", (3, -1), "wrap"), sr.Unknown)
+    assert torch.pad((2, 3, "n"), _last(1, 3, (3, -1)), "wrap", facts=sr.Facts().at_least("n", 4)) == sr.Known(
+        sr.shape(2, 3, "n+2")
+    )
+
+
+def test_an_empty_axis_in_the_modes_that_pad_the_last_axes_under_torch() -> None:
+    torch = _torch()
+    for mode in ("reflect", "edge"):
+        # The batch may be empty, where there is one: not where axis 1 is padded, nor in an array of two axes.
+        assert torch.pad((0, 3, 4), _last(1, 3), mode) == sr.Known((0, 3, 6)), mode
+        assert torch.pad((0, 3, 4), _last(0, 3), mode) == sr.Known((0, 3, 4)), mode
+        for shape, count in (((0, 3, 4), 2), ((0, 4), 1), ((0, 4), 0), ((2, 0, 4), 1), ((2, 3, 0), 1), ((2, 3, 0), 0)):
+            answer = torch.pad(shape, _last(count, len(shape)), mode)
+            assert _kind(answer) == "pad-empty-axis" and answer.refusal.raises == "RuntimeError", (mode, shape)  # type: ignore[union-attr]
+            assert answer.refusal.axis == shape.index(0)  # type: ignore[union-attr]
+    # `wrap` needs elements only to copy.
+    assert torch.pad((2, 0, 0, 4), _last(1, 4), "wrap") == sr.Known((2, 0, 0, 6))
+    assert _kind(torch.pad((2, 3, 0), _last(1, 3), "wrap")) == "pad-width"
+
+
+def test_named_sizes_padded_at_the_last_axes_under_torch() -> None:
+    torch = _torch()
+    image = ("b", 3, "h", "w")
+    answer = torch.pad(image, _last(2, 4), "reflect")
+    assert isinstance(answer, sr.Unknown) and "at least 2 long" in answer.reason
+    padded = sr.Known(sr.shape("b", 3, "h+2", "w+2"))
+    assert answer.likely == padded and answer.cases is not None and str(answer.cases.valid) == "h >= 2 and w >= 2"
+    long = sr.Facts().at_least("h", 2).at_least("w", 2)
+    assert torch.pad(image, _last(2, 4), "reflect", facts=long) == padded
+    assert _kind(torch.pad(image, _last(2, 4), "reflect", facts=sr.Facts().at_most("h", 1))) == "pad-width"
+    assert torch.pad(("b", 3, 8), _last(1, 3, ("k", 0)), "edge") == sr.Known(sr.shape("b", 3, "k+8"))
+    # A width of the first axis that is a size fits only at 0: likely refused.
+    first = torch.pad((2, 3, 8), (("k", 0), (0, 0), (1, 1)), "edge")
+    assert isinstance(first, sr.Unknown) and _kind(first.likely) == "pad-mode"  # type: ignore[arg-type]
+    assert first.cases is not None and str(first.cases.valid) == "k == 0"
+    # The batch may be empty only where axis 1 is not padded.
+    second = torch.pad(("b", 3, 8), ((0, 0), ("k", 0), (1, 1)), "edge")
+    assert isinstance(second, sr.Unknown) and second.cases is not None
+    assert second.cases.at({"b": 0, "k": 0}) == sr.Known((0, 3, 10))
+    assert isinstance(second.cases.at({"b": 0, "k": 1}), sr.Refused)
+    assert second.cases.at({"b": 1, "k": 1}) == sr.Known((1, 4, 10))
+    # `ANY` proves nothing, and leaves no cases.
+    unsized = torch.pad((2, 3, sr.ANY), _last(1, 3), "reflect")
+    assert isinstance(unsized, sr.Unknown) and unsized.cases is None

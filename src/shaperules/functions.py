@@ -158,7 +158,9 @@ def pad(
     Args:
         shape: The shape of the array.
         pad_width: The widths: integers, or sizes such as `"k"`. A size
-            that may be negative, such as `k - 1`, answers `Unknown`.
+            that may be negative, such as `k - 1`, answers `Unknown`, but
+            where a negative width crops, as in torch's constant mode, and
+            the axis is always long enough.
         mode: The `mode=` argument.
         facts: Facts about the names, which the proofs use. None states none.
 
@@ -166,8 +168,9 @@ def pad(
         The padded shape. NumPy raises `ValueError` where this answers
         `Refused`: a negative width, widths that do not fit the number of
         axes, or an empty axis padded in a mode that reads the array. The
-        library's `Functions` record says which modes pad every axis, what
-        a negative width does and whether one-element sequences are taken.
+        library's `Functions` record says which modes pad only the last
+        axes of a batch, as torch's `reflect` does, what a negative width
+        does and whether one-element sequences are taken.
 
     Example:
         >>> from shaperules import fmt_shape, pad
@@ -185,13 +188,16 @@ def pad(
     functions = library.functions
     if functions.pad_modes is not None and mode in PAD_MODES and mode not in functions.pad_modes:
         return Unknown(f"pad: {library.name}'s pad has no mode {mode!r}")
-    if mode in PAD_MODES and mode != "constant" and functions.pad_constant_only:
-        return refused("pad-mode", f"pad: mode {mode!r} does not pad every axis; only 'constant' does")
+    last_axes = functions.pad_last_axes is not None and mode in PAD_MODES and mode != "constant"
+    if last_axes and mode not in cast("frozenset[str]", functions.pad_last_axes):
+        return refused("pad-mode", f"pad: {library.name}'s pad has no mode {mode!r}")
     refuse_negative = functions.pad_negative is PadNegative.REFUSED
     read = _pad_pairs(pad_width, len(operand), refuse_negative, functions.pad_single_widths)
     if isinstance(read, Refused):
         return read
     pairs, widths = read
+    if last_axes:
+        return _pad_last_axes(operand, pairs, mode)
     # NumPy refuses a negative width before it looks up the mode or reads the array: one that may be negative
     # leaves the refusal that follows in doubt.
     maybe_negative: str | None = None
@@ -211,28 +217,33 @@ def pad(
     empty_refusals: list[Refused | None] = []
     doubt: str | None = None
     likely_refused: Refused | None = None
-    has_crop = False
-    crop_unsure = False
+    crops = functions.pad_negative is PadNegative.CROPS and mode == "constant"
     if maybe_negative is not None and not operand:
         # Refused wherever it is written, so on an array with no axes too.
         doubt = f"pad: a width in {_written(pad_width)} may be negative, which is refused"
+        if any(below_when_large(width, 0) for width in widths):
+            likely_refused = negative_refusal
     for axis, (size, (before, after)) in enumerate(zip(operand, pairs, strict=True)):
-        if at_most(before, -1) or at_most(after, -1):
-            if functions.pad_negative is not PadNegative.CROPS or mode != "constant":
-                return negative_refusal
-            cropped, crop_piece, unsure = _cropped(size, before, after, axis)
+        signed = not all(isinstance(width, AnyDim) or never_negative(width) for width in (before, after))
+        if signed and crops:
+            cropped, crop_piece = _cropped(size, before, after, axis)
             parts.append(cropped)
             crop_pieces.append(crop_piece)
             empty_refusals.append(None)
-            has_crop = True
-            crop_unsure = crop_unsure or unsure
             continue
+        if signed and (at_most(before, -1) or at_most(after, -1)):
+            return negative_refusal
         out_axis = add(add(size, before), after)
         parts.append(out_axis)
         crop_pieces.append(out_axis)
-        if not all(isinstance(width, AnyDim) or never_negative(width) for width in (before, after)):
+        if signed:
+            if at_most(out_axis, -1):
+                # A width is negative whatever the names are, though neither is on its own, as in `(k - 9, -k)`.
+                return negative_refusal
             doubt = doubt or f"pad: the widths {_written((before, after))} of axis {axis} may be negative"
-            crop_unsure = True
+            if likely_refused is None and (below_when_large(before, 0) or below_when_large(after, 0)):
+                # A width such as `1 - k` is negative wherever no name is 0 or 1.
+                likely_refused = negative_refusal
         if mode in ("constant", "empty") or (before == 0 and after == 0) or not can_be(size, 0):
             empty_refusals.append(None)
             continue
@@ -241,14 +252,13 @@ def pad(
             f"pad: axis {axis} of {fmt_shape(operand)} holds no element, and mode {mode!r} reads the array",
             axis=axis,
         )
+        if likely_refused is None and below_when_large(size, 1) and _extends_when_large(before, after):
+            # Empty and extended wherever no name is 0 or 1, as an axis of `2 - m` padded by 1 is, or one of 0
+            # padded by `k`: the likely reading is the refusal.
+            likely_refused = refusal
         if not at_most(size, 0):
             doubt = doubt or f"pad: mode {mode!r} refuses to extend axis {axis}, of size {fmt(size)}, when it is 0"
             empty_refusals.append(refusal)
-            if likely_refused is None and below_when_large(size, 1) and not (
-                below_when_large(before, 1) and below_when_large(after, 1)
-            ):
-                # Empty wherever no name is 0 or 1, as an axis of `2 - m` is: the likely reading is the refusal.
-                likely_refused = refusal
         elif can_be(before, 0) and can_be(after, 0):
             # Widths that are sizes, as `k`: refused unless both are 0.
             doubt = doubt or f"pad: mode {mode!r} refuses to extend axis {axis}, which holds no element, by " + (
@@ -264,14 +274,10 @@ def pad(
                 [partial(_pad_split, operand, pairs, widths, negative_refusal, (), None, refusal)],
             )
     answer = assemble(parts)
-    if has_crop:
-        if isinstance(answer, Unknown) and not crop_unsure:
-            return with_cases(answer, crop_pieces)
-        return answer
+    if isinstance(answer, Unknown):
+        return with_cases(answer, crop_pieces)
     if doubt is not None and isinstance(answer, Known):
         unknown = Unknown(doubt, answer if likely_refused is None else likely_refused)
-        if functions.pad_negative is PadNegative.CROPS:
-            return unknown
         checked_widths = widths if refuse_negative else [w for pair in pairs for w in pair]
         return with_cases(
             unknown,
@@ -1211,6 +1217,11 @@ def _repeat_many_split(
     ])
 
 
+def _extends_when_large(before: Dim, after: Dim) -> bool:
+    """Whether two widths pad an axis wherever no name is 0 or 1, as `(k, 0)` does; `ANY` does not say."""
+    return any(not isinstance(width, AnyDim) and not below_when_large(width, 1) for width in (before, after))
+
+
 def _pad_split(
     operand: Sizes,
     pairs: Sequence[tuple[Dim, Dim]],
@@ -1241,6 +1252,125 @@ def _pad_split(
         prefix = all_of(prefix, ok)
     cases.insert(0, Case(prefix, Known(out)))
     return split(cases)
+
+
+class _PadNeed(NamedTuple):
+    """One thing a mode that pads the last axes of a batch needs of the sizes and widths."""
+
+    holds: bool | None
+    """Whether it holds at every size, True, at none, False, or is in doubt."""
+    likely: bool
+    """Whether it can hold where no name is 0 or 1."""
+    when: Callable[[], Condition] | None
+    """Where it holds; None where that is not modelled."""
+    doubt: str
+    refusal: Refused
+
+
+def _pad_last_axes(operand: Sizes, pairs: Sequence[tuple[Dim, Dim]], mode: str) -> Outcome[Shape]:
+    """`pad` in a mode of `Functions.pad_last_axes`, as torch's `F.pad` answers it.
+
+    `F.pad` takes widths for the last axes only: one axis or two of an array
+    of three, two or three of one of four, one of two and three of five. A
+    call that leaves the axes before them as they are is that call without
+    their widths of 0, the shortest that holds every other width. The first
+    of three axes or more is then the batch, which may be empty where axis 1
+    is not padded; no other axis may be, except in mode `"wrap"`.
+    """
+    rank = len(operand)
+    shown = fmt_shape(operand)
+    no_form = refused(
+        "pad-mode",
+        f"pad: mode {mode!r} pads the last three axes at most of an array of 2 to 5 axes, and never the first: "
+        f"not {_written(pairs)} of {shown}",
+    )
+    if not 2 <= rank <= 5:
+        return no_form
+    needs: list[_PadNeed] = []
+
+    def at_least_0(rest: Dim, doubt: str, refusal: Refused) -> None:
+        holds = True if never_negative(rest) else False if at_most(rest, -1) else None
+        likely = not below_when_large(rest, 0)
+        needs.append(_PadNeed(holds, likely, lambda: compare(rest, ">=", 0), doubt, refusal))
+
+    def no_widths(pair: tuple[Dim, Dim], doubt: str) -> None:
+        needs.append(_PadNeed(_unpadded(pair), not _extends_when_large(*pair), lambda: _both_0(pair), doubt, no_form))
+
+    first = max(1, rank - 3)
+    for axis in range(first):
+        no_widths(pairs[axis], f"pad: mode {mode!r} refuses {_written(pairs[axis])} for axis {axis}, unless both are 0")
+    for axis, size in enumerate(operand if mode != "wrap" else ()):
+        if mode == "reflect" and any(at_least(width, 1) for width in pairs[axis]) and not at_most(size, 0):
+            # Longer than the width, asked below, is longer than 0.
+            continue
+        doubt = f"pad: mode {mode!r} refuses axis {axis}, of size {fmt(size)}, when it is 0"
+        message = f"pad: mode {mode!r} refuses {shown}: axis {axis} holds no element"
+        empty = refused("pad-empty-axis", message, axis=axis)
+        batch = _unpadded(pairs[1]) if axis == 0 and rank > 2 else False
+        if batch is False:
+            at_least_0(sub(size, 1), doubt, empty)
+        elif batch is None and not at_least(size, 1):
+            # The batch, unless axis 1 is padded too.
+            likely = not below_when_large(size, 1) or not _extends_when_large(*pairs[1])
+            needs.append(_PadNeed(
+                None, likely, lambda: any_of(compare(operand[0], ">=", 1), _both_0(pairs[1])), doubt, empty
+            ))
+    for axis in range(first, rank):
+        size, (before, after) = operand[axis], pairs[axis]
+        widths = f"the widths {_written((before, after))} of axis {axis}, of size {fmt(size)}"
+        for width in dict.fromkeys((before, after)):
+            if mode != "edge" and width != 0:
+                needed = add(width, 1) if mode == "reflect" else width
+                doubt = f"pad: mode {mode!r} refuses {widths}, unless the axis is at least {fmt(needed)} long"
+                message = f"pad: mode {mode!r} reads {fmt(needed)} elements for {widths}"
+                at_least_0(sub(size, needed), doubt, refused("pad-width", message, axis=axis))
+        if all(isinstance(width, AnyDim) or never_negative(width) for width in (before, after)):
+            continue
+        least = 0 if mode == "wrap" else 1
+        cut = refused("pad-width", f"pad: {widths} cut it below {least}", axis=axis)
+        at_least_0(sub(add(add(size, before), after), least), f"pad: {widths} may cut it below {least}", cut)
+        if mode == "wrap" and not (at_most(before, 0) and at_most(after, 0)):
+            # torch copies what wraps around after the crop. Where the rest is shorter than the width, what it
+            # reads and what it writes overlap, and it refuses some of these calls by their place in memory.
+            rests = (sub(add(size, before), after), sub(add(size, after), before))
+            if not all(never_negative(rest) for rest in rests):
+                needs.append(_PadNeed(None, True, None, f"pad: mode 'wrap' may crop and pad at once by {widths}", cut))
+    refusal = next((need.refusal for need in needs if need.holds is False), None)
+    if refusal is not None:
+        return refusal
+    out = tuple(add(add(size, before), after) for size, (before, after) in zip(operand, pairs, strict=True))
+    open_needs = [need for need in needs if need.holds is None]
+    if not open_needs:
+        return Known(out)
+    unlikely = next((need.refusal for need in open_needs if not need.likely), None)
+    unknown = Unknown(open_needs[0].doubt, Known(out) if unlikely is None else unlikely)
+    sizes = (*operand, *(width for pair in pairs for width in pair))
+    if any(need.when is None for need in open_needs) or any(isinstance(size, AnyDim) for size in sizes):
+        return unknown
+    return with_cases(unknown, [partial(_pad_needs_split, open_needs, out)])
+
+
+def _unpadded(pair: tuple[Dim, Dim]) -> bool | None:
+    """Whether two widths are both 0, or None in doubt."""
+    if not all(can_be(width, 0) for width in pair):
+        return False
+    return True if all(never_negative(width) and at_most(width, 0) for width in pair) else None
+
+
+def _both_0(pair: tuple[Dim, Dim]) -> Condition:
+    return all_of(*(compare(width, "==", 0) for width in pair))
+
+
+def _pad_needs_split(needs: Sequence[_PadNeed], out: Sizes) -> Split | Known[Sizes] | Refused:
+    """The cases of `_pad_last_axes`: each need in turn, refused where those before it hold and it does not."""
+    cases: list[Case[Sizes]] = []
+    held: Condition = TRUE
+    for need in needs:
+        assert need.when is not None
+        when = need.when()
+        cases.append(Case(all_of(held, negate(when)), need.refusal))
+        held = all_of(held, when)
+    return split([Case(held, Known(out)), *cases])
 
 
 def _pad_pairs(
@@ -1291,49 +1421,34 @@ def _pad_pairs(
     return out, flat
 
 
-def _cropped(size: Dim, before: Dim, after: Dim, axis: int) -> tuple[Dim | Outcome[Dim], Later, bool]:
-    """An axis padded in constant mode by widths of which one is negative, as torch's `F.pad` crops it.
+def _cropped(size: Dim, before: Dim, after: Dim, axis: int) -> tuple[Dim | Outcome[Dim], Later]:
+    """An axis padded in constant mode by widths of which one is or may be negative, as torch's `F.pad` crops it.
 
     The negative widths cut the axis first, and must leave it at least 0
-    long; the others then pad it. A width that may be negative, and is
-    not known to be, is taken as a pad, with a doubt.
+    long; the others then pad it. That holds where the axis with either
+    width alone, and with both, is at least 0 long.
     """
-    cut: Dim = 0
-    for width in (before, after):
-        if at_most(width, -1):
-            cut = sub(cut, width)
     out = add(add(size, before), after)
+    signed = [width for width in (before, after) if not isinstance(width, AnyDim) and not never_negative(width)]
+    rests = dict.fromkeys(add(size, width) for width in signed)
+    if not isinstance(before, AnyDim) and not isinstance(after, AnyDim):
+        rests[out] = None
     widths = _written((before, after))
     refusal = refused("pad-width", f"pad: the widths {widths} cut axis {axis}, of size {fmt(size)}, below 0", axis=axis)
-    if isinstance(cut, int):
-        if at_least(size, cut):
-            fits: bool | None = True
-        else:
-            fits = False if at_most(size, cut - 1) else None
-    else:
-        rest = sub(size, cut)
-        fits = True if never_negative(rest) else False if at_most(rest, -1) else None
-    if fits is False:
-        return refusal, refusal, False
-    unsure = [
-        width
-        for width in (before, after)
-        if not at_most(width, -1) and not isinstance(width, AnyDim) and not never_negative(width)
-    ]
-    if fits is None:
-        unknown = Unknown(
-            f"pad: the widths {widths} cut axis {axis}, of size {fmt(size)}, below 0 unless it is at least {fmt(cut)}",
-            Known(out),
-        )
-        piece: Later = (
-            None
-            if unsure or isinstance(size, AnyDim) or isinstance(cut, AnyDim)
-            else partial(either, compare(size, ">=", cut), Known((out,)), refusal)
-        )
-        return unknown, piece, bool(unsure)
-    if unsure:
-        return Unknown(f"pad: the widths {widths} of axis {axis} may be negative", Known(out)), None, True
-    return out, out, False
+    if any(at_most(rest, -1) for rest in rests):
+        return refusal, refusal
+    open_rests = [rest for rest in rests if not never_negative(rest)]
+    if not open_rests:
+        return out, out
+    doubt = f"pad: the widths {widths} of axis {axis} may be negative"
+    if all(at_most(width, -1) for width in signed):
+        least = fmt(sub(size, open_rests[0] if len(signed) == 1 else out))
+        doubt = f"pad: the widths {widths} cut axis {axis}, of size {fmt(size)}, below 0 unless it is at least {least}"
+    likely = refusal if any(below_when_large(rest, 0) for rest in open_rests) else Known(out)
+    if isinstance(size, AnyDim):
+        return Unknown(doubt, likely), None
+    long = all_of(*(compare(rest, ">=", 0) for rest in open_rests))
+    return Unknown(doubt, likely), partial(either, long, Known((out,)), refusal)
 
 
 # Rules found by asking the function.
