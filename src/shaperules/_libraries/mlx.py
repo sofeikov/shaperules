@@ -18,8 +18,8 @@ once every axis of an array with no axes is refused, `Indexing.mask_axis`
 once no mask is taken) it is NumPy's too, so that the two profiles differ
 only where MLX does. Where MLX decides as JAX or torch does, the value is
 theirs: JAX's refusal of every axis of an array with no axes and its
-`median` of an empty axis, torch's `clip` that needs a bound and its
-`repeat` and `diff` of an array with no axes.
+`median` of an empty axis, torch's `clip` that needs a bound, its `repeat`
+and `diff` of an array with no axes and its `...` that stands for no axis.
 
 An MLX bug gets no value here. The facade answers `Unknown` for the calls
 one breaks, in place of the rule's answer (`shaperules._dialect.MLX_BUGS`):
@@ -76,7 +76,8 @@ INDEXING = Indexing(
     written_positions=Decision.ACCEPT,
     list_key=None,
     scalar_bool_adjacency=NUMPY_INDEXING.scalar_bool_adjacency,
-    empty_ellipsis_separates=NUMPY_INDEXING.empty_ellipsis_separates,
+    # `a(2, 3, 4)[:, i, ..., 0]` is `(2, 5)` for `i` of 5 positions, as torch's is and NumPy's `(5, 2)` is not.
+    empty_ellipsis_separates=False,
     masks_before_broadcast=NUMPY_INDEXING.masks_before_broadcast,
     empty_nested_list=None,
     list_as_tuple=False,

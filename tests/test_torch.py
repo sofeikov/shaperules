@@ -377,6 +377,16 @@ def test_an_empty_ellipsis_over_a_run_is_unknown() -> None:
     # Whether `...` stands for an axis depends on the run's length.
     answer = _torch().index((2, 3, "*B", 4), (slice(None), sr.IntArray((5,)), Ellipsis, sr.IntArray((5,))))
     assert isinstance(answer, sr.Unknown)
+    # Not where no axis is kept before the arrays: their result is in front either way.
+    front = _torch().index((3, "*B", 4), (sr.IntArray((5,)), Ellipsis, sr.IntArray((5,))))
+    assert front == sr.Known((5, sr.Run("B")))
+    # Nor where a fact states that the run has an axis.
+    some = sr.Facts().rank_at_least("B", 1)
+    apart = _torch().index((2, 3, "*B", 4), (slice(None), sr.IntArray((5,)), Ellipsis, sr.IntArray((5,))), facts=some)
+    assert apart == sr.Known((5, 2, sr.Run("B")))
+    # A mask that does not fit its axis is refused in either order.
+    misfit = _torch().index((2, 3, "*B", 4), (slice(None), sr.Mask((5,), 2), Ellipsis, 0))
+    assert isinstance(misfit, sr.Refused) and misfit.refusal.kind == "index-mask-shape"
 
 
 def test_a_python_bool_in_a_product_is_refused_as_a_python_int_is() -> None:

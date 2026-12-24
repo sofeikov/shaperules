@@ -163,6 +163,12 @@ def test_index_by_arrays_and_masks_with_facts(
 @example((0, 0), [("array", ())], 0)  # MLX's gather from an empty axis: Unknown by its profile
 @example((2, 0), [("basic", -4)], 0)  # MLX takes -4 of an axis of 2 as 0: into range twice (#249)
 @example((3,), [("basic", slice(None, 5, 0))], 0)  # MLX's step of 0 ends its process on x86-64 (#249)
+# A `...` that stands for no axis keeps index arrays apart in NumPy and JAX, and is nothing in torch and MLX (#352).
+@example((5, 3, 4), [("basic", slice(None)), ("array", (2,)), ("basic", ...), ("basic", 0)], 0)
+@example((5, 3, 4), [("basic", slice(None)), ("basic", 0), ("basic", ...), ("array", (2,))], 0)
+@example((5, 3, 4), [("basic", slice(None)), ("array", (2,)), ("basic", ...), ("array", (2,))], 0)
+@example((5, 3), [("basic", None), ("array", (2,)), ("basic", ...), ("basic", 0)], 0)
+@example((5, 3, 4, 2), [("basic", slice(None)), ("array", (2,)), ("basic", ...), ("array", (2,))], 0)  # one axis
 def test_index_by_arrays_and_masks_of_known_sizes(
     shape: tuple[int, ...], spec: list[tuple[Any, ...]], length: int
 ) -> None:
@@ -280,10 +286,12 @@ def test_index_arrays_beside_a_run() -> None:
         "axis 0", "axis -2"
     ).replace("axis 1", "axis -1")
     assert sr.index((run, 5, 5), (..., sr.IntArray((3,)), [0, 1, 2])) == Known((run, 3))
-    # Separated by `...`, the arrays' result goes in front. torch keeps them together where the `...` stands for no
-    # axis, so where it stands for the run alone the answer depends on the run's length.
-    apart = sr.index((4, run, 5), (sr.IntArray((3,)), ..., sr.IntArray((3,))))
-    assert isinstance(apart, Unknown) if LIBRARY == "torch" else apart == Known((3, run))
+    # Separated by `...`, the arrays' result goes in front. torch and MLX keep them together where the `...` stands
+    # for no axis, so where it stands for the run alone the answer depends on the run's length, but where the first
+    # array is in front already.
+    apart = sr.index((4, run, 5), (None, sr.IntArray((3,)), ..., sr.IntArray((3,))))
+    assert isinstance(apart, Unknown) if LIBRARY in ("torch", "mlx") else apart == Known((3, 1, run))
+    assert sr.index((4, run, 5), (sr.IntArray((3,)), ..., sr.IntArray((3,)))) == Known((3, run))
     assert sr.index((4, run, 5), (sr.Mask((4,), 2), ..., 0)) == Known((2, run))
     refusal = sr.index((run, 2), (..., sr.Mask((3,))))
     assert isinstance(refusal, Refused) and refusal.refusal.axis == -1

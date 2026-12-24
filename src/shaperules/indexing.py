@@ -38,6 +38,7 @@ from .dims import (
     fresh,
     never_negative,
     prod,
+    rank_low,
     ranked,
     run_at,
     sub,
@@ -1045,7 +1046,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
     step: Refused | None = None
     # The same with the steps that may be 0, and the first step refused, for `_with_steps`.
     met: list[_Met] = []
-    # Where a `...` that stands only for the run of axes is, which may be no axis at all.
+    # Where a `...` that stands only for the run of axes is, where the facts let the run hold no axis at all.
     run_ellipsis: int | None = None
     # Where each item stands in the key, counting no integer applied first.
     position = -1
@@ -1078,7 +1079,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 if skipped == 0:
                     # It stands for no axis, and so stands for nothing between the advanced indices.
                     position -= 1
-                elif all(isinstance(entry, Run) for entry in operand[axis:axis + skipped]):
+                elif all(isinstance(entry, Run) and rank_low(entry) == 0 for entry in operand[axis:axis + skipped]):
                     run_ellipsis = position
             kept.extend(operand[axis:axis + skipped])
             if run is None:
@@ -1169,8 +1170,12 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         # The masks first, then the integers in the order written, as NumPy and JAX check them.
         checks = [entry for entry in checks if entry[2]] + [entry for entry in checks if not entry[2]]
 
-    def placed_arrays() -> Outcome[Shape]:
-        """The arrays broadcast and put in place, with the checks of their positions."""
+    def placed_arrays(together: bool) -> Outcome[Shape]:
+        """The arrays broadcast and put in place, with the checks of their positions.
+
+        `together` is whether the advanced indices stand together, so that their result goes where the first of
+        them stands, and in front where they do not.
+        """
         apart = _apart(shapes)
         joined = _as_equal(_scalar_masks_read(shapes, scalar_masks), apart)
         if isinstance(joined, Refused):
@@ -1180,17 +1185,6 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         # When they broadcast, the advanced indices pick no element exactly when
         # one of their sizes is 0: the product of all of them is 0 just then.
         picked = prod(d for shape in shapes for d in shape)
-        # Whether the advanced indices stand together, so that their result goes
-        # where the first of them stands. A library that leaves the boolean
-        # scalars out of that question still puts the result at the first
-        # advanced index, a boolean scalar included.
-        counted = positions if ix.scalar_bool_adjacency else [p for p in positions if p not in booleans]
-        together = _together(counted)
-        if run_ellipsis is not None and together != _together([p - (p > run_ellipsis) for p in counted]):
-            return Unknown(
-                "whether the advanced indices stand together depends on whether the run of axes is empty: "
-                f"{fmt_shape(operand)} with a '...' that stands for its run alone"
-            )
         parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [plain for plain, _, _, _ in checks]
         if not together:
             parts.append(joined)
@@ -1316,7 +1310,34 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         pieces.extend(positioned_pieces)
         return with_cases(whole, pieces)
 
-    return _with_steps(placed_arrays(), met, cased=False)
+    # A library that leaves the boolean scalars out of the question whether the advanced indices stand together
+    # still puts the result at the first advanced index, a boolean scalar included.
+    counted = positions if ix.scalar_bool_adjacency else [p for p in positions if p not in booleans]
+    together = _together(counted)
+    answer = placed_arrays(together)
+    if run_ellipsis is not None and together != _together([p - (p > run_ellipsis) for p in counted]):
+        # `together` is read for a run of some axes, and the other place for a run of none.
+        answer = _either_place(answer, placed_arrays(not together), operand)
+    return _with_steps(answer, met, cased=False)
+
+
+def _either_place(some: Outcome[Shape], none: Outcome[Shape], operand: Shape) -> Outcome[Shape]:
+    """The answer where the place of the gathered axes depends on whether the run of axes is empty.
+
+    `some` is the answer for a run of some axes, and `none` for a run of none. Where they are one answer, that is
+    the answer: the axes kept before the advanced indices and their result are the same in both orders, or no axis
+    is kept there. Otherwise it is `Unknown`, with the likely reading the two share, such as index arrays that
+    likely do not broadcast.
+    """
+    if some == none:
+        return some
+    reason = (
+        "whether the advanced indices stand together depends on whether the run of axes is empty: "
+        f"{fmt_shape(operand)} with a '...' that stands for its run alone"
+    )
+    if not (isinstance(some, Unknown) and isinstance(none, Unknown)):
+        return Unknown(reason)
+    return Unknown(f"{reason}; {some.reason}", some.likely if some.likely == none.likely else None, some.doubts)
 
 
 def _written(

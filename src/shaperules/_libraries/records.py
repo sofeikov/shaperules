@@ -322,8 +322,8 @@ class Indexing:
 
     NumPy and JAX decide by the places in the key, so it does:
     `a(2, 3, 4)[:, i, ..., i]` is `(5, 2)` for `i` of 5 positions. torch
-    decides by the axes of the array, where such a `...` is nothing, and
-    gives `(2, 5)`.
+    and MLX decide by the axes of the array, where such a `...` is nothing,
+    and give `(2, 5)`.
     """
     masks_before_broadcast: bool
     """Whether a mask that does not fit its axes is refused before index arrays that do not broadcast.
