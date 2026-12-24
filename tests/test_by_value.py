@@ -951,9 +951,9 @@ def test_operators_and_operands_with_no_axes_by_example() -> None:
         assert rules.ufunc_dtype("add", "int8", zero) == Known("int64")
         assert rules.result_type("int8", zero) == Known("int64")
         assert rules.ufunc_dtype("add", ZeroD("uint8"), 300).refusal.kind == "int-overflow"
-        # `**` sends the exponent 2 to `square`.
+        # `**` sends the exponent 2 to `square`, but in NumPy 2.3.0 and 2.3.1.
         assert rules.ufunc_dtype("power", "bool", 2) == Known("int64")
-        assert rules.ufunc_dtype("power", "bool", 2, operator=True) == Known("int8")
+        assert rules.ufunc_dtype("power", "bool", 2, operator=True).likely == Known("int8")
         assert rules.ufunc_dtype("power", "bool", 3, operator=True) == Known("int64")
         assert rules.ufunc_dtype("power", "bool", 50, operator=True) == Known("int64")
         typed = rules.ufunc_dtype("power", "bool", int, operator=True)
@@ -1053,15 +1053,23 @@ def test_numpys_power_operator_is_unknown_where_its_versions_differ(name: str) -
         # The function has no such doubt.
         assert isinstance(rules.ufunc_dtype(name, base, exponent), Known), (base, exponent)
     decided: list[tuple[Any, Any, str]] = [
-        ("bool", 2, "int8"), ("bool", 2.5, "float64"), ("int8", 2.0, "float64"), ("float16", 2.0, "float16"),
+        ("bool", 3, "int64"), ("bool", 2.5, "float64"), ("int8", 2.0, "float64"), ("float16", 2.0, "float16"),
         ("float64", ZeroD("int16"), "float64"), ("int64", ZeroD("int8"), "int64"), ("int8", ZeroD("bool"), "int8"),
         ("int8", ZeroD("float64"), "float64"), ("float32", ZeroD("complex64"), "complex64"), (2, ZeroD("int8"), "int8"),
         ("int8", "int16", "int16"), (True, ZeroD("float16"), "float16"), (2.0, ZeroD("int8"), "float64"),
-        (True, "float32", "float32"),
+        (True, "float32", "float32"), ("int8", 2, "int8"), ("float32", 2, "float32"),
     ]
     for base, exponent, expected in decided:
         assert ask(base, exponent) == Known(expected), (base, exponent)
         assert made(base, exponent) == (expected,), (base, exponent)
+    # NumPy 2.3.0 and 2.3.1 alone do not send 2 to `square` for a bool base (#308).
+    square = "int64" if numpy.__version__ in ("2.3.0", "2.3.1") else "int8"
+    for base in ("bool", ZeroD("bool")):
+        answer = ask(base, 2)
+        assert isinstance(answer, Unknown) and answer.likely == Known("int8"), (base, answer)
+        assert "2.3.0 and 2.3.1" in answer.reason, answer
+        assert made(base, 2) == (square,), base
+        assert rules.ufunc_dtype(name, base, 2) == Known("int64"), base
 
 
 @pytest.mark.skipif(not LIBRARY.startswith("jax"), reason="JAX's bug")

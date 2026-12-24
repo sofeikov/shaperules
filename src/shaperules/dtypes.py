@@ -866,10 +866,12 @@ def ufunc_dtypes(name: str, *operands: DTypeLike, operator: bool = False) -> Out
         operator: Whether the call is the ufunc's Python operator, `a < 1`
             rather than `less(a, 1)`. The answer is then read from the
             operator's own row of the library's tables, by value too: under
-            NumPy a `bool` array `** 2` is `int8`, where `power` gives
-            `int64`, and `Unknown` where NumPy 2.1 and 2.2 read more
-            exponents by value than the later versions do; under torch
-            `1 < t` answers where `torch.lt(1, t)` raises. The ufuncs with an operator are those of `+ - * / //
+            NumPy a `bool` array to 2 is `Unknown`, likely `int8`, where
+            `power` gives `int64`, since NumPy 2.3.0 and 2.3.1 give
+            `int64` for the operator too; `Unknown` also where NumPy 2.1
+            and 2.2 read more exponents by value than the later versions
+            do; under torch `1 < t` answers where `torch.lt(1, t)`
+            raises. The ufuncs with an operator are those of `+ - * / //
             % ** & | ^ << >> < <= > >= == !=`, of the unary `-`, `+` and
             `~`, and of `abs()`. `Unknown` for any other ufunc, naming
             it, and where every operand is a Python number: the operator
@@ -945,7 +947,7 @@ _POWER_OPERATOR = frozenset({"power", "pow"})
 def _power_before_2_3(
     name: str, operands: Sequence[Any], answer: Outcome[tuple[str, ...]], library: Library,
 ) -> Outcome[tuple[str, ...]]:
-    """NumPy's `**` where NumPy 2.1 and 2.2 answer by the exponent's value and later versions do not.
+    """NumPy's `**` where the versions the tables describe read the exponent's value differently.
 
     The tables are those of the newest NumPy, and describe every version
     from 2.1 on. Before 2.3, `**` read the value of an exponent that is a
@@ -956,8 +958,9 @@ def _power_before_2_3(
     a 0-d `int16` was `float16` there and is `float32` since. An integer
     base to a float exponent of 2 was cast to `float64` first, and a
     `bool` base to 2 or 2.0 is `int8`, `square`'s answer. From 2.3 on only
-    the Python int 2 on a `bool` base is left, which the tables hold.
-    Where the two differ the answer is `Unknown`, likely the newer one.
+    the Python int 2 on a `bool` base is left, which the tables hold, but
+    not in 2.3.0 and 2.3.1: `power` gives `int64` for it there. Where the
+    versions differ the answer is `Unknown`, likely the newest one's.
     """
     if not isinstance(answer, Known):
         return answer
@@ -974,6 +977,12 @@ def _power_before_2_3(
         if of not in "iuf" or not of:
             return answer
         before = name_of if kind in "fc" or (kind in "iu" and of in "iu") else "int8" if kind == "b" else "float64"
+    elif kind == "b" and type(exponent) is int and exponent == 2:
+        return Unknown(
+            f"the operator of {name} gives int64 for a bool array and 2 in NumPy 2.3.0 and 2.3.1, "
+            f"and {answer.value[0]} in every other version",
+            likely=answer,
+        )
     elif kind == "b" and (exponent is float or (type(exponent) is float and exponent == 2.0)):
         before = "int8"
     else:
@@ -1389,8 +1398,8 @@ def ufunc_dtype(name: str, *operands: DTypeLike, operator: bool = False) -> Outc
         'float64'
         >>> ufunc_dtype("sqrt", "int8").value
         'float16'
-        >>> ufunc_dtype("power", "bool", 2).value, ufunc_dtype("power", "bool", 2, operator=True).value
-        ('int64', 'int8')
+        >>> ufunc_dtype("power", "bool", 2), ufunc_dtype("power", "bool", 2, operator=True).likely
+        (Known(value='int64'), Known(value='int8'))
     """
     if operator:
         return _one(_ufunc_dtypes(name, *operands, operator=True))
