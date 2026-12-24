@@ -10,6 +10,9 @@ depends only on the question:
   tactics with wall-clock timeouts, so its answers depend on the load.
 - The steps that decide real polynomial systems exactly (`nra`) are off:
   `rlimit` does not count their work, and two variables can take minutes.
+- `_BASE`, `_PASSES`, `_LARGEST`, `_MAX_BITS`, `_FULL_BITS` and `_MAX_SPLITS`
+  keep the rest of the work that `rlimit` does not count small: long integers,
+  and long products.
 
 Every solver sets an explicit `rlimit`, and `z3.unknown` is inconclusive
 (`None` or `False` for proofs).
@@ -26,8 +29,9 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from fractions import Fraction
-from functools import lru_cache, wraps
+from functools import lru_cache, reduce, wraps
 from math import gcd
+from operator import mul
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
 from . import forms
@@ -40,16 +44,39 @@ if TYPE_CHECKING:
 DEFAULT_RLIMIT = 100_000
 """Default Z3 resource limit of the first pass of a query."""
 
-_BASE: Mapping[str, bool] = {"smt.arith.nl.nra": False, "smt.arith.nl.nra_check_assignment": False}
-_PASSES: tuple[tuple[Mapping[str, bool], int], ...] = (
-    ({}, 1),
-    ({"smt.arith.nl.branching": False}, 3),
-    ({"smt.arith.nl.grobner": False}, 1),
+_BASE: Mapping[str, bool | int] = {
+    "smt.arith.nl.nra": False,
+    "smt.arith.nl.nra_check_assignment": False,
+    "smt.arith.nl.grobner_max_simplified": 50,
+}
+_NO_BRANCHING, _NO_GROBNER = {"smt.arith.nl.branching": False}, {"smt.arith.nl.grobner": False}
+_NO_BOUNDS = {"smt.arith.nl.optimize_bounds": False}
+_PASSES: tuple[tuple[Mapping[str, bool], float, bool], ...] = (
+    ({}, 0.05, False),
+    (_NO_BRANCHING, 0.05, False),
+    (_NO_GROBNER, 0.05, False),
+    (_NO_BOUNDS, 1, True),
+    ({**_NO_BOUNDS, **_NO_BRANCHING}, 3, True),
+    ({**_NO_BOUNDS, **_NO_GROBNER}, 3, True),
 )
-"""What each pass changes and how many times `rlimit` it gets: the next one runs where the last says `unknown`."""
+"""What each pass changes, how many times `rlimit` it gets, and whether it assumes that no size is over `_LARGEST`.
 
-_MAX_BITS = 2048
-"""The longest integer Z3 is given: it reads and prints decimal text, which Python limits (4300 digits)."""
+A long query gets less (`_FULL_BITS`). The next pass runs where the last says `unknown`. In the few steps of the
+short ones, no integer gets long."""
+
+_LARGEST = 2**256
+"""Without a bound, integers can double in length again and again in the search, and `rlimit` does not count that."""
+
+_MAX_BITS = 512
+"""The longest integer Z3 is given: with longer ones, even a short pass can take 10 s."""
+
+_FULL_BITS = 2048
+"""How long the integers of a query may be in all, in bits, before a pass gets fewer steps.
+
+A step takes longer on longer integers, and `rlimit` does not count that."""
+
+_MAX_SPLITS = 2**13
+"""How many splits in two the products of one formula may have in all: a product of `k` factors has about `2**k`."""
 
 _MAX_OPEN_PINS = 3
 """`_solve_unique_impl` stops looking for pinned names after this many it cannot decide."""
@@ -126,18 +153,33 @@ def _is_any(value: object) -> bool:
 class _Env:
     """Maps named size variables and fresh `ANY` slots to Z3 integer expressions."""
 
-    __slots__ = ("z3", "ctx", "vars", "anys", "dropped")
+    __slots__ = ("z3", "ctx", "vars", "anys", "products", "bits", "dropped")
 
     def __init__(self, z3: Any, ctx: Any) -> None:
         self.z3 = z3
         self.ctx = ctx
         self.vars: dict[str, Any] = {}
         self.anys: list[Any] = []
+        self.products: dict[int, tuple[Any, Any]] = {}
+        self.bits = 0
         self.dropped = False
+
+    def split(self, factors: list[Any], most: int) -> list[Any]:
+        """At most `most` factors with the product of `factors`: a new variable stands for each group."""
+        while len(factors) > most:
+            groups = [factors[i:i + most] for i in range(0, len(factors), most)]
+            factors = [self.named(reduce(mul, group)) if len(group) > 1 else group[0] for group in groups]
+        return factors
+
+    def named(self, product: Any) -> Any:
+        """The variable that `domain` makes equal to `product`."""
+        new = self.z3.Int(f"p:{len(self.products)}", ctx=self.ctx)
+        return self.products.setdefault(product.get_id(), (new, product))[0]
 
     def int(self, value: int) -> Any:
         if value.bit_length() > _MAX_BITS:
             raise _TooLong
+        self.bits += value.bit_length()
         return self.z3.IntVal(value, ctx=self.ctx)
 
     def var(self, name: str) -> Any:
@@ -153,13 +195,15 @@ class _Env:
         self.anys.append(expr)
         return expr
 
-    def nonneg(self) -> list[Any]:
+    def domain(self) -> list[Any]:
+        """What holds for the variables: sizes are not negative, and a new one is equal to its product."""
         out = [expr >= 0 for expr in self.vars.values()]
         out.extend(expr >= 0 for expr in self.anys)
+        out.extend(name == product for name, product in self.products.values())
         return out
 
 
-def _new_solver(z3: Any, ctx: Any, rlimit: int, params: Mapping[str, bool] = _BASE) -> Any:
+def _new_solver(z3: Any, ctx: Any, rlimit: int, params: Mapping[str, bool | int] = _BASE) -> Any:
     solver = z3.SimpleSolver(ctx=ctx)
     solver.set("rlimit", rlimit)
     for name, value in params.items():
@@ -170,11 +214,15 @@ def _new_solver(z3: Any, ctx: Any, rlimit: int, params: Mapping[str, bool] = _BA
 
 def _decide(env: _Env, asserted: Sequence[Any], rlimit: int) -> tuple[TriResult, Any]:
     """Whether `asserted` has a solution, and a model where it has one, over the non-negative `env` variables."""
-    for changed, times in _PASSES:
-        solver = _new_solver(env.z3, env.ctx, rlimit * times, {**_BASE, **changed})
-        solver.add(env.nonneg())
+    most = _FULL_BITS / max(1, env.bits)
+    for changed, times, bounded in _PASSES:
+        # A Groebner basis would put a named product back into the long ones: a few steps of it are cheap.
+        base = {**_BASE, **_NO_GROBNER} if env.products and bounded else _BASE
+        solver = _new_solver(env.z3, env.ctx, max(1, int(rlimit * min(times, most))), {**base, **changed})
+        solver.add(env.domain())
         solver.add(asserted)
-        verdict = _check(solver, env.z3)
+        sizes = (*env.vars.values(), *env.anys) if bounded else ()
+        verdict = _check(solver, env.z3, [size <= _LARGEST for size in sizes])
         if verdict == "unsat":
             return "unsat", None
         if verdict == "sat":
@@ -209,26 +257,22 @@ def to_z3(expr: Dim | int, env: _Env) -> Any:
     if not expr.terms:
         return env.z3.IntVal(0, ctx=env.ctx)
     summands: list[Any] = []
+    most = max(2, (_MAX_SPLITS // len(expr.terms)).bit_length() - 1)
     for mono, coeff in expr.terms:
         if not mono:
             summands.append(env.int(coeff))
             continue
         factors: list[Any] = []
-        if coeff != 1:
-            factors.append(env.int(coeff))
         for atom in mono:
             if isinstance(atom, str):
                 factors.append(env.var(atom))
             else:
                 assert isinstance(atom, Floor)
-                factors.append(to_z3(atom.inner, env) / atom.div)
-        if len(factors) == 1:
-            summands.append(factors[0])
-        else:
-            term = factors[0]
-            for factor in factors[1:]:
-                term = term * factor
-            summands.append(term)
+                factors.append(to_z3(atom.inner, env) / env.int(atom.div))
+        factors = env.split(factors, most)
+        if coeff != 1:
+            factors.insert(0, env.int(coeff))
+        summands.append(reduce(mul, factors))
     if len(summands) == 1:
         return summands[0]
     total = summands[0]
@@ -324,11 +368,12 @@ def frobenius_candidate(form: PolyForm) -> bool:
     return sign != 0 and ((const < 0) == (sign > 0))
 
 
-def _check(solver: Any, z3: Any) -> TriResult:
-    verdict = solver.check()
+def _check(solver: Any, z3: Any, assumed: Sequence[Any] = ()) -> TriResult:
+    verdict = solver.check(*assumed)
     if verdict == z3.sat:
         return "sat"
-    if verdict == z3.unsat:
+    # A contradiction that needs one of `assumed` says nothing about the question without it.
+    if verdict == z3.unsat and not solver.unsat_core():
         return "unsat"
     return "unknown"
 
