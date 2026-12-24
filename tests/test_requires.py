@@ -1589,6 +1589,189 @@ def test_requires_no_copy_examples_and_errors() -> None:
         Chain({"x": ("n", "m")}, [Step("ravel", Ref("x"))], layouts={"x": (1, 2)})  # type: ignore[dict-item]
 
 
+def _orders(shape: tuple[int, ...]) -> list[np.ndarray[Any, Any]]:
+    """Index arrays of zeros of `shape`: in C order, in F order, reversed, and strided."""
+    return [
+        np.zeros(shape, np.intp), np.zeros(shape, np.intp, order="F"),
+        np.zeros(shape[::-1], np.intp).T[tuple(slice(None, None, -1) for _ in shape)],
+        np.zeros(tuple(2 * n for n in shape), np.intp)[tuple(slice(None, None, 2) for _ in shape)],
+    ]
+
+
+_IDS = sr.IntArray(("t", "b"))
+_ANY_IDS = "b == 1 or t == 1"
+
+
+@pytest.mark.parametrize(("shape", "key", "low", "guard"), [
+    # The index arrays take every axis: the result is laid out like them.
+    (("n",), _IDS, 1, _ANY_IDS),
+    (("n", "d"), (_IDS, 0), 1, _ANY_IDS),
+    (("n", "d"), (_IDS, _IDS), 1, _ANY_IDS),
+    (("n", "d"), (_IDS, [0]), 1, _ANY_IDS),
+    (("n", "d"), (sr.IntArray(("b",)), _IDS), 1, _ANY_IDS),
+    # So it is where the axes left hold one element.
+    (("n",), (None, _IDS), 1, _ANY_IDS),
+    (("n",), (_IDS, Ellipsis), 1, _ANY_IDS),
+    (("n", 1), _IDS, 1, _ANY_IDS),
+    (("n", "d"), (_IDS, slice(0, 1)), 1, _ANY_IDS),
+    (("n", "d"), (_IDS, slice(0, 1), None), 1, _ANY_IDS),
+    (("n", "d"), _IDS, 1, "d != 1 or b == 1 or t == 1"),
+    (("n", 1, "d"), (_IDS, slice(None), _IDS), 1, _ANY_IDS),
+    (("n", "d", "n"), (None, _IDS, slice(None), _IDS), 1, "d != 1 or b == 1 or t == 1"),
+    # These are in C order for every order of the index arrays.
+    (("n", "d"), _IDS, 2, "True"),
+    (("n", 3), (None, _IDS), 1, "True"),
+    (("n", "d", "n"), (_IDS, slice(None), _IDS), 2, "True"),
+    (("n",), sr.IntArray(("t",)), 1, "True"),
+    (("n",), sr.IntArray(("t", 1)), 1, "True"),
+    (("n",), sr.IntArray((1, "t", 1)), 1, "True"),
+    (("n", "d"), (sr.IntArray(("t", 1)), sr.IntArray(("b",))), 1, "True"),
+    (("n", "d"), (sr.IntArray(("b",)), sr.IntArray(("t", 1))), 1, "True"),
+    (("n", "d"), (sr.Mask(("n",), 1), sr.IntArray(("t",))), 1, "True"),
+])
+def test_requires_no_copy_holds_for_every_order_of_the_index_arrays(
+    shape: tuple[Any, ...], key: Any, low: int, guard: str
+) -> None:
+    """NumPy lays out `x[ids]` like `ids` where the axes left hold one element, and in C order elsewhere (#350)."""
+    facts = sr.Facts()
+    for name in ("n", "d", "t", "b"):
+        facts = facts.at_least(name, low)
+    steps = [Step("index", Ref("x"), key), Step("reshape", Ref(0), (-1,))]
+    pre = sr.requires(Chain({"x": shape}, steps), facts=facts, no_copy=True)
+    assert pre.complete == (guard == "True")
+    copied = False
+    for n, d, t, b in itertools.product(range(low, 4), repeat=4):
+        sizes = {"n": n, "d": d, "t": t, "b": b}
+        assert pre.guard.holds(sizes) == eval(guard, {}, sizes), (pre.guard, sizes)
+        items = key if isinstance(key, tuple) else (key,)
+        choices: list[list[Any]] = [
+            _orders(cast("tuple[int, ...]", sr.substitute_shape(item.shape, sizes))) if isinstance(item, sr.IntArray)
+            else [np.arange(n) == 0] if isinstance(item, sr.Mask) else [item]
+            for item in items
+        ]
+        x = np.zeros(sr.substitute_shape(sr.shape(*shape), sizes))
+        for chosen in itertools.product(*choices):
+            picked = x[chosen]
+            kept = np.shares_memory(picked, picked.reshape(-1))
+            assert kept or not pre.guard.holds(sizes), (sizes, picked.strides)
+            copied = copied or not kept
+    # Each open path has an order of the index arrays that copies.
+    assert copied == (not pre.complete)
+
+
+@pytest.mark.parametrize("shape", [("t", "b"), ("t", -1), ("t", 1, "b")])
+def test_a_reshape_that_joins_no_axes_is_a_view_for_every_order(shape: tuple[Any, ...]) -> None:
+    facts = sr.Facts().at_least("n", 1).at_least("t", 1).at_least("b", 1)
+    steps = [Step("index", Ref("x"), _IDS), Step("reshape", Ref(0), shape)]
+    pre = sr.requires(Chain({"x": ("n",)}, steps), facts=facts, no_copy=True)
+    assert (pre.guard, pre.complete) == (TRUE, True)
+    for ids in _orders((2, 3)):
+        picked = np.zeros(1)[ids]
+        assert np.shares_memory(picked, picked.reshape([{"t": 2, "b": 3}.get(size, size) for size in shape]))
+    # The first step leaves the order unknown still.
+    steps.append(Step("reshape", Ref(1), (-1,)))
+    assert not sr.requires(Chain({"x": ("n",)}, steps), facts=facts, no_copy=True).complete
+
+
+@pytest.mark.parametrize(("ids", "shape"), [
+    (("t", "b", "k"), ("t", "b", "k")),
+    (("t", "b", "k"), ("t", "b", "k", 1)),
+    (("t", "b", "k"), ("t", "b", 1, "k")),
+    (("t", "b", "k"), (1, "t", "b", "k")),
+    (("t", "b", "k"), ("t", "b", -1)),
+    (("t", "b", 4), ("t", 1, "b", 2, 2)),
+    (("t", 1, "b"), ("t", "b")),
+])
+def test_a_reshape_that_joins_no_axes_is_a_view_whichever_sizes_are_1(
+    ids: tuple[Any, ...], shape: tuple[Any, ...]
+) -> None:
+    """The proof reads no size as 1 or not, so three axes and no facts cost it nothing."""
+    steps = [Step("index", Ref("x"), sr.IntArray(ids)), Step("reshape", Ref(0), shape)]
+    facts = sr.Facts().at_least("n", 1).at_least("t", 1).at_least("b", 1).at_least("k", 1)
+    pre = sr.requires(Chain({"x": ("n",)}, steps), facts=facts, no_copy=True)
+    assert (pre.guard, pre.complete) == (TRUE, True)
+    assert sr.requires(Chain({"x": ("n",)}, steps), no_copy=True).complete
+    for t, b, k in itertools.product((1, 2, 3), repeat=3):
+        sizes = {"t": t, "b": b, "k": k}
+        old = tuple(sizes.get(size, size) for size in ids)
+        for order in itertools.permutations(range(len(old))):
+            index = np.zeros([old[axis] for axis in order], np.intp).transpose(np.argsort(order))
+            picked = np.zeros(1)[index]
+            assert np.shares_memory(picked, picked.reshape([sizes.get(size, size) for size in shape]))
+    # A lookup that such a reshape reads keeps the sizes at which its order does not matter.
+    steps = [steps[0], steps[1], Step("ravel", Ref(1))]
+    pre = sr.requires(Chain({"x": ("n",)}, steps), facts=facts, no_copy=True)
+    assert not pre.complete and pre.guard.holds({"n": 1, "t": 1, "b": 1, "k": 1})
+
+
+def test_a_reshape_that_splits_an_axis_is_a_view_where_it_divides() -> None:
+    steps = [Step("index", Ref("x"), _IDS), Step("reshape", Ref(0), ("t", 2, -1))]
+    facts = sr.Facts().at_least("n", 1).at_least("t", 1).at_least("b", 1)
+    pre = sr.requires(Chain({"x": ("n",)}, steps), facts=facts, no_copy=True)
+    assert (str(pre.guard), pre.complete) == ("b % 2 == 0", True)
+
+
+@pytest.mark.parametrize(("make", "then", "run"), [
+    (Step("reduce", Ref(0), axis=-1), [], lambda y: np.sum(y, axis=-1)),
+    (Step("reduce", Ref(0), axis=0, keepdims=True), [], lambda y: np.sum(y, axis=0, keepdims=True)),
+    (Step("reduce_shape", "median", Ref(0), axis=0), [], lambda y: np.median(y, axis=0)),
+    (Step("index", Ref(0), (0, [0, 0])), [], lambda y: y[0, [0, 0]]),
+    (Step("reduce", Ref(0), axis=-1), [Step("stack", [Ref(1), Ref(1)])], lambda y: np.stack([np.sum(y, axis=-1)] * 2)),
+    (
+        Step("reduce", Ref(0), axis=-1),
+        [Step("expand_dims", Ref(1), 1), Step("broadcast", Ref("y"), Ref(2))],
+        lambda y: np.zeros((3, 8)) + np.sum(y, axis=-1)[:, None],
+    ),
+])
+def test_a_new_array_with_one_axis_is_in_c_order(make: Step, then: list[Step], run: Any) -> None:
+    """NumPy packs it whatever the order of the operand, so `ravel` keeps its buffer (#350)."""
+    facts = sr.Facts().at_least("n", 1).at_least("t", 1).at_least("b", 1)
+    steps = [Step("index", Ref("x"), _IDS), make, *then]
+    chain = Chain({"x": ("n",), "y": ("t", 8)}, [*steps, Step("ravel", Ref(len(steps) - 1))])
+    pre = sr.requires(chain, facts=facts, no_copy=True)
+    assert (pre.guard, pre.complete) == (TRUE, True)
+    for ids in _orders((3, 2)):
+        made = run(np.zeros(1)[ids])
+        assert np.shares_memory(made, np.ravel(made))
+
+
+def test_one_axis_that_is_not_of_a_new_array_may_be_strided() -> None:
+    """`numpy.diff` for `n=0` gives its operand back, and an index by integers and slices is a view."""
+    strided = np.broadcast_to(np.zeros(1), (3,))
+    assert not np.shares_memory(strided, np.ravel(np.diff(strided, n=0)))
+    broadcast = Step("broadcast_to", Ref("x"), (3,))
+    column = sr.IntArray(())  # It may be `numpy.int64(0)`, an integer to NumPy.
+    turned = Chain({"x": (2, 3)}, [Step("transpose", Ref("x")), Step("index", Ref(0), column), Step("ravel", Ref(1))])
+    assert not sr.requires(turned, no_copy=True).complete
+    row = np.zeros((2, 3)).T[np.int64(0)]
+    assert not np.shares_memory(row, np.ravel(row))
+    for step in (
+        Step("diff", Ref(0), n=0), Step("diff", Ref(0), 0), Step("index", Ref(0), slice(None)),
+    ):
+        pre = sr.requires(Chain({"x": (1,)}, [broadcast, step, Step("ravel", Ref(1))]), no_copy=True)
+        assert (pre.guard, pre.complete) == (FALSE, False)
+    pre = sr.requires(Chain({"x": (1,)}, [broadcast, Step("diff", Ref(0)), Step("ravel", Ref(1))]), no_copy=True)
+    assert (pre.guard, pre.complete) == (TRUE, True)
+
+
+def test_lookups_joined_into_one_array_split_the_paths_once() -> None:
+    """Eight lookups, each of a table of its own width: a split at each would give 256 paths."""
+    count = 8
+    facts = sr.Facts().at_least("b", 1).at_least("t", 1)
+    for at in range(count):
+        facts = facts.at_least(f"n{at}", 1).at_least(f"d{at}", 1)
+    steps = [Step("index", Ref(f"x{at}"), _IDS) for at in range(count)]
+    joined = [Step("concatenate", [Ref(at) for at in range(count)], axis=-1), Step("reshape", Ref(count), (-1,))]
+    chain = Chain({f"x{at}": (f"n{at}", f"d{at}") for at in range(count)}, [*steps, *joined])
+    pre = sr.requires(chain, facts=facts, no_copy=True)
+    assert len(pre.open) == 1
+    ones = {name: 1 for name in ("b", "t", *(f"{kind}{at}" for kind in "nd" for at in range(count)))}
+    assert pre.guard.holds(ones) and pre.guard.holds({**ones, "b": 2})
+    assert not pre.guard.holds({**ones, "b": 2, "t": 2})
+    assert not pre.guard.holds({name: 2 for name in ones} | {"d3": 1})
+    assert pre.guard.holds({name: 2 for name in ones})
+
+
 def test_requires_attention_reshape_and_advanced_index() -> None:
     # Multi-head attention reshape `(b, s, d) -> (b, s, 4, -1) -> (b, 4, s, d//4)` is complete.
     attn = Chain(

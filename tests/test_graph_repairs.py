@@ -1815,6 +1815,32 @@ def test_an_adapter_of_a_result_whose_layout_is_not_known() -> None:
     assert _views(chain, ("A", 2, 6)) == {"edge 0 -> node 1[0]: swapaxes(0, 1)": [sr.Known(True)]}
 
 
+@pytest.mark.parametrize(("table", "low", "joined", "proven"), [
+    (("n",), 2, "b*t", False),
+    (("n", 1), 2, "b*t", False),
+    (("n", "d"), 1, "b*t*d", False),
+    (("n", "d"), 2, "b*t*d", True),
+    (("n", 3), 1, "3*b*t", True),
+])
+def test_an_adapter_of_an_advanced_index_holds_for_every_order_of_the_index_arrays(
+    table: tuple[Any, ...], low: int, joined: str, proven: bool
+) -> None:
+    """`table[ids]` has the order of `ids`, maybe a transposed array, where no axis longer than 1 is left (#350)."""
+    facts = sr.Facts()
+    for name in ("n", "d", "t", "b"):
+        facts = facts.at_least(name, low)
+    steps = [Step("index", Ref("table"), sr.IntArray(("t", "b"))), Step("broadcast", Ref(0), Ref("p"))]
+    chain = Chain({"table": table, "p": (joined,)}, steps)
+    edit = sr.repair_graph(chain, facts=facts, expect=(joined,))[0].edits[0]
+    assert isinstance(edit, EdgeEdit) and str(edit.adapter).startswith("reshape")
+    adapter = edit.adapter
+    assert (adapter.view == sr.Known(True), adapter.guard == TRUE, adapter.complete) == (proven,) * 3
+    assert proven or isinstance(adapter.view, sr.Unknown)
+    sizes = {"n": low, "d": low}
+    picked = np.zeros([sizes.get(size, size) for size in table])[np.zeros((2, 3), np.intp).T]
+    assert np.shares_memory(picked, picked.reshape(-1)) is proven
+
+
 def test_the_edits_before_a_step_settle_the_layout_its_adapter_reads() -> None:
     """A sum is laid out like its operands: in C order only where the first edit leaves both of them so."""
     steps = [

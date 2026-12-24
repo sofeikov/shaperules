@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- `sr.requires(..., no_copy=True)` no longer promises a view after an advanced index that NumPy lays out like its index arrays ([#350](https://github.com/sofeikov/shaperules/issues/350)): for 1-d `weights` and `ids` of shape `(t, b)`, `weights[ids].reshape(-1)` copies where `ids` is a transposed array, and the guard was `True` and complete. The guard now holds only where the order of `ids` does not matter, `b == 1 or t == 1` for sizes of at least 1, and the rest is open. The same holds where the axes the index leaves have one element in all: `table[ids]` of a `(n, d)` table has the guard `d != 1 or b == 1 or t == 1`, and stays complete where `d` is at least 2. `Adapter.view` of a repair is `Unknown` there, where it was `Known(True)`. A `reshape` whose every axis is proven the product of new axes of its own, such as `(b, t, k)` to `(b, t, 1, k)`, joins none and is now proven a view also where the layout of its operand is not known, and a new array with one axis is taken as C order whatever its operands are: `weights[ids].sum(-1)` keeps its buffer in `ravel`, and `ravel(sum(swapaxes(x, 0, 1), axis=0))` is no longer open.
+
 ## 0.21.1 (2026-12-24)
 
 ### Fixed

@@ -55,6 +55,8 @@ class IntArray:
     Its values are positions along one axis. They are not known, so a rule
     proves a result only where no position is needed: an empty array, or
     an axis that holds an element. Out-of-bounds values are not modelled.
+    Its memory order is not known either: `requires(..., no_copy=True)`
+    proves a view only where that holds for every order, such as `ids.T`.
     A shape with a run of axes is not taken yet: it raises
     `dims.RunNotModelled`, a `ValueError`.
 

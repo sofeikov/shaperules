@@ -149,16 +149,18 @@ _SCALAR = _Scalar()
 class _Unlaid:
     """A result whose layout `no_copy=True` does not know, where it may not be in C order (#230).
 
-    A view of it is still a view, but a `reshape` or `ravel` of it may copy,
-    so that is left open, with `reason`. It keeps the result's `shape`, which
-    the paths are merged by in place of a layout's.
+    A view of it is still a view, but a `reshape` that joins axes or a
+    `ravel` of it may copy, so that is left open, with `reason`. It keeps the
+    result's `shape`, which the paths are merged by in place of a layout's.
+    Where `unless` holds, the result is in C order all the same.
     """
 
     reason: str
     shape: Shape
+    unless: Condition = FALSE
 
     def _substitute(self, sizes: Mapping[str, int]) -> _Unlaid:
-        return _Unlaid(self.reason, substitute_shape(self.shape, sizes))
+        return _Unlaid(self.reason, substitute_shape(self.shape, sizes), self.unless.substitute(sizes))
 
 
 @dataclass(frozen=True)
@@ -198,6 +200,9 @@ _Source = Layout | _Scalar | _Unlaid | None
 
 _RESHAPES: frozenset[str] = frozenset({"expand_dims", "ravel", "reshape"})
 """View rules that NumPy runs as a `reshape`, which may give an array with no elements new strides."""
+
+_ORDER_KEEPING: frozenset[str] = frozenset({"expand_dims", "reshape", "squeeze"})
+"""View rules whose view of an array in C order is in C order too."""
 
 _SHAPE_RULES: Mapping[str, Callable[..., Outcome[Any]]] = MappingProxyType({
     # Axes.
@@ -1070,8 +1075,8 @@ def _view_step(
     """Run a view step through `shaperules.layout` when `no_copy=True`.
 
     Returns `(handled, answer)`: `handled=False` when the step is not a layout
-    view (e.g. advanced indexing, which copies to C order and uses the shape
-    rule); `answer=None` when the operand layout has a run of axes.
+    view (e.g. advanced indexing, which copies and uses the shape rule);
+    `answer=None` when the operand layout has a run of axes.
     """
     if step.rule not in _VIEW_RULES or not (step.args or "shape" in step.kwargs):
         return False, None
@@ -1088,12 +1093,55 @@ def _view_step(
         return True, getattr(layout, step.rule)(operand.layout, *args, **kwargs, facts=state.facts)
     if step.rule in ("reshape", "ravel"):
         if isinstance(operand, _Unlaid):
+            if step.rule == "reshape" and _any_order(step, state, operand.shape):
+                # The shape rule answers, and `_unlaid` keeps what is known of the order.
+                return False, None
             return True, Unknown(f"{step.rule} may copy: {operand.reason}")
         if operand.maybe:
             return True, Unknown(f"{step.rule} of a result that may be a NumPy scalar, which has no buffer to keep")
         return True, refused("reshape-copies", f"{step.rule} copies a NumPy scalar")
     # A view, or a scalar given back: the shape rule answers, and `_held` says what is known of the result.
     return False, None
+
+
+def _any_order(step: Step, state: _State, shape: Shape) -> bool:
+    """Whether a `reshape` of an array of `shape` is proven a view for every layout: it joins no two axes.
+
+    So it is where each axis longer than 1 becomes axes of its own whose
+    product is its size. `(b, t, k)` to `(b, 1, t, k)` and to
+    `(b, t, k//2, 2)` do so at every size, also where `b` is 1.
+    """
+    answer = reshaping.reshape(shape, _resolve(_argument(step, 1, "newshape"), state.shapes), facts=state.facts)
+    if isinstance(answer, Known):
+        return _joins_none(shape, answer.value, state.facts)
+    if not isinstance(answer, Unknown) or answer.cases is None or len(answer.cases.splits) > 1:
+        return False
+    # The rule may need a condition, as for the `-1` of `(b, -1)`: each shape it then gives must join none.
+    for case in answer.cases.expanded():
+        if isinstance(case.then, Known):
+            pins = _carry_pins(case.when)[1]
+            try:
+                known = case.when.facts_part(state.facts)
+                old, new = substitute_shape(shape, pins), substitute_shape(case.then.value, pins)
+            except ValueError:
+                continue
+            if not _joins_none(old, new, known):
+                return False
+    return True
+
+
+def _joins_none(old: Shape, new: Shape, facts: Facts) -> bool:
+    """Whether each axis of `old` is proven the product of axes of `new` of its own, in order, at every size."""
+    if any(isinstance(size, (Run, AnyDim)) for size in (*old, *new)):
+        return False
+    left = [cast(Dim, size) for size in new if not equal(cast(Dim, size), 1, facts)]
+    for size in (cast(Dim, size) for size in old if not equal(cast(Dim, size), 1, facts)):
+        product: Dim = 1
+        while not equal(product, size, facts):
+            if not left:
+                return False
+            product = mul(product, left.pop(0))
+    return not left
 
 
 def _extract_layout_outcome(value: Any, step: Step, state: _State) -> _Held:
@@ -1192,10 +1240,51 @@ def _held(step: Step, state: _State, shape: Shape) -> _Held:
         if _gives_scalar(step, state):
             return _Scalar(maybe=True) if _may_give_array(step, state) else _SCALAR
         return _new_array(shape)
-    reason = _unlaid(step, state)
-    if reason is not None:
-        return _Unlaid(reason, shape)
-    return _new_array(shape)
+    return _unlaid(step, state, shape) or _new_array(shape)
+
+
+_LIKE_THE_INDEX = (
+    "an advanced index that leaves no axis longer than 1 lays out its result like its index arrays, and one of them "
+    "may not be in C order"
+)
+
+
+def _index_ordered(key: Any, shape: Shape, facts: Facts) -> Condition:
+    """Where NumPy gives C order for an advanced index of result `shape` that `_unlaid` finds no fault with (#350).
+
+    An `IntArray` does not say how the array is laid out: `x[ids.T]` of 1-d
+    `x` has the order of `ids.T`. NumPy makes the result in C order whatever
+    the index arrays are where the axes the key leaves hold a number of
+    elements other than 1. Where they hold one, it lays the result out like
+    the index arrays (`order="K"`). An array with one axis longer than 1 at
+    most does not change the order then, and neither do a mask, an integer
+    and a list written in the key.
+    """
+    items = [indexing._item(item) for item in (key if isinstance(key, tuple) else (key,))]
+    # A list in the key has one axis.
+    unknown = [item.shape for item in items if isinstance(item, indexing.IntArray) and len(item.shape) > 1]
+    if not unknown:
+        return TRUE
+    # Only a `None` comes before the first advanced item here, since `_unlaid` faults the other keys. The axes of the
+    # index arrays stand there, or in front where the advanced items are apart.
+    rank = max(map(len, unknown))
+    before = next(at for at, item in enumerate(items) if item is not None)
+    after = items[before:]
+    while after and (after[-1] is None or after[-1] is Ellipsis or isinstance(after[-1], slice)):
+        after.pop()
+    apart = any(item is None or item is Ellipsis or isinstance(item, slice) for item in after)
+    left = shape[rank:] if apart else shape[before + rank:]
+    if any(isinstance(size, (Run, AnyDim)) for sizes in (shape, *unknown) for size in sizes):
+        return FALSE
+
+    def is_one(size: Dim | Run) -> Condition:
+        value = cast(Dim, size)
+        return TRUE if equal(value, 1, facts) else FALSE if unequal(value, 1, facts) else compare(value, "==", 1)
+
+    one_long = (
+        any_of(*(all_of(*map(is_one, (*sizes[:at], *sizes[at + 1:]))) for at in range(len(sizes)))) for sizes in unknown
+    )
+    return any_of(*(negate(is_one(size)) for size in left), all_of(*one_long))
 
 
 def _operands(value: Any) -> list[Ref]:
@@ -1240,8 +1329,26 @@ def _c_laid(held: _Held, facts: Facts) -> bool:
     return True
 
 
-def _unlaid(step: Step, state: _State) -> str | None:
-    """Why the result of a step the shape rule answered may not be in C order, or None where it is."""
+def _is_new(step: Step) -> bool:
+    """Whether the result of a step that is not of `_STRIDED_RULES` is a new array, not a view of its operand."""
+    if step.rule == "index":
+        # An `IntArray` with no axes may stand for a NumPy integer, which gives a view.
+        key = _argument(step, 1, "key")
+        items = key if isinstance(key, tuple) else (key,)
+        return not _is_basic_index_key(tuple(0 if item == indexing.IntArray(()) else item for item in items))
+    # `numpy.diff` gives its operand back for `n=0`.
+    return step.rule not in _VIEW_RULES and not (step.rule == "diff" and _argument(step, 1, "n", 1) == 0)
+
+
+def _one_long(shape: Shape, facts: Facts) -> bool:
+    """Whether at most one axis of `shape` is not proven of size 1."""
+    if any(isinstance(size, (Run, AnyDim)) for size in shape):
+        return False
+    return sum(not equal(cast(Dim, size), 1, facts) for size in shape) <= 1
+
+
+def _unlaid(step: Step, state: _State, shape: Shape) -> _Unlaid | None:
+    """The result of a step the shape rule answered where it may not be in C order, or None where it is."""
     assert state.layouts is not None
     held = state.layouts
     refs = [ref for arg in (*step.args, *step.kwargs.values()) for ref in _operands(arg)]
@@ -1250,24 +1357,37 @@ def _unlaid(step: Step, state: _State) -> str | None:
     if step.rule in ("dot", "inner") and all(state.shapes[ref.to] for ref in refs):
         return None
     if step.rule in _STRIDED_RULES:
-        return f"{step.rule} may give an array not in C order"
+        return _Unlaid(f"{step.rule} may give an array not in C order", shape)
+    if _is_new(step) and _one_long(shape, state.facts):
+        # NumPy packs a new array, and one axis has no order to take from the operands.
+        return None
     if step.rule in _VIEW_RULES:
         first = _viewed(step, state)
         if step.rule == "index" and not isinstance(first, _Unlaid):
-            # An advanced index: a new array, in C order from a C-contiguous operand where the first item of the key
-            # that is not None is an index array or an integer. `x[:, [0, 1]]` puts the axes before the index first.
+            # An advanced index: a new array. `x[:, [0, 1]]` puts the axes before the index first, so it may not be in
+            # C order unless the first item that is not None is an index array or an integer.
             key = _argument(step, 1, "key")
             items = [item for item in (key if isinstance(key, tuple) else (key,)) if item is not None]
             leading = not items or not (isinstance(items[0], slice) or items[0] is Ellipsis)
-            if leading and _c_laid(first, state.facts):
-                return None
-            return "an advanced index may give an array not in C order"
-        return first.reason if isinstance(first, _Unlaid) else None
-    if all(_c_laid(held[ref.to], state.facts) for ref in refs):
+            if not leading or not _c_laid(first, state.facts):
+                return _Unlaid("an advanced index may give an array not in C order", shape)
+            ordered = _index_ordered(key, shape, state.facts)
+            return None if ordered == TRUE else _Unlaid(_LIKE_THE_INDEX, shape, ordered)
+        if not isinstance(first, _Unlaid):
+            return None
+        # These keep C order, and the others may not.
+        return _Unlaid(first.reason, shape, first.unless if step.rule in _ORDER_KEEPING else FALSE)
+    ordered = all_of(*(
+        TRUE if _c_laid(lay, state.facts) else lay.unless if isinstance(lay, _Unlaid) else FALSE
+        for lay in (held[ref.to] for ref in refs)
+    ))
+    if ordered == TRUE:
         return None
-    return (
+    return _Unlaid(
         f"{step.rule} lays out its result like its operands (NumPy's order \"K\"), and an operand may not be "
-        "C-contiguous"
+        "C-contiguous",
+        shape,
+        ordered,
     )
 
 
@@ -1328,6 +1448,46 @@ def _kept_or_copied(step: Step, state: _State, shape: Shape) -> _Held:
 
 _Met: TypeAlias = tuple[Condition, tuple[Shape, ...], "tuple[_Held, ...] | None", tuple[_Trail, ...]]
 """One of the paths that meet after a step, `(when, shapes, layouts, trails)`: the shapes still needed are the same."""
+
+
+def _by_order(chain: Chain, index: int, state: _State, facts: Facts) -> list[_State]:
+    """The path before the step at `index`, split where its operand is in C order on a part of it (`_Unlaid.unless`).
+
+    A path is split only where a view reads such an array and a `reshape` or
+    `ravel` comes then or later, so several of them joined into one split it
+    once. A view that keeps C order, and is proven for every order, passes
+    the condition on (`_ORDER_KEEPING`), so it splits nothing. Where only
+    views follow, that part takes in the arrays with no elements too, whose
+    strides do not matter to them (`_Laid.unsure`).
+    """
+    step, later = chain.steps[index], [step.rule for step in chain.steps[index:]]
+    first = _argument(step, 0, "shape")
+    if step.rule not in _VIEW_RULES or state.layouts is None or not isinstance(first, Ref):
+        return [state]
+    held = state.layouts[first.to]
+    if not isinstance(held, _Unlaid) or held.unless == FALSE or not {"reshape", "ravel"} & set(later):
+        return [state]
+    if step.rule in _ORDER_KEEPING and (step.rule != "reshape" or _any_order(step, state, held.shape)):
+        return [state]
+    given = frozenset(name for shape in chain.inputs.values() for name in names(shape))
+    if any(isinstance(size, (Run, AnyDim)) for size in held.shape) or _fresh_in(held.unless, given):
+        return [state]
+    sizes = [cast(Dim, size) for size in held.shape if not at_least(cast(Dim, size), 1, state.facts)]
+    ordered, laid = held.unless, _new_array(held.shape)
+    if sizes and all(rule in _VIEW_RULES for rule in later):
+        ordered = any_of(ordered, *(compare(size, "==", 0) for size in sizes))
+        laid = _Laid(layout.c_order(held.shape), unsure=True)
+    split: list[_State] = []
+    for part, lay in ((ordered, laid), (_opposite(ordered), _Unlaid(held.reason, held.shape))):
+        when = all_of(state.when, part)
+        if when == FALSE:
+            continue
+        try:
+            known = when.facts_part(facts)
+        except Contradiction:
+            continue
+        split.append(_State(when, state.shapes, known, {**state.layouts, first.to: lay}, state.trails))
+    return split
 
 
 def _writes(shapes: tuple[Shape, ...], trail: _Trail, facts: Facts) -> bool:
@@ -1451,6 +1611,8 @@ def _walk(
         overflow = False
 
         track_layouts = step_index < last_step
+        if no_copy:
+            paths = [part for state in paths for part in _by_order(chain, step_index, state, base_facts)]
 
         def record(
             when: Condition,
@@ -1780,8 +1942,9 @@ def requires(
             comparisons for each of `max_paths`, which counts as 256 at least.
         no_copy: When True, also requires that every `reshape` and `ravel` in
             the chain keeps its buffer (no copy), carrying layouts through
-            `shaperules.layout`. NumPy only: raises `ValueError` on other
-            libraries.
+            `shaperules.layout`. The memory order of an `IntArray` in an
+            index is not known, so a guard holds for every order of it.
+            NumPy only: raises `ValueError` on other libraries.
 
     Returns:
         A `Precondition` holding `guard`, `necessary`, `paths`, `open` and
