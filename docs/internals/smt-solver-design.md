@@ -51,6 +51,7 @@ Performance rules:
 
 - **Lazy import:** `_smt.py` imports `z3` inside a cached loader on the first Tier 2 query, so `import shaperules` stays fast (< 20 ms) when only concrete or simple symbolic calls run.
 - **Resource limit (`rlimit`), never a clock:** Every solver sets `rlimit` (`DEFAULT_RLIMIT = 100_000`). It counts solver steps, so the answer does not depend on the machine's load. It is no bound on time by itself: most queries take 1 to 5 ms, a hard one about 0.1 s, and one with long coefficients about 1 s a pass. Section 2.1 gives what keeps those numbers true.
+- **Sizes tried first:** Most questions have no proof, and one assignment that breaks the claim shows it. Before Z3 is asked, `src/shaperules/_witness.py` tries about ten small assignments, and one more for each name, that keep to every fact as stated. For example, `b*c == b*g` fails at `b = 2`, `c = 3`, `g = 5`, so the answer is "not proven" after about 0.1 ms. The assignments depend on the question alone, and an assignment only ever shows that a proof does not exist, so no answer rests on them that Z3 could contradict. In the searches of [#356](https://github.com/sofeikov/shaperules/issues/356) and [#357](https://github.com/sofeikov/shaperules/issues/357) this settles more than nine questions in ten.
 - **Memoization:** `Facts` and `PolyForm` are immutable and hashable, so `_smt.py` caches small proof queries with `functools.lru_cache` to avoid repeating identical solver calls inside loops and `Cases` expansion.
 
 ### 2.1 The same question gets the same answer, in bounded time

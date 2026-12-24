@@ -16,7 +16,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import _points, _smt, cases, dims, forms
+from shaperules import _points, _smt, _witness, cases, dims, forms
 from shaperules.cases import all_of, any_of, compare, divides
 from shaperules.chains import Chain, Ref, Step
 from shaperules.dims import ANY, Dim
@@ -243,7 +243,7 @@ def test_smt_cache_keys_normalized_for_default_and_explicit_rlimit() -> None:
 
 def _forget() -> None:
     """Empty the caches of the proofs, so that every question reaches Z3 again."""
-    for module in (_smt, _points, cases, dims, forms):
+    for module in (_smt, _points, _witness, cases, dims, forms):
         for value in list(vars(module).values()):
             if hasattr(value, "cache_clear"):
                 value.cache_clear()
@@ -496,6 +496,57 @@ def test_proofs_hold_at_every_small_size(
     solutions = [s for s in allowed if _at(size, s) == 0]
     assert not (verdict == "unsat" and solutions)
     assert all(s[name] == value for s in solutions for name, value in pinned.items())
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    st.lists(st.one_of(
+        st.tuples(st.sampled_from("abc"), st.sampled_from(["==", "<=", ">=", "!="]),
+                  st.one_of(st.integers(0, 6), _ATOMS)),
+        st.tuples(st.sampled_from("abc"), st.just("%"), st.integers(2, 6)),
+    ), max_size=4),
+    _FORMULAS, _FORMULAS, st.sampled_from(["==", "!=", "<=", ">="]), st.integers(2, 6),
+)
+def test_sizes_tried_first_change_no_answer(
+    facts: list[tuple[str, str, int | str]], one: list[tuple[int, str]], two: list[tuple[int, str]], op: str, by: int
+) -> None:
+    """Issues #356 and #357: what a few sizes settle, Z3 answers alike, or leaves open."""
+    stated = tuple((who, relation, dims.dim(bound)) for who, relation, bound in facts)
+    left, right = _formula(one, 0), _formula(two, 1)
+    either = any_of(compare(left, op, right), compare("a", "==", "b"))
+    both = all_of(compare(left, op, right), compare("a", "!=", 1), divides("b", by))
+    pairs = (("broadcast", left, right), ("meet", dims.dim("a"), dims.dim("b")))
+
+    def ask() -> list[Any]:
+        _forget()
+        return [
+            _smt.check_stated_sat(stated) or None, _smt.unique_from_stated(stated, "abc")[1],
+            _smt.prove_poly(stated, left, op, right) or None, _smt.prove_divides(stated, left, by),
+            _smt.prove_condition(stated, either), _smt.prove_condition(stated, both),
+            _smt.joint_unsat(pairs, sizes=(left, right), stated=stated),
+            _smt.joint_unsat(pairs, sizes=(left, right), stated=stated, assume_large=True),
+        ]
+
+    found = ask()
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(_smt, "_tried", lambda *_: iter(()))
+        alone = ask()
+    # A size found shows what Z3 may leave open: that the facts allow one.
+    assert found[1:] == alone[1:] and (found[0] == alone[0] or alone[0] is None)
+
+
+def test_the_sizes_tried_keep_to_the_facts() -> None:
+    f = Facts().equal("b", "a*a").at_least("a", 3).at_most("c", "a").multiple_of("d", 4).not_equal("c", 1)
+    tried = list(_smt._tried(f._stated, [dims.dim("c + e")]))
+    assert len(tried) >= 5 and len({tuple(sorted(sizes.items())) for sizes in tried}) == len(tried)
+    for sizes in tried:
+        assert sizes["b"] == sizes["a"] ** 2 and sizes["a"] >= 3 and sizes["c"] <= sizes["a"] and sizes["c"] != 1
+        assert sizes["d"] % 4 == 0 and "e" in sizes
+    # The sizes at which an equation holds come first.
+    assert next(_smt._tried(f._stated, [dims.dim("e")], (dims.dim("e"), dims.dim("a + 7"))))["e"] >= 10
+    # No size is an `ANY`, and none breaks facts that contradict each other or hold a long integer.
+    assert not list(_smt._tried((), [ANY])) and not list(_smt._tried((("n", ">=", 2), ("n", "<=", 1)), ()))
+    assert not list(_witness.points({}, (("n", ">=", _witness._MAX_SIZE + 1),), ()))
 
 
 _THREE = Facts().multiple_of("n", 3)

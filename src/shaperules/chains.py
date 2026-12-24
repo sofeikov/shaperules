@@ -1490,29 +1490,54 @@ def _by_order(chain: Chain, index: int, state: _State, facts: Facts) -> list[_St
     return split
 
 
-def _writes(shapes: tuple[Shape, ...], trail: _Trail, facts: Facts) -> bool:
+class _Known:
+    """The facts under each condition met: `facts` and what the condition adds, each worked out once.
+
+    They depend on the condition and `facts` alone. The trails of a path are
+    compared pair by pair, so the same condition comes back many times.
+    """
+
+    __slots__ = ("facts", "_held", "_ways")
+
+    def __init__(self, facts: Facts) -> None:
+        self.facts = facts
+        self._held: dict[Condition, Facts | None] = {}
+        self._ways: dict[Condition, tuple[Condition, ...]] = {}
+
+    def where(self, when: Condition) -> Facts | None:
+        """The facts where `when` holds, or None where they contradict it."""
+        if when not in self._held:
+            try:
+                self._held[when] = when.facts_part(self.facts)
+            except Contradiction:
+                self._held[when] = None
+        return self._held[when]
+
+    def ways(self, when: Condition) -> tuple[Condition, ...]:
+        """The cases of `when` (`_ways`)."""
+        if when not in self._ways:
+            self._ways[when] = _ways(when)
+        return self._ways[when]
+
+
+def _writes(shapes: tuple[Shape, ...], trail: _Trail, known: _Known) -> bool:
     """Whether `shapes` are proven the shapes of `trail` too, wherever its condition holds."""
-    pairs = [
+    pairs = dict.fromkeys(
         (ours, theirs)
         for one, two in zip(shapes, trail.shapes, strict=True) if one != two
         for ours, theirs in itertools.zip_longest(one, two) if ours != theirs
-    ]
-    if not pairs:
-        return True
-    for way in _ways(trail.when):
-        try:
-            known = way.facts_part(facts)
-        except Contradiction:
-            continue
-        if not all(
-            isinstance(ours, (int, PolyForm)) and isinstance(theirs, (int, PolyForm)) and equal(ours, theirs, known)
+    )
+    for way in known.ways(trail.when) if pairs else ():
+        facts = known.where(way)
+        if facts is not None and not all(
+            isinstance(ours, (int, PolyForm)) and isinstance(theirs, (int, PolyForm)) and equal(ours, theirs, facts)
             for ours, theirs in pairs
         ):
             return False
     return True
 
 
-def _joined(paths: Sequence[tuple[_Trail, ...]], facts: Facts) -> tuple[_Trail, ...]:
+def _joined(paths: Sequence[tuple[_Trail, ...]], known: _Known) -> tuple[_Trail, ...]:
     """The trails of paths that became one: two trails are one where the shapes of either are right for both.
 
     So `(n, h)` where `h != 1` takes in `(n, 1)` where `h == 1`, and a chain does not split in two at each such step.
@@ -1523,10 +1548,10 @@ def _joined(paths: Sequence[tuple[_Trail, ...]], facts: Facts) -> tuple[_Trail, 
     for new in itertools.chain.from_iterable(paths):
         for group in groups:
             # Every trail of a group has the shapes that are right for all of it.
-            if _writes(group[0].shapes, new, facts):
+            if _writes(group[0].shapes, new, known):
                 group.append(_Trail(new.when, group[0].shapes))
                 break
-            if all(_writes(new.shapes, old, facts) for old in group):
+            if all(_writes(new.shapes, old, known) for old in group):
                 group[:] = [*(_Trail(old.when, new.shapes) for old in group), new]
                 break
         else:
@@ -1535,17 +1560,18 @@ def _joined(paths: Sequence[tuple[_Trail, ...]], facts: Facts) -> tuple[_Trail, 
     return tuple(_Trail(_either(*(trail.when for trail in group)), group[0].shapes) for group in groups)
 
 
-def _narrowed(trail: _Trail, case: Condition, shape: Shape, facts: Facts) -> _Trail | None:
+def _narrowed(trail: _Trail, case: Condition, shape: Shape, known: _Known) -> _Trail | None:
     """A trail one step on, by a case that gives `shape`, or None where that case is not met on it."""
     when, pins = _carry_pins(all_of(trail.when, case))
     if when == FALSE:
         return None
     try:
-        when.facts_part(facts)
+        if known.where(when) is None:
+            return None
         shapes = (*trail.shapes, shape)
         return _Trail(when, tuple(substitute_shape(one, pins) for one in shapes) if pins else shapes)
     except ValueError:
-        # The facts contradict the case, or a size falls below 0 there.
+        # A size falls below 0 there.
         return None
 
 
@@ -1570,6 +1596,7 @@ def _walk(
     dialect: Any | None,
     no_copy: bool = False,
     keep_shapes: bool = False,
+    known: _Known | None = None,
 ) -> tuple[list[_Route], list[Open]]:
     """Follow the chain forward: the paths that reach the end, and those left open.
 
@@ -1579,6 +1606,7 @@ def _walk(
     never split a path, so the paths are the same with and without them.
     Each step is asked through the rules of `dialect`, NumPy's for None, and
     a path ends where the limits of `dialect` refuse the shape it gives.
+    `known` keeps what `facts` give under each condition, for several walks.
     """
     lookup = _lookup_in(dialect)
     if facts is None:
@@ -1589,6 +1617,8 @@ def _walk(
         raise TypeError(f"facts must be a Facts object, not {facts!r}")
     if max_paths < 1:
         raise ValueError(f"max_paths must be at least 1, not {max_paths}")
+    if known is None:
+        known = _Known(base_facts)
     expected = None if expect is None else as_shape(expect)
 
     input_names = frozenset(name for shape in chain.inputs.values() for name in names(shape))
@@ -1729,9 +1759,8 @@ def _walk(
                 if _fresh_in(new_when, input_names):
                     has_fresh = True
                     break
-                try:
-                    case_facts = new_when.facts_part(base_facts)
-                except Contradiction:
+                case_facts = known.where(new_when)
+                if case_facts is None:
                     continue
                 if _past_limits(dialect, step, state, case_shape, case_facts):
                     continue
@@ -1772,7 +1801,7 @@ def _walk(
                         tuple(
                             narrowed
                             for trail in state.trails
-                            if (narrowed := _narrowed(trail, case.when, case_shape, base_facts)) is not None
+                            if (narrowed := _narrowed(trail, case.when, case_shape, known)) is not None
                         ),
                     )
                 )
@@ -1792,10 +1821,9 @@ def _walk(
         for met in () if overflow else merged.values():
             _, shapes_tuple, layouts_tuple, _ = met[0]
             cond = _either(*(when for when, *_ in met))
-            trails = _joined([more for *_, more in met], base_facts)
-            try:
-                path_facts = cond.facts_part(base_facts)
-            except Contradiction:
+            trails = _joined([more for *_, more in met], known)
+            path_facts = known.where(cond)
+            if path_facts is None:
                 continue
             shapes_map = dict(zip(live_keys, shapes_tuple, strict=True))
             layouts_map = dict(zip(live_keys, layouts_tuple, strict=True)) if layouts_tuple is not None else None
@@ -1827,7 +1855,7 @@ def _walk(
             )
         if last_shape in finished:
             old_when, old_trails = finished[last_shape]
-            when, trails = _either(old_when, when), _joined((old_trails, trails), base_facts)
+            when, trails = _either(old_when, when), _joined((old_trails, trails), known)
         finished[last_shape] = (when, trails)
 
     return (
@@ -1874,6 +1902,7 @@ def _step_paths(
     facts: Facts | None = None,
     expect: ShapeLike | str | None = None,
     max_paths: int = 256,
+    known: _Known | None = None,
 ) -> tuple[_Trail, ...]:
     """The paths of `requires`, each with the shape of every step, asked through `dialect`'s rules when provided.
 
@@ -1881,7 +1910,7 @@ def _step_paths(
     some step at every size the path takes in, and then at most
     `_MAX_TRAILS` times. The first trail of every path comes first.
     """
-    routes, _ = _walk(chain, facts, expect, max_paths, dialect, keep_shapes=True)
+    routes, _ = _walk(chain, facts, expect, max_paths, dialect, keep_shapes=True, known=known)
     ordered = itertools.chain.from_iterable(itertools.zip_longest(*(route.trails for route in routes)))
     return tuple(_Trail(_tidy_guard(trail.when), trail.shapes) for trail in ordered if trail is not None)
 

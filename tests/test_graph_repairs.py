@@ -24,6 +24,7 @@ from shaperules.chains import (
     Ref,
     Step,
     _joined,
+    _Known,
     _lookup_in,
     _resolve,
     _step_paths,
@@ -48,6 +49,7 @@ from shaperules.graph import (
 )
 
 from .oracle import SIZES, satisfiable
+from .test_smt import contexts
 
 
 def _run_step(step: Step, arrays: dict[str | int, np.ndarray[Any, Any]], sizes: dict[str, int]) -> Any:
@@ -733,7 +735,7 @@ def test_trails_join_only_where_the_shape_fits_all_of_them() -> None:
 
     def joined(*trails: tuple[Condition, Any]) -> list[tuple[str, Any]]:
         *old, new = (_Trail(when, shapes) for when, shapes in trails)
-        return [(str(trail.when), trail.shapes) for trail in _joined([tuple(old), (new,)], sr.Facts())]
+        return [(str(trail.when), trail.shapes) for trail in _joined([tuple(old), (new,)], _Known(sr.Facts()))]
 
     # `(A,)` is right for the first trail, where `A == B`, and not for the second, where only `C == 1` is known.
     assert joined((same, right), (unit, right), (other, left)) == [
@@ -745,17 +747,18 @@ def test_trails_join_only_where_the_shape_fits_all_of_them() -> None:
 
 
 def test_a_guard_is_implied_case_by_case() -> None:
+    facts = _Known(sr.Facts())
     known, one, three = compare("A", ">=", 2), compare("n", "==", 1), compare("n", "==", 3)
     # No fact can hold these two, so they are known only as they are written.
     left, right = compare("A*B", "!=", "C*D"), compare("A*C", "!=", "B*D")
     written = all_of(known, any_of(left, right))
-    assert _implies(written, [written], None)
-    assert _implies(written, [left, right], None)
-    assert not _implies(written, [left], None)
+    assert _implies(written, [written], facts)
+    assert _implies(written, [left, right], facts)
+    assert not _implies(written, [left], facts)
     # Each case states a fact of its own.
     either = all_of(known, any_of(one, three))
-    assert _implies(either, [compare("n", "<=", 2), three], None)
-    assert not _implies(either, [compare("n", "<=", 2)], None)
+    assert _implies(either, [compare("n", "<=", 2), three], facts)
+    assert not _implies(either, [compare("n", "<=", 2)], facts)
 
 
 def test_one_candidate_does_not_fill_the_repairs() -> None:
@@ -2024,3 +2027,95 @@ def test_property_guarded_repairs_keep_the_limit_on_axes(chain: Chain, expect: A
     rules = sr.library("numpy", max_axes=max_axes)
     for repair in rules.repair_graph(chain, expect=expect, allow_guarded=True, max_candidates=1000):
         _check_shapes(repair, _every_size(None, chain), rules)
+
+
+_EVEN, _ODD, _HD = (..., slice(None, None, 2)), (..., slice(1, None, 2)), "H*D"
+
+_ROTARY = Chain({"x": ("b", "h", "2*k", "t"), "cos": ("t", "k")}, [
+    Step("index", Ref("x"), _EVEN), Step("index", Ref("x"), _ODD),
+    Step("broadcast", Ref(0), Ref("cos")), Step("broadcast", Ref(1), Ref("cos")), Step("broadcast", Ref(2), Ref(3)),
+    Step("broadcast", Ref(1), Ref("cos")), Step("broadcast", Ref(0), Ref("cos")), Step("broadcast", Ref(5), Ref(6)),
+    Step("stack", [Ref(4), Ref(7)], axis=-1), Step("reshape", Ref(8), ("b", "h", "t", "2*k")),
+])
+"""A rotary embedding whose input has its last two axes the wrong way round."""
+
+_ATTENTION = Chain(
+    {"x": ("B", "T", _HD), **dict.fromkeys(("wq", "wk", "wv", "wo"), (_HD, _HD)), "mask": ("T", "T")},
+    [
+        *(Step("matmul", Ref("x"), Ref(w)) for w in ("wq", "wk", "wv")),
+        Step("reshape", Ref(0), ("B", "T", "H", "D")), Step("transpose", Ref(3), (0, 2, 1, 3)),
+        Step("reshape", Ref(1), ("B", "T", "H", "D")), Step("transpose", Ref(5), (0, 1, 2, 3)),
+        Step("reshape", Ref(2), ("B", "T", "H", "D")), Step("transpose", Ref(7), (0, 2, 1, 3)),
+        Step("swapaxes", Ref(6), -1, -2), Step("matmul", Ref(4), Ref(9)), Step("broadcast", Ref(10), Ref("mask")),
+        Step("matmul", Ref(11), Ref(8)), Step("transpose", Ref(12), (0, 2, 1, 3)),
+        Step("reshape", Ref(13), ("B", "T", _HD)), Step("matmul", Ref(14), Ref("wo")),
+        Step("broadcast", Ref(15), Ref("x")),
+    ],
+)
+"""An attention block in which the transpose of the keys, node 6, does not exchange two axes."""
+
+
+def _at_least(least: int, sizes: str) -> sr.Facts:
+    return functools.reduce(lambda facts, name: facts.at_least(name, least), sizes, sr.Facts())
+
+
+@pytest.mark.parametrize(("chain", "expect", "facts", "most", "repairs"), [
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 64),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 12),
+    (_ATTENTION, ("B", "T", _HD), None, 50, 64),
+])
+def test_a_guarded_search_asks_z3_little(
+    monkeypatch: pytest.MonkeyPatch, chain: Chain, expect: Any, facts: sr.Facts | None, most: int, repairs: int
+) -> None:
+    # Issue #357: these made 5082, 2945 and 2059 contexts, and make 207, 221 and 4.
+    made, found = contexts(
+        monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
+    )
+    assert made <= most and len(found) == repairs
+
+
+_NORMALIZATION = Chain({"x": ("b", "c", "h", "w"), "g": ("c2",)}, [
+    Step("reduce_shape", "mean", Ref("x"), (2, 3), keepdims=True),
+    Step("reduce_shape", "std", Ref("x"), (2, 3), keepdims=True),
+    Step("broadcast", Ref("x"), Ref(0), Ref(1)), Step("broadcast", Ref(2), Ref("g")),
+])
+"""A normalization, then a gain of the wrong shape."""
+
+_GROUP_NORM = Chain({"x": ("b", "g*c", "h", "w")}, [
+    Step("reshape", Ref("x"), ("b", "g", "c", "h", "w")), Step("reduce_shape", "mean", Ref(0), axis=(2, 3, 4)),
+    Step("broadcast", Ref(0), Ref(1)), Step("reshape", Ref(2), ("b", "g*c", "h", "w")),
+])
+"""A group norm whose mean forgets `keepdims=True`."""
+
+_EIGHT = Chain({"x": tuple("ABCDEKMN"), "y": tuple("NMKEDCBA")}, [
+    Step("broadcast", Ref("x"), ()), Step("broadcast", Ref(0), Ref("y")), Step("broadcast", Ref("y"), Ref("y")),
+    Step("broadcast", Ref(1), Ref(2)),
+])
+
+
+@pytest.mark.parametrize(("library", "chain", "expect", "facts", "repairs"), [
+    ("torch", _NORMALIZATION, None, None, 0),
+    ("numpy", _GROUP_NORM, ("b", "g*c", "h", "w"), _at_least(1, "bgchw"), 64),
+    ("numpy", _ATTENTION, ("B", "T", _HD), None, 26),
+    ("numpy", _EIGHT, tuple("NMKEDCBA"), None, 3),
+])
+def test_a_search_for_two_edits_asks_z3_little(
+    monkeypatch: pytest.MonkeyPatch, library: str, chain: Chain, expect: Any, facts: sr.Facts | None, repairs: int
+) -> None:
+    # Issue #356: these made 2992, 3090, 1063 and 910 contexts, and make 13, 0, 9 and 0.
+    repair = sr.library(library).repair_graph
+    made, found = contexts(monkeypatch, lambda: repair(chain, expect=expect, facts=facts, max_edits=2))
+    assert made <= 50 and len(found) == repairs
+
+
+def test_steps_that_make_one_call_share_an_answer() -> None:
+    same = Step("broadcast", Ref("x"), Ref("y"))
+    chain = Chain({"x": ("n", 1), "y": ("n", "m"), "z": ("n", 1)}, [
+        same, same, Step("broadcast", Ref("z"), Ref("y")), Step("broadcast", Ref("y"), Ref("x")),
+        Step("reduce", Ref("x"), axis=0), Step("reduce", Ref("x"), axis=False),
+    ])
+    search = graph._Search(chain, None, None, None, False)
+    calls = [node.call for node in search.user]
+    # The third reads another operand of the same shape, and the fourth has the two exchanged. `False` is not `0`.
+    assert calls[:4] == [calls[0]] * 4 and len(set(calls)) == 3
+    assert len(search._answers) == 4
