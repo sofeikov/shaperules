@@ -143,11 +143,12 @@ Layouts model NumPy's memory views alone; calling `sr.library("jax").requires(..
 
 ## Open paths and the path cap
 
-A path stops and enters `open` in three situations:
+A path stops and enters `open` in four situations:
 
 - A step answers `Unknown` without `cases` (for example, `reshape` with a symbolic divisor such as `("m", -1)`, an operand holding `ANY`, or a run of axes `*B`).
 - A step's condition depends on a fresh size minted by an unnamed `Mask(shape)`; naming the length (`Mask(shape, length="k")`) makes `k` an input name so the path stays closed.
 - A step produces more than `max_paths` live paths (256 by default): the pass stops and opens the paths entering that step with the reason `"too many cases"`.
+- With `no_copy=True`, a `reshape` or another view has too many cases: the reason is `"too many layout cases"`. Whether NumPy keeps the buffer depends on which axes are 0 or 1 and on which products of sizes are equal. The search for these cases stops after 256 steps. `max_paths` does not change it. Fewer names in the shapes help. Facts narrow the cases only once they are all written.
 
 ```python
 >>> open_chain = Chain(

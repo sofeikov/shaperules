@@ -13,7 +13,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import Known, Layout, Unknown, adapters
+from shaperules import Known, Layout, Unknown, _smt, adapters
 from shaperules.adapters import Adapter, AdapterOp, AdapterStep
 from shaperules.cases import FALSE, TRUE
 
@@ -53,6 +53,17 @@ def test_split_then_permute_attention_adapter() -> None:
     assert y.shape == (2, 3, 4, 5)
     assert np.shares_memory(x, y)
     assert np.array_equal(y, x.reshape(2, 4, 3, 5).swapaxes(1, 2))
+
+
+def test_the_guard_of_an_adapter_is_settled_within_a_small_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #322: Z3 worked to its full limit on each guard. This one needs Z3: of H and T, one is at most 1."""
+    limits: list[int] = []
+    prove = _smt._prove_condition_cached
+    monkeypatch.setattr(_smt, "_prove_condition_cached", lambda *args: limits.append(args[2]) or prove(*args))
+    facts = sr.Facts().equal("P", "H*T").at_most("P", 3)
+    (adapter,) = sr.synthesize_adapter(("H", "T", "D"), expect=("T", "H*D"), facts=facts)
+    assert adapter.guard == TRUE and adapter.complete
+    assert limits and max(limits) <= 2_000
 
 
 def test_permute_then_merge_is_guarded_never_flat_reshape() -> None:

@@ -114,7 +114,7 @@ Writing the cases costs more than the rule. A broadcast of `(n, m)` with `(3, 4)
 
 So an `Unknown` holds what writes its cases, and writes them the first time `cases` is read; a pickle holds the cases themselves. Without facts, a rule in the trial costs about 1 µs more than before. They are written with no facts set, as the rule would have written them, wherever they are read.
 
-Given facts, a rule writes its cases at once, since it reads them to answer: the same broadcast takes about 80 µs with `facts=`, where it took 22 µs before the cases. Only a call that ends `Unknown` pays it; the integer fast paths and the answers proven before the cases are reached are unchanged.
+Given facts, a rule writes its cases at once, since it reads them to answer (the rules of `shaperules.layout` do not read them, so they still write them on the first read): the same broadcast takes about 80 µs with `facts=`, where it took 22 µs before the cases. Only a call that ends `Unknown` pays it; the integer fast paths and the answers proven before the cases are reached are unchanged.
 
 ## How it is checked
 

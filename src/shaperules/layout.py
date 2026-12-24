@@ -49,6 +49,7 @@ from .dims import (
     ShapeLike,
     Sizes,
     _formula,
+    _has_floor,
     add,
     at_least,
     at_most,
@@ -64,6 +65,7 @@ from .dims import (
     never_negative,
     never_positive,
     normalize,
+    prod,
     ranked,
     sub,
     unequal,
@@ -517,7 +519,7 @@ def _reshape(
     if isinstance(answer, Unknown):
         return Unknown(answer.reason)
     target = cast(Sizes, answer.value)
-    if any(_is_zero(d) for d in layout.shape) or _proven(c_contiguous(layout)):
+    if _in_c_order(layout.shape, layout.strides):
         # No element, or every element in place: NumPy only relabels.
         return Known(Reshaped(True, Layout(target, _c_strides(target), layout.offset)))
     kept = _without_ones(layout)
@@ -1251,10 +1253,6 @@ def _is_zero(d: Dim) -> bool:
     return at_most(d, 0)
 
 
-def _proven(answer: Outcome[bool]) -> bool:
-    return isinstance(answer, Known) and answer.value
-
-
 def _c_strides(shape: Sizes) -> tuple[Stride, ...]:
     """The strides of C order: each the product of the sizes after it."""
     out: list[Stride] = []
@@ -1367,6 +1365,18 @@ def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcom
     )
 
 
+def _in_c_order(shape: Sizes, strides: tuple[Stride, ...]) -> bool:
+    """Whether `_contiguous` answers `Known(True)`: it stops at the first axis that is not proven to fit."""
+    if any(_is_zero(d) for d in shape):
+        return True
+    step: Stride = 1
+    for d, s in zip(reversed(shape), reversed(strides), strict=True):
+        if not (equal(d, 1) or equal(s, step)):
+            return False
+        step = mul(step, d)
+    return True
+
+
 def _apart_when_large(a: Stride, b: Stride) -> bool:
     """`apart_when_large` for strides, which may be negative: whether they differ wherever no name is 0 or 1."""
     if isinstance(a, int) and isinstance(b, int):
@@ -1470,10 +1480,16 @@ def _split(kept: list[tuple[Dim, Stride]], target: Sizes, offset: Stride) -> Kno
 # Cases for contiguity, ravel, reshape, index and squeeze (#184).
 
 _MAX_LAYOUT_CASES = 256
+"""The most cases of one call, and the most places in the tree of `reshape`.
+
+A place asks Z3 a few questions, each within Z3's own resource limit, so this bounds the solver work too.
+"""
+
+_RAN_OUT = "too many layout cases"
 
 
 class _NoLayoutCases(Exception):
-    """Raised internally when a layout call's cases cannot be written (ANY, symbolic step, or too many branches)."""
+    """Raised internally when a layout call's cases cannot be written: a size or a stride is `ANY`."""
 
 
 def _copy_refusal(message: str = "reshape copies the array") -> Refused:
@@ -1481,21 +1497,19 @@ def _copy_refusal(message: str = "reshape copies the array") -> Refused:
 
 
 def _with_layout_cases(answer: Unknown[Any], writer: Callable[[], Split | None]) -> Unknown[Any]:
-    """Attach lazy layout cases to an `Unknown`, narrowed by active facts if any (keeping `answer` itself)."""
+    """The `Unknown` with its cases, written when they are first read, and narrowed by the facts active now, if any."""
     facts = ACTIVE.get()
-    if facts is None:
-        return cast("Unknown[Any]", _cases.later(answer, [writer]))
-    token = ACTIVE.set(None)
-    try:
-        made = writer()
-    finally:
-        ACTIVE.reset(token)
+    return cast(
+        "Unknown[Any]", _cases.later(answer, [writer if facts is None else partial(_narrowed, writer, facts)])
+    )
+
+
+def _narrowed(writer: Callable[[], Split | None], facts: Facts) -> Split | None:
+    made = writer()
     if made is None:
-        return answer
-    narrowed = Cases((made,)).under(facts)
-    if isinstance(narrowed, Cases):
-        return _cases.holding(answer, narrowed)
-    return _cases.holding(answer, Cases((Split((Case(TRUE, narrowed),)),)))
+        return None
+    left = Cases((made,)).under(facts)
+    return left.splits[0] if isinstance(left, Cases) else Split((Case(TRUE, left),))
 
 
 def _contiguous_condition(shape: Sizes, strides: tuple[Stride, ...]) -> Condition | None:
@@ -1633,7 +1647,7 @@ def _reshape_tree(
 ) -> None:
     budget[0] -= 1
     if budget[0] < 0:
-        raise _NoLayoutCases
+        raise _cases.RanOut(_RAN_OUT)
     if (
         any(isinstance(d, AnyDim) for d in lay.shape)
         or any(isinstance(s, AnyDim) for s in lay.strides)
@@ -1643,10 +1657,7 @@ def _reshape_tree(
         raise _NoLayoutCases
 
     # Place 0: already empty or C-contiguous under branch facts.
-    if (
-        any(at_most(d, 0, facts) for d in lay.shape)
-        or _given(facts, _contiguous, lay.shape, lay.strides, "C") == Known(True)
-    ):
+    if any(at_most(d, 0, facts) for d in lay.shape) or _given(facts, _in_c_order, lay.shape, lay.strides):
         out.append(Case(when, Known(Reshaped(True, _c_layout(target, lay.offset)))))
         return
 
@@ -1737,6 +1748,14 @@ def _sub_split_state(
     return od, os_, nd, ns, np2, op2, off
 
 
+def _hardness(pair: tuple[Dim, Dim]) -> tuple[bool, bool, int]:
+    """How hard two products are to compare: a product that is `ANY`, a division, then the degree of the difference."""
+    diff = sub(*pair)
+    if not isinstance(diff, PolyForm):
+        return isinstance(diff, AnyDim), False, 0
+    return False, _has_floor(diff), max(len(mono) for mono, _ in diff.terms)
+
+
 def _split_tree(
     olddims: list[Dim],
     oldstrides: list[Stride],
@@ -1756,17 +1775,17 @@ def _split_tree(
 ) -> None:
     budget[0] -= 1
     if budget[0] < 0:
-        raise _NoLayoutCases
+        raise _cases.RanOut(_RAN_OUT)
     if ni >= len(newdims) or oi >= len(olddims):
         out.append(Case(when, Known(Reshaped(True, Layout(tuple(newdims), tuple(newstrides), offset)))))
         return
-    if isinstance(np_, AnyDim) or isinstance(op, AnyDim):
+    # The sizes from `ni` and from `oi` on have equal products, so the group's new product is the smaller one
+    # just where the product of the new sizes after it is the larger one.
+    new, old = min((np_, op), (prod(olddims[oj:]), prod(newdims[nj:])), key=_hardness)
+    if isinstance(new, AnyDim) or isinstance(old, AnyDim):
         raise _NoLayoutCases
-
-    # If both sides have reached the end, their products are equal by the shape check.
-    at_end = nj >= len(newdims) and oj >= len(olddims)
-    known_order = 0 if at_end else _given(facts, _compare, np_, op)
-    c_eq = TRUE if known_order == 0 else compare(np_, "==", op)
+    known_order = _given(facts, _compare, new, old)
+    c_eq = TRUE if known_order == 0 else compare(new, "==", old)
     v_eq: bool | None = True if known_order == 0 else False if known_order is not None else c_eq.under(facts)
 
     # Branch 1: np_ == op -> check C-order strides inside group [oi, oj) and advance.
@@ -1783,12 +1802,12 @@ def _split_tree(
                     od, os_, nd, ns, _, _, off = subbed
                     _check_group_strides(od, os_, nd, list(ns), oi, oj, ni, nj, oi, off, w_eq, f_eq, out, budget)
 
-    if at_end or v_eq is True:
+    if v_eq is True:
         return
 
     # Branch 2: np_ < op -> grow new side.
     if nj < len(newdims) and known_order != 1:
-        c_lt = TRUE if known_order == -1 else compare(np_, "<=", add(op, -1))
+        c_lt = TRUE if known_order == -1 else compare(new, "<=", add(old, -1))
         if known_order == -1 or c_lt.under(facts) is not False:
             w_lt, pins_lt = _carry_layout_pins(all_of(when, c_lt))
             if w_lt != FALSE:
@@ -1806,7 +1825,7 @@ def _split_tree(
 
     # Branch 3: np_ > op -> grow old side.
     if oj < len(olddims) and known_order != -1:
-        c_gt = TRUE if known_order == 1 else compare(np_, ">=", add(op, 1))
+        c_gt = TRUE if known_order == 1 else compare(new, ">=", add(old, 1))
         if known_order == 1 or c_gt.under(facts) is not False:
             w_gt, pins_gt = _carry_layout_pins(all_of(when, c_gt))
             if w_gt != FALSE:
@@ -1976,7 +1995,7 @@ def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) 
     for _, opts in slice_choices:
         choice_count *= len(opts)
     if choice_count * len(shape_cases) > _MAX_LAYOUT_CASES:
-        return None
+        raise _cases.RanOut(_RAN_OUT)
 
     out: list[Case[Any]] = []
     for sc in shape_cases:
@@ -2064,7 +2083,7 @@ def _layout_squeeze_cases(
     for opts in axis_choices:
         count *= len(opts)
     if count > _MAX_LAYOUT_CASES:
-        return None
+        raise _cases.RanOut(_RAN_OUT)
 
     out: list[Case[Any]] = []
     for combo in itertools.product(*axis_choices):

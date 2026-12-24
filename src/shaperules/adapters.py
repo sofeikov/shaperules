@@ -33,7 +33,7 @@ from . import forms
 from . import layout as _layout
 from ._gate import gated
 from .axes import expand_dims, moveaxis, squeeze, swapaxes, transpose
-from .cases import FALSE, TRUE, Condition
+from .cases import _LAYOUT_RLIMIT, FALSE, TRUE, Condition, _reduce
 from .chains import Chain, Ref, Step, _Scalar, _Unlaid, requires
 from .dims import (
     AnyDim,
@@ -1368,10 +1368,10 @@ def _prove_buffer(
         return TRUE, True, Unknown("every step is a view")
 
     pre = requires(_adapter_chain(steps, source, initial_layout), facts=facts, expect=target, no_copy=True)
-    verdict = pre.guard.under(facts)
-    if verdict is True:
+    left = _reduce(pre.guard, Facts() if facts is None else facts, rlimit=_LAYOUT_RLIMIT)
+    if left == TRUE:
         return TRUE, True, doubt
-    if verdict is False or not pre.paths:
+    if left == FALSE or not pre.paths:
         # No path keeps the buffer. That proves a copy only where no path was left open.
         return FALSE, pre.complete, Unknown(pre.open[0].reason) if pre.open else doubt
     return pre.guard, pre.complete, doubt
