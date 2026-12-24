@@ -2091,3 +2091,50 @@ def test_a_guarded_search_asks_z3_little(
         monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
     )
     assert made <= most and found == repairs
+
+
+_NORMALIZATION = Chain({"x": ("b", "c", "h", "w"), "g": ("c2",)}, [
+    Step("reduce_shape", "mean", Ref("x"), (2, 3), keepdims=True),
+    Step("reduce_shape", "std", Ref("x"), (2, 3), keepdims=True),
+    Step("broadcast", Ref("x"), Ref(0), Ref(1)), Step("broadcast", Ref(2), Ref("g")),
+])
+"""A normalization, then a gain of the wrong shape."""
+
+_GROUP_NORM = Chain({"x": ("b", "g*c", "h", "w")}, [
+    Step("reshape", Ref("x"), ("b", "g", "c", "h", "w")), Step("reduce_shape", "mean", Ref(0), axis=(2, 3, 4)),
+    Step("broadcast", Ref(0), Ref(1)), Step("reshape", Ref(2), ("b", "g*c", "h", "w")),
+])
+"""A group norm whose mean forgets `keepdims=True`."""
+
+_EIGHT = Chain({"x": tuple("ABCDEKMN"), "y": tuple("NMKEDCBA")}, [
+    Step("broadcast", Ref("x"), ()), Step("broadcast", Ref(0), Ref("y")), Step("broadcast", Ref("y"), Ref("y")),
+    Step("broadcast", Ref(1), Ref(2)),
+])
+
+
+@pytest.mark.parametrize(("library", "chain", "expect", "facts", "repairs"), [
+    ("torch", _NORMALIZATION, None, None, 0),
+    ("numpy", _GROUP_NORM, ("b", "g*c", "h", "w"), _at_least(1, "bgchw"), 64),
+    ("numpy", _ATTENTION, ("B", "T", _HD), None, 26),
+    ("numpy", _EIGHT, tuple("NMKEDCBA"), None, 3),
+])
+def test_a_search_for_two_edits_asks_z3_little(
+    monkeypatch: pytest.MonkeyPatch, library: str, chain: Chain, expect: Any, facts: sr.Facts | None, repairs: int
+) -> None:
+    # Issue #356: these made 2992, 3090, 1063 and 910 contexts, and make 13, 0, 9 and 0.
+    repair = sr.library(library).repair_graph
+    made, found = _contexts(monkeypatch, lambda: repair(chain, expect=expect, facts=facts, max_edits=2))
+    assert made <= 50 and found == repairs
+
+
+def test_steps_that_make_one_call_share_an_answer() -> None:
+    same = Step("broadcast", Ref("x"), Ref("y"))
+    chain = Chain({"x": ("n", 1), "y": ("n", "m"), "z": ("n", 1)}, [
+        same, same, Step("broadcast", Ref("z"), Ref("y")), Step("broadcast", Ref("y"), Ref("x")),
+        Step("reduce", Ref("x"), axis=0), Step("reduce", Ref("x"), axis=False),
+    ])
+    search = graph._Search(chain, None, None, None, False)
+    calls = [node.call for node in search.user]
+    # The third reads another operand of the same shape, and the fourth has the two exchanged. `False` is not `0`.
+    assert calls[:4] == [calls[0]] * 4 and len(set(calls)) == 3
+    assert len(search._answers) == 4

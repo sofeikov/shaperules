@@ -147,7 +147,10 @@ class _Standing(IntEnum):
     """How far a draft runs, worst first."""
 
     REFUSED = 0
-    """A step is refused, raises or is `Unknown` without cases, or the result is another shape than `expect`."""
+    """A step is refused, raises or is `Unknown` without cases, or the result is another shape than `expect`.
+
+    Where no guard is asked for, so is each draft that is not `PROVEN`: whether it has cases is not looked up.
+    """
 
     CASES = 1
     """A step is `Unknown` with cases, or the result may be `expect`: it may run under a guard."""
@@ -176,11 +179,13 @@ class _Node:
     Attributes:
         step: The step, reading a `_Fed` where an adapter feeds it.
         number: What tells it from the other nodes of the search.
+        call: What it shares with the nodes that make the same call, whatever operands they read.
         reads: Its operands, each with its place.
     """
 
     step: Step
     number: int
+    call: int
     reads: tuple[tuple[ArgLoc, Ref], ...]
 
 
@@ -431,10 +436,10 @@ def _repair_graph_bound(
         raise ValueError(f"max_candidates must be a positive int, not {max_candidates!r}")
 
     wanted = None if expect is None else as_shape(expect)
-    search = _Search(chain, wanted, facts, dialect)
+    search = _Search(chain, wanted, facts, dialect, allow_guarded)
     if search.run(search.user).standing is _Standing.PROVEN:
         return (_build_repair((), chain, _forward_pass(chain, facts, dialect)[0], TRUE),)
-    found = search.repairs(max_edits, allow_insert, allow_guarded)
+    found = search.repairs(max_edits, allow_insert)
     return tuple(itertools.islice(search.ranked(found), max_candidates))
 
 
@@ -444,18 +449,22 @@ class _Search:
     A draft is the user's chain with some edits made. It has the steps the
     user's chain has, so an index means the same step in all of them: an
     adapter adds no step, and the step it feeds reads a `_Fed` instead. Most
-    drafts differ in one step, so the rules' answers are kept by step and
+    drafts differ in one step, so the rules' answers are kept by call and
     operand shapes, and each question is asked once.
     """
 
-    def __init__(self, chain: Chain, wanted: Shape | None, facts: Facts | None, dialect: Any | None) -> None:
+    def __init__(
+        self, chain: Chain, wanted: Shape | None, facts: Facts | None, dialect: Any | None, allow_guarded: bool
+    ) -> None:
         self.chain = chain
         self.wanted = wanted
         self.facts = facts
         self.dialect = dialect
+        self.allow_guarded = allow_guarded
         self.same = _one_spelling(facts)
         self.known = _Known(Facts() if facts is None else facts)
         self._nodes: dict[str, _Node] = {}
+        self._calls: dict[str, int] = {}
         self._answers: dict[tuple[int, tuple[Shape | None, ...]], Outcome[Shape] | None] = {}
         self._edges: dict[tuple[Any, ...], list[tuple[ArgLoc, Ref, ShapeDemand, ShapeDemand]]] = {}
         self._solutions: dict[tuple[Any, ...], list[Step]] = {}
@@ -475,9 +484,13 @@ class _Search:
 
     def node(self, index: int, step: Step) -> _Node:
         """The one node of `step` at `index`."""
-        text = f"{index} {step.rule}({_text(step.args)}, {_text(sorted(step.kwargs.items()))})"
+        text = f"{index} {_call_text(step)}"
         if text not in self._nodes:
-            self._nodes[text] = _Node(step, len(self._nodes), tuple(_operand_refs(step)))
+            places = itertools.count()
+            call = _call_text(_with_refs(step, lambda _: Ref(next(places))))
+            self._nodes[text] = _Node(
+                step, len(self._nodes), self._calls.setdefault(call, len(self._calls)), tuple(_operand_refs(step))
+            )
         return self._nodes[text]
 
     def unfed(self, index: int, node: _Node) -> _Node:
@@ -528,7 +541,7 @@ class _Search:
 
     def answer(self, node: _Node, values: Mapping[str | int, Shape]) -> Outcome[Shape] | None:
         """What the rule says of a step over the shapes in `values`, or None where it raises."""
-        key = (node.number, tuple(values.get(ref.to) for _, ref in node.reads))
+        key = (node.call, tuple(values.get(ref.to) for _, ref in node.reads))
         if key not in self._answers:
             try:
                 self._answers[key] = _ask_step(node.step, values, self.facts, self.dialect)
@@ -612,7 +625,7 @@ class _Search:
                     values[ref.to] = ref.target
             outcome = self.answer(node, values)
             if not isinstance(outcome, Known):
-                return _Run(values, index, _split(outcome))
+                return _Run(values, index, self.unproven(outcome))
             values[index] = outcome.value
         return _Run(values, len(draft), self.result(values[len(draft) - 1]))
 
@@ -629,10 +642,18 @@ class _Search:
                     values[index] = outcome.value
         return values
 
+    def unproven(self, outcome: Outcome[Shape] | None) -> _Standing:
+        """How far a step stands that is not `Known`."""
+        # The cases are written when they are first read, which can cost more than the rule itself.
+        split = self.allow_guarded and isinstance(outcome, Unknown) and outcome.cases is not None
+        return _Standing.CASES if split else _Standing.REFUSED
+
     def result(self, shape: Shape) -> _Standing:
         """How well the shape of the last step fits what is asked for."""
         if self.wanted is None or _matches(shape, self.wanted, self.facts):
             return _Standing.PROVEN
+        if not self.allow_guarded:
+            return _Standing.REFUSED
         return _Standing.CASES if _may_match(shape, self.wanted, self.facts) else _Standing.REFUSED
 
     # --- Backward ---
@@ -682,7 +703,7 @@ class _Search:
 
     # --- The search ---
 
-    def repairs(self, max_edits: int, allow_insert: bool, allow_guarded: bool) -> list[_Found]:
+    def repairs(self, max_edits: int, allow_insert: bool) -> list[_Found]:
         """Every draft found that runs, of up to `max_edits` edits.
 
         The drafts are expanded in the order of their edits' number. One the
@@ -700,7 +721,7 @@ class _Search:
             if not heap:
                 break
             count, late, _, draft = heapq.heappop(heap)
-            for place, guess, child in self.children(draft, max_edits - count, allow_insert, allow_guarded):
+            for place, guess, child in self.children(draft, max_edits - count, allow_insert):
                 guess = max(others[draft], guess)
                 if child in others:
                     others[child] = min(others[child], guess)
@@ -721,7 +742,7 @@ class _Search:
             for least in [less for less in smaller if not any(sub in smaller for sub in self.fewer(less))] or [draft]:
                 found.setdefault(least, _Found(least, _Proof.RULES, TRUE, self.run(least).values))
         listed = list(found.values())
-        if allow_guarded:
+        if self.allow_guarded:
             # An order of axes that no step asks for fits where enough sizes are equal, and a path costs much to follow.
             # So only the likeliest are followed, each as the one edit, and none where a repair is proven.
             alone = [draft for draft, guess in others.items() if guess and len(self.changes(draft)) == 1]
@@ -737,9 +758,7 @@ class _Search:
                         waiting.append(less)
         return listed
 
-    def children(
-        self, draft: Draft, left: int, allow_insert: bool, allow_guarded: bool
-    ) -> Iterator[tuple[int, int, Draft]]:
+    def children(self, draft: Draft, left: int, allow_insert: bool) -> Iterator[tuple[int, int, Draft]]:
         """The drafts one edit on from `draft`, with 1 where the edit is `late` and how far it is a guess.
 
         `left` edits may still be made. A repair edits the first step that is
@@ -754,7 +773,7 @@ class _Search:
         shared = self.demands(draft, values, reach, None)
         # The steps after an edited one see its result only, so one answer serves for every edit that gives it.
         ends: dict[tuple[int, Shape], _Standing] = {}
-        least = _Standing.CASES if allow_guarded else _Standing.PROVEN
+        least = _Standing.CASES if self.allow_guarded else _Standing.PROVEN
 
         def serves(index: int, node: _Node, fed: _Fed | None = None) -> bool:
             """Whether to keep `draft` with `node` at `index`."""
@@ -762,7 +781,7 @@ class _Search:
                 return True
             outcome = self.answer(node, {**values, fed.to: fed.target} if fed is not None else values)
             if not isinstance(outcome, Known):
-                return _split(outcome) >= least
+                return self.unproven(outcome) >= least
             key = (index, outcome.value)
             if key not in ends:
                 changed = (*draft[:index], node, *draft[index + 1:])
@@ -1088,11 +1107,6 @@ def _forward_pass(chain: Chain, facts: Facts | None, dialect: Any | None) -> tup
         values[index] = outcome.value
         shapes.append(outcome.value)
     return tuple(shapes), len(chain.steps)
-
-
-def _split(outcome: Outcome[Shape] | None) -> _Standing:
-    """How far a step stands that is not `Known`."""
-    return _Standing.CASES if isinstance(outcome, Unknown) and outcome.cases is not None else _Standing.REFUSED
 
 
 def _ask_step(
@@ -1538,6 +1552,11 @@ def _text(value: Any) -> str:
         return f"{type(value).__name__}({operator.index(value)})"
     except TypeError:
         return f"{type(value).__name__} at {id(value)}"
+
+
+def _call_text(step: Step) -> str:
+    """A step as text, the same for two steps only where they are one."""
+    return f"{step.rule}({_text(step.args)}, {_text(sorted(step.kwargs.items()))})"
 
 
 def _changed_fields(before: Step, after: Step) -> list[tuple[str, Any, Any]]:
