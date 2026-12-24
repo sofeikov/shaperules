@@ -60,13 +60,13 @@ from .chains import (
     Step,
     _fresh_in,
     _given_by,
+    _Known,
     _lookup_in,
     _resolve,
     _Scalar,
     _Source,
     _step_paths,
     _Unlaid,
-    _ways,
 )
 from .dims import (
     ANY,
@@ -454,6 +454,7 @@ class _Search:
         self.facts = facts
         self.dialect = dialect
         self.same = _one_spelling(facts)
+        self.known = _Known(Facts() if facts is None else facts)
         self._nodes: dict[str, _Node] = {}
         self._answers: dict[tuple[int, tuple[Shape | None, ...]], Outcome[Shape] | None] = {}
         self._edges: dict[tuple[Any, ...], list[tuple[ArgLoc, Ref, ShapeDemand, ShapeDemand]]] = {}
@@ -860,7 +861,7 @@ class _Search:
             plain = [] if draft == self.user else [
                 guard for guard, gives in as_written if self.wanted is not None or gives[-1] == shapes[-1]
             ]
-            if verdict is False or _implies(when, (*fewer, *plain), self.facts):
+            if verdict is False or _implies(when, (*fewer, *plain), self.known):
                 continue
             values = dict(around)
             values.update(enumerate(shapes))
@@ -913,7 +914,7 @@ class _Search:
 
     def walk(self, chain: Chain) -> tuple[tuple[Condition, ShapeList], ...]:
         """The paths through `chain` that give the shape asked for, none where a step cannot be asked."""
-        ask = functools.partial(_step_paths, self.dialect, chain, facts=self.facts)
+        ask = functools.partial(_step_paths, self.dialect, chain, facts=self.facts, known=self.known)
         wanted = self.wanted
         try:
             if wanted is None or _open_run(wanted) is None:
@@ -1140,21 +1141,22 @@ def _interferes(draft: Draft, blame: int, reach: Sequence[frozenset[int]]) -> bo
     return any(index != blame and _reads_twice(draft[index], reach[blame]) for index in reach[blame])
 
 
-def _implies(when: Condition, guards: Sequence[Condition], facts: Facts | None) -> bool:
+def _implies(when: Condition, guards: Sequence[Condition], known: _Known) -> bool:
     """Whether one of `guards` is known to hold wherever `when` and the facts do, one for each case of `when`."""
-    return all(_way_implies(when, way, guards, facts) for way in _ways(when))
+    return all(_way_implies(when, way, guards, known.where) for way in known.ways(when))
 
 
-def _way_implies(when: Condition, way: Condition, guards: Sequence[Condition], facts: Facts | None) -> bool:
+def _way_implies(
+    when: Condition, way: Condition, guards: Sequence[Condition], where: Callable[[Condition], Facts | None]
+) -> bool:
     """`_implies` for `way`, one case of `when`."""
     if not guards:
         return False
     stated = (*_parts(when), *_parts(way))
     if any(all(part in stated for part in _parts(guard)) for guard in guards):
         return True
-    try:
-        known = way.facts_part(facts)
-    except Contradiction:
+    known = where(way)
+    if known is None:
         return True
     # What `when` states may be more than facts can hold, such as `A == 0 or A+1 == B`.
     if any(all(part in stated or part.under(known) is True for part in _parts(guard)) for guard in guards):

@@ -3,6 +3,8 @@
 All `import z3` calls live here, loaded lazily on first use. An answer
 depends only on the question:
 
+- A few small sizes are tried first (`_witness`). One that breaks a claim
+  shows that it has no proof, and Z3 is not asked.
 - Every query gets a `z3.Context` of its own. In a shared one, earlier
   queries number the terms, and the numbers steer the search.
 - `Facts` reach Z3 sorted, since equal `Facts` can be stated in any order.
@@ -39,7 +41,7 @@ from math import gcd, isqrt
 from operator import mul
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, TypeVar
 
-from . import forms
+from . import _witness, forms
 from .forms import Floor, PolyForm
 
 if TYPE_CHECKING:
@@ -88,6 +90,9 @@ _MAX_ATOMS = 256
 
 _MAX_REMAINDERS = 64
 """The largest divisor of a floored division in a quadratic equation that `_sizes` solves."""
+
+_MAX_WAYS = 4
+"""How many parts of a condition joined by "or" are tried one by one before Z3 is asked."""
 
 _MAX_OPEN_PINS = 3
 """`_solve_unique_impl` stops looking for pinned names after this many it cannot decide."""
@@ -325,6 +330,21 @@ def _reduced(size: PolyForm, divisor: int) -> tuple[PolyForm, int]:
     """`divisor` divides `size`, without the integer factor that they share: `4 | 6*n` is `2 | 3*n`."""
     common = gcd(divisor, *(coeff for _, coeff in size.terms))
     return PolyForm(tuple((mono, coeff // common) for mono, coeff in size.terms)), divisor // common
+
+
+def _tried(stated: Stated, sizes: Sequence[Dim | int], *equations: Equation) -> Iterator[_witness.Sizes]:
+    """The assignments that a question over `sizes` is tried at, first those at which `equations` hold.
+
+    None where one of `sizes` is `ANY`.
+    """
+    asked = _witness.names_of(sizes)
+    if asked is None:
+        return
+    put = _rewritten(stated)[0]
+    solved = _rewritten(stated, equations)[0] if equations else put
+    if solved != put:
+        yield from _witness.points(solved, stated, asked)
+    yield from _witness.points(put, stated, asked)
 
 
 def _is_any(value: object) -> bool:
@@ -645,6 +665,8 @@ def _collect_names(value: Dim | int, out: set[str]) -> None:
 
 @lru_cache(maxsize=2048)
 def _check_stated_sat_cached(stated: Stated, rlimit: int) -> bool | None:
+    if next(_tried(stated, ()), None) is not None:
+        return True
     verdict = _Question(stated, lambda env: None).decide(lambda env, _: (), rlimit)
     return None if verdict == "unknown" else verdict == "sat"
 
@@ -694,6 +716,13 @@ def _solve_unique_impl(
 def _unique_from_stated_cached(
     stated: Stated, names: tuple[str, ...], rlimit: int
 ) -> tuple[TriResult, tuple[tuple[str, int], ...]]:
+    seen: dict[str, int] = {}
+    left = set(names)
+    for sizes in _tried(stated, [forms.atom(name) for name in names]):
+        left -= {name for name in left if seen.setdefault(name, sizes[name]) != sizes[name]}
+        if not left:
+            # Each name has two sizes, so none is pinned.
+            return "sat", ()
     return _solve_unique_impl(stated, (), names, rlimit)
 
 
@@ -781,6 +810,9 @@ def _prove_poly_cached(
         raise ValueError(f"unsupported operator: {op!r}")
     if _proved_by_squares(expr, op, rhs):
         return True
+    for sizes in _tried(stated, (expr, rhs), *(((expr, rhs),) if op == "!=" else ())):
+        if not _witness.compared(_witness.value(expr, sizes), op, _witness.value(rhs, sizes)):
+            return False
 
     def _build(env: _Env) -> tuple[Any, ...]:
         if env.put is not None:
@@ -803,7 +835,8 @@ def prove_poly(
     """Prove `expr op rhs` under `stated`.
 
     Returns True when it holds for all assignments, False when a
-    counterexample exists, and None when Z3 returns `unknown`.
+    counterexample exists, and None when none is found and Z3 returns
+    `unknown`.
     """
     return _prove_poly_cached(_canonical(stated), expr, op, rhs, rlimit)
 
@@ -851,6 +884,8 @@ def _prove_divides_cached(
     unconditional = _poly_divides_residues(expr, divisor)
     if unconditional is not None:
         return unconditional
+    if len({forms.evaluate(expr, sizes) % divisor == 0 for sizes in _tried(stated, (expr,))}) == 2:
+        return None
     question = _Question(stated, lambda env: to_z3(expr, env) % env.int(divisor))
     never_fails = question.decide(lambda env, rest: [rest != 0], rlimit)
     if never_fails == "unsat":
@@ -870,9 +905,56 @@ def prove_divides(
     return _prove_divides_cached(_canonical(stated), expr, divisor, rlimit)
 
 
+def _at_sizes(stated: Stated, cond: Condition) -> set[bool]:
+    """Whether `cond` holds at each of the sizes tried, up to the first two that differ."""
+    asked = [side for left, _, right in _sides(cond) for side in (left, right)]
+    found: set[bool] = set()
+    for way in _parts(cond, "AnyOf")[:_MAX_WAYS]:
+        for sizes in _tried(stated, asked, *_paired(way, "==")):
+            found.add(cond._holds(sizes))
+            if len(found) == 2:
+                return found
+    return found
+
+
+def _parts(cond: Condition, joined: str) -> tuple[Condition, ...]:
+    """The parts of a condition of the class `joined`, `AllOf` or `AnyOf`, and any other condition as its one part."""
+    return cond.parts if cond.__class__.__name__ == joined else (cond,)  # type: ignore[attr-defined]
+
+
+def _paired(cond: Condition, op: str) -> list[Equation]:
+    """The sides of each comparison by `op` among the parts that `cond` joins by "and"."""
+    compared = [part for part in _parts(cond, "AllOf") if part.__class__.__name__ == "Compare"]
+    return [(part.left, part.right) for part in compared if part.op == op]  # type: ignore[attr-defined]
+
+
+def _clashes(cond: Condition) -> bool:
+    """Whether `cond` states `a == b` beside `a != b`, in each of its parts where it joins them by "or"."""
+    return all(
+        not {frozenset(pair) for pair in _paired(way, "==")}.isdisjoint(map(frozenset, _paired(way, "!=")))
+        for way in _parts(cond, "AnyOf")
+    )
+
+
+def _sides(cond: Condition) -> list[tuple[Dim | int, str, Dim | int]]:
+    """Each comparison and each divisibility check in `cond`, with its two sides."""
+    cls = cond.__class__.__name__
+    if cls == "Compare":
+        return [(cond.left, cond.op, cond.right)]  # type: ignore[attr-defined]
+    if cls == "Divides":
+        return [(cond.size, "%", cond.divisor)]  # type: ignore[attr-defined]
+    return [side for part in cond.parts for side in _sides(part)]  # type: ignore[attr-defined]
+
+
 @lru_cache(maxsize=2048)
 @_or_undecided(None)
 def _prove_condition_cached(stated: Stated, cond: Condition, rlimit: int) -> bool | None:
+    found = _at_sizes(stated, cond)
+    if len(found) == 2:
+        return None
+    if found and _clashes(cond):
+        # Some sizes keep to the facts, so the condition does not hold for want of any.
+        return False
     question = _Question(stated, lambda env: condition_to_z3(cond, env))
     always = question.decide(lambda env, holds: [env.z3.Not(holds)], rlimit)
     if always == "unsat":
@@ -970,6 +1052,8 @@ def _joint_unsat_cached(
         return [*size_exprs, *(to_z3(forms.atom(name), env) >= 2 for name in large)], constraint_exprs
 
     large = [name for name in sorted(free_names) if name not in fixed_low_names]
+    if _fits_at_sizes(stated, constraints, sizes, large):
+        return False
     question = _Question(stated, _build)
     if assume_large and not question.built[1]:
         return False
@@ -982,6 +1066,25 @@ def _joint_unsat_cached(
     if verdict == "unknown" and stated:
         return _joint_unsat_cached(constraints, sizes, (), assume_large, fixed_low_names, rlimit)
     return False
+
+
+def _fits_at_sizes(
+    stated: Stated, constraints: tuple[Constraint, ...], sizes: tuple[Dim | int, ...], large: Sequence[str]
+) -> bool:
+    """Whether `constraints` hold at some of the sizes tried, with each name of `large` 2 or more."""
+    sides = [side for _, a, b in constraints for side in (a, b)]
+    least: Stated = tuple((name, ">=", 2) for name in large)
+    equal = [(a, b) for kind, a, b in constraints if kind == "meet" or (large and a != 1 and b != 1)]
+    return any(
+        all(_witness.value(size, at) >= 0 for size in sizes)
+        and all(_fits(kind, _witness.value(a, at), _witness.value(b, at)) for kind, a, b in constraints)
+        for at in _tried(_canonical((*stated, *least)), [*sides, *sizes], *equal)
+    )
+
+
+def _fits(kind: str, a: int, b: int) -> bool:
+    """Whether two sizes fit as `kind` asks."""
+    return a == b or (kind != "meet" and a == 1) or (kind == "broadcast" and b == 1)
 
 
 def joint_unsat(

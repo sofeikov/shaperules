@@ -6,6 +6,7 @@ import functools
 import itertools
 import os
 import pickle
+import sys
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
@@ -15,7 +16,7 @@ from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import graph
+from shaperules import _smt, graph
 from shaperules.cases import FALSE, TRUE, Condition, all_of, any_of, compare
 from shaperules.chains import (
     _MAX_TRAILS,
@@ -24,6 +25,7 @@ from shaperules.chains import (
     Ref,
     Step,
     _joined,
+    _Known,
     _lookup_in,
     _resolve,
     _step_paths,
@@ -733,7 +735,7 @@ def test_trails_join_only_where_the_shape_fits_all_of_them() -> None:
 
     def joined(*trails: tuple[Condition, Any]) -> list[tuple[str, Any]]:
         *old, new = (_Trail(when, shapes) for when, shapes in trails)
-        return [(str(trail.when), trail.shapes) for trail in _joined([tuple(old), (new,)], sr.Facts())]
+        return [(str(trail.when), trail.shapes) for trail in _joined([tuple(old), (new,)], _Known(sr.Facts()))]
 
     # `(A,)` is right for the first trail, where `A == B`, and not for the second, where only `C == 1` is known.
     assert joined((same, right), (unit, right), (other, left)) == [
@@ -745,17 +747,18 @@ def test_trails_join_only_where_the_shape_fits_all_of_them() -> None:
 
 
 def test_a_guard_is_implied_case_by_case() -> None:
+    facts = _Known(sr.Facts())
     known, one, three = compare("A", ">=", 2), compare("n", "==", 1), compare("n", "==", 3)
     # No fact can hold these two, so they are known only as they are written.
     left, right = compare("A*B", "!=", "C*D"), compare("A*C", "!=", "B*D")
     written = all_of(known, any_of(left, right))
-    assert _implies(written, [written], None)
-    assert _implies(written, [left, right], None)
-    assert not _implies(written, [left], None)
+    assert _implies(written, [written], facts)
+    assert _implies(written, [left, right], facts)
+    assert not _implies(written, [left], facts)
     # Each case states a fact of its own.
     either = all_of(known, any_of(one, three))
-    assert _implies(either, [compare("n", "<=", 2), three], None)
-    assert not _implies(either, [compare("n", "<=", 2)], None)
+    assert _implies(either, [compare("n", "<=", 2), three], facts)
+    assert not _implies(either, [compare("n", "<=", 2)], facts)
 
 
 def test_one_candidate_does_not_fill_the_repairs() -> None:
@@ -2024,3 +2027,67 @@ def test_property_guarded_repairs_keep_the_limit_on_axes(chain: Chain, expect: A
     rules = sr.library("numpy", max_axes=max_axes)
     for repair in rules.repair_graph(chain, expect=expect, allow_guarded=True, max_candidates=1000):
         _check_shapes(repair, _every_size(None, chain), rules)
+
+
+def _contexts(monkeypatch: pytest.MonkeyPatch, ask: Callable[[], tuple[GraphRepair, ...]]) -> tuple[int, int]:
+    """How many contexts of Z3 a call makes, one for each question put to it, and how many repairs it gives."""
+    for name, module in tuple(sys.modules.items()):
+        if name.startswith("shaperules."):
+            for cached in tuple(vars(module).values()):
+                if hasattr(cached, "cache_clear"):
+                    cached.cache_clear()
+    made, count = _smt._z3, itertools.count()
+
+    def counted() -> tuple[Any, Any]:
+        next(count)
+        return made()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_smt, "_z3", counted)
+        found = ask()
+    return next(count), len(found)
+
+
+_EVEN, _ODD, _HD = (..., slice(None, None, 2)), (..., slice(1, None, 2)), "H*D"
+
+_ROTARY = Chain({"x": ("b", "h", "2*k", "t"), "cos": ("t", "k")}, [
+    Step("index", Ref("x"), _EVEN), Step("index", Ref("x"), _ODD),
+    Step("broadcast", Ref(0), Ref("cos")), Step("broadcast", Ref(1), Ref("cos")), Step("broadcast", Ref(2), Ref(3)),
+    Step("broadcast", Ref(1), Ref("cos")), Step("broadcast", Ref(0), Ref("cos")), Step("broadcast", Ref(5), Ref(6)),
+    Step("stack", [Ref(4), Ref(7)], axis=-1), Step("reshape", Ref(8), ("b", "h", "t", "2*k")),
+])
+"""A rotary embedding whose input has its last two axes the wrong way round."""
+
+_ATTENTION = Chain(
+    {"x": ("B", "T", _HD), **dict.fromkeys(("wq", "wk", "wv", "wo"), (_HD, _HD)), "mask": ("T", "T")},
+    [
+        *(Step("matmul", Ref("x"), Ref(w)) for w in ("wq", "wk", "wv")),
+        Step("reshape", Ref(0), ("B", "T", "H", "D")), Step("transpose", Ref(3), (0, 2, 1, 3)),
+        Step("reshape", Ref(1), ("B", "T", "H", "D")), Step("transpose", Ref(5), (0, 1, 2, 3)),
+        Step("reshape", Ref(2), ("B", "T", "H", "D")), Step("transpose", Ref(7), (0, 2, 1, 3)),
+        Step("swapaxes", Ref(6), -1, -2), Step("matmul", Ref(4), Ref(9)), Step("broadcast", Ref(10), Ref("mask")),
+        Step("matmul", Ref(11), Ref(8)), Step("transpose", Ref(12), (0, 2, 1, 3)),
+        Step("reshape", Ref(13), ("B", "T", _HD)), Step("matmul", Ref(14), Ref("wo")),
+        Step("broadcast", Ref(15), Ref("x")),
+    ],
+)
+"""An attention block in which the transpose of the keys, node 6, does not exchange two axes."""
+
+
+def _at_least(least: int, sizes: str) -> sr.Facts:
+    return functools.reduce(lambda facts, name: facts.at_least(name, least), sizes, sr.Facts())
+
+
+@pytest.mark.parametrize(("chain", "expect", "facts", "most", "repairs"), [
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 64),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 12),
+    (_ATTENTION, ("B", "T", _HD), None, 50, 64),
+])
+def test_a_guarded_search_asks_z3_little(
+    monkeypatch: pytest.MonkeyPatch, chain: Chain, expect: Any, facts: sr.Facts | None, most: int, repairs: int
+) -> None:
+    # Issue #357: these made 5082, 2945 and 2059 contexts, and make 207, 221 and 4.
+    made, found = _contexts(
+        monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
+    )
+    assert made <= most and found == repairs
