@@ -1271,6 +1271,9 @@ size_widths = st.one_of(
 
 @RUNS
 @given(shapes(max_rank=3), size_widths, st.sampled_from(["constant", "edge", "reflect", "wrap", "empty", "maximum"]))
+@example(("n", "3"), [(0, "k - 2"), (0, -1)], "constant")
+@example(("0",), "k", "edge")
+@example(("3",), "1 - k", "constant")
 def test_pad_by_sizes(shape: tuple[str, ...], pad_width: object, mode: str) -> None:
     answer = sr.pad(seen(shape), _counts_seen(pad_width), mode)  # type: ignore[arg-type]
     check(

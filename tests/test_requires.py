@@ -1902,3 +1902,14 @@ def test_the_limits_take_from_a_guard_the_sizes_they_refuse(
             assert shapes and all(any(not isinstance(size, int) for size in shape) for shape in shapes), (
                 chain, pre.guard, sizes, shapes,
             )
+
+
+def test_a_cropped_axis_does_not_prove_a_guard() -> None:
+    """Issue #351: torch crops axis 1, and raises for axis 0 at `n = 2` and `k = 3`; the guard was True."""
+    chain = Chain(inputs={"x": ("n", 8)}, steps=[Step("pad", Ref("x"), [("k", "-k"), (0, -1)])])
+    torch = sr.library("torch")
+    pre = torch.requires(chain)
+    assert not pre.guard.holds({"n": 2, "k": 3}) and pre.guard.holds({"n": 3, "k": 3}) and pre.complete
+    # Widths that are never negative leave the certain crop alone.
+    padded = torch.requires(replace(chain, steps=[Step("pad", Ref("x"), [("k", "k"), (0, -1)])]))
+    assert padded.guard == TRUE and padded.complete

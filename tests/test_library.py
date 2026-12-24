@@ -1745,6 +1745,51 @@ def test_named_sizes_cropped_by_pad() -> None:
     assert run(lambda: sr.pad((), -1, mode="edge")) == sr.Known(())
 
 
+def test_a_cropped_axis_leaves_the_doubt_of_another() -> None:
+    """Issue #351: a width certain to crop one axis hid that a width of another may be negative."""
+    run = functions_under(pad_negative=PadNegative.CROPS)
+    long = sr.Facts().at_least("n", 8)
+    for widths, likely in (([(0, "n-8"), (0, -1)], ("n-4", 5)), ([(0, -1), (0, "n-8")], (3, "n-2"))):
+        answer = run(lambda widths=widths: sr.pad((4, 6), widths))
+        assert isinstance(answer, sr.Unknown) and answer.reason.endswith("may be negative"), widths
+        assert answer.likely == sr.Known(as_shape(likely)), widths
+        # A width that is a size, or that the facts hold to one, leaves none.
+        assert run(lambda widths=widths: sr.pad((4, 6), widths, facts=long)) == sr.Known(as_shape(likely)), widths
+    assert run(lambda: sr.pad((4, 6), [(0, "n"), (0, -1)])) == sr.Known(as_shape(("n+4", 5)))
+    # Two axes in doubt are both named, and a likely refusal of either is the answer's.
+    both = run(lambda: sr.pad(("m", 6), [(0, -1), (0, "n-8")]))
+    assert "of size m, below 0" in both.reason and "(0, n-8) of axis 1" in both.reason
+    assert both.likely == sr.Known(as_shape(("m-1", "n-2")))
+    assert kind(run(lambda: sr.pad(("m", 1), [(0, -1), (0, "-n")])).likely) == "pad-width"
+    # Any width that leaves each axis at least 0 long crops, whichever its sign.
+    assert run(lambda: sr.pad((8, "n"), [(0, "n-8"), (0, "k")])) == sr.Known(as_shape(("n", "k+n")))
+    # The axis is cut before it is padded: 3 more after do not help the 2 elements that 3 before cut.
+    assert kind(run(lambda: sr.pad((2, 6), [(-3, 3), (0, "n-8")]))) == "pad-width"
+    # A certain refusal of one axis stands beside the doubt of another.
+    assert kind(run(lambda: sr.pad((4, 6), [(0, "n-8"), (0, -7)]))) == "pad-width"
+
+
+def test_a_pad_that_fits_only_at_0_or_1_is_likely_refused() -> None:
+    """Issue #351: the likely reading of an axis of 0 extended by `k`, which NumPy accepts at `k = 0` only."""
+    for mode in ("edge", "reflect", "symmetric", "wrap", "mean"):
+        for widths in ("k", (0, "k"), ("k", 0)):
+            answer = sr.pad((0,), widths, mode)
+            assert isinstance(answer, sr.Unknown) and kind(answer.likely) == "pad-empty-axis", (mode, widths)
+    assert sr.pad(("n",), "k", "edge").likely == sr.Known(as_shape(("n + 2*k",)))  # type: ignore[union-attr]
+    # `1 - k` is negative at every size but 0 and 1 of `k`; `k - 1` is not.
+    for shape in ((3,), ()):
+        assert kind(sr.pad(shape, "1 - k").likely) == "pad-width", shape  # type: ignore[union-attr]
+        assert isinstance(sr.pad(shape, "k - 1").likely, sr.Known), shape  # type: ignore[union-attr]
+    # Neither width is negative at every size, and one of the two is at each.
+    assert kind(sr.pad((2,), [("k - 9", "-k")])) == "pad-width"
+    assert isinstance(sr.pad((2,), [("k - 2", "-k")]), sr.Unknown)
+    # Where a negative width crops, the call is refused only where the axis is cut below 0.
+    run = functions_under(pad_negative=PadNegative.CROPS)
+    assert run(lambda: sr.pad((3,), [(0, "1 - k")])).likely == sr.Known(as_shape(("4 - k",)))
+    assert kind(run(lambda: sr.pad(("2 - m",), -1)).likely) == "pad-width"
+    assert kind(run(lambda: sr.pad(("k",), [(-1, "-k")]))) == "pad-width"
+
+
 def test_named_sizes_in_batched_searchsorted() -> None:
     run = functions_under(searchsorted_batched=True)
     maybe = run(lambda: sr.searchsorted(("n", 3), ("m", 5)))
