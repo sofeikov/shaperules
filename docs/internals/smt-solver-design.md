@@ -77,11 +77,38 @@ Six rules keep all three small. None of them reads a clock:
 - **No search for the bounds of products in a long pass (`smt.arith.nl.optimize_bounds` is off).** That step makes most of the long integers.
 - **Short runs of the Gröbner basis (`smt.arith.nl.grobner_max_simplified` is 50).** The long passes of a query with a grouped product build no basis at all, since a basis puts the groups back together.
 
-A query has up to six passes, and the next one runs where the last answers `unknown`. The first three are short: each gets a twentieth of `rlimit` and assumes no bound. In so few steps no integer gets long. The first runs as described, the second without branching, and the third without Gröbner bases. The last three repeat them with the bound on each name: the first of them with the full `rlimit`, and the other two with three times that. The first pass alone decides about 98 of 100 queries of the test suite. Of 16,000 random hard queries, of degree up to 30, the longest took 9.4 s and 99 of 100 took under 1 s. Of 1,600 random queries with integers of up to 2000 bits, the longest took 9.1 s. The slowest queries found have many coefficients of 100 to 350 bits: of 500 such queries, one took 16 s and 19 took over 5 s. These limits come from measurements on Z3 5.5.0, the oldest release shaperules takes: Z3 gives no promise for the time of one step.
+A query has up to six passes, and the next one runs where the last answers `unknown`. The first three are short: each gets a twentieth of `rlimit` and assumes no bound. In so few steps no integer gets long. The first runs as described, the second without branching, and the third without Gröbner bases. The last three repeat them with the bound on each name: the first of them with the full `rlimit`, and the other two with three times that. The first pass alone decides about 98 of 100 queries of the test suite. Of 16,000 random hard queries, of degree up to 30, the longest took 9.4 s and 99 of 100 took under 1 s. Of 1,600 random queries with integers of up to 2000 bits, the longest took 9.1 s. The slowest queries found have many coefficients of 100 to 350 bits: of 500 such queries, one took 16 s and 19 took over 5 s. In a later set of 939, one system of equations with 8386 bits took 97 s, over its passes with and without the facts. These limits come from measurements on Z3 5.5.0, the oldest release shaperules takes: Z3 gives no promise for the time of one step.
+
+A question that the three short passes leave open is asked again in fewer names (section 2.2), with the short passes and the first long one. Only what is still open then gets the three long passes as it was written. Where pinned names are looked for (`solve_unique`), the long passes come first, since the names found depend on the solutions found. So a question makes at most ten checks, and at most 8.3 times `rlimit` steps in place of 7.15.
 
 Two exact checks in Python settle common cases that the passes leave open: a sum of squares is never negative (`n*n + m*m - 2*n*m >= 0`), and a stated `n != m` proves `n*n != m*m`, since `n*n - m*m == (n - m)*(n + m)`.
 
 Some questions stay undecided. For example, `n*n == m*m` with `n != m` has no solution, and `Facts` does not raise `Contradiction` for it.
+
+### 2.2 The facts are put into the question
+
+Z3 does not see by itself that `b*d == 8*b*(d//8)` where 8 divides `d`, since the names `b` and `d` meet in a product. The exact real algebra that is off (section 2.1) decided some of these, and so did a tactic of `z3.Solver` that puts equalities into the question. `_rewritten` does that step in Python, exactly and with no clock ([#349](https://github.com/sofeikov/shaperules/issues/349)). It takes one name after the other out of the facts:
+
+- **A name that is equal to a formula becomes the formula.** `d == h*k` puts `h*k` for `d`, in the other facts and in the question. Equalities that are left over stay facts: with `d == g*m` too, `h*k == g*m` stays. A formula that may be negative, as `b*c - 1` may, is stated to be at least 0, since the name was a size.
+- **A name that an integer divides becomes that integer times a new name.** With `8 | n` and `12 | n`, `n` becomes `24*k`. The divisions then fold in `forms.floor_div`: `(24*k)//8` is `3*k`. The new name holds a space, which no name of a user does.
+- **A name that a quadratic equation gives one size becomes that size.** `n*n + n == 10302` gives 101, by a square root in integers. The equation may hold one floored division, as `n*(n-1)//2 == 4950` does: `_sizes` tries each remainder. The equations of `match_shapes` count as facts here, so `h*w == 50176` with `h + w == 448` first loses `h`, and then `w` is 224.
+
+Then both sides of a comparison lose the factor that they share. No atom is negative, so `b*x <= b*y` is `b == 0 or x <= y`, and `b*x != b*y` is `b != 0 and x != y`. Both are exact, so a refusal still needs a proof that `b` is not 0.
+
+For example, take `b*h*k == b*g*m` with `d == h*k` and `d == g*m`. The facts become `h*k == g*m`, and the question becomes `b == 0 or h*k == g*m`. Z3 proves it in the first pass.
+
+The new question has a solution where the old one has: each step only leaves out a name whose value the others give, and no fact is dropped. So a proof, a refusal and a solution of the new question all hold for the old one, and `_Question.size` works out the names that were left out. Each step uses up an equality or a divisor, so equalities in a circle end. The facts are sorted first, so the order in which they were stated does not count.
+
+The result stays short: a formula of more than 64 terms, 256 atoms (`_MAX_ATOMS`) or a coefficient over 512 bits stops this step, and the names then stay as they are. The rules of section 2.1 for integers and products count for the new question too. Formulas that are put into each other give higher products and longer integers, and `rlimit` does not count that work. So two rules are stricter for the new question:
+
+- **Not asked over 2048 bits (`_FULL_BITS`).** With seven facts of degree up to 11 and integers of about 330 bits, the first short pass took 15.6 s on the rewritten question and 0.06 s on the one as written.
+- **No Gröbner basis beside a split product, in the short passes too.** On a question of 927 bits with facts of high degree, the first short pass took 7.8 s with one. The whole question now takes 0.15 s.
+
+Some kinds of questions about products stay open:
+
+- **A product of bounds**, as `m*a <= n*h` with `m <= n` and `a <= h`, or `4*(h//2)*(w//2) <= h*w`. This needs a new name for each difference, as `n = m + r`.
+- **A difference of two quadratic formulas under a floor**, as `n*(n+1)//2 != m*(m+1)//2` with `n != m`.
+- **A quadratic equation with two sizes that fit**, or one in two names that no other equation joins. Z3 gets these as they are.
 
 ## 3. Core module: `src/shaperules/_smt.py`
 
