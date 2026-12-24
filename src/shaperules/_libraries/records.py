@@ -322,8 +322,8 @@ class Indexing:
 
     NumPy and JAX decide by the places in the key, so it does:
     `a(2, 3, 4)[:, i, ..., i]` is `(5, 2)` for `i` of 5 positions. torch
-    decides by the axes of the array, where such a `...` is nothing, and
-    gives `(2, 5)`.
+    and MLX decide by the axes of the array, where such a `...` is nothing,
+    and give `(2, 5)`.
     """
     masks_before_broadcast: bool
     """Whether a mask that does not fit its axes is refused before index arrays that do not broadcast.
@@ -651,6 +651,12 @@ class Functions:
 
     Refused before anything else is read.
     """
+    repeat_python_count: bool
+    """Whether one count of `repeat` must be a Python int, a NumPy integer refused with `TypeError`.
+
+    array-api-strict takes an int or an array. Several counts are not read
+    here: they stand for an array.
+    """
     repeat_negative_refused: bool
     """Whether `repeat` refuses a negative count given alone even where no element reads it, on an empty axis.
 
@@ -723,10 +729,16 @@ class Functions:
 
     torch refuses it in every one with `TypeError`: its shape is a sequence,
     `(3,)`. MLX's `tile` takes one count, and its `reshape` and
-    `broadcast_to` refuse one size with `TypeError`. A Python int is a
-    shape of `broadcast` under every library but one that needs shapes
-    (`broadcast_needs_shapes`), and this says whether a NumPy integer is
-    one too.
+    `broadcast_to` refuse one size with `TypeError`, as array-api-strict's
+    `reshape` does. A Python int is a shape of `broadcast` under every
+    library but one that needs shapes (`broadcast_needs_shapes`), and this
+    says whether a NumPy integer is one too.
+    """
+    reshape_takes_list: bool
+    """Whether `reshape` takes a list as the shape, `[2, -1]`, and not only a tuple.
+
+    array-api-strict's refuses a list with `TypeError`, where its
+    `broadcast_to` takes one.
     """
 
 

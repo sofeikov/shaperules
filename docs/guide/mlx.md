@@ -65,6 +65,7 @@ The answer is MLX's wherever the two differ. These are the main differences, eac
 - **An integer or an index array alone is not checked.** As the whole key, a position out of range is taken, `x[7]` of an array of 5 elements, and the values of the result are undefined. It is refused only on an empty axis. In a tuple an integer is checked as NumPy checks it, and an integer beside index arrays is gathered like the arrays' positions, unchecked.
 - **A negative integer of a tuple is brought into range twice**, with no index array in the key: on an axis of size `n`, an integer `i` with `-2n <= i <= -n - 2` is taken as `i + 2n`, so `x[-4,]` of `(2, 3)` is `(3,)` where NumPy refuses. An axis whose size may fall in that stretch answers `Unknown`.
 - **A slice of step 0 answers `Unknown`.** MLX divides by the step: on Apple silicon the slice is empty, and on x86-64 Linux the process ends with SIGFPE ([#249](https://github.com/sofeikov/shaperules/issues/249)). No answer holds on every CPU.
+- **Whether index arrays stand together is decided by the array's axes**, so a `...` that stands for no axis does not keep them, or one and an integer, apart: `x[:, i, ..., 0]` of `(5, 3, 4)` is `(5, 2)` for `i` of 2 positions, where NumPy gives `(2, 5)`. Where the `...` stands for a run of axes alone, which may hold none, the answer is `Unknown` unless both orders give one shape. A fact that the run has an axis, `sr.Facts().rank_at_least("B", 1)`, settles it: the arrays are then apart.
 - **Positions on an empty axis** are taken only where the slice they gather holds no element, and MLX reads some slices of the key before the gather and others after, so such a key answers `Unknown`.
 
 ```python
@@ -80,6 +81,15 @@ Known(value=())
 'index-out-of-bounds'
 >>> mlx.index((2, 3), (-4,))
 Known(value=(3,))
+>>> mlx.index((5, 3, 4), (slice(None), sr.IntArray((2,)), ..., 0))
+Known(value=(5, 2))
+>>> sr.index((5, 3, 4), (slice(None), sr.IntArray((2,)), ..., 0))
+Known(value=(2, 5))
+>>> run, key = (5, 3, "*B", 4), (slice(None), sr.IntArray((2,)), ..., 0)
+>>> isinstance(mlx.index(run, key), sr.Unknown)
+True
+>>> mlx.index(run, key, facts=sr.Facts().rank_at_least("B", 1))
+Known(value=(2, 5, Run('B')))
 >>> print(mlx.index((3,), slice(None, None, 0)).reason)
 index: mlx's slice divides by its step: a step of 0 gives an empty slice on Apple silicon and ends the process on x86-64
 

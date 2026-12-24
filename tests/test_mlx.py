@@ -97,8 +97,8 @@ def test_the_types_and_exceptions_are_mlxs_own() -> None:
 
 def test_mlx_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.indexing, MLX.indexing) == {
-        "booleans", "int_beside_arrays", "lone_key_taken", "max_index_arrays", "max_key", "negative_doubled",
-        "written_positions", "zero_step_unknown",
+        "booleans", "empty_ellipsis_separates", "int_beside_arrays", "lone_key_taken", "max_index_arrays", "max_key",
+        "negative_doubled", "written_positions", "zero_step_unknown",
     }
     assert MLX.indexing.int_beside_arrays is IntRole.GATHERED
     assert MLX.indexing.booleans is not None and MLX.indexing.booleans.raises == "ValueError"
@@ -201,6 +201,13 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     ("index", ((4, 2), (-5,)), {}, "ValueError"),
     ("index", ((4, 2), (-6,)), {}, "(2,)"),
     ("index", ((2, 3), (-4, sr.IntArray((2,)))), {}, "(2,)"),
+    # A `...` that stands for no axis is nothing between index arrays, or one and an integer (#352); one for an axis is.
+    ("index", ((5, 3, 4), (slice(None), sr.IntArray((2,)), ..., 0)), {}, "(5, 2)"),
+    ("index", ((5, 3, 4), (slice(None), 0, ..., sr.IntArray((2,)))), {}, "(5, 2)"),
+    ("index", ((5, 3, 4), (slice(None), sr.IntArray((2,)), ..., sr.IntArray((2,)))), {}, "(5, 2)"),
+    ("index", ((5, 3), (None, sr.IntArray((2,)), ..., 0)), {}, "(1, 2)"),
+    ("index", ((5, 3, 4, 6), (slice(None), sr.IntArray((2,)), ..., sr.IntArray((2,)))), {}, "(2, 5, 4)"),
+    ("index", ((5, 3, 4), (slice(None), sr.IntArray((2,)), None, ..., 0)), {}, "(2, 5, 1)"),
     # No boolean index, a mask or a bool, read before the rest of the key.
     ("index", ((2,), sr.Mask((2,))), {}, "ValueError"),
     ("index", ((2,), (True,)), {}, "ValueError"),
@@ -277,6 +284,35 @@ def test_a_take_from_an_empty_axis_that_picks_nothing_is_unknown() -> None:
         answer = mlx.index(shape, key)
         assert isinstance(answer, sr.Unknown) and "index: mlx takes positions" in answer.reason, answer
     assert _kind(mlx.index((0, 3), (sr.IntArray((2,)),))) == "index-out-of-bounds"
+
+
+def test_an_ellipsis_that_may_stand_for_no_axis_is_read_by_the_axes() -> None:
+    """MLX reads by the axes whether index arrays stand together, so a run that may be empty leaves it open (#352)."""
+    mlx, i = _mlx(), sr.IntArray(("k",))
+    named = mlx.index(("b", "t", "h"), (slice(None), i, ..., 0))
+    assert isinstance(named, sr.Unknown) and named.likely == sr.Known((sr.dim("b"), sr.dim("k")))
+    facts = sr.Facts().at_least("b", 1).at_least("n", 1)
+    open_ = mlx.index(("b", "*B", 3), (None, i, ..., 0), facts=facts)
+    assert isinstance(open_, sr.Unknown) and "whether the run of axes is empty" in open_.reason
+    # With no axis kept before the first of them, their axes go first either way, and two sizes that are the same
+    # have no order.
+    assert mlx.index(("b", "*B", 3), (i, ..., 0), facts=facts) == sr.Known((sr.dim("k"), sr.Run("B")))
+    assert mlx.index((2, 4, "*B", 3), (slice(None), sr.IntArray((2,)), ..., 0)) == sr.Known((2, 2, sr.Run("B")))
+    assert mlx.index((3, 4, "*B", 3), (slice(1, None), sr.IntArray((2,)), ..., 0)) == sr.Known((2, 2, sr.Run("B")))
+    assert isinstance(mlx.index((5, 4, "*B", 3), (slice(None), sr.IntArray((2,)), ..., 0)), sr.Unknown)
+    # An axis beside the run is always between them, and so they are apart; NumPy's are apart whatever the run.
+    apart = sr.Known((sr.dim("k"), 1, sr.Run("B"), sr.dim("n")))
+    assert mlx.index(("b", "*B", "n", 3), (None, i, ..., 0), facts=facts) == apart
+    in_front = sr.Known((sr.dim("k"), 1, sr.Run("B")))
+    assert sr.index(("b", "*B", 3), (None, i, ..., 0), facts=facts) == in_front
+    # So does a fact that the run has an axis settle it.
+    assert mlx.index(("b", "*B", 3), (None, i, ..., 0), facts=facts.rank_at_least("B", 1)) == in_front
+    assert isinstance(mlx.index(("b", "*B", 3), (None, i, ..., 0), facts=facts.rank_at_least("C", 1)), sr.Unknown)
+    # A doubt that both orders share keeps its likely reading: the arrays likely do not broadcast.
+    doubted = mlx.index(("b", "*B", 3), (None, i, ..., sr.IntArray(("2*k",))), facts=facts)
+    assert isinstance(doubted, sr.Unknown) and "whether the run of axes is empty" in doubted.reason
+    assert doubted.doubts and isinstance(doubted.likely, sr.Refused)
+    assert doubted.likely.refusal.kind == "index-broadcast"
 
 
 def test_a_step_of_0_is_unknown() -> None:

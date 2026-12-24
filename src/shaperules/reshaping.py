@@ -77,9 +77,9 @@ def reshape(
         newshape: The shape asked for. One size may be -1, to be worked
             out from the number of elements; NumPy reads any negative size
             so, and a library that reads only -1 so refuses the others. A
-            single size stands for a one-axis shape. A size that may be
-            negative, such as `n - 1`, is read both ways, each where its
-            sign holds.
+            single size stands for a one-axis shape, and a list for a tuple,
+            under a library that takes them. A size that may be negative,
+            such as `n - 1`, is read both ways, each where its sign holds.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
@@ -94,8 +94,11 @@ def reshape(
     if newshape is None and casts():
         # `ndarray.reshape(None)` returns the array as it is; `numpy.reshape(a, None)` does on NumPy 2.5, not 2.1.
         return Unknown("reshape: NumPy 2.5 returns the array for the shape None, and 2.1 refuses it", Known(operand))
-    if _one_size(newshape) and "reshape" not in LIBRARY.get().functions.int_as_shape:
+    functions = LIBRARY.get().functions
+    if _one_size(newshape) and "reshape" not in functions.int_as_shape:
         return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is one size, not a sequence", "TypeError")
+    if isinstance(newshape, list) and not functions.reshape_takes_list:
+        return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is a list, not a tuple", "TypeError")
     arguments = LIBRARY.get().arguments
     if arguments.c_integers is not None:
         for item in _items(newshape):

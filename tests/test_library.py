@@ -1467,6 +1467,15 @@ def measured_functions() -> Functions:
     else:
         assert counts == sr.Known((3,)) and kind(sr.repeat((2,), [1, -1])) == "negative-size"
 
+    # One count as a NumPy integer: taken, or refused as array-api-strict refuses it, before the axis is read.
+    numpy_count = sr.repeat((3,), np.int64(2))
+    repeat_python_count = isinstance(numpy_count, sr.Refused)
+    if repeat_python_count:
+        assert kind(numpy_count) == kind(sr.repeat((3,), np.uint8(2), axis=5)) == "repeat-count-type"
+    else:
+        assert numpy_count == sr.Known((6,))
+    assert sr.repeat((3,), 2) == sr.Known((6,))
+
     # One integer as a shape, rule by rule.
     int_as_shape: set[str] = set()
     for name, one_int, shape in (
@@ -1507,6 +1516,13 @@ def measured_functions() -> Functions:
         assert isinstance(sr.broadcast_to((), (0, -1)), sr.Unknown)
     else:
         assert kind(kept) == kind(sr.broadcast_to((), (0, -1))) == "broadcast-to-negative"
+    # A list as the shape of `reshape`; `broadcast_to` takes one whatever the library.
+    listed = sr.reshape((2, 3), [3, -1])
+    reshape_takes_list = listed == sr.Known((3, 2))
+    if not reshape_takes_list:
+        assert kind(listed) == kind(sr.reshape(("n",), ["n"])) == kind(sr.reshape((2,), [])) == "shape-not-a-tuple"
+    assert sr.reshape((2, 3), (3, -1)) == sr.reshape((2, 3), "3, -1") == sr.Known((3, 2))
+    assert sr.broadcast_to((1,), [4]) == sr.Known((4,))
     # A sequence of one is a shape whatever the library.
     assert sr.tile((2, 3), (2,)) == sr.Known((2, 6)) and sr.reshape((2, 3), (6,)) == sr.Known((6,))
     assert sr.broadcast_to((1,), (4,)) == sr.Known((4,))
@@ -1629,6 +1645,7 @@ def measured_functions() -> Functions:
         expand_dims_one_axis=one_axis,
         repeat_scalar_axis=scalar_axis,
         repeat_one_count=repeat_one_count,
+        repeat_python_count=repeat_python_count,
         repeat_negative_refused=repeat_negative,
         tile_negative_refused=tile_negative,
         diff_needs_an_axis=diff_needs_an_axis,
@@ -1643,6 +1660,7 @@ def measured_functions() -> Functions:
         broadcast_needs_shapes=broadcast_needs_shapes,
         like_shape=like_shape,
         int_as_shape=frozenset(int_as_shape),
+        reshape_takes_list=reshape_takes_list,
     )
 
 
@@ -1657,6 +1675,7 @@ def functions_variants() -> Iterator[Functions]:
         "expand_dims_one_axis": [False, True],
         "repeat_scalar_axis": list(ScalarRepeat),
         "repeat_one_count": [False, True],
+        "repeat_python_count": [False, True],
         "repeat_negative_refused": [False, True],
         "tile_negative_refused": [False, True],
         "diff_needs_an_axis": [False, True],
@@ -1671,6 +1690,7 @@ def functions_variants() -> Iterator[Functions]:
         "broadcast_needs_shapes": [False, True],
         "like_shape": [False, True],
         "int_as_shape": [frozenset(), frozenset({"tile"}), frozenset({"tile", "reshape", "broadcast_to", "broadcast"})],
+        "reshape_takes_list": [False, True],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Functions)}
     for field, options in values.items():

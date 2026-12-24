@@ -48,7 +48,7 @@ A size is a size-range integer, a formula as text (`"n"`, `"2*n + 1"`), a form m
 - A shape is a `tuple` or a `list` of sizes, with at most one run of axes such as `"*B"`, or the same as text such as `"(n, 3)"`. A `torch.Size` is a shape too. A `range`, a namedtuple, a generator, a set and a NumPy array are not.
 - `shapes` of the joins and stacks (`concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`) and the `operands` of `repairs` are a `tuple` or a `list` of shapes.
 - An operand of `broadcast` and `broadcast_arrays` is a shape or one size-range integer. An operand of `function_shape` is a shape or a size.
-- A new shape, `newshape` of `reshape`, `target` of `broadcast_to` and `new_shape` of `like` (or `None` there), is one size, a `tuple` or a `list` of sizes, or text.
+- A new shape, `newshape` of `reshape`, `target` of `broadcast_to` and `new_shape` of `like` (or `None` there), is one size, a `tuple` or a `list` of sizes, or text. array-api-strict's `reshape` takes neither one size nor a `list`, and the rule answers `Refused` there.
 - `a_min` and `a_max` of `clip`, `prepend` and `append` of `diff`, and `expect` of `repairs` and `requires` are a shape or `None`.
 - `a` and `b` of `broadcast_pair` and `match_pair`, and `size` of `slice_length`, are one size.
 
@@ -58,7 +58,7 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 
 ## Counts, widths and positions
 
-- `repeats` of `repeat` and `reps` of `tile` are a count, or a `tuple` or a `list` of counts. A count is a size-range integer or a size.
+- `repeats` of `repeat` and `reps` of `tile` are a count, or a `tuple` or a `list` of counts. A count is a size-range integer or a size. array-api-strict's `repeat` takes no NumPy integer as its one count, and the rule answers `Refused` there.
 - `pad_width` of `pad` is a width, a non-empty `tuple` or `list` of widths, or a non-empty regular `tuple` or `list` of non-empty width sequences all of the same length (never ragged such as `([1], 1)` and never empty). A width is a size-range integer or a size.
 - `kth` of `partition` and `argpartition` is a size-range integer, or a `tuple` or a `list` of them.
 - `axes` of `tensordot` is an axis-range integer, the count, or a 2-element `tuple` or `list` giving the axes of each operand, each an axis-range integer or a `tuple` or `list` of them.

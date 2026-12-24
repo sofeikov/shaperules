@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 import shaperules as sr
@@ -26,6 +27,7 @@ from shaperules import _dialect
 from shaperules._libraries import NUMPY, generated, raises
 from shaperules._libraries.array_api_strict import ARRAY_API_STRICT
 from shaperules._libraries.records import Promotion
+from shaperules.chains import Chain, Ref, Step
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -109,7 +111,10 @@ def test_it_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.axes, ARRAY_API_STRICT.axes) == {"squeeze_needs_an_axis"}
     assert differing(NUMPY.joins, ARRAY_API_STRICT.joins) == set()
     assert differing(NUMPY.products, ARRAY_API_STRICT.products) == {"outer_vectors_only", "vecdot_pads"}
-    assert differing(NUMPY.functions, ARRAY_API_STRICT.functions) == {"like_shape"}
+    assert differing(NUMPY.functions, ARRAY_API_STRICT.functions) == {
+        "int_as_shape", "like_shape", "repeat_python_count", "reshape_takes_list",
+    }
+    assert NUMPY.functions.int_as_shape - ARRAY_API_STRICT.functions.int_as_shape == {"reshape"}
     assert ARRAY_API_STRICT.arguments == NUMPY.arguments
 
 
@@ -219,6 +224,23 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     # squeeze with its axes named.
     ("squeeze", ((1, 2),), {}, "ValueError"),
     ("squeeze", ((1, 2), 0), {}, "(2,)"),
+    # reshape by a tuple only, NumPy integers in it too, where broadcast_to takes one size and a list (#353).
+    ("reshape", ((2, 3), -1), {}, "TypeError"),
+    ("reshape", ((2, 3), 6), {}, "TypeError"),
+    ("reshape", ((2, 3), np.int64(6)), {}, "TypeError"),
+    ("reshape", ((), []), {}, "TypeError"),
+    ("reshape", ((2, 3), [6]), {}, "TypeError"),
+    ("reshape", ((2, 3), [2, -1]), {}, "TypeError"),
+    ("reshape", ((2, 3), (-1,)), {}, "(6,)"),
+    ("reshape", ((2, 3), (np.int64(2), -1)), {}, "(2, 3)"),
+    ("broadcast_to", ((3,), 3), {}, "(3,)"),
+    ("broadcast_to", ((3,), [2, 3]), {}, "(2, 3)"),
+    # repeat by one Python int, whatever the axis.
+    ("repeat", ((2, 3), 2, 0), {}, "(4, 3)"),
+    ("repeat", ((2, 3), np.int64(2), 0), {}, "TypeError"),
+    ("repeat", ((2, 3), np.uint8(2)), {}, "TypeError"),
+    ("repeat", ((2, 3), 2, np.int64(0)), {}, "(4, 3)"),
+    ("tile", ((2, 3), (np.int64(2),)), {}, "(2, 6)"),
     # result_type needs an array or a type beside Python numbers, and promotes no integer with a float.
     ("result_type", (1, 2.0), {}, "ValueError"),
     ("result_type", ("int8", 1), {}, "int8"),
@@ -259,6 +281,22 @@ def test_a_shape_argument_of_zeros_like_has_no_counterpart() -> None:
     answer = _strict().like((2, 3), (4,))
     assert isinstance(answer, sr.Unknown) and "takes no shape=" in answer.reason
     assert _strict().like((2, 3)) == sr.Known((2, 3))
+
+
+def test_a_step_with_a_shape_or_count_it_does_not_take_never_runs() -> None:
+    """`requires` never gives the guard `True` to a chain with such a step, which NumPy runs (#353)."""
+    strict = _strict()
+    for step in (Step("reshape", Ref("x"), -1), Step("reshape", Ref("x"), [-1]), Step("repeat", Ref("x"), np.int64(2))):
+        assert str(strict.requires(Chain({"x": ("n", "m")}, [step])).guard) == "False", step
+        assert str(sr.requires(Chain({"x": ("n", "m")}, [step])).guard) == "True", step
+    for step in (Step("reshape", Ref("x"), (-1,)), Step("repeat", Ref("x"), 2)):
+        assert str(strict.requires(Chain({"x": ("n", "m")}, [step])).guard) == "True", step
+    # Sizes that are names are refused by how they are written, not left open.
+    assert _kind(strict.reshape(("n",), "n")) == _kind(strict.reshape(("n",), ["n"])) == "shape-not-a-tuple"
+    assert strict.reshape(("n",), ("n",)) == strict.reshape(("n",), "n,") == sr.Known((sr.dim("n"),))
+    # Several counts stand for an array of them, and a count that is a name for a Python int.
+    assert strict.repeat((2, 3), [1, 2], 0) == sr.Known((3, 3))
+    assert strict.repeat(("n",), "k") == sr.repeat(("n",), "k")
 
 
 def test_vecdot_with_a_run_is_answered_where_the_axis_is_each_operands_own() -> None:

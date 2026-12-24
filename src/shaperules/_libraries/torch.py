@@ -170,6 +170,7 @@ FUNCTIONS = Functions(
     expand_dims_one_axis=True,
     repeat_scalar_axis=ScalarRepeat.REFUSED,
     repeat_one_count=False,
+    repeat_python_count=False,
     repeat_negative_refused=True,
     tile_negative_refused=False,
     diff_needs_an_axis=True,
@@ -184,6 +185,7 @@ FUNCTIONS = Functions(
     broadcast_needs_shapes=False,
     like_shape=True,
     int_as_shape=frozenset(),
+    reshape_takes_list=True,
 )
 
 VERSIONS = Versions(oldest=(2, 15), newest=(2, 15))
