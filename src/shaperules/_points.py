@@ -80,8 +80,9 @@ class Points:
     def _product(self, mono: forms.Monomial) -> list[int]:
         found = self._products.get(mono)
         if found is None:
-            last = self._atom(mono[-1])
-            found = last if len(mono) == 1 else list(map(operator.mul, self._product(mono[:-1]), last))
+            found = self._atom(mono[0])
+            for atom in mono[1:]:
+                found = list(map(operator.mul, found, self._atom(atom)))
             self._products[mono] = found
         return found
 

@@ -122,6 +122,23 @@ def test_a_claim_about_an_unknown_name_or_size_goes_to_z3() -> None:
     assert not _points.pins_none(_points.narrowed(seen._seen, (("a", "==", 3),)), ("a",))
 
 
+def test_a_product_of_many_factors_is_compared() -> None:
+    """A product is worked out in a loop: one of a thousand factors does not reach Python's limit of recursion."""
+    size = "*".join(["n"] * 1100)
+    assert str(compare(size, "<=", "k*m")) == f"{size} <= k*m"
+
+
+def test_only_a_claim_for_z3_draws_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    drawn: list[object] = []
+    seeing = _points.seeing
+    monkeypatch.setattr(_points, "seeing", lambda facts, names: drawn.append(names) or seeing(facts, names))
+    compare("a + b", "==", "c + d")
+    assert not drawn
+    compare("a*b", "==", "c + d")
+    compare("3*a + 5*b", "==", 4)
+    assert len(drawn) == 2
+
+
 def test_points_forget_what_they_keep(monkeypatch: pytest.MonkeyPatch) -> None:
     # The points without facts serve the whole process.
     monkeypatch.setattr(_points, "_MOST_KEPT", 10)

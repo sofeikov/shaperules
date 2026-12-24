@@ -63,6 +63,7 @@ from .dims import (
     substitute,
     unequal,
 )
+from .dims import _needs_smt as _asks_smt
 from .facts import Contradiction, Facts, _solve_unit, _stated
 from .forms import PolyForm
 from .outcome import Known, Refused
@@ -1068,7 +1069,9 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
         if low == 0:
             op = "=="
     out = Compare(left, op, right)
-    verdict = out.under(_points.seeing(_NO_FACTS, out.names()))
+    # Only a claim that would go to Z3 is worth the points.
+    known = _points.seeing(_NO_FACTS, out.names()) if _asks_smt(difference, None, check_frobenius=True) else _NO_FACTS
+    verdict = out.under(known)
     return out if verdict is None else TRUE if verdict else FALSE
 
 
