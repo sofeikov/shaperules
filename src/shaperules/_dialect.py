@@ -283,6 +283,10 @@ class Dialect:
         self.max_axes, self.max_size = _limit("max_axes", max_axes), _limit("max_size", max_size)
         limits = {"max_axes": self.max_axes, "max_size": self.max_size}
         self._settings = dict(settings or {}) | {key: value for key, value in limits.items() if value is not None}
+        self._limited: Limited | None = (
+            None if self.max_axes is None and self.max_size is None
+            else functools.partial(_limited, profile, self.max_axes, self.max_size)
+        )
         why_not = dict(why_not or {})
         self.dtypes = LibraryDtypes(profile.dtypes)
         # An object's own attributes come before the class's static methods.
@@ -294,7 +298,7 @@ class Dialect:
                 if rule == "repair_graph"
                 else _dialect_synthesize_adapter(self, profile)
                 if rule == "synthesize_adapter"
-                else _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule), (self.max_axes, self.max_size))
+                else _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule), self._limited)
                 if rule in kept
                 else _not_held(rule, _RULE_FUNCTIONS[rule], profile, why_not.get(rule))
                 for rule in RULES
@@ -427,7 +431,7 @@ def _answering(
     rule: Callable[P, R],
     profile: Library,
     bug: Bug | None = None,
-    limits: tuple[int | None, int | None] = (None, None),
+    limited: Limited | None = None,
 ) -> Callable[P, R]:
     """`rule`, answering for `profile`'s library: the library is set for the call alone.
 
@@ -435,12 +439,11 @@ def _answering(
     library no longer set; each rule binds what it needs into them. A call
     `bug` finds answers `Unknown`, with the reason it gives, in place of
     the rule's answer: `bug` is asked after the rule, with the library
-    set, as the rule is (`Bug`). `limits` are the most axes and the
-    largest size a `Known` result may have (`_within`), None for no limit.
+    set, as the rule is (`Bug`). `limited` holds the answer to the limits of
+    the `Dialect` (`_limited`), None for no limit.
     """
     set_library, reset = LIBRARY.set, LIBRARY.reset
-    if limits != (None, None) and name == "repairs":
-        max_axes, max_size = limits
+    if limited is not None and name == "repairs":
 
         @functools.wraps(rule)
         def repaired(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -450,16 +453,10 @@ def _answering(
                 # A repair is a call this `Dialect` proves: its result is held to the limits, as the rule's is,
                 # and its operands to the library's limit on them.
                 asked = _repaired_rule(cast(Any, args[0] if args else kwargs["rule"]))
-                most = profile.operand_axes.get(asked) if max_axes is not None else None
-                facts = kwargs.get("facts")
-                stated = facts if isinstance(facts, Facts) else None
+                facts = {"facts": kwargs.get("facts")}
                 kept = tuple(
                     repair for repair in found
-                    if isinstance(_within(Known(repair.result), asked, max_axes, max_size, stated), Known)
-                    and (
-                        most is None
-                        or _operands_within(asked, Known(repair.result), repair.operands, {}, most, max_axes) is None
-                    )
+                    if isinstance(limited(asked, Known(repair.result), repair.operands, facts), Known)
                 )
             finally:
                 reset(token)
@@ -467,10 +464,7 @@ def _answering(
 
         return repaired
 
-    held = limits != (None, None) and (name in SHAPED or name in SIZED)
-    max_axes, max_size = limits
-    # The library's limit on the axes of an operand of this rule, held with the limit on a result's.
-    most = profile.operand_axes.get(name) if held and max_axes is not None else None
+    held = limited if name in SHAPED or name in SIZED else None
     asked = None if bug is None else _bug_asker(rule, bug)
 
     @functools.wraps(rule)
@@ -482,18 +476,10 @@ def _answering(
                 reason = asked(args, kwargs, got)
                 if reason is not None:
                     return cast(R, Unknown(f"{profile.name} {reason}"))
-            past = None if most is None else _operands_within(name, got, args, kwargs, most, max_axes)
+            if held is not None:
+                got = cast(R, held(name, got, args, kwargs))
         finally:
             reset(token)
-        if held:
-            if isinstance(got, Known):
-                facts = kwargs.get("facts")
-                got = cast(R, _within(got, name, max_axes, max_size, facts if isinstance(facts, Facts) else None))
-                # A result past the limits is refused first, as NumPy makes the result before it iterates.
-                if isinstance(got, Known) and past is not None:
-                    got = cast(R, past)
-            elif past is not None:
-                got = cast(R, past)
         return _relabel(got, profile, name, args, kwargs)
 
     return answer
@@ -541,6 +527,31 @@ SIZED: frozenset[str] = frozenset({"broadcast_pair", "match_pair", "slice_length
 
 _INDEXING_AXES = frozenset({"index", "stack"})
 """The rules for which NumPy raises `IndexError` for too many axes, as indexing does; the rest raise `ValueError`."""
+
+
+Limited = Callable[[str, Any, tuple[Any, ...], dict[str, Any]], Any]
+"""`_limited` for one library and its limits: given a rule's name, its answer and the call, the answer held to them."""
+
+
+def _limited(
+    profile: Library, max_axes: int | None, max_size: int | None,
+    rule: str, answer: Any, args: tuple[Any, ...], kwargs: dict[str, Any],
+) -> Any:
+    """`answer`, or the refusal of a call whose result or operands are past the limits, None for no limit.
+
+    `_walk` in `shaperules.chains` holds each case of an `Unknown` to the
+    limits by this too. Asked with the library set.
+    """
+    if isinstance(answer, Known):
+        facts = kwargs.get("facts")
+        answer = _within(answer, rule, max_axes, max_size, facts if isinstance(facts, Facts) else None)
+        if isinstance(answer, Refused):
+            # A result past the limits is refused first, as NumPy makes the result before it iterates.
+            return answer
+    # The library's limit on the axes of an operand of this rule, held with the limit on a result's.
+    most = None if max_axes is None else profile.operand_axes.get(rule)
+    past = None if most is None else _operands_within(rule, answer, args, kwargs, most, max_axes)
+    return answer if past is None else past
 
 
 def _operands_within(
