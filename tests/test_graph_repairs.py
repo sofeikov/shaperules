@@ -6,7 +6,6 @@ import functools
 import itertools
 import os
 import pickle
-import sys
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
@@ -16,7 +15,7 @@ from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import _smt, graph
+from shaperules import graph
 from shaperules.cases import FALSE, TRUE, Condition, all_of, any_of, compare
 from shaperules.chains import (
     _MAX_TRAILS,
@@ -50,6 +49,7 @@ from shaperules.graph import (
 )
 
 from .oracle import SIZES, satisfiable
+from .test_smt import contexts
 
 
 def _run_step(step: Step, arrays: dict[str | int, np.ndarray[Any, Any]], sizes: dict[str, int]) -> Any:
@@ -2029,25 +2029,6 @@ def test_property_guarded_repairs_keep_the_limit_on_axes(chain: Chain, expect: A
         _check_shapes(repair, _every_size(None, chain), rules)
 
 
-def _contexts(monkeypatch: pytest.MonkeyPatch, ask: Callable[[], tuple[GraphRepair, ...]]) -> tuple[int, int]:
-    """How many contexts of Z3 a call makes, one for each question put to it, and how many repairs it gives."""
-    for name, module in tuple(sys.modules.items()):
-        if name.startswith("shaperules."):
-            for cached in tuple(vars(module).values()):
-                if hasattr(cached, "cache_clear"):
-                    cached.cache_clear()
-    made, count = _smt._z3, itertools.count()
-
-    def counted() -> tuple[Any, Any]:
-        next(count)
-        return made()
-
-    with monkeypatch.context() as patched:
-        patched.setattr(_smt, "_z3", counted)
-        found = ask()
-    return next(count), len(found)
-
-
 _EVEN, _ODD, _HD = (..., slice(None, None, 2)), (..., slice(1, None, 2)), "H*D"
 
 _ROTARY = Chain({"x": ("b", "h", "2*k", "t"), "cos": ("t", "k")}, [
@@ -2087,10 +2068,10 @@ def test_a_guarded_search_asks_z3_little(
     monkeypatch: pytest.MonkeyPatch, chain: Chain, expect: Any, facts: sr.Facts | None, most: int, repairs: int
 ) -> None:
     # Issue #357: these made 5082, 2945 and 2059 contexts, and make 207, 221 and 4.
-    made, found = _contexts(
+    made, found = contexts(
         monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
     )
-    assert made <= most and found == repairs
+    assert made <= most and len(found) == repairs
 
 
 _NORMALIZATION = Chain({"x": ("b", "c", "h", "w"), "g": ("c2",)}, [
@@ -2123,8 +2104,8 @@ def test_a_search_for_two_edits_asks_z3_little(
 ) -> None:
     # Issue #356: these made 2992, 3090, 1063 and 910 contexts, and make 13, 0, 9 and 0.
     repair = sr.library(library).repair_graph
-    made, found = _contexts(monkeypatch, lambda: repair(chain, expect=expect, facts=facts, max_edits=2))
-    assert made <= 50 and found == repairs
+    made, found = contexts(monkeypatch, lambda: repair(chain, expect=expect, facts=facts, max_edits=2))
+    assert made <= 50 and len(found) == repairs
 
 
 def test_steps_that_make_one_call_share_an_answer() -> None:
