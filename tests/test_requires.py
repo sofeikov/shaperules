@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import itertools
+import math
 import os
 import pickle
+import string
 import warnings
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -584,6 +586,50 @@ def test_max_paths_cap() -> None:
 
     full = sr.requires(chain, max_paths=32)
     assert full.complete is True
+
+
+def _transposed_pairs(names: str) -> Chain:
+    return Chain({"x": tuple(names)}, [Step("transpose", Ref("x")), Step("reshape", Ref(0), (-1, 2))])
+
+
+def test_a_transpose_and_a_reshape_of_five_names_is_complete() -> None:
+    """Issue #323: this chain ran out of its budget after 10 s."""
+    pre = sr.requires(_transposed_pairs("abcde"), no_copy=True)
+    assert pre.complete and not pre.open
+    for sizes in itertools.product(range(4), repeat=5):
+        x = np.zeros(sizes).T
+        view = x.size % 2 == 0 and (x.size == 0 or np.shares_memory(x, x.reshape(-1, 2)))
+        assert pre.guard.holds(dict(zip("abcde", sizes, strict=True))) == view, sizes
+
+
+@pytest.mark.parametrize(
+    "shape, target, least", [("cba", ("x", "y", "z", "t", "u"), 1), ("cbac", ("y", "a+b", "2*a", "x"), 0)]
+)
+def test_comparisons_that_z3_gives_up_on_leave_a_reshape_complete(
+    shape: str, target: tuple[str, ...], least: int
+) -> None:
+    """Issue #323: these fill nearly all of the budget, and Z3 gives up on some of their comparisons."""
+    chain = Chain({"x": tuple(shape)}, [Step("transpose", Ref("x")), Step("reshape", Ref(0), target)])
+    pre = sr.requires(chain, no_copy=True)
+    assert pre.complete and not pre.open
+    names = sorted({*shape, *"".join(target)} & set(string.ascii_lowercase))
+    for sizes in itertools.product(range(least, 3), repeat=len(names)):
+        at = dict(zip(names, sizes, strict=True))
+        x = np.zeros([at[name] for name in shape]).T
+        to = cast(tuple[int, ...], sr.substitute_shape(target, at))
+        view = x.size == math.prod(to) and (x.size == 0 or np.shares_memory(x, x.reshape(to)))
+        assert pre.guard.holds(at) == view, at
+
+
+def test_an_open_path_says_that_the_layout_cases_ran_out() -> None:
+    """Issue #323: it gave the reason of the shape rule, that the elements must divide by 2."""
+    pre = sr.requires(_transposed_pairs("abcdef"), no_copy=True)
+    assert not pre.complete and [(o.step, o.reason) for o in pre.open] == [(1, "too many layout cases")]
+    # More paths do not help: the budget is that of one layout.
+    assert sr.requires(_transposed_pairs("abcdef"), no_copy=True, max_paths=4096).open == pre.open
+    # Where a size is unknown, the reason of the shape rule is the right one.
+    unknown = Chain({"x": ("a", "b")}, [Step("transpose", Ref("x")), Step("reshape", Ref(0), ("m", -1))])
+    assert [o.reason for o in sr.requires(unknown, no_copy=True).open] == ["reshape: a*b elements must divide by m"]
 
 
 def test_always_refuses_and_always_runs() -> None:

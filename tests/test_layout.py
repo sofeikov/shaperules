@@ -613,7 +613,15 @@ def test_facts_do_not_make_a_reshape_write_its_cases(monkeypatch: pytest.MonkeyP
     )
     assert isinstance(answer, Unknown) and callable(answer._cases) and checks <= plain + 5
     checks, cases = z3_checks(monkeypatch, lambda: answer.cases)
-    assert checks < 1000 and len(cases.expanded()) <= 5
+    assert checks < 500 and len(cases.expanded()) <= 5
+    # The work of one check is held too: the full limit made this read take 30 s.
+    limits: list[int] = []
+    prove = _smt._prove_condition_cached
+    with monkeypatch.context() as patched:
+        patched.setattr(_smt, "_prove_condition_cached", lambda *args: limits.append(args[2]) or prove(*args))
+        again = L.reshape(before, ("n",) * 4, facts=sr.Facts().at_least("other", 1))
+        assert isinstance(again, Unknown) and again.cases == cases
+    assert limits and max(limits) <= 2_000
     for w in range(4):
         for n in range(4):
             arr = np.zeros((w,) * 4, order="F")
@@ -650,6 +658,24 @@ def test_layout_cases_are_narrowed_by_the_facts_of_the_call() -> None:
     settled = L.reshape(L.f_order((4, "a+1", "a")), ("4*a+4", "a"), facts=sr.Facts().at_least("a", 1))
     assert isinstance(settled, Unknown) and settled.cases is not None
     assert [(str(c.when), type(c.then)) for c in settled.cases.expanded()] == [("True", Refused)]
+
+
+@pytest.mark.parametrize("facts", [None, sr.Facts().at_least("n", 1)])
+def test_layout_cases_that_ran_out(monkeypatch: pytest.MonkeyPatch, facts: sr.Facts | None) -> None:
+    """Issue #323: an answer without cases keeps why, also when it is pickled or asked for again."""
+    names = tuple("abcdef")
+    checks, answer = z3_checks(
+        monkeypatch, lambda: L.reshape(L.f_order(names), (-1, 2), facts=facts)
+    )
+    assert isinstance(answer, Unknown) and "must divide by 2" in answer.reason
+    checks, cases = z3_checks(monkeypatch, lambda: answer.cases)
+    assert cases is None and answer._cases == "too many layout cases" and checks < 700
+    again = pickle.loads(pickle.dumps(answer))
+    assert again == answer and again.cases is None and again._cases == answer._cases
+    squeezed = L.squeeze(L.c_order(tuple("abcdefghi")), facts=facts)
+    assert isinstance(squeezed, Unknown) and squeezed.cases is None and squeezed._cases == "too many layout cases"
+    indexed = L.index(L.c_order(tuple("abcdefghi")), (slice(1, None),) * 9, facts=facts)
+    assert isinstance(indexed, Unknown) and indexed.cases is None and indexed._cases == "too many layout cases"
 
 
 @RUNS

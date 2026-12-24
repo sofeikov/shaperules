@@ -272,9 +272,9 @@ class Unknown(Generic[T_co]):
             it (see `shaperules.cases`). None when the rule does not
             write them: outside the trial (`broadcast`, `index` with
             integers and slices, `squeeze`, `reshape`), or where a size
-            is `ANY` or a shape holds a run of axes. Written the first
-            time it is read, and left out of `==`, so an answer compares
-            as it did before cases were written.
+            is `ANY`, a shape holds a run of axes, or a layout has too
+            many. Written the first time it is read, and left out of `==`,
+            so an answer compares as it did before cases were written.
     """
 
     reason: str
@@ -283,8 +283,11 @@ class Unknown(Generic[T_co]):
     doubts: tuple[Doubt, ...] = field(default=(), repr=False)
     partial: tuple[Any, ...] | None = field(default=None, repr=False)
     # The cases, or what writes them on first read: most callers never read
-    # them, and writing them can cost far more than the rule itself.
-    _cases: Cases | Callable[[], Cases | None] | None = field(default=None, init=False, repr=False, compare=False)
+    # them, and writing them can cost far more than the rule itself. A text
+    # says why they could not be written, where that is not `reason`.
+    _cases: Cases | str | Callable[[], Cases | str | None] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @property
     def cases(self) -> Cases | None:
@@ -293,11 +296,11 @@ class Unknown(Generic[T_co]):
         if callable(held):
             held = held()
             object.__setattr__(self, "_cases", held)
-        return held
+        return None if isinstance(held, str) else held
 
     def __getstate__(self) -> list[Any]:
         # A pickle holds the cases, not the function that writes them.
-        return [self.reason, self.likely, self.doubts, self.partial, self.cases]
+        return [self.reason, self.likely, self.doubts, self.partial, self.cases or self._cases]
 
     def unwrap(self) -> None:
         """Raise, since nothing is proven.

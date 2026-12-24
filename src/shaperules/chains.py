@@ -464,7 +464,9 @@ class Open:
         step: The 0-based index of the step that left this path open.
         when: The path's condition when it stopped.
         reason: Why it stopped: the step's `Unknown.reason`, `"too many cases"`
-            when the pass exceeded `max_paths`, or a note about a fresh size.
+            when the pass exceeded `max_paths`, `"too many layout cases"` when
+            the cases of one view did under `no_copy=True`, or a note about a
+            fresh size.
     """
 
     step: int
@@ -1474,7 +1476,8 @@ def _walk(
             assert isinstance(answer, Unknown)
             cases = answer.cases
             if cases is None:
-                step_open.append(Open(step_index, state.when, answer.reason))
+                why = answer._cases if isinstance(answer._cases, str) else answer.reason
+                step_open.append(Open(step_index, state.when, why))
                 continue
 
             known_count = 1

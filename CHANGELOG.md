@@ -59,6 +59,8 @@ All notable changes to shaperules are recorded in this file. The format follows 
 - A `GraphRepair` can be pickled and deep-copied ([#318](https://github.com/sofeikov/shaperules/issues/318)): both raised `TypeError`. `shapes` of the copy is read-only too.
 - `layout.reshape`, and every other rule of `shaperules.layout`, writes the cases of an `Unknown` when they are first read, also with `facts=` ([#322](https://github.com/sofeikov/shaperules/issues/322)): `layout.reshape(layout.f_order(("w",) * 4), ("n",) * 4)` with a fact about another name takes 0.01 s, where it took 30 s. Reading its cases then takes 0.5 s.
 - The cases of a layout are narrowed by facts within a small limit ([#322](https://github.com/sofeikov/shaperules/issues/322)), and `sr.synthesize_adapter` settles its guards within it too: an adapter search with `A != B` that took 26 s takes 6 s. A case that never holds can stay in the list where Z3 needs more work to rule it out.
+- `sr.requires(..., no_copy=True)` gives the reason `"too many layout cases"` where the cases of a view ran out ([#323](https://github.com/sofeikov/shaperules/issues/323)), in place of the reason of the shape rule.
+- The cases of `layout.reshape` compare the axes still left where that is simpler than the axes taken so far ([#323](https://github.com/sofeikov/shaperules/issues/323)): a transpose of five named axes and `reshape(-1, 2)` with `no_copy=True` is complete after 1 s, where it stopped open after 9 s, and the guards of such chains are shorter.
 
 ### Added
 

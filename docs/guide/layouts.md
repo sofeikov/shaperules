@@ -121,7 +121,7 @@ False
 
 ```
 
-When `c_contiguous`, `f_contiguous`, `ravel`, `reshape`, `index` or `squeeze` answers `Unknown` because a size may be 0, 1, or past a slice bound, its [`.cases`](answers.md#the-cases) split the sizes into exact branches. Inside `.cases` of `reshape` and `ravel`, a branch that copies is marked `Refused` with kind `reshape-copies` (whereas a proven copy returned directly from the rule is `Known(Reshaped(view=False, ...))`), which lets [`sr.requires(..., no_copy=True)`](requires.md#no-copy) drop copying paths alongside raising ones:
+When `c_contiguous`, `f_contiguous`, `ravel`, `reshape`, `index` or `squeeze` answers `Unknown` because a size may be 0, 1, or past a slice bound, its [`.cases`](answers.md#the-cases) split the sizes into exact branches. Inside `.cases` of `reshape` and `ravel`, a branch that copies is marked `Refused` with kind `reshape-copies` (whereas a proven copy returned directly from the rule is `Known(Reshaped(view=False, ...))`), which lets [`sr.requires(..., no_copy=True)`](requires.md#no-copy) drop copying paths alongside raising ones. `.cases` is `None` where there are too many of them:
 
 ```python
 >>> t_mn = layout.transpose(layout.c_order(("m", "n"))).unwrap()
