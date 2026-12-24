@@ -243,7 +243,9 @@ def synthesize_adapter(
     axis follows no axis, so it is given only when no other pipeline is
     proven. One that reads neighbouring axes of literal sizes in another way
     can be listed too, with `mixes_axes` True, after every pipeline that keeps
-    the axes.
+    the axes. Under `sr.library(...)` a pipeline has only steps that library
+    takes: without `swapaxes`, two axes are exchanged by a `moveaxis` or a
+    `transpose`.
 
     The search takes the pipelines in the order of the result and proves only
     those it has to, so a small `max_candidates` costs less and gives the
@@ -493,10 +495,17 @@ class _Search:
         self.held = held
         self.models_buffers = dialect is None or dialect.name == "numpy"
         self.sizes = _Sizes(source, layout, target, facts)
+        # Not every library has `swapaxes`, nor an `expand_dims` that takes several axes.
+        self.swaps = self._takes(AdapterOp.SWAPAXES, (1, 1), 0, 1)
+        self.adds_several = self._takes(AdapterOp.EXPAND_DIMS, (), (0, 1))
         self.seen: set[Pipeline] = set()
         self.heap: list[tuple[AdapterOrder, Pipeline, Adapter | None]] = []
         self.src_kept = [i for i, size in enumerate(source) if not self.sizes.equal(size, 1)]
         self.tgt_kept = [j for j, size in enumerate(target) if not self.sizes.equal(size, 1)]
+
+    def _takes(self, op: AdapterOp, *args: Any) -> bool:
+        """Say whether the library's own rule proves a call."""
+        return isinstance(_shape_rule(op, self.dialect)(*args), Known)
 
     def ranked(self) -> Iterator[Adapter]:
         """Yield the proven adapters, the first of the documented order first."""
@@ -690,17 +699,17 @@ class _Search:
                 yield from self._unit_moves(perm)
         elif merge:
             if split:
-                yield (AdapterStep(AdapterOp.RESHAPE, (atoms,)), *_axis_move(range(len(atoms)), perm), join)
+                yield (AdapterStep(AdapterOp.RESHAPE, (atoms,)), *_axis_move(range(len(atoms)), perm, self.swaps), join)
                 return
             # The last reshape drops the unit axes of the source, wherever the move leaves them.
             axes = self._axes_of(self.source, self.src_kept, range(len(atoms)))
-            yield (*_axis_move(axes, _placed(axes, perm)), join)
+            yield (*_axis_move(axes, _placed(axes, perm), self.swaps), join)
         elif split:
             # The first reshape makes the unit axes of the target too, where the simplest move takes them from.
             axes = self._axes_of(target, self.tgt_kept, perm)
             made = _placed(axes, range(len(atoms)))
             shape = tuple(1 if at == _UNIT else atoms[at] for at in made)
-            yield (AdapterStep(AdapterOp.RESHAPE, (shape,)), *_axis_move(made, axes))
+            yield (AdapterStep(AdapterOp.RESHAPE, (shape,)), *_axis_move(made, axes, self.swaps))
         else:
             yield from self._unit_moves(perm)
 
@@ -725,11 +734,14 @@ class _Search:
             held = next((made for made in _one_move_away(few, order) if _left_out(made, many) is not None), held)
         extra = _left_out(held, many)
         assert extra is not None
-        named = (extra[0] if len(extra) == 1 else extra,)
+        named = extra[0] if len(extra) == 1 else extra
         if adds:
-            yield (*_axis_move(source, held), *([AdapterStep(AdapterOp.EXPAND_DIMS, named)] if extra else []))
+            # One at a time, from the first on, each new axis lands at its place in the target.
+            new = [named] if extra and self.adds_several else extra
+            added = [AdapterStep(AdapterOp.EXPAND_DIMS, (axis,)) for axis in new]
+            yield (*_axis_move(source, held, self.swaps), *added)
         else:
-            yield (AdapterStep(AdapterOp.SQUEEZE, named), *_axis_move(held, target))
+            yield (AdapterStep(AdapterOp.SQUEEZE, (named,)), *_axis_move(held, target, self.swaps))
 
 
 def _mixes_axes(steps: Pipeline, source: Sizes, sizes: _Sizes) -> bool:
@@ -1182,13 +1194,16 @@ _UNIT = -1
 """The name of every unit axis among the names of the axes of an array: unit axes are interchangeable."""
 
 
-def _axis_move(before: Sequence[int], after: Sequence[int]) -> Pipeline:
-    """Give the simplest single step from one order of named axes to another, or none where they are the same."""
+def _axis_move(before: Sequence[int], after: Sequence[int], swaps: bool = True) -> Pipeline:
+    """Give the simplest single step from one order of named axes to another, or none where they are the same.
+
+    With `swaps` False, for a library without `swapaxes`, it is a `moveaxis` or a `transpose`.
+    """
     moved = [at for at, (old, new) in enumerate(zip(before, after, strict=True)) if old != new]
     if not moved:
         return ()
     low, high = moved[0], moved[-1]
-    if len(moved) == 2:
+    if swaps and len(moved) == 2:
         return (AdapterStep(AdapterOp.SWAPAXES, (low, high)),)
     old, new = tuple(before[low:high + 1]), tuple(after[low:high + 1])
     if new == (old[-1], *old[:-1]):

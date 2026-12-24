@@ -23,7 +23,7 @@ from typing import Any
 
 from . import forms
 from ._gate import gated
-from .dims import AnyDim, Run, Shape, ShapeLike, as_shape, equal, names, run_at, run_names
+from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, equal, names, run_at, run_names
 from .elementwise import broadcast, matmul
 from .facts import Facts
 from .outcome import Known, Outcome
@@ -135,6 +135,7 @@ def repairs(
     with `result` for every assignment of the names the facts allow. A
     repair none of whose edits is needed for its result is left out: when
     fewer of its edits give the same `result`, only those are returned.
+    Shapes are compared under `facts`: `(n,)` is `(m,)` where `n == m`.
 
     Several repairs can be valid and mean different things: `a[..., None]`
     and `b.swapaxes(-1, -2)` both make `(n,)` and `(n, k)` broadcast, to
@@ -191,7 +192,8 @@ def repairs(
         raise ValueError(f"{name} takes no axis")
     if name == "stack" and axis is None:
         raise ValueError("stack takes an integer axis, not None")
-    wanted = None if expect is None else as_shape(expect)
+    same = _one_spelling(facts)
+    wanted = None if expect is None else same(as_shape(expect))
 
     bound = _bound_names(facts)
 
@@ -220,16 +222,19 @@ def repairs(
         result = asked[shapes]
         if result is None:
             continue
-        key = frozenset(edits)
-        proven[key] = result
-        if not first or (wanted is not None and not _matches(result, wanted)):
+        gives = proven[frozenset(edits)] = same(result)
+        if not first or (wanted is not None and not _matches(gives, wanted)):
             continue
         # An edit that is not needed: fewer of these edits give the same result.
         fewer = (frozenset(part) for n in range(len(edits)) for part in itertools.combinations(edits, n))
-        if any(proven.get(part) == result for part in fewer):
+        if any(proven.get(part) == gives for part in fewer):
             continue
         found.append(Repair(edits, shapes, result))
-    return tuple(sorted(found, key=lambda r: _order(r, original)))
+    # Operands the facts make equal are given once, by the first of the repairs that leave them so.
+    once: dict[tuple[Shape, ...], Repair] = {}
+    for repair in sorted(found, key=lambda r: _order(r, original)):
+        once.setdefault(tuple(map(same, repair.operands)), repair)
+    return tuple(once.values())
 
 
 def _bound_names(facts: Facts | None) -> frozenset[str]:
@@ -367,8 +372,28 @@ def _axis(shape: Shape, index: int) -> int:
     return index if at is not None and index < at else index - len(shape)
 
 
+def _one_spelling(facts: Facts | None) -> Callable[[Shape], Shape]:
+    """A function that writes two shapes alike where they are proven equal: each size as the first one equal to it.
+
+    A run and an `ANY` stay as they are.
+    """
+    spelled: dict[Dim, Dim] = {}
+
+    def first(size: Dim | Run) -> Dim | Run:
+        if isinstance(size, Run):
+            return size
+        if size not in spelled:
+            spelled[size] = next((one for one in dict.fromkeys(spelled.values()) if equal(size, one, facts)), size)
+        return spelled[size]
+
+    return lambda shape: tuple(map(first, shape))
+
+
 def _matches(result: Shape, wanted: Shape) -> bool:
-    """Whether a result is the shape expected; `ANY` expected is any size, `ANY_RUN` any run."""
+    """Whether a result is the shape expected; `ANY` expected is any size, `ANY_RUN` any run.
+
+    Both are written by one `_one_spelling`.
+    """
     if len(result) != len(wanted):
         return False
     for got, want in zip(result, wanted, strict=True):
