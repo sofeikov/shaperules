@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from math import gcd, lcm
 from typing import ParamSpec, TypeVar, cast
 
-from . import _smt, forms
+from . import _points, _smt, forms
 from ._context import ACTIVE
 from ._read import as_integer
 from .dims import (
@@ -120,6 +120,7 @@ class Facts:
         "_neq",
         "_divisors",
         "_complex_names",
+        "_seen",
     )
 
     _stated: tuple[tuple[str, str, Dim], ...]
@@ -133,14 +134,15 @@ class Facts:
     _neq: frozenset[tuple[str, str]]
     _divisors: dict[str, int]
     _complex_names: frozenset[str]
+    _seen: _points.Seen
 
     def __init__(self) -> None:
         self._set(())
 
-    def _set(self, stated: tuple[tuple[str, str, Dim], ...]) -> None:
+    def _set(self, stated: tuple[tuple[str, str, Dim], ...], seen: _points.Seen = None) -> None:
         # Sorted, each once: equal facts imply the same, whatever the order they were stated in.
         sizes = _smt._canonical(stated)
-        low, high, within, excluded, divisors, equations, neq_pairs = _derive(sizes)
+        low, high, within, excluded, divisors, equations, neq_pairs = _derive(sizes, seen)
         fixed = _fixed(low, high, within, equations, excluded, divisors)
         if equations or neq_pairs:
             # Two equations can pin a name that neither pinned alone, e.g. `a == b + 1` and `a == 2*b`.
@@ -151,7 +153,7 @@ class Facts:
                     extra.append((who, ">=", val))
                     extra.append((who, "<=", val))
             if extra:
-                low, high, within, excluded, divisors, equations, neq_pairs = _derive((*sizes, *extra))
+                low, high, within, excluded, divisors, equations, neq_pairs = _derive((*sizes, *extra), seen)
                 fixed = _fixed(low, high, within, equations, excluded, divisors)
         others: list[tuple[dict[str, int | PolyForm], tuple[tuple[str, Dim], ...]]] = []
         if fixed:
@@ -203,6 +205,7 @@ class Facts:
         object.__setattr__(self, "_neq", frozenset(pruned_neq))
         object.__setattr__(self, "_divisors", pruned_divisors)
         object.__setattr__(self, "_complex_names", complex_names)
+        object.__setattr__(self, "_seen", seen)
         for who in dict.fromkeys(who for who, _ in within) if fixed else ():
             # `_derive` found each name's bounds as the rules read them, but over the facts as stated:
             # once the fixed names are written as their values, a bound may cancel further.
@@ -227,7 +230,7 @@ class Facts:
 
     def _with(self, fact: tuple[str, str, Dim]) -> Facts:
         out = object.__new__(Facts)
-        out._set((*self._stated, fact))
+        out._set((*self._stated, fact), _points.narrowed(self._seen, (fact,)))
         return out
 
     def at_least(self, name: DimLike, bound: int) -> Facts:
@@ -665,10 +668,19 @@ class Facts:
         return f"Facts({listing})"
 
 
-def _stated(stated: tuple[tuple[str, str, Dim], ...]) -> Facts:
-    """The facts that state these, as a pickled `Facts` is read back."""
+def _stated(stated: tuple[tuple[str, str, Dim], ...], seen: _points.Seen = None) -> Facts:
+    """The facts that state these, as a pickled `Facts` is read back. `seen` are points at which they hold."""
     out = object.__new__(Facts)
-    out._set(stated)
+    out._set(stated, seen)
+    return out
+
+
+def _with_points(facts: Facts, seen: _points.Seen) -> Facts:
+    """The same facts with points at which they hold: the checks try these before Z3."""
+    out = object.__new__(Facts)
+    for slot in Facts.__slots__:
+        object.__setattr__(out, slot, getattr(facts, slot))
+    object.__setattr__(out, "_seen", seen)
     return out
 
 
@@ -767,6 +779,7 @@ def _name(value: DimLike) -> str:
 
 def _derive(
     stated: tuple[tuple[str, str, Dim], ...],
+    seen: _points.Seen,
 ) -> tuple[
     dict[str, int],
     dict[str, int],
@@ -776,7 +789,10 @@ def _derive(
     tuple[tuple[str, PolyForm], ...],
     list[tuple[str, str]],
 ]:
-    """The least and greatest size of each name, `name <= size`, exclusions, divisors, equations and `!=` pairs."""
+    """The least and greatest size of each name, `name <= size`, exclusions, divisors, equations and `!=` pairs.
+
+    `seen` are points at which the facts hold, if any are known: they may show that Z3 would find nothing.
+    """
     low: dict[str, int] = {}
     high: dict[str, int] = {}
     within: list[tuple[str, Dim]] = []
@@ -933,7 +949,9 @@ def _derive(
                 candidates.add(left_name)
                 candidates.add(right_name)
         open_candidates = [n for n in candidates if low.get(n, 0) != high.get(n)]
-        if open_candidates:
+        if _points.pins_none(seen, open_candidates):
+            pass  # The facts hold at some sizes, and at two or more of each candidate.
+        elif open_candidates:
             verdict, pinned = _smt.unique_from_stated(stated, open_candidates)
             if verdict == "unsat":
                 raise Contradiction("the facts contradict each other")

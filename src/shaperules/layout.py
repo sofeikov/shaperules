@@ -25,13 +25,13 @@ them to NumPy's.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from math import gcd
 from typing import Any, cast
 
-from . import _cases, _slices, forms
+from . import _cases, _points, _slices, forms
 from . import axes as _axes
 from . import indexing as _indexing
 from . import reshaping as _reshaping
@@ -39,7 +39,19 @@ from ._assemble import apart_when_large
 from ._context import ACTIVE, LIBRARY
 from ._gate import _is_sequence, _shown, gated_layout, is_scalar_int, is_shape
 from ._libraries.records import SqueezeOther
-from .cases import FALSE, TRUE, Case, Cases, Condition, Split, all_of, any_of, compare
+from .cases import (
+    _LAYOUT_RLIMIT,
+    FALSE,
+    TRUE,
+    Case,
+    Condition,
+    Split,
+    _reduce,
+    _values_under,
+    all_of,
+    any_of,
+    compare,
+)
 from .dims import (
     ANY,
     AnyDim,
@@ -74,7 +86,7 @@ from .dims import (
     _substitute as _sub_dim,
 )
 from .elementwise import broadcast_to as _broadcast_to
-from .facts import Contradiction, Facts, _given, uses_facts
+from .facts import Contradiction, Facts, _given, _with_points, uses_facts
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown, UnsupportedArgument, refused
 
@@ -490,7 +502,7 @@ def reshape(
         return answer
     if answer.likely is None:
         answer = Unknown(answer.reason, _guess(layout, lambda lay: _reshape(lay, newshape)))
-    return _with_layout_cases(answer, partial(_layout_reshape_cases, layout, shape_answer))
+    return _with_layout_cases(answer, partial(_layout_reshape_cases, layout, shape_answer, ACTIVE.get()))
 
 
 def _guess(layout: Layout, rule: Callable[[Layout], Outcome[Reshaped]]) -> Known[Reshaped] | None:
@@ -1548,8 +1560,8 @@ def _narrowed(writer: Callable[[], Split | None], facts: Facts) -> Split | None:
     made = writer()
     if made is None:
         return None
-    left = Cases((made,)).under(facts)
-    return left.splits[0] if isinstance(left, Cases) else Split((Case(TRUE, left),))
+    left = _values_under(made, _points.seeing(facts, (name for case in made.cases for name in case.when.names())))
+    return Split((Case(TRUE, left[0].then),) if len(left) == 1 else left)
 
 
 def _contiguous_condition(shape: Sizes, strides: tuple[Stride, ...]) -> Condition | None:
@@ -1616,15 +1628,54 @@ def _carry_layout_pins(when: Condition) -> tuple[Condition, dict[str, int]]:
     return (FALSE, {}) if rebuilt == FALSE else (rebuilt, pins)
 
 
+class _Reshaping:
+    """The cases of one `reshape` as its tree is written, and what every place of the tree reads.
+
+    Attributes:
+        out: The cases written so far.
+        budget: How many more places the tree may have.
+        under: The facts the cases are read under, with points: a branch they rule out is not written. None writes
+            every branch.
+        none: No facts, with the points of `under`, which go with the facts of each branch at which these hold.
+    """
+
+    __slots__ = ("out", "budget", "under", "none")
+
+    def __init__(self, under: Facts | None, names: Iterable[str]) -> None:
+        given = _points.seeing(Facts() if under is None else under, names)
+        self.out: list[Case[Any]] = []
+        self.budget = _MAX_LAYOUT_CASES
+        self.under = None if under is None else given
+        self.none = _with_points(Facts(), given._seen)
+
+    def place(self) -> None:
+        """Count one more place of the tree."""
+        self.budget -= 1
+        if self.budget < 0:
+            raise _cases.RanOut(_RAN_OUT)
+
+    def facts(self, when: Condition) -> Facts | None:
+        """The facts of a branch, None where it holds at no size: they contradict, or `under` rules it out."""
+        try:
+            facts = when.facts_part(self.none)
+        except Contradiction:
+            return None
+        # A branch that holds at none of the points is likely ruled out. Asked here it is asked once, and not for each
+        # of the cases it would grow to.
+        if self.under is not None and not _points.holds_somewhere(self.under, when):
+            if _reduce(when, self.under, rlimit=_LAYOUT_RLIMIT) == FALSE:
+                return None
+        return facts
+
+
 def _advance_reshape(
-    when: Condition, extra: Condition, lay: Layout, target: Sizes
+    when: Condition, extra: Condition, lay: Layout, target: Sizes, tree: _Reshaping
 ) -> tuple[Condition, Layout, Sizes, Facts] | None:
     new_when, pins = _carry_layout_pins(all_of(when, extra))
     if new_when == FALSE:
         return None
-    try:
-        facts = new_when.facts_part()
-    except Contradiction:
+    facts = tree.facts(new_when)
+    if facts is None:
         return None
     if pins:
         try:
@@ -1642,7 +1693,7 @@ def _c_layout(target: Sizes, offset: Stride) -> Layout:
     return Layout(target, strides, offset)
 
 
-def _layout_reshape_cases(layout: Layout, shape_answer: Outcome[Shape]) -> Split | None:
+def _layout_reshape_cases(layout: Layout, shape_answer: Outcome[Shape], under: Facts | None = None) -> Split | None:
     if isinstance(shape_answer, Refused):
         return Split((Case(TRUE, shape_answer),))
     if isinstance(shape_answer, Known):
@@ -1653,24 +1704,32 @@ def _layout_reshape_cases(layout: Layout, shape_answer: Outcome[Shape]) -> Split
             return None
         shape_cases = list(shape_answer.cases.expanded())
 
-    out: list[Case[Any]] = []
-    budget = [_MAX_LAYOUT_CASES]
+    found: set[str] = set()
+    for size in (*layout.shape, *layout.strides, layout.offset):
+        if isinstance(size, PolyForm):
+            found.update(forms.names(size))
+    for sc in shape_cases:
+        found.update(sc.when.names())
+        if isinstance(sc.then, Known):
+            found.update(names(sc.then.value))
+    tree = _Reshaping(under, found)
     try:
         for sc in shape_cases:
             if isinstance(sc.then, Refused):
-                out.append(sc)
+                tree.out.append(sc)
                 continue
             target = cast(Sizes, sc.then.value)
-            stepped = _advance_reshape(TRUE, sc.when, layout, target)
+            stepped = _advance_reshape(TRUE, sc.when, layout, target, tree)
             if stepped is None:
                 continue
             when, lay, tgt, facts = stepped
-            _reshape_tree(lay, tgt, when, facts, out, budget)
+            _reshape_tree(lay, tgt, when, facts, tree)
     except _NoLayoutCases:
         return None
-    if not out:
-        return None
-    return Split(tuple(out))
+    if not tree.out:
+        # Facts that contradict each other in a way not seen when they were stated: the cases are then all kept.
+        return None if under is None else _layout_reshape_cases(layout, shape_answer)
+    return Split(tuple(tree.out))
 
 
 def _reshape_tree(
@@ -1678,16 +1737,13 @@ def _reshape_tree(
     target: Sizes,
     when: Condition,
     facts: Facts,
-    out: list[Case[Any]],
-    budget: list[int],
+    tree: _Reshaping,
     *,
     nonempty: bool = False,
     axis_idx: int = 0,
     kept: tuple[tuple[Dim, Stride], ...] = (),
 ) -> None:
-    budget[0] -= 1
-    if budget[0] < 0:
-        raise _cases.RanOut(_RAN_OUT)
+    tree.place()
     if (
         any(isinstance(d, AnyDim) for d in lay.shape)
         or any(isinstance(s, AnyDim) for s in lay.strides)
@@ -1698,7 +1754,7 @@ def _reshape_tree(
 
     # Place 0: already empty or C-contiguous under branch facts.
     if any(at_most(d, 0, facts) for d in lay.shape) or _given(facts, _in_c_order, lay.shape, lay.strides):
-        out.append(Case(when, Known(Reshaped(True, _c_layout(target, lay.offset)))))
+        tree.out.append(Case(when, Known(Reshaped(True, _c_layout(target, lay.offset)))))
         return
 
     # Place 1: an array that may be empty reshapes into a view.
@@ -1706,14 +1762,14 @@ def _reshape_tree(
         may_zero = [d for d in lay.shape if not at_least(d, 1, facts)]
         if may_zero:
             empty_cond = any_of(*(compare(d, "==", 0) for d in may_zero))
-            emp = _advance_reshape(when, empty_cond, lay, target)
+            emp = _advance_reshape(when, empty_cond, lay, target, tree)
             if emp is not None:
                 w_emp, lay_emp, tgt_emp, _ = emp
-                out.append(Case(w_emp, Known(Reshaped(True, _c_layout(tgt_emp, lay_emp.offset)))))
-            non_emp = _advance_reshape(when, ~empty_cond, lay, target)
+                tree.out.append(Case(w_emp, Known(Reshaped(True, _c_layout(tgt_emp, lay_emp.offset)))))
+            non_emp = _advance_reshape(when, ~empty_cond, lay, target, tree)
             if non_emp is not None:
                 w_non, lay_non, tgt_non, f_non = non_emp
-                _reshape_tree(lay_non, tgt_non, w_non, f_non, out, budget, nonempty=True)
+                _reshape_tree(lay_non, tgt_non, w_non, f_non, tree, nonempty=True)
             return
 
     # Place 2: a size that may be 1 (`_without_ones`). Every axis is now non-empty.
@@ -1724,7 +1780,7 @@ def _reshape_tree(
             continue
         if can_be(d, 1, facts):
             is_one = compare(d, "==", 1)
-            b1 = _advance_reshape(when, is_one, lay, target)
+            b1 = _advance_reshape(when, is_one, lay, target, tree)
             if b1 is not None:
                 w1, lay1, tgt1, f1 = b1
                 pins1 = w1.pins()
@@ -1733,8 +1789,8 @@ def _reshape_tree(
                     if pins1
                     else tuple(kept_list)
                 )
-                _reshape_tree(lay1, tgt1, w1, f1, out, budget, nonempty=True, axis_idx=i + 1, kept=k1)
-            b2 = _advance_reshape(when, ~is_one, lay, target)
+                _reshape_tree(lay1, tgt1, w1, f1, tree, nonempty=True, axis_idx=i + 1, kept=k1)
+            b2 = _advance_reshape(when, ~is_one, lay, target, tree)
             if b2 is not None:
                 w2, lay2, tgt2, f2 = b2
                 pins2 = w2.pins()
@@ -1744,12 +1800,12 @@ def _reshape_tree(
                     if pins2
                     else tuple(k2_base)
                 )
-                _reshape_tree(lay2, tgt2, w2, f2, out, budget, nonempty=True, axis_idx=i + 1, kept=k2)
+                _reshape_tree(lay2, tgt2, w2, f2, tree, nonempty=True, axis_idx=i + 1, kept=k2)
             return
         kept_list.append((d, s))
 
     if not kept_list:
-        out.append(Case(when, Known(Reshaped(True, _c_layout(target, lay.offset)))))
+        tree.out.append(Case(when, Known(Reshaped(True, _c_layout(target, lay.offset)))))
         return
 
     olddims = [d for d, _ in kept_list]
@@ -1759,7 +1815,7 @@ def _reshape_tree(
     _split_tree(
         olddims, oldstrides, newdims, newstrides,
         0, 1, 0, 1, newdims[0] if newdims else 1, olddims[0],
-        lay.offset, when, facts, out, budget,
+        lay.offset, when, facts, tree,
     )
 
 
@@ -1810,14 +1866,11 @@ def _split_tree(
     offset: Stride,
     when: Condition,
     facts: Facts,
-    out: list[Case[Any]],
-    budget: list[int],
+    tree: _Reshaping,
 ) -> None:
-    budget[0] -= 1
-    if budget[0] < 0:
-        raise _cases.RanOut(_RAN_OUT)
+    tree.place()
     if ni >= len(newdims) or oi >= len(olddims):
-        out.append(Case(when, Known(Reshaped(True, Layout(tuple(newdims), tuple(newstrides), offset)))))
+        tree.out.append(Case(when, Known(Reshaped(True, Layout(tuple(newdims), tuple(newstrides), offset)))))
         return
     # The sizes from `ni` and from `oi` on have equal products, so the group's new product is the smaller one
     # just where the product of the new sizes after it is the larger one.
@@ -1832,15 +1885,12 @@ def _split_tree(
     if v_eq is not False:
         w_eq, pins_eq = _carry_layout_pins(all_of(when, c_eq))
         if w_eq != FALSE:
-            try:
-                f_eq = w_eq.facts_part()
-            except Contradiction:
-                f_eq = None
+            f_eq = tree.facts(w_eq)
             if f_eq is not None:
                 subbed = _sub_split_state(olddims, oldstrides, newdims, newstrides, np_, op, offset, pins_eq)
                 if subbed is not None:
                     od, os_, nd, ns, _, _, off = subbed
-                    _check_group_strides(od, os_, nd, list(ns), oi, oj, ni, nj, oi, off, w_eq, f_eq, out, budget)
+                    _check_group_strides(od, os_, nd, list(ns), oi, oj, ni, nj, oi, off, w_eq, f_eq, tree)
 
     if v_eq is True:
         return
@@ -1851,16 +1901,13 @@ def _split_tree(
         if known_order == -1 or c_lt.under(facts) is not False:
             w_lt, pins_lt = _carry_layout_pins(all_of(when, c_lt))
             if w_lt != FALSE:
-                try:
-                    f_lt = w_lt.facts_part()
-                except Contradiction:
-                    f_lt = None
+                f_lt = tree.facts(w_lt)
                 if f_lt is not None:
                     subbed = _sub_split_state(olddims, oldstrides, newdims, newstrides, np_, op, offset, pins_lt)
                     if subbed is not None:
                         od, os_, nd, ns, np2, op2, off = subbed
                         _split_tree(
-                            od, os_, nd, ns, oi, oj, ni, nj + 1, mul(np2, nd[nj]), op2, off, w_lt, f_lt, out, budget
+                            od, os_, nd, ns, oi, oj, ni, nj + 1, mul(np2, nd[nj]), op2, off, w_lt, f_lt, tree
                         )
 
     # Branch 3: np_ > op -> grow old side.
@@ -1869,16 +1916,13 @@ def _split_tree(
         if known_order == 1 or c_gt.under(facts) is not False:
             w_gt, pins_gt = _carry_layout_pins(all_of(when, c_gt))
             if w_gt != FALSE:
-                try:
-                    f_gt = w_gt.facts_part()
-                except Contradiction:
-                    f_gt = None
+                f_gt = tree.facts(w_gt)
                 if f_gt is not None:
                     subbed = _sub_split_state(olddims, oldstrides, newdims, newstrides, np_, op, offset, pins_gt)
                     if subbed is not None:
                         od, os_, nd, ns, np2, op2, off = subbed
                         _split_tree(
-                            od, os_, nd, ns, oi, oj + 1, ni, nj, np2, mul(op2, od[oj]), off, w_gt, f_gt, out, budget
+                            od, os_, nd, ns, oi, oj + 1, ni, nj, np2, mul(op2, od[oj]), off, w_gt, f_gt, tree
                         )
 
 
@@ -1895,8 +1939,7 @@ def _check_group_strides(
     offset: Stride,
     when: Condition,
     facts: Facts,
-    out: list[Case[Any]],
-    budget: list[int],
+    tree: _Reshaping,
 ) -> None:
     """Place 4: check that old axes `[oi, oj)` lie in C order, branching if a stride check is undecided."""
     while ok < oj - 1:
@@ -1909,19 +1952,19 @@ def _check_group_strides(
             ok += 1
             continue
         if verdict is False:
-            out.append(Case(when, _copy_refusal()))
+            tree.out.append(Case(when, _copy_refusal()))
             return
         # Split on stride equality.
         w_copy = all_of(when, ~s_eq)
         if w_copy != FALSE:
-            out.append(Case(w_copy, _copy_refusal()))
+            tree.out.append(Case(w_copy, _copy_refusal()))
         w_view, pins = _carry_layout_pins(all_of(when, s_eq))
         if w_view == FALSE:
             return
-        try:
-            facts = w_view.facts_part()
-        except Contradiction:
+        held = tree.facts(w_view)
+        if held is None:
             return
+        facts = held
         subbed = _sub_split_state(olddims, oldstrides, newdims, newstrides, 1, 1, offset, pins)
         if subbed is None:
             return
@@ -1939,7 +1982,7 @@ def _check_group_strides(
     _split_tree(
         olddims, oldstrides, newdims, ns,
         next_oi, next_oi + 1, next_ni, next_ni + 1, next_np, next_op,
-        offset, when, facts, out, budget,
+        offset, when, facts, tree,
     )
 
 

@@ -1,0 +1,316 @@
+"""Sizes that facts allow, tried before Z3: one that breaks a claim shows that no proof of it exists.
+
+Most questions of a long proof ask whether a claim holds at every size, and
+the answer is no: Z3 then looks for sizes that break the claim, at the cost
+of a context and a search. A few hundred sizes that the facts allow, drawn
+once, break nearly all of these claims in a few microseconds each.
+
+The points only ever say that a claim is not proven. A claim that Z3 proves
+holds at every size, so at every point: which points are drawn changes the
+work and never an answer. A claim that holds at all of them goes to Z3.
+"""
+from __future__ import annotations
+
+import operator
+from collections.abc import Callable, Iterable, Mapping
+from functools import lru_cache
+from random import Random
+from typing import TYPE_CHECKING, Any, TypeAlias
+
+from . import _smt, forms
+from .forms import PolyForm
+
+if TYPE_CHECKING:
+    from .cases import Condition
+    from .dims import Dim
+    from .facts import Facts
+
+_MOST = 512
+"""How many points are kept. A claim is tried at all of them at once, in about 0.1 ms."""
+
+_DRAWN = 8 * _MOST
+"""How many points are drawn to find those that the facts allow."""
+
+_ENOUGH = _MOST // 4
+"""Fewer points than this, left of those of weaker facts, are drawn again."""
+
+_MOST_KEPT = 4096
+"""How many sets one `Points` keeps before it forgets them all."""
+
+_VALUES = (0, *[1] * 5, *[2] * 5, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 8, 9, 12, 16, 24, 36)
+"""The sizes drawn, small ones the most often: cases differ at 0 and 1, and where two products are equal."""
+
+_OPERATORS: Mapping[str, Callable[[int, int], bool]] = {
+    "==": operator.eq, "!=": operator.ne, "<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt,
+}
+
+
+Seen: TypeAlias = "tuple[Points, int] | None"
+"""What a `Facts` holds of the sizes it allows: the points, and the set of those among them where it holds."""
+
+
+class Points:
+    """Points, each a size for every name, and what holds at each of them.
+
+    A set of points is an integer with one byte for each point, 1 where the point is in the set and 0 elsewhere:
+    `bytes` makes one from a list of `bool`s, and `&` and `|` join two of them at once.
+    """
+
+    __slots__ = ("all", "names", "_columns", "_products", "_where")
+
+    def __init__(self, columns: Mapping[str, list[int]], size: int) -> None:
+        self.all = int.from_bytes(b"\1" * size, "little")
+        self.names = frozenset(columns)
+        self._columns = columns
+        self._products: dict[forms.Monomial, list[int]] = {(): [1] * size}
+        self._where: dict[object, int] = {}
+
+    def _keep(self, key: object, found: int) -> None:
+        # Points without facts serve every rule for as long as the process runs.
+        if len(self._where) >= _MOST_KEPT:
+            self._where.clear()
+            self._products = {(): self._products[()]}
+        self._where[key] = found
+
+    def _atom(self, atom: forms.Atom) -> list[int]:
+        if isinstance(atom, str):
+            return self._columns[atom]
+        return [value // atom.div for value in self.values(atom.inner)]
+
+    def _product(self, mono: forms.Monomial) -> list[int]:
+        found = self._products.get(mono)
+        if found is None:
+            found = self._atom(mono[0])
+            for atom in mono[1:]:
+                found = list(map(operator.mul, found, self._atom(atom)))
+            self._products[mono] = found
+        return found
+
+    def values(self, size: PolyForm | int) -> list[int]:
+        """The value of a size at each point. Raises `KeyError` for a name that the points give no size."""
+        ones = self._products[()]
+        if isinstance(size, int):
+            return [size] * len(ones)
+        total: list[int] | None = None
+        for mono, coeff in size.terms:
+            term = self._product(mono)
+            if coeff != 1:
+                term = [coeff * value for value in term]
+            total = term if total is None else list(map(operator.add, total, term))
+        return [0] * len(ones) if total is None else total
+
+    def compared(self, left: Dim | int, op: str, right: Dim | int) -> int:
+        """The points where `left op right` holds."""
+        key = left, op, right
+        found = self._where.get(key)
+        if found is None:
+            if not isinstance(left, (int, PolyForm)) or not isinstance(right, (int, PolyForm)):
+                raise KeyError("ANY")
+            found = _set(map(_OPERATORS[op], self.values(left), self.values(right)))
+            self._keep(key, found)
+        return found
+
+    def divided(self, size: Dim | int, divisor: int) -> int:
+        """The points where `divisor` divides `size`."""
+        key = size, "%", divisor
+        found = self._where.get(key)
+        if found is None:
+            if not isinstance(size, (int, PolyForm)):
+                raise KeyError("ANY")
+            found = _set(value % divisor == 0 for value in self.values(size))
+            self._keep(key, found)
+        return found
+
+    def allowed(self, facts: Iterable[tuple[str, str, Dim]], among: int) -> int:
+        """The points `among` those given at which stated facts hold. Those about the rank of a run say nothing."""
+        for who, relation, bound in facts:
+            if relation == _smt._DIVIDES:
+                assert isinstance(bound, int)
+                among &= self.divided(forms.atom(who), bound)
+            elif relation != _smt._RANK:
+                among &= self.compared(forms.atom(who), relation, bound)
+        return among
+
+    def where(self, condition: Condition) -> int:
+        """The points where a condition holds."""
+        from .cases import AllOf, AnyOf, Compare, Divides
+
+        if isinstance(condition, Compare):
+            return self.compared(condition.left, condition.op, condition.right)
+        found = self._where.get(condition)
+        if found is not None:
+            return found
+        if isinstance(condition, Divides):
+            found = self.divided(condition.size, condition.divisor)
+            if condition.negated:
+                found ^= self.all
+        elif isinstance(condition, AllOf):
+            found = self.all
+            for part in condition.parts:
+                found &= self.where(part)
+        else:
+            assert isinstance(condition, AnyOf)
+            found = 0
+            for part in condition.parts:
+                found |= self.where(part)
+        self._keep(condition, found)
+        return found
+
+
+def _set(holds: Any) -> int:
+    return int.from_bytes(bytes(holds), "little")
+
+
+@lru_cache(maxsize=32)
+def _column(at: int) -> tuple[int, ...]:
+    """The sizes drawn for the name at place `at`: the same in each process."""
+    draw = Random(at).random
+    return tuple(_VALUES[int(draw() * len(_VALUES))] for _ in range(_DRAWN))
+
+
+@lru_cache(maxsize=64)
+def drawn(facts: Facts, names: tuple[str, ...]) -> Points | None:
+    """Points that `facts` allow, with a size for each of `names` and each name of the facts; None where none is found.
+
+    They depend on the facts and the names only: each call draws the same.
+    """
+    known = [fact for fact in facts._stated if fact[1] != _smt._RANK]
+    every = set(names).union(who for who, _, _ in known)
+    for *_, bound in known:
+        if isinstance(bound, PolyForm):
+            every.update(forms.names(bound))
+    fixed = facts._fixed
+    for value in fixed.values():
+        if isinstance(value, PolyForm):
+            every.update(forms.names(value))
+    free = sorted(every.difference(fixed))
+    size = _DRAWN if known else _MOST
+    columns: dict[str, list[int]] = {}
+    for at, who in enumerate(free):
+        low, high, step = facts._low.get(who, 0), facts._high.get(who), facts._divisors.get(who, 1)
+        column = list(_column(at)[:size])
+        if low or step > 1:
+            column = [(low + value * step) // step * step for value in column]
+        if high is not None:
+            column = [value if value <= high else low + value % (high - low + 1) for value in column]
+        columns[who] = column
+    # Some points have a name that is a product of others, which a draw of each by itself seldom gives.
+    for at in range(0, size if len(free) > 1 else 0, 4):
+        turn, left_out = divmod(at // 4, len(free))
+        product = 1
+        for place, other in enumerate(free):
+            if place != left_out and not turn >> place & 1:
+                product *= columns[other][at]
+        columns[free[left_out]][at] = product
+    if not known:
+        return Points(columns, size)
+    tried = Points(columns, size)
+    allowed = tried.all
+    try:
+        for who, value in fixed.items():
+            columns[who] = [value] * size if isinstance(value, int) else tried.values(value)
+            allowed &= tried.compared(forms.atom(who), ">=", 0)
+        allowed = tried.allowed(known, allowed)
+    except KeyError:
+        return None  # A fact about `ANY`, or a name fixed to a size of another fixed name.
+    kept = [at for at, holds in enumerate(allowed.to_bytes(size, "little")) if holds][:_MOST]
+    if not kept:
+        return None
+    return Points({who: [column[at] for at in kept] for who, column in columns.items()}, len(kept))
+
+
+def seeing(facts: Facts, names: Iterable[str]) -> Facts:
+    """The same facts with points for `names`, which the checks try before Z3. As they are where none is found."""
+    from .facts import _with_points
+
+    wanted = tuple(sorted(set(names)))
+    if facts._seen is not None and facts._seen[1].bit_count() >= _ENOUGH and facts._seen[0].names.issuperset(wanted):
+        return facts
+    points = drawn(facts, wanted)
+    return facts if points is None else _with_points(facts, (points, points.all))
+
+
+def narrowed(seen: Seen, facts: Iterable[tuple[str, str, Dim]]) -> Seen:
+    """The points at which more facts hold too, None where there are none."""
+    if seen is None:
+        return None
+    points, among = seen
+    try:
+        among = points.allowed(facts, among)
+    except KeyError:
+        return None
+    return (points, among) if among else None
+
+
+def pins_none(seen: Seen, names: Iterable[str]) -> bool:
+    """Whether the points show that the facts allow more than one size of each of `names`."""
+    if seen is None:
+        return False
+    points, among = seen
+    first = (among.bit_length() - 1) // 8
+    try:
+        return all(
+            points.compared(forms.atom(name), "==", points.values(forms.atom(name))[first]) & among != among
+            for name in names
+        )
+    except KeyError:
+        return False
+
+
+def _broken(facts: Facts | None, holds: Callable[[Points], int]) -> tuple[bool, bool]:
+    """Whether a claim fails at a point of the facts, and whether it holds at one. Neither where there are no points."""
+    seen = None if facts is None else facts._seen
+    if seen is None:
+        return False, False
+    points, among = seen
+    try:
+        found = holds(points) & among
+    except KeyError:
+        return False, False
+    return found != among, found != 0
+
+
+def prove_poly(facts: Facts | None, expr: Dim | int, op: str, rhs: Dim | int = 0) -> bool | None:
+    """`_smt.prove_poly` under `facts`, answered without Z3 where a point of the facts breaks the claim."""
+    if _broken(facts, lambda points: points.compared(expr, op, rhs))[0]:
+        return False
+    return _smt.prove_poly(facts._stated if facts is not None else (), expr, op, rhs)
+
+
+def prove_divides(facts: Facts, expr: Dim | int, divisor: int) -> bool | None:
+    """`_smt.prove_divides` under `facts`, answered without Z3 where the points show that it depends on the sizes."""
+    if _broken(facts, lambda points: points.divided(expr, divisor)) == (True, True):
+        return None
+    return _smt.prove_divides(facts._stated, expr, divisor)
+
+
+def prove_condition(facts: Facts, condition: Condition, rlimit: int = _smt.DEFAULT_RLIMIT) -> bool | None:
+    """`_smt.prove_condition` under `facts`, with only the questions that the points leave open.
+
+    That it holds at every size and that it holds at none are two questions, and any point settles one of them.
+    """
+    fails, holds = _broken(facts, lambda points: points.where(condition))
+    if fails and holds:
+        return None
+    if fails or holds:
+        return _all_alike(_smt._canonical(facts._stated), condition, holds, rlimit)
+    return _smt.prove_condition(facts._stated, condition, rlimit=rlimit)
+
+
+@lru_cache(maxsize=2048)
+@_smt._or_undecided(None)
+def _all_alike(stated: _smt.Stated, condition: Condition, holds: bool, rlimit: int) -> bool | None:
+    """`holds` where the condition holds at every size, or at none for False. None where that is not proven."""
+
+    def other(env: _smt._Env, asked: Any) -> list[Any]:
+        return [env.z3.Not(asked) if holds else asked]
+
+    found = _smt._Question(stated, lambda env: _smt.condition_to_z3(condition, env)).decide(other, rlimit)
+    if found == "unsat":
+        return holds
+    return _all_alike((), condition, holds, rlimit) if stated and found == "unknown" else None
+
+
+def holds_somewhere(facts: Facts, condition: Condition) -> bool:
+    """Whether a condition holds at a point of the facts. False says nothing: there may be no points."""
+    return _broken(facts, lambda points: points.where(condition))[1]

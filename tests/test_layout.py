@@ -28,7 +28,7 @@ from shaperules.facts import _given
 from .oracle import EXCEPTIONS, LARGE, assignments, at, satisfiable, seen, shapes
 from .test_facts import facts
 from .test_shape_rules import RUNS, keys
-from .test_smt import _forget
+from .test_smt import _condition_limits, _forget
 
 ITEM = np.dtype(np.int64).itemsize
 
@@ -616,13 +616,10 @@ def test_facts_do_not_make_a_reshape_write_its_cases(monkeypatch: pytest.MonkeyP
     # An open question makes six checks, one for each pass of the solver.
     assert checks < 1000 and len(cases.expanded()) <= 5
     # The work of one check is held too: the full limit made this read take 30 s.
-    limits: list[int] = []
-    prove = _smt._prove_condition_cached
-    with monkeypatch.context() as patched:
-        patched.setattr(_smt, "_prove_condition_cached", lambda *args: limits.append(args[2]) or prove(*args))
-        again = L.reshape(before, ("n",) * 4, facts=sr.Facts().at_least("other", 1))
-        assert isinstance(again, Unknown) and again.cases == cases
-    assert limits and max(limits) <= 2_000
+    limits, again = _condition_limits(
+        monkeypatch, lambda: L.reshape(before, ("n",) * 4, facts=sr.Facts().at_least("other", 1)).cases
+    )
+    assert again == cases and limits and max(limits) <= 2_000
     for w in range(4):
         for n in range(4):
             arr = np.zeros((w,) * 4, order="F")

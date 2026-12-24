@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- `sr.repair_graph` and `sr.synthesize_adapter` prove when an adapter is a view with about a tenth of the work ([#358](https://github.com/sofeikov/shaperules/issues/358)). An NHWC image read as NCHW and cut into patches, `sr.synthesize_adapter(("B", "C", "h*P", "w*P"), ("B", "h*w", "P*P*C"), layout=image)`, takes 1.5 s in place of 11.4 s, and 328 Z3 contexts in place of 4,431. Two equal axes `C*H*W` take 1.1 s in place of 8.1 s, and `repair_graph` on a chain of 3 steps with `n == 3*b` and `k == 3*n` takes 0.7 s in place of 7.1 s. A claim about sizes is now tried at a few hundred sizes that the facts allow before Z3 is asked, and a case of `layout.reshape` that the facts rule out is no longer grown and then dropped. The answers are the same, but where such cases filled the limit of 256 places ("too many layout cases"): there `layout.reshape` can now give its cases, and an adapter a guard that is `complete`.
+
 ## 0.21.2 (2026-12-24)
 
 ### Fixed

@@ -16,7 +16,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import _smt, dims, forms
+from shaperules import _points, _smt, cases, dims, forms
 from shaperules.cases import all_of, any_of, compare, divides
 from shaperules.chains import Chain, Ref, Step
 from shaperules.dims import ANY, Dim
@@ -242,13 +242,33 @@ def test_smt_cache_keys_normalized_for_default_and_explicit_rlimit() -> None:
 
 
 def _forget() -> None:
-    """Empty the caches of `_smt`, so that every question reaches Z3 again."""
-    for cached in (
-        _smt._check_stated_sat_cached, _smt._unique_from_stated_cached, _smt._prove_poly_cached,
-        _smt._prove_divides_cached, _smt._prove_condition_cached, _smt._solve_unique_cached, _smt._joint_unsat_cached,
-        _smt._rewritten,
-    ):
-        cached.cache_clear()
+    """Empty the caches of the proofs, so that every question reaches Z3 again."""
+    for module in (_smt, _points, cases, dims, forms):
+        for value in list(vars(module).values()):
+            if hasattr(value, "cache_clear"):
+                value.cache_clear()
+
+
+def _condition_limits(monkeypatch: pytest.MonkeyPatch, call: Callable[[], Any]) -> tuple[list[int], Any]:
+    """The resource limit of each question a call asks about a whole condition, and what it returns."""
+    limits: list[int] = []
+    both, one = _smt._prove_condition_cached, _points._all_alike
+    with monkeypatch.context() as patched:
+        patched.setattr(_smt, "_prove_condition_cached", lambda *args: limits.append(args[2]) or both(*args))
+        patched.setattr(_points, "_all_alike", lambda *args: limits.append(args[3]) or one(*args))
+        out = call()
+    return limits, out
+
+
+def contexts(monkeypatch: pytest.MonkeyPatch, call: Callable[[], Any]) -> tuple[int, Any]:
+    """How many Z3 contexts a call makes when nothing was asked before, and what it returns. No clock is read."""
+    _forget()
+    made: list[None] = []
+    new = _smt._z3
+    with monkeypatch.context() as patched:
+        patched.setattr(_smt, "_z3", lambda: made.append(None) or new())
+        out = call()
+    return len(made), out
 
 
 @pytest.mark.parametrize("earlier", [0, 3, 5, 8])
@@ -357,7 +377,7 @@ def test_a_deep_condition_asks_z3_a_bounded_number_of_times(monkeypatch: pytest.
         condition = (all_of if i % 2 else any_of)(condition, compare(f"a{i % 5}*b{i % 7}", ">=", f"c{i % 3} + {i}"))
     asked: list[object] = []
     prove = _smt.prove_condition
-    monkeypatch.setattr(_smt, "prove_condition", lambda stated, c: asked.append(c) or prove(stated, c))
+    monkeypatch.setattr(_smt, "prove_condition", lambda stated, c, **kw: asked.append(c) or prove(stated, c, **kw))
     assert condition.under(Facts().at_least("a0", 1)) is None
     assert 0 < len(asked) <= 40
 
