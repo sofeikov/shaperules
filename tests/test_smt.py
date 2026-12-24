@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import itertools
 import random
+import re
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from functools import reduce
 from typing import Any
 
@@ -17,6 +18,7 @@ from hypothesis import strategies as st
 import shaperules as sr
 from shaperules import _smt, dims, forms
 from shaperules.cases import all_of, any_of, compare, divides
+from shaperules.chains import Chain, Ref, Step
 from shaperules.dims import ANY, Dim
 from shaperules.facts import Contradiction, Facts
 from shaperules.matching import Bindings
@@ -244,6 +246,7 @@ def _forget() -> None:
     for cached in (
         _smt._check_stated_sat_cached, _smt._unique_from_stated_cached, _smt._prove_poly_cached,
         _smt._prove_divides_cached, _smt._prove_condition_cached, _smt._solve_unique_cached, _smt._joint_unsat_cached,
+        _smt._rewritten,
     ):
         cached.cache_clear()
 
@@ -441,16 +444,24 @@ def _at(size: Dim, sizes: dict[str, int]) -> int:
     return size if isinstance(size, int) else forms.evaluate(size, sizes)  # type: ignore[arg-type]
 
 
+_HOLDS: dict[str, Callable[[int, int], bool]] = {
+    "==": int.__eq__, "!=": int.__ne__, "<=": int.__le__, ">=": int.__ge__, "<": int.__lt__, ">": int.__gt__,
+}
+
+
 @settings(max_examples=150, deadline=None)
 @given(
-    st.lists(st.tuples(st.sampled_from("abc"), st.sampled_from(["==", "<=", ">=", "!="]),
-                       st.one_of(st.integers(0, 6), _ATOMS)), max_size=4),
+    st.lists(st.one_of(
+        st.tuples(st.sampled_from("abc"), st.sampled_from(["==", "<=", ">=", "!="]),
+                  st.one_of(st.integers(0, 6), _ATOMS)),
+        st.tuples(st.sampled_from("abc"), st.just("%"), st.integers(2, 6)),
+    ), max_size=4),
     _FORMULAS, st.integers(-6, 9), st.sampled_from(["==", "!=", "<=", ">=", "<", ">"]), st.integers(2, 6),
 )
 def test_proofs_hold_at_every_small_size(
     facts: list[tuple[str, str, int | str]], terms: list[tuple[int, str]], extra: int, op: str, divisor: int
 ) -> None:
-    holds = {"==": int.__eq__, "!=": int.__ne__, "<=": int.__le__, ">=": int.__ge__, "<": int.__lt__, ">": int.__gt__}
+    holds = {**_HOLDS, "%": lambda size, by: size % by == 0}
     stated = tuple((who, relation, dims.dim(bound)) for who, relation, bound in facts)
     size = _formula(terms, extra)
     allowed = [s for s in _SIZES if all(holds[relation](s[who], _at(bound, s)) for who, relation, bound in stated)]
@@ -630,3 +641,251 @@ def test_an_assumed_bound_proves_nothing(monkeypatch: pytest.MonkeyPatch) -> Non
     assert _smt.check_stated_sat(huge) is None
     assert _smt.prove_poly(huge, dims.dim("n"), "<=", 1) is None
     _forget()
+
+
+def _renamed(text: str, new: dict[str, str]) -> str:
+    return re.sub("[a-z]+", lambda name: new.get(name[0], name[0]), text)
+
+
+def _stated(facts: str, new: dict[str, str]) -> Facts:
+    """Facts from a text: `"8 | d, l == h*w"`."""
+    f = Facts()
+    for fact in filter(None, facts.split(", ")):
+        left, relation, right = _renamed(fact, new).split(" ", 2)
+        if relation == "|":
+            f = f.multiple_of(right, int(left))
+        else:
+            f = f.at_least(left, int(right)) if relation == ">=" else f.equal(left, dims.dim(right))
+    return f
+
+
+# The names as written, in reverse order, and turned around: Z3 and the order of terms depend on them.
+_NAMES = [dict(zip("abcdghklmntw", new, strict=True)) for new in ("abcdghklmntw", "wtnmlkhgdcba", "ghklmntwabcd")]
+
+
+@pytest.mark.parametrize("new", _NAMES)
+@pytest.mark.parametrize(("left", "right", "facts"), [
+    ("b*d", "8*b*(d//8)", "8 | d"),
+    ("h*w", "4*(h//2)*(w//2)", "2 | h, 2 | w"),
+    ("(h*w)//16", "(h//4)*(w//4)", "4 | h, 4 | w"),
+    ("(n//2)*m", "4*(n//8)*m", "8 | n"),
+    ("b*t*d", "3*b*t*(d//3)", "24 | d"),
+    ("b*t*d", "24*b*t*(d//24)", "3 | d, 8 | d"),
+    ("4*(l//4)", "l", "2 | h, 2 | w, l == h*w"),
+    ("4*b*c*(l//4)", "b*c*l", "2 | h, 2 | w, l == h*w"),
+    ("b*h*k", "b*g*m", "d == h*k, d == g*m"),
+    ("8*m*b", "n*b", "8 | n, m == (n+7)//8"),
+    ("160*b*(n-1)", "b*t", "160 | t, n == t//160+1"),
+    ("a*w+b*w", "n*w", "a == n//2, b == (n+1)//2"),
+])
+def test_a_product_is_proven_with_the_facts_put_into_it(
+    left: str, right: str, facts: str, new: dict[str, str]
+) -> None:
+    # Issue #349: Z3 leaves these open as they are written.
+    f, a, b = _stated(facts, new), _renamed(left, new), _renamed(right, new)
+    assert dims.equal(a, b, f)
+    assert compare(a, "==", b).under(f) is True
+    assert compare(a, "!=", b).under(f) is False
+    # One more element is never the same number, and without the facts neither is proven.
+    assert not dims.equal(a, dims.add(dims.dim(b), 1), f)
+    assert not dims.equal(a, b)
+
+
+@pytest.mark.parametrize(("left", "right", "facts"), [
+    ("d", "8*(d//8)", "12 | d"),
+    ("b*d", "8*b*(d//8)", "12 | d"),
+    ("b*d", "8*b*(d//8)", "4 | d"),
+    ("(h*w)//16", "(h//4)*(w//4)", "4 | h, 2 | w"),
+    ("b*h*k", "b*g*m", "d == h*k, c == g*m"),
+    ("a*w+b*w", "n*w", "a == n//2, b == n//2"),
+    ("8*m*b", "n*b", "4 | n, m == (n+7)//8"),
+])
+def test_a_product_that_looks_alike_is_not_proven(left: str, right: str, facts: str) -> None:
+    f = _stated(facts, {})
+    assert not dims.equal(left, right, f) and not dims.unequal(left, right, f)
+
+
+@pytest.fixture
+def _only_rewritten(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Leave every question open as it is written, so that an answer comes from the rewritten question."""
+    decide = _smt._decide
+
+    def open_as_written(env: _smt._Env, asserted: Sequence[Any], rlimit: int) -> Iterator[tuple[Any, Any, Any]]:
+        yield from [(env, "unknown", None)] if env.put is None else decide(env, asserted, rlimit)
+
+    monkeypatch.setattr(_smt, "_decide", open_as_written)
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.mark.usefixtures("_only_rewritten")
+@pytest.mark.parametrize("op", ["==", "!=", "<=", ">="])
+def test_a_shared_factor_counts_where_it_is_0(op: str) -> None:
+    # `c == b*c` with `d == c` also holds at `c == 0`, and `c != b*c` needs `c != 0` as well as `b != 1`.
+    f = Facts().multiple_of("b", 8).equal("d", "c")
+    left, right = dims.dim("d"), dims.dim("b*c")
+    holds = _HOLDS[op]
+    seen = {holds(c, b * c) for b in (0, 8, 16) for c in (0, 1, 2)}
+    assert seen == {True, False}
+    assert _smt.prove_condition(f._stated, compare(left, op, right)) is None
+    # With `c` at 0, both sides are 0. With `b` and `c` at least 1, the left side is smaller.
+    none, some = f.equal("c", 0), f.at_least("c", 1).at_least("b", 1)
+    assert _smt.prove_condition(none._stated, compare(dims.dim("d*n"), op, dims.dim("b*c*n"))) is holds(0, 0)
+    assert _smt.prove_condition(some._stated, compare(left, op, right)) is holds(1, 8)
+
+
+def test_a_factor_that_may_be_0_settles_no_difference() -> None:
+    # `b*x != b*y` needs `b != 0` too. No answer says that they differ, unless the facts rule 0 out.
+    f = Facts().multiple_of("d", 8).equal("n", "d//8 + 1")
+    left, right = dims.dim("b*d"), dims.dim("8*b*n")
+    assert not dims.unequal(left, right, f)
+    assert not isinstance(sr.reshape(("b", "d"), ("b", 8, "n"), facts=f), Refused)
+    assert compare(left, "!=", right).under(f) is None
+    some = f.at_least("b", 1)
+    assert dims.unequal(left, right, some)
+    assert isinstance(sr.reshape(("b", "d"), ("b", 8, "n"), facts=some), Refused)
+    assert _smt.prove_poly(f._stated, left, "<=", right) is True
+    assert _smt.prove_poly(f._stated, left, "<", right) is not True
+    assert _smt.prove_poly(some._stated, left, "<", right) is True
+
+
+@pytest.mark.parametrize(("b", "t", "d", "h", "w"), ["btdhw", "wdbth", "xyzuv"])
+def test_heads_are_split_and_merged(b: str, t: str, d: str, h: str, w: str) -> None:
+    # Issue #349: each of these was `Unknown`, and the repair of the last chain swapped a correct `matmul`.
+    f = Facts().multiple_of(d, 8)
+    whole, split = (b, t, d), (b, t, 8, f"{d}//8")
+    assert sr.reshape(whole, split, facts=f) == Known(tuple(map(dims.dim, split)))
+    assert sr.reshape(split, whole, facts=f) == Known(tuple(map(dims.dim, whole)))
+    assert [str(a) for a in sr.synthesize_adapter(split, whole, facts=f)] == [f"reshape(({b}, {t}, {d}))"]
+    heads = Chain({"x": whole}, [
+        Step("reshape", Ref("x"), split), Step("transpose", Ref(0), (0, 2, 1, 3)),
+        Step("transpose", Ref(1), (0, 2, 1, 3)), Step("reshape", Ref(2), whole),
+    ])
+    assert [str(repair) for repair in sr.repair_graph(heads, facts=f)] == ["no edit"]
+    assert str(sr.requires(heads, facts=f).guard) == "True"
+    shapes = {"x": (b, t, f"({h}*{w})//16"), "y": (f"({h}//4)*({w}//4)", t)}
+    patches = Chain(shapes, [Step("matmul", Ref("x"), Ref("y"))])
+    fours = Facts().multiple_of(h, 4).multiple_of(w, 4)
+    assert [str(repair) for repair in sr.repair_graph(patches, facts=fours)] == ["no edit"]
+
+
+@pytest.mark.parametrize(("sizes", "shape", "facts", "want"), [
+    (("n*n+n",), (10302,), "", {"n": 101}),
+    (("n*(n-1)//2",), (4950,), "n >= 2", {"n": 100}),
+    (("h*w", "h+w"), (50176, 448), "", {"h": 224, "w": 224}),
+    (("c*h*w",), (364,), "c == 3", None),
+    (("n*n+n",), (10303,), "", None),
+    (("n*(n-1)//2",), (4951,), "", None),
+])
+def test_a_quadratic_size_is_matched(
+    sizes: tuple[str, ...], shape: tuple[int, ...], facts: str, want: dict[str, int] | None
+) -> None:
+    # Issue #349: Z3 leaves these open, and a square root in integers settles them.
+    answer = sr.match_shapes({"x": sizes}, {"x": shape}, facts=_stated(facts, {}))
+    assert isinstance(answer, Refused) if want is None else answer == Known(Bindings(want))
+
+
+@given(
+    a=st.integers(-4, 4), b=st.integers(-30, 30), c=st.integers(-60, 60),
+    times=st.integers(-3, 3), inner=st.sampled_from(["n*n", "n*n+n", "n+2", "3*n*n+n+1"]), div=st.integers(2, 5),
+)
+@settings(max_examples=100, deadline=None)
+def test_the_sizes_of_a_quadratic_are_all_found(a: int, b: int, c: int, times: int, inner: str, div: int) -> None:
+    n = forms.atom("n")
+    zero = reduce(forms.add, (
+        forms.scale(forms.mul(n, n), a), forms.scale(n, b), forms.const(c),
+        forms.scale(dims.floordiv(dims.dim(inner), div), times),  # type: ignore[arg-type]
+    ))
+    found = _smt._sizes(zero)
+    if found is not None:
+        assert {size for size in range(200) if forms.evaluate(zero, {"n": size}) == 0} == {s for s in found if s < 200}
+
+
+def test_a_name_that_only_the_division_hides_is_not_solved() -> None:
+    # Without its division, `a - 2*((a+b)//2)` is `-b` less a remainder: `a` is gone, and still free.
+    form = dims.sub("a", dims.mul(2, dims.dim("(a+b)//2")))
+    assert isinstance(form, forms.PolyForm) and _smt._sizes(form) is None
+    # Here `b` is gone and `a` is left. A division inside a product leaves the product.
+    form = dims.sub("b", dims.mul(2, dims.dim("(a+b)//2")))
+    assert isinstance(form, forms.PolyForm) and _smt._sizes(form) is None
+    form = dims.sub("n*(n//2)+n//2", 12)
+    assert isinstance(form, forms.PolyForm) and _smt._sizes(form) is None
+    f = Facts().equal("k", "2*((a+b)//2)").equal("k", "a")
+    # The facts hold where `a` is even and `b` is 0 or 1.
+    assert not dims.equal("b", 0, f) and dims.can_be("a", 8, f) and not dims.can_be("a", 7, f)
+
+
+def test_the_facts_are_put_into_each_other_until_none_is_left() -> None:
+    def rewritten(*facts: tuple[str, str, int | str]) -> tuple[dict[str, str], list[str]]:
+        put, rest = _smt._rewritten(_smt._canonical(tuple((who, op, dims.dim(size)) for who, op, size in facts)))
+        left = [f"{dims.fmt(who)} {op} {dims.fmt(size)}" for who, op, size in rest if not isinstance(who, str)]
+        return {name: dims.fmt(form) for name, form in put.items() if " " not in name}, left
+
+    # All divisors of a name count. A new name has a space, which no name of a user has.
+    assert rewritten(("d", "%", 8), ("d", "%", 12)) == ({"d": "24*d /8 /3"}, [])
+    assert rewritten(("n", "==", "8*k+1"), ("m", "==", "(n+7)//8")) == ({"m": "k+1", "n": "8*k+1"}, [])
+    # Equalities in a circle end, and one that is left over stays.
+    assert rewritten(("a", "<=", "b"), ("b", "<=", "a"), ("b", "==", "a")) == ({"a": "b"}, [])
+    assert rewritten(("d", "==", "g*m"), ("d", "==", "h*k")) == ({"d": "g*m"}, ["g*m-h*k == 0"])
+    # A formula that may be negative is stated not to be.
+    assert rewritten(("a", "==", dims.sub("b*c", 1))) == ({"a": "b*c-1"}, ["b*c-1 >= 0"])
+    assert rewritten(("d", "%", 8), ("d", "==", "h*k")) == ({"d": "h*k"}, ["h*k % 8"])
+    # Squares of squares double in length with each fact, so nothing is put into them.
+    squares = tuple((f"x{i + 1}", "==", f"x{i}*x{i}") for i in range(40))
+    assert rewritten(*squares) == ({}, [])
+
+
+def test_long_integers_are_not_put_into_each_other() -> None:
+    # The facts are short enough as written, and their squares are not. A first pass on such a question took 15 s.
+    def bits(length: int) -> tuple[int, int, bool]:
+        """The bits of the question as written and of the rewritten one, and whether the second is asked."""
+        x = 2**length + 1
+        facts = (("w", "==", f"{x}*a*a*b + {x}*b*b + {x}*a"), ("u", ">=", "w*w*a"), ("v", ">=", "w*w*b + w"))
+        stated = _smt._canonical(tuple((who, op, dims.dim(size)) for who, op, size in facts))
+        put, rest = _smt._rewritten(stated)
+        env = _smt._Env(*_smt._z3(), put)
+        _smt.stated_to_z3(rest, env)
+        question = _smt._Question(stated, lambda env: None)
+        return question._written[0].bits, env.bits, question._in_fewer_names is not None
+
+    written, rewritten, asked = bits(10)
+    assert written < rewritten < _smt._FULL_BITS and asked
+    written, rewritten, asked = bits(200)
+    assert written < _smt._FULL_BITS < rewritten and not asked
+
+
+def test_a_rewritten_question_with_long_products_gets_no_groebner_basis(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Of formulas put into each other, one short pass with a Groebner basis took 8 s on a question of 927 bits.
+    made: list[bool] = []
+    new = _smt._new_solver
+
+    def seen(z3: Any, ctx: Any, rlimit: int, params: Any) -> Any:
+        made.append(params.get("smt.arith.nl.grobner", True))
+        return new(z3, ctx, rlimit, params)
+
+    monkeypatch.setattr(_smt, "_new_solver", seen)
+    for degree, groebner in ((2, True), (30, False)):
+        size = dims.dim("*".join(["b"] * degree) + "+a*c")
+        stated = _smt._canonical((("w", "==", size), ("a", "%", 8)))
+        put, facts = _smt._rewritten(stated)
+        env = _smt._Env(*_smt._z3(), put)
+        asserted = [*_smt.stated_to_z3(facts, env), _smt.compare_to_z3(dims.dim("w"), "==", 7, env)]
+        made.clear()
+        next(_smt._decide(env, asserted, 1000))
+        assert bool(env.products) is not groebner and made == [groebner]
+
+
+def test_a_stated_difference_without_a_name_ends() -> None:
+    # Division by the constant -1 gave the same question again, without end.
+    stated = (("x", "!=", dims.dim("x+1")),)
+    assert _smt.prove_poly(stated, dims.dim("n*n*n+m*m*m+4"), "!=", dims.dim("9*k")) is not False
+
+
+@pytest.mark.usefixtures("_only_rewritten")
+def test_a_model_of_the_rewritten_facts_keeps_to_the_facts() -> None:
+    f = Facts().multiple_of("d", 8).equal("n", "d//8 + 1").at_least("d", 20)
+    model = _smt.find_model(f._stated, [(dims.dim("d*n"), dims.dim("q*q + 95"))])
+    assert model is not None
+    assert model["d"] % 8 == 0 and model["n"] == model["d"] // 8 + 1 and model["d"] >= 20
+    assert model["d"] * model["n"] == model["q"] ** 2 + 95

@@ -13,6 +13,9 @@ depends only on the question:
 - `_BASE`, `_PASSES`, `_LARGEST`, `_MAX_BITS`, `_FULL_BITS` and `_MAX_SPLITS`
   keep the rest of the work that `rlimit` does not count small: long integers,
   and long products.
+- A question that the short passes leave open is asked again with the facts put
+  into it (`_rewritten`), exactly and in Python. A step for equalities is in no
+  pass: in Z3 it is one of the tactics above.
 
 Every solver sets an explicit `rlimit`, and `z3.unknown` is inconclusive
 (`None` or `False` for proofs).
@@ -27,12 +30,14 @@ never alias.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import operator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from fractions import Fraction
-from functools import lru_cache, reduce, wraps
-from math import gcd
+from functools import cached_property, lru_cache, reduce, wraps
+from itertools import islice
+from math import gcd, isqrt
 from operator import mul
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, TypeVar
 
 from . import forms
 from .forms import Floor, PolyForm
@@ -73,10 +78,16 @@ _MAX_BITS = 512
 _FULL_BITS = 2048
 """How long the integers of a query may be in all, in bits, before a pass gets fewer steps.
 
-A step takes longer on longer integers, and `rlimit` does not count that."""
+A step takes longer on longer integers, and `rlimit` does not count that. A rewritten question over it is not asked."""
 
 _MAX_SPLITS = 2**13
 """How many splits in two the products of one formula may have in all: a product of `k` factors has about `2**k`."""
+
+_MAX_ATOMS = 256
+"""How many atoms a formula may hold once the facts are put into it: `b == a*a`, `c == b*b` and so on double them."""
+
+_MAX_REMAINDERS = 64
+"""The largest divisor of a floored division in a quadratic equation that `_sizes` solves."""
 
 _MAX_OPEN_PINS = 3
 """`_solve_unique_impl` stops looking for pinned names after this many it cannot decide."""
@@ -84,13 +95,20 @@ _MAX_OPEN_PINS = 3
 _RANK = "rank>="
 _DIVIDES = "%"
 
+_OPERATORS: Mapping[str, Callable[[Any, Any], Any]] = {
+    "==": operator.eq, "!=": operator.ne, "<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt,
+}
+_NEGATED = {"==": "!=", "!=": "==", "<=": ">", ">=": "<", "<": ">=", ">": "<="}
+
 TriResult = Literal["sat", "unsat", "unknown"]
 Stated = tuple[tuple[str, str, "Dim"], ...]
+Rewritten = tuple[tuple["str | PolyForm", str, "Dim"], ...]
 Equation = tuple["Dim | int", "Dim | int"]
 Constraint = tuple[str, "Dim | int", "Dim | int"]
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+_T = TypeVar("_T")
 
 
 class _TooLong(Exception):
@@ -145,19 +163,188 @@ def _canonical(stated: Stated) -> Stated:
     return tuple(sorted({fact for fact in stated if fact[1] != _RANK}, key=_fact_key))
 
 
+def _put(form: PolyForm, put: Mapping[str, PolyForm]) -> PolyForm:
+    """`forms.substitute`, or `_TooLong` where the formula would get larger than a size may be."""
+    if not any(name in put for name in forms.names(form)):
+        return form
+    out = forms.ZERO
+    for mono, coeff in form.terms:
+        term = forms.const(coeff)
+        for atom in mono:
+            if isinstance(atom, str):
+                factor = put.get(atom) or forms.atom(atom)
+            else:
+                factor = forms.floor_div(_put(atom.inner, put), atom.div)
+            term = _short(forms.mul(term, factor))
+        out = _short(forms.add(out, term))
+    return out
+
+
+def _short(form: PolyForm) -> PolyForm:
+    if len(form.terms) > forms.MAX_TERMS or any(coeff.bit_length() > _MAX_BITS for _, coeff in form.terms):
+        raise _TooLong
+    if not forms.within(form, atoms=_MAX_ATOMS):
+        raise _TooLong
+    return form
+
+
+def _shared(form: PolyForm) -> tuple[forms.Monomial, PolyForm]:
+    """The atoms that every term of `form` holds, and `form` without them and without the integer all terms share."""
+    if not form.terms:
+        return (), form
+    first = form.terms[0][0]
+    shared = tuple(
+        atom for atom in dict.fromkeys(first) for _ in range(min(mono.count(atom) for mono, _ in form.terms))
+    )
+    rest = forms.exact_div(form, PolyForm(((shared, gcd(*(coeff for _, coeff in form.terms))),)))
+    assert rest is not None
+    return shared, rest
+
+
+def _solved(zero: PolyForm) -> tuple[str, PolyForm] | None:
+    """A name and the formula that it is equal to where `zero` is 0: of several, one whose formula is never negative."""
+    found = None
+    for mono, coeff in zero.terms:
+        if len(mono) == 1 and isinstance(mono[0], str) and abs(coeff) == 1:
+            rest = forms.sub(zero, PolyForm(((mono, coeff),)))
+            if mono[0] not in forms.names(rest):
+                step = mono[0], forms.scale(rest, -coeff)
+                if _never_below_0(step[1]):
+                    return step
+                found = found or step
+    if found is None and (sizes := _sizes(zero)) is not None and len(sizes) < 2:
+        # Where no size fits, a negative one: `_rewritten` then states that it is not, which no size keeps to.
+        return forms.names(zero)[0], forms.const(sizes.pop() if sizes else -1)
+    return found
+
+
+def _sizes(zero: PolyForm) -> set[int] | None:
+    """Every size at which `zero` is 0, for a quadratic in one name that may hold one floored division, else None."""
+    if len(forms.names(zero)) != 1:
+        return None
+    (name,) = forms.names(zero)
+    divisions = {atom for mono, _ in zero.terms for atom in mono if isinstance(atom, Floor)}
+    dividends = [zero]
+    if divisions:
+        floor = divisions.pop()
+        times = dict(zero.terms).get((floor,), 0)
+        rest = forms.sub(zero, forms.scale(forms.atom(floor), times))
+        if divisions or floor.div > _MAX_REMAINDERS:
+            return None
+        # `x // d` is `(x - r) / d` for a remainder `r`. A product that holds the division stays, and is refused below.
+        whole = forms.add(forms.scale(rest, floor.div), forms.scale(floor.inner, times))
+        dividends = [forms.sub(whole, forms.const(times * r)) for r in range(floor.div)]
+    found: set[int] = set()
+    for form in dividends:
+        terms = dict(form.terms)
+        a, b, c = terms.pop((name, name), 0), terms.pop((name,), 0), terms.pop((), 0)
+        if terms or not (a or b):
+            return None
+        if not a:
+            found.update([-c // b] if c % b == 0 else [])
+        elif (square := b * b - 4 * a * c) >= 0 and isqrt(square) ** 2 == square:
+            found.update(top // (2 * a) for top in (-b - isqrt(square), -b + isqrt(square)) if top % (2 * a) == 0)
+    return {size for size in found if size >= 0 and forms.evaluate(zero, {name: size}) == 0}
+
+
+def _next_step(zeros: list[PolyForm], divided: list[tuple[PolyForm, int]]) -> tuple[str, PolyForm] | None:
+    """A name that `_rewritten` can leave out, and the formula for it."""
+    found = [step for zero in zeros if (step := _solved(zero)) is not None]
+    if found:
+        return next((step for step in found if _never_below_0(step[1])), found[0])
+    for size, divisor in divided:
+        linear = forms.as_linear(size)
+        if linear is not None and linear[2] == 0:
+            # The factor and the divisor share nothing, so `divisor` divides the name. No name of a user has a space.
+            return linear[0], forms.scale(forms.atom(f"{linear[0]} /{divisor}"), divisor)
+    return None
+
+
+def _never_below_0(form: PolyForm) -> bool:
+    low = forms.lower_bound(form)
+    return low is not None and low >= 0
+
+
+@lru_cache(maxsize=2048)
+def _rewritten(stated: Stated, equations: tuple[Equation, ...] = ()) -> tuple[Mapping[str, PolyForm], Rewritten]:
+    """`stated` and `equations` in fewer names, and the formula for each name that is left out.
+
+    A name that a fact makes equal to a formula becomes that formula, and one
+    that a quadratic equation gives one size becomes that size. A name that
+    `d` divides becomes `d` times a new name: where 8 divides `n`, both `n`
+    and `8*(n//8)` become `8*k`. A formula that may be negative is stated not
+    to be, as no size is. Each step takes away a name or a divisor, so the
+    steps end.
+    """
+    zeros = [diff for left, right in equations if (diff := _difference(left, right)) is not None]
+    divided: list[tuple[PolyForm, int]] = []
+    others: list[tuple[PolyForm, str, Dim]] = []
+    for who, relation, bound in stated:
+        size = forms.atom(who)
+        diff = _difference(size, bound)
+        if relation == _DIVIDES:
+            assert isinstance(bound, int)
+            divided.append((size, bound))
+        elif diff is not None and (relation == "==" or _mirrored(who, relation, bound) in stated):
+            zeros.append(diff)
+        else:
+            others.append((size, relation, bound))
+    steps: list[tuple[str, PolyForm]] = []
+    try:
+        while True:
+            zeros = [_reduced(zero, 0)[0] for zero in zeros if zero.terms]
+            divided = [part for size, divisor in divided if (part := _reduced(size, divisor))[1] > 1]
+            step = _next_step(zeros, divided)
+            if step is None:
+                break
+            steps.append(step)
+            if not _never_below_0(step[1]):
+                others.append((step[1], ">=", 0))
+            now = dict([step])
+            zeros = [_put(zero, now) for zero in zeros]
+            divided = [(_put(size, now), divisor) for size, divisor in divided]
+        put: dict[str, PolyForm] = {}
+        for name, form in reversed(steps):
+            put[name] = _put(form, put)
+        facts = [(_put(size, put), op, _put(bound, put) if isinstance(bound, PolyForm) else bound)
+                 for size, op, bound in others]
+    except _TooLong:
+        return ({}, stated) if not equations else _rewritten(stated)
+    return put, (*((zero, "==", 0) for zero in zeros), *((size, _DIVIDES, by) for size, by in divided), *facts)
+
+
+def _mirrored(who: str, relation: str, bound: Dim) -> tuple[str, str, Dim] | None:
+    """The fact that, beside `who relation bound`, makes the two equal."""
+    if isinstance(bound, int):
+        return (who, {"<=": ">=", ">=": "<="}.get(relation, relation), bound) if relation in ("<=", ">=") else None
+    other = forms.as_name(bound)
+    return (other, "<=", forms.atom(who)) if other is not None and relation == "<=" else None
+
+
+def _reduced(size: PolyForm, divisor: int) -> tuple[PolyForm, int]:
+    """`divisor` divides `size`, without the integer factor that they share: `4 | 6*n` is `2 | 3*n`."""
+    common = gcd(divisor, *(coeff for _, coeff in size.terms))
+    return PolyForm(tuple((mono, coeff // common) for mono, coeff in size.terms)), divisor // common
+
+
 def _is_any(value: object) -> bool:
     """Whether `value` is an `AnyDim` without importing `dims` at module load."""
     return not isinstance(value, (int, PolyForm))
 
 
 class _Env:
-    """Maps named size variables and fresh `ANY` slots to Z3 integer expressions."""
+    """Maps named size variables and fresh `ANY` slots to Z3 integer expressions.
 
-    __slots__ = ("z3", "ctx", "vars", "anys", "products", "bits", "dropped")
+    With `put`, the formulas of `_rewritten`, a question is translated in its rewritten form.
+    """
 
-    def __init__(self, z3: Any, ctx: Any) -> None:
+    __slots__ = ("z3", "ctx", "put", "changed", "vars", "anys", "products", "bits", "dropped")
+
+    def __init__(self, z3: Any, ctx: Any, put: Mapping[str, PolyForm] | None = None) -> None:
         self.z3 = z3
         self.ctx = ctx
+        self.put = put
+        self.changed = bool(put)
         self.vars: dict[str, Any] = {}
         self.anys: list[Any] = []
         self.products: dict[int, tuple[Any, Any]] = {}
@@ -212,23 +399,82 @@ def _new_solver(z3: Any, ctx: Any, rlimit: int, params: Mapping[str, bool | int]
     return solver
 
 
-def _decide(env: _Env, asserted: Sequence[Any], rlimit: int) -> tuple[TriResult, Any]:
-    """Whether `asserted` has a solution, and a model where it has one, over the non-negative `env` variables."""
+class _Question(Generic[_T]):
+    """`stated` and what `build` translates beside it: as written, and rewritten where that leaves it open."""
+
+    def __init__(
+        self,
+        stated: Stated,
+        build: Callable[[_Env], _T],
+        names: Sequence[str] = (),
+        equations: tuple[Equation, ...] = (),
+    ) -> None:
+        self._stated, self._build, self._equations, self._pinning = stated, build, equations, bool(names)
+        env = _Env(*_z3())
+        for name in names:
+            env.var(name)
+        self._written = env, stated_to_z3(stated, env), build(env)
+        self._model: tuple[_Env, Any] = env, None
+        self.names, self.built = tuple(sorted(env.vars)), self._written[-1]
+
+    @cached_property
+    def _in_fewer_names(self) -> tuple[_Env, list[Any], _T] | None:
+        """The question under `_rewritten`, None where that is the question as written or its integers are long in all.
+
+        Formulas with long integers put into each other give longer ones in higher products: there even a short pass
+        can take 15 s, where the question as written takes 0.1 s.
+        """
+        put, facts = _rewritten(self._stated, self._equations)
+        env = _Env(*_z3(), put)
+        try:
+            out = env, stated_to_z3(facts, env), self._build(env)
+        except _TooLong:
+            return None
+        return out if env.changed and env.bits <= _FULL_BITS else None
+
+    def decide(self, ask: Callable[[_Env, _T], Sequence[Any]], rlimit: int) -> TriResult:
+        """Whether what `ask` gives has a solution beside the facts. `size` then reads the one found."""
+        nothing: tuple[_Env, TriResult, Any] = self._written[0], "unknown", None
+        env, verdict, model = next((found for found in self._answers(ask, rlimit) if found[1] != "unknown"), nothing)
+        self._model = env, model
+        return verdict
+
+    def _answers(
+        self, ask: Callable[[_Env, _T], Sequence[Any]], rlimit: int
+    ) -> Iterator[tuple[_Env, TriResult, Any]]:
+        env, facts, built = self._written
+        short = sum(not bounded for *_, bounded in _PASSES)
+        written = _decide(env, [*facts, *ask(env, built)], rlimit)
+        # Which names are found pinned depends on the solutions, so with `names` those of the question as written count.
+        yield from written if self._pinning else islice(written, short)
+        if self._in_fewer_names is not None:
+            env, facts, built = self._in_fewer_names
+            yield from islice(_decide(env, [*facts, *ask(env, built)], rlimit), short + 1)
+        yield from written
+
+    def size(self, name: str) -> int:
+        """The size of `name` in the solution that `decide` found last."""
+        env, model = self._model
+        return _eval_int(model, to_z3(forms.atom(name), env))
+
+
+def _decide(env: _Env, asserted: Sequence[Any], rlimit: int) -> Iterator[tuple[_Env, TriResult, Any]]:
+    """Pass by pass, whether `asserted` has a solution, and a model of one, over the non-negative `env` variables."""
     most = _FULL_BITS / max(1, env.bits)
     for changed, times, bounded in _PASSES:
-        # A Groebner basis would put a named product back into the long ones: a few steps of it are cheap.
-        base = {**_BASE, **_NO_GROBNER} if env.products and bounded else _BASE
+        # A Groebner basis would put a named product back into the long ones. A few steps of it are cheap, but not
+        # where formulas are put into each other: there one short pass took 8 s.
+        base = {**_BASE, **_NO_GROBNER} if env.products and (bounded or env.put is not None) else _BASE
         solver = _new_solver(env.z3, env.ctx, max(1, int(rlimit * min(times, most))), {**base, **changed})
         solver.add(env.domain())
         solver.add(asserted)
         sizes = (*env.vars.values(), *env.anys) if bounded else ()
         verdict = _check(solver, env.z3, [size <= _LARGEST for size in sizes])
-        if verdict == "unsat":
-            return "unsat", None
         if verdict == "sat":
             # A fact left out could still refuse the model.
-            return ("unknown", None) if env.dropped else ("sat", solver.model())
-    return "unknown", None
+            yield (env, "unknown", None) if env.dropped else (env, "sat", solver.model())
+            return
+        yield env, verdict, None
 
 
 def _and(z3: Any, ctx: Any, parts: Sequence[Any]) -> Any:
@@ -254,6 +500,8 @@ def to_z3(expr: Dim | int, env: _Env) -> Any:
     if _is_any(expr):
         return env.fresh_any()
     assert isinstance(expr, PolyForm)
+    if env.put:
+        expr = _put(expr, env.put)
     if not expr.terms:
         return env.z3.IntVal(0, ctx=env.ctx)
     summands: list[Any] = []
@@ -281,7 +529,28 @@ def to_z3(expr: Dim | int, env: _Env) -> Any:
     return total
 
 
-def stated_to_z3(stated: Stated, env: _Env) -> list[Any]:
+def compare_to_z3(left: Dim | int, op: str, right: Dim | int, env: _Env) -> Any:
+    """Translate `left op right`.
+
+    Rewritten, both sides lose the factor that they share. No atom is
+    negative, so `b*x <= b*y` holds where `b == 0` or `x <= y`, and
+    `b*x != b*y` where `b != 0` and `x != y`.
+    """
+    diff = _difference(left, right) if env.put is not None else None
+    if diff is None:
+        return _OPERATORS[op](to_z3(left, env), to_z3(right, env))
+    shared, rest = _shared(_put(diff, env.put or {}))
+    holds = _OPERATORS[op](to_z3(rest, env), env.int(0))
+    if not shared:
+        return holds
+    env.changed = True
+    factors = [to_z3(forms.atom(atom), env) for atom in dict.fromkeys(shared)]
+    if op in ("==", "<=", ">="):
+        return _or(env.z3, env.ctx, [*(factor == 0 for factor in factors), holds])
+    return _and(env.z3, env.ctx, [*(factor != 0 for factor in factors), holds])
+
+
+def stated_to_z3(stated: Stated | Rewritten, env: _Env) -> list[Any]:
     """Translate `Facts._stated` entries into Z3 constraints, skipping `rank>=`.
 
     A fact with an integer too long for Z3 is left out: what the others prove still holds.
@@ -295,37 +564,21 @@ def stated_to_z3(stated: Stated, env: _Env) -> list[Any]:
     return out
 
 
-def _fact_to_z3(fact: tuple[str, str, Dim], env: _Env) -> list[Any]:
+def _fact_to_z3(fact: tuple[str | PolyForm, str, Dim], env: _Env) -> list[Any]:
     who, relation, bound = fact
     if relation == _RANK or (_is_any(bound) and relation in ("<=", "==")):
         return []
-    var = env.var(who)
-    value = to_z3(bound, env)
+    size = forms.atom(who) if isinstance(who, str) else who
     if relation == _DIVIDES:
-        return [var % value == 0]
-    if relation == ">=":
-        return [var >= value]
-    if relation == "!=":
-        return [var != value]
-    if relation == "<=":
-        return [var <= value]
-    return [var == value] if relation == "==" else []
+        return [to_z3(size, env) % to_z3(bound, env) == 0]
+    return [compare_to_z3(size, relation, bound, env)]
 
 
 def condition_to_z3(cond: Condition, env: _Env) -> Any:
     """Translate a `shaperules.cases.Condition` into a Z3 `BoolRef`."""
     cls = cond.__class__.__name__
     if cls == "Compare":
-        left = to_z3(cond.left, env)  # type: ignore[attr-defined]
-        right = to_z3(cond.right, env)  # type: ignore[attr-defined]
-        op: str = cond.op  # type: ignore[attr-defined]
-        if op == "==":
-            return left == right
-        if op == "!=":
-            return left != right
-        if op == "<=":
-            return left <= right
-        return left >= right
+        return compare_to_z3(cond.left, cond.op, cond.right, env)  # type: ignore[attr-defined]
     if cls == "Divides":
         size = to_z3(cond.size, env)  # type: ignore[attr-defined]
         divisor: int = cond.divisor  # type: ignore[attr-defined]
@@ -392,8 +645,7 @@ def _collect_names(value: Dim | int, out: set[str]) -> None:
 
 @lru_cache(maxsize=2048)
 def _check_stated_sat_cached(stated: Stated, rlimit: int) -> bool | None:
-    env = _Env(*_z3())
-    verdict, _ = _decide(env, stated_to_z3(stated, env), rlimit)
+    verdict = _Question(stated, lambda env: None).decide(lambda env, _: (), rlimit)
     return None if verdict == "unknown" else verdict == "sat"
 
 
@@ -409,28 +661,30 @@ def _solve_unique_impl(
     names: tuple[str, ...],
     rlimit: int,
 ) -> tuple[TriResult, tuple[tuple[str, int], ...]]:
-    env = _Env(*_z3())
-    for name in names:
-        env.var(name)
-    constraints = stated_to_z3(stated, env)
-    asserted = constraints + [to_z3(lhs, env) == to_z3(rhs, env) for lhs, rhs in equations]
-    verdict, model = _decide(env, asserted, rlimit)
+    question = _Question(
+        stated, lambda env: [compare_to_z3(lhs, "==", rhs, env) for lhs, rhs in equations], names, equations
+    )
+    verdict = question.decide(lambda env, equal: equal, rlimit)
     if verdict == "unknown" and stated and equations:
         if _solve_unique_cached(equations, (), (), rlimit)[0] == "unsat":
             return "unsat", ()
     if verdict != "sat":
         return verdict, ()
-    first = {name: _eval_int(model, env.var(name)) for name in names}
+    first = {name: question.size(name) for name in names}
     remaining = list(names)
     pinned: list[tuple[str, int]] = []
     undecided = 0
+
+    def _another_size(env: _Env, equal: list[Any]) -> list[Any]:
+        return [*equal, to_z3(forms.atom(name), env) != env.int(first[name])]
+
     while remaining and undecided < _MAX_OPEN_PINS:
         name = remaining.pop(0)
-        other, model = _decide(env, [*asserted, env.var(name) != env.int(first[name])], rlimit)
+        other = question.decide(_another_size, rlimit)
         if other == "unsat":
             pinned.append((name, first[name]))
         elif other == "sat":
-            remaining = [n for n in remaining if _eval_int(model, env.var(n)) == first[n]]
+            remaining = [n for n in remaining if question.size(n) == first[n]]
         else:
             undecided += 1
     return "sat", tuple(pinned)
@@ -511,7 +765,8 @@ def _unequal_by_factor(stated: Stated, left: Dim | int, right: Dim | int, rlimit
     for who, relation, bound in stated:
         if relation == "!=":
             apart = _difference(forms.atom(who), bound)
-            rest = forms.exact_div(diff, apart) if apart is not None else None
+            # Without a name, as in `x != x + 1`, the fact says nothing, and `rest` would have the degree of `diff`.
+            rest = forms.exact_div(diff, apart) if apart is not None and forms.names(apart) else None
             if rest is not None and _prove_poly_cached(stated, rest, "!=", 0, rlimit) is True:
                 return True
     return False
@@ -522,27 +777,19 @@ def _unequal_by_factor(stated: Stated, left: Dim | int, right: Dim | int, rlimit
 def _prove_poly_cached(
     stated: Stated, expr: Dim | int, op: str, rhs: Dim | int, rlimit: int
 ) -> bool | None:
+    if op not in _NEGATED:
+        raise ValueError(f"unsupported operator: {op!r}")
     if _proved_by_squares(expr, op, rhs):
         return True
-    env = _Env(*_z3())
-    constraints = stated_to_z3(stated, env)
-    left = to_z3(expr, env)
-    right = to_z3(rhs, env)
-    if op == "==":
-        negated = left != right
-    elif op == "!=":
-        negated = left == right
-    elif op == ">=":
-        negated = left < right
-    elif op == "<=":
-        negated = left > right
-    elif op == ">":
-        negated = left <= right
-    elif op == "<":
-        negated = left >= right
-    else:
-        raise ValueError(f"unsupported operator: {op!r}")
-    verdict, _ = _decide(env, [*constraints, negated], rlimit)
+
+    def _build(env: _Env) -> tuple[Any, ...]:
+        if env.put is not None:
+            return (compare_to_z3(expr, _NEGATED[op], rhs, env),)
+        # The sides are kept too: Z3 simplifies a term in another way once nothing else holds it, and loses some proofs.
+        left, right = to_z3(expr, env), to_z3(rhs, env)
+        return _OPERATORS[_NEGATED[op]](left, right), left, right
+
+    verdict = _Question(stated, _build).decide(lambda env, built: built[:1], rlimit)
     if verdict == "unknown":
         if stated and _prove_poly_cached((), expr, op, rhs, rlimit) is True:
             return True
@@ -604,13 +851,11 @@ def _prove_divides_cached(
     unconditional = _poly_divides_residues(expr, divisor)
     if unconditional is not None:
         return unconditional
-    env = _Env(*_z3())
-    constraints = stated_to_z3(stated, env)
-    rest = to_z3(expr, env) % env.int(divisor)
-    never_fails, _ = _decide(env, [*constraints, rest != 0], rlimit)
+    question = _Question(stated, lambda env: to_z3(expr, env) % env.int(divisor))
+    never_fails = question.decide(lambda env, rest: [rest != 0], rlimit)
     if never_fails == "unsat":
         return True
-    never_holds, _ = _decide(env, [*constraints, rest == 0], rlimit)
+    never_holds = question.decide(lambda env, rest: [rest == 0], rlimit)
     if never_holds == "unsat":
         return False
     if stated and "unknown" in (never_fails, never_holds):
@@ -628,13 +873,11 @@ def prove_divides(
 @lru_cache(maxsize=2048)
 @_or_undecided(None)
 def _prove_condition_cached(stated: Stated, cond: Condition, rlimit: int) -> bool | None:
-    env = _Env(*_z3())
-    constraints = stated_to_z3(stated, env)
-    holds = condition_to_z3(cond, env)
-    always, _ = _decide(env, [*constraints, env.z3.Not(holds)], rlimit)
+    question = _Question(stated, lambda env: condition_to_z3(cond, env))
+    always = question.decide(lambda env, holds: [env.z3.Not(holds)], rlimit)
     if always == "unsat":
         return True
-    never, _ = _decide(env, [*constraints, holds], rlimit)
+    never = question.decide(lambda env, holds: [holds], rlimit)
     if never == "unsat":
         return False
     if stated and "unknown" in (always, never):
@@ -682,10 +925,6 @@ def _joint_unsat_cached(
 ) -> bool:
     if not constraints:
         return False
-    env = _Env(*_z3())
-    z3 = env.z3
-    stated_exprs = stated_to_z3(stated, env)
-    size_exprs = [to_z3(size, env) >= 0 for size in sizes if not _is_any(size)]
     free_names: set[str] = set()
     if assume_large:
         for _, a, b in constraints:
@@ -702,40 +941,42 @@ def _joint_unsat_cached(
             return name is not None and name not in fixed_low_names
         return False
 
-    constraint_exprs: list[Any] = []
-    for kind, a, b in constraints:
-        if kind == "meet":
-            za, zb = to_z3(a, env), to_z3(b, env)
-            constraint_exprs.append(za == zb)
-        elif kind == "broadcast":
-            if assume_large and (a == 1 or b == 1):
-                continue
-            za, zb = to_z3(a, env), to_z3(b, env)
-            if assume_large and _can_skip_one(a) and _can_skip_one(b):
-                constraint_exprs.append(za == zb)
+    def _build(env: _Env) -> tuple[list[Any], list[Any]]:
+        """What the sizes and `assume_large` add to the facts, and `constraints`."""
+        z3 = env.z3
+        size_exprs = [to_z3(size, env) >= 0 for size in sizes if not _is_any(size)]
+        constraint_exprs: list[Any] = []
+        for kind, a, b in constraints:
+            if kind == "meet":
+                constraint_exprs.append(compare_to_z3(a, "==", b, env))
+            elif kind == "broadcast":
+                if assume_large and (a == 1 or b == 1):
+                    continue
+                za, zb = to_z3(a, env), to_z3(b, env)
+                if assume_large and _can_skip_one(a) and _can_skip_one(b):
+                    constraint_exprs.append(za == zb)
+                else:
+                    constraint_exprs.append(z3.Or(za == zb, za == 1, zb == 1))
+            elif kind == "broadcast_to":
+                if assume_large and a == 1:
+                    continue
+                za, zb = to_z3(a, env), to_z3(b, env)
+                if assume_large and _can_skip_one(a):
+                    constraint_exprs.append(za == zb)
+                else:
+                    constraint_exprs.append(z3.Or(za == zb, za == 1))
             else:
-                constraint_exprs.append(z3.Or(za == zb, za == 1, zb == 1))
-        elif kind == "broadcast_to":
-            if assume_large and a == 1:
-                continue
-            za, zb = to_z3(a, env), to_z3(b, env)
-            if assume_large and _can_skip_one(a):
-                constraint_exprs.append(za == zb)
-            else:
-                constraint_exprs.append(z3.Or(za == zb, za == 1))
-        else:
-            raise ValueError(f"unsupported constraint kind: {kind!r}")
-    if assume_large and not constraint_exprs:
+                raise ValueError(f"unsupported constraint kind: {kind!r}")
+        return [*size_exprs, *(to_z3(forms.atom(name), env) >= 2 for name in large)], constraint_exprs
+
+    large = [name for name in sorted(free_names) if name not in fixed_low_names]
+    question = _Question(stated, _build)
+    if assume_large and not question.built[1]:
         return False
-    asserted = [*stated_exprs, *size_exprs]
-    if assume_large:
-        large_exprs = [env.var(name) >= 2 for name in sorted(free_names) if name not in fixed_low_names]
-        if large_exprs:
-            asserted += large_exprs
-            # Ensure the `>= 2` heuristic itself agrees with `stated` and `sizes` before rejecting `likely`.
-            if _decide(env, asserted, rlimit)[0] != "sat":
-                return False
-    verdict, _ = _decide(env, [*asserted, *constraint_exprs], rlimit)
+    # Ensure the `>= 2` heuristic itself agrees with `stated` and `sizes` before rejecting `likely`.
+    if large and question.decide(lambda env, built: built[0], rlimit) != "sat":
+        return False
+    verdict = question.decide(lambda env, built: [*built[0], *built[1]], rlimit)
     if verdict == "unsat":
         return True
     if verdict == "unknown" and stated:
@@ -772,10 +1013,12 @@ def find_model(
     rlimit: int = DEFAULT_RLIMIT,
 ) -> dict[str, int] | None:
     """Return one satisfying assignment for `stated` and `extra_eq`, or None."""
-    env = _Env(*_z3())
-    asserted = stated_to_z3(_canonical(stated), env)
-    asserted += [to_z3(lhs, env) == to_z3(rhs, env) for lhs, rhs in extra_eq]
-    verdict, model = _decide(env, asserted, rlimit)
+    question = _Question(
+        _canonical(stated),
+        lambda env: [compare_to_z3(lhs, "==", rhs, env) for lhs, rhs in extra_eq],
+        equations=tuple(extra_eq),
+    )
+    verdict = question.decide(lambda env, equal: equal, rlimit)
     if verdict != "sat":
         return None
-    return {name: _eval_int(model, var) for name, var in sorted(env.vars.items())}
+    return {name: question.size(name) for name in question.names}

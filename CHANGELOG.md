@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- Sizes in a product are proven equal again where a divisor or an equality among the facts makes them so ([#349](https://github.com/sofeikov/shaperules/issues/349)): with 8 dividing `d`, `sr.reshape(("b", "t", "d"), ("b", "t", 8, "d//8"))` and the way back are `Known`, where 0.21.0 answered `Unknown`, and `repair_graph` gives `no edit` for a chain that splits and merges heads. `match_shapes` solves a quadratic size that only one size fits: `n*n+n` against 10302 binds `n` to 101. A question that Z3 leaves open is now asked again with the facts put into it, and without the factor that both sides share. Still open where 0.20.1 gave a proof: a product of bounds, such as `m*a*c <= n*h*d` from `m <= n`, `a <= h` and `c <= d`, a floor such as `4*(h//2)*(w//2) <= h*w`, and `n*(n+1)//2 != m*(m+1)//2` from `n != m`.
+
 ## 0.21.0 (2026-12-24)
 
 ### Fixed
