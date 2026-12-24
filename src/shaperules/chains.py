@@ -1389,12 +1389,25 @@ def _narrowed(trail: _Trail, case: Condition, shape: Shape, facts: Facts) -> _Tr
         return None
 
 
+def _past_limits(dialect: Any | None, step: Step, state: _State, shape: Shape, facts: Facts) -> bool:
+    """Whether the limits of `dialect` refuse a step whose result has `shape`.
+
+    Its rules hold only a `Known` answer to them, not the cases of an
+    `Unknown`, and the functions of `shaperules.layout` know no limits (#306).
+    """
+    if dialect is None or dialect._limited is None:
+        return False
+    kwargs = {key: _resolve(value, state.shapes) for key, value in step.kwargs.items()}
+    held = dialect._limited(step.rule, Known(shape), _resolve(step.args, state.shapes), {**kwargs, "facts": facts})
+    return isinstance(held, Refused)
+
+
 def _walk(
     chain: Chain,
     facts: Facts | None,
     expect: ShapeLike | str | None,
     max_paths: int,
-    lookup: Callable[[str], Callable[..., Outcome[Any]]],
+    dialect: Any | None,
     no_copy: bool = False,
     keep_shapes: bool = False,
 ) -> tuple[list[_Route], list[Open]]:
@@ -1404,7 +1417,10 @@ def _walk(
     each path also carries its trails: the shapes of every step, those no
     later step reads among them, each under a condition of its own. Trails
     never split a path, so the paths are the same with and without them.
+    Each step is asked through the rules of `dialect`, NumPy's for None, and
+    a path ends where the limits of `dialect` refuse the shape it gives.
     """
+    lookup = _lookup_in(dialect)
     if facts is None:
         base_facts = Facts()
     elif isinstance(facts, Facts):
@@ -1486,6 +1502,8 @@ def _walk(
                         except ValueError:
                             continue
                     result_shape: Shape = result_lay.shape
+                    if _past_limits(dialect, step, state, result_shape, state.facts):
+                        continue
                 else:
                     result_shape = answer.value
                     if pins:
@@ -1550,8 +1568,10 @@ def _walk(
                     has_fresh = True
                     break
                 try:
-                    new_when.facts_part(base_facts)
+                    case_facts = new_when.facts_part(base_facts)
                 except Contradiction:
+                    continue
+                if _past_limits(dialect, step, state, case_shape, case_facts):
                     continue
 
                 live_shapes_list: list[Shape] = []
@@ -1674,10 +1694,10 @@ def _requires_impl(
     facts: Facts | None,
     expect: ShapeLike | str | None,
     max_paths: int,
-    lookup: Callable[[str], Callable[..., Outcome[Any]]],
+    dialect: Any | None,
     no_copy: bool = False,
 ) -> Precondition:
-    routes, opened = _walk(chain, facts, expect, max_paths, lookup, no_copy)
+    routes, opened = _walk(chain, facts, expect, max_paths, dialect, no_copy)
     out_paths = tuple(route.path for route in routes)
     out_open = tuple(opened)
     complete = not out_open
@@ -1699,7 +1719,7 @@ def _step_paths(
     some step at every size the path takes in, and then at most
     `_MAX_TRAILS` times. The first trail of every path comes first.
     """
-    routes, _ = _walk(chain, facts, expect, max_paths, _lookup_in(dialect), keep_shapes=True)
+    routes, _ = _walk(chain, facts, expect, max_paths, dialect, keep_shapes=True)
     ordered = itertools.chain.from_iterable(itertools.zip_longest(*(route.trails for route in routes)))
     return tuple(_Trail(_tidy_guard(trail.when), trail.shapes) for trail in ordered if trail is not None)
 
@@ -1729,7 +1749,7 @@ def _requires_bound(
     """`requires` asking each step through `dialect`'s own rules."""
     if no_copy and dialect.name != "numpy":
         raise ValueError(f"no_copy is supported for numpy only, not {dialect.name}")
-    return _requires_impl(chain, facts, expect, max_paths, _lookup_in(dialect), no_copy=bool(no_copy))
+    return _requires_impl(chain, facts, expect, max_paths, dialect, no_copy=bool(no_copy))
 
 
 @gated
@@ -1773,4 +1793,4 @@ def requires(
         ValueError: When `max_paths` is below 1, `expect` is not a shape, or
             `no_copy=True` is asked on a library other than NumPy.
     """
-    return _requires_impl(chain, facts, expect, max_paths, _lookup_in(None), no_copy=bool(no_copy))
+    return _requires_impl(chain, facts, expect, max_paths, None, no_copy=bool(no_copy))

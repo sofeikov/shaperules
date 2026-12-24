@@ -140,7 +140,7 @@ NumPy compares the shapes of the arrays of `stack` before it looks at the axis. 
 
 ## Limits
 
-Refused only by a `Dialect` made with a limit, `sr.library(name, max_axes=...)` or `max_size=...` ([#126](https://github.com/sofeikov/shaperules/issues/126)). With none, the default, and from the module functions, a result past a library's limits is answered. The limit is checked once the rule returns, on a `Known` shape or size alone; an `Unknown`, its likely reading included, is left as it is. The `repairs` of such a `Dialect` keep only the repairs whose result passes its limits. Under torch and JAX these kinds were not measured, and `raises` names `Exception`.
+Refused only by a `Dialect` made with a limit, `sr.library(name, max_axes=...)` or `max_size=...` ([#126](https://github.com/sofeikov/shaperules/issues/126)). With none, the default, and from the module functions, a result past a library's limits is answered. The limit is checked once the rule returns, on a `Known` shape or size alone; an `Unknown`, its likely reading included, is left as it is. `requires` and `repair_graph` hold each case of an `Unknown` to the limits as well ([#306](https://github.com/sofeikov/shaperules/issues/306)). The `repairs` of such a `Dialect` keep only the repairs whose result passes its limits. Under torch and JAX these kinds were not measured, and `raises` names `Exception`.
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|

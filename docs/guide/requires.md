@@ -173,7 +173,7 @@ Even when `complete` is False, `necessary` still tells the caller that `n >= 1` 
 
 ## Under another library
 
-`requires` is on every [`Dialect`](torch.md), so `sr.library("jax").requires` and `sr.library("torch").requires` ask each step through that library's rules, bug guards and limits. A rule the library does not hold answers `Unknown` without cases and opens the path at that step.
+`requires` is on every [`Dialect`](torch.md), so `sr.library("jax").requires` and `sr.library("torch").requires` ask each step through that library's rules, bug guards and [limits](clients.md#library-limits). The limits hold each case of an `Unknown` too, and each view under `no_copy=True`: with `sr.library("numpy", max_axes=64)`, a `broadcast_to` that can only give 65 axes has the guard `False`. A size that is a formula is held to `max_size` by its least value, so a complete guard may hold where a formula passes `max_size`. A rule the library does not hold answers `Unknown` without cases and opens the path at that step.
 
 ```python
 >>> idx = Chain(inputs={"x": ("n", 4)}, steps=[Step("index", Ref("x"), 5)])

@@ -24,6 +24,7 @@ from shaperules.chains import (
     Ref,
     Step,
     _joined,
+    _lookup_in,
     _resolve,
     _step_paths,
     _Trail,
@@ -369,7 +370,7 @@ def _every_size(facts: sr.Facts | None, chain: Chain) -> list[dict[str, int]]:
     return [sizes for sizes in every if facts is None or facts.holds(sizes)]
 
 
-def _check_shapes(repair: GraphRepair, assignments: list[dict[str, int]]) -> None:
+def _check_shapes(repair: GraphRepair, assignments: list[dict[str, int]], dialect: Any = None) -> None:
     """Run `repair.chain` with integer sizes wherever its guard holds, and compare every shape."""
     steps = repair.chain.steps
     assert set(repair.shapes) == {*repair.chain.inputs, *range(len(steps))}, "a shape for every input and step"
@@ -384,7 +385,7 @@ def _check_shapes(repair: GraphRepair, assignments: list[dict[str, int]]) -> Non
             named = step.args[:1] if step.rule == "reduce_shape" else ()
             args = [*named, *(_concrete(_resolve(arg, values), sizes) for arg in step.args[len(named):])]
             kwargs = {key: _concrete(_resolve(arg, values), sizes) for key, arg in step.kwargs.items()}
-            outcome = _SHAPE_RULES[step.rule](*args, **kwargs)
+            outcome = _lookup_in(dialect)(step.rule)(*args, **kwargs)
             assert isinstance(outcome, sr.Known), f"{repair}, step {index} at {sizes}: {outcome}, guard {repair.guard}"
             values[index] = outcome.value
         for key, shape in repair.shapes.items():
@@ -846,6 +847,16 @@ def test_guarded_repairs_through_other_libraries() -> None:
         found = sr.library(name).repair_graph(chain, allow_guarded=True, allow_insert=False)
         assert (str(found[0]), str(found[0].guard)) == ("no edit", "d == e"), name
         assert found[0].shapes[0] == sr.shape("n", "k") and found[0].result == sr.shape("k*n"), name
+
+
+def test_guarded_repairs_keep_the_limits_of_the_dialect() -> None:
+    chain = Chain({"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 64 + (5,))])
+    assert _told(sr.repair_graph(chain, allow_guarded=True))[0][2] == "n == 5 or n == 1"
+    assert sr.library("numpy", max_axes=64).repair_graph(chain, allow_guarded=True) == ()
+    wide = Chain({"x": (1,) * 32 + ("n",)}, [Step("dot", Ref("x"), ("k", 1))])
+    for rules, kept in ((sr, ["n == k"]), (sr.library("numpy", max_axes=64), [])):
+        found = rules.repair_graph(wide, allow_guarded=True)
+        assert [str(repair.guard) for repair in found if not repair.edits] == kept
 
 
 EXAMPLES = settings(max_examples=max(20, int(os.environ.get("SHAPERULES_EXAMPLES", "100"))), deadline=None)
@@ -1979,3 +1990,11 @@ def test_an_adapter_of_a_median_that_keeps_no_axes() -> None:
         assert isinstance(edit, EdgeEdit)
         views[name] = str(edit.adapter.view)[:7]
     assert views == {"max": "Known(v", "median": "Unknown"}
+
+
+@EXAMPLES
+@given(_broken_chain(), st.none() | _SHAPE, st.integers(1, 3))
+def test_property_guarded_repairs_keep_the_limit_on_axes(chain: Chain, expect: Any, max_axes: int) -> None:
+    rules = sr.library("numpy", max_axes=max_axes)
+    for repair in rules.repair_graph(chain, expect=expect, allow_guarded=True, max_candidates=1000):
+        _check_shapes(repair, _every_size(None, chain), rules)

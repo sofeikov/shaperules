@@ -8,6 +8,7 @@ import pickle
 import string
 import warnings
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, cast
 
 import numpy as np
@@ -19,7 +20,7 @@ import shaperules as sr
 from shaperules import _dialect, chains
 from shaperules._libraries import NUMPY
 from shaperules.cases import FALSE, TRUE, all_of, any_of, compare, divides
-from shaperules.chains import Chain, GuardParts, Path, Precondition, Ref, Step, _tidy_guard
+from shaperules.chains import Chain, GuardParts, Path, Precondition, Ref, Step, _lookup_in, _resolve, _tidy_guard
 
 from .test_cases import conditions
 
@@ -1627,3 +1628,94 @@ def test_requires_attention_reshape_and_advanced_index() -> None:
                     except IndexError:
                         ok = False
                     assert adv_pre.guard.holds(sizes) == ok, (sizes, ok)
+
+
+# --- The limits of a Dialect (#306) ---------------------------------------------------------------------------
+
+
+_ONES = (1,) * 32
+
+
+@pytest.mark.parametrize("no_copy", [False, True])
+@pytest.mark.parametrize(("limits", "inputs", "steps", "guard"), [
+    # The shape of a case is held to the limits.
+    ({"max_axes": 64}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 64 + (5,))], "False"),
+    ({"max_axes": 65}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 64 + (5,))], "n == 5 or n == 1"),
+    ({"max_size": 100}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (200,))], "False"),
+    # One case is past the limit and the other is not, and no later step reads the result.
+    ({"max_axes": 1}, {"x": ("n", 4)}, [Step("squeeze", Ref("x")), Step("expand_dims", (), 0)], "n == 1"),
+    # NumPy's `dot` and `inner` take operands of 32 axes.
+    ({"max_axes": 64}, {"x": (*_ONES, "n")}, [Step("dot", Ref("x"), ("k", 1))], "False"),
+    ({"max_axes": 64}, {"x": (*_ONES, "n")}, [Step("inner", Ref("x"), b=("k",))], "False"),
+    ({"max_axes": 64}, {"x": (*_ONES[1:], "n")}, [Step("dot", Ref("x"), ("k", 1))], "n == k"),
+    ({"max_size": 100}, {"x": (*_ONES, "n")}, [Step("dot", Ref("x"), ("k", 1))], "n == k"),
+    ({"max_axes": 64}, {"x": ("n",)}, [Step("inner", Ref("x"), b=(*_ONES, "k"))], "False"),
+    # A view.
+    ({"max_axes": 2}, {"x": ("n", "m")}, [Step("expand_dims", Ref("x"), 0)], "False"),
+    ({"max_axes": 64}, {"x": (1,) * 64}, [Step("expand_dims", Ref("x"), 0)], "False"),
+    ({"max_axes": 3, "max_size": 10}, {"x": ("n", "m")}, [Step("expand_dims", Ref("x"), 0)], "True"),
+    ({"max_size": 10}, {"x": (4, 4)}, [Step("ravel", Ref("x"))], "False"),
+    # A formula is held to `max_size` by its least value.
+    ({"max_size": 100}, {"x": ("n",)}, [Step("outer", Ref("x"), (3,))], "True"),
+])
+def test_the_guard_keeps_the_limits_of_the_dialect(
+    limits: dict[str, int], inputs: dict[str, Any], steps: list[Step], guard: str, no_copy: bool
+) -> None:
+    pre = sr.library("numpy", **limits).requires(Chain(inputs, steps), no_copy=no_copy)
+    assert (str(pre.guard), pre.complete) == (guard, True)
+
+
+def test_the_limits_read_the_facts() -> None:
+    three = sr.Facts().at_least("m", 3)
+    rules = sr.library("numpy", max_size=10)
+    view = Chain({"x": (5, "m")}, [Step("expand_dims", Ref("x"), 0)])
+    case = Chain({"x": ("n",)}, [Step("broadcast_to", Ref("x"), ("m", 5))])
+    for no_copy in (False, True):
+        assert str(rules.requires(view, facts=three, no_copy=no_copy).guard) == "False"
+        assert str(rules.requires(case, facts=three, no_copy=no_copy).guard) == "False"
+        assert str(rules.requires(view, no_copy=no_copy).guard) == "True"
+
+
+def _first_refusal(rules: sr.Dialect, chain: Chain, sizes: dict[str, int]) -> tuple[int, str] | None:
+    """The first step that `rules` refuse at these sizes, and the kind of the refusal, or None where all are `Known`."""
+    values: dict[str | int, Any] = {name: sr.substitute_shape(shape, sizes) for name, shape in chain.inputs.items()}
+    for index, step in enumerate(chain.steps):
+        kwargs = {key: _resolve(value, values) for key, value in step.kwargs.items()}
+        answer = _lookup_in(rules)(step.rule)(*_resolve(step.args, values), **kwargs)
+        if isinstance(answer, sr.Refused):
+            return index, answer.refusal.kind
+        assert isinstance(answer, sr.Known), (chain, index, sizes, answer)
+        values[index] = answer.value
+    return None
+
+
+_NARROW = replace(NUMPY, operand_axes=dict.fromkeys(NUMPY.operand_axes, 2))
+"""NumPy, with operands of 2 axes for its `dot` and `inner` in place of 32."""
+
+
+@pytest.mark.parametrize("no_copy", [False, True])
+@SMALL_RUNS
+@given(
+    st.one_of(random_chain(), random_view_chain()), st.none() | st.integers(1, 4), st.none() | st.integers(1, 12),
+)
+def test_the_limits_take_from_a_guard_the_sizes_they_refuse(
+    no_copy: bool, drawn: tuple[tuple[str, ...], dict[str, tuple[str | int, ...]], Chain, Any],
+    max_axes: int | None, max_size: int | None,
+) -> None:
+    names, _, chain, _ = drawn
+    rules = _dialect.Dialect(_NARROW, _dialect.RULES, max_axes=max_axes, max_size=max_size)
+    pre, unlimited = rules.requires(chain, no_copy=no_copy), sr.requires(chain, no_copy=no_copy)
+    for values in itertools.product(range(4), repeat=len(names)):
+        sizes = dict(zip(names, values, strict=True))
+        refusal = _first_refusal(rules, chain, sizes)
+        if not pre.guard.holds(sizes):
+            assert refusal is not None or not unlimited.guard.holds(sizes), (chain, pre.guard, sizes)
+        elif refusal is not None:
+            # A size that is a formula is held to `max_size` by its least value, not by its value here.
+            index, kind = refusal
+            assert kind == "size-too-large", (chain, pre.guard, sizes, refusal)
+            paths = rules.requires(Chain(chain.inputs, chain.steps[: index + 1]), no_copy=no_copy).paths
+            shapes = [path.shape for path in paths if path.when.holds(sizes)]
+            assert shapes and all(any(not isinstance(size, int) for size in shape) for shape in shapes), (
+                chain, pre.guard, sizes, shapes,
+            )
