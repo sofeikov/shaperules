@@ -52,7 +52,7 @@ from ._demand import (
 from ._gate import gated
 from .adapters import Adapter, _shapes_equal, _synthesize_adapter_bound
 from .axes import normalize_axes
-from .cases import TRUE, AllOf, AnyOf, Condition, any_of
+from .cases import TRUE, AllOf, Condition, any_of
 from .chains import (
     _SHAPE_RULES,
     Chain,
@@ -66,6 +66,7 @@ from .chains import (
     _Source,
     _step_paths,
     _Unlaid,
+    _ways,
 )
 from .dims import (
     ANY,
@@ -1141,15 +1142,18 @@ def _interferes(draft: Draft, blame: int, reach: Sequence[frozenset[int]]) -> bo
 
 def _implies(when: Condition, guards: Sequence[Condition], facts: Facts | None) -> bool:
     """Whether one of `guards` is known to hold wherever `when` and the facts do, one for each case of `when`."""
-    if isinstance(when, AnyOf):
-        return all(_implies(part, guards, facts) for part in when.parts)
+    return all(_way_implies(when, way, guards, facts) for way in _ways(when))
+
+
+def _way_implies(when: Condition, way: Condition, guards: Sequence[Condition], facts: Facts | None) -> bool:
+    """`_implies` for `way`, one case of `when`."""
     if not guards:
         return False
-    stated = _parts(when)
+    stated = (*_parts(when), *_parts(way))
     if any(all(part in stated for part in _parts(guard)) for guard in guards):
         return True
     try:
-        known = when.facts_part(facts)
+        known = way.facts_part(facts)
     except Contradiction:
         return True
     # What `when` states may be more than facts can hold, such as `A == 0 or A+1 == B`.
