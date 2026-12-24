@@ -50,7 +50,7 @@ Add `_neq: frozenset[tuple[str, str]]` to `Facts.__slots__` to hold canonical pa
 
 In `_derive(stated)`:
 
-- Collect every pairwise entry `(who, "!=", bound)` where `bound` is a `PolyForm` atom into `neq_pairs: set[tuple[str, str]]`. If `who == other`, raise `Contradiction`; this also guards unpickling via `_stated`.
+- Collect every pairwise entry `(who, "!=", bound)` where `bound` is a `PolyForm` atom into `neq_pairs: list[tuple[str, str]]`. If `who == other`, raise `Contradiction`; this also guards unpickling via `_stated`.
 - Add a Tier 1 helper `_propagate_neq` inside the `_ROUNDS` fixed-point loop with two rules:
   - **Pin propagation:** If `a` is pinned (`low.get(a, 0) == high.get(a)`), add `high[a]` to `excluded[b]`. Do the same symmetrically for `b`. For example, `Facts().equal("a", 0).not_equal("a", "b")` excludes `0` from `b` and tightens `low("b")` to `1`.
   - **Strict-inequality tightening:** If `(a, b) in plain` (`a <= b` and `a != b`), tighten `low[b]` to at least `low.get(a, 0) + 1`, and when `b in high`, tighten `high[a]` to at most `high[b] - 1`. Do the same symmetrically for `(b, a) in plain`. If both `(a, b)` and `(b, a)` are in `plain`, raise `Contradiction` immediately. For example, `Facts().at_most("a", "b").not_equal("a", "b")` yields `low("b") == 1`.

@@ -159,32 +159,32 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
     if known is not None and known._fixed:
         # A name the facts fix is written as its value: with `k == 4`, 1 element into `(-1, k)` never divides,
         # and with `k == 3`, 6 elements into `(k, -1)` are `(k, 2)`.
-        fixed_total, fixed_rest = known.simplify(total), known.simplify(rest)
-        if _never_fits(fixed_total, fixed_rest):
-            return Refused(mismatch)
-        fixed = 0 if isinstance(fixed_total, int) and fixed_total == 0 else exact_div(fixed_total, fixed_rest)
-        if (
-            (fixed_rest != rest or not isinstance(rest, int))
-            and fixed is not None
-            and (isinstance(fixed, AnyDim) or never_negative(fixed))
-            and set(names(fixed)) <= {*names(total), *names(rest)}
-        ):
-            # Only where the facts fix a name of the other sizes, or the other sizes are not an integer.
-            if at_least(fixed_rest, 1):
-                return Known(filled(fixed))
-            return with_cases(
-                Unknown(f"reshape: {fmt(rest)} must not be 0 for -1 to have a value", Known(filled(fixed))),
-                [partial(_two_cases, compare, (rest, ">=", 1), Known(filled(fixed)), Refused(mismatch))],
-            )
-        if (
-            isinstance(fixed_rest, int)
-            and fixed_rest != rest
-            and fixed_rest > 0
-            and _divides(fixed_total, fixed_rest, known) is True
-        ):
-            hole = floordiv(total, fixed_rest)
-            if not isinstance(hole, AnyDim) and never_negative(hole):
-                return Known(filled(hole))
+        for fixed_total, fixed_rest in known._ways(total, rest):
+            if _never_fits(fixed_total, fixed_rest):
+                return Refused(mismatch)
+            fixed = 0 if isinstance(fixed_total, int) and fixed_total == 0 else exact_div(fixed_total, fixed_rest)
+            if (
+                (fixed_rest != rest or not isinstance(rest, int))
+                and fixed is not None
+                and (isinstance(fixed, AnyDim) or never_negative(fixed))
+                and set(names(fixed)) <= {*names(total), *names(rest)}
+            ):
+                # Only where the facts fix a name of the other sizes, or the other sizes are not an integer.
+                if at_least(fixed_rest, 1):
+                    return Known(filled(fixed))
+                return with_cases(
+                    Unknown(f"reshape: {fmt(rest)} must not be 0 for -1 to have a value", Known(filled(fixed))),
+                    [partial(_two_cases, compare, (rest, ">=", 1), Known(filled(fixed)), Refused(mismatch))],
+                )
+            if (
+                isinstance(fixed_rest, int)
+                and fixed_rest != rest
+                and fixed_rest > 0
+                and _divides(fixed_total, fixed_rest, known) is True
+            ):
+                hole = floordiv(total, fixed_rest)
+                if not isinstance(hole, AnyDim) and never_negative(hole):
+                    return Known(filled(hole))
     quotient = 0 if isinstance(total, int) and total == 0 else exact_div(total, rest)
     if quotient is not None:
         if at_least(rest, 1):
@@ -267,12 +267,7 @@ def _reduce_quotient(total: Dim, rest: Dim) -> tuple[Dim, Dim, int] | None:
 def _factored_reshape(total: Dim, rest: Dim, known: Facts) -> Dim | Literal[False] | None:
     """Resolve `-1` when `rest` is `k * base` and `known`'s divisors or equalities settle `total / rest`."""
     allowed = {*names(total), *names(rest)}
-    pairs: list[tuple[Dim, Dim]] = [(total, rest)]
-    if known._fixed:
-        fixed_total, fixed_rest = known.simplify(total), known.simplify(rest)
-        if (fixed_total, fixed_rest) != (total, rest):
-            pairs.append((fixed_total, fixed_rest))
-    for num, den in pairs:
+    for num, den in dict.fromkeys(((total, rest), *known._ways(total, rest))):
         if isinstance(num, AnyDim) or isinstance(den, AnyDim):
             continue
         k = _content(den)
