@@ -805,9 +805,9 @@ def equal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     if low is not None and low == high and known.bounds(b) == (low, high):
         return True
     if _needs_smt(diff, known):
-        from . import _smt
+        from . import _points
 
-        return _smt.prove_poly(known._stated, diff, "==", 0) is True
+        return _points.prove_poly(known, diff, "==", 0) is True
     return False
 
 
@@ -894,9 +894,9 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     ):
         return True
     if _needs_smt(diff, known, check_frobenius=True):
-        from . import _smt
+        from . import _points
 
-        return _smt.prove_poly(known._stated, diff, "!=", 0) is True
+        return _points.prove_poly(known, diff, "!=", 0) is True
     return False
 
 
@@ -949,9 +949,9 @@ def can_be(value: DimLike, target: int, facts: Facts | None = None) -> bool:
                 return False
     diff = _difference(value, target)
     if _needs_smt(diff, known, check_frobenius=True):
-        from . import _smt
+        from . import _points
 
-        if _smt.prove_poly(known._stated if known is not None else (), diff, "!=", 0) is True:
+        if _points.prove_poly(known, diff, "!=", 0) is True:
             return False
     return True
 
@@ -989,9 +989,9 @@ def at_least(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
     if low is not None and low >= bound:
         return True
     if _needs_smt(value, known):
-        from . import _smt
+        from . import _points
 
-        return _smt.prove_poly(known._stated if known is not None else (), value, ">=", bound) is True
+        return _points.prove_poly(known, value, ">=", bound) is True
     return False
 
 
@@ -1022,9 +1022,9 @@ def at_most(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
     if high is not None and high <= bound:
         return True
     if _needs_smt(value, known):
-        from . import _smt
+        from . import _points
 
-        return _smt.prove_poly(known._stated if known is not None else (), value, "<=", bound) is True
+        return _points.prove_poly(known, value, "<=", bound) is True
     return False
 
 
@@ -1068,9 +1068,9 @@ def never_negative(value: DimLike | int, facts: Facts | None = None) -> bool:
     if (low is not None and low >= 0) or _never_negative_shifted(value, known):
         return True
     if _needs_smt(value, known):
-        from . import _smt
+        from . import _points
 
-        return _smt.prove_poly(known._stated if known is not None else (), value, ">=", 0) is True
+        return _points.prove_poly(known, value, ">=", 0) is True
     return False
 
 
@@ -1103,9 +1103,9 @@ def never_positive(value: DimLike | int, facts: Facts | None = None) -> bool:
     if (high is not None and high <= 0) or _never_negative_shifted(forms.neg(value), known):
         return True
     if _needs_smt(value, known):
-        from . import _smt
+        from . import _points
 
-        return _smt.prove_poly(known._stated if known is not None else (), value, "<=", 0) is True
+        return _points.prove_poly(known, value, "<=", 0) is True
     return False
 
 

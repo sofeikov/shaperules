@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from math import gcd
 from typing import Any, Generic, TypeVar, cast
 
-from . import forms
+from . import _points, _smt, forms
 from ._read import integer
 from .dims import (
     AnyDim,
@@ -304,11 +304,9 @@ class Compare(Condition):
         if high is not None and high < 0:
             return False
         if _needs_smt(diff, known):
-            from . import _smt
-
-            if _smt.prove_poly(known._stated, diff, ">=", 0) is True:
+            if _points.prove_poly(known, diff, ">=", 0) is True:
                 return True
-            if _smt.prove_poly(known._stated, diff, "<", 0) is True:
+            if _points.prove_poly(known, diff, "<", 0) is True:
                 return False
         return None
 
@@ -485,9 +483,9 @@ class AllOf(Condition):
     def _facts_part(self, facts: Facts) -> Facts:
         # Each part is read by itself, and what the facts imply together is then worked out once, not once a part.
         given = set(facts._stated)
-        found = [fact for part in self.parts for fact in part._facts_part(facts)._stated]
+        found = [fact for part in self.parts for fact in _stated_with(part, facts)]
         new = dict.fromkeys(fact for fact in found if fact not in given)
-        return _stated((*facts._stated, *new)) if new else facts
+        return _stated((*facts._stated, *new), _points.narrowed(facts._seen, new)) if new else facts
 
     def _pins(self, out: dict[str, int]) -> None:
         for part in self.parts:
@@ -571,6 +569,12 @@ class AnyOf(Condition):
 
     def text(self, display: Callable[[str], str] | None = None) -> str:
         return _text(self, display or _python_name)
+
+
+@functools.lru_cache(maxsize=1 << 12)
+def _stated_with(part: Condition, facts: Facts) -> tuple[tuple[str, str, Dim], ...]:
+    """The facts, and those of one part of a condition. Kept: a longer condition is most often a kept one and a part."""
+    return part._facts_part(facts)._stated
 
 
 def _same(a: AllOf | AnyOf, b: object) -> bool:
@@ -727,17 +731,8 @@ class Cases:
         if _is_value_cases(self.parts):
             split = self.parts[0]
             assert isinstance(split, Split)
-            left = [
-                Case(when, case.then)
-                for case in split.cases
-                if (when := _reduce(case.when, facts, rlimit=_LAYOUT_RLIMIT)) != FALSE
-            ]
-            if not left:
-                left = list(split.cases)
-            tidied = _tidy_values(left)
-            if len(tidied) == 1:
-                return tidied[0].then
-            return Cases((Split(tuple(tidied)),))
+            values = _values_under(split, facts)
+            return values[0].then if len(values) == 1 else Cases((Split(values),))
         parts: list[Dim | Split] = []
         for part in self.parts:
             if not isinstance(part, Split):
@@ -918,9 +913,7 @@ def _divides(size: Dim | int, divisor: int, facts: Facts) -> bool | None:
     if low is not None and low == high:
         return low % divisor == 0
     if _needs_smt(size, facts):
-        from . import _smt
-
-        return _smt.prove_divides(facts._stated, size, divisor)
+        return _points.prove_divides(facts, size, divisor)
     return None
 
 
@@ -977,9 +970,7 @@ def _settled(condition: Condition, facts: Facts, inner: bool = False) -> bool | 
             return settles
     # Asked at every level of a deep condition, the whole subtree each time, the work would be quadratic.
     if (not inner or _is_small(condition)) and _cond_needs_smt(condition, facts):
-        from . import _smt
-
-        return _smt.prove_condition(facts._stated, condition)
+        return _points.prove_condition(facts, condition)
     return None
 
 
@@ -1077,7 +1068,7 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
         if low == 0:
             op = "=="
     out = Compare(left, op, right)
-    verdict = out.under(_NO_FACTS)
+    verdict = out.under(_points.seeing(_NO_FACTS, out.names()))
     return out if verdict is None else TRUE if verdict else FALSE
 
 
@@ -1353,9 +1344,7 @@ def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int
             and (not inner or _is_small(reduced))
             and _cond_needs_smt(reduced, facts)
         ):
-            from . import _smt
-
-            verdict = _smt.prove_condition(facts._stated, reduced, rlimit=rlimit or _smt.DEFAULT_RLIMIT)
+            verdict = _points.prove_condition(facts, reduced, rlimit or _smt.DEFAULT_RLIMIT)
             if verdict is not None:
                 return TRUE if verdict else FALSE
         return reduced
@@ -1400,6 +1389,16 @@ def _is_value_cases(parts: tuple[Dim | Split, ...]) -> bool:
         and isinstance(parts[0], Split)
         and any(isinstance(c.then, Known) and not isinstance(c.then.value, tuple) for c in parts[0].cases)
     )
+
+
+def _values_under(split: Split, facts: Facts) -> tuple[Case[Any], ...]:
+    """The cases of non-shape answers left once the facts are known: `Cases.under` of such a place."""
+    left = [
+        Case(when, case.then)
+        for case in split.cases
+        if (when := _reduce(case.when, facts, rlimit=_LAYOUT_RLIMIT)) != FALSE
+    ]
+    return tuple(_tidy_values(left or split.cases))
 
 
 def _substitute_value(value: Any, sizes: Mapping[str, int]) -> Any:
