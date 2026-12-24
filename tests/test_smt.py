@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import itertools
 import random
+import subprocess
+import sys
 import threading
 from collections.abc import Callable
+from functools import reduce
 from typing import Any
 
 import pytest
@@ -29,7 +32,7 @@ def test_floor_division_matches_python_on_negative_dividends() -> None:
     # Test both `dims.floordiv` and a raw `Floor` over a negative dividend.
     floored = _smt.to_z3(dims.floordiv(diff, 3), env)
     raw_floor = _smt.to_z3(forms.atom(forms.Floor(diff, 3)), env)
-    solver.add(*env.nonneg(), env.var("a") == 1, env.var("b") == 2)
+    solver.add(*env.domain(), env.var("a") == 1, env.var("b") == 2)
     assert solver.check() == z3.sat
     model = solver.model()
     assert model.eval(floored).as_long() == (1 - 2) // 3
@@ -334,6 +337,10 @@ def test_an_integer_too_long_for_z3_is_undecided() -> None:
     f = Facts().at_least("k", 1).equal("n", big)
     assert _smt.prove_poly(f._stated, dims.dim("m//2 + (m+1)//2"), "==", dims.dim("m")) is True
     assert _smt.check_stated_sat(f._stated) is None
+    # A divisor is an integer of the question too.
+    assert dims.at_most(dims.floordiv("n*m", big), 3) is False
+    assert _smt.prove_poly((), dims.floordiv("n*m", 10**150), "<=", dims.dim("n*m")) is True
+    assert _smt.prove_poly((), dims.floordiv("n*m", 10**200), "<=", dims.dim("n*m")) is None
     # The value Z3 finds may be longer than the integers it was given.
     long = 10**600
     products = [(dims.dim("a"), long), (dims.dim("b"), long), (dims.dim("c"), long), (dims.dim("d"), dims.dim("a*b*c"))]
@@ -527,3 +534,99 @@ def test_the_sizes_are_asked_to_fit_at_once_only_in_doubt(
     monkeypatch.setattr(_smt, "joint_unsat", lambda *args, **kw: calls.append(args) or joint_unsat(*args, **kw))
     rule()
     assert bool(calls) is asks
+
+
+def _times(factor: str, times: int) -> str:
+    return "*".join([f"({factor})"] * times)
+
+
+def _returns(call: str) -> None:
+    """Fail where `call` does not return in time, in a process of its own."""
+    names = "import shaperules as sr; from shaperules import _smt, dims, layout; from shaperules.chains import *"
+    subprocess.run([sys.executable, "-c", f"{names}; {call}"], check=True, timeout=30)
+
+
+@pytest.mark.parametrize("call", [
+    f"dims.at_most('{_times('a+b-1', 5)}', 1)",
+    "dims.at_most('(a-b-1)*(a+b-c)*(a-b)*(a+b-c)*(a-b-1)', 1)",
+    f"dims.at_most('{_times('n-1', 24)}', 1)",
+    "dims.equal('a*(a-2)*(b-2*(b//2))*a*(a-2)*(a-2)*a*(a-2)', 0)",
+    f"sr.partition(('{_times('b*(b-1)*((a+1)//2)', 4)}',), 0)",
+    f"sr.diff(('{_times('a+b-1', 5)}',), 1)",
+    f"layout.overlap(*(layout.c_order(('{_times('a+b-1', 5)}',), offset=i) for i in (0, 3)))",
+    "sr.requires(Chain({'x': ('b-1', '(a+1)//2', 'b')}, [Step('outer', Ref('x'), Ref('x')),"
+    " Step('outer', Ref(0), Ref(0)), Step('partition', Ref(1), 0, axis=None)]))",
+    # Each of these holds one setting of `_smt`: optimize_bounds, grobner on grouped products, grobner_max_simplified.
+    f"dims.at_most('{_times('b+1', 17)}*{_times('b-2', 13)}', 23)",
+    f"_smt.prove_divides((), dims.dim('{_times('2*b-3', 3)}*{_times('2*b', 5)}*{_times('b-3*(b//3)', 4)}'), 11)",
+    f"_smt.joint_unsat((('meet', dims.dim('{_times('a-b', 5)}*{_times('a-b-3', 2)}'), 54),"
+    f" ('meet', dims.dim('(b-4)*{_times('a-3', 3)}'), 44)),"
+    f" sizes=(dims.dim('{_times('a-b', 5)}*{_times('a-b-3', 2)}'),))",
+])
+def test_a_query_of_high_degree_returns(call: str) -> None:
+    # Issue #321: Z3 did work that `rlimit` does not count, for a minute or without an end. Each call takes about 1 s.
+    _returns(call)
+
+
+@pytest.mark.parametrize(("names", "digits", "equations"), [("abcde", 60, 2), ("abc", 180, 1)])
+def test_a_query_with_long_integers_returns(names: str, digits: int, equations: int) -> None:
+    # Issue #321: a step takes longer on longer integers. Without `_FULL_BITS`, the first takes over 50 s.
+    rng = random.Random(1)
+
+    def long() -> int:
+        return rng.randint(1, 10**digits)
+
+    def linear() -> str:
+        return "(" + "+".join(f"{long()}*{name}" for name in names) + f"-{long()})"
+
+    pairs = ", ".join(f"(dims.dim('{linear()}*{linear()}'), {long()})" for _ in range(equations))
+    _returns(f"_smt.solve_unique([{pairs}], {names!r})")
+
+
+def test_a_short_pass_assumes_no_bound() -> None:
+    huge = (("n", ">=", _smt._LARGEST + 1),)
+    assert _smt.check_stated_sat(huge) is True
+    assert _smt.prove_poly(huge, dims.dim("n"), "<=", 1) is False
+
+
+@pytest.mark.parametrize(("size", "other"), [
+    ("2*a+1", "(h-a)*(a+1)-3"),  # needs the short pass without branching
+    ("(h//2)*h*(b-1)+b*h", "b-1"),  # needs the short pass without Groebner bases
+])
+def test_each_short_pass_proves_what_the_others_leave_open(size: str, other: str) -> None:
+    # The long passes prove nothing here: `h` is over the bound they assume.
+    huge = (("h", ">=", _smt._LARGEST + 1),)
+    assert _smt.prove_poly(huge, dims.dim(size), "!=", dims.dim(other)) is True
+
+
+@given(
+    factors=st.lists(st.sampled_from(["a", "b", "b-2", "(a-b)//2"]), min_size=1, max_size=9),
+    a=st.integers(0, 4),
+    b=st.integers(0, 4),
+)
+@settings(max_examples=30, deadline=None)
+def test_a_long_product_keeps_its_value(factors: list[str], a: int, b: int) -> None:
+    # With this small limit, a product of six factors or more reaches Z3 in groups. `(a-b)//2` may be negative.
+    apart = forms.sub(forms.atom("a"), forms.atom("b"))
+    parts = {
+        "a": forms.atom("a"), "b": forms.atom("b"), "b-2": forms.sub(forms.atom("b"), forms.const(2)),
+        "(a-b)//2": forms.atom(forms.Floor(apart, 2)),
+    }
+    size = reduce(forms.mul, (parts[factor] for factor in factors))
+    value = forms.evaluate(size, {"a": a, "b": b})
+    raised = forms.add(size, forms.const(max(0, -value)))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_smt, "_MAX_SPLITS", 2**5)
+        _forget()
+        solved = _smt.solve_unique([(dims.dim("a"), a), (dims.dim("b"), b), (raised, dims.dim("v"))], ["v"])
+    assert solved == ("sat", {"v": max(0, value)})
+
+
+def test_an_assumed_bound_proves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Issue #321: the long passes assume that no size is over `_LARGEST`, which this one is.
+    monkeypatch.setattr(_smt, "_PASSES", [passed for passed in _smt._PASSES if passed[-1]])
+    _forget()
+    huge = (("n", ">=", _smt._LARGEST + 1),)
+    assert _smt.check_stated_sat(huge) is None
+    assert _smt.prove_poly(huge, dims.dim("n"), "<=", 1) is None
+    _forget()

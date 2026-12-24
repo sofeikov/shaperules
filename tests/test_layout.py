@@ -613,7 +613,8 @@ def test_facts_do_not_make_a_reshape_write_its_cases(monkeypatch: pytest.MonkeyP
     )
     assert isinstance(answer, Unknown) and callable(answer._cases) and checks <= plain + 5
     checks, cases = z3_checks(monkeypatch, lambda: answer.cases)
-    assert checks < 500 and len(cases.expanded()) <= 5
+    # An open question makes six checks, one for each pass of the solver.
+    assert checks < 1000 and len(cases.expanded()) <= 5
     # The work of one check is held too: the full limit made this read take 30 s.
     limits: list[int] = []
     prove = _smt._prove_condition_cached
