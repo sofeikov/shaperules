@@ -543,7 +543,7 @@ def _told(found: tuple[GraphRepair, ...]) -> list[tuple[str, str, str]]:
 
 def test_guarded_repair_for_each_path_with_its_own_shape() -> None:
     chain = Chain({"x": ("A", "B")}, [Step("index", Ref("x"), (Ellipsis, 0))])
-    edit = "node 0 (index): key (Ellipsis, 0) -> (Ellipsis, slice(0, 1, None))"
+    edit = "node 0 (index): key (..., 0) -> (..., 0:1)"
     found = _told(_check_guarded(chain))
     assert (edit, "(A, 0)", "B == 0") in found
     assert (edit, "(A, 1)", "B >= 1") in found
@@ -1335,7 +1335,7 @@ def test_one_call_is_listed_in_one_way_only() -> None:
         # A new axis after a slice of the one there is, whatever the place of the ellipsis.
         chain = Chain({"x": (size,)}, [Step("index", Ref("x"), (slice(None), Ellipsis))])
         found = _texts(sr.repair_graph(chain, expect=(size, 1), allow_insert=False))
-        before, after = "(slice(None, None, None), Ellipsis)", "(Ellipsis, slice(None, None, None), None)"
+        before, after = "(:, ...)", "(..., :, None)"
         assert found == [f"node 0 (index): key {before} -> {after}"]
 
 
@@ -2174,3 +2174,90 @@ def test_a_guarded_repair_where_an_input_no_later_step_reads_names_the_size() ->
     chain = Chain({"x": ("n", "d"), "y": (k, "d")}, [Step("index", Ref("x"), mask)])
     found = sr.repair_graph(chain, expect=(3, "d"), allow_guarded=True)
     assert [(str(repair), repair.guard) for repair in found] == [("no edit", compare(k, "==", 3))]
+
+
+def test_guarded_repair_drops_guards_making_sizes_negative() -> None:
+    # Issue #317: guards that make an input or step size negative raised ValueError or survived.
+    chain = Chain({"x": ("n-1", "n")}, [Step("reduce", Ref("x"), axis=-1)])
+    expected = [("no edit", "n == 1")]
+    for kwargs in ({}, {"facts": sr.Facts().at_least("n", 1)}, {"allow_insert": False}):
+        found = sr.repair_graph(chain, expect=(0,), allow_guarded=True, **kwargs)
+        assert [(str(repair), str(repair.guard)) for repair in found] == expected
+    for name in ("jax", "torch", "mlx"):
+        found = sr.library(name).repair_graph(chain, expect=(0,), allow_guarded=True)
+        assert [(str(repair), str(repair.guard)) for repair in found] == expected
+
+    # A guard that relates two names without pinning either must also drop negative inputs.
+    rel = Chain({"x": ("n-k-1", "n")}, [Step("reduce", Ref("x"), axis=-1)])
+    found = sr.repair_graph(rel, expect=("k",), allow_guarded=True)
+    for repair in found:
+        known = repair.guard.facts_part(sr.Facts())
+        for shape in (*repair.chain.inputs.values(), *repair.shapes.values()):
+            for d in shape:
+                if isinstance(d, sr.forms.PolyForm):
+                    high = known.bounds(d)[1]
+                    assert high is None or high >= 0, (repair, repair.guard, shape)
+
+
+@pytest.mark.parametrize("step", [
+    Step("reduce", Ref("x"), axis=-1),
+    Step("reduce", Ref("x"), axis=0),
+    Step("squeeze", Ref("x"), axis=-1),
+    Step("squeeze", Ref("x"), axis=0),
+    Step("expand_dims", Ref("x"), axis=0),
+    Step("transpose", Ref("x")),
+    Step("swapaxes", Ref("x"), 0, 1),
+    Step("reshape", Ref("x"), (-1,)),
+])
+def test_one_step_guarded_repairs_with_difference_input_shapes_do_not_raise(step: Step) -> None:
+    chain = Chain({"x": ("n-1", "n")}, [step])
+    for expect in ((0,), (1,), ("n",), None):
+        found = sr.repair_graph(chain, expect=expect, allow_guarded=True)
+        for repair in found:
+            known = repair.guard.facts_part(sr.Facts())
+            for shape in (*repair.chain.inputs.values(), *repair.shapes.values()):
+                for d in shape:
+                    if isinstance(d, sr.forms.PolyForm):
+                        high = known.bounds(d)[1]
+                        assert high is None or high >= 0, (step, expect, repair, repair.guard, shape)
+
+
+def test_repair_text_distinguishes_omitted_axis_from_none() -> None:
+    # Issue #363: concatenate and stack default to axis=0, not axis=None.
+    for kwargs, want in (
+        ({}, "node 0 (concatenate): axis 0 -> 1"),
+        ({"axis": 0}, "node 0 (concatenate): axis 0 -> 1"),
+        ({"axis": None}, "node 0 (concatenate): axis None -> 1"),
+    ):
+        step = Step("concatenate", [Ref("x"), Ref("h")], **kwargs)
+        chain = Chain({"x": (4, 2), "h": (4, 3)}, [step])
+        assert str(sr.repair_graph(chain, expect=(4, 5))[0]) == want
+    stack_chain = Chain({"x": (4, 2)}, [Step("stack", [Ref("x"), Ref("x")])])
+    assert str(sr.repair_graph(stack_chain, expect=(4, 2, 2))[0]) == "node 0 (stack): axis 0 -> 1"
+
+
+def test_repair_text_formats_index_keys_concisely() -> None:
+    # Issue #363: Mask, IntArray, and symbolic slices must not leak PolyForm(terms=...).
+    facts = sr.Facts().at_least("k", 1).at_most("k", "n")
+    unnamed = sr.Mask(("n",))
+    unnamed_len = sr.fmt(unnamed.length)
+    cases = [
+        (sr.Mask(("n",), "k"), ("k", "d"), "node 1 (index): key Mask((n,), k) -> (Mask((n,), k), None)"),
+        (
+            unnamed,
+            (unnamed.length, "d"),
+            f"node 1 (index): key Mask((n,), {unnamed_len}) -> (Mask((n,), {unnamed_len}), None)",
+        ),
+        (sr.IntArray(("k",)), ("k", "d"), "node 1 (index): key IntArray((k,)) -> (IntArray((k,)), None)"),
+        (slice(0, sr.dim("k")), ("k", "d"), "node 1 (index): key 0:k -> (0:k, None)"),
+        (slice(None, sr.dim("k"), 2), ("(k+1)//2", "d"), "node 1 (index): key :k:2 -> (:k:2, None)"),
+    ]
+    for key, expect, expected in cases:
+        chain = Chain({"x": ("n", "d"), "y": ("n",)}, [
+            Step("index", Ref("x"), key),
+            Step("index", Ref("y"), key),
+            Step("broadcast", Ref(0), Ref(1)),
+        ])
+        text = str(sr.repair_graph(chain, expect=expect, facts=facts)[0])
+        assert "PolyForm(" not in text
+        assert text == expected
