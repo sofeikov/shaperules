@@ -41,6 +41,7 @@ from ._read import (
     is_numpy_scalar,
     is_one,
     one_axis,
+    past_int32,
     past_intp_in,
     ravelled,
     shape_argument,
@@ -65,6 +66,7 @@ from .dims import (
     equal,
     fmt,
     fmt_shape,
+    listed,
     mul,
     never_negative,
     normalize,
@@ -128,6 +130,11 @@ def like(
     too_large = past_intp_in("like", wanted)
     if too_large is not None:
         return too_large
+    if "like" in library.arguments.int32_arguments:
+        like_items = listed(wanted) if isinstance(wanted, str) else cast("Iterable[object]", wanted)
+        wide_int32 = past_int32("like", like_items, "size")
+        if wide_int32 is not None:
+            return wide_int32
     if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):  # type: ignore[attr-defined]
         return refused("negative-size", f"the shape {tuple(wanted)} has a negative size")  # type: ignore[arg-type]
     out = ranked(wanted)  # type: ignore[arg-type]
@@ -191,6 +198,10 @@ def pad(
             return typed
     elif mode not in PAD_MODES:
         return Unknown(f"pad: mode {mode!r} is not covered")
+    if "pad" in library.arguments.int32_arguments:
+        wide_int32 = past_int32("pad", _leaves(pad_width)[0], "width")
+        if wide_int32 is not None:
+            return wide_int32
     functions = library.functions
     if functions.pad_modes is not None and mode in PAD_MODES and mode not in functions.pad_modes:
         return Unknown(f"pad: {library.name}'s pad has no mode {mode!r}")
@@ -569,6 +580,10 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
     if _one_count(reps) and "tile" not in LIBRARY.get().functions.int_as_shape:
         message = f"tile: the repetitions {reps!r} are one count, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
+    if "tile" in LIBRARY.get().arguments.int32_arguments:
+        wide_int32 = past_int32("tile", _leaves(reps)[0], "repetition")
+        if wide_int32 is not None:
+            return wide_int32
     if not casts():
         return _tiled(operand, reps)
     read = _numpy_reps(reps)
@@ -847,6 +862,10 @@ def repeat(
         return refused("repeat-one-count", f"repeat: the counts {_written(repeats)} are not one count", "TypeError")
     if functions.repeat_python_count and is_numpy_scalar(repeats):
         return refused("repeat-count-type", f"repeat: the count {repeats!r} is not a Python int", "TypeError")
+    if "repeat" in LIBRARY.get().arguments.int32_arguments:
+        wide_int32 = past_int32("repeat", _leaves(repeats)[0], "count")
+        if wide_int32 is not None:
+            return wide_int32
     if ravelled("repeat", axis):
         axis = None
     wide = one_axis("repeat", axis) or wide_axes("repeat", axis)

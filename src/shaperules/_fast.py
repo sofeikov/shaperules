@@ -119,7 +119,8 @@ def index(shape: object, key: object) -> Known[tuple[int, ...]] | None:
     if len(items) > _LONG_KEY:
         # The general path holds a key to the library's most items: NumPy's is 128.
         return None
-    found = _index_in_one_pass(sizes, items)
+    check_int32 = "index" in LIBRARY.get().arguments.int32_arguments
+    found = _index_in_one_pass(sizes, items, check_int32)
     if found is not _ELLIPSIS:
         return found  # type: ignore[return-value]
     consuming = 0
@@ -128,6 +129,12 @@ def index(shape: object, key: object) -> Known[tuple[int, ...]] | None:
         kind = type(item)
         if kind is slice:
             if not (_bound(item.start) and _bound(item.stop) and _bound(item.step)) or item.step == 0:
+                return None
+            if check_int32 and (
+                (item.start is not None and not -_INT32 <= item.start < _INT32)
+                or (item.stop is not None and not -_INT32 <= item.stop < _INT32)
+                or (item.step is not None and not -_INT32 <= item.step < _INT32)
+            ):
                 return None
             if item.step is not None and item.step < 0 and LIBRARY.get().indexing.negative_step is not None:
                 return None
@@ -177,7 +184,9 @@ def _bound(value: object) -> bool:
 _ELLIPSIS = object()
 
 
-def _index_in_one_pass(sizes: tuple[int, ...], items: tuple[Any, ...]) -> Known[tuple[int, ...]] | object | None:
+def _index_in_one_pass(
+    sizes: tuple[int, ...], items: tuple[Any, ...], check_int32: bool = False
+) -> Known[tuple[int, ...]] | object | None:
     """`index` with no `...` in the key, where the items take the axes from the first.
 
     `_ELLIPSIS` when the key holds a `...`, for the two passes it needs.
@@ -192,6 +201,12 @@ def _index_in_one_pass(sizes: tuple[int, ...], items: tuple[Any, ...]) -> Known[
                 return None
             start, stop, step = item.start, item.stop, item.step
             if not (start is None or type(start) is int) or not (stop is None or type(stop) is int):
+                return None
+            if check_int32 and (
+                (start is not None and not -_INT32 <= start < _INT32)
+                or (stop is not None and not -_INT32 <= stop < _INT32)
+                or (type(step) is int and not -_INT32 <= step < _INT32)
+            ):
                 return None
             size = sizes[axis]
             axis += 1

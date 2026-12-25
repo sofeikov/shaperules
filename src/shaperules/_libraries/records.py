@@ -896,6 +896,15 @@ class Arguments:
     `several_axes` says how; one axis given as several is refused
     `axis-not-integer`, `TypeError`, as under every library. torch: True.
     """
+    int32_arguments: Mapping[str, str]
+    """The rules whose integer arguments must fit a 32-bit signed int (`-2**31` to `2**31 - 1`), by exception.
+
+    Each key is a rule name as `Library.raises` keys it, and its value is
+    the exception class raised when a value does not fit
+    (`"argument-overflow"`). MLX uses 32-bit signed integers for indices,
+    slice bounds, pad widths, tile repetitions, repeat counts, and shape
+    dimensions. NumPy, torch, JAX, and array-api-strict use an empty map.
+    """
 
 
 def _profile(profiles: tuple[str, ...], profile_chars: str, char: str) -> str:

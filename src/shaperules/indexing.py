@@ -15,7 +15,7 @@ from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral
+from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, past_int32
 from ._runs import min_rank
 from ._slices import length_split
 from .cases import FALSE, TRUE, Case, Condition, Split, any_of, compare
@@ -219,6 +219,16 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     if ix.zero_step_unknown is not None and any(_step_zero(item) or _step_doubt(item) is not None for item in items):
         # MLX's answer to a step of 0 depends on the CPU, and on x86-64 is no answer at all.
         return Unknown(ix.zero_step_unknown)
+    if "index" in LIBRARY.get().arguments.int32_arguments:
+        checked_values: list[object] = []
+        for item in items:
+            if type(item) is int:
+                checked_values.append(item)
+            elif isinstance(item, slice):
+                checked_values.extend((_slices.part(item.start), _slices.part(item.stop), _slices.part(item.step)))
+        wide_int32 = past_int32("index", checked_values, "index")
+        if wide_int32 is not None:
+            return wide_int32
     if ix.negative_doubled and isinstance(key, tuple):
         doubled = _doubled(entries, items)
         if isinstance(doubled, Unknown):

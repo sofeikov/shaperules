@@ -202,6 +202,15 @@ ARGUMENTS = Arguments(
     ravel_axis_by_dtype=frozenset(),
     numpy_casts=False,
     declared_types=False,
+    int32_arguments=MappingProxyType({
+        "index": "ValueError",
+        "pad": "TypeError",
+        "tile": "TypeError",
+        "repeat": "TypeError",
+        "like": "OverflowError",
+        "reshape": "OverflowError",
+        "broadcast_to": "OverflowError",
+    }),
 )
 
 MLX = Library(
