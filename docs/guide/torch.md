@@ -99,7 +99,7 @@ Known(value=(2, 3))
 
 ### Reductions
 
-- **One axis, not a tuple**, for `max`, `min`, `prod`, `median`, the quantile family, `argmax` and `argmin`. `max`, `min`, `median` and `prod` take `keepdims` only beside an axis, and `count_nonzero` takes no `keepdims`: `keepdims=True` answers `Unknown`.
+- **One axis, not a tuple**, for `max`, `min`, `prod`, `median`, the quantile family, `argmax` and `argmin`. `max`, `min`, `median` and `prod` take `keepdims` only beside an axis, and `count_nonzero` takes no `keepdims`: `keepdims=True` answers `Unknown`. For `sum` and `mean`, the answer with `axis=None` and `keepdims=True` applies only when `dim=None` is written out: `torch.sum(x, keepdim=True)` and `torch.mean(x, keepdim=True)` raise `TypeError` without it, while `std`, `var`, `amax`, `amin`, `argmax`, `argmin`, `all`, `any`, `nansum` and `nanmean` accept `keepdim=True` alone.
 - **`axis=()`** is every axis for `sum`, `mean`, `std`, `var` and a few more, and no axis for `any` and `all`; the reductions of one axis refuse it.
 - **Empty input.** `median` refuses an empty axis given, and the quantile family an empty tensor over any axis.
 - **The nameless `reduce`** answers `Unknown` where the reductions differ: a tuple of axes, `axis=()`, and `keepdims=True`, which `count_nonzero` does not take. Ask `reduce_shape` by name.

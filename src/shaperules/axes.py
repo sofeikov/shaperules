@@ -4,7 +4,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias, cast
 
 from ._assemble import apart_when_large, assemble, guarded, nonempty_split
 from ._cases import Later, either, later, with_cases
@@ -56,12 +56,19 @@ from .dims import (
 from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refused, Unknown, refused
 
-Axis = int | Sequence[int] | None
+if TYPE_CHECKING:
+    import numpy as np
+
+    _AxisInt: TypeAlias = int | np.integer[Any]
+    Axis: TypeAlias = _AxisInt | Sequence[_AxisInt] | None
+else:
+    _AxisInt = int
+    Axis = int | Sequence[int] | None
 """An `axis` argument: one axis, several, or None."""
 
 
 @gated
-def normalize_axis(axis: int, rank: int) -> int | Refused:
+def normalize_axis(axis: _AxisInt, rank: int) -> int | Refused:
     """Bring one axis into `range(rank)`, the way NumPy counts from the end.
 
     Args:
@@ -353,7 +360,7 @@ def _reduce(
 @gated
 @uses_facts
 def arg_reduce(
-    shape: ShapeLike | str, axis: int | None = None, keepdims: bool = False, *, facts: Facts | None = None
+    shape: ShapeLike | str, axis: _AxisInt | None = None, keepdims: bool = False, *, facts: Facts | None = None
 ) -> Outcome[Shape]:
     """The shape of `argmax` or `argmin`.
 
@@ -502,7 +509,7 @@ def _reduce_shape(
         return refused("keepdims-no-axis", f"{name} keeps the dims only of an axis given", "TypeError")
     if axis is not None and not isinstance(axis, int) and not _is_one_axis(axis):
         if plan.one_axis is not None:
-            return _one_axis(name, plan.one_axis, shape, axis)
+            return _one_axis(name, plan.one_axis, shape, cast("Sequence[_AxisInt]", axis))
         if plan.empty_tuple_all and not axis:
             axis = None
     # The reasons given for `DEPENDS` here and in `_one_axis` and `_several_axes_empty_kept` are NumPy's,
@@ -645,7 +652,7 @@ def _plans(library: Library) -> dict[str, _Plan]:
     return plans
 
 
-def _one_axis(name: str, taken: AxesTaken, shape: ShapeLike | str, axis: Sequence[int]) -> Outcome[Shape]:
+def _one_axis(name: str, taken: AxesTaken, shape: ShapeLike | str, axis: Sequence[_AxisInt]) -> Outcome[Shape]:
     """A tuple of axes to a reduction that takes one: refused, for a reason that may depend on the element type."""
     several = refused("axis-not-integer", f"{name} takes one axis", "TypeError")
     if taken is AxesTaken.ONE:
@@ -772,7 +779,7 @@ def _needing_elements(reduced: list[Dim], out: Shape, refusal: Refused | None = 
 
 @gated
 @uses_facts
-def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts | None = None) -> Outcome[Shape]:
+def cumulative(shape: ShapeLike | str, axis: _AxisInt | None = None, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of a running total: `cumsum`, `cumprod`.
 
     Args:
@@ -801,7 +808,7 @@ def cumulative(shape: ShapeLike | str, axis: int | None = None, *, facts: Facts 
         # NumPy treats a scalar as one element along axis 0 or -1.
         if zero_d is ZeroDAxis.PER_FUNCTION and _index(axis) in (0, -1):
             return Known((1,))
-        return _as_refused(_normalize_axis(axis, 0))
+        return _as_refused(_normalize_axis(_index(axis), 0))
     fixed = _normalize_axis(_index(axis), len(operand))
     if isinstance(fixed, Refused):
         return fixed
@@ -863,7 +870,7 @@ def transpose(
 
 @gated
 @uses_facts
-def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | None = None) -> Outcome[Shape]:
+def swapaxes(shape: ShapeLike | str, axis1: _AxisInt, axis2: _AxisInt, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape after two axes change places: `numpy.swapaxes`.
 
     Args:
@@ -916,8 +923,8 @@ def swapaxes(shape: ShapeLike | str, axis1: int, axis2: int, *, facts: Facts | N
 @uses_facts
 def moveaxis(
     shape: ShapeLike | str,
-    source: int | Sequence[int],
-    destination: int | Sequence[int],
+    source: _AxisInt | Sequence[_AxisInt],
+    destination: _AxisInt | Sequence[_AxisInt],
     *, facts: Facts | None = None,
 ) -> Outcome[Shape]:
     """The shape after axes move to new places: `numpy.moveaxis`.
@@ -1094,7 +1101,9 @@ def _is_one(size: Dim, facts: Facts | None) -> Condition | bool | None:
 
 @gated
 @uses_facts
-def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Facts | None = None) -> Outcome[Shape]:
+def expand_dims(
+    shape: ShapeLike | str, axis: _AxisInt | Sequence[_AxisInt], *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape with new axes of size 1: `numpy.expand_dims`.
 
     Args:
@@ -1124,7 +1133,7 @@ def expand_dims(shape: ShapeLike | str, axis: int | Sequence[int], *, facts: Fac
     return answer
 
 
-def _expand_dims(operand: Shape, axis: int | Sequence[int]) -> Outcome[Shape]:
+def _expand_dims(operand: Shape, axis: _AxisInt | Sequence[_AxisInt]) -> Outcome[Shape]:
     """`expand_dims` once the spelling of the axes is checked."""
     wanted = _listed(axis)
     at = run_at(operand)
@@ -1155,7 +1164,7 @@ def _no_axes(axis: Axis, taken: bool, range_first: bool = False) -> Axis | Refus
     return found if isinstance(found, Refused) else ()
 
 
-def _on_one_axis(axes: list[int]) -> Outcome[Shape]:
+def _on_one_axis(axes: Sequence[_AxisInt]) -> Outcome[Shape]:
     """`swapaxes` on an array with no axes read as having one: each axis must be 0 or -1."""
     for one in axes:
         fixed = _normalize_axis(_index(one), 1)
@@ -1180,7 +1189,7 @@ def _names_nothing(axis: Axis) -> bool:
     return _is_one_axis(axis) and not is_bool(axis) and _index(axis) in (0, -1)
 
 
-def _listed(axis: int | Sequence[int]) -> tuple[int, ...]:
+def _listed(axis: _AxisInt | Sequence[_AxisInt]) -> tuple[int, ...]:
     return (cast(int, axis),) if _is_one_axis(axis) else tuple(cast(Sequence[int], axis))
 
 

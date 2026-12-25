@@ -273,7 +273,7 @@ n % 2 != 0 -> Refused(refusal=Refusal(kind='reshape-size', ...))
 
 ```
 
-The other way, a test the code makes becomes facts for the branch it guards. `as_facts` turns a condition into `Facts` where facts can say it — bounds, `n != c`, `d % c == 0`, `b == 2*c`, and those joined by "and" — and answers None where they cannot, as for `n == 1 or n == 3`, `n % 2 != 0` or `n != m`:
+The other way, a test the code makes becomes facts for the branch it guards. `as_facts` turns a condition into `Facts` where facts can say it — bounds, `n != c`, `n != m`, `d % c == 0`, `b == 2*c`, and those joined by "and" — and answers None where they cannot, as for `n == 1 or n == 3`, `n % 2 != 0` or `n + 1 != 2*m`:
 
 ```python
 >>> answer = sr.index(("n", 4), 0)
@@ -284,6 +284,10 @@ n == 0 -> Refused(refusal=Refusal(kind='index-out-of-bounds', ...))
 >>> branch = answer.cases.splits[0].cases[0].when   # inside `if n >= 1:`
 >>> sr.index(("n", 4), 0, facts=branch.as_facts())
 Known(value=(4,))
+>>> sr.cases.compare("n", "!=", "m").as_facts() == sr.Facts().not_equal("n", "m")
+True
+>>> sr.cases.compare("n + 1", "!=", "2*m").as_facts() is None
+True
 
 ```
 

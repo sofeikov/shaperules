@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from . import _fast
 from ._assemble import (
@@ -61,6 +61,13 @@ from .facts import Facts, _given, uses_facts
 from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
 
+if TYPE_CHECKING:
+    import numpy as np
+
+    _BroadcastShape: TypeAlias = ShapeLike | str | int | np.integer[Any]
+else:
+    _BroadcastShape = ShapeLike | str | int
+
 
 @gated
 @uses_facts
@@ -105,7 +112,7 @@ def match_pair(a: DimLike, b: DimLike, *, facts: Facts | None = None) -> Outcome
 
 
 @gated
-def broadcast(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[Shape]:
+def broadcast(*shapes: _BroadcastShape, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape several shapes broadcast to: `numpy.broadcast_shapes`.
 
     Shapes align at their last axis. Along each axis the sizes that are
@@ -159,7 +166,7 @@ def _one_axis(shape: object) -> object:
     return shape
 
 
-def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
+def general_broadcast(*shapes: _BroadcastShape) -> Outcome[Shape]:
     """`broadcast` without the fast path for integer shapes; the same answer, slower."""
     if LIBRARY.get().functions.broadcast_needs_shapes:
         if not shapes:
@@ -211,7 +218,7 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
 
 @gated
 @uses_facts
-def broadcast_arrays(*shapes: ShapeLike | str, facts: Facts | None = None) -> Outcome[Shape]:
+def broadcast_arrays(*shapes: _BroadcastShape, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of every array `numpy.broadcast_arrays` returns.
 
     They all have one shape, `broadcast` of the operands.
