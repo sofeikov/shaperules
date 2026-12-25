@@ -413,6 +413,15 @@ def test_expect_is_compared_under_the_facts(
         assert [str(repair) for repair in sr.repairs(rule, operands, expect=expect, facts=facts)] == found
 
 
+def test_matches_passes_facts_to_equal() -> None:
+    from shaperules.repairs import _matches
+
+    facts = sr.Facts().equal("n", "2*k").equal("m", "k")
+    assert _matches(sr.shape("n"), sr.shape("2*m"), facts)
+    assert not _matches(sr.shape("n"), sr.shape("2*m"))
+    assert [str(repair) for repair in sr.repairs("broadcast", [("n",)], expect=("2*m",), facts=facts)] == ["no edit"]
+
+
 def test_results_and_operands_are_compared_under_the_facts() -> None:
     swaps = [r for r in sr.repairs("broadcast", [("n", "m")], facts=N_IS_M) if "swap" in str(r)]
     assert swaps == []

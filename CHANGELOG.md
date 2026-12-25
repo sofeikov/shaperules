@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Internal
+
+- Deduplicated dialect bound-rule wrapping, step rule lookup and argument introspection across `chains` and `graph`, hoisted adapter rule dispatch tables and replaced cross-module private reaches into `forms` and `layout`, and shared `_matches` and `_ones` between `graph` and `repairs` (with `repairs._matches` passing `facts` to `equal`).
+
 ## 0.21.6 (2026-12-25)
 
 ### Fixed

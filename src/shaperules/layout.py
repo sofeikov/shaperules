@@ -1301,6 +1301,15 @@ def _differ(a: Stride, b: Stride) -> bool:
     return unequal(a, b) or never_negative(add(sub(a, b), -1)) or never_negative(add(sub(b, a), -1))
 
 
+def _strides_differ(a: Stride, b: Stride, facts: Facts | None = None) -> bool:
+    """Return True when two strides differ for every assignment allowed by `facts`.
+
+    Internal contract shared with `shaperules.adapters`: runs `_differ` under
+    `facts` without exposing an ungated public helper in `layout`.
+    """
+    return _given(facts, _differ, a, b)
+
+
 def _is_zero(d: Dim) -> bool:
     return at_most(d, 0)
 

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import functools
 import heapq
-import inspect
 import itertools
 import operator
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -37,7 +36,6 @@ from ._demand import (
     TOP_DEMAND,
     ArgLoc,
     ShapeDemand,
-    _argument,
     _operand_refs,
     _replace_fields,
     backward_demands,
@@ -54,18 +52,19 @@ from .adapters import Adapter, _shapes_equal, _synthesize_adapter_bound
 from .axes import normalize_axes
 from .cases import TRUE, AllOf, Condition, any_of
 from .chains import (
-    _SHAPE_RULES,
     Chain,
     Ref,
     Step,
+    _argument,
     _fresh_in,
     _given_by,
     _Known,
-    _lookup_in,
     _minted,
     _resolve,
     _Scalar,
+    _signature,
     _Source,
+    _step_lookup,
     _step_paths,
     _Unlaid,
 )
@@ -92,7 +91,7 @@ from .facts import Contradiction, Facts
 from .forms import PolyForm
 from .layout import Layout, c_order
 from .outcome import Known, Outcome, Unknown
-from .repairs import _one_spelling
+from .repairs import _fits, _matches, _one_spelling, _ones, _open_run
 
 _MAX_STATES = 512
 """Maximum number of drafts expanded in one search."""
@@ -596,7 +595,7 @@ class _Search:
         ))
         if key not in self._held:
             made = _with_edits(Chain(self.chain.inputs, self.chain.steps[:to + 1], layouts=self.chain.layouts), before)
-            held = _given_by(made, _places(to + 1, before)[to], self.facts, _lookup_in(self.dialect))
+            held = _given_by(made, _places(to + 1, before)[to], self.facts, _step_lookup(self.dialect))
             if isinstance(held, Layout) and (held.shape == shape or _shapes_equal(held.shape, shape, self.facts)):
                 # In the names the adapter is made for. Where the first element lies says nothing of a view.
                 held = Layout(cast(Sizes, shape), held.strides)
@@ -1126,17 +1125,7 @@ def _ask_step(
     except KeyError:
         return Unknown("an operand of this step is not proven")
     kwargs["facts"] = facts
-    if dialect is not None and step.rule == "ravel":
-        return cast("Outcome[Shape]", dialect.reshape(*args, (-1,), **kwargs))
-    rule = _lookup_rule(step.rule, dialect)
-    return rule(*args, **kwargs)
-
-
-def _lookup_rule(name: str, dialect: Any | None) -> Callable[..., Outcome[Any]]:
-    """Return the shape rule function for `name`, using `dialect` when provided."""
-    if dialect is None:
-        return _SHAPE_RULES[name]
-    return cast("Callable[..., Outcome[Any]]", getattr(dialect, name))
+    return _step_lookup(dialect)(step.rule)(*args, **kwargs)
 
 
 def _forward_reachability(draft: Draft) -> tuple[frozenset[int], ...]:
@@ -1185,12 +1174,6 @@ def _way_implies(
 def _parts(when: Condition) -> tuple[Condition, ...]:
     """The conditions that `when` states together."""
     return when.parts if isinstance(when, AllOf) else (when,)
-
-
-@functools.cache
-def _signature(rule: str) -> inspect.Signature:
-    """The signature of a shape rule."""
-    return inspect.signature(_SHAPE_RULES[rule])
 
 
 def _normal_call(step: Step, values: Mapping[str | int, Shape], facts: Facts | None) -> dict[str, Any] | None:
@@ -1479,38 +1462,9 @@ def _repair_order(
     )
 
 
-def _matches(result: Shape, wanted: Shape, facts: Facts | None = None) -> bool:
-    """Return True when `result` is proven to match `wanted`, allowing `ANY` and `ANY_RUN`."""
-    return _fits(result, wanted, lambda got, want: equal(got, want, facts))
-
-
 def _may_match(result: Shape, wanted: Shape, facts: Facts | None) -> bool:
     """Return True where `result` is not proven to differ from `wanted`, so it may match it under a guard."""
     return _fits(result, wanted, lambda got, want: not unequal(got, want, facts))
-
-
-def _fits(result: Shape, wanted: Shape, alike: Callable[[Dim, Dim], bool]) -> bool:
-    """Compare two shapes axis by axis. An unnamed run in `wanted` takes any stretch of `result`, an empty one too."""
-    at = _open_run(wanted)
-    if at is not None:
-        before, after = wanted[:at], wanted[at + 1:]
-        rest = len(result) - len(after)
-        return at <= rest and _fits(result[:at], before, alike) and _fits(result[rest:], after, alike)
-    if len(result) != len(wanted):
-        return False
-    for got, want in zip(result, wanted, strict=True):
-        if isinstance(got, Run) or isinstance(want, Run):
-            if got != want:
-                return False
-        elif not isinstance(want, AnyDim) and (isinstance(got, AnyDim) or not alike(got, want)):
-            return False
-    return True
-
-
-def _open_run(wanted: Shape) -> int | None:
-    """Where `wanted` holds a run of any length: one with a name is an axis like the others."""
-    at = run_at(wanted)
-    return at if at is not None and cast(Run, wanted[at]).name is None else None
 
 
 def _spread(wanted: Shape, end: Shape) -> Shape | None:
@@ -1520,11 +1474,6 @@ def _spread(wanted: Shape, end: Shape) -> Shape | None:
         return None
     taken = end[at:len(end) - (len(wanted) - 1 - at)]
     return (*wanted[:at], *(size if isinstance(size, Run) else ANY for size in taken), *wanted[at + 1:])
-
-
-def _ones(shape: Shape) -> int:
-    """Count literal size-1 axes in `shape`."""
-    return sum(1 for dim in shape if isinstance(dim, int) and dim == 1)
 
 
 def _exchanged(source: Shape, target: Shape) -> bool:
