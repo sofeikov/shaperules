@@ -51,6 +51,7 @@ from .dims import (
     at_least,
     at_most,
     bounds,
+    equal,
     fmt,
     fmt_shape,
     never_negative,
@@ -1188,11 +1189,29 @@ def _jax_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     )
 
 
+def _jax_tile_intp_neg(call: Call, answer: Outcome[Any]) -> str | None:
+    """JAX's bug in `tile`: repetition `-2**63` triggers an internal `AssertionError` instead of `MLIRError`.
+
+    In JAX 0.12.1 (both 32-bit and 64-bit modes), `jnp.tile(x, -2**63)` and
+    `jnp.tile(x, (-2**63,))` hit an internal `AssertionError`, whereas
+    `-2**63 + 1` and `-1` raise `MLIRError`.
+    """
+    if not isinstance(answer, Refused) or answer.refusal.kind != "negative-size":
+        return None
+    facts: Facts | None = call["facts"]
+    for raw in functions._leaves(call["reps"])[0]:
+        count = functions._count(raw)
+        if not isinstance(count, AnyDim) and equal(count, -INTP, facts):
+            return f"hits an internal AssertionError in tile for repetition {-INTP} instead of MLIRError"
+    return None
+
+
 JAX_BUGS: dict[str, Bug] = {
     "index": _jax_index_bugs,
     "moveaxis": _repeated_destination,
     "pad": _statistic_of_nothing,
     "repeat": _negative_counts,
+    "tile": _jax_tile_intp_neg,
     "ufunc_dtype": _ufunc_bugs,
     "ufunc_dtypes": _ufunc_bugs,
 }

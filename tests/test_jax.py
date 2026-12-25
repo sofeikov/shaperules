@@ -966,3 +966,41 @@ def test_jax_repeat_sequence_counts_outside_default_int() -> None:
     assert jax32.repeat((0,), [k], facts=sr.Facts().equal("k", bound32 - 1)) == sr.Known((0,))
     ref64 = jax64.repeat((0,), [k], facts=sr.Facts().at_least("k", bound64))
     assert isinstance(ref64, sr.Refused) and ref64.refusal.kind == "argument-overflow"
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_jax_tile_intp_neg_is_unknown(x64: bool) -> None:
+    """Repetition `-2**63` triggers an internal AssertionError in JAX's tile instead of MLIRError."""
+    jax = sr.library("jax", x64=x64)
+    assert "tile" in jax.bugs
+    neg_intp = -(2**63)
+    reason = f"jax hits an internal AssertionError in tile for repetition {neg_intp} instead of MLIRError"
+    for shape, reps in (
+        ((), neg_intp),
+        ((2,), (neg_intp,)),
+        ((0,), neg_intp),
+        ((), np.int64(neg_intp)),
+        ((2,), (0, neg_intp)),
+        ((2,), (neg_intp, -1)),
+    ):
+        assert jax.tile(shape, reps) == sr.Unknown(reason), (x64, shape, reps)
+
+    for shape, reps in (
+        ((), neg_intp + 1),
+        ((2,), (neg_intp + 1,)),
+        ((), -1),
+        ((2,), (-1,)),
+    ):
+        ans = jax.tile(shape, reps)
+        assert isinstance(ans, sr.Refused), (x64, shape, reps, ans)
+        assert (ans.refusal.kind, ans.refusal.raises) == ("negative-size", "MLIRError"), (x64, shape, reps, ans)
+
+    sym_rep = sr.dims.sub(sr.sym("n"), 2**63)
+    assert jax.tile((), sym_rep, facts=sr.Facts().equal("n", 0)) == sr.Unknown(reason)
+    plus_one = jax.tile((), sym_rep, facts=sr.Facts().equal("n", 1))
+    assert isinstance(plus_one, sr.Refused) and (plus_one.refusal.kind, plus_one.refusal.raises) == (
+        "negative-size",
+        "MLIRError",
+    )
+    unbounded = jax.tile((), sym_rep)
+    assert isinstance(unbounded, sr.Unknown) and unbounded != sr.Unknown(reason)

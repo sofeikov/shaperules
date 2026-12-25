@@ -1728,11 +1728,30 @@ def _describe_step(before: Step, after: Step) -> str:
             elif name == "key":
                 parts.append(f"{name} {_format_key_arg(old)} -> {_format_key_arg(new)}")
             else:
-                parts.append(f"{name} {old!r} -> {new!r}")
+                parts.append(f"{name} {_format_arg(old)} -> {_format_arg(new)}")
         return ", ".join(parts)
     if before.args != after.args:
-        return f"args {before.args!r} -> {after.args!r}"
+        return f"args {_format_arg(before.args)} -> {_format_arg(after.args)}"
     return "edit"
+
+
+def _format_arg(value: Any) -> str:
+    """Format a step argument without exposing raw `PolyForm(terms=...)`, `Run(...)`, or `AnyDim` reprs."""
+    if isinstance(value, (PolyForm, AnyDim, Run)):
+        return fmt(value)
+    if isinstance(value, Mask):
+        return f"Mask({fmt_shape(value.shape)}, {fmt(value.length)})"
+    if isinstance(value, IntArray):
+        return f"IntArray({fmt_shape(value.shape)})"
+    if isinstance(value, slice):
+        return f"slice({_format_arg(value.start)}, {_format_arg(value.stop)}, {_format_arg(value.step)})"
+    if isinstance(value, tuple):
+        if len(value) == 1:
+            return f"({_format_arg(value[0])},)"
+        return "(" + ", ".join(_format_arg(item) for item in value) + ")"
+    if isinstance(value, list):
+        return "[" + ", ".join(_format_arg(item) for item in value) + "]"
+    return repr(value)
 
 
 def _format_key_arg(value: Any) -> str:
@@ -1741,22 +1760,20 @@ def _format_key_arg(value: Any) -> str:
         return "None"
     if value is Ellipsis:
         return "..."
-    if isinstance(value, Mask):
-        return f"Mask({fmt_shape(value.shape)}, {fmt(value.length)})"
-    if isinstance(value, IntArray):
-        return f"IntArray({fmt_shape(value.shape)})"
+    if isinstance(value, (PolyForm, AnyDim, Run, Mask, IntArray)):
+        return _format_arg(value)
     if isinstance(value, slice):
         start = "" if value.start is None else _format_key_arg(value.start)
         stop = "" if value.stop is None else _format_key_arg(value.stop)
         if value.step is None:
             return f"{start}:{stop}"
         return f"{start}:{stop}:{_format_key_arg(value.step)}"
-    if isinstance(value, PolyForm):
-        return fmt(value)
     if isinstance(value, tuple):
         if len(value) == 1:
             return f"({_format_key_arg(value[0])},)"
         return "(" + ", ".join(_format_key_arg(item) for item in value) + ")"
+    if isinstance(value, list):
+        return "[" + ", ".join(_format_key_arg(item) for item in value) + "]"
     return repr(value)
 
 
@@ -1775,10 +1792,10 @@ def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, str]:
 
 
 def _format_shape_arg(value: Any) -> str:
-    """Format a shape-like step argument cleanly, falling back to `repr`."""
+    """Format a shape-like step argument cleanly without exposing raw `PolyForm`, `Run`, or `AnyDim` reprs."""
     if isinstance(value, (tuple, list)):
         try:
             return fmt_shape(as_shape(value))
         except (TypeError, ValueError):
-            pass
-    return repr(value)
+            return _format_arg(value)
+    return _format_arg(value)

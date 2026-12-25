@@ -254,6 +254,18 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
     if shard is None or shard[0] == 0:
         by_value, wrong_values = check_values(name, library, rules)
         counts.update(by_value)
+        if name in ("jax32", "jax64"):
+            # `-2**63` triggers an internal AssertionError in JAX's tile instead of MLIRError.
+            tile_rep = -(2**63)
+            asked_tile = rules.tile((), tile_rep)
+            tile_fn = library.call("tile")
+            answer_tile = library.answer(lambda a: tile_fn(a, tile_rep), [((), "float32")])
+            got_tile = verdict(asked_tile, answer_tile)
+            counts.setdefault("tile", Counter())[got_tile] += 1
+            if got_tile.startswith("wrong"):
+                wrong["tile|tile|" + got_tile] = [
+                    1, [0, f"tile((), {tile_rep})", str(asked_tile), compare.answer_text(answer_tile, library)]
+                ]
         if name == "torch":
             # Signed int64 slice-step overflow is outside the standard grid; hold TORCH_BUGS["index"] against torch.
             step = 2**63 - 1
