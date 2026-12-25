@@ -114,7 +114,7 @@ def test_mlx_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.functions, MLX.functions) == {
         "broadcast_needs_shapes", "clip_needs_a_bound", "diff_axis_first", "diff_needs_an_axis", "int_as_shape",
         "pad_modes", "pad_negative", "pad_single_widths", "repeat_negative_refused", "repeat_one_count",
-        "repeat_scalar_axis", "tile_negative_refused",
+        "repeat_scalar_axis", "reshape_negative_unknown", "tile_negative_refused",
     }
     assert MLX.functions.repeat_scalar_axis is ScalarRepeat.REFUSED
     assert MLX.functions.int_as_shape == frozenset({"tile"})
@@ -394,3 +394,19 @@ def test_mlx_is_public_as_measured() -> None:
     small = sr.library("mlx", max_axes=8)
     assert small is sr.library("mlx", max_axes=8) and small is not mlx
     assert _kind(small.expand_dims((1,) * 8, 0)) == "too-many-axes"
+
+
+def test_mlx_reshape_negative_size_below_minus_one_364() -> None:
+    """Issue #364, case 5: MLX compares only element counts for negative reshape sizes below -1."""
+    mlx = sr.library("mlx")
+    for shape, target in (((0,), (0, -2)), ((0, 3), (-2, 0)), ((6,), (-2, -3))):
+        answer = mlx.reshape(shape, target)
+        assert isinstance(answer, sr.Unknown), (shape, target, answer)
+        assert "mlx" in answer.reason and "negative size" in answer.reason
+    refused = mlx.reshape((6,), (-2, 3))
+    assert isinstance(refused, sr.Refused) and refused.refusal.kind == "reshape-size"
+    signed = mlx.reshape(("n",), ("n-2", 0))
+    assert isinstance(signed, sr.Unknown)
+    assert signed.cases is None
+    assert not isinstance(mlx.reshape((6,), (-2, "n-1")), sr.Refused)
+    assert not isinstance(mlx.reshape((6,), (-2, -1)), sr.Refused)

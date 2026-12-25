@@ -243,6 +243,10 @@ mlx returns one operand as it is, reading neither the axis nor the operand's axe
 - **`pad`**: mode `"edge"` of an axis that may hold no element, padded on one side only, by an edge it does not have.
 - **`reduce_shape`**: `median` over no axes, `axis=()`, of an array with axes, which MLX refuses where every other reduction takes it as no axes.
 
+One more bug is handled inside the rule itself (`Functions.reshape_negative_unknown`), so that `Unknown` cases are kept free of false refusals too:
+
+- **`reshape`**: a negative size below `-1` whose product can match the operand's element count. MLX compares only the element counts and returns an array with the negative size: `reshape((6,), (-2, -3))` is `(-2, -3)` and `reshape((0,), (0, -2))` is `(0, -2)`, while `reshape((6,), (-2, 3))` is refused. Such a call answers `Unknown` instead of `Refused`, and no case of an `Unknown` is `Refused` for it.
+
 ## Answers left `Unknown` by design
 
 A few calls answer `Unknown` for known sizes, by MLX's own behaviour rather than for want of a rule:

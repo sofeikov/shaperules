@@ -1800,3 +1800,25 @@ def test_negative_when_large_counts_331() -> None:
     for answer in (sr.tile(("2 - m",), "1 - n"), sr.repeat(("2 - m",), "1 - n", axis=0)):
         assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Known)
 
+
+@numpy_only
+def test_joint_conflict_sizes_on_one_axis_369() -> None:
+    # Issue #369: when only 3+ sizes together conflict on one axis, Refusal.sizes must be empty.
+    three = [("m+2", "k"), ("m*n", "k"), ("2*n+1", "k")]
+    for answer in (sr.concatenate(three, axis=1), sr.stack(three)):
+        assert isinstance(answer, sr.Refused)
+        assert answer.refusal.axis == 0
+        assert answer.refusal.sizes == ()
+    five = [("a", "k"), ("b", "k"), *three]
+    for answer in (sr.concatenate(five, axis=1), sr.stack(five)):
+        assert isinstance(answer, sr.Refused)
+        assert answer.refusal.axis == 0
+        assert answer.refusal.sizes == ()
+    # When a pair on that axis is individually unequal, sizes still holds that pair.
+    pair = sr.concatenate([("n", "k"), (2, "k"), (3, "k")], axis=1)
+    assert isinstance(pair, sr.Refused)
+    assert [sr.fmt(size) for size in pair.refusal.sizes] == ["2", "3"]
+    pair_stack = sr.stack([("n", "k"), (2, "k"), (3, "k")])
+    assert isinstance(pair_stack, sr.Refused)
+    assert [sr.fmt(size) for size in pair_stack.refusal.sizes] == ["2", "3"]
+

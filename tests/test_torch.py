@@ -893,3 +893,18 @@ def test_vecdot_partial_drops_the_summed_axis_with_a_run() -> None:
     assert isinstance(in_run, sr.Unknown) and in_run.partial is None
     out_of_range = torch.vecdot(("*B", "n", "k"), ("n-1", "k"), 5)
     assert isinstance(out_of_range, sr.Unknown) and out_of_range.partial is None
+
+
+def test_torch_broadcast_to_symbolic_minus_one_and_partial_364() -> None:
+    """Issue #364, cases 1 and 2: symbolic -1 beside literal -1 is Unknown, and partial drops unverified target size."""
+    from shaperules.chains import Chain, Ref, Step
+
+    torch = _torch()
+    assert isinstance(torch.broadcast_to((4, 3), ("2*n-1", -1)), sr.Unknown)
+    assert isinstance(torch.broadcast_to((4, 3), ("2*n-1", 3)), sr.Unknown)
+    steps = [Step("index", Ref("x"), slice(1, None)), Step("broadcast_to", Ref(0), ("n-1", -1))]
+    proof = torch.requires(Chain(inputs={"x": ("n", 3)}, steps=steps))
+    assert not (proof.complete and proof.necessary != sr.cases.TRUE)
+    answer = torch.broadcast_to((1, "m"), ("k-1", "n"))
+    assert isinstance(answer, sr.Unknown)
+    assert answer.partial is None

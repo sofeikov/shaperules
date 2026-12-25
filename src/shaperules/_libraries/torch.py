@@ -186,6 +186,7 @@ FUNCTIONS = Functions(
     like_shape=True,
     int_as_shape=frozenset(),
     reshape_takes_list=True,
+    reshape_negative_unknown=None,
 )
 
 VERSIONS = Versions(oldest=(2, 15), newest=(2, 15))

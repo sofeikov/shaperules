@@ -745,6 +745,17 @@ class Functions:
     array-api-strict's refuses a list with `TypeError`, where its
     `broadcast_to` takes one.
     """
+    reshape_negative_unknown: str | None
+    """Why `reshape` with a negative size below -1 whose product can match is `Unknown`; None where it is refused.
+
+    NumPy reads any negative size as -1, and torch and JAX refuse any
+    negative size below -1 (`reshape-size`). MLX compares only the
+    products of the shapes and returns an array with the negative size
+    when they match: `reshape((6,), (-2, -3))` is `(-2, -3)` and
+    `reshape((0,), (0, -2))` is `(0, -2)`, while `reshape((6,), (-2, 3))`
+    is refused. Where the product can equal the operand's element count,
+    the answer is `Unknown` with this reason, in `_signed`'s cases too.
+    """
 
 
 @dataclass(frozen=True)
