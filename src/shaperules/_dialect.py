@@ -37,7 +37,7 @@ from ._libraries.jax import JAX32, JAX64
 from ._libraries.mlx import MLX
 from ._libraries.torch import TORCH
 from ._raises import relabel
-from ._read import INTP, is_bool, is_scalar_int, outside_int32
+from ._read import INTP, default_int_bound, is_bool, is_scalar_int, outside_int32
 from .adapters import _synthesize_adapter_bound as _synthesize_adapter_bound
 from .adapters import synthesize_adapter as _synthesize_adapter
 from .chains import _requires_bound as _requires_bound
@@ -60,7 +60,7 @@ from .facts import Facts
 from .forms import PolyForm
 from .graph import _repair_graph_bound as _repair_graph_bound
 from .graph import repair_graph as _repair_graph
-from .indexing import Mask
+from .indexing import IntArray, Mask
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 from .repairs import Repair
 from .repairs import _rule_name as _repaired_rule
@@ -869,8 +869,7 @@ def _int_past_the_default(call: Call, answer: Outcome[Any]) -> str | None:
     name, operands = call["name"], call["operands"]
     if name not in _CACHED or len(operands) != 1 or type(operands[0]) is not int:
         return None
-    dtypes = LIBRARY.get().dtypes
-    bound = 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
+    bound = default_int_bound()
     if -bound <= operands[0] < bound:
         return None
     return (f"answers {name} of a Python int outside its default integer by what ran before: "
@@ -906,34 +905,70 @@ def _ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     return _int_past_the_default(call, answer) or _integer_exponent_with_no_axes(call, answer)
 
 
-def _key_axis_count(item: object) -> int:
+def _sequence_axis_count(item: list[Any] | tuple[Any, ...]) -> int | None:
+    """Axes consumed by a list/tuple in a raw key: rank if all leaves are bools, else 1; None if ragged."""
+    shape: list[int] = []
+    level: Any = item
+    while isinstance(level, (list, tuple)):
+        shape.append(len(level))
+        level = level[0] if level else None
+    all_bool = bool(shape) and shape[-1] > 0
+
+    def walk(value: Any, depth: int) -> bool:
+        nonlocal all_bool
+        if depth == len(shape):
+            if not is_bool(value):
+                all_bool = False
+            return True
+        if not isinstance(value, (list, tuple)) or len(value) != shape[depth]:
+            return False
+        return all(walk(one, depth + 1) for one in value)
+
+    if not walk(item, 0):
+        return None
+    return len(shape) if all_bool else 1
+
+
+def _key_axis_count(item: object) -> int | None:
     """How many operand axes a raw key item consumes: `bool`, `None`, and `...` consume none; `Mask` its rank."""
     if type(item) is bool or item is None or item is Ellipsis:
         return 0
     if isinstance(item, Mask):
         return len(item.shape)
+    if isinstance(item, (list, tuple)):
+        return _sequence_axis_count(item)
     return 1
 
 
-def _align_slices(items: tuple[Any, ...], operand: Shape) -> list[tuple[slice, Dim | None]]:
-    """Pair each `slice` in `items` with the operand axis size it indexes, or None when ambiguous under a `Run`."""
+def _align_items(items: tuple[Any, ...], operand: Shape) -> list[tuple[Any, Dim | None]] | None:
+    """Pair each item in `items` with the operand axis size it indexes, or None when ambiguous under a `Run`.
+
+    Returns `None` when the key has multiple ellipses, a ragged nested
+    sequence, or consumes more axes than a run-free operand has.
+    """
+    if sum(1 for item in items if item is Ellipsis) > 1:
+        return None
+    counts: list[int] = []
+    for item in items:
+        count = _key_axis_count(item)
+        if count is None:
+            return None
+        counts.append(count)
     if not any(isinstance(size, Run) for size in operand):
-        walk = _slices.placed(items, len(operand), _key_axis_count)
+        walk = _slices.placed(items, len(operand), _raw_count_from(items, counts))
         if walk is None:
-            return []
+            return None
         return [
-            (item, cast(Dim, operand[axis]))
+            (item, cast(Dim, operand[axis]) if count == 1 and axis < len(operand) else None)
             for item, axis, count in walk
-            if type(item) is slice and count == 1 and axis < len(operand)
         ]
-    aligned: list[tuple[slice, Dim | None]] = []
+    aligned: list[tuple[Any, Dim | None]] = []
     ellipsis_at: int | None = None
     left = 0
-    for idx, item in enumerate(items):
+    for idx, (item, count) in enumerate(zip(items, counts, strict=True)):
         if item is Ellipsis:
             ellipsis_at = idx
             break
-        count = _key_axis_count(item)
         if left >= 0 and left + count <= len(operand) and not any(
             isinstance(operand[axis], Run) for axis in range(left, left + count)
         ):
@@ -942,13 +977,11 @@ def _align_slices(items: tuple[Any, ...], operand: Shape) -> list[tuple[slice, D
         else:
             left = -1
             axis_size = None
-        if type(item) is slice:
-            aligned.append((item, axis_size))
+        aligned.append((item, axis_size))
     if ellipsis_at is not None:
         right = len(operand) - 1
         for idx in range(len(items) - 1, ellipsis_at, -1):
-            item = items[idx]
-            count = _key_axis_count(item)
+            item, count = items[idx], counts[idx]
             if right >= 0 and right - count + 1 >= 0 and not any(
                 isinstance(operand[axis], Run) for axis in range(right - count + 1, right + 1)
             ):
@@ -957,9 +990,22 @@ def _align_slices(items: tuple[Any, ...], operand: Shape) -> list[tuple[slice, D
             else:
                 right = -1
                 axis_size = None
-            if type(item) is slice:
-                aligned.append((item, axis_size))
+            aligned.append((item, axis_size))
     return aligned
+
+
+def _raw_count_from(items: tuple[Any, ...], counts: list[int]) -> Callable[[Any], int]:
+    """Lookup axis counts by identity for `_slices.placed`."""
+    by_id = {id(item): count for item, count in zip(items, counts, strict=True)}
+    return lambda item: by_id[id(item)]
+
+
+def _align_slices(items: tuple[Any, ...], operand: Shape) -> list[tuple[slice, Dim | None]]:
+    """Pair each `slice` in `items` with the operand axis size it indexes, or None when ambiguous under a `Run`."""
+    aligned = _align_items(items, operand)
+    if aligned is None:
+        return []
+    return [(item, axis_size) for item, axis_size in aligned if type(item) is slice]
 
 
 def _pinned_int(value: object, facts: Facts | None) -> int | None:
@@ -1035,9 +1081,79 @@ def _slice_step_overflow(call: Call, answer: Outcome[Any], *, negative_intp: boo
     return None
 
 
+def _has_overflowing_sequence_int(value: object, bound: int) -> bool:
+    """Whether a nested list or tuple contains a non-bool Python int outside `[-bound, bound - 1]`."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return not (-bound <= value < bound)
+    if isinstance(value, (list, tuple)):
+        return any(_has_overflowing_sequence_int(item, bound) for item in value)
+    return False
+
+
+def _triggers_jax_gather(item: object) -> bool:
+    """Whether `item` puts JAX indexing on the gather or mask path that adds `axis_size` before int conversion."""
+    if is_bool(item) or isinstance(item, (Mask, list, tuple)):
+        return True
+    return isinstance(item, IntArray) and len(item.shape) > 0
+
+
+def _negative_int_beside_advanced(call: Call, answer: Outcome[Any]) -> str | None:
+    """JAX's bug in `index`: a negative Python int below `-bound` beside an index array or mask.
+
+    On its gather and boolean-mask paths, JAX adds `axis_size` to a bare
+    negative Python `int` before converting it to the mode's default signed
+    integer (`int32` in `jax32`, `int64` in `jax64`). Thus `v < -bound`
+    succeeds whenever `v + axis_size >= -bound` (for example `(1, 2)` with
+    `(IntArray((1,)), -2**31 - 1)` in 32-bit mode), whereas basic indexing,
+    values with `v + axis_size < -bound`, positive values `>= bound`, and
+    overflowing ints inside a list or tuple still raise `OverflowError`.
+    """
+    if not isinstance(answer, Refused) or answer.refusal.kind != "argument-overflow":
+        return None
+    key = call["key"]
+    if not isinstance(key, tuple) or not any(_triggers_jax_gather(item) for item in key):
+        return None
+    bound = default_int_bound()
+    if any(_has_overflowing_sequence_int(item, bound) for item in key if isinstance(item, (list, tuple))):
+        return None
+    has_neg_overflow = False
+    for item in key:
+        if isinstance(item, int) and not isinstance(item, bool):
+            if item >= bound:
+                return None
+            if item < -bound:
+                has_neg_overflow = True
+    if not has_neg_overflow:
+        return None
+    aligned = _align_items(key, as_shape(call["shape"]))
+    if aligned is None:
+        return None
+    facts: Facts | None = call["facts"]
+    has_none_bool_scalar = any(item is None for item in key) and any(
+        is_bool(item) or (isinstance(item, Mask) and not item.shape) for item in key
+    )
+    for item, axis_size in aligned:
+        if isinstance(item, int) and not isinstance(item, bool) and item < -bound:
+            # With both `None` and a boolean scalar, JAX's axis misplacement can align `-bound - 1`
+            # against an inserted axis of size 1 so `-bound - 1 + 1 == -bound` succeeds even on size 0.
+            if has_none_bool_scalar and item == -bound - 1:
+                continue
+            if axis_size is not None and not isinstance(axis_size, AnyDim):
+                if at_most(axis_size, -bound - item - 1, facts):
+                    return None
+    return (
+        "adds axis size to a negative int beside an index array or mask before converting to the default integer, "
+        f"so a value below {-bound} may succeed instead of raising OverflowError"
+    )
+
+
 def _jax_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
-    """JAX's bugs in `index`: boolean scalar with `None`, and signed `int64` slice-step overflow."""
-    return _boolean_scalar_key(call, answer) or _slice_step_overflow(call, answer, negative_intp=True)
+    """JAX's `index` bugs: boolean scalar with `None`, negative int beside advanced index, and slice-step overflow."""
+    return (
+        _boolean_scalar_key(call, answer)
+        or _negative_int_beside_advanced(call, answer)
+        or _slice_step_overflow(call, answer, negative_intp=True)
+    )
 
 
 JAX_BUGS: dict[str, Bug] = {

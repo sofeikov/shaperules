@@ -15,7 +15,7 @@ from ._cases import Later, either, split, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral, past_int32
+from ._read import INTP, casts, checks_intp, default_int_bound, element_kind, is_bool, is_integral, past_int32
 from ._runs import min_rank
 from ._slices import length_split
 from .cases import FALSE, TRUE, Case, Condition, Split, any_of, compare
@@ -981,12 +981,6 @@ def _listed(items: list[Any] | tuple[Any, ...] | range) -> IntArray | Mask:
     return _Written(tuple(shape), tuple(values), kind)
 
 
-def _default_int_bound() -> int:
-    """The exclusive upper bound of the library's default signed integer: `2**31` for `int32`, `2**63` for `int64`."""
-    dtypes = LIBRARY.get().dtypes
-    return 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
-
-
 def _axis_overflow(size: Dim, axis: int, bound: int) -> Refused:
     """The refusal of an axis whose size does not fit the library's default signed integer."""
     message = f"index: axis {axis} of size {fmt(size)} does not fit the default integer, of {bound.bit_length()} bits"
@@ -1000,7 +994,7 @@ def _past_the_default(given: Sequence[object]) -> Refused | None:
     its 64-bit mode, before it reads it (`Indexing.default_int_key`). A
     slice's bounds are not made arrays.
     """
-    bound = _default_int_bound()
+    bound = default_int_bound()
 
     def past(value: object) -> int | None:
         if isinstance(value, int) and not isinstance(value, bool):
@@ -1290,7 +1284,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 arr = IntArray(()) if isinstance(item, int) else item
                 pos_check = _positions(size, arr, axis, picked, held, empty, scalars)
                 if ix.default_int_key and isinstance(item, IntArray):
-                    bound = _default_int_bound()
+                    bound = default_int_bound()
                     if at_least(size, bound):
                         pos_check = _axis_overflow(size, axis, bound)
                 positioned.append(pos_check)
