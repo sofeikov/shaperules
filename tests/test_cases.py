@@ -1433,3 +1433,84 @@ def test_expanded_bounded_matches_and_stops_at_limit() -> None:
     assert isinstance(same, Unknown) and same.cases is not None
     bounded = same.cases._expanded_bounded(256)
     assert bounded is not None and len(bounded) == 3
+
+
+@pytest.mark.parametrize(
+    "sl",
+    [slice(1, None), slice(0, 1), slice(4, 5), slice(None, -1)],
+)
+@pytest.mark.parametrize("given", [None, sr.Facts(), sr.Facts().at_least("a", 0)])
+def test_index_always_negative_formula_never_produces_empty_split(
+    sl: slice, given: sr.Facts | None
+) -> None:
+    # Issue #316: `a - 5 - a*a` is negative for every `a`, so `_tidy` drops all slice cases.
+    answer = sr.index(("a - 5 - a*a",), sl, facts=given)
+    if isinstance(answer, Unknown) and answer.cases is not None:
+        assert all(part.cases for part in answer.cases.splits)
+
+
+def test_split_and_cases_under_reject_or_guard_empty_splits() -> None:
+    from shaperules._cases import split
+    from shaperules.cases import Case, Cases, Split
+
+    with pytest.raises(ValueError):
+        split(())
+    # A manually constructed empty Split does not raise IndexError in Cases.under.
+    empty = Cases((Split(()),))
+    assert empty.under(sr.Facts()) == empty
+    # Non-empty case list whose entries all fail `_tidy` falls back to the first answer.
+    impossible = Case(compare("a - 5 - a*a", ">=", 0), Known((sr.dim("a"),)))
+    assert split((impossible,)) == Known((sr.dim("a"),))
+
+
+def test_deeply_nested_condition_operations_at_depth_5000() -> None:
+    # Issue #319: holds, names, under, substitute, Cases.under, and ~ work at depth 5000.
+    from shaperules.cases import Case, Cases, Split
+
+    depth = 5000
+    c = compare("n", ">=", 1)
+    for i in range(depth):
+        part = compare("m", "==", i)
+        c = (c & part) if i % 2 else (c | part)
+
+    def expected_holds(n: int, m: int) -> bool:
+        val = n >= 1
+        for i in range(depth):
+            part_val = m == i
+            val = (val and part_val) if i % 2 else (val or part_val)
+        return val
+
+    for sizes in (
+        {"n": 0, "m": 0},
+        {"n": 1, "m": 1},
+        {"n": 0, "m": depth - 1},
+        {"n": 1, "m": depth - 1},
+        {"n": 1, "m": depth},
+    ):
+        assert c.holds(sizes) is expected_holds(sizes["n"], sizes["m"])
+
+    assert c.names() == ("m", "n")
+    assert str(c).count("(") == str(c).count(")")
+    assert hash(c) == hash(type(c)(c.parts))
+    assert ~c != c
+
+    sub = c.substitute({"n": 1})
+    assert sub.names() == ("m",)
+    assert sub.holds({"m": depth - 1}) is expected_holds(1, depth - 1)
+    assert sub.holds({"m": 1}) is expected_holds(1, 1)
+
+    assert c.under() in (None, True, False)
+
+    cases = Cases((Split((Case(c, Known((1,))), Case(~c, Known((2,))))),))
+    reduced = cases.under(sr.Facts())
+    assert isinstance(reduced, (Known, Cases))
+
+    # Also check substitution when every level changes (fresh nodes not in `_negated`'s cache).
+    fresh = compare("n", ">=", "a")
+    for i in range(depth):
+        part = compare("m", "==", i)
+        fresh = (fresh & part) if i % 2 else (fresh | part)
+    changed = fresh.substitute({"a": 1})
+    assert changed.names() == ("m", "n")
+    assert changed.holds({"n": 1, "m": depth - 1}) is expected_holds(1, depth - 1)
+    assert changed.holds({"n": 1, "m": 1}) is expected_holds(1, 1)

@@ -624,7 +624,7 @@ def _fact_to_z3(fact: tuple[str | PolyForm, str, Dim], env: _Env) -> list[Any]:
 
 
 def condition_to_z3(cond: Condition, env: _Env) -> Any:
-    """Translate a `shaperules.cases.Condition` into a Z3 `BoolRef`."""
+    """Translate a `shaperules.cases.Condition` into a Z3 `BoolRef`, without recursion."""
     cls = cond.__class__.__name__
     if cls == "Compare":
         return compare_to_z3(cond.left, cond.op, cond.right, env)  # type: ignore[attr-defined]
@@ -634,11 +634,37 @@ def condition_to_z3(cond: Condition, env: _Env) -> Any:
         negated: bool = cond.negated  # type: ignore[attr-defined]
         rest = size % env.int(divisor)
         return (rest != 0) if negated else (rest == 0)
-    if cls == "AllOf":
-        return _and(env.z3, env.ctx, [condition_to_z3(part, env) for part in cond.parts])  # type: ignore[attr-defined]
-    if cls == "AnyOf":
-        return _or(env.z3, env.ctx, [condition_to_z3(part, env) for part in cond.parts])  # type: ignore[attr-defined]
-    raise TypeError(f"unsupported condition: {cond!r}")
+    if cls not in ("AllOf", "AnyOf"):
+        raise TypeError(f"unsupported condition: {cond!r}")
+    stack: list[tuple[str, tuple[Condition, ...], int, list[Any]]] = [(cls, cond.parts, 0, [])]  # type: ignore[attr-defined]
+    result: Any = None
+    while stack:
+        kind, parts, idx, built = stack[-1]
+        if result is not None:
+            built.append(result)
+            result = None
+        while idx < len(parts):
+            part = parts[idx]
+            idx += 1
+            part_cls = part.__class__.__name__
+            if part_cls == "Compare":
+                built.append(compare_to_z3(part.left, part.op, part.right, env))  # type: ignore[attr-defined]
+            elif part_cls == "Divides":
+                size = to_z3(part.size, env)  # type: ignore[attr-defined]
+                divisor = part.divisor  # type: ignore[attr-defined]
+                negated = part.negated  # type: ignore[attr-defined]
+                rest = size % env.int(divisor)
+                built.append((rest != 0) if negated else (rest == 0))
+            elif part_cls in ("AllOf", "AnyOf"):
+                stack[-1] = (kind, parts, idx, built)
+                stack.append((part_cls, part.parts, 0, []))  # type: ignore[attr-defined]
+                break
+            else:
+                raise TypeError(f"unsupported condition: {part!r}")
+        else:
+            stack.pop()
+            result = _and(env.z3, env.ctx, built) if kind == "AllOf" else _or(env.z3, env.ctx, built)
+    return result
 
 
 def is_nonlinear(form: PolyForm) -> bool:
@@ -1343,12 +1369,18 @@ def _clashes(cond: Condition) -> bool:
 
 def _sides(cond: Condition) -> list[tuple[Dim | int, str, Dim | int]]:
     """Each comparison and each divisibility check in `cond`, with its two sides."""
-    cls = cond.__class__.__name__
-    if cls == "Compare":
-        return [(cond.left, cond.op, cond.right)]  # type: ignore[attr-defined]
-    if cls == "Divides":
-        return [(cond.size, "%", cond.divisor)]  # type: ignore[attr-defined]
-    return [side for part in cond.parts for side in _sides(part)]  # type: ignore[attr-defined]
+    out: list[tuple[Dim | int, str, Dim | int]] = []
+    stack: list[Condition] = [cond]
+    while stack:
+        item = stack.pop()
+        cls = item.__class__.__name__
+        if cls == "Compare":
+            out.append((item.left, item.op, item.right))  # type: ignore[attr-defined]
+        elif cls == "Divides":
+            out.append((item.size, "%", item.divisor))  # type: ignore[attr-defined]
+        else:
+            stack.extend(reversed(item.parts))  # type: ignore[attr-defined]
+    return out
 
 
 @lru_cache(maxsize=2048)
