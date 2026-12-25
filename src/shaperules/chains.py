@@ -626,11 +626,13 @@ def _minted(chain: Chain) -> frozenset[str]:
 
 
 def _masks(value: Any) -> Iterator[indexing.Mask]:
-    if isinstance(value, indexing.Mask):
-        yield value
-    elif type(value) is list or type(value) is tuple:
-        for item in value:
-            yield from _masks(item)
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, indexing.Mask):
+            yield item
+        elif type(item) is list or type(item) is tuple:
+            stack.extend(reversed(item))
 
 
 def _told(minted: frozenset[str], facts: Facts) -> dict[str, int | PolyForm]:
@@ -666,31 +668,7 @@ def _clause_parts(condition: Condition) -> list[Condition]:
     return [condition]
 
 
-def _tidy_guard(condition: Condition) -> Condition:
-    """Apply `(A & X) | (A & ~X & B) -> (A & X) | (A & B)` and `A | (A & B) -> A` until fixed point."""
-    if isinstance(condition, AllOf):
-        tidied = [_tidy_guard(part) for part in condition.parts]
-        if all(new is old for new, old in zip(tidied, condition.parts, strict=True)):
-            return condition
-        return all_of(*tidied)
-    if not isinstance(condition, AnyOf) or len(condition.parts) <= 1:
-        return condition
-
-    # Flatten nested AnyOfs after tidying each child.
-    raw: list[Condition] = []
-    for part in condition.parts:
-        clean = _tidy_guard(part)
-        if clean == TRUE:
-            return TRUE
-        if clean == FALSE:
-            continue
-        if isinstance(clean, AnyOf):
-            raw.extend(clean.parts)
-        else:
-            raw.append(clean)
-    if not raw:
-        return FALSE
-
+def _tidy_clauses(raw: list[Condition]) -> Condition:
     clauses: list[list[Condition]] = [_clause_parts(part) for part in raw]
     sets: list[set[Condition]] = [set(parts) for parts in clauses]
 
@@ -746,18 +724,84 @@ def _tidy_guard(condition: Condition) -> Condition:
     return any_of(*rebuilt)
 
 
+def _tidy_guard(condition: Condition) -> Condition:
+    """Apply `(A & X) | (A & ~X & B) -> (A & X) | (A & B)` and `A | (A & B) -> A` until fixed point."""
+    if not (isinstance(condition, AllOf) or (isinstance(condition, AnyOf) and len(condition.parts) > 1)):
+        return condition
+    stack: list[tuple[AllOf | AnyOf, int, list[Condition]]] = [(condition, 0, [])]
+    result: Condition | None = None
+    while stack:
+        node, idx, built = stack[-1]
+        if result is not None:
+            clean = result
+            result = None
+            if isinstance(node, AnyOf) and clean == TRUE:
+                stack.pop()
+                result = TRUE
+                continue
+            built.append(clean)
+        parts = node.parts
+        while idx < len(parts):
+            part = parts[idx]
+            idx += 1
+            if isinstance(part, AllOf) or (isinstance(part, AnyOf) and len(part.parts) > 1):
+                stack[-1] = (node, idx, built)
+                stack.append((part, 0, []))
+                break
+            if isinstance(node, AnyOf) and part == TRUE:
+                stack.pop()
+                result = TRUE
+                break
+            built.append(part)
+        else:
+            stack.pop()
+            if isinstance(node, AllOf):
+                if all(new is old for new, old in zip(built, parts, strict=True)):
+                    result = node
+                else:
+                    result = all_of(*built)
+            else:
+                raw: list[Condition] = []
+                for clean in built:
+                    if clean == FALSE:
+                        continue
+                    if isinstance(clean, AnyOf):
+                        raw.extend(clean.parts)
+                    else:
+                        raw.append(clean)
+                result = _tidy_clauses(raw) if raw else FALSE
+    assert result is not None
+    return result
+
+
 def _generic(condition: Condition) -> Condition:
     """Drop each part of an `"or"` that pins a name to 0 or 1 (the reading `Unknown.likely` takes)."""
-    if isinstance(condition, AllOf):
-        return all_of(*(_generic(part) for part in condition.parts))
-    if isinstance(condition, AnyOf):
-        kept = [
-            _generic(part)
-            for part in condition.parts
-            if not any(value in (0, 1) for value in part.pins().values())
-        ]
-        return any_of(*kept)
-    return condition
+    if not isinstance(condition, (AllOf, AnyOf)):
+        return condition
+    stack: list[tuple[AllOf | AnyOf, int, list[Condition]]] = [(condition, 0, [])]
+    result: Condition | None = None
+    while stack:
+        node, idx, built = stack[-1]
+        if result is not None:
+            built.append(result)
+            result = None
+        is_any = isinstance(node, AnyOf)
+        parts = node.parts
+        while idx < len(parts):
+            part = parts[idx]
+            idx += 1
+            if is_any and any(value in (0, 1) for value in part.pins().values()):
+                continue
+            if isinstance(part, (AllOf, AnyOf)):
+                stack[-1] = (node, idx, built)
+                stack.append((part, 0, []))
+                break
+            built.append(part)
+        else:
+            stack.pop()
+            result = any_of(*built) if is_any else all_of(*built)
+    assert result is not None
+    return result
 
 
 def _conjunct_key(condition: Condition) -> object:
@@ -771,21 +815,26 @@ def _conjunct_key(condition: Condition) -> object:
 
 def _factor_common(condition: Condition) -> list[Condition]:
     """Flatten a condition into top-level conjuncts, factoring out conjuncts shared by every clause of an `"or"`."""
-    if condition == TRUE:
-        return []
-    if isinstance(condition, AllOf):
-        out: list[Condition] = []
-        for part in condition.parts:
-            out.extend(_factor_common(part))
-        return out
-    if not isinstance(condition, AnyOf) or len(condition.parts) <= 1:
-        return [condition]
-
-    common, rests = _split_common(condition.parts)
-    if not common:
-        return [condition]
-    rest = _tidy_guard(any_of(*rests))
-    return common if rest == TRUE else [*common, rest]
+    out: list[Condition] = []
+    stack: list[Condition] = [condition]
+    while stack:
+        item = stack.pop()
+        if item == TRUE:
+            continue
+        if isinstance(item, AllOf):
+            stack.extend(reversed(item.parts))
+        elif not isinstance(item, AnyOf) or len(item.parts) <= 1:
+            out.append(item)
+        else:
+            common, rests = _split_common(item.parts)
+            if not common:
+                out.append(item)
+            else:
+                rest = _tidy_guard(any_of(*rests))
+                out.extend(common)
+                if rest != TRUE:
+                    out.append(rest)
+    return out
 
 
 def _split_common(conditions: Sequence[Condition]) -> tuple[list[Condition], list[Condition]]:

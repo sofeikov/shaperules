@@ -41,7 +41,7 @@ from __future__ import annotations
 import functools
 import itertools
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from math import gcd
 from typing import Any, Generic, TypeVar, cast
@@ -467,23 +467,13 @@ class AllOf(Condition):
         return _settled(self, _given(facts))
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
-        out: Facts | None = _given(facts)
-        for part in self.parts:
-            out = part.as_facts(out)
-            if out is None:
-                return None
-        return out
+        return _as_facts_iter(self, facts)
 
     def _facts_part(self, facts: Facts) -> Facts:
-        # Each part is read by itself, and what the facts imply together is then worked out once, not once a part.
-        given = set(facts._stated)
-        found = [fact for part in self.parts for fact in _stated_with(part, facts)]
-        new = dict.fromkeys(fact for fact in found if fact not in given)
-        return _stated((*facts._stated, *new), _points.narrowed(facts._seen, new)) if new else facts
+        return _facts_part_iter(self, facts)
 
     def _pins(self, out: dict[str, int]) -> None:
-        for part in self.parts:
-            part._pins(out)
+        _pins_iter(self, out)
 
     def _substitute(self, sizes: Mapping[str, int | PolyForm]) -> Condition:
         return _substitute_iter(self, sizes)
@@ -525,15 +515,13 @@ class AnyOf(Condition):
         return _settled(self, _given(facts))
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
-        _given(facts)
-        return self.parts[0].as_facts(facts) if len(self.parts) == 1 else None
+        return _as_facts_iter(self, facts)
 
     def _facts_part(self, facts: Facts) -> Facts:
-        return self.parts[0]._facts_part(facts) if len(self.parts) == 1 else facts
+        return _facts_part_iter(self, facts)
 
     def _pins(self, out: dict[str, int]) -> None:
-        if len(self.parts) == 1:
-            self.parts[0]._pins(out)
+        _pins_iter(self, out)
 
     def _substitute(self, sizes: Mapping[str, int | PolyForm]) -> Condition:
         return _substitute_iter(self, sizes)
@@ -549,6 +537,50 @@ class AnyOf(Condition):
 def _stated_with(part: Condition, facts: Facts) -> tuple[tuple[str, str, Dim], ...]:
     """The facts, and those of one part of a condition. Kept: a longer condition is most often a kept one and a part."""
     return part._facts_part(facts)._stated
+
+
+def _conjuncts(condition: AllOf | AnyOf) -> Iterator[Condition]:
+    """Yield non-`AllOf`, non-singleton-`AnyOf` parts in left-to-right order, without recursion."""
+    stack: list[Condition] = [condition]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, AllOf):
+            stack.extend(reversed(item.parts))
+        elif isinstance(item, AnyOf) and len(item.parts) == 1:
+            stack.append(item.parts[0])
+        else:
+            yield item
+
+
+def _as_facts_iter(condition: AllOf | AnyOf, facts: Facts | None) -> Facts | None:
+    """Convert a condition joined by "and" (or singleton "or" wrappers) into facts, without recursion."""
+    out: Facts | None = _given(facts)
+    for part in _conjuncts(condition):
+        if isinstance(part, AnyOf):
+            return None
+        out = part.as_facts(out)
+        if out is None:
+            return None
+    return out
+
+
+def _facts_part_iter(condition: AllOf | AnyOf, facts: Facts) -> Facts:
+    """Add every fact-convertible leaf part of a conjunction without recursing into `_stated_with`."""
+    # Each leaf is read by itself, and what the facts imply together is then worked out once, not once a part.
+    given = set(facts._stated)
+    found: list[tuple[str, str, Dim]] = []
+    for part in _conjuncts(condition):
+        if not isinstance(part, AnyOf):
+            found.extend(_stated_with(part, facts))
+    new = dict.fromkeys(fact for fact in found if fact not in given)
+    return _stated((*facts._stated, *new), _points.narrowed(facts._seen, new)) if new else facts
+
+
+def _pins_iter(condition: AllOf | AnyOf, out: dict[str, int]) -> None:
+    """Collect pinned integer values from a conjunction in left-to-right order, without recursion."""
+    for part in _conjuncts(condition):
+        if not isinstance(part, AnyOf):
+            part._pins(out)
 
 
 def _holds_iter(condition: AllOf | AnyOf, sizes: Mapping[str, int]) -> bool:
