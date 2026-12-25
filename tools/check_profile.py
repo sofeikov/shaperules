@@ -254,6 +254,17 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
     if shard is None or shard[0] == 0:
         by_value, wrong_values = check_values(name, library, rules)
         counts.update(by_value)
+        if name == "torch":
+            # Signed int64 slice-step overflow is outside the standard grid; hold TORCH_BUGS["index"] against torch.
+            step = 2**63 - 1
+            asked = rules.index((5,), slice(None, None, step))
+            answer = library.answer(lambda a: a[::step], [((5,), "float32")])
+            got = verdict(asked, answer)
+            counts.setdefault("index", Counter())[got] += 1
+            if got.startswith("wrong"):
+                wrong["index|index|" + got] = [
+                    1, [0, f"index((5,), slice(None, None, {step}))", str(asked), compare.answer_text(answer, library)]
+                ]
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
             "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},
             "wrong": {**{key: [count, example[1:]] for key, (count, example) in sorted(wrong.items())},

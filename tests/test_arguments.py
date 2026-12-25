@@ -300,9 +300,6 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[], object], bool]] = {
         lambda: sr.argpartition((2, 3), 0, RAVEL), lambda: np.argpartition(z(2, 3), 0, RAVEL), False,
     ),
     "sum, the ravel axis": (lambda: sr.reduce_shape("sum", (2, 3), RAVEL), lambda: np.sum(z(2, 3), RAVEL), False),
-    "nanargmax, the ravel axis": (
-        lambda: sr.reduce_shape("nanargmax", (2, 3), RAVEL), lambda: np.nanargmax(z(2, 3), RAVEL), False,
-    ),
     "partition, the ravel axis": (
         lambda: sr.partition((2, 3), 0, RAVEL), lambda: np.partition(z(2, 3), 0, RAVEL), False,
     ),
@@ -1007,6 +1004,30 @@ def test_a_list_on_an_empty_result_depends_on_the_version() -> None:
     answer = sr.index((1, 0), [0, 1])
     assert isinstance(answer, sr.Unknown)
     assert isinstance(answer.likely, sr.Refused) and answer.likely.refusal.raises == "IndexError"
+
+
+def test_nanargmax_nanargmin_ravel_axis_matches_numpy() -> None:
+    """`axis=-2**31` ravels bool/int/uint arrays, raises AxisError for float/complex, and ValueError when empty."""
+    for name in ("nanargmax", "nanargmin"):
+        fn = getattr(np, name)
+        for empty in ((0,), (2, 0)):
+            for kd in (False, True):
+                ans = sr.reduce_shape(name, empty, RAVEL, keepdims=kd)
+                assert isinstance(ans, sr.Refused) and ans.refusal.kind == "reduce-empty"
+                assert ans.refusal.raises == "ValueError"
+                for dt in (np.bool_, np.int64, np.float64, np.complex128):
+                    with pytest.raises(ValueError):
+                        fn(np.zeros(empty, dtype=dt), axis=RAVEL, keepdims=kd)
+        for shape, expected in (((), ()), ((2, 3), ())):
+            for kd in (False, True):
+                want = (1,) * len(shape) if kd else expected
+                ans = sr.reduce_shape(name, shape, RAVEL, keepdims=kd)
+                assert isinstance(ans, sr.Unknown) and ans.likely == sr.Known(want)
+                for dt in (np.bool_, np.int64, np.uint64):
+                    assert fn(np.zeros(shape, dtype=dt), axis=RAVEL, keepdims=kd).shape == want
+                for dt in (np.float64, np.complex128):
+                    with pytest.raises(np.exceptions.AxisError):
+                        fn(np.zeros(shape, dtype=dt), axis=RAVEL, keepdims=kd)
 
 
 def test_the_first_position_out_of_bounds_is_named() -> None:

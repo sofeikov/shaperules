@@ -267,14 +267,15 @@ DESIGN: list[Known_] = [
     # AxisError or ValueError for a float one; the likely reading is the integer one.
     *every(("reduce_shape:nanargmax", "reduce_shape:nanargmin"), "axis on (2, 3) | (*", "element type", strict=False,
            why="Unknown(likely=Refused(axis-not-integer, TypeError))*"),
+    # nanargmax and nanargmin at axis=-2**31 ravel bool/int/uint arrays and raise AxisError for float/complex ones.
+    *every(("reduce_shape:nanargmax", "reduce_shape:nanargmin"), "axis on (2, 3) | *-2147483648*", "element type",
+           strict=False, why="Unknown(likely=Known(value=()))*"),
     Known_("index", "*", "shape-rules: not an index", strict=False, why="the rule raises TypeError('not an index*"),
 ]
 """Differences the documentation gives: not failures, but held as the known families are."""
 
 KNOWN: list[Known_] = [
     # The families of #161 and #163 that #172 and #173 left were each of a form the rules no longer support (#186).
-    # The ravel axis -2**31 on an empty array is refused out of range; NumPy reads it as axis=None (new).
-    *every(("reduce_shape:nanargmax", "reduce_shape:nanargmin"), "axis on (0, 3) | *-2147483648*", "new"),
     # pad: widths whose sum is past intp are Known; NumPy raises ValueError.
     Known_("pad", "(v, v) on the last axis of (0, 3) | *9223372036854775807*", "new", why="Known(*ValueError(*"),
 ]

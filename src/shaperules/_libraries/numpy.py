@@ -239,6 +239,7 @@ ARGUMENTS = Arguments(
         "arg_reduce", "reduce_shape:argmax", "reduce_shape:argmin", "cumulative", "repeat", "concatenate",
         "argpartition",
     }),
+    ravel_axis_by_dtype=frozenset({"reduce_shape:nanargmax", "reduce_shape:nanargmin"}),
     numpy_casts=True,
     declared_types=False,
 )

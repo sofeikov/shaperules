@@ -1899,16 +1899,21 @@ def measured_keepdims() -> None:
             KEEPDIMS_CALLS["reduce"](value)
 
 
-def measured_ravel_axis() -> frozenset[str]:
-    """The rules that read the axis -2**31 as no axis: each answers as it does for `axis=None`."""
-    found: set[str] = set()
+def measured_ravel_axis() -> tuple[frozenset[str], frozenset[str]]:
+    """The rules that read the axis -2**31 as no axis, always or depending on the element type."""
+    always: set[str] = set()
+    by_dtype: set[str] = set()
     for rule, call in AXIS_CALLS.items():
         ravelled = call(-(2**31))
         if kind(ravelled) == "axis-out-of-range":
             continue
-        assert ravelled == call(None) and call(np.int32(-(2**31))) == ravelled, rule
-        found.add(rule)
-    return frozenset(found)
+        if isinstance(ravelled, sr.Unknown):
+            assert ravelled.likely == call(None) and call(np.int32(-(2**31))) == ravelled, rule
+            by_dtype.add(rule)
+        else:
+            assert ravelled == call(None) and call(np.int32(-(2**31))) == ravelled, rule
+            always.add(rule)
+    return frozenset(always), frozenset(by_dtype)
 
 
 def measured_arguments() -> Arguments:
@@ -1980,13 +1985,15 @@ def measured_arguments() -> Arguments:
         assert isinstance(sr.pad((3,), 1, "foo"), sr.Unknown)
     assert sr.pad((3,), (1, 1)) == sr.Known((5,))
     measured_keepdims()
+    ravel_axis, ravel_axis_by_dtype = measured_ravel_axis()
     return dataclasses.replace(
         stated_arguments(stated),
         several_axes=several,
         int_as_axes=int_as_axes,
         negative_size=negative_size,
         pad_width_signed=pad_width_signed,
-        ravel_axis=measured_ravel_axis(),
+        ravel_axis=ravel_axis,
+        ravel_axis_by_dtype=ravel_axis_by_dtype,
     )
 
 
@@ -2020,6 +2027,7 @@ def arguments_variants() -> Iterator[Any]:
         "keepdims_after_repeated": [frozenset()],
         "empty_in_c": [frozenset()],
         "ravel_axis": [frozenset()],
+        "ravel_axis_by_dtype": [frozenset()],
         "numpy_casts": [False],
         "declared_types": [True],
     }

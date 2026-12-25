@@ -856,6 +856,14 @@ class Arguments:
     `repeat`, `concatenate` and `argpartition` read it as `axis=None`;
     the rest find it out of range. torch and JAX: none.
     """
+    ravel_axis_by_dtype: frozenset[str]
+    """The rules, keyed as `several_axes` keys them, that read -2**31 as no axis for some element types only.
+
+    NumPy's `nanargmax` and `nanargmin` flatten an integer or bool array
+    at `axis=-2**31` (`NPY_RAVEL_AXIS`) and raise `AxisError` for a float
+    or complex one; when the array is empty they raise `ValueError` for
+    every element type. torch, JAX, and MLX: none.
+    """
     numpy_casts: bool
     """Whether the counts, shapes, positions and keys are read through NumPy's own conversions.
 
