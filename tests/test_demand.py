@@ -13,7 +13,7 @@ from hypothesis import HealthCheck, example, given, reject, settings
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import Known, _demand
+from shaperules import Known, _step_edits
 from shaperules._context import LIBRARY
 from shaperules._demand import (
     BOT_DEMAND,
@@ -23,7 +23,6 @@ from shaperules._demand import (
     PatternKind,
     ShapeDemand,
     SlotDemand,
-    _bipartite_perms,
     _options,
     at_least_slot,
     at_most_slot,
@@ -46,6 +45,7 @@ from shaperules._demand import (
     suffix_demand,
 )
 from shaperules._libraries import Library
+from shaperules._step_edits import _bipartite_perms
 from shaperules.chains import _SHAPE_RULES, Ref, Step
 from shaperules.graph import _ask_step
 
@@ -732,13 +732,13 @@ def test_every_order_that_fits_is_found(asked: tuple[sr.Shape, list[SlotDemand]]
 def test_orders_of_a_high_rank(rank: int, monkeypatch: pytest.MonkeyPatch) -> None:
     """The work grows with the rank, not with the number of orders: counted in sizes compared, not in seconds."""
     asked = [0]
-    accepts = _demand.slot_accepts
+    accepts = _step_edits.slot_accepts
 
     def counted(*args: Any) -> bool:
         asked[0] += 1
         return accepts(*args)
 
-    monkeypatch.setattr(_demand, "slot_accepts", counted)
+    monkeypatch.setattr(_step_edits, "slot_accepts", counted)
     assert _bipartite_perms((2,) * (rank - 1) + (3,), [exact_slot(2)] * rank, None, 32) == []
     ends = [bcast_slot(2), *[bcast_slot(3)] * (rank - 1)]
     found = _bipartite_perms((1,) * (rank - 2) + (2, 3), ends, None, 32)

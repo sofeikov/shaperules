@@ -8,6 +8,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 - Deduplicated dialect bound-rule wrapping, step rule lookup and argument introspection across `chains` and `graph`, hoisted adapter rule dispatch tables and replaced cross-module private reaches into `forms` and `layout`, and shared `_matches` and `_ones` between `graph` and `repairs` (with `repairs._matches` passing `facts` to `equal`).
 - Deduplicate SMT and pre-Z3 witness helpers across `forms`, `_smt`, `_witness`, `_points`, `_assemble`, `dims`, `cases`, `facts`, `matching`, `elementwise`, `products`, `adapters`, and `layout`: add `forms.has_floor`, `_smt.needs_smt`, and `_assemble.refine_conflict`, share comparison operators and prime sequences from `_witness`, and hoist remaining inline `_smt` and `_points` imports to module level.
+- Split the local step-parameter solvers (`solve_step_edits`, the `_solve_*` helpers, `instantiate_targets`, `rearranged_targets`, `resized_targets` and their helpers) out of `src/shaperules/_demand.py` into `src/shaperules/_step_edits.py` with lazy re-exports in `_demand.py`, and unified the duplicated 2D subsequence-alignment DP used by `_solve_reduce`, `_solve_squeeze` and `_solve_expand_dims` into `_subsequence_skips`.
 
 ## 0.21.6 (2026-12-25)
 
