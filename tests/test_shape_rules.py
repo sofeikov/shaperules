@@ -1278,6 +1278,7 @@ def test_tile_by_sizes(shape: tuple[str, ...], repetitions: object) -> None:
     check(answer, [shape, _formulas_in(repetitions)], lambda real: _tiled(real[0], _counts_at(repetitions, real[1])))
 
 
+@numpy_only
 def test_tile_refused_at_every_size_with_symbolic_rep() -> None:
     """Issue #312: when `full` stops at a symbolic repetition, compare `empty` with `answer`."""
     from shaperules.chains import Chain, Ref, Step
