@@ -812,3 +812,47 @@ def test_a_sum_over_no_axis(shape: sr.Shape, first: str | None) -> None:
     """Where the operand has the shape asked for already, `axis=()` keeps it, if no axis of 1 can be summed instead."""
     edits = solve_step_edits(Step("reduce", Ref("x")), demand_from_shape(shape), {"x": shape})
     assert any(edit.kwargs.get("axis") == () for edit in edits) is (first is not None)
+
+
+@pytest.mark.parametrize("step", [
+    Step("broadcast_arrays", Ref("x0"), Ref("x1")),
+    Step("where", Ref("x1"), Ref("x0"), (1,)),
+    Step("clip", Ref("x0"), Ref("x1"), None),
+])
+def test_broadcast_invert_symbolic_sibling_may_be_one(step: Step) -> None:
+    """A sibling axis not proven unequal to 1 may pass any operand size through broadcast."""
+    out_d = suffix_demand([exact_slot(1)])
+    known: dict[str | int, sr.Shape] = {"x0": (), "x1": ("a", "a")}
+    edge = next(d for _, ref, d in backward_demands(step, out_d, known) if ref.to == "x0")
+    assert demand_accepts(edge, (3, 1), sr.Facts().equal("a", 1)) is True
+    assert edge == suffix_demand([exact_slot(1)])
+    assert demand_accepts(
+        next(d for _, ref, d in backward_demands(step, out_d, known, facts=sr.Facts().equal("a", 1)) if ref.to == "x0"),
+        (3, 1),
+        sr.Facts().equal("a", 1),
+    ) is True
+    # When facts prove a != 1, output exact_slot(1) is impossible (BOT), and TOP_DEMAND keeps bcast_slot("a").
+    not_one = sr.Facts().at_least("a", 2)
+    assert next(d for _, ref, d in backward_demands(step, out_d, known, facts=not_one) if ref.to == "x0").is_bot()
+    sharp = next(d for _, ref, d in backward_demands(step, TOP_DEMAND, known, facts=not_one) if ref.to == "x0")
+    assert sharp == suffix_demand([bcast_slot("a", not_one), bcast_slot("a", not_one)])
+
+
+def test_broadcast_invert_at_least_requires_unequal_to_one() -> None:
+    """The AT_LEAST branch only emits bcast_slot(b_dim) when b_dim is also proven unequal to 1."""
+    step = Step("broadcast_arrays", Ref("x0"), Ref("x1"))
+    known: dict[str | int, sr.Shape] = {"x0": (), "x1": ("a",)}
+    at_least_one = suffix_demand([at_least_slot(1)])
+    for facts in (None, sr.Facts().at_least("a", 1)):
+        edge = backward_demands(step, at_least_one, known, facts=facts)[0][2]
+        assert edge == TOP_DEMAND
+        assert demand_accepts(edge, (3,), sr.Facts().equal("a", 1)) is True
+
+    # With a >= 2 proven, both at_least(a, bound) and unequal(a, 1) hold.
+    ge_two = sr.Facts().at_least("a", 2)
+    for bound in (1, 2):
+        edge = backward_demands(step, suffix_demand([at_least_slot(bound)]), known, facts=ge_two)[0][2]
+        assert edge == suffix_demand([bcast_slot("a", ge_two)])
+        assert demand_accepts(edge, (1,), ge_two) is True
+        assert demand_accepts(edge, (2,), ge_two) is True
+        assert demand_accepts(edge, (3,), sr.Facts().equal("a", 2)) is False

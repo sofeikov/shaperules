@@ -2456,3 +2456,70 @@ def test_noop_edits_with_negative_axes(step: Step, expect: sr.Shape) -> None:
     assert isinstance(repair.edits[0], StepEdit)
     assert repair.edits[0].no_op is True
     assert "(no-op; remove step)" in str(repair)
+
+
+@pytest.mark.parametrize("bad_name", ["\x000", "\x00\x00s:0"])
+@pytest.mark.parametrize("allow_guarded", [False, True])
+def test_repair_graph_null_byte_step_input_names_do_not_collide(bad_name: str, allow_guarded: bool) -> None:
+    """User input names starting with null bytes must not collide with internal step sentinels."""
+    chain = Chain({bad_name: (2, 3), "x": (5, 7), "m": ("K",)}, [
+        Step("transpose", Ref("x")),
+        Step("broadcast", Ref(0), Ref("m")),
+        Step("broadcast", Ref(1), Ref(bad_name)),
+    ])
+    assert sr.repair_graph(chain, allow_guarded=allow_guarded) == ()
+
+
+@pytest.mark.parametrize("bad_name", ["\x000", "\x00\x00s:0"])
+def test_repair_graph_null_byte_step_input_names_preserve_valid_guarded_repair(bad_name: str) -> None:
+    """Valid guarded chains with null-byte input names keep each input's own shape."""
+    chain = Chain({bad_name: (2, 3), "x": (3, 2), "m": ("K",)}, [
+        Step("transpose", Ref("x")),
+        Step("broadcast", Ref(0), Ref("m")),
+        Step("broadcast", Ref(1), Ref(bad_name)),
+    ])
+    found = sr.repair_graph(chain, allow_guarded=True)
+    assert found
+    assert found[0].edits == ()
+    assert found[0].shapes[bad_name] == (2, 3)
+    assert found[0].shapes[0] == (2, 3)
+    assert found[0].result == (2, 3)
+    assert found[0].guard.holds({"K": 1}) and found[0].guard.holds({"K": 3}) and not found[0].guard.holds({"K": 2})
+
+
+@pytest.mark.parametrize("fed_name", ["\x00'x' as (2, 3)", "\x00f:'x' as (2, 3)", "\x00\x00f:'x' as (2, 3)"])
+@pytest.mark.parametrize("allow_guarded", [False, True])
+def test_repair_graph_fed_sentinel_like_input_names_do_not_collide(fed_name: str, allow_guarded: bool) -> None:
+    """User input names shaped like `_Fed` sentinels must not collide with adapter edges."""
+    incompatible = Chain({fed_name: (5, 7), "x": (3, 2), "y": (2, 3)}, [
+        Step("broadcast", Ref("x"), Ref("y")),
+        Step("broadcast", Ref(0), Ref(fed_name)),
+    ])
+    assert sr.repair_graph(incompatible, allow_guarded=allow_guarded) == ()
+
+    compatible = Chain({fed_name: (1, 3), "x": (3, 2)}, [
+        Step("broadcast", Ref("x"), Ref(fed_name)),
+    ])
+    found = sr.repair_graph(compatible, expect=(2, 3), allow_guarded=allow_guarded)
+    assert found
+    assert any(isinstance(e, EdgeEdit) for e in found[0].edits)
+    assert found[0].shapes[fed_name] == (1, 3)
+    assert found[0].shapes["x"] == (3, 2)
+    assert found[0].result == (2, 3)
+
+
+def test_repair_graph_fed_and_step_sentinels_coexist_with_guarded_inputs() -> None:
+    """Both `_Fed`-shaped and step-ref-shaped null-byte inputs remain isolated under `allow_guarded=True`."""
+    fed_name = "\x00f:'x' as (2, 3)"
+    step_name = "\x00s:0"
+    chain = Chain({fed_name: (1, 3), step_name: (2, 1), "x": (3, 2), "m": ("K",)}, [
+        Step("broadcast", Ref("x"), Ref(fed_name)),
+        Step("broadcast", Ref(0), Ref(step_name)),
+        Step("broadcast", Ref(1), Ref("m")),
+    ])
+    found = sr.repair_graph(chain, expect=(2, 3), allow_guarded=True)
+    assert found
+    assert found[0].shapes[fed_name] == (1, 3)
+    assert found[0].shapes[step_name] == (2, 1)
+    assert found[0].shapes["x"] == (3, 2)
+    assert found[0].result == (2, 3)
