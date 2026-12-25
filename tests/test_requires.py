@@ -1985,3 +1985,38 @@ def test_expect_is_compared_under_the_facts(length: str | None) -> None:
     assert fixed.complete
     for d, m in itertools.product(range(5), repeat=2):
         assert fixed.guard.holds({"d": d, "m": m, sr.fmt(k): 3}) == (d == 3 and m == 3)
+
+
+@pytest.mark.parametrize("value", [3, "c", "m", "2*m", "m + 1"])
+def test_a_fact_that_fixes_the_length_of_a_mask_closes_the_path(value: str | int) -> None:
+    # The facts keep the first of two equal names, `c` for `c == k#1` but `k#1` for `k#1 == m`: both close the path.
+    answers = []
+    for length in (None, "k"):
+        mask = sr.Mask(("n",), length=length)
+        k = mask.length
+        facts = sr.Facts().equal(k, value)
+        rows = Step("index", Ref("x"), mask)
+        x = {"x": ("n", "d")}
+        found = [
+            sr.requires(Chain(x, [rows, Step("reshape", Ref(0), ("a", "b"))]), facts=facts),
+            sr.requires(Chain(x, [rows, Step("broadcast", Ref(0), ("a", "d"))]), facts=facts),
+            sr.requires(Chain(x, [rows]), facts=facts, expect=(3, "d")),
+            sr.requires(Chain(x, [rows]), facts=facts, expect=("a", "d")),
+        ]
+        assert all(pre.complete for pre in found)
+        answers.append((sr.fmt(k), found))
+    for ours, theirs in zip(answers[0][1], answers[1][1], strict=True):
+        assert answers[0][0] not in ours.guard.names()
+        for a, b, d, c, m in itertools.product(range(5), repeat=5):
+            count = {3: 3, "c": c, "m": m, "2*m": 2 * m, "m + 1": m + 1}[value]
+            sizes = {"a": a, "b": b, "d": d, "c": c, "m": m, "k": count}
+            assert ours.guard.holds(sizes) == theirs.guard.holds(sizes)
+
+
+def test_the_shape_of_an_inverted_mask_is_the_callers() -> None:
+    # `~mask` has the length `p - k#1`: `p` is known, though it is a fresh name in a mask's length.
+    p = sr.fresh("p")
+    for mask in (sr.Mask((p,)), ~sr.Mask((p,))):
+        chain = Chain({"x": ("h", "d")}, [Step("reshape", Ref("x"), (p,)), Step("index", Ref(0), mask)])
+        pre = sr.requires(chain)
+        assert pre.complete and pre.guard == compare(sr.dims.mul("d", "h"), "==", p)

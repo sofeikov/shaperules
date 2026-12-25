@@ -593,12 +593,13 @@ def _minted(chain: Chain) -> frozenset[str]:
 
     Any other fresh name is the caller's own, as is a length that a shape of
     `inputs` holds: from an argument of a step, from `expect` or from a fact.
+    `~Mask((p,))` has the length `p - k#1`, whose `p` is the caller's too.
     """
     lengths = {
         name
         for step in chain.steps
         for mask in _masks((step.args, *step.kwargs.values()))
-        for name in names(mask.length) if "#" in name
+        for name in set(names(mask.length)).difference(*map(names, mask.shape)) if "#" in name
     }
     return frozenset(lengths.difference(*(names(shape) for shape in chain.inputs.values()))) if lengths else frozenset()
 
@@ -609,6 +610,20 @@ def _masks(value: Any) -> Iterator[indexing.Mask]:
     elif type(value) is list or type(value) is tuple:
         for item in value:
             yield from _masks(item)
+
+
+def _told(minted: frozenset[str], facts: Facts) -> dict[str, int | PolyForm]:
+    """What the facts say the names of `minted` are, for those they fix to a size that holds none of them."""
+    told: dict[str, int | PolyForm] = {}
+    for name in minted if facts._fixed else ():
+        value = facts._fixed.get(name, forms.atom(name))
+        if forms.as_name(value) in minted:
+            # Of equal names the facts keep the first in order, which may be the mask's: `m` is written `k#1`.
+            known = sorted(one for one, other in facts._fixed.items() if other == value and one not in minted)
+            value = forms.atom(known[0]) if known else value
+        if minted.isdisjoint(names(value)):
+            told[name] = value
+    return told
 
 
 def _fresh_in(condition: Condition, minted: frozenset[str]) -> tuple[str, ...]:
@@ -958,6 +973,7 @@ def _match_expect(
     when: Condition,
     known: _Known,
     minted: frozenset[str],
+    told: Mapping[str, int | PolyForm],
     last_step: int,
 ) -> Path | Open | None:
     """Constrain a finished path so its last shape equals `expected`: Path, Open, or None (dropped).
@@ -990,10 +1006,8 @@ def _match_expect(
             return Open(last_step, when, "output size is unknown")
         if known.equal(a, b):
             continue
-        if minted and not minted.isdisjoint((*names(a), *names(b))):
-            # A mask's length that the facts fix is written as its value, which a guard can hold.
-            a, b = known.facts.simplify(a), known.facts.simplify(b)
-        checks.append(compare(a, "==", b))
+        # A mask's length that the facts fix is written as its value, which a guard can hold.
+        checks.append(compare(a, "==", b)._substitute(told) if told else compare(a, "==", b))
 
     if not checks:
         return Path(when, shape)
@@ -1480,7 +1494,9 @@ _Met: TypeAlias = tuple[Condition, tuple[Shape, ...], "tuple[_Held, ...] | None"
 """One of the paths that meet after a step, `(when, shapes, layouts, trails)`: the shapes still needed are the same."""
 
 
-def _by_order(chain: Chain, index: int, state: _State, facts: Facts) -> list[_State]:
+def _by_order(
+    chain: Chain, index: int, state: _State, facts: Facts, minted: frozenset[str]
+) -> list[_State]:
     """The path before the step at `index`, split where its operand is in C order on a part of it (`_Unlaid.unless`).
 
     A path is split only where a view reads such an array and a `reshape` or
@@ -1499,7 +1515,7 @@ def _by_order(chain: Chain, index: int, state: _State, facts: Facts) -> list[_St
         return [state]
     if step.rule in _ORDER_KEEPING and (step.rule != "reshape" or _any_order(step, state, held.shape)):
         return [state]
-    if any(isinstance(size, (Run, AnyDim)) for size in held.shape) or _fresh_in(held.unless, _minted(chain)):
+    if any(isinstance(size, (Run, AnyDim)) for size in held.shape) or _fresh_in(held.unless, minted):
         return [state]
     sizes = [cast(Dim, size) for size in held.shape if not at_least(cast(Dim, size), 1, state.facts)]
     ordered, laid = held.unless, _new_array(held.shape)
@@ -1633,6 +1649,7 @@ def _walk(
     no_copy: bool = False,
     keep_shapes: bool = False,
     known: _Known | None = None,
+    unknown: frozenset[str] | None = None,
 ) -> tuple[list[_Route], list[Open]]:
     """Follow the chain forward: the paths that reach the end, and those left open.
 
@@ -1643,6 +1660,8 @@ def _walk(
     Each step is asked through the rules of `dialect`, NumPy's for None, and
     a path ends where the limits of `dialect` refuse the shape it gives.
     `known` keeps what `facts` give under each condition, for several walks.
+    `unknown` holds the lengths of masks (`_minted`) of the whole chain, where
+    `chain` is the end of one and the shapes of its first steps are its inputs.
     """
     lookup = _lookup_in(dialect)
     if facts is None:
@@ -1658,6 +1677,10 @@ def _walk(
     expected = None if expect is None else as_shape(expect)
 
     minted = _minted(chain)
+    if unknown is None:
+        unknown = minted
+    minted &= unknown
+    told = _told(unknown, base_facts)
     live_keys_by_step = _live_after(chain.steps)
     initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
     initial_layouts = _given(chain) if no_copy else None
@@ -1678,7 +1701,7 @@ def _walk(
 
         track_layouts = step_index < last_step
         if no_copy:
-            paths = [part for state in paths for part in _by_order(chain, step_index, state, base_facts)]
+            paths = [part for state in paths for part in _by_order(chain, step_index, state, base_facts, minted)]
 
         def record(
             when: Condition,
@@ -1789,7 +1812,8 @@ def _walk(
                     case_shape = case.then.value
                     case_lay = _held(step, state, case_shape) if no_copy else None
 
-                new_when, pins = _carry_pins(all_of(state.when, case.when))
+                case_when = case.when._substitute(told) if told else case.when
+                new_when, pins = _carry_pins(all_of(state.when, case_when))
                 if new_when == FALSE:
                     continue
                 if _fresh_in(new_when, minted):
@@ -1837,7 +1861,7 @@ def _walk(
                         tuple(
                             narrowed
                             for trail in state.trails
-                            if (narrowed := _narrowed(trail, case.when, case_shape, known)) is not None
+                            if (narrowed := _narrowed(trail, case_when, case_shape, known)) is not None
                         ),
                     )
                 )
@@ -1877,7 +1901,7 @@ def _walk(
     for state in paths:
         last_shape, when, trails = state.shapes[last_step], state.when, state.trails
         if expected is not None:
-            matched = _match_expect(last_shape, expected, when, known, minted, last_step)
+            matched = _match_expect(last_shape, expected, when, known, unknown, told, last_step)
             if matched is None:
                 continue
             if isinstance(matched, Open):
@@ -1887,7 +1911,7 @@ def _walk(
             trails = tuple(
                 kept
                 for trail in trails
-                if (kept := _expected_trail(trail, expected, known, minted, last_step)) is not None
+                if (kept := _expected_trail(trail, expected, known, unknown, told, last_step)) is not None
             )
         if last_shape in finished:
             old_when, old_trails = finished[last_shape]
@@ -1901,10 +1925,15 @@ def _walk(
 
 
 def _expected_trail(
-    trail: _Trail, expected: Shape, known: _Known, minted: frozenset[str], last_step: int
+    trail: _Trail,
+    expected: Shape,
+    known: _Known,
+    minted: frozenset[str],
+    told: Mapping[str, int | PolyForm],
+    last_step: int,
 ) -> _Trail | None:
     """A finished trail where its last shape equals `expected`, or None where it does not or that is not settled."""
-    matched = _match_expect(trail.shapes[-1], expected, trail.when, known, minted, last_step)
+    matched = _match_expect(trail.shapes[-1], expected, trail.when, known, minted, told, last_step)
     if not isinstance(matched, Path):
         return None
     pins = matched.when.pins()
@@ -1939,6 +1968,7 @@ def _step_paths(
     expect: ShapeLike | str | None = None,
     max_paths: int = 256,
     known: _Known | None = None,
+    unknown: frozenset[str] | None = None,
 ) -> tuple[_Trail, ...]:
     """The paths of `requires`, each with the shape of every step, asked through `dialect`'s rules when provided.
 
@@ -1946,7 +1976,7 @@ def _step_paths(
     some step at every size the path takes in, and then at most
     `_MAX_TRAILS` times. The first trail of every path comes first.
     """
-    routes, _ = _walk(chain, facts, expect, max_paths, dialect, keep_shapes=True, known=known)
+    routes, _ = _walk(chain, facts, expect, max_paths, dialect, keep_shapes=True, known=known, unknown=unknown)
     ordered = itertools.chain.from_iterable(itertools.zip_longest(*(route.trails for route in routes)))
     return tuple(_Trail(_tidy_guard(trail.when), trail.shapes) for trail in ordered if trail is not None)
 
