@@ -128,7 +128,8 @@ ARRAY_API_STRICT = Library(
     python_int_words=None,
     ints_in_object_arrays=False,
     methods_refused=frozenset(),
-    operand_axes={},
+    # `broadcast_shapes`, `broadcast_arrays` and `vecdot` delegate to `np.broadcast_arrays` (32-axis limit).
+    operand_axes={"broadcast": 32, "broadcast_arrays": 32, "vecdot": 32},
     arguments=NUMPY_ARGUMENTS,
     raises=raises.ARRAY_API_STRICT,
 )

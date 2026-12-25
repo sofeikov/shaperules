@@ -373,6 +373,14 @@ def _relabel(answer: R, profile: Library, rule: str, args: tuple[Any, ...], kwar
             return answer
         # A value with no axes beside matmul or vecdot: the library raises what the product itself raises for it.
         rule = _SCALAR_PRODUCTS[outcome.refusal.kind]
+    elif (
+        isinstance(outcome, Refused)
+        and outcome.refusal.kind == "too-many-axes"
+        and rule in profile.operand_axes
+        and outcome.refusal.raises == "RuntimeError"
+    ):
+        # `_operands_within` already names the `RuntimeError` past `Library.operand_axes`; `raises.py` has no entry.
+        return answer
     return cast(R, _RELABEL(outcome, profile, rule))
 
 
@@ -543,9 +551,14 @@ def _operands_within(
 
     NumPy's `dot`, `inner`, `broadcast_shapes` and `broadcast_arrays` take
     32 axes an operand (`Library.operand_axes`), and raise `RuntimeError`
-    past them. `dot` and `inner` compare the sizes they sum first, and
-    multiply by an operand with no axes, so only a `Known` answer of
-    operands that each have an axis is refused. `broadcast` counts the
+    past them; `array-api-strict`'s `broadcast_shapes`, `broadcast_arrays`
+    and `vecdot` delegate to `np.broadcast_arrays` and share that limit.
+    `dot` and `inner` compare the sizes they sum first, and multiply by
+    an operand with no axes, so only a `Known` answer of operands that
+    each have an axis is refused. `vecdot` under `array-api-strict` checks
+    `axis` and the contracted sizes before calling `np.broadcast_arrays`,
+    so a `Known` answer or a `vecdot-batch` refusal is refused, while
+    other refusals and `Unknown` answers stay. `broadcast` counts the
     axes before it compares the sizes, so its `Known`, `Unknown` and
     `broadcast` refusal are all refused. A run of axes counts as none, and
     an operand with more axes than `max_axes`, which the library cannot
@@ -558,6 +571,13 @@ def _operands_within(
         operands = [as_shape(shape) for shape in written]
         if any(not shape for shape in operands):
             return None
+    elif rule == "vecdot":
+        if not isinstance(answer, Known) and not (
+            isinstance(answer, Refused) and answer.refusal.kind == "vecdot-batch"
+        ):
+            return None
+        written = [*args[:2], *(kwargs[key] for key in ("a", "b") if key in kwargs)]
+        operands = [as_shape(shape) for shape in written]
     else:
         if isinstance(answer, Refused) and answer.refusal.kind != "broadcast":
             return None
