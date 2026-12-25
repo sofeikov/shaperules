@@ -37,7 +37,7 @@ from . import indexing as _indexing
 from . import reshaping as _reshaping
 from ._assemble import apart_when_large
 from ._context import ACTIVE, LIBRARY
-from ._gate import _is_sequence, _shown, gated_layout, is_scalar_int, is_shape
+from ._gate import _allow_wide_shapes, _is_sequence, _shown, gated_layout, is_scalar_int, is_shape
 from ._libraries.records import SqueezeOther
 from .cases import (
     _LAYOUT_RLIMIT,
@@ -129,11 +129,20 @@ class Layout:
         object.__setattr__(self, "strides", steps)
         object.__setattr__(self, "offset", _stride(offset))
 
+    @classmethod
+    def _from_parts(cls, shape: Sizes, strides: tuple[Stride, ...], offset: Stride = 0) -> Layout:
+        """Build a `Layout` from already-validated internal parts, allowing computed `int`s `>= INTP`."""
+        self = object.__new__(cls)
+        object.__setattr__(self, "shape", shape)
+        object.__setattr__(self, "strides", strides)
+        object.__setattr__(self, "offset", offset)
+        return self
+
     def _substitute(self, sizes: Mapping[str, int]) -> Layout:
         shape = tuple(_sub_dim(d, sizes) for d in self.shape)
         strides = tuple(_sub_stride(s, sizes) for s in self.strides)
         offset = _sub_stride(self.offset, sizes)
-        return Layout(shape, strides, offset)
+        return Layout._from_parts(shape, strides, offset)
 
 
 def _sub_stride(value: Stride, sizes: Mapping[str, int]) -> Stride:
@@ -259,7 +268,8 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
     for item in items:
         if not (item is None or item is Ellipsis or isinstance(item, slice) or is_scalar_int(item)):
             raise TypeError(f"a layout follows basic indexing only, not {item!r}: arrays, masks and bools copy")
-    answer = _indexing.index(layout.shape, key)
+    with _allow_wide_shapes((id(layout.shape),)):
+        answer = _indexing.index(layout.shape, key)
     if isinstance(answer, Refused):
         return answer
     if isinstance(answer, Unknown) and isinstance(answer.likely, Refused):
@@ -302,10 +312,10 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
             offset = add(offset, mul(where, stride))
             likely_offset = add(likely_offset, mul(where, stride))
     if isinstance(answer, Known) and not doubts:
-        return Known(Layout(answer.value, strides, offset))
+        return Known(Layout._from_parts(cast(Sizes, answer.value), tuple(strides), offset))
     reasons = ([answer.reason] if isinstance(answer, Unknown) else []) + doubts
     shape = answer.value if isinstance(answer, Known) else answer.best()
-    likely = None if shape is None else Known(Layout(shape, strides, likely_offset))
+    likely = None if shape is None else Known(Layout._from_parts(cast(Sizes, shape), tuple(strides), likely_offset))
     return _with_layout_cases(Unknown("; ".join(reasons), likely), partial(_layout_index_cases, layout, key, answer))
 
 
@@ -395,7 +405,8 @@ def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: F
         The layout of the view. `Unknown` where the shape rule is: an axis
         that may or may not be 1.
     """
-    answer = _axes.squeeze(layout.shape, axis)
+    with _allow_wide_shapes((id(layout.shape),)):
+        answer = _axes.squeeze(layout.shape, axis)
     if isinstance(answer, Refused):
         return answer
     rank = len(layout.shape)
@@ -411,7 +422,9 @@ def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: F
             known = ACTIVE.get()
             gone = [i for i in gone if _axes._is_one(layout.shape[i], known) is True]
     kept = [i for i in range(rank) if i not in gone]
-    out = Layout(tuple(layout.shape[i] for i in kept), [layout.strides[i] for i in kept], layout.offset)
+    out = Layout._from_parts(
+        tuple(layout.shape[i] for i in kept), tuple(layout.strides[i] for i in kept), layout.offset
+    )
     if isinstance(answer, Known):
         return Known(out)
     squeeze_other = LIBRARY.get().axes.squeeze_other is SqueezeOther.IGNORE
@@ -424,7 +437,11 @@ def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: F
     likely = answer.best()
     if likely is not None and len(likely) != len(kept):
         kept = [i for i in range(rank) if not (isinstance(layout.shape[i], int) and layout.shape[i] == 1)]
-        out = Layout(likely, [layout.strides[i] for i in kept], layout.offset) if len(likely) == len(kept) else out
+        out = (
+            Layout._from_parts(cast(Sizes, likely), tuple(layout.strides[i] for i in kept), layout.offset)
+            if len(likely) == len(kept)
+            else out
+        )
     return _with_layout_cases(
         Unknown(answer.reason, Known(out) if likely is not None and len(out.shape) == len(likely) else None),
         partial(_layout_squeeze_cases, layout, axis, answer, squeeze_other),
@@ -495,7 +512,8 @@ def reshape(
         The likely reading of an `Unknown` is the answer when every name
         is at least 2.
     """
-    shape_answer = _reshaping.reshape(layout.shape, newshape)
+    with _allow_wide_shapes((id(layout.shape),)):
+        shape_answer = _reshaping.reshape(layout.shape, newshape)
     answer = _reshape(layout, newshape, shape_answer)
     if not isinstance(answer, Unknown):
         return answer
@@ -524,7 +542,11 @@ def _guess(layout: Layout, rule: Callable[[Layout], Outcome[Reshaped]]) -> Known
 def _reshape(
     layout: Layout, newshape: Sequence[DimLike] | DimLike, shape_answer: Outcome[Shape] | None = None
 ) -> Outcome[Reshaped]:
-    answer = _reshaping.reshape(layout.shape, newshape) if shape_answer is None else shape_answer
+    if shape_answer is None:
+        with _allow_wide_shapes((id(layout.shape),)):
+            answer = _reshaping.reshape(layout.shape, newshape)
+    else:
+        answer = shape_answer
     if isinstance(answer, Refused):
         return answer
     if isinstance(answer, Unknown):
@@ -532,7 +554,7 @@ def _reshape(
     target = cast(Sizes, answer.value)
     if _in_c_order(layout.shape, layout.strides):
         # No element, or every element in place: NumPy only relabels.
-        return Known(Reshaped(True, Layout(target, _c_strides(target), layout.offset)))
+        return Known(Reshaped(True, _c_order_unchecked(target, layout.offset)))
     kept = _without_ones(layout)
     if isinstance(kept, Unknown):
         return Unknown(kept.reason)
@@ -541,12 +563,12 @@ def _reshape(
         return Unknown(found.reason)
     if found.value is None:
         if all(at_least(d, 1) for d in layout.shape):
-            return Known(Reshaped(False, c_order(target)))
+            return Known(Reshaped(False, _c_order_unchecked(target)))
         return Unknown(
             "reshape copies unless the array has no elements: "
             + ", ".join(fmt(d) for d in layout.shape if not at_least(d, 1))
             + " must not be 0",
-            Known(Reshaped(False, c_order(target))),
+            Known(Reshaped(False, _c_order_unchecked(target))),
         )
     return Known(Reshaped(True, found.value))
 
@@ -571,7 +593,8 @@ def ravel(layout: Layout, *, facts: Facts | None = None) -> Outcome[Reshaped]:
         are equal; its likely reading is the answer when every name is at
         least 2, or else the likely reading of `c_contiguous`.
     """
-    shape_answer = _reshaping.reshape(layout.shape, (-1,))
+    with _allow_wide_shapes((id(layout.shape),)):
+        shape_answer = _reshaping.reshape(layout.shape, (-1,))
     answer = _ravel(layout, shape_answer)
     if not isinstance(answer, Unknown):
         return answer
@@ -581,14 +604,18 @@ def ravel(layout: Layout, *, facts: Facts | None = None) -> Outcome[Reshaped]:
 
 
 def _ravel(layout: Layout, shape_answer: Outcome[Shape] | None = None) -> Outcome[Reshaped]:
-    answer = _reshaping.reshape(layout.shape, (-1,)) if shape_answer is None else shape_answer
+    if shape_answer is None:
+        with _allow_wide_shapes((id(layout.shape),)):
+            answer = _reshaping.reshape(layout.shape, (-1,))
+    else:
+        answer = shape_answer
     if isinstance(answer, Refused):
         return answer
     if isinstance(answer, Unknown):
         return Unknown(answer.reason)
     target = cast(Sizes, answer.value)
-    view = Reshaped(True, Layout(target, _c_strides(target), layout.offset))
-    copy = Reshaped(False, c_order(target))
+    view = Reshaped(True, _c_order_unchecked(target, layout.offset))
+    copy = Reshaped(False, _c_order_unchecked(target))
     contiguous = c_contiguous(layout)
     if isinstance(contiguous, Known):
         return Known(view if contiguous.value else copy)
@@ -1073,7 +1100,8 @@ def _stretched(operand: Layout, shape: Sizes) -> list[Layout] | Refused | Unknow
     if extra > 0:
         lead = sizes[:extra]
         if any(not can_be(d, 1) for d in lead):
-            refusal = _broadcast_to(sizes, shape)
+            with _allow_wide_shapes((id(sizes), id(shape))):
+                refusal = _broadcast_to(sizes, shape)
             if isinstance(refusal, Unknown):
                 # A size of the target that may be negative: no shape, and no assignment, at those sizes.
                 return Unknown(refusal.reason, Known(False))
@@ -1083,7 +1111,8 @@ def _stretched(operand: Layout, shape: Sizes) -> list[Layout] | Refused | Unknow
             listing = ", ".join(fmt(d) for d in lead if not equal(d, 1))
             return Unknown(f"the operand has more axes than the target, so {listing} must be 1", Known(False))
         sizes, steps = sizes[extra:], steps[extra:]
-    answer = _broadcast_to(sizes, shape)
+    with _allow_wide_shapes((id(sizes), id(shape))):
+        answer = _broadcast_to(sizes, shape)
     if isinstance(answer, Refused):
         return answer
     if isinstance(answer, Unknown):
@@ -1103,12 +1132,12 @@ def _stretched(operand: Layout, shape: Sizes) -> list[Layout] | Refused | Unknow
     readers = [strides]
     for axes in open_axes.values():
         readers += [[steps[i - lead_count] if i in axes else s for i, s in enumerate(read)] for read in readers]
-    return [Layout(shape, read, operand.offset) for read in readers]
+    return [Layout._from_parts(shape, tuple(read), operand.offset) for read in readers]
 
 
 def _negated(layout: Layout) -> Layout:
     """The layout over the buffer read backward: each stride and the offset negated."""
-    return Layout(layout.shape, [neg(s) for s in layout.strides], neg(layout.offset))
+    return Layout._from_parts(layout.shape, tuple(neg(s) for s in layout.strides), neg(layout.offset))
 
 
 def _reads_own(target: Layout, reader: Layout) -> bool:
@@ -1323,6 +1352,11 @@ def _c_strides(shape: Sizes) -> tuple[Stride, ...]:
     return tuple(reversed(out))
 
 
+def _c_order_unchecked(shape: Sizes, offset: Stride = 0) -> Layout:
+    """The C-order layout of already-validated internal `Sizes` without calling `_gate.is_shape`."""
+    return Layout._from_parts(shape, _c_strides(shape), offset)
+
+
 def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
     """Where along its axis the first element a slice selects lies, when it selects one.
 
@@ -1384,7 +1418,7 @@ def _moved(layout: Layout, rule: Callable[[Sizes], Outcome[Shape]]) -> Outcome[L
         else:
             shape.append(layout.shape[tag - 2])
             strides.append(layout.strides[tag - 2])
-    return Known(Layout(tuple(shape), strides, layout.offset))
+    return Known(Layout._from_parts(tuple(shape), tuple(strides), layout.offset))
 
 
 def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcome[bool]:
@@ -1540,7 +1574,7 @@ def _split(kept: list[tuple[Dim, Stride]], target: Sizes, offset: Stride) -> Kno
         oi = oj
         oj += 1
     # Trailing new axes of length 1: their strides are never used.
-    return Known(Layout(target, newstrides, offset))
+    return Known(Layout._from_parts(target, tuple(newstrides), offset))
 
 
 # Cases for contiguity, ravel, reshape, index and squeeze (#184).
@@ -1614,7 +1648,7 @@ def _layout_ravel_cases(layout: Layout, shape_answer: Outcome[Shape]) -> Split |
     cond = _contiguous_condition(layout.shape, layout.strides)
     if cond is None:
         return None
-    view = Known(Reshaped(True, Layout(target, _c_strides(target), layout.offset)))
+    view = Known(Reshaped(True, _c_order_unchecked(target, layout.offset)))
     copy = _copy_refusal("ravel copies unless the array is C-contiguous")
     if cond == TRUE:
         return Split((Case(TRUE, view),))
@@ -1704,7 +1738,7 @@ def _c_layout(target: Sizes, offset: Stride) -> Layout:
     strides = _c_strides(target)
     if any(isinstance(s, AnyDim) for s in strides):
         raise _NoLayoutCases
-    return Layout(target, strides, offset)
+    return Layout._from_parts(target, strides, offset)
 
 
 def _layout_reshape_cases(layout: Layout, shape_answer: Outcome[Shape], under: Facts | None = None) -> Split | None:
@@ -1887,7 +1921,8 @@ def _split_tree(
 ) -> None:
     tree.place()
     if ni >= len(newdims) or oi >= len(olddims):
-        tree.out.append(Case(when, Known(Reshaped(True, Layout(tuple(newdims), tuple(newstrides), offset)))))
+        made = Layout._from_parts(tuple(newdims), tuple(newstrides), offset)
+        tree.out.append(Case(when, Known(Reshaped(True, made))))
         return
     # The sizes from `ni` and from `oi` on have equal products, so the group's new product is the smaller one
     # just where the product of the new sizes after it is the larger one.
@@ -2117,7 +2152,7 @@ def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) 
             off = base_offset
             for (stride, _), (_, first) in zip(slice_choices, combo, strict=True):
                 off = add(off, mul(first, stride))
-            lay = Layout(shape, strides, off)
+            lay = Layout._from_parts(shape, tuple(strides), off)
             if pins:
                 try:
                     lay = lay._substitute(pins)
@@ -2211,7 +2246,7 @@ def _layout_squeeze_cases(
             for d, s in val:
                 kept_shape.append(d)
                 kept_strides.append(s)
-        lay = Layout(tuple(kept_shape), kept_strides, layout.offset)
+        lay = Layout._from_parts(tuple(kept_shape), tuple(kept_strides), layout.offset)
         if pins:
             try:
                 lay = lay._substitute(pins)

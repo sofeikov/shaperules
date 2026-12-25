@@ -2207,3 +2207,80 @@ def test_deeply_nested_chains_helpers_at_depth_1200() -> None:
     for _ in range(depth):
         t = (t,)
     assert list(_masks((t, [m2]))) == [m1, m2]
+
+
+def test_large_computed_step_shapes_in_requires_and_given_by() -> None:
+    """Computed step outputs >= 2**63 pass through later steps, limits, and _given_by; caller inputs stay gated."""
+    big = 2**63
+    d = sr.library("numpy", max_axes=64, max_size=big - 1)
+    c_limit = Chain({"x": (2**62, 2)}, [Step("reshape", Ref("x"), (-1,))])
+    pre_nc = d.requires(c_limit, no_copy=True)
+    pre_c = d.requires(c_limit, no_copy=False)
+    assert pre_nc == pre_c and pre_nc.guard == FALSE and pre_nc.complete is True
+
+    # Under max_size=None, all 11 step-1 rules handle Ref(0) == (2**63,) consistently for no_copy=False/True.
+    step1_expected: list[tuple[Step, bool, tuple[int, ...] | None]] = [
+        (Step("reshape", Ref(0), (-1,)), True, (big,)),
+        (Step("transpose", Ref(0)), True, (big,)),
+        (Step("squeeze", Ref(0)), True, (big,)),
+        (Step("index", Ref(0), slice(None)), True, (big,)),
+        (Step("reduce_shape", "sum", Ref(0), keepdims=True), True, (1,)),
+        (Step("broadcast", Ref(0), Ref("y")), False, None),
+        (Step("matmul", Ref(0), Ref("y")), False, None),
+        (Step("pad", Ref(0), (1, 1)), True, (big + 2,)),
+        (Step("diff", Ref(0)), True, (big - 1,)),
+        (Step("like", Ref(0)), True, (big,)),
+        (Step("broadcast_to", Ref("z"), Ref(0)), False, None),
+    ]
+    for step1, succeeds, want_shape in step1_expected:
+        ch = Chain({"x": (2**62,), "y": (big - 1,), "z": (1,)}, [Step("repeat", Ref("x"), 2), step1])
+        pre_false = sr.requires(ch, no_copy=False)
+        pre_true = sr.requires(ch, no_copy=True)
+        assert pre_false == pre_true, (step1.rule, pre_false, pre_true)
+        assert pre_false.complete is True
+        if succeeds:
+            assert pre_false.guard == TRUE and pre_false.paths[0].shape == want_shape
+        else:
+            assert pre_false.guard == FALSE and pre_false.paths == ()
+
+    # Symbolic sibling axis alongside computed 2**63 works for both no_copy=False and no_copy=True.
+    c_sym = Chain(
+        {"x": (2**62, "n")},
+        [Step("repeat", Ref("x"), 2, axis=0), Step("transpose", Ref(0)), Step("reshape", Ref(1), (-1,))],
+    )
+    assert sr.requires(c_sym, no_copy=False).complete is True
+    pre_sym_nc = sr.requires(c_sym, no_copy=True)
+    assert pre_sym_nc.complete is True
+    assert {p.shape for p in pre_sym_nc.paths} == {(0,), (big,)}
+
+    # _given_by tracks computed (2**63,) layouts across steps.
+    c_gb = Chain(
+        {"x": (2**62,)},
+        [Step("repeat", Ref("x"), 2), Step("transpose", Ref(0)), Step("reshape", Ref(1), (2**62, 2))],
+    )
+    gb_wide = chains._given_by(c_gb, 1, None, _step_lookup(None))
+    assert isinstance(gb_wide, sr.layout.Layout) and gb_wide.shape == (big,)
+    gb_back = chains._given_by(c_gb, 2, None, _step_lookup(None))
+    assert isinstance(gb_back, sr.layout.Layout) and gb_back.shape == (2**62, 2)
+
+    # Keyword shape=Ref(0) and Ref(0) beside Ref(0) work.
+    c_kw = Chain({"x": (2**62,)}, [Step("repeat", Ref("x"), 2), Step("transpose", shape=Ref(0))])
+    assert sr.requires(c_kw, no_copy=True).paths[0].shape == (big,)
+    c_both = Chain({"x": (2**62,)}, [Step("repeat", Ref("x"), 2), Step("broadcast", Ref(0), Ref(0))])
+    assert sr.requires(c_both, no_copy=True).paths[0].shape == (big,)
+
+    # Non-NumPy dialects handle computed (2**63,) step outputs when max_size=None.
+    c_rep = Chain({"x": (2**62,)}, [Step("repeat", Ref("x"), 2), Step("transpose", Ref(0))])
+    for lib_name in ("torch", "jax", "mlx", "array-api-strict"):
+        lib = sr.library(lib_name, max_axes=64, max_size=None)
+        pre = lib.requires(c_rep)
+        assert pre.complete is True and pre.guard == TRUE and pre.paths[0].shape == (big,), (lib_name, pre)
+
+    # Caller-supplied input shapes and literal step arguments >= 2**63 still raise UnsupportedArgument.
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.requires(Chain({"x": (big,)}, [Step("transpose", Ref("x"))]))
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.requires(Chain({"x": (2**62,)}, [Step("repeat", Ref("x"), 2), Step("reshape", Ref(0), (big,))]))
+    with pytest.raises(sr.UnsupportedArgument):
+        bad_lit = Chain({"x": (2**62,)}, [Step("repeat", Ref("x"), 2), Step("reshape", Ref(0), (big,))])
+        sr.requires(bad_lit, no_copy=True)

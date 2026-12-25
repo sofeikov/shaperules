@@ -38,7 +38,7 @@ from types import MappingProxyType
 from typing import Any, TypeAlias, cast
 
 from . import axes, elementwise, forms, functions, indexing, layout, products, reshaping
-from ._gate import gated, is_scalar_int
+from ._gate import _allow_wide_shapes, gated, is_scalar_int
 from .cases import (
     FALSE,
     TRUE,
@@ -59,6 +59,7 @@ from .dims import (
     Run,
     Shape,
     ShapeLike,
+    Sizes,
     _difference,
     as_shape,
     at_least,
@@ -568,6 +569,11 @@ def _resolve(value: Any, shapes: Mapping[str | int, Shape]) -> Any:
     if kind is tuple:
         return tuple(_resolve(item, shapes) for item in value)
     return value
+
+
+def _wide_ids(value: Any, shapes: Mapping[str | int, Shape]) -> tuple[int, ...]:
+    """Object ids of shapes resolved from earlier steps (`Ref(int)`) inside `value`."""
+    return tuple(id(shapes[ref.to]) for ref in _refs(value) if isinstance(ref.to, int))
 
 
 def _live_after(steps: tuple[Step, ...]) -> tuple[tuple[str | int, ...], ...]:
@@ -1133,8 +1139,9 @@ class _State:
 
 def _in_c_order(shape: Shape, offset: Dim | int = 0) -> _Laid:
     """An array of `shape` in C order. NumPy reads a size 0 as 1 in the strides it makes."""
-    strides = layout.c_order(tuple(1 if d == 0 else d for d in shape)).strides
-    return _Laid(Layout(shape, strides, offset))
+    sizes = cast(Sizes, shape)
+    strides = layout._c_order_unchecked(tuple(1 if d == 0 else d for d in sizes)).strides
+    return _Laid(Layout._from_parts(sizes, strides, offset))
 
 
 def _new_array(shape: Shape) -> _Laid | None:
@@ -1150,7 +1157,7 @@ def _given(chain: Chain) -> dict[str | int, _Held]:
     """
     return {
         name: _Laid(chain.layouts[name])
-        if name in chain.layouts and chain.layouts[name] != layout.c_order(shape)
+        if name in chain.layouts and chain.layouts[name] != layout._c_order_unchecked(cast(Sizes, shape))
         else _new_array(shape)
         for name, shape in chain.inputs.items()
     }
@@ -1196,7 +1203,7 @@ def _viewed(step: Step, state: _State) -> _Held:
     operand = state.layouts[first.to] if isinstance(first, Ref) else _new_array(as_shape(first))
     if isinstance(operand, _Unlaid) and step.rule in _RESHAPES and _empty(operand.shape, state.facts):
         # NumPy keeps the buffer of an array with no elements, whatever its strides.
-        return _Laid(layout.c_order(operand.shape), unsure=True)
+        return _Laid(layout._c_order_unchecked(cast(Sizes, operand.shape)), unsure=True)
     return operand
 
 
@@ -1222,11 +1229,13 @@ def _view_step(
     if operand is None:
         return True, None
     if isinstance(operand, _Laid):
-        args = tuple(_resolve(arg, state.shapes) for arg in step.args[1:])
-        kwargs = {key: _resolve(value, state.shapes) for key, value in step.kwargs.items()}
-        if not step.args:
-            del kwargs["shape"]
-        return True, getattr(layout, step.rule)(operand.layout, *args, **kwargs, facts=state.facts)
+        raw_args = step.args[1:]
+        raw_kwargs = {key: value for key, value in step.kwargs.items() if step.args or key != "shape"}
+        args = tuple(_resolve(arg, state.shapes) for arg in raw_args)
+        kwargs = {key: _resolve(value, state.shapes) for key, value in raw_kwargs.items()}
+        wide = _wide_ids((raw_args, *raw_kwargs.values()), state.shapes)
+        with _allow_wide_shapes(wide):
+            return True, getattr(layout, step.rule)(operand.layout, *args, **kwargs, facts=state.facts)
     if step.rule in ("reshape", "ravel"):
         if isinstance(operand, _Unlaid):
             if step.rule == "reshape" and _any_order(step, state, operand.shape):
@@ -1247,7 +1256,10 @@ def _any_order(step: Step, state: _State, shape: Shape) -> bool:
     product is its size. `(b, t, k)` to `(b, 1, t, k)` and to
     `(b, t, k//2, 2)` do so at every size, also where `b` is 1.
     """
-    answer = reshaping.reshape(shape, _resolve(_argument(step, "newshape"), state.shapes), facts=state.facts)
+    raw_newshape = _argument(step, "newshape")
+    wide = (id(shape), *_wide_ids(raw_newshape, state.shapes))
+    with _allow_wide_shapes(wide):
+        answer = reshaping.reshape(shape, _resolve(raw_newshape, state.shapes), facts=state.facts)
     if isinstance(answer, Known):
         return _joins_none(shape, answer.value, state.facts)
     if not isinstance(answer, Unknown) or answer.cases is None or len(answer.cases.splits) > 1:
@@ -1330,7 +1342,7 @@ def _reshaped(step: Step, operand: _Laid, made: Layout, facts: Facts) -> _Laid:
         and not any(unequal(new, size, facts) for new, size in pairs)
     )
     if may_keep and all(equal(new, size, facts) for new, size in pairs):
-        return _Laid(Layout(made.shape, old.strides, made.offset), operand.unsure)
+        return _Laid(Layout._from_parts(made.shape, old.strides, made.offset), operand.unsure)
     renewed = _in_c_order(made.shape, made.offset)
     if _c_laid(operand, facts) and (not may_keep or old.strides == _in_c_order(old.shape).layout.strides):
         return renewed
@@ -1559,7 +1571,9 @@ def _given_by(
         step = chain.steps[at]
         args = tuple(_resolve(arg, state.shapes) for arg in step.args)
         kwargs = {key: _resolve(value, state.shapes) for key, value in step.kwargs.items()}
-        answer = lookup(step.rule)(*args, **kwargs, facts=state.facts)
+        wide = _wide_ids((step.args, *step.kwargs.values()), state.shapes)
+        with _allow_wide_shapes(wide):
+            answer = lookup(step.rule)(*args, **kwargs, facts=state.facts)
         if not isinstance(answer, Known):
             return _Unlaid(f"the shape {step.rule} gives is not proven", ())
         state.shapes[at] = answer.value
@@ -1625,7 +1639,7 @@ def _by_order(
     ordered, laid = held.unless, _new_array(held.shape)
     if sizes and all(rule in _VIEW_RULES for rule in later):
         ordered = any_of(ordered, *(compare(size, "==", 0) for size in sizes))
-        laid = _Laid(layout.c_order(held.shape), unsure=True)
+        laid = _Laid(layout._c_order_unchecked(cast(Sizes, held.shape)), unsure=True)
     split: list[_State] = []
     for part, lay in ((ordered, laid), (_opposite(ordered), _Unlaid(held.reason, held.shape))):
         when = all_of(state.when, part)
@@ -1841,7 +1855,9 @@ def _walk(
                 args = tuple(_resolve(arg, state.shapes) for arg in step.args)
                 kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items()}
                 kwargs["facts"] = state.facts
-                answer = rule_fn(*args, **kwargs)
+                wide = _wide_ids((step.args, *step.kwargs.values()), state.shapes)
+                with _allow_wide_shapes(wide):
+                    answer = rule_fn(*args, **kwargs)
 
             if isinstance(answer, Refused):
                 continue
