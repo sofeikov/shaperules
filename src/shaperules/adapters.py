@@ -341,11 +341,21 @@ def _synthesize_adapter_bound(
     return tuple(itertools.islice(search.ranked(), max_candidates))
 
 
+def _move_cost(step: AdapterStep) -> int:
+    """Cost of an axis-move step, counting an adjacent `moveaxis` like `swapaxes` so ties match NumPy's order."""
+    if step.op is AdapterOp.SWAPAXES:
+        return 1
+    if step.op is AdapterOp.MOVEAXIS:
+        return 1 if abs(step.args[0] - step.args[1]) == 1 else 2
+    if step.op is AdapterOp.TRANSPOSE:
+        return 3
+    return 0
+
+
 def _adapter_order(steps: Pipeline, mixes_axes: bool, view_class: int) -> AdapterOrder:
     """Compute the documented sort key of a pipeline from its steps and the two facts proven about it."""
     reshapes = sum(1 for step in steps if step.op is AdapterOp.RESHAPE)
-    move_costs = {AdapterOp.SWAPAXES: 1, AdapterOp.MOVEAXIS: 2, AdapterOp.TRANSPOSE: 3}
-    move_cost = sum(move_costs.get(step.op, 0) for step in steps)
+    move_cost = sum(_move_cost(step) for step in steps)
     canonical = tuple((step.op.value, repr(step.args)) for step in steps)
     return (mixes_axes, view_class, len(steps), reshapes, move_cost, canonical)
 
@@ -703,7 +713,7 @@ class _Search:
                 return
             # The last reshape drops the unit axes of the source, wherever the move leaves them.
             axes = self._axes_of(self.source, self.src_kept, range(len(atoms)))
-            yield (*_axis_move(axes, _placed(axes, perm), self.swaps), join)
+            yield (*_axis_move(axes, _placed(axes, perm, swaps=self.swaps), self.swaps), join)
         elif split:
             # The first reshape makes the unit axes of the target too, where the simplest move takes them from.
             axes = self._axes_of(target, self.tgt_kept, perm)
@@ -731,7 +741,10 @@ class _Search:
         last = units[len(units) - (len(many) - len(few)):]
         held = tuple(axis for at, axis in enumerate(many) if at not in last)
         if last:
-            held = next((made for made in _one_move_away(few, order) if _left_out(made, many) is not None), held)
+            held = next(
+                (made for made in _one_move_away(few, order, swaps=self.swaps) if _left_out(made, many) is not None),
+                held,
+            )
         extra = _left_out(held, many)
         assert extra is not None
         named = extra[0] if len(extra) == 1 else extra
@@ -1218,34 +1231,43 @@ def _axis_move(before: Sequence[int], after: Sequence[int], swaps: bool = True) 
     return (AdapterStep(AdapterOp.TRANSPOSE, (perm,)),)
 
 
-def _one_move_away(axes: tuple[int, ...], order: Sequence[int]) -> Iterator[tuple[int, ...]]:
+def _one_move_away(axes: tuple[int, ...], order: Sequence[int], *, swaps: bool = True) -> Iterator[tuple[int, ...]]:
     """Yield the arrangements at most one `swapaxes` or `moveaxis` from `axes` with the kept axes in `order`.
 
-    `axes` itself comes first, then the swaps, then the moves.
+    `axes` itself comes first, then the swaps and then the moves (or the
+    moves before the swaps when `swaps` is False, so a library without
+    `swapaxes` picks a `moveaxis` before a `transpose`).
     """
     kept = [axis for axis in axes if axis != _UNIT]
     if any(step.op is AdapterOp.TRANSPOSE for step in _axis_move(kept, order)):
         # Neither a swap nor a move, with a unit axis or without, puts the kept axes in this order.
         return
-    made = [axes]
-    for i, j in itertools.combinations(range(len(axes)), 2):
-        made.append((*axes[:i], axes[j], *axes[i + 1:j], axes[i], *axes[j + 1:]))
-    for i, j in itertools.combinations(range(len(axes)), 2):
-        made.append((*axes[:i], *axes[i + 1:j + 1], axes[i], *axes[j + 1:]))
-        made.append((*axes[:i], axes[j], *axes[i:j], *axes[j + 1:]))
+    exchanges = [
+        (*axes[:i], axes[j], *axes[i + 1:j], axes[i], *axes[j + 1:])
+        for i, j in itertools.combinations(range(len(axes)), 2)
+    ]
+    moves = [
+        one
+        for i, j in itertools.combinations(range(len(axes)), 2)
+        for one in (
+            (*axes[:i], *axes[i + 1:j + 1], axes[i], *axes[j + 1:]),
+            (*axes[:i], axes[j], *axes[i:j], *axes[j + 1:]),
+        )
+    ]
+    made = [axes, *(exchanges if swaps else ()), *moves, *(() if swaps else exchanges)]
     wanted = list(order)
     yield from (one for one in made if [axis for axis in one if axis != _UNIT] == wanted)
 
 
-def _placed(axes: tuple[int, ...], order: Sequence[int]) -> tuple[int, ...]:
+def _placed(axes: tuple[int, ...], order: Sequence[int], *, swaps: bool = True) -> tuple[int, ...]:
     """Put the kept axes of `axes` in `order` by the simplest move, wherever it leaves the unit axes."""
     if _UNIT not in axes:
         return tuple(order)
     rest = iter(order)
     in_place = tuple(axis if axis == _UNIT else next(rest) for axis in axes)
-    if all(step.op is AdapterOp.SWAPAXES for step in _axis_move(axes, in_place)):
+    if all(step.op is AdapterOp.SWAPAXES for step in _axis_move(axes, in_place, swaps)):
         return in_place
-    return next(_one_move_away(axes, order), in_place)
+    return next(_one_move_away(axes, order, swaps=swaps), in_place)
 
 
 def _left_out(part: Sequence[int], whole: Sequence[int]) -> tuple[int, ...] | None:

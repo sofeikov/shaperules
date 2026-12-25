@@ -142,7 +142,7 @@ pad: mlx's pad has no mode 'reflect'
 
 ### Element types
 
-MLX's defaults are 32-bit and it has no `complex128`. A Python int alone is `int32`, and a Python float `float32`. Where NumPy gives `float64` from an `int32` or `int64` beside a `float32`, or from a `uint64` beside a signed int, MLX gives `float32`, and `complex64` where NumPy gives `complex128`, as for a `complex64` beside a `float64`. `mean` of an int is `float32`, `sum` of an `int8` is `int32`, and `argmax` and `argmin` give `uint32`. `float16` is not widened by an int: `int32` with `float16` is `float16`. MLX has `bfloat16` and `float64`, 14 types in all.
+MLX's defaults are 32-bit and it has no `complex128`. A Python int alone is `int32`, and a Python float `float32`. Where NumPy gives `float64` from an `int32` or `int64` beside a `float32`, or from a `uint64` beside a signed int, MLX gives `float32`, and `complex64` where NumPy gives `complex128`, as for a `complex64` beside a `float64`. `mean` of an int is `float32`, `sum` of an `int8` is `int32`, and `argmax` and `argmin` give `uint32`. `reduce_dtype("sum", ...)` and `reduce_dtype("prod", ...)` apply to arrays with at least one axis: 0-d arrays keep their input dtype. `float16` is not widened by an int: `int32` with `float16` is `float16`. MLX has `bfloat16` and `float64`, 14 types in all.
 
 ```python
 >>> mlx.result_type("int64", "float32")

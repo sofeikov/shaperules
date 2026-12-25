@@ -13,6 +13,7 @@ import importlib.util
 import pkgutil
 import re
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
@@ -2245,3 +2246,43 @@ def test_an_engine_import_is_found() -> None:
     assert engine_imports("from shaperules import *\n", package) == ["shaperules.*"]
     assert engine_imports("from ..outcome import Refusal\nfrom .records import Library\n", package) == []
     assert engine_imports("from .. import Refusal\n", package) == []
+
+
+def test_library_returns_one_object_across_threads() -> None:
+    """Issue #368: concurrent first calls for each setting return the exact same `Dialect` instance."""
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for at, (name, settings) in enumerate(
+            (
+                ("numpy", {}),
+                ("jax", {}),
+                ("jax", {"x64": True}),
+                ("torch", {}),
+                ("mlx", {}),
+                ("array-api-strict", {}),
+            ),
+            1,
+        ):
+            for i in range(50):
+                barrier = threading.Barrier(4)
+                got: list[sr.Dialect] = []
+
+                def ask(
+                    barrier: threading.Barrier = barrier,
+                    got: list[sr.Dialect] = got,
+                    name: str = name,
+                    limit: int = 10_000 * at + i,
+                    settings: dict[str, Any] = settings,
+                ) -> None:
+                    barrier.wait()
+                    got.append(sr.library(name, max_axes=limit, **settings))
+
+                workers = [threading.Thread(target=ask) for _ in range(4)]
+                for worker in workers:
+                    worker.start()
+                for worker in workers:
+                    worker.join()
+                assert all(one is got[0] for one in got), (name, settings, i, got)
+    finally:
+        sys.setswitchinterval(interval)

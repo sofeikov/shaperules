@@ -822,3 +822,33 @@ def test_a_fresh_name_has_a_witness_as_a_plain_name_has() -> None:
         sizes = adapters._Sizes(shape, sr.layout.c_order(shape), shape, facts)  # type: ignore[arg-type]
         assert sizes.witness is not None
         assert facts.holds(sizes.witness)
+
+
+def test_array_api_strict_head_split_order_and_unit_moveaxis() -> None:
+    """Issue #344: head-split ties match NumPy's factor order and unit moves prefer `moveaxis` over `transpose`."""
+    split_src, split_tgt = ("B", "T", "H*D"), ("B", "H", "T", "D")
+    unit_src, unit_tgt = (1, "a", "b"), (1, "b", "a", 1)
+    for name in ("numpy", "jax", "torch", "mlx"):
+        library = sr.library(name)
+        assert [str(a) for a in library.synthesize_adapter(split_src, expect=split_tgt)] == [
+            "reshape((B, T, H, D)); swapaxes(1, 2)",
+            "reshape((B, T, D, H)); moveaxis(3, 1)",
+        ], name
+        assert [str(a) for a in library.synthesize_adapter(unit_src, expect=unit_tgt)] == [
+            "swapaxes(0, 2); expand_dims(0)",
+        ], name
+    strict = sr.library("array-api-strict")
+    assert [str(a) for a in strict.synthesize_adapter(split_src, expect=split_tgt)] == [
+        "reshape((B, T, H, D)); moveaxis(2, 1)",
+        "reshape((B, T, D, H)); moveaxis(3, 1)",
+    ]
+    assert [str(a) for a in strict.synthesize_adapter(unit_src, expect=unit_tgt)] == [
+        "moveaxis(2, 1); expand_dims(3)",
+    ]
+    for src, tgt in ((split_src, split_tgt), (unit_src, unit_tgt)):
+        adapter = strict.synthesize_adapter(src, expect=tgt)[0]
+        assert not adapter.mixes_axes
+        sizes = {"B": 2, "T": 4, "H": 3, "D": 5, "a": 2, "b": 3}
+        concrete = tuple(sr.substitute_shape(sr.dims.as_shape(src), sizes))
+        expected = tuple(sr.substitute_shape(sr.dims.as_shape(tgt), sizes))
+        assert _execute(adapter, np.zeros(concrete), sizes).shape == expected

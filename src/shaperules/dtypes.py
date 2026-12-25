@@ -1448,7 +1448,9 @@ def reduce_dtype(name: str, dtype: DTypeLike) -> Outcome[str]:
         `dtype=`). `Refused`, raising `TypeError`, where NumPy refuses
         the type (`np.ptp` of booleans). Where the library refuses it
         with no axis and answers over one, as torch's `count_nonzero` of
-        `uint16`, the answer is `Unknown`.
+        `uint16`, the answer is `Unknown`. Under MLX, `reduce_dtype("sum", ...)`
+        and `reduce_dtype("prod", ...)` apply to arrays with at least one
+        axis: 0-d arrays keep their input dtype.
 
     Example:
         >>> from shaperules import reduce_dtype
@@ -1543,8 +1545,11 @@ def product_dtype(name: str, a: DTypeLike, b: DTypeLike) -> Outcome[str]:
     """The element type of a product: `matmul`, `dot`, `vecdot`, `inner`, `outer`, `tensordot`.
 
     These are not element-wise, so `ufunc_dtype` does not answer for
-    them, `matmul` and `vecdot` included. The answer does not depend on
-    the shapes, and it is read from a table generated from NumPy.
+    them, `matmul` and `vecdot` included. The answer is read from a
+    table generated from NumPy for arrays with at least one element; a
+    refusal of an element type or value may not apply to an empty array
+    (for example, torch refuses `matmul` of `uint32` on `(3, 1)` and
+    `(1, 3)` but answers on `(0, 1)` and `(1, 0)`).
 
     A Python number is not weak here as it is for a ufunc: it is the array
     `np.asarray` makes of it. `np.dot` of an int8 array and a Python int is

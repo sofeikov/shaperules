@@ -178,6 +178,7 @@ VALUE_CALLS: tuple[tuple[str, tuple[Any, ...], bool], ...] = (
     ("power", ("uint8", ZeroD("int8")), False),
     ("power", ("uint8", ZeroD("int8")), True),
     ("power", ("uint8", ZeroD("float32")), False),
+    ("power", ("bfloat16", 0j), False),
 )
 """The calls asked of `ufunc_dtype` and `ufunc_dtypes`: a ufunc, its operands, and whether its operator is asked.
 

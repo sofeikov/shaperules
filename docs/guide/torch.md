@@ -195,7 +195,7 @@ Known(value='uint16')
 
 **Products.** `product_dtype` has no ranks either, and torch's tables ask the products of vectors, and each pair they refuse as two matrices too. `matmul` and `inner` of two tensors of one `float8` type, other than `float8_e8m0fnu`, raise `NotImplementedError` for two vectors and answer for two matrices, so the answer is `Unknown`. `inner` answers where an operand has two axes or more. `matmul` answers only where the second operand has two axes and the first one or two: `(2,) @ (2, 2)` and `(2, 2) @ (2, 2)` answer, and `(2, 2) @ (2,)` and a batch of three axes raise.
 
-**Sizes.** The tables ask each cell at two sizes, `(1,)` and `(3,)`. Where torch refuses at one and answers at the other the cell is `~` and the answer `Unknown`, and the reason says so: torch multiplies two `float8_e4m3fn` tensors of shape `(3,)` and refuses two of shape `(1,)`.
+**Sizes.** In the tables built by `library_cell`, a cell refused at shape `(1,)` is asked again at `(3,)`, and where torch refuses at one and answers at the other the cell is `~` and the answer `Unknown`, and the reason says so: torch multiplies two `float8_e4m3fn` tensors of shape `(3,)` and refuses two of shape `(1,)`. Cells that succeed at `(1,)` and the Python-number value tables are asked at `(1,)` only. `bfloat16 ** 0j` succeeds at `()` and `(1,)` (`bcomplex32`) and raises `NotImplementedError` at `(3,)` and `(0,)`, so `torch.bugs` keeps `power` of `bfloat16` and `0j` and answers `Unknown` for both `ufunc_dtype` and `ufunc_dtypes`.
 
 ### Operators
 
@@ -253,7 +253,7 @@ A few calls answer `Unknown` for known sizes, by torch's own behaviour rather th
 - `concatenate` with `axis=None` and `count_nonzero` with `keepdims=True`, which have no counterpart in torch: `torch.cat` takes no `dim=None`, and `torch.count_nonzero` no `keepdim`.
 - `reduce_dtype` of `count_nonzero` of a `uint16`, `uint32`, `uint64` or `float8` tensor, which torch refuses with no axis and counts over one.
 
-`torch.bugs` is empty: no call is kept from its rule.
+`torch.bugs` holds `ufunc_dtype` and `ufunc_dtypes` for `power` of `bfloat16` and `0j`, which torch answers on one element only and refuses on 0 or 3 elements.
 
 ## Limits
 
