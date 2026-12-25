@@ -1420,6 +1420,12 @@ def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcom
         )
     if holds:
         return Known(True)
+    if len(shape) <= 8:
+        cond = _contiguous_condition(shape, strides)
+        if cond == TRUE:
+            likely = True
+        elif cond == FALSE:
+            likely = False
     return _with_layout_cases(
         Unknown("; ".join(reasons), Known(likely)), partial(_layout_contiguous_cases, shape, strides)
     )

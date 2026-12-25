@@ -14,6 +14,7 @@ from ._assemble import (
     at_once,
     batch_constraints,
     batch_refusal,
+    below_when_large,
     between,
     broadcast_constraints,
     check_only,
@@ -365,10 +366,18 @@ def broadcast_to(
         # Where a size is negative it is refused before the array is read, so every reading is refused.
         return answer
     # A size such as `n - 1`: refused where it is negative, or under torch read as -1, which a size is not likely to be.
+    # A size such as `1 - n` is negative wherever no name is 0 or 1: likely refused.
     reason = f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative"
+    likely: Known[Shape] | Refused | None = answer.likely if isinstance(answer, Unknown) else answer
+    if (
+        not LIBRARY.get().functions.broadcast_to_keeps_size
+        and not isinstance(likely, Refused)
+        and any(below_when_large(size, 0) for size in doubtful)
+    ):
+        likely = refused("broadcast-to-negative", f"broadcast_to: the target {fmt_shape(goal)} has a negative size")
     if isinstance(answer, Unknown):
-        return Unknown(reason, answer.likely, answer.doubts, answer.partial)
-    return Unknown(reason, answer)
+        return Unknown(reason, likely, answer.doubts, answer.partial)
+    return Unknown(reason, likely)
 
 
 def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:
@@ -426,7 +435,7 @@ def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:
     conflict = joint_conflict(constraints, sizes=all_sizes, facts=facts) if in_doubt else None
     if conflict is not None:
         return _ranks_first(source, goal, never(conflict))
-    return _broadcast_to_runs(source, goal, back)
+    return _broadcast_to_runs(source, goal, back, constraints, refusals, all_sizes)
 
 
 def _ranks_first(source: Shape, goal: Shape, refusal: Refused) -> Outcome[Shape]:
@@ -497,7 +506,14 @@ def _one_run(source: Shape, goal: Shape) -> bool:
     return same_run(cast(Run, source[at]), cast(Run, goal[goal_at]))
 
 
-def _broadcast_to_runs(source: Shape, goal: Shape, back: list[Dim | Outcome[Dim]]) -> Outcome[Shape]:
+def _broadcast_to_runs(
+    source: Shape,
+    goal: Shape,
+    back: list[Dim | Outcome[Dim]],
+    constraints: Sequence[AxisConstraints] = (),
+    refusals: dict[int, Refusal] | None = None,
+    all_sizes: Sequence[Dim] = (),
+) -> Outcome[Shape]:
     """`broadcast_to` where the array or the target holds a run, once the sizes after the runs fit or may.
 
     Args:
@@ -505,10 +521,30 @@ def _broadcast_to_runs(source: Shape, goal: Shape, back: list[Dim | Outcome[Dim]
         goal: The target.
         back: The answer at each axis after the runs that both have,
             counted from the back.
+        constraints: Joint constraints on the matched axes after the runs.
+        refusals: Axis refusal lookup matching `constraints`.
+        all_sizes: Non-run operand sizes for joint conflict checks.
     """
     at, goal_at = run_at(source), run_at(goal)
     shared = len(back)
-    likely = Known(goal)
+    likely: Known[Shape] | Refused = Known(goal)
+    facts = ACTIVE.get()
+    refusal_map = {} if refusals is None else dict(refusals)
+
+    def never(axes: tuple[int, ...]) -> Refused:
+        if len(axes) == 1 and axes[0] in refusal_map:
+            return Refused(refusal_map[axes[0]])
+        if all(a < 0 for a in axes):
+            return refused(
+                "broadcast-to",
+                f"broadcast_to: {fmt_shape(source)} does not stretch to {fmt_shape(goal)}: "
+                f"no sizes fit {at_once(axes)} at once",
+            )
+        return refused(
+            "broadcast-to",
+            f"broadcast_to: {fmt_shape(source)} does not stretch to {fmt_shape(goal)}: no sizes fit at once",
+        )
+
     doubts = [d for part in back if isinstance(part, Unknown) for d in part.doubts]
     if at is None:
         # The array's sizes before the target's sizes after its run meet the
@@ -522,12 +558,17 @@ def _broadcast_to_runs(source: Shape, goal: Shape, back: list[Dim | Outcome[Dim]
         ]
         if found:
             listing = ", ".join(f"{fmt(d.sizes[0])} at axis {d.axis}" for d in found)
-            return Unknown(
+            unknown = Unknown(
                 f"broadcast_to: {listing} of {fmt_shape(source)} must be 1, or equal the sizes of the target that "
                 f"meet it in or before its run {fmt(run)}",
                 likely,
                 (*doubts, *found),
             )
+            if constraints:
+                conflict = joint_conflict(constraints, sizes=all_sizes, facts=facts, assume_large=True)
+                if conflict is not None:
+                    return Unknown(unknown.reason, never(conflict), unknown.doubts, unknown.partial)
+            return unknown
         parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*goal[: len(goal) - shared], *back]
         if len(source) > len(goal) - 1 + rank_low(run):
             parts.append(Unknown(
@@ -535,26 +576,48 @@ def _broadcast_to_runs(source: Shape, goal: Shape, back: list[Dim | Outcome[Dim]
                 f"{fmt(run)} has at least {len(source) - len(goal) + 1} of them",
                 Known(()),
             ))
-        return assemble(parts)
+        answer = assemble(parts)
+        if isinstance(answer, Unknown) and not isinstance(answer.likely, Refused) and constraints:
+            conflict = joint_conflict(constraints, sizes=all_sizes, facts=facts, assume_large=True)
+            if conflict is not None:
+                return Unknown(answer.reason, never(conflict), answer.doubts, answer.partial)
+        return answer
     run = cast(Run, source[at])
     tail = source[at + 1:]
     if not _one_run(source, goal) or len(tail) != shared or len(goal) - cast(int, goal_at) - 1 != shared:
-        return Unknown(
+        answer = Unknown(
             f"broadcast_to: which sizes of the target {fmt_shape(goal)} the run {fmt(run)} of {fmt_shape(source)} "
             "must stretch to depends on the lengths of the runs",
             likely,
             tuple(doubts),
         )
+        if constraints:
+            conflict = joint_conflict(constraints, sizes=all_sizes, facts=facts, assume_large=True)
+            if conflict is not None:
+                return Unknown(answer.reason, never(conflict), answer.doubts, answer.partial)
+        return answer
     # One run, with as many axes after it in each: the sizes before it meet
     # those of the target, counted back from the run.
     head, goal_head = cast(Sizes, source[:at]), cast(Sizes, goal[: cast(int, goal_at)])
     front: list[Dim | Outcome[Dim]] = list(goal_head[: len(goal_head) - len(head)])
+    all_constraints = list(constraints)
     for q in range(len(head), 0, -1):
-        part = _stretch_to(head[-q], goal_head[-q], source, goal, None)
+        have, want = head[-q], goal_head[-q]
+        part = _stretch_to(have, want, source, goal, None)
         if isinstance(part, Refused):
             return part
         front.append(part)
-    return assemble([*front, run, *back])
+        if not isinstance(have, AnyDim) and not isinstance(want, AnyDim) and have not in (want, 1):
+            all_constraints.append((q - 1, [("broadcast_to", have, want)]))
+            refusal_map[q - 1] = Refusal(
+                "broadcast-to",
+                f"broadcast_to: {fmt_shape(source)} does not stretch to {fmt_shape(goal)} before the run",
+                sizes=(have, want),
+            )
+    answer = assemble([*front, run, *back])
+    if isinstance(answer, Unknown) and all_constraints:
+        return refine_conflict(answer, all_constraints, sizes=all_sizes, facts=facts, refusal=never)
+    return answer
 
 
 @gated
@@ -691,9 +754,9 @@ def general_matmul(a: ShapeLike | str, b: ShapeLike | str) -> Outcome[Shape]:
     # The sizes multiplied are checked before the leading axes, which may refuse where they are in doubt.
     apart = between(refusal, *core_sizes)
     answer = checked_first(check_only(core), assemble(parts), apart)
+    answer = fit_at_once(answer, core, core_sizes, refusal, (rows[:-2], columns[:-2]), left, right, "matmul")
     if any_run((left, right)):
         return answer
-    answer = fit_at_once(answer, core, core_sizes, refusal, (rows[:-2], columns[:-2]), left, right, "matmul")
     core_pieces: list[Later] = (
         [partial(meet_split, core_sizes, refusal, keep=False)] if isinstance(core, Unknown) else []
     )
@@ -787,7 +850,7 @@ def fit_at_once(
     if not isinstance(answer, Unknown) or isinstance(core, Refused):
         return answer
     facts = ACTIVE.get()
-    sizes = [_size(d) for s in (left, right) for d in s]
+    sizes = [_size(d) for s in (left, right) for d in s if not isinstance(d, Run)]
     by_axis = batch_constraints(*leading)
     if isinstance(core, Known):
         return refine_conflict(
@@ -871,13 +934,28 @@ def _with_runs(operands: Sequence[Shape], kind: str, what: str) -> Outcome[Shape
     held = [(run, tail) for run, tail in zip(runs, tails, strict=True) if run is not None]
     shortest = min(len(tail) for _, tail in held)
     back: list[Outcome[Dim]] = []
+    constraints: list[AxisConstraints] = []
+    refusals: dict[int, Refusal] = {}
     for p in range(shortest, 0, -1):
         column = [tail[-p] for tail in tails if len(tail) >= p]
         refusal = Refusal(kind, f"{what} do not broadcast: they disagree at axis {-p}", axis=-p)
         back.append(stretch(column, refusal, f"sizes at axis {-p}"))
+        added = broadcast_constraints(column)
+        if added:
+            constraints.append((-p, added))
+            refusals[-p] = refusal
     for part in reversed(back):
         if isinstance(part, Refused):
             return part
+    all_sizes = [d for s in operands for d in s if not isinstance(d, Run)]
+
+    def never(axes: tuple[int, ...]) -> Refused:
+        if len(axes) == 1 and axes[0] in refusals:
+            return Refused(refusals[axes[0]])
+        if all(a < 0 for a in axes):
+            return refused(kind, f"{what} do not broadcast: no sizes fit {at_once(axes)} at once")
+        return refused(kind, f"{what} do not broadcast: no sizes fit at once")
+
     run = held[0][0]
     stop = max(len(tail) + (run is not None) for run, tail in zip(runs, tails, strict=True))
     found = _first_doubt(runs, tails, shortest + 1, stop, kind)
@@ -889,7 +967,8 @@ def _with_runs(operands: Sequence[Shape], kind: str, what: str) -> Outcome[Shape
         if found is not None:
             doubts.append(found)
             reason += f"; at axis {found.axis}, {_meeting(found)} must be equal or 1"
-        return Unknown(reason, None, tuple(doubts), None)
+        answer: Outcome[Shape] = Unknown(reason, None, tuple(doubts), None)
+        return refine_conflict(answer, constraints, sizes=all_sizes, facts=ACTIVE.get(), refusal=never)
     # One run at the same axes in each operand that holds it: the axes
     # before it line up, counted back from it.
     width = max(len(head) for head in heads)
@@ -898,6 +977,10 @@ def _with_runs(operands: Sequence[Shape], kind: str, what: str) -> Outcome[Shape
         column = [head[-q] for head in heads if len(head) >= q]
         refusal = Refusal(kind, f"{what} do not broadcast: they disagree before the run {fmt(run)}")
         front.append(stretch(column, refusal, f"sizes before the run {fmt(run)}"))
+        added = broadcast_constraints(column)
+        if added:
+            constraints.append((q - 1, added))
+            refusals[q - 1] = refusal
     parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [*front, run, *back]
     if found is not None:
         parts.append(Unknown(
@@ -913,7 +996,7 @@ def _with_runs(operands: Sequence[Shape], kind: str, what: str) -> Outcome[Shape
                 f"{reach - width} of them",
                 Known(()),
             ))
-    return assemble(parts)
+    return refine_conflict(assemble(parts), constraints, sizes=all_sizes, facts=ACTIVE.get(), refusal=never)
 
 
 def _first_doubt(runs: Sequence[Run | None], tails: Sequence[Sizes], start: int, stop: int, kind: str) -> Doubt | None:

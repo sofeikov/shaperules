@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from . import forms
 from ._cases import split
+from ._context import ACTIVE
 from ._read import is_scalar_int
 from .cases import TRUE, Case, Condition, Split, all_of, compare
 from .dims import (
@@ -110,8 +111,24 @@ def on_a_long_axis(value: Dim, size: Dim) -> int:
     """The value of a formula where the axis is long: its size's names far larger than the other names."""
     if not isinstance(value, PolyForm):
         return value if isinstance(value, int) else 1
+    facts = ACTIVE.get()
+    if facts is not None:
+        simplified = facts.simplify(value)
+        if not isinstance(simplified, PolyForm):
+            return simplified if isinstance(simplified, int) else 1
+        value = simplified
     axis = set(forms.names(size))
-    return forms.evaluate(value, {name: 1 << 20 if name in axis else 1 << 10 for name in forms.names(value)})
+    values: dict[str, int] = {}
+    for name in forms.names(value):
+        wanted = 1 << 20 if name in axis else 1 << 10
+        if facts is not None:
+            low = facts._low.get(name, 0)
+            high = facts._high.get(name)
+            wanted = max(wanted, low)
+            if high is not None:
+                wanted = min(wanted, high)
+        values[name] = wanted
+    return forms.evaluate(value, values)
 
 
 def bound_at(size: Dim, bound: Dim | None, forward: bool, default: Dim) -> tuple[Dim, bool]:
@@ -197,7 +214,7 @@ def length(size: Dim, item: slice) -> Outcome[Dim]:
             return Known(count)
         if never_positive(span):
             return Known(0)
-    crossed = on_a_long_axis(span, size) <= 0
+    crossed = never_positive(span) or on_a_long_axis(span, size) <= 0
     if crossed or isinstance(count, int):
         # One length at every size is likely here, as for a start past the end: the cases say whether.
         one = _sized_split(size, start, stop, stride)

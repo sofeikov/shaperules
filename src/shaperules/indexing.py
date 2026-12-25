@@ -1562,7 +1562,7 @@ def _positions(
     """
     array = bool(item.shape) or scalars
     count = picked if array else 1
-    if (isinstance(count, int) and count == 0) or at_least(size, 1):
+    if at_most(count, 0) or at_least(size, 1):
         return Known(())
     refusal = refused(
         "index-out-of-bounds",

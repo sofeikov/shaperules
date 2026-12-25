@@ -763,3 +763,17 @@ def test_layout_index_cases_match_numpy(base: tuple[str, ...], key: Any) -> None
             assert got.value.shape == () and value(got.value.offset, sizes) in (None, int(real))
         else:
             assert not lies_as(real, got.value, owner, sizes)
+
+
+def test_contiguous_and_ravel_likely_match_single_case_331() -> None:
+    # Conflicting strides that no value fits (issue #331, item 7).
+    for strides in (("m", "m", 1), ("m", "m - 1", 1), ("m", "m + 1", 1)):
+        strided = L.Layout((2, 2, 2), strides)
+        contig = L.c_contiguous(strided)
+        assert isinstance(contig, Unknown)
+        assert [c.then for c in contig.cases.expanded()] == [Known(False)]  # type: ignore[union-attr]
+        assert contig.likely == Known(False)
+        raveled = L.ravel(strided)
+        assert isinstance(raveled, Unknown)
+        assert isinstance(raveled.likely, Known) and raveled.likely.value.view is False
+
