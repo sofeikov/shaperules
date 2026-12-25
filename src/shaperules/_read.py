@@ -288,6 +288,12 @@ def outside_int32(values: Iterable[object]) -> object | None:
     return None
 
 
+def default_int_bound() -> int:
+    """The exclusive upper bound of the library's default signed integer: `2**31` for `int32`, `2**63` for `int64`."""
+    dtypes = LIBRARY.get().dtypes
+    return 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
+
+
 def past_int32(rule: str, values: Iterable[object], what: str = "value") -> Refused | None:
     """The refusal of a value outside signed 32-bit int `[-2**31, 2**31 - 1]` when `rule` checks int32 arguments.
 

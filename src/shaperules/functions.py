@@ -36,6 +36,7 @@ from ._read import (
     as_integer,
     casts,
     checks_intp,
+    default_int_bound,
     element_kind,
     is_bool,
     is_numpy_scalar,
@@ -866,6 +867,22 @@ def repeat(
         wide_int32 = past_int32("repeat", _leaves(repeats)[0], "count")
         if wide_int32 is not None:
             return wide_int32
+    if LIBRARY.get().indexing.default_int_key and not _one_count(repeats):
+        # JAX converts a sequence of counts with `jnp.asarray(repeats, dtype=int)` before calling `jnp.repeat`.
+        bound = default_int_bound()
+        for raw in _leaves(repeats)[0]:
+            if is_bool(raw):
+                continue
+            count = _count(raw)
+            if isinstance(count, AnyDim):
+                continue
+            if (
+                (type(count) is int and not -bound <= count < bound)
+                or (isinstance(count, PolyForm) and (at_least(count, bound) or at_most(count, -bound - 1)))
+            ):
+                bits = bound.bit_length()
+                message = f"repeat: the count {fmt(count)} does not fit the default integer, of {bits} bits"
+                return refused("argument-overflow", message, "OverflowError")
     if ravelled("repeat", axis):
         axis = None
     wide = one_axis("repeat", axis) or wide_axes("repeat", axis)
@@ -1005,8 +1022,7 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None 
         values = ranked(v)
         library = LIBRARY.get()
         if library.indexing.default_int_key:
-            dtypes = library.dtypes
-            bound = 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
+            bound = default_int_bound()
             if at_least(sorted_[0], bound):
                 return refused(
                     "argument-overflow",
