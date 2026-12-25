@@ -380,3 +380,56 @@ def test_it_is_public_as_measured() -> None:
     small = sr.library(NAME, max_axes=8)
     assert small is sr.library(NAME, max_axes=8) and small is not strict
     assert _kind(small.expand_dims((1,) * 8, 0)) == "too-many-axes"
+
+
+def test_it_takes_32_axes_an_operand_where_it_calls_broadcast_arrays() -> None:
+    """`broadcast_shapes`, `broadcast_arrays` and `vecdot` delegate to `np.broadcast_arrays` (32-axis operand cap)."""
+    assert dict(ARRAY_API_STRICT.operand_axes) == {"broadcast": 32, "broadcast_arrays": 32, "vecdot": 32}
+    w32, w33 = (1,) * 32, (1,) * 33
+    lib = sr.library(NAME, max_axes=64)
+    plain = sr.library(NAME)
+    # 33-axis calls refuse as `too-many-axes` with `RuntimeError`.
+    for answer in (
+        lib.broadcast(w33, w33),
+        lib.broadcast(w33, ()),
+        lib.broadcast((1,) * 32 + (2,), (3,)),
+        lib.broadcast_arrays(w33, w33),
+        lib.broadcast_arrays(w33, ()),
+        lib.broadcast_arrays((1,) * 32 + (2,), (3,)),
+        lib.vecdot(w33, w33),
+        lib.vecdot(w33, ()),
+        lib.vecdot((), w33),
+        lib.vecdot(w33, w33, -1),
+        lib.vecdot(a=w33, b=w33, axis=-2),
+        lib.vecdot(w33, b=w33, axis=-33),
+        lib.vecdot((2,) + w32, (3,) + w32),
+    ):
+        assert isinstance(answer, sr.Refused), answer
+        assert (answer.refusal.kind, answer.refusal.raises) == ("too-many-axes", "RuntimeError"), answer
+    # 32-axis calls succeed.
+    assert lib.broadcast(w32, w32) == sr.Known(w32)
+    assert lib.broadcast_arrays(w32, w32) == sr.Known(w32)
+    assert lib.vecdot(w32, w32) == sr.Known((1,) * 31)
+    assert lib.vecdot(w32, w32, axis=-32) == sr.Known((1,) * 31)
+    # `vecdot` checks `axis` and contracted sizes before `np.broadcast_arrays`.
+    core = lib.vecdot(w32 + (2,), w32 + (3,))
+    assert isinstance(core, sr.Refused) and (core.refusal.kind, core.refusal.raises) == ("vecdot-core", "ValueError")
+    core_scalar = lib.vecdot(w32 + (2,), ())
+    assert isinstance(core_scalar, sr.Refused)
+    assert (core_scalar.refusal.kind, core_scalar.refusal.raises) == ("vecdot-core", "ValueError")
+    bad_axis = lib.vecdot(w33, w33, axis=0)
+    assert isinstance(bad_axis, sr.Refused)
+    assert (bad_axis.refusal.kind, bad_axis.refusal.raises) == ("vecdot-axis", "ValueError")
+    oor_axis = lib.vecdot(w33, w33, axis=-34)
+    assert isinstance(oor_axis, sr.Refused) and oor_axis.refusal.kind == "axis-out-of-range"
+    # Symbolic contracted sizes and runs that leave `axis` open stay `Unknown` (not unsound `RuntimeError`).
+    assert isinstance(lib.vecdot(w32 + ("n",), w32 + (3,)), sr.Unknown)
+    assert isinstance(lib.vecdot(("*B",) + w33, w33, axis=-34), sr.Unknown)
+    # Operands past `max_axes` are left to the rule, and `max_axes=None` stays unchanged.
+    assert lib.vecdot((1,) * 65, (1,) * 65) == sr.Known((1,) * 64)
+    assert plain.broadcast(w33, w33) == sr.Known(w33)
+    assert plain.broadcast_arrays(w33, w33) == sr.Known(w33)
+    assert plain.vecdot(w33, w33) == sr.Known(w32)
+    # `max_axes` result refusals not from `operand_axes` still name `Exception`.
+    res = lib.expand_dims((1,) * 64, 0)
+    assert isinstance(res, sr.Refused) and (res.refusal.kind, res.refusal.raises) == ("too-many-axes", "Exception")
