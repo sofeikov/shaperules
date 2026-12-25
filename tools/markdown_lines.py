@@ -25,6 +25,8 @@ _NUMBERED = re.compile(r"^\s*(\d+)[.)]\s")
 _QUOTE = re.compile(r"^\s*>\s?")
 _LINK_DEFINITION = re.compile(r"^\s*\[[^\]]+\]:\s")
 _RULE = re.compile(r"^\s*([-=*_])\1{2,}\s*$")  # a thematic break, or the underline of a heading
+_FENCE_OPEN = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE = re.compile(r"^( *)(`{3,}|~{3,})[ \t]*$")
 # The tags that start a block of HTML and can interrupt a paragraph (CommonMark's kind 6), and the raw-text ones.
 _HTML_BLOCK = re.compile(
     r"^ {0,3}</?(?:address|article|aside|blockquote|center|dd|details|dialog|div|dl|dt|figcaption|figure|footer|form"
@@ -34,11 +36,38 @@ _HTML_BLOCK = re.compile(
 )
 
 
+def _opening_fence(line: str) -> tuple[str, int, int] | None:
+    """The fence character, length and indent if `line` opens a fenced code block, else None.
+
+    Follows CommonMark's rule that a backtick fence's info string cannot contain backticks.
+    Leading spaces of any width are allowed so MkDocs tab and list fences (4+ spaces) stay intact.
+    """
+    found = _FENCE_OPEN.match(line)
+    if not found:
+        return None
+    leading, marker, info = found.groups()
+    if marker[0] == "`" and "`" in info:
+        return None
+    return marker[0], len(marker), len(leading)
+
+
+def _closes_fence(line: str, fence: tuple[str, int, int]) -> bool:
+    """Whether `line` closes the fenced code block opened by `fence`."""
+    found = _FENCE_CLOSE.match(line)
+    if not found:
+        return False
+    leading, marker = found.groups()
+    char, length, indent = fence
+    max_indent = 3 if indent <= 3 else indent + 3
+    return marker[0] == char and len(marker) >= length and len(leading) <= max_indent
+
+
 def _starts_block(line: str) -> bool:
     """Whether a line starts a block of its own instead of continuing a paragraph."""
     stripped = line.lstrip()
     return (
-        stripped.startswith(("#", "|", "```", "~~~", ">", ":::"))
+        stripped.startswith(("#", "|", ">", ":::"))
+        or _opening_fence(line) is not None
         or bool(_LIST_ITEM.match(line))
         or bool(_LINK_DEFINITION.match(line))
         or bool(_RULE.match(line))
@@ -49,7 +78,8 @@ def _ends_paragraph(line: str) -> bool:
     """Whether nothing can continue a line: a heading, a table row, a fence, a link definition, a directive."""
     stripped = line.lstrip()
     return (
-        stripped.startswith(("#", "|", ":::", "```", "~~~"))
+        stripped.startswith(("#", "|", ":::"))
+        or _opening_fence(line) is not None
         or bool(_LINK_DEFINITION.match(line))
         or bool(_RULE.match(line))
     )
@@ -84,7 +114,7 @@ def _continuations(lines: list[str]) -> list[bool]:
         front = next((i + 1 for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
     out = [False] * front
     lines = lines[front:]
-    fenced = False
+    fence: tuple[str, int, int] | None = None
     directive = False  # inside a `:::` directive and its options, up to a blank line
     html = False  # inside a block of HTML, up to a blank line
     before = ""
@@ -92,10 +122,12 @@ def _continuations(lines: list[str]) -> list[bool]:
         stripped = line.lstrip()
         if not line.strip():
             directive = html = False
-        if stripped.startswith(("```", "~~~")):
-            fenced = not fenced
+        if fence is not None:
+            if _closes_fence(line, fence):
+                fence = None
             out.append(False)
-        elif fenced:
+        elif (opened := _opening_fence(line)) is not None:
+            fence = opened
             out.append(False)
         else:
             if stripped.startswith(":::"):

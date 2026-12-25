@@ -54,7 +54,7 @@ A size is a size-range integer, a formula as text (`"n"`, `"2*n + 1"`), a form m
 
 ## Axes
 
-Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `destination` of `moveaxis`, and `axis1` and `axis2` of `swapaxes`—is `None`, an axis-range integer, or a `tuple` or a `list` of them. Under NumPy and JAX, `axis` of `reduce` and `reduce_shape` takes `None`, one axis-range integer, or a `tuple` of them, never a `list`. Whether a function takes `None` or several axes is the library's to decide: the form is supported, and a function that refuses it answers `Refused`.
+Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `destination` of `moveaxis`, and `axis1` and `axis2` of `swapaxes`—is `None`, an axis-range integer, or a `tuple` or a `list` of them. Under NumPy, JAX and array-api-strict, `axis` of `reduce` and `reduce_shape` takes `None`, one axis-range integer, or a `tuple` of them, never a `list`. Whether a function takes `None` or several axes is the library's to decide: the form is supported, and a function that refuses it answers `Refused`.
 
 ## Counts, widths and positions
 
@@ -79,7 +79,7 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 
 ## Under torch and JAX
 
-The rules answering for another library, `sr.library("torch")` and `sr.library("jax")`, narrow a few remaining forms where that library's functions take fewer:
+The rules answering for another library, `sr.library("torch")`, `sr.library("jax")`, `sr.library("mlx")` and `sr.library("array-api-strict")`, narrow a few remaining forms where that library's functions take fewer:
 
 ```python
 >>> import numpy as np
@@ -87,18 +87,30 @@ The rules answering for another library, `sr.library("torch")` and `sr.library("
 Traceback (most recent call last):
     ...
 shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-2**31, 2**31 - 1], or a tuple of them under jax, not list [0]
+>>> sr.library("array-api-strict").reduce((2, 3), axis=[0])
+Traceback (most recent call last):
+    ...
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-2**31, 2**31 - 1], or a tuple of them under array-api-strict, not list [0]
 >>> sr.library("torch").transpose((3,), 0)
 Traceback (most recent call last):
     ...
 shaperules.outcome.UnsupportedArgument: transpose: axes must be None, or a tuple or list of integers (an int or signed/small NumPy integer in [-2**31, 2**31 - 1]) under torch, not int 0
+>>> sr.library("mlx").transpose((3,), 0)
+Traceback (most recent call last):
+    ...
+shaperules.outcome.UnsupportedArgument: transpose: axes must be None, or a tuple or list of integers (an int or signed/small NumPy integer in [-2**31, 2**31 - 1]) under mlx, not int 0
+>>> sr.library("mlx").broadcast(np.int64(2), (2,))
+Traceback (most recent call last):
+    ...
+shaperules.outcome.UnsupportedArgument: broadcast: shapes must be a shape (a tuple or list of sizes (ints or signed/small NumPy integers in intp, formulas as text such as 'n+1', forms, ANY) and at most one run such as '*B', or text), or an int in [-2**63, 2**63 - 1] under mlx, not np.int64(2)
 >>> sr.library("torch").reduce_shape("sum", (2, 3), [0])
 Known(value=(3,))
 
 ```
 
-- Under **NumPy** and **JAX**, `axis` of `reduce` and `reduce_shape` takes `None`, one axis-range integer, or a `tuple` of them—never a `list` (`SeveralAxes.TUPLE` and `SeveralAxes.STATIC`). Under **torch**, `list` is supported.
-- Under **torch** and **JAX**, `axes` of `transpose` is `None`, a `tuple` or a `list`, not one integer (`Arguments.int_as_axes`).
-- Under **torch**, an operand of `broadcast` and `broadcast_arrays` is a shape or a Python `int`, not a NumPy integer scalar (`Functions.int_as_shape`).
+- Under **NumPy**, **JAX** and **array-api-strict**, `axis` of `reduce` and `reduce_shape` takes `None`, one axis-range integer, or a `tuple` of them—never a `list` (`SeveralAxes.TUPLE` and `SeveralAxes.STATIC`). Under **torch** and **MLX**, `list` is supported.
+- Under **torch**, **JAX** and **MLX**, `axes` of `transpose` is `None`, a `tuple` or a `list`, not one integer (`Arguments.int_as_axes`).
+- Under **torch** and **MLX**, an operand of `broadcast` and `broadcast_arrays` is a shape or a Python `int`, not a NumPy integer scalar (`Functions.int_as_shape`). Under **MLX**, a Python `int` passes the gate and is then refused as `broadcast-int-shape`.
 
 ## Read by the rule itself and helpers
 
