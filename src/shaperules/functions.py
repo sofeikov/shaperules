@@ -2056,7 +2056,11 @@ def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
             if isinstance(form, AnyDim) or any(n not in values for n in dim_names(form)):
                 out.append(ANY)
                 continue
-            size = normalize(forms.substitute(form, cast(Mapping[str, int | PolyForm], values)))
+            raw = forms.substitute_bounded(form, cast(Mapping[str, int | PolyForm], values))
+            if raw is None:
+                out.append(ANY)
+                continue
+            size = normalize(raw)
             if not isinstance(size, AnyDim) and (at_most(size, -1) or below_when_large(size, 0)):
                 return Unknown(f"{reason}; its formula {formula} is negative here")
             out.append(size)

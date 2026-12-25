@@ -35,6 +35,7 @@ from . import _points, _smt, _witness, forms
 from ._context import ACTIVE
 from ._read import as_integer
 from .dims import (
+    ANY,
     AnyDim,
     Dim,
     DimLike,
@@ -424,7 +425,12 @@ class Facts:
         """The sizes with each name written as its value."""
         if not values:
             return sizes
-        return tuple(normalize(forms.substitute(d, values)) if isinstance(d, PolyForm) else d for d in sizes)
+        return tuple(
+            (ANY if (out := forms.substitute_bounded(d, values)) is None else normalize(out))
+            if isinstance(d, PolyForm)
+            else d
+            for d in sizes
+        )
 
     def _ways(self, *sizes: Dim) -> tuple[tuple[Dim, ...], ...]:
         """The sizes as `simplify` writes them, and as each other value of a name two equations fix writes them."""
@@ -528,7 +534,9 @@ class Facts:
         if fixed and isinstance(value, PolyForm):
             # The names the facts fix are written as their values first:
             # with n == 1 an interval cannot see that n*m - m is 0.
-            value = forms.substitute(value, fixed)
+            sub = forms.substitute_bounded(value, fixed, max_terms=max(forms.MAX_TERMS, len(value.terms)))
+            if sub is not None:
+                value = sub
         low, high, divided = _interval(value, self._low, self._high)
         if original is not value:
             # A formula substitution such as `n == m - 1` can bring in negative terms
@@ -1104,8 +1112,10 @@ def _reduce_equations(
             sub[who] = forms.atom(first)
     unsolved: list[PolyForm] = []
     for who, expr in raw_equations:
-        left = forms.substitute(forms.atom(who), sub)
-        right = forms.substitute(expr, sub)
+        left = forms.substitute_bounded(forms.atom(who), sub)
+        right = forms.substitute_bounded(expr, sub)
+        if left is None or right is None:
+            continue
         diff = forms.sub(left, right)
         if not diff.terms:
             continue
@@ -1443,8 +1453,12 @@ def _fixed(
         if first != who:
             fixed[who] = forms.atom(first)
     for who, expr in equations:
-        left = forms.substitute(forms.atom(who), fixed)
-        right = forms.substitute(expr, fixed)
+        left = forms.substitute_bounded(forms.atom(who), fixed)
+        right = forms.substitute_bounded(expr, fixed)
+        if left is None or right is None:
+            if dropped is not None:
+                dropped.add((who, expr))
+            continue
         diff = forms.sub(left, right)
         if not diff.terms:
             continue
@@ -1523,12 +1537,15 @@ def _other_values(
     def left_open(
         values: Mapping[str, int | PolyForm], among: Sequence[tuple[str, PolyForm]]
     ) -> list[tuple[str, PolyForm]]:
-        return [
-            (who, expr)
-            for who, expr in among
-            if (who, expr) not in skip
-            and forms.substitute(forms.atom(who), values) != forms.substitute(expr, values)
-        ]
+        out: list[tuple[str, PolyForm]] = []
+        for who, expr in among:
+            if (who, expr) in skip:
+                continue
+            left = forms.substitute_bounded(forms.atom(who), values)
+            right = forms.substitute_bounded(expr, values)
+            if left is not None and right is not None and left != right:
+                out.append((who, expr))
+        return out
 
     out: list[dict[str, int | PolyForm]] = []
     waiting = left_open(fixed, stated)
@@ -1557,14 +1574,11 @@ def _add_fixed(fixed: dict[str, int | PolyForm], name: str, value: int | PolyFor
     updates: dict[str, int | PolyForm] = {}
     for k, existing in fixed.items():
         if isinstance(existing, PolyForm) and name in forms.names(existing):
-            updated = forms.substitute(existing, {name: value})
-            const = forms.as_constant(updated)
-            if const is not None:
-                updates[k] = const
-            elif len(updated.terms) > forms.MAX_TERMS or not forms.within(updated):
+            updated = forms.substitute_bounded(existing, {name: value})
+            if updated is None:
                 return False
-            else:
-                updates[k] = updated
+            const = forms.as_constant(updated)
+            updates[k] = updated if const is None else const
     fixed.update(updates)
     fixed[name] = value
     return True
@@ -1607,8 +1621,10 @@ def _check_fixed(
     for who, bound in within:
         if isinstance(bound, AnyDim):
             continue
-        sub_who = forms.substitute(forms.atom(who), fixed)
-        sub_bound = forms.const(bound) if isinstance(bound, int) else forms.substitute(bound, fixed)
+        sub_who = forms.substitute_bounded(forms.atom(who), fixed)
+        sub_bound = forms.const(bound) if isinstance(bound, int) else forms.substitute_bounded(bound, fixed)
+        if sub_who is None or sub_bound is None:
+            continue
         diff = forms.sub(sub_bound, sub_who)
         _, top, _ = _interval(diff, low, high)
         if top is not None and top < 0:
@@ -1643,7 +1659,10 @@ def _rewritten(
         if isinstance(value, int):
             continue
         if isinstance(bound, PolyForm):
-            bound = forms.substitute(bound, fixed)
+            sub_bound = forms.substitute_bounded(bound, fixed)
+            if sub_bound is None:
+                continue
+            bound = sub_bound
         if value is not None:
             single = forms.as_name(value)
             if single is not None:
@@ -1756,7 +1775,9 @@ def _swaps(value: PolyForm, within: tuple[tuple[str, Dim], ...], lower: bool, de
         signs = {c < 0 for mono, c in value.terms if who in mono}
         if signs != {lower} or _inside_floor(value, who):
             continue
-        swapped = forms.substitute(value, {who: bound})
+        swapped = forms.substitute_bounded(value, {who: bound})
+        if swapped is None:
+            continue
         yield swapped
         yield from _swaps(swapped, within, lower, depth - 1)
 

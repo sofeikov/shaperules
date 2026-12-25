@@ -1206,7 +1206,10 @@ def _substitute(value: Dim, sizes: Mapping[str, int]) -> Dim:
         if result < 0:
             raise ValueError(f"{fmt(value)} is negative for these sizes")
         return result
-    out = normalize(forms.substitute(value, sizes))
+    raw = forms.substitute_bounded(value, sizes)
+    if raw is None:
+        return ANY
+    out = normalize(raw)
     if (isinstance(out, int) and out < 0) or (isinstance(out, PolyForm) and forms.never_size(out)):
         raise ValueError(f"{fmt(value)} is negative for these sizes, whatever the other names are")
     return out

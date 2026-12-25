@@ -1448,3 +1448,39 @@ def test_holds_runs_nfkc_and_validation() -> None:
         with pytest.raises(TypeError, match="are a sequence"):
             facts.holds({}, runs={"B": bad_val})  # type: ignore[dict-item]
 
+
+def test_chained_quadratic_equalities_stay_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from shaperules import _smt, facts, forms
+
+    # Disable Z3 only so this regression test isolates polynomial substitution work.
+    monkeypatch.setattr(_smt, "unique_from_stated", lambda *a, **kw: ("unknown", {}))
+
+    for n in (10, 20, 40):
+        stated = tuple((f"x{i}", "==", sr.dim(f"x{i + 1}*x{i + 1} + 1")) for i in range(n))
+        f = object.__new__(facts.Facts)
+        f._set(stated)
+        assert all(
+            not isinstance(v, sr.PolyForm) or (len(v.terms) <= forms.MAX_TERMS and forms.within(v))
+            for v in f._fixed.values()
+        )
+        assert f._others == ()
+
+    for stated in (
+        tuple((f"x{i}", "==", sr.dim(f"(x{i + 1} + x{i + 2})*(x{i + 1} + x{i + 2})")) for i in range(10)),
+        tuple((f"x{i}", "==", sr.dim(f"x{i + 1}*x{i + 2} + 1")) for i in range(15)),
+    ):
+        f = object.__new__(facts.Facts)
+        f._set(stated)
+        assert all(
+            not isinstance(v, sr.PolyForm) or (len(v.terms) <= forms.MAX_TERMS and forms.within(v))
+            for v in f._fixed.values()
+        )
+
+    # Normal chains keep their exact simplified values.
+    monkeypatch.undo()
+    normal = sr.Facts().equal("x0", "x1*x1 + 1").equal("x1", "x2 + 1").equal("x2", 2)
+    assert normal.simplify("x0") == 10
+    assert normal.simplify("x1") == 3
+    chain = sr.Facts().equal("a", "b + 1").equal("b", "c + 2").equal("c", 3)
+    assert chain.simplify("a") == 6
+
