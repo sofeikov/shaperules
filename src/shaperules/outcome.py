@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Generic, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, NoReturn, TypeAlias, TypeVar
 
 if TYPE_CHECKING:
     from .cases import Cases
@@ -199,7 +199,7 @@ class Refused:
 
     refusal: Refusal
 
-    def unwrap(self) -> None:
+    def unwrap(self) -> NoReturn:
         """Raise the refusal.
 
         Raises:
@@ -302,7 +302,7 @@ class Unknown(Generic[T_co]):
         # A pickle holds the cases, not the function that writes them.
         return [self.reason, self.likely, self.doubts, self.partial, self.cases or self._cases]
 
-    def unwrap(self) -> None:
+    def unwrap(self) -> NoReturn:
         """Raise, since nothing is proven.
 
         Raises:

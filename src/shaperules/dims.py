@@ -40,6 +40,8 @@ from ._read import as_integer, integer, is_bool, is_scalar_int
 from .forms import PolyForm
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from .facts import Facts
 
 
@@ -67,7 +69,10 @@ ANY: Final = AnyDim()
 Dim: TypeAlias = int | PolyForm | AnyDim
 """The size of one axis: an integer, a formula over names, or `ANY`."""
 
-DimLike: TypeAlias = int | str | PolyForm | AnyDim
+if TYPE_CHECKING:
+    DimLike: TypeAlias = int | np.integer[Any] | str | PolyForm | AnyDim
+else:
+    DimLike: TypeAlias = int | str | PolyForm | AnyDim
 """What the functions of this library accept for a size.
 
 A string is a formula, read by `parse`: `"n"`, `"2*n+1"`, `"(n+1)//2"`,
@@ -653,7 +658,7 @@ def mul(a: DimLike, b: DimLike) -> Dim:
     return normalize(forms.mul(_poly(x), y))
 
 
-def prod(dims: Iterable[DimLike]) -> Dim:
+def prod(dims: Iterable[DimLike | Run]) -> Dim:
     """The product of sizes: the number of elements of a shape.
 
     Args:
@@ -665,7 +670,7 @@ def prod(dims: Iterable[DimLike]) -> Dim:
     """
     out: Dim = 1
     for d in dims:
-        out = mul(out, d)
+        out = mul(out, d)  # type: ignore[arg-type]
     return out
 
 

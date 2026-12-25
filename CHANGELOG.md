@@ -4,6 +4,11 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Fixed
+
+- Fixed type hints that rejected documented calls under `mypy --strict` ([#362](https://github.com/sofeikov/shaperules/issues/362)): `Refused.unwrap` and `Unknown.unwrap` now return `NoReturn`, `broadcast` and `broadcast_arrays` accept `int` and `np.integer[Any]`, `dims.prod` accepts `Iterable[DimLike | Run]`, and `DimLike`, `Axis` and single-axis arguments in `axes` accept `np.integer[Any]` under `TYPE_CHECKING`, checked in CI via `tests/typing_client.py`.
+- Updated `docs/guide/answers.md` to list `n != m` among conditions `Condition.as_facts` converts to `Facts` (and `n + 1 != 2*m` among those returning `None`), and updated `docs/guide/torch.md` to note that `torch.sum` and `torch.mean` require explicit `dim=None` alongside `keepdim=True` ([#370](https://github.com/sofeikov/shaperules/issues/370)).
+
 ### Internal
 
 - Deduplicated dialect bound-rule wrapping, step rule lookup and argument introspection across `chains` and `graph`, hoisted adapter rule dispatch tables and replaced cross-module private reaches into `forms` and `layout`, and shared `_matches` and `_ones` between `graph` and `repairs` (with `repairs._matches` passing `facts` to `equal`).
