@@ -23,11 +23,11 @@ import heapq
 import itertools
 import math
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from operator import itemgetter
-from typing import Any, NamedTuple, TypeAlias, cast
+from typing import Any, NamedTuple, Self, TypeAlias, cast
 
 from . import _witness, forms
 from . import layout as _layout
@@ -184,7 +184,9 @@ class Adapter:
         complete: Whether `guard` is exact: when True, the pipeline copies
             wherever `guard` fails. When False, it may still be a view there.
             It is False when `shaperules.requires` left a path open, and for
-            a library whose buffers are not modelled.
+            a library whose buffers are not modelled. This is about the view
+            guard, not whether `synthesize_adapter` cut its returned list
+            short (see `Adapters.truncated`).
         mixes_axes: Whether the pipeline cuts an axis of the source and joins
             a piece of it with a piece of another axis. False says that each
             axis of the result is one piece of one source axis, or a join of
@@ -225,6 +227,48 @@ class Adapter:
         return "; ".join(str(step) for step in self.steps) or "identity"
 
 
+def _rebuild_adapters(items: tuple[Adapter, ...], truncated: bool) -> Adapters:
+    """Reconstruct an `Adapters` tuple during `copy`, `deepcopy`, or `pickle`."""
+    return Adapters(items, truncated=truncated)
+
+
+class Adapters(tuple[Adapter, ...]):
+    """Tuple of proven `Adapter` pipelines with a read-only `truncated` flag.
+
+    Behaves like a plain `tuple[Adapter, ...]` for indexing, iteration,
+    equality, hashing, and immutability.
+
+    Attributes:
+        truncated: True when `max_candidates` or an internal search limit cut
+            the result short. False when the tuple holds every adapter the
+            search can reach.
+    """
+
+    _truncated: bool
+
+    def __new__(cls, items: Iterable[Adapter] = (), *, truncated: bool = False) -> Self:
+        """Create an `Adapters` tuple with the given `truncated` flag."""
+        self = super().__new__(cls, items)
+        self._truncated = bool(truncated)
+        return self
+
+    @property
+    def truncated(self) -> bool:
+        """Whether `max_candidates` or an internal search limit cut the result short."""
+        return self._truncated
+
+    def __reduce__(
+        self,
+    ) -> tuple[Callable[[tuple[Adapter, ...], bool], Adapters], tuple[tuple[Adapter, ...], bool]]:
+        """Preserve `truncated` across `copy`, `deepcopy`, and `pickle`."""
+        return (_rebuild_adapters, (tuple(self), self._truncated))
+
+    def __repr__(self) -> str:
+        """Show `truncated=True` when the result was cut short, else the tuple repr."""
+        inner = super().__repr__()
+        return f"Adapters({inner}, truncated=True)" if self._truncated else inner
+
+
 @gated
 def synthesize_adapter(
     source: ShapeLike | str,
@@ -234,7 +278,7 @@ def synthesize_adapter(
     layout: Layout | None = None,
     zero_copy: bool = False,
     max_candidates: int = 64,
-) -> tuple[Adapter, ...]:
+) -> Adapters:
     """Synthesize the shortest proven view pipelines from `source` to `expect`.
 
     Models strided row-major (C-order) memory layouts using a three-phase
@@ -252,7 +296,8 @@ def synthesize_adapter(
     those it has to, so a small `max_candidates` costs less and gives the
     first adapters of the full list. Every part of it stops at a fixed count
     of plans, pipelines and proofs, so for many equal axes the list may miss
-    some pipelines.
+    some pipelines. When `max_candidates` or an internal limit cuts the search
+    short, the returned `Adapters` tuple has `truncated=True`.
 
     Args:
         source: Producer shape without a run of axes.
@@ -265,10 +310,11 @@ def synthesize_adapter(
         max_candidates: Maximum number of ranked adapters returned.
 
     Returns:
-        Proven adapters ordered by: `mixes_axes` False before True,
-        `Known(True)` before `Unknown` before `Known(False)`, fewer steps,
-        fewer reshapes, the simpler axis move (none, `swapaxes`, `moveaxis`,
-        `transpose`), and canonical step text.
+        An `Adapters` tuple (a `tuple[Adapter, ...]` subclass with a read-only
+        `truncated` flag) of proven adapters ordered by: `mixes_axes` False
+        before True, `Known(True)` before `Unknown` before `Known(False)`,
+        fewer steps, fewer reshapes, the simpler axis move (none, `swapaxes`,
+        `moveaxis`, `transpose`), and canonical step text.
 
     Raises:
         TypeError: When `facts` is not a `Facts` or None, or `layout` is not a
@@ -309,7 +355,7 @@ def _synthesize_adapter_bound(
     held: _Scalar | _Unlaid | None = None,
     zero_copy: bool = False,
     max_candidates: int = 64,
-) -> tuple[Adapter, ...]:
+) -> Adapters:
     """Run `synthesize_adapter` verifying shapes through `dialect` when provided.
 
     `held` stands in for `layout` where the source is a NumPy scalar or its
@@ -338,7 +384,9 @@ def _synthesize_adapter_bound(
     else:
         initial_layout = _layout.c_order(source_shape) if layout is None else layout
     search = _Search(source_shape, target, initial_layout, facts, dialect, zero_copy, held)
-    return tuple(itertools.islice(search.ranked(), max_candidates))
+    items = list(itertools.islice(search.ranked(), max_candidates))
+    truncated = search.has_more() if len(items) == max_candidates else search.truncated
+    return Adapters(items, truncated=truncated)
 
 
 def _move_cost(step: AdapterStep) -> int:
@@ -510,6 +558,9 @@ class _Search:
         self.adds_several = self._takes(AdapterOp.EXPAND_DIMS, (), (0, 1))
         self.seen: set[Pipeline] = set()
         self.heap: list[tuple[AdapterOrder, Pipeline, Adapter | None]] = []
+        self.truncated = False
+        self._pass_iter: Iterator[tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]]] = iter(())
+        self.coming: tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]] | None = None
         self.src_kept = [i for i, size in enumerate(source) if not self.sizes.equal(size, 1)]
         self.tgt_kept = [j for j, size in enumerate(target) if not self.sizes.equal(size, 1)]
 
@@ -517,23 +568,41 @@ class _Search:
         """Say whether the library's own rule proves a call."""
         return isinstance(_shape_rule(op, self.dialect)(*args), Known)
 
+    def has_more(self) -> bool:
+        """Say whether unreturned candidates or an internal cap left work undone without running extra proofs."""
+        if self.truncated or self.heap:
+            return True
+        while self.coming is not None:
+            for steps, _ in self.coming[1]:
+                if steps not in self.seen:
+                    return True
+            self.coming = next(self._pass_iter, None)
+        return self.truncated
+
     def ranked(self) -> Iterator[Adapter]:
         """Yield the proven adapters, the first of the documented order first."""
         if self.sizes.same_shape(self.source, self.target):
             self._push((), 0)
-        passes = self._passes()
-        coming = next(passes, None)
+        self._pass_iter = self._passes()
+        self.coming = next(self._pass_iter, None)
         spare = _MAX_SPARE_PROOFS
         shape_proven = False
         while True:
-            while coming is not None and (not self.heap or self.heap[0][0][:3] >= coming[0]):
+            while self.coming is not None and (not self.heap or self.heap[0][0][:3] >= self.coming[0]):
                 room = _MAX_PIPELINES
-                for steps, view_class in coming[1]:
-                    room -= self._push(steps, view_class)
+                for steps, view_class in self.coming[1]:
                     if room <= 0:
-                        break
-                coming = next(passes, None)
-            if not self.heap or spare <= 0:
+                        if steps not in self.seen:
+                            self.truncated = True
+                            break
+                        continue
+                    room -= self._push(steps, view_class)
+                self.coming = next(self._pass_iter, None)
+            if not self.heap:
+                break
+            if spare <= 0:
+                if self.coming is not None or any(adapter is None for *_, adapter in self.heap):
+                    self.truncated = True
                 break
             key, steps, adapter = heapq.heappop(self.heap)
             if adapter is not None:
@@ -624,9 +693,19 @@ class _Search:
         if refined is None:
             return
         plans = _Plans(modes, refined, self.sizes, keep=keep, views=views)
-        for plan in itertools.islice(plans.found(), _MAX_PLANS):
-            for rows in _chunk_orders(plan):
+        count = 0
+        for plan in plans.found():
+            if count >= _MAX_PLANS:
+                self.truncated = True
+                break
+            count += 1
+            orders, cut = _chunk_orders(plan)
+            if cut:
+                self.truncated = True
+            for rows in orders:
                 yield from self._lower(modes, rows)
+        if plans.truncated:
+            self.truncated = True
 
     def _lower(
         self, modes: Sequence[Atom], rows: Sequence[Sequence[tuple[int, Dim]]]
@@ -656,14 +735,18 @@ class _Search:
         if len(group) <= 1:
             return list(group)
         after = {u: [v for v in group if v != u and self.sizes.linked(chunks[u][3], *chunks[v][2:])] for u in group}
-        path = _hamiltonian_path(group, after)
+        path, cut = _hamiltonian_path(group, after)
+        if cut:
+            self.truncated = True
         if path is None:
             for u in group:
                 after[u] = [
                     v for v in group
                     if v != u and (v in after[u] or not self.sizes.apart(chunks[u][2:], chunks[v][2:]))
                 ]
-            path = _hamiltonian_path(group, after)
+            path, cut = _hamiltonian_path(group, after)
+            if cut:
+                self.truncated = True
         return list(group) if path is None else path
 
     def _view_bound(self, groups: Sequence[Sequence[int]], chunks: Sequence[Chunk]) -> int:
@@ -1032,6 +1115,7 @@ class _Plans:
         self.keep = keep
         self.views = views
         self.nodes = 0
+        self.truncated = False
         self.left = list(self.supply)
         self.taken: dict[int, tuple[tuple[int, Counts], ...]] = {}
         self.outer: dict[int, int] = {}
@@ -1080,6 +1164,7 @@ class _Plans:
         """Yield each way for the modes from `i` on to give `need`, the largest part of the first mode first."""
         self.nodes += 1
         if self.nodes > _MAX_PLAN_NODES:
+            self.truncated = True
             return
         if not any(need):
             yield column
@@ -1122,7 +1207,9 @@ class _Plans:
             ]
             for u, _ in column
         }
-        path = _hamiltonian_path([i for i, _ in column], after, cut)
+        path, path_cut = _hamiltonian_path([i for i, _ in column], after, cut)
+        if path_cut:
+            self.truncated = True
         if path is None:
             return None
         return (path[0] if path[0] in cut else None), (path[-1] if path[-1] in cut else None)
@@ -1133,19 +1220,27 @@ def _less(row: Counts, part: Counts) -> Counts:
     return tuple(map(int.__sub__, row, part))
 
 
-def _chunk_orders(plan: _Plan) -> Iterator[tuple[tuple[tuple[int, Dim], ...], ...]]:
-    """Yield orders of the pieces of each source mode, the order of the target axes first.
+def _chunk_orders(plan: _Plan) -> tuple[Iterator[tuple[tuple[tuple[int, Dim], ...], ...]], bool]:
+    """Yield orders of the pieces of each source mode, the order of the target axes first, and whether capped.
 
     A piece the plan needs at an end of its mode stays there.
     """
     choices: list[list[tuple[tuple[int, Dim], ...]]] = []
+    cut = False
     for i, row in enumerate(plan.rows):
         first = [piece for piece in row if piece[0] == plan.outer.get(i)]
         last = [piece for piece in row if piece[0] == plan.inner.get(i)]
         free = [piece for piece in row if piece not in first and piece not in last]
+        if math.factorial(len(free)) > _MAX_CHUNK_ORDERS:
+            cut = True
         orders = itertools.islice(itertools.permutations(free), _MAX_CHUNK_ORDERS)
         choices.append([(*first, *order, *last) for order in orders])
-    return itertools.islice(itertools.product(*choices), _MAX_CHUNK_ORDERS)
+    total = math.prod(len(choice) for choice in choices)
+    if total == 0:
+        return iter(()), False
+    if total > _MAX_CHUNK_ORDERS:
+        cut = True
+    return itertools.islice(itertools.product(*choices), _MAX_CHUNK_ORDERS), cut
 
 
 def _kept_layout(layout: Layout, shape: Sizes, sizes: _Sizes) -> Layout | None:
@@ -1180,15 +1275,16 @@ def _prim_sort_key(poly: PolyForm) -> tuple[int, str]:
 
 def _hamiltonian_path(
     nodes: Sequence[int], after: Mapping[int, Sequence[int]], ends: Collection[int] = ()
-) -> list[int] | None:
+) -> tuple[list[int] | None, bool]:
     """Find a path through all `nodes` along `after`, with the nodes of `ends` only at its two ends.
 
-    None says that there is none, or that none was found within `_MAX_PATH_NODES` steps.
+    Returns `(path, truncated)`. `path` is None when there is none, or when none
+    was found within `_MAX_PATH_NODES` steps (`truncated` is True in that case).
     """
     entered = Counter(v for u in nodes for v in after[u])
     if sum(not entered[u] for u in nodes) > 1 or sum(not after[u] for u in nodes) > 1:
         # Only the first node can go without one before it, and only the last without one after it.
-        return None
+        return None, False
     budget = _MAX_PATH_NODES
     # Prefer starting from nodes that no other one leads to, then the natural order.
     stack = [[u] for _, u in sorted(((entered[u], u) for u in nodes), reverse=True)]
@@ -1196,10 +1292,10 @@ def _hamiltonian_path(
         budget -= 1
         path = stack.pop()
         if len(path) == len(nodes):
-            return path
+            return path, False
         if len(path) == 1 or path[-1] not in ends:
             stack += [[*path, v] for v in reversed(after[path[-1]]) if v not in path]
-    return None
+    return None, bool(stack)
 
 
 _UNIT = -1

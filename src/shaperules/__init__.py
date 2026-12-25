@@ -24,7 +24,7 @@ from importlib.metadata import version as _installed_version
 
 from . import cases, dims, dtypes, facts, forms, functions, layout
 from ._dialect import Dialect, library
-from .adapters import Adapter, AdapterOp, AdapterStep, synthesize_adapter
+from .adapters import Adapter, AdapterOp, Adapters, AdapterStep, synthesize_adapter
 from .axes import (
     arg_reduce,
     cumulative,
@@ -105,6 +105,7 @@ __all__ = [
     "Adapter",
     "AdapterOp",
     "AdapterStep",
+    "Adapters",
     "AnyDim",
     "Bindings",
     "Dim",

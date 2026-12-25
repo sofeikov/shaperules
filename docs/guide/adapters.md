@@ -126,6 +126,6 @@ reshape((N, M, 3, 4)) True
 
 ```
 
-`max_candidates=1` gives the first pipeline of the full list and proves little else, so ask for as many as you need. The search stops at a fixed amount of work, never at a time, so an answer does not depend on the machine. For a shape with many equal axes it may leave some pipelines out.
+`max_candidates=1` gives the first pipeline of the full list and proves little else, so ask for as many as you need. The search stops at a fixed amount of work, never at a time, so an answer does not depend on the machine. For a shape with many equal axes it may leave some pipelines out. The returned `Adapters` tuple has a read-only `truncated` flag: it is True whenever `max_candidates` or an internal search limit cut the list short, and False when the tuple holds every adapter the search can reach. `Adapter.complete` is about the view guard, not about whether the list was cut short.
 
 A target gives every size: `-1` raises `ValueError`. Every returned adapter is verified forward through the active `Dialect`'s shape rules and (for NumPy) `shaperules.layout` and `sr.requires(..., no_copy=True)`.
