@@ -2061,6 +2061,16 @@ def _read_by_adapters(draw: st.DrawFn) -> tuple[Chain, Any, int]:
 
 
 @EXAMPLES
+@example(
+    (
+        Chain(
+            {"i0": ("A", "A", 2)},
+            [Step("index", Ref("i0"), (slice(None), slice(None), slice(None, None, -1))), Step("broadcast", Ref(0))],
+        ),
+        ("A", "2*A"),
+        1,
+    )
+)
 @given(_read_by_adapters())
 def test_property_views_of_the_adapters_of_results_against_numpy(drawn: tuple[Chain, Any, int]) -> None:
     chain, expect, edits = drawn
