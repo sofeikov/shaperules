@@ -742,7 +742,7 @@ def _numpy_tile(operand: Sizes, reps: _Reps, written: str, answer: Outcome[Shape
         return _kept(full, answer)
     if at_most(total, 0):
         return _kept(empty, answer)
-    if full == empty:
+    if full == empty or (full is None and _alike(answer, empty)):
         return _kept(full, answer)
     # The array is likely empty where a size is below 1 wherever no name is 0 or 1, as `2 - m` is.
     reading: Outcome[Shape] | None = empty if any(below_when_large(size, 1) for size in sizes) else full
@@ -983,7 +983,21 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None 
     """
     sorted_ = ranked(a)
     if len(sorted_) == 1:
-        return Known(ranked(v))
+        values = ranked(v)
+        library = LIBRARY.get()
+        if library.indexing.default_int_key:
+            dtypes = library.dtypes
+            bound = 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
+            if at_least(sorted_[0], bound):
+                return refused(
+                    "argument-overflow",
+                    f"searchsorted: axis 0 of size {fmt(sorted_[0])} does not fit the default integer, "
+                    f"of {bound.bit_length()} bits",
+                    "OverflowError",
+                    axis=0,
+                    sizes=(sorted_[0],),
+                )
+        return Known(values)
     if not sorted_ or not LIBRARY.get().functions.searchsorted_batched:
         return refused("searchsorted-rank", f"searchsorted: the sorted array {fmt_shape(sorted_)} must have one axis")
     values = ranked(v)

@@ -1271,9 +1271,34 @@ def _tiled(shape: tuple[int, ...], repetitions: object) -> object:
 @given(shapes(max_rank=3), st.one_of(formulas(), st.lists(size_counts, max_size=4).map(tuple)))
 # An array empty at every size, -1 beside a size of 0 and k-1 beside k: NumPy only reshapes it, once likely refused.
 @example(("0", "k", "0"), ("0", -1, "k-1", 0))
+# Refused at every size on the fixed axis even though an earlier repetition may be negative (#312).
+@example(("k", "2"), ("n - 1", -1))
 def test_tile_by_sizes(shape: tuple[str, ...], repetitions: object) -> None:
     answer = sr.tile(seen(shape), _counts_seen(repetitions))  # type: ignore[arg-type]
     check(answer, [shape, _formulas_in(repetitions)], lambda real: _tiled(real[0], _counts_at(repetitions, real[1])))
+
+
+@numpy_only
+def test_tile_refused_at_every_size_with_symbolic_rep() -> None:
+    """Issue #312: when `full` stops at a symbolic repetition, compare `empty` with `answer`."""
+    from shaperules.chains import Chain, Ref, Step
+
+    for shape, repetitions in (
+        (("k", 2), ("n - 1", -1)),
+        (("k", 1), ("n - 1", -1)),
+        (("k", 2), ("1 - n", -1)),
+    ):
+        answer = sr.tile(shape, repetitions)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "negative-size", (shape, repetitions, answer)
+        for k in range(6):
+            for n in range(6):
+                with pytest.raises(ValueError):
+                    np.tile(np.zeros((k, shape[1])), (n - 1 if repetitions[0] == "n - 1" else 1 - n, -1))
+    needs = sr.requires(Chain({"x": ("k", 2)}, [Step("tile", Ref("x"), ("n - 1", -1))]))
+    assert needs.guard == sr.cases.FALSE and needs.complete
+    # Where the negative repetition is on the axis that may be empty, the two readings still differ.
+    kept_unknown = sr.tile(("k", 2), (-1, "n - 1"))
+    assert isinstance(kept_unknown, sr.Unknown)
 
 
 @RUNS

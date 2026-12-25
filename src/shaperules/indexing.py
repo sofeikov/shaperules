@@ -971,6 +971,18 @@ def _listed(items: list[Any] | tuple[Any, ...] | range) -> IntArray | Mask:
     return _Written(tuple(shape), tuple(values), kind)
 
 
+def _default_int_bound() -> int:
+    """The exclusive upper bound of the library's default signed integer: `2**31` for `int32`, `2**63` for `int64`."""
+    dtypes = LIBRARY.get().dtypes
+    return 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
+
+
+def _axis_overflow(size: Dim, axis: int, bound: int) -> Refused:
+    """The refusal of an axis whose size does not fit the library's default signed integer."""
+    message = f"index: axis {axis} of size {fmt(size)} does not fit the default integer, of {bound.bit_length()} bits"
+    return refused("argument-overflow", message, "OverflowError", axis=axis, sizes=(size,))
+
+
 def _past_the_default(given: Sequence[object]) -> Refused | None:
     """The refusal of a Python int of the key outside the library's default integer, alone or in a list, or None.
 
@@ -978,8 +990,7 @@ def _past_the_default(given: Sequence[object]) -> Refused | None:
     its 64-bit mode, before it reads it (`Indexing.default_int_key`). A
     slice's bounds are not made arrays.
     """
-    dtypes = LIBRARY.get().dtypes
-    bound = 1 << (8 * dtypes.DTYPE_INFO[dtypes.WEAK_DEFAULT[int]][1] - 1)
+    bound = _default_int_bound()
 
     def past(value: object) -> int | None:
         if isinstance(value, int) and not isinstance(value, bool):
@@ -1268,6 +1279,10 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             else:
                 arr = IntArray(()) if isinstance(item, int) else item
                 pos_check = _positions(size, arr, axis, picked, held, empty, scalars)
+                if ix.default_int_key and isinstance(item, IntArray):
+                    bound = _default_int_bound()
+                    if at_least(size, bound):
+                        pos_check = _axis_overflow(size, axis, bound)
                 positioned.append(pos_check)
                 if can_case:
                     pos_piece = _positions_piece(
