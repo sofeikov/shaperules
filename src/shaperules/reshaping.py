@@ -25,6 +25,7 @@ from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._libraries.records import CheckOrder, EmptyOperand
+from ._raises import UNMEASURED
 from ._read import INTP, as_integer, casts, checks_intp, is_one, one_axis, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
@@ -60,7 +61,7 @@ from .dims import (
     substitute,
     unequal,
 )
-from .facts import Facts, uses_facts
+from .facts import Contradiction, Facts, uses_facts
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
@@ -111,13 +112,55 @@ def reshape(
         return refused("reshape-two-unknowns", "reshape: only one size can be -1")
     wanted = "(" + ", ".join("-1" if d is None else fmt(d) for d in asked) + ("," if len(asked) == 1 else "") + ")"
     negative = next((d for d in asked if isinstance(d, int) and d < 0), None)
+    doubtful = [i for i, d in enumerate(asked) if d is not None and not isinstance(d, AnyDim) and not never_negative(d)]
     if negative is not None:
+        if functions.reshape_negative_unknown is not None:
+            symbolic_doubtful = any(not isinstance(asked[i], int) for i in doubtful)
+            return _reshape_negative(
+                operand,
+                asked,
+                wanted,
+                functions.reshape_negative_unknown,
+                doubtful=symbolic_doubtful,
+                facts=ACTIVE.get(),
+            )
         # A library that reads -1 alone as the size to work out refuses every other negative size.
         return refused("reshape-size", f"reshape: the size {negative} in {wanted} is negative")
-    doubtful = [i for i, d in enumerate(asked) if d is not None and not isinstance(d, AnyDim) and not never_negative(d)]
     if doubtful:
-        return _signed(operand, asked, doubtful, wanted, arguments.negative_size)
+        return _signed(
+            operand, asked, doubtful, wanted, arguments.negative_size, functions.reshape_negative_unknown
+        )
     return _reshape(operand, asked, wanted)
+
+
+def _reshape_negative(
+    operand: Sizes,
+    asked: Sequence[Dim | None],
+    wanted: str,
+    negative_unknown: str,
+    *,
+    doubtful: bool = False,
+    condition: Condition | None = None,
+    facts: Facts | None = None,
+) -> Outcome[Shape]:
+    """`reshape` where a size is negative below -1 under a library that compares only element counts (MLX)."""
+    if not doubtful and all(d is not None for d in asked):
+        branch_facts = facts
+        if condition is not None:
+            try:
+                extended = condition.as_facts(facts)
+            except Contradiction:
+                extended = None
+            if extended is not None:
+                branch_facts = extended
+        total = prod(operand)
+        rest = prod(d for d in asked if d is not None)
+        if unequal(total, rest, branch_facts):
+            return refused(
+                "reshape-size",
+                f"reshape: cannot reshape {fmt_shape(operand)} ({fmt(total)} elements) into {wanted}",
+            )
+    return Unknown(negative_unknown)
 
 
 def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcome[Shape]:
@@ -384,17 +427,24 @@ _SIGNED_MOST = 3
 
 
 def _signed(
-    operand: Sizes, asked: Sequence[Dim | None], doubtful: Sequence[int], wanted: str, any_negative: bool
+    operand: Sizes,
+    asked: Sequence[Dim | None],
+    doubtful: Sequence[int],
+    wanted: str,
+    any_negative: bool,
+    negative_unknown: str | None = None,
 ) -> Outcome[Shape]:
     """`reshape` where the sizes asked at `doubtful` may be negative, such as `n - 1`.
 
     Where such a size is negative it is not a size: NumPy reads it as -1,
     to be worked out (`any_negative`), and a library that reads only -1 so
-    refuses any other. Each reading has its condition on the signs of the
-    sizes. Where every reading refuses, so does the call; where every one
-    gives one shape, that is the answer; otherwise the answer is `Unknown`,
-    its likely reading the one where no size is negative, and its cases
-    those of each reading under its condition.
+    refuses any other, unless `negative_unknown` is set (MLX), where a
+    negative size below -1 whose product can match answers `Unknown`. Each
+    reading has its condition on the signs of the sizes. Where every reading
+    refuses, so does the call; where every one gives one shape, that is the
+    answer; otherwise the answer is `Unknown`, its likely reading the one
+    where no size is negative, and its cases those of each reading under its
+    condition.
     """
     first = fmt(cast(Dim, asked[doubtful[0]]))
     reason = f"reshape: the size {first} in {wanted} may be negative, where it is not the size of its axis"
@@ -433,16 +483,34 @@ def _signed(
                 if len(minus) + holes > 1:
                     found.append((when & within, two))
                 elif len(minus) < len(below):
-                    size = cast(Dim, asked[next(i for i, one in zip(below, ones, strict=True) if not one)])
-                    message = f"reshape: the size {fmt(size)} in {wanted} is negative"
-                    found.append((when & within, refused("reshape-size", message)))
+                    branch = when & within
+                    if negative_unknown is not None:
+                        answer = _reshape_negative(
+                            operand,
+                            [None if j in minus else d for j, d in enumerate(asked)],
+                            wanted,
+                            negative_unknown,
+                            condition=branch,
+                            facts=facts,
+                        )
+                        found.append((branch, answer))
+                    else:
+                        size = cast(Dim, asked[next(i for i, one in zip(below, ones, strict=True) if not one)])
+                        message = f"reshape: the size {fmt(size)} in {wanted} is negative"
+                        found.append((branch, refused("reshape-size", message)))
                 else:
                     hole = _reshape(operand, [None if j == minus[0] else d for j, d in enumerate(asked)], wanted)
                     found.append((when & within, hole))
         readings.extend((condition, answer) for condition, answer in found if condition.under(facts) is not False)
     answers = [answer for _, answer in readings]
     if answers and all(isinstance(answer, Refused) for answer in answers):
-        return answers[0]
+        refusals = cast("list[Refused]", answers)
+        raises_map = LIBRARY.get().raises
+        if raises_map is not None:
+            classes = {raises_map.get(("reshape", r.refusal.kind), UNMEASURED): r for r in refusals}
+            if len(classes) > 1 and UNMEASURED in classes:
+                return classes[UNMEASURED]
+        return refusals[0]
     if answers and all(isinstance(answer, Known) and answer == answers[0] for answer in answers):
         return answers[0]
     return with_cases(Unknown(reason, likely), [partial(_signed_cases, tuple(readings))])
@@ -816,7 +884,7 @@ def _at_least(shape: Sizes, rank: int) -> Sizes:
 
 def _never_all(
     parts: Sequence[Dim | Run | Outcome[Dim] | Outcome[Shape]], columns: Sequence[tuple[int, Sequence[Dim]]]
-) -> tuple[tuple[int, ...], Dim, Dim, str] | None:
+) -> tuple[tuple[int, ...], tuple[Dim, ...], str] | None:
     """Where the sizes that must be equal at each axis fit no value of the names at once.
 
     Each axis may fit on its own, and no size fit them all: `(M, 3)`
@@ -826,8 +894,10 @@ def _never_all(
     as `tensordot` takes it for the sizes it sums, until no more are found.
     The first axis whose sizes then never agree is returned, with its two
     sizes as written and the values, written out. Where only the axes
-    together show it, all those that take part are; None where there is
-    none, where no part is in doubt, and where one is refused already.
+    together show it, all those that take part are, with no pair of sizes;
+    where one axis conflicts jointly and no pair on it is individually
+    unequal, the pair is empty too; None where there is none, where no part
+    is in doubt, and where one is refused already.
 
     Args:
         parts: The answers of the axes, which `meet` gave.
@@ -844,7 +914,7 @@ def _never_all(
     if values:
         for axis, _, a, b in equations:
             if unequal(substitute(a, values), substitute(b, values)):
-                return (axis,), a, b, ", ".join(f"{name} = {value}" for name, value in values.items())
+                return (axis,), (a, b), ", ".join(f"{name} = {value}" for name, value in values.items())
     if len(equations) >= 2:
         by_axis: dict[int, list[tuple[str, Dim, Dim]]] = {}
         for axis, _, a, b in equations:
@@ -853,12 +923,16 @@ def _never_all(
         all_sizes = [d for _, column in columns for d in column if not isinstance(d, AnyDim)]
         conflict = joint_conflict(list(by_axis.items()), sizes=all_sizes, facts=ACTIVE.get())
         if conflict is not None:
-            _, a, b = by_axis[conflict[0]][0]
-            return conflict, a, b, ""
+            pair: tuple[Dim, ...] = ()
+            if len(conflict) == 1:
+                column = next(col for ax, col in columns if ax == conflict[0])
+                named = [d for d in dict.fromkeys(column) if not isinstance(d, AnyDim)]
+                pair = next(((a, b) for a, b in combinations(named, 2) if unequal(a, b)), ())
+            return conflict, pair, ""
     return None
 
 
-def _join_never(listing: str, axes: tuple[int, ...], a: Dim, b: Dim, given: str) -> Refused:
+def _join_never(listing: str, axes: tuple[int, ...], sizes: tuple[Dim, ...], given: str) -> Refused:
     """`concatenate`'s refusal where the sizes of the axes not joined fit no value of the names at once."""
     if len(axes) > 1:
         return refused(
@@ -872,11 +946,11 @@ def _join_never(listing: str, axes: tuple[int, ...], a: Dim, b: Dim, given: str)
         "join-mismatch",
         f"concatenate: shapes {listing} differ at axis {axis}, which is not the axis joined{detail}",
         axis=axis,
-        sizes=(a, b),
+        sizes=sizes,
     )
 
 
-def _stack_never(listing: str, axes: tuple[int, ...], a: Dim, b: Dim, given: str) -> Refused:
+def _stack_never(listing: str, axes: tuple[int, ...], sizes: tuple[Dim, ...], given: str) -> Refused:
     """`stack`'s refusal where the sizes of the shapes fit no value of the names at once."""
     if len(axes) > 1:
         return refused(
@@ -889,7 +963,7 @@ def _stack_never(listing: str, axes: tuple[int, ...], a: Dim, b: Dim, given: str
         "stack-mismatch",
         f"stack: all arrays must have one shape: {listing}; they differ at axis {axis}{detail}",
         axis=axis,
-        sizes=(a, b),
+        sizes=sizes,
     )
 
 

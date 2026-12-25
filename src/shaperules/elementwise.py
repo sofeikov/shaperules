@@ -33,6 +33,7 @@ from ._assemble import (
 from ._cases import Later, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
+from ._raises import UNMEASURED
 from ._read import as_integer, is_bool, past_intp_in, shape_argument
 from ._read import is_one as is_integer
 from ._runs import min_rank
@@ -262,7 +263,10 @@ def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | t
         d, have = wanted[i], cast(Dim, source[i - lead])
         if (isinstance(d, int) and d == -1) or can_be(have, 1):
             continue
-        if (isinstance(d, int) and d < 0) or unequal(have, dim(cast(DimLike, d))):
+        if (isinstance(d, int) and d < 0) or (
+            unequal(have, dim(cast(DimLike, d)))
+            and (isinstance(d, int) or not can_be(dim(cast(DimLike, d)), -1))
+        ):
             return refused(
                 "broadcast-to",
                 f"broadcast_to: {fmt_shape(source)} does not stretch to {tuple(wanted)} at axis {i - len(wanted)}",
@@ -364,21 +368,33 @@ def broadcast_to(
     doubtful = [size for size in sizes if not isinstance(size, AnyDim) and not never_negative(size)]
     if not doubtful:
         return answer
-    if isinstance(answer, Refused) and not LIBRARY.get().functions.broadcast_to_keeps_size:
+    keeps_size = LIBRARY.get().functions.broadcast_to_keeps_size
+    if isinstance(answer, Refused) and not keeps_size:
         # Where a size is negative it is refused before the array is read, so every reading is refused.
+        raises_map = LIBRARY.get().raises
+        if raises_map is not None:
+            nonneg_cls = raises_map.get(("broadcast_to", answer.refusal.kind), UNMEASURED)
+            neg_cls = raises_map.get(("broadcast_to", "broadcast-to-negative"), UNMEASURED)
+            if nonneg_cls != neg_cls and neg_cls == UNMEASURED:
+                return refused(
+                    "broadcast-to-negative",
+                    f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative; "
+                    f"otherwise {answer.refusal.message}",
+                )
         return answer
     # A size such as `n - 1`: refused where it is negative, or under torch read as -1, which a size is not likely to be.
     # A size such as `1 - n` is negative wherever no name is 0 or 1: likely refused.
     reason = f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative"
     likely: Known[Shape] | Refused | None = answer.likely if isinstance(answer, Unknown) else answer
     if (
-        not LIBRARY.get().functions.broadcast_to_keeps_size
+        not keeps_size
         and not isinstance(likely, Refused)
         and any(below_when_large(size, 0) for size in doubtful)
     ):
         likely = refused("broadcast-to-negative", f"broadcast_to: the target {fmt_shape(goal)} has a negative size")
     if isinstance(answer, Unknown):
-        return Unknown(reason, likely, answer.doubts, answer.partial)
+        partial_shape = None if keeps_size else answer.partial
+        return Unknown(reason, likely, answer.doubts, partial_shape)
     return Unknown(reason, likely)
 
 

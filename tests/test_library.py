@@ -1541,6 +1541,19 @@ def measured_functions() -> Functions:
         assert kind(listed) == kind(sr.reshape(("n",), ["n"])) == kind(sr.reshape((2,), [])) == "shape-not-a-tuple"
     assert sr.reshape((2, 3), (3, -1)) == sr.reshape((2, 3), "3, -1") == sr.Known((3, 2))
     assert sr.broadcast_to((1,), [4]) == sr.Known((4,))
+    current = _context.current()
+    probe = dataclasses.replace(current, arguments=dataclasses.replace(current.arguments, negative_size=False))
+    token = _context.LIBRARY.set(probe)
+    try:
+        negative_reshaped = sr.reshape((6,), (-2, -3))
+        reshape_negative_unknown = negative_reshaped.reason if isinstance(negative_reshaped, sr.Unknown) else None
+        if reshape_negative_unknown is not None:
+            assert kind(sr.reshape((6,), (-2, 3))) == "reshape-size"
+            assert isinstance(sr.reshape((0,), (0, -2)), sr.Unknown)
+        else:
+            assert kind(negative_reshaped) == "reshape-size"
+    finally:
+        _context.LIBRARY.reset(token)
     # A sequence of one is a shape whatever the library.
     assert sr.tile((2, 3), (2,)) == sr.Known((2, 6)) and sr.reshape((2, 3), (6,)) == sr.Known((6,))
     assert sr.broadcast_to((1,), (4,)) == sr.Known((4,))
@@ -1682,6 +1695,7 @@ def measured_functions() -> Functions:
         like_shape=like_shape,
         int_as_shape=frozenset(int_as_shape),
         reshape_takes_list=reshape_takes_list,
+        reshape_negative_unknown=reshape_negative_unknown,
     )
 
 
@@ -1712,6 +1726,7 @@ def functions_variants() -> Iterator[Functions]:
         "like_shape": [False, True],
         "int_as_shape": [frozenset(), frozenset({"tile"}), frozenset({"tile", "reshape", "broadcast_to", "broadcast"})],
         "reshape_takes_list": [False, True],
+        "reshape_negative_unknown": [None, "reshape: negative size"],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Functions)}
     for field, options in values.items():

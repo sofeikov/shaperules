@@ -70,7 +70,10 @@ class Refusal:
             named at the start of the message. A caller that writes its
             own message reads it here.
         sizes: The sizes that disagree, for a refusal about sizes that met
-            and never fit, else empty. For `"kth-out-of-bounds"` it is the
+            and never fit, else empty. For `"join-mismatch"` and
+            `"stack-mismatch"`, it is empty when no two sizes on that axis
+            disagree on their own and only three or more sizes together
+            conflict. For `"kth-out-of-bounds"` it is the
             size of the axis, or of the flattened array, and then the index
             of `kth` outside it, as written: the first, in the order
             written, that is outside it at every size the refusal covers.

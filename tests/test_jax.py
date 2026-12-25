@@ -724,3 +724,17 @@ def test_jax_matmul_and_vecdot_refuse_an_operand_with_no_axes_beside_anything() 
 
 def _kind(answer: sr.Outcome[Any]) -> str | None:
     return answer.refusal.kind if isinstance(answer, sr.Refused) else None
+
+
+def test_jax_broadcast_to_and_reshape_negative_target_classes_364() -> None:
+    """Issue #364, cases 3 and 4: refusals covering both negative and non-negative readings use Exception."""
+    for name in ("jax32", "jax64"):
+        jax = _jax(name)
+        bcast = jax.broadcast_to(("n+1",), ("n-1",))
+        assert isinstance(bcast, sr.Refused) and bcast.refusal.raises == "Exception", (name, bcast)
+        bcast_pos = jax.broadcast_to(("n+1",), ("n-1",), facts=sr.Facts().at_least("n", 1))
+        assert isinstance(bcast_pos, sr.Refused)
+        assert bcast_pos.refusal.kind == "broadcast-to" and bcast_pos.refusal.raises == "ValueError"
+        reshaped = jax.reshape((3,), ("1-n", -1, 0), facts=sr.Facts().at_least("n", 2))
+        assert isinstance(reshaped, sr.Refused) and reshaped.refusal.raises == "Exception", (name, reshaped)
+        assert jax.reshape((3,), (-2, -1, 0)).refusal.raises == "Exception"  # type: ignore[union-attr]

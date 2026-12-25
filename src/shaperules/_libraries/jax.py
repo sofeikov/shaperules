@@ -178,6 +178,7 @@ FUNCTIONS = Functions(
     like_shape=True,
     int_as_shape=frozenset({"tile", "reshape", "broadcast_to", "broadcast"}),
     reshape_takes_list=True,
+    reshape_negative_unknown=None,
 )
 
 VERSIONS = Versions(oldest=(0, 12), newest=(0, 12))
