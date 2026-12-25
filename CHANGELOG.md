@@ -4,12 +4,17 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Added
+
+- Added Z3-backed Tier-2 fallback proofs `prove_layouts_disjoint` and `prove_in_place_safe` in `shaperules._smt` and wired them into `layout.overlap` (upgrading `Unknown` to `Known(False)`) and `layout.in_place` (`_fused`, upgrading `Unknown` to `Known(True)` with `check_double_write`), proving interleaved rows, column blocks, coprime-stride disjoint views, and opposite-direction axes with differing strides (such as `a[::-1]` vs `a[0]`) while keeping Tier-1 fast paths unchanged.
+
 ### Fixed
 
 - Fixed five non-associativity bugs in `shaperules._demand` (`EXACT`, `BCAST`, `RANGE`, `numels`, and `FIXED ⊓ SUFFIX`) by replacing single-kind `SlotDemand` with a normalized conjunctive representation `(lo, hi, exact, bcast, bot)` via `_norm_slot`, keeping `numels` as a `frozenset[Dim]`, and preserving `unit_dims` from `FIXED ⊓ SUFFIX` implicit leading-1 equalities while keeping existing constructors and properties backward compatible.
 
 ### Internal
 
+- Added `tests/test_formal_layout.py`, an independent affine-layout Z3 oracle verifying Tier-1 `layout.overlap` and `layout.in_place` decisions across all non-negative assignments plus bidirectional soundness checks for Tier-2 `prove_layouts_disjoint` and `prove_in_place_safe`, and updated `docs/internals/layouts.md` and `tests/test_overlap.py`.
 - Added `tests/test_formal_demand.py`, a Hypothesis + Z3 verification suite checking `SlotDemand` and `ShapeDemand` semilattice axioms (identity, absorption, idempotence, commutativity, associativity, soundness) and Galois soundness of backward adjoints across shape ops.
 - Added `tests/test_formal_tier1.py`, a Hypothesis + Z3 universal verification suite (fresh `z3.Context()`, `rlimit=50_000`) checking `forms.py`, `facts.py`, `_slices.py` (against an independent Z3 encoding of CPython's `PySlice_AdjustIndices`), `cases.py` (including `Split` exhaustiveness and pairwise disjointness across 18 rules), and `chains.py` guard simplifications and `GuardParts` round-trips over all non-negative integer assignments.
 

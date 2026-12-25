@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from .cases import Condition
     from .dims import Dim
     from .facts import Facts
+    from .layout import Layout
 
 DEFAULT_RLIMIT = 100_000
 """Default Z3 resource limit of the first pass of a query."""
@@ -1562,3 +1563,195 @@ def find_model(
     if verdict != "sat":
         return None
     return {name: question.size(name) for name in question.names}
+
+
+# Layout proofs (disjointness and in-place safety).
+
+_LayoutKey = tuple[tuple["Dim", ...], tuple["Dim | int", ...], "Dim | int"]
+
+
+def _layout_has_any(layout: Layout) -> bool:
+    """Whether any dimension, stride, or offset of `layout` is `ANY`."""
+    return (
+        _is_any(layout.offset)
+        or any(_is_any(d) for d in layout.shape)
+        or any(_is_any(s) for s in layout.strides)
+    )
+
+
+def _layout_key(layout: Layout) -> _LayoutKey:
+    """Hashable cache key for an `ANY`-free `Layout`."""
+    return (layout.shape, layout.strides, layout.offset)
+
+
+def _encode_layout_index(
+    key: _LayoutKey, prefix: str, env: _Env, *, drop_zero_stride: bool = False
+) -> tuple[list[Any], list[Any], Any]:
+    """Encode an index in `B(shape)` and its affine address `offset + sum_k idx_k * stride_k`.
+
+    Uses space-prefixed variable names so index variables never collide with
+    user dimension names, `ANY` slots (`a:`), or split-product names (`p:`),
+    while automatically inheriting `>= 0` in `env.domain()` and `<= _LARGEST`
+    in bounded passes. Axes of length 1 are fixed to 0 and omitted.
+    """
+    shape, strides, offset = key
+    bounds: list[Any] = []
+    indices: list[Any] = []
+    addr = to_z3(offset, env)
+    for k, (dim, stride) in enumerate(zip(shape, strides, strict=True)):
+        if dim == 1:
+            continue
+        size = to_z3(dim, env)
+        if drop_zero_stride and stride == 0:
+            bounds.append(size >= 1)
+            continue
+        idx = env.var(f" {prefix}:{k}")
+        bounds.append(idx < size)
+        if not drop_zero_stride:
+            indices.append(idx)
+        if stride != 0:
+            addr = addr + idx * to_z3(stride, env)
+    return bounds, indices, addr
+
+
+def _lex_lt(z3: Any, ctx: Any, left: Sequence[Any], right: Sequence[Any]) -> Any:
+    """Return the Z3 formula for lexicographic order `left <lex right`."""
+    parts: list[Any] = []
+    for k in range(len(left)):
+        prefix = [left[p] == right[p] for p in range(k)]
+        parts.append(_and(z3, ctx, [*prefix, left[k] < right[k]]))
+    return _or(z3, ctx, parts)
+
+
+@lru_cache(maxsize=2048)
+@_or_undecided(None)
+def _prove_layouts_disjoint_cached(
+    a_key: _LayoutKey,
+    b_key: _LayoutKey,
+    stated: Stated,
+    rlimit: int,
+) -> bool | None:
+    if any(d == 0 for d in a_key[0]) or any(d == 0 for d in b_key[0]):
+        return True
+
+    def _build(env: _Env) -> list[Any]:
+        bounds_a, _, addr_a = _encode_layout_index(a_key, "i", env, drop_zero_stride=True)
+        bounds_b, _, addr_b = _encode_layout_index(b_key, "j", env, drop_zero_stride=True)
+        return [*bounds_a, *bounds_b, addr_a == addr_b]
+
+    verdict = _Question(stated, _build).decide(lambda env, built: built, rlimit)
+    if verdict == "unknown":
+        if stated and _prove_layouts_disjoint_cached(a_key, b_key, (), rlimit) is True:
+            return True
+        return None
+    return verdict == "unsat"
+
+
+def prove_layouts_disjoint(
+    a: Layout,
+    b: Layout,
+    stated: Stated = (),
+    *,
+    rlimit: int = DEFAULT_RLIMIT,
+) -> bool | None:
+    """Prove that two layouts over one buffer share no element under `stated`.
+
+    Checks unsatisfiability of
+    `exists n in Omega_F, i in B(S_A), j in B(S_B): phi_A(i) == phi_B(j)`.
+    Returns True when disjoint for all assignments, False when an overlap
+    witness exists, and None on `ANY`, overflow, or Z3 `unknown`.
+    """
+    if _layout_has_any(a) or _layout_has_any(b):
+        return None
+    return _prove_layouts_disjoint_cached(_layout_key(a), _layout_key(b), _canonical(stated), rlimit)
+
+
+@lru_cache(maxsize=2048)
+@_or_undecided(None)
+def _prove_in_place_safe_cached(
+    target_key: _LayoutKey,
+    reader_key: _LayoutKey,
+    stated: Stated,
+    check_double_write: bool,
+    rlimit: int,
+) -> bool | None:
+    shape, t_strides, t_offset = target_key
+    _, r_strides, r_offset = reader_key
+    if any(d == 0 for d in shape) or all(d == 1 for d in shape):
+        return True
+
+    def _build(env: _Env) -> tuple[list[Any], list[Any]]:
+        bounds: list[Any] = []
+        left: list[Any] = []
+        right: list[Any] = []
+        t_i = to_z3(t_offset, env)
+        r_j = to_z3(r_offset, env)
+        t_j = to_z3(t_offset, env) if check_double_write else None
+        r_i = to_z3(r_offset, env) if check_double_write else None
+        for k, (dim, ts, rs) in enumerate(zip(shape, t_strides, r_strides, strict=True)):
+            if dim == 1:
+                continue
+            size = to_z3(dim, env)
+            ik = env.var(f" i:{k}")
+            jk = env.var(f" j:{k}")
+            bounds.append(ik < size)
+            bounds.append(jk < size)
+            left.append(ik)
+            right.append(jk)
+            if ts != 0:
+                t_stride = to_z3(ts, env)
+                t_i = t_i + ik * t_stride
+                if t_j is not None:
+                    t_j = t_j + jk * t_stride
+            if rs != 0:
+                r_stride = to_z3(rs, env)
+                r_j = r_j + jk * r_stride
+                if r_i is not None:
+                    r_i = r_i + ik * r_stride
+        lex = _lex_lt(env.z3, env.ctx, left, right)
+        raw = [*bounds, lex, t_i == r_j]
+        double_write = [*bounds, lex, t_i == t_j, r_i != r_j] if t_j is not None and r_i is not None else []
+        return raw, double_write
+
+    question = _Question(stated, _build)
+    raw_verdict = question.decide(lambda env, built: built[0], rlimit)
+    if raw_verdict == "sat":
+        return False
+    if raw_verdict == "unknown":
+        if stated and _prove_in_place_safe_cached(target_key, reader_key, (), check_double_write, rlimit) is True:
+            return True
+        return None
+    if not check_double_write:
+        return True
+    dw_verdict = question.decide(lambda env, built: built[1], rlimit)
+    if dw_verdict == "sat":
+        return False
+    if dw_verdict == "unknown":
+        if stated and _prove_in_place_safe_cached(target_key, reader_key, (), True, rlimit) is True:
+            return True
+        return None
+    return True
+
+
+def prove_in_place_safe(
+    target: Layout,
+    reader: Layout,
+    stated: Stated = (),
+    *,
+    check_double_write: bool = True,
+    rlimit: int = DEFAULT_RLIMIT,
+) -> bool | None:
+    """Prove that writing `target` while reading `reader` in C order is safe under `stated`.
+
+    `reader` must already be broadcast to `target.shape`. Proves both:
+    (1) no RAW hazard: `not exists n in Omega_F, i <lex j in B(S_T): phi_T(i) == phi_R(j)`
+    (2) when `check_double_write` is True, no conflicting double-write:
+        `not exists n in Omega_F, i <lex j in B(S_T): phi_T(i) == phi_T(j) and phi_R(i) != phi_R(j)`.
+    Returns True when safe for all assignments, False when a hazard witness
+    exists, and None on `ANY`, mismatched shapes, overflow, or Z3 `unknown`.
+    """
+    if _layout_has_any(target) or _layout_has_any(reader) or target.shape != reader.shape:
+        return None
+    return _prove_in_place_safe_cached(
+        _layout_key(target), _layout_key(reader), _canonical(stated), check_double_write, rlimit
+    )
