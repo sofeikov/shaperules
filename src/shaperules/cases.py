@@ -209,7 +209,7 @@ class Condition:
             return self
         return self._substitute(values)
 
-    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+    def _substitute(self, sizes: Mapping[str, int | PolyForm]) -> Condition:
         raise NotImplementedError
 
     def names(self) -> tuple[str, ...]:
@@ -375,7 +375,7 @@ class Compare(Condition):
         if bound is not None and bound[1] == "==":
             out[bound[0]] = bound[2]
 
-    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+    def _substitute(self, sizes: Mapping[str, int | PolyForm]) -> Condition:
         left, right = _sub_dim(self.left, sizes), _sub_dim(self.right, sizes)
         if left is self.left and right is self.right:
             return self
@@ -425,7 +425,7 @@ class Divides(Condition):
             return out.multiple_of(forms.atom(who), need) if need > 1 else out
         return None
 
-    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+    def _substitute(self, sizes: Mapping[str, int | PolyForm]) -> Condition:
         size = _sub_dim(self.size, sizes)
         if size is self.size:
             return self
@@ -492,7 +492,7 @@ class AllOf(Condition):
         for part in self.parts:
             part._pins(out)
 
-    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+    def _substitute(self, sizes: Mapping[str, int | PolyForm]) -> Condition:
         parts: list[Condition] = []
         changed = False
         for part in self.parts:
@@ -552,7 +552,7 @@ class AnyOf(Condition):
         if len(self.parts) == 1:
             self.parts[0]._pins(out)
 
-    def _substitute(self, sizes: Mapping[str, int]) -> Condition:
+    def _substitute(self, sizes: Mapping[str, int | PolyForm]) -> Condition:
         parts: list[Condition] = []
         changed = False
         for part in self.parts:
@@ -862,7 +862,7 @@ def _value(value: Dim | int, sizes: Mapping[str, int]) -> int:
     return forms.evaluate(value, sizes)
 
 
-def _sub_dim(value: Dim | int, sizes: Mapping[str, int]) -> Dim | int:
+def _sub_dim(value: Dim | int, sizes: Mapping[str, int | PolyForm]) -> Dim | int:
     """Replace names by integers in one side of a condition, a negative result allowed."""
     if isinstance(value, (int, AnyDim)):
         return value

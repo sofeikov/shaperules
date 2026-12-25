@@ -2131,3 +2131,46 @@ def test_facts_about_the_length_of_a_mask() -> None:
     for facts in (None, sr.Facts().at_most(k, "n"), sr.Facts().at_least(k, 1)):
         found = sr.repair_graph(turned, facts=facts, expect=(k, "c"))
         assert [str(repair) for repair in found] == ["edge w -> node 1[1]: swapaxes(0, 1)"]
+
+
+@pytest.mark.parametrize("make", [sr.sym, sr.fresh])
+def test_a_guarded_repair_about_a_fresh_name_of_the_caller(make: Callable[[str], Any]) -> None:
+    n = make("n")
+    chain = Chain({"x": ("h", "c", "d")}, [Step("reshape", Ref("x"), (n, "d"))])
+    found = sr.repair_graph(chain, allow_guarded=True, expect=(n, "d"))
+    assert [(str(repair), repair.guard) for repair in found][:1] == [("no edit", sr.requires(chain).guard)]
+    assert found[0].guard not in (TRUE, FALSE)
+
+
+@pytest.mark.parametrize("length", [None, "k"])
+def test_a_guarded_repair_where_a_fact_fixes_the_length_of_a_mask(length: str | None) -> None:
+    mask = sr.Mask(("n",), length=length)
+    k = mask.length
+    turned = Chain(
+        {"x": ("n", "d"), "w": ("c", "d")}, [Step("index", Ref("x"), mask), Step("matmul", Ref(0), Ref("w"))]
+    )
+    found = sr.repair_graph(turned, facts=sr.Facts().equal(k, 1), expect=(k, "c"), allow_guarded=True)
+    assert [(str(repair), repair.guard) for repair in found] == [
+        ("edge w -> node 1[1]: swapaxes(0, 1)", TRUE), ("no edit", compare("d", "==", "c")),
+    ]
+
+
+@pytest.mark.parametrize(("value", "size"), [(3, "m"), ("m", 3), ("c", 3)])
+def test_a_guarded_repair_past_the_step_of_a_mask(value: int | str, size: int | str) -> None:
+    # The walk starts at the `matmul`, where the mask's length is a size of an input.
+    mask = sr.Mask(("n",))
+    chain = Chain(
+        {"x": ("n", "d"), "w": ("e", "h")}, [Step("index", Ref("x"), mask), Step("matmul", Ref(0), Ref("w"))]
+    )
+    facts = sr.Facts().equal(mask.length, value)
+    found = sr.repair_graph(chain, facts=facts, expect=(size, "h"), allow_guarded=True)
+    guard = all_of(compare("d", "==", "e"), compare("m" if value != "c" else "c", "==", 3))
+    assert (str(found[0]), found[0].guard) == ("no edit", guard)
+    assert sr.requires(chain, facts=facts, expect=(size, "h")).guard == guard
+
+
+def test_a_guarded_repair_where_an_input_no_later_step_reads_names_the_size() -> None:
+    k = (mask := sr.Mask(("n",))).length
+    chain = Chain({"x": ("n", "d"), "y": (k, "d")}, [Step("index", Ref("x"), mask)])
+    found = sr.repair_graph(chain, expect=(3, "d"), allow_guarded=True)
+    assert [(str(repair), repair.guard) for repair in found] == [("no edit", compare(k, "==", 3))]

@@ -1925,3 +1925,98 @@ def test_a_fact_about_the_length_of_a_mask() -> None:
     for chain, size in ((matmul, 3), (squeeze, 1)):
         for given_facts in (None, facts):
             assert sr.requires(chain, facts=given_facts).guard == compare("d", "==", size)
+
+
+@pytest.mark.parametrize("make", [sr.sym, sr.fresh])
+def test_a_fresh_name_of_the_caller_is_in_the_guard(make: Callable[[str], Any]) -> None:
+    # Only a name in an input's shape counted as the caller's, so any other left the path open.
+    n = make("n")
+    reshape = Chain({"x": ("h", "c", "d")}, [Step("reshape", Ref("x"), (n, "d"))])
+    turned = Chain({"x": ("h", "d")}, [Step("transpose", Ref("x"))])
+    for pre, guard in (
+        (sr.requires(reshape), compare("c*d*h", "==", sr.dims.mul("d", n))),
+        (sr.requires(turned, expect=("d", n)), compare("h", "==", n)),
+    ):
+        assert pre.complete
+        for h, c, d, size in itertools.product(range(5), repeat=4):
+            sizes = {"h": h, "c": c, "d": d, sr.fmt(n): size}
+            assert pre.guard.holds(sizes) == guard.holds(sizes)
+
+
+def test_the_length_of_a_mask_in_the_chain_stays_open() -> None:
+    # Nobody knows it before the chain runs, though an argument, `expect` or a fact names it too.
+    mask = sr.Mask(("n",))
+    k = mask.length
+    rows = Step("index", Ref("x"), mask)
+    rest = Step("index", Ref("x"), (~mask, slice(None)))
+    for chain, facts, expect in (
+        (Chain({"x": ("n", "d")}, [rows, Step("reshape", Ref(0), (k, "c"))]), None, None),
+        (Chain({"x": ("n", "d")}, [rows]), None, (3, "d")),
+        (Chain({"x": ("n", "d")}, [rest]), None, (3, "d")),
+        (Chain({"x": ("n", "d")}, [rows]), sr.Facts().at_most(k, "n"), ("m", "d")),
+        (Chain({"x": ("n", "d"), "y": ("m", "d")}, [rows]), None, ("m", "d")),
+    ):
+        pre = sr.requires(chain, facts=facts, expect=expect)
+        assert not pre.complete and "#" not in str(pre.guard) and "#" not in str(pre.necessary)
+    # The length in the shape of an input is known.
+    pre = sr.requires(Chain({"x": ("n", "d"), "y": (k, "d")}, [rows]), expect=(3, "d"))
+    assert pre.complete and pre.guard == compare(k, "==", 3)
+
+
+@pytest.mark.parametrize("length", [None, "k"])
+def test_expect_is_compared_under_the_facts(length: str | None) -> None:
+    # The comparison with `expect` did not read the facts: it repeated `k == 3`, or left an unnamed length open.
+    mask = sr.Mask(("n",), length=length)
+    k = mask.length
+    chain = Chain({"x": ("n", "d"), "w": (3, "c")}, [Step("index", Ref("x"), mask), Step("matmul", Ref(0), Ref("w"))])
+    runs = compare("d", "==", 3)
+    for facts, size, guard in (
+        (sr.Facts().equal(k, 1), k, runs),
+        (sr.Facts().equal(k, 3), k, runs),
+        (sr.Facts().equal(k, 3), 3, runs),
+        (sr.Facts().equal(k, "m"), "m", runs),
+        (sr.Facts().equal(k, "2*m"), "2*m", runs),
+        (sr.Facts().equal(k, 3), 4, FALSE),
+        (sr.Facts().at_most(k, 2), 3, FALSE),
+    ):
+        pre = sr.requires(chain, facts=facts, expect=(size, "c"))
+        assert pre.complete and pre.guard == guard, (facts, size, pre)
+    fixed = sr.requires(chain, facts=sr.Facts().equal(k, 3), expect=("m", "c"))
+    assert fixed.complete
+    for d, m in itertools.product(range(5), repeat=2):
+        assert fixed.guard.holds({"d": d, "m": m, sr.fmt(k): 3}) == (d == 3 and m == 3)
+
+
+@pytest.mark.parametrize("value", [3, "c", "m", "2*m", "m + 1"])
+def test_a_fact_that_fixes_the_length_of_a_mask_closes_the_path(value: str | int) -> None:
+    # The facts keep the first of two equal names, `c` for `c == k#1` but `k#1` for `k#1 == m`: both close the path.
+    answers = []
+    for length in (None, "k"):
+        mask = sr.Mask(("n",), length=length)
+        k = mask.length
+        facts = sr.Facts().equal(k, value)
+        rows = Step("index", Ref("x"), mask)
+        x = {"x": ("n", "d")}
+        found = [
+            sr.requires(Chain(x, [rows, Step("reshape", Ref(0), ("a", "b"))]), facts=facts),
+            sr.requires(Chain(x, [rows, Step("broadcast", Ref(0), ("a", "d"))]), facts=facts),
+            sr.requires(Chain(x, [rows]), facts=facts, expect=(3, "d")),
+            sr.requires(Chain(x, [rows]), facts=facts, expect=("a", "d")),
+        ]
+        assert all(pre.complete for pre in found)
+        answers.append((sr.fmt(k), found))
+    for ours, theirs in zip(answers[0][1], answers[1][1], strict=True):
+        assert answers[0][0] not in ours.guard.names()
+        for a, b, d, c, m in itertools.product(range(5), repeat=5):
+            count = {3: 3, "c": c, "m": m, "2*m": 2 * m, "m + 1": m + 1}[value]
+            sizes = {"a": a, "b": b, "d": d, "c": c, "m": m, "k": count}
+            assert ours.guard.holds(sizes) == theirs.guard.holds(sizes)
+
+
+def test_the_shape_of_an_inverted_mask_is_the_callers() -> None:
+    # `~mask` has the length `p - k#1`: `p` is known, though it is a fresh name in a mask's length.
+    p = sr.fresh("p")
+    for mask in (sr.Mask((p,)), ~sr.Mask((p,))):
+        chain = Chain({"x": ("h", "d")}, [Step("reshape", Ref("x"), (p,)), Step("index", Ref(0), mask)])
+        pre = sr.requires(chain)
+        assert pre.complete and pre.guard == compare(sr.dims.mul("d", "h"), "==", p)

@@ -62,6 +62,7 @@ from .chains import (
     _given_by,
     _Known,
     _lookup_in,
+    _minted,
     _resolve,
     _Scalar,
     _Source,
@@ -458,6 +459,7 @@ class _Search:
     ) -> None:
         self.chain = chain
         self.wanted = wanted
+        self.minted = _minted(chain)
         self.facts = facts
         self.dialect = dialect
         self.allow_guarded = allow_guarded
@@ -933,7 +935,10 @@ class _Search:
 
     def walk(self, chain: Chain) -> tuple[tuple[Condition, ShapeList], ...]:
         """The paths through `chain` that give the shape asked for, none where a step cannot be asked."""
-        ask = functools.partial(_step_paths, self.dialect, chain, facts=self.facts, known=self.known)
+        # `chain` may start after the step of a mask, whose length its inputs then hold.
+        ask = functools.partial(
+            _step_paths, self.dialect, chain, facts=self.facts, known=self.known, unknown=self.minted
+        )
         wanted = self.wanted
         try:
             if wanted is None or _open_run(wanted) is None:
@@ -945,8 +950,7 @@ class _Search:
                 trails = tuple(trail for goal in spread if goal is not None for trail in ask(expect=goal))
         except (TypeError, ValueError):
             return ()
-        given = frozenset(name for shape in self.chain.inputs.values() for name in names(shape))
-        return tuple((trail.when, trail.shapes) for trail in trails if not _fresh_in(trail.when, given))
+        return tuple((trail.when, trail.shapes) for trail in trails if not _fresh_in(trail.when, self.minted))
 
     # --- What is told of them ---
 
