@@ -910,6 +910,40 @@ def test_torch_broadcast_to_symbolic_minus_one_and_partial_364() -> None:
     assert answer.partial is None
 
 
+def test_torch_vecdot_caps_operands_at_64_axes() -> None:
+    """torch 2.15.0 `linalg.vecdot` accepts 64-axis operands and raises `RuntimeError` past 64 axes."""
+    assert dict(TORCH.operand_axes) == {"vecdot": 64}
+    w64, w65 = (1,) * 64, (1,) * 65
+    lib = sr.library("torch", max_axes=64)
+    plain = sr.library("torch")
+
+    assert lib.vecdot(w64, w64) == sr.Known((1,) * 63)
+    assert lib.vecdot(w64, w64, axis=0) == sr.Known((1,) * 63)
+    for answer in (
+        lib.vecdot(w65, w65),
+        lib.vecdot(w65, w64),
+        lib.vecdot(w64, w65),
+        lib.vecdot(w65, (1,)),
+        lib.vecdot(w65, w65, axis=0),
+        lib.vecdot((2,) + w64, (2,) + w64, axis=0),
+        lib.vecdot(a=w65, b=w65, axis=-1),
+    ):
+        assert isinstance(answer, sr.Refused), answer
+        assert (answer.refusal.kind, answer.refusal.raises) == ("too-many-axes", "RuntimeError"), answer
+
+    # torch checks axis bounds and broadcasts before hitting the 64-axis limit.
+    oor = lib.vecdot(w65, w65, axis=65)
+    assert isinstance(oor, sr.Refused) and oor.refusal.kind == "axis-out-of-range"
+    mismatch = lib.vecdot((2,) + w64, (3,) + w64)
+    assert isinstance(mismatch, sr.Refused)
+    assert (mismatch.refusal.kind, mismatch.refusal.raises) == ("vecdot-batch", "RuntimeError")
+    core = lib.vecdot(w64 + (2,), w64 + (3,))
+    assert isinstance(core, sr.Refused)
+    assert (core.refusal.kind, core.refusal.raises) == ("vecdot-batch", "RuntimeError")
+    assert isinstance(lib.vecdot(("n",) + w64, ("m",) + w64), sr.Unknown)
+    assert plain.vecdot(w65, w65) == sr.Known(w64)
+
+
 def test_torch_broadcast_to_facts_negative_and_when_large() -> None:
     """`broadcast_to` resolves `Facts`-pinned negative and `-1` targets and avoids negative `likely` shapes."""
     t = _torch()

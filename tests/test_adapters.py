@@ -1009,3 +1009,19 @@ def test_coprime_base_is_pairwise_coprime_and_generates_inputs(values: list[int]
     for value in values:
         factors = adapters._coprime_factors(value, basis)
         assert math.prod(atom**power for atom, power in factors.items()) == value
+
+
+def test_zero_copy_truncated_skips_unproved_copies() -> None:
+    """`has_more` ignores unproved copy candidates skipped under `zero_copy=True` once a shape is proven."""
+    full_single = sr.synthesize_adapter((3, 4), (6, 2), zero_copy=True)
+    assert len(full_single) == 1 and not full_single.truncated
+    one_single = sr.synthesize_adapter((3, 4), (6, 2), zero_copy=True, max_candidates=1)
+    assert one_single == full_single and not one_single.truncated
+
+    full_multi = sr.synthesize_adapter(("B", "T", "H*D"), expect=("B", "H", "T", "D"), zero_copy=True)
+    assert len(full_multi) >= 2 and not full_multi.truncated
+    one_multi = sr.synthesize_adapter(
+        ("B", "T", "H*D"), expect=("B", "H", "T", "D"), zero_copy=True, max_candidates=1
+    )
+    assert len(one_multi) == 1 and one_multi.truncated
+    assert one_multi[0] == full_multi[0]

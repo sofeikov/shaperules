@@ -700,6 +700,12 @@ def test_the_operand_limit_is_held_with_a_limit_on_axes() -> None:
         np.dot(np.zeros((1,) * 40), np.zeros((1,) * 40))
     # A run of axes counts as none.
     assert isinstance(sr.library("numpy", max_axes=64).broadcast(("*B",) + (1,) * 32, ()), sr.Known)
+    # When `most < max_axes`, operands past `max_axes` are still left to the rule.
+    assert sr.library("numpy", max_axes=64).dot((1,) * 65, (1,)) == sr.Known((1,) * 64)
+    # When `most == max_axes`, operands past `max_axes` are refused as `too-many-axes`.
+    torch_over = sr.library("torch", max_axes=64).vecdot((1,) * 65, (1,) * 65)
+    assert isinstance(torch_over, sr.Refused)
+    assert (torch_over.refusal.kind, torch_over.refusal.raises) == ("too-many-axes", "RuntimeError")
 
 
 def test_the_limits_hold_under_every_library() -> None:

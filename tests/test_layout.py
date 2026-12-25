@@ -847,3 +847,37 @@ def test_large_computed_shapes_in_layout_and_public_gate() -> None:
             call()
 
 
+def test_invalid_offset_names_offset_not_stride() -> None:
+    """`Layout`, `c_order`, and `f_order` blame `offset` rather than `stride` for an invalid offset."""
+    for bad in (object(), 1.5, True):
+        with pytest.raises(sr.UnsupportedArgument, match=r"Layout: offset must be") as info:
+            L.Layout((2, 3), (3, 1), offset=bad)  # type: ignore[arg-type]
+        assert info.value.argument == "offset"
+        assert info.value.rule == "Layout"
+    for name, fn in (("layout.c_order", L.c_order), ("layout.f_order", L.f_order)):
+        with pytest.raises(sr.UnsupportedArgument, match=rf"{name}: offset must be") as info:
+            fn((2, 3), offset=1.5)  # type: ignore[arg-type]
+        assert info.value.argument == "offset"
+        assert info.value.rule == name
+    with pytest.raises(sr.UnsupportedArgument, match=r"Layout: stride must be") as info:
+        L.Layout((2, 3), (1.5, 1))  # type: ignore[arg-type]
+    assert info.value.argument == "stride"
+
+
+def test_layout_squeeze_cases_report_failing_axis() -> None:
+    """`_layout_squeeze_cases` keeps a refusal per axis so each case reports the matching axis and message."""
+    lay = L.c_order(("m", "n"))
+    for axis in ((0, 1), (-2, -1)):
+        ans = L.squeeze(lay, axis=axis)
+        assert isinstance(ans, Unknown) and ans.cases is not None
+        for sizes in ({"m": 1, "n": 3}, {"m": 3, "n": 1}, {"m": 3, "n": 3}):
+            got = ans.cases.at(sizes)
+            expected = sr.squeeze(("m", "n"), axis=axis).cases.at(sizes)  # type: ignore[union-attr]
+            assert got == expected, (axis, sizes, got, expected)
+        both_one = ans.cases.at({"m": 1, "n": 1})
+        assert isinstance(both_one, Known) and both_one.value == L.Layout((), (), 0)
+    assert ans.cases.at({"m": 1, "n": 3}) == sr.Refused(
+        sr.Refusal("squeeze-size", "squeeze: axis 1 of (m, n) has size n, not 1", axis=1)
+    )
+
+

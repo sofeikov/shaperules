@@ -127,7 +127,7 @@ class Layout:
             raise ValueError(f"a layout of {len(sizes)} axes needs {len(sizes)} strides, not {len(steps)}")
         object.__setattr__(self, "shape", sizes)
         object.__setattr__(self, "strides", steps)
-        object.__setattr__(self, "offset", _stride(offset))
+        object.__setattr__(self, "offset", _stride(offset, "offset"))
 
     @classmethod
     def _from_parts(cls, shape: Sizes, strides: tuple[Stride, ...], offset: Stride = 0) -> Layout:
@@ -155,7 +155,7 @@ def _sub_stride(value: Stride, sizes: Mapping[str, int]) -> Stride:
     return out if const is None else const
 
 
-def _stride(value: DimLike | int) -> Stride:
+def _stride(value: DimLike | int, argument: str = "stride") -> Stride:
     """A stride or an offset: as `dim_or_int` reads it, but a formula written as text may be negative, `"-m-1"`.
 
     `text` writes a stride of a reversed axis so, and an integer stride may
@@ -170,7 +170,7 @@ def _stride(value: DimLike | int) -> Stride:
     if is_scalar_int(value):
         return int(cast(Any, value))
     raise UnsupportedArgument(
-        "Layout", "stride", f"Layout: stride must be an integer, a formula or ANY, not {_shown(value)}",
+        "Layout", argument, f"Layout: {argument} must be an integer, a formula or ANY, not {_shown(value)}",
     )
 
 
@@ -2190,10 +2190,12 @@ def _layout_squeeze_cases(
         for split in shape_answer.cases.splits:
             for case in split.cases:
                 if isinstance(case.then, Refused):
-                    refusal_by_axis[-1] = case.then
-                    break
-            if -1 in refusal_by_axis:
-                break
+                    ref_axis = case.then.refusal.axis
+                    if ref_axis is None:
+                        refusal_by_axis.setdefault(-1, case.then)
+                    else:
+                        norm_axis = ref_axis % rank if rank else ref_axis
+                        refusal_by_axis.setdefault(norm_axis, case.then)
 
     axis_choices: list[list[tuple[Condition, tuple[tuple[Dim, Stride], ...] | Refused]]] = []
     for i, (d, s) in enumerate(zip(layout.shape, layout.strides, strict=True)):
@@ -2206,7 +2208,7 @@ def _layout_squeeze_cases(
             if axis is None or ignore_other:
                 axis_choices.append([(TRUE, ((d, s),))])
             else:
-                ref = refusal_by_axis.get(-1)
+                ref = refusal_by_axis.get(i, refusal_by_axis.get(-1))
                 if ref is None:
                     return None
                 axis_choices.append([(TRUE, ref)])
@@ -2215,7 +2217,7 @@ def _layout_squeeze_cases(
             if axis is None or ignore_other:
                 axis_choices.append([(is_one, ()), (~is_one, ((d, s),))])
             else:
-                ref = refusal_by_axis.get(-1)
+                ref = refusal_by_axis.get(i, refusal_by_axis.get(-1))
                 if ref is None:
                     return None
                 axis_choices.append([(is_one, ()), (~is_one, ref)])
