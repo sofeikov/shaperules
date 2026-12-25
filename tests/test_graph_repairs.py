@@ -2119,3 +2119,15 @@ def test_steps_that_make_one_call_share_an_answer() -> None:
     # The third reads another operand of the same shape, and the fourth has the two exchanged. `False` is not `0`.
     assert calls[:4] == [calls[0]] * 4 and len(set(calls)) == 3
     assert len(search._answers) == 4
+
+
+def test_facts_about_the_length_of_a_mask() -> None:
+    # Issue #315: any fact about a mask's length raised ValueError, where 0.20.1 answered.
+    mask = sr.Mask(("n",))
+    k = mask.length
+    turned = Chain(
+        {"x": ("n", "d"), "w": ("c", "d")}, [Step("index", Ref("x"), mask), Step("matmul", Ref(0), Ref("w"))]
+    )
+    for facts in (None, sr.Facts().at_most(k, "n"), sr.Facts().at_least(k, 1)):
+        found = sr.repair_graph(turned, facts=facts, expect=(k, "c"))
+        assert [str(repair) for repair in found] == ["edge w -> node 1[1]: swapaxes(0, 1)"]

@@ -803,3 +803,22 @@ def test_property_the_order_of_the_target_axes_loses_no_view(
         for places in orders
     }
     assert len(set(views.values())) == 1, (array.shape, layout.strides, views)
+
+
+def test_facts_about_a_fresh_name() -> None:
+    # Issue #315: any fact about a mask's length raised ValueError, where 0.20.1 answered.
+    k = sr.Mask(("n",)).length
+    plain = [str(adapter) for adapter in sr.synthesize_adapter(("h", "d"), ("d", "h"))]
+    assert plain == ["swapaxes(0, 1)"]
+    for facts in (sr.Facts().at_most(k, "n"), sr.Facts().at_least(k, 1), sr.Facts().at_least(k, 1).equal("h", 3)):
+        assert [str(adapter) for adapter in sr.synthesize_adapter(("h", "d"), ("d", "h"), facts=facts)] == plain
+
+
+def test_a_fresh_name_has_a_witness_as_a_plain_name_has() -> None:
+    # Issue #315: the search for a witness under facts gave up on `k#1`, so sizes that differ went to a proof.
+    for k in (sr.sym("k"), sr.fresh("k")):
+        facts = sr.Facts().at_least(k, 1).at_most(k, "n")
+        shape = sr.as_shape((k, "n"))
+        sizes = adapters._Sizes(shape, sr.layout.c_order(shape), shape, facts)  # type: ignore[arg-type]
+        assert sizes.witness is not None
+        assert facts.holds(sizes.witness)

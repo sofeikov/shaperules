@@ -44,7 +44,6 @@ from .dims import (
     Sizes,
     as_shape,
     at_least,
-    dim,
     equal,
     fmt_shape,
     mul,
@@ -385,7 +384,7 @@ class _Sizes:
         if facts is not None:
             for who, relation, bound in facts._stated:
                 if relation != _RANK:
-                    found.update(forms.names(dim(who)), forms.names(bound))
+                    found.update((who, *forms.names(bound)))
         named = sorted(found)
         for shift in (0, 1, 7, 100):
             sizes = {name: _PRIMES[(at + shift) % len(_PRIMES)] + shift for at, name in enumerate(named)}
@@ -395,7 +394,7 @@ class _Sizes:
                     size = -(-max(size, facts.low(name)) // step) * step
                     sizes[name] = size if high is None or size <= high else high // step * step
                 try:
-                    fixed = {name: substitute(facts.simplify(name), sizes) for name in named}
+                    fixed = {name: substitute(facts.simplify(forms.atom(name)), sizes) for name in named}
                     sizes = {name: value for name, value in fixed.items() if type(value) is int}
                     if len(sizes) < len(named) or not facts.holds(sizes):
                         continue

@@ -1334,3 +1334,26 @@ def test_facts_that_settle_slowly_against_numpy(
             if isinstance(answer, Known):
                 assert sr.dims.substitute_shape(answer.value, sizes) == want, (f, size, key, sizes)
     assert held
+
+
+@pytest.mark.parametrize("make", [lambda: sr.Mask(("n",)).length, lambda: sr.fresh("k"), lambda: sr.sym("k")])
+def test_a_fresh_name_with_a_bound_next_to_a_fixed_name(make: Callable[[], Any]) -> None:
+    # Issue #315: once some name had a fixed value, a size as the bound of `k#1` was refused as "not a size formula".
+    k = make()
+    for name, value in (("h", 3), ("h", "2*c"), ("h", "c"), ("n", 3), ("n", "2*c"), ("n", "m")):
+        for f in (sr.Facts().equal(name, value).at_most(k, "n"), sr.Facts().at_most(k, "n").equal(name, value)):
+            assert f.bounds(sub("n", k))[0] == 0
+            assert f.high(k) == (3 if (name, value) == ("n", 3) else None)
+        both = sr.cases.compare(k, "<=", "n") & sr.cases.compare(name, "==", value)
+        assert both.as_facts() == sr.Facts().at_most(k, "n").equal(name, value)
+    # Two facts that do contradict each other still say so.
+    with pytest.raises(ValueError, match="contradict"):
+        sr.Facts().at_least(k, 4).at_most(k, "n").equal("n", 3)
+
+
+def test_a_mask_as_an_index_with_its_bound_and_a_fixed_name() -> None:
+    # Issue #315: the length's bound next to a known size gives the answer of the bound alone.
+    mask = sr.Mask(("n",))
+    bounded = sr.Facts().at_most(mask.length, "n")
+    for facts in (bounded, bounded.equal("h", 3), sr.Facts().equal("h", 3).at_most(mask.length, "n")):
+        assert sr.index(("n", "d"), mask, facts=facts) == Known((mask.length, sr.sym("d")))
