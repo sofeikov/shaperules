@@ -26,7 +26,9 @@ import functools
 import inspect
 import reprlib
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, ParamSpec, TypeVar, cast
@@ -145,11 +147,33 @@ def is_size(value: object) -> bool:
     return kind in _FORM_TYPES or is_scalar_int(value)
 
 
+_WIDE_SHAPES: ContextVar[frozenset[int]] = ContextVar("_WIDE_SHAPES", default=frozenset())
+"""Object ids of trusted internally computed shapes allowed to hold non-negative ints >= INTP."""
+
+
+@contextmanager
+def _allow_wide_shapes(ids: Iterable[int]) -> Iterator[None]:
+    """Permit `is_shape` to accept non-negative `int`s `>= INTP` for the exact objects whose `id`s are given."""
+    extra = frozenset(ids)
+    if not extra:
+        yield
+        return
+    token = _WIDE_SHAPES.set(_WIDE_SHAPES.get() | extra)
+    try:
+        yield
+    finally:
+        _WIDE_SHAPES.reset(token)
+
+
 def is_shape(value: object) -> bool:
     """A shape: text, or a `tuple`, `list` or `torch.Size` of sizes and runs."""
     if _is_shape_sequence(value):
+        wide_ids = _WIDE_SHAPES.get()
+        wide = bool(wide_ids) and id(value) in wide_ids
         for item in value:  # type: ignore[attr-defined]
             if isinstance(item, Run):
+                continue
+            if wide and type(item) is int and item >= 0:
                 continue
             if not is_size(item):
                 return False

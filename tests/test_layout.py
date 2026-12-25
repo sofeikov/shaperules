@@ -800,3 +800,50 @@ def test_layout_index_cases_bounded_324() -> None:
         "shape (0, 0, 0, 0, 0, 0), strides (0, 0, 0, 0, 0, 1), offset 0",
     ]
 
+
+def test_large_computed_shapes_in_layout_and_public_gate() -> None:
+    """Internally computed shapes >= 2**63 work through layout rules, while public constructors stay gated."""
+    big = 2**63
+    reshaped = L.reshape(L.c_order((2**62, 2)), (-1,)).unwrap()
+    assert reshaped.view is True and reshaped.layout.shape == (big,) and reshaped.layout.strides == (1,)
+
+    raveled = L.ravel(L.c_order((2**62, 2))).unwrap()
+    assert raveled.view is True and raveled.layout.shape == (big,) and raveled.layout.strides == (1,)
+
+    transposed = L.transpose(L.c_order((2, 2**62))).unwrap()
+    copied = L.reshape(transposed, (-1,)).unwrap()
+    assert copied.view is False and copied.layout.shape == (big,) and copied.layout.strides == (1,)
+    assert L.ravel(transposed).unwrap() == copied
+
+    # Follow-up layout calls on an internally computed layout with axis >= 2**63 work without gate failures.
+    lay = reshaped.layout
+    assert L.reshape(lay, (-1,)).unwrap().layout.shape == (big,)
+    assert L.ravel(lay).unwrap().layout.shape == (big,)
+    assert L.transpose(lay).unwrap().shape == (big,)
+    assert L.squeeze(lay).unwrap().shape == (big,)
+    assert L.index(lay, slice(None)).unwrap().shape == (big,)
+    assert L.reshape(lay, (2**62, 2)).unwrap().layout.shape == (2**62, 2)
+    in_place = L.in_place(lay, lay)
+    assert isinstance(in_place, Refused) and in_place.refusal.kind == "argument-overflow"
+
+    # Lazy .cases on wide layouts (reshape, ravel, squeeze, index) and _substitute pinning to 2**63 also work.
+    n = sr.dim("n")
+    wide_sym = L.Layout._from_parts((big, n), (n, 1), 0)
+    wide_t = L.transpose(wide_sym).unwrap()
+    assert (rs_cases := L.reshape(wide_t, (-1,)).cases) is not None and rs_cases.valid.holds({"n": 0})
+    assert (rv_cases := L.ravel(wide_t).cases) is not None and rv_cases.valid.holds({"n": 1})
+    assert L.squeeze(wide_sym).cases is not None
+    assert L.index(wide_sym, (slice(None), slice(-1, None))).cases is not None
+    assert L.c_order(("n",))._substitute({"n": big}) == L.Layout._from_parts((big,), (1,), 0)
+
+    # Caller-supplied public constructors and literal target shapes >= 2**63 remain strictly gated.
+    for call in (
+        lambda: L.Layout((big,), (1,)),
+        lambda: L.c_order((big,)),
+        lambda: L.f_order((big,)),
+        lambda: L.reshape(L.c_order((2**62, 2)), (big,)),
+    ):
+        with pytest.raises(sr.UnsupportedArgument):
+            call()
+
+
