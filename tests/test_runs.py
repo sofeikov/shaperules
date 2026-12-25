@@ -245,6 +245,63 @@ def test_the_products_where_the_summed_axis_may_fall_in_the_run() -> None:
     assert isinstance(sr.dot(("*B",), (3,), facts=sr.Facts().rank_at_least("B", 1)), Unknown)
 
 
+def test_tensordot_with_a_run_and_a_large_count() -> None:
+    # Issue #328: a count past `min_rank` of the first operand must not build lists as long as the count.
+    for count in (10**7, 2**31 - 1):
+        answer = sr.tensordot(("*B", 3), (2, 3), axes=count)
+        assert isinstance(answer, Unknown) and answer.likely is None
+        assert f"axis -{count}" in answer.reason
+        with_fact = sr.tensordot(("*B", 3), (2, 3), axes=count, facts=sr.Facts().rank_at_least("B", 5))
+        assert isinstance(with_fact, Unknown) and with_fact.likely is None
+        assert f"axis -{count}" in with_fact.reason
+        refusal = sr.tensordot(("*B", 3), (), axes=count)
+        assert isinstance(refusal, Refused) and refusal.refusal.kind == "axis-out-of-range"
+        assert refusal.refusal.axis == 0
+
+
+@numpy_only
+def test_tensordot_with_a_run_and_small_counts() -> None:
+    # Issue #328: the shortcut keeps every small count's answer with and without rank facts.
+    facts_list = (None, sr.Facts().rank_at_least("B", 1), sr.Facts().rank_at_least("B", 2),
+                  sr.Facts().rank_at_least("B", 3), sr.Facts().rank_at_least("B", 6))
+    for left, right in (
+        (("*B", 3), (3, 4)),
+        (("*B", 3), (3, 3)),
+        (("*B", 3), ()),
+        (("*B", 3), (2, 3)),
+        ((2, "*B", 3), (3, "*C")),
+        (("*B", 3, 4), (3, 4, 5)),
+    ):
+        for facts in facts_list:
+            min_left = len(left) - 1 + (facts.rank_low("B") if facts is not None else 0)
+            for count in range(7):
+                answer = sr.tensordot(left, right, axes=count, facts=facts)
+                if count == 0:
+                    assert isinstance(answer, (Known, Unknown)), (left, right, count, facts, answer)
+                    continue
+                if right == ():
+                    assert isinstance(answer, Refused) and answer.refusal.kind == "axis-out-of-range", answer
+                    assert answer.refusal.axis == 0
+                elif count > min_left:
+                    assert isinstance(answer, Unknown) and answer.likely is None, (left, right, count, facts, answer)
+                    assert f"axis -{count}" in answer.reason
+                elif left == ("*B", 3) and right == (3, 4) and count == 1:
+                    assert shown(answer) == "(*B, 4)"
+                elif left == ("*B", 3) and right == (2, 3) and count == 1:
+                    assert isinstance(answer, Refused) and answer.refusal.kind == "tensordot-size", answer
+                elif left == ("*B", 3) and right == (3, 4) and count == 2:
+                    # With len(*B) >= 1, axis -2 falls in the run so the walk continues and refuses (-1, 1): 3 != 4.
+                    assert isinstance(answer, Refused) and answer.refusal.kind == "tensordot-size", answer
+                elif left == ("*B", 3) and right == (3, 3) and count == 2:
+                    # With len(*B) >= 1, axis -2 falls in the run and (-1, 1) matches (3 == 3).
+                    assert isinstance(answer, Unknown) and "falls in its run" in answer.reason, answer
+    # Unsigned NumPy integer counts wrap when negated and sum over no axes of the first operand.
+    wrapped = sr.tensordot(("*B", 3), (2, 3), axes=np.uint8(5))
+    assert isinstance(wrapped, Refused) and wrapped.refusal.kind == "tensordot-axes"
+    # Negative counts sum over nothing under NumPy.
+    assert shown(sr.tensordot(("*B", 3), (2, 3), axes=-1)) == "(*B, 3, 2, 3)"
+
+
 @numpy_only
 def test_the_products_whose_result_would_hold_two_runs() -> None:
     two = [sr.dot(("*B", 3), ("*B", 3, 5)), sr.inner(("*B", 3), ("*C", 3)), sr.tensordot(("*B", 3), (3, "*C"), 1)]

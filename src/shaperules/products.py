@@ -833,10 +833,10 @@ def _not_vectors(name: str, left: Shape, right: Shape) -> Refused:
 def _tensordot_axes(axes: TensordotAxes, left: Shape) -> tuple[list[int], list[int]]:
     """The axes of each operand, as NumPy reads the `axes` argument, before they are brought into range.
 
-    A count larger than the axes of `left`, which has no run, gives the
-    first pair only: its first axis is out of range, which the walk over
-    the pairs refuses before any other, and the lists NumPy builds for a
-    count such as 10**6 are not built.
+    A count larger than the fewest axes `left` can have (`min_rank`) gives
+    the first pair only: its first axis is out of range at `min_rank` (and
+    for a shape with a run, while the run is short), so the walk over the
+    pairs stops there without building lists as long as the count.
     """
     if isinstance(axes, bool) or _is_one_axis(axes):
         # A bool is a count, as NumPy and torch read it: True sums one axis. NumPy negates the count as
@@ -849,7 +849,7 @@ def _tensordot_axes(axes: TensordotAxes, left: Shape) -> tuple[list[int], list[i
                 negated = operator.index(-axes)  # type: ignore[operator]
         else:
             negated = -count
-        if negated == -count and count > len(left) and run_at(left) is None:
+        if negated == -count and count > min_rank(left):
             return [negated], [0]
         return list(range(negated, 0)), list(range(count))
     first, second = axes  # type: ignore[misc]
