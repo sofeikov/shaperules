@@ -2368,6 +2368,44 @@ def test_repair_text_formats_index_keys_concisely() -> None:
         assert text == expected
 
 
+def test_step_edit_formats_args_without_raw_reprs() -> None:
+    a = sr.dims.sym("A")
+    # reshape with PolyForm alongside -1, 1-tuple, list, Run, and ANY.
+    reshape_edit = StepEdit(0, Step("reshape", Ref("x"), (a, -1)), Step("reshape", Ref("x"), (a,)))
+    assert str(reshape_edit) == "node 0 (reshape): newshape (A, -1) -> (A,)"
+    reshape_list_edit = StepEdit(0, Step("reshape", Ref("x"), [a, -1]), Step("reshape", Ref("x"), [sr.Run("R"), -1]))
+    assert str(reshape_list_edit) == "node 0 (reshape): newshape [A, -1] -> [*R, -1]"
+    reshape_any_edit = StepEdit(0, Step("reshape", Ref("x"), (sr.ANY, -1)), Step("reshape", Ref("x"), a))
+    assert str(reshape_any_edit) == "node 0 (reshape): newshape (?, -1) -> A"
+
+    # pad, repeat, and tile with PolyForm arguments.
+    pad_edit = StepEdit(0, Step("pad", Ref("x"), ((a, 0),)), Step("pad", Ref("x"), ((a, 1),)))
+    assert str(pad_edit) == "node 0 (pad): args (Ref(to='x'), ((A, 0),)) -> (Ref(to='x'), ((A, 1),))"
+    repeat_edit = StepEdit(0, Step("repeat", Ref("x"), a), Step("repeat", Ref("x"), sr.dims.add(a, 1)))
+    assert str(repeat_edit) == "node 0 (repeat): args (Ref(to='x'), A) -> (Ref(to='x'), A+1)"
+    tile_edit = StepEdit(0, Step("tile", Ref("x"), (a,)), Step("tile", Ref("x"), (a, 2)))
+    assert str(tile_edit) == "node 0 (tile): args (Ref(to='x'), (A,)) -> (Ref(to='x'), (A, 2))"
+
+    # index with a list key containing PolyForm, Mask, IntArray, and slice.
+    list_key_before = [a, sr.Mask(("n",), a), sr.IntArray((a,)), slice(0, a, 2)]
+    list_key_after = [a, sr.Mask(("n",), a)]
+    index_edit = StepEdit(0, Step("index", Ref("x"), list_key_before), Step("index", Ref("x"), list_key_after))
+    assert str(index_edit) == (
+        "node 0 (index): key [A, Mask((n,), A), IntArray((A,)), 0:A:2] -> [A, Mask((n,), A)]"
+    )
+
+    # Non-shape/key changed field uses _format_arg too.
+    axis_edit = StepEdit(0, Step("reduce", Ref("x"), axis=a), Step("reduce", Ref("x"), axis=sr.ANY))
+    assert str(axis_edit) == "node 0 (reduce): axis A -> ?"
+
+    for edit in (reshape_edit, reshape_list_edit, reshape_any_edit, pad_edit, repeat_edit, tile_edit, index_edit,
+                 axis_edit):
+        text = str(edit)
+        assert "PolyForm(" not in text
+        assert "Run(" not in text
+        assert "AnyDim" not in text
+
+
 def test_noop_edits_marked_and_described() -> None:
     # Issue #372: edits rewriting swapaxes/transpose/moveaxis to identity set no_op=True.
     single_chains = [
