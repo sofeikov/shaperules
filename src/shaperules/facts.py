@@ -209,7 +209,8 @@ class Facts:
         for who in dict.fromkeys(who for who, _ in within) if fixed else ():
             # `_derive` found each name's bounds as the rules read them, but over the facts as stated:
             # once the fixed names are written as their values, a bound may cancel further.
-            least, most = self.bounds(who)
+            # Asked as a size, not as its text, which `parse` refuses for `k#1`.
+            least, most = self.bounds(forms.atom(who))
             if least is not None and most is not None and most < least:
                 raise Contradiction(
                     f"the facts contradict each other: {who} would be at least {least} and at most {most}"

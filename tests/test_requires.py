@@ -1913,3 +1913,15 @@ def test_a_cropped_axis_does_not_prove_a_guard() -> None:
     # Widths that are never negative leave the certain crop alone.
     padded = torch.requires(replace(chain, steps=[Step("pad", Ref("x"), [("k", "k"), (0, -1)])]))
     assert padded.guard == TRUE and padded.complete
+
+
+def test_a_fact_about_the_length_of_a_mask() -> None:
+    # Issue #315: `requires` fixes `d` for a branch, and a bound of the mask's length then raised ValueError.
+    mask = sr.Mask(("n",))
+    facts = sr.Facts().at_most(mask.length, "n")
+    rows = Step("index", Ref("x"), mask)
+    matmul = Chain({"x": ("n", "d"), "w": (3, "c")}, [rows, Step("matmul", Ref(0), Ref("w"))])
+    squeeze = Chain({"x": ("n", "d")}, [rows, Step("squeeze", Ref(0), 1)])
+    for chain, size in ((matmul, 3), (squeeze, 1)):
+        for given_facts in (None, facts):
+            assert sr.requires(chain, facts=given_facts).guard == compare("d", "==", size)

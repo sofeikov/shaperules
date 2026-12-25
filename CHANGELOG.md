@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- A fact about a name from `sr.fresh`, such as the length of a `Mask`, no longer raises `ValueError: not a size formula: 'k#1'` ([#315](https://github.com/sofeikov/shaperules/issues/315)). `Facts` raised for a bound by a size, `at_most(mask.length, "n")`, as soon as any name had a fixed value, `equal("h", 3)`, in either order and through `Condition.as_facts`. `sr.requires` raised with that bound alone, since it fixes names itself: `x[mask] @ w` with `x` of `("n", "d")` and `w` of `(3, "c")` now gives the guard `d == 3`, as it does with no facts. `sr.synthesize_adapter` and `sr.repair_graph` raised for every fact about such a name since 0.21.0, and answer again as 0.20.1 did. Facts that contradict each other still raise `ValueError`.
+
 ## 0.21.4 (2026-12-25)
 
 ### Fixed
