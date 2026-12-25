@@ -2177,3 +2177,33 @@ def test_tidy_guard_five_axis_broadcast_325() -> None:
     )
     pre_5 = sr.requires(chain_5)
     assert pre_5.complete is True and len(pre_5.paths) == 243
+
+
+def test_deeply_nested_chains_helpers_at_depth_1200() -> None:
+    from shaperules.cases import AllOf
+    from shaperules.chains import _factor_common, _generic, _masks
+
+    a, b = sr.dims.sym("a"), sr.dims.sym("b")
+    depth = 1200
+    cond = compare(a, ">=", 1)
+    for i in range(depth):
+        leaf = compare(a, "!=", i + 2) if i % 2 == 0 else compare(b, "!=", i + 2)
+        cond = (cond & leaf) if i % 2 == 0 else (cond | leaf)
+    assert _generic(cond) == cond
+    assert _tidy_guard(cond).holds({"a": 1, "b": 1}) == cond.holds({"a": 1, "b": 1})
+
+    all_c = compare(a, ">=", 1)
+    for i in range(depth):
+        all_c = AllOf((all_c, compare(a, "!=", i + 2)))
+    factored = _factor_common(all_c)
+    assert len(factored) == depth + 1
+
+    # Also check _generic drops 0/1-pinned branches and _masks preserves order.
+    pinned = any_of(compare(a, "==", 0), all_c)
+    assert _generic(pinned) == all_of(*factored)
+
+    m1, m2 = sr.Mask(("n",)), sr.Mask(("m",))
+    t: Any = m1
+    for _ in range(depth):
+        t = (t,)
+    assert list(_masks((t, [m2]))) == [m1, m2]

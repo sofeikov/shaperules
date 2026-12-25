@@ -132,24 +132,51 @@ class Points:
 
         if isinstance(condition, Compare):
             return self.compared(condition.left, condition.op, condition.right)
-        found = self._where.get(condition)
-        if found is not None:
-            return found
+        cached = self._where.get(condition)
+        if cached is not None:
+            return cached
         if isinstance(condition, Divides):
             found = self.divided(condition.size, condition.divisor)
             if condition.negated:
                 found ^= self.all
-        elif isinstance(condition, AllOf):
-            found = self.all
-            for part in condition.parts:
-                found &= self.where(part)
-        else:
-            assert isinstance(condition, AnyOf)
-            found = 0
-            for part in condition.parts:
-                found |= self.where(part)
-        self._keep(condition, found)
-        return found
+            self._keep(condition, found)
+            return found
+
+        assert isinstance(condition, (AllOf, AnyOf))
+        stack: list[tuple[AllOf | AnyOf, int, int]] = [
+            (condition, 0, self.all if isinstance(condition, AllOf) else 0)
+        ]
+        while True:
+            node, idx, acc = stack[-1]
+            is_all = isinstance(node, AllOf)
+            parts = node.parts
+            while idx < len(parts):
+                part = parts[idx]
+                idx += 1
+                if isinstance(part, Compare):
+                    bit = self.compared(part.left, part.op, part.right)
+                else:
+                    found_part = self._where.get(part)
+                    if found_part is not None:
+                        bit = found_part
+                    elif isinstance(part, Divides):
+                        bit = self.divided(part.size, part.divisor)
+                        if part.negated:
+                            bit ^= self.all
+                        self._keep(part, bit)
+                    else:
+                        assert isinstance(part, (AllOf, AnyOf))
+                        stack[-1] = (node, idx, acc)
+                        stack.append((part, 0, self.all if isinstance(part, AllOf) else 0))
+                        break
+                acc = acc & bit if is_all else acc | bit
+            else:
+                self._keep(node, acc)
+                stack.pop()
+                if not stack:
+                    return acc
+                parent, pidx, pacc = stack[-1]
+                stack[-1] = (parent, pidx, pacc & acc if isinstance(parent, AllOf) else pacc | acc)
 
 
 def _set(holds: Any) -> int:

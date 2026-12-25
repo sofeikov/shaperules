@@ -1514,3 +1514,38 @@ def test_deeply_nested_condition_operations_at_depth_5000() -> None:
     assert changed.names() == ("m", "n")
     assert changed.holds({"n": 1, "m": depth - 1}) is expected_holds(1, depth - 1)
     assert changed.holds({"n": 1, "m": 1}) is expected_holds(1, 1)
+
+
+def test_deeply_nested_points_facts_and_pins_at_depth_1200() -> None:
+    from shaperules import _points
+    from shaperules.cases import AllOf, AnyOf
+
+    a, b = sr.dims.sym("a"), sr.dims.sym("b")
+    depth = 1200
+    cond = compare(a, ">=", 1)
+    for i in range(depth):
+        leaf = compare(a, "!=", i + 2) if i % 2 == 0 else compare(b, "!=", i + 2)
+        cond = (cond & leaf) if i % 2 == 0 else (cond | leaf)
+
+    f = _points.seeing(sr.Facts().at_least("a", 0), ["a", "b"])
+    assert cond.under(f) in (None, True, False)
+    seen = f._seen
+    assert seen is not None
+    points, _ = seen
+    bits = points.where(cond)
+    assert isinstance(bits, int)
+    assert points.where(cond) == bits
+
+    all_c = compare(a, ">=", 1)
+    for i in range(depth):
+        all_c = AllOf((all_c, compare(a, "!=", i + 2)))
+    assert all_c.as_facts() is not None
+    assert all_c.facts_part() is not None
+    assert all_c.pins() == {}
+
+    wrapped = compare(a, "==", 7)
+    for _ in range(depth):
+        wrapped = AnyOf((wrapped,))
+    assert wrapped.as_facts() is not None
+    assert wrapped.facts_part() is not None
+    assert wrapped.pins() == {"a": 7}
