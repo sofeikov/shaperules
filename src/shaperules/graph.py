@@ -229,15 +229,25 @@ class StepEdit:
         step: The 0-based index of the edited step in the chain given to `repair_graph`.
         before: The original step.
         after: The edited step. Its `Ref`s name operands of the chain given, also where an `EdgeEdit` adapts one.
+        no_op: True when `after` (`transpose`, `swapaxes`, or `moveaxis`) leaves
+            its operand's shape and axis order unchanged, so callers can remove
+            the step instead of rewriting it.
     """
 
     step: int
     before: Step
     after: Step
+    no_op: bool = False
+
+    def __repr__(self) -> str:
+        """Represent this edit, showing `no_op=True` only when set."""
+        extra = ", no_op=True" if self.no_op else ""
+        return f"StepEdit(step={self.step!r}, before={self.before!r}, after={self.after!r}{extra})"
 
     def __str__(self) -> str:
         """Describe this step edit concisely."""
-        return f"node {self.step} ({self.before.rule}): {_describe_step(self.before, self.after)}"
+        text = f"node {self.step} ({self.before.rule}): {_describe_step(self.before, self.after)}"
+        return f"{text} (no-op; remove step)" if self.no_op else text
 
 
 @dataclass(frozen=True, slots=True)
@@ -1089,13 +1099,15 @@ class _Search:
             if found.proof is _Proof.RULES:
                 shapes, fail = _forward_pass(chain, self.facts, self.dialect)
                 if fail == len(chain.steps) and (self.wanted is None or _matches(shapes[-1], self.wanted, self.facts)):
-                    yield _build_repair(edits, chain, shapes, TRUE)
+                    marked = _mark_no_ops(edits, chain, shapes, len(self.chain.steps))
+                    yield _build_repair(marked, chain, shapes, TRUE)
                 continue
             try:
                 shapes = self.all_shapes(edits, chain, found)
             except ValueError:
                 continue
-            yield _build_repair(edits, chain, shapes, found.guard)
+            marked = _mark_no_ops(edits, chain, shapes, len(self.chain.steps))
+            yield _build_repair(marked, chain, shapes, found.guard)
 
     def chosen(
         self, changes: Sequence[_Change], values: Mapping[str | int, Shape], most: int, edits: tuple[Edit, ...]
@@ -1439,6 +1451,43 @@ def _normal_slice(item: slice, size: Any, facts: Facts | None) -> Any:
     if stop is not None and equal(stop, size, facts):
         stop = None
     return (0 if item.start is None else item.start, stop, step)
+
+
+_PERMUTE_RULES = frozenset({"transpose", "swapaxes", "moveaxis"})
+
+
+def _is_no_op_step(step: Step, values: Mapping[str | int, Shape]) -> bool:
+    """Whether `step` (`transpose`, `swapaxes`, or `moveaxis`) leaves its operand's shape and axis order unchanged."""
+    if step.rule not in _PERMUTE_RULES:
+        return False
+    try:
+        bound = _signature(step.rule).bind(*step.args, **step.kwargs)
+        bound.apply_defaults()
+        call = dict(bound.arguments)
+        operands = _operand_shapes(call, values)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not operands or run_at(operands[0]) is not None:
+        return False
+    rank = len(operands[0])
+    perm = _permutation(step, call, rank)
+    return isinstance(perm, list) and perm == list(range(rank))
+
+
+def _mark_no_ops(edits: tuple[Edit, ...], chain: Chain, shapes: ShapeList, count: int) -> tuple[Edit, ...]:
+    """Return `edits` with `no_op=True` on any `StepEdit` that leaves its operand unchanged."""
+    if not any(isinstance(edit, StepEdit) and edit.after.rule in _PERMUTE_RULES for edit in edits):
+        return edits
+    shape_map = _input_map(chain.inputs)
+    for idx, shape in enumerate(shapes):
+        shape_map[idx] = shape
+    places = _places(count, edits)
+    return tuple(
+        StepEdit(edit.step, edit.before, edit.after, no_op=True)
+        if isinstance(edit, StepEdit) and _is_no_op_step(chain.steps[places[edit.step]], shape_map)
+        else edit
+        for edit in edits
+    )
 
 
 def _build_repair(edits: tuple[Edit, ...], chain: Chain, shapes: ShapeList, guard: Condition) -> GraphRepair:
