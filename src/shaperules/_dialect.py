@@ -37,7 +37,7 @@ from ._libraries.jax import JAX32, JAX64
 from ._libraries.mlx import MLX
 from ._libraries.torch import TORCH
 from ._raises import relabel
-from ._read import INTP, is_bool, is_scalar_int
+from ._read import INTP, is_bool, is_scalar_int, outside_int32
 from .adapters import _synthesize_adapter_bound as _synthesize_adapter_bound
 from .adapters import synthesize_adapter as _synthesize_adapter
 from .chains import _requires_bound as _requires_bound
@@ -1179,7 +1179,30 @@ def _median_of_no_axes(call: Call, answer: Outcome[Any]) -> str | None:
     return "refuses median over no axes, axis=(), of an array with axes"
 
 
+def _broadcast_int32_overflow(call: Call, answer: Outcome[Any]) -> str | None:
+    """MLX's bug in `broadcast_shapes`: an axis size outside signed 32-bit int aborts the process.
+
+    `mx.broadcast_shapes((0,), (2**31,))` terminates with `SIGABRT` in MLX
+    0.32.5; single-operand `(2**31,)` raises `OverflowError`.
+    """
+    facts = call["facts"]
+    token = ACTIVE.set(facts)
+    try:
+        sizes = [
+            size
+            for shape in call["shapes"]
+            for size in as_shape(elementwise._one_axis(shape))  # type: ignore[arg-type]
+            if not isinstance(size, Run)
+        ]
+        if outside_int32(sizes) is not None:
+            return "aborts on broadcast_shapes with a dimension outside signed 32-bit int"
+    finally:
+        ACTIVE.reset(token)
+    return None
+
+
 MLX_BUGS: dict[str, Bug] = {
+    "broadcast": _broadcast_int32_overflow,
     "concatenate": _lone_operand,
     "pad": _edge_of_nothing,
     "reduce_shape": _median_of_no_axes,

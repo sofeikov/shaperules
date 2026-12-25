@@ -26,7 +26,7 @@ from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._libraries.records import CheckOrder, EmptyOperand
 from ._raises import UNMEASURED
-from ._read import INTP, as_integer, casts, checks_intp, is_one, one_axis, ravelled, wide_axes
+from ._read import INTP, as_integer, casts, checks_intp, is_one, one_axis, past_int32, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
 from .cases import FALSE, TRUE, Case, Condition, Split, _divides, all_of, compare, divides
@@ -101,6 +101,10 @@ def reshape(
     if isinstance(newshape, list) and not functions.reshape_takes_list:
         return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is a list, not a tuple", "TypeError")
     arguments = LIBRARY.get().arguments
+    if "reshape" in arguments.int32_arguments:
+        wide_int32 = past_int32("reshape", _items(newshape), "size")
+        if wide_int32 is not None:
+            return wide_int32
     if arguments.c_integers is not None:
         for item in _items(newshape):
             value = _text_integer(item) if isinstance(item, str) else as_integer(item)

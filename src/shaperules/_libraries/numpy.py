@@ -242,6 +242,7 @@ ARGUMENTS = Arguments(
     ravel_axis_by_dtype=frozenset({"reduce_shape:nanargmax", "reduce_shape:nanargmin"}),
     numpy_casts=True,
     declared_types=False,
+    int32_arguments=MappingProxyType({}),
 )
 
 _TYPES = generated.load("numpy")

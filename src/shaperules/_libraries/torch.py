@@ -212,6 +212,7 @@ ARGUMENTS = Arguments(
     ravel_axis_by_dtype=frozenset(),
     numpy_casts=False,
     declared_types=True,
+    int32_arguments=MappingProxyType({}),
 )
 
 TORCH = Library(

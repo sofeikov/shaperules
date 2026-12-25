@@ -410,3 +410,174 @@ def test_mlx_reshape_negative_size_below_minus_one_364() -> None:
     assert signed.cases is None
     assert not isinstance(mlx.reshape((6,), (-2, "n-1")), sr.Refused)
     assert not isinstance(mlx.reshape((6,), (-2, -1)), sr.Refused)
+
+
+def test_mlx_int32_argument_limits() -> None:
+    """MLX 0.32.5 enforces signed 32-bit int limits on index/slice, pad, tile, repeat, like, reshape, broadcast_to."""
+    mlx = sr.library("mlx")
+    low, high = -(2**31), 2**31 - 1
+    out_of_range = (-(2**63), low - 1, high + 1, 2**63 - 1)
+    assert dict(MLX.arguments.int32_arguments) == {
+        "index": "ValueError",
+        "pad": "TypeError",
+        "tile": "TypeError",
+        "repeat": "TypeError",
+        "like": "OverflowError",
+        "reshape": "OverflowError",
+        "broadcast_to": "OverflowError",
+    }
+
+    # --- index: lone int, tuple int, slice start/stop/step, gathered int ---
+    for v in out_of_range:
+        for key in (
+            v,
+            (v,),
+            (v, sr.IntArray((1,))),
+            (sr.IntArray((1,)), v),
+            slice(v, None),
+            slice(None, v),
+            slice(None, None, v),
+            (slice(v, None),),
+            (slice(None, v),),
+            (slice(None, None, v),),
+            (slice(None), ..., slice(v, None)),
+            (slice(None), ..., slice(None, v)),
+            (slice(None), ..., slice(None, None, v)),
+        ):
+            answer = mlx.index((1, 1), key)
+            assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-overflow", (key, answer)
+            assert answer.refusal.raises == "Exception"
+    # Direct profile call preserves MLX's exact exception class before facade relabelling.
+    with _set_mlx():
+        raw = sr.index((1,), (high + 1,))
+        assert isinstance(raw, sr.Refused) and raw.refusal.kind == "argument-overflow"
+        assert raw.refusal.raises == "ValueError"
+    # np.int64 outside int32 is rejected too.
+    assert _kind(mlx.index((1,), (np.int64(high + 1),))) == "argument-overflow"
+    assert _kind(mlx.index((1,), slice(np.int64(low - 1), None))) == "argument-overflow"
+    # Boundaries inside int32 still answer normally.
+    assert mlx.index((1,), high) == sr.Known(())
+    assert mlx.index((1,), low) == sr.Known(())
+    assert mlx.index((1,), slice(high, None)) == sr.Known((0,))
+    assert mlx.index((1,), slice(low, None)) == sr.Known((1,))
+    assert mlx.index((1,), slice(None, high)) == sr.Known((1,))
+    assert mlx.index((1,), slice(None, low)) == sr.Known((0,))
+    assert mlx.index((1,), slice(None, None, high)) == sr.Known((1,))
+    assert mlx.index((1,), slice(None, None, low)) == sr.Known((1,))
+    # Precedence: bool refusal and zero-step Unknown stay ahead of int32 overflow.
+    assert _kind(mlx.index((1,), (high + 1, True))) == "index-boolean"
+    assert isinstance(mlx.index((1,), (slice(None, None, 0), high + 1)), sr.Unknown)
+    assert isinstance(mlx.index((1,), slice(high + 1, 0, 0)), sr.Unknown)
+
+    # --- pad, tile, repeat, like, reshape, broadcast_to ---
+    for v in out_of_range:
+        assert _kind(mlx.pad((1,), v)) == "argument-overflow"
+        assert _kind(mlx.pad((), v)) == "argument-overflow"
+        assert _kind(mlx.pad((1,), (0, v))) == "argument-overflow"
+        assert _kind(mlx.pad((1,), ((0, v),))) == "argument-overflow"
+        assert _kind(mlx.pad((1,), (-1, v))) == "argument-overflow"
+        assert _kind(mlx.pad((0,), v, mode="edge")) == "argument-overflow"
+        assert _kind(mlx.pad((1,), v, mode="reflect")) == "argument-overflow"
+        assert _kind(mlx.tile((1,), v)) == "argument-overflow"
+        assert _kind(mlx.tile((0,), (v,))) == "argument-overflow"
+        assert _kind(mlx.tile((1,), (-1, v))) == "argument-overflow"
+        assert _kind(mlx.repeat((1,), v)) == "argument-overflow"
+        assert _kind(mlx.repeat((0,), v, axis=0)) == "argument-overflow"
+        assert _kind(mlx.repeat((), v, axis=0)) == "argument-overflow"
+        assert _kind(mlx.repeat((1,), v, axis=5)) == "argument-overflow"
+        assert _kind(mlx.like((), (v,))) == "argument-overflow"
+        assert _kind(mlx.like((), (0, v))) == "argument-overflow"
+        assert _kind(mlx.like((), (-1, v))) == "argument-overflow"
+        assert _kind(mlx.reshape((), (v,))) == "argument-overflow"
+        assert _kind(mlx.reshape((0,), (0, v))) == "argument-overflow"
+        assert _kind(mlx.reshape((6,), (-1, -1, v))) == "argument-overflow"
+        assert _kind(mlx.reshape((6,), (-2, v))) == "argument-overflow"
+        assert _kind(mlx.broadcast_to((1,), (v,))) == "argument-overflow"
+        assert _kind(mlx.broadcast_to((0,), (v,))) == "argument-overflow"
+        assert _kind(mlx.broadcast_to((2, 3), (v,))) == "argument-overflow"
+        assert _kind(mlx.broadcast_to((1,), (-1, v))) == "argument-overflow"
+    # Direct profile calls preserve exact MLX classes for each rule.
+    with _set_mlx():
+        for rule, call, expected in (
+            ("pad", lambda: sr.pad((1,), np.int64(high + 1)), "TypeError"),
+            ("tile", lambda: sr.tile((1,), (np.int64(high + 1),)), "TypeError"),
+            ("repeat", lambda: sr.repeat((1,), np.int64(high + 1)), "TypeError"),
+            ("like", lambda: sr.like((), (np.int64(high + 1),)), "OverflowError"),
+            ("reshape", lambda: sr.reshape((), (np.int64(high + 1),)), "OverflowError"),
+            ("broadcast_to", lambda: sr.broadcast_to((1,), (np.int64(high + 1),)), "OverflowError"),
+        ):
+            answer = call()
+            assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-overflow", (rule, answer)
+            assert answer.refusal.raises == expected, (rule, answer)
+    # Valid int32 boundaries still pass.
+    assert mlx.pad((), high) == sr.Known(())
+    assert mlx.pad((), low) == sr.Known(())
+    assert mlx.tile((1,), high) == sr.Known((high,))
+    assert mlx.tile((0,), (high,)) == sr.Known((0,))
+    assert _kind(mlx.tile((1,), low)) == "negative-size"
+    assert mlx.repeat((1,), high) == sr.Known((high,))
+    assert mlx.repeat((0,), high, axis=0) == sr.Known((0,))
+    assert _kind(mlx.repeat((1,), low)) == "negative-size"
+    assert mlx.like((), (0, high)) == sr.Known((0, high))
+    assert _kind(mlx.like((), (0, low))) == "negative-size"
+    assert mlx.reshape((0,), (0, high)) == sr.Known((0, high))
+    assert _kind(mlx.reshape((), (high,))) == "reshape-size"
+    assert mlx.broadcast_to((1,), (high,)) == sr.Known((high,))
+    assert _kind(mlx.broadcast_to((0,), (high,))) == "broadcast-to"
+    assert _kind(mlx.broadcast_to((1,), (low,))) == "broadcast-to-negative"
+
+    # String-encoded sizes outside int32 in like, reshape, broadcast_to, plus empty "()" string shapes.
+    assert mlx.like((), "()") == sr.Known(())
+    assert _kind(mlx.broadcast_to((1,), "()")) == "broadcast-to-rank"
+    assert _kind(mlx.like((), f"{low - 1}")) == "argument-overflow"
+    assert _kind(mlx.like((), f"({high + 1})")) == "argument-overflow"
+    assert _kind(mlx.reshape((), (f"{high + 1}",))) == "argument-overflow"
+    assert _kind(mlx.broadcast_to((1,), f"({low - 1})")) == "argument-overflow"
+    assert _kind(mlx.broadcast_to((1,), (f"{low - 1}",))) == "argument-overflow"
+
+    # Facts-pinned symbolic sizes outside int32.
+    over = sr.Facts().at_least("n", high + 1)
+    under = sr.Facts().equal("k", 0)
+    assert _kind(mlx.index((1,), slice(sr.sym("n"), None), facts=over)) == "argument-overflow"
+    assert _kind(mlx.index((1,), slice(sr.dims.sub(sr.sym("k"), 2**31 + 1), None), facts=under)) == "argument-overflow"
+    assert _kind(mlx.pad((1,), "n", facts=over)) == "argument-overflow"
+    assert _kind(mlx.tile((1,), ("n",), facts=over)) == "argument-overflow"
+    assert _kind(mlx.repeat((1,), "n", facts=over)) == "argument-overflow"
+    assert _kind(mlx.like((), ("n",), facts=over)) == "argument-overflow"
+    assert _kind(mlx.reshape((0,), (0, "n"), facts=over)) == "argument-overflow"
+    assert _kind(mlx.broadcast_to((1,), ("n",), facts=over)) == "argument-overflow"
+    # Unbounded symbolic size or bound allowing 2**31 - 1 does not overflow.
+    edge = sr.Facts().at_least("n", high)
+    assert not isinstance(mlx.broadcast_to((1,), ("n",), facts=edge), sr.Refused)
+    assert isinstance(mlx.pad((1,), "n"), sr.Unknown) or isinstance(mlx.pad((1,), "n"), sr.Known)
+
+    # --- broadcast bug guard (mx.broadcast_shapes SIGABRTs on two operands past int32) ---
+    for args in (
+        ((0,), (high + 1,)),
+        ((1,), (high + 1,)),
+        ((high + 1,),),
+        ((0,), (2**63 - 1,)),
+        ((0,), ("n",)),
+    ):
+        facts = over if args == ((0,), ("n",)) else None
+        answer = mlx.broadcast(*args, facts=facts)
+        if args == ((0,), ("n",)) and facts is None:
+            continue
+        assert isinstance(answer, sr.Unknown) and "32-bit" in answer.reason, (args, answer)
+    assert mlx.broadcast((high,),) == sr.Known((high,))
+    assert _kind(mlx.broadcast((0,), (high,))) == "broadcast"
+
+
+def _set_mlx() -> Any:
+    """Context manager activating `MLX` directly (without facade relabelling)."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def active() -> Any:
+        token = sr._context.LIBRARY.set(MLX)
+        try:
+            yield
+        finally:
+            sr._context.LIBRARY.reset(token)
+
+    return active()

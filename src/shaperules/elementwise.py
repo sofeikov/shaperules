@@ -34,7 +34,7 @@ from ._cases import Later, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._raises import UNMEASURED
-from ._read import as_integer, is_bool, past_intp_in, shape_argument
+from ._read import as_integer, is_bool, past_int32, past_intp_in, shape_argument
 from ._read import is_one as is_integer
 from ._runs import min_rank
 from .dims import (
@@ -54,6 +54,7 @@ from .dims import (
     equal,
     fmt,
     fmt_shape,
+    listed,
     never_negative,
     rank_low,
     run_at,
@@ -400,6 +401,11 @@ def broadcast_to(
     too_large = past_intp_in("broadcast_to", wanted)
     if too_large is not None:
         return too_large
+    if "broadcast_to" in LIBRARY.get().arguments.int32_arguments:
+        target_items = listed(wanted) if isinstance(wanted, str) else cast("tuple[object, ...]", wanted)
+        wide_int32 = past_int32("broadcast_to", target_items, "size")
+        if wide_int32 is not None:
+            return wide_int32
     keeps_size = LIBRARY.get().functions.broadcast_to_keeps_size
     if not isinstance(wanted, str):
         neg_positions = {i for i, d in enumerate(wanted) if isinstance(d, int) and d < 0}

@@ -206,6 +206,7 @@ ARGUMENTS = Arguments(
     ravel_axis_by_dtype=frozenset(),
     numpy_casts=False,
     declared_types=False,
+    int32_arguments=MappingProxyType({}),
 )
 
 

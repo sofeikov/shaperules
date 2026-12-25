@@ -265,6 +265,16 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
                 wrong["index|index|" + got] = [
                     1, [0, f"index((5,), slice(None, None, {step}))", str(asked), compare.answer_text(answer, library)]
                 ]
+        if name == "mlx":
+            # Single-operand (2**31,) safely raises OverflowError in MLX, unlike two-operand calls which SIGABRT.
+            asked = rules.broadcast((2**31,))
+            answer = library.answer(library.call("broadcast_shapes"), ((2**31,),))
+            got = verdict(asked, answer)
+            counts.setdefault("broadcast", Counter())[got] += 1
+            if got.startswith("wrong"):
+                wrong["broadcast|broadcast_shapes|" + got] = [
+                    1, [0, "broadcast_shapes((2**31,))", str(asked), compare.answer_text(answer, library)]
+                ]
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
             "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},
             "wrong": {**{key: [count, example[1:]] for key, (count, example) in sorted(wrong.items())},

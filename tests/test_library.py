@@ -17,6 +17,7 @@ import threading
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
 
 import numpy as np
@@ -1986,6 +1987,20 @@ def measured_arguments() -> Arguments:
     assert sr.pad((3,), (1, 1)) == sr.Known((5,))
     measured_keepdims()
     ravel_axis, ravel_axis_by_dtype = measured_ravel_axis()
+    int32_probes: dict[str, Callable[[], sr.Outcome[Any]]] = {
+        "index": lambda: sr.index((1,), (slice(2**31, None),)),
+        "pad": lambda: sr.pad((1,), 2**31),
+        "tile": lambda: sr.tile((1,), (2**31,)),
+        "repeat": lambda: sr.repeat((1,), 2**31),
+        "like": lambda: sr.like((), (2**31,)),
+        "reshape": lambda: sr.reshape((), (2**31,)),
+        "broadcast_to": lambda: sr.broadcast_to((1,), (2**31,)),
+    }
+    int32_arguments: dict[str, str] = {}
+    for rule, probe in int32_probes.items():
+        answer = probe()
+        if isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-overflow":
+            int32_arguments[rule] = answer.refusal.raises
     return dataclasses.replace(
         stated_arguments(stated),
         several_axes=several,
@@ -1994,6 +2009,7 @@ def measured_arguments() -> Arguments:
         pad_width_signed=pad_width_signed,
         ravel_axis=ravel_axis,
         ravel_axis_by_dtype=ravel_axis_by_dtype,
+        int32_arguments=int32_arguments,
     )
 
 
@@ -2030,6 +2046,17 @@ def arguments_variants() -> Iterator[Any]:
         "ravel_axis_by_dtype": [frozenset()],
         "numpy_casts": [False],
         "declared_types": [True],
+        "int32_arguments": [
+            MappingProxyType({
+                "index": "ValueError",
+                "pad": "TypeError",
+                "tile": "TypeError",
+                "repeat": "TypeError",
+                "like": "OverflowError",
+                "reshape": "OverflowError",
+                "broadcast_to": "OverflowError",
+            }),
+        ],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Arguments)}
     for field, options in values.items():
