@@ -36,6 +36,7 @@ from shaperules.graph import (
     EdgeEdit,
     GraphRepair,
     StepEdit,
+    _cases_of,
     _changed_fields,
     _forward_pass,
     _implies,
@@ -727,6 +728,99 @@ def test_the_ways_of_a_joined_condition_state_what_it_shares() -> None:
     assert _ways(all_of(one, any_of(inner, five))) == (
         all_of(one, two, three), all_of(one, two, four), all_of(one, five)
     )
+
+
+def test_cases_of_splits_any_of_parts_with_a_limit() -> None:
+    # Non-trailing AnyOf parts inside an AllOf are split too, dropping contradictory branches.
+    not_one_a, one_a, eq_ab = compare("A", "!=", 1), compare("A", "==", 1), compare("A", "==", "B")
+    not_one_b, one_b, eq_bc = compare("B", "!=", 1), compare("B", "==", 1), compare("B", "==", "C")
+    eq_ca = compare("C", "==", "A")
+    cases = _cases_of(all_of(not_one_a, any_of(one_a, eq_ab), not_one_b, any_of(one_b, eq_bc), eq_ca))
+    assert len(cases) == 1
+    assert set(cases[0].parts) == {not_one_a, eq_ab, not_one_b, eq_bc, eq_ca}  # type: ignore[attr-defined]
+    # Case limit leaves remaining AnyOf parts partially split rather than growing without bound.
+    choices = [any_of(compare(f"x{i}", "==", 1), compare(f"x{i}", "==", 2)) for i in range(6)]
+    capped = _cases_of(all_of(*choices), limit=4)
+    assert len(capped) <= 4
+    # A contradiction collapses to FALSE.
+    dead = all_of(not_one_a, any_of(one_a, all_of(one_a, eq_ab)))
+    assert _cases_of(dead) == (FALSE,)
+    # A contradictory branch beside a live sibling drops only the dead branch.
+    live = compare("B", "==", 2)
+    assert _cases_of(any_of(dead, live)) == (live,)
+    assert not _implies(any_of(dead, live), [compare("B", "==", 3)], _Known(sr.Facts()))
+
+
+def test_guarded_repair_omits_redundant_repairs_for_2d_and_3d_broadcasts() -> None:
+    # Issue #333: conditional repairs whose guard is covered by `no edit` must be omitted.
+    for shape, expect in ((("B", "C"), ("C", "B")), (("A", "B", "C"), ("C", "B", "A"))):
+        chain = Chain({"x": shape}, [Step("broadcast", Ref("x"), Ref("x"))])
+        found = sr.repair_graph(chain, expect=expect, allow_guarded=True)
+        assert [str(r) for r in found] == ["no edit"]
+        names_list = list(shape)
+        for vals in itertools.product(range(4), repeat=len(names_list)):
+            sizes = dict(zip(names_list, vals, strict=True))
+            expected = all(sizes[a] == sizes[b] for a, b in zip(shape, expect, strict=True))
+            assert found[0].guard.holds(sizes) == expected
+
+    # Verify every listed conditional repair adds a size not covered by `no edit` or fewer edits.
+    cases = [
+        (Chain({"x": ("B", "C")}, [Step("broadcast", Ref("x"), Ref("x"))]), ("C", "B")),
+        (Chain({"x": ("A", "B", "C")}, [Step("broadcast", Ref("x"), Ref("x"))]), ("C", "B", "A")),
+        (
+            Chain({"x": ("A", "C"), "y": ("B",)}, [Step("transpose", Ref("x")), Step("broadcast", Ref(0), Ref("y"))]),
+            None,
+        ),
+        (Chain({"x": ("B", "T", "D"), "w": ("K", "D")}, [Step("matmul", Ref("x"), Ref("w"))]), ("B", "T", "K")),
+    ]
+    for chain, expect in cases:
+        found = sr.repair_graph(chain, expect=expect, allow_guarded=True, max_candidates=200)
+        allowed = _every_size(None, chain)
+        by_edits: dict[tuple[str, sr.Shape | None], list[Condition]] = {}
+        for repair in found:
+            key = (repr(repair.edits), repair.result if expect is None else None)
+            by_edits.setdefault(key, []).append(repair.guard)
+        for repair in found:
+            if repair.guard == TRUE or not repair.edits:
+                continue
+            same_result = repair.result if expect is None else None
+            smaller_guards = [
+                guard
+                for fewer in _parts(repair.edits)
+                for guard in by_edits.get((repr(fewer), same_result), ())
+            ]
+            assert any(
+                repair.guard.holds(sizes) and not any(g.holds(sizes) for g in smaller_guards)
+                for sizes in allowed
+            ), (chain, expect, repair, repair.guard, smaller_guards)
+
+
+def test_guarded_pair_search_work_scales_at_most_quadratically(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Issue #327: draft() must reuse untouched nodes and paths() must memoize per draft.
+    orig_node = graph._Search.node
+    orig_call_text = graph._call_text
+    results: dict[int, tuple[int, int, list[str]]] = {}
+    for more in (20, 40):
+        counts = {"node": 0, "call_text": 0}
+
+        def count_node(self: Any, index: int, step: Step, _c: dict[str, int] = counts) -> Any:
+            _c["node"] += 1
+            return orig_node(self, index, step)
+
+        def count_call_text(step: Step, _c: dict[str, int] = counts) -> str:
+            _c["call_text"] += 1
+            return orig_call_text(step)
+
+        monkeypatch.setattr(graph._Search, "node", count_node)
+        monkeypatch.setattr(graph, "_call_text", count_call_text)
+        steps = [Step("matmul", Ref("x"), Ref("w"))] + [Step("broadcast", Ref(i), Ref("b")) for i in range(more)]
+        chain = Chain({"x": ("B", "T", "D"), "w": ("D", "D"), "b": ("D",)}, steps)
+        found = sr.repair_graph(chain, expect=("B", "T", "K"), max_edits=2, allow_guarded=True)
+        results[more + 1] = (counts["node"], counts["call_text"], [str(r) for r in found])
+        assert results[more + 1][2] == ["no edit"]
+
+    assert results[41][0] <= 4 * results[21][0], results
+    assert results[41][1] <= 4 * results[21][1], results
 
 
 def test_trails_join_only_where_the_shape_fits_all_of_them() -> None:
@@ -2061,13 +2155,14 @@ def _at_least(least: int, sizes: str) -> sr.Facts:
 
 @pytest.mark.parametrize(("chain", "expect", "facts", "most", "repairs"), [
     (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 64),
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 12),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 10),
     (_ATTENTION, ("B", "T", _HD), None, 50, 64),
 ])
 def test_a_guarded_search_asks_z3_little(
     monkeypatch: pytest.MonkeyPatch, chain: Chain, expect: Any, facts: sr.Facts | None, most: int, repairs: int
 ) -> None:
-    # Issue #357: these made 5082, 2945 and 2059 contexts, and make 207, 221 and 4.
+    # Issue #357: these made 5082, 2945 and 2059 contexts, and make 207, 197 and 4.
+    # Issue #333 dropped 2 redundant conditional repairs from the second rotary case (12 -> 10).
     made, found = contexts(
         monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
     )

@@ -297,6 +297,25 @@ class Step:
     def __init__(self, rule: str, *args: Any, **kwargs: Any) -> None:
         if type(rule) is not str:
             raise TypeError(f"a step's rule is a rule's name as a str, not {type(rule).__name__}")
+        if not args and "args" in kwargs and "kwargs" in kwargs:
+            extra = set(kwargs) - {"args", "kwargs"}
+            if extra:
+                names_str = ", ".join(repr(name) for name in sorted(extra))
+                raise TypeError(f"unexpected keyword argument(s) {names_str} alongside args and kwargs")
+            raw_args = kwargs["args"]
+            raw_kwargs = kwargs["kwargs"]
+            if not isinstance(raw_args, tuple):
+                raise TypeError(f"a step's args must be a tuple, not {type(raw_args).__name__}")
+            if not isinstance(raw_kwargs, Mapping):
+                raise TypeError(f"a step's kwargs must be a mapping, not {type(raw_kwargs).__name__}")
+            args = raw_args
+            kwargs = dict(raw_kwargs)
+        elif "args" in kwargs or "kwargs" in kwargs:
+            bad = "args" if "args" in kwargs else "kwargs"
+            raise TypeError(
+                f"Step() cannot take rule keyword {bad!r}; pass positional operands and rule keywords, "
+                "or both args= and kwargs="
+            )
         if "facts" in kwargs:
             raise ValueError("pass facts to requires, not to a Step")
         object.__setattr__(self, "rule", rule)
