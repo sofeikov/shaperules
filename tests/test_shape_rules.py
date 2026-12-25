@@ -1690,3 +1690,107 @@ def test_nanquantile_nanpercentile_and_tensordot_are_not_unknown_by_version() ->
     assert (empty_td.refusal.kind, empty_td.refusal.raises) == ("tensordot-axes", "Exception")
     with pytest.raises((ValueError, IndexError)):
         np.tensordot(np.zeros(()), np.zeros(()), ([0, 0], [0, 0]))
+
+
+@numpy_only
+def test_likely_readings_with_runs_331() -> None:
+    # Joint checks still run on axes outside a run (issue #331, item 1).
+    for answer, kind in (
+        (sr.broadcast(("*B", "n", "n"), (2, 3)), "broadcast"),
+        (sr.broadcast(("n", "*B", "n"), (2, "*B", 3)), "broadcast"),
+        (sr.broadcast_to(("*B", "n", "n"), ("*B", 2, 3)), "broadcast-to"),
+        (sr.broadcast_to(("n", "*B", "n"), (2, "*B", 3)), "broadcast-to"),
+        (sr.broadcast_to(("n", "n"), ("*B", 2, 3)), "broadcast-to"),
+        (sr.matmul(("*B", "n", 4, "n"), (2, 3, 5)), "matmul-core"),
+        (sr.matmul(("n", "*B", 4, "n"), (2, "*B", 3, 5)), "matmul-core"),
+        (sr.vecdot(("*B", "n", "n"), (2, 3)), "vecdot-core"),
+        (sr.vecdot(("*B", "n", "n"), ("*B", 2, 3)), "vecdot-core"),
+    ):
+        assert isinstance(answer, sr.Unknown), answer
+        assert isinstance(answer.likely, sr.Refused), (answer, answer.likely)
+        assert answer.likely.refusal.kind == kind
+
+
+@numpy_only
+def test_negative_operand_size_in_joint_checks_331() -> None:
+    # Sizes with negative terms rule out or join constraints (issue #331, item 2).
+    assert isinstance(sr.matmul(("n-5", "n"), (3,)), sr.Refused)
+    assert isinstance(sr.dot(("n-5", "n"), (3,)), sr.Refused)
+    assert isinstance(sr.inner(("n-5", "n"), (3,)), sr.Refused)
+    assert isinstance(sr.tensordot(("n-5", "n"), (3,), ([1], [0])), sr.Refused)
+    assert isinstance(sr.tensordot(("n", "m", "n-m"), (3, 4), ([0, 1], [0, 1])), sr.Refused)
+    bcast = sr.broadcast(("n", "m", "n-m"), (3, 4, 1))
+    assert isinstance(bcast, sr.Unknown)
+    assert isinstance(bcast.likely, sr.Refused) and bcast.likely.refusal.kind == "broadcast"
+    # A run does not hide a negative operand size forced by core sizes.
+    assert isinstance(sr.dot(("*B", "n-5", "n"), (3,)), sr.Refused)
+    assert isinstance(sr.inner(("*B", "n-5", "n"), (3,)), sr.Refused)
+
+
+@numpy_only
+def test_slice_length_respects_facts_331() -> None:
+    # on_a_long_axis / bound_at respect active facts (issue #331, item 3).
+    low = sr.Facts().at_most("k", 1)
+    length = sr.slice_length(4, slice(sr.sym("n"), sr.sym("k")), facts=low)
+    assert isinstance(length, sr.Unknown) and length.likely == sr.Known(0)
+    assert sr.dims.bounds(length.likely.value, low) == (0, 0)
+    # Coupled facts where span <= 0 also clamp likely length to 0.
+    ordered = sr.Facts().at_most("k", "n").at_most("n", 3)
+    coupled = sr.slice_length(4, slice(sr.sym("n"), sr.sym("k")), facts=ordered)
+    assert coupled == sr.Known(0) or (isinstance(coupled, sr.Unknown) and coupled.likely == sr.Known(0))
+
+
+@numpy_only
+def test_index_array_empty_by_facts_331() -> None:
+    # An index array made empty by facts is never out of bounds (issue #331, item 4).
+    zero = sr.Facts().equal("n", 0)
+    n, m = sr.sym("n"), sr.sym("m")
+    assert sr.index((0, 0), sr.IntArray(("n",)), facts=zero) == sr.Known((n, 0))
+    assert sr.index((0, 3), sr.IntArray(("n",)), facts=zero) == sr.Known((n, 3))
+    assert sr.index((0, 0), sr.IntArray(("n", "m")), facts=zero) == sr.Known((n, m, 0))
+
+
+@numpy_only
+def test_partition_empty_when_large_331() -> None:
+    # partition / argpartition read empty-when-large arrays as likely valid (issue #331, item 5).
+    for answer in (
+        sr.partition(("2 - m",), 3),
+        sr.argpartition(("2 - m",), 3),
+        sr.partition(("n", "2 - m"), 2**63 - 1, axis=0),
+        sr.argpartition(("n", "2 - m"), 2**63 - 1, axis=0),
+    ):
+        assert isinstance(answer, sr.Unknown), answer
+        assert isinstance(answer.likely, sr.Known), answer
+    # When no axis is empty when large, the 2**63 branch stays likely refused.
+    huge = sr.partition(("n", "m"), 2**63 - 1, axis=0)
+    assert isinstance(huge, sr.Unknown) and isinstance(huge.likely, sr.Refused)
+    assert huge.likely.refusal.kind == "kth-out-of-bounds"
+
+
+@numpy_only
+def test_negative_when_large_counts_331() -> None:
+    # Counts negative wherever no name is 0 or 1 are likely refused (issue #331, item 6).
+    for answer, kind in (
+        (sr.like((3,), "1 - n"), "negative-size"),
+        (sr.tile((3,), "1 - n"), "negative-size"),
+        (sr.repeat((3,), "1 - n"), "negative-size"),
+        (sr.repeat((2,), [1, "1 - n"], axis=0), "negative-size"),
+        (sr.pad((3,), "1 - n"), "pad-width"),
+        (sr.broadcast_to((1,), ("1 - n",)), "broadcast-to-negative"),
+        (sr.squeeze(("n",), 0), "squeeze-size"),
+    ):
+        assert isinstance(answer, sr.Unknown), answer
+        assert isinstance(answer.likely, sr.Refused), (answer, answer.likely)
+        assert answer.likely.refusal.kind == kind
+    # A count such as `n - 1` stays likely the result shape.
+    for answer in (
+        sr.like((3,), "n - 1"),
+        sr.tile((3,), "n - 1"),
+        sr.repeat((3,), "n - 1"),
+        sr.broadcast_to((1,), ("n - 1",)),
+    ):
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Known)
+    # On an axis empty when large, NumPy skips the negative count.
+    for answer in (sr.tile(("2 - m",), "1 - n"), sr.repeat(("2 - m",), "1 - n", axis=0)):
+        assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Known)
+

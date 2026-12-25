@@ -136,7 +136,13 @@ def like(
     doubtful = [size for size in out if not isinstance(size, AnyDim) and not never_negative(size)]
     if doubtful:
         # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
-        return Unknown(f"like: the size {fmt(doubtful[0])} in {fmt_shape(out)} may be negative", Known(out))
+        # A size such as `1 - n` is negative wherever no name is 0 or 1: likely refused.
+        likely: Known[Shape] | Refused = (
+            refused("negative-size", f"the shape {fmt_shape(out)} has a negative size")
+            if any(below_when_large(size, 0) for size in doubtful)
+            else Known(out)
+        )
+        return Unknown(f"like: the size {fmt(doubtful[0])} in {fmt_shape(out)} may be negative", likely)
     return Known(out)
 
 
@@ -604,8 +610,18 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
         if unread:
             return Known(emptied)
         # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
+        # A count such as `1 - n` is negative wherever no name is 0 or 1, beside a size that is not
+        # empty when large (or under a library that refuses it on an empty array too): likely refused.
+        likely_bad = any(
+            below_when_large(count, 0) and (refuses or not below_when_large(size, 1))
+            for size, count in zip(operand, counts, strict=True)
+            if not isinstance(count, AnyDim) and not never_negative(count)
+        )
         return with_cases(
-            Unknown(f"tile: a repetition in {_written(tuple(counts))} may be negative", Known(out)),
+            Unknown(
+                f"tile: a repetition in {_written(tuple(counts))} may be negative",
+                negative if likely_bad else Known(out),
+            ),
             [partial(_tile_split, operand, counts, refuses, negative)],
         )
     if refuses:
@@ -889,8 +905,11 @@ def repeat(
             return Known(before + (0,) + after)
         if not at_most(count, -1):
             # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
+            # A count such as `1 - n` is negative wherever no name is 0 or 1: likely refused,
+            # unless the library accepts it on an empty axis and the axis is empty when large.
+            likely_bad = below_when_large(count, 0) and (always_refused or not below_when_large(size, 1))
             return with_cases(
-                Unknown(f"repeat: the count {fmt(count)} may be negative", answer),
+                Unknown(f"repeat: the count {fmt(count)} may be negative", negative if likely_bad else answer),
                 [partial(_repeat_one_split, before, size, after, count, always_refused, negative)],
             )
         if at_least(size, 1):
@@ -927,6 +946,8 @@ def repeat(
         likely = mismatch
     doubtful = [count for count in counts if not isinstance(count, AnyDim) and not never_negative(count)]
     if doubtful:
+        if not isinstance(likely, Refused) and any(below_when_large(count, 0) for count in doubtful):
+            likely = negative
         message = f"repeat: the count {fmt(doubtful[0])} may be negative" + (
             "" if equal(size, len(counts)) else f"; {message}"
         )
@@ -1086,18 +1107,20 @@ def _in_bounds(name: str, operand: Sizes, fixed: int, written: int | None, indic
         if fits == TRUE:
             # As for `(5*n,)` and kth 2: either n is 0 or 5*n is at least 5.
             return out
+    empty_when_large = any(below_when_large(d, 1) for d in operand)
     late = next(((k, need) for k, need in needs if at_most(size, need - 1)), None)
     if late is not None:
         refusal = _out_of_bounds(name, late[0], size, fixed, written)
         if at_least(total, 1):
             return refusal
-        answer: Unknown[Shape] = Unknown(f"{refusal.refusal.message}: refused unless the array is empty", refusal)
+        likely: Known[Shape] | Refused = out if empty_when_large else refusal
+        answer: Unknown[Shape] = Unknown(f"{refusal.refusal.message}: refused unless the array is empty", likely)
     else:
         k, need = next((k, need) for k, need in needs if not at_least(size, need))
         unless = "" if at_least(total, 1) else ", or the array to be empty"
         reason = f"{name}: kth {k} needs {fmt(size)} to be at least {need}{unless}"
         past = next((k for k, need in needs if need >= INTP), None)
-        if past is not None:
+        if past is not None and not empty_when_large:
             # No axis is as long as intp has values, as `2**63` read into intp asks: likely refused.
             answer = Unknown(reason, _out_of_bounds(name, past, size, fixed, written))
         else:

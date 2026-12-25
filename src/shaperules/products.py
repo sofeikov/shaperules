@@ -17,6 +17,7 @@ from ._assemble import (
     checked_first,
     forced,
     joint_conflict,
+    joint_unsat,
     meet,
     meet_split,
     refine_conflict,
@@ -124,6 +125,7 @@ def dot(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None) -
     core = meet(sizes, refusal, "the summed sizes of the product")
     kept = left[:-1] + (right[:-2] + right[-1:] if len(right) >= 2 else ())
     answer = _product("dot", left, right, [core], kept)
+    answer = _core_joint(answer, core, sizes, refusal, (left, right))
     if any_run((left, right)):
         return answer
     return with_cases(answer, [partial(meet_split, sizes, refusal, keep=False), *kept])
@@ -172,6 +174,7 @@ def inner(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None)
     core = meet(sizes, refusal, "the last sizes of the product")
     kept = left[:-1] + right[:-1]
     answer = _product("inner", left, right, [core], kept)
+    answer = _core_joint(answer, core, sizes, refusal, (left, right))
     if any_run((left, right)):
         return answer
     return with_cases(answer, [partial(meet_split, sizes, refusal, keep=False), *kept])
@@ -505,9 +508,9 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
     # NumPy's gufunc checks the sizes summed over before the leading axes, as with integer sizes.
     apart = between(refusal, *core_sizes)
     answer = checked_first(check_only(core), leading, apart)
+    answer = fit_at_once(answer, core, core_sizes, refusal, (rest_a, rest_b), left, right, "vecdot")
     if any_run((left, right)):
         return answer
-    answer = fit_at_once(answer, core, core_sizes, refusal, (rest_a, rest_b), left, right, "vecdot")
     core_pieces: list[Later] = (
         [partial(meet_split, core_sizes, refusal, keep=False)] if isinstance(core, Unknown) else []
     )
@@ -690,6 +693,31 @@ def _entry(rule: str, axis: int, shape: Shape) -> int | Refused | Unknown[Shape]
     return in_run(rule, axis, shape) if found is None else found
 
 
+def _core_joint(
+    answer: Outcome[Shape],
+    core: Outcome[Dim],
+    sizes: Sequence[Dim],
+    refusal: Refusal,
+    operands: tuple[Shape, Shape],
+) -> Outcome[Shape]:
+    """Check a single-pair product's core constraint against operand sizes (such as `n - 5`)."""
+    if not isinstance(answer, Unknown) or not isinstance(core, Unknown):
+        return answer
+    a, b = sizes
+    if isinstance(a, AnyDim) or isinstance(b, AnyDim):
+        return answer
+    pair = [("meet", a, b)]
+    all_sizes = [d for s in operands for d in s if not isinstance(d, Run)]
+    facts = ACTIVE.get()
+    if joint_unsat(pair, sizes=all_sizes, facts=facts):
+        return Refused(refusal)
+    if not isinstance(answer.likely, Refused) and joint_unsat(
+        pair, sizes=all_sizes, facts=facts, assume_large=True
+    ):
+        return Unknown(answer.reason, Refused(refusal), answer.doubts, answer.partial)
+    return answer
+
+
 def _product(
     rule: str, left: Shape, right: Shape, checks: Sequence[Outcome[Dim]], kept: Shape
 ) -> Outcome[Shape]:
@@ -749,7 +777,7 @@ def _never_all(
                 f"summed sizes make {given}",
                 sizes=(a, b),
             )
-    if len(pending) >= 2:
+    if pending:
         kind = "broadcast" if broadcasts else "meet"
         pairs = [
             (i, [(kind, a, b)])
