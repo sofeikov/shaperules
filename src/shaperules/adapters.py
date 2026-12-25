@@ -47,7 +47,6 @@ from .dims import (
     equal,
     fmt_shape,
     mul,
-    names,
     normalize,
     prod,
     run_at,
@@ -1018,18 +1017,57 @@ def _expand_factor(factor: PolyForm, split_map: Mapping[PolyForm, Counter[PolyFo
     return out
 
 
-def _prime_factors(value: int) -> Counter[int]:
-    """Return the prime factorization of a positive integer."""
+def _coprime_base(values: Iterable[int]) -> list[int]:
+    """Return a pairwise-coprime basis of integers greater than 1 generating all `values`."""
+    base: list[int] = []
+    pending = [value for value in values if value > 1]
+    while pending:
+        item = pending.pop()
+        if item <= 1:
+            continue
+        for index, atom in enumerate(base):
+            common = math.gcd(item, atom)
+            if common == 1:
+                continue
+            atom_rest = atom // common
+            item_rest = item // common
+            if atom_rest == 1:
+                # `atom` divides `item`: keep `atom` and re-check the stripped remainder.
+                while item_rest % atom == 0:
+                    item_rest //= atom
+                if item_rest > 1:
+                    pending.append(item_rest)
+            else:
+                while atom_rest % common == 0:
+                    atom_rest //= common
+                while item_rest % common == 0:
+                    item_rest //= common
+                if atom_rest > 1:
+                    base[index] = atom_rest
+                else:
+                    base.pop(index)
+                pending.append(common)
+                if item_rest > 1:
+                    pending.append(item_rest)
+            break
+        else:
+            base.append(item)
+    return base
+
+
+def _coprime_factors(value: int, base: Sequence[int]) -> Counter[int]:
+    """Factor a positive integer into powers of the pairwise-coprime integers in `base`."""
     out: Counter[int] = Counter()
-    n = value
-    d = 2
-    while d * d <= n:
-        while n % d == 0:
-            out[d] += 1
-            n //= d
-        d += 1 if d == 2 else 2
-    if n > 1:
-        out[n] += 1
+    remaining = value
+    for atom in base:
+        count = 0
+        while remaining % atom == 0:
+            remaining //= atom
+            count += 1
+        if count:
+            out[atom] = count
+            if remaining == 1:
+                break
     return out
 
 
@@ -1070,11 +1108,13 @@ def _refine(src_dims: Sequence[Dim], tgt_dims: Sequence[Dim], facts: Facts | Non
         ints.append(content)
         factors.append(counts)
 
-    # Keep integer contents unsplit when their multisets (>1) already match 1-to-1.
+    # Keep integer contents unsplit when their multisets (>1) already match 1-to-1;
+    # otherwise refine them into a pairwise-coprime GCD basis without factoring large primes.
     matched = Counter(v for v in ints[:n_src] if v > 1) == Counter(v for v in ints[n_src:] if v > 1)
+    basis = [] if matched else _coprime_base(v for v in ints if v > 1)
     for content, counts in zip(ints, factors, strict=True):
         if content > 1:
-            counts.update({content: 1} if matched else _prime_factors(content))
+            counts.update({content: 1} if matched else _coprime_factors(content, basis))
 
     # Order the distinct atoms deterministically.
     atoms = tuple(sorted({atom for counts in factors for atom in counts}, key=_dim_sort_key))
@@ -1486,7 +1526,10 @@ def _prove_buffer(
 
     # With points, most of the questions of the walk are answered without Z3.
     sizes_of = (*source, *initial_layout.shape, *initial_layout.strides, initial_layout.offset)
-    seen = seeing(Facts() if facts is None else facts, (name for size in sizes_of for name in names(size)))
+    seen = seeing(
+        Facts() if facts is None else facts,
+        (name for size in sizes_of if isinstance(size, PolyForm) for name in forms.names(size)),
+    )
     pre = requires(_adapter_chain(steps, source, initial_layout), facts=seen, expect=target, no_copy=True)
     left = _reduce(pre.guard, seen, rlimit=_LAYOUT_RLIMIT)
     if left == TRUE:

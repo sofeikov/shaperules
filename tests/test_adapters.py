@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import copy
 import itertools
+import math
 import os
 import pickle
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -949,3 +951,61 @@ def test_adapters_internal_caps_set_truncated(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(adapters, "_MAX_PATH_NODES", 1)
     path, cut = adapters._hamiltonian_path([0, 1, 2], {0: [1, 2], 1: [2, 0], 2: [0, 1]})
     assert path is None and cut
+
+
+def test_adapter_with_negative_stride_and_offset_layout() -> None:
+    """Issue #401: `_prove_buffer` skips negative strides and offsets instead of passing them to `dims.names`."""
+    c_layout = sr.layout.c_order(("A", "A", 2))
+    reversed_layout = sr.layout.index(c_layout, (slice(None), slice(None), slice(None, None, -1))).unwrap()
+    assert reversed_layout.strides[-1] == -1
+    found = sr.synthesize_adapter(reversed_layout.shape, expect=("A", "2*A"), layout=reversed_layout)
+    assert [str(adapter) for adapter in found] == ["reshape((A, 2*A))", "swapaxes(0, 1); reshape((A, 2*A))"]
+    assert all(isinstance(adapter.view, Unknown) and adapter.complete for adapter in found)
+
+    neg_offset = Layout(("A", 2), (2, -1), -1)
+    offset_found = sr.synthesize_adapter(neg_offset.shape, expect=("2*A",), layout=neg_offset)
+    assert [str(adapter) for adapter in offset_found] == ["reshape((2*A,))"]
+    assert isinstance(offset_found[0].view, Unknown) and offset_found[0].complete
+
+    neg_poly = sr.layout.index(sr.layout.c_order(("A", "B")), (slice(None, None, -1), slice(None))).unwrap()
+    poly_found = sr.synthesize_adapter(neg_poly.shape, expect=("A*B",), layout=neg_poly)
+    assert [str(adapter) for adapter in poly_found] == ["reshape((A*B,))"]
+    assert isinstance(poly_found[0].view, Unknown) and poly_found[0].complete
+
+
+def test_synthesize_adapter_with_large_prime_and_composite_sizes() -> None:
+    """Issue #329: pairwise-coprime GCD refinement handles large primes and composites without trial division."""
+    big_prime = 2**61 - 1
+    p = 2**31 - 1
+    q = 2**31 - 19
+    start = time.perf_counter()
+    for size in (10**12 + 39, 10**14 + 31, 10**16 + 61, big_prime, p * q, p * p):
+        found = sr.synthesize_adapter((size, 6), expect=(2, size, 3), max_candidates=1)
+        assert str(found[0]) == f"reshape(({size}, 2, 3)); swapaxes(0, 1)"
+        assert found[0].zero_copy is True and not found[0].mixes_axes
+    split_pq = sr.synthesize_adapter((p * q, 6), expect=(2 * p, 3 * q), max_candidates=1)
+    assert str(split_pq[0]) == f"reshape(({p}, {q}, 2, 3)); swapaxes(1, 2); reshape(({2 * p}, {3 * q}))"
+    split_pp = sr.synthesize_adapter((p * p, 6), expect=(2 * p, 3 * p), max_candidates=1)
+    assert str(split_pp[0]) == f"reshape(({p}, {p}, 2, 3)); swapaxes(1, 2); reshape(({2 * p}, {3 * p}))"
+    assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("values", [
+    [4, 6],
+    [6, 4],
+    [12, 18],
+    [18, 12],
+    [2**60, 2**31],
+    [2**31, 2**60],
+    [36, 54, 12, 18],
+    [6, 10, 15, 30],
+])
+def test_coprime_base_is_pairwise_coprime_and_generates_inputs(values: list[int]) -> None:
+    """`_coprime_base` produces pairwise-coprime atoms > 1 that factor every input exactly."""
+    basis = adapters._coprime_base(values)
+    assert all(atom > 1 for atom in basis)
+    for left, right in itertools.combinations(basis, 2):
+        assert math.gcd(left, right) == 1
+    for value in values:
+        factors = adapters._coprime_factors(value, basis)
+        assert math.prod(atom**power for atom, power in factors.items()) == value
