@@ -1498,6 +1498,101 @@ def test_requires_no_copy_knows_c_order_where_sizes_may_be_0(
         assert not made.size or np.shares_memory(made, np.reshape(made, (-1,)))
 
 
+@pytest.mark.parametrize("axis", [0, 1, 2, 3])
+@pytest.mark.parametrize("build_facts", [
+    lambda name: sr.Facts().equal(name, 1),
+    lambda name: sr.Facts().at_least(name, 1).at_most(name, 1),
+    lambda name: sr.Facts().equal(name, "k").equal("k", 1),
+    lambda name: sr.Facts().at_least(name, 1).at_most(name, 2).not_equal(name, 2),
+])
+def test_requires_no_copy_unit_axis_fact_matches_literal_one(
+    axis: int, build_facts: Callable[[str], sr.Facts]
+) -> None:
+    """A fact pinning an axis to 1 gives the same proof and guard as a literal 1 in the shape (#359)."""
+    names = ("b", "c", "h", "w")
+    pinned = names[axis]
+    literal_shape = tuple(1 if i == axis else name for i, name in enumerate(names))
+    steps = [Step("broadcast", Ref("x"), Ref("x")), Step("reshape", Ref(0), ("b", -1))]
+    literal_steps = [Step("broadcast", Ref("x"), Ref("x")), Step("reshape", Ref(0), (1 if axis == 0 else "b", -1))]
+    by_fact = sr.requires(Chain({"x": names}, steps), facts=build_facts(pinned), no_copy=True)
+    by_literal = sr.requires(Chain({"x": literal_shape}, literal_steps), no_copy=True)
+    assert by_fact.complete is True
+    assert by_literal.complete is True
+    assert by_fact.open == ()
+    assert by_fact.guard == by_literal.guard
+    # Cross-check against NumPy on small sizes including 0s.
+    for other in itertools.product((0, 1, 2), repeat=3):
+        sizes = dict(zip([n for i, n in enumerate(names) if i != axis], other, strict=True))
+        sizes[pinned] = 1
+        x = np.zeros(tuple(sizes[n] for n in names))
+        if sizes["b"] == 0:
+            assert not by_fact.guard.holds(sizes)
+            continue
+        assert by_fact.guard.holds(sizes)
+        np.reshape(x + x, (sizes["b"], x[0].size), copy=False)
+
+
+def test_requires_no_copy_unit_axis_fact_small_and_other_rules() -> None:
+    """Unit-axis facts preserve C-order proofs for ravel, where, cumulative, concatenate, and sum (#359)."""
+    c_one = sr.Facts().equal("c", 1)
+    small = Chain({"x": ("n", "c")}, [Step("broadcast", Ref("x"), Ref("x")), Step("ravel", Ref(0))])
+    small_pre = sr.requires(small, facts=c_one, no_copy=True)
+    assert small_pre.complete is True and small_pre.guard == TRUE
+    assert chains._c_laid(chains._in_c_order(("n", "c")), c_one) is True
+    for n in range(4):
+        x = np.zeros((n, 1))
+        np.reshape(x + x, (-1,), copy=False)
+
+    names = ("b", "c", "h", "w")
+    literal_names = ("b", 1, "h", "w")
+    for op, run in (
+        (Step("where", Ref("x"), Ref("x"), Ref("x")), lambda x: np.where(x, x, x)),
+        (Step("cumulative", Ref("x"), axis=0), lambda x: np.cumsum(x, axis=0)),
+        (Step("concatenate", [Ref("x"), Ref("x")], axis=0), lambda x: np.concatenate([x, x], axis=0)),
+        (Step("reduce_shape", "sum", Ref("x"), axis=-1), lambda x: np.sum(x, axis=-1)),
+    ):
+        for tail in (Step("reshape", Ref(0), ("b", -1)), Step("ravel", Ref(0))):
+            by_fact = sr.requires(Chain({"x": names}, [op, tail]), facts=c_one, no_copy=True)
+            by_literal = sr.requires(Chain({"x": literal_names}, [op, tail]), no_copy=True)
+            assert by_fact.complete is True and by_fact.open == ()
+            assert by_fact.guard == by_literal.guard
+            for b, h, w in itertools.product((0, 1, 2), repeat=3):
+                out = run(np.zeros((b, 1, h, w)))
+                if tail.rule == "ravel":
+                    assert by_fact.guard.holds({"b": b, "c": 1, "h": h, "w": w})
+                    np.reshape(out, (-1,), copy=False)
+                elif b >= 1:
+                    assert by_fact.guard.holds({"b": b, "c": 1, "h": h, "w": w})
+                    np.reshape(out, (b, -1), copy=False)
+                else:
+                    assert not by_fact.guard.holds({"b": b, "c": 1, "h": h, "w": w})
+
+    # `sum` over the last axis with w == 1 also hits `_c_laid` before `reshape(("b", -1))`.
+    w_one = sr.Facts().equal("w", 1)
+    sum_last = [Step("reduce_shape", "sum", Ref("x"), axis=-1), Step("reshape", Ref(0), ("b", -1))]
+    assert sr.requires(Chain({"x": names}, sum_last), facts=w_one, no_copy=True).guard == sr.requires(
+        Chain({"x": ("b", "c", "h", 1)}, sum_last), no_copy=True
+    ).guard
+
+
+def test_c_laid_drops_zero_and_non_constant_facts_when_empty_possible() -> None:
+    """When a size may be 0, `_c_laid` keeps positive integer pins and drops 0 and non-constant facts (#359)."""
+    b, c, h = sr.dim("b"), sr.dim("c"), sr.dim("h")
+    # `b*c == c` holds only when `c == 0`; `c == 0` must not be kept in `known`.
+    zero_only = chains._Laid(sr.layout.Layout((b, c), (sr.dims.mul(b, c), 1)))
+    assert chains._c_laid(zero_only, sr.Facts().equal("c", 0)) is False
+    # `c == 2` is a positive constant pin, so it acts like a literal 2 even when `b` and `h` may be 0.
+    pos_pin = chains._Laid(sr.layout.Layout((b, c, h), (sr.dims.mul(c, h), h, 1)))
+    assert chains._c_laid(pos_pin, sr.Facts().equal("c", 2)) is True
+    # A non-constant pin `b == h` is not kept when sizes may be 0.
+    sym_stride = chains._Laid(sr.layout.Layout((b, h), (b, 1)))
+    assert chains._c_laid(sym_stride, sr.Facts().equal("b", "h")) is False
+    # A fresh name pinned to 1 is also preserved cleanly.
+    fresh_c = sr.fresh("c")
+    fresh_laid = chains._in_c_order((b, fresh_c, h))
+    assert chains._c_laid(fresh_laid, sr.Facts().equal(fresh_c, 1)) is True
+
+
 @pytest.mark.parametrize(("shape", "steps", "run"), [
     ((3, 2, 0), [Step("broadcast", Ref(0), Ref(0))], lambda x: x + x),
     (("a", 2, 0), [Step("broadcast", Ref(0), Ref(0))], lambda x: x + x),

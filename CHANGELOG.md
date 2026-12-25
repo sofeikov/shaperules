@@ -8,6 +8,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 - Fixed type hints that rejected documented calls under `mypy --strict` ([#362](https://github.com/sofeikov/shaperules/issues/362)): `Refused.unwrap` and `Unknown.unwrap` now return `NoReturn`, `broadcast` and `broadcast_arrays` accept `int` and `np.integer[Any]`, `dims.prod` accepts `Iterable[DimLike | Run]`, and `DimLike`, `Axis` and single-axis arguments in `axes` accept `np.integer[Any]` under `TYPE_CHECKING`, checked in CI via `tests/typing_client.py`.
 - Updated `docs/guide/answers.md` to list `n != m` among conditions `Condition.as_facts` converts to `Facts` (and `n + 1 != 2*m` among those returning `None`), and updated `docs/guide/torch.md` to note that `torch.sum` and `torch.mean` require explicit `dim=None` alongside `keepdim=True` ([#370](https://github.com/sofeikov/shaperules/issues/370)).
+- `sr.requires(..., no_copy=True)` keeps facts that pin a name to a positive integer when checking C order where a size may be 0, so a unit-axis fact such as `c == 1` gives the same proof and guard as a literal `1` in the shape ([#359](https://github.com/sofeikov/shaperules/issues/359)).
 
 ### Internal
 

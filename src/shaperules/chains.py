@@ -1365,6 +1365,17 @@ def _operands(value: Any) -> list[Ref]:
     return []
 
 
+def _positive_constants(facts: Facts) -> Facts:
+    """The facts that pin a name to a positive integer constant `k >= 1`."""
+    pinned = [(who, value) for who, value in facts._fixed.items() if type(value) is int and value >= 1]
+    if not pinned:
+        return Facts()
+    known = Facts()
+    for who, value in pinned:
+        known = known.equal(forms.atom(who), value)
+    return known
+
+
 def _c_laid(held: _Held, facts: Facts) -> bool:
     """Whether the strides of a value are known to be those of C order, or it is a NumPy scalar, which has none.
 
@@ -1384,7 +1395,8 @@ def _c_laid(held: _Held, facts: Facts) -> bool:
     if held.unsure and not full and len(axes) > 1:
         return False
     # Where a size may be 0, `b*c == c` may hold for `c == 0` alone, and the strides are then not these products.
-    known = facts if full else Facts()
+    # A name pinned to a positive integer acts like a literal in the shape and cannot make a 0-only equality.
+    known = facts if full else _positive_constants(facts)
     # Where a size is 0 the strides are still those of the array it was cut from: each at least the one after it.
     empty = any(size == 0 for size, _ in axes)
     step: Dim | int = 1
