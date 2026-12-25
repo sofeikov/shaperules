@@ -33,7 +33,7 @@ from typing import Any, ParamSpec, TypeVar, cast
 
 from . import _points, _smt, _witness, forms
 from ._context import ACTIVE
-from ._read import as_integer
+from ._read import _AxisInt, as_integer
 from .dims import (
     ANY,
     AnyDim,
@@ -237,7 +237,7 @@ class Facts:
         out._set((*self._stated, fact), _points.narrowed(self._seen, (fact,)))
         return out
 
-    def at_least(self, name: DimLike, bound: int) -> Facts:
+    def at_least(self, name: DimLike, bound: _AxisInt) -> Facts:
         """These facts and `name >= bound`.
 
         Args:
@@ -373,7 +373,7 @@ class Facts:
         a, b = (who, other) if who < other else (other, who)
         return self._with((a, "!=", forms.atom(b)))
 
-    def multiple_of(self, name: DimLike, divisor: int) -> Facts:
+    def multiple_of(self, name: DimLike, divisor: _AxisInt) -> Facts:
         """These facts and "`divisor` divides `name`", `name % divisor == 0`.
 
         Args:
@@ -439,7 +439,7 @@ class Facts:
         ways = [self._written(sizes, values) for values in (self._fixed, *(other for other, _ in self._others))]
         return tuple(dict.fromkeys(ways))
 
-    def rank_at_least(self, run: str | Run, bound: int) -> Facts:
+    def rank_at_least(self, run: str | Run, bound: _AxisInt) -> Facts:
         """These facts and "the run has at least `bound` axes".
 
         A run can be empty, as a name can be 0, so `broadcast(("*B",),

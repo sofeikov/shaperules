@@ -17,12 +17,19 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterable
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from ._context import LIBRARY
 from ._libraries.records import SeveralAxes
 from .forms import PolyForm
 from .outcome import Refused, refused
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    _AxisInt: TypeAlias = int | np.integer[Any]
+else:
+    _AxisInt = int
 
 C_INT = 2**31
 """An axis fits a C `int`: from -2**31 to 2**31 - 1."""

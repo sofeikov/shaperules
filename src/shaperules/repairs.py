@@ -23,6 +23,7 @@ from typing import Any, cast
 
 from . import forms
 from ._gate import gated
+from ._read import _AxisInt
 from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, equal, names, run_at, run_names
 from .elementwise import broadcast, matmul
 from .facts import Facts
@@ -118,7 +119,7 @@ def repairs(
     operands: Sequence[ShapeLike | str],
     expect: ShapeLike | str | None = None,
     *,
-    axis: int | None = 0,
+    axis: _AxisInt | None = 0,
     facts: Facts | None = None,
 ) -> tuple[Repair, ...]:
     """The small edits of a call's operands after which the rule answers `Known`.

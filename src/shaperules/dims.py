@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Final, TypeAlias, TypeVar, cast
 
 from . import _points, _smt, forms
 from ._context import ACTIVE
-from ._read import as_integer, integer, is_bool, is_scalar_int
+from ._read import _AxisInt, as_integer, integer, is_bool, is_scalar_int
 from .forms import PolyForm
 
 if TYPE_CHECKING:
@@ -681,7 +681,7 @@ def prod(dims: Iterable[DimLike | Run]) -> Dim:
     return out
 
 
-def floordiv(a: DimLike, b: int) -> Dim:
+def floordiv(a: DimLike, b: _AxisInt) -> Dim:
     """A size divided by a positive integer, rounded down.
 
     Args:
@@ -888,7 +888,7 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     return False
 
 
-def can_be(value: DimLike, target: int, facts: Facts | None = None) -> bool:
+def can_be(value: DimLike, target: _AxisInt, facts: Facts | None = None) -> bool:
     """Whether a size may equal an integer for some assignment of its names.
 
     Args:
@@ -942,7 +942,7 @@ def can_be(value: DimLike, target: int, facts: Facts | None = None) -> bool:
     return True
 
 
-def at_least(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
+def at_least(value: DimLike, bound: _AxisInt, facts: Facts | None = None) -> bool:
     """Whether a size is provably no smaller than an integer.
 
     Every size is at least 0. Beyond that, the proof is the form's own
@@ -979,7 +979,7 @@ def at_least(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
     return False
 
 
-def at_most(value: DimLike, bound: int, facts: Facts | None = None) -> bool:
+def at_most(value: DimLike, bound: _AxisInt, facts: Facts | None = None) -> bool:
     """Whether a size is provably no larger than an integer.
 
     Args:

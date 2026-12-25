@@ -26,7 +26,7 @@ from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._libraries.records import CheckOrder, EmptyOperand
 from ._raises import UNMEASURED
-from ._read import INTP, as_integer, casts, checks_intp, is_one, one_axis, past_int32, ravelled, wide_axes
+from ._read import INTP, _AxisInt, as_integer, casts, is_one, one_axis, past_int32, ravelled, wide_axes
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
 from .cases import FALSE, TRUE, Case, Condition, Split, _divides, all_of, compare, divides
@@ -566,7 +566,7 @@ _DROPPED = EmptyOperand.DROPPED
 @gated
 @uses_facts
 def concatenate(
-    shapes: Sequence[ShapeLike | str], axis: int | None = 0, *, facts: Facts | None = None
+    shapes: Sequence[ShapeLike | str], axis: _AxisInt | None = 0, *, facts: Facts | None = None
 ) -> Outcome[Shape]:
     """The shape of `numpy.concatenate`.
 
@@ -611,9 +611,9 @@ def concatenate(
     library = LIBRARY.get()
     if axis is None and not library.joins.flat_axis:
         return Unknown(f"{library.name}'s concatenate takes no axis=None: it has no counterpart")
-    if axis is not None and checks_intp():
+    if axis is not None:
         # NumPy converts the axis to a C int before it looks at the arrays: a float is a TypeError first.
-        _index(axis)
+        axis = _index(axis)
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "concatenate: need at least one array")
@@ -721,7 +721,7 @@ def _first_apart(
 
 @gated
 @uses_facts
-def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | None = None) -> Outcome[Shape]:
+def stack(shapes: Sequence[ShapeLike | str], axis: _AxisInt = 0, *, facts: Facts | None = None) -> Outcome[Shape]:
     """The shape of `numpy.stack`.
 
     Args:
@@ -754,14 +754,15 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     head = every[0]
     if axis_first and run_at(head) is None:
         # torch places the new axis among the first array's axes before it compares the shapes.
-        fixed = _normalize_axis(axis, len(head) + 1)
+        fixed = _normalize_axis(_index(axis), len(head) + 1)
         if isinstance(fixed, Refused):
             return fixed
     if any(run_at(s) is not None for s in every):
-        answer = _stack_runs(every, axis)
-        if axis_first and isinstance(answer, Refused) and not _always_in_range(head, axis):
+        axis_int = _index(axis)
+        answer = _stack_runs(every, axis_int)
+        if axis_first and isinstance(answer, Refused) and not _always_in_range(head, axis_int):
             return Unknown(
-                f"stack: axis {axis} may be out of range for {fmt_shape(head)}, which is checked before the shapes",
+                f"stack: axis {axis_int} may be out of range for {fmt_shape(head)}, which is checked before the shapes",
                 answer,
             )
         return answer
@@ -785,7 +786,7 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
     if never is not None:
         return _stack_never(listing, *never)
     # NumPy compares the shapes before it converts the axis too: a sequence or an axis past a C int is refused here.
-    fixed = spelled if spelled is not None else _normalize_axis(axis, rank + 1)
+    fixed = spelled if spelled is not None else _normalize_axis(_index(axis), rank + 1)
     if isinstance(fixed, Refused):
         # Shapes that turn out to differ are refused first, for that: which refusal holds depends on the sizes.
         checked = assemble(parts)

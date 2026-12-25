@@ -1253,3 +1253,22 @@ def test_axis_none_on_the_six_rules() -> None:
     assert sr.diff((), n=0, axis=None) == sr.Known(())  # type: ignore[arg-type]
     assert sr.diff((), n=1, axis=None).refusal.kind == "diff-scalar"  # type: ignore[arg-type,union-attr]
     assert sr.vecdot((), (), axis=None).refusal.kind == "vecdot-scalar"  # type: ignore[arg-type,union-attr]
+
+
+def test_numpy_int_control_arguments() -> None:
+    from shaperules import cases, dims, layout
+    from tests import typing_client
+
+    typing_client.main()
+    i0, i1, i2, i3 = np.int64(0), np.int64(1), np.int64(2), np.int64(3)
+    assert sr.normalize_axis(i1, i3) == 1 and type(sr.normalize_axis(i1, i3)) is int
+    assert sr.normalize_axes((i0, i2), i3) == (0, 2) and all(
+        type(a) is int for a in sr.normalize_axes((i0, i2), i3)  # type: ignore[union-attr]
+    )
+    assert sr.normalize_axes(None, i3) == (0, 1, 2)
+    assert sr.partition((5,), [i1, i2], axis=i0) == sr.Known((5,))
+    assert sr.argpartition((5,), [i1, i2], axis=i0) == sr.Known((5,))
+    assert layout.transpose(layout.c_order((3,)), i0).unwrap().shape == (3,)
+    assert dims.at_least(5, i2) is True
+    assert dims.at_most(2, i2) is True
+    assert str(cases.divides("n", i2)) == "n % 2 == 0"

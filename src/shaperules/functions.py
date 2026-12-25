@@ -33,6 +33,7 @@ from ._gate import gated
 from ._libraries.records import PadNegative, ScalarRepeat
 from ._read import (
     INTP,
+    _AxisInt,
     as_integer,
     casts,
     checks_intp,
@@ -91,7 +92,7 @@ Count = DimLike
 PadWidth = Count | Sequence[Count] | Sequence[Sequence[Count]]
 """The `pad_width` argument of `pad`: one width, one pair, or one pair per axis."""
 
-Kth = int | Sequence[int]
+Kth = _AxisInt | Sequence[_AxisInt]
 """The `kth` argument of `partition`: one index, or several."""
 
 PAD_MODES = (
@@ -408,8 +409,8 @@ def _written(value: object) -> str:
 @uses_facts
 def diff(
     shape: ShapeLike | str,
-    n: int = 1,
-    axis: int = -1,
+    n: _AxisInt = 1,
+    axis: _AxisInt = -1,
     prepend: ShapeLike | str | None = None,
     append: ShapeLike | str | None = None,
     *, facts: Facts | None = None,
@@ -451,7 +452,8 @@ def diff(
     wide = one_axis("diff", axis, allow_none=False) or wide_axes("diff", axis)
     if wide is not None:
         return wide
-    n = as_integer(n)  # type: ignore[assignment]
+    axis = _index(axis)
+    n = _index(n)
     if not operand and functions.diff_needs_an_axis:
         # Such a library checks the array before the order, so a negative `n` is refused for it too.
         return refused("diff-scalar", "diff: the array has no axes")
@@ -871,7 +873,11 @@ def _numpy_repeat_overflow(size: Dim, count: Dim) -> Unknown[Shape] | None:
 @gated
 @uses_facts
 def repeat(
-    shape: ShapeLike | str, repeats: Count | Sequence[Count], axis: int | None = None, *, facts: Facts | None = None
+    shape: ShapeLike | str,
+    repeats: Count | Sequence[Count],
+    axis: _AxisInt | None = None,
+    *,
+    facts: Facts | None = None,
 ) -> Outcome[Shape]:
     """The shape of `numpy.repeat`.
 
@@ -932,6 +938,8 @@ def repeat(
     wide = one_axis("repeat", axis) or wide_axes("repeat", axis)
     if wide is not None:
         return wide
+    if axis is not None:
+        axis = _index(axis)
     if casts():
         read = _numpy_repeats(repeats)
         if isinstance(read, Refused):
@@ -1102,7 +1110,7 @@ def searchsorted(a: ShapeLike | str, v: ShapeLike | str, *, facts: Facts | None 
 @gated
 @uses_facts
 def partition(
-    shape: ShapeLike | str, kth: Kth, axis: int | None = -1, *, facts: Facts | None = None
+    shape: ShapeLike | str, kth: Kth, axis: _AxisInt | None = -1, *, facts: Facts | None = None
 ) -> Outcome[Shape]:
     """The shape of `numpy.partition`: that of the array.
 
@@ -1141,7 +1149,7 @@ def partition(
 @gated
 @uses_facts
 def argpartition(
-    shape: ShapeLike | str, kth: Kth, axis: int | None = -1, *, facts: Facts | None = None
+    shape: ShapeLike | str, kth: Kth, axis: _AxisInt | None = -1, *, facts: Facts | None = None
 ) -> Outcome[Shape]:
     """The shape of `numpy.argpartition`: that of the array.
 
@@ -1164,7 +1172,7 @@ def argpartition(
     return _partition("argpartition", ranked(shape) or (1,), kth, axis)
 
 
-def _partition(name: str, operand: Sizes, kth: Kth, axis: int | None) -> Outcome[Shape]:
+def _partition(name: str, operand: Sizes, kth: Kth, axis: _AxisInt | None) -> Outcome[Shape]:
     wide = one_axis(name, axis)
     if wide is not None:
         return wide
