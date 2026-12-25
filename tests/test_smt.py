@@ -960,3 +960,92 @@ def test_a_model_of_the_rewritten_facts_keeps_to_the_facts() -> None:
     assert model is not None
     assert model["d"] % 8 == 0 and model["n"] == model["d"] // 8 + 1 and model["d"] >= 20
     assert model["d"] * model["n"] == model["q"] ** 2 + 95
+
+
+def test_product_bounds_floors_and_triangular_numbers() -> None:
+    # Issue #375: C1 to C6.
+    le = Facts().at_most("m", "n")
+    p = sr.parse
+    assert isinstance(sr.index(("h*w",), slice(None, p("4*(h//2)*(w//2)"))), Known)
+    assert isinstance(sr.pad(("h*w",), (0, p("64*((h+7)//8)*((w+7)//8) - h*w"))), Known)
+    assert isinstance(sr.index(("n*(n-1)//2",), slice(None, p("m*(m-1)//2")), facts=le), Known)
+    assert isinstance(
+        sr.index(("n*h*d",), slice(None, p("m*a*c")), facts=le.at_most("a", "h").at_most("c", "d")), Known
+    )
+    assert isinstance(sr.index(("n*n",), slice(None, p("4*j*j")), facts=Facts().at_most("j", "n//2")), Known)
+    assert dims.unequal("n*(n+1)//2", "m*(m+1)//2", Facts().not_equal("n", "m")) is True
+
+    # Related variants: mixed floor + ceiling, chained bounds, strict bounds, larger divisors.
+    assert dims.never_negative("h*w - 9*(h//3)*(w//3)") is True
+    assert dims.never_negative("16*((h+3)//4)*((w+3)//4) - h*w") is True
+    assert dims.never_negative("8*((n+7)//8) - n") is True
+    assert dims.never_negative("64*((h+7)//8)*((w+7)//8) - 4*(h//2)*(w//2)") is True
+    assert dims.never_negative("n*(n+1)//2 - m*(m+1)//2", le) is True
+    assert dims.never_negative("n*n - 9*j*j", Facts().at_most("j", "n//3")) is True
+    assert dims.never_negative("n*n - 4*j*j", Facts().at_most("j", "k").at_most("k", "n//2")) is True
+    assert dims.never_negative("c*c - a*a", Facts().at_most("a", "b").at_most("b", "c")) is True
+    assert _smt.prove_poly(Facts().at_most("m", "n - 1")._stated, dims.dim("n*n"), ">", dims.dim("m*m")) is True
+    assert dims.unequal("b*(n*(n+1)//2)", "b*(m*(m+1)//2)", Facts().not_equal("n", "m").at_least("b", 1)) is True
+
+    # Soundness: closely related false statements are never proven.
+    assert dims.never_negative("h*w - 4*(h//2)*(w//2) - 1") is False
+    assert dims.never_negative("64*((h+7)//8)*((w+7)//8) - h*w - 1") is False
+    assert dims.never_negative("n*(n-1)//2 - m*(m-1)//2") is False
+    assert dims.unequal("n*(n+1)//2", "m*(m+1)//2") is False
+    assert dims.unequal("n*(n-1)//2", "m*(m-1)//2", Facts().not_equal("n", "m")) is False
+    assert dims.never_negative("n*n - 4*j*j", Facts().at_most("j", "(n+1)//2")) is False
+
+
+@pytest.mark.parametrize(("expr", "want"), [
+    ("s*s - s", True),
+    ("2*m*s + s*s - s", True),
+    ("m*s*s - m*s", True),
+    ("s*s*s + s*s - 2*s", True),
+    ("s*s - s + 5", True),
+    ("s*s - 2*s", False),
+    ("m*s - s", False),
+    ("s*s - s - 1", False),
+    ("s*s*t - s*t", True),
+])
+def test_dominated_nonneg(expr: str, want: bool) -> None:
+    form = dims.dim(expr)
+    assert isinstance(form, forms.PolyForm)
+    assert _smt._dominated_nonneg(form) is want
+    if want:
+        for m, s, t in itertools.product(range(6), repeat=3):
+            assert forms.evaluate(form, {"m": m, "s": s, "t": t}) >= 0
+
+
+@pytest.mark.parametrize(("expr", "want"), [
+    ("n*n*n + n - 1010", {10}),
+    ("1010 - n*n*n - n", {10}),
+    ("n*n*n + n - 1011", set()),
+    ("n*n*n - 27", {3}),
+    ("n*n*n + n + 1", set()),
+    ("n*n*n + n", {0}),
+    ("n*n*n - n", None),
+])
+def test_monotone_univariate_sizes(expr: str, want: set[int] | None) -> None:
+    form = dims.dim(expr)
+    assert isinstance(form, forms.PolyForm)
+    assert _smt._sizes(form) == want
+    assert _smt._sizes(dims.sub("n*n*n", 10**4400)) is None  # type: ignore[arg-type]
+
+
+@given(
+    _FORMULAS,
+    st.lists(
+        st.tuples(st.sampled_from("abc"), st.sampled_from(["<=", ">=", "<", ">"]), _ATOMS),
+        max_size=3,
+    ),
+)
+@settings(max_examples=120, deadline=None)
+def test_slack_and_floor_clearance_are_sound(
+    terms: list[tuple[int, str]], raw_facts: list[tuple[str, str, str]]
+) -> None:
+    stated = _smt._canonical(tuple((who, op, dims.dim(bound)) for who, op, bound in raw_facts))
+    target = _formula(terms, 0)
+    if _smt._prove_nonneg_by_slack(stated, target, ">=", 0):
+        for s in _SIZES:
+            if all(_HOLDS[op](s[who], _at(bound, s)) for who, op, bound in stated):
+                assert _at(target, s) >= 0

@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from fractions import Fraction
 from functools import cached_property, lru_cache, reduce, wraps
 from itertools import islice
-from math import gcd, isqrt
+from math import gcd, isqrt, lcm
 from operator import mul
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, TypeVar
 
@@ -241,12 +241,44 @@ def _sizes(zero: PolyForm) -> set[int] | None:
         terms = dict(form.terms)
         a, b, c = terms.pop((name, name), 0), terms.pop((name,), 0), terms.pop((), 0)
         if terms or not (a or b):
-            return None
+            return _monotone_sizes(zero, name) if not forms.has_floor(zero) else None
         if not a:
             found.update([-c // b] if c % b == 0 else [])
         elif (square := b * b - 4 * a * c) >= 0 and isqrt(square) ** 2 == square:
             found.update(top // (2 * a) for top in (-b - isqrt(square), -b + isqrt(square)) if top % (2 * a) == 0)
     return {size for size in found if size >= 0 and forms.evaluate(zero, {name: size}) == 0}
+
+
+def _monotone_sizes(zero: PolyForm, name: str) -> set[int] | None:
+    """Every non-negative integer solution of a strictly monotone floor-free univariate polynomial `zero == 0`."""
+    non_const = [(mono, coeff) for mono, coeff in zero.terms if mono]
+    if not non_const:
+        return None
+    if all(coeff < 0 for _, coeff in non_const):
+        zero = forms.neg(zero)
+        non_const = [(mono, -coeff) for mono, coeff in non_const]
+    elif not all(coeff > 0 for _, coeff in non_const):
+        return None
+    target = -forms.constant(zero)
+    if target < 0:
+        return set()
+    if target == 0:
+        return {0}
+    if target.bit_length() > _MAX_BITS:
+        return None
+    min_deg = min(len(mono) for mono, _ in non_const)
+    max_deg = max(len(mono) for mono, _ in non_const)
+    if max_deg > 64:
+        return None
+    poly = forms.add(zero, forms.const(target))
+    lo, hi = 0, 1 << (target.bit_length() // min_deg + 1)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if forms.evaluate(poly, {name: mid}) < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return {lo} if forms.evaluate(poly, {name: lo}) == target else set()
 
 
 def _next_step(zeros: list[PolyForm], divided: list[tuple[PolyForm, int]]) -> tuple[str, PolyForm] | None:
@@ -804,6 +836,282 @@ def _unequal_by_factor(stated: Stated, left: Dim | int, right: Dim | int, rlimit
     return False
 
 
+def _dominated_nonneg(form: PolyForm) -> bool:
+    """Whether every negative term in a floor-free polynomial is dominated by positive terms on the same variables.
+
+    For non-negative integers and monomials `m`, `M` with `m | M` and `set(M) == set(m)`,
+    `M >= m` holds everywhere (both are 0 if any variable in `m` is 0; else `M/m >= 1`).
+    """
+    if not form.terms:
+        return True
+    if forms.has_floor(form):
+        return False
+    groups: dict[frozenset[forms.Atom], tuple[list[list[Any]], list[tuple[forms.Monomial, int]]]] = {}
+    for mono, coeff in form.terms:
+        pos, neg = groups.setdefault(frozenset(mono), ([], []))
+        if coeff > 0:
+            pos.append([mono, coeff])
+        else:
+            neg.append((mono, coeff))
+    for varset, (pos, neg) in groups.items():
+        if not neg:
+            continue
+        if not varset or not pos:
+            return False
+        for nm, nc in sorted(neg, key=lambda item: -len(item[0])):
+            need = -nc
+            for entry in pos:
+                if entry[1] > 0 and forms._remove(entry[0], nm) is not None:
+                    take = min(entry[1], need)
+                    entry[1] -= take
+                    need -= take
+                    if need == 0:
+                        break
+            if need > 0:
+                return False
+    return True
+
+
+def _is_proven_nonneg(form: PolyForm) -> bool:
+    """Fast exact non-negativity check over all non-negative integer assignments."""
+    return _never_below_0(form) or _dominated_nonneg(form)
+
+
+def _exact_floor_cleared(stated: Stated, form: PolyForm, rlimit: int) -> PolyForm | None:
+    """Clear `Floor(inner, d)` atoms where `d | inner` is proven, scaling by the positive `lcm` of denominators."""
+    if not forms.has_floor(form) or len(form.terms) > forms.MAX_TERMS:
+        return None
+    floors = list(dict.fromkeys(atom for mono, _ in form.terms for atom in mono if isinstance(atom, Floor)))
+    exact: set[Floor] = set()
+    div_checked = 0
+    for floor in floors:
+        if _poly_divides_residues(floor.inner, floor.div) is True:
+            exact.add(floor)
+        elif stated and div_checked < 4 and not forms.has_floor(floor.inner):
+            div_checked += 1
+            if _prove_divides_cached(stated, floor.inner, floor.div, rlimit) is True:
+                exact.add(floor)
+    if not exact:
+        return None
+    term_info: list[tuple[forms.Monomial, int, int]] = []
+    for mono, coeff in form.terms:
+        k = 1
+        for atom in mono:
+            if isinstance(atom, Floor) and atom in exact:
+                k *= atom.div
+        term_info.append((mono, coeff, k))
+    scale = lcm(*(k // gcd(abs(coeff), k) for _, coeff, k in term_info))
+    if scale.bit_length() > _MAX_BITS:
+        return None
+    try:
+        out = forms.ZERO
+        for mono, coeff, k in term_info:
+            term = _short(forms.const((coeff * scale) // k))
+            for atom in mono:
+                factor = atom.inner if isinstance(atom, Floor) and atom in exact else forms.atom(atom)
+                term = _short(forms.mul(term, factor))
+            out = _short(forms.add(out, term))
+    except _TooLong:
+        return None
+    if out.terms:
+        common = gcd(*(abs(coeff) for _, coeff in out.terms))
+        if common > 1:
+            out = PolyForm(tuple((mono, coeff // common) for mono, coeff in out.terms))
+    return out
+
+
+def _replace_var_floor(form: PolyForm, name: str, div: int, q: PolyForm, r: PolyForm) -> PolyForm:
+    """Substitute `name = div*q + r` and `Floor(name, div) = q` (exact for non-negative `name`, `0 <= r < div`)."""
+    if name not in forms.names(form):
+        return form
+    target_inner = forms.atom(name)
+    replacement = _short(forms.add(forms.scale(q, div), r))
+    out = forms.ZERO
+    for mono, coeff in form.terms:
+        term = _short(forms.const(coeff))
+        for atom in mono:
+            if isinstance(atom, str):
+                factor = replacement if atom == name else forms.atom(atom)
+            elif atom.div == div and atom.inner == target_inner:
+                factor = q
+            else:
+                factor = forms.floor_div(_replace_var_floor(atom.inner, name, div, q, r), atom.div)
+            term = _short(forms.mul(term, factor))
+        out = _short(forms.add(out, term))
+    return out
+
+
+def _collect_var_floors(form: PolyForm, out: list[tuple[str, int]]) -> None:
+    for mono, _ in form.terms:
+        for atom in mono:
+            if isinstance(atom, Floor):
+                name = forms.as_name(atom.inner)
+                if name is not None:
+                    pair = (name, atom.div)
+                    if pair not in out:
+                        out.append(pair)
+                _collect_var_floors(atom.inner, out)
+
+
+def _replace_ceiling_floors(form: PolyForm, fresh: Callable[[], PolyForm]) -> PolyForm | None:
+    """Replace ceiling floors `Floor(A + d - 1, d)` via `d * Floor(A + d - 1, d) = A + s` with `s >= 0`."""
+    slacks: dict[Floor, PolyForm] = {}
+    for mono, _ in form.terms:
+        for atom in mono:
+            if isinstance(atom, Floor) and atom.div > 1 and forms.constant(atom.inner) == atom.div - 1:
+                slacks.setdefault(atom, fresh())
+    if not slacks:
+        return None
+    term_info: list[tuple[forms.Monomial, int, int]] = []
+    for mono, coeff in form.terms:
+        k = 1
+        for atom in mono:
+            if isinstance(atom, Floor) and atom in slacks:
+                k *= atom.div
+        term_info.append((mono, coeff, k))
+    scale = lcm(*(k // gcd(abs(coeff), k) for _, coeff, k in term_info))
+    if scale.bit_length() > _MAX_BITS:
+        return None
+    out = forms.ZERO
+    for mono, coeff, k in term_info:
+        term = _short(forms.const((coeff * scale) // k))
+        for atom in mono:
+            if isinstance(atom, Floor) and atom in slacks:
+                base = forms.sub(atom.inner, forms.const(atom.div - 1))
+                factor = _short(forms.add(base, slacks[atom]))
+            else:
+                factor = forms.atom(atom)
+            term = _short(forms.mul(term, factor))
+        out = _short(forms.add(out, term))
+    if out.terms:
+        common = gcd(*(abs(coeff) for _, coeff in out.terms))
+        if common > 1:
+            out = PolyForm(tuple((mono, coeff // common) for mono, coeff in out.terms))
+    return out
+
+
+def _prove_nonneg_by_slack(stated: Stated, expr: Dim | int, op: str, rhs: Dim | int) -> bool:
+    """Prove an inequality `expr op rhs` by expanding floors and stated bounds into non-negative slack variables."""
+    if op not in ("<=", ">=", "<", ">"):
+        return False
+    diff = _difference(expr, rhs)
+    if diff is None or len(diff.terms) > forms.MAX_TERMS:
+        return False
+    if op == ">=":
+        target = diff
+    elif op == "<=":
+        target = forms.neg(diff)
+    elif op == ">":
+        target = forms.sub(diff, forms.const(1))
+    else:
+        target = forms.sub(forms.neg(diff), forms.const(1))
+    if _is_proven_nonneg(target):
+        return True
+    counter = itertools.count()
+
+    def fresh() -> PolyForm:
+        return forms.atom(f" s{next(counter)}")
+
+    try:
+        put, rest = _rewritten(stated)
+        if put:
+            target = _put(target, put)
+            if _is_proven_nonneg(target):
+                return True
+        ineqs: list[tuple[PolyForm, PolyForm]] = []
+        for who, relation, bound in rest:
+            if relation not in ("<=", ">=", "<", ">"):
+                continue
+            left = forms.atom(who) if isinstance(who, str) else who
+            right = forms.const(bound) if isinstance(bound, int) else bound
+            if not isinstance(right, PolyForm):
+                continue
+            if relation == "<=":
+                lo, hi = left, right
+            elif relation == ">=":
+                lo, hi = right, left
+            elif relation == "<":
+                lo, hi = _short(forms.add(left, forms.const(1))), right
+            else:
+                lo, hi = _short(forms.add(right, forms.const(1))), left
+            linear_hi = forms.as_linear(hi)
+            if linear_hi is not None and linear_hi[1] == 1 and linear_hi[2] < 0:
+                lo = _short(forms.add(lo, forms.const(-linear_hi[2])))
+                hi = forms.atom(linear_hi[0])
+            if lo.terms:
+                ineqs.append((lo, hi))
+        # Phase A: for `Floor(x, d)` on a name `x` occurring in `target`, substitute `x = d*q + r` with `q, r >= 0`.
+        target_names = set(forms.names(target))
+        var_floors: list[tuple[str, int]] = []
+        _collect_var_floors(target, var_floors)
+        for lo, hi in ineqs:
+            _collect_var_floors(lo, var_floors)
+            _collect_var_floors(hi, var_floors)
+        expanded_vars: set[str] = set()
+        for name, div in var_floors:
+            if name not in target_names or name in expanded_vars:
+                continue
+            expanded_vars.add(name)
+            q, r = fresh(), fresh()
+            target = _replace_var_floor(target, name, div, q, r)
+            updated_ineqs: list[tuple[PolyForm, PolyForm]] = []
+            for lo, hi in ineqs:
+                try:
+                    new_lo = _replace_var_floor(lo, name, div, q, r)
+                    new_hi = _replace_var_floor(hi, name, div, q, r)
+                except _TooLong:
+                    continue
+                if new_lo.terms:
+                    updated_ineqs.append((new_lo, new_hi))
+            ineqs = updated_ineqs
+            target_names = set(forms.names(target))
+            if _is_proven_nonneg(target):
+                return True
+        # Phase B: replace ceiling floors `d * Floor(A + d - 1, d) = A + s` (`s >= 0`).
+        ceiling = _replace_ceiling_floors(target, fresh)
+        if ceiling is not None:
+            if _is_proven_nonneg(ceiling):
+                return True
+            target = ceiling
+        # Phase C: substitute stated bounds `lo <= var` as `var = lo + s` (`s >= 0`).
+        for _ in range(len(ineqs)):
+            target_names = set(forms.names(target))
+            best: tuple[int, int, str, PolyForm] | None = None
+            for idx, (lo, hi) in enumerate(ineqs):
+                var = forms.as_name(hi)
+                if var is None or var not in target_names or not lo.terms:
+                    continue
+                lo_names = forms.names(lo)
+                if var in lo_names or not _never_below_0(lo):
+                    continue
+                priority = 0 if set(lo_names) <= target_names else 1
+                candidate = (priority, idx, var, lo)
+                if best is None or candidate[:2] < best[:2]:
+                    best = candidate
+            if best is None:
+                break
+            _, used_idx, var, lo = best
+            sub = {var: _short(forms.add(lo, fresh()))}
+            target = _put(target, sub)
+            if _is_proven_nonneg(target):
+                return True
+            next_ineqs: list[tuple[PolyForm, PolyForm]] = []
+            for idx, (lo_i, hi_i) in enumerate(ineqs):
+                if idx == used_idx:
+                    continue
+                try:
+                    new_lo = _put(lo_i, sub)
+                    new_hi = _put(hi_i, sub)
+                except _TooLong:
+                    continue
+                if new_lo.terms:
+                    next_ineqs.append((new_lo, new_hi))
+            ineqs = next_ineqs
+    except _TooLong:
+        return False
+    return False
+
+
 @lru_cache(maxsize=4096)
 @_or_undecided(None)
 def _prove_poly_cached(
@@ -828,7 +1136,18 @@ def _prove_poly_cached(
     if verdict == "unknown":
         if stated and _prove_poly_cached((), expr, op, rhs, rlimit) is True:
             return True
-        return True if op == "!=" and _unequal_by_factor(stated, expr, rhs, rlimit) else None
+        if op == "!=" and _unequal_by_factor(stated, expr, rhs, rlimit):
+            return True
+        diff = _difference(expr, rhs)
+        if diff is not None:
+            cleared = _exact_floor_cleared(stated, diff, rlimit)
+            if cleared is not None:
+                cleared_result = _prove_poly_cached(stated, cleared, op, 0, rlimit)
+                if cleared_result is not None:
+                    return cleared_result
+        if _prove_nonneg_by_slack(stated, expr, op, rhs):
+            return True
+        return None
     return verdict == "unsat"
 
 

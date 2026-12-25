@@ -182,6 +182,15 @@ def test_a_formula_that_fixes_no_name_is_unknown() -> None:
     assert answer.likely is None
 
 
+def test_a_monotone_cubic_is_matched_and_undecided_reason_is_accurate() -> None:
+    # Issue #375: strictly monotone univariate equations are solved; Z3 `unknown` is reported honestly.
+    assert sr.match_shapes({"x": ("n*n*n+n",)}, {"x": (1010,)}) == Known(Bindings({"n": 10}))
+    assert kind(sr.match_shapes({"x": ("n*n*n+n",)}, {"x": (1011,)})) == "match-size"
+    undecided = sr.match_shapes({"x": ("b*b - 3*c",)}, {"x": (2,)})
+    assert isinstance(undecided, Unknown)
+    assert undecided.reason == "could not decide whether the shapes fix b, c: x axis 0 is 2 = b*b-3*c"
+
+
 def test_a_formula_no_sizes_can_give_is_refused_at_once() -> None:
     answer = sr.match_shapes({"x": ("a + b + 2",)}, {"x": (1,)})
     assert isinstance(answer, Refused)
