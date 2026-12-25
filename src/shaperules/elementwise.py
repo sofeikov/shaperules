@@ -940,7 +940,7 @@ def _with_runs(operands: Sequence[Shape], kind: str, what: str) -> Outcome[Shape
         column = [tail[-p] for tail in tails if len(tail) >= p]
         refusal = Refusal(kind, f"{what} do not broadcast: they disagree at axis {-p}", axis=-p)
         back.append(stretch(column, refusal, f"sizes at axis {-p}"))
-        added = broadcast_constraints(column, kind)
+        added = broadcast_constraints(column)
         if added:
             constraints.append((-p, added))
             refusals[-p] = refusal
@@ -977,7 +977,7 @@ def _with_runs(operands: Sequence[Shape], kind: str, what: str) -> Outcome[Shape
         column = [head[-q] for head in heads if len(head) >= q]
         refusal = Refusal(kind, f"{what} do not broadcast: they disagree before the run {fmt(run)}")
         front.append(stretch(column, refusal, f"sizes before the run {fmt(run)}"))
-        added = broadcast_constraints(column, kind)
+        added = broadcast_constraints(column)
         if added:
             constraints.append((q - 1, added))
             refusals[q - 1] = refusal

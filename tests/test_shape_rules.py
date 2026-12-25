@@ -1709,6 +1709,12 @@ def test_likely_readings_with_runs_331() -> None:
         assert isinstance(answer, sr.Unknown), answer
         assert isinstance(answer.likely, sr.Refused), (answer, answer.likely)
         assert answer.likely.refusal.kind == kind
+    # Refusal kinds passed to `_with_runs` (`vecdot-batch`, `matmul-batch`) must not reach Z3 as constraint kinds.
+    import shaperules
+
+    torch_vecdot = shaperules.library("torch").vecdot(("*B", "0", "0"), ("*B", "m-1"), axis=0)
+    assert isinstance(torch_vecdot, sr.Unknown)
+    assert isinstance(sr.matmul(("*B", "0", "0", 4, 3), ("*B", "m-1", 3, 5)), sr.Unknown)
 
 
 @numpy_only
