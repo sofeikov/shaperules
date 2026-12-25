@@ -224,13 +224,39 @@ True
 
 The names are numbered in the order they are made, `selected#1`, `selected#2` and so on, counting from the start of the process. `fmt` prints such a name, but `parse` refuses that text, because `#` is not part of a formula: Python would read the rest as a comment. A printed condition writes such a name between backticks, `` `selected#1` == 3 ``, for the same reason ([Writing a guard](answers.md#writing-a-guard)).
 
+### Fresh names in several processes
+
+Every process counts from 1, so two processes each make a `selected#1`, for lengths that have nothing to do with each other. A pickle keeps them apart: it writes a fresh name with a tag of the process that made it. This holds for sizes and shapes, for answers, `Facts`, conditions, layouts and every other object of the library that you send to a worker process or keep in a cache on disk.
+
+- In the process that made it, the name is `selected#1`. It comes back from a worker or a cache as the same name.
+- In another process, the name is `selected#1.` and the tag, 16 hex digits. It is a name like any other there, not known to equal the `selected#1` of that process. Messages print it in full, and its full text is a key for `substitute` and a name for `Facts`, as `dims.names` gives it.
+- The child of a fork has the names made before the fork, and they are the same names in the parent and in the child. A name made after the fork belongs to the process that made it.
+
+```python
+>>> import pickle, subprocess, sys
+>>> code = "import pickle, sys, shaperules as sr; sys.stdout.buffer.write(pickle.dumps(sr.Mask(('m',), sr.fresh('rows'))))"
+>>> theirs = pickle.loads(subprocess.run([sys.executable, "-c", code], capture_output=True, check=True).stdout)
+>>> sr.fmt(theirs.length, lambda name: name.split(".")[0])
+'rows#1'
+>>> type(sr.broadcast((sr.fresh("rows"),), (theirs.length,))).__name__
+'Unknown'
+>>> pickle.loads(pickle.dumps(selected)) == selected
+True
+
+```
+
+Only a pickle carries the tag:
+
+- Text about a name that this process made does not: the `repr` of a size, the reason of an answer, the message of a refusal, and a name sent as plain text, such as those of `dims.names`, `Condition.pins` or the keys of `Bindings.dims`. Send the size, the condition or the `Bindings` itself.
+- A pickle stored by 0.21.3 or an earlier version has no tag, and its `selected#1` is read as this process's own. Delete such a cache.
+
 What the rules know about each kind of size:
 
 | Size | Equals itself | Equals another size |
 |---|---|---|
 | An integer, `3` | Yes | Decided by its value. |
 | A name, `"n"` | Yes | Proven where the formulas say so: `n` is `n`, and never `n + 1`. Not known for another name. |
-| A fresh name, `fresh("k")` | Yes | As a name, and no other call returns the same one. |
+| A fresh name, `fresh("k")` | Yes | As a name, and no other call returns the same one, in this process or another. |
 | `ANY`, `"?"` | Not known | Not known. |
 
 ## Arithmetic

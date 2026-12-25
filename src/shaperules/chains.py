@@ -398,6 +398,11 @@ def _guard_parts(
     return GuardParts(same, MappingProxyType(solved), bounds, divides, other)
 
 
+def _guard_parts_in_order(same: tuple[frozenset[str], ...], *rest: Any) -> GuardParts:
+    """`_guard_parts`, for names that may sort in another order than when the classes were sorted."""
+    return _guard_parts(tuple(sorted(same, key=sorted)), *rest)
+
+
 @dataclass(frozen=True, slots=True)
 class GuardParts:
     """The parts of a guard or path condition, for clients that write type annotations.
@@ -425,13 +430,9 @@ class GuardParts:
     divides: tuple[Divides, ...]
     other: Condition
 
-    def __reduce__(
-        self,
-    ) -> tuple[
-        Callable[[tuple[frozenset[str], ...], dict[str, Dim], Facts, tuple[Divides, ...], Condition], GuardParts],
-        tuple[tuple[frozenset[str], ...], dict[str, Dim], Facts, tuple[Divides, ...], Condition],
-    ]:
-        return (_guard_parts, (self.same, dict(self.solved), self.bounds, self.divides, self.other))
+    def __reduce__(self) -> tuple[Callable[..., Any], tuple[Any, ...]]:
+        args = (self.same, dict(self.solved), self.bounds, self.divides, self.other)
+        return forms.pickled(_guard_parts, args, again=_guard_parts_in_order)
 
 
 @dataclass(frozen=True, slots=True)

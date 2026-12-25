@@ -140,9 +140,6 @@ class RunNotModelled(ValueError):
         self.shape = shape
 
 
-_fresh_ids = itertools.count(1)
-
-
 def normalize(value: PolyForm | int | AnyDim) -> Dim:
     """Bring a size to its one spelling.
 
@@ -214,6 +211,12 @@ def fresh(label: str = "d") -> Dim:
     a mask selects: it equals itself and is not known to equal anything
     else.
 
+    The numbers count from the start of the process. In another process,
+    where a pickle or a worker takes it, the name is `label#1.` and 16 hex
+    digits that stand for the process that made it, so it is never one of
+    that process's own; back in this one it is `label#1` again. The child of
+    a fork has the names made before the fork, and makes its own after it.
+
     Args:
         label: A prefix for the generated name, to make it readable.
 
@@ -226,7 +229,7 @@ def fresh(label: str = "d") -> Dim:
         label = unicodedata.normalize("NFKC", label)
     if not _readable(label):
         raise ValueError(f"not a size label: {label!r}")
-    return forms.atom(f"{label}#{next(_fresh_ids)}")
+    return forms.atom(forms.fresh_name(label))
 
 
 def dim(value: DimLike) -> Dim:
@@ -1189,7 +1192,7 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
     if not isinstance(sizes, Mapping):
         raise TypeError(f"the sizes are a mapping from names to integers, not {type(sizes).__name__}")
     for name, size in sizes.items():
-        if type(size) is not int or size < 0 or type(name) is not str or not name.isascii():
+        if type(size) is not int or size < 0 or type(name) is not str or not name.isascii() or "#" in name:
             break
     else:
         return cast("Mapping[str, int]", sizes)
@@ -1210,7 +1213,8 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
 def _size_name(name: object) -> str:
     """The name a size is given for: text, as `sym` reads it, or the size of one name."""
     if isinstance(name, str):
-        return name if name.isascii() else unicodedata.normalize("NFKC", name)
+        # A worker that got our `k#1` gives it back in its text as `k#1.` and our tag.
+        return forms.imported(name if name.isascii() else unicodedata.normalize("NFKC", name))
     if isinstance(name, PolyForm):
         single = forms.as_name(name)
         if single is None:

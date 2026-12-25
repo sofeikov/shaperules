@@ -29,7 +29,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from math import gcd, lcm
-from typing import ParamSpec, TypeVar, cast
+from typing import Any, ParamSpec, TypeVar, cast
 
 from . import _points, _smt, forms
 from ._context import ACTIVE
@@ -218,9 +218,9 @@ class Facts:
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("Facts are immutable: at_least and at_most return a new object")
 
-    def __reduce__(self) -> tuple[Callable[[tuple[tuple[str, str, Dim], ...]], Facts], tuple[object, ...]]:
+    def __reduce__(self) -> tuple[Callable[..., Any], tuple[Any, ...]]:
         # Pickled as the facts stated; what they imply is worked out again.
-        return (_stated, (self._stated,))
+        return forms.pickled(_stated, (self._stated,), again=_restated)
 
     def __copy__(self) -> Facts:
         return self
@@ -675,6 +675,16 @@ def _stated(stated: tuple[tuple[str, str, Dim], ...], seen: _points.Seen = None)
     return out
 
 
+def _restated(stated: tuple[tuple[str, str, Dim], ...]) -> Facts:
+    """`_stated`, for names that may sort in another order than when the facts were stated: see `not_equal`."""
+    return _stated(tuple(
+        (other, relation, forms.atom(who))
+        if relation == "!=" and (other := forms.as_name(bound)) is not None and other < who
+        else (who, relation, bound)
+        for who, relation, bound in stated
+    ))
+
+
 def _with_points(facts: Facts, seen: _points.Seen) -> Facts:
     """The same facts with points at which they hold: the checks try these before Z3."""
     out = object.__new__(Facts)
@@ -754,7 +764,7 @@ def _run_name(value: str | Run) -> str:
 
 
 def _size(value: DimLike) -> Dim:
-    """A size as a fact reads it: as `dim` does, and a fresh name's text `k#1` as that name."""
+    """A size as a fact reads it: as `dim` does, and the text of a fresh name, `k#1` or `k#1.<tag>`, as that name."""
     if type(value) is str:
         try:
             return dim(value)
@@ -762,8 +772,8 @@ def _size(value: DimLike) -> Dim:
             text = value.strip()
             if "#" in text:
                 prefix, suffix = text.split("#", 1)
-                if suffix.isdigit() and sym(prefix):
-                    return forms.atom(f"{forms.as_name(sym(prefix))}#{suffix}")
+                if (suffix.isdigit() or forms.FRESH.fullmatch(text)) and sym(prefix):
+                    return forms.atom(forms.imported(f"{forms.as_name(sym(prefix))}#{suffix}"))
             raise
     return dim(value)
 

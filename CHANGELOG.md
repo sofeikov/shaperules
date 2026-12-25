@@ -2,6 +2,12 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- A name from `sr.fresh`, such as the length of a `Mask`, is no longer equal to one that another process made ([#355](https://github.com/sofeikov/shaperules/issues/355)). Every process counts from `k#1`, so for a shape read back from a worker process or a cache on disk, `broadcast` took the lengths of two unrelated masks as one and answered `Known`, and `Facts` about the one proved claims about the other. A pickle now writes a fresh name with a random tag of the process that made it: another process reads `k#1.` and 16 hex digits, a name apart from its own `k#1`, and the process that made it reads `k#1` again. The child of a fork shares the names made before the fork and no others. Within one process nothing changes, neither names nor text. The text of a name this process made carries no tag, such as its `repr`, a reason or what `dims.names` gives. Neither does a pickle stored by 0.21.3 or earlier, whose `k#1` is still read as this process's own: delete such a cache. An earlier version cannot read a pickle that holds a fresh name; one without reads as before.
+
 ## 0.21.3 (2026-12-24)
 
 ### Fixed

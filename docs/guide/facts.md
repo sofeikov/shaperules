@@ -50,7 +50,7 @@ Facts(n >= 1, k <= 5)
 
 ```
 
-Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in. They also imply the same bounds and give a rule the same answer; only a message that prints the facts lists them as they were stated. A `Facts` pickles, to send it to a worker process or keep it in a cache, and `copy` returns the object itself, since it cannot change.
+Two `Facts` with the same facts are equal and hash alike, whatever the order they were stated in. They also imply the same bounds and give a rule the same answer; only a message that prints the facts lists them as they were stated. A `Facts` pickles, to send it to a worker process or keep it in a cache, where a fact about a [fresh name](sizes.md#fresh-names-in-several-processes) stays a fact about that name alone, and `copy` returns the object itself, since it cannot change.
 
 ## What the facts imply
 
