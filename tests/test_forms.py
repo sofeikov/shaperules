@@ -148,3 +148,119 @@ def test_substitute_property_matches_naive(factors: list[str], raw_values: dict[
             assert isinstance(d, (int, PolyForm))
             values[k] = d
     assert forms.substitute(form, values) == _naive_substitute(form, values)
+
+
+def test_mul_bounded_matches_mul_and_stops_at_limit() -> None:
+    a = dims.parse("x + y")
+    b = dims.parse("x - y")
+    assert isinstance(a, PolyForm) and isinstance(b, PolyForm)
+    # Cancellation brings (x + y)*(x - y) down to 2 terms.
+    assert forms._mul_bounded(a, b, 2) == forms.mul(a, b)
+    assert forms._mul_bounded(a, b, 1) is None
+
+    big = PolyForm(tuple(((f"v{i}",), 1) for i in range(forms.MAX_TERMS + 1)))
+    assert forms._mul_bounded(big, forms.ZERO, forms.MAX_TERMS) == forms.ZERO
+    assert forms._mul_bounded(forms.ZERO, big, forms.MAX_TERMS) == forms.ZERO
+    assert forms._mul_bounded(big, forms.const(1), forms.MAX_TERMS) is None
+    assert forms._mul_bounded(forms.const(1), big, forms.MAX_TERMS) is None
+
+    # Product of two valid forms exceeding MAX_ATOMS returns None.
+    half = forms.monomial(("a",) * (forms.MAX_ATOMS // 2 + 1))
+    assert forms.within(half)
+    assert forms._mul_bounded(half, half, forms.MAX_TERMS) is None
+
+
+def test_substitute_bounded_matches_and_aborts_on_blowup() -> None:
+    import time
+
+    # Degree-64 univariate polynomial (33 terms), as built by 6 squarings.
+    sq = dims.parse("a*a")
+    assert isinstance(sq, PolyForm)
+    repl_sq = dims.parse("a*a + 1")
+    assert isinstance(repl_sq, PolyForm)
+    for _ in range(5):
+        got = forms.substitute_bounded(sq, {"a": repl_sq})
+        assert got is not None
+        sq = got
+    assert len(sq.terms) == 33
+
+    # One more squaring yields 65 terms (> MAX_TERMS).
+    assert forms.substitute_bounded(sq, {"a": repl_sq}) is None
+
+    # Substituting a 3-term polynomial into sq aborts immediately.
+    tri = dims.parse("a*b + c + 1")
+    assert isinstance(tri, PolyForm)
+    t0 = time.perf_counter()
+    assert forms.substitute_bounded(sq, {"a": tri}) is None
+    assert time.perf_counter() - t0 < 0.05
+
+    # dims._substitute returns ANY when substitute_bounded returns None.
+    sq_z = forms.add(sq, forms.atom("z"))
+    t0 = time.perf_counter()
+    assert dims._substitute(sq_z, {"a": tri}) is sr.ANY  # type: ignore[dict-item]
+    assert time.perf_counter() - t0 < 0.05
+
+    # Power-of-64 binomial aborts without exponential expansion.
+    p64 = forms.monomial(("a",) * 64)
+    x_plus_y = dims.parse("x + y")
+    assert isinstance(x_plus_y, PolyForm)
+    t0 = time.perf_counter()
+    assert forms.substitute_bounded(p64, {"a": x_plus_y}) is None
+    assert time.perf_counter() - t0 < 0.05
+
+    # Repeated floor atom is cached and bounded.
+    fl = dims.parse("((n + 1)//2)*((n + 1)//2) + ((n + 1)//2)")
+    two_k_plus_1 = dims.parse("2*k + 1")
+    assert isinstance(fl, PolyForm) and isinstance(two_k_plus_1, PolyForm)
+    want = forms.substitute(fl, {"n": two_k_plus_1})
+    assert forms.substitute_bounded(fl, {"n": two_k_plus_1}) == want
+
+    # Nested floor growth past MAX_ATOMS returns None.
+    deep = dims.dim(_nested_div(6))
+    assert isinstance(deep, PolyForm)
+    assert (
+        forms.substitute_bounded(
+            deep,
+            {name: forms.add(forms.atom(name), forms.const(2)) for name in ("n", "m", "k")},
+        )
+        is None
+    )
+
+    # Custom max_terms limit.
+    poly = dims.parse("x*x + 2*x + 1")
+    a_plus_b = dims.parse("a + b")
+    assert isinstance(poly, PolyForm) and isinstance(a_plus_b, PolyForm)
+    assert forms.substitute_bounded(poly, {"x": a_plus_b}, max_terms=6) == forms.substitute(
+        poly, {"x": a_plus_b}
+    )
+    assert forms.substitute_bounded(poly, {"x": a_plus_b}, max_terms=5) is None
+
+
+@given(
+    st.lists(st.sampled_from(["a", "b", "c", "d"]), min_size=1, max_size=5),
+    st.dictionaries(
+        st.sampled_from(["a", "b", "c"]),
+        st.one_of(
+            st.integers(0, 3),
+            st.sampled_from(["p", "p*q", "2*p", "p + 1", "(p + 1)//2"]),
+        ),
+    ),
+    st.integers(1, 16),
+)
+def test_substitute_bounded_property(
+    factors: list[str], raw_values: dict[str, int | str], max_terms: int
+) -> None:
+    form = forms.monomial(factors)
+    values: dict[str, int | PolyForm] = {}
+    for k, v in raw_values.items():
+        if isinstance(v, int):
+            values[k] = v
+        else:
+            d = dims.dim(v)
+            assert isinstance(d, (int, PolyForm))
+            values[k] = d
+    got = forms.substitute_bounded(form, values, max_terms=max_terms)
+    if got is not None:
+        assert got == forms.substitute(form, values)
+        assert len(got.terms) <= max_terms
+        assert forms.within(got)
