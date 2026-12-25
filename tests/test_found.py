@@ -294,6 +294,30 @@ def test_an_integer_operand() -> None:
     assert sr.function_shape("test.triu_indices", (4,)).likely is None
 
 
+def test_function_shape_size_operands_and_registration_order() -> None:
+    """Issue #360: size operands do not raise TypeError, and PolyForm sizes match integer rules in any order."""
+    for operands in (((3, 3), 5), (5, (3, 3)), ((3, 3), sr.dim("n")), ((3, 3), ())):
+        answer = sr.function_shape("numpy.kron", *operands)
+        assert isinstance(answer, Unknown) and answer.likely is None, operands
+        assert answer.reason == "numpy.kron has no rule found for 2 operands of these ranks", operands
+
+    name = "numpy.random.permutation"
+    of_array = find_rule(np.random.permutation, (1,))
+    of_int = find_rule(np.random.permutation, (None,), dtypes=())
+    orders = ((of_int,), (of_int, of_array), (of_array, of_int))
+    try:
+        for rules in orders:
+            for rule in rules:
+                functions.register(name, rule)
+            assert sr.function_shape(name, 5).likely == Known((5,)), rules
+            assert sr.function_shape(name, "n").likely == Known((sr.dim("n"),)), rules
+            assert sr.function_shape(name, sr.dim("n")).likely == Known((sr.dim("n"),)), rules
+            functions.unregister(name)
+    finally:
+        if name in functions.function_names():
+            functions.unregister(name)
+
+
 def test_without_numpy() -> None:
     script = """
 import sys

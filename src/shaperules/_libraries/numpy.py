@@ -194,7 +194,7 @@ REDUCTIONS = MappingProxyType({
     "max": _NEEDS_ELEMENTS, "min": _NEEDS_ELEMENTS, "amax": _NEEDS_ELEMENTS, "amin": _NEEDS_ELEMENTS,
     "nanmax": _NEEDS_ELEMENTS, "nanmin": _NEEDS_ELEMENTS, "ptp": _NEEDS_ELEMENTS,
     "mean": _STRICT, "std": _STRICT, "var": _STRICT, "nanmedian": _STRICT,
-    "median": _STRICT_BEFORE_2_5, "nanquantile": _STRICT_BEFORE_2_5, "nanpercentile": _STRICT_BEFORE_2_5,
+    "nanquantile": _STRICT, "nanpercentile": _STRICT, "median": _STRICT_BEFORE_2_5,
     "average": _AVERAGE,
     "argmax": _ARG, "argmin": _ARG,
     "nanargmax": _NANARG, "nanargmin": _NANARG,
@@ -259,10 +259,11 @@ NUMPY = Library(
         squeeze_needs_an_axis=None,
     ),
     joins=Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True),
-    # NumPy 2.5 refuses the repeated axis first; 2.1 indexes the shapes first and raises IndexError.
+    # NumPy always refuses a repeated axis paired with an out-of-range one (ValueError on 2.5, IndexError or
+    # ValueError on 2.1); Refused does not promise which fault wins.
     products=Products(
         contracted_one_broadcasts=False,
-        repeated_axis_out_of_range=RepeatedAxisOrder.DEPENDS,
+        repeated_axis_out_of_range=RepeatedAxisOrder.REPEATED_FIRST,
         vecdot_broadcasts_first=False,
         dot_vectors_only=False,
         outer_vectors_only=False,

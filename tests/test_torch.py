@@ -863,3 +863,33 @@ def test_power_of_bfloat16_and_zero_complex_is_unknown_under_torch() -> None:
                 assert isinstance(reversed_one, sr.Refused) and reversed_one.refusal.kind == "no-loop"
     assert torch.ufunc_dtype("power", "bfloat16", 1j).refusal.kind == "no-loop"  # type: ignore[union-attr]
     assert set(torch.bugs) == {"ufunc_dtype", "ufunc_dtypes"}
+
+
+def test_vecdot_partial_drops_the_summed_axis_with_a_run() -> None:
+    """Issue #311: `partial` drops the summed axis even when the broadcast has no likely shape or is likely refused."""
+    torch = _torch()
+    cases = [
+        # (a, b, axis, expected_len, last_is_doubt, expected_concrete_rank)
+        (("*B", "n", "k"), ("m", "k"), -1, 2, True, 2),
+        (("*B", "n", "k"), ("n-1", "k"), -1, 2, True, 2),
+        (("*B", "n", "k"), (3, "k"), -1, 2, True, 2),
+        (("n", "k"), ("m", "k"), -1, 1, True, 1),
+        (("k", "*B", "n"), ("k", "*B", "m"), 0, 2, True, 2),
+        (("*B", "n", "k"), ("m", "k"), -2, 2, False, 2),
+    ]
+    for a, b, axis, expected_len, last_is_doubt, expected_rank in cases:
+        answer = torch.vecdot(a, b, axis)
+        assert isinstance(answer, sr.Unknown) and answer.partial is not None, (a, b, axis, answer)
+        assert len(answer.partial) == expected_len, (a, b, axis, answer.partial)
+        last = answer.partial[-1]
+        assert isinstance(last, sr.Doubt) is last_is_doubt, (a, b, axis, last)
+        concrete_a = tuple(5 if d == "*B" else 3 for d in a)
+        concrete_b = tuple(5 if d == "*B" else 3 for d in b)
+        concrete = torch.vecdot(concrete_a, concrete_b, axis)
+        assert isinstance(concrete, sr.Known) and len(concrete.value) == expected_rank
+        assert len(answer.partial) == len(concrete.value)
+    # When the summed axis falls in the run or is out of range, `partial` is cleared rather than keeping a wrong rank.
+    in_run = torch.vecdot(("*B", "n", "k"), ("m", "k"), 0)
+    assert isinstance(in_run, sr.Unknown) and in_run.partial is None
+    out_of_range = torch.vecdot(("*B", "n", "k"), ("n-1", "k"), 5)
+    assert isinstance(out_of_range, sr.Unknown) and out_of_range.partial is None

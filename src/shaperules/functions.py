@@ -1864,10 +1864,12 @@ def _read_operands(ranks: tuple[int | None, ...], operands: Sequence[object]) ->
     sizes: list[Dim] = []
     for rank, operand in zip(ranks, operands, strict=True):
         if rank is None:
-            if isinstance(operand, (tuple, list)):
+            if isinstance(operand, (tuple, list)) and not isinstance(operand, PolyForm):
                 return None
             sizes.append(dim(cast(DimLike, operand)))
             continue
+        if isinstance(operand, PolyForm) or not isinstance(operand, (tuple, list, str)):
+            return None
         shape = ranked(cast(ShapeLike, operand))
         if len(shape) != rank:
             return None

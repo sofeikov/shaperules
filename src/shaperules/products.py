@@ -303,7 +303,9 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
             return refused("tensordot-axes", message)
         order = products.repeated_axis_out_of_range
         if order is RepeatedAxisOrder.REPEATED_FIRST:
-            return refused("tensordot-axes", message)
+            # NumPy 2.5 raises ValueError for the repeat first; 2.1 raises IndexError or ValueError when an axis
+            # is out of range, so report the common base Exception while keeping plain repeats as ValueError.
+            return refused("tensordot-axes", message, "Exception")
         if order is RepeatedAxisOrder.DEPENDS:
             # NumPy 2.5 checks for a repeated axis first; 2.1 indexes the shapes first and raises IndexError, or
             # ValueError for sizes that differ before it. The likely reading is the newest version's.
@@ -629,7 +631,14 @@ def _vecdot_broadcast_runs(left: Shape, right: Shape, axis: int) -> Outcome[Shap
         return whole
     shape = whole.value if isinstance(whole, Known) else whole.best()
     if shape is None:
-        return whole
+        assert isinstance(whole, Unknown)
+        partial = whole.partial
+        if partial is None:
+            return whole
+        at = run_at(cast(Shape, partial))
+        place = _normalize_axis(axis, len(partial)) if at is None else settle(axis, cast(Shape, partial), at)
+        trimmed = partial[:place] + partial[place + 1:] if isinstance(place, int) else None
+        return Unknown(whole.reason, whole.likely, whole.doubts, trimmed)
     at = run_at(shape)
     place = _normalize_axis(axis, len(shape)) if at is None else settle(axis, shape, at)
     if place is None:

@@ -694,7 +694,11 @@ def test_reduce_shape_by_name(
     name: str, shape: tuple[str, ...], axis: Any, keepdims: bool, long: dict[str, tuple[int, ...]]
 ) -> None:
     answer = sr.reduce_shape(name, seen_runs(shape), axis, keepdims)
-    if isinstance(answer, Unknown) and "before NumPy 2.5" in answer.reason:
+    if (
+        isinstance(answer, Unknown)
+        and name in ("median", "quantile", "percentile")
+        and "before NumPy 2.5" in answer.reason
+    ):
         return
     if isinstance(answer, Unknown) and name in ("nanargmax", "nanargmin") and isinstance(axis, tuple):
         # Axes that may not be valid: AxisError for a float array, TypeError
@@ -952,8 +956,6 @@ def test_vecdot(pair: tuple[tuple[str, ...], tuple[str, ...]], axis: int, long: 
 def test_tensordot(pair: tuple[tuple[str, ...], tuple[str, ...]], axes: Any, long: dict[str, tuple[int, ...]]) -> None:
     a, b = pair
     answer = sr.tensordot(seen_runs(a), seen_runs(b), axes)
-    if isinstance(answer, Unknown) and "depends on the NumPy version" in answer.reason:
-        return
     check_runs(
         answer, [a, b], lambda real: xp.tensordot(empty(real[0]), empty(real[1]), axes), long,
         likely_runs=long_enough(axes),
