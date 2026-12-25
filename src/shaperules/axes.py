@@ -328,7 +328,7 @@ def _reduce(
     operand = as_shape(shape)
     if range_first is None:
         range_first = LIBRARY.get().axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
-    if Run in map(type, operand):
+    if any(isinstance(d, Run) for d in operand):
         found = _settled_axes("reduce", operand, cast(int, run_at(operand)), axis, range_first=range_first)
         if not isinstance(found, tuple):
             if axis is None and not keepdims:
@@ -1230,7 +1230,7 @@ def _rank(shape: ShapeLike | str, axis: object) -> int | None:
     if axis is None or _is_one_axis(axis):
         return None
     operand = as_shape(shape)
-    return None if Run in map(type, operand) else len(operand)
+    return None if any(isinstance(d, Run) for d in operand) else len(operand)
 
 
 def _index(value: object) -> int:

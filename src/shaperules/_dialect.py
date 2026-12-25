@@ -674,7 +674,7 @@ def _boolean_scalar_key(call: Call, answer: Outcome[Any]) -> str | None:
     # By identity: an item may be a NumPy array, whose == is elementwise.
     if not isinstance(key, tuple) or not any(item is None for item in key):
         return None
-    if not any(type(item) is bool or (type(item) is Mask and item.shape == ()) or is_bool(item) for item in key):
+    if not any(type(item) is bool or (isinstance(item, Mask) and item.shape == ()) or is_bool(item) for item in key):
         return None
     if isinstance(answer, Refused) and answer.refusal.kind in _KEY_REFUSALS:
         # Refused for the key alone, wherever the boolean's axis goes.

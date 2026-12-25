@@ -75,7 +75,7 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 - `chain` of `requires` is a `Chain`, `max_paths` of `requires` is a Python `int`, and `no_copy` of `requires` is a Python `bool`.
 - The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask`.
 - Element-type operands (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `reduce_dtype`, `product_dtype`) are a `str` name, a `np.dtype` or `torch.dtype`, a NumPy scalar type, a Python number (`bool`, `int`, `float`, `complex`) or its type (or `object`), or a `ZeroD`. `ZeroD(dtype)` takes only an array element type (`str`, `bool`, `object`, a NumPy or torch dtype, or a NumPy scalar type).
-- Every public function of `shaperules.layout` takes exact `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates the exact types of its `shape`, `strides` and `offset` without bounding `strides` or `offset` to `[-2**63, 2**63 - 1]`.
+- Every public function of `shaperules.layout` takes `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates the exact types of its `shape`, `strides` and `offset` without bounding `strides` or `offset` to `[-2**63, 2**63 - 1]`.
 
 ## Under torch and JAX
 

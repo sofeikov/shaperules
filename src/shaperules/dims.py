@@ -25,7 +25,6 @@ it appears, as a size's name stands for one integer.
 from __future__ import annotations
 
 import ast
-import itertools
 import keyword
 import sys
 import unicodedata
@@ -408,8 +407,10 @@ def run_at(value: Shape) -> int | None:
         The index of the run among the entries, or None for a shape
         without one.
     """
-    kinds = list(map(type, value))
-    return kinds.index(Run) if Run in kinds else None
+    for index, item in enumerate(value):
+        if isinstance(item, Run):
+            return index
+    return None
 
 
 def any_run(shapes: Iterable[Shape]) -> bool:
@@ -421,7 +422,7 @@ def any_run(shapes: Iterable[Shape]) -> bool:
     Returns:
         True when one of them holds a run.
     """
-    return Run in map(type, itertools.chain.from_iterable(shapes))
+    return any(isinstance(item, Run) for shape in shapes for item in shape)
 
 
 def run_names(value: Shape) -> tuple[str, ...]:
