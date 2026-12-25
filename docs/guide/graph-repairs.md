@@ -116,7 +116,7 @@ One edit can give several shapes, each at its own sizes. Each is then a repair o
 ```python
 >>> pick = Chain(inputs={"x": ("A", "B")}, steps=[Step("index", Ref("x"), (..., 0))])
 >>> for repair in sr.repair_graph(pick, allow_guarded=True):
-...     if "slice" in str(repair):
+...     if "0:1" in str(repair):
 ...         print(sr.fmt_shape(repair.result), "|", repair.guard)
 (A, 0) | B == 0
 (A, 1) | B >= 1

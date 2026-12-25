@@ -26,7 +26,7 @@ import functools
 import heapq
 import itertools
 import operator
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from types import MappingProxyType
@@ -79,6 +79,7 @@ from .dims import (
     as_shape,
     can_be,
     equal,
+    fmt,
     fmt_shape,
     names,
     prod,
@@ -88,7 +89,8 @@ from .dims import (
     unequal,
 )
 from .facts import Contradiction, Facts
-from .forms import PolyForm
+from .forms import PolyForm, lower_bound
+from .indexing import IntArray, Mask
 from .layout import Layout, c_order
 from .outcome import Known, Outcome, Unknown
 from .repairs import _fits, _matches, _one_spelling, _ones, _open_run
@@ -925,11 +927,18 @@ class _Search:
         found = []
         for when, shapes in self._paths[key]:
             pins = when.pins()
+            before = [run.values[index] for index in range(start)]
             try:
-                before = [run.values[index] for index in range(start)]
-                found.append((when, (*(substitute_shape(shape, pins) if pins else shape for shape in before), *shapes)))
+                if pins:
+                    for shape in self.chain.inputs.values():
+                        substitute_shape(shape, pins)
+                    before = [substitute_shape(shape, pins) for shape in before]
             except ValueError:
                 continue
+            known = self.known.where(when)
+            if known is None or _has_negative_dim((*self.chain.inputs.values(), *before, *shapes), known):
+                continue
+            found.append((when, (*before, *shapes)))
         return tuple(found)
 
     def walk(self, chain: Chain) -> tuple[tuple[Condition, ShapeList], ...]:
@@ -1031,7 +1040,11 @@ class _Search:
                 if fail == len(chain.steps) and (self.wanted is None or _matches(shapes[-1], self.wanted, self.facts)):
                     yield _build_repair(edits, chain, shapes, TRUE)
                 continue
-            yield _build_repair(edits, chain, self.all_shapes(edits, chain, found), found.guard)
+            try:
+                shapes = self.all_shapes(edits, chain, found)
+            except ValueError:
+                continue
+            yield _build_repair(edits, chain, shapes, found.guard)
 
     def chosen(
         self, changes: Sequence[_Change], values: Mapping[str | int, Shape], most: int, edits: tuple[Edit, ...]
@@ -1512,11 +1525,36 @@ def _call_text(step: Step) -> str:
     return f"{step.rule}({_text(step.args)}, {_text(sorted(step.kwargs.items()))})"
 
 
+_MISSING = object()
+_DEFAULT_AXIS_ZERO = frozenset({"concatenate", "stack"})
+
+
+def _has_negative_dim(shapes: Iterable[Shape], known: Facts) -> bool:
+    """Whether any shape holds a formula that `known` proves negative."""
+    for shape in shapes:
+        for d in shape:
+            if type(d) is PolyForm:
+                low = lower_bound(d)
+                if low is None or low < 0:
+                    high = known.bounds(d)[1]
+                    if high is not None and high < 0:
+                        return True
+    return False
+
+
+def _read_field(step: Step, name: str) -> Any:
+    """Read `name` from `step`, using `0` for omitted `axis` on `concatenate` and `stack`."""
+    value = _argument(step, name, _MISSING)
+    if value is _MISSING:
+        return 0 if name == "axis" and step.rule in _DEFAULT_AXIS_ZERO else None
+    return value
+
+
 def _changed_fields(before: Step, after: Step) -> list[tuple[str, Any, Any]]:
     """The arguments two calls of one rule differ in, as `(name, before, after)`."""
     changed: list[tuple[str, Any, Any]] = []
     for name in ("keepdims", "axis", "axes", "source", "destination", "axis1", "axis2", "newshape", "target", "key"):
-        old, new = _argument(before, name), _argument(after, name)
+        old, new = _read_field(before, name), _read_field(after, name)
         if (bool(old) != bool(new)) if name == "keepdims" else (_text(old) != _text(new)):
             changed.append((name, old, new))
     return changed
@@ -1528,14 +1566,43 @@ def _describe_step(before: Step, after: Step) -> str:
         return f"{before.rule} -> {after.rule}"
     changed = _changed_fields(before, after)
     if changed:
-        return ", ".join(
-            f"{name} {_format_shape_arg(old)} -> {_format_shape_arg(new)}" if name in ("newshape", "target")
-            else f"{name} {old!r} -> {new!r}"
-            for name, old, new in changed
-        )
+        parts: list[str] = []
+        for name, old, new in changed:
+            if name in ("newshape", "target"):
+                parts.append(f"{name} {_format_shape_arg(old)} -> {_format_shape_arg(new)}")
+            elif name == "key":
+                parts.append(f"{name} {_format_key_arg(old)} -> {_format_key_arg(new)}")
+            else:
+                parts.append(f"{name} {old!r} -> {new!r}")
+        return ", ".join(parts)
     if before.args != after.args:
         return f"args {before.args!r} -> {after.args!r}"
     return "edit"
+
+
+def _format_key_arg(value: Any) -> str:
+    """Format an index `key` argument concisely without exposing `PolyForm(terms=...)`."""
+    if value is None:
+        return "None"
+    if value is Ellipsis:
+        return "..."
+    if isinstance(value, Mask):
+        return f"Mask({fmt_shape(value.shape)}, {fmt(value.length)})"
+    if isinstance(value, IntArray):
+        return f"IntArray({fmt_shape(value.shape)})"
+    if isinstance(value, slice):
+        start = "" if value.start is None else _format_key_arg(value.start)
+        stop = "" if value.stop is None else _format_key_arg(value.stop)
+        if value.step is None:
+            return f"{start}:{stop}"
+        return f"{start}:{stop}:{_format_key_arg(value.step)}"
+    if isinstance(value, PolyForm):
+        return fmt(value)
+    if isinstance(value, tuple):
+        if len(value) == 1:
+            return f"({_format_key_arg(value[0])},)"
+        return "(" + ", ".join(_format_key_arg(item) for item in value) + ")"
+    return repr(value)
 
 
 def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, str]:
