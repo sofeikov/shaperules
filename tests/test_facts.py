@@ -251,9 +251,6 @@ def test_vecdot(a: tuple[str, ...], b: tuple[str, ...], axis: int, f: sr.Facts) 
 # m == 3 settles the pair (m, 3), and the pair left was not asked about beside the size n-5 (#295).
 @example(("n-5", "m", "n+m"), ("3", "7"), ([1, 2], [0, 1]), sr.Facts().equal("m", 3))
 def test_tensordot(a: tuple[str, ...], b: tuple[str, ...], axes: object, f: sr.Facts) -> None:
-    plain = sr.tensordot(seen(a), seen(b), axes)  # type: ignore[arg-type]
-    if isinstance(plain, Unknown) and "depends on the NumPy version" in plain.reason:
-        return
     held(lambda **kw: sr.tensordot(seen(a), seen(b), axes, **kw), f, [a, b],  # type: ignore[arg-type]
          lambda real: np.tensordot(empty(real[0]), empty(real[1]), axes))  # type: ignore[arg-type]
 

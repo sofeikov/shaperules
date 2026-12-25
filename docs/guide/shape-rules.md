@@ -395,7 +395,7 @@ Known(value=())
 
 ```
 
-`np.median` and the four quantile reductions over several axes, or over none, raise `ValueError` in NumPy 2.1 to 2.4 when an axis that stays has size 0, and returns the empty result in NumPy 2.5. The answer is `Unknown`, and the likely reading is the newer one:
+`np.median`, `np.quantile` and `np.percentile` over several axes, or over none, raise `ValueError` in NumPy 2.1 to 2.4 when an axis that stays has size 0, and return the empty result in NumPy 2.5. The answer is `Unknown`, and the likely reading is the newer one:
 
 ```python
 >>> sr.reduce_shape("median", (0, 3), axis=())

@@ -306,6 +306,52 @@ def test_vecdot_with_a_run_is_answered_where_the_axis_is_each_operands_own() -> 
     assert _kind(strict.vecdot(("*B", 3), (3,), axis=0)) == "vecdot-axis"
 
 
+def test_index_with_a_run_refuses_keys_refused_at_every_length() -> None:
+    """Issue #332: `index-every-axis` reads `min_rank`, and `index-mask-alone` holds whenever every run has an axis."""
+    strict = _strict()
+    some = sr.Facts().rank_at_least("B", 1)
+    two = sr.Facts().rank_at_least("B", 2)
+    mask = sr.Mask((), 1)
+    # Keys naming fewer axes than `min_rank` are refused at every length allowed by the facts.
+    refused_cases: list[tuple[tuple[object, ...], object, sr.Facts | None, str, range]] = [
+        (("*B",), (), some, "index-every-axis", range(1, 4)),
+        ((2, "*B"), 0, some, "index-every-axis", range(1, 4)),
+        (("*B",), (0,), two, "index-every-axis", range(2, 4)),
+        (("k", "*C"), (..., mask), None, "index-mask-alone", range(0, 4)),
+        (("k", "*C"), (mask, ...), None, "index-mask-alone", range(0, 4)),
+        (("k", "*C"), (mask, 0), None, "index-mask-alone", range(0, 4)),
+        (("*B",), (..., mask), some, "index-mask-alone", range(1, 4)),
+    ]
+    for shape, key, facts, expected_kind, lengths in refused_cases:
+        answer = strict.index(shape, key, facts=facts)  # type: ignore[arg-type]
+        assert _kind(answer) == expected_kind, (shape, key, facts, answer)
+        for length in lengths:
+            concrete = tuple(
+                d
+                for entry in shape
+                for d in ((3,) * length if entry in ("*B", "*C") else (5 if entry == "k" else entry,))
+            )
+            assert _kind(strict.index(concrete, key)) == expected_kind, (shape, length, key)  # type: ignore[arg-type]
+    # Without facts (or when a short run leaves no axis for the mask), the answer stays `Unknown`.
+    for shape, key, facts, short in [
+        (("*B",), (), None, 0),
+        (("*B",), (..., mask), None, 0),
+        (("k", "*C"), (0, mask), None, 0),
+        (("*B",), (0, mask), some, 1),
+    ]:
+        answer = strict.index(shape, key, facts=facts)  # type: ignore[arg-type]
+        assert isinstance(answer, sr.Unknown), (shape, key, facts, answer)
+        # At the shortest allowed length, the key is accepted; at length 3, it is refused.
+        for length, expect_refused in ((short, False), (3, True)):
+            concrete = tuple(
+                d
+                for entry in shape
+                for d in ((3,) * length if entry in ("*B", "*C") else (5 if entry == "k" else entry,))
+            )
+            got = strict.index(concrete, key)  # type: ignore[arg-type]
+            assert isinstance(got, sr.Refused) is expect_refused, (shape, key, length, got)
+
+
 # --- the rules held -------------------------------------------------------------------
 
 

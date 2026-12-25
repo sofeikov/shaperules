@@ -480,8 +480,6 @@ def test_vecdot_through_the_cases(a: tuple[str, ...], b: tuple[str, ...], axis: 
 @given(shapes(max_rank=3), shapes(max_rank=3), tensordot_axes, facts())
 def test_tensordot_through_the_cases(a: tuple[str, ...], b: tuple[str, ...], axes: object, f: sr.Facts) -> None:
     plain = sr.tensordot(seen(a), seen(b), axes)  # type: ignore[arg-type]
-    if isinstance(plain, Unknown) and "depends on the NumPy version" in plain.reason:
-        return
     answer = _through_cases(plain, f)
     check(
         answer,

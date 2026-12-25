@@ -125,7 +125,7 @@ def _check_named_reduction(name: str, shape: tuple[str | int, ...], axis: object
         with pytest.raises(np.exceptions.AxisError):
             function(np.zeros((), np.int8), axis=axis, keepdims=keepdims)
         return
-    quirk = ("median", "quantile", "percentile", "nanquantile", "nanpercentile")
+    quirk = ("median", "quantile", "percentile")
     old_numpy = isinstance(answer, sr.Unknown) and "before NumPy 2.5" in answer.reason
     if name in quirk and isinstance(axis, tuple) and len(axis) != 1 and old_numpy:
         # NumPy 2.1 to 2.4 raise for these over several axes or none when
@@ -742,11 +742,9 @@ def test_concatenate_names_the_axis_numpy_names_at_most_sizes() -> None:
 
 @numpy_only
 def test_tensordot_with_an_axis_named_twice_and_one_out_of_range() -> None:
-    # NumPy 2.5 refuses the axis named twice first and 2.1 indexes the shapes first, so the answer is likely the
-    # newest version's.
+    # NumPy always raises (ValueError on 2.5, IndexError or ValueError on 2.1); Refused does not promise which wins.
     answer = sr.tensordot((2, 3), (2, 3), ([0, 0], [0, 5]))
-    assert isinstance(answer, sr.Unknown) and isinstance(answer.likely, sr.Refused)
-    assert answer.likely.refusal.kind == "tensordot-axes"
+    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "tensordot-axes"
     with pytest.raises((ValueError, IndexError)):
         np.tensordot(empty((2, 3)), empty((2, 3)), ([0, 0], [0, 5]))
 
@@ -978,15 +976,6 @@ tensordot_axes = st.one_of(
 def _check_tensordot(
     answer: sr.Outcome[sr.Shape], a: tuple[str | int, ...], b: tuple[str | int, ...], axes: object
 ) -> None:
-    if isinstance(answer, sr.Unknown) and "depends on the NumPy version" in answer.reason:
-        # A repeated axis and one out of range: NumPy 2.5 raises
-        # ValueError, older versions IndexError.
-        for sizes in assignments(a, b):
-            real_a, real_b = at(a, sizes), at(b, sizes)
-            if real_a is not None and real_b is not None:
-                with pytest.raises((ValueError, IndexError)):
-                    np.tensordot(empty(real_a), empty(real_b), axes)  # type: ignore[arg-type]
-        return
     check(answer, [a, b], lambda real: xp.tensordot(empty(real[0]), empty(real[1]), axes))  # type: ignore[arg-type]
 
 
@@ -1675,3 +1664,19 @@ def test_an_axis_of_any_integer_kind(kind: object) -> None:
     with pytest.raises(TypeError):
         sr.reduce((3, 4), True)
     assert sr.arg_reduce((3, 4), (0, 1)).refusal.kind == "axis-not-integer"  # type: ignore[union-attr]
+
+
+@numpy_only
+def test_nanquantile_nanpercentile_and_tensordot_are_not_unknown_by_version() -> None:
+    """Issue #313: `nanquantile`/`nanpercentile` with empty kept axis are `Known`, and `tensordot` is `Refused`."""
+    from shaperules.chains import Chain, Ref, Step
+
+    for name in ("nanquantile", "nanpercentile"):
+        assert sr.reduce_shape(name, (0, 3), axis=()) == sr.Known((0, 3))
+        assert sr.reduce_shape(name, (0, 3, 2), axis=(1, 2)) == sr.Known((0,))
+        needs = sr.requires(Chain({"x": (0, 3)}, [Step("reduce_shape", name, Ref("x"), ())]))
+        assert str(needs.guard) == "True" and needs.complete
+    refused = sr.tensordot((2,), (3,), ([0, 0], [0, -2]))
+    assert isinstance(refused, sr.Refused) and refused.refusal.kind == "tensordot-axes"
+    with pytest.raises((ValueError, IndexError)):
+        np.tensordot(np.zeros(2), np.zeros(3), ([0, 0], [0, -2]))

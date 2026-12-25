@@ -629,7 +629,14 @@ def _vecdot_broadcast_runs(left: Shape, right: Shape, axis: int) -> Outcome[Shap
         return whole
     shape = whole.value if isinstance(whole, Known) else whole.best()
     if shape is None:
-        return whole
+        assert isinstance(whole, Unknown)
+        partial = whole.partial
+        if partial is None:
+            return whole
+        at = run_at(cast(Shape, partial))
+        place = _normalize_axis(axis, len(partial)) if at is None else settle(axis, cast(Shape, partial), at)
+        trimmed = partial[:place] + partial[place + 1:] if isinstance(place, int) else None
+        return Unknown(whole.reason, whole.likely, whole.doubts, trimmed)
     at = run_at(shape)
     place = _normalize_axis(axis, len(shape)) if at is None else settle(axis, shape, at)
     if place is None:

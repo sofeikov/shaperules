@@ -16,6 +16,7 @@ from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
 from ._read import INTP, casts, checks_intp, element_kind, is_bool, is_integral
+from ._runs import min_rank
 from ._slices import length_split
 from .cases import FALSE, TRUE, Case, Condition, Split, any_of, compare
 from .dims import (
@@ -304,15 +305,16 @@ def _standard(
     single = [item for item in items if item is not None and item is not Ellipsis]
     masks = any(isinstance(item, Mask) for item in items)
     at = run_at(entries)
-    least = len(entries) - (at is not None)
+    least = min_rank(entries)
     doubt: Unknown[Shape] | None = None
-    if ix.every_axis is not None and not ellipses and not masks and len(single) < len(entries):
+    if ix.every_axis is not None and not ellipses and not masks:
         if len(single) < least:
             return Refused(ix.every_axis)
-        doubt = Unknown(
-            f"index: {name} asks for '...' where a key names fewer axes than the array has, and a run of "
-            f"{fmt_shape(entries)} leaves how many open"
-        )
+        if len(single) < len(entries):
+            doubt = Unknown(
+                f"index: {name} asks for '...' where a key names fewer axes than the array has, and a run of "
+                f"{fmt_shape(entries)} leaves how many open"
+            )
     if (
         ix.arrays_beside_integers is not None
         and any(isinstance(item, IntArray) for item in items)
@@ -327,6 +329,11 @@ def _standard(
     if at is not None:
         sides = _standard_sides(entries, items, single, at)
         if sides is None:
+            if ix.mask_alone is not None and len(given) != 1 and any(
+                isinstance(item, Mask) and (least >= len(single) if ellipses else place < least)
+                for place, item in enumerate(single)
+            ):
+                return Refused(ix.mask_alone)
             return doubt or Unknown(
                 f"index: {name} checks each slice and mask of the key against its axis, and a run of "
                 f"{fmt_shape(entries)} leaves which axis open"
