@@ -20,7 +20,7 @@ import shaperules as sr
 from shaperules import _dialect, chains
 from shaperules._libraries import NUMPY
 from shaperules.cases import FALSE, TRUE, all_of, any_of, compare, divides
-from shaperules.chains import Chain, GuardParts, Path, Precondition, Ref, Step, _lookup_in, _resolve, _tidy_guard
+from shaperules.chains import Chain, GuardParts, Path, Precondition, Ref, Step, _resolve, _step_lookup, _tidy_guard
 
 from .test_cases import conditions
 
@@ -1864,7 +1864,7 @@ def _first_refusal(rules: sr.Dialect, chain: Chain, sizes: dict[str, int]) -> tu
     values: dict[str | int, Any] = {name: sr.substitute_shape(shape, sizes) for name, shape in chain.inputs.items()}
     for index, step in enumerate(chain.steps):
         kwargs = {key: _resolve(value, values) for key, value in step.kwargs.items()}
-        answer = _lookup_in(rules)(step.rule)(*_resolve(step.args, values), **kwargs)
+        answer = _step_lookup(rules)(step.rule)(*_resolve(step.args, values), **kwargs)
         if isinstance(answer, sr.Refused):
             return index, answer.refusal.kind
         assert isinstance(answer, sr.Known), (chain, index, sizes, answer)

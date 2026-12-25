@@ -37,15 +37,12 @@ from ._libraries.mlx import MLX
 from ._libraries.torch import TORCH
 from ._raises import relabel
 from ._read import is_bool
-from .adapters import Adapter
 from .adapters import _synthesize_adapter_bound as _synthesize_adapter_bound
 from .adapters import synthesize_adapter as _synthesize_adapter
-from .chains import Precondition
 from .chains import _requires_bound as _requires_bound
 from .chains import requires as _requires
 from .dims import AnyDim, Dim, Run, as_shape, at_least, bounds, fmt, fmt_shape, never_negative
 from .facts import Facts
-from .graph import GraphRepair
 from .graph import _repair_graph_bound as _repair_graph_bound
 from .graph import repair_graph as _repair_graph
 from .indexing import Mask
@@ -292,12 +289,8 @@ class Dialect:
         # An object's own attributes come before the class's static methods.
         self.__dict__.update(
             {
-                rule: _dialect_requires(self, profile)
-                if rule == "requires"
-                else _dialect_repair_graph(self, profile)
-                if rule == "repair_graph"
-                else _dialect_synthesize_adapter(self, profile)
-                if rule == "synthesize_adapter"
+                rule: _dialect_bound(self, profile, *_BOUND_RULES[rule])
+                if rule in _BOUND_RULES
                 else _answering(rule, _RULE_FUNCTIONS[rule], profile, bugs.get(rule), self._limited)
                 if rule in kept
                 else _not_held(rule, _RULE_FUNCTIONS[rule], profile, why_not.get(rule))
@@ -372,54 +365,28 @@ _SCALAR_PRODUCTS = {"matmul-scalar": "matmul", "vecdot-scalar": "vecdot"}
 """The refusals of `product_dtype` named by the product's own entry in a library's map: a value with no axes."""
 
 
-def _dialect_requires(dialect: Dialect, profile: Library) -> Callable[..., Precondition]:
-    """`requires`, asking each step through `dialect`'s own rules (with its held set, bug guards and limits)."""
-    gate = gate_of(_requires)
+_BOUND_RULES: dict[str, tuple[Callable[..., Any], Callable[..., Any]]] = {
+    "requires": (_requires, _requires_bound),
+    "repair_graph": (_repair_graph, _repair_graph_bound),
+    "synthesize_adapter": (_synthesize_adapter, _synthesize_adapter_bound),
+}
+"""Rules whose `Dialect` wrapper delegates to a dialect-aware bound implementation."""
+
+
+def _dialect_bound(
+    dialect: Dialect, profile: Library, public: Callable[..., R], bound: Callable[..., R]
+) -> Callable[..., R]:
+    """`public`, calling `bound` with `dialect` and `profile` active for the call."""
+    gate = gate_of(public)
     set_library, reset = LIBRARY.set, LIBRARY.reset
 
-    @functools.wraps(_requires)
-    def answer(*args: Any, **kwargs: Any) -> Precondition:
+    @functools.wraps(public)
+    def answer(*args: Any, **kwargs: Any) -> R:
         if gate is not None:
             gate(args, kwargs, profile)
         token = set_library(profile)
         try:
-            return _requires_bound(dialect, *args, **kwargs)
-        finally:
-            reset(token)
-
-    return answer
-
-
-def _dialect_repair_graph(dialect: Dialect, profile: Library) -> Callable[..., tuple[GraphRepair, ...]]:
-    """`repair_graph`, verifying every step through `dialect`'s own rules."""
-    gate = gate_of(_repair_graph)
-    set_library, reset = LIBRARY.set, LIBRARY.reset
-
-    @functools.wraps(_repair_graph)
-    def answer(*args: Any, **kwargs: Any) -> tuple[GraphRepair, ...]:
-        if gate is not None:
-            gate(args, kwargs, profile)
-        token = set_library(profile)
-        try:
-            return _repair_graph_bound(dialect, *args, **kwargs)
-        finally:
-            reset(token)
-
-    return answer
-
-
-def _dialect_synthesize_adapter(dialect: Dialect, profile: Library) -> Callable[..., tuple[Adapter, ...]]:
-    """`synthesize_adapter`, verifying every shape step through `dialect`'s own rules."""
-    gate = gate_of(_synthesize_adapter)
-    set_library, reset = LIBRARY.set, LIBRARY.reset
-
-    @functools.wraps(_synthesize_adapter)
-    def answer(*args: Any, **kwargs: Any) -> tuple[Adapter, ...]:
-        if gate is not None:
-            gate(args, kwargs, profile)
-        token = set_library(profile)
-        try:
-            return _synthesize_adapter_bound(dialect, *args, **kwargs)
+            return bound(dialect, *args, **kwargs)
         finally:
             reset(token)
 

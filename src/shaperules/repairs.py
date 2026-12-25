@@ -19,7 +19,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from . import forms
 from ._gate import gated
@@ -223,7 +223,7 @@ def repairs(
         if result is None:
             continue
         gives = proven[frozenset(edits)] = same(result)
-        if not first or (wanted is not None and not _matches(gives, wanted)):
+        if not first or (wanted is not None and not _matches(gives, wanted, facts, open_run=False)):
             continue
         # An edit that is not needed: fewer of these edits give the same result.
         fewer = (frozenset(part) for n in range(len(edits)) for part in itertools.combinations(edits, n))
@@ -389,20 +389,49 @@ def _one_spelling(facts: Facts | None) -> Callable[[Shape], Shape]:
     return lambda shape: tuple(map(first, shape))
 
 
-def _matches(result: Shape, wanted: Shape) -> bool:
-    """Whether a result is the shape expected; `ANY` expected is any size, `ANY_RUN` any run.
+def _open_run(wanted: Shape) -> int | None:
+    """Where `wanted` holds a run of any length: one with a name is an axis like the others."""
+    at = run_at(wanted)
+    return at if at is not None and cast(Run, wanted[at]).name is None else None
 
-    Both are written by one `_one_spelling`.
+
+def _fits(
+    result: Shape, wanted: Shape, alike: Callable[[Dim, Dim], bool], *, open_run: bool = True
+) -> bool:
+    """Compare two shapes axis by axis.
+
+    With `open_run=True`, an unnamed run in `wanted` takes any stretch of
+    `result`, an empty one too. With `open_run=False`, it matches any single
+    `Run` axis.
     """
+    if open_run:
+        at = _open_run(wanted)
+        if at is not None:
+            before, after = wanted[:at], wanted[at + 1:]
+            rest = len(result) - len(after)
+            return (
+                at <= rest
+                and _fits(result[:at], before, alike, open_run=True)
+                and _fits(result[rest:], after, alike, open_run=True)
+            )
     if len(result) != len(wanted):
         return False
     for got, want in zip(result, wanted, strict=True):
         if isinstance(want, Run):
             if not isinstance(got, Run) or (want.name is not None and got != want):
                 return False
-        elif isinstance(got, Run) or (not isinstance(want, AnyDim) and (isinstance(got, AnyDim) or got != want)):
+        elif isinstance(got, Run) or (
+            not isinstance(want, AnyDim) and (isinstance(got, AnyDim) or not alike(got, want))
+        ):
             return False
     return True
+
+
+def _matches(
+    result: Shape, wanted: Shape, facts: Facts | None = None, *, open_run: bool = True
+) -> bool:
+    """Return True when `result` is proven to match `wanted`, allowing `ANY` and `ANY_RUN`."""
+    return _fits(result, wanted, lambda got, want: equal(got, want, facts), open_run=open_run)
 
 
 def _order(repair: Repair, original: tuple[Shape, ...]) -> tuple[int, bool, bool]:
@@ -414,5 +443,6 @@ def _order(repair: Repair, original: tuple[Shape, ...]) -> tuple[int, bool, bool
 
 
 def _ones(shape: Shape) -> int:
+    """Count literal size-1 axes in `shape`."""
     return sum(1 for d in shape if isinstance(d, int) and d == 1)
 

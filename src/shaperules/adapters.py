@@ -53,7 +53,7 @@ from .dims import (
     run_at,
     substitute,
 )
-from .facts import _RANK, Facts, _given
+from .facts import _RANK, Facts
 from .forms import PolyForm
 from .layout import Layout, Reshaped, Stride
 from .outcome import Known, Outcome, Unknown
@@ -443,7 +443,7 @@ class _Sizes:
                 and not isinstance(wanted, AnyDim)
                 and at_least(u[0], 2, self.facts)
                 and at_least(v[0], 2, self.facts)
-                and _given(self.facts, _layout._differ, u[1], wanted)
+                and _layout._strides_differ(u[1], wanted, self.facts)
             )
         return self._apart[key]
 
@@ -848,8 +848,7 @@ def _factor_poly(poly: PolyForm) -> tuple[int, Counter[PolyForm], PolyForm]:
         for atom, power in common_atoms.items():
             sym_factors[forms.atom(atom)] += power
             mono_atoms.extend([atom] * power)
-    divisor_mono = tuple(sorted(mono_atoms, key=forms._atom_key))
-    divisor = forms.mul(forms.const(content), PolyForm(((divisor_mono, 1),)))
+    divisor = forms.mul(forms.const(content), forms.monomial(mono_atoms))
     prim = forms.exact_div(poly, divisor)
     if prim is None:
         return content, Counter(), poly
@@ -1390,32 +1389,35 @@ def _adapter_chain(steps: Pipeline, source: Sizes, initial_layout: Layout) -> Ch
     return Chain({"x": source}, chain_steps, layouts={"x": initial_layout})
 
 
+_SHAPE_RULES: dict[AdapterOp, Callable[..., Outcome[Shape]]] = {
+    AdapterOp.TRANSPOSE: transpose,
+    AdapterOp.SWAPAXES: swapaxes,
+    AdapterOp.MOVEAXIS: moveaxis,
+    AdapterOp.SQUEEZE: squeeze,
+    AdapterOp.EXPAND_DIMS: expand_dims,
+    AdapterOp.RESHAPE: reshape,
+}
+
+_LAYOUT_RULES: dict[AdapterOp, Callable[..., Outcome[Any]]] = {
+    AdapterOp.TRANSPOSE: _layout.transpose,
+    AdapterOp.SWAPAXES: _layout.swapaxes,
+    AdapterOp.MOVEAXIS: _layout.moveaxis,
+    AdapterOp.SQUEEZE: _layout.squeeze,
+    AdapterOp.EXPAND_DIMS: _layout.expand_dims,
+    AdapterOp.RESHAPE: _layout.reshape,
+}
+
+
 def _shape_rule(op: AdapterOp, dialect: Any | None) -> Callable[..., Outcome[Shape]]:
     """Return the shape rule for `op`, using `dialect` when provided."""
     if dialect is not None:
         return cast("Callable[..., Outcome[Shape]]", getattr(dialect, op.value))
-    rules: dict[AdapterOp, Callable[..., Outcome[Shape]]] = {
-        AdapterOp.TRANSPOSE: transpose,
-        AdapterOp.SWAPAXES: swapaxes,
-        AdapterOp.MOVEAXIS: moveaxis,
-        AdapterOp.SQUEEZE: squeeze,
-        AdapterOp.EXPAND_DIMS: expand_dims,
-        AdapterOp.RESHAPE: reshape,
-    }
-    return rules[op]
+    return _SHAPE_RULES[op]
 
 
 def _layout_rule(op: AdapterOp, current: Any, *args: Any, facts: Facts | None) -> Outcome[Any]:
     """Apply `op` to `current` layout via `shaperules.layout`."""
-    rules: dict[AdapterOp, Callable[..., Outcome[Any]]] = {
-        AdapterOp.TRANSPOSE: _layout.transpose,
-        AdapterOp.SWAPAXES: _layout.swapaxes,
-        AdapterOp.MOVEAXIS: _layout.moveaxis,
-        AdapterOp.SQUEEZE: _layout.squeeze,
-        AdapterOp.EXPAND_DIMS: _layout.expand_dims,
-        AdapterOp.RESHAPE: _layout.reshape,
-    }
-    return rules[op](current, *args, facts=facts)
+    return _LAYOUT_RULES[op](current, *args, facts=facts)
 
 
 def _dim_sort_key(value: Dim) -> tuple[int, str]:

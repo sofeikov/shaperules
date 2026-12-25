@@ -29,6 +29,8 @@ condition: wherever `necessary` fails, the chain certainly raises.
 """
 from __future__ import annotations
 
+import functools
+import inspect
 import itertools
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -1092,15 +1094,38 @@ def _is_basic_index_key(key: Any) -> bool:
     return all(item is None or item is Ellipsis or isinstance(item, slice) or is_scalar_int(item) for item in items)
 
 
-def _argument(step: Step, at: int, name: str, default: Any = None) -> Any:
-    """An argument of a step, given by position or by its name."""
-    return step.args[at] if len(step.args) > at else step.kwargs.get(name, default)
+@functools.cache
+def _signature(rule: str) -> inspect.Signature:
+    """The signature of a shape rule."""
+    return inspect.signature(_SHAPE_RULES[rule])
+
+
+@functools.cache
+def _positional_names(rule: str) -> tuple[str, ...]:
+    """The positional-or-keyword parameter names of `rule`, in order."""
+    return tuple(
+        param.name
+        for param in _signature(rule).parameters.values()
+        if param.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    )
+
+
+def _argument(step: Step, name: str, default: Any = None) -> Any:
+    """Read a step argument positionally or by keyword."""
+    if name in step.kwargs:
+        return step.kwargs[name]
+    order = _positional_names(step.rule)
+    if name in order:
+        idx = order.index(name)
+        if idx < len(step.args):
+            return step.args[idx]
+    return default
 
 
 def _viewed(step: Step, state: _State) -> _Held:
     """What the operand of a view step is, or None where it is a shape written out with a run of axes."""
     assert state.layouts is not None
-    first = _argument(step, 0, "shape", ())
+    first = _argument(step, "shape", ())
     operand = state.layouts[first.to] if isinstance(first, Ref) else _new_array(as_shape(first))
     if isinstance(operand, _Unlaid) and step.rule in _RESHAPES and _empty(operand.shape, state.facts):
         # NumPy keeps the buffer of an array with no elements, whatever its strides.
@@ -1124,7 +1149,7 @@ def _view_step(
     """
     if step.rule not in _VIEW_RULES or not (step.args or "shape" in step.kwargs):
         return False, None
-    if step.rule == "index" and not _is_basic_index_key(_argument(step, 1, "key")):
+    if step.rule == "index" and not _is_basic_index_key(_argument(step, "key")):
         return False, None
     operand = _viewed(step, state)
     if operand is None:
@@ -1155,7 +1180,7 @@ def _any_order(step: Step, state: _State, shape: Shape) -> bool:
     product is its size. `(b, t, k)` to `(b, 1, t, k)` and to
     `(b, t, k//2, 2)` do so at every size, also where `b` is 1.
     """
-    answer = reshaping.reshape(shape, _resolve(_argument(step, 1, "newshape"), state.shapes), facts=state.facts)
+    answer = reshaping.reshape(shape, _resolve(_argument(step, "newshape"), state.shapes), facts=state.facts)
     if isinstance(answer, Known):
         return _joins_none(shape, answer.value, state.facts)
     if not isinstance(answer, Unknown) or answer.cases is None or len(answer.cases.splits) > 1:
@@ -1216,7 +1241,7 @@ def _steps_to_nothing(step: Step, shape: Shape, facts: Facts) -> bool:
     """
     if step.rule != "index":
         return False
-    key = _argument(step, 1, "key")
+    key = _argument(step, "key")
     steps = [item.step for item in (key if isinstance(key, tuple) else (key,)) if isinstance(item, slice)]
     return any(by not in (None, 1) for by in steps) and not all(at_least(cast(Dim, size), 1, facts) for size in shape)
 
@@ -1229,7 +1254,7 @@ def _reshaped(step: Step, operand: _Laid, made: Layout, facts: Facts) -> _Laid:
     then keeps its strides.
     """
     old = operand.layout
-    asked = _argument(step, 1, "newshape")
+    asked = _argument(step, "newshape")
     pairs = list(zip(made.shape, old.shape, strict=False))
     may_keep = (
         step.rule != "ravel"
@@ -1254,7 +1279,7 @@ def _gives_scalar(step: Step, state: _State) -> bool:
     if step.rule in _SCALAR_RULES or step.rule in ("broadcast", "function_shape"):
         return True
     if step.rule == "index":
-        key = _argument(step, 1, "key")
+        key = _argument(step, "key")
         return all(item is not Ellipsis for item in (key if isinstance(key, tuple) else (key,)))
     return step.rule in _SCALAR_KEEPING and isinstance(_viewed(step, state), _Scalar)
 
@@ -1264,10 +1289,10 @@ def _may_give_array(step: Step, state: _State) -> bool:
     if step.rule in ("broadcast", "function_shape"):
         return True
     if step.rule == "reduce_shape":
-        return _argument(step, 0, "name") in _ARRAY_KEEPING and bool(_argument(step, 3, "keepdims"))
+        return _argument(step, "name") in _ARRAY_KEEPING and bool(_argument(step, "keepdims"))
     if step.rule == "reduce":
         # It stands for `numpy.median` too, but not where it needs elements, as `max` does.
-        return bool(_argument(step, 2, "keepdims")) and not step.kwargs.get("needs_elements")
+        return bool(_argument(step, "keepdims")) and not step.kwargs.get("needs_elements")
     if step.rule in _SCALAR_KEEPING:
         operand = _viewed(step, state)
         return isinstance(operand, _Scalar) and operand.maybe
@@ -1377,11 +1402,11 @@ def _is_new(step: Step) -> bool:
     """Whether the result of a step that is not of `_STRIDED_RULES` is a new array, not a view of its operand."""
     if step.rule == "index":
         # An `IntArray` with no axes may stand for a NumPy integer, which gives a view.
-        key = _argument(step, 1, "key")
+        key = _argument(step, "key")
         items = key if isinstance(key, tuple) else (key,)
         return not _is_basic_index_key(tuple(0 if item == indexing.IntArray(()) else item for item in items))
     # `numpy.diff` gives its operand back for `n=0`.
-    return step.rule not in _VIEW_RULES and not (step.rule == "diff" and _argument(step, 1, "n", 1) == 0)
+    return step.rule not in _VIEW_RULES and not (step.rule == "diff" and _argument(step, "n", 1) == 0)
 
 
 def _one_long(shape: Shape, facts: Facts) -> bool:
@@ -1410,7 +1435,7 @@ def _unlaid(step: Step, state: _State, shape: Shape) -> _Unlaid | None:
         if step.rule == "index" and not isinstance(first, _Unlaid):
             # An advanced index: a new array. `x[:, [0, 1]]` puts the axes before the index first, so it may not be in
             # C order unless the first item that is not None is an index array or an integer.
-            key = _argument(step, 1, "key")
+            key = _argument(step, "key")
             items = [item for item in (key if isinstance(key, tuple) else (key,)) if item is not None]
             leading = not items or not (isinstance(items[0], slice) or items[0] is Ellipsis)
             if not leading or not _c_laid(first, state.facts):
@@ -1507,7 +1532,7 @@ def _by_order(
     strides do not matter to them (`_Laid.unsure`).
     """
     step, later = chain.steps[index], [step.rule for step in chain.steps[index:]]
-    first = _argument(step, 0, "shape")
+    first = _argument(step, "shape")
     if step.rule not in _VIEW_RULES or state.layouts is None or not isinstance(first, Ref):
         return [state]
     held = state.layouts[first.to]
@@ -1663,7 +1688,7 @@ def _walk(
     `unknown` holds the lengths of masks (`_minted`) of the whole chain, where
     `chain` is the end of one and the shapes of its first steps are its inputs.
     """
-    lookup = _lookup_in(dialect)
+    lookup = _step_lookup(dialect)
     if facts is None:
         base_facts = Facts()
     elif isinstance(facts, Facts):
@@ -1981,7 +2006,7 @@ def _step_paths(
     return tuple(_Trail(_tidy_guard(trail.when), trail.shapes) for trail in ordered if trail is not None)
 
 
-def _lookup_in(dialect: Any | None) -> Callable[[str], Callable[..., Outcome[Any]]]:
+def _step_lookup(dialect: Any | None) -> Callable[[str], Callable[..., Outcome[Any]]]:
     """How a step's rule is found by name: NumPy's rules, or those of `dialect` when provided."""
     if dialect is None:
         return _SHAPE_RULES.__getitem__

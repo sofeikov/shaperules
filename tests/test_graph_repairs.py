@@ -25,8 +25,8 @@ from shaperules.chains import (
     Step,
     _joined,
     _Known,
-    _lookup_in,
     _resolve,
+    _step_lookup,
     _step_paths,
     _Trail,
     _ways,
@@ -387,7 +387,7 @@ def _check_shapes(repair: GraphRepair, assignments: list[dict[str, int]], dialec
             named = step.args[:1] if step.rule == "reduce_shape" else ()
             args = [*named, *(_concrete(_resolve(arg, values), sizes) for arg in step.args[len(named):])]
             kwargs = {key: _concrete(_resolve(arg, values), sizes) for key, arg in step.kwargs.items()}
-            outcome = _lookup_in(dialect)(step.rule)(*args, **kwargs)
+            outcome = _step_lookup(dialect)(step.rule)(*args, **kwargs)
             assert isinstance(outcome, sr.Known), f"{repair}, step {index} at {sizes}: {outcome}, guard {repair.guard}"
             values[index] = outcome.value
         for key, shape in repair.shapes.items():

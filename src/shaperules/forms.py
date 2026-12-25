@@ -223,6 +223,18 @@ def atom(value: Atom) -> PolyForm:
     return PolyForm((((value,), 1),))
 
 
+def monomial(atoms: Iterable[Atom]) -> PolyForm:
+    """The form of a product of atoms.
+
+    Args:
+        atoms: The atoms to multiply together.
+
+    Returns:
+        The canonical monomial form, or `const(1)` when empty.
+    """
+    return PolyForm(((_sorted_atoms(atoms), 1),))
+
+
 def add(a: PolyForm, b: PolyForm) -> PolyForm:
     """The sum of two forms.
 
