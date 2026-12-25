@@ -1,0 +1,61 @@
+name: Proofs
+
+on:
+  push:
+    branches: [main]
+    paths: ["proofs/**", "tests/deciding.py", "tests/test_proof_bounds.py", ".github/workflows/proofs.yml"]
+  pull_request:
+    paths: ["proofs/**", "tests/deciding.py", "tests/test_proof_bounds.py", ".github/workflows/proofs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lean-proofs:
+    name: Lean 4 proofs & differential bounds check
+    runs-on: ubuntu-latest
+    concurrency:
+      group: proofs-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan and Lean 4
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build proofs and shaperules_bounds
+        working-directory: proofs
+        run: lake build
+      - name: Check zero sorry/admit/custom axiom declarations
+        run: |
+          ! grep -rnE '\b(sorry|admit|axiom)\b' proofs/ShaperulesProofs/ proofs/Main.lean
+      - name: Check axioms of all main theorems
+        working-directory: proofs
+        run: |
+          out="$(lake env lean CheckAxioms.lean)"
+          echo "$out"
+          python3 -c '
+          import re, sys
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          text = sys.stdin.read()
+          joined = re.sub(r"\n(?=\s)", " ", text)
+          lines = [ln.strip() for ln in joined.splitlines() if ln.strip()]
+          assert lines, "empty axiom check output"
+          for ln in lines:
+              if ln.endswith("does not depend on any axioms"):
+                  continue
+              m = re.match(r"^'\''[^'\'']+'\'' depends on axioms: \[([^\]]*)\]$", ln)
+              assert m, f"unexpected output line: {ln}"
+              used = {a.strip() for a in m.group(1).split(",") if a.strip()}
+              bad = used - allowed
+              assert not bad, f"disallowed axioms {bad} in: {ln}"
+          print(f"Verified {len(lines)} theorems: standard axioms only.")
+          ' <<< "$out"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Cross-check tests/deciding.py against Lean binary
+        env:
+          SHAPERULES_PROOFS_BIN: proofs/.lake/build/bin/shaperules_bounds
+        run: uv run pytest -n 0 tests/test_proof_bounds.py
