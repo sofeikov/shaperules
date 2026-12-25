@@ -554,7 +554,7 @@ def test_guarded_repair_for_each_path_with_its_own_shape() -> None:
     assert not any(guard == "B >= 1" for _, _, guard in proven)
 
     joined = Chain({"x": ("A", "C"), "y": ("B",)}, [Step("transpose", Ref("x")), Step("broadcast", Ref(0), Ref("y"))])
-    swapped = "node 0 (transpose): axes None -> (0, 1)"
+    swapped = "node 0 (transpose): axes None -> (0, 1) (no-op; remove step)"
     told = _told(_check_guarded(joined))
     assert told[:2] == [("no edit", "(C, A)", "A != 1 and (B == 1 or B == A)"), ("no edit", "(C, B)", "A == 1")]
     assert (swapped, "(A, C)", "C != 1 and (B == 1 or B == C)") in told
@@ -1945,7 +1945,7 @@ def test_the_edits_before_a_step_settle_the_layout_its_adapter_reads() -> None:
     ]
     found = _views(Chain({"x": ("B", 4, 3), "y": ("B", 4, 3)}, steps), ("B", 12), max_edits=2)
     last = {text.split("; edge 1")[0]: views[-1] for text, views in found.items()}
-    assert last.pop("node 0 (transpose): axes (0, 2, 1) -> (0, 1, 2)") == sr.Known(True)
+    assert last.pop("node 0 (transpose): axes (0, 2, 1) -> (0, 1, 2) (no-op; remove step)") == sr.Known(True)
     assert last.pop("edge x -> node 0[0]: swapaxes(1, 2)") == sr.Known(True)
     assert last.pop("edge 0 -> node 1[0]: swapaxes(1, 2)") == sr.Known(True)
     assert {text: str(view)[:7] for text, view in last.items()} == {
@@ -2356,3 +2356,93 @@ def test_repair_text_formats_index_keys_concisely() -> None:
         text = str(sr.repair_graph(chain, expect=expect, facts=facts)[0])
         assert "PolyForm(" not in text
         assert text == expected
+
+
+def test_noop_edits_marked_and_described() -> None:
+    # Issue #372: edits rewriting swapaxes/transpose/moveaxis to identity set no_op=True.
+    single_chains = [
+        (Chain({"x": ("N", "K")}, [Step("swapaxes", Ref("x"), 0, 1)]), ("N", "K")),
+        (Chain({"x": ("N", "K")}, [Step("transpose", Ref("x"), (1, 0))]), ("N", "K")),
+        (Chain({"x": ("N", "K")}, [Step("moveaxis", Ref("x"), 0, 1)]), ("N", "K")),
+    ]
+    for chain, expect in single_chains:
+        found = sr.repair_graph(chain, expect=expect, max_edits=2)
+        first = found[0]
+        assert len(first.edits) == 1 and isinstance(first.edits[0], StepEdit)
+        assert first.edits[0].no_op is True
+        assert "(no-op; remove step)" in str(first)
+        assert pickle.loads(pickle.dumps(first)) == first
+        assert copy.deepcopy(first) == first
+
+    two_edits = Chain(
+        {"x": ("N", "K"), "s": ("N",)},
+        [Step("transpose", Ref("x"), (1, 0)), Step("broadcast", Ref(0), Ref("s"))],
+    )
+    found = sr.repair_graph(two_edits, expect=("N", "K"), max_edits=2)
+    step_repairs = [r for r in found if any(isinstance(e, StepEdit) for e in r.edits)]
+    assert step_repairs
+    for repair in step_repairs:
+        step_edit = next(e for e in repair.edits if isinstance(e, StepEdit))
+        assert step_edit.no_op is True
+        assert "(no-op; remove step)" in str(repair)
+
+    # Real edits remain no_op=False and keep the plain string format.
+    real = sr.repair_graph(
+        Chain({"x": ("N", "K")}, [Step("transpose", Ref("x"), (0, 1))]),
+        expect=("K", "N"),
+    )[0]
+    assert isinstance(real.edits[0], StepEdit)
+    assert real.edits[0].no_op is False
+    assert "no-op" not in str(real)
+
+    # 3-arg StepEdit defaults no_op to False and participates in equality.
+    before = Step("swapaxes", Ref("x"), 0, 1)
+    after = Step("swapaxes", Ref("x"), 0, 0)
+    plain = StepEdit(0, before, after)
+    flagged = StepEdit(0, before, after, no_op=True)
+    assert plain.no_op is False
+    assert flagged.no_op is True
+    assert plain != flagged
+    assert "no_op=" not in repr(plain)
+    assert repr(flagged).endswith(", no_op=True)")
+
+
+@pytest.mark.parametrize(("shape", "step", "expected"), [
+    (("N", "K"), Step("swapaxes", Ref("x"), 0, 0), True),
+    (("N", "K"), Step("swapaxes", Ref("x"), -2, 0), True),
+    (("N", "K"), Step("swapaxes", Ref("x"), -1, 1), True),
+    ((3, 3), Step("swapaxes", Ref("x"), 0, 1), False),
+    (("N", "K"), Step("swapaxes", Ref("x"), -1, 0), False),
+    (("N", "K"), Step("moveaxis", Ref("x"), 0, 0), True),
+    (("N", "K"), Step("moveaxis", Ref("x"), 0, -2), True),
+    (("A", "B", "C"), Step("moveaxis", Ref("x"), (0, 1), (-3, -2)), True),
+    (("A", "B", "C"), Step("moveaxis", Ref("x"), (0, 2), (0, 2)), True),
+    (("N", "K"), Step("moveaxis", Ref("x"), (0, 1), (1, 0)), False),
+    (("N", "K"), Step("moveaxis", Ref("x"), 0, 1), False),
+    (("N", "K"), Step("transpose", Ref("x"), (0, 1)), True),
+    (("N", "K"), Step("transpose", Ref("x"), (-2, -1)), True),
+    ((3, 3), Step("transpose", Ref("x"), (1, 0)), False),
+    (("N", "K"), Step("transpose", Ref("x"), None), False),
+    (("N", "K"), Step("transpose", Ref("x")), False),
+    (("N",), Step("transpose", Ref("x"), None), True),
+    (("N",), Step("transpose", Ref("x")), True),
+    ((), Step("transpose", Ref("x"), None), True),
+    ((), Step("transpose", Ref("x")), True),
+    ((), Step("transpose", Ref("x"), ()), True),
+    (("*S", "D", "T"), Step("swapaxes", Ref("x"), -1, -1), False),
+    (("N", "K"), Step("reshape", Ref("x"), ("N", "K")), False),
+    (("N", "K"), Step("reduce", Ref("x"), axis=0), False),
+])
+def test_is_no_op_step(shape: sr.Shape, step: Step, expected: bool) -> None:
+    assert graph._is_no_op_step(step, {"x": sr.dims.as_shape(shape)}) is expected
+
+
+@pytest.mark.parametrize(("step", "expect"), [
+    (Step("swapaxes", Ref("x"), -1, 0), ("N", "K")),
+    (Step("moveaxis", Ref("x"), -1, 0), ("N", "K")),
+])
+def test_noop_edits_with_negative_axes(step: Step, expect: sr.Shape) -> None:
+    repair = sr.repair_graph(Chain({"x": expect}, [step]), expect=expect)[0]
+    assert isinstance(repair.edits[0], StepEdit)
+    assert repair.edits[0].no_op is True
+    assert "(no-op; remove step)" in str(repair)
