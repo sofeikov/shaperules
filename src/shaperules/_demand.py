@@ -91,35 +91,207 @@ class SlotKind(StrEnum):
     """Axis size equal to `dim`."""
 
 
+def _dim_key(dim: Dim) -> tuple[str, str]:
+    """Return a deterministic sort key for dimensions."""
+    return (fmt(dim), repr(dim))
+
+
+def _dedup_dims(dims: Sequence[Dim], facts: Facts | None) -> list[Dim]:
+    """Deduplicate dimensions modulo `equal(..., facts)`, keeping the minimum key per class."""
+    kept: list[Dim] = []
+    for dim in sorted(set(dims), key=_dim_key):
+        if not any(equal(prev, dim, facts) for prev in kept):
+            kept.append(dim)
+    return kept
+
+
 @dataclass(frozen=True, slots=True)
 class SlotDemand:
-    """One axis constraint in the bounded meet-semilattice `S`."""
+    """One axis constraint in the bounded meet-semilattice `S`.
 
-    kind: SlotKind
-    dim: Dim | None = None
-    bound: int = 0
+    Represents the conjunction:
+    - `bot=True`: unsatisfiable (`⊥`)
+    - otherwise: `lo <= x`, `x <= hi` (when `hi is not None`),
+      `x == d` for every `d` in `exact`, and `x == 1 or x == d` for every `d` in `bcast`.
+    """
+
+    lo: int = 0
+    hi: int | None = None
+    exact: frozenset[Dim] = frozenset()
+    bcast: frozenset[Dim] = frozenset()
+    bot: bool = False
+
+    def is_bot(self) -> bool:
+        """Return True when this slot constraint is unsatisfiable."""
+        return self.bot
+
+    def is_top(self) -> bool:
+        """Return True when this slot imposes no constraint."""
+        return not self.bot and self.lo == 0 and self.hi is None and not self.exact and not self.bcast
+
+    @property
+    def kind(self) -> SlotKind:
+        """Return the primary `SlotKind` for compatibility with single-constraint callers."""
+        if self.bot:
+            return SlotKind.BOT
+        if self.exact:
+            return SlotKind.EXACT
+        if self.bcast:
+            return SlotKind.BCAST
+        if self.hi is not None:
+            return SlotKind.AT_MOST
+        if self.lo > 0:
+            return SlotKind.AT_LEAST
+        return SlotKind.TOP
+
+    @property
+    def dim(self) -> Dim | None:
+        """Return the canonical representative dimension for `exact` or `bcast`, or `None`."""
+        if self.exact:
+            return min(self.exact, key=_dim_key)
+        if self.bcast:
+            return min(self.bcast, key=_dim_key)
+        return None
+
+    @property
+    def bound(self) -> int:
+        """Return the numeric bound for pure `AT_MOST` or `AT_LEAST` slots."""
+        if self.exact or self.bcast:
+            return 0
+        if self.hi is not None:
+            return self.hi
+        return self.lo
 
     def __str__(self) -> str:
         """Render this slot constraint compactly."""
-        if self.kind is SlotKind.TOP:
-            return "?"
-        if self.kind is SlotKind.BOT:
+        if self.bot:
             return "⊥"
-        if self.kind is SlotKind.AT_LEAST:
-            return f">={self.bound}"
-        if self.kind is SlotKind.AT_MOST:
-            return f"<={self.bound}"
-        assert self.dim is not None
-        if self.kind is SlotKind.BCAST:
-            return f"1|{fmt(self.dim)}"
-        return fmt(self.dim)
+        parts: list[str] = []
+        if self.lo > 0:
+            parts.append(f">={self.lo}")
+        if self.hi is not None:
+            parts.append(f"<={self.hi}")
+        for d in sorted(self.exact, key=_dim_key):
+            parts.append(fmt(d))
+        for d in sorted(self.bcast, key=_dim_key):
+            parts.append(f"1|{fmt(d)}")
+        return "&".join(parts) if parts else "?"
 
 
-TOP_SLOT = SlotDemand(SlotKind.TOP)
+TOP_SLOT = SlotDemand()
 """Unconstrained slot accepting any size."""
 
-BOT_SLOT = SlotDemand(SlotKind.BOT)
+BOT_SLOT = SlotDemand(bot=True)
 """Contradictory slot accepting no size."""
+
+
+def _norm_slot(
+    lo: int = 0,
+    hi: int | None = None,
+    exact: frozenset[Dim] = frozenset(),
+    bcast: frozenset[Dim] = frozenset(),
+    facts: Facts | None = None,
+) -> SlotDemand:
+    """Canonicalize a conjunction of axis constraints, returning `BOT_SLOT` on contradiction."""
+    if lo < 0:
+        lo = 0
+    if hi is not None:
+        if hi < 0 or lo > hi:
+            return BOT_SLOT
+        if lo == hi:
+            exact = exact | frozenset((lo,))
+            lo, hi = 0, None
+
+    if not exact and not bcast:
+        return SlotDemand(lo=lo, hi=hi)
+
+    raw_exact: list[Dim] = []
+    for d in exact:
+        s = facts.simplify(d) if facts is not None else d
+        if not isinstance(s, AnyDim):
+            raw_exact.append(s)
+    raw_bcast: list[Dim] = []
+    for d in bcast:
+        s = facts.simplify(d) if facts is not None else d
+        if not isinstance(s, AnyDim):
+            raw_bcast.append(s)
+
+    ex = _dedup_dims(raw_exact, facts)
+    bc = _dedup_dims(raw_bcast, facts)
+
+    while True:
+        changed = False
+        ints = [d for d in ex if isinstance(d, int)]
+        if len(ints) > 1:
+            return BOT_SLOT
+        if ints:
+            k = ints[0]
+            if k < lo or (hi is not None and k > hi):
+                return BOT_SLOT
+            lo, hi = 0, None
+            if k == 1 and bc:
+                bc = []
+                changed = True
+            elif k != 1 and bc:
+                ex = _dedup_dims([*ex, *bc], facts)
+                bc = []
+                changed = True
+
+        for i, d in enumerate(ex):
+            if lo > 0 and at_most(d, lo - 1, facts):
+                return BOT_SLOT
+            if hi is not None and at_least(d, hi + 1, facts):
+                return BOT_SLOT
+            for d2 in ex[i + 1:]:
+                if unequal(d, d2, facts):
+                    return BOT_SLOT
+
+        if not bc:
+            break
+
+        must_ne_one = (
+            lo >= 2
+            or (hi is not None and hi == 0)
+            or any(unequal(d, 1, facts) for d in ex)
+        )
+        if must_ne_one:
+            ex = _dedup_dims([*ex, *bc], facts)
+            bc = []
+            continue
+
+        if any(equal(d, 1, facts) for d in bc):
+            ex = _dedup_dims([*ex, 1], facts)
+            bc = []
+            continue
+
+        new_bc = [b for b in bc if not any(equal(b, e, facts) for e in ex)]
+        if len(new_bc) != len(bc):
+            bc = new_bc
+            changed = True
+
+        force_one = False
+        for i, b in enumerate(bc):
+            if lo > 0 and at_most(b, lo - 1, facts):
+                force_one = True
+                break
+            if hi is not None and at_least(b, hi + 1, facts):
+                force_one = True
+                break
+            if any(unequal(b, e, facts) for e in ex):
+                force_one = True
+                break
+            if any(unequal(b, b2, facts) for b2 in bc[i + 1:]):
+                force_one = True
+                break
+        if force_one:
+            ex = _dedup_dims([*ex, 1], facts)
+            bc = []
+            continue
+
+        if not changed:
+            break
+
+    return SlotDemand(lo=lo, hi=hi, exact=frozenset(ex), bcast=frozenset(bc))
 
 
 def exact_slot(size: Dim, facts: Facts | None = None) -> SlotDemand:
@@ -127,7 +299,7 @@ def exact_slot(size: Dim, facts: Facts | None = None) -> SlotDemand:
     if isinstance(size, AnyDim):
         return TOP_SLOT
     simplified = facts.simplify(size) if facts is not None else size
-    return SlotDemand(SlotKind.EXACT, dim=simplified)
+    return _norm_slot(exact=frozenset((simplified,)), facts=facts)
 
 
 def bcast_slot(size: Dim, facts: Facts | None = None) -> SlotDemand:
@@ -137,14 +309,14 @@ def bcast_slot(size: Dim, facts: Facts | None = None) -> SlotDemand:
     simplified = facts.simplify(size) if facts is not None else size
     if equal(simplified, 1, facts):
         return exact_slot(1, facts)
-    return SlotDemand(SlotKind.BCAST, dim=simplified)
+    return _norm_slot(bcast=frozenset((simplified,)), facts=facts)
 
 
 def at_least_slot(bound: int) -> SlotDemand:
     """Build an `AtLeast(bound)` slot, normalizing `bound <= 0` to `TOP_SLOT`."""
     if bound <= 0:
         return TOP_SLOT
-    return SlotDemand(SlotKind.AT_LEAST, bound=bound)
+    return SlotDemand(lo=bound)
 
 
 def at_most_slot(bound: int) -> SlotDemand:
@@ -152,124 +324,60 @@ def at_most_slot(bound: int) -> SlotDemand:
     if bound < 0:
         return BOT_SLOT
     if bound == 0:
-        return SlotDemand(SlotKind.EXACT, dim=0)
-    return SlotDemand(SlotKind.AT_MOST, bound=bound)
-
-
-def _canonical_dim(a: Dim, b: Dim) -> Dim:
-    """Pick a deterministic representative between two dimensions for commutativity."""
-    return a if (fmt(a), repr(a)) <= (fmt(b), repr(b)) else b
+        return SlotDemand(exact=frozenset((0,)))
+    return SlotDemand(hi=bound)
 
 
 def meet_slot(a: SlotDemand, b: SlotDemand, facts: Facts | None = None) -> SlotDemand:
     """Compute the sound greatest lower bound of two axis constraints."""
-    if a.kind is SlotKind.BOT or b.kind is SlotKind.BOT:
+    if a.bot or b.bot:
         return BOT_SLOT
-    if a.kind is SlotKind.TOP:
+    if a.is_top():
         return b
-    if b.kind is SlotKind.TOP:
+    if b.is_top():
         return a
-
-    # Canonicalize pair order so the implementation is symmetric by construction.
-    if _slot_order(a.kind) > _slot_order(b.kind):
-        a, b = b, a
-
-    if a.kind is SlotKind.AT_MOST:
-        if b.kind is SlotKind.AT_MOST:
-            return at_most_slot(min(a.bound, b.bound))
-        if b.kind is SlotKind.AT_LEAST:
-            if b.bound > a.bound:
-                return BOT_SLOT
-            # A range of sizes has no slot of its own: keep one end of it.
-            return a if b.bound < a.bound else exact_slot(a.bound, facts)
-        assert b.dim is not None
-        if at_least(b.dim, a.bound + 1, facts):
-            return BOT_SLOT if b.kind is SlotKind.EXACT else exact_slot(1, facts)
-        return b
-
-    if a.kind is SlotKind.AT_LEAST:
-        if b.kind is SlotKind.AT_LEAST:
-            return at_least_slot(max(a.bound, b.bound))
-        assert b.dim is not None
-        if b.kind is SlotKind.BCAST:
-            if a.bound >= 2:
-                if at_most(b.dim, a.bound - 1, facts):
-                    return BOT_SLOT
-                return exact_slot(b.dim, facts)
-            if at_most(b.dim, 0, facts):
-                return exact_slot(1, facts)
-            return b
-        # b is EXACT
-        if at_most(b.dim, a.bound - 1, facts):
-            return BOT_SLOT
-        return b
-
-    if a.kind is SlotKind.BCAST:
-        assert a.dim is not None and b.dim is not None
-        if b.kind is SlotKind.BCAST:
-            if equal(a.dim, b.dim, facts):
-                return SlotDemand(SlotKind.BCAST, dim=_canonical_dim(a.dim, b.dim))
-            if unequal(a.dim, b.dim, facts):
-                return exact_slot(1, facts)
-            # Neither proven equal nor unequal: keep sound over-approximation.
-            return SlotDemand(SlotKind.BCAST, dim=_canonical_dim(a.dim, b.dim))
-        # b is EXACT
-        if equal(b.dim, 1, facts) or equal(b.dim, a.dim, facts):
-            return b
-        if unequal(b.dim, 1, facts) and unequal(b.dim, a.dim, facts):
-            return BOT_SLOT
-        return b
-
-    # Both are EXACT.
-    assert a.dim is not None and b.dim is not None
-    if equal(a.dim, b.dim, facts):
-        return SlotDemand(SlotKind.EXACT, dim=_canonical_dim(a.dim, b.dim))
-    if unequal(a.dim, b.dim, facts):
-        return BOT_SLOT
-    return SlotDemand(SlotKind.EXACT, dim=_canonical_dim(a.dim, b.dim))
-
-
-def _slot_order(kind: SlotKind) -> int:
-    """Order slot kinds for symmetric dispatch in `meet_slot`."""
-    order = {
-        SlotKind.AT_MOST: 0,
-        SlotKind.AT_LEAST: 1,
-        SlotKind.BCAST: 2,
-        SlotKind.EXACT: 3,
-    }
-    return order[kind]
+    lo = max(a.lo, b.lo)
+    if a.hi is None:
+        hi = b.hi
+    elif b.hi is None:
+        hi = a.hi
+    else:
+        hi = min(a.hi, b.hi)
+    return _norm_slot(lo=lo, hi=hi, exact=a.exact | b.exact, bcast=a.bcast | b.bcast, facts=facts)
 
 
 def slot_accepts(slot: SlotDemand, size: Dim | Run, facts: Facts | None = None) -> bool:
     """Return True when `size` may satisfy `slot` (sound over-approximation)."""
-    if slot.kind is SlotKind.BOT:
+    if slot.bot:
         return False
-    if slot.kind is SlotKind.TOP or isinstance(size, (AnyDim, Run)):
+    if slot.is_top() or isinstance(size, (AnyDim, Run)):
         return True
-    if slot.kind is SlotKind.AT_LEAST:
-        return not at_most(size, slot.bound - 1, facts)
-    if slot.kind is SlotKind.AT_MOST:
-        return not at_least(size, slot.bound + 1, facts)
-    assert slot.dim is not None
-    if slot.kind is SlotKind.BCAST:
-        return (not unequal(size, 1, facts)) or (not unequal(size, slot.dim, facts))
-    return not unequal(size, slot.dim, facts)
+    if slot.lo > 0 and at_most(size, slot.lo - 1, facts):
+        return False
+    if slot.hi is not None and at_least(size, slot.hi + 1, facts):
+        return False
+    if any(unequal(size, d, facts) for d in slot.exact):
+        return False
+    if slot.bcast and unequal(size, 1, facts) and any(unequal(size, d, facts) for d in slot.bcast):
+        return False
+    return True
 
 
 def slot_proven(slot: SlotDemand, size: Dim | Run, facts: Facts | None = None) -> bool:
     """Return True when `size` is proven to satisfy `slot` for all admissible sizes."""
-    if slot.kind is SlotKind.TOP:
+    if slot.is_top():
         return True
-    if slot.kind is SlotKind.BOT or isinstance(size, (AnyDim, Run)):
+    if slot.bot or isinstance(size, (AnyDim, Run)):
         return False
-    if slot.kind is SlotKind.AT_LEAST:
-        return at_least(size, slot.bound, facts)
-    if slot.kind is SlotKind.AT_MOST:
-        return at_most(size, slot.bound, facts)
-    assert slot.dim is not None
-    if slot.kind is SlotKind.BCAST:
-        return equal(size, 1, facts) or equal(size, slot.dim, facts)
-    return equal(size, slot.dim, facts)
+    if slot.lo > 0 and not at_least(size, slot.lo, facts):
+        return False
+    if slot.hi is not None and not at_most(size, slot.hi, facts):
+        return False
+    if not all(equal(size, d, facts) for d in slot.exact):
+        return False
+    if slot.bcast and not (equal(size, 1, facts) or all(equal(size, d, facts) for d in slot.bcast)):
+        return False
+    return True
 
 
 class PatternKind(StrEnum):
@@ -291,15 +399,42 @@ class PatternKind(StrEnum):
     """Any of the demands in `options`."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ShapeDemand:
-    """An element `(pattern, numel, min_rank)` of the shape-demand semilattice `L`, or a finite join of them."""
+    """An element `(pattern, numels, min_rank, unit_dims)` of the shape-demand semilattice `L`, or a finite join."""
 
     kind: PatternKind
-    slots: tuple[SlotDemand, ...] = ()
-    numel: Dim | None = None
-    min_rank: int = 0
-    options: tuple[ShapeDemand, ...] = ()
+    slots: tuple[SlotDemand, ...]
+    numels: frozenset[Dim]
+    min_rank: int
+    options: tuple[ShapeDemand, ...]
+    unit_dims: frozenset[Dim]
+
+    def __init__(
+        self,
+        kind: PatternKind,
+        slots: tuple[SlotDemand, ...] = (),
+        numel: Dim | None = None,
+        min_rank: int = 0,
+        options: tuple[ShapeDemand, ...] = (),
+        *,
+        numels: frozenset[Dim] | None = None,
+        unit_dims: frozenset[Dim] = frozenset(),
+    ) -> None:
+        all_numels = (
+            numels if numels is not None else (frozenset((numel,)) if numel is not None else frozenset())
+        )
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "slots", slots)
+        object.__setattr__(self, "numels", all_numels)
+        object.__setattr__(self, "min_rank", min_rank)
+        object.__setattr__(self, "options", options)
+        object.__setattr__(self, "unit_dims", unit_dims)
+
+    @property
+    def numel(self) -> Dim | None:
+        """Canonical volume constraint, or `None` when unconstrained."""
+        return min(self.numels, key=_dim_key) if self.numels else None
 
     def is_bot(self) -> bool:
         """Return True when this demand is unsatisfiable."""
@@ -307,7 +442,7 @@ class ShapeDemand:
 
     def is_top(self) -> bool:
         """Return True when this demand imposes no constraint."""
-        return self.kind is PatternKind.TOP and self.numel is None and self.min_rank == 0
+        return self.kind is PatternKind.TOP and not self.numels and self.min_rank == 0 and not self.unit_dims
 
     def __str__(self) -> str:
         """Render this demand compactly."""
@@ -320,8 +455,10 @@ class ShapeDemand:
             parts.append("(" + ", ".join(str(s) for s in self.slots) + ")")
         elif self.kind is PatternKind.SUFFIX:
             parts.append("(*, " + ", ".join(str(s) for s in self.slots) + ")")
-        if self.numel is not None:
-            parts.append(f"numel={fmt(self.numel)}")
+        if self.numels:
+            parts.extend(f"numel={fmt(v)}" for v in sorted(self.numels, key=_dim_key))
+        if self.unit_dims:
+            parts.extend(f"{fmt(u)}=1" for u in sorted(self.unit_dims, key=_dim_key))
         if self.min_rank > 0:
             parts.append(f"rank>={self.min_rank}")
         return " & ".join(parts) if parts else "⊤"
@@ -334,20 +471,46 @@ BOT_DEMAND = ShapeDemand(PatternKind.BOT)
 """Contradictory shape demand accepting no shape."""
 
 
+def _norm_numels(numels: frozenset[Dim], facts: Facts | None) -> frozenset[Dim] | None:
+    """Normalize a conjunction of volume equalities, returning `None` on contradiction."""
+    if not numels:
+        return frozenset()
+    slot = _norm_slot(exact=numels, facts=facts)
+    return None if slot.bot else slot.exact
+
+
+def _norm_unit_dims(unit_dims: frozenset[Dim], facts: Facts | None) -> frozenset[Dim] | None:
+    """Normalize a conjunction of `dim == 1` constraints, returning `None` on contradiction."""
+    if not unit_dims:
+        return frozenset()
+    slot = _norm_slot(exact=unit_dims | frozenset((1,)), facts=facts)
+    return None if slot.bot else slot.exact - frozenset((1,))
+
+
 def fixed_demand(
     slots: Sequence[SlotDemand],
     *,
     numel: Dim | None = None,
     min_rank: int = 0,
     facts: Facts | None = None,
+    numels: frozenset[Dim] | None = None,
+    unit_dims: frozenset[Dim] = frozenset(),
 ) -> ShapeDemand:
     """Build a `FIXED` demand, collapsing to `BOT_DEMAND` on contradiction and cross-tightening."""
     slot_tuple = tuple(slots)
-    if any(s.kind is SlotKind.BOT for s in slot_tuple):
+    if any(s.bot for s in slot_tuple):
         return BOT_DEMAND
     if len(slot_tuple) < min_rank:
         return BOT_DEMAND
-    return _cross_tighten(ShapeDemand(PatternKind.FIXED, slot_tuple, numel, len(slot_tuple)), facts)
+    raw_numels = numels if numels is not None else (frozenset((numel,)) if numel is not None else frozenset())
+    norm_n = _norm_numels(raw_numels, facts)
+    norm_u = _norm_unit_dims(unit_dims, facts)
+    if norm_n is None or norm_u is None:
+        return BOT_DEMAND
+    return _cross_tighten(
+        ShapeDemand(PatternKind.FIXED, slot_tuple, min_rank=len(slot_tuple), numels=norm_n, unit_dims=norm_u),
+        facts,
+    )
 
 
 def suffix_demand(
@@ -355,26 +518,36 @@ def suffix_demand(
     *,
     numel: Dim | None = None,
     min_rank: int = 0,
+    facts: Facts | None = None,
+    numels: frozenset[Dim] | None = None,
+    unit_dims: frozenset[Dim] = frozenset(),
 ) -> ShapeDemand:
     """Build a `SUFFIX` demand, stripping leading `TOP_SLOT`s that impose no constraint."""
     slot_tuple = tuple(slots)
-    if any(s.kind is SlotKind.BOT for s in slot_tuple):
+    if any(s.bot for s in slot_tuple):
+        return BOT_DEMAND
+    raw_numels = numels if numels is not None else (frozenset((numel,)) if numel is not None else frozenset())
+    norm_n = _norm_numels(raw_numels, facts)
+    norm_u = _norm_unit_dims(unit_dims, facts)
+    if norm_n is None or norm_u is None:
         return BOT_DEMAND
     start = 0
-    while start < len(slot_tuple) and slot_tuple[start].kind is SlotKind.TOP:
+    while start < len(slot_tuple) and slot_tuple[start].is_top():
         start += 1
     trimmed = slot_tuple[start:]
     if not trimmed:
-        return ShapeDemand(PatternKind.TOP, (), numel, min_rank)
-    return ShapeDemand(PatternKind.SUFFIX, trimmed, numel, min_rank)
+        return ShapeDemand(PatternKind.TOP, (), min_rank=min_rank, numels=norm_n, unit_dims=norm_u)
+    return ShapeDemand(PatternKind.SUFFIX, trimmed, min_rank=min_rank, numels=norm_n, unit_dims=norm_u)
 
 
 def numel_demand(volume: Dim, *, min_rank: int = 0, facts: Facts | None = None) -> ShapeDemand:
     """Build a volume-only demand requiring `vol(S) == volume`."""
     if isinstance(volume, AnyDim):
         return ShapeDemand(PatternKind.TOP, (), None, min_rank)
-    simplified = facts.simplify(volume) if facts is not None else volume
-    return ShapeDemand(PatternKind.TOP, (), simplified, min_rank)
+    norm_n = _norm_numels(frozenset((volume,)), facts)
+    if norm_n is None:
+        return BOT_DEMAND
+    return ShapeDemand(PatternKind.TOP, (), min_rank=min_rank, numels=norm_n)
 
 
 _MAX_OPTIONS = 12
@@ -392,29 +565,35 @@ def _covers(wide: ShapeDemand, narrow: ShapeDemand) -> bool:
     """Return True when `wide` plainly accepts every shape `narrow` accepts, both of them not joins."""
     if wide == narrow or wide.is_top():
         return True
+    if not (wide.numels <= narrow.numels and wide.unit_dims <= narrow.unit_dims and wide.min_rank <= narrow.min_rank):
+        return False
+    if wide.kind is PatternKind.TOP:
+        return True
     if wide.kind is not PatternKind.FIXED or narrow.kind is not PatternKind.FIXED:
         return False
-    return (
-        len(wide.slots) == len(narrow.slots)
-        and wide.numel in (None, narrow.numel)
-        and all(_slot_covers(w, n) for w, n in zip(wide.slots, narrow.slots, strict=True))
+    return len(wide.slots) == len(narrow.slots) and all(
+        _slot_covers(w, n) for w, n in zip(wide.slots, narrow.slots, strict=True)
     )
 
 
 def _slot_covers(wide: SlotDemand, narrow: SlotDemand) -> bool:
     """Return True when `wide` plainly accepts every size `narrow` accepts."""
-    if wide == narrow or wide.kind is SlotKind.TOP:
+    if wide == narrow or wide.is_top() or narrow.bot:
         return True
-    if wide.kind is SlotKind.BCAST and narrow.kind is SlotKind.EXACT and wide.dim == narrow.dim:
-        return True
-    if wide.kind is narrow.kind is SlotKind.AT_LEAST:
-        return wide.bound <= narrow.bound
-    if wide.kind is narrow.kind is SlotKind.AT_MOST:
-        return wide.bound >= narrow.bound
-    if wide.kind is SlotKind.EXACT or not isinstance(narrow.dim, int) or isinstance(wide.dim, PolyForm):
+    if wide.bot or narrow.is_top():
         return False
-    # `narrow` is one number, or 1 and a number.
-    return slot_accepts(wide, narrow.dim) and (narrow.kind is SlotKind.EXACT or slot_accepts(wide, 1))
+    narrow_int = next((d for d in narrow.exact if isinstance(d, int)), None)
+    if wide.lo > 0 and not (narrow.lo >= wide.lo or (narrow_int is not None and narrow_int >= wide.lo)):
+        return False
+    if wide.hi is not None and not (
+        (narrow.hi is not None and narrow.hi <= wide.hi) or (narrow_int is not None and narrow_int <= wide.hi)
+    ):
+        return False
+    if not (wide.exact <= narrow.exact):
+        return False
+    if wide.bcast and not (narrow_int == 1 or wide.bcast <= (narrow.exact | narrow.bcast)):
+        return False
+    return True
 
 
 def join_demand(*demands: ShapeDemand) -> ShapeDemand:
@@ -439,18 +618,19 @@ def join_demand(*demands: ShapeDemand) -> ShapeDemand:
     if len(kept) <= _MAX_OPTIONS:
         return ShapeDemand(PatternKind.ANY_OF, min_rank=min(d.min_rank for d in kept), options=tuple(kept))
     first = kept[0]
-    numel = first.numel if all(d.numel == first.numel for d in kept) else None
+    numels = first.numels if all(d.numels == first.numels for d in kept) else frozenset()
+    unit_dims = functools.reduce(lambda a, b: a & b, (d.unit_dims for d in kept))
     if all(d.kind is PatternKind.FIXED and len(d.slots) == len(first.slots) for d in kept):
         slots = tuple(
             column[0] if all(slot == column[0] for slot in column) else TOP_SLOT
             for column in zip(*(d.slots for d in kept), strict=True)
         )
-        return ShapeDemand(PatternKind.FIXED, slots, numel, len(slots))
+        return ShapeDemand(PatternKind.FIXED, slots, min_rank=len(slots), numels=numels, unit_dims=unit_dims)
     shared = [
         column[0] if all(slot == column[0] for slot in column) else TOP_SLOT
         for column in zip(*(reversed(d.slots) for d in kept), strict=False)
     ]
-    return suffix_demand(shared[::-1], numel=numel, min_rank=min(d.min_rank for d in kept))
+    return suffix_demand(shared[::-1], min_rank=min(d.min_rank for d in kept), numels=numels, unit_dims=unit_dims)
 
 
 def demand_from_shape(shape: Shape, facts: Facts | None = None, *, most_axes: int = 0) -> ShapeDemand:
@@ -474,36 +654,75 @@ def demand_from_shape(shape: Shape, facts: Facts | None = None, *, most_axes: in
     return fixed_demand(slots, facts=facts)
 
 
+_MAX_EXACT_COMBOS = 8
+"""Cap on exact-dim combinations inspected per cross-tightening step."""
+
+
+def _exact_products(slots: Sequence[SlotDemand], skip: int) -> list[Dim]:
+    """Return products of exact representatives for every slot except `skip`."""
+    exact_lists = [sorted(s.exact, key=_dim_key) for i, s in enumerate(slots) if i != skip]
+    if any(not dims for dims in exact_lists):
+        return []
+    combos = 1
+    for dims in exact_lists:
+        combos *= len(dims)
+        if combos > _MAX_EXACT_COMBOS:
+            return [prod(tuple(dims[0] for dims in exact_lists))]
+    return [prod(choice) for choice in itertools.product(*exact_lists)]
+
+
 def _cross_tighten(demand: ShapeDemand, facts: Facts | None) -> ShapeDemand:
-    """Cross-tighten `FIXED` slots against `numel` via `dims.exact_div`."""
-    if demand.kind is not PatternKind.FIXED or demand.numel is None:
+    """Cross-tighten `FIXED` slots against `numels` via `dims.exact_div`."""
+    if demand.kind is not PatternKind.FIXED or not demand.numels:
         return demand
-    open_indices = [i for i, s in enumerate(demand.slots) if s.kind is not SlotKind.EXACT]
-    if not open_indices:
-        dims = tuple(s.dim for s in demand.slots if s.dim is not None)
-        vol = prod(dims)
-        if unequal(vol, demand.numel, facts):
-            return BOT_DEMAND
-        return demand
-    if len(open_indices) == 1:
-        idx = open_indices[0]
-        target_slot = demand.slots[idx]
-        if target_slot.kind not in (SlotKind.TOP, SlotKind.AT_LEAST, SlotKind.AT_MOST):
-            return demand
-        others = tuple(s.dim for i, s in enumerate(demand.slots) if i != idx and s.dim is not None)
-        known_prod = prod(others)
-        if can_be(known_prod, 0, facts):
-            return demand
-        quot = exact_div(demand.numel, known_prod)
-        if quot is None:
-            return demand
-        tightened = meet_slot(target_slot, exact_slot(quot, facts), facts)
-        if tightened.kind is SlotKind.BOT:
-            return BOT_DEMAND
-        new_slots = list(demand.slots)
-        new_slots[idx] = tightened
-        return ShapeDemand(PatternKind.FIXED, tuple(new_slots), demand.numel, demand.min_rank)
-    return demand
+    slots = list(demand.slots)
+    rank = len(slots)
+    for _ in range(rank + 2):
+        changed = False
+        for idx in range(rank):
+            others = _exact_products(slots, idx)
+            if not others:
+                continue
+            target = slots[idx]
+            for known_prod in others:
+                if can_be(known_prod, 0, facts):
+                    continue
+                for vol_target in demand.numels:
+                    quot = exact_div(vol_target, known_prod)
+                    if quot is None:
+                        continue
+                    tightened = meet_slot(target, exact_slot(quot, facts), facts)
+                    if tightened.bot:
+                        return BOT_DEMAND
+                    if tightened != target:
+                        target = tightened
+                        changed = True
+            slots[idx] = target
+        if not changed:
+            break
+    # Check volume consistency when every slot is exact.
+    if all(s.exact for s in slots):
+        exact_lists = [sorted(s.exact, key=_dim_key) for s in slots]
+        combos = 1
+        for dims in exact_lists:
+            combos *= len(dims)
+        choices = (
+            itertools.product(*exact_lists)
+            if combos <= _MAX_EXACT_COMBOS
+            else iter([tuple(dims[0] for dims in exact_lists)])
+        )
+        for choice in choices:
+            vol = prod(choice)
+            for vol_target in demand.numels:
+                if unequal(vol, vol_target, facts):
+                    return BOT_DEMAND
+    return ShapeDemand(
+        PatternKind.FIXED,
+        tuple(slots),
+        min_rank=demand.min_rank,
+        numels=demand.numels,
+        unit_dims=demand.unit_dims,
+    )
 
 
 def meet_demand(a: ShapeDemand, b: ShapeDemand, facts: Facts | None = None) -> ShapeDemand:
@@ -518,17 +737,11 @@ def meet_demand(a: ShapeDemand, b: ShapeDemand, facts: Facts | None = None) -> S
         return join_demand(*(meet_demand(x, y, facts) for x in _options(a) for y in _options(b)))
 
     # Meet volume invariants.
-    if a.numel is None:
-        numel = b.numel
-    elif b.numel is None:
-        numel = a.numel
-    elif equal(a.numel, b.numel, facts):
-        numel = _canonical_dim(a.numel, b.numel)
-    elif unequal(a.numel, b.numel, facts):
+    numels = _norm_numels(a.numels | b.numels, facts)
+    if numels is None:
         return BOT_DEMAND
-    else:
-        numel = _canonical_dim(a.numel, b.numel)
 
+    unit_set: set[Dim] = set(a.unit_dims) | set(b.unit_dims)
     min_rank = max(a.min_rank, b.min_rank)
 
     # Meet rank patterns.
@@ -540,7 +753,7 @@ def meet_demand(a: ShapeDemand, b: ShapeDemand, facts: Facts | None = None) -> S
         if len(a.slots) != len(b.slots):
             return BOT_DEMAND
         met = tuple(meet_slot(x, y, facts) for x, y in zip(a.slots, b.slots, strict=True))
-        if any(s.kind is SlotKind.BOT for s in met):
+        if any(s.bot for s in met):
             return BOT_DEMAND
         kind, slots = PatternKind.FIXED, met
     elif a.kind is PatternKind.SUFFIX and b.kind is PatternKind.SUFFIX:
@@ -553,10 +766,13 @@ def meet_demand(a: ShapeDemand, b: ShapeDemand, facts: Facts | None = None) -> S
             s1 = a.slots[i1] if i1 >= 0 else TOP_SLOT
             s2 = b.slots[i2] if i2 >= 0 else TOP_SLOT
             ms = meet_slot(s1, s2, facts)
-            if ms.kind is SlotKind.BOT:
+            if ms.bot:
                 return BOT_DEMAND
             out_slots.append(ms)
-        return suffix_demand(out_slots, numel=numel, min_rank=min_rank)
+        unit_dims = _norm_unit_dims(frozenset(unit_set), facts)
+        if unit_dims is None:
+            return BOT_DEMAND
+        return suffix_demand(out_slots, min_rank=min_rank, facts=facts, numels=numels, unit_dims=unit_dims)
     else:
         fixed, suf = (a, b) if a.kind is PatternKind.FIXED else (b, a)
         r = len(fixed.slots)
@@ -568,18 +784,28 @@ def meet_demand(a: ShapeDemand, b: ShapeDemand, facts: Facts | None = None) -> S
             fi = r - k + j
             if fi >= 0:
                 ms = meet_slot(new_fixed[fi], suf.slots[j], facts)
-                if ms.kind is SlotKind.BOT:
+                if ms.bot:
                     return BOT_DEMAND
                 new_fixed[fi] = ms
-            elif not slot_accepts(suf.slots[j], 1, facts):
-                return BOT_DEMAND
+            else:
+                ms = meet_slot(exact_slot(1, facts), suf.slots[j], facts)
+                if ms.bot:
+                    return BOT_DEMAND
+                unit_set.update(d for d in ms.exact if d != 1)
         kind, slots = PatternKind.FIXED, tuple(new_fixed)
+
+    unit_dims = _norm_unit_dims(frozenset(unit_set), facts)
+    if unit_dims is None:
+        return BOT_DEMAND
 
     if kind is PatternKind.FIXED:
         if len(slots) < min_rank:
             return BOT_DEMAND
-        return _cross_tighten(ShapeDemand(kind, slots, numel, len(slots)), facts)
-    return ShapeDemand(kind, slots, numel, min_rank)
+        return _cross_tighten(
+            ShapeDemand(kind, slots, min_rank=len(slots), numels=numels, unit_dims=unit_dims),
+            facts,
+        )
+    return ShapeDemand(kind, slots, min_rank=min_rank, numels=numels, unit_dims=unit_dims)
 
 
 def demand_accepts(demand: ShapeDemand, shape: Shape, facts: Facts | None = None) -> bool:
@@ -588,6 +814,8 @@ def demand_accepts(demand: ShapeDemand, shape: Shape, facts: Facts | None = None
         return False
     if demand.kind is PatternKind.ANY_OF:
         return any(demand_accepts(option, shape, facts) for option in demand.options)
+    if any(unequal(u, 1, facts) for u in demand.unit_dims):
+        return False
     if run_at(shape) is not None:
         return True
     if len(shape) < demand.min_rank:
@@ -605,9 +833,9 @@ def demand_accepts(demand: ShapeDemand, shape: Shape, facts: Facts | None = None
             val: Dim = cast(Dim, shape[si]) if si >= 0 else 1
             if not slot_accepts(demand.slots[j], val, facts):
                 return False
-    if demand.numel is not None:
+    if demand.numels:
         vol = prod(cast(tuple[Dim, ...], shape))
-        if unequal(vol, demand.numel, facts):
+        if any(unequal(vol, target, facts) for target in demand.numels):
             return False
     return True
 
@@ -618,6 +846,8 @@ def demand_proven(demand: ShapeDemand, shape: Shape, facts: Facts | None = None)
         return False
     if demand.kind is PatternKind.ANY_OF:
         return any(demand_proven(option, shape, facts) for option in demand.options)
+    if not all(equal(u, 1, facts) for u in demand.unit_dims):
+        return False
     if run_at(shape) is not None:
         return demand.is_top()
     if len(shape) < demand.min_rank:
@@ -635,9 +865,9 @@ def demand_proven(demand: ShapeDemand, shape: Shape, facts: Facts | None = None)
             val: Dim = cast(Dim, shape[si]) if si >= 0 else 1
             if not slot_proven(demand.slots[j], val, facts):
                 return False
-    if demand.numel is not None:
+    if demand.numels:
         vol = prod(cast(tuple[Dim, ...], shape))
-        if not equal(vol, demand.numel, facts):
+        if not all(equal(vol, target, facts) for target in demand.numels):
             return False
     return True
 
@@ -729,7 +959,11 @@ def _broadcast_invert(
     if sibling is None:
         # An axis of size 1, or none at all, is stretched to what the others ask for.
         return suffix_demand([
-            bcast_slot(s.dim, facts) if s.kind in (SlotKind.EXACT, SlotKind.BCAST) and s.dim is not None else TOP_SLOT
+            functools.reduce(
+                lambda acc, d: meet_slot(acc, bcast_slot(d, facts), facts),
+                sorted(s.exact | s.bcast, key=_dim_key),
+                TOP_SLOT,
+            )
             for s in out_demand.slots
         ])
 
@@ -1270,29 +1504,32 @@ def _sum_of(terms: Sequence[tuple[Any, int]]) -> Dim:
 def _solve_axis(slot: SlotDemand, term: _AxisTerm, facts: Facts | None) -> SlotDemand:
     """What an axis of the operand must be so that `slot` accepts `scale * axis + offset`."""
     scale, offset = term.scale, term.offset
-    if slot.kind is SlotKind.TOP or slot.kind is SlotKind.BOT or (scale == 1 and offset == 0):
+    if slot.is_top() or slot.bot or (scale == 1 and offset == 0):
         return slot
-    if slot.kind is SlotKind.EXACT:
-        assert slot.dim is not None
-        left = sub(slot.dim, offset)
-        if isinstance(left, AnyDim):
-            return TOP_SLOT
-        if isinstance(scale, int) and scale < 0:
-            left, scale = sub(0, left), -scale
-        if at_most(left, -1, facts):
-            return BOT_SLOT
-        if can_be(scale, 0, facts):
-            return TOP_SLOT
-        quotient = exact_div(left, scale)
-        if quotient is not None:
-            return exact_slot(quotient, facts)
-        return BOT_SLOT if isinstance(left, int) and isinstance(scale, int) else TOP_SLOT
+    result = TOP_SLOT
+    if slot.exact:
+        for dim in sorted(slot.exact, key=_dim_key):
+            left = sub(dim, offset)
+            if isinstance(left, AnyDim):
+                continue
+            cur_scale = scale
+            if isinstance(cur_scale, int) and cur_scale < 0:
+                left, cur_scale = sub(0, left), -cur_scale
+            if at_most(left, -1, facts):
+                return BOT_SLOT
+            if can_be(cur_scale, 0, facts):
+                continue
+            quotient = exact_div(left, cur_scale)
+            if quotient is not None:
+                result = meet_slot(result, exact_slot(quotient, facts), facts)
+            elif isinstance(left, int) and isinstance(cur_scale, int):
+                return BOT_SLOT
     if isinstance(scale, int) and scale > 0 and isinstance(offset, int):
-        if slot.kind is SlotKind.AT_LEAST:
-            return at_least_slot(-(-(slot.bound - offset) // scale))
-        if slot.kind is SlotKind.AT_MOST:
-            return at_most_slot((slot.bound - offset) // scale)
-    return TOP_SLOT
+        if slot.lo > 0:
+            result = meet_slot(result, at_least_slot(-(-(slot.lo - offset) // scale)), facts)
+        if slot.hi is not None:
+            result = meet_slot(result, at_most_slot((slot.hi - offset) // scale), facts)
+    return result
 
 
 def _volume_factor(branch: _Branch) -> Dim | None:
