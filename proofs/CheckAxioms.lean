@@ -1,0 +1,49 @@
+import ShaperulesProofs
+
+-- Deciding set theorems (docs/internals/deciding.md)
+#print axioms ShaperulesProofs.Deciding.poly_factor
+#print axioms ShaperulesProofs.Deciding.poly_eq_zero_of_roots
+#print axioms ShaperulesProofs.Deciding.poly_eq_of_agree
+#print axioms ShaperulesProofs.Deciding.poly_roots_length_le
+#print axioms ShaperulesProofs.Deciding.lemma1_increasing
+#print axioms ShaperulesProofs.Deciding.lemma1_threshold_stable
+#print axioms ShaperulesProofs.Deciding.lemma2_form
+#print axioms ShaperulesProofs.Deciding.lemma2_poly_shift
+#print axioms ShaperulesProofs.Deciding.lemma2_axis_formula
+#print axioms ShaperulesProofs.Deciding.neverEqual_sound
+#print axioms ShaperulesProofs.Deciding.solve_sound
+#print axioms ShaperulesProofs.Deciding.good_indices_length
+#print axioms ShaperulesProofs.Deciding.lemma3_one_line
+#print axioms ShaperulesProofs.Deciding.grid_sound
+#print axioms ShaperulesProofs.Deciding.deciding_set_sound
+#print axioms ShaperulesProofs.Deciding.computeSide_eq_grid_bound
+
+-- View factorization theorems (docs/internals/graph-repair-design.md §2.1-2.3)
+#print axioms ShaperulesProofs.ViewFactorization.box_nonempty_iff_no_zero
+#print axioms ShaperulesProofs.ViewFactorization.split_preserves_phi
+#print axioms ShaperulesProofs.ViewFactorization.split_inv_preserves_phi
+#print axioms ShaperulesProofs.ViewFactorization.split_preserves_vol
+#print axioms ShaperulesProofs.ViewFactorization.swap_adjacent_preserves_phi
+#print axioms ShaperulesProofs.ViewFactorization.perm_preserves_phi_image
+#print axioms ShaperulesProofs.ViewFactorization.perm_preserves_vol
+#print axioms ShaperulesProofs.ViewFactorization.insert_unit_preserves_phi
+#print axioms ShaperulesProofs.ViewFactorization.delete_unit_preserves_phi
+#print axioms ShaperulesProofs.ViewFactorization.coalescence_fixed_stride_iff
+#print axioms ShaperulesProofs.ViewFactorization.coalescence_iff
+#print axioms ShaperulesProofs.ViewFactorization.unit_delete_commutes_split_right
+#print axioms ShaperulesProofs.ViewFactorization.unit_delete_commutes_split_left
+#print axioms ShaperulesProofs.ViewFactorization.unit_delete_commutes_perm
+#print axioms ShaperulesProofs.ViewFactorization.unit_commutes_adjacent_swap
+#print axioms ShaperulesProofs.ViewFactorization.merge_unit_left_eq_delete
+#print axioms ShaperulesProofs.ViewFactorization.merge_unit_right_eq_delete
+#print axioms ShaperulesProofs.ViewFactorization.insert_unit_commutes_right_swap
+#print axioms ShaperulesProofs.ViewFactorization.split_commutes_adjacent_swap_left
+#print axioms ShaperulesProofs.ViewFactorization.split_commutes_perm
+#print axioms ShaperulesProofs.ViewFactorization.merge_then_split_same_eq
+#print axioms ShaperulesProofs.ViewFactorization.common_refinement_left_weakens
+#print axioms ShaperulesProofs.ViewFactorization.common_refinement_left_exact_modes
+#print axioms ShaperulesProofs.ViewFactorization.common_refinement_left_preserves_phi
+#print axioms ShaperulesProofs.ViewFactorization.common_refinement_right_weakens
+#print axioms ShaperulesProofs.ViewFactorization.common_refinement_right_exact_modes
+#print axioms ShaperulesProofs.ViewFactorization.common_refinement_right_preserves_phi
+#print axioms ShaperulesProofs.ViewFactorization.common_refinement_strictly_weaker_example

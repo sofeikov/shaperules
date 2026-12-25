@@ -2,7 +2,7 @@
 
 A `Known` answer claims that NumPy returns its shape at every assignment of the names. The rules are written to be proofs of that, and [Checked against NumPy](checked-against-numpy.md) holds them to NumPy at the sizes 0 to 3. That is evidence. It is not a second proof, since a claim can be right at 0 to 3 and wrong later.
 
-For three rules, `broadcast`, `index` with integers and slices, and `reduce`, the tests now do more. For each question they compute a finite set of assignments such that agreeing with NumPy on all of them means agreeing with NumPy at every assignment. Then the test is the second proof. This page states what that rests on, the theorem and its proof, and what is outside it. The code is in `tests/deciding.py` and `tests/test_deciding.py`.
+For three rules, `broadcast`, `index` with integers and slices, and `reduce`, the tests now do more. For each question they compute a finite set of assignments such that agreeing with NumPy on all of them means agreeing with NumPy at every assignment. Then the test is the second proof. This page states what that rests on, the theorem and its proof, and what is outside it. The code is in `tests/deciding.py` and `tests/test_deciding.py`, and the machine-checked Lean 4 proof is in `proofs/ShaperulesProofs/Deciding.lean`.
 
 Sizes are quoted as the library writes them, in code: `(n+1)//2`. In the formulas `//` is floor division, written with floor brackets: $\lfloor (n+1)/2 \rfloor$.
 
