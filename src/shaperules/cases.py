@@ -794,6 +794,67 @@ class Cases:
                     out.append(Case(all_of(*before, case.when), case.then))
         return tuple(_tidy(out))
 
+    def _expanded_bounded(self, limit: int) -> tuple[Case[Any], ...] | None:
+        """`expanded`, multiplying out one `Split` at a time and returning None once more than `limit` cases remain."""
+        if _is_value_cases(self.parts):
+            split = self.parts[0]
+            assert isinstance(split, Split)
+            known = [case for case in split.cases if isinstance(case.then, Known)]
+            refused = [case for case in split.cases if isinstance(case.then, Refused)]
+            tidied = _tidy_values([*known, *refused])
+            return None if len(tidied) > limit else tuple(tidied)
+        partial: list[tuple[Condition, Sizes]] = [(TRUE, ())]
+        for part in self.parts:
+            if not partial:
+                break
+            if not isinstance(part, Split):
+                partial = [(when, (*shape, part)) for when, shape in partial]
+                continue
+            known_cases = [case for case in part.cases if isinstance(case.then, Known)]
+            if not known_cases:
+                partial = []
+                break
+            next_whens: dict[Sizes, list[Condition]] = {}
+            for cur_when, cur_shape in partial:
+                for case in known_cases:
+                    when = all_of(cur_when, case.when)
+                    if when == FALSE:
+                        continue
+                    then = case.then
+                    assert isinstance(then, Known)
+                    shape = (*cur_shape, *then.value)
+                    fixed = when.pins()
+                    if fixed:
+                        try:
+                            shape = tuple(substitute(d, fixed) for d in shape)
+                        except ValueError:
+                            continue
+                    if shape not in next_whens and len(next_whens) >= limit:
+                        return None
+                    next_whens.setdefault(shape, []).append(when)
+            partial = [
+                (conds[0] if len(conds) == 1 else any_of(*conds), shape)
+                for shape, conds in next_whens.items()
+            ]
+        splits = self.splits
+        refused_whens: dict[Refused, list[Condition]] = {}
+        for i, split in enumerate(splits):
+            before = [earlier.valid for earlier in splits[:i]]
+            for case in split.cases:
+                if isinstance(case.then, Refused):
+                    when = all_of(*before, case.when)
+                    if when == FALSE:
+                        continue
+                    if case.then not in refused_whens and len(partial) + len(refused_whens) >= limit:
+                        return None
+                    refused_whens.setdefault(case.then, []).append(when)
+        out: list[Case[Any]] = [Case(when, Known(shape)) for when, shape in partial]
+        out.extend(
+            Case(conds[0] if len(conds) == 1 else any_of(*conds), ref)
+            for ref, conds in refused_whens.items()
+        )
+        return tuple(out)
+
 
 def _given(facts: Facts | None) -> Facts:
     """The facts a condition is read under: those given, or none."""

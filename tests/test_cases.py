@@ -1406,3 +1406,30 @@ def test_advanced_index_cases() -> None:
     written_pair = sr.index((2, 3), ([5], sr.IntArray(("k",))))
     assert isinstance(written_pair, Unknown) and written_pair.cases is not None
     assert str(written_pair.cases.valid) == "k == 0"
+
+
+def test_expanded_bounded_matches_and_stops_at_limit() -> None:
+    # Small cases match expanded() exactly, with exact boundary behavior at limit.
+    ans = sr.index(("n", "m"), (slice(-5, -1), slice(-5, -1)))
+    assert isinstance(ans, Unknown) and ans.cases is not None
+    full = ans.cases.expanded()
+    assert ans.cases._expanded_bounded(len(full)) == full
+    assert ans.cases._expanded_bounded(len(full) - 1) is None
+
+    # Refusals count against the limit too.
+    ref_ans = sr.broadcast(("n", "m"), (3, 4))
+    assert isinstance(ref_ans, Unknown) and ref_ans.cases is not None
+    ref_full = ref_ans.cases.expanded()
+    assert ref_ans.cases._expanded_bounded(len(ref_full)) == ref_full
+    assert ref_ans.cases._expanded_bounded(len(ref_full) - 1) is None
+
+    # 20 distinct axes stop immediately rather than expanding 3**20 combinations.
+    many = sr.index(tuple(f"x{i}" for i in range(20)), (slice(-5, -1),) * 20)
+    assert isinstance(many, Unknown) and many.cases is not None
+    assert many.cases._expanded_bounded(256) is None
+
+    # 6 equal axes collapse at each step to 3 cases within limit.
+    same = sr.index(("n",) * 6, (slice(-5, -1),) * 6)
+    assert isinstance(same, Unknown) and same.cases is not None
+    bounded = same.cases._expanded_bounded(256)
+    assert bounded is not None and len(bounded) == 3

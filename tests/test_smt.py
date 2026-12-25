@@ -1049,3 +1049,49 @@ def test_slack_and_floor_clearance_are_sound(
         for s in _SIZES:
             if all(_HOLDS[op](s[who], _at(bound, s)) for who, op, bound in stated):
                 assert _at(target, s) >= 0
+
+
+def test_halving_chain_reuses_solvers_367(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Issue #367: _solve_unique_impl reuses one solver per pass and tries the last winning pass first.
+    solvers = 0
+    checks = 0
+    orig_new = _smt._new_solver
+    orig_check = _smt._check
+
+    def count_new(*args: Any, **kwargs: Any) -> Any:
+        nonlocal solvers
+        solvers += 1
+        return orig_new(*args, **kwargs)
+
+    def count_check(*args: Any, **kwargs: Any) -> Any:
+        nonlocal checks
+        checks += 1
+        return orig_check(*args, **kwargs)
+
+    monkeypatch.setattr(_smt, "_new_solver", count_new)
+    monkeypatch.setattr(_smt, "_check", count_check)
+    _forget()
+
+    f = Facts()
+    for i in range(35):
+        f = f.equal(f"h{i + 1}", f"h{i}//2").at_least(f"h{i + 1}", 1)
+    assert len(f._fixed) == 35
+    assert f.bounds("h0") == (0, None)
+    assert f.bounds("h35") == (1, None)
+    with pytest.raises(Contradiction):
+        f.at_most("h0", (1 << 35) - 1)
+    # Without solver reuse and pass preference this made 2,926 solvers and 2,926 checks.
+    assert solvers <= 250
+    assert checks <= 1200
+
+    # Fact order does not change the derived bounds or fixed map.
+    _forget()
+    pairs = [(f"h{i + 1}", f"h{i}//2") for i in range(20)]
+    fwd = Facts()
+    for name, rhs in pairs:
+        fwd = fwd.equal(name, rhs).at_least(name, 1)
+    rev = Facts()
+    for name, rhs in reversed(pairs):
+        rev = rev.at_least(name, 1).equal(name, rhs)
+    assert fwd._fixed == rev._fixed
+    assert {f"h{i}": fwd.bounds(f"h{i}") for i in range(21)} == {f"h{i}": rev.bounds(f"h{i}") for i in range(21)}
