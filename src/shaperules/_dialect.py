@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 import inspect
 import operator
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, ParamSpec, TypeVar, cast
@@ -899,7 +900,40 @@ no property test checks against JAX: `broadcast_pair`, `match_pair`,
 `slice_length` and `function_shape`.
 """
 
-TORCH_BUGS: dict[str, Bug] = {}
+def _is_bf16(operand: object, dtypes: Dtypes) -> bool:
+    """Whether `operand` is a `bfloat16` array type or `ZeroD('bfloat16')`."""
+    inner = operand.dtype if isinstance(operand, _dtypes.ZeroD) else operand
+    return dtypes.canonical(inner) == "bfloat16"
+
+
+def _torch_ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
+    """torch's bug in `power`: `bfloat16 ** 0j` works on one element only.
+
+    torch gives `bcomplex32` for `()` and `(1,)`, and raises
+    `NotImplementedError: "fill_cpu" not implemented for 'BComplex32'`
+    for `(3,)` and `(0,)`. The table asks a Python number at `(1,)` only,
+    so the answer here is `Unknown`.
+    """
+    name, operands = call["name"], call["operands"]
+    if name not in _dtypes._POWER_OPERATOR or len(operands) != 2 or not isinstance(answer, Known):
+        return None
+    dtypes = LIBRARY.get().dtypes
+    a, b = operands
+    if (
+        (_is_bf16(a, dtypes) and isinstance(b, complex) and b == 0)
+        or (isinstance(a, complex) and a == 0 and _is_bf16(b, dtypes))
+    ):
+        return (
+            f"answers {name} of bfloat16 and 0j on one element only, "
+            "and raises NotImplementedError for 0 or 3 elements"
+        )
+    return None
+
+
+TORCH_BUGS: dict[str, Bug] = {
+    "ufunc_dtype": _torch_ufunc_bugs,
+    "ufunc_dtypes": _torch_ufunc_bugs,
+}
 """The calls where torch has a bug: they answer `Unknown` under torch."""
 
 TORCH_HELD: frozenset[str] = PLAIN | frozenset({
@@ -1073,6 +1107,15 @@ MEASURED: dict[str, tuple[Library, Mapping[str, Bug], frozenset[str]]] = {
 """Each profile, its bugs and its rules held, by the name the measurement gives the library (`tools/libraries.py`)."""
 
 
+_LIBRARY_LOCK = threading.Lock()
+
+
+def _cached(build: Callable[..., Dialect], *args: Any) -> Dialect:
+    """Look up or build a cached `Dialect` under `_LIBRARY_LOCK`."""
+    with _LIBRARY_LOCK:
+        return build(*args)
+
+
 @functools.cache
 def _numpy_limited(max_axes: int | None, max_size: int | None) -> Dialect:
     return Dialect(NUMPY, RULES, max_axes=max_axes, max_size=max_size)
@@ -1080,7 +1123,7 @@ def _numpy_limited(max_axes: int | None, max_size: int | None) -> Dialect:
 
 def _numpy(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """NumPy's rules, with the limits a result is held to: none by default."""
-    return _numpy_limited(_limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_numpy_limited, _limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
 JAX_NOT_HELD: dict[str, str] = {
@@ -1108,7 +1151,7 @@ def _jax(*, x64: bool = False, max_axes: int | None = None, max_size: int | None
     """JAX's rules: its 32-bit mode, JAX's default, or with `x64=True` its 64-bit mode (`jax_enable_x64`)."""
     if type(x64) is not bool:
         raise TypeError(f"library('jax') takes x64=True or x64=False, not {x64!r}")
-    return _jax_mode(x64, _limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_jax_mode, x64, _limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
 @functools.cache
@@ -1118,7 +1161,7 @@ def _torch_limited(max_axes: int | None, max_size: int | None) -> Dialect:
 
 def _torch(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """torch's rules. torch takes no setting of its own the rules read, only the limits."""
-    return _torch_limited(_limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_torch_limited, _limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
 @functools.cache
@@ -1128,7 +1171,7 @@ def _mlx_limited(max_axes: int | None, max_size: int | None) -> Dialect:
 
 def _mlx(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """MLX's rules, on its CPU device, where it was measured: no setting of its own, only the limits."""
-    return _mlx_limited(_limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_mlx_limited, _limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
 @functools.cache
@@ -1145,7 +1188,7 @@ def _array_api_strict_limited(max_axes: int | None, max_size: int | None) -> Dia
 
 def _array_api_strict(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """array-api-strict's rules, at the standard's version it was measured on, 2025.12: only the limits."""
-    return _array_api_strict_limited(_limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_array_api_strict_limited, _limit("max_axes", max_axes), _limit("max_size", max_size))
 
 
 _PROFILES: dict[str, Callable[..., Dialect]] = {

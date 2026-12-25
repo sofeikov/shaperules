@@ -847,3 +847,19 @@ def test_named_sizes_padded_at_the_last_axes_under_torch() -> None:
     # `ANY` proves nothing, and leaves no cases.
     unsized = torch.pad((2, 3, sr.ANY), _last(1, 3), "reflect")
     assert isinstance(unsized, sr.Unknown) and unsized.cases is None
+
+
+def test_power_of_bfloat16_and_zero_complex_is_unknown_under_torch() -> None:
+    """Issue #365: torch answers `bfloat16 ** 0j` on one element only and raises for 0 or 3 elements."""
+    torch = sr.library("torch")
+    for op in ("power", "pow"):
+        for operator in (False, True):
+            for base in ("bfloat16", sr.dtypes.ZeroD("bfloat16")):
+                one = torch.ufunc_dtype(op, base, 0j, operator=operator)
+                many = torch.ufunc_dtypes(op, base, 0j, operator=operator)
+                assert isinstance(one, sr.Unknown) and "bfloat16" in one.reason, (op, operator, base, one)
+                assert isinstance(many, sr.Unknown) and "bfloat16" in many.reason, (op, operator, base, many)
+                reversed_one = torch.ufunc_dtype(op, 0j, base, operator=operator)
+                assert isinstance(reversed_one, sr.Refused) and reversed_one.refusal.kind == "no-loop"
+    assert torch.ufunc_dtype("power", "bfloat16", 1j).refusal.kind == "no-loop"  # type: ignore[union-attr]
+    assert set(torch.bugs) == {"ufunc_dtype", "ufunc_dtypes"}

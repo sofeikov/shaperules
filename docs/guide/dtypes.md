@@ -600,6 +600,8 @@ JAX here is in its default 32-bit mode. Each library has element types of its ow
 
 ## The platform
 
+The table answers hold for operands with at least one element: a refusal of an element type or value (such as `int64 ** -1`, `int64 // 0`, or torch `uint32` `matmul`) may not apply to an empty array, which can return an array instead.
+
 The integer results `int64` and `uint64` in the tables are those of a 64-bit platform, where NumPy's default integer has 64 bits. The other limits are in [Limitations and roadmap](../internals/limitations.md).
 
 ## Next
