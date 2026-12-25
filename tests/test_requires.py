@@ -1,6 +1,7 @@
 """Preconditions of a chain of calls (`sr.requires`), held against NumPy (#182)."""
 from __future__ import annotations
 
+import copy
 import itertools
 import math
 import os
@@ -2115,3 +2116,43 @@ def test_the_shape_of_an_inverted_mask_is_the_callers() -> None:
         chain = Chain({"x": ("h", "d")}, [Step("reshape", Ref("x"), (p,)), Step("index", Ref(0), mask)])
         pre = sr.requires(chain)
         assert pre.complete and pre.guard == compare(sr.dims.mul("d", "h"), "==", p)
+
+
+def test_dataclasses_replace_on_step() -> None:
+    # Issue #361: dataclasses.replace passed args= and kwargs= as rule keywords.
+    step = Step("matmul", Ref("x"), Ref("w"))
+    same = replace(step)
+    assert same == step
+    assert copy.copy(step) == step
+    assert pickle.loads(pickle.dumps(step)) == step
+    assert replace(step, rule="inner") == Step("inner", Ref("x"), Ref("w"))
+
+    inputs = {"x": ("n", 3), "w": ("k", "m")}
+    assert replace(Chain(inputs, [step])) == Chain(inputs, [step])
+    assert sr.requires(Chain(inputs, [same])).guard == sr.requires(Chain(inputs, [step])).guard == compare("k", "==", 3)
+
+    turned = {"x": ("n", "d"), "w": ("c", "d")}
+    assert [str(r) for r in sr.repair_graph(Chain(turned, [same]))] == [
+        str(r) for r in sr.repair_graph(Chain(turned, [step]))
+    ]
+
+    with_kw = Step("reduce", Ref("x"), axis=0, keepdims=True)
+    assert replace(with_kw) == with_kw
+    assert replace(with_kw, rule="arg_reduce") == Step("arg_reduce", Ref("x"), axis=0, keepdims=True)
+    assert replace(with_kw, args=(Ref("y"),)) == Step("reduce", Ref("y"), axis=0, keepdims=True)
+    assert replace(with_kw, kwargs={"axis": 1}) == Step("reduce", Ref("x"), axis=1)
+
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        replace(with_kw, axis=1)
+    with pytest.raises(TypeError, match="cannot take rule keyword"):
+        Step("matmul", Ref("x"), args=(Ref("w"),))
+    with pytest.raises(TypeError, match="cannot take rule keyword"):
+        Step("matmul", args=(Ref("x"),))
+    with pytest.raises(TypeError, match="cannot take rule keyword"):
+        Step("matmul", kwargs={"axis": 0})
+    with pytest.raises(TypeError, match="must be a tuple"):
+        replace(step, args=[Ref("x"), Ref("w")])
+    with pytest.raises(TypeError, match="must be a mapping"):
+        replace(step, kwargs=123)
+    with pytest.raises(ValueError, match="pass facts to requires"):
+        replace(step, kwargs={"facts": sr.Facts()})

@@ -50,7 +50,7 @@ from ._demand import (
 from ._gate import gated
 from .adapters import Adapter, _shapes_equal, _synthesize_adapter_bound
 from .axes import normalize_axes
-from .cases import TRUE, AllOf, Condition, any_of
+from .cases import FALSE, TRUE, AllOf, AnyOf, Condition, all_of, any_of
 from .chains import (
     Chain,
     Ref,
@@ -367,7 +367,9 @@ def repair_graph(
             is known to fit some step on the whole path, the path gives one
             repair for each shape, up to 8. A chain that already runs under a
             guard is returned with no edit. A repair is left out where fewer
-            of its edits, or none, do at every size its guard allows.
+            of its edits, or none, are proven to do at every size its guard
+            allows. The check splits `"or"` parts inside the guard into up to
+            32 cases (2 levels deep); past that limit it keeps the repair.
         max_candidates: Maximum number of ranked repairs returned.
 
     Returns:
@@ -475,8 +477,11 @@ class _Search:
         self._held: dict[tuple[Any, ...], _Source] = {}
         self._adapters: dict[tuple[_Source, Shape, Shape], tuple[Adapter, ...]] = {}
         self._adaptable: dict[tuple[Shape, Shape], bool] = {}
-        self._runs: dict[tuple[int, ...], _Run] = {}
+        self._runs: dict[Draft, _Run] = {}
         self._paths: dict[tuple[Any, ...], tuple[tuple[Condition, ShapeList], ...]] = {}
+        self._draft_paths: dict[Draft, tuple[tuple[Condition, ShapeList], ...]] = {}
+        self._unfed: dict[_Node, _Node] = {}
+        self._sub_shapes: dict[tuple[Shape, tuple[tuple[str, int], ...]], Shape | None] = {}
         self._walks = [0, 0]
         self.user: Draft = tuple(self.node(index, step) for index, step in enumerate(chain.steps))
         # A run in `expect` may have one axis more than any shape of the chain has.
@@ -498,7 +503,14 @@ class _Search:
 
     def unfed(self, index: int, node: _Node) -> _Node:
         """`node` without the adapters that feed it: it reads operands of the user's chain only."""
-        return self.node(index, _with_refs(node.step, lambda ref: ref.source if isinstance(ref, _Fed) else ref))
+        if node not in self._unfed:
+            if any(isinstance(ref, _Fed) for _, ref in node.reads):
+                self._unfed[node] = self.node(
+                    index, _with_refs(node.step, lambda ref: ref.source if isinstance(ref, _Fed) else ref)
+                )
+            else:
+                self._unfed[node] = node
+        return self._unfed[node]
 
     def changes(self, draft: Draft) -> tuple[_Change, ...]:
         """The edits that make `draft` of the user's chain, by step, the edit of a step before what feeds it."""
@@ -513,21 +525,27 @@ class _Search:
 
     def draft(self, changes: Sequence[_Change]) -> Draft | None:
         """The user's chain with `changes` made, or None where one of them needs another that is not among them."""
-        steps = list(self.chain.steps)
+        if not changes:
+            return self.user
+        nodes = list(self.user)
+        edited: dict[int, Step] = {}
         for change in changes:
             if change.after is not None:
-                steps[change.step] = change.after
+                edited[change.step] = change.after
         for change in changes:
             if change.fed is None:
                 continue
-            step, source = steps[change.step], change.fed.source
+            step = edited.get(change.step, self.chain.steps[change.step])
+            source = change.fed.source
             places = [loc for loc, ref in _operand_refs(step) if ref == source]
             if not places:
                 return None
             # Where the edit that exchanged the operands is not among `changes`, the operand is in its old place.
             place = change.loc if change.loc in places else places[0]
-            steps[change.step] = _replace_operand(step, place, change.fed)
-        return tuple(self.node(index, step) for index, step in enumerate(steps))
+            edited[change.step] = _replace_operand(step, place, change.fed)
+        for index, step in edited.items():
+            nodes[index] = self.node(index, step)
+        return tuple(nodes)
 
     def fewer(self, draft: Draft) -> Iterator[Draft]:
         """The drafts with a part of the edits of `draft`: fewer of them, or of the arguments that one changes."""
@@ -611,10 +629,9 @@ class _Search:
 
     def run(self, draft: Draft) -> _Run:
         """Follow `draft` forward from its first step, as if each shape that may be adapted has an adapter."""
-        key = tuple(node.number for node in draft)
-        if key not in self._runs:
-            self._runs[key] = self.run_on(draft, _input_map(self.chain.inputs), 0)
-        return self._runs[key]
+        if draft not in self._runs:
+            self._runs[draft] = self.run_on(draft, _input_map(self.chain.inputs), 0)
+        return self._runs[draft]
 
     def run_on(self, draft: Draft, before: Values, start: int) -> _Run:
         """Follow `draft` forward from the step at `start`, with the shapes of what comes before it."""
@@ -899,47 +916,81 @@ class _Search:
         The steps the rules prove add no condition, so the walk starts at the
         first one they do not. Drafts that are alike from there on share it.
         """
+        if draft in self._draft_paths:
+            return self._draft_paths[draft]
         run = self.run(draft)
         if run.standing is not _Standing.CASES:
+            self._draft_paths[draft] = ()
             return ()
         start = min(run.fail, len(draft) - 1)
         inputs: dict[str, Shape] = {}
-
-        def renamed(ref: Ref) -> Ref:
-            """The operand in the chain of the steps from `start` on."""
-            if isinstance(ref.to, int) and ref.to >= start:
-                return Ref(ref.to - start)
-            name = ref.to if isinstance(ref.to, str) else f"\0{ref.to}"
-            inputs[name] = ref.target if isinstance(ref, _Fed) else run.values[ref.to]
-            return Ref(name)
-
-        later = [ref for node in draft[start:] for _, ref in node.reads if isinstance(ref, _Fed)]
-        if not all(self.adaptable(run.values.get(ref.source.to), ref.target) for ref in later):
-            return ()
-        steps = [_with_refs(node.step, renamed) for node in draft[start:]]
+        for node in draft[start:]:
+            for _, ref in node.reads:
+                if isinstance(ref, _Fed):
+                    if not self.adaptable(run.values.get(ref.source.to), ref.target):
+                        self._draft_paths[draft] = ()
+                        return ()
+                    inputs[cast(str, ref.to)] = ref.target
+                elif not isinstance(ref.to, int) or ref.to < start:
+                    inputs[ref.to if isinstance(ref.to, str) else f"\0{ref.to}"] = run.values[ref.to]
         key = (tuple(node.number for node in draft[start:]), tuple(inputs.items()))
         if key not in self._paths:
             longer = len(self.changes(draft)) > 1
             if self._walks[longer] >= _MAX_WALKS[longer]:
                 return ()
             self._walks[longer] += 1
+
+            def renamed(ref: Ref) -> Ref:
+                """The operand in the chain of the steps from `start` on."""
+                if isinstance(ref.to, int) and ref.to >= start:
+                    return Ref(ref.to - start)
+                return Ref(ref.to if isinstance(ref.to, str) else f"\0{ref.to}")
+
+            steps = [_with_refs(node.step, renamed) for node in draft[start:]]
             self._paths[key] = self.walk(Chain(inputs, steps))
         found = []
+        input_shapes = tuple(self.chain.inputs.values())
         for when, shapes in self._paths[key]:
             pins = when.pins()
             before = [run.values[index] for index in range(start)]
-            try:
-                if pins:
-                    for shape in self.chain.inputs.values():
-                        substitute_shape(shape, pins)
-                    before = [substitute_shape(shape, pins) for shape in before]
-            except ValueError:
-                continue
+            if pins:
+                pin_key = tuple(sorted(pins.items()))
+                pinned = set(pins)
+                if any(self._sub(shape, pins, pin_key, pinned) is None for shape in input_shapes):
+                    continue
+                substituted: list[Shape] = []
+                valid = True
+                for shape in before:
+                    sub = self._sub(shape, pins, pin_key, pinned)
+                    if sub is None:
+                        valid = False
+                        break
+                    substituted.append(sub)
+                if not valid:
+                    continue
+                before = substituted
             known = self.known.where(when)
-            if known is None or _has_negative_dim((*self.chain.inputs.values(), *before, *shapes), known):
+            if known is None or _has_negative_dim((*input_shapes, *before, *shapes), known):
                 continue
             found.append((when, (*before, *shapes)))
-        return tuple(found)
+        result = tuple(found)
+        self._draft_paths[draft] = result
+        return result
+
+    def _sub(
+        self, shape: Shape, pins: Mapping[str, int], pin_key: tuple[tuple[str, int], ...], pinned: set[str]
+    ) -> Shape | None:
+        """Substitute `pins` into `shape` once per `(shape, pin_key)`, returning None on negative sizes."""
+        sub_key = (shape, pin_key)
+        if sub_key not in self._sub_shapes:
+            if pinned.isdisjoint(names(shape)):
+                self._sub_shapes[sub_key] = shape
+            else:
+                try:
+                    self._sub_shapes[sub_key] = substitute_shape(shape, pins)
+                except ValueError:
+                    self._sub_shapes[sub_key] = None
+        return self._sub_shapes[sub_key]
 
     def walk(self, chain: Chain) -> tuple[tuple[Condition, ShapeList], ...]:
         """The paths through `chain` that give the shape asked for, none where a step cannot be asked."""
@@ -1161,9 +1212,54 @@ def _interferes(draft: Draft, blame: int, reach: Sequence[frozenset[int]]) -> bo
     return any(index != blame and _reads_twice(draft[index], reach[blame]) for index in reach[blame])
 
 
+_MAX_CASES = 32
+"""Maximum number of cases `_cases_of` splits a guard into when checking implication."""
+
+
+def _cases_of(when: Condition, depth: int = 2, limit: int = _MAX_CASES) -> tuple[Condition, ...]:
+    """Split `AnyOf` parts anywhere inside an `AllOf` into cases, up to `limit` cases.
+
+    Drops contradictory branches immediately and stops splitting a case when
+    expanding it would exceed `depth` levels of nested `AnyOf` or `limit` total
+    cases, leaving that case partially split (which still implies `when`).
+    """
+    if not depth or limit < 1:
+        return (when,)
+    current: list[tuple[int, Condition]] = [(0, when)]
+    while True:
+        expanded = False
+        for i, (level, item) in enumerate(current):
+            if level >= depth:
+                continue
+            parts = _parts(item)
+            at = next((j for j, part in enumerate(parts) if isinstance(part, AnyOf)), None)
+            if at is None:
+                continue
+            choice = parts[at]
+            assert isinstance(choice, AnyOf)
+            rest = parts[:at] + parts[at + 1:]
+            children: list[tuple[int, Condition]] = []
+            for branch in choice.parts:
+                combined = all_of(*rest, branch)
+                if combined == FALSE:
+                    continue
+                nested = any(isinstance(p, AnyOf) for p in _parts(branch))
+                children.append((level + 1 if nested or not rest else level, combined))
+            if not children:
+                return (FALSE,)
+            if len(current) - 1 + len(children) > limit:
+                continue
+            current[i:i + 1] = children
+            expanded = True
+            break
+        if not expanded:
+            break
+    return tuple(item for _, item in current)
+
+
 def _implies(when: Condition, guards: Sequence[Condition], known: _Known) -> bool:
     """Whether one of `guards` is known to hold wherever `when` and the facts do, one for each case of `when`."""
-    return all(_way_implies(when, way, guards, known.where) for way in known.ways(when))
+    return all(_way_implies(when, way, guards, known.where) for way in _cases_of(when))
 
 
 def _way_implies(
