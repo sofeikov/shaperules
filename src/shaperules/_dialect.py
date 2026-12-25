@@ -90,6 +90,19 @@ than asking the rule again.
 """
 
 
+_DTYPE_ATTRS = (
+    "DTYPE_INFO",
+    "DTYPES",
+    "NAME_OF_KIND_SIZE",
+    "WEAK_DEFAULT",
+    "canonical",
+    "kind_bits_name",
+    "promote",
+    "promote_all",
+    "promote_weak",
+)
+
+
 class LibraryDtypes:
     """One library's element types under the names `shaperules.dtypes` gives NumPy's, read-only.
 
@@ -101,17 +114,7 @@ class LibraryDtypes:
     the rules read the same tables.
     """
 
-    __slots__ = (
-        "DTYPE_INFO",
-        "DTYPES",
-        "NAME_OF_KIND_SIZE",
-        "WEAK_DEFAULT",
-        "canonical",
-        "kind_bits_name",
-        "promote",
-        "promote_all",
-        "promote_weak",
-    )
+    __slots__ = (*_DTYPE_ATTRS, "_dtypes", "_key")
 
     DTYPE_INFO: Mapping[str, tuple[str, int]]
     DTYPES: tuple[str, ...]
@@ -122,16 +125,40 @@ class LibraryDtypes:
     promote: Callable[[str, str], str | None]
     promote_all: Callable[[Iterable[str]], str | None]
     promote_weak: Callable[[type, str], str | None]
+    _dtypes: Dtypes
+    _key: str | None
 
     def __init__(self, dtypes: Dtypes) -> None:
-        for name in self.__slots__:
+        for name in _DTYPE_ATTRS:
             object.__setattr__(self, name, getattr(dtypes, name))
+        object.__setattr__(self, "_dtypes", dtypes)
+        key = next((name for name, profile in _NAMED_PROFILES.items() if profile.dtypes is dtypes), None)
+        object.__setattr__(self, "_key", key)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(f"the element types of a library cannot be changed: {name}")
 
     def __delattr__(self, name: str) -> None:
         raise AttributeError(f"the element types of a library cannot be changed: {name}")
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, LibraryDtypes):
+            return NotImplemented
+        return self._dtypes == other._dtypes
+
+    def __hash__(self) -> int:
+        return hash(self._dtypes)
+
+    def __copy__(self) -> LibraryDtypes:
+        return self
+
+    def __deepcopy__(self, memo: object) -> LibraryDtypes:
+        return self
+
+    def __reduce__(self) -> tuple[Callable[[str], LibraryDtypes], tuple[str]]:
+        if self._key is None:
+            raise TypeError("cannot pickle LibraryDtypes for an unnamed library")
+        return (_library_dtypes, (self._key,))
 
     def __repr__(self) -> str:
         return f"<element types: {len(self.DTYPES)}>"
@@ -1524,6 +1551,21 @@ MEASURED: dict[str, tuple[Library, Mapping[str, Bug], frozenset[str]]] = {
     "array-api-strict": (ARRAY_API_STRICT, ARRAY_API_STRICT_BUGS, ARRAY_API_STRICT_HELD),
 }
 """Each profile, its bugs and its rules held, by the name the measurement gives the library (`tools/libraries.py`)."""
+
+_NAMED_PROFILES: dict[str, Library] = {
+    "numpy": NUMPY,
+    **{name: profile for name, (profile, _, _) in MEASURED.items()},
+}
+"""Each built-in library profile by the key `LibraryDtypes` pickles under."""
+
+
+def _library_dtypes(key: str) -> LibraryDtypes:
+    """`LibraryDtypes` for a built-in library profile key, as a pickle reads it back."""
+    if key == "jax32":
+        return library("jax").dtypes
+    if key == "jax64":
+        return library("jax", x64=True).dtypes
+    return library(key).dtypes
 
 
 _LIBRARY_LOCK = threading.Lock()
