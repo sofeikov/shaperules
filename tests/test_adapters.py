@@ -1,6 +1,7 @@
 """Tests for `shaperules.adapters`: layout morphism algebra and NumPy soundness."""
 from __future__ import annotations
 
+import copy
 import itertools
 import os
 import pickle
@@ -14,7 +15,7 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 from shaperules import Known, Layout, Unknown, adapters
-from shaperules.adapters import Adapter, AdapterOp, AdapterStep
+from shaperules.adapters import Adapter, AdapterOp, Adapters, AdapterStep
 from shaperules.cases import FALSE, TRUE
 
 from .test_smt import _condition_limits
@@ -852,3 +853,99 @@ def test_array_api_strict_head_split_order_and_unit_moveaxis() -> None:
         concrete = tuple(sr.substitute_shape(sr.dims.as_shape(src), sizes))
         expected = tuple(sr.substitute_shape(sr.dims.as_shape(tgt), sizes))
         assert _execute(adapter, np.zeros(concrete), sizes).shape == expected
+
+
+def test_adapters_truncated_flag_and_exact_fit() -> None:
+    """Issue #371: `Adapters.truncated` reports `max_candidates` and internal search limits accurately."""
+    def run(count: int, limit: int) -> Adapters:
+        same = ("N",) * count
+        return sr.synthesize_adapter((*same, "M*K"), expect=("M", *same, "K"), max_candidates=limit)
+
+    four_exact = run(4, 48)
+    assert isinstance(four_exact, Adapters) and isinstance(four_exact, tuple)
+    assert len(four_exact) == 48 and not four_exact.truncated
+
+    four_64 = run(4, 64)
+    assert len(four_64) == 48 and not four_64.truncated
+
+    four_100k = run(4, 100_000)
+    assert len(four_100k) == 48 and not four_100k.truncated
+
+    five_64 = run(5, 64)
+    assert len(five_64) == 64 and five_64.truncated
+
+    five_exact = run(5, 240)
+    assert len(five_exact) == 240 and not five_exact.truncated
+
+    five_100k = run(5, 100_000)
+    assert len(five_100k) == 240 and not five_100k.truncated
+
+    six_64 = run(6, 64)
+    assert len(six_64) == 64 and six_64.truncated
+
+    six_100k = run(6, 100_000)
+    assert len(six_100k) == 512 and six_100k.truncated
+
+    assert all(a.complete for a in five_64) and all(a.complete for a in six_100k)
+
+
+def test_adapters_container_semantics() -> None:
+    """`Adapters` preserves tuple equality/hashing, read-only `truncated`, repr, copy, deepcopy, and pickle."""
+    empty = Adapters()
+    assert empty == () and not empty.truncated
+    assert hash(empty) == hash(())
+
+    found = sr.synthesize_adapter(("B", "T", "H*D"), expect=("B", "H", "T", "D"), max_candidates=1)
+    assert isinstance(found, Adapters) and isinstance(found, tuple)
+    assert len(found) == 1 and found.truncated
+    assert found == tuple(found)
+    assert hash(found) == hash(tuple(found))
+    assert "truncated=True" in repr(found)
+    assert "truncated=" not in repr(Adapters(found, truncated=False))
+
+    with pytest.raises(AttributeError):
+        found.truncated = False  # type: ignore[misc]
+
+    copied = copy.copy(found)
+    deep = copy.deepcopy(found)
+    for clone in (copied, deep):
+        assert isinstance(clone, Adapters)
+        assert clone == found and clone.truncated == found.truncated
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        restored = pickle.loads(pickle.dumps(found, protocol=protocol))
+        assert isinstance(restored, Adapters)
+        assert restored == found and restored.truncated == found.truncated
+
+    untruncated = Adapters(found, truncated=False)
+    for clone in (copy.copy(untruncated), copy.deepcopy(untruncated), pickle.loads(pickle.dumps(untruncated))):
+        assert isinstance(clone, Adapters)
+        assert clone == untruncated and not clone.truncated
+
+
+def test_adapters_internal_caps_set_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hitting internal search caps marks the returned `Adapters` as truncated even under `max_candidates`."""
+    monkeypatch.setattr(adapters, "_MAX_PLANS", 1)
+    found = sr.synthesize_adapter(("N", "N", "M*K"), expect=("M", "N", "N", "K"), max_candidates=64)
+    assert len(found) < 64 and found.truncated
+
+    monkeypatch.setattr(adapters, "_MAX_PLANS", 256)
+    monkeypatch.setattr(adapters, "_MAX_PLAN_NODES", 5)
+    found_nodes = sr.synthesize_adapter(("N", "N", "M*K"), expect=("M", "N", "N", "K"), max_candidates=64)
+    assert found_nodes.truncated
+
+    monkeypatch.setattr(adapters, "_MAX_PLAN_NODES", 20_000)
+    monkeypatch.setattr(adapters, "_MAX_CHUNK_ORDERS", 1)
+    found_chunks = sr.synthesize_adapter(("N", "N", "M*K"), expect=("M", "N", "N", "K"), max_candidates=64)
+    assert found_chunks.truncated
+
+    monkeypatch.setattr(adapters, "_MAX_CHUNK_ORDERS", 36)
+    monkeypatch.setattr(adapters, "_MAX_SPARE_PROOFS", 1)
+    found_spare = sr.synthesize_adapter(
+        ("N", "N", "N", "N", "M*K"), expect=("M", "N", "N", "N", "N", "K"), max_candidates=64
+    )
+    assert found_spare.truncated
+
+    monkeypatch.setattr(adapters, "_MAX_SPARE_PROOFS", 128)
+    monkeypatch.setattr(adapters, "_MAX_PATH_NODES", 1)
+    path, cut = adapters._hamiltonian_path([0, 1, 2], {0: [1, 2], 1: [2, 0], 2: [0, 1]})
+    assert path is None and cut

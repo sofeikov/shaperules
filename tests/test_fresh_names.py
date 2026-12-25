@@ -276,7 +276,7 @@ def samples() -> list[Any]:
         chain, Step("reshape", Ref("x"), (k, -1)), sr.requires(chain), Path(guard, (k, 3)),
         Path(guard, ()).parts(), sr.requires(picked, expect=("n", 3)), *sr.requires(picked, expect=("n", 3)).open,
         *edges, *edges[0].edits, *steps, *steps[0].edits,
-        *(adapters := sr.synthesize_adapter((dims.mul(k, m), 2), (2, k, m))), adapters[0].steps[-1],
+        (adapters := sr.synthesize_adapter((dims.mul(k, m), 2), (2, k, m))), *adapters, adapters[0].steps[-1],
         *sr.repairs("broadcast", [(k, 3), (k,)]), outcome.ShapeRefused(refusal.refusal),
         outcome.ShapeUnknown(unknown.reason),
     ]
