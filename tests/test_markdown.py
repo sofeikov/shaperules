@@ -74,3 +74,22 @@ def test_unwrap_joins_what_is_wrapped() -> None:
     assert unwrap("> A quote\n> wrapped\n> over three.\n") == "> A quote wrapped over three.\n"
     text = "```\nkeep\nthese\n```\n"
     assert unwrap(text) == text
+    nested = "````markdown\n```python\na\nb\n```\nstill\ninside\n````\nA paragraph\nwrapped.\n"
+    assert unwrap(nested) == "````markdown\n```python\na\nb\n```\nstill\ninside\n````\nA paragraph wrapped.\n"
+
+
+def test_fenced_code_blocks_follow_commonmark_rules() -> None:
+    wrapped_lines = markdown.wrapped_lines  # type: ignore[attr-defined]
+    # A 4-backtick outer fence holds a 3-backtick inner fence; wrapping after the close is still caught.
+    nested = "````markdown\n```python\nline one\nline two\n```\nstill in\nouter fence\n````\nAfter\nwrapped.\n"
+    assert wrapped_lines(nested) == [10]
+    # A backtick fence does not close on tildes, and a tilde fence does not close on backticks.
+    assert wrapped_lines("```\n~~~\nstill\nin fence\n```\nAfter\nwrapped.\n") == [7]
+    assert wrapped_lines("~~~\n```\nstill\nin fence\n~~~\nAfter\nwrapped.\n") == [7]
+    # A fence line with trailing text does not close the block, but trailing spaces/tabs do.
+    assert wrapped_lines("```\n``` not a close\nstill\nin fence\n```\nAfter\nwrapped.\n") == [7]
+    assert wrapped_lines("```\ncode\n```  \t\nAfter\nwrapped.\n") == [5]
+    # A 4-space indented fence line does not close a top-level fence.
+    assert wrapped_lines("```\n    ```\nstill\nin fence\n```\nAfter\nwrapped.\n") == [7]
+    # A backtick fence line whose info string contains a backtick does not open a fence.
+    assert wrapped_lines("```code`here\nwrapped.\n") == [2]
