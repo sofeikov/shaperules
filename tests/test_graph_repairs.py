@@ -743,7 +743,12 @@ def test_cases_of_splits_any_of_parts_with_a_limit() -> None:
     capped = _cases_of(all_of(*choices), limit=4)
     assert len(capped) <= 4
     # A contradiction collapses to FALSE.
-    assert _cases_of(all_of(not_one_a, any_of(one_a, all_of(one_a, eq_ab)))) == (FALSE,)
+    dead = all_of(not_one_a, any_of(one_a, all_of(one_a, eq_ab)))
+    assert _cases_of(dead) == (FALSE,)
+    # A contradictory branch beside a live sibling drops only the dead branch.
+    live = compare("B", "==", 2)
+    assert _cases_of(any_of(dead, live)) == (live,)
+    assert not _implies(any_of(dead, live), [compare("B", "==", 3)], _Known(sr.Facts()))
 
 
 def test_guarded_repair_omits_redundant_repairs_for_2d_and_3d_broadcasts() -> None:

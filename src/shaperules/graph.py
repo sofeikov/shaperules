@@ -1245,11 +1245,11 @@ def _cases_of(when: Condition, depth: int = 2, limit: int = _MAX_CASES) -> tuple
                     continue
                 nested = any(isinstance(p, AnyOf) for p in _parts(branch))
                 children.append((level + 1 if nested or not rest else level, combined))
-            if not children:
-                return (FALSE,)
             if len(current) - 1 + len(children) > limit:
                 continue
             current[i:i + 1] = children
+            if not current:
+                return (FALSE,)
             expanded = True
             break
         if not expanded:
