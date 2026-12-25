@@ -104,7 +104,8 @@ def test_mlx_differs_from_numpy_where_it_was_measured_to() -> None:
     assert MLX.indexing.booleans is not None and MLX.indexing.booleans.raises == "ValueError"
     assert differing(NUMPY.axes, MLX.axes) == {"moveaxis_one_axis", "squeeze_repeated_axis", "zero_d"}
     assert MLX.axes.zero_d is ZeroDAxis.REFUSE
-    assert differing(NUMPY.joins, MLX.joins) == set()
+    assert differing(NUMPY.joins, MLX.joins) == {"stack_none_is_zero"}
+    assert MLX.joins.stack_none_is_zero is True
     assert differing(NUMPY.products, MLX.products) == {
         "axes_spelling", "negative_count_refused", "repeated_axis_out_of_range",
     }

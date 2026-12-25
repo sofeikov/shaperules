@@ -39,7 +39,7 @@ A control integer is a Python `int` or a signed or small unsigned NumPy integer 
 Control integers are bounded at the gate:
 
 - **Axis-range integers (`[-2**31, 2**31 - 1]`):** `axis`, `axes`, `source`, `destination`, `axis1`, `axis2`, `tensordot`'s `axes`, `n` of `diff`, and `rank` of `normalize_axis` and `normalize_axes`.
-- **Size-range integers (`[-2**63, 2**63 - 1]`):** sizes, shapes, `repeats`, `reps`, `pad_width`, `kth`, slice bounds, integer index items, and layout strides and offsets.
+- **Size-range integers (`[-2**63, 2**63 - 1]`):** sizes, shapes, `repeats`, `reps`, `pad_width`, `kth`, slice bounds, integer index items, and layout strides and offsets passed to the functions of `shaperules.layout` (not `Layout(...)` itself).
 
 ## Sizes and shapes
 
@@ -72,10 +72,10 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 - `keepdims` of the reductions, `needs_elements` and `scalar_axis` of `reduce`, and `operator` of `ufunc_dtype` and `ufunc_dtypes` are a Python `bool`, nothing else: not `np.True_`, `0`, `1`, `None` or an array.
 - The name of a reduction in `reduce_shape`, the `name` of `function_shape`, `mode` of `pad`, the function names of the element-type rules (`ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `ufunc_arity`, `reduce_dtype`, `product_dtype`), and `casting` of `can_cast` are a `str` (never `bytes` such as `b"safe"`).
 - `rule` of `repairs` is a rule's name as a `str`, or the rule itself.
-- `chain` of `requires` is a `Chain`, `max_paths` of `requires` is a Python `int`, and `no_copy` of `requires` is a `bool` or a NumPy bool.
+- `chain` of `requires` is a `Chain`, `max_paths` of `requires` is a Python `int`, and `no_copy` of `requires` is a Python `bool`.
 - The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask`.
 - Element-type operands (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `reduce_dtype`, `product_dtype`) are a `str` name, a `np.dtype` or `torch.dtype`, a NumPy scalar type, a Python number (`bool`, `int`, `float`, `complex`) or its type (or `object`), or a `ZeroD`. `ZeroD(dtype)` takes only an array element type (`str`, `bool`, `object`, a NumPy or torch dtype, or a NumPy scalar type).
-- Every public function of `shaperules.layout` takes exact `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates its `shape`, `strides` and `offset` by exact type.
+- Every public function of `shaperules.layout` takes exact `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates the exact types of its `shape`, `strides` and `offset` without bounding `strides` or `offset` to `[-2**63, 2**63 - 1]`.
 
 ## Under torch and JAX
 

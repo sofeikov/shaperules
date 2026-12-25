@@ -435,7 +435,7 @@ def diff(
         early = _numpy_diff_order(operand, n, axis)
         if early is not None:
             return early
-    wide = one_axis("diff", axis) or wide_axes("diff", axis)
+    wide = one_axis("diff", axis, allow_none=False) or wide_axes("diff", axis)
     if wide is not None:
         return wide
     n = as_integer(n)  # type: ignore[assignment]
@@ -533,7 +533,7 @@ def _numpy_diff_order(operand: Sizes, n: object, axis: object) -> Outcome[Shape]
         return refused("diff-order", f"diff: the order must be non-negative, not {n!r}")
     if not operand:
         return refused("diff-scalar", "diff: the array has no axes")
-    wide = one_axis("diff", axis) or wide_axes("diff", axis)
+    wide = one_axis("diff", axis, allow_none=False) or wide_axes("diff", axis)
     if wide is not None:
         return wide
     fixed = _normalize_axis(axis, len(operand))  # type: ignore[arg-type]
@@ -1049,7 +1049,8 @@ def argpartition(
     """The shape of `numpy.argpartition`: that of the array.
 
     As `partition`, except for an array with no axes, which NumPy reads as
-    one of one element whatever the axis: the result is `(1,)`.
+    one of one element: an axis of 0, -1 or `None` gives `(1,)`, and any
+    other axis is an `AxisError`.
 
     Args:
         shape: The shape of the array.

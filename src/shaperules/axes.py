@@ -880,10 +880,11 @@ def swapaxes(shape: ShapeLike | str, axis1: _AxisInt, axis2: _AxisInt, *, facts:
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:
-        The shape with the two sizes exchanged.
+        The shape with the two sizes exchanged. `None` answers `Refused`
+        of kind `"axis-not-integer"`, raising `TypeError` under NumPy.
 
     Raises:
-        TypeError: When an axis is not an integer, as a float or None. A
+        TypeError: When an axis is not an integer or `None`, as a float. A
             bool is not one. NumPy converts both axes before it brings
             either into range, so under NumPy this is raised before an
             axis out of range is refused.
@@ -891,10 +892,10 @@ def swapaxes(shape: ShapeLike | str, axis1: _AxisInt, axis2: _AxisInt, *, facts:
     operand = list(as_shape(shape))
     converts = LIBRARY.get().arguments.c_integers is not None
     for axis in (axis1, axis2):
-        wide = one_axis("swapaxes", axis)
+        wide = one_axis("swapaxes", axis, allow_none=False)
         if wide is None and converts:
-            # NumPy converts both axes to a C int, in turn, before it brings either into range: a float or None
-            # raises TypeError there.
+            # NumPy converts both axes to a C int, in turn, before it brings either into range: a float raises
+            # TypeError there.
             _index(axis)
         wide = wide or wide_axes("swapaxes", axis)
         if wide is not None:
@@ -956,6 +957,10 @@ def moveaxis(
         if wide is not None:
             return wide
     if one_axis_read:
+        if source is None or destination is None:
+            return refused(
+                "axis-not-integer", "moveaxis takes an integer or sequence of axes, not NoneType", "TypeError"
+            )
         moved, places = _listed(source), _listed(destination)
         if len(moved) != len(places):
             return refused("moveaxis-count", "moveaxis: source and destination name different numbers of axes")
@@ -965,12 +970,20 @@ def moveaxis(
                 return fixed
         return Known(())
     if at is not None:
+        if source is None or destination is None:
+            return refused(
+                "axis-not-integer", "moveaxis takes an integer or sequence of axes, not NoneType", "TypeError"
+            )
         return _moveaxis_run(operand, at, _listed(source), _listed(destination))
     # NumPy converts every source and brings it into range before it looks for one named twice, then the
     # destinations.
+    if source is None:
+        return refused("axis-not-integer", "moveaxis takes an integer or sequence of axes, not NoneType", "TypeError")
     sources = wide_axes("moveaxis", source, len(operand)) or _normalize_axes(_listed(source), len(operand))
     if isinstance(sources, Refused):
         return sources
+    if destination is None:
+        return refused("axis-not-integer", "moveaxis takes an integer or sequence of axes, not NoneType", "TypeError")
     targets = wide_axes("moveaxis", destination, len(operand)) or _normalize_axes(_listed(destination), len(operand))
     if isinstance(targets, Refused):
         return targets
@@ -1118,6 +1131,10 @@ def expand_dims(
     operand = as_shape(shape)
     if LIBRARY.get().functions.expand_dims_one_axis and not _is_one_axis(axis):
         return refused("axis-not-integer", "expand_dims takes one axis", "TypeError")
+    if axis is None:
+        return refused(
+            "axis-not-integer", "expand_dims takes an integer or sequence of axes, not NoneType", "TypeError"
+        )
     spelled = several_axes("expand_dims", axis)
     if spelled is None:
         # The axes are counted in the result, of as many more axes as are named.

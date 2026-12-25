@@ -147,6 +147,8 @@ def broadcast(*shapes: _BroadcastShape, facts: Facts | None = None) -> Outcome[S
     # No shape at all is the general path's: a library may need one.
     fast = _fast.broadcast(shapes) if shapes else None
     if fast is not None:
+        if facts is not None and not isinstance(facts, Facts):
+            raise TypeError(f"facts must be a Facts object, not {facts!r}")
         return fast
     return _given(facts, general_broadcast, *shapes)
 
@@ -702,6 +704,8 @@ def matmul(a: ShapeLike | str, b: ShapeLike | str, *, facts: Facts | None = None
     """
     fast = _fast.matmul(a, b)
     if fast is not None:
+        if facts is not None and not isinstance(facts, Facts):
+            raise TypeError(f"facts must be a Facts object, not {facts!r}")
         return fast
     return _given(facts, general_matmul, a, b)
 

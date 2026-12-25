@@ -20,7 +20,7 @@ The patterns and the concrete shapes are two mappings with the same operand name
 
 - `Known(Bindings(...))`: every name is bound, every run of axes too, and every axis holds under the bindings. `Bindings.dims` maps each name to its size and `Bindings.runs` each run's name to its axes, both read-only and sorted by name.
 - `Refused(refusal)`: no sizes of the names make the shapes fit. The refusal's `kind` starts with `match-`, and its message names the operand, the axis, the size or formula expected, the size found and the binding it conflicts with.
-- `Unknown(reason)`: the shapes fit for some sizes, and they do not fix every name. The reason names the names left, the axes that hold them and the names bound so far. There is no likely reading, since no one set of sizes is more likely than another.
+- `Unknown(reason)`: the shapes fit for some sizes and do not fix every name, or the solver did not decide the system. The reason names the names left, the axes that hold them and the names bound so far. There is no likely reading, since no one set of sizes is more likely than another.
 
 ```python
 >>> print(sr.match_shapes(
@@ -62,7 +62,7 @@ Known(value=Bindings(dims={'a': 2, 'b': 3}, runs={}))
 
 The last needed both operands: `a + b` waited until `y` bound `a`, and then fixed `b`.
 
-Axes that still wait once no name can be bound are solved together. A name is bound where only one size fits it. A product of names, `h*w`, or a division, `(n + 1)//2`, often fits several sizes, and then the answer is `Unknown`.
+Axes that still wait once no name can be bound are solved together. A name is bound where only one size fits it. A product of names, `h*w`, or a division, `(n + 1)//2`, often fits several sizes, and then the answer is `Unknown`; a system that the solver does not decide also answers `Unknown`.
 
 ```python
 >>> sr.match_shapes({"x": ("a + b", "a - b")}, {"x": (10, 2)})
