@@ -88,6 +88,8 @@ The answer is JAX's wherever the two differ. These are the main differences, eac
 
 - **An integer out of range is clamped.** `x[7]` of an array of 5 elements is its last element, where NumPy raises. It is refused only on an empty axis. Index arrays are clamped too, and on an empty axis refused only where the result holds an element.
 - **A list as the whole key is refused**, `x[[0, 1]]`, with `TypeError`. A list inside a tuple is an array of positions.
+- **In 32-bit mode, index arrays and `searchsorted` cannot index an axis of `2**31` or more elements.** When the indexed axis is proven at least `2**31` (or `2**63` in 64-bit mode), the rule refuses as `argument-overflow` (raising `Exception`, covering `OverflowError`); at `2**31 - 1`, and when a different axis is `2**31` (`(2**31, 4)[:, i]`), the answer stays `Known`. Named sizes are not bounded by default, so `searchsorted(("n",), (3,))` stays `Known` even though JAX raises for `n >= 2**31`.
+- **An integer index or slice bound past `int32` differs between eager and traced calls in 32-bit mode.** The `argument-overflow` refusal of `x[2**31]` is that of the eager call, which raises `OverflowError` while traced `jit` accepts it on an axis longer than `2**31` (and raises when the axis is shorter, such as `n = 5`). Conversely, a slice bound past `int32` (`x[2**31:]`) is `Known` for traced `jit`, while the eager call raises `OverflowError`.
 
 ```python
 >>> jax.index((5,), 7)
@@ -100,6 +102,14 @@ Known(value=())
 'TypeError'
 >>> jax.index((5, 4), ([0, 1], slice(None)))
 Known(value=(2, 4))
+>>> jax.index((2**31,), sr.IntArray((2,))).refusal.kind
+'argument-overflow'
+>>> jax.searchsorted((2**31,), (3,)).refusal.kind
+'argument-overflow'
+>>> jax.index((2**31 - 1,), sr.IntArray((2,)))
+Known(value=(2,))
+>>> sr.library("jax", x64=True).searchsorted((2**31,), (3,))
+Known(value=(3,))
 
 ```
 

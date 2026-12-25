@@ -609,6 +609,54 @@ def test_jax32_takes_a_numpy_integer_past_int32() -> None:
     assert sr.library("jax").index((5,), 2**31).refusal.kind == "argument-overflow"  # type: ignore[union-attr]
 
 
+def test_jax32_axis_limit_for_index_arrays_and_searchsorted() -> None:
+    """Issue #366: in 32-bit mode, gathering from an axis of 2**31 or more overflows."""
+    bound = 2**31
+    jax32 = sr.library("jax")
+    jax64 = sr.library("jax", x64=True)
+    idx = sr.IntArray((2,))
+
+    # Exact boundary for index arrays: 2**31 - 1 passes, 2**31 refuses as argument-overflow (Exception under JAX).
+    assert jax32.index((bound - 1,), idx) == sr.Known((2,))
+    refused_idx = jax32.index((bound,), idx)
+    assert isinstance(refused_idx, sr.Refused)
+    assert refused_idx.refusal.kind == "argument-overflow"
+    assert refused_idx.refusal.raises == "Exception"
+    assert refused_idx.refusal.axis == 0
+    # Named axis proven >= 2**31 via facts also refuses; unbounded named axis stays Unknown.
+    refused_sym = jax32.index(("n",), idx, facts=sr.Facts().at_least("n", bound))
+    assert isinstance(refused_sym, sr.Refused) and refused_sym.refusal.kind == "argument-overflow"
+    assert isinstance(jax32.index(("n",), idx), sr.Unknown)
+    # 0-d index array and written list also hit the limit on the indexed axis.
+    refused_scalar = jax32.index((bound,), sr.IntArray(()))
+    assert isinstance(refused_scalar, sr.Refused) and refused_scalar.refusal.kind == "argument-overflow"
+    refused_list = jax32.index((bound,), ([0, 1],))
+    assert isinstance(refused_list, sr.Refused) and refused_list.refusal.kind == "argument-overflow"
+    # Only the indexed axis counts: a long unindexed axis stays Known.
+    assert jax32.index((bound, 4), (slice(None), idx)) == sr.Known((bound, 2))
+    assert jax32.index((4, bound), (idx, slice(None))) == sr.Known((2, bound))
+    # Mask mismatch before the array still refuses as index-mask-shape.
+    mask_first = jax32.index((bound, 3), (idx, sr.Mask((2,), 1)))
+    assert isinstance(mask_first, sr.Refused) and mask_first.refusal.kind == "index-mask-shape"
+
+    # Exact boundary for searchsorted: 2**31 - 1 passes, 2**31 refuses; named size stays Known.
+    assert jax32.searchsorted((bound - 1,), (3,)) == sr.Known((3,))
+    refused_ss = jax32.searchsorted((bound,), (3,))
+    assert isinstance(refused_ss, sr.Refused)
+    assert refused_ss.refusal.kind == "argument-overflow"
+    assert refused_ss.refusal.raises == "Exception"
+    assert refused_ss.refusal.axis == 0
+    refused_ss_sym = jax32.searchsorted(("n",), (3,), facts=sr.Facts().at_least("n", bound))
+    assert isinstance(refused_ss_sym, sr.Refused) and refused_ss_sym.refusal.kind == "argument-overflow"
+    assert jax32.searchsorted(("n",), (3,)) == sr.Known((3,))
+
+    # 64-bit mode accepts all of these at 2**31.
+    assert jax64.index((bound,), idx) == sr.Known((2,))
+    assert jax64.index((bound,), sr.IntArray(())) == sr.Known(())
+    assert jax64.searchsorted((bound,), (3,)) == sr.Known((3,))
+    assert jax64.index((2**32,), bound) == sr.Known(())
+
+
 def test_a_range_in_a_tuple_key_is_unsupported_and_numpy_bools_are_unsupported() -> None:
     jax = _jax()
     for key in ((range(2),), (0, range(2)), np.array(True), np.True_, (np.False_, 0), ([np.True_, np.False_],)):
