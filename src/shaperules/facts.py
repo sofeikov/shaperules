@@ -143,7 +143,8 @@ class Facts:
         # Sorted, each once: equal facts imply the same, whatever the order they were stated in.
         sizes = _smt._canonical(stated)
         low, high, within, excluded, divisors, equations, neq_pairs = _derive(sizes, seen)
-        fixed = _fixed(low, high, within, equations, excluded, divisors)
+        dropped: set[tuple[str, PolyForm]] = set()
+        fixed = _fixed(low, high, within, equations, excluded, divisors, dropped=dropped)
         if equations or neq_pairs:
             # Two equations can pin a name that neither pinned alone, e.g. `a == b + 1` and `a == 2*b`.
             # Re-derive with any newly pinned integer bounds so bounds, exclusions, pairs and divisors stay in sync.
@@ -154,11 +155,12 @@ class Facts:
                     extra.append((who, "<=", val))
             if extra:
                 low, high, within, excluded, divisors, equations, neq_pairs = _derive((*sizes, *extra), seen)
-                fixed = _fixed(low, high, within, equations, excluded, divisors)
+                dropped = set()
+                fixed = _fixed(low, high, within, equations, excluded, divisors, dropped=dropped)
         others: list[tuple[dict[str, int | PolyForm], tuple[tuple[str, Dim], ...]]] = []
         if fixed:
             _check_fixed(within, fixed, low, high, excluded, divisors, neq_pairs)
-            for other in _other_values(fixed, _equations(sizes), low, high, within, excluded, divisors):
+            for other in _other_values(fixed, _equations(sizes), low, high, within, excluded, divisors, dropped):
                 others.append((other, _rewritten(within, other)))
             within = _rewritten(within, fixed)
         pruned_neq: set[tuple[str, str]] = set()
@@ -1407,6 +1409,8 @@ def _fixed(
     equations: tuple[tuple[str, PolyForm], ...],
     excluded: Mapping[str, set[int]],
     divisors: Mapping[str, int],
+    *,
+    dropped: set[tuple[str, PolyForm]] | None = None,
 ) -> dict[str, int | PolyForm]:
     """The value of each name the facts fix: an integer, another name, or a formula over other names.
 
@@ -1467,15 +1471,18 @@ def _fixed(
                 or val % divisors.get(name, 1) != 0
             ):
                 raise Contradiction(f"the facts contradict each other: {who} cannot equal {fmt(expr)}")
-            _add_fixed(fixed, name, val)
+            if not _add_fixed(fixed, name, val) and dropped is not None:
+                dropped.add((who, expr))
             continue
         left_name = forms.as_name(left)
         if left_name is not None and left_name not in fixed and left_name not in forms.names(right):
-            _add_fixed(fixed, left_name, right)
+            if not _add_fixed(fixed, left_name, right) and dropped is not None:
+                dropped.add((who, expr))
             continue
         solved = _solve_unit(diff)
         if solved is not None:
-            _add_fixed(fixed, solved[0], solved[1])
+            if not _add_fixed(fixed, solved[0], solved[1]) and dropped is not None:
+                dropped.add((who, expr))
     return fixed
 
 
@@ -1487,11 +1494,14 @@ def _other_values(
     within: tuple[tuple[str, Dim], ...],
     excluded: Mapping[str, set[int]],
     divisors: Mapping[str, int],
+    dropped: set[tuple[str, PolyForm]] | None = None,
 ) -> list[dict[str, int | PolyForm]]:
     """What `_fixed` gives when an equation it left open goes first, until each equation holds by one of the maps.
 
     `d == 64*g` and `d == h*w` give `d` two values, and a map holds one:
-    `h*w - 64*g` is 0, and gives no name a value.
+    `h*w - 64*g` is 0, and gives no name a value. Equations dropped by
+    `_add_fixed` for exceeding `MAX_TERMS` or `MAX_ATOMS` are skipped so
+    they do not rebuild oversized maps.
 
     Args:
         fixed: The value of each name.
@@ -1501,10 +1511,12 @@ def _other_values(
         within: The facts `name <= size`.
         excluded: The sizes a name never has.
         divisors: What divides each name.
+        dropped: Equations skipped by `_add_fixed` due to size limits.
 
     Returns:
         The other maps, none where `fixed` shows every equation.
     """
+    skip = dropped or set()
 
     def left_open(
         values: Mapping[str, int | PolyForm], among: Sequence[tuple[str, PolyForm]]
@@ -1512,7 +1524,8 @@ def _other_values(
         return [
             (who, expr)
             for who, expr in among
-            if forms.substitute(forms.atom(who), values) != forms.substitute(expr, values)
+            if (who, expr) not in skip
+            and forms.substitute(forms.atom(who), values) != forms.substitute(expr, values)
         ]
 
     out: list[dict[str, int | PolyForm]] = []
@@ -1526,14 +1539,19 @@ def _other_values(
     return out
 
 
-def _add_fixed(fixed: dict[str, int | PolyForm], name: str, value: int | PolyForm) -> None:
-    """Record `name -> value` in `fixed` and substitute it into existing values, keeping the map idempotent."""
+def _add_fixed(fixed: dict[str, int | PolyForm], name: str, value: int | PolyForm) -> bool:
+    """Record `name -> value` in `fixed` and substitute it into existing values, keeping the map idempotent.
+
+    Returns:
+        True when recorded, False when dropped because the value or an
+        updated entry would exceed `MAX_TERMS` or `MAX_ATOMS`.
+    """
     if isinstance(value, PolyForm):
         const = forms.as_constant(value)
         if const is not None:
             value = const
         elif len(value.terms) > forms.MAX_TERMS or not forms.within(value):
-            return
+            return False
     updates: dict[str, int | PolyForm] = {}
     for k, existing in fixed.items():
         if isinstance(existing, PolyForm) and name in forms.names(existing):
@@ -1542,11 +1560,12 @@ def _add_fixed(fixed: dict[str, int | PolyForm], name: str, value: int | PolyFor
             if const is not None:
                 updates[k] = const
             elif len(updated.terms) > forms.MAX_TERMS or not forms.within(updated):
-                return
+                return False
             else:
                 updates[k] = updated
     fixed.update(updates)
     fixed[name] = value
+    return True
 
 
 def _solve_unit(diff: PolyForm) -> tuple[str, PolyForm] | None:

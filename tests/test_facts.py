@@ -1354,3 +1354,83 @@ def test_a_mask_as_an_index_with_its_bound_and_a_fixed_name() -> None:
     bounded = sr.Facts().at_most(mask.length, "n")
     for facts in (bounded, bounded.equal("h", 3), sr.Facts().equal("h", 3).at_most(mask.length, "n")):
         assert sr.index(("n", "d"), mask, facts=facts) == Known((mask.length, sr.sym("d")))
+
+
+def test_a_chain_of_26_product_equalities_bounds_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    # sofeikov/shaperules#320: substitute must not multiply single-term factors one by one,
+    # and equations dropped by _add_fixed for size limits must not trigger _other_values rebuilds.
+    import inspect
+
+    from shaperules import forms
+
+    chain = sr.cases.all_of(*(sr.cases.compare(f"x{i}", "==", f"x{i + 1}*x{i + 2}") for i in range(26)))
+    orig_mul = forms.mul
+    sub_mul_calls = 0
+    total_mul_calls = 0
+
+    def counting_mul(a: sr.PolyForm, b: sr.PolyForm) -> sr.PolyForm:
+        nonlocal sub_mul_calls, total_mul_calls
+        total_mul_calls += 1
+        frame = inspect.currentframe()
+        if frame is not None and frame.f_back is not None and frame.f_back.f_code.co_name == "substitute":
+            sub_mul_calls += 1
+        return orig_mul(a, b)
+
+    monkeypatch.setattr(forms, "mul", counting_mul)
+    f = chain.as_facts()
+    assert sub_mul_calls == 0
+    assert total_mul_calls < 15_000
+    assert f._others == ()
+    assert isinstance(sr.index(("x3",), slice(1, None), facts=f), Unknown)
+
+    # An algebraically open alternative equation alongside the chain still builds its other map.
+    combined = sr.cases.all_of(
+        *(sr.cases.compare(f"x{i}", "==", f"x{i + 1}*x{i + 2}") for i in range(26)),
+        sr.cases.compare("d", "==", "h*w"),
+        sr.cases.compare("d", "==", "64*g"),
+    ).as_facts()
+    assert len(combined._others) == 1
+    assert combined.bounds("n*d - n*h*w") == (0, 0)
+    assert combined.bounds("n*d - n*64*g") == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("stated", "all_raise"),
+    [
+        # sofeikov/shaperules#345: Z3 proves the contradiction on a 3-fact prefix and hits its work limit on all 4.
+        ([("at_least", "e", 3), ("equal", "b", "d+e"), ("equal", "b", "2*a"), ("equal", "b", "c*d*e")], False),
+        ([("at_least", "n", 3), ("at_most", "n", "m"), ("at_most", "m", 2)], True),
+        ([("equal", "a", "b+1"), ("equal", "a", "2*b"), ("at_most", "a", 1)], True),
+        ([("equal", "k", "n+1"), ("equal", "m", "n+1"), ("equal", "n", "k*m")], True),
+    ],
+)
+def test_contradicting_facts_in_every_order(stated: list[tuple[str, str, str | int]], all_raise: bool) -> None:
+    from shaperules.facts import Contradiction
+
+    raised = 0
+    accepted: list[sr.Facts] = []
+    for order in itertools.permutations(stated):
+        f = sr.Facts()
+        try:
+            for method, left, right in order:
+                f = getattr(f, method)(left, right)
+        except Contradiction:
+            raised += 1
+        else:
+            accepted.append(f)
+    if all_raise:
+        assert raised == len(list(itertools.permutations(stated)))
+    else:
+        names = sorted(
+            {
+                n
+                for _, left, right in stated
+                for n in (left, *(sr.dims.names(right) if isinstance(right, str) else ()))
+            }
+        )
+        for f in accepted:
+            assert not any(
+                f.holds(dict(zip(names, vals, strict=True)))
+                for vals in itertools.product(range(6), repeat=len(names))
+            )
+
