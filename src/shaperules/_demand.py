@@ -703,9 +703,9 @@ def _replace_fields(step: Step, *updates: FieldUpdate) -> Step:
     return Step(step.rule, *args, **kwargs)
 
 
-def _bcast_or_top(size: Dim, facts: Facts | None) -> SlotDemand:
-    """Return `TOP_SLOT` for sibling size `1`, else `Bcast(size)`."""
-    if isinstance(size, AnyDim) or equal(size, 1, facts):
+def _bcast_or_top(size: Dim, facts: Facts | None, *, assume_ne_one: bool = False) -> SlotDemand:
+    """Return `Bcast(size)` when sibling size is proven not `1` (or assumed so for hints), else `TOP_SLOT`."""
+    if isinstance(size, AnyDim) or (equal(size, 1, facts) if assume_ne_one else not unequal(size, 1, facts)):
         return TOP_SLOT
     return bcast_slot(size, facts)
 
@@ -714,6 +714,8 @@ def _broadcast_invert(
     out_demand: ShapeDemand,
     sibling: Shape | None,
     facts: Facts | None,
+    *,
+    assume_ne_one: bool = False,
 ) -> ShapeDemand:
     """Invert a binary broadcast against a known sibling shape (sound over-approximation)."""
     if sibling is not None and run_at(sibling) is not None:
@@ -758,12 +760,12 @@ def _broadcast_invert(
         elif t.kind is SlotKind.AT_LEAST:
             if equal(b_dim, 1, facts):
                 req.append(t)
-            elif at_least(b_dim, t.bound, facts):
+            elif at_least(b_dim, t.bound, facts) and (assume_ne_one or unequal(b_dim, 1, facts)):
                 req.append(bcast_slot(b_dim, facts))
             else:
                 req.append(TOP_SLOT)
         else:
-            req.append(_bcast_or_top(b_dim, facts))
+            req.append(_bcast_or_top(b_dim, facts, assume_ne_one=assume_ne_one))
     req.reverse()
     # Siblings with no axis but of size 1 stretch no axis of the operand, so the volume is its own.
     volume = out_demand.numel if all(equal(cast(Dim, d), 1, facts) for d in sibling) else None
@@ -946,13 +948,9 @@ def _operand_demand(call: _EdgeCall, out_demand: ShapeDemand, facts: Facts | Non
     rule = call.rule
     if rule in _AXISWISE:
         return _axiswise_backward(call, out_demand, facts)
-    if rule in ("broadcast", "broadcast_arrays"):
-        return _broadcast_backward(call.get("shapes"), out_demand, facts)
-    if rule == "where":
-        return _broadcast_backward([call.get(name) for name in ("condition", "x", "y")], out_demand, facts)
-    if rule == "clip":
-        bounds = [call.get(name) for name in ("a_min", "a_max")]
-        return _broadcast_backward([call.get("a"), *(b for b in bounds if b is not None)], out_demand, facts)
+    broadcast_ops = _broadcast_operands(call)
+    if broadcast_ops is not None:
+        return _broadcast_backward(broadcast_ops, out_demand, facts)
     if rule == "broadcast_to" and call.asks("shape"):
         target = _as_proven(call.get("target"))
         if target is None or run_at(target) is not None:
@@ -975,7 +973,13 @@ def _operand_demand(call: _EdgeCall, out_demand: ShapeDemand, facts: Facts | Non
     return TOP_DEMAND
 
 
-def _broadcast_backward(operands: Sequence[Any], out_demand: ShapeDemand, facts: Facts | None) -> ShapeDemand:
+def _broadcast_backward(
+    operands: Sequence[Any],
+    out_demand: ShapeDemand,
+    facts: Facts | None,
+    *,
+    assume_ne_one: bool = False,
+) -> ShapeDemand:
     """Sound backward demand for one operand of a broadcast, given all of them."""
     if not any(operand is _Unseen.ASKED for operand in operands):
         return TOP_DEMAND
@@ -983,8 +987,48 @@ def _broadcast_backward(operands: Sequence[Any], out_demand: ShapeDemand, facts:
     proven = [s for s in siblings if s is not None and run_at(s) is None]
     if not siblings or len(proven) < len(siblings):
         # An operand that may have any shape may stretch every axis, and add axes.
-        return _broadcast_invert(out_demand, None, facts)
-    return _broadcast_invert(out_demand, _combine_sibling_broadcast(proven, facts), facts)
+        return _broadcast_invert(out_demand, None, facts, assume_ne_one=assume_ne_one)
+    return _broadcast_invert(
+        out_demand, _combine_sibling_broadcast(proven, facts), facts, assume_ne_one=assume_ne_one
+    )
+
+
+def _broadcast_operands(call: _EdgeCall) -> Sequence[Any] | None:
+    """Return the broadcast operand list for broadcast rules, or None for other rules."""
+    if call.rule in ("broadcast", "broadcast_arrays"):
+        return cast(Sequence[Any], call.get("shapes"))
+    if call.rule == "where":
+        return [call.get(name) for name in ("condition", "x", "y")]
+    if call.rule == "clip":
+        bounds = [call.get(name) for name in ("a_min", "a_max")]
+        return [call.get("a"), *(b for b in bounds if b is not None)]
+    return None
+
+
+def _broadcast_target_hint(
+    step: Step,
+    loc: ArgLoc,
+    out_demand: ShapeDemand,
+    known_shapes: Mapping[str | int, Shape],
+    *,
+    facts: Facts | None = None,
+) -> ShapeDemand | None:
+    """Optimistic sibling-matching hint for `EdgeEdit` target proposals only (not Galois-sound for pruning).
+
+    Treats symbolic sibling axes not proven equal to `1` as `Bcast(size)` so
+    edge-adapter target generation aligns with siblings instead of falling back
+    to `TOP_DEMAND` and proposing extra size-1 axes.
+    """
+    call = _edge_call(step, loc, known_shapes)
+    if call is None:
+        return None
+    operands = _broadcast_operands(call)
+    if operands is None:
+        return None
+    options = _options(out_demand)
+    if not options:
+        return BOT_DEMAND
+    return join_demand(*(_broadcast_backward(operands, option, facts, assume_ne_one=True) for option in options))
 
 
 def _reshape_backward(call: _EdgeCall, out_demand: ShapeDemand, facts: Facts | None) -> ShapeDemand:

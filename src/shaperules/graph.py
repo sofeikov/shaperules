@@ -36,6 +36,7 @@ from ._demand import (
     TOP_DEMAND,
     ArgLoc,
     ShapeDemand,
+    _broadcast_target_hint,
     _operand_refs,
     _replace_fields,
     backward_demands,
@@ -476,6 +477,10 @@ class _Search:
         self.facts = facts
         self.dialect = dialect
         self.allow_guarded = allow_guarded
+        prefix = "\0"
+        while any(name.startswith(prefix) for name in chain.inputs):
+            prefix += "\0"
+        self._prefix = prefix
         self.same = _one_spelling(facts)
         self.known = _Known(Facts() if facts is None else facts)
         self._nodes: dict[str, _Node] = {}
@@ -840,9 +845,14 @@ class _Search:
                 if isinstance(ref, _Fed) or source is None or run_at(source) is not None:
                     continue
                 exact = on_edges.get((index, loc), TOP_DEMAND)
-                for late, demand in enumerate((exact, own.get(loc, TOP_DEMAND))[:left]):
-                    for target, guess in self.targets(demand, source, _MAX_TARGETS_PER_EDGE[deep]):
-                        fed = _Fed(f"\0{ref.to!r} as {target!r}", ref, target)
+                for late, (out_d, demand) in enumerate(
+                    ((on_steps[index], exact), (TOP_DEMAND, own.get(loc, TOP_DEMAND)))[:left]
+                ):
+                    hint = _broadcast_target_hint(node.step, loc, out_d, values, facts=self.facts)
+                    for target, guess in self.targets(
+                        demand if hint is None else hint, source, _MAX_TARGETS_PER_EDGE[deep]
+                    ):
+                        fed = _Fed(f"{self._prefix}f:{ref.to!r} as {target!r}", ref, target)
                         edited = self.node(index, _replace_operand(node.step, loc, fed))
                         if serves(index, edited, fed):
                             yield late, guess, (*draft[:index], edited, *draft[index + 1:])
@@ -942,7 +952,7 @@ class _Search:
                         return ()
                     inputs[cast(str, ref.to)] = ref.target
                 elif not isinstance(ref.to, int) or ref.to < start:
-                    inputs[ref.to if isinstance(ref.to, str) else f"\0{ref.to}"] = run.values[ref.to]
+                    inputs[ref.to if isinstance(ref.to, str) else f"{self._prefix}s:{ref.to}"] = run.values[ref.to]
         key = (tuple(node.number for node in draft[start:]), tuple(inputs.items()))
         if key not in self._paths:
             longer = len(self.changes(draft)) > 1
@@ -954,7 +964,7 @@ class _Search:
                 """The operand in the chain of the steps from `start` on."""
                 if isinstance(ref.to, int) and ref.to >= start:
                     return Ref(ref.to - start)
-                return Ref(ref.to if isinstance(ref.to, str) else f"\0{ref.to}")
+                return Ref(ref.to if isinstance(ref.to, str) else f"{self._prefix}s:{ref.to}")
 
             steps = [_with_refs(node.step, renamed) for node in draft[start:]]
             self._paths[key] = self.walk(Chain(inputs, steps))
