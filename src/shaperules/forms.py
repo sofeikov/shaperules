@@ -1073,27 +1073,54 @@ def substitute(form: PolyForm, values: Mapping[str, int | PolyForm]) -> PolyForm
         return form
     out = ZERO
     for m, c in form.terms:
-        term = const(c)
+        coeff = c
+        single: list[Atom] = []
+        rest: list[PolyForm] = []
         for a in m:
             if isinstance(a, str):
                 given = values.get(a)
-                factor = atom(a) if given is None else const(given) if isinstance(given, int) else given
+                if given is None:
+                    single.append(a)
+                    continue
+                if isinstance(given, int):
+                    if given == 0:
+                        coeff = 0
+                        break
+                    coeff *= given
+                    continue
+                factor = given
             else:
                 factor = floor_div(substitute(a.inner, values), a.div)
+            if not factor.terms:
+                coeff = 0
+                break
+            if len(factor.terms) == 1:
+                fm, fc = factor.terms[0]
+                coeff *= fc
+                single.extend(fm)
+            else:
+                rest.append(factor)
+        if coeff == 0:
+            continue
+        term = PolyForm(((_sorted_atoms(single), coeff),)) if single else const(coeff)
+        for factor in rest:
             term = mul(term, factor)
         out = add(out, term)
     return out
 
 
 def shifted(form: PolyForm, by: Mapping[str, int]) -> PolyForm | None:
-    """The form with each name `x` of `by` written as `x + by[x]`, when that holds at most `MAX_TERMS` terms.
+    """The form with each name `x` of `by` written as `x + by[x]`, within `MAX_TERMS` terms and `MAX_ATOMS` atoms.
 
     A term of `d` names so written becomes `2**d` terms: `n*m` by 2 each
-    is `m*n + 2*m + 2*n + 4`. Written out, the shift of a product of many
-    names would take a time that doubles with each name, only to be read
-    as `ANY` by `shaperules.dims`. So the form is written term by term, and
-    each term factor by factor, and this gives up as soon as a term, or the
-    sum so far, holds more than `MAX_TERMS` terms.
+    is `m*n + 2*m + 2*n + 4`. A nested division can also multiply its
+    atoms at each level even when the outer form keeps few terms. Written
+    out, such a shift would take a time that grows exponentially, only to
+    be read as `ANY` by `shaperules.dims`. So the form is written term by
+    term, and each term factor by factor, and this gives up as soon as a
+    shifted division, a term, or the sum so far holds more than
+    `MAX_TERMS` terms or fails `within` (past `MAX_DEPTH` or `MAX_ATOMS`
+    atoms).
 
     Shifted by integers above 0, every factor of a term has positive
     coefficients, and a term never loses a term as it is written: one past
@@ -1107,7 +1134,8 @@ def shifted(form: PolyForm, by: Mapping[str, int]) -> PolyForm | None:
             divisions too.
 
     Returns:
-        The canonical form, or None past `MAX_TERMS` terms.
+        The canonical form, or None past `MAX_TERMS` terms or `MAX_ATOMS`
+        atoms (or `MAX_DEPTH`).
     """
     if not any(n in by for n in names(form)):
         return form
@@ -1120,14 +1148,16 @@ def shifted(form: PolyForm, by: Mapping[str, int]) -> PolyForm | None:
                 factor = add(atom(a), const(step)) if step else atom(a)
             else:
                 inner = shifted(a.inner, by)
-                if inner is None:
+                if inner is None or not within(inner):
                     return None
                 factor = atom(a) if inner is a.inner else floor_div(inner, a.div)
+                if not within(factor):
+                    return None
             term = mul(term, factor)
-            if len(term.terms) > MAX_TERMS:
+            if len(term.terms) > MAX_TERMS or not within(term):
                 return None
         out = add(out, term)
-        if len(out.terms) > MAX_TERMS:
+        if len(out.terms) > MAX_TERMS or not within(out):
             return None
     return out
 

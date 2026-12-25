@@ -87,7 +87,7 @@ shaperules.facts.Contradiction: the facts contradict each other: n would be at l
 
 ```
 
-The check is sound and not complete, as the bounds below are: facts it accepts may still allow no assignment, but the bounds it gives each name never have a least above the greatest.
+The check is sound and not complete, as the bounds below are: facts it accepts may still allow no assignment, but the bounds it gives each name never have a least above the greatest. Because each fact is checked against those stated before it and Z3 has a work limit, for hard nonlinear systems a contradiction may be found in some statement orders and left open in others.
 
 Some facts tighten the bounds only by a small step at a time: `x <= y` and `y <= 99*x//100 + 1` with `x <= 1000` lower `x` by about a hundredth in each round. The work stops after a limited number of rounds and keeps the bounds found so far. They hold, but a tighter bound may exist.
 
