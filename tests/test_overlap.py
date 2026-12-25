@@ -199,8 +199,8 @@ def test_more_than_one_axis() -> None:
     assert L.overlap(L.transpose(b).unwrap(), b, facts=f) == Known(True)
     # A reversed view starts at the other end.
     assert L.overlap(view(b, slice(None, None, -1), f), b, facts=f) == Known(True)
-    # Every other row: the two proofs miss it.
-    assert isinstance(L.overlap(view(b, slice(None, None, 2), f), view(b, slice(1, None, 2), f), facts=f), Unknown)
+    # Every other row: proven apart by the SMT fallback.
+    assert L.overlap(view(b, slice(None, None, 2), f), view(b, slice(1, None, 2), f), facts=f) == Known(False)
 
 
 def test_an_empty_view_shares_nothing() -> None:

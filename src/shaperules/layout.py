@@ -31,7 +31,7 @@ from functools import partial
 from math import gcd
 from typing import Any, cast
 
-from . import _cases, _points, _slices, forms
+from . import _cases, _points, _slices, _smt, forms
 from . import axes as _axes
 from . import indexing as _indexing
 from . import reshaping as _reshaping
@@ -685,6 +685,10 @@ def overlap(a: Layout, b: Layout, *, facts: Facts | None = None) -> Outcome[bool
         if not found:
             return Known(True)
         doubts.append(f"the element at offset {_show(first.offset)} is in both if " + " and ".join(found))
+    active = ACTIVE.get()
+    stated = active._stated if active is not None else ()
+    if _smt.prove_layouts_disjoint(a, b, stated, rlimit=_LAYOUT_RLIMIT) is True:
+        return Known(False)
     reason = "the layouts are not proven apart"
     if doubts:
         reason += "; " + min(doubts, key=len)
@@ -1008,6 +1012,11 @@ def _fused(target: Layout, reader: Layout) -> Outcome[bool]:
             f"the step at {_index_text(step)} reads the element the step at {_index_text(earlier)} wrote if "
             + " and ".join(left)
         )
+    active = ACTIVE.get()
+    stated = active._stated if active is not None else ()
+    check_dw = not (once or _same_reads(target, reader))
+    if _smt.prove_in_place_safe(target, reader, stated, check_double_write=check_dw, rlimit=_LAYOUT_RLIMIT) is True:
+        return Known(True)
     reason = "the loop in place is not proven safe"
     if doubts:
         reason += "; " + min(doubts, key=len)
