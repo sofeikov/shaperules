@@ -742,11 +742,15 @@ def test_concatenate_names_the_axis_numpy_names_at_most_sizes() -> None:
 
 @numpy_only
 def test_tensordot_with_an_axis_named_twice_and_one_out_of_range() -> None:
-    # NumPy always raises (ValueError on 2.5, IndexError or ValueError on 2.1); Refused does not promise which wins.
+    # NumPy always raises (ValueError on 2.5, IndexError or ValueError on 2.1), so report Exception.
     answer = sr.tensordot((2, 3), (2, 3), ([0, 0], [0, 5]))
-    assert isinstance(answer, sr.Refused) and answer.refusal.kind == "tensordot-axes"
+    assert isinstance(answer, sr.Refused)
+    assert (answer.refusal.kind, answer.refusal.raises) == ("tensordot-axes", "Exception")
     with pytest.raises((ValueError, IndexError)):
         np.tensordot(empty((2, 3)), empty((2, 3)), ([0, 0], [0, 5]))
+    plain = sr.tensordot((2, 3), (2, 3), ([0, 0], [0, 1]))
+    assert isinstance(plain, sr.Refused)
+    assert (plain.refusal.kind, plain.refusal.raises) == ("tensordot-axes", "ValueError")
 
 
 @numpy_only
@@ -1677,6 +1681,12 @@ def test_nanquantile_nanpercentile_and_tensordot_are_not_unknown_by_version() ->
         needs = sr.requires(Chain({"x": (0, 3)}, [Step("reduce_shape", name, Ref("x"), ())]))
         assert str(needs.guard) == "True" and needs.complete
     refused = sr.tensordot((2,), (3,), ([0, 0], [0, -2]))
-    assert isinstance(refused, sr.Refused) and refused.refusal.kind == "tensordot-axes"
+    assert isinstance(refused, sr.Refused)
+    assert (refused.refusal.kind, refused.refusal.raises) == ("tensordot-axes", "Exception")
     with pytest.raises((ValueError, IndexError)):
         np.tensordot(np.zeros(2), np.zeros(3), ([0, 0], [0, -2]))
+    empty_td = sr.tensordot((), (), ([0, 0], [0, 0]))
+    assert isinstance(empty_td, sr.Refused)
+    assert (empty_td.refusal.kind, empty_td.refusal.raises) == ("tensordot-axes", "Exception")
+    with pytest.raises((ValueError, IndexError)):
+        np.tensordot(np.zeros(()), np.zeros(()), ([0, 0], [0, 0]))

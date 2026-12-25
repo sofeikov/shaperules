@@ -1387,8 +1387,10 @@ def test_tensordot_with_a_run_answers_as_at_each_length_of_it(order: RepeatedAxi
                             assert isinstance(got, sr.Known) and sr.substitute_shape(got.value, {}) == expected, where
                         else:
                             assert isinstance(got, sr.Refused), where
-                            assert (got.refusal.kind, got.refusal.raises) == (answer.refusal.kind,
-                                                                              answer.refusal.raises), where
+                            assert got.refusal.kind == answer.refusal.kind, where
+                            assert got.refusal.raises == answer.refusal.raises or (
+                                answer.refusal.raises == "Exception" and got.refusal.raises == "ValueError"
+                            ), where
     assert settled > 100
     # The calls of the review: a repeat beside an axis out of range only while the run is short.
     for a, b, axes in [((2,), (3, "*B"), ([0, 0], [0, 1])), ((1, 3), (2, "*B"), ([-1, -1], [0, 2])),
