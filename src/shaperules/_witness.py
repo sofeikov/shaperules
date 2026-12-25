@@ -9,8 +9,9 @@ none of them settles the question, it goes to Z3.
 """
 from __future__ import annotations
 
+import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from . import forms
 from .forms import PolyForm
@@ -21,7 +22,15 @@ if TYPE_CHECKING:
 Sizes: TypeAlias = dict[str, int]
 """A size for each name of a question."""
 
-_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53)
+"""Small distinct primes for pre-Z3 assignments so products rarely collide by chance."""
+
+_PRIMES = PRIMES[:12]
+
+OPERATORS: Mapping[str, Callable[[Any, Any], Any]] = {
+    "==": operator.eq, "!=": operator.ne, "<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt,
+}
+"""Comparison operators shared across witness checks, vectorized points, cases, facts, and Z3 expressions."""
 
 _MAX_NAMES = 24
 """A question over more names is not tried: each point costs a step for every name of every term."""
@@ -83,7 +92,7 @@ def points(
         seen.add(key)
         for name, form in put.items():
             sizes[name] = forms.evaluate(form, sizes)
-        if all(size >= 0 for size in sizes.values()) and all(_keeps(fact, sizes) for fact in facts):
+        if all(size >= 0 for size in sizes.values()) and all(keeps(fact, sizes) for fact in facts):
             yield sizes
 
 
@@ -92,7 +101,7 @@ def _only(at: int) -> Callable[[int], int]:
     return lambda i: int(i == at)
 
 
-def _keeps(fact: tuple[str, str, Dim], sizes: Mapping[str, int]) -> bool:
+def keeps(fact: tuple[str, str, Dim], sizes: Mapping[str, int]) -> bool:
     """Whether `sizes` keep to one fact."""
     who, relation, bound = fact
     size = sizes[who]
@@ -112,15 +121,7 @@ def value(size: Dim | int, sizes: Mapping[str, int]) -> int:
 
 def compared(left: int, op: str, right: int) -> bool:
     """`left op right`."""
-    if op == "==":
-        return left == right
-    if op == "!=":
-        return left != right
-    if op == "<=":
-        return left <= right
-    if op == ">=":
-        return left >= right
-    return left < right if op == "<" else left > right
+    return bool(OPERATORS[op](left, right))
 
 
 def names_of(sizes: Sequence[Dim | int]) -> set[str] | None:

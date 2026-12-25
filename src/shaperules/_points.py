@@ -17,7 +17,7 @@ from functools import lru_cache
 from random import Random
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-from . import _smt, forms
+from . import _smt, _witness, forms
 from .forms import PolyForm
 
 if TYPE_CHECKING:
@@ -39,11 +39,6 @@ _MOST_KEPT = 4096
 
 _VALUES = (0, *[1] * 5, *[2] * 5, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 8, 9, 12, 16, 24, 36)
 """The sizes drawn, small ones the most often: cases differ at 0 and 1, and where two products are equal."""
-
-_OPERATORS: Mapping[str, Callable[[int, int], bool]] = {
-    "==": operator.eq, "!=": operator.ne, "<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt,
-}
-
 
 Seen: TypeAlias = "tuple[Points, int] | None"
 """What a `Facts` holds of the sizes it allows: the points, and the set of those among them where it holds."""
@@ -106,7 +101,7 @@ class Points:
         if found is None:
             if not isinstance(left, (int, PolyForm)) or not isinstance(right, (int, PolyForm)):
                 raise KeyError("ANY")
-            found = _set(map(_OPERATORS[op], self.values(left), self.values(right)))
+            found = _set(map(_witness.OPERATORS[op], self.values(left), self.values(right)))
             self._keep(key, found)
         return found
 

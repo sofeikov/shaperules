@@ -7,6 +7,7 @@ All notable changes to shaperules are recorded in this file. The format follows 
 ### Internal
 
 - Deduplicated dialect bound-rule wrapping, step rule lookup and argument introspection across `chains` and `graph`, hoisted adapter rule dispatch tables and replaced cross-module private reaches into `forms` and `layout`, and shared `_matches` and `_ones` between `graph` and `repairs` (with `repairs._matches` passing `facts` to `equal`).
+- Deduplicate SMT and pre-Z3 witness helpers across `forms`, `_smt`, `_witness`, `_points`, `_assemble`, `dims`, `cases`, `facts`, `matching`, `elementwise`, `products`, `adapters`, and `layout`: add `forms.has_floor`, `_smt.needs_smt`, and `_assemble.refine_conflict`, share comparison operators and prime sequences from `_witness`, and hoist remaining inline `_smt` and `_points` imports to module level.
 
 ## 0.21.6 (2026-12-25)
 

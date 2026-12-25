@@ -774,6 +774,18 @@ def _names_only(form: PolyForm) -> bool:
     return all(isinstance(a, str) for m, _ in form.terms for a in m)
 
 
+def has_floor(form: PolyForm) -> bool:
+    """Whether a form contains any `Floor` atom.
+
+    Args:
+        form: A canonical form.
+
+    Returns:
+        True when any term contains a `Floor` atom.
+    """
+    return not _names_only(form)
+
+
 def lower_bound(form: PolyForm) -> int | None:
     """The least value a form takes over non-negative names, when it is proven.
 
