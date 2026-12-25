@@ -161,6 +161,22 @@ def test_the_name_of_another_process_is_a_name_like_any_other() -> None:
         eval(str(guard), {}, {})
 
 
+def test_our_name_sent_back_as_text_is_a_key_for_it() -> None:
+    # A worker that is sent our shape gives plain text back, such as the keys of `Bindings.dims`: our name with our tag.
+    k = sr.fresh("k")
+    (name,) = dims.names(k)
+    text = forms.exported(name)
+    assert text != name
+    assert dims.substitute(k, {text: 6}) == 6 and dims.substitute_shape((k, 3), {text: 6}) == (6, 3)
+    assert not sr.Facts().at_least(k, 9).holds({text: 6}) and compare(k, "==", 6).holds({text: 6})
+    assert compare(k, "==", 6).substitute({text: 6}) == cases.TRUE
+    assert type(sr.match_shapes({"a": (k, 3)}, {"a": (7, 3)}, known={text: 6})) is Refused
+    with pytest.raises(ValueError, match="is given two sizes"):
+        dims.substitute(k, {name: 5, text: 6})
+    # The name of another process, with the same number, stays apart.
+    assert dims.substitute(k, {f"{name}.0123456789abcdef": 6}) == k
+
+
 def test_facts_about_the_name_of_another_process() -> None:
     k, theirs = sr.fresh("k"), foreign()
     text, full = sr.fmt(k), sr.fmt(theirs)

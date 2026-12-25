@@ -1192,7 +1192,7 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
     if not isinstance(sizes, Mapping):
         raise TypeError(f"the sizes are a mapping from names to integers, not {type(sizes).__name__}")
     for name, size in sizes.items():
-        if type(size) is not int or size < 0 or type(name) is not str or not name.isascii():
+        if type(size) is not int or size < 0 or type(name) is not str or not name.isascii() or "#" in name:
             break
     else:
         return cast("Mapping[str, int]", sizes)
@@ -1213,7 +1213,8 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
 def _size_name(name: object) -> str:
     """The name a size is given for: text, as `sym` reads it, or the size of one name."""
     if isinstance(name, str):
-        return name if name.isascii() else unicodedata.normalize("NFKC", name)
+        # A worker that got our `k#1` gives it back in its text as `k#1.` and our tag.
+        return forms.imported(name if name.isascii() else unicodedata.normalize("NFKC", name))
     if isinstance(name, PolyForm):
         single = forms.as_name(name)
         if single is None:

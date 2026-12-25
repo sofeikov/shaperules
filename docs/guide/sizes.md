@@ -247,7 +247,7 @@ True
 
 Only a pickle carries the tag:
 
-- Text does not: the `repr` of a size, the reason of an answer, the message of a refusal, and a name sent as plain text, such as those of `dims.names`, `Condition.pins` or the keys of `Bindings.dims`. Send the size, the condition or the `Bindings` itself.
+- Text about a name that this process made does not: the `repr` of a size, the reason of an answer, the message of a refusal, and a name sent as plain text, such as those of `dims.names`, `Condition.pins` or the keys of `Bindings.dims`. Send the size, the condition or the `Bindings` itself.
 - A pickle stored by 0.21.3 or an earlier version has no tag, and its `selected#1` is read as this process's own. Delete such a cache.
 
 What the rules know about each kind of size:
