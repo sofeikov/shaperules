@@ -481,3 +481,30 @@ def test_a_floor_with_a_coefficient_is_written_as_one_term(function: Any, found:
     assert rule.results == ((found,),)
     for n in range(30):
         assert rule._at((n,)) == (None, (function(np.zeros(n)).shape,))
+
+
+def test_found_rule_with_facts_pinned_negative_and_negative_when_large_formula() -> None:
+    """`FoundRule` omits `likely` when a result formula is negative under facts or negative when large."""
+    r_sub = FoundRule(ranks=(1,), results=(("a0-3",),), raises=(("0", "ValueError"),))
+    r_rev = FoundRule(ranks=(1,), results=(("3-a0",),))
+    r_one = FoundRule(ranks=(1,), results=(("1-a0",),))
+    functions.register("test.neg_sub", r_sub, replace=True)
+    functions.register("test.neg_rev", r_rev, replace=True)
+    functions.register("test.neg_one", r_one, replace=True)
+    try:
+        res_pinned = sr.function_shape("test.neg_sub", ("n",), facts=sr.Facts().equal("n", 1))
+        assert isinstance(res_pinned, Unknown) and res_pinned.likely is None
+        res_bounded = sr.function_shape("test.neg_sub", ("n",), facts=sr.Facts().at_most("n", 2))
+        assert isinstance(res_bounded, Unknown) and res_bounded.likely is None
+        res_ok = sr.function_shape("test.neg_sub", ("n",), facts=sr.Facts().at_least("n", 3))
+        assert isinstance(res_ok, Unknown) and res_ok.likely == Known((sr.dim("n-3"),))
+        res_rev_neg = sr.function_shape("test.neg_rev", ("n",), facts=sr.Facts().at_least("n", 4))
+        assert isinstance(res_rev_neg, Unknown) and res_rev_neg.likely is None
+        res_one = sr.function_shape("test.neg_one", ("n",))
+        assert isinstance(res_one, Unknown) and res_one.likely is None
+        # `3 - n` is 1 at `n = 2`, so without facts `below_when_large("3 - n", 0)` is False (matching `2 - k`).
+        res_rev_open = sr.function_shape("test.neg_rev", ("n",))
+        assert isinstance(res_rev_open, Unknown) and res_rev_open.likely == Known((sr.dim("3-n"),))
+    finally:
+        for name in ("test.neg_sub", "test.neg_rev", "test.neg_one"):
+            functions.unregister(name)

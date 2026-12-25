@@ -1962,7 +1962,7 @@ def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
                 out.append(ANY)
                 continue
             size = normalize(forms.substitute(form, cast(Mapping[str, int | PolyForm], values)))
-            if isinstance(size, int) and size < 0:
+            if not isinstance(size, AnyDim) and (at_most(size, -1) or below_when_large(size, 0)):
                 return Unknown(f"{reason}; its formula {formula} is negative here")
             out.append(size)
         shapes.append(tuple(out))

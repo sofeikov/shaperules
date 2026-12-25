@@ -908,3 +908,69 @@ def test_torch_broadcast_to_symbolic_minus_one_and_partial_364() -> None:
     answer = torch.broadcast_to((1, "m"), ("k-1", "n"))
     assert isinstance(answer, sr.Unknown)
     assert answer.partial is None
+
+
+def test_torch_broadcast_to_facts_negative_and_when_large() -> None:
+    """`broadcast_to` resolves `Facts`-pinned negative and `-1` targets and avoids negative `likely` shapes."""
+    t = _torch()
+    f = sr.Facts().equal("n", 2)
+
+    # Pinned -1 keeps the source axis size or refuses when leading / too high rank.
+    assert t.broadcast_to((2,), ("n-3",), facts=f) == sr.Known((2,))
+    assert t.broadcast_to((2, 3), ("n-3", "n-3"), facts=f) == sr.Known((2, 3))
+    assert _kind(t.broadcast_to((3,), ("n-3", 3), facts=f)) == "broadcast-to-negative"
+    assert _kind(t.broadcast_to((2, 3), ("n-3",), facts=f)) == "broadcast-to-rank"
+    assert _kind(t.broadcast_to((), ("n-3",), facts=f)) == "broadcast-to-negative"
+    assert isinstance(t.broadcast_to((), (0, "n-3"), facts=f), sr.Unknown)
+    assert _kind(t.broadcast_to((), (2, "n-3"), facts=f)) == "broadcast-to-negative"
+
+    # Pinned <= -2 routes through `_sizes_kept`: Unknown beside 0, Refused beside proven non-zero axes.
+    neg_zero = t.broadcast_to((0,), ("n-4", 0), facts=f)
+    assert isinstance(neg_zero, sr.Unknown) and neg_zero.likely is None
+    assert _kind(t.broadcast_to((2,), ("n-4", 2), facts=f)) == "broadcast-to-negative"
+    assert _kind(t.broadcast_to((0,), ("n-3", "n-4"), facts=f)) == "broadcast-to"
+    neg_kept_zero = t.broadcast_to((0,), ("n-4", "n-3"), facts=f)
+    assert isinstance(neg_kept_zero, sr.Unknown) and neg_kept_zero.likely is None
+    assert _kind(t.broadcast_to((2,), ("n-4", "n-3"), facts=f)) == "broadcast-to-negative"
+    neg_lit_kept_zero = t.broadcast_to((0,), ("n-4", -1), facts=f)
+    assert isinstance(neg_lit_kept_zero, sr.Unknown) and neg_lit_kept_zero.likely is None
+    assert _kind(t.broadcast_to((2,), ("n-4", -1), facts=f)) == "broadcast-to-negative"
+    assert _kind(t.broadcast_to((1,), (-1, "n-4"), facts=f)) == "broadcast-to-negative"
+    assert _kind(t.broadcast_to((0,), (-1, "n-4"), facts=f)) == "broadcast-to"
+
+    # Bounded ranges proven <= -2.
+    bounded = sr.Facts().at_most("n", 1)
+    bounded_zero = t.broadcast_to((0,), ("n-4", 0), facts=bounded)
+    assert isinstance(bounded_zero, sr.Unknown) and bounded_zero.likely is None
+    assert _kind(t.broadcast_to((2,), ("n-4", 2), facts=bounded)) == "broadcast-to-negative"
+    bounded_two = sr.Facts().at_most("n", 2)
+    bounded_two_zero = t.broadcast_to((0,), ("n-4", 0), facts=bounded_two)
+    assert isinstance(bounded_two_zero, sr.Unknown) and bounded_two_zero.likely is None
+    assert _kind(t.broadcast_to((2,), ("n-4", 2), facts=bounded_two)) == "broadcast-to-negative"
+
+    # Ambiguous always-negative range under facts (spans -1 and <= -2): never falsely refused as broadcast-to.
+    ambig_facts = sr.Facts().at_most("n", 3)
+    ambig_bounded = t.broadcast_to((2,), ("n-4",), facts=ambig_facts)
+    assert isinstance(ambig_bounded, sr.Unknown) and ambig_bounded.likely is None
+    ambig_zero = t.broadcast_to((0,), ("n-4", 0), facts=ambig_facts)
+    assert isinstance(ambig_zero, sr.Unknown) and ambig_zero.likely is None
+    ambig_pos = t.broadcast_to((2,), ("n-4", 2), facts=ambig_facts)
+    assert isinstance(ambig_pos, sr.Unknown) and ambig_pos.likely is None
+
+    # Truly doubtful sizes that are negative when large never leak a negative Known in likely.
+    one_minus_n = t.broadcast_to((2,), ("1-n",))
+    assert isinstance(one_minus_n, sr.Unknown) and _kind(one_minus_n.likely) == "broadcast-to"  # type: ignore[arg-type]
+    one_minus_n_from_one = t.broadcast_to((1,), ("1-n",))
+    assert isinstance(one_minus_n_from_one, sr.Unknown) and one_minus_n_from_one.likely is None
+    one_minus_n_zero = t.broadcast_to((0,), ("1-n", 0))
+    assert isinstance(one_minus_n_zero, sr.Unknown) and one_minus_n_zero.likely is None
+    one_minus_n_sym = t.broadcast_to((1, "k"), ("1-n", "k"))
+    assert isinstance(one_minus_n_sym, sr.Unknown) and one_minus_n_sym.likely is None
+    neg_n_zero = t.broadcast_to((0,), ("-n", 0))
+    assert isinstance(neg_n_zero, sr.Unknown) and neg_n_zero.likely is None
+    neg_n_pos = t.broadcast_to((2,), ("-n", 2))
+    assert isinstance(neg_n_pos, sr.Unknown) and _kind(neg_n_pos.likely) == "broadcast-to-negative"  # type: ignore[arg-type]
+    neg_n_pos_sym = t.broadcast_to((1, "k"), ("-n", "k"), facts=sr.Facts().at_least("k", 1))
+    assert isinstance(neg_n_pos_sym, sr.Unknown) and _kind(neg_n_pos_sym.likely) == "broadcast-to-negative"  # type: ignore[arg-type]
+    neg_n_maybe_zero = t.broadcast_to((1, "k"), ("-n", "k"))
+    assert isinstance(neg_n_maybe_zero, sr.Unknown) and neg_n_maybe_zero.likely is None
