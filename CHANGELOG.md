@@ -4,8 +4,13 @@ All notable changes to shaperules are recorded in this file. The format follows 
 
 ## Unreleased
 
+### Fixed
+
+- Fixed five non-associativity bugs in `shaperules._demand` (`EXACT`, `BCAST`, `RANGE`, `numels`, and `FIXED ⊓ SUFFIX`) by replacing single-kind `SlotDemand` with a normalized conjunctive representation `(lo, hi, exact, bcast, bot)` via `_norm_slot`, keeping `numels` as a `frozenset[Dim]`, and preserving `unit_dims` from `FIXED ⊓ SUFFIX` implicit leading-1 equalities while keeping existing constructors and properties backward compatible.
+
 ### Internal
 
+- Added `tests/test_formal_demand.py`, a Hypothesis + Z3 verification suite checking `SlotDemand` and `ShapeDemand` semilattice axioms (identity, absorption, idempotence, commutativity, associativity, soundness) and Galois soundness of backward adjoints across shape ops.
 - Added `tests/test_formal_tier1.py`, a Hypothesis + Z3 universal verification suite (fresh `z3.Context()`, `rlimit=50_000`) checking `forms.py`, `facts.py`, `_slices.py` (against an independent Z3 encoding of CPython's `PySlice_AdjustIndices`), `cases.py` (including `Split` exhaustiveness and pairwise disjointness across 18 rules), and `chains.py` guard simplifications and `GuardParts` round-trips over all non-negative integer assignments.
 
 ## 0.22.0 (2026-12-25)
