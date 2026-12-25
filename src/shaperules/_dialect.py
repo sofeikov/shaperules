@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, ParamSpec, TypeVar, cast
 
-from . import axes, elementwise, functions, indexing, products, reshaping
+from . import _slices, axes, elementwise, functions, indexing, products, reshaping
 from . import dtypes as _dtypes
 from ._context import ACTIVE, LIBRARY
 from ._gate import gate_of
@@ -37,13 +37,27 @@ from ._libraries.jax import JAX32, JAX64
 from ._libraries.mlx import MLX
 from ._libraries.torch import TORCH
 from ._raises import relabel
-from ._read import is_bool
+from ._read import INTP, is_bool, is_scalar_int
 from .adapters import _synthesize_adapter_bound as _synthesize_adapter_bound
 from .adapters import synthesize_adapter as _synthesize_adapter
 from .chains import _requires_bound as _requires_bound
 from .chains import requires as _requires
-from .dims import AnyDim, Dim, Run, as_shape, at_least, bounds, fmt, fmt_shape, never_negative
+from .dims import (
+    AnyDim,
+    Dim,
+    Run,
+    Shape,
+    as_shape,
+    at_least,
+    at_most,
+    bounds,
+    fmt,
+    fmt_shape,
+    never_negative,
+    normalize,
+)
 from .facts import Facts
+from .forms import PolyForm
 from .graph import _repair_graph_bound as _repair_graph_bound
 from .graph import repair_graph as _repair_graph
 from .indexing import Mask
@@ -872,8 +886,142 @@ def _ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     return _int_past_the_default(call, answer) or _integer_exponent_with_no_axes(call, answer)
 
 
+def _key_axis_count(item: object) -> int:
+    """How many operand axes a raw key item consumes: `bool`, `None`, and `...` consume none; `Mask` its rank."""
+    if type(item) is bool or item is None or item is Ellipsis:
+        return 0
+    if isinstance(item, Mask):
+        return len(item.shape)
+    return 1
+
+
+def _align_slices(items: tuple[Any, ...], operand: Shape) -> list[tuple[slice, Dim | None]]:
+    """Pair each `slice` in `items` with the operand axis size it indexes, or None when ambiguous under a `Run`."""
+    if not any(isinstance(size, Run) for size in operand):
+        walk = _slices.placed(items, len(operand), _key_axis_count)
+        if walk is None:
+            return []
+        return [
+            (item, cast(Dim, operand[axis]))
+            for item, axis, count in walk
+            if type(item) is slice and count == 1 and axis < len(operand)
+        ]
+    aligned: list[tuple[slice, Dim | None]] = []
+    ellipsis_at: int | None = None
+    left = 0
+    for idx, item in enumerate(items):
+        if item is Ellipsis:
+            ellipsis_at = idx
+            break
+        count = _key_axis_count(item)
+        if left >= 0 and left + count <= len(operand) and not any(
+            isinstance(operand[axis], Run) for axis in range(left, left + count)
+        ):
+            axis_size: Dim | None = cast(Dim, operand[left]) if count == 1 else None
+            left += count
+        else:
+            left = -1
+            axis_size = None
+        if type(item) is slice:
+            aligned.append((item, axis_size))
+    if ellipsis_at is not None:
+        right = len(operand) - 1
+        for idx in range(len(items) - 1, ellipsis_at, -1):
+            item = items[idx]
+            count = _key_axis_count(item)
+            if right >= 0 and right - count + 1 >= 0 and not any(
+                isinstance(operand[axis], Run) for axis in range(right - count + 1, right + 1)
+            ):
+                axis_size = cast(Dim, operand[right]) if count == 1 else None
+                right -= count
+            else:
+                right = -1
+                axis_size = None
+            if type(item) is slice:
+                aligned.append((item, axis_size))
+    return aligned
+
+
+def _pinned_int(value: object, facts: Facts | None) -> int | None:
+    """An integer value directly, a NumPy integer scalar, or a size pinned to one integer by `facts`."""
+    if type(value) is int:
+        return value
+    if is_scalar_int(value):
+        return int(cast(Any, value))
+    if isinstance(value, PolyForm):
+        d = normalize(value)
+        if isinstance(d, int):
+            return d
+        if facts is not None:
+            low, high = bounds(d, facts)
+            if low is not None and low == high:
+                return low
+    return None
+
+
+def _slice_step_overflow(call: Call, answer: Outcome[Any], *, negative_intp: bool) -> str | None:
+    """Signed `int64` slice-step overflow bug shared by JAX and torch in `index`.
+
+    With a positive step whose `(stop - start) + step - 1` reaches `2**63`,
+    torch returns `(0,)` or raises `RuntimeError` and JAX raises
+    `RuntimeError` eagerly while `eval_shape` returns `(1,)`. With
+    `negative_intp=True`, JAX also raises `TypeError` eagerly on step
+    `-2**63` even on axes of size 0 or 1 while tracing succeeds.
+    """
+    if isinstance(answer, Refused):
+        return None
+    key = call["key"]
+    items = key if isinstance(key, tuple) else (key,)
+    if not any(type(item) is slice and item.step is not None for item in items):
+        return None
+    facts: Facts | None = call["facts"]
+    operand = as_shape(call["shape"])
+    for item, axis_size in _align_slices(items, operand):
+        step = _pinned_int(item.step, facts)
+        if step is None or step == 0:
+            continue
+        if step < 0:
+            if negative_intp and step == -INTP:
+                return f"fails eagerly on a slice with step {-INTP} while tracing succeeds"
+            continue
+        if step == 1:
+            continue
+        start = None if item.start is None else _pinned_int(item.start, facts)
+        stop = None if item.stop is None else _pinned_int(item.stop, facts)
+        size = None if axis_size is None else _pinned_int(axis_size, facts)
+        start_known = item.start is None or start is not None
+        stop_known = item.stop is None or stop is not None
+        if size is not None and start_known and stop_known:
+            s_start, s_stop, s_step = slice(start, stop, step).indices(size)
+            if s_stop > s_start and (s_stop - s_start) + s_step - 1 >= INTP:
+                return (
+                    f"overflows signed 64-bit arithmetic in slice length for step {step} "
+                    f"over {s_stop - s_start} elements"
+                )
+        elif step >= INTP // 2:
+            if size is not None and size <= 1:
+                continue
+            if axis_size is not None and not isinstance(axis_size, AnyDim) and at_most(axis_size, INTP - step, facts):
+                continue
+            if start_known and stop_known and start is not None and stop is not None:
+                if start >= 0 and stop >= 0 and stop <= start:
+                    continue
+                if start < 0 and stop < 0 and stop <= start:
+                    continue
+            return (
+                f"may overflow signed 64-bit arithmetic in slice length for step {step} "
+                f"on an axis whose size is not proven at most {INTP - step}"
+            )
+    return None
+
+
+def _jax_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
+    """JAX's bugs in `index`: boolean scalar with `None`, and signed `int64` slice-step overflow."""
+    return _boolean_scalar_key(call, answer) or _slice_step_overflow(call, answer, negative_intp=True)
+
+
 JAX_BUGS: dict[str, Bug] = {
-    "index": _boolean_scalar_key,
+    "index": _jax_index_bugs,
     "moveaxis": _repeated_destination,
     "pad": _statistic_of_nothing,
     "repeat": _negative_counts,
@@ -930,7 +1078,13 @@ def _torch_ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     return None
 
 
+def _torch_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
+    """torch's bug in `index`: signed `int64` slice-step overflow."""
+    return _slice_step_overflow(call, answer, negative_intp=False)
+
+
 TORCH_BUGS: dict[str, Bug] = {
+    "index": _torch_index_bugs,
     "ufunc_dtype": _torch_ufunc_bugs,
     "ufunc_dtypes": _torch_ufunc_bugs,
 }

@@ -862,7 +862,7 @@ def test_power_of_bfloat16_and_zero_complex_is_unknown_under_torch() -> None:
                 reversed_one = torch.ufunc_dtype(op, 0j, base, operator=operator)
                 assert isinstance(reversed_one, sr.Refused) and reversed_one.refusal.kind == "no-loop"
     assert torch.ufunc_dtype("power", "bfloat16", 1j).refusal.kind == "no-loop"  # type: ignore[union-attr]
-    assert set(torch.bugs) == {"ufunc_dtype", "ufunc_dtypes"}
+    assert set(torch.bugs) == {"index", "ufunc_dtype", "ufunc_dtypes"}
 
 
 def test_vecdot_partial_drops_the_summed_axis_with_a_run() -> None:
@@ -974,3 +974,46 @@ def test_torch_broadcast_to_facts_negative_and_when_large() -> None:
     assert isinstance(neg_n_pos_sym, sr.Unknown) and _kind(neg_n_pos_sym.likely) == "broadcast-to-negative"  # type: ignore[arg-type]
     neg_n_maybe_zero = t.broadcast_to((1, "k"), ("-n", "k"))
     assert isinstance(neg_n_maybe_zero, sr.Unknown) and neg_n_maybe_zero.likely is None
+
+
+def test_torch_slice_step_overflow() -> None:
+    """Signed int64 slice-step overflow is Unknown under torch; negative step stays Refused."""
+    intp = 2**63
+    torch = _torch()
+    for shape, key in (
+        ((5,), slice(None, None, intp - 1)),
+        ((2,), slice(None, None, intp - 1)),
+        ((5,), slice(3, 5, intp - 1)),
+        ((5,), slice(2, 5, intp - 2)),
+        ((5,), slice(1, 5, intp - 3)),
+        ((5,), (None, slice(None, None, intp - 1))),
+        ((2, 3, 5), (sr.Mask((2, 3)), slice(None, None, intp - 1))),
+        ((5, "*B", 3), (slice(None, None, intp - 1), ..., slice(None))),
+        (("*B", 5), (slice(None, None, intp - 1),)),
+        (("n",), slice(None, None, intp - 1)),
+        (("n",), slice(None, None, intp - 2)),
+        (("n",), slice(None, None, intp - 3)),
+    ):
+        assert isinstance(torch.index(shape, key), sr.Unknown), (shape, key)
+    # Facts-pinned step and size.
+    assert isinstance(
+        torch.index((5,), slice(None, None, sr.sym("s")), facts=sr.Facts().equal("s", intp - 1)), sr.Unknown
+    )
+    assert isinstance(torch.index(("n",), slice(None, None, intp - 1), facts=sr.Facts().equal("n", 2)), sr.Unknown)
+    # Safe boundaries and normal symbolic steps stay Known.
+    assert torch.index((0,), slice(None, None, intp - 1)) == sr.Known((0,))
+    assert torch.index((1,), slice(None, None, intp - 1)) == sr.Known((1,))
+    assert torch.index((5,), slice(4, 5, intp - 1)) == sr.Known((1,))
+    assert torch.index((5,), slice(3, 5, intp - 2)) == sr.Known((1,))
+    assert torch.index((5,), slice(2, 5, intp - 3)) == sr.Known((1,))
+    assert torch.index((1, "*B"), (slice(None, None, intp - 1),)) == sr.Known((1, sr.Run("B")))
+    assert torch.index(("n",), slice(None, None, 2)) == sr.Known((sr.dim("(n + 1)//2"),))
+    for fact_n, step, should_guard in ((1, intp - 1, False), (2, intp - 2, False), (3, intp - 2, True)):
+        ans = torch.index(("n",), slice(None, None, step), facts=sr.Facts().at_most("n", fact_n))
+        if should_guard:
+            assert isinstance(ans, sr.Unknown) and "overflow" in ans.reason, (fact_n, step, ans)
+        else:
+            assert isinstance(ans, sr.Known), (fact_n, step, ans)
+    # Negative step -2**63 is refused as index-negative-step by torch.
+    neg = torch.index((5,), slice(None, None, -intp))
+    assert isinstance(neg, sr.Refused) and neg.refusal.kind == "index-negative-step"

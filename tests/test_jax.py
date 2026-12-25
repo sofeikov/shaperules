@@ -799,3 +799,48 @@ def test_jax_broadcast_to_and_reshape_negative_target_classes_364() -> None:
         reshaped = jax.reshape((3,), ("1-n", -1, 0), facts=sr.Facts().at_least("n", 2))
         assert isinstance(reshaped, sr.Refused) and reshaped.refusal.raises == "Exception", (name, reshaped)
         assert jax.reshape((3,), (-2, -1, 0)).refusal.raises == "Exception"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("name", ["jax32", "jax64"])
+def test_jax_slice_step_overflow(name: str) -> None:
+    """Signed int64 slice-step overflow and step -2**63 are Unknown under JAX in both modes."""
+    intp = 2**63
+    jax = _jax(name)
+    # Step -2**63 fails eagerly with TypeError even on (0,) and (1,) while eval_shape succeeds.
+    for shape in ((0,), (1,), (2,), (5,), ("n",)):
+        assert isinstance(jax.index(shape, slice(None, None, -intp)), sr.Unknown), (name, shape)
+        assert isinstance(jax.index(shape, (slice(None, None, -intp),)), sr.Unknown), (name, shape)
+    # np.int64(-2**63) also triggers the guard.
+    assert isinstance(jax.index((1,), slice(None, None, np.int64(-intp))), sr.Unknown)
+    # Positive step exact boundary: (stop - start) + step - 1 >= 2**63.
+    for shape, key in (
+        ((5,), slice(None, None, intp - 1)),
+        ((2,), slice(None, None, intp - 1)),
+        ((5,), slice(3, 5, intp - 1)),
+        ((5,), slice(2, 5, intp - 2)),
+        ((5,), slice(1, 5, intp - 3)),
+        ((5,), (None, slice(None, None, intp - 1))),
+        ((2, 3, 5), (sr.Mask((2, 3)), slice(None, None, intp - 1))),
+        ((5, "*B", 3), (slice(None, None, intp - 1), ..., slice(None))),
+        (("*B", 5), (slice(None, None, intp - 1),)),
+        (("n",), slice(None, None, intp - 1)),
+        (("n",), slice(None, None, intp - 2)),
+        (("n",), slice(None, None, intp - 3)),
+    ):
+        assert isinstance(jax.index(shape, key), sr.Unknown), (name, shape, key)
+    # Safe boundaries and normal symbolic steps stay Known.
+    assert jax.index((0,), slice(None, None, intp - 1)) == sr.Known((0,))
+    assert jax.index((1,), slice(None, None, intp - 1)) == sr.Known((1,))
+    assert jax.index((5,), slice(4, 5, intp - 1)) == sr.Known((1,))
+    assert jax.index((5,), slice(3, 5, intp - 2)) == sr.Known((1,))
+    assert jax.index((5,), slice(2, 5, intp - 3)) == sr.Known((1,))
+    assert jax.index((1, "*B"), (slice(None, None, intp - 1),)) == sr.Known((1, sr.Run("B")))
+    assert jax.index(("n",), slice(None, None, 2)) == sr.Known((sr.dim("(n + 1)//2"),))
+    for fact_n, step, should_guard in ((1, intp - 1, False), (2, intp - 2, False), (3, intp - 2, True)):
+        ans = jax.index(("n",), slice(None, None, step), facts=sr.Facts().at_most("n", fact_n))
+        if should_guard:
+            assert isinstance(ans, sr.Unknown) and "overflow" in ans.reason, (name, fact_n, step, ans)
+        else:
+            assert isinstance(ans, sr.Known), (name, fact_n, step, ans)
+    # Boolean scalar beside None guard still fires.
+    assert isinstance(jax.index((2,), (None, False)), sr.Unknown)

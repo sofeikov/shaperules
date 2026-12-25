@@ -113,6 +113,13 @@ def ravelled(rule: str, axis: object) -> bool:
     return as_integer(axis) == RAVEL_AXIS
 
 
+def ravelled_by_dtype(rule: str, axis: object) -> bool:
+    """Whether the library's `rule` reads `axis` as no axis for some element types only: NumPy's -2**31."""
+    if axis is None or is_bool(axis) or rule not in LIBRARY.get().arguments.ravel_axis_by_dtype or not is_one(axis):
+        return False
+    return as_integer(axis) == RAVEL_AXIS
+
+
 def one_axis(rule: str, axis: object, *, allow_none: bool = True) -> Refused | None:
     """The refusal of several axes (or `None` when `allow_none` is False) where the library takes one, or None.
 

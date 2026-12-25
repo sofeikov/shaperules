@@ -1847,3 +1847,30 @@ def test_joint_conflict_sizes_on_one_axis_369() -> None:
     assert isinstance(pair_stack, sr.Refused)
     assert [sr.fmt(size) for size in pair_stack.refusal.sizes] == ["2", "3"]
 
+
+@numpy_only
+@pytest.mark.parametrize("name", ["nanargmax", "nanargmin"])
+def test_nanargmax_nanargmin_ravel_axis_by_dtype(name: str) -> None:
+    ravel = -(2**31)
+    for empty_shape in ((0,), (2, 0)):
+        for kd in (False, True):
+            ans = sr.reduce_shape(name, empty_shape, ravel, keepdims=kd)
+            assert isinstance(ans, sr.Refused)
+            assert ans.refusal.kind == "reduce-empty" and ans.refusal.raises == "ValueError"
+    for shape, kd, likely in (
+        ((), False, ()),
+        ((), True, ()),
+        ((2, 3), False, ()),
+        ((2, 3), True, (1, 1)),
+        (("n", 3), False, ()),
+        (("n", 3), True, (1, 1)),
+        (("*B",), False, ()),
+    ):
+        ans = sr.reduce_shape(name, shape, ravel, keepdims=kd)
+        assert isinstance(ans, sr.Unknown) and ans.likely == sr.Known(likely), (name, shape, kd, ans)
+        assert sr.reduce_shape(name, shape, np.int32(ravel), keepdims=kd) == ans
+    # Proven empty via Facts still refuses with ValueError for every dtype.
+    empty_sym = sr.reduce_shape(name, ("n", 3), ravel, facts=sr.Facts().equal("n", 0))
+    assert isinstance(empty_sym, sr.Refused)
+    assert empty_sym.refusal.kind == "reduce-empty" and empty_sym.refusal.raises == "ValueError"
+

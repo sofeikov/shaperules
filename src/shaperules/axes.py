@@ -24,6 +24,7 @@ from ._libraries.records import (
 from ._read import (
     C_INT,
     INTP,
+    RAVEL_AXIS,
     axes_listed,
     casts,
     integer,
@@ -32,6 +33,7 @@ from ._read import (
     keepdims_read,
     one_axis,
     ravelled,
+    ravelled_by_dtype,
     several_axes,
     wide_axes,
 )
@@ -512,6 +514,23 @@ def _reduce_shape(
             return _one_axis(name, plan.one_axis, shape, cast("Sequence[_AxisInt]", axis))
         if plan.empty_tuple_all and not axis:
             axis = None
+    if reads_axes and ravelled_by_dtype(rule, axis):
+        empty_refusal = (
+            refused("quantile-empty", f"{name}: the axes reduced hold no element", "IndexError")
+            if plan.index_empty else None
+        )
+        ravelled_answer = _reduce(
+            shape, None, keepdims, plan.needs_elements, plan.scalar_axis, plan.range_first, empty_refusal
+        )
+        if not plan.plain:
+            ravelled_answer = _after(name, plan, shape, None, keepdims, ravelled_answer)
+        if isinstance(ravelled_answer, Refused):
+            return ravelled_answer
+        return Unknown(
+            f"{name} with axis={RAVEL_AXIS} ravels an integer or bool array "
+            "and raises AxisError for a float or complex one",
+            ravelled_answer.likely if isinstance(ravelled_answer, Unknown) else ravelled_answer,
+        )
     # The reasons given for `DEPENDS` here and in `_one_axis` and `_several_axes_empty_kept` are NumPy's,
     # the one library that has these values; a library that has them too brings its own words.
     if (

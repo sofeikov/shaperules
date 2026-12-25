@@ -203,6 +203,7 @@ ARGUMENTS = Arguments(
     keepdims_after_repeated=frozenset(),
     empty_in_c=frozenset(),
     ravel_axis=frozenset(),
+    ravel_axis_by_dtype=frozenset(),
     numpy_casts=False,
     declared_types=False,
 )
