@@ -61,7 +61,6 @@ from .dims import (
     ShapeLike,
     Sizes,
     _formula,
-    _has_floor,
     add,
     at_least,
     at_most,
@@ -1858,7 +1857,7 @@ def _hardness(pair: tuple[Dim, Dim]) -> tuple[bool, bool, int]:
     diff = sub(*pair)
     if not isinstance(diff, PolyForm):
         return isinstance(diff, AnyDim), False, 0
-    return False, _has_floor(diff), max(len(mono) for mono, _ in diff.terms)
+    return False, forms.has_floor(diff), max(len(mono) for mono, _ in diff.terms)
 
 
 def _split_tree(

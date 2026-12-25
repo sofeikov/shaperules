@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from . import forms
+from . import _smt, forms
 from ._read import is_scalar_int
 from .dims import AnyDim, Dim, Run, Shape, ShapeLike, _integers, _run_sizes, as_shape, fmt, fmt_shape, normalize, run_at
 from .facts import Facts
@@ -294,8 +294,6 @@ def _smt_solve(
     facts: Facts | None = None,
 ) -> Refused | bool:
     """Solve waiting axes (optionally with `facts`) via Z3; bind uniquely pinned pattern names."""
-    from . import _smt
-
     eqs: list[tuple[Dim | int, Dim | int]] = []
     free_names: set[str] = set()
     by_name: dict[str, list[str]] = {}

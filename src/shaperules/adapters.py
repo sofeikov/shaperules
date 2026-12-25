@@ -29,7 +29,7 @@ from enum import StrEnum
 from operator import itemgetter
 from typing import Any, NamedTuple, TypeAlias, cast
 
-from . import forms
+from . import _witness, forms
 from . import layout as _layout
 from ._gate import gated
 from ._points import seeing
@@ -387,7 +387,10 @@ class _Sizes:
                     found.update((who, *forms.names(bound)))
         named = sorted(found)
         for shift in (0, 1, 7, 100):
-            sizes = {name: _PRIMES[(at + shift) % len(_PRIMES)] + shift for at, name in enumerate(named)}
+            sizes = {
+                name: _witness.PRIMES[(at + shift) % len(_witness.PRIMES)] + shift
+                for at, name in enumerate(named)
+            }
             if facts is not None:
                 for name, size in sizes.items():
                     step, high = facts._divisors.get(name, 1), facts.high(name)
@@ -455,10 +458,6 @@ class _Sizes:
             found = None if top is None or bottom is None else _quotient(top, bottom)
             self._quotients[key] = None if found is None else normalize(found)
         return self._quotients[key]
-
-
-_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53)
-"""Sizes for the names of a witness, distinct so that two products are rarely equal by chance."""
 
 
 def _value_at(value: Stride, sizes: Mapping[str, int]) -> int | None:

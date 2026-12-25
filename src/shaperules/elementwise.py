@@ -24,6 +24,7 @@ from ._assemble import (
     joint_unsat,
     meet,
     meet_split,
+    refine_conflict,
     stretch,
     stretch_split,
     stretch_to_split,
@@ -193,9 +194,6 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
             pieces.append(part)
     answer = assemble(_last_refusal_first(parts))
     if isinstance(answer, Unknown):
-        all_sizes = [d for s in operands for d in s]
-        facts = ACTIVE.get()
-
         def never(axes: tuple[int, ...]) -> Refused:
             if len(axes) == 1:
                 return Refused(refusals[axes[0]])
@@ -203,13 +201,11 @@ def general_broadcast(*shapes: ShapeLike | str) -> Outcome[Shape]:
                 "broadcast", f"shapes {listing} do not broadcast: no sizes fit {at_once(axes)} at once"
             )
 
-        conflict = joint_conflict(constraints, sizes=all_sizes, facts=facts)
-        if conflict is not None:
-            return never(conflict)
-        if not isinstance(answer.likely, Refused):
-            conflict = joint_conflict(constraints, sizes=all_sizes, facts=facts, assume_large=True)
-            if conflict is not None:
-                answer = Unknown(answer.reason, never(conflict), answer.doubts, answer.partial)
+        answer = refine_conflict(
+            answer, constraints, sizes=[d for s in operands for d in s], facts=ACTIVE.get(), refusal=never
+        )
+        if isinstance(answer, Refused):
+            return answer
     return with_cases(answer, pieces)
 
 
@@ -412,18 +408,17 @@ def _broadcast_to(source: Shape, goal: Shape) -> Outcome[Shape]:
             f"no sizes fit {at_once(axes)} at once",
         )
 
-    in_doubt = any(isinstance(part, Unknown) for part in back)
-    conflict = joint_conflict(constraints, sizes=all_sizes, facts=ACTIVE.get()) if in_doubt else None
-    if conflict is not None:
-        return _ranks_first(source, goal, never(conflict))
+    facts = ACTIVE.get()
     if no_runs:
         lead = cast(Sizes, goal[: len(goal) - shared])
-        answer = assemble([*lead, *back])
-        if isinstance(answer, Unknown) and not isinstance(answer.likely, Refused):
-            conflict = joint_conflict(constraints, sizes=all_sizes, facts=ACTIVE.get(), assume_large=True)
-            if conflict is not None:
-                answer = Unknown(answer.reason, never(conflict), answer.doubts, answer.partial)
+        answer = refine_conflict(assemble([*lead, *back]), constraints, sizes=all_sizes, facts=facts, refusal=never)
+        if isinstance(answer, Refused):
+            return answer
         return with_cases(answer, [*lead, *pieces])
+    in_doubt = any(isinstance(part, Unknown) for part in back)
+    conflict = joint_conflict(constraints, sizes=all_sizes, facts=facts) if in_doubt else None
+    if conflict is not None:
+        return _ranks_first(source, goal, never(conflict))
     return _broadcast_to_runs(source, goal, back)
 
 
@@ -788,15 +783,13 @@ def fit_at_once(
     sizes = [_size(d) for s in (left, right) for d in s]
     by_axis = batch_constraints(*leading)
     if isinstance(core, Known):
-        conflict = joint_conflict(by_axis, sizes=sizes, facts=facts)
-        if conflict is not None:
-            return Refused(batch_refusal(name, left, right, conflict))
-        if not isinstance(answer.likely, Refused):
-            conflict = joint_conflict(by_axis, sizes=sizes, facts=facts, assume_large=True)
-            if conflict is not None:
-                never = Refused(batch_refusal(name, left, right, conflict))
-                return Unknown(answer.reason, never, answer.doubts, answer.partial)
-        return answer
+        return refine_conflict(
+            answer,
+            by_axis,
+            sizes=sizes,
+            facts=facts,
+            refusal=lambda axes: Refused(batch_refusal(name, left, right, axes)),
+        )
     a, b = core_sizes
     core_pair = [] if isinstance(a, AnyDim) or isinstance(b, AnyDim) else [("meet", a, b)]
     if joint_unsat(core_pair, sizes=sizes, facts=facts):

@@ -32,7 +32,6 @@ never alias.
 from __future__ import annotations
 
 import itertools
-import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from fractions import Fraction
 from functools import cached_property, lru_cache, reduce, wraps
@@ -47,6 +46,7 @@ from .forms import Floor, PolyForm
 if TYPE_CHECKING:
     from .cases import Condition
     from .dims import Dim
+    from .facts import Facts
 
 DEFAULT_RLIMIT = 100_000
 """Default Z3 resource limit of the first pass of a query."""
@@ -100,9 +100,6 @@ _MAX_OPEN_PINS = 3
 _RANK = "rank>="
 _DIVIDES = "%"
 
-_OPERATORS: Mapping[str, Callable[[Any, Any], Any]] = {
-    "==": operator.eq, "!=": operator.ne, "<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt,
-}
 _NEGATED = {"==": "!=", "!=": "==", "<=": ">", ">=": "<", "<": ">=", ">": "<="}
 
 TriResult = Literal["sat", "unsat", "unknown"]
@@ -558,9 +555,9 @@ def compare_to_z3(left: Dim | int, op: str, right: Dim | int, env: _Env) -> Any:
     """
     diff = _difference(left, right) if env.put is not None else None
     if diff is None:
-        return _OPERATORS[op](to_z3(left, env), to_z3(right, env))
+        return _witness.OPERATORS[op](to_z3(left, env), to_z3(right, env))
     shared, rest = _shared(_put(diff, env.put or {}))
-    holds = _OPERATORS[op](to_z3(rest, env), env.int(0))
+    holds = _witness.OPERATORS[op](to_z3(rest, env), env.int(0))
     if not shared:
         return holds
     env.changed = True
@@ -612,14 +609,20 @@ def condition_to_z3(cond: Condition, env: _Env) -> Any:
     raise TypeError(f"unsupported condition: {cond!r}")
 
 
-def has_floor(form: PolyForm) -> bool:
-    """Whether `form` contains any `Floor` atom."""
-    return any(isinstance(atom, Floor) for mono, _ in form.terms for atom in mono)
-
-
 def is_nonlinear(form: PolyForm) -> bool:
     """Whether `form` contains a monomial of degree >= 2."""
     return any(len(mono) > 1 for mono, _ in form.terms)
+
+
+def needs_smt(expr: Dim | int, known: Facts | None, *, check_frobenius: bool = False) -> bool:
+    """Whether `expr` under `known` requires the SMT proof layer."""
+    if not isinstance(expr, PolyForm):
+        return False
+    if is_nonlinear(expr) or forms.has_floor(expr):
+        return True
+    if known is not None and known._complex_names and any(n in known._complex_names for n in forms.names(expr)):
+        return True
+    return check_frobenius and frobenius_candidate(expr)
 
 
 def frobenius_candidate(form: PolyForm) -> bool:
@@ -748,7 +751,7 @@ def _never_negative_quadratic(form: PolyForm) -> bool:
     Exact, by elimination in the symmetric matrix of the form: every pivot is
     positive, or zero with a row of zeros.
     """
-    if has_floor(form) or any(len(mono) > 2 for mono, _ in form.terms):
+    if forms.has_floor(form) or any(len(mono) > 2 for mono, _ in form.terms):
         return False
     index: dict[object, int] = {None: 0, **{name: i for i, name in enumerate(forms.names(form), 1)}}
     if len(index) > 9:
@@ -819,7 +822,7 @@ def _prove_poly_cached(
             return (compare_to_z3(expr, _NEGATED[op], rhs, env),)
         # The sides are kept too: Z3 simplifies a term in another way once nothing else holds it, and loses some proofs.
         left, right = to_z3(expr, env), to_z3(rhs, env)
-        return _OPERATORS[_NEGATED[op]](left, right), left, right
+        return _witness.OPERATORS[_NEGATED[op]](left, right), left, right
 
     verdict = _Question(stated, _build).decide(lambda env, built: built[:1], rlimit)
     if verdict == "unknown":
@@ -843,7 +846,7 @@ def prove_poly(
 
 def _poly_divides_residues(form: PolyForm, divisor: int) -> bool | None:
     """Exact, platform-independent divisibility check for a floor-free polynomial over all non-negative ints."""
-    if has_floor(form):
+    if forms.has_floor(form):
         return None
     names = forms.names(form)
     if not names or divisor ** len(names) > 64:

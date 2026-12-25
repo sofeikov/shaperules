@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from math import gcd
 from typing import Any, Generic, TypeVar, cast
 
-from . import _points, _smt, forms
+from . import _points, _smt, _witness, forms
 from ._read import integer
 from .dims import (
     AnyDim,
@@ -63,7 +63,6 @@ from .dims import (
     substitute,
     unequal,
 )
-from .dims import _needs_smt as _asks_smt
 from .facts import Contradiction, Facts, _solve_unit, _stated
 from .forms import PolyForm
 from .outcome import Known, Refused
@@ -270,14 +269,7 @@ class Compare(Condition):
     right: Dim | int
 
     def _holds(self, sizes: Mapping[str, int]) -> bool:
-        a, b = _value(self.left, sizes), _value(self.right, sizes)
-        if self.op == "==":
-            return a == b
-        if self.op == "!=":
-            return a != b
-        if self.op == "<=":
-            return a <= b
-        return a >= b
+        return _witness.compared(_value(self.left, sizes), self.op, _value(self.right, sizes))
 
     def under(self, facts: Facts | None = None) -> bool | None:
         known = _given(facts)
@@ -304,7 +296,7 @@ class Compare(Condition):
             return True
         if high is not None and high < 0:
             return False
-        if _needs_smt(diff, known):
+        if _smt.needs_smt(diff, known):
             if _points.prove_poly(known, diff, ">=", 0) is True:
                 return True
             if _points.prove_poly(known, diff, "<", 0) is True:
@@ -855,11 +847,9 @@ def _text(condition: AllOf | AnyOf, display: Callable[[str], str]) -> str:
 
 
 def _value(value: Dim | int, sizes: Mapping[str, int]) -> int:
-    if isinstance(value, int):
-        return value
     if isinstance(value, AnyDim):
         raise ValueError("ANY has no value")
-    return forms.evaluate(value, sizes)
+    return _witness.value(value, sizes)
 
 
 def _sub_dim(value: Dim | int, sizes: Mapping[str, int | PolyForm]) -> Dim | int:
@@ -913,18 +903,9 @@ def _divides(size: Dim | int, divisor: int, facts: Facts) -> bool | None:
     low, high = facts.bounds(size)
     if low is not None and low == high:
         return low % divisor == 0
-    if _needs_smt(size, facts):
+    if _smt.needs_smt(size, facts):
         return _points.prove_divides(facts, size, divisor)
     return None
-
-
-def _needs_smt(expr: Dim | int, facts: Facts) -> bool:
-    if not isinstance(expr, PolyForm):
-        return False
-    for mono, _ in expr.terms:
-        if len(mono) > 1 or any(isinstance(a, forms.Floor) for a in mono):
-            return True
-    return bool(facts._complex_names) and any(n in facts._complex_names for n in forms.names(expr))
 
 
 _SMALL = 32
@@ -984,7 +965,7 @@ def _cond_needs_smt(condition: Condition, facts: Facts) -> bool:
         if isinstance(item, (AllOf, AnyOf)):
             stack.extend(item.parts)
         elif isinstance(item, Divides):
-            if _needs_smt(item.size, facts):
+            if _smt.needs_smt(item.size, facts):
                 return True
             if isinstance(item.size, PolyForm):
                 for n in forms.names(item.size):
@@ -992,7 +973,7 @@ def _cond_needs_smt(condition: Condition, facts: Facts) -> bool:
                         shared = True
                     seen_vars.add(n)
         elif isinstance(item, Compare):
-            if _needs_smt(item.left, facts) or _needs_smt(item.right, facts):
+            if _smt.needs_smt(item.left, facts) or _smt.needs_smt(item.right, facts):
                 return True
             part_vars: set[str] = set()
             for side in (item.left, item.right):
@@ -1070,7 +1051,9 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
             op = "=="
     out = Compare(left, op, right)
     # Only a claim that would go to Z3 is worth the points.
-    known = _points.seeing(_NO_FACTS, out.names()) if _asks_smt(difference, None, check_frobenius=True) else _NO_FACTS
+    known = (
+        _points.seeing(_NO_FACTS, out.names()) if _smt.needs_smt(difference, None, check_frobenius=True) else _NO_FACTS
+    )
     verdict = out.under(known)
     return out if verdict is None else TRUE if verdict else FALSE
 

@@ -19,6 +19,7 @@ from ._assemble import (
     joint_conflict,
     meet,
     meet_split,
+    refine_conflict,
     stretch,
     stretch_split,
 )
@@ -594,7 +595,6 @@ def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
     if isinstance(answer, Unknown):
         by_axis = [(t - rank, broadcast_constraints(column)) for t, (column, _) in enumerate(columns)]
         all_sizes = [d for s in (left, right) for d in s if not isinstance(d, Run)]
-        facts = ACTIVE.get()
 
         def never(axes: tuple[int, ...]) -> Refused:
             refusal = columns[axes[-1]][1]
@@ -603,13 +603,9 @@ def _vecdot_broadcast(left: Shape, right: Shape, axis: int) -> Outcome[Shape]:
             message = f"vecdot: shapes {listing} do not broadcast: no sizes fit {at_once(axes)} at once"
             return Refused(replace(refusal, message=message, axis=None))
 
-        conflict = joint_conflict(by_axis, sizes=all_sizes, facts=facts)
-        if conflict is not None:
-            return never(conflict)
-        if not isinstance(answer.likely, Refused):
-            conflict = joint_conflict(by_axis, sizes=all_sizes, facts=facts, assume_large=True)
-            if conflict is not None:
-                answer = Unknown(answer.reason, never(conflict), answer.doubts, answer.partial)
+        answer = refine_conflict(answer, by_axis, sizes=all_sizes, facts=ACTIVE.get(), refusal=never)
+        if isinstance(answer, Refused):
+            return answer
     kept_pieces: list[Later] = []
     for t, (part, (column, refusal)) in enumerate(zip(parts, columns, strict=True)):
         if t == place:

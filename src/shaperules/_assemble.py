@@ -6,7 +6,7 @@ from dataclasses import replace
 from math import isqrt
 from typing import Any, Literal, cast
 
-from . import forms
+from . import _smt, forms
 from ._cases import split
 from ._context import ACTIVE
 from .cases import Case, Condition, Split, all_of, any_of, compare, negate
@@ -816,8 +816,6 @@ def joint_unsat(
         if (assume_large and facts is not None and facts._high)
         else frozenset()
     )
-    from . import _smt
-
     return _smt.joint_unsat(
         tuple(constraints),
         sizes=size_tuple,
@@ -882,6 +880,32 @@ def joint_conflict(
         if others and conflict(others):
             held = others
     return tuple(axis for axis, _ in held)
+
+
+def refine_conflict(
+    answer: Outcome[Shape],
+    axes: Sequence[AxisConstraints],
+    *,
+    sizes: Sequence[Dim] = (),
+    facts: Facts | None = None,
+    refusal: Callable[[tuple[int, ...]], Refused],
+) -> Outcome[Shape]:
+    """Refine an `Unknown` shape answer with joint cross-axis conflict detection.
+
+    Returns `refusal(conflict)` when `axes` have no non-negative solution
+    under `facts`. Otherwise, when `answer.likely` is not already a
+    `Refused`, checks again with `assume_large=True` and sharpens `likely`.
+    """
+    if not isinstance(answer, Unknown):
+        return answer
+    conflict = joint_conflict(axes, sizes=sizes, facts=facts)
+    if conflict is not None:
+        return refusal(conflict)
+    if not isinstance(answer.likely, Refused):
+        conflict = joint_conflict(axes, sizes=sizes, facts=facts, assume_large=True)
+        if conflict is not None:
+            return Unknown(answer.reason, refusal(conflict), answer.doubts, answer.partial)
+    return answer
 
 
 def at_once(axes: Sequence[int]) -> str:

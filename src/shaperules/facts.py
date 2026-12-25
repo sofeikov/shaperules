@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from math import gcd, lcm
 from typing import Any, ParamSpec, TypeVar, cast
 
-from . import _points, _smt, forms
+from . import _points, _smt, _witness, forms
 from ._context import ACTIVE
 from ._read import as_integer
 from .dims import (
@@ -639,11 +639,7 @@ class Facts:
                 continue
             else:
                 value = forms.evaluate(bound, sizes)
-            if (
-                (relation == ">=" and sizes[who] < value)
-                or (relation == "<=" and sizes[who] > value)
-                or (relation == "==" and sizes[who] != value)
-            ):
+            if not _witness.compared(sizes[who], relation, value):
                 return False
         return True
 
@@ -934,12 +930,12 @@ def _derive(
                 len(within) >= 3
                 or bool(excluded)
                 or bool(divisors)
-                or any(_has_floor(b) for _, b in within if isinstance(b, PolyForm))
+                or any(forms.has_floor(b) for _, b in within if isinstance(b, PolyForm))
             )
         )
         or (
             bool(raw_equations)
-            and any(_has_floor(b) or any(len(m) > 1 for m, _ in b.terms) for _, b in raw_equations)
+            and any(forms.has_floor(b) or any(len(m) > 1 for m, _ in b.terms) for _, b in raw_equations)
         )
         or (bool(neq_pairs) and (bool(high) or bool(equations) or bool(within)))
     )
@@ -1142,7 +1138,7 @@ def _check_zero(
         if step > 1 and forms.constant(diff) % step != 0:
             raise Contradiction(f"the facts contradict each other: {fmt(diff)} cannot be 0")
     shifts = {x: least for x in forms.names(diff) if (least := low.get(x, 0)) > 0}
-    if shifts and not _has_floor(diff):
+    if shifts and not forms.has_floor(diff):
         moved = forms.shifted(diff, shifts)
         if moved is not None:
             m_low, m_high = forms.lower_bound(moved), forms.upper_bound(moved)
@@ -1233,7 +1229,7 @@ def _propagate_equations(
             who in high
             and len(expr.terms) > 1
             and all(c > 0 for m, c in expr.terms if m)
-            and not _has_floor(expr)
+            and not forms.has_floor(expr)
         ):
             expr_low = _interval(expr, low, high)[0]
             if expr_low is not None:
@@ -1326,10 +1322,6 @@ def _form_divisor(form: PolyForm, divisors: Mapping[str, int], *, include_consta
                     factor *= inner // a.div
         step = gcd(step, factor)
     return step
-
-
-def _has_floor(form: PolyForm) -> bool:
-    return any(isinstance(a, Floor) for mono, _ in form.terms for a in mono)
 
 
 def _tried(bound: Dim, within: tuple[tuple[str, Dim], ...], falling: set[str]) -> tuple[PolyForm, ...]:
