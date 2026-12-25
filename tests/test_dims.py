@@ -1,6 +1,7 @@
 """The size algebra: every claim holds for every assignment of the names."""
 from __future__ import annotations
 
+import copy
 import itertools
 import os
 import pickle
@@ -188,6 +189,25 @@ def test_any_is_one_object_and_equals_nothing() -> None:
     assert not dims.equal(ANY, ANY)
     assert not dims.unequal(ANY, ANY)
     assert dims.mul(ANY, 0) == 0
+
+
+@pytest.mark.parametrize("shape", [
+    (dims.Run("B"), 3),
+    (dims.ANY_RUN, sr.sym("n"), ANY),
+    (dims.Run("B"), sr.parse("2*n+1"), 4),
+])
+def test_run_not_modelled_pickle_and_copy(shape: dims.Shape) -> None:
+    err = dims.RunNotModelled(shape)
+    copies = [
+        *(pickle.loads(pickle.dumps(err, protocol)) for protocol in (0, 2, 4, 5)),
+        copy.copy(err),
+        copy.deepcopy(err),
+    ]
+    for rebuilt in copies:
+        assert type(rebuilt) is dims.RunNotModelled
+        assert rebuilt.shape == err.shape
+        assert str(rebuilt) == str(err)
+        assert rebuilt.args == err.args
 
 
 def test_fresh_names_differ() -> None:

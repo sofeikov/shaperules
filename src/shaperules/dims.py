@@ -143,6 +143,10 @@ class RunNotModelled(ValueError):
         super().__init__(f"a run of axes is not modelled here yet: {fmt_shape(shape)}")
         self.shape = shape
 
+    def __reduce__(self) -> tuple[type[RunNotModelled], tuple[Shape]]:
+        # An exception is pickled and copied by its `args`, here the message: rebuilt from the shape instead.
+        return (type(self), (self.shape,))
+
 
 def normalize(value: PolyForm | int | AnyDim) -> Dim:
     """Bring a size to its one spelling.
