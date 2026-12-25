@@ -430,6 +430,19 @@ def test_jax_index_with_a_boolean_scalar_and_none_is_unknown() -> None:
     assert jax.index((0,), (0, False)) == sr.Known((0,))
 
 
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize("shape", [(2,), ()])
+def test_jax_index_with_a_mask_subclass_scalar_and_none_is_unknown(x64: bool, shape: tuple[int, ...]) -> None:
+    """A `Mask` subclass of shape `()` triggers the JAX boolean-scalar-beside-`None` guard."""
+    class MyMask(sr.Mask):
+        pass
+
+    expected = sr.Unknown("jax places a boolean scalar in a key with None wrongly")
+    jax = sr.library("jax", x64=x64)
+    assert jax.index(shape, (None, MyMask(()))) == expected
+    assert jax.index(shape, (None, MyMask((), 1))) == expected
+
+
 def test_the_gate_refuses_a_numpy_array_in_a_key_before_the_index_guard() -> None:
     """A NumPy array with axes is no index item the rules support: refused before the guard reads the key."""
     for key in ((np.array([0, 1]),), (None, np.array([0, 1])), (None, np.array([0, 1]), False)):

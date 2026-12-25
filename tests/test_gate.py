@@ -567,3 +567,48 @@ def test_round_4_in_the_forms_the_rules_support_answers_as_numpy() -> None:
     assert sr.pad((3,), 1) == sr.Known(np.pad(z(3), 1).shape)
     assert sr.repeat((3,), [1]) == sr.Known(np.repeat(z(3), [1]).shape)
     assert sr.library("torch").reduce_shape("sum", (2, 3), [0]) == sr.Known((3,))
+
+
+def test_shaperules_dataclass_subclasses_are_accepted() -> None:
+    """Subclasses of `Layout`, `Run` and `ZeroD` pass the gate consistently with `Mask` and `IntArray`."""
+    class MyLayout(layout.Layout):
+        pass
+
+    class MyRun(sr.Run):
+        pass
+
+    class MyZeroD(ZeroD):
+        pass
+
+    lay = MyLayout((2, 3), (3, 1))
+    assert _gate.is_layout(lay)
+    assert layout.text(lay) == "shape (2, 3), strides (3, 1), offset 0"
+    assert layout.c_contiguous(lay) == sr.Known(True)
+    assert layout.transpose(lay) == sr.Known(layout.Layout((3, 2), (1, 3), 0))
+    assert layout.index(lay, (0, slice(None))) == sr.Known(layout.Layout((3,), (1,), 0))
+    assert layout.reshape(lay, (6,)) == sr.Known(layout.Reshaped(True, layout.Layout((6,), (1,), 0)))
+    assert layout.overlap(lay, lay) == sr.Known(True)
+    assert layout.in_place(lay, lay) == sr.Known(True)
+
+    adapters = sr.synthesize_adapter((2, 3), (3, 2), layout=lay)
+    assert adapters and adapters[0].view == sr.Known(True)
+
+    chain = Chain({"x": lay}, [Step("transpose", Ref("x"))])
+    req = sr.requires(chain, no_copy=True)
+    assert req.guard == sr.cases.TRUE and req.complete
+
+    chain_explicit = Chain({"x": (2, 3)}, [Step("transpose", Ref("x"))], layouts={"x": lay})
+    req_explicit = sr.requires(chain_explicit, no_copy=True)
+    assert req_explicit.guard == sr.cases.TRUE and req_explicit.complete
+
+    run = MyRun("B")
+    assert _gate.is_shape((run, 3))
+    assert sr.broadcast((run, 3), (run, 1)) == sr.Known((run, 3))
+    unknown_sub = sr.broadcast((run, 3), (2, 1))
+    unknown_base = sr.broadcast((sr.Run("B"), 3), (2, 1))
+    assert isinstance(unknown_sub, sr.Unknown) and isinstance(unknown_base, sr.Unknown)
+    assert unknown_sub.reason == unknown_base.reason
+    assert sr.reduce((run, 3), axis=-1) == sr.Known((run,))
+
+    assert _gate.is_dtype(MyZeroD("int8"))
+    assert sr.result_type("int8", MyZeroD("int64")) == sr.Known("int64")

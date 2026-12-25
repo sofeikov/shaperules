@@ -149,7 +149,7 @@ def is_shape(value: object) -> bool:
     """A shape: text, or a `tuple`, `list` or `torch.Size` of sizes and runs."""
     if _is_shape_sequence(value):
         for item in value:  # type: ignore[attr-defined]
-            if type(item) is Run:
+            if isinstance(item, Run):
                 continue
             if not is_size(item):
                 return False
@@ -338,17 +338,17 @@ def is_dtype(value: object) -> bool:
         from .dtypes import ZeroD
 
         _ZEROD = ZeroD
-    return type(value) is _ZEROD
+    return isinstance(value, _ZEROD)
 
 
 def is_layout(value: object) -> bool:
-    """A `Layout`, exactly."""
+    """A `Layout`."""
     global _LAYOUT_TYPE
     if _LAYOUT_TYPE is None:
         from .layout import Layout
 
         _LAYOUT_TYPE = Layout
-    return type(value) is _LAYOUT_TYPE
+    return isinstance(value, _LAYOUT_TYPE)
 
 
 # Sequence is imported here only for casts inside this module.
