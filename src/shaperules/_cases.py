@@ -23,7 +23,12 @@ def split(cases: Iterable[Case[Sizes]]) -> Split | Known[Sizes] | Refused:
     Returns:
         The place.
     """
+    cases = tuple(cases)
     left = _tidy(cases)
+    if not left:
+        if cases:
+            return cases[0].then
+        raise ValueError("a split needs at least one case")
     if len(left) == 1:
         return left[0].then
     return Split(tuple(left))
