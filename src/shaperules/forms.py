@@ -27,10 +27,14 @@ does no coercion; `shaperules.dims` builds the friendlier `Dim` on top of it.
 from __future__ import annotations
 
 import ast
+import itertools
+import os
+import re
+import secrets
 from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
-from math import gcd, lcm
-from typing import NamedTuple, NoReturn, TypeAlias
+from math import gcd, inf, lcm
+from typing import Any, NamedTuple, NoReturn, TypeAlias
 
 MAX_TERMS = 64
 """The most terms a size keeps. `shaperules.dims` reads a larger one as `ANY`."""
@@ -108,6 +112,9 @@ class PolyForm(NamedTuple):
     """
 
     terms: tuple[tuple[Monomial, int], ...]
+
+    def __reduce__(self) -> tuple[Callable[..., Any], tuple[Any, ...]]:
+        return pickled(PolyForm, (self.terms,), again=_in_order)
 
     # A form is a tuple, and a tuple's operators would act on it as one:
     # `n * 0` would be `()` and `n < m` would compare terms. A size has none.
@@ -362,6 +369,177 @@ def as_linear(value: object) -> tuple[str, int, int] | None:
     if len(mono) != 1 or not isinstance(mono[0], str):
         return None
     return mono[0], a, constant(value)
+
+
+def _in_order(terms: tuple[tuple[Monomial, int], ...]) -> PolyForm:
+    """The form of terms whose names may have changed: its atoms and terms sorted anew. Its divisions are in order."""
+    out: dict[Monomial, int] = {}
+    for m, c in terms:
+        mono = _sorted_atoms(m)
+        out[mono] = out.get(mono, 0) + c
+    return _build(out)
+
+
+FRESH = re.compile(r"[^#]+#([0-9]{1,18})(?:\.([0-9a-f]{16}))?")
+"""A name `shaperules.dims.fresh` made: `label#number`, and the tag of the process that made it where that is another.
+
+The dot sorts before the digits, so the names of one process sort alike with
+their tags and without.
+"""
+
+
+class _Process:
+    """Where the fresh names of this process come from.
+
+    A name is a number that counts within the process, and its text is the
+    same in every process. So a pickle holds it with a tag, drawn at random
+    for each process. The child of a fork has the names its parent made
+    before, and they stay the parent's: `lineage` holds `(last number, tag)`
+    for each process this one was forked from, up to the fork, then its own.
+
+    No lock is needed, which a fork could leave locked: nothing here changes
+    but `numbers`, by one `next`, and `heirs`, by one `setdefault`.
+    """
+
+    def __init__(self, before: tuple[tuple[float, str], ...] = (), first: int = 1) -> None:
+        self.pid = os.getpid()
+        self.lineage = (*before, (inf, secrets.token_hex(8)))
+        self.numbers = itertools.count(first)
+        self.heirs: dict[int, _Process] = {}
+
+    def heir(self) -> _Process:
+        """The state of the child of a fork, asked for there. The numbers go on."""
+        first = next(self.numbers)
+        *before, (_, tag) = self.lineage
+        return _Process((*before, (first - 1, tag)), first)
+
+    def tag(self, number: int) -> str:
+        """The tag of the process that made the name of a number."""
+        return next(tag for last, tag in self.lineage if number <= last)
+
+
+_process = _Process()
+_forking = _process
+
+
+def _here() -> _Process:
+    """The state of this process, made anew where the process is the child of a fork.
+
+    The hooks below may not have run yet: another hook can ask before them,
+    and C code can fork without them. Two threads that ask at once get one
+    state.
+    """
+    global _process
+    here, pid = _process, os.getpid()
+    if here.pid != pid:
+        here = _process = here.heirs.setdefault(pid, here.heir())
+    return here
+
+
+def _before_fork() -> None:
+    global _forking
+    _forking = _here()
+
+
+def _after_fork() -> None:
+    # In a PID namespace of its own a child can have the process id of its parent, which `_here` takes for the parent.
+    global _process
+    if _process is _forking:
+        _process = _process.heir()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_before_fork, after_in_child=_after_fork)
+
+
+def fresh_name(label: str) -> str:
+    """A name no other call returns in this process: `label#1`, `label#2`, and so on.
+
+    Args:
+        label: The text it starts with.
+
+    Returns:
+        The name.
+    """
+    return f"{label}#{next(_here().numbers)}"
+
+
+def exported(name: str) -> str:
+    """A name as a pickle holds it: a fresh name with the tag of the process that made it.
+
+    Args:
+        name: The name, as this process has it.
+
+    Returns:
+        `k#1.` and 16 hex digits for the fresh name `k#1` of this process,
+        or of one it was forked from. Any other name as it is, a fresh name
+        of another process among them, which has its tag.
+    """
+    found = FRESH.fullmatch(name) if "#" in name else None
+    return name if found is None or found[2] else f"{name}.{_here().tag(int(found[1]))}"
+
+
+def imported(name: str) -> str:
+    """A name read from a pickle, as this process has it: the inverse of `exported`.
+
+    Args:
+        name: The name, as `exported` gives it.
+
+    Returns:
+        `k#1` where the tag says that this process made the name, or one it
+        was forked from before the fork. Any other name as it is, so a fresh
+        name of another process keeps its tag and is no name of this one.
+    """
+    found = FRESH.fullmatch(name) if "#" in name else None
+    return name[:-17] if found is not None and found[2] == _here().tag(int(found[1])) else name
+
+
+def pickled(
+    build: Callable[..., Any], args: tuple[Any, ...], again: Callable[..., Any] | None = None
+) -> tuple[Callable[..., Any], tuple[Any, ...]]:
+    """What `__reduce__` returns for an object that `build(*args)` makes, so that its fresh names keep their origin.
+
+    Every class that holds a name as text, not in a form, must pickle this
+    way.
+
+    Args:
+        build: Makes the object. A function or a class of a module.
+        args: What it is given. The names among them, in tuples and
+            frozensets and as the keys of dicts, are written by `exported`
+            and read by `imported`. Other objects pickle in their own way.
+        again: Called in place of `build` where there is a fresh name: the
+            names read back may sort in another order than those written.
+
+    Returns:
+        `(build, args)` where there is no fresh name, else the call that
+        reads the names first.
+    """
+    if not _has_fresh(args):
+        return build, args
+    return _unpickled, (again or build, _renamed(args, exported))
+
+
+def _unpickled(build: Callable[..., Any], args: tuple[Any, ...]) -> Any:
+    return build(*_renamed(args, imported))
+
+
+def _has_fresh(value: object) -> bool:
+    if isinstance(value, str):
+        return "#" in value
+    # A form and a division are tuples too.
+    return isinstance(value, (tuple, frozenset, dict)) and any(map(_has_fresh, value))
+
+
+def _renamed(value: Any, rename: Callable[[str], str]) -> Any:
+    """A value with each name in it renamed. The names inside a form are left: it pickles by itself."""
+    kind = type(value)
+    if kind is str:
+        return rename(value)
+    if kind is tuple or kind is frozenset:
+        return kind(_renamed(item, rename) for item in value)
+    if kind is dict:
+        return {rename(name): item for name, item in value.items()}
+    return value
 
 
 def floor_div(form: PolyForm, div: int) -> PolyForm:
@@ -983,6 +1161,10 @@ def from_repr(text: str | ast.AST) -> PolyForm:
     code. The spellings of the forms before 0.6.0 (`LinForm`, `MonoForm`
     and `DivForm`) are read too, and give the same size.
 
+    A name `shaperules.dims.fresh` made is `k#1` in the `repr`, with no
+    word of the process that made it: read in another process, it is that
+    process's `k#1`. A pickle keeps the two apart.
+
     Args:
         text: The `repr` of a form, or its parsed expression.
 
@@ -1058,7 +1240,7 @@ def _read(node: ast.AST) -> PolyForm:
 
 def _read_atom(node: ast.AST) -> PolyForm:
     if type(node) is ast.Constant:
-        return atom(_str(node))
+        return atom(imported(_str(node)))
     kind, kw = _call(node)
     if kind != "Floor" or set(kw) != {"inner", "div"}:
         raise ValueError("not an atom")

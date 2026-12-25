@@ -28,7 +28,7 @@ It is pure arithmetic over the shapes: no NumPy, no other library.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -86,9 +86,9 @@ class Bindings:
     def __hash__(self) -> int:
         return hash((tuple(self.dims.items()), tuple(self.runs.items())))
 
-    def __reduce__(self) -> tuple[type[Bindings], tuple[dict[str, int], dict[str, tuple[int, ...]]]]:
+    def __reduce__(self) -> tuple[Callable[..., Any], tuple[Any, ...]]:
         # A read-only mapping is not pickled: the bindings are rebuilt from plain ones.
-        return (Bindings, (dict(self.dims), dict(self.runs)))
+        return forms.pickled(Bindings, (dict(self.dims), dict(self.runs)))
 
 
 @dataclass(frozen=True, slots=True)

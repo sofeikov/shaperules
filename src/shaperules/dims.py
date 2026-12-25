@@ -140,9 +140,6 @@ class RunNotModelled(ValueError):
         self.shape = shape
 
 
-_fresh_ids = itertools.count(1)
-
-
 def normalize(value: PolyForm | int | AnyDim) -> Dim:
     """Bring a size to its one spelling.
 
@@ -214,6 +211,12 @@ def fresh(label: str = "d") -> Dim:
     a mask selects: it equals itself and is not known to equal anything
     else.
 
+    The numbers count from the start of the process. In another process,
+    where a pickle or a worker takes it, the name is `label#1.` and 16 hex
+    digits that stand for the process that made it, so it is never one of
+    that process's own; back in this one it is `label#1` again. The child of
+    a fork has the names made before the fork, and makes its own after it.
+
     Args:
         label: A prefix for the generated name, to make it readable.
 
@@ -226,7 +229,7 @@ def fresh(label: str = "d") -> Dim:
         label = unicodedata.normalize("NFKC", label)
     if not _readable(label):
         raise ValueError(f"not a size label: {label!r}")
-    return forms.atom(f"{label}#{next(_fresh_ids)}")
+    return forms.atom(forms.fresh_name(label))
 
 
 def dim(value: DimLike) -> Dim:
