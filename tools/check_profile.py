@@ -265,6 +265,28 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
                 wrong["index|index|" + got] = [
                     1, [0, f"index((5,), slice(None, None, {step}))", str(asked), compare.answer_text(answer, library)]
                 ]
+            # Empty-tensor repeat stride overflow and SymIntArrayRef lower bound are outside the standard grid.
+            repeat_count = 2**62
+            asked_repeat = rules.repeat((0, 2), repeat_count, axis=0)
+            repeat_fn = library.call("repeat")
+            answer_repeat = library.answer(lambda a: repeat_fn(a, repeat_count, axis=0), [((0, 2), "float32")])
+            got_repeat = verdict(asked_repeat, answer_repeat)
+            counts.setdefault("repeat", Counter())[got_repeat] += 1
+            if got_repeat.startswith("wrong"):
+                wrong["repeat|repeat|" + got_repeat] = [
+                    1, [0, f"repeat((0, 2), {repeat_count}, axis=0)", str(asked_repeat),
+                        compare.answer_text(answer_repeat, library)]
+                ]
+            tile_rep = -(2**62) - 1
+            asked_tile = rules.tile((0,), (tile_rep,))
+            tile_fn = library.call("tile")
+            answer_tile = library.answer(lambda a: tile_fn(a, (tile_rep,)), [((0,), "float32")])
+            got_tile = verdict(asked_tile, answer_tile)
+            counts.setdefault("tile", Counter())[got_tile] += 1
+            if got_tile.startswith("wrong"):
+                wrong["tile|tile|" + got_tile] = [
+                    1, [0, f"tile((0,), ({tile_rep},))", str(asked_tile), compare.answer_text(answer_tile, library)]
+                ]
         if name == "mlx":
             # Single-operand (2**31,) safely raises OverflowError in MLX, unlike two-operand calls which SIGABRT.
             asked = rules.broadcast((2**31,))
@@ -274,6 +296,18 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
             if got.startswith("wrong"):
                 wrong["broadcast|broadcast_shapes|" + got] = [
                     1, [0, "broadcast_shapes((2**31,))", str(asked), compare.answer_text(answer, library)]
+                ]
+            # Bare NumPy integer scalar as shape raises RuntimeError (std::bad_cast) in mx.zeros.
+            import numpy as np
+
+            asked_like = rules.like((), np.int64(2))
+            like_fn = library.call("zeros_like")
+            answer_like = library.answer(lambda a: like_fn(a, shape=np.int64(2)), [((), "float32")])
+            got_like = verdict(asked_like, answer_like)
+            counts.setdefault("like", Counter())[got_like] += 1
+            if got_like.startswith("wrong"):
+                wrong["like|zeros_like|" + got_like] = [
+                    1, [0, "like((), np.int64(2))", str(asked_like), compare.answer_text(answer_like, library)]
                 ]
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
             "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},

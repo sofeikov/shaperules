@@ -433,3 +433,27 @@ def test_it_takes_32_axes_an_operand_where_it_calls_broadcast_arrays() -> None:
     # `max_axes` result refusals not from `operand_axes` still name `Exception`.
     res = lib.expand_dims((1,) * 64, 0)
     assert isinstance(res, sr.Refused) and (res.refusal.kind, res.refusal.raises) == ("too-many-axes", "Exception")
+
+
+def test_repeat_negative_count_intp_overflow() -> None:
+    """`array-api-strict` shares NumPy's signed 64-bit `size * count` wraparound in `repeat`."""
+    strict = sr.library(NAME)
+    intp = 2**63
+    for shape, repeats, axis in (
+        ((2,), -intp, None),
+        ((2,), -intp, 0),
+        ((2,), [-intp], 0),
+        ((4,), -(intp // 2), 0),
+        ((2,), -(intp // 2) - 1, 0),
+    ):
+        answer = strict.repeat(shape, repeats, axis)
+        assert isinstance(answer, sr.Unknown) and "overflows signed 64-bit intp" in answer.reason, (
+            shape, repeats, axis, answer
+        )
+    for shape, repeats, axis in (
+        ((2,), -(intp // 2), 0),
+        ((3,), -intp, 0),
+        ((1,), -intp, 0),
+    ):
+        assert _kind(strict.repeat(shape, repeats, axis)) == "negative-size"
+    assert strict.repeat((0,), -intp, 0) == sr.Known((0,))

@@ -37,7 +37,7 @@ from ._libraries.jax import JAX32, JAX64
 from ._libraries.mlx import MLX
 from ._libraries.torch import TORCH
 from ._raises import relabel
-from ._read import INTP, default_int_bound, is_bool, is_scalar_int, outside_int32
+from ._read import INTP, default_int_bound, is_bool, is_numpy_scalar, is_scalar_int, outside_int32
 from .adapters import _synthesize_adapter_bound as _synthesize_adapter_bound
 from .adapters import synthesize_adapter as _synthesize_adapter
 from .chains import _requires_bound as _requires_bound
@@ -1214,13 +1214,105 @@ def _torch_ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     return None
 
 
+_SYMINT_MIN = -(INTP // 2)
+"""The smallest concrete integer stored inline in torch's `SymIntArrayRef` (`-2**62`)."""
+
+
 def _torch_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     """torch's bug in `index`: signed `int64` slice-step overflow."""
     return _slice_step_overflow(call, answer, negative_intp=False)
 
 
+def _torch_repeat_stride_overflow(call: Call, answer: Outcome[Any]) -> str | None:
+    """torch's bug in `repeat`: large count on an empty tensor overflows internal stride/numel arithmetic.
+
+    With `axis` given on an empty tensor, torch can raise `RuntimeError`
+    (`Stride calculation overflowed`, `numel: integer multiplication
+    overflow`, or `SymIntArrayRef` heap-allocated `SymInt`) even when the
+    output shape is empty: e.g. `repeat((0, 2), 2**62, axis=0)` overflows
+    `2**62 * 2 >= 2**63`, while `repeat((0, 2), 2**62 - 1, axis=0)` and
+    `repeat((0, 1), 2**63 - 1, axis=0)` succeed. It also overflows on
+    non-zero repeated axes of empty tensors such as
+    `repeat((0, 2), 2**62, axis=1)` and `repeat((2, 3, 0), 2**62 - 1, axis=2)`.
+    """
+    if not isinstance(answer, Known) or call["axis"] is None:
+        return None
+    facts: Facts | None = call["facts"]
+    counts = functions._counts(call["repeats"])
+    if len(counts) != 1:
+        return None
+    count = counts[0]
+    count_int = _pinned_int(count, facts)
+    if count_int is None:
+        if isinstance(count, AnyDim):
+            return None
+        low, high = bounds(count, facts)
+        if low is not None and (low == high or low >= 1):
+            count_int = low
+        else:
+            return None
+    if count_int <= 0:
+        return None
+    operand = as_shape(call["shape"])
+    if not operand:
+        return None
+    has_zero = False
+    has_unbounded = False
+    known_prod = 1
+    for d in operand:
+        if isinstance(d, Run):
+            has_zero = True
+            has_unbounded = True
+            continue
+        size_int = _pinned_int(d, facts)
+        if size_int is not None:
+            if size_int == 0:
+                has_zero = True
+            else:
+                known_prod *= size_int
+        elif isinstance(d, AnyDim):
+            has_zero = True
+            has_unbounded = True
+        else:
+            low, high = bounds(d, facts)
+            if low is None or low == 0:
+                has_zero = True
+            if high is None:
+                has_unbounded = True
+            elif high >= 1:
+                known_prod *= high
+    if has_zero and (count_int * known_prod >= INTP or (has_unbounded and count_int >= INTP // 2)):
+        return "overflows internal stride calculation when repeating an empty axis by a large count"
+    return None
+
+
+def _torch_tile_symint_overflow(call: Call, answer: Outcome[Any]) -> str | None:
+    """torch's bug in `tile`: a repetition below `-2**62` fails `SymIntArrayRef` even on an empty array.
+
+    `torch.tile(torch.empty((0,)), (-2**62,))` returns `(0,)`, while
+    `(-2**62 - 1,)` and `(-2**63,)` raise `RuntimeError` because the
+    non-owning `IntArrayRef` conversion rejects heap-allocated `SymInt`
+    values outside the inline range.
+    """
+    if not isinstance(answer, Known):
+        return None
+    facts: Facts | None = call["facts"]
+    for count in functions._counts(call["reps"]):
+        value = _pinned_int(count, facts)
+        if value is not None:
+            if value < _SYMINT_MIN:
+                return f"refuses a negative repetition below {_SYMINT_MIN} in SymIntArrayRef even on an empty array"
+        elif not isinstance(count, AnyDim):
+            low, high = bounds(count, facts)
+            if (low is not None and low < _SYMINT_MIN) or (high is not None and high < _SYMINT_MIN):
+                return f"refuses a negative repetition below {_SYMINT_MIN} in SymIntArrayRef even on an empty array"
+    return None
+
+
 TORCH_BUGS: dict[str, Bug] = {
     "index": _torch_index_bugs,
+    "repeat": _torch_repeat_stride_overflow,
+    "tile": _torch_tile_symint_overflow,
     "ufunc_dtype": _torch_ufunc_bugs,
     "ufunc_dtypes": _torch_ufunc_bugs,
 }
@@ -1337,9 +1429,23 @@ def _broadcast_int32_overflow(call: Call, answer: Outcome[Any]) -> str | None:
     return None
 
 
+def _mlx_like_numpy_scalar(call: Call, answer: Outcome[Any]) -> str | None:
+    """MLX's bug in `like`: a bare NumPy integer scalar as `shape` raises `RuntimeError: std::bad_cast`.
+
+    `mx.zeros(2, dtype=mx.float32)` and `mx.zeros((np.int64(2),), ...)`
+    succeed, while `mx.zeros(np.int64(2), ...)` (and `int32`, `int8`,
+    `uint8`, including negative or out-of-range values) raises
+    `RuntimeError: std::bad_cast` before shape checks.
+    """
+    if is_numpy_scalar(call["new_shape"]):
+        return "raises RuntimeError (std::bad_cast) in mx.zeros when shape is a bare NumPy integer scalar"
+    return None
+
+
 MLX_BUGS: dict[str, Bug] = {
     "broadcast": _broadcast_int32_overflow,
     "concatenate": _lone_operand,
+    "like": _mlx_like_numpy_scalar,
     "pad": _edge_of_nothing,
     "reduce_shape": _median_of_no_axes,
     "vecdot": _ranks_apart,

@@ -568,6 +568,18 @@ def test_mlx_int32_argument_limits() -> None:
     assert _kind(mlx.broadcast((0,), (high,))) == "broadcast"
 
 
+def test_mlx_like_numpy_scalar() -> None:
+    """MLX 0.32.5 raises `RuntimeError (std::bad_cast)` when `mx.zeros` receives a bare NumPy integer scalar."""
+    mlx = sr.library("mlx")
+    assert "like" in mlx.bugs
+    for scalar in (np.int64(2), np.int32(2), np.int8(2), np.uint8(2), np.int64(0), np.int64(-1), np.int64(2**31)):
+        answer = mlx.like((), scalar)
+        assert isinstance(answer, sr.Unknown) and "std::bad_cast" in answer.reason, (scalar, answer)
+    assert mlx.like((), 2) == sr.Known((2,))
+    assert mlx.like((), (np.int64(2),)) == sr.Known((2,))
+    assert mlx.like((), (np.int32(2), np.int8(3))) == sr.Known((2, 3))
+
+
 def _set_mlx() -> Any:
     """Context manager activating `MLX` directly (without facade relabelling)."""
     import contextlib

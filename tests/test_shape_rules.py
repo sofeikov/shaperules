@@ -1874,3 +1874,57 @@ def test_nanargmax_nanargmin_ravel_axis_by_dtype(name: str) -> None:
     assert isinstance(empty_sym, sr.Refused)
     assert empty_sym.refusal.kind == "reduce-empty" and empty_sym.refusal.raises == "ValueError"
 
+
+@numpy_only
+def test_repeat_negative_count_intp_overflow() -> None:
+    """Signed 64-bit `size * count` overflow in `repeat` wraps negative counts to non-negative sizes."""
+    intp = 2**63
+    # Wrapped value >= 0: NumPy returns `(0,)` or fails allocation instead of raising `ValueError` for negative size.
+    for shape, repeats, axis in (
+        ((2,), -intp, None),
+        ((2,), -intp, 0),
+        ((2,), [-intp], 0),
+        ((2,), np.int64(-intp), 0),
+        ((4,), -intp, 0),
+        ((4,), -(intp // 2), 0),
+        ((2, 2), -(intp // 2), None),
+        ((2,), -(intp // 2) - 1, 0),
+        ((2,), [-(intp // 2) - 1], 0),
+        ((2, 3), -(intp // 2), 1),
+        ((5,), -(intp // 5) - 1, 0),
+    ):
+        answer = sr.repeat(shape, repeats, axis)
+        assert isinstance(answer, sr.Unknown) and "overflows signed 64-bit intp" in answer.reason, (
+            shape, repeats, axis, answer
+        )
+    # No overflow, or wrapped value still negative: stays Refused('negative-size').
+    for shape, repeats, axis in (
+        ((2,), -(intp // 2), 0),
+        ((2,), [-(intp // 2)], 0),
+        ((2, 2), -(intp // 2), 0),
+        ((3,), -intp, 0),
+        ((3,), [-intp], 0),
+        ((5,), -(intp // 2), 0),
+        ((1,), -intp, 0),
+    ):
+        answer = sr.repeat(shape, repeats, axis)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "negative-size", (
+            shape, repeats, axis, answer
+        )
+    # Empty axis stays Known.
+    assert sr.repeat((0,), -intp, 0) == sr.Known((0,))
+    assert sr.repeat((2, 0), -(intp // 2), 1) == sr.Known((2, 0))
+    # Symbolic and Facts-pinned cases.
+    assert isinstance(sr.repeat(("n",), -intp, 0), sr.Unknown)
+    assert isinstance(sr.repeat(("n",), -(intp // 2), 0), sr.Unknown)
+    assert isinstance(sr.repeat(("n",), -intp, 0, facts=sr.Facts().at_most("n", 1)), sr.Unknown)
+    assert sr.repeat(("n",), -intp, 0, facts=sr.Facts().equal("n", 3)).refusal.kind == "negative-size"  # type: ignore[union-attr]
+    assert isinstance(sr.repeat(("n",), -intp, 0, facts=sr.Facts().equal("n", 2)), sr.Unknown)
+    assert isinstance(sr.repeat((2,), f"k - {intp}", 0, facts=sr.Facts().equal("k", 0)), sr.Unknown)
+    assert sr.repeat((3,), f"k - {intp}", 0, facts=sr.Facts().equal("k", 0)).refusal.kind == "negative-size"  # type: ignore[union-attr]
+    assert isinstance(sr.repeat((2,), "1 - k", 0, facts=sr.Facts().at_least("k", intp // 2 + 2)), sr.Unknown)
+    # Bounded symbolic size where overflow is impossible keeps doubted_empty (likely Refused).
+    bounded = sr.repeat(("n",), -(intp // 2), 0, facts=sr.Facts().at_most("n", 2))
+    assert isinstance(bounded, sr.Unknown) and isinstance(bounded.likely, sr.Refused)
+    assert bounded.likely.refusal.kind == "negative-size"
+
