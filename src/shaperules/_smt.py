@@ -711,6 +711,66 @@ def check_stated_sat(stated: Stated, *, rlimit: int = DEFAULT_RLIMIT) -> bool | 
     return _check_stated_sat_cached(_canonical(stated), rlimit)
 
 
+class _PassCache:
+    """Reuses one `SimpleSolver` per pass for a fixed `(env, base)` and tries the last winning pass first."""
+
+    __slots__ = ("env", "base", "_solvers", "_preferred")
+
+    def __init__(self, env: _Env, base: Sequence[Any]) -> None:
+        self.env = env
+        self.base = list(base)
+        self._solvers: dict[int, tuple[Any, list[Any]]] = {}
+        self._preferred: int | None = None
+
+    def _order(self) -> list[int]:
+        indices = list(range(len(_PASSES)))
+        if self._preferred is not None and self._preferred < len(_PASSES):
+            indices.remove(self._preferred)
+            indices.insert(0, self._preferred)
+        return indices
+
+    def _solver(self, idx: int, rlimit: int) -> tuple[Any, list[Any]]:
+        found = self._solvers.get(idx)
+        if found is not None:
+            return found
+        env = self.env
+        changed, times, bounded = _PASSES[idx]
+        most = _FULL_BITS / max(1, env.bits)
+        # A Groebner basis would put a named product back into the long ones. A few steps of it are cheap, but not
+        # where formulas are put into each other: there one short pass took 8 s.
+        base = {**_BASE, **_NO_GROBNER} if env.products and (bounded or env.put is not None) else _BASE
+        solver = _new_solver(env.z3, env.ctx, max(1, int(rlimit * min(times, most))), {**base, **changed})
+        solver.add(env.domain())
+        solver.add(self.base)
+        sizes = (*env.vars.values(), *env.anys) if bounded else ()
+        entry = (solver, [size <= _LARGEST for size in sizes])
+        self._solvers[idx] = entry
+        return entry
+
+    def check(self, extra: Sequence[Any], rlimit: int) -> tuple[TriResult, Any]:
+        env = self.env
+        for idx in self._order():
+            solver, assumed = self._solver(idx, rlimit)
+            if extra:
+                solver.push()
+                solver.add(extra)
+                try:
+                    verdict = _check(solver, env.z3, assumed)
+                    model = solver.model() if verdict == "sat" and not env.dropped else None
+                finally:
+                    solver.pop()
+            else:
+                verdict = _check(solver, env.z3, assumed)
+                model = solver.model() if verdict == "sat" and not env.dropped else None
+            if verdict == "sat":
+                self._preferred = idx
+                return ("unknown", None) if env.dropped else ("sat", model)
+            if verdict == "unsat":
+                self._preferred = idx
+                return "unsat", None
+        return "unknown", None
+
+
 @_or_undecided(("unknown", ()))
 def _solve_unique_impl(
     stated: Stated,
@@ -721,27 +781,50 @@ def _solve_unique_impl(
     question = _Question(
         stated, lambda env: [compare_to_z3(lhs, "==", rhs, env) for lhs, rhs in equations], names, equations
     )
-    verdict = question.decide(lambda env, equal: equal, rlimit)
+    w_env, w_facts, w_equal = question._written
+    written_cache = _PassCache(w_env, [*w_facts, *w_equal])
+    rewritten_cache: _PassCache | None = None
+    rewritten_loaded = False
+
+    def _decide_cached(name: str | None) -> tuple[_Env, TriResult, Any]:
+        extra = [to_z3(forms.atom(name), w_env) != w_env.int(first[name])] if name is not None else ()
+        verdict, model = written_cache.check(extra, rlimit)
+        if verdict != "unknown":
+            return w_env, verdict, model
+        nonlocal rewritten_cache, rewritten_loaded
+        if not rewritten_loaded:
+            rewritten_loaded = True
+            rewritten = question._in_fewer_names
+            if rewritten is not None:
+                r_env, r_facts, r_equal = rewritten
+                rewritten_cache = _PassCache(r_env, [*r_facts, *r_equal])
+        if rewritten_cache is not None:
+            r_env = rewritten_cache.env
+            r_extra = [to_z3(forms.atom(name), r_env) != r_env.int(first[name])] if name is not None else ()
+            r_verdict, r_model = rewritten_cache.check(r_extra, rlimit)
+            if r_verdict != "unknown":
+                return r_env, r_verdict, r_model
+        return w_env, "unknown", None
+
+    model_env, verdict, model = _decide_cached(None)
     if verdict == "unknown" and stated and equations:
         if _solve_unique_cached(equations, (), (), rlimit)[0] == "unsat":
             return "unsat", ()
     if verdict != "sat":
         return verdict, ()
-    first = {name: question.size(name) for name in names}
+    first = {name: _eval_int(model, to_z3(forms.atom(name), model_env)) for name in names}
     remaining = list(names)
     pinned: list[tuple[str, int]] = []
     undecided = 0
-
-    def _another_size(env: _Env, equal: list[Any]) -> list[Any]:
-        return [*equal, to_z3(forms.atom(name), env) != env.int(first[name])]
-
     while remaining and undecided < _MAX_OPEN_PINS:
         name = remaining.pop(0)
-        other = question.decide(_another_size, rlimit)
+        model_env, other, model = _decide_cached(name)
         if other == "unsat":
             pinned.append((name, first[name]))
         elif other == "sat":
-            remaining = [n for n in remaining if question.size(n) == first[n]]
+            remaining = [
+                n for n in remaining if _eval_int(model, to_z3(forms.atom(n), model_env)) == first[n]
+            ]
         else:
             undecided += 1
     return "sat", tuple(pinned)

@@ -725,23 +725,22 @@ def _tidy_guard(condition: Condition) -> Condition:
                 opp_parts = opp.parts if isinstance(opp, AllOf) else (opp,)
                 if not opp_parts:
                     continue
+                si_rest = si - {lit}
+                # Drop only what `not X` adds to `A`: `not (a >= 3 or a == 0)` is `a <= 2 and a >= 1`,
+                # and where `A` holds `a >= 1` too, dropping that leaves `B` alone, which is wider.
+                drop = set(opp_parts) - si_rest
+                if not drop:
+                    continue
                 for j in range(len(clauses)):
                     if i == j:
                         continue
                     sj = sets[j]
-                    if all(p in sj for p in opp_parts) and all(p in sj for p in si if p != lit):
-                        # Drop only what `not X` adds to `A`: `not (a >= 3 or a == 0)` is `a <= 2 and a >= 1`,
-                        # and where `A` holds `a >= 1` too, dropping that leaves `B` alone, which is wider.
-                        drop = set(opp_parts) - (si - {lit})
-                        if not drop:
-                            continue
+                    if all(p in sj for p in opp_parts) and all(p in sj for p in si_rest):
                         clauses[j] = [p for p in clauses[j] if p not in drop]
                         sets[j] = sj - drop
                         if not sets[j]:
                             return TRUE
                         changed = True
-            if changed:
-                break
 
     rebuilt = [all_of(*parts) for parts in clauses]
     return any_of(*rebuilt)

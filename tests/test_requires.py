@@ -2156,3 +2156,24 @@ def test_dataclasses_replace_on_step() -> None:
         replace(step, kwargs=123)
     with pytest.raises(ValueError, match="pass facts to requires"):
         replace(step, kwargs={"facts": sr.Facts()})
+
+
+def test_tidy_guard_five_axis_broadcast_325() -> None:
+    # Issue #325: _tidy_guard completes each resolution pass before restarting subsumption.
+    chain_3 = Chain(
+        {k: tuple(f"{k}{i}" for i in range(3)) for k in "xyz"},
+        [Step("broadcast", Ref("x"), Ref("y"), Ref("z"))],
+    )
+    pre_3 = sr.requires(chain_3)
+    assert pre_3.complete is True and len(pre_3.paths) == 27
+    for vals in itertools.product(range(3), repeat=9):
+        sizes = {f"{k}{i}": vals[ki * 3 + i] for ki, k in enumerate("xyz") for i in range(3)}
+        ok = all(len({s for s in (sizes[f"x{i}"], sizes[f"y{i}"], sizes[f"z{i}"]) if s != 1}) <= 1 for i in range(3))
+        assert pre_3.guard.holds(sizes) == ok, sizes
+
+    chain_5 = Chain(
+        {k: tuple(f"{k}{i}" for i in range(5)) for k in "xyz"},
+        [Step("broadcast", Ref("x"), Ref("y"), Ref("z"))],
+    )
+    pre_5 = sr.requires(chain_5)
+    assert pre_5.complete is True and len(pre_5.paths) == 243

@@ -1716,7 +1716,10 @@ def _layout_reshape_cases(layout: Layout, shape_answer: Outcome[Shape], under: F
         assert isinstance(shape_answer, Unknown)
         if shape_answer.cases is None:
             return None
-        shape_cases = list(shape_answer.cases.expanded())
+        bounded = shape_answer.cases._expanded_bounded(_MAX_LAYOUT_CASES)
+        if bounded is None:
+            raise _cases.RanOut(_RAN_OUT)
+        shape_cases = list(bounded)
 
     found: set[str] = set()
     for size in (*layout.shape, *layout.strides, layout.offset):
@@ -2058,7 +2061,10 @@ def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) 
         assert isinstance(shape_answer, Unknown)
         if shape_answer.cases is None:
             return None
-        shape_cases = list(shape_answer.cases.expanded())
+        bounded = shape_answer.cases._expanded_bounded(_MAX_LAYOUT_CASES)
+        if bounded is None:
+            raise _cases.RanOut(_RAN_OUT)
+        shape_cases = list(bounded)
 
     items = list(key) if isinstance(key, tuple) else [key]
     walk = _slices.placed(items, len(layout.shape))
@@ -2146,9 +2152,12 @@ def _layout_squeeze_cases(
 
     refusal_by_axis: dict[int, Refused] = {}
     if axis is not None and not ignore_other:
-        for case in shape_answer.cases.expanded():
-            if isinstance(case.then, Refused):
-                refusal_by_axis[-1] = case.then
+        for split in shape_answer.cases.splits:
+            for case in split.cases:
+                if isinstance(case.then, Refused):
+                    refusal_by_axis[-1] = case.then
+                    break
+            if -1 in refusal_by_axis:
                 break
 
     axis_choices: list[list[tuple[Condition, tuple[tuple[Dim, Stride], ...] | Refused]]] = []

@@ -777,3 +777,26 @@ def test_contiguous_and_ravel_likely_match_single_case_331() -> None:
         assert isinstance(raveled, Unknown)
         assert isinstance(raveled.likely, Known) and raveled.likely.value.view is False
 
+
+def test_layout_index_cases_bounded_324() -> None:
+    # Issue #324: 20 distinct sliced axes exceed the 256-case limit immediately instead of expanding 3**20 cases.
+    shape_20 = tuple(f"x{i}" for i in range(20))
+    key_20 = (slice(-5, -1),) * 20
+    for known in (None, sr.Facts().at_least("x0", 1)):
+        ans = L.index(L.c_order(shape_20), key_20, facts=known)
+        assert isinstance(ans, Unknown)
+        assert ans.cases is None
+
+    # Six equal axes have 3**6 choices but only 3 cases, which layout.index still returns.
+    ans_6 = L.index(L.c_order(("n",) * 6), (slice(-5, -1),) * 6)
+    assert isinstance(ans_6, Unknown) and ans_6.cases is not None
+    expanded = ans_6.cases.expanded()
+    assert len(expanded) == 3
+    assert [str(c.when) for c in expanded] == ["n >= 5", "n >= 1 and n <= 4", "n == 0"]
+    assert [L.text(c.then.value) for c in expanded] == [
+        "shape (4, 4, 4, 4, 4, 4), strides (n*n*n*n*n, n*n*n*n, n*n*n, n*n, n, 1), "
+        "offset n*n*n*n*n*n-4*n*n*n*n*n-4*n*n*n*n-4*n*n*n-4*n*n-4*n-5",
+        "shape (n-1, n-1, n-1, n-1, n-1, n-1), strides (n*n*n*n*n, n*n*n*n, n*n*n, n*n, n, 1), offset 0",
+        "shape (0, 0, 0, 0, 0, 0), strides (0, 0, 0, 0, 0, 1), offset 0",
+    ]
+
