@@ -105,7 +105,7 @@ class _Axis:
         return f"{self.operand} axis {self.axis}"
 
 
-_DONE, _BOUND, _WAIT = "done", "bound", "wait"
+_DONE, _BOUND, _WAIT, _OPEN, _UNDECIDED = "done", "bound", "wait", "open", "undecided"
 
 
 def match_shapes(
@@ -255,6 +255,7 @@ def match_shapes(
     if drained is not None:
         return drained
 
+    undecided = False
     if waiting:
         clash = _clash(waiting, sizes, origin)
         if clash is not None:
@@ -262,7 +263,8 @@ def match_shapes(
         solved = _smt_solve(waiting, sizes, origin)
         if isinstance(solved, Refused):
             return solved
-        if solved:
+        undecided = solved == _UNDECIDED
+        if solved == _BOUND:
             drained = _drain()
             if drained is not None:
                 return drained
@@ -274,7 +276,8 @@ def match_shapes(
             solved = _smt_solve(waiting, sizes, origin, facts=facts)
             if isinstance(solved, Refused):
                 return solved
-            if solved:
+            undecided = solved == _UNDECIDED
+            if solved == _BOUND:
                 drained = _drain()
                 if drained is not None:
                     return drained
@@ -282,7 +285,7 @@ def match_shapes(
                 if broken is not None:
                     return broken
     if waiting:
-        return Unknown(_open(waiting, sizes))
+        return Unknown(_open(waiting, sizes, undecided=undecided))
     return Known(Bindings(sizes, runs))
 
 
@@ -292,7 +295,7 @@ def _smt_solve(
     origin: dict[str, str],
     *,
     facts: Facts | None = None,
-) -> Refused | bool:
+) -> Refused | str:
     """Solve waiting axes (optionally with `facts`) via Z3; bind uniquely pinned pattern names."""
     eqs: list[tuple[Dim | int, Dim | int]] = []
     free_names: set[str] = set()
@@ -318,13 +321,15 @@ def _smt_solve(
         if facts is not None:
             return refused("match-facts", f"no sizes satisfy {axes} and {facts!r}")
         return refused("match-size", f"no sizes satisfy {axes}")
+    if verdict == "unknown":
+        return _UNDECIDED
     if not pinned:
-        return False
+        return _OPEN
     for name, value in pinned.items():
         sizes[name] = value
         where = ", ".join(dict.fromkeys(by_name[name]))
         origin[name] = where if facts is None else f"{where} and facts"
-    return True
+    return _BOUND
 
 
 def _step(item: _Axis, sizes: dict[str, int], origin: dict[str, str]) -> Refused | str:
@@ -437,14 +442,15 @@ def _broken(
     return refused("match-facts", f"{why} breaks {facts!r}")
 
 
-def _open(waiting: list[_Axis], sizes: Mapping[str, int]) -> str:
+def _open(waiting: list[_Axis], sizes: Mapping[str, int], *, undecided: bool = False) -> str:
     """The reason of an `Unknown`: the names left, the axes that hold them, and the names bound."""
     left = sorted({n for item in waiting for n in forms.names(item.size) if n not in sizes})
     axes = "; ".join(
         f"{item.where} is {item.actual} = {fmt(normalize(forms.substitute(item.size, sizes)))}" for item in waiting
     )
     bound = ", ".join(f"{name} = {value}" for name, value in sorted(sizes.items()))
-    return f"the shapes do not fix {', '.join(left)}: {axes}" + (f"; bound: {bound}" if bound else "")
+    lead = "could not decide whether the shapes fix" if undecided else "the shapes do not fix"
+    return f"{lead} {', '.join(left)}: {axes}" + (f"; bound: {bound}" if bound else "")
 
 
 def _given(named: Sequence[str], sizes: Mapping[str, int], origin: Mapping[str, str], lead: str = "") -> str:
