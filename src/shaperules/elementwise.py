@@ -47,6 +47,7 @@ from .dims import (
     Sizes,
     any_run,
     as_shape,
+    at_least,
     at_most,
     can_be,
     dim,
@@ -238,7 +239,41 @@ def broadcast_arrays(*shapes: _BroadcastShape, facts: Facts | None = None) -> Ou
     return _broadcast(*shapes) if shapes else Known(())
 
 
-def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | tuple[object, ...]:
+def _fmt_target(target: tuple[object, ...]) -> str:
+    """Format a target tuple that may hold negative integers alongside `Dim` and `Run` values."""
+    body = ", ".join(str(d) if isinstance(d, int) else fmt(cast(Dim | Run, d)) for d in target)
+    return f"({body},)" if len(target) == 1 else f"({body})"
+
+
+def _is_minus_one(d: object) -> bool:
+    """Whether a target entry is -1 (literal or proven equal under active facts)."""
+    if isinstance(d, int):
+        return d == -1
+    if isinstance(d, PolyForm):
+        return equal(d, -1)
+    return False
+
+
+def _is_below_minus_one(d: object) -> bool:
+    """Whether a target entry is at most -2 (literal or proven under active facts)."""
+    if isinstance(d, int):
+        return d < -1
+    if isinstance(d, PolyForm):
+        return at_most(d, -2)
+    return False
+
+
+def _likely_negative_kept(sizes: Sequence[Dim | int], neg_sizes: Sequence[Dim], text: str) -> Refused | None:
+    """Likely outcome under `keeps_size` when target sizes are negative when large."""
+    neg_large = [size for size in neg_sizes if below_when_large(size, -1)]
+    if neg_large and all(
+        not isinstance(d, AnyDim) and at_least(d, 1) for d in sizes if d not in neg_large
+    ):
+        return refused("broadcast-to-negative", f"broadcast_to: the target {text} has a negative size")
+    return None
+
+
+def _sizes_kept(source: Shape, wanted: tuple[Dim | Run | int, ...]) -> Outcome[Shape] | tuple[Dim, ...]:
     """A target with a negative size, where -1 keeps the array's size at its own axes, as torch's `expand` does.
 
     The target with each such -1 written as the size, or the answer: a
@@ -250,49 +285,61 @@ def _sizes_kept(source: Shape, wanted: tuple[object, ...]) -> Outcome[Shape] | t
     the target's at its axis, a negative one included, as torch's
     `expand` checks the axes from the last before it makes the tensor.
     """
-    goal = as_shape(cast("list[DimLike]", [d for d in wanted if not (isinstance(d, int) and d < 0)]))
-    if run_at(source) is not None or run_at(goal) is not None:
+    if run_at(source) is not None or any(isinstance(d, Run) for d in wanted):
         return Unknown("broadcast_to: a negative size in the target beside a run of axes is not modelled")
+    text = _fmt_target(wanted)
     lead = len(wanted) - len(source)
     if lead < 0:
         return refused(
             "broadcast-to-rank",
-            f"broadcast_to: {fmt_shape(source)} has more axes than the target {tuple(wanted)}",
+            f"broadcast_to: {fmt_shape(source)} has more axes than the target {text}",
         )
     for i in range(len(wanted) - 1, lead - 1, -1):
         d, have = wanted[i], cast(Dim, source[i - lead])
-        if (isinstance(d, int) and d == -1) or can_be(have, 1):
+        if _is_minus_one(d) or can_be(have, 1):
             continue
-        if (isinstance(d, int) and d < 0) or (
-            unequal(have, dim(cast(DimLike, d)))
-            and (isinstance(d, int) or not can_be(dim(cast(DimLike, d)), -1))
+        if _is_below_minus_one(d) or (
+            unequal(have, cast(Dim, d))
+            and (isinstance(d, int) or not can_be(cast(Dim, d), -1))
         ):
             return refused(
                 "broadcast-to",
-                f"broadcast_to: {fmt_shape(source)} does not stretch to {tuple(wanted)} at axis {i - len(wanted)}",
+                f"broadcast_to: {fmt_shape(source)} does not stretch to {text} at axis {i - len(wanted)}",
                 axis=i - len(wanted),
                 sizes=(have, cast(Dim, d)),
             )
-    out: list[object] = []
+    out: list[Dim | int] = []
+    certain_neg: list[Dim | int] = []
+    ambig_neg: list[Dim] = []
     for i, d in enumerate(wanted):
-        if not (isinstance(d, int) and d < 0):
-            out.append(d)
-        elif d == -1 and i >= lead:
-            out.append(source[i - lead])
-        elif d == -1 and source:
-            return refused(
-                "broadcast-to-negative", f"broadcast_to: -1 in the target {wanted} stands at an axis the array has not"
-            )
+        if _is_minus_one(d):
+            if i >= lead:
+                out.append(cast(Dim, source[i - lead]))
+            elif source:
+                return refused(
+                    "broadcast-to-negative",
+                    f"broadcast_to: -1 in the target {text} stands at an axis the array has not",
+                )
+            else:
+                out.append(cast(Dim | int, d))
+                certain_neg.append(cast(Dim | int, d))
         else:
-            out.append(d)
-    if not any(isinstance(d, int) and d < 0 for d in out):
-        return tuple(out)
-    # A size kept by -1 counts: torch makes `(-2, 0)` of `(0,)` and `(-2, -1)`. A name may be 0.
-    if any(not isinstance(d, int) or d == 0 for d in out):
-        return Unknown(f"broadcast_to: torch makes a tensor of a negative size for the target {wanted}, "
-                       "which holds a 0 or may, rather than refusing it")
-    return refused("broadcast-to-negative", f"broadcast_to: the target {wanted} has a negative size")
-    return tuple(out)
+            out.append(cast(Dim | int, d))
+            if _is_below_minus_one(d):
+                certain_neg.append(cast(Dim | int, d))
+            elif isinstance(d, PolyForm) and at_most(d, -1):
+                ambig_neg.append(d)
+    if not certain_neg and not ambig_neg:
+        return cast("tuple[Dim, ...]", tuple(out))
+    if certain_neg:
+        # A size kept by -1 counts: torch makes `(-2, 0)` of `(0,)` and `(-2, -1)`. A name may be 0.
+        if any(can_be(d, 0) for d in out):
+            return Unknown(f"broadcast_to: torch makes a tensor of a negative size for the target {text}, "
+                           "which holds a 0 or may, rather than refusing it")
+        return refused("broadcast-to-negative", f"broadcast_to: the target {text} has a negative size")
+    # Every negative entry may be either -1 (keeps size / leading refusal) or <= -2 (negative size).
+    likely = _likely_negative_kept(out, ambig_neg, text)
+    return Unknown(f"broadcast_to: the size {fmt(ambig_neg[0])} in {text} may be negative", likely)
 
 
 @gated
@@ -353,22 +400,40 @@ def broadcast_to(
     too_large = past_intp_in("broadcast_to", wanted)
     if too_large is not None:
         return too_large
-    if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):
-        if not LIBRARY.get().functions.broadcast_to_keeps_size:
+    keeps_size = LIBRARY.get().functions.broadcast_to_keeps_size
+    if not isinstance(wanted, str):
+        neg_positions = {i for i, d in enumerate(wanted) if isinstance(d, int) and d < 0}
+        if neg_positions and not keeps_size:
             return refused("broadcast-to-negative", f"broadcast_to: the target {tuple(wanted)} has a negative size")
-        kept = _sizes_kept(source, tuple(wanted))
+        if neg_positions:
+            non_neg = as_shape(cast("list[DimLike | Run]", [d for i, d in enumerate(wanted) if i not in neg_positions]))
+            it = iter(non_neg)
+            parsed: tuple[Dim | Run | int, ...] = tuple(
+                wanted[i] if i in neg_positions else next(it) for i in range(len(wanted))
+            )
+            kept = _sizes_kept(source, parsed)
+            if not isinstance(kept, tuple):
+                return kept
+            goal: Shape = kept
+            sizes: list[Dim] = list(kept)
+        else:
+            goal = as_shape(wanted)
+            sizes = [size for size in goal if not isinstance(size, Run)]
+    else:
+        goal = as_shape(wanted)
+        sizes = [size for size in goal if not isinstance(size, Run)]
+    if any(at_most(size, -1) for size in sizes):
+        if not keeps_size:
+            return refused("broadcast-to-negative", f"broadcast_to: the target {fmt_shape(goal)} has a negative size")
+        kept = _sizes_kept(source, goal)
         if not isinstance(kept, tuple):
             return kept
-        wanted = cast("tuple[DimLike, ...]", kept)
-    goal = as_shape(wanted)
-    sizes = [size for size in goal if not isinstance(size, Run)]
-    if not LIBRARY.get().functions.broadcast_to_keeps_size and any(at_most(size, -1) for size in sizes):
-        return refused("broadcast-to-negative", f"broadcast_to: the target {fmt_shape(goal)} has a negative size")
+        goal = kept
+        sizes = list(kept)
     answer = _broadcast_to(source, goal)
     doubtful = [size for size in sizes if not isinstance(size, AnyDim) and not never_negative(size)]
     if not doubtful:
         return answer
-    keeps_size = LIBRARY.get().functions.broadcast_to_keeps_size
     if isinstance(answer, Refused) and not keeps_size:
         # Where a size is negative it is refused before the array is read, so every reading is refused.
         raises_map = LIBRARY.get().raises
@@ -386,12 +451,11 @@ def broadcast_to(
     # A size such as `1 - n` is negative wherever no name is 0 or 1: likely refused.
     reason = f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative"
     likely: Known[Shape] | Refused | None = answer.likely if isinstance(answer, Unknown) else answer
-    if (
-        not keeps_size
-        and not isinstance(likely, Refused)
-        and any(below_when_large(size, 0) for size in doubtful)
-    ):
-        likely = refused("broadcast-to-negative", f"broadcast_to: the target {fmt_shape(goal)} has a negative size")
+    if not isinstance(likely, Refused) and any(below_when_large(size, 0) for size in doubtful):
+        if not keeps_size:
+            likely = refused("broadcast-to-negative", f"broadcast_to: the target {fmt_shape(goal)} has a negative size")
+        else:
+            likely = _likely_negative_kept(sizes, doubtful, fmt_shape(goal))
     if isinstance(answer, Unknown):
         partial_shape = None if keeps_size else answer.partial
         return Unknown(reason, likely, answer.doubts, partial_shape)
