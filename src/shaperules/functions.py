@@ -62,6 +62,7 @@ from .dims import (
     as_shape,
     at_least,
     at_most,
+    bounds,
     can_be,
     dim,
     equal,
@@ -824,6 +825,49 @@ def _numpy_count(value: object, listed: bool = False) -> object:
     return value
 
 
+def _numpy_repeat_overflow(size: Dim, count: Dim) -> Unknown[Shape] | None:
+    """Whether `size * count` underflows signed 64-bit `intp` and may wrap to a non-negative size.
+
+    In NumPy and `array-api-strict`, both scalar and single-element
+    sequence counts multiply `size * count` in signed 64-bit `intp`:
+    when the product is below `-INTP` and wraps modulo `2**64` to a
+    non-negative value, the call does not raise `ValueError` for a
+    negative dimension (returning `(0,)` when it wraps to `0`, or failing
+    allocation when positive).
+    """
+    reason = "repeat: size * count overflows signed 64-bit intp, wrapping negative counts to a non-negative size"
+    size_bounds = None if isinstance(size, AnyDim) else bounds(size)
+    count_bounds = None if isinstance(count, AnyDim) else bounds(count)
+    size_int = (
+        size
+        if isinstance(size, int)
+        else size_bounds[0]
+        if size_bounds is not None and size_bounds[0] is not None and size_bounds[0] == size_bounds[1]
+        else None
+    )
+    count_int = (
+        count
+        if isinstance(count, int)
+        else count_bounds[0]
+        if count_bounds is not None and count_bounds[0] is not None and count_bounds[0] == count_bounds[1]
+        else None
+    )
+    if size_int is not None and count_int is not None:
+        product = size_int * count_int
+        if size_int >= 1 and count_int < 0 and product < -INTP:
+            wrapped = ((product + INTP) % (2 * INTP)) - INTP
+            if wrapped >= 0:
+                return Unknown(reason)
+        return None
+    if count_int is not None:
+        if count_int <= -(INTP // 2) and not at_most(size, 2 if count_int == -(INTP // 2) else 1):
+            return Unknown(reason)
+        return None
+    if not isinstance(size, AnyDim) and not isinstance(count, AnyDim) and at_most(mul(size, count), -INTP - 1):
+        return Unknown(reason)
+    return None
+
+
 @gated
 @uses_facts
 def repeat(
@@ -948,6 +992,10 @@ def repeat(
                 Unknown(f"repeat: the count {fmt(count)} may be negative", negative if likely_bad else answer),
                 [partial(_repeat_one_split, before, size, after, count, always_refused, negative)],
             )
+        if casts():
+            overflowed = _numpy_repeat_overflow(size, count)
+            if overflowed is not None:
+                return overflowed
         if at_least(size, 1):
             return negative
         return with_cases(
