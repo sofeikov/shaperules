@@ -1084,3 +1084,151 @@ def test_like_and_broadcast_to_take_one_form_as_whole_shape() -> None:
     assert sr.broadcast_to((1,), sr.ANY) == sr.Known((sr.ANY,))
     refused = sr.library("torch").broadcast_to((1,), n)
     assert isinstance(refused, sr.Refused) and refused.refusal.kind == "shape-not-a-tuple"
+
+
+def test_facts_must_be_facts_at_integer_sizes() -> None:
+    # Issue #334 item 1: every rule that takes `facts=` checks it at integer sizes too, including fast paths.
+    mask = sr.Mask((2,), 1)
+    calls: list[tuple[str, Any]] = [
+        ("arg_reduce", lambda: sr.arg_reduce((3,), 0, facts=1)),  # type: ignore[arg-type]
+        ("argpartition", lambda: sr.argpartition((3,), 0, facts=1)),  # type: ignore[arg-type]
+        ("argwhere", lambda: sr.argwhere(mask, facts=1)),  # type: ignore[arg-type]
+        ("broadcast (2)", lambda: sr.broadcast((3,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("broadcast (3)", lambda: sr.broadcast((3,), (3,), (1,), facts=1)),  # type: ignore[arg-type]
+        ("broadcast_arrays", lambda: sr.broadcast_arrays((3,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("broadcast_pair", lambda: sr.broadcast_pair(3, 3, facts=1)),  # type: ignore[arg-type]
+        ("broadcast_to", lambda: sr.broadcast_to((1,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("clip", lambda: sr.clip((3,), (3,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("column_stack", lambda: sr.column_stack([(3,), (3,)], facts=1)),  # type: ignore[arg-type]
+        ("concatenate", lambda: sr.concatenate([(3,), (3,)], facts=1)),  # type: ignore[arg-type]
+        ("cumulative", lambda: sr.cumulative((3,), 0, facts=1)),  # type: ignore[arg-type]
+        ("diff", lambda: sr.diff((3,), facts=1)),  # type: ignore[arg-type]
+        ("dot", lambda: sr.dot((3,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("dstack", lambda: sr.dstack([(3,), (3,)], facts=1)),  # type: ignore[arg-type]
+        ("expand_dims", lambda: sr.expand_dims((3,), 0, facts=1)),  # type: ignore[arg-type]
+        ("flatnonzero", lambda: sr.flatnonzero(mask, facts=1)),  # type: ignore[arg-type]
+        ("function_shape", lambda: sr.function_shape("numpy.kron", (2, 2), (2, 2), facts=1)),  # type: ignore[arg-type]
+        ("hstack", lambda: sr.hstack([(3,), (3,)], facts=1)),  # type: ignore[arg-type]
+        ("index (int)", lambda: sr.index((3,), 0, facts=1)),  # type: ignore[arg-type]
+        ("index (slice)", lambda: sr.index((3, 4), (slice(0, 2), 0), facts=1)),  # type: ignore[arg-type]
+        ("inner", lambda: sr.inner((3,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("like", lambda: sr.like((3,), facts=1)),  # type: ignore[arg-type]
+        ("match_pair", lambda: sr.match_pair(3, 3, facts=1)),  # type: ignore[arg-type]
+        ("match_shapes", lambda: sr.match_shapes({"x": (3,)}, {"x": (3,)}, facts=1)),  # type: ignore[arg-type]
+        ("matmul", lambda: sr.matmul((3, 3), (3, 3), facts=1)),  # type: ignore[arg-type]
+        ("moveaxis", lambda: sr.moveaxis((2, 3), 0, 1, facts=1)),  # type: ignore[arg-type]
+        ("nonzero", lambda: sr.nonzero(mask, facts=1)),  # type: ignore[arg-type]
+        ("outer", lambda: sr.outer((3,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("pad", lambda: sr.pad((3,), 1, facts=1)),  # type: ignore[arg-type]
+        ("partition", lambda: sr.partition((3,), 0, facts=1)),  # type: ignore[arg-type]
+        ("reduce", lambda: sr.reduce((3,), 0, facts=1)),  # type: ignore[arg-type]
+        ("reduce_shape", lambda: sr.reduce_shape("sum", (3,), 0, facts=1)),  # type: ignore[arg-type]
+        ("repeat", lambda: sr.repeat((3,), 2, facts=1)),  # type: ignore[arg-type]
+        ("reshape", lambda: sr.reshape((6,), (2, 3), facts=1)),  # type: ignore[arg-type]
+        ("searchsorted", lambda: sr.searchsorted((3,), (2,), facts=1)),  # type: ignore[arg-type]
+        ("slice_length", lambda: sr.slice_length(5, slice(0, 3), facts=1)),  # type: ignore[arg-type]
+        ("squeeze", lambda: sr.squeeze((1, 3), facts=1)),  # type: ignore[arg-type]
+        ("stack", lambda: sr.stack([(3,), (3,)], facts=1)),  # type: ignore[arg-type]
+        ("swapaxes", lambda: sr.swapaxes((2, 3), 0, 1, facts=1)),  # type: ignore[arg-type]
+        ("tensordot", lambda: sr.tensordot((2, 3), (3, 4), 1, facts=1)),  # type: ignore[arg-type]
+        ("tile", lambda: sr.tile((3,), 2, facts=1)),  # type: ignore[arg-type]
+        ("transpose", lambda: sr.transpose((2, 3), facts=1)),  # type: ignore[arg-type]
+        ("vecdot", lambda: sr.vecdot((3,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("vstack", lambda: sr.vstack([(3,), (3,)], facts=1)),  # type: ignore[arg-type]
+        ("where", lambda: sr.where((3,), (3,), (3,), facts=1)),  # type: ignore[arg-type]
+    ]
+    import inspect
+
+    covered = {label.split()[0] for label, _ in calls}
+    public_with_facts = {
+        name for name in sr.__all__
+        if inspect.isfunction(getattr(sr, name)) and "facts" in inspect.signature(getattr(sr, name)).parameters
+    } - {"repairs", "repair_graph", "requires", "synthesize_adapter"}
+    assert public_with_facts <= covered, sorted(public_with_facts - covered)
+    for _label, call in calls:
+        with pytest.raises(TypeError, match="Facts"):
+            call()
+
+
+def test_axis_none_on_the_six_rules() -> None:
+    # Issue #334 item 2 (with Option (c) for unmeasured non-NumPy raises entries).
+    expected_refusals: dict[str, dict[str, tuple[str, str]]] = {
+        "numpy": {
+            "stack": ("axis-not-integer", "TypeError"),
+            "expand_dims": ("axis-not-integer", "TypeError"),
+            "moveaxis": ("axis-not-integer", "TypeError"),
+            "swapaxes": ("axis-not-integer", "TypeError"),
+            "diff": ("axis-not-integer", "TypeError"),
+            "vecdot": ("axis-not-integer", "TypeError"),
+        },
+        "torch": {
+            "stack": ("axis-not-integer", "Exception"),
+            "expand_dims": ("axis-not-integer", "TypeError"),
+            "moveaxis": ("moveaxis-alike", "Exception"),
+            "swapaxes": ("axis-not-integer", "Exception"),
+            "diff": ("axis-not-integer", "Exception"),
+            "vecdot": ("axis-not-integer", "Exception"),
+        },
+        "jax": {
+            "stack": ("axis-not-integer", "Exception"),
+            "expand_dims": ("axis-not-integer", "Exception"),
+            "moveaxis": ("axis-not-integer", "Exception"),
+            "swapaxes": ("axis-not-integer", "Exception"),
+            "diff": ("axis-not-integer", "Exception"),
+            "vecdot": ("axis-not-integer", "Exception"),
+        },
+        "mlx": {
+            "expand_dims": ("axis-not-integer", "Exception"),
+            "moveaxis": ("moveaxis-one-axis", "TypeError"),
+            "swapaxes": ("axis-not-integer", "Exception"),
+            "diff": ("axis-not-integer", "Exception"),
+            "vecdot": ("axis-not-integer", "Exception"),
+        },
+        "array-api-strict": {
+            "stack": ("axis-not-integer", "Exception"),
+            "expand_dims": ("axis-not-integer", "Exception"),
+            "moveaxis": ("axis-not-integer", "Exception"),
+            "diff": ("axis-not-integer", "Exception"),
+            "vecdot": ("axis-not-integer", "Exception"),
+        },
+    }
+    for name in ("numpy", "torch", "jax", "mlx", "array-api-strict"):
+        dialect = sr.library(name)
+        calls = {
+            "stack": dialect.stack([(2, 3), (2, 3)], None),  # type: ignore[arg-type]
+            "expand_dims": dialect.expand_dims((2, 3), None),  # type: ignore[arg-type]
+            "moveaxis": dialect.moveaxis((2, 3), None, 0),  # type: ignore[arg-type]
+            "swapaxes": dialect.swapaxes((2, 3), None, 0),  # type: ignore[arg-type]
+            "diff": dialect.diff((2, 3), axis=None),  # type: ignore[arg-type]
+            "vecdot": dialect.vecdot((2, 3), (2, 3), axis=None),  # type: ignore[arg-type]
+        }
+        if name == "mlx":
+            assert calls["stack"] == dialect.stack([(2, 3), (2, 3)], 0) == sr.Known((2, 2, 3))
+        if name == "array-api-strict":
+            assert isinstance(calls["swapaxes"], sr.Unknown)
+        for rule, (kind, raises) in expected_refusals[name].items():
+            answer = calls[rule]
+            assert isinstance(answer, sr.Refused), (name, rule, answer)
+            assert (answer.refusal.kind, answer.refusal.raises) == (kind, raises), (name, rule, answer.refusal)
+    # JAX x64 agrees with default JAX.
+    jax64 = sr.library("jax", x64=True)
+    for answer in (
+        jax64.stack([(2, 3)], None),  # type: ignore[arg-type]
+        jax64.expand_dims((2, 3), None),  # type: ignore[arg-type]
+        jax64.moveaxis((2, 3), None, 0),  # type: ignore[arg-type]
+        jax64.swapaxes((2, 3), None, 0),  # type: ignore[arg-type]
+        jax64.diff((2, 3), axis=None),  # type: ignore[arg-type]
+        jax64.vecdot((2, 3), (2, 3), axis=None),  # type: ignore[arg-type]
+    ):
+        assert isinstance(answer, sr.Refused)
+        assert (answer.refusal.kind, answer.refusal.raises) == ("axis-not-integer", "Exception")
+    # torch moveaxis with both None also refuses instead of raising TypeError.
+    both_none = sr.library("torch").moveaxis((2, 3), None, None)  # type: ignore[arg-type]
+    assert isinstance(both_none, sr.Refused) and both_none.refusal.kind == "axis-not-integer"
+    # NumPy ordering preserved.
+    assert sr.stack([(2,), (3,)], None).refusal.kind == "stack-mismatch"  # type: ignore[arg-type,union-attr]
+    assert sr.moveaxis((2, 3), 5, None).refusal.kind == "axis-out-of-range"  # type: ignore[arg-type,union-attr]
+    assert sr.moveaxis((2, 3), None, 5).refusal.kind == "axis-not-integer"  # type: ignore[arg-type,union-attr]
+    assert sr.diff((), n=0, axis=None) == sr.Known(())  # type: ignore[arg-type]
+    assert sr.diff((), n=1, axis=None).refusal.kind == "diff-scalar"  # type: ignore[arg-type,union-attr]
+    assert sr.vecdot((), (), axis=None).refusal.kind == "vecdot-scalar"  # type: ignore[arg-type,union-attr]

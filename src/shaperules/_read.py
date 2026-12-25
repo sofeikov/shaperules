@@ -113,13 +113,13 @@ def ravelled(rule: str, axis: object) -> bool:
     return as_integer(axis) == RAVEL_AXIS
 
 
-def one_axis(rule: str, axis: object) -> Refused | None:
-    """The refusal of several axes given where the library takes one, or None.
+def one_axis(rule: str, axis: object, *, allow_none: bool = True) -> Refused | None:
+    """The refusal of several axes (or `None` when `allow_none` is False) where the library takes one, or None.
 
     NumPy, torch and JAX each raise `TypeError`: a tuple, a list or an
     array of axes is not an integer.
     """
-    if axis is None or is_one(axis):
+    if (allow_none and axis is None) or is_one(axis):
         return None
     return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
 

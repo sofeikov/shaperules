@@ -386,7 +386,7 @@ The bounds come from the form itself. Every size is at least 0, `n + 2` is at le
 
 ## Printing and reading back
 
-`fmt` prints a size and `fmt_shape` prints a shape, the way NumPy prints one. For a formula over ordinary names, `parse` reads the text of `fmt` back to the same size. An ordinary name is what `parse` reads: Python identifiers that are not keywords, joined by dots. `sym` takes any text without spaces as a name, so that a client can name a size as it likes and `fresh` can make names no formula spells; `fmt` prints such a name, `if`, `None` or `k#1`, but `parse` does not read it back.
+`fmt` prints a size and `fmt_shape` prints a shape, the way NumPy prints one. For a formula over ordinary names, `parse` reads the text of `fmt` back to the same size. An ordinary name is what `parse` reads: Python identifiers that are not keywords, joined by dots. `sym` takes only those names, and `fresh` makes names no formula spells; `fmt` prints such a name, such as `k#1`, but `parse` does not read it back.
 
 ```python
 >>> sr.fmt_shape(sr.shape("n"))

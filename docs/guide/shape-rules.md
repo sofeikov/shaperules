@@ -1035,7 +1035,7 @@ Where a mask meets an axis of another name, or index arrays meet sizes that may 
 
 ```
 
-A key that holds a string, a float, or a NumPy array with axes raises `TypeError`: an array is written `IntArray(shape)` or `Mask(shape)`, or as a list. A NumPy integer and an array of no axes are integers, as NumPy reads them.
+A key that holds a string, a float, or a NumPy array with axes raises `TypeError`: an array is written `IntArray(shape)` or `Mask(shape)`, or as a list. A NumPy integer in a key is an integer, and an array with no axes is refused.
 
 ### nonzero, flatnonzero, argwhere
 

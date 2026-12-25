@@ -591,6 +591,8 @@ class Joins:
 
     torch's `cat` has no `dim=None`.
     """
+    stack_none_is_zero: bool
+    """Whether `stack` reads `axis=None` as `axis=0`, as MLX's `mx.stack` does, rather than refusing it."""
 
 
 @dataclass(frozen=True)

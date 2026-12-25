@@ -21,8 +21,9 @@ the names then? `match_shapes` answers it, as a rule does:
   every axis holds under the bindings.
 - `Refused(refusal)`: no sizes of the names make the shapes fit. The
   refusal's `kind` starts with `match-`.
-- `Unknown(reason)`: the shapes fit for some sizes, and they do not fix
-  every name, as an axis of size 5 written `a + b` does not.
+- `Unknown(reason)`: the shapes fit for some sizes and do not fix every
+  name (as an axis of size 5 written `a + b` does not), or the solver
+  did not decide the system.
 
 It is pure arithmetic over the shapes: no NumPy, no other library.
 """
@@ -139,8 +140,9 @@ def match_shapes(
     The operands are read in order, each axis from the first, and every
     formula left waiting is tried again once a name is bound, until no
     name is. Any waiting axes that remain are solved jointly with Z3:
-    a system with no solution is refused, and names forced to one
-    unique integer are bound and propagation resumes. If `facts` are
+    a system proven to have no solution is refused, names forced to one
+    unique integer are bound and propagation resumes, and a system the
+    solver did not decide answers `Unknown`. If `facts` are
     given and axes still wait, Z3 solves the remaining axes together
     with the facts, binding only names that appear in the patterns.
 
@@ -162,7 +164,8 @@ def match_shapes(
         `Known(Bindings)` when every name is bound and every axis holds;
         `Refused` when the shapes cannot fit, with a refusal whose `kind`
         starts with `match-`; `Unknown` when they fit for some sizes and
-        do not fix every name. Its `reason` names the names left, the
+        do not fix every name, or when the solver did not decide the
+        system. Its `reason` names the names left, the
         axes that hold them and the names bound; it has no likely reading.
 
     Raises:

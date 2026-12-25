@@ -481,7 +481,7 @@ The answers come from tables like the others. For each ufunc and each place a Py
 
 A Python float or complex never raises by its value: its type is enough, and the value gives the same answer.
 
-`result_type` is `np.result_type`, which does not look at a value beside an array type: `result_type("uint8", 300)` is `uint8`. `np.where` with that value raises as `np.add` does in NumPy 2.5, and gives `uint8` in 2.1; `np.clip` gives `uint8` and never raises for it. Their element type is `result_type`'s for a value that fits; ask `ufunc_dtype("add", ...)` whether it does.
+`result_type` is `np.result_type`, which does not look at a value beside an array type: `result_type("uint8", 300)` is `uint8`. `np.where` with that value raises as `np.add` does in NumPy 2.5, and gives `uint8` in 2.1. `np.clip` ignores a bound that changes nothing (such as an upper bound of `300` on `uint8`), and raises `OverflowError` for a lower bound above the type's range (such as `300`) or an upper bound below it (such as `-1`). Their element type is `result_type`'s for a value that fits; ask `ufunc_dtype("add", ...)` whether it does.
 
 A ufunc registered with `register_ufunc` has no table by value: a Python int there gives `Unknown`, likely the answer for a small one.
 

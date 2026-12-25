@@ -178,6 +178,8 @@ def index(
     """
     fast = _fast.index(shape, key)
     if fast is not None:
+        if facts is not None and not isinstance(facts, Facts):
+            raise TypeError(f"facts must be a Facts object, not {facts!r}")
         return fast
     return _given(facts, general_index, shape, key)
 

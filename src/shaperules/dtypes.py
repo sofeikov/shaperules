@@ -612,15 +612,14 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     Args:
         source: The element type cast from.
         target: The element type cast to.
-        casting: The rule, as NumPy names it, as a `str` or as ASCII
-            `bytes`, which NumPy reads too. `"no"` casts a type only to
-            itself, and so does `"equiv"`, which differs from it only in
-            byte order, which is not covered. `"safe"` casts to the same
-            kind or a higher one, and no narrower. `"same_kind"` also
-            casts within a kind, or to a higher one, at any width: the rule
-            of a ufunc's `out=` and of the in-place operators, so `a += b`
-            with `a` of ints and `b` of floats raises. `"unsafe"` casts
-            anything.
+        casting: The rule, as NumPy names it, as a `str`. `"no"` casts a
+            type only to itself, and so does `"equiv"`, which differs from
+            it only in byte order, which is not covered. `"safe"` casts to
+            the same kind or a higher one, and no narrower. `"same_kind"`
+            also casts within a kind, or to a higher one, at any width: the
+            rule of a ufunc's `out=` and of the in-place operators, so
+            `a += b` with `a` of ints and `b` of floats raises. `"unsafe"`
+            casts anything.
 
     Returns:
         True when NumPy casts `source` to `target` under the rule. "safe"

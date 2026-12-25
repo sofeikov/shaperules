@@ -670,7 +670,9 @@ def stack(shapes: Sequence[ShapeLike | str], axis: int = 0, *, facts: Facts | No
         differ at every length of it: by their ranks, or by a size before
         the run or after it.
     """
-    spelled = one_axis("stack", axis) or wide_axes("stack", axis)
+    if axis is None and LIBRARY.get().joins.stack_none_is_zero:
+        axis = 0
+    spelled = one_axis("stack", axis, allow_none=False) or wide_axes("stack", axis)
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "stack: need at least one array")

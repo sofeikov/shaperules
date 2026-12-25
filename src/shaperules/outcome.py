@@ -108,9 +108,10 @@ class UnsupportedArgument(TypeError):
     """An argument given to a rule in a form shaperules does not support: a `TypeError`, not a `Refused`.
 
     Every rule checks each argument against the forms its kind takes, by
-    exact type, before it reads any of them: an axis is an `int`, a NumPy
-    integer or a 0-d integer array, a shape a tuple, a list or a text, and
-    so on (`docs/reference/arguments.md`). Any other form raises this,
+    exact type, before it reads any of them: an axis is an `int` or a
+    signed or small unsigned NumPy integer, a shape a tuple, a list or a
+    text, and so on (`docs/reference/arguments.md`). Any other form raises
+    this,
     whatever the library would do with it: the error is about the call to
     shaperules, not a claim that the library raises. The message names the
     rule, the argument, the forms it takes and the type given.

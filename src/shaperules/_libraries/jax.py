@@ -142,7 +142,7 @@ AXES = Axes(
     squeeze_needs_an_axis=None,
 )
 
-JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True)
+JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True, stack_none_is_zero=False)
 
 PRODUCTS = Products(
     contracted_one_broadcasts=False,

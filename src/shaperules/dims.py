@@ -175,16 +175,18 @@ def sym(name: str) -> Dim:
     """A named size: one non-negative integer, the same wherever the name appears.
 
     Args:
-        name: The name. Any non-empty text without spaces; a dotted name
-            (`pkg.mod.N`) is fine. It is read in Unicode's NFKC form, as
-            Python and `parse` read a name: the micro sign `µ` is the Greek
-            letter `μ`.
+        name: The name. Python identifiers that are not keywords, joined by
+            dots (such as `"n"` or `"pkg.mod.N"`). It is read in Unicode's
+            NFKC form, as Python and `parse` read a name: the micro sign
+            `µ` is the Greek letter `μ`.
 
     Returns:
         The size `name`.
 
     Raises:
-        ValueError: When the name is empty or holds whitespace.
+        ValueError: When the name is not dot-separated non-keyword Python
+            identifiers (for example, empty, with whitespace, a keyword,
+            a digit, or `#`).
         TypeError: When the name is not text.
     """
     if type(name) is not str:
@@ -1263,8 +1265,8 @@ def fmt(value: DimLike | Run, display: Callable[[str], str] | None = None) -> st
     Returns:
         The text. `parse` reads it back to the same size when every name
         is Python identifiers that are not keywords, joined by dots, and
-        `display` is None. `sym` takes other names, `if` or `k#1`, which
-        `parse` refuses; a name from `fresh` is deliberately one of them.
+        `display` is None. `sym` takes only those names; a name from
+        `fresh`, such as `k#1`, is deliberately one `parse` refuses.
 
     Raises:
         TypeError: When the value is not a size or a run. A bool is not

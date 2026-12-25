@@ -957,9 +957,20 @@ def measured_joins() -> Joins:
         # No counterpart: Unknown, with no likely reading, before the operands are read.
         assert isinstance(flat, sr.Unknown) and flat.likely is None
         assert isinstance(sr.concatenate([(), (2, 3)], axis=None), sr.Unknown)
+    stacked = sr.stack([(2, 3), (2, 3)], None)  # type: ignore[arg-type]
+    if isinstance(stacked, sr.Known) and stacked == sr.stack([(2, 3), (2, 3)], 0):
+        stack_none_is_zero = True
+    else:
+        assert kind(stacked) == "axis-not-integer"
+        stack_none_is_zero = False
     assert kind(sr.vstack([(0,), (2, 3)])) == kind(sr.column_stack([(0,), (2, 3)])) == "join-mismatch"
     assert kind(sr.diff((2, 3), axis=0, prepend=(0,))) == "join-rank"
-    return Joins(empty_1d_operand=empty, scalars_first=scalars_first, flat_axis=flat_axis)
+    return Joins(
+        empty_1d_operand=empty,
+        scalars_first=scalars_first,
+        flat_axis=flat_axis,
+        stack_none_is_zero=stack_none_is_zero,
+    )
 
 
 def test_the_join_decisions_are_as_the_rules_answer() -> None:
@@ -969,7 +980,10 @@ def test_the_join_decisions_are_as_the_rules_answer() -> None:
 def joins_variants() -> Iterator[Joins]:
     """NumPy's join record with one field changed to each other value it can take."""
     values: dict[str, list[object]] = {
-        "empty_1d_operand": list(EmptyOperand), "scalars_first": [False, True], "flat_axis": [False, True],
+        "empty_1d_operand": list(EmptyOperand),
+        "scalars_first": [False, True],
+        "flat_axis": [False, True],
+        "stack_none_is_zero": [False, True],
     }
     assert set(values) == {field.name for field in dataclasses.fields(Joins)}
     for field, options in values.items():
@@ -1277,7 +1291,8 @@ def test_vecdot_broadcasting_first() -> None:
     # NumPy refuses a sequence before it reads the shapes: the rule refuses it with its TypeError (#146).
     for shapes in (((3,), (3,)), ((), ()), ((2, 3), (3,))):
         assert kind(run(lambda shapes=shapes: sr.vecdot(*shapes, axis=(0,)))) == "axis-not-integer"
-        for axis in (None, True, 1.0):
+        assert kind(run(lambda shapes=shapes: sr.vecdot(*shapes, axis=None))) == "axis-not-integer"
+        for axis in (True, 1.0):
             with pytest.raises(TypeError):
                 run(lambda shapes=shapes, axis=axis: sr.vecdot(*shapes, axis=axis))
     # Two vectors are summed whatever the axis, with sizes that must be equal.

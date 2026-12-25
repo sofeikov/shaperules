@@ -472,7 +472,7 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
         # NumPy refuses an operand with no axes before it reads the axis: a sequence, or one past a C int, too.
         which = 0 if not left else 1
         return refused("vecdot-scalar", f"vecdot: operand {which} has no axes")
-    wide = one_axis("vecdot", axis) or wide_axes("vecdot", axis)
+    wide = one_axis("vecdot", axis, allow_none=False) or wide_axes("vecdot", axis)
     if wide is not None:
         return wide
     if broadcasts_first:
