@@ -62,6 +62,7 @@ from .chains import (
     _given_by,
     _Known,
     _lookup_in,
+    _minted,
     _resolve,
     _Scalar,
     _Source,
@@ -945,8 +946,9 @@ class _Search:
                 trails = tuple(trail for goal in spread if goal is not None for trail in ask(expect=goal))
         except (TypeError, ValueError):
             return ()
-        given = frozenset(name for shape in self.chain.inputs.values() for name in names(shape))
-        return tuple((trail.when, trail.shapes) for trail in trails if not _fresh_in(trail.when, given))
+        # `chain` may start after the step of a mask, whose length its inputs then hold.
+        minted = _minted(self.chain)
+        return tuple((trail.when, trail.shapes) for trail in trails if not _fresh_in(trail.when, minted))
 
     # --- What is told of them ---
 

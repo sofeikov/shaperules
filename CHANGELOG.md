@@ -2,6 +2,13 @@
 
 All notable changes to shaperules are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- `sr.requires` gives a guard about a size of the caller's own from `sr.fresh`, and `sr.repair_graph` with `allow_guarded=True` the repairs under it. Only a name in the shape of an input counted as the caller's: with `n = sr.fresh("n")`, `reshape` of `("h", "c", "d")` to `(n, "d")` was left open with the guard `False`, where `"n"` gives `c*d*h == d*n`. Now every fresh name is the caller's but the length of an unnamed `Mask` in the chain, which is still left open, as nobody knows it before the chain runs.
+- `sr.requires` with `expect` reads the facts where it compares the result with `expect`. A size the facts prove equal adds no condition: with `k == 3`, `x[mask] @ w` with `expect=(3, "c")` has the guard `d == 3`, where it had `d == 3 and k == 3`. So the length of an unnamed `Mask` that a fact fixes no longer leaves the path open with the guard `False`, and `sr.repair_graph` with `allow_guarded=True` no longer loses a repair there.
+
 ## 0.21.5 (2026-12-25)
 
 ### Fixed
