@@ -39,6 +39,7 @@ from ._assemble import apart_when_large
 from ._context import ACTIVE, LIBRARY
 from ._gate import _allow_wide_shapes, _is_sequence, _shown, gated_layout, is_scalar_int, is_shape
 from ._libraries.records import SqueezeOther
+from ._read import _AxisInt
 from .cases import (
     _LAYOUT_RLIMIT,
     FALSE,
@@ -321,7 +322,7 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
 
 @gated_layout
 @uses_facts
-def transpose(layout: Layout, axes: Sequence[int] | None = None, *, facts: Facts | None = None) -> Outcome[Layout]:
+def transpose(layout: Layout, axes: _axes.Axis = None, *, facts: Facts | None = None) -> Outcome[Layout]:
     """The layout of `numpy.transpose(a, axes)`, a view with its axes reordered.
 
     Args:
@@ -337,7 +338,7 @@ def transpose(layout: Layout, axes: Sequence[int] | None = None, *, facts: Facts
 
 @gated_layout
 @uses_facts
-def swapaxes(layout: Layout, axis1: int, axis2: int, *, facts: Facts | None = None) -> Outcome[Layout]:
+def swapaxes(layout: Layout, axis1: _AxisInt, axis2: _AxisInt, *, facts: Facts | None = None) -> Outcome[Layout]:
     """The layout of `numpy.swapaxes(a, axis1, axis2)`.
 
     Args:
@@ -356,8 +357,8 @@ def swapaxes(layout: Layout, axis1: int, axis2: int, *, facts: Facts | None = No
 @uses_facts
 def moveaxis(
     layout: Layout,
-    source: int | Sequence[int],
-    destination: int | Sequence[int],
+    source: _AxisInt | Sequence[_AxisInt],
+    destination: _AxisInt | Sequence[_AxisInt],
     *,
     facts: Facts | None = None,
 ) -> Outcome[Layout]:
@@ -377,7 +378,9 @@ def moveaxis(
 
 @gated_layout
 @uses_facts
-def expand_dims(layout: Layout, axis: int | Sequence[int], *, facts: Facts | None = None) -> Outcome[Layout]:
+def expand_dims(
+    layout: Layout, axis: _AxisInt | Sequence[_AxisInt], *, facts: Facts | None = None
+) -> Outcome[Layout]:
     """The layout of `numpy.expand_dims(a, axis)`: new axes of length 1.
 
     Args:
@@ -393,7 +396,9 @@ def expand_dims(layout: Layout, axis: int | Sequence[int], *, facts: Facts | Non
 
 @gated_layout
 @uses_facts
-def squeeze(layout: Layout, axis: int | Sequence[int] | None = None, *, facts: Facts | None = None) -> Outcome[Layout]:
+def squeeze(
+    layout: Layout, axis: _AxisInt | Sequence[_AxisInt] | None = None, *, facts: Facts | None = None
+) -> Outcome[Layout]:
     """The layout of `numpy.squeeze(a, axis)`: axes of length 1 removed.
 
     Args:
@@ -2163,7 +2168,7 @@ def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) 
 
 
 def _layout_squeeze_cases(
-    layout: Layout, axis: int | Sequence[int] | None, shape_answer: Outcome[Shape], ignore_other: bool
+    layout: Layout, axis: _AxisInt | Sequence[_AxisInt] | None, shape_answer: Outcome[Shape], ignore_other: bool
 ) -> Split | None:
     if isinstance(shape_answer, Refused):
         return Split((Case(TRUE, shape_answer),))

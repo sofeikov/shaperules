@@ -30,6 +30,7 @@ from ._gate import gated
 from ._libraries.records import AxesSpelling, RepeatedAxisOrder
 from ._read import (
     INTP,
+    _AxisInt,
     casts,
     checks_intp,
     is_array,
@@ -60,7 +61,11 @@ from .elementwise import _with_runs, batch, fit_at_once
 from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 
-TensordotAxes = int | tuple[int | Sequence[int], int | Sequence[int]] | Sequence[int | Sequence[int]]
+TensordotAxes = (
+    _AxisInt
+    | tuple[_AxisInt | Sequence[_AxisInt], _AxisInt | Sequence[_AxisInt]]
+    | Sequence[_AxisInt | Sequence[_AxisInt]]
+)
 """The `axes` argument of `tensordot`: a count, or the axes of each operand."""
 
 
@@ -430,7 +435,9 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
 
 @gated
 @uses_facts
-def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Facts | None = None) -> Outcome[Shape]:
+def vecdot(
+    a: ShapeLike | str, b: ShapeLike | str, axis: _AxisInt = -1, *, facts: Facts | None = None
+) -> Outcome[Shape]:
     """The shape of `numpy.vecdot`.
 
     The dot product of vectors along `axis`, which is removed. The two
@@ -475,10 +482,11 @@ def vecdot(a: ShapeLike | str, b: ShapeLike | str, axis: int = -1, *, facts: Fac
     wide = one_axis("vecdot", axis, allow_none=False) or wide_axes("vecdot", axis)
     if wide is not None:
         return wide
+    axis = _index(axis)
     if broadcasts_first:
         return _vecdot_broadcast(left, right, axis)
     if decided.vecdot_pads:
-        padded = _vecdot_padded(left, right, _index(axis))
+        padded = _vecdot_padded(left, right, axis)
         if not isinstance(padded, tuple):
             return padded
         left, right = padded

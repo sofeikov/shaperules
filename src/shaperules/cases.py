@@ -47,7 +47,7 @@ from math import gcd
 from typing import Any, Generic, TypeVar, cast
 
 from . import _points, _smt, _witness, forms
-from ._read import integer
+from ._read import _AxisInt, integer
 from .dims import (
     AnyDim,
     Dim,
@@ -1251,7 +1251,7 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
     return out if verdict is None else TRUE if verdict else FALSE
 
 
-def divides(size: DimLike | int, divisor: int) -> Condition:
+def divides(size: DimLike | int, divisor: _AxisInt) -> Condition:
     """The condition that `divisor` divides `size`, simplified.
 
     Args:

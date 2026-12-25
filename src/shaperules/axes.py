@@ -4,7 +4,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias, cast
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias, cast
 
 from ._assemble import apart_when_large, assemble, guarded, nonempty_split
 from ._cases import Later, either, later, with_cases
@@ -25,6 +25,7 @@ from ._read import (
     C_INT,
     INTP,
     RAVEL_AXIS,
+    _AxisInt,
     axes_listed,
     casts,
     integer,
@@ -59,18 +60,14 @@ from .facts import Facts, uses_facts
 from .outcome import Known, Outcome, Refused, Unknown, refused
 
 if TYPE_CHECKING:
-    import numpy as np
-
-    _AxisInt: TypeAlias = int | np.integer[Any]
     Axis: TypeAlias = _AxisInt | Sequence[_AxisInt] | None
 else:
-    _AxisInt = int
     Axis = int | Sequence[int] | None
 """An `axis` argument: one axis, several, or None."""
 
 
 @gated
-def normalize_axis(axis: _AxisInt, rank: int) -> int | Refused:
+def normalize_axis(axis: _AxisInt, rank: _AxisInt) -> int | Refused:
     """Bring one axis into `range(rank)`, the way NumPy counts from the end.
 
     Args:
@@ -84,6 +81,7 @@ def normalize_axis(axis: _AxisInt, rank: int) -> int | Refused:
         of NumPy's `normalize_axis_index`.
     """
     axis = _index(axis)
+    rank = _index(rank)
     if not -C_INT <= axis < C_INT and LIBRARY.get().arguments.c_integers is not None:
         return refused("argument-overflow", f"axis {axis} does not fit a C int", "OverflowError")
     return _normalize_axis(axis, rank)
@@ -103,7 +101,7 @@ def _normalize_axis(axis: int, rank: int) -> int | Refused:
 
 
 @gated
-def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
+def normalize_axes(axis: Axis, rank: _AxisInt) -> tuple[int, ...] | Refused:
     """Bring an `axis` argument to a tuple of distinct non-negative axes.
 
     Every axis is brought into range before one named twice is looked
@@ -122,6 +120,7 @@ def normalize_axes(axis: Axis, rank: int) -> tuple[int, ...] | Refused:
         `normalize_axis_tuple`: `(5, 2**70)` of one axis is refused for
         axis 5, and `(2**70, 5)` for the overflow.
     """
+    rank = _index(rank)
     if axis is None:
         return tuple(range(rank))
     wanted = (axis,) if _is_one_axis(axis) else tuple(cast(Sequence[int], axis))
@@ -837,7 +836,7 @@ def cumulative(shape: ShapeLike | str, axis: _AxisInt | None = None, *, facts: F
 @gated
 @uses_facts
 def transpose(
-    shape: ShapeLike | str, axes: Sequence[int] | None = None, *, facts: Facts | None = None
+    shape: ShapeLike | str, axes: Axis = None, *, facts: Facts | None = None
 ) -> Outcome[Shape]:
     """The shape of a transpose: `a.T`, `numpy.transpose`.
 
@@ -854,27 +853,28 @@ def transpose(
     arguments = LIBRARY.get().arguments
     if axes is not None and is_one(axes):
         # Only where the library takes one (`Arguments.int_as_axes`): the gate takes it nowhere else.
-        axes = (axes,)  # type: ignore[assignment]
+        axes = (cast(_AxisInt, axes),)
     if axes is not None and arguments.c_integers is not None:
         # NumPy reads each axis into intp, then into a C int, where it wraps around.
         wrapped: list[int] = []
-        for one in axes:
+        for one in cast("Sequence[_AxisInt]", axes):
             value = integer(one)
             if not -INTP <= value < INTP:
                 return refused("argument-overflow", f"transpose: axis {value} does not fit intp")
             wrapped.append((value + C_INT) % (2 * C_INT) - C_INT)
         axes = wrapped
     if run_at(operand) is not None:
-        if axes is not None and len(tuple(axes)) < min_rank(operand):
+        if axes is not None and len(tuple(cast("Sequence[_AxisInt]", axes))) < min_rank(operand):
+            count = len(tuple(cast("Sequence[_AxisInt]", axes)))
             return refused(
                 "transpose-count",
-                f"transpose: {len(tuple(axes))} axes given for an array of {fmt_shape(operand)}, "
+                f"transpose: {count} axes given for an array of {fmt_shape(operand)}, "
                 f"which has at least {min_rank(operand)}",
             )
         return Unknown(f"transpose: the run of {fmt_shape(operand)} would be reordered, and that has no spelling")
     if axes is None:
         return Known(operand[::-1])
-    order = tuple(axes)
+    order = tuple(cast("Sequence[_AxisInt]", axes))
     if len(order) != len(operand):
         return refused(
             "transpose-count",

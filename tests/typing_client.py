@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 import shaperules as sr
+from shaperules import cases, dims, layout
 
 
 def main() -> None:
@@ -19,6 +20,37 @@ def main() -> None:
     assert sr.fmt(sr.dims.prod(sr.shape("b", "c", "h", "w"))) == "b*c*h*w"
     assert sr.reshape((np.int64(2), 3), (3, 2)) == sr.Known((3, 2))
     assert sr.reduce_shape("sum", (2, 3), np.int64(0)) == sr.Known((3,))
+
+    # 3. Control-integer parameters accept signed/small NumPy integer scalars.
+    i0, i1, i2 = np.int64(0), np.int64(1), np.int64(2)
+    lay = layout.c_order((2, 3))
+    assert sr.concatenate([(2, 3), (4, 3)], i0) == sr.Known((6, 3))
+    assert sr.stack([(2, 3), (2, 3)], i0) == sr.Known((2, 2, 3))
+    assert sr.vecdot((2, 3), (2, 3), i1) == sr.Known((2,))
+    assert sr.diff((2, 5), n=i1, axis=i1) == sr.Known((2, 4))
+    assert sr.repeat((2, 3), 2, axis=i0) == sr.Known((4, 3))
+    assert sr.partition((5,), i2, axis=i0) == sr.Known((5,))
+    assert sr.argpartition((5,), i2, axis=i0) == sr.Known((5,))
+    assert sr.normalize_axis(i1, np.int64(3)) == 1
+    assert sr.normalize_axes((i0, i2), np.int64(3)) == (0, 2)
+    assert sr.transpose((2, 3), (i1, i0)) == sr.Known((3, 2))
+    assert sr.transpose((3,), i0) == sr.Known((3,))
+    assert sr.tensordot((2, 3), (3, 4), i1) == sr.Known((2, 4))
+    assert sr.tensordot((2, 3), (3, 4), ([i1], [i0])) == sr.Known((2, 4))
+    assert sr.repairs(sr.concatenate, [(2, 3), (4, 3)], axis=i0)[0].result == (6, 3)
+    assert layout.transpose(lay, (i1, i0)).unwrap().shape == (3, 2)
+    assert layout.swapaxes(lay, i0, i1).unwrap().shape == (3, 2)
+    assert layout.moveaxis(lay, i0, i1).unwrap().shape == (3, 2)
+    assert layout.expand_dims(lay, i0).unwrap().shape == (1, 2, 3)
+    assert layout.squeeze(layout.c_order((1, 3)), i0).unwrap().shape == (3,)
+    assert dims.at_least(5, i2) is True
+    assert dims.at_most(i2, 5) is True
+    assert dims.can_be("n", i2) is True
+    assert dims.fmt(dims.floordiv("n", i2)) == "n//2"
+    assert str(cases.divides("n", i2)) == "n % 2 == 0"
+    assert str(sr.Facts().at_least("n", i1)) == "Facts(n >= 1)"
+    assert str(sr.Facts().multiple_of("n", i2)) == "Facts(n % 2 == 0)"
+    assert str(sr.Facts().rank_at_least("B", i1)) == "Facts(len(*B) >= 1)"
 
 
 if __name__ == "__main__":
