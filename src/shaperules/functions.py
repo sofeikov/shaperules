@@ -1785,6 +1785,18 @@ def _function_name(name: object) -> str:
     return name
 
 
+def _value_key(value: object) -> tuple[Any, ...]:
+    """A hashable, type-aware key for a setting value, distinguishing equal values of different types."""
+    if isinstance(value, tuple):
+        return (type(value), tuple(_value_key(item) for item in value))
+    return (type(value), value)
+
+
+def _rule_key(rule: FoundRule) -> tuple[tuple[int | None, ...], tuple[tuple[str, tuple[Any, ...]], ...]]:
+    """The registry key for a found rule: its ranks and type-aware settings."""
+    return (rule.ranks, tuple((keyword, _value_key(value)) for keyword, value in rule.settings))
+
+
 def register(name: str, rule: FoundRule, replace: bool = False) -> None:
     """Make `function_shape` answer for a function, from a found rule.
 
@@ -1820,7 +1832,7 @@ def register(name: str, rule: FoundRule, replace: bool = False) -> None:
         raise ValueError(f"a registered function has a dotted name, such as 'scipy.signal.fftconvolve': {name!r}")
     rule.check()
     held = _REGISTERED.setdefault(name, {})
-    key = (rule.ranks, rule.settings)
+    key = _rule_key(rule)
     if key in held and not replace:
         raise ValueError(f"a rule for {name!r} at these ranks and settings is registered already; pass replace=True")
     held[key] = rule
@@ -1856,7 +1868,7 @@ def found_rules(name: str) -> tuple[FoundRule, ...]:
         TypeError: When the name is not text.
     """
     _function_name(name)
-    rules = {(r.ranks, r.settings): r for r in _shipped().get(name, ())}
+    rules = {_rule_key(r): r for r in _shipped().get(name, ())}
     rules.update(_REGISTERED.get(name, {}))
     return tuple(rules.values())
 
@@ -1960,8 +1972,8 @@ def _same_value(found: object, given: object) -> bool:
         )
     if is_bool(found) or is_bool(given):
         return is_bool(found) and is_bool(given) and bool(found) == bool(given)
-    if isinstance(found, int):
-        return is_one(given) and as_integer(given) == found
+    if is_one(found) or is_one(given):
+        return is_one(found) and is_one(given) and as_integer(found) == as_integer(given)
     if isinstance(found, str):
         # NumPy reads text settings, `kind=` and `order=`, as text only: not a NumPy array of text.
         return isinstance(given, str) and found == given
@@ -2104,4 +2116,4 @@ def _shipped() -> dict[str, tuple[FoundRule, ...]]:
     return _found.RULES
 
 
-_REGISTERED: dict[str, dict[tuple[tuple[int | None, ...], tuple[tuple[str, Any], ...]], FoundRule]] = {}
+_REGISTERED: dict[str, dict[tuple[tuple[int | None, ...], tuple[tuple[str, tuple[Any, ...]], ...]], FoundRule]] = {}

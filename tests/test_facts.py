@@ -1434,3 +1434,17 @@ def test_contradicting_facts_in_every_order(stated: list[tuple[str, str, str | i
                 for vals in itertools.product(range(6), repeat=len(names))
             )
 
+
+def test_holds_runs_nfkc_and_validation() -> None:
+    facts = sr.Facts().rank_at_least("B", 2)
+    assert facts.holds({}, runs={"B": (2, 3)}) is True
+    assert facts.holds({}, runs={"\uff22": (2, 3)}) is True
+    assert facts.holds({}, runs={"B": (2, 3), "\uff22": (2, 3)}) is True
+    assert facts.holds({}, runs={"\uff22": (2,)}) is False
+    for bad_runs in ({"B": (2, 3), "\uff22": (4, 5)}, {"\uff22": (4, 5), "B": (2, 3)}):
+        with pytest.raises(ValueError, match="run 'B' is given two sizes"):
+            facts.holds({}, runs=bad_runs)
+    for bad_val in ("23", b"23", bytearray(b"23"), 23, {1: 2, 3: 4}):
+        with pytest.raises(TypeError, match="are a sequence"):
+            facts.holds({}, runs={"B": bad_val})  # type: ignore[dict-item]
+

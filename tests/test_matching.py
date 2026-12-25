@@ -295,6 +295,15 @@ def test_known_known_runs_and_facts_are_checked() -> None:
         sr.match_shapes({"x": ("n",)}, {"x": (1,)}, known=[("n", 1)])  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         sr.match_shapes({"x": ("*B",)}, {"x": (1,)}, known_runs={"B": 1})  # type: ignore[dict-item]
+    for bad_val in ("23", b"23", bytearray(b"23"), {1: 2}):
+        with pytest.raises(TypeError):
+            sr.match_shapes({"x": ("*B",)}, {"x": (2, 3)}, known_runs={"B": bad_val})  # type: ignore[dict-item]
+    for bad_runs in ({"B": (2, 3), "\uff22": (4, 5)}, {"\uff22": (4, 5), "B": (2, 3)}):
+        with pytest.raises(ValueError, match="run 'B' is given two sizes"):
+            sr.match_shapes({"x": ("*B",)}, {"x": (2, 3)}, known_runs=bad_runs)
+    assert sr.match_shapes({"x": ("*B",)}, {"x": (2, 3)}, known_runs={"B": (2, 3), "\uff22": (2, 3)}) == Known(
+        Bindings(dims={}, runs={"B": (2, 3)})
+    )
     with pytest.raises(ValueError):
         sr.match_shapes({"x": ("*B",)}, {"x": (1,)}, known_runs={"*B": (1,)})
     with pytest.raises(TypeError):
