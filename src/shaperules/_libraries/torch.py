@@ -240,7 +240,7 @@ TORCH = Library(
     python_int_words=None,
     ints_in_object_arrays=False,
     methods_refused=frozenset(),
-    operand_axes={},
+    operand_axes={"vecdot": 64},
     arguments=ARGUMENTS,
     raises=raises.TORCH,
 )

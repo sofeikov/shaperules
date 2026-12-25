@@ -579,17 +579,20 @@ def _operands_within(
     NumPy's `dot`, `inner`, `broadcast_shapes` and `broadcast_arrays` take
     32 axes an operand (`Library.operand_axes`), and raise `RuntimeError`
     past them; `array-api-strict`'s `broadcast_shapes`, `broadcast_arrays`
-    and `vecdot` delegate to `np.broadcast_arrays` and share that limit.
-    `dot` and `inner` compare the sizes they sum first, and multiply by
-    an operand with no axes, so only a `Known` answer of operands that
-    each have an axis is refused. `vecdot` under `array-api-strict` checks
-    `axis` and the contracted sizes before calling `np.broadcast_arrays`,
-    so a `Known` answer or a `vecdot-batch` refusal is refused, while
-    other refusals and `Unknown` answers stay. `broadcast` counts the
-    axes before it compares the sizes, so its `Known`, `Unknown` and
-    `broadcast` refusal are all refused. A run of axes counts as none, and
-    an operand with more axes than `max_axes`, which the library cannot
-    make, is left to the rule. Asked with the library set.
+    and `vecdot` delegate to `np.broadcast_arrays` and share that limit;
+    torch's `vecdot` takes 64 axes an operand and raises `RuntimeError`
+    past them. `dot` and `inner` compare the sizes they sum first, and
+    multiply by an operand with no axes, so only a `Known` answer of
+    operands that each have an axis is refused. `vecdot` under
+    `array-api-strict` checks `axis` and the contracted sizes before
+    calling `np.broadcast_arrays`, so a `Known` answer or a `vecdot-batch`
+    refusal is refused, while other refusals and `Unknown` answers stay;
+    under torch, `vecdot` broadcasts first so `vecdot-batch` stays as it
+    is. `broadcast` counts the axes before it compares the sizes, so its
+    `Known`, `Unknown` and `broadcast` refusal are all refused. A run of
+    axes counts as none, and when `most < max_axes`, an operand with more
+    axes than `max_axes` (which the library cannot make) is left to the
+    rule. Asked with the library set.
     """
     if rule in ("dot", "inner"):
         if not isinstance(answer, Known):
@@ -600,7 +603,9 @@ def _operands_within(
             return None
     elif rule == "vecdot":
         if not isinstance(answer, Known) and not (
-            isinstance(answer, Refused) and answer.refusal.kind == "vecdot-batch"
+            isinstance(answer, Refused)
+            and answer.refusal.kind == "vecdot-batch"
+            and not LIBRARY.get().products.vecdot_broadcasts_first
         ):
             return None
         written = [*args[:2], *(kwargs[key] for key in ("a", "b") if key in kwargs)]
@@ -611,7 +616,7 @@ def _operands_within(
         operands = [as_shape(elementwise._one_axis(shape)) for shape in args]  # type: ignore[arg-type]
     counts = [sum(1 for size in shape if not isinstance(size, Run)) for shape in operands]
     over = next((count for count in counts if count > most), None)
-    if over is None or max_axes is not None and max(counts) > max_axes:
+    if over is None or (max_axes is not None and most < max_axes and max(counts) > max_axes):
         return None
     message = f"{rule}: this function supports up to {most} dimensions an operand, but an operand has {over}"
     return refused("too-many-axes", message, "RuntimeError")

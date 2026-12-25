@@ -558,6 +558,7 @@ class _Search:
         self.seen: set[Pipeline] = set()
         self.heap: list[tuple[AdapterOrder, Pipeline, Adapter | None]] = []
         self.truncated = False
+        self._shape_proven = False
         self._pass_iter: Iterator[tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]]] = iter(())
         self.coming: tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]] | None = None
         self.src_kept = [i for i, size in enumerate(source) if not self.sizes.equal(size, 1)]
@@ -569,10 +570,15 @@ class _Search:
 
     def has_more(self) -> bool:
         """Say whether unreturned candidates or an internal cap left work undone without running extra proofs."""
-        if self.truncated or self.heap:
+        if self.truncated:
+            return True
+        skip_copies = self.zero_copy and self._shape_proven
+        if any(adapter is not None or not (skip_copies and key[1] == 2) for key, _, adapter in self.heap):
             return True
         while self.coming is not None:
-            for steps, _ in self.coming[1]:
+            for steps, view_class in self.coming[1]:
+                if skip_copies and view_class == 2:
+                    continue
                 if steps not in self.seen:
                     return True
             self.coming = next(self._pass_iter, None)
@@ -585,7 +591,7 @@ class _Search:
         self._pass_iter = self._passes()
         self.coming = next(self._pass_iter, None)
         spare = _MAX_SPARE_PROOFS
-        shape_proven = False
+        self._shape_proven = False
         while True:
             while self.coming is not None and (not self.heap or self.heap[0][0][:3] >= self.coming[0]):
                 room = _MAX_PIPELINES
@@ -600,7 +606,10 @@ class _Search:
             if not self.heap:
                 break
             if spare <= 0:
-                if self.coming is not None or any(adapter is None for *_, adapter in self.heap):
+                skip_copies = self.zero_copy and self._shape_proven
+                if self.coming is not None or any(
+                    adapter is None and not (skip_copies and key[1] == 2) for key, _, adapter in self.heap
+                ):
                     self.truncated = True
                 break
             key, steps, adapter = heapq.heappop(self.heap)
@@ -608,19 +617,19 @@ class _Search:
                 spare += 1
                 yield adapter
                 continue
-            if self.zero_copy and shape_proven and key[1] == 2:
+            if self.zero_copy and self._shape_proven and key[1] == 2:
                 continue
             spare -= 1
             adapter = self._prove(steps, key[0])
             if adapter is None:
                 continue
-            shape_proven = True
+            self._shape_proven = True
             view_class = _view_class(adapter.view)
             if self.zero_copy and view_class == 2:
                 continue
             heapq.heappush(self.heap, ((key[0], view_class, *key[2:]), steps, adapter))
         yield from (adapter for *_, adapter in sorted(self.heap, key=itemgetter(0)) if adapter is not None)
-        if not shape_proven:
+        if not self._shape_proven:
             # No pipeline follows the axes: only then is the bare reshape given.
             steps = (AdapterStep(AdapterOp.RESHAPE, (self.target,)),)
             adapter = self._prove(steps, _mixes_axes(steps, self.source, self.sizes))
