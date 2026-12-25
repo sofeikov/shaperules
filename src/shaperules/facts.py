@@ -583,9 +583,11 @@ class Facts:
             True when no fact is broken.
 
         Raises:
-            TypeError: When `sizes` or `runs` is not a mapping, or a size
-                is not an integer, a bool among them.
-            ValueError: When a size is negative.
+            TypeError: When `sizes` or `runs` is not a mapping, a run's
+                sizes are not a sequence (a text or bytes among them), or a
+                size is not an integer, a bool among them.
+            ValueError: When a size is negative, or two spellings of one
+                run name are given two sizes.
         """
         sizes = _integers(sizes)
         if runs is not None and not isinstance(runs, Mapping):

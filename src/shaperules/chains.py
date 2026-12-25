@@ -277,6 +277,30 @@ class Ref:
             raise ValueError(f"a step reference cannot be negative: {self.to}")
 
 
+def _snapshot(value: Any) -> Any:
+    """Defensively copy mutable containers so caller mutations cannot alter a `Step`."""
+    kind = type(value)
+    if kind is list:
+        return [_snapshot(item) for item in value]
+    if kind is tuple:
+        return tuple(_snapshot(item) for item in value)
+    if kind is dict or kind is MappingProxyType:
+        return MappingProxyType({k: _snapshot(v) for k, v in value.items()})
+    return value
+
+
+def _thaw(value: Any) -> Any:
+    """Undo `MappingProxyType` snapshots so `Step.__reduce__` stays picklable."""
+    kind = type(value)
+    if kind is MappingProxyType or kind is dict:
+        return {k: _thaw(v) for k, v in value.items()}
+    if kind is list:
+        return [_thaw(item) for item in value]
+    if kind is tuple:
+        return tuple(_thaw(item) for item in value)
+    return value
+
+
 def _step(rule: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Step:
     return Step(rule, *args, **kwargs)
 
@@ -320,13 +344,13 @@ class Step:
         if "facts" in kwargs:
             raise ValueError("pass facts to requires, not to a Step")
         object.__setattr__(self, "rule", rule)
-        object.__setattr__(self, "args", args)
-        object.__setattr__(self, "kwargs", MappingProxyType(dict(kwargs)))
+        object.__setattr__(self, "args", _snapshot(args))
+        object.__setattr__(self, "kwargs", MappingProxyType({k: _snapshot(v) for k, v in kwargs.items()}))
 
     def __reduce__(
         self,
     ) -> tuple[Callable[[str, tuple[Any, ...], dict[str, Any]], Step], tuple[str, tuple[Any, ...], dict[str, Any]]]:
-        return (_step, (self.rule, self.args, dict(self.kwargs)))
+        return (_step, (self.rule, _thaw(self.args), _thaw(self.kwargs)))
 
 
 def _chain(inputs: dict[str, Shape], steps: tuple[Step, ...], layouts: dict[str, Layout]) -> Chain:

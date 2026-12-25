@@ -1231,9 +1231,11 @@ def substitute_shape(
 
     Raises:
         ValueError: When the names given make a size negative, or never a
-            size whatever the names left are, or a size given is negative.
-        TypeError: When a size given is not an integer, or a name is not
-            text or a name's size.
+            size whatever the names left are, a size given is negative, or
+            two spellings of one run name are given two sizes.
+        TypeError: When a size given is not an integer, a name is not
+            text or a name's size, or `runs` is not a mapping from names
+            to sequences of sizes.
     """
     sizes = _integers(sizes)
     named = {} if runs is None else _run_sizes(runs)
@@ -1253,9 +1255,20 @@ _V = TypeVar("_V")
 
 def _run_sizes(runs: Mapping[str, _V]) -> Mapping[str, _V]:
     """The sizes of runs by name, each name read in NFKC form as `Run` reads it."""
+    if not isinstance(runs, Mapping):
+        raise TypeError(f"runs is a mapping from names to sizes, not {type(runs).__name__}")
+    for name, value in runs.items():
+        if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+            raise TypeError(f"the sizes of run {name!r} are a sequence, not {type(value).__name__}")
     if all(not isinstance(name, str) or name.isascii() for name in runs):
         return runs
-    return {unicodedata.normalize("NFKC", name) if isinstance(name, str) else name: v for name, v in runs.items()}
+    out: dict[str, _V] = {}
+    for name, value in runs.items():
+        key = unicodedata.normalize("NFKC", name) if isinstance(name, str) else name
+        if key in out and out[key] != value:
+            raise ValueError(f"run {key!r} is given two sizes: {out[key]!r} and {value!r}")
+        out[key] = value
+    return out
 
 
 def fmt(value: DimLike | Run, display: Callable[[str], str] | None = None) -> str:

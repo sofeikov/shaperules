@@ -2284,3 +2284,54 @@ def test_large_computed_step_shapes_in_requires_and_given_by() -> None:
     with pytest.raises(sr.UnsupportedArgument):
         bad_lit = Chain({"x": (2**62,)}, [Step("repeat", Ref("x"), 2), Step("reshape", Ref(0), (big,))])
         sr.requires(bad_lit, no_copy=True)
+
+
+def test_step_snapshots_mutable_args_and_kwargs() -> None:
+    """Mutating caller lists or dicts after Step/Chain creation cannot alter Step or bypass DAG checks."""
+    from types import MappingProxyType
+
+    operands = [Ref("x"), Ref("x")]
+    step = Step("concatenate", operands, axis=0)
+    chain = Chain({"x": ("n", 3)}, [step])
+    assert type(step.args[0]) is list
+    operands.append(Ref(99))
+    operands[0] = Ref("missing")
+    assert step.args == ([Ref("x"), Ref("x")],)
+    assert sr.requires(chain).guard == TRUE
+
+    # Nested list inside a tuple (e.g., an index key containing a list).
+    idx_list: list[Any] = [0, 1]
+    key = (idx_list, slice(None))
+    idx_step = Step("index", Ref("x"), key)
+    assert type(idx_step.args[1]) is tuple and type(idx_step.args[1][0]) is list
+    idx_list.append(Ref("missing"))
+    idx_list[0] = Ref(5)
+    assert idx_step.args[1] == ([0, 1], slice(None))
+
+    # Dict inside kwargs is snapshotted as a read-only MappingProxyType with copied nested lists.
+    nested_list = [0, 1]
+    settings_dict: dict[str, Any] = {"axes": nested_list}
+    fn_step = Step("function_shape", "numpy.transpose", Ref("x"), settings=settings_dict)
+    assert isinstance(fn_step.kwargs["settings"], MappingProxyType)
+    assert type(fn_step.kwargs["settings"]["axes"]) is list
+    settings_dict["extra"] = Ref("missing")
+    nested_list.append(2)
+    assert dict(fn_step.kwargs["settings"]) == {"axes": [0, 1]}
+    with pytest.raises(TypeError):
+        fn_step.kwargs["settings"]["axes"] = (0, 1)
+    # Round-trips through pickle and copy.deepcopy even with MappingProxyType snapshots.
+    assert pickle.loads(pickle.dumps(fn_step)) == fn_step
+    assert copy.deepcopy(fn_step) == fn_step
+
+    # Wrapping a mutable dict in MappingProxyType before passing still isolates the Step.
+    backing: dict[str, Any] = {"axes": [1, 0]}
+    mp_step = Step("function_shape", "numpy.transpose", Ref("x"), settings=MappingProxyType(backing))
+    backing["axes"].append(2)
+    backing["other"] = 1
+    assert dict(mp_step.kwargs["settings"]) == {"axes": [1, 0]}
+
+    # dataclasses.replace also snapshots fresh caller containers.
+    arg_list = [Ref("x")]
+    replaced = replace(step, args=(arg_list,))
+    arg_list.append(Ref(99))
+    assert replaced.args == ([Ref("x")],)
