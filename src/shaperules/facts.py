@@ -116,6 +116,7 @@ class Facts:
         "_low",
         "_high",
         "_within",
+        "_raw_within",
         "_rank",
         "_fixed",
         "_others",
@@ -131,6 +132,7 @@ class Facts:
     _low: dict[str, int]
     _high: dict[str, int]
     _within: tuple[tuple[str, Dim], ...]
+    _raw_within: tuple[tuple[str, Dim], ...]
     _rank: dict[str, int]
     _fixed: dict[str, int | PolyForm]
     _others: tuple[tuple[dict[str, int | PolyForm], tuple[tuple[str, Dim], ...]], ...]
@@ -173,12 +175,15 @@ class Facts:
                 )
                 dropped = set()
                 fixed = _fixed(low, high, within, equations, excluded, divisors, dropped=dropped)
+        raw_within = within
         others: list[tuple[dict[str, int | PolyForm], tuple[tuple[str, Dim], ...]]] = []
         if fixed:
             _check_fixed(within, fixed, low, high, excluded, divisors, neq_pairs)
             for other in _other_values(fixed, _equations(sizes), low, high, within, excluded, divisors, dropped):
                 others.append((other, _rewritten(within, other)))
             within = _rewritten(within, fixed)
+            if within == raw_within:
+                raw_within = within
         pruned_neq: set[tuple[str, str]] = set()
         for a, b in neq_pairs:
             sa = fixed.get(a, forms.atom(a))
@@ -221,6 +226,7 @@ class Facts:
         object.__setattr__(self, "_low", low)
         object.__setattr__(self, "_high", high)
         object.__setattr__(self, "_within", within)
+        object.__setattr__(self, "_raw_within", raw_within)
         object.__setattr__(self, "_rank", rank)
         object.__setattr__(self, "_fixed", fixed)
         object.__setattr__(self, "_others", tuple(others))
@@ -537,6 +543,8 @@ class Facts:
             value: Dim | int = size
         else:
             value = dim(size)
+        if not self._fixed:
+            return self._bounds(value, {}, self._within)
         low, high = self._bounds(value, self._fixed, self._within)
         for fixed, within in self._others:
             # With `d == 64*g` and `d == h*w`, only `h*w` in place of `d` shows that `b*d - b*h*w` is 0.
@@ -545,31 +553,43 @@ class Facts:
                 low = other_low
             if other_high is not None and (high is None or other_high < high):
                 high = other_high
+        if (
+            isinstance(value, PolyForm)
+            and (low is None or high is None or low < high)
+            and (
+                bool(self._others)
+                or self._raw_within is not self._within
+                or any(n in self._fixed for n in forms.names(value))
+            )
+        ):
+            # Also bound the original form before substitution so a formula substitution
+            # (such as `n == m - 1`, `n == a*b`, or `k == 2*a` with `k <= n`) never weakens
+            # an interval, quadratic, swap, or division bound on the original names (#224, #461).
+            orig_low, orig_high = self._bounds(value, {}, self._raw_within)
+            if orig_low is not None and (low is None or orig_low > low):
+                low = orig_low
+            if orig_high is not None and (high is None or orig_high < high):
+                high = orig_high
         return low, high
 
     def _bounds(
-        self, value: Dim, fixed: Mapping[str, int | PolyForm], within: tuple[tuple[str, Dim], ...]
+        self,
+        value: Dim,
+        fixed: Mapping[str, int | PolyForm],
+        within: tuple[tuple[str, Dim], ...],
+        *,
+        want_low: bool = True,
+        want_high: bool = True,
     ) -> tuple[int | None, int | None]:
         """`bounds`, with the names written as `fixed` has them and `within` the facts `name <= size` over the rest."""
-        original = value
         if fixed and isinstance(value, PolyForm):
             # The names the facts fix are written as their values first:
             # with n == 1 an interval cannot see that n*m - m is 0.
             sub = forms.substitute_bounded(value, fixed, max_terms=max(forms.MAX_TERMS, len(value.terms)))
             if sub is not None:
                 value = sub
+                fixed = {}
         low, high, divided = _interval(value, self._low, self._high)
-        if original is not value:
-            # A formula substitution such as `n == m - 1` can bring in negative terms
-            # that loosen the interval of `n*k` or `n*n`: keep the tighter of both,
-            # whether or not the substituted one has an end (#224: `k*n + 1` with
-            # `n == k - 1` and `1 <= k <= 2` is `k*k - k + 1`, at least 0, where
-            # the original is at least 1).
-            orig_low, orig_high, _ = _interval(original, self._low, self._high)
-            if orig_low is not None and (low is None or orig_low > low):
-                low = orig_low
-            if orig_high is not None and (high is None or orig_high < high):
-                high = orig_high
         if isinstance(value, PolyForm) and value._depth == 0:
             quad = forms._univariate_quadratic(value)
             if quad is not None:
@@ -581,35 +601,62 @@ class Facts:
                 if q_high is not None and (high is None or q_high < high):
                     high = q_high
             else:
-                if low is None:
-                    q_low = forms._quadratic_lower_bound(value)
-                    if q_low is not None:
-                        low = q_low
-                if high is None:
-                    neg_low = forms._quadratic_lower_bound(forms.neg(value))
-                    if neg_low is not None:
-                        high = -neg_low
+                max_deg = 0
+                has_pos = has_neg = has_pos_sq = has_neg_sq = False
+                for m, c in value.terms:
+                    deg = len(m)
+                    if deg > 2:
+                        max_deg = deg
+                        break
+                    if deg:
+                        if deg > max_deg:
+                            max_deg = deg
+                        if c > 0:
+                            has_pos = True
+                            if deg == 2 and m[0] == m[1]:
+                                has_pos_sq = True
+                        else:
+                            has_neg = True
+                            if deg == 2 and m[0] == m[1]:
+                                has_neg_sq = True
+                if max_deg == 2:
+                    if want_low and has_neg and has_pos_sq:
+                        q_low = forms._quadratic_lower_bound(value)
+                        if q_low is not None and (low is None or q_low > low):
+                            low = q_low
+                    if want_high and has_pos and has_neg_sq:
+                        neg_low = forms._quadratic_lower_bound(forms.neg(value))
+                        if neg_low is not None and (high is None or -neg_low < high):
+                            high = -neg_low
         if isinstance(value, PolyForm) and within:
-            for swapped in _swaps(value, within, lower=True):
-                found, _, _ = _interval(swapped, self._low, self._high)
-                if found is not None and (low is None or found > low):
-                    low = found
-            for swapped in _swaps(value, within, lower=False):
-                _, found, _ = _interval(swapped, self._low, self._high)
-                if found is not None and (high is None or found < high):
-                    high = found
-        if divided and (low is None or high is None) and isinstance(value, PolyForm) and _mixed(value, within):
-            # The interval bounds a division by itself, and finds no bound
-            # for `n - n//2`, where `n` and `n//2` each grow: with the
-            # division relaxed to its range it is at least `(2*n - n)/2`.
-            if low is None and (relaxed := forms.relaxed(value, upper=False)) is not None:
+            if want_low:
+                for swapped in _swaps(value, within, lower=True):
+                    found, _, _ = _interval(swapped, self._low, self._high)
+                    if found is not None and (low is None or found > low):
+                        low = found
+            if want_high:
+                for swapped in _swaps(value, within, lower=False):
+                    _, found, _ = _interval(swapped, self._low, self._high)
+                    if found is not None and (high is None or found < high):
+                        high = found
+        if divided and isinstance(value, PolyForm) and _mixed(value, within):
+            # The interval bounds a division by itself, and gives a weak or missing bound
+            # for `n - n//2`, where `n` and `n//2` each grow: with the division relaxed to
+            # its range it is at least `(2*n - n)/2` and at most `(2*n - n + 1)/2`.
+            if want_low and (relaxed := forms.relaxed(value, upper=False)) is not None:
                 looser, times = relaxed
-                least = self._bounds(looser, fixed, within)[0]
-                low = None if least is None else -(-least // times)
-            if high is None and (relaxed := forms.relaxed(value, upper=True)) is not None:
+                least = self._bounds(looser, fixed, within, want_high=False)[0]
+                if least is not None:
+                    r_low = -(-least // times)
+                    if low is None or r_low > low:
+                        low = r_low
+            if want_high and (relaxed := forms.relaxed(value, upper=True)) is not None:
                 looser, times = relaxed
-                most = self._bounds(looser, fixed, within)[1]
-                high = None if most is None else most // times
+                most = self._bounds(looser, fixed, within, want_low=False)[1]
+                if most is not None:
+                    r_high = most // times
+                    if high is None or r_high < high:
+                        high = r_high
         return low, high
 
     def holds(
