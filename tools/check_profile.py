@@ -230,25 +230,26 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
     counts: dict[str, Counter[str]] = {}
     wrong: dict[str, list[Any]] = {}
     for rule in selected:
-        calls = meant(library.calls(rule.numpy), rule.numpy)
-        numpy_call = reference.call(rule.numpy)
         found: Counter[str] = Counter()
-        for case in rule.cases():
-            asked = ask(rules, rule, case)
-            for call in calls or [libraries.Call(NO_COUNTERPART, library.call(rule.numpy))]:
-                answer = library.answer(case.function(call.function), case.operands())
-                got = verdict(asked, answer)
-                if got.startswith("wrong") and unseen_values(rule, case, reference, numpy_call):
-                    got = UNSEEN
-                found[got] += 1
-                if not got.startswith("wrong"):
-                    continue
-                key = f"{rule.name}|{call.label}|{got}"
-                example = [case.size(), case.text(rule.numpy), str(asked), compare.answer_text(answer, library)]
-                entry = wrong.setdefault(key, [0, example])
-                entry[0] += 1
-                if example[0] < entry[1][0]:
-                    entry[1] = example
+        for numpy_name, cases in rule.grids():
+            calls = meant(library.calls(numpy_name), numpy_name)
+            numpy_call = reference.call(numpy_name)
+            for case in cases():
+                asked = ask(rules, rule, case)
+                for call in calls or [libraries.Call(NO_COUNTERPART, library.call(numpy_name))]:
+                    answer = library.answer(case.function(call.function), case.operands())
+                    got = verdict(asked, answer)
+                    if got.startswith("wrong") and unseen_values(rule, case, reference, numpy_call):
+                        got = UNSEEN
+                    found[got] += 1
+                    if not got.startswith("wrong"):
+                        continue
+                    key = f"{rule.name}|{call.label}|{got}"
+                    example = [case.size(), case.text(numpy_name), str(asked), compare.answer_text(answer, library)]
+                    entry = wrong.setdefault(key, [0, example])
+                    entry[0] += 1
+                    if example[0] < entry[1][0]:
+                        entry[1] = example
         counts[rule.name] = found
     wrong_values: dict[str, Any] = {}
     if shard is None or shard[0] == 0:

@@ -419,6 +419,17 @@ class _Torch(Library):
         def zeros_like(a: Any, shape: Any = None) -> Any:
             return torch.zeros_like(a) if shape is None else a.new_zeros(shape)
 
+        def ones_like(a: Any, shape: Any = None) -> Any:
+            return torch.ones_like(a) if shape is None else a.new_ones(shape)
+
+        def empty_like(a: Any, shape: Any = None) -> Any:
+            return torch.empty_like(a) if shape is None else a.new_empty(shape)
+
+        def full_like(a: Any, fill_value: Any, shape: Any = None) -> Any:
+            if shape is None:
+                return torch.full_like(a, fill_value)
+            return a.new_full((shape,) if isinstance(shape, int) else shape, fill_value)
+
         def result_type(*operands: Any) -> Any:
             if len(operands) != 2:
                 raise NoCounterpart("torch.result_type takes two operands")
@@ -481,6 +492,9 @@ class _Torch(Library):
             "broadcast_arrays": [Call("torch.broadcast_tensors", torch.broadcast_tensors)],
             "clip": [Call("torch.clamp", torch.clamp)],
             "zeros_like": [Call("torch.zeros_like", zeros_like, "shape=: a.new_zeros(shape)")],
+            "ones_like": [Call("torch.ones_like", ones_like, "shape=: a.new_ones(shape)")],
+            "empty_like": [Call("torch.empty_like", empty_like, "shape=: a.new_empty(shape)")],
+            "full_like": [Call("torch.full_like", full_like, "shape=: a.new_full(shape, fill_value) (int as 1-tuple)")],
             "pad": [Call("torch.nn.functional.pad", pad,
                          "pad_width as a flat list, last axis first; edge: replicate, wrap: circular; "
                          "but in constant, no widths of 0 for the first axes")],
@@ -927,6 +941,21 @@ class _Strict(Library):
                 raise NoCounterpart("zeros_like has no shape")
             return xp.zeros_like(a)
 
+        def ones_like(a: Any, shape: Any = None) -> Any:
+            if shape is not None:
+                raise NoCounterpart("ones_like has no shape")
+            return xp.ones_like(a)
+
+        def empty_like(a: Any, shape: Any = None) -> Any:
+            if shape is not None:
+                raise NoCounterpart("empty_like has no shape")
+            return xp.empty_like(a)
+
+        def full_like(a: Any, fill_value: Any, shape: Any = None) -> Any:
+            if shape is not None:
+                raise NoCounterpart("full_like has no shape")
+            return xp.full_like(a, fill_value)
+
         def reduction(function: Any) -> Any:
             def reduce(a: Any, axis: Any = None, keepdims: bool = False) -> Any:
                 return function(a, axis=tuple(axis) if isinstance(axis, list) else axis, keepdims=keepdims)
@@ -941,6 +970,9 @@ class _Strict(Library):
             "squeeze": [Call("xp.squeeze", squeeze, "axis by keyword")],
             "cumsum": [Call("xp.cumulative_sum", cumulative, "axis=None: of the array reshaped to (-1,), axis=0")],
             "zeros_like": [Call("xp.zeros_like", zeros_like, "no shape=")],
+            "ones_like": [Call("xp.ones_like", ones_like, "no shape=")],
+            "empty_like": [Call("xp.empty_like", empty_like, "no shape=")],
+            "full_like": [Call("xp.full_like", full_like, "no shape=")],
             "repeat": [Call("xp.repeat", lambda a, repeats, axis=None: xp.repeat(
                 a, xp.asarray(repeats, dtype=xp.int64) if isinstance(repeats, list) else repeats, axis=axis),
                 "a list of counts as an int64 array")],
@@ -1048,6 +1080,15 @@ class _Mlx(Library):
         def zeros_like(a: Any, shape: Any = None) -> Any:
             return mx.zeros_like(a) if shape is None else mx.zeros(shape, dtype=a.dtype)
 
+        def ones_like(a: Any, shape: Any = None) -> Any:
+            return mx.ones_like(a) if shape is None else mx.ones(shape, dtype=a.dtype)
+
+        def empty_like(a: Any, shape: Any = None) -> Any:
+            return mx.empty_like(a) if shape is None else mx.empty(shape, dtype=a.dtype)
+
+        def full_like(a: Any, fill_value: Any, shape: Any = None) -> Any:
+            return mx.full_like(a, fill_value) if shape is None else mx.full(shape, fill_value, dtype=a.dtype)
+
         def diff(a: Any, n: int = 1, axis: int = -1, prepend: Any = None, append: Any = None) -> Any:
             if prepend is not None or append is not None:
                 raise NoCounterpart("mx.diff has no prepend or append")
@@ -1070,6 +1111,9 @@ class _Mlx(Library):
             "pad": [Call("mx.pad", pad, "constant and edge only")],
             "diff": [Call("mx.diff", diff, "no prepend or append")],
             "zeros_like": [Call("mx.zeros_like", zeros_like, "shape=: mx.zeros(shape, dtype=a.dtype)")],
+            "ones_like": [Call("mx.ones_like", ones_like, "shape=: mx.ones(shape, dtype=a.dtype)")],
+            "empty_like": [Call("mx.empty_like", empty_like, "shape=: mx.empty(shape, dtype=a.dtype)")],
+            "full_like": [Call("mx.full_like", full_like, "shape=: mx.full(shape, fill_value, dtype=a.dtype)")],
             "divmod": [Call("mx.divmod", lambda a, b: tuple(mx.divmod(a, b)), "the list it returns as a tuple")],
             # NumPy's names that MLX spells otherwise, and only MLX: an alias in `_ALIASES` would find
             # array-api-strict's `max` for `amax` too.

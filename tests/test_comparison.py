@@ -43,7 +43,7 @@ def test_every_library_is_measured() -> None:
 
 def test_the_comparison_is_of_this_grid() -> None:
     # A rule added to the grid, or an argument, without measuring again.
-    grid = {rule.name: sum(1 for _ in rule.cases()) for rule in compare.RULES}
+    grid = {rule.name: sum(1 for _, cases in rule.grids() for _ in cases()) for rule in compare.RULES}
     assert DATA["libraries"]["numpy"]["grid"] == grid
     for name, entry in DATA["libraries"].items():
         assert len(entry["rows"]) == len(compare.ROWS), name

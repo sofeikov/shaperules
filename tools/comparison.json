@@ -283,6 +283,12 @@
     "divmod": [],
     "dot": [],
     "dstack": [],
+    "empty_like": [
+     [
+      "xp.empty_like",
+      "no shape="
+     ]
+    ],
     "equal": [
      [
       "xp.equal",
@@ -326,6 +332,12 @@
     "fmin": [],
     "fmod": [],
     "frexp": [],
+    "full_like": [
+     [
+      "xp.full_like",
+      "no shape="
+     ]
+    ],
     "gcd": [],
     "greater": [
      [
@@ -538,6 +550,12 @@
      [
       "xp.not_equal",
       ""
+     ]
+    ],
+    "ones_like": [
+     [
+      "xp.ones_like",
+      "no shape="
      ]
     ],
     "outer": [
@@ -1731,6 +1749,22 @@
    "shapes": {
     "broadcast": [
      [
+      "xp.add",
+      "same shape",
+      2479,
+      "add(a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "xp.add",
+      "refused",
+      4746,
+      "add(a(0,), a(2,))",
+      "ValueError",
+      "ValueError"
+     ],
+     [
       "xp.broadcast_shapes",
       "same shape",
       2479,
@@ -1951,6 +1985,54 @@
     ],
     "like": [
      [
+      "xp.empty_like",
+      "same shape",
+      85,
+      "empty_like(a(), shape=None)",
+      "()",
+      "()"
+     ],
+     [
+      "xp.empty_like",
+      "no counterpart",
+      510,
+      "empty_like(a(), shape=2)",
+      "(2,)",
+      "no counterpart"
+     ],
+     [
+      "xp.full_like",
+      "same shape",
+      85,
+      "full_like(a(), 0, shape=None)",
+      "()",
+      "()"
+     ],
+     [
+      "xp.full_like",
+      "no counterpart",
+      510,
+      "full_like(a(), 0, shape=2)",
+      "(2,)",
+      "no counterpart"
+     ],
+     [
+      "xp.ones_like",
+      "same shape",
+      85,
+      "ones_like(a(), shape=None)",
+      "()",
+      "()"
+     ],
+     [
+      "xp.ones_like",
+      "no counterpart",
+      510,
+      "ones_like(a(), shape=2)",
+      "(2,)",
+      "no counterpart"
+     ],
+     [
       "xp.zeros_like",
       "same shape",
       85,
@@ -1961,7 +2043,7 @@
      [
       "xp.zeros_like",
       "no counterpart",
-      425,
+      510,
       "zeros_like(a(), shape=2)",
       "(2,)",
       "no counterpart"
@@ -3018,6 +3100,12 @@
       ""
      ]
     ],
+    "empty_like": [
+     [
+      "jnp.empty_like",
+      ""
+     ]
+    ],
     "equal": [
      [
       "jnp.equal",
@@ -3093,6 +3181,12 @@
     "frexp": [
      [
       "jnp.frexp",
+      ""
+     ]
+    ],
+    "full_like": [
+     [
+      "jnp.full_like",
       ""
      ]
     ],
@@ -3412,6 +3506,12 @@
     "not_equal": [
      [
       "jnp.not_equal",
+      ""
+     ]
+    ],
+    "ones_like": [
+     [
+      "jnp.ones_like",
       ""
      ]
     ],
@@ -4407,6 +4507,7 @@
      "ValueError"
     ],
     "broadcast|broadcast": [
+     "TypeError",
      "ValueError"
     ],
     "clip|broadcast": [
@@ -4499,6 +4600,7 @@
      "TypeError"
     ],
     "like|negative-size": [
+     "MLIRError",
      "TypeError"
     ],
     "matmul|matmul-batch": [
@@ -4886,6 +4988,22 @@
    "shapes": {
     "broadcast": [
      [
+      "jnp.add",
+      "same shape",
+      2479,
+      "add(a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "jnp.add",
+      "refused",
+      4746,
+      "add(a(0,), a(2,))",
+      "ValueError",
+      "TypeError"
+     ],
+     [
       "jnp.broadcast_shapes",
       "same shape",
       2479,
@@ -5170,6 +5288,54 @@
     ],
     "like": [
      [
+      "jnp.empty_like",
+      "same shape",
+      425,
+      "empty_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "jnp.empty_like",
+      "refused",
+      170,
+      "empty_like(a(), shape=-1)",
+      "ValueError",
+      "MLIRError"
+     ],
+     [
+      "jnp.full_like",
+      "same shape",
+      425,
+      "full_like(a(), 0, shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "jnp.full_like",
+      "refused",
+      170,
+      "full_like(a(), 0, shape=-1)",
+      "ValueError",
+      "TypeError"
+     ],
+     [
+      "jnp.ones_like",
+      "same shape",
+      425,
+      "ones_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "jnp.ones_like",
+      "refused",
+      170,
+      "ones_like(a(), shape=-1)",
+      "ValueError",
+      "TypeError"
+     ],
+     [
       "jnp.zeros_like",
       "same shape",
       425,
@@ -5180,7 +5346,7 @@
      [
       "jnp.zeros_like",
       "refused",
-      85,
+      170,
       "zeros_like(a(), shape=-1)",
       "ValueError",
       "TypeError"
@@ -6679,6 +6845,12 @@
       ""
      ]
     ],
+    "empty_like": [
+     [
+      "jnp.empty_like",
+      ""
+     ]
+    ],
     "equal": [
      [
       "jnp.equal",
@@ -6754,6 +6926,12 @@
     "frexp": [
      [
       "jnp.frexp",
+      ""
+     ]
+    ],
+    "full_like": [
+     [
+      "jnp.full_like",
       ""
      ]
     ],
@@ -7073,6 +7251,12 @@
     "not_equal": [
      [
       "jnp.not_equal",
+      ""
+     ]
+    ],
+    "ones_like": [
+     [
+      "jnp.ones_like",
       ""
      ]
     ],
@@ -8074,6 +8258,7 @@
      "ValueError"
     ],
     "broadcast|broadcast": [
+     "TypeError",
      "ValueError"
     ],
     "clip|broadcast": [
@@ -8166,6 +8351,7 @@
      "TypeError"
     ],
     "like|negative-size": [
+     "MLIRError",
      "TypeError"
     ],
     "matmul|matmul-batch": [
@@ -8553,6 +8739,22 @@
    "shapes": {
     "broadcast": [
      [
+      "jnp.add",
+      "same shape",
+      2479,
+      "add(a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "jnp.add",
+      "refused",
+      4746,
+      "add(a(0,), a(2,))",
+      "ValueError",
+      "TypeError"
+     ],
+     [
       "jnp.broadcast_shapes",
       "same shape",
       2479,
@@ -8837,6 +9039,54 @@
     ],
     "like": [
      [
+      "jnp.empty_like",
+      "same shape",
+      425,
+      "empty_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "jnp.empty_like",
+      "refused",
+      170,
+      "empty_like(a(), shape=-1)",
+      "ValueError",
+      "MLIRError"
+     ],
+     [
+      "jnp.full_like",
+      "same shape",
+      425,
+      "full_like(a(), 0, shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "jnp.full_like",
+      "refused",
+      170,
+      "full_like(a(), 0, shape=-1)",
+      "ValueError",
+      "TypeError"
+     ],
+     [
+      "jnp.ones_like",
+      "same shape",
+      425,
+      "ones_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "jnp.ones_like",
+      "refused",
+      170,
+      "ones_like(a(), shape=-1)",
+      "ValueError",
+      "TypeError"
+     ],
+     [
       "jnp.zeros_like",
       "same shape",
       425,
@@ -8847,7 +9097,7 @@
      [
       "jnp.zeros_like",
       "refused",
-      85,
+      170,
       "zeros_like(a(), shape=-1)",
       "ValueError",
       "TypeError"
@@ -10311,6 +10561,12 @@
     ],
     "dot": [],
     "dstack": [],
+    "empty_like": [
+     [
+      "mx.empty_like",
+      "shape=: mx.empty(shape, dtype=a.dtype)"
+     ]
+    ],
     "equal": [
      [
       "mx.equal",
@@ -10354,6 +10610,12 @@
     "fmin": [],
     "fmod": [],
     "frexp": [],
+    "full_like": [
+     [
+      "mx.full_like",
+      "shape=: mx.full(shape, fill_value, dtype=a.dtype)"
+     ]
+    ],
     "gcd": [],
     "greater": [
      [
@@ -10566,6 +10828,12 @@
      [
       "mx.not_equal",
       ""
+     ]
+    ],
+    "ones_like": [
+     [
+      "mx.ones_like",
+      "shape=: mx.ones(shape, dtype=a.dtype)"
      ]
     ],
     "outer": [
@@ -11807,6 +12075,22 @@
    "shapes": {
     "broadcast": [
      [
+      "mx.add",
+      "same shape",
+      2479,
+      "add(a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "mx.add",
+      "refused",
+      4746,
+      "add(a(0,), a(2,))",
+      "ValueError",
+      "ValueError"
+     ],
+     [
       "mx.broadcast_shapes",
       "same shape",
       2479,
@@ -12075,6 +12359,54 @@
     ],
     "like": [
      [
+      "mx.empty_like",
+      "same shape",
+      425,
+      "empty_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "mx.empty_like",
+      "refused",
+      170,
+      "empty_like(a(), shape=-1)",
+      "ValueError",
+      "ValueError"
+     ],
+     [
+      "mx.full_like",
+      "same shape",
+      425,
+      "full_like(a(), 0, shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "mx.full_like",
+      "refused",
+      170,
+      "full_like(a(), 0, shape=-1)",
+      "ValueError",
+      "ValueError"
+     ],
+     [
+      "mx.ones_like",
+      "same shape",
+      425,
+      "ones_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "mx.ones_like",
+      "refused",
+      170,
+      "ones_like(a(), shape=-1)",
+      "ValueError",
+      "ValueError"
+     ],
+     [
       "mx.zeros_like",
       "same shape",
       425,
@@ -12085,7 +12417,7 @@
      [
       "mx.zeros_like",
       "refused",
-      85,
+      170,
       "zeros_like(a(), shape=-1)",
       "ValueError",
       "ValueError"
@@ -13319,6 +13651,12 @@
       ""
      ]
     ],
+    "empty_like": [
+     [
+      "np.empty_like",
+      ""
+     ]
+    ],
     "equal": [
      [
       "np.equal",
@@ -13394,6 +13732,12 @@
     "frexp": [
      [
       "np.frexp",
+      ""
+     ]
+    ],
+    "full_like": [
+     [
+      "np.full_like",
       ""
      ]
     ],
@@ -13718,6 +14062,12 @@
     "not_equal": [
      [
       "np.not_equal",
+      ""
+     ]
+    ],
+    "ones_like": [
+     [
+      "np.ones_like",
       ""
      ]
     ],
@@ -14683,7 +15033,7 @@
     }
    },
    "grid": {
-    "broadcast": 7225,
+    "broadcast": 14450,
     "broadcast_arrays": 7225,
     "broadcast_to": 7225,
     "clip": 6970,
@@ -14697,7 +15047,7 @@
     "hstack": 1686,
     "index": 4420,
     "inner": 7225,
-    "like": 510,
+    "like": 2380,
     "matmul": 7225,
     "moveaxis": 935,
     "outer": 7225,
@@ -15566,6 +15916,12 @@
       ""
      ]
     ],
+    "empty_like": [
+     [
+      "torch.empty_like",
+      "shape=: a.new_empty(shape)"
+     ]
+    ],
     "equal": [
      [
       "torch.eq",
@@ -15637,6 +15993,12 @@
      [
       "torch.frexp",
       ""
+     ]
+    ],
+    "full_like": [
+     [
+      "torch.full_like",
+      "shape=: a.new_full(shape, fill_value) (int as 1-tuple)"
      ]
     ],
     "gcd": [
@@ -15924,6 +16286,12 @@
      [
       "torch.not_equal",
       ""
+     ]
+    ],
+    "ones_like": [
+     [
+      "torch.ones_like",
+      "shape=: a.new_ones(shape)"
      ]
     ],
     "outer": [
@@ -17337,6 +17705,22 @@
    "shapes": {
     "broadcast": [
      [
+      "torch.add",
+      "same shape",
+      2479,
+      "add(a(), a())",
+      "()",
+      "()"
+     ],
+     [
+      "torch.add",
+      "refused",
+      4746,
+      "add(a(0,), a(2,))",
+      "ValueError",
+      "RuntimeError"
+     ],
+     [
       "torch.broadcast_shapes",
       "same shape",
       2479,
@@ -17677,6 +18061,54 @@
     ],
     "like": [
      [
+      "torch.empty_like",
+      "same shape",
+      425,
+      "empty_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "torch.empty_like",
+      "refused",
+      170,
+      "empty_like(a(), shape=-1)",
+      "ValueError",
+      "RuntimeError"
+     ],
+     [
+      "torch.full_like",
+      "same shape",
+      425,
+      "full_like(a(), 0, shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "torch.full_like",
+      "refused",
+      170,
+      "full_like(a(), 0, shape=-1)",
+      "ValueError",
+      "RuntimeError"
+     ],
+     [
+      "torch.ones_like",
+      "same shape",
+      425,
+      "ones_like(a(), shape=2)",
+      "(2,)",
+      "(2,)"
+     ],
+     [
+      "torch.ones_like",
+      "refused",
+      170,
+      "ones_like(a(), shape=-1)",
+      "ValueError",
+      "RuntimeError"
+     ],
+     [
       "torch.zeros_like",
       "same shape",
       425,
@@ -17687,7 +18119,7 @@
      [
       "torch.zeros_like",
       "refused",
-      85,
+      170,
       "zeros_like(a(), shape=-1)",
       "ValueError",
       "RuntimeError"
