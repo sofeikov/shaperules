@@ -63,6 +63,7 @@ from .dims import (
     substitute_shape,
     sym,
 )
+from .diverge import DivergenceKind, DivergenceReport, Regime, diverge, diverge_chain
 from .dtypes import (
     DTYPES,
     can_cast,
@@ -111,6 +112,8 @@ __all__ = [
     "Bindings",
     "Dim",
     "DimLike",
+    "DivergenceKind",
+    "DivergenceReport",
     "EdgeEdit",
     "Floor",
     "Form",
@@ -128,6 +131,7 @@ __all__ = [
     "Reduction",
     "Refusal",
     "Refused",
+    "Regime",
     "Repair",
     "Rule",
     "RuleError",
@@ -154,6 +158,8 @@ __all__ = [
     "cumulative",
     "dim",
     "dims",
+    "diverge",
+    "diverge_chain",
     "dot",
     "dtypes",
     "facts",

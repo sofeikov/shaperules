@@ -1545,6 +1545,150 @@ def find_model(
     return {name: question.size(name) for name in question.names}
 
 
+def _extract_model(model: Any, env: _Env, sorted_names: tuple[str, ...]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for name in sorted_names:
+        if name not in env.vars and (not env.put or name not in env.put):
+            out[name] = 0
+        else:
+            out[name] = max(0, _eval_int(model, to_z3(forms.atom(name), env)))
+    return out
+
+
+def _model_satisfies(
+    canonical: Stated, cond: Condition, nonneg: Sequence[Dim | int], values: Mapping[str, int]
+) -> bool:
+    try:
+        return (
+            all(_witness.keeps(fact, values) for fact in canonical)
+            and all(_witness.value(size, values) >= 0 for size in nonneg)
+            and cond._holds(values)
+        )
+    except (KeyError, ValueError, ZeroDivisionError):
+        return False
+
+
+@_or_undecided(("unknown", None))
+def find_minimal_model(
+    stated: Stated,
+    cond: Condition,
+    names: Iterable[str],
+    *,
+    nonneg: Sequence[Dim | int] = (),
+    rlimit: int = DEFAULT_RLIMIT,
+) -> tuple[TriResult, dict[str, int] | None]:
+    """Find a satisfying assignment for `(stated, cond, nonneg >= 0)` minimizing sum then lexicographically.
+
+    Returns `("sat", model)` with values for every name in `names`,
+    `("unsat", None)` when proven unsatisfiable, or `("unknown", None)` when
+    the solver cannot decide.
+    """
+    if cond.__class__.__name__ == "AnyOf" and not cond.parts:  # type: ignore[attr-defined]
+        return "unsat", None
+
+    sorted_names = tuple(sorted(set(names)))
+    canonical = _canonical(stated)
+
+    all_vars: set[str] = set(sorted_names)
+    has_any = False
+    for who, relation, bound in canonical:
+        if relation == _RANK:
+            continue
+        all_vars.add(who)
+        if _is_any(bound):
+            has_any = True
+        else:
+            _collect_names(bound, all_vars)
+    all_vars.update(cond.names())
+    for size in nonneg:
+        if _is_any(size):
+            has_any = True
+        else:
+            _collect_names(size, all_vars)
+
+    if not all_vars and not has_any:
+        return ("sat", {}) if _model_satisfies(canonical, cond, nonneg, {}) else ("unsat", None)
+
+    if all_vars == set(sorted_names) and not has_any:
+        zeros = dict.fromkeys(sorted_names, 0)
+        if _model_satisfies(canonical, cond, nonneg, zeros):
+            return "sat", zeros
+
+    def _build(env: _Env) -> list[Any]:
+        out = [condition_to_z3(cond, env)]
+        out.extend(to_z3(size, env) >= 0 for size in nonneg if not _is_any(size))
+        return out
+
+    question = _Question(canonical, _build, names=sorted_names)
+    w_env, w_facts, w_extra = question._written
+    written_cache = _PassCache(w_env, [*w_facts, *w_extra])
+    verdict, model = written_cache.check((), rlimit)
+    active_env = w_env
+    active_cache = written_cache
+    if verdict == "unknown":
+        rewritten = question._in_fewer_names
+        if rewritten is not None:
+            r_env, r_facts, r_extra = rewritten
+            rewritten_cache = _PassCache(r_env, [*r_facts, *r_extra])
+            verdict, model = rewritten_cache.check((), rlimit)
+            if verdict != "unknown":
+                active_env = r_env
+                active_cache = rewritten_cache
+    if verdict == "unsat":
+        return "unsat", None
+    if verdict != "sat":
+        return "unknown", None
+
+    best = _extract_model(model, active_env, sorted_names)
+    if not sorted_names or sum(best.values()) == 0:
+        return "sat", best
+
+    min_rlimit = min(rlimit, 20_000)
+    var_exprs = [to_z3(forms.atom(name), active_env) for name in sorted_names]
+    domain_guard = [e >= 0 for e in var_exprs] if active_env is not w_env else []
+    total_expr = sum(var_exprs[1:], var_exprs[0])
+
+    current_sum = sum(best.values())
+    if current_sum > 16:
+        probe_v, probe_m = active_cache.check([*domain_guard, total_expr <= active_env.int(16)], min_rlimit)
+        if probe_v == "sat" and probe_m is not None:
+            best = _extract_model(probe_m, active_env, sorted_names)
+            current_sum = sum(best.values())
+
+    lo, hi = 0, current_sum
+    while lo < hi:
+        mid = (lo + hi) // 2
+        check_v, check_m = active_cache.check([*domain_guard, total_expr <= active_env.int(mid)], min_rlimit)
+        if check_v == "sat" and check_m is not None:
+            best = _extract_model(check_m, active_env, sorted_names)
+            hi = sum(best.values())
+        elif check_v == "unsat":
+            lo = mid + 1
+        else:
+            break
+
+    if len(sorted_names) > 1 and sum(best.values()) > 0 and len(sorted_names) <= 12:
+        prefix: list[Any] = [*domain_guard, total_expr == active_env.int(sum(best.values()))]
+        for idx, name in enumerate(sorted_names[:-1]):
+            if best[name] > 0:
+                lo, hi = 0, best[name]
+                while lo < hi:
+                    mid = (lo + hi) // 2
+                    check_v, check_m = active_cache.check(
+                        [*prefix, var_exprs[idx] <= active_env.int(mid)], min_rlimit
+                    )
+                    if check_v == "sat" and check_m is not None:
+                        best = _extract_model(check_m, active_env, sorted_names)
+                        hi = best[name]
+                    elif check_v == "unsat":
+                        lo = mid + 1
+                    else:
+                        break
+            prefix.append(var_exprs[idx] == active_env.int(best[name]))
+
+    return "sat", best
+
+
 # Layout proofs (disjointness and in-place safety).
 
 _LayoutKey = tuple[tuple["Dim", ...], tuple["Dim | int", ...], "Dim | int"]

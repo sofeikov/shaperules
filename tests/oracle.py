@@ -56,6 +56,7 @@ from hypothesis import strategies as st
 
 import shaperules as sr
 from shaperules import ANY, Known, Refused, Unknown
+from shaperules import _dialect as _sr_dialect
 from shaperules.dims import Dim, Shape
 
 NAMES = ("k", "m", "n")
@@ -449,39 +450,11 @@ def kept_by_guard(answer: object) -> bool:
 
 
 UNKNOWN_BY_DESIGN: dict[str, tuple[str, ...]] = {
-    "torch": (
-        # torch takes several `...`, and which axes each stands for is not modelled.
-        "an index with several '...' is taken",
-        # torch's reductions differ over a tuple of axes, `axis=()` and keepdims: `reduce` has no name.
-        "the reductions of torch differ",
-        # torch's broadcast_to makes a tensor of a negative size where the target holds a 0.
-        "broadcast_to: torch makes a tensor of a negative size",
-        # torch.cat has no dim=None and torch.count_nonzero no keepdim: no call stands for them (#162).
-        "torch's concatenate takes no axis=None",
-        "torch's count_nonzero takes no keepdims",
-        # torch refuses some wraps longer than the rest of a cropped axis, by where the copies overlap in memory (#354).
-        "pad: mode 'wrap' may crop and pad at once",
-    ),
-    # JAX's quantile family keeps an axis for keepdims=True on an array with no axes: `reduce` has no name.
-    "jax32": ("the reductions of jax differ",),
-    "jax64": ("the reductions of jax differ",),
-    "mlx": (
-        # MLX's reductions differ over empty arrays: `argmax` refuses any, `median` one whose axes reduced are empty.
-        "the reductions of mlx differ",
-        "the arg reductions of mlx differ",
-        # MLX's pad has the modes constant and edge only: the rules answer no other.
-        "pad: mlx's pad has no mode",
-        # MLX's gather from an empty axis reads some slices of the key before it and others after.
-        "index: mlx takes positions",
-        # MLX's slice divides by its step: a step of 0 is `(0,)` on Apple silicon and ends the process on x86-64.
-        "index: mlx's slice divides by its step",
-        # MLX brings a negative integer of a tuple into range twice: the rules answer an axis that may be so.
-        "index: mlx brings a negative integer of a tuple into range twice",
-    ),
-    "array-api-strict": (
-        # The Array API's zeros_like takes no shape=: no call stands for it.
-        "zeros_like takes no shape=",
-    ),
+    "torch": _sr_dialect.UNKNOWN_BY_DESIGN["torch"],
+    "jax32": _sr_dialect.UNKNOWN_BY_DESIGN["jax"],
+    "jax64": _sr_dialect.UNKNOWN_BY_DESIGN["jax"],
+    "mlx": _sr_dialect.UNKNOWN_BY_DESIGN["mlx"],
+    "array-api-strict": _sr_dialect.UNKNOWN_BY_DESIGN["array-api-strict"],
 }
 """Phrases in the reasons a library's rules give `Unknown` for known sizes by its decisions, not for want of a rule."""
 

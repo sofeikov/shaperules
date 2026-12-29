@@ -1928,3 +1928,204 @@ def test_repeat_negative_count_intp_overflow() -> None:
     assert isinstance(bounded, sr.Unknown) and isinstance(bounded.likely, sr.Refused)
     assert bounded.likely.refusal.kind == "negative-size"
 
+
+# --- Cross-library divergence witness checks (issue #240) ---------------------------------------------------
+# Runs in CI under SHAPERULES_ORACLE=jax32/jax64/torch/mlx/array-api-strict using traced JAX paths (~30 calls).
+
+
+def _diverge_sub(value: Any, sizes: dict[str, int]) -> Any:
+    if isinstance(value, sr.PolyForm):
+        return sr.forms.evaluate(value, sizes)
+    if isinstance(value, str):
+        try:
+            parsed = sr.dims.dim_or_int(value)
+        except (TypeError, ValueError):
+            return value
+        return sr.forms.evaluate(parsed, sizes) if isinstance(parsed, sr.PolyForm) else value
+    if isinstance(value, slice):
+        return slice(_diverge_sub(value.start, sizes), _diverge_sub(value.stop, sizes), _diverge_sub(value.step, sizes))
+    if type(value) is tuple:
+        return tuple(_diverge_sub(item, sizes) for item in value)
+    if type(value) is list:
+        return [_diverge_sub(item, sizes) for item in value]
+    return value
+
+
+def _diverge_make_call(
+    rule: str, args: tuple[Any, ...], kwargs: dict[str, Any], sizes: dict[str, int]
+) -> Callable[[], Any]:
+    c_args = tuple(_diverge_sub(a, sizes) for a in args)
+    c_kwargs = {k: _diverge_sub(v, sizes) for k, v in kwargs.items()}
+    if rule == "index":
+        return lambda: xp.index(empty(c_args[0]), c_args[1])
+    if rule == "squeeze":
+        return lambda: xp.squeeze(empty(c_args[0]), *c_args[1:], **c_kwargs)
+    if rule == "reduce_shape":
+        name, shape = c_args[0], c_args[1]
+        return lambda: getattr(xp, name)(empty(shape), **c_kwargs)
+    if rule == "broadcast":
+        return lambda: xp.broadcast_shapes(*c_args)
+    if rule == "reshape":
+        return lambda: xp.reshape(empty(c_args[0]), c_args[1])
+    if rule == "expand_dims":
+        return lambda: xp.expand_dims(empty(c_args[0]), c_args[1])
+    if rule == "matmul":
+        return lambda: xp.matmul(empty(c_args[0]), empty(c_args[1]))
+    raise AssertionError(f"unexpected rule: {rule}")
+
+
+def _diverge_oracle_outcome(
+    fn: Callable[[], Any],
+) -> tuple[tuple[int, ...] | BaseException, tuple[int, ...] | BaseException]:
+    from .oracle import _run, _state
+
+    np_res = _run(fn)
+    _state["backend"] = LIBRARY
+    try:
+        lib_res = _run(fn)
+    finally:
+        _state["backend"] = "numpy"
+    return np_res, lib_res
+
+
+def _diverge_dialect() -> sr.Dialect:
+    if LIBRARY == "jax32":
+        return sr.library("jax")
+    if LIBRARY == "jax64":
+        return sr.library("jax", x64=True)
+    return sr.library(LIBRARY)
+
+
+@pytest.mark.skipif(LIBRARY == "numpy" or bool(os.environ.get("SHAPERULES_RECORD")), reason="cross-library oracle only")
+def test_diverge_witnesses_against_oracle() -> None:
+    """Every concrete witness synthesized by `sr.diverge` reproduces against the real oracle library."""
+    from .oracle import unmeasured
+
+    target = _diverge_dialect()
+    cases: list[tuple[str, tuple[Any, ...], dict[str, Any], tuple[str, ...]]] = [
+        ("index", (("n", 4), 5), {}, ("n",)),
+        ("squeeze", (("B", 3), 0), {}, ("B",)),
+        ("reduce_shape", ("sum", ("B", "T")), {"axis": ()}, ("B", "T")),
+        ("index", (("n", 4), (slice(None, None, -1),)), {}, ("n",)),
+        ("broadcast", (("n",), (3,)), {}, ("n",)),
+        ("reshape", (("B", "T", "D"), ("B*T", -1)), {}, ("B", "T", "D")),
+        ("expand_dims", (("n",), (0, 1)), {}, ("n",)),
+    ]
+    for rule, args, kwargs, names in cases:
+        report = sr.diverge("numpy", target, rule, *args, **kwargs)
+        for reg in report.regimes:
+            if reg.kind in (sr.DivergenceKind.CRASH, sr.DivergenceKind.SILENT_SHAPE, sr.DivergenceKind.EXCEPTION):
+                assert reg.witness is not None
+                np_res, lib_res = _diverge_oracle_outcome(_diverge_make_call(rule, args, kwargs, reg.witness))
+                if unmeasured(lib_res):
+                    continue
+                np_err = isinstance(np_res, BaseException)
+                lib_err = isinstance(lib_res, BaseException)
+                if reg.kind is sr.DivergenceKind.CRASH:
+                    assert np_err != lib_err, (LIBRARY, rule, reg.witness, np_res, lib_res)
+                elif reg.kind is sr.DivergenceKind.SILENT_SHAPE:
+                    assert not np_err and not lib_err and np_res != lib_res, (
+                        LIBRARY, rule, reg.witness, np_res, lib_res
+                    )
+                elif reg.kind is sr.DivergenceKind.EXCEPTION:
+                    assert np_err and lib_err, (LIBRARY, rule, reg.witness, np_res, lib_res)
+        # Verify agree_guard soundness on small concrete sizes.
+        if report.agree_guard != sr.cases.FALSE and len(names) <= 1:
+            for val in (0, 1, 2, 3):
+                sizes = {names[0]: val}
+                if not report.agree_guard.holds(sizes):
+                    continue
+                np_res, lib_res = _diverge_oracle_outcome(_diverge_make_call(rule, args, kwargs, sizes))
+                if unmeasured(lib_res):
+                    continue
+                assert isinstance(np_res, BaseException) == isinstance(lib_res, BaseException), (
+                    LIBRARY, rule, sizes, np_res, lib_res
+                )
+                if not isinstance(np_res, BaseException):
+                    assert np_res == lib_res, (LIBRARY, rule, sizes, np_res, lib_res)
+
+
+@pytest.mark.skipif(LIBRARY == "numpy" or bool(os.environ.get("SHAPERULES_RECORD")), reason="cross-library oracle only")
+def test_diverge_chain_against_oracle() -> None:
+    """`sr.diverge_chain` witnesses pass earlier steps on both real libraries before diverging at `step`."""
+    from shaperules.chains import Chain, Ref, Step
+
+    from .oracle import _state, unmeasured
+
+    target = _diverge_dialect()
+    chain = Chain(
+        inputs={"x": ("B", "T", "D"), "w": ("D", "K")},
+        steps=[
+            Step("reshape", Ref("x"), ("B*T", -1)),
+            Step("matmul", Ref(0), Ref("w")),
+            Step("reduce_shape", "sum", Ref(1), axis=()),
+        ],
+    )
+    report = sr.diverge_chain("numpy", target, chain)
+
+    def run_step_on(step: Step, env: dict[str | int, Any], backend: str, sizes: dict[str, int]) -> Any:
+        def _resolve_arr(val: Any) -> Any:
+            return env[val.to] if isinstance(val, Ref) else val
+
+        _state["backend"] = backend
+        try:
+            try:
+                if step.rule is sr.Rule.RESHAPE:
+                    return xp.reshape(_resolve_arr(step.args[0]), _diverge_sub(step.args[1], sizes))
+                if step.rule is sr.Rule.MATMUL:
+                    return xp.matmul(_resolve_arr(step.args[0]), _resolve_arr(step.args[1]))
+                if step.rule is sr.Rule.REDUCE_SHAPE:
+                    rname = step.args[0]
+                    return getattr(xp, rname)(_resolve_arr(step.args[1]), **dict(step.kwargs))
+                raise AssertionError(step.rule)
+            except Exception as err:  # noqa: BLE001
+                return err
+        finally:
+            _state["backend"] = "numpy"
+
+    for reg in report.regimes:
+        if reg.kind not in (sr.DivergenceKind.CRASH, sr.DivergenceKind.SILENT_SHAPE, sr.DivergenceKind.EXCEPTION):
+            continue
+        assert reg.witness is not None and reg.step is not None
+        sizes = reg.witness
+        np_env: dict[str | int, Any] = {
+            k: np.zeros(tuple(_diverge_sub(d, sizes) for d in sh), dtype=np.float32)
+            for k, sh in chain.inputs.items()
+        }
+        lib_env: dict[str | int, Any] = {
+            k: _run_lib_operand(tuple(_diverge_sub(d, sizes) for d in sh))
+            for k, sh in chain.inputs.items()
+        }
+        for i in range(reg.step):
+            np_out = run_step_on(chain.steps[i], np_env, "numpy", sizes)
+            lib_out = run_step_on(chain.steps[i], lib_env, LIBRARY, sizes)
+            assert not isinstance(np_out, BaseException) and not isinstance(lib_out, BaseException)
+            np_env[i] = np_out
+            lib_env[i] = lib_out
+        np_last = run_step_on(chain.steps[reg.step], np_env, "numpy", sizes)
+        lib_last = run_step_on(chain.steps[reg.step], lib_env, LIBRARY, sizes)
+        if unmeasured(lib_last):
+            continue
+        np_err = isinstance(np_last, BaseException)
+        lib_err = isinstance(lib_last, BaseException)
+        if reg.kind is sr.DivergenceKind.CRASH:
+            assert np_err != lib_err
+        elif reg.kind is sr.DivergenceKind.SILENT_SHAPE:
+            from .oracle import _library
+
+            assert not np_err and not lib_err
+            assert tuple(np.shape(np_last)) != _library().shape_of(lib_last)
+        elif reg.kind is sr.DivergenceKind.EXCEPTION:
+            assert np_err and lib_err
+
+
+def _run_lib_operand(shape: tuple[int, ...]) -> Any:
+    from .oracle import _state
+
+    _state["backend"] = LIBRARY
+    try:
+        return empty(shape)
+    finally:
+        _state["backend"] = "numpy"
+
+

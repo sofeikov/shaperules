@@ -145,6 +145,7 @@ nav:
           - Adapters: guide/adapters.md
           - Graph repairs: guide/graph-repairs.md
           - Preconditions: guide/requires.md
+          - Cross-library divergence: guide/diverge.md
           - Matching shapes: guide/matching.md
           - Found rules: guide/found-rules.md
           - Writing a client: guide/clients.md
