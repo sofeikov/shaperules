@@ -1941,7 +1941,9 @@ def _diverge_sub(value: Any, sizes: dict[str, int]) -> Any:
             parsed = sr.dims.dim_or_int(value)
         except (TypeError, ValueError):
             return value
-        return sr.forms.evaluate(parsed, sizes) if isinstance(parsed, sr.PolyForm) else value
+        if isinstance(parsed, sr.PolyForm) and all(n in sizes for n in sr.forms.names(parsed)):
+            return sr.forms.evaluate(parsed, sizes)
+        return value
     if isinstance(value, slice):
         return slice(_diverge_sub(value.start, sizes), _diverge_sub(value.stop, sizes), _diverge_sub(value.step, sizes))
     if type(value) is tuple:
@@ -1954,15 +1956,15 @@ def _diverge_sub(value: Any, sizes: dict[str, int]) -> Any:
 def _diverge_make_call(
     rule: str, args: tuple[Any, ...], kwargs: dict[str, Any], sizes: dict[str, int]
 ) -> Callable[[], Any]:
-    c_args = tuple(_diverge_sub(a, sizes) for a in args)
     c_kwargs = {k: _diverge_sub(v, sizes) for k, v in kwargs.items()}
+    if rule == "reduce_shape":
+        name, shape = args[0], _diverge_sub(args[1], sizes)
+        return lambda: getattr(xp, name)(empty(shape), **c_kwargs)
+    c_args = tuple(_diverge_sub(a, sizes) for a in args)
     if rule == "index":
         return lambda: xp.index(empty(c_args[0]), c_args[1])
     if rule == "squeeze":
         return lambda: xp.squeeze(empty(c_args[0]), *c_args[1:], **c_kwargs)
-    if rule == "reduce_shape":
-        name, shape = c_args[0], c_args[1]
-        return lambda: getattr(xp, name)(empty(shape), **c_kwargs)
     if rule == "broadcast":
         return lambda: xp.broadcast_shapes(*c_args)
     if rule == "reshape":
