@@ -21,6 +21,7 @@ from hypothesis import strategies as st
 import shaperules as sr
 from shaperules import Known, Refused, Unknown, layout
 from shaperules.chains import Chain, Ref, Step
+from shaperules.dims import names as dim_names
 from shaperules.dims import sub
 
 from .oracle import NAMES, SIZES, check, empty, formulas, integers, seen, shapes, xp
@@ -1635,4 +1636,175 @@ def test_chain_of_40_floored_halves_bounds_work(monkeypatch: pytest.MonkeyPatch)
     assert pinned.simplify("x0") == 0
     with pytest.raises(facts_mod.Contradiction):
         pinned.at_least("x0", 1)
+
+
+def test_reshape_and_requires_negative_size_under_facts() -> None:
+    """Issue #460: negative target sizes or factored quotients under Facts never raise ValueError."""
+    from shaperules.cases import FALSE
+
+    f_m3 = sr.Facts().equal("m", 3)
+    # Exact reproducers from #460.
+    r1 = sr.reshape(("n",), ("n", "m-5", -1), facts=f_m3)
+    assert isinstance(r1, Refused) and r1.refusal.kind == "reshape-two-unknowns"
+    repro_chain = Chain({"x": ("b",)}, [Step("reshape", Ref("x"), ("b", "t-k+1", -1))])
+    f_tk = sr.Facts().equal("t", 1).equal("k", 4)
+    for no_copy in (False, True):
+        pre = sr.requires(repro_chain, facts=f_tk, no_copy=no_copy)
+        assert pre.complete is True and pre.guard == FALSE and pre.paths == ()
+
+    # Layout and text-form newshape.
+    assert isinstance(sr.layout.reshape(sr.layout.c_order(("n",)), ("n", "m-5", -1), facts=f_m3), Refused)
+    assert isinstance(sr.reshape("n", "n, m-5, -1", facts=f_m3), Refused)
+
+    # Negative quotients other than -1 (`q = -2, -3`).
+    assert isinstance(sr.reshape(("n", 2), ("n", "m-8", -1), facts=sr.Facts().equal("m", 5)), Refused)
+    assert isinstance(sr.reshape(("3*n",), ("n", "m-5", -1), facts=f_m3), Refused)
+    assert isinstance(sr.reshape(("n", "k"), ("n", "m-5", -1), facts=f_m3.equal("k", 3)), Refused)
+
+    # No literal -1 (two doubtful sizes); unreduced symbolic division has cases=None.
+    r_two_a = sr.reshape(("n",), ("n", "a-5", "b-5"), facts=sr.Facts().equal("a", 3))
+    assert isinstance(r_two_a, Unknown)
+    r_two_b = sr.reshape(("3*n",), ("n", "m-5", "k-1"), facts=f_m3)
+    assert isinstance(r_two_b, Unknown)
+
+    # Satisfiable >= 0 branch (only at 0) still exercises factored quotient reduction.
+    f_b0 = sr.Facts().equal("b", 0)
+    assert isinstance(sr.reshape(("n", "a"), ("n", "b-2*a", -1), facts=f_b0), Refused)
+    assert isinstance(sr.reshape(("n", "a"), ("n", "b-2*a", "c-1"), facts=f_b0), Unknown)
+    assert isinstance(sr.reshape(("n", "2-k"), ("n", "m-5", -1), facts=sr.Facts().equal("m", "2*k+1")), Refused)
+    assert isinstance(sr.reshape(("n", "a"), ("n", "m-2", -1), facts=sr.Facts().equal("m", "2-2*a")), Refused)
+
+    # Non-_signed path where facts make total negative or zero while target is non-negative.
+    f_k2 = sr.Facts().at_least("k", 2).equal("m", "2*k-4")
+    assert isinstance(sr.reshape(("n", "2-k"), ("n", "m", -1), facts=f_k2), Refused)
+    assert isinstance(sr.reshape(("n", "2-k", "a"), ("n", "m", -1), facts=f_k2), Unknown)
+
+    # Symbolic negative numerator `q` and negative denominator in `_factored_reshape`.
+    assert isinstance(sr.reshape(("n", "a"), ("n", "m-5", "k-1"), facts=f_m3), Unknown)
+    assert isinstance(sr.reshape(("n", "a"), ("n", "m-5", "k-1"), facts=f_m3.multiple_of("a", 2)), Unknown)
+    assert isinstance(sr.reshape(("n", "a*c"), ("n", "b-2*a", -1), facts=f_b0), Refused)
+    assert isinstance(sr.reshape(("n", "a"), ("n", "b-2*a", -1), facts=f_b0.equal("a", 0).multiple_of("a", 2)), Refused)
+
+    # Cross-dialect checks: no dialect raises ValueError.
+    for lib_name in ("jax", "torch", "mlx", "array-api-strict"):
+        dialect = sr.library(lib_name)
+        ans = dialect.reshape(("n",), ("n", "m-5", -1), facts=f_m3)
+        assert isinstance(ans, Unknown if lib_name == "mlx" else Refused), (lib_name, ans)
+        ans2 = dialect.reshape(("n",), ("n", "a-5", "b-5"), facts=sr.Facts().equal("a", 3))
+        assert isinstance(ans2, Refused if lib_name in ("jax", "torch") else Unknown), (lib_name, ans2)
+
+    # Target equal to -1 under facts: with -1 refuses, without -1 resolves using live reading.
+    assert isinstance(sr.reshape(("n",), ("n", "m-4", -1), facts=f_m3), Refused)
+    r_m4 = sr.reshape(("n",), ("n", "m-4"), facts=f_m3)
+    assert isinstance(r_m4, Unknown) and r_m4.likely == Known((sr.dim("n"), 1))
+    assert r_m4.cases is not None and r_m4.cases.at({"n": 2, "m": 3}) == Known((2, 1))
+    assert isinstance(r_m4.cases.at({"n": 0, "m": 3}), Refused)
+
+    # Conditionally vs unconditionally negative in requires, and multi-path pin before reshape.
+    pre_no_hole = sr.requires(Chain({"x": ("b",)}, [Step("reshape", Ref("x"), ("b", "t-k+1"))]), facts=f_tk)
+    assert pre_no_hole.complete is True and str(pre_no_hole.guard) == "b >= 1"
+    pre_cond = sr.requires(Chain({"x": ("b",)}, [Step("reshape", Ref("x"), ("b", "t-k+1"))]))
+    assert pre_cond.complete is True and len(pre_cond.paths) == 2
+    multi = Chain(
+        {"x": ("b",), "y": ("m",), "z": (3,)},
+        [Step("broadcast", Ref("y"), Ref("z")), Step("reshape", Ref("x"), ("b", "m-5", -1))],
+    )
+    assert sr.requires(multi).guard is not None
+
+    # Zero sizes alongside negative / -1 sizes.
+    assert isinstance(sr.reshape((0,), (0, "m-5", -1), facts=f_m3), Refused)
+    assert isinstance(sr.reshape(("n",), (0, "m-5", -1), facts=f_m3), Refused)
+    assert isinstance(sr.reshape(("n",), ("n", "m-5", -1), facts=f_m3.equal("n", 0)), Refused)
+    assert isinstance(sr.reshape(("n",), ("n", "m-3", -1), facts=f_m3), Refused)
+    assert isinstance(sr.reshape(("n", "a"), ("n", "b-2*a", -1), facts=f_b0.equal("a", 0)), Refused)
+
+    # More than _SIGNED_MOST doubtful sizes with one pinned negative does not leak dead plain branch as likely.
+    r_many = sr.reshape(("n",), ("n", "a-5", "b-5", "c-5", "d-5", -1), facts=sr.Facts().equal("a", 3))
+    assert isinstance(r_many, Unknown) and r_many.likely is None
+
+
+@RUNS
+@given(
+    st.sampled_from([("n",), ("3*n",), ("n", "a"), ("n", 2), ("n", "k"), (0,)]),
+    st.integers(1, 6),
+    st.integers(0, 5),
+    st.sampled_from(["hole", "none", "doubt"]),
+    st.sampled_from(["eq_int", "eq_zero_sym"]),
+)
+def test_reshape_and_requires_negative_target_under_facts(
+    src: tuple[str | int, ...],
+    offset: int,
+    m_val: int,
+    extra: str,
+    fact_kind: str,
+) -> None:
+    """Property test drawing target expressions made negative (or zero) by Facts, checking reshape and requires."""
+    if fact_kind == "eq_int":
+        target_dim = f"m-{offset}"
+        given = sr.Facts().equal("m", m_val)
+        check_names = sorted({n for d in src if isinstance(d, str) for n in dim_names(d)} | {"m", "n"})
+        dst_vars: dict[str, Callable[[dict[str, int]], int]] = {target_dim: lambda s: s["m"] - offset}
+    else:
+        target_dim = "m-2*a"
+        given = sr.Facts().equal("m", 0)
+        check_names = sorted({n for d in src if isinstance(d, str) for n in dim_names(d)} | {"m", "a", "n"})
+        dst_vars = {target_dim: lambda s: s["m"] - 2 * s["a"]}
+
+    dst: list[str | int] = ["n", target_dim]
+    if extra == "hole":
+        dst.append(-1)
+    elif extra == "doubt":
+        dst.append("k-1")
+        if "k" not in check_names:
+            check_names.append("k")
+            check_names.sort()
+        dst_vars["k-1"] = lambda s: s["k"] - 1
+    dst_tuple = tuple(dst)
+
+    answer = sr.reshape(src, dst_tuple, facts=given)
+    pre = sr.requires(Chain({"x": src}, [Step("reshape", Ref("x"), dst_tuple)]), facts=given)
+
+    # Instantiate concrete sizes satisfying the facts and verify against NumPy.
+    domains = [
+        [m_val] if name == "m" and fact_kind == "eq_int" else ([0] if name == "m" else [0, 1, 2, 3])
+        for name in check_names
+    ]
+    for values in itertools.product(*domains):
+        sizes = dict(zip(check_names, values, strict=True))
+        if not given.holds(sizes):
+            continue
+        real_src = tuple(d if isinstance(d, int) else sr.substitute(sr.dim(d), sizes) for d in src)
+        real_dst = tuple(
+            d if isinstance(d, int) else dst_vars[d](sizes) if d in dst_vars else sr.substitute(sr.dim(d), sizes)
+            for d in dst_tuple
+        )
+        try:
+            made: tuple[int, ...] | None = np.zeros(real_src).reshape(real_dst).shape
+        except ValueError:
+            made = None
+        if isinstance(answer, Known):
+            assert made == tuple(sr.substitute(d, sizes) for d in answer.value), (src, dst_tuple, given, sizes, answer)
+        elif isinstance(answer, Refused):
+            assert made is None, (src, dst_tuple, given, sizes, made, answer)
+        elif answer.cases is not None:
+            got = answer.cases.at(sizes)
+            if isinstance(got, Known):
+                assert made == tuple(sr.substitute(d, sizes) for d in got.value), (
+                    src,
+                    dst_tuple,
+                    given,
+                    sizes,
+                    got,
+                    made,
+                )
+            else:
+                assert made is None, (src, dst_tuple, given, sizes, got, made)
+        if pre.complete:
+            assert pre.guard.holds(sizes) == (made is not None), (src, dst_tuple, given, sizes, pre.guard, made)
+        else:
+            if pre.guard.holds(sizes):
+                assert made is not None, (src, dst_tuple, given, sizes, pre.guard)
+            if made is not None:
+                assert pre.necessary.holds(sizes), (src, dst_tuple, given, sizes, pre.necessary)
+
 
