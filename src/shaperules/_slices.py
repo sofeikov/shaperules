@@ -12,7 +12,7 @@ integer form.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from math import gcd
+from math import gcd, isqrt
 from typing import TYPE_CHECKING, Any, cast
 
 from . import forms
@@ -29,6 +29,7 @@ from .dims import (
     at_least,
     bounds,
     can_be,
+    equal,
     exact_div,
     floordiv,
     fmt,
@@ -39,7 +40,7 @@ from .dims import (
     sub,
     unequal,
 )
-from .facts import _form_divisor
+from .facts import _form_divisor, _interval
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
 
@@ -74,17 +75,31 @@ def placed(
 
 
 def _resolve(value: Dim, facts: Facts | None) -> Dim:
-    """Simplify `value` under `facts` and collapse it to an integer when `facts` pin its bounds."""
+    """Collapse `value` to an integer when `facts` pin its bounds."""
     if facts is None or isinstance(value, (int, AnyDim)):
         return value
     simplified = facts.simplify(value)
-    if not isinstance(simplified, AnyDim):
-        value = simplified
-    if isinstance(value, PolyForm):
-        low, high = bounds(value, facts)
-        if low is not None and low == high:
-            return low
+    if isinstance(simplified, int):
+        return simplified
+    low, high = bounds(value, facts)
+    if low is not None and low == high:
+        return low
     return value
+
+
+def _cancel(value: Dim, facts: Facts | None) -> Dim:
+    """Pick a simpler equivalent form of `value` under `facts` when equalities cancel terms."""
+    if facts is None or not facts._fixed or not isinstance(value, PolyForm):
+        return value
+    best: Dim = value
+    best_terms = len(value.terms)
+    for (way,) in facts._ways(value):
+        if isinstance(way, int):
+            return way
+        if isinstance(way, PolyForm) and len(way.terms) < best_terms:
+            best = way
+            best_terms = len(way.terms)
+    return best
 
 
 def part(value: object) -> Dim | None:
@@ -132,14 +147,34 @@ def slice_count(size: int, item: slice) -> int:
     return (start - stop - step - 1) // -step if start > stop else 0
 
 
-def _max_floor_div(form: PolyForm) -> int:
-    """The largest divisor among the floored divisions inside `form`, or 1 when there are none."""
-    best = 1
-    for mono, _ in form.terms:
-        for atom in mono:
-            if isinstance(atom, forms.Floor):
-                best = max(best, atom.div, _max_floor_div(atom.inner))
-    return best
+def _floor_divisors(form: PolyForm) -> tuple[int, ...]:
+    """Distinct divisors greater than 1 among the floored divisions inside `form`."""
+    found: set[int] = set()
+
+    def walk(f: PolyForm) -> None:
+        for mono, _ in f.terms:
+            for atom in mono:
+                if isinstance(atom, forms.Floor):
+                    if atom.div > 1:
+                        found.add(atom.div)
+                    walk(atom.inner)
+
+    walk(form)
+    return tuple(sorted(found))
+
+
+def _int_root(n: int, d: int) -> int:
+    """Exact integer `floor(n ** (1 / d))` for `n >= 0` and `d >= 1`."""
+    if d <= 1 or n <= 1:
+        return n
+    if d == 2:
+        return isqrt(n)
+    r = max(1, int(round(n ** (1.0 / d))))
+    while (r + 1) ** d <= n:
+        r += 1
+    while r > 0 and r ** d > n:
+        r -= 1
+    return r
 
 
 def _align(value: int, name: str, facts: Facts | None, *, high: int | None = None) -> int:
@@ -167,6 +202,252 @@ def _align(value: int, name: str, facts: Facts | None, *, high: int | None = Non
     return candidate
 
 
+def _align_residues(
+    value: int,
+    name: str,
+    facts: Facts | None,
+    divs: tuple[int, ...],
+    *,
+    high: int | None = None,
+) -> tuple[int, ...]:
+    """One or two nearby valid values for `name` that exercise non-degenerate residues of `divs`."""
+    if not divs:
+        return (_align(value, name, facts, high=high),)
+    low = 0 if facts is None else facts._low.get(name, 0)
+    step = 1 if facts is None else facts._divisors.get(name, 1)
+    excluded = frozenset() if facts is None else facts._excluded.get(name, frozenset())
+    relevant = [d for d in divs if step % d != 0]
+    if not relevant:
+        return (_align(value, name, facts, high=high),)
+    d_max = max(relevant)
+    g = gcd(step, d_max)
+    q = d_max // g
+    if q == 2:
+        targets = (0, g)
+    elif q <= 4:
+        targets = (g, 2 * g)
+    else:
+        targets = (2 * g, (q // 2 + 1) * g)
+    other_divs = [d for d in relevant if d != d_max and d >= 3]
+    out: list[int] = []
+    for target_rem in targets:
+        mod, rem = _combine_congruence(step, 0, d_max, target_rem)
+        if high is not None:
+            top = min(value, high)
+            cand = top - (top - rem) % mod
+            while cand >= low and cand in excluded:
+                cand -= mod
+            if other_divs and cand >= low:
+                shifted = cand
+                for _ in range(max(other_divs)):
+                    if all(shifted % d != 0 for d in other_divs) and shifted not in excluded:
+                        cand = shifted
+                        break
+                    shifted -= mod
+                    if shifted < low:
+                        break
+            if cand < low:
+                cand = low + (rem - low) % mod
+                while cand <= high and cand in excluded:
+                    cand += mod
+                if cand > high:
+                    continue
+        else:
+            bot = max(value, low)
+            cand = bot + (rem - bot) % mod
+            while cand in excluded:
+                cand += mod
+            if other_divs:
+                shifted = cand
+                for _ in range(max(other_divs)):
+                    if all(shifted % d != 0 for d in other_divs) and shifted not in excluded:
+                        cand = shifted
+                        break
+                    shifted += mod
+        if cand not in out:
+            out.append(cand)
+    return tuple(out) if out else (_align(value, name, facts, high=high),)
+
+
+def _probe_consistent(probe: dict[str, int], facts: Facts | None, sim_size: Dim) -> bool:
+    """Whether `probe` keeps `sim_size >= 0` and can be extended to satisfy `facts`."""
+    if isinstance(sim_size, PolyForm) and all(n in probe for n in forms.names(sim_size)):
+        if forms.evaluate(sim_size, probe) < 0:
+            return False
+    if facts is None:
+        return True
+    extended = dict(probe)
+    if facts._fixed:
+        for who, val in facts._fixed.items():
+            if who in extended:
+                continue
+            if isinstance(val, int):
+                extended[who] = val
+            elif all(n in extended for n in forms.names(val)):
+                v = forms.evaluate(val, extended)
+                if v < 0:
+                    return False
+                extended[who] = v
+    if not facts.holds(extended):
+        return False
+    for who, bound in facts._within:
+        if who not in extended:
+            continue
+        if isinstance(bound, int):
+            if extended[who] > bound:
+                return False
+        elif isinstance(bound, PolyForm) and all(n in extended for n in forms.names(bound)):
+            if extended[who] > forms.evaluate(bound, extended):
+                return False
+    if not facts._stated:
+        return True
+    rel_facts: list[tuple[str, str, Dim]] = []
+    for who, rel, bound in facts._stated:
+        if rel not in ("<=", "==", "!="):
+            continue
+        b_names = forms.names(bound) if isinstance(bound, PolyForm) else ()
+        if who not in extended or any(n not in extended for n in b_names):
+            rel_facts.append((who, rel, bound))
+    if not rel_facts:
+        return True
+    reached = set(extended)
+    while True:
+        added = False
+        for who, _, bound in rel_facts:
+            b_names = forms.names(bound) if isinstance(bound, PolyForm) else ()
+            if who in reached or any(n in reached for n in b_names):
+                if who not in reached:
+                    reached.add(who)
+                    added = True
+                for n in b_names:
+                    if n not in reached:
+                        reached.add(n)
+                        added = True
+        if not added:
+            break
+    active = [
+        f
+        for f in rel_facts
+        if f[0] in reached and (not isinstance(f[2], PolyForm) or all(n in reached for n in forms.names(f[2])))
+    ]
+    if not active:
+        return True
+    lo: dict[str, int] = {n: extended[n] if n in extended else facts._low.get(n, 0) for n in reached}
+    hi: dict[str, int] = {n: extended[n] for n in extended}
+    for n in reached:
+        if n not in hi and n in facts._high:
+            hi[n] = facts._high[n]
+    for _ in range(len(active) + 2):
+        changed = False
+        fixed_now = {n: lo[n] for n in reached if n in hi and lo[n] == hi[n]}
+        for who, rel, bound in active:
+            if rel == "!=":
+                if isinstance(bound, int):
+                    if who in fixed_now and fixed_now[who] == bound:
+                        return False
+                elif isinstance(bound, PolyForm) and (other := forms.as_name(bound)) is not None:
+                    if who in fixed_now and other in fixed_now and fixed_now[who] == fixed_now[other]:
+                        return False
+                continue
+            b_lo, b_hi, _ = _interval(bound, lo, hi)
+            if rel == "<=":
+                if b_hi is not None and (who not in hi or b_hi < hi[who]):
+                    hi[who] = b_hi
+                    changed = True
+                if isinstance(bound, PolyForm):
+                    sub_b = forms.substitute_bounded(bound, fixed_now) if fixed_now else bound
+                    if isinstance(sub_b, PolyForm):
+                        lin = forms.as_linear(sub_b)
+                        target_lo = lo[who]
+                        if lin is None and (relaxed := forms.relaxed(sub_b, upper=True)) is not None:
+                            looser, times = relaxed
+                            if isinstance(looser, PolyForm):
+                                lin = forms.as_linear(looser)
+                                target_lo = lo[who] * times
+                        if lin is not None:
+                            other, a, c = lin
+                            if a > 0:
+                                need = -((c - target_lo) // a)
+                                if need > lo[other]:
+                                    lo[other] = need
+                                    changed = True
+                            else:
+                                most = (c - target_lo) // -a
+                                if other not in hi or most < hi[other]:
+                                    hi[other] = most
+                                    changed = True
+            elif rel == "==":
+                if b_lo is not None and b_lo > lo[who]:
+                    lo[who] = b_lo
+                    changed = True
+                if b_hi is not None and (who not in hi or b_hi < hi[who]):
+                    hi[who] = b_hi
+                    changed = True
+                if who in fixed_now and isinstance(bound, PolyForm):
+                    sub_b = forms.substitute_bounded(bound, fixed_now)
+                    if isinstance(sub_b, PolyForm):
+                        lin = forms.as_linear(sub_b)
+                        if lin is not None:
+                            other, a, c = lin
+                            rem = fixed_now[who] - c
+                            if rem % a != 0:
+                                return False
+                            val = rem // a
+                            if val < lo[other] or (other in hi and val > hi[other]):
+                                return False
+                            if lo[other] != val or hi.get(other) != val:
+                                lo[other] = hi[other] = val
+                                changed = True
+        for n in reached:
+            step = facts._divisors.get(n, 1)
+            excl = facts._excluded.get(n, ())
+            if step > 1:
+                if lo[n] % step != 0:
+                    lo[n] += step - (lo[n] % step)
+                    changed = True
+                if n in hi and hi[n] % step != 0:
+                    hi[n] -= hi[n] % step
+                    changed = True
+            if excl:
+                while lo[n] in excl:
+                    lo[n] += step
+                    changed = True
+                if n in hi:
+                    while hi[n] in excl and hi[n] >= lo[n]:
+                        hi[n] -= step
+                        changed = True
+            if n in hi and lo[n] > hi[n]:
+                return False
+        if not changed:
+            break
+    return True
+
+
+def _positive_names(form: Dim) -> set[str]:
+    """Names appearing in at least one positive-coefficient term of `form`."""
+    if not isinstance(form, PolyForm):
+        return set()
+    pos: set[str] = set()
+    for mono, c in form.terms:
+        if c > 0:
+            for atom in mono:
+                if isinstance(atom, str):
+                    pos.add(atom)
+                else:
+                    pos.update(forms.names(atom.inner))
+    return pos if pos else set(forms.names(form))
+
+
+def _joint_axis_target(form: PolyForm, limit: int) -> int:
+    """Per-variable scale so the positive terms of `form` stay at or below `limit`."""
+    pos_terms = [(mono, c) for mono, c in form.terms if c > 0 and mono]
+    if not pos_terms:
+        return max(1, limit)
+    deg = min(max(len(mono) for mono, _ in pos_terms), 4)
+    coeff_sum = sum(c for _, c in pos_terms)
+    return max(1, _int_root(max(1, limit // max(1, coeff_sum)), deg))
+
+
 def _long_axis_sign(value: Dim, size: Dim, *, zero_positive: bool = False) -> int | None:
     """The sign of `value` where the axis is long, or None when it is not settled.
 
@@ -174,8 +455,11 @@ def _long_axis_sign(value: Dim, size: Dim, *, zero_positive: bool = False) -> in
     `zero_positive=True`), -1 when it is at most 0 (or negative when
     `zero_positive=True`), and None when the probes disagree or cannot
     satisfy the active facts. Axis names sit far above products of other
-    names so `i*b` does not collide with `n`, and distinct free names are
-    probed asymmetrically so `k - m` does not cancel to 0.
+    names when the axis is uncapped, or near their joint upper bound with
+    non-axis names scaled below the evaluated axis size when the axis is
+    finite or capped; distinct free names are probed asymmetrically so
+    `k - m` does not cancel to 0, and floored divisions are probed off
+    multiples of their divisors.
     """
     if isinstance(value, AnyDim):
         return None
@@ -192,6 +476,7 @@ def _long_axis_sign(value: Dim, size: Dim, *, zero_positive: bool = False) -> in
         if never_negative(value):
             return 1
     facts = ACTIVE.get()
+    sim_size = size
     if facts is not None:
         simplified = facts.simplify(value)
         if isinstance(simplified, AnyDim):
@@ -199,58 +484,252 @@ def _long_axis_sign(value: Dim, size: Dim, *, zero_positive: bool = False) -> in
         if isinstance(simplified, int):
             return 1 if (simplified >= 0 if zero_positive else simplified > 0) else -1
         value = simplified
-    axis = set(forms.names(size))
+        if isinstance(size, PolyForm):
+            s_size = facts.simplify(size)
+            if not isinstance(s_size, AnyDim):
+                sim_size = s_size
+    axis = set(forms.names(sim_size))
+    axis_pos = _positive_names(sim_size)
+    if isinstance(sim_size, int):
+        size_high: int | None = sim_size
+    else:
+        _, raw_high = bounds(size, facts)
+        _, sim_high = bounds(sim_size, facts)
+        if raw_high is None:
+            size_high = sim_high
+        elif sim_high is None:
+            size_high = raw_high
+        else:
+            size_high = min(raw_high, sim_high)
     max_const = max((abs(c) for _, c in value.terms), default=1)
-    max_div = _max_floor_div(value)
+    divs = _floor_divisors(value)
+    max_div = max(divs, default=1)
     max_deg = min(max((len(mono) for mono, _ in value.terms), default=1), 4)
-    bounded: list[tuple[str, int, int]] = []
     axis_free: list[tuple[str, int]] = []
+    axis_bounded: list[tuple[str, int, int]] = []
     other_free: list[tuple[str, int]] = []
+    other_bounded: list[tuple[str, int, int]] = []
     for name in forms.names(value):
         low = 0 if facts is None else facts._low.get(name, 0)
         high = None if facts is None else facts._high.get(name)
-        if high is not None:
-            bounded.append((name, low, high))
-        elif name in axis:
-            axis_free.append((name, low))
+        if name in axis:
+            if high is not None:
+                axis_bounded.append((name, low, high))
+            elif size_high is None or name in axis_pos:
+                axis_free.append((name, low))
+            else:
+                other_free.append((name, low))
+        elif high is not None:
+            other_bounded.append((name, low, high))
         else:
             other_free.append((name, low))
-    const_scale = max_const * max_div
-    boost = max(1 << 10, const_scale << 2)
-    max_bounded_high = max((h for _, _, h in bounded), default=0)
-    max_other_low = max((lo for _, lo in other_free), default=0)
-    other_base = max(1 << 10, max_other_low, max_bounded_high << 10, const_scale << 10)
-    other_high = (other_base ** max_deg) * boost
-    other_peak = other_high if len(other_free) >= 2 else other_base
-    max_axis_low = max((lo for _, lo in axis_free), default=0)
-    axis_base = max(
-        1 << 60,
-        max_axis_low,
-        ((other_peak ** max_deg) * boost) if other_free else (other_base * boost),
-    )
-    axis_high = (axis_base ** max_deg) * boost
+    other_quartiles: tuple[int, ...] = ()
+    other_cross: int | None = None
+    capped_axis_target: dict[str, int] = {}
+    if size_high is None:
+        const_scale = max_const * max_div
+        boost = max(1 << 10, const_scale << 2)
+        max_bounded_high = max((h for _, _, h in other_bounded), default=0)
+        if not axis_free:
+            max_bounded_high = max(max_bounded_high, max((h for _, _, h in axis_bounded), default=0))
+        max_other_low = max((lo for _, lo in other_free), default=0)
+        other_base = max(1 << 10, max_other_low, max_bounded_high << 10, const_scale << 10) + 3
+        other_high = (other_base ** max_deg) * boost + 3
+        other_peak = other_high if len(other_free) >= 2 else other_base
+        max_axis_low = max((lo for _, lo in axis_free), default=0)
+        axis_base = (
+            max(
+                1 << 60,
+                max_axis_low,
+                ((other_peak ** max_deg) * boost) if other_free else (other_base * boost),
+            )
+            + 3
+        )
+        axis_high = (axis_base ** max_deg) * boost + 3
+    else:
+        cap = size_high
+        # Jointly size axis names when equalities or caps constrain a multi-name axis (e.g. `n == h*w, n <= 512`).
+        joint_constraints: list[tuple[PolyForm, int]] = []
+        if facts is not None and facts._fixed:
+            for who, val in facts._fixed.items():
+                who_high = facts._high.get(who)
+                if who_high is not None and isinstance(val, PolyForm):
+                    v_names = set(forms.names(val))
+                    if v_names and v_names <= axis:
+                        joint_constraints.append((val, who_high))
+        if isinstance(sim_size, PolyForm):
+            # Prefer a fixed-name cap over `sim_size` when `sim_size` is a derived expression like `h*w - (h*w)//2`.
+            if not any(set(forms.names(f)) == axis_pos for f, _ in joint_constraints):
+                joint_constraints.append((sim_size, cap))
+        for name, low in axis_free:
+            target = cap
+            for form_c, lim_c in joint_constraints:
+                if name in forms.names(form_c):
+                    target = min(target, _joint_axis_target(form_c, lim_c))
+            capped_axis_target[name] = max(low, target)
+        if axis_bounded:
+            high_env = {name: high for name, _, high in axis_bounded}
+            for name, _ in axis_free:
+                high_env[name] = capped_axis_target[name]
+            for name, low, high in axis_bounded:
+                target = high
+                for form_c, lim_c in joint_constraints:
+                    f_names = forms.names(form_c)
+                    if name in f_names and all(n in high_env for n in f_names):
+                        if forms.evaluate(form_c, high_env) > lim_c:
+                            target = min(target, _joint_axis_target(form_c, lim_c))
+                capped_axis_target[name] = max(low, min(high, target))
+        # Compute effective cap from evaluated `sim_size` across axis base and asymmetric mid-probes.
+        eval_cap = cap
+        if isinstance(sim_size, PolyForm) and capped_axis_target and all(
+            n in capped_axis_target for n in forms.names(sim_size)
+        ):
+            axis_env = {
+                name: _align_residues(
+                    capped_axis_target[name],
+                    name,
+                    facts,
+                    divs,
+                    high=capped_axis_target[name],
+                )[0]
+                for name in capped_axis_target
+            }
+            evals: list[int] = []
+            v0 = forms.evaluate(sim_size, axis_env)
+            if v0 >= 0 and _probe_consistent(axis_env, facts, sim_size):
+                evals.append(v0)
+            if len(axis_env) >= 2:
+                for name in axis_env:
+                    low_n = 0 if facts is None else facts._low.get(name, 0)
+                    top_n = capped_axis_target[name]
+                    mid = max(low_n, min(top_n, max(2, axis_env[name] // 2)))
+                    if mid < axis_env[name]:
+                        trial = {**axis_env, name: _align(mid, name, facts, high=top_n)}
+                        vm = forms.evaluate(sim_size, trial)
+                        if vm >= 0 and _probe_consistent(trial, facts, sim_size):
+                            evals.append(vm)
+            if evals:
+                eval_cap = min(evals)
+        max_var_coeff = max((abs(c) for mono, c in value.terms if mono), default=1)
+        n_free = max(1, len(other_free))
+        n_var_terms = max(1, sum(1 for mono, _ in value.terms if mono))
+        max_other_low = max((lo for _, lo in other_free), default=0)
+        max_other_bounded_high = max((h for _, _, h in other_bounded), default=0)
+        if eval_cap <= 2:
+            other_base = max(3, max_other_low, max_other_bounded_high + 1)
+            other_high = other_base * max(3, max_var_coeff + 1)
+        elif len(other_free) <= 1:
+            root = _int_root(max(0, (eval_cap - 1) // max_var_coeff), max_deg)
+            lo_eff = max(2, max_other_low)
+            if root < lo_eff:
+                other_base = lo_eff
+            else:
+                span_range = root - lo_eff
+                other_base = lo_eff + span_range // 4
+                q3 = lo_eff + (3 * span_range) // 4
+                if q3 > other_base:
+                    other_quartiles = (q3,)
+            other_high = other_base
+        else:
+            ratio = max(3, max_var_coeff + 1)
+            denom = (
+                max_var_coeff * (ratio + n_free - 1)
+                if max_deg == 1
+                else max_var_coeff * max(ratio + n_free - 1, n_var_terms * ratio)
+            )
+            room_for_base = _int_root(max(0, (eval_cap - 1) // denom), max_deg)
+            if room_for_base >= 2:
+                other_base = max(2, room_for_base // 2)
+                other_high = other_base * ratio
+            else:
+                root = _int_root(max(0, (eval_cap - 1) // max_var_coeff), max_deg)
+                other_base = 2
+                other_high = (
+                    max(other_base + 1, min(root - other_base, other_base * ratio))
+                    if root > other_base + 1
+                    else other_base * ratio
+                )
+            if max_other_low > other_high and max_other_low < eval_cap:
+                other_cross = min(eval_cap, max_other_low + max(1, (eval_cap - max_other_low) // 2))
+        axis_base = eval_cap
+        axis_high = eval_cap
     base: dict[str, int] = {}
+    alt_residues: dict[str, tuple[int, ...]] = {}
     for name, _ in axis_free:
-        base[name] = _align(axis_base, name, facts)
+        if size_high is None:
+            vals = _align_residues(axis_base, name, facts, divs)
+        else:
+            top = capped_axis_target[name]
+            vals = _align_residues(top, name, facts, divs, high=top)
+        base[name] = vals[0]
+        if len(vals) > 1:
+            alt_residues[name] = vals[1:]
+    for name, _, high in axis_bounded:
+        top = high if size_high is None else capped_axis_target[name]
+        vals = _align_residues(top, name, facts, divs, high=top)
+        base[name] = vals[0]
+        if len(vals) > 1:
+            alt_residues[name] = vals[1:]
     for name, _ in other_free:
-        base[name] = _align(other_base, name, facts)
-    for name, _, high in bounded:
-        base[name] = _align(high, name, facts, high=high)
+        vals = _align_residues(other_base, name, facts, divs)
+        base[name] = vals[0]
+        if len(vals) > 1:
+            alt_residues[name] = vals[1:]
+    for name, _, high in other_bounded:
+        vals = _align_residues(high, name, facts, divs, high=high)
+        base[name] = vals[0]
+        if len(vals) > 1:
+            alt_residues[name] = vals[1:]
     probes: list[dict[str, int]] = [base]
-    if len(axis_free) >= 2:
-        for name, _ in axis_free:
-            probes.append({**base, name: _align(axis_high, name, facts)})
+    for name, extras in alt_residues.items():
+        for v in extras:
+            probes.append({**base, name: v})
+    if len(alt_residues) >= 2:
+        probes.append({**base, **{name: extras[0] for name, extras in alt_residues.items()}})
+    if other_quartiles and len(other_free) == 1:
+        name = other_free[0][0]
+        for q in other_quartiles:
+            for v in _align_residues(q, name, facts, divs):
+                probes.append({**base, name: v})
+    if size_high is None:
+        if len(axis_free) >= 2:
+            for name, _ in axis_free:
+                step = 1 if facts is None else facts._divisors.get(name, 1)
+                for v in _align_residues(max(axis_high, base[name] + step), name, facts, divs):
+                    probes.append({**base, name: v})
+        if len(axis_bounded) >= 2:
+            for name, low, high in axis_bounded:
+                mid = max(low, min(high, max(2, high // 2)))
+                if mid < base[name]:
+                    probes.append({**base, name: _align(mid, name, facts, high=high)})
+    else:
+        capped_axis_all = [(name, low, capped_axis_target[name]) for name, low in axis_free] + [
+            (name, low, capped_axis_target[name]) for name, low, _ in axis_bounded
+        ]
+        if len(capped_axis_all) >= 2:
+            for name, low, top in capped_axis_all:
+                mid = max(low, min(top, max(2, base[name] // 2)))
+                if mid < base[name]:
+                    probes.append({**base, name: _align(mid, name, facts, high=top)})
     if len(other_free) >= 2:
         for name, _ in other_free:
-            probes.append({**base, name: _align(other_high, name, facts)})
-    if bounded:
-        for name, low, high in bounded:
+            step = 1 if facts is None else facts._divisors.get(name, 1)
+            for v in _align_residues(max(other_high, base[name] + step), name, facts, divs):
+                probes.append({**base, name: v})
+            if other_cross is not None and other_cross > base[name]:
+                for v in _align_residues(other_cross, name, facts, divs):
+                    probes.append({**base, name: v})
+    if other_bounded:
+        for name, low, high in other_bounded:
             probes.append({**base, name: _align(low, name, facts, high=high)})
-        if len(bounded) >= 2:
-            probes.append({**base, **{name: _align(low, name, facts, high=high) for name, low, high in bounded}})
+        if len(other_bounded) >= 2:
+            probes.append({**base, **{name: _align(low, name, facts, high=high) for name, low, high in other_bounded}})
+    if axis_bounded and not axis_free and size_high is None:
+        for name, low, high in axis_bounded:
+            probes.append({**base, name: _align(low, name, facts, high=high)})
     signs: set[int] = set()
     for probe in probes:
-        if facts is not None and not facts.holds(probe):
+        if not _probe_consistent(probe, facts, sim_size):
             continue
         evaluated = forms.evaluate(value, probe)
         signs.add((1 if evaluated >= 0 else -1) if zero_positive else ((evaluated > 0) - (evaluated < 0)))
@@ -279,17 +758,19 @@ def bound_at(size: Dim, bound: Dim | None, forward: bool, default: Dim) -> tuple
     lower: Dim = 0 if forward else -1
     upper = size if forward else add(size, -1)
     if never_negative(bound):
+        if isinstance(bound, PolyForm) and never_positive(bound):
+            bound = 0
         room = sub(upper, bound)
         if never_negative(room):
             return bound, True
         if never_positive(room):
             return upper, True
         # Past the end of the axis where the bound's names are large beside it, as `m` is for an axis of 3.
-        room_sign = _long_axis_sign(room, size, zero_positive=True)
+        room_sign = _long_axis_sign(room, upper, zero_positive=True)
         if room_sign is None:
             return None, False
         return (upper if room_sign < 0 else bound), False
-    moved = add(size, bound)
+    moved = _cancel(add(size, bound), ACTIVE.get())
     below = sub(moved, lower)
     if never_positive(bound) and never_positive(below):
         # At the first place, or before the start of the axis, as `-2*n` is for `n`: clamped there either way.
@@ -306,15 +787,15 @@ def bound_at(size: Dim, bound: Dim | None, forward: bool, default: Dim) -> tuple
                 return bound, False
             if never_positive(room):
                 return upper, False
-            room_sign = _long_axis_sign(room, size, zero_positive=True)
+            room_sign = _long_axis_sign(room, upper, zero_positive=True)
             if room_sign is None:
                 return None, False
             return (upper if room_sign < 0 else bound), False
     # Negative, or of either sign and negative on a long axis, `-k` or `1 - k`: counted from the end.
-    if never_negative(below):
-        return moved, not either
     if never_positive(below):
         return lower, not either
+    if never_negative(below):
+        return moved, not either
     # Before the start of a long axis, as `-n` of `n - 1` is, the bound is clamped to the first place.
     below_sign = _long_axis_sign(below, size, zero_positive=True)
     if below_sign is None:
@@ -452,11 +933,11 @@ def _symbolic_step_length(size: Dim, start: Dim | None, stop: Dim | None, step: 
         return Known(0)
     first, first_sure = bound_at(size, start, forward, 0 if forward else add(size, -1))
     last, last_sure = bound_at(size, stop, forward, size if forward else -1)
-    if first_sure and first == (size if forward else -1):
+    if first_sure and first is not None and equal(first, size if forward else -1):
         return Known(0)
     if first is None or last is None or not (first_sure and last_sure):
         return unknown
-    span = sub(last, first) if forward else sub(first, last)
+    span = _cancel(sub(last, first) if forward else sub(first, last), ACTIVE.get())
     if isinstance(span, AnyDim):
         return unknown
     if (isinstance(span, int) and span <= 0) or (not isinstance(span, int) and never_positive(span)):
@@ -498,7 +979,7 @@ def length(size: Dim, item: slice) -> Outcome[Dim]:
     forward = stride > 0
     first, first_sure = bound_at(size, start, forward, 0 if forward else add(size, -1))
     last, last_sure = bound_at(size, stop, forward, size if forward else -1)
-    if first_sure and first == (size if forward else -1):
+    if first_sure and first is not None and equal(first, size if forward else -1):
         # The start is past the axis at every size, as `a` of at least 1 is for an axis of 1.
         return Known(0)
     if first is None or last is None:
@@ -506,13 +987,13 @@ def length(size: Dim, item: slice) -> Outcome[Dim]:
         if isinstance(one, Known):
             return Known(one.value[0])
         return Unknown(f"the slice of an axis of size {fmt(size)} depends on how its bounds compare", None)
-    span = sub(last, first) if forward else sub(first, last)
+    span = _cancel(sub(last, first) if forward else sub(first, last), ACTIVE.get())
     if isinstance(span, AnyDim):
         return Unknown(f"the slice of an axis of size {fmt(size)} has no formula", Known(ANY))
     k = abs(stride)
     count: Dim = (_ceil_div(span, k) if span > 0 else 0) if isinstance(span, int) else _ceil_div(span, k)
     if first_sure and last_sure:
-        if isinstance(span, int) or never_negative(span) or span == size:
+        if isinstance(span, int) or never_negative(span) or equal(span, size):
             # A span of the whole axis is never negative, as `(n - m)[-n:]` is.
             return Known(count)
         if never_positive(span):
@@ -532,10 +1013,40 @@ def length(size: Dim, item: slice) -> Outcome[Dim]:
     if crossed:
         # The ends cross on a long axis: no element is selected.
         count = 0
-    return Unknown(
-        f"the slice selects {fmt(count)} elements only when the axis, of size {fmt(size)}, is long enough",
-        Known(count),
-    )
+    if crossed or count == 0:
+        reason = f"the slice selects 0 elements only when its bounds leave none on an axis of size {fmt(size)}"
+    elif _sign_only_bounds(size, start, stop, forward, first_sure, last_sure) and (
+        isinstance(span, int) or never_negative(span)
+    ):
+        reason = (
+            f"the slice selects {fmt(count)} elements only when its bounds keep their sign "
+            f"on an axis of size {fmt(size)}"
+        )
+    else:
+        reason = f"the slice selects {fmt(count)} elements only when the axis, of size {fmt(size)}, is long enough"
+    return Unknown(reason, Known(count))
+
+
+def _sign_only_bounds(
+    size: Dim,
+    start: Dim | None,
+    stop: Dim | None,
+    forward: bool,
+    first_sure: bool,
+    last_sure: bool,
+) -> bool:
+    """Whether every uncertain bound depends only on its own sign, not on the axis being long enough."""
+    lower: Dim = 0 if forward else -1
+    any_unsure = False
+    for bound, sure in ((start, first_sure), (stop, last_sure)):
+        if sure or bound is None:
+            continue
+        any_unsure = True
+        if never_negative(bound) or never_positive(add(bound, 1)):
+            return False
+        if not (never_positive(bound) and never_negative(sub(add(size, bound), lower))):
+            return False
+    return any_unsure
 
 
 def length_split(size: Dim, item: slice) -> Split | Known[Sizes] | Refused | None:
@@ -771,12 +1282,13 @@ def _sized_split(size: Dim, start: Dim | None, stop: Dim | None, stride: int) ->
     stops = _clamped(size, stop, forward, size if forward else -1)
     if starts is None or stops is None:
         return None
+    facts = ACTIVE.get()
     k = abs(stride)
     cases: list[Case[Sizes]] = []
     for when_start, first in starts:
         for when_stop, last in stops:
             when = all_of(when_start, when_stop)
-            span = sub(last, first) if forward else sub(first, last)
+            span = _cancel(sub(last, first) if forward else sub(first, last), facts)
             count = _ceil_div(span, k)
             if isinstance(span, AnyDim) or isinstance(count, AnyDim):
                 # Past `forms.MAX_TERMS` terms, which a condition cannot mention: no cases.
@@ -804,7 +1316,7 @@ def _clamped(size: Dim, bound: Dim | None, forward: bool, default: Dim) -> list[
         return [(TRUE, default)]
     lower: Dim = 0 if forward else -1
     upper = size if forward else add(size, -1)
-    moved, past = add(size, bound), add(upper, 1)
+    moved, past = _cancel(add(size, bound), ACTIVE.get()), add(upper, 1)
     if isinstance(moved, AnyDim) or isinstance(past, AnyDim) or isinstance(upper, AnyDim):
         return None
     ahead: list[tuple[Condition, Dim]] = [(compare(bound, "<=", upper), bound), (compare(bound, ">=", past), upper)]
@@ -866,7 +1378,7 @@ def _crossed(start: Dim | None, stop: Dim | None, stride: int) -> bool:
     """
     if start is None or stop is None:
         return False
-    if start == stop and not isinstance(start, AnyDim):
+    if equal(start, stop):
         return True
     if not never_positive(sub(stop, start) if stride > 0 else sub(start, stop)):
         return False
