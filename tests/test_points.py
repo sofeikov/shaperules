@@ -104,7 +104,9 @@ def test_the_points_change_no_answer(facts: Facts) -> None:
             continue
         with_points = condition.facts_part(seen)
         assert with_points == more
-        assert all(getattr(with_points, slot) == getattr(more, slot) for slot in Facts.__slots__ if slot != "_seen")
+        # `_swaps` keeps how the questions asked so far read the facts, not a fact.
+        kept = [slot for slot in Facts.__slots__ if slot not in ("_seen", "_swaps")]
+        assert all(getattr(with_points, slot) == getattr(more, slot) for slot in kept)
         if with_points._seen is not None:
             points, among = with_points._seen
             assert among and all(
