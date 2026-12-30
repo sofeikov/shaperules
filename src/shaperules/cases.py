@@ -547,10 +547,46 @@ class AnyOf(Condition):
         return _text(self, display or _python_name)
 
 
+class _BudgetMeter:
+    """Measures layout budget units charged inside `_stated_with_cost` without raising `RanOut`."""
+
+    __slots__ = ("spent",)
+
+    def __init__(self) -> None:
+        self.spent = 0
+
+    def exhausted(self) -> bool:
+        return False
+
+    def take(self, cost: int = 1) -> None:
+        self.spent += cost
+
+
 @functools.lru_cache(maxsize=1 << 12)
+def _stated_with_cost(
+    part: Condition, facts: Facts, check_unique: bool = True
+) -> tuple[tuple[tuple[str, str, Dim], ...], int]:
+    """The facts, those of one part of a condition, and the layout budget units it charged."""
+    from ._context import LAYOUT_BUDGET
+
+    meter = _BudgetMeter()
+    # Cast: duck-typed meter avoids importing `LayoutBudget` solely for subclassing.
+    token = LAYOUT_BUDGET.set(meter)  # type: ignore[arg-type]
+    try:
+        stated = (part._facts_part(facts) if check_unique else part._facts_part_light(facts))._stated
+    finally:
+        LAYOUT_BUDGET.reset(token)
+    return stated, meter.spent
+
+
 def _stated_with(part: Condition, facts: Facts, check_unique: bool = True) -> tuple[tuple[str, str, Dim], ...]:
     """The facts, and those of one part of a condition. Kept: a longer condition is most often a kept one and a part."""
-    return (part._facts_part(facts) if check_unique else part._facts_part_light(facts))._stated
+    from ._context import charge_layout
+
+    stated, cost = _stated_with_cost(part, facts, check_unique)
+    if cost:
+        charge_layout(cost)
+    return stated
 
 
 def _conjuncts(condition: AllOf | AnyOf) -> Iterator[Condition]:

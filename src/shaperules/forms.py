@@ -1990,13 +1990,8 @@ def from_repr(text: str | ast.AST) -> PolyForm:
             product in it multiplies out to more than `MAX_TERMS` terms.
     """
     if isinstance(text, str):
-        try:
-            node: ast.AST = ast.parse(text, mode="eval").body
-        except SyntaxError as error:
-            raise ValueError("not a form") from error
-    else:
-        node = text
-    return _read(node)
+        return _eval_repr(_parse_repr_text(text))
+    return _read(text)
 
 
 def _num(node: ast.AST) -> int:
@@ -2087,3 +2082,339 @@ def _read_legacy(kind: str, kw: dict[str, ast.expr]) -> PolyForm:
             raise ValueError("not a divisor")
         return add(floor_div(_read_legacy(inner_kind, inner_kw), div), const(_num(kw["plus"])))
     raise ValueError("unknown form")
+
+
+# Iterative repr parser: avoids CPython's ~200-level parenthesis limit in `ast.parse`
+# for deeply nested `Floor(inner=PolyForm(...), div=...)` forms (up to `MAX_DEPTH` and beyond).
+
+_ReprNode = tuple[Any, ...]
+
+
+_TOK_NAME = 0
+_TOK_NUM = 1
+_TOK_STR = 2
+_TOK_OP = 3
+
+
+def _tokenize_repr(text: str) -> list[tuple[int, str]]:
+    """Tokenize a form `repr` string without CPython's ~200-level paren limit."""
+    tokens: list[tuple[int, str]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+        elif ch in "(),=+-":
+            tokens.append((_TOK_OP, ch))
+            i += 1
+        elif ch == "'" or ch == '"':
+            quote = ch
+            j = i + 1
+            while j < n:
+                c = text[j]
+                if c == "\\":
+                    j += 2
+                elif c == quote:
+                    j += 1
+                    break
+                else:
+                    j += 1
+            else:
+                raise ValueError("not a form")
+            tokens.append((_TOK_STR, text[i:j]))
+            i = j
+        elif ch.isdigit():
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] in "._"):
+                j += 1
+            tokens.append((_TOK_NUM, text[i:j]))
+            i = j
+        elif ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append((_TOK_NAME, text[i:j]))
+            i = j
+        else:
+            raise ValueError("not a form")
+    return tokens
+
+
+def _parse_repr_text(text: str) -> _ReprNode:
+    """Parse a form `repr` string iteratively into a tiny tagged tree."""
+    tokens = _tokenize_repr(text)
+    if not tokens:
+        raise ValueError("not a form")
+
+    pos = 0
+    count = len(tokens)
+
+    def _expect_op(op: str) -> None:
+        nonlocal pos
+        if pos >= count or tokens[pos] != (_TOK_OP, op):
+            raise ValueError("not a form")
+        pos += 1
+
+    # Frame kinds:
+    #   ["call", name, kwargs_dict, pending_key]
+    #   ["tuple", items_list]
+    stack: list[list[Any]] = []
+    expect_value = True
+    result: _ReprNode | None = None
+
+    while True:
+        if expect_value:
+            if pos >= count:
+                raise ValueError("not a form")
+            kind, value = tokens[pos]
+            if kind == _TOK_NAME:
+                pos += 1
+                _expect_op("(")
+                if pos < count and tokens[pos] == (_TOK_OP, ")"):
+                    pos += 1
+                    result = ("call", value, {})
+                    expect_value = False
+                else:
+                    if pos >= count or tokens[pos][0] != _TOK_NAME:
+                        raise ValueError("positional args")
+                    kw = tokens[pos][1]
+                    pos += 1
+                    if pos >= count or tokens[pos] != (_TOK_OP, "="):
+                        raise ValueError("positional args")
+                    pos += 1
+                    stack.append(["call", value, {}, kw])
+                    expect_value = True
+            elif kind == _TOK_OP and value == "(":
+                pos += 1
+                if pos < count and tokens[pos] == (_TOK_OP, ")"):
+                    pos += 1
+                    result = ("tuple", [])
+                    expect_value = False
+                else:
+                    stack.append(["tuple", []])
+                    expect_value = True
+            elif kind == _TOK_OP and value in ("+", "-"):
+                sign = 1
+                while pos < count and tokens[pos][0] == _TOK_OP and tokens[pos][1] in ("+", "-"):
+                    if tokens[pos][1] == "-":
+                        sign = -sign
+                    pos += 1
+                if pos >= count or tokens[pos][0] != _TOK_NUM:
+                    raise ValueError("not an int")
+                num_text = tokens[pos][1]
+                pos += 1
+                try:
+                    parsed = ast.literal_eval(num_text)
+                except (SyntaxError, ValueError) as error:
+                    raise ValueError("not an int") from error
+                if type(parsed) is not int:
+                    raise ValueError("not an int")
+                result = ("int", parsed if sign > 0 else -parsed)
+                expect_value = False
+            elif kind == _TOK_NUM:
+                pos += 1
+                try:
+                    parsed = ast.literal_eval(value)
+                except (SyntaxError, ValueError) as error:
+                    raise ValueError("not an int") from error
+                if type(parsed) is not int:
+                    raise ValueError("not an int")
+                result = ("int", parsed)
+                expect_value = False
+            elif kind == _TOK_STR:
+                pos += 1
+                try:
+                    parsed = ast.literal_eval(value)
+                except (SyntaxError, ValueError) as error:
+                    raise ValueError("not a str") from error
+                if type(parsed) is not str:
+                    raise ValueError("not a str")
+                result = ("str", parsed)
+                expect_value = False
+            else:
+                raise ValueError("not a form")
+        else:
+            assert result is not None
+            if not stack:
+                if pos != count:
+                    raise ValueError("not a form")
+                return result
+            frame = stack[-1]
+            if frame[0] == "call":
+                _, call_name, kwargs, kw = frame
+                if kw in kwargs:
+                    raise ValueError("duplicate keyword argument")
+                kwargs[kw] = result
+                if pos >= count or tokens[pos][0] != _TOK_OP:
+                    raise ValueError("not a form")
+                sep = tokens[pos][1]
+                if sep == ")":
+                    pos += 1
+                    stack.pop()
+                    result = ("call", call_name, kwargs)
+                    expect_value = False
+                elif sep == ",":
+                    pos += 1
+                    if pos < count and tokens[pos] == (_TOK_OP, ")"):
+                        pos += 1
+                        stack.pop()
+                        result = ("call", call_name, kwargs)
+                        expect_value = False
+                    else:
+                        if pos >= count or tokens[pos][0] != _TOK_NAME:
+                            raise ValueError("positional args")
+                        next_kw = tokens[pos][1]
+                        pos += 1
+                        if pos >= count or tokens[pos] != (_TOK_OP, "="):
+                            raise ValueError("positional args")
+                        pos += 1
+                        frame[3] = next_kw
+                        expect_value = True
+                else:
+                    raise ValueError("not a form")
+            else:
+                assert frame[0] == "tuple"
+                items: list[_ReprNode] = frame[1]
+                items.append(result)
+                if pos >= count or tokens[pos][0] != _TOK_OP:
+                    raise ValueError("not a form")
+                sep = tokens[pos][1]
+                if sep == ")":
+                    pos += 1
+                    if len(items) == 1:
+                        # `(x)` without a trailing comma is not a tuple.
+                        raise ValueError("not a tuple")
+                    stack.pop()
+                    result = ("tuple", items)
+                    expect_value = False
+                elif sep == ",":
+                    pos += 1
+                    if pos < count and tokens[pos] == (_TOK_OP, ")"):
+                        pos += 1
+                        stack.pop()
+                        result = ("tuple", items)
+                        expect_value = False
+                    else:
+                        expect_value = True
+                else:
+                    raise ValueError("not a form")
+
+
+def _node_int(node: _ReprNode) -> int:
+    if node[0] != "int":
+        raise ValueError("not an int")
+    return int(node[1])
+
+
+def _node_str(node: _ReprNode) -> str:
+    if node[0] != "str":
+        raise ValueError("not a str")
+    return str(node[1])
+
+
+def _node_tuple(node: _ReprNode) -> list[_ReprNode]:
+    if node[0] != "tuple":
+        raise ValueError("not a tuple")
+    return list(node[1])
+
+
+def _eval_repr(root: _ReprNode) -> PolyForm:
+    """Evaluate a parsed form tree iteratively into a canonical `PolyForm`."""
+
+    def _enter_poly(node: _ReprNode) -> PolyForm | None:
+        if node[0] != "call":
+            raise ValueError("not a form")
+        kind: str = node[1]
+        kw: dict[str, _ReprNode] = node[2]
+        if kind == "PolyForm" and set(kw) == {"terms"}:
+            term_specs: list[tuple[list[_ReprNode], int]] = []
+            for term in _node_tuple(kw["terms"]):
+                pair = _node_tuple(term)
+                if len(pair) != 2:
+                    raise ValueError("not a term")
+                term_specs.append((_node_tuple(pair[0]), _node_int(pair[1])))
+            if not term_specs:
+                return ZERO
+            built_terms: list[tuple[list[PolyForm], int]] = [([], coeff) for _, coeff in term_specs]
+            todo: list[tuple[int, int, _ReprNode, int]] = []
+            for ti, (elems, _) in enumerate(term_specs):
+                for elem in elems:
+                    if elem[0] == "str":
+                        built_terms[ti][0].append(atom(imported(_node_str(elem))))
+                    elif elem[0] == "call" and elem[1] == "Floor" and set(elem[2]) == {"inner", "div"}:
+                        div = _node_int(elem[2]["div"])
+                        if div <= 0:
+                            raise ValueError("not a divisor")
+                        slot = len(built_terms[ti][0])
+                        built_terms[ti][0].append(ZERO)
+                        todo.append((ti, slot, elem[2]["inner"], div))
+                    else:
+                        raise ValueError("not an atom")
+            if not todo:
+                return _finish_poly(built_terms)
+            work.append((built_terms, todo, 0))
+            return None
+        if kind in _LEGACY:
+            return _eval_legacy(kind, kw)
+        raise ValueError("unknown form")
+
+    def _finish_poly(built_terms: list[tuple[list[PolyForm], int]]) -> PolyForm:
+        out = ZERO
+        for atoms_list, coeff in built_terms:
+            value = const(coeff)
+            for factor in atoms_list:
+                value = mul(value, factor)
+                if len(value.terms) > MAX_TERMS:
+                    raise ValueError(f"a form of more than {MAX_TERMS} terms")
+            out = add(out, value)
+        return out
+
+    def _eval_legacy(kind: str, kw: dict[str, _ReprNode]) -> PolyForm:
+        if kind == "LinForm" and set(kw) == {"coeffs", "const"}:
+            out = const(_node_int(kw["const"]))
+            for pair in _node_tuple(kw["coeffs"]):
+                items = _node_tuple(pair)
+                if len(items) != 2:
+                    raise ValueError("not a pair")
+                out = add(out, scale(atom(_node_str(items[0])), _node_int(items[1])))
+            return out
+        if kind == "MonoForm" and set(kw) == {"coeff", "vars"}:
+            out = const(_node_int(kw["coeff"]))
+            for name in _node_tuple(kw["vars"]):
+                out = mul(out, atom(_node_str(name)))
+            return out
+        if kind == "DivForm" and set(kw) == {"inner", "div", "plus"}:
+            inner = kw["inner"]
+            if inner[0] != "call" or inner[1] != "LinForm":
+                raise ValueError("not a linear dividend")
+            div = _node_int(kw["div"])
+            if div <= 0:
+                raise ValueError("not a divisor")
+            return add(floor_div(_eval_legacy("LinForm", inner[2]), div), const(_node_int(kw["plus"])))
+        raise ValueError("unknown form")
+
+    work: list[tuple[list[tuple[list[PolyForm], int]], list[tuple[int, int, _ReprNode, int]], int]] = []
+    top = _enter_poly(root)
+    if top is not None:
+        return top
+
+    while work:
+        built_terms, todo, idx = work[-1]
+        if idx >= len(todo):
+            finished = _finish_poly(built_terms)
+            work.pop()
+            if not work:
+                return finished
+            p_terms, p_todo, p_idx = work[-1]
+            p_ti, p_slot, _, p_div = p_todo[p_idx]
+            p_terms[p_ti][0][p_slot] = floor_div(finished, p_div)
+            work[-1] = (p_terms, p_todo, p_idx + 1)
+            continue
+        ti, slot, inner_node, div = todo[idx]
+        child = _enter_poly(inner_node)
+        if child is not None:
+            built_terms[ti][0][slot] = floor_div(child, div)
+            work[-1] = (built_terms, todo, idx + 1)
+
+    raise AssertionError("unreachable")
