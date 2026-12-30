@@ -1,6 +1,6 @@
 """Check a library's profile against the library itself, on the comparison's grid.
 
-The design's first guarantee (`docs/internals/other-libraries-design.md`,
+The design's first guarantee (`docs/internals/libraries.md`,
 "The guarantee"): a profile's decision values are written by hand and
 checked on the grid of `tools/compare_libraries.py`. This script asks every
 call of that grid of the rules, answering for the library, and makes the

@@ -20,7 +20,7 @@ Taken with `tools/benchmark.py` on an Apple M1 Pro, Python 3.13, NumPy 2.5, when
 
 A question about names takes the general path and costs about what it did. So does `reduce_shape`, which has no fast path yet. A rule outside the fast path pays about 0.1 µs for its `facts=` keyword, given or not.
 
-The [cases](cases.md) of an `Unknown` are written the first time they are read, since they can cost far more than the rule: a broadcast of `(n, m)` with `(3, 4)` takes about 16 µs, and 45 µs with its cases read. A rule given facts, other than those of `shaperules.layout`, writes them at once, to answer with the case the facts leave, and an `Unknown` from `broadcast`, `index`, `squeeze` or `reshape` then costs several times what it did: that broadcast takes about 80 µs with `facts=`. See [Cases: design](cases.md#what-they-cost).
+The [cases](cases-and-requires.md) of an `Unknown` are written the first time they are read, since they can cost far more than the rule: a broadcast of `(n, m)` with `(3, 4)` takes about 16 µs, and 45 µs with its cases read. A rule given facts, other than those of `shaperules.layout`, writes them at once, to answer with the case the facts leave, and an `Unknown` from `broadcast`, `index`, `squeeze` or `reshape` then costs several times what it did: that broadcast takes about 80 µs with `facts=`. See [Cases and preconditions](cases-and-requires.md#what-they-cost).
 
 The cases are written even when the facts settle nothing, since the facts can leave one case where the rule, which reads them too, answers `Unknown`. The conditions of the cases are built in time linear in their size, but their size grows with the operands: a broadcast of $k$ operands of one axis each, every size a different name, has pairwise checks and conditions over all pairs of operands, so its cost grows at least as $k^2$. Up to the gate ceiling of 32 operands (`_gate.MAX_OPERANDS`), `broadcast` stays in Python without calling Z3 and finishes in a few milliseconds.
 
@@ -50,7 +50,7 @@ An operand of $r$ axes has about $r^2$ edits, mostly moves of one axis, and a re
 
 ## Cases.expanded
 
-[`Cases.expanded`](cases.md) multiplies the places out, so its cases are as many as the product of the shapes at each place: a broadcast of two shapes of $r$ names each has $2^r$ shapes. To prevent exponential hangs, `Cases.expanded()` raises `ValueError` once multiplying out the places would exceed `cases.MAX_EXPANDED` (4,096 combinations), so up to $r = 12$ (4,096 shapes) expands while $r = 13$ (8,192 shapes) refuses immediately; inspect `.splits` or narrow with `.under(facts)` instead.
+[`Cases.expanded`](cases-and-requires.md) multiplies the places out, so its cases are as many as the product of the shapes at each place: a broadcast of two shapes of $r$ names each has $2^r$ shapes. To prevent exponential hangs, `Cases.expanded()` raises `ValueError` once multiplying out the places would exceed `cases.MAX_EXPANDED` (4,096 combinations), so up to $r = 12$ (4,096 shapes) expands while $r = 13$ (8,192 shapes) refuses immediately; inspect `.splits` or narrow with `.under(facts)` instead.
 
 ## Scaling limits and caches
 

@@ -10,7 +10,7 @@ The project uses [uv](https://docs.astral.sh/uv/). From a checkout:
 uv sync
 ```
 
-This creates the environment with the development tools: pytest, Hypothesis, NumPy, ruff and mypy. NumPy is a development dependency only. The package itself depends on nothing.
+This creates the environment with the development tools: pytest, Hypothesis, NumPy, ruff and mypy. NumPy is a development dependency only. The package depends on `z3-solver` and no array library.
 
 ## Run the tests
 
@@ -110,7 +110,7 @@ The functions are listed in the script. `tests/test_found.py` finds each rule ag
 
 ## The golden capture
 
-`tests/golden/numpy.json.gz` records the full answer of every public rule on fixed grids of calls, about 272,000 of them: the repr, every field of a refusal, `doubts`, `partial` and the cases. `tests/test_golden.py` makes the calls again and fails on any difference, with the first few calls that changed. It guards the restructuring of the rules into libraries ([Other libraries](internals/other-libraries-design.md)), which must change nothing, down to the messages.
+`tests/golden/numpy.json.gz` records the full answer of every public rule on fixed grids of calls, about 272,000 of them: the repr, every field of a refusal, `doubts`, `partial` and the cases. `tests/test_golden.py` makes the calls again and fails on any difference, with the first few calls that changed. It guards the restructuring of the rules into libraries ([Multi-library architecture](internals/libraries.md)), which must change nothing, down to the messages.
 
 A change to a message, a likely reading or the cases is meant to fail it. When the change is intended, write the file again and commit it with the change:
 
@@ -190,8 +190,6 @@ uv run --group docs mkdocs build --strict
 ```
 
 builds it into `site/` the way CI does. `--strict` turns a broken link or a page missing from the navigation into a failure. The site is deployed to GitHub Pages by the `Docs` workflow on a push to `main`.
-
-The site runs shaperules in the reader's browser, on Pyodide. Nothing is loaded until a reader runs an example or edits the "Ask a rule" widget; then Pyodide comes from a CDN, at the version pinned in `PYODIDE` at the top of `docs/javascripts/shaperules-live.js`, now 314.0.8. Change it there.
 
 Mathematics is written as `$...$` in a line and `$$...$$` on a line of its own, read by `pymdownx.arithmatex`. KaTeX typesets it in the reader's browser, at the version pinned in `KATEX` at the top of `docs/javascripts/math.js`, now 0.19.1, and only a page that has some loads it. What a reader could type into Python or read back from shaperules stays code: a size as the library writes it, `(n+1)//2`, a shape, a condition as the library prints it, a call. What a page defines or reasons about is mathematics: its own quantities, inequalities and equations stated as mathematics, ranges of integers, orders of growth, the steps of a proof. In a formula `//` is written with floor brackets, $\lfloor (n+1)/2 \rfloor$. A `|` in inline maths in a table cell ends the cell: write `\mid` or `\lvert`.
 
@@ -328,3 +326,5 @@ The workflow also runs on pull requests that touch packaging files (`src/**`, `p
 The documentation is plain and concrete. Say what a thing does and where its limits are. Use short declarative sentences. Define a term the first time it appears. Use a table only for facts that can be listed. Do not claim anything the code does not do. When unsure, read the code or run it.
 
 Every Markdown file, the documentation pages, `README.md` and `CHANGELOG.md` alike, has each paragraph and each bullet on one line. Do not wrap prose at 80 columns or any other width; let the editor wrap it. Tables, fenced code and doctest output keep their own lines. `tests/test_markdown.py` fails on a wrapped line, and `python tools/markdown_lines.py FILE...` joins the lines of a wrapped file in place.
+
+Do not create a new design document in `docs/internals/` for every issue, pull request, or small change. `docs/internals/` holds one living architecture page per major subsystem, written in present tense as a technical companion to the guide. Update the owning page in place when a subsystem changes, and keep PR plans, open questions, and sub-issue checklists in the GitHub issue or pull request. Do not add status banners (such as `!!! note "Status: design"` or `"Nothing on this page is built yet"`), "Open design decisions", "Milestones", or "Proposal vs. As built" sections.

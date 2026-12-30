@@ -1,7 +1,7 @@
 """Record every public rule's full answer on fixed grids of calls: the golden capture.
 
 The rules are to be restructured so that NumPy is one library among
-several (see `docs/internals/other-libraries-design.md`, "NumPy first").
+several (see `docs/internals/libraries.md`).
 That restructuring must change nothing, down to the messages, the likely
 readings and the cases. The property tests check that answers are sound,
 not what they say, so this capture is the proof: `tests/test_golden.py`

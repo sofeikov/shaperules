@@ -1,0 +1,1 @@
+Consolidate `docs/internals/` from 13 design records into 6 living, present-tense architecture pages under `Architecture`, remove status banners and proposal leftovers, update `AGENTS.md` and `docs/contributing.md` to forbid per-PR design docs and status banners, fix stale documentation notes, and update all cross-links and code comments.

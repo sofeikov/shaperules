@@ -18,7 +18,7 @@ each library's own element types with the tables generated from it
 (`ElementTypes`), and the exceptions it raises (`raises`). The fast paths
 come with their own step. Which rules a library holds is not here: the
 facade keeps it, as `Dialect.held`. See
-`docs/internals/other-libraries-design.md`, Part 2.
+`docs/internals/libraries.md`.
 """
 from __future__ import annotations
 

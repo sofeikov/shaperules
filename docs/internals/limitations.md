@@ -233,7 +233,7 @@ A refusal's message is written by shaperules. It is not NumPy's message and it m
 
 `Unknown.likely` is not a proof and is wrong for some assignments by construction. The tests check it only where no name is 0, 1 or equal to another, and do not check it for slices. Treat it as a reading for a diagnostic, never as a fact about a run.
 
-`Unknown.cases`, where a rule writes them, are checked at every assignment of small sizes. Only `broadcast` (and `where`, `clip` and `broadcast_arrays`, which broadcast through it), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`, `dstack`, the reductions that need an element (`reduce`, `arg_reduce`, `reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `index` (integers, slices, `IntArray`, `Mask`, lists, and zero-step checks before a refusal), `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them, and none of them does for `ANY` or a run of axes. See [Cases: design](cases.md).
+`Unknown.cases`, where a rule writes them, are checked at every assignment of small sizes. Only `broadcast` (and `where`, `clip` and `broadcast_arrays`, which broadcast through it), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`, `dstack`, the reductions that need an element (`reduce`, `arg_reduce`, `reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `index` (integers, slices, `IntArray`, `Mask`, lists, and zero-step checks before a refusal), `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them, and none of them does for `ANY` or a run of axes. See [Cases and preconditions](cases-and-requires.md).
 
 ## Roadmap
 
@@ -250,6 +250,6 @@ Nothing below has a date.
 - found rules: an answer decided and not only tested (the sizes that suffice, which [From tested to proven](deciding.md) computes for `broadcast`, `index` and `reduce`), an axis as a parameter of the rule, a run of leading axes, where a function raises as the cases of an `Unknown`, and the element types of a function that is not a ufunc;
 - layouts: more proofs that two views do not overlap, and that a loop in place is safe or not, loops in place in orders other than C order, the layout of an element-wise result, and reshaping in Fortran order (see [Layouts: design](layouts.md));
 - runs of axes in the rules outside the trial, and the number of elements of a run (see [Runs of axes: design](runs.md));
-- the cases of an `Unknown` in the rules outside the trial, and facts that hold disjunctions, non-divisibility, or inequalities over compound formulas (see [Cases: design](cases.md)).
+- the cases of an `Unknown` in the rules outside the trial, and facts that hold disjunctions, non-divisibility, or inequalities over compound formulas (see [Cases and preconditions](cases-and-requires.md)).
 
 A rule is added only with a test that holds it against NumPy for every assignment of small sizes, as [Checked against NumPy](checked-against-numpy.md) describes. [Development](../contributing.md) says how to add one.

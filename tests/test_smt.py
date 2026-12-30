@@ -611,7 +611,7 @@ def test_a_refusal_without_facts_stands_with_them(
 def test_the_sizes_are_asked_to_fit_at_once_only_in_doubt(
     rule: Callable[[], Outcome[Any]], asks: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The gate that section 6.1 of docs/internals/smt-solver-design.md describes.
+    # The gate that docs/internals/design.md describes under "Integration and pairwise Facts.not_equal".
     calls = []
     joint_unsat = _smt.joint_unsat
     monkeypatch.setattr(_smt, "joint_unsat", lambda *args, **kw: calls.append(args) or joint_unsat(*args, **kw))

@@ -14,7 +14,7 @@ numty runs inside mypy, which an exception would stop. The rules that
 return a plain value rather than an answer cannot answer `Unknown`, so a
 profile must hold them.
 
-See `docs/internals/other-libraries-design.md`, Part 4.
+See `docs/internals/libraries.md`, "The `Dialect` facade".
 """
 from __future__ import annotations
 

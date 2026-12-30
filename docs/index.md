@@ -271,7 +271,6 @@ The rules were extracted from [numty](https://github.com/sofeikov/numty), a mypy
 
 ## Next
 
-- [Get started](get-started.md): install it and ask the first questions.
 - [Get started](get-started.md): install shaperules and ask your first shape and dtype questions.
 - [API reference](reference/api.md): every public function.
 - [Design](internals/design.md): why there are three answers, and what a proof means here.
