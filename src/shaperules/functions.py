@@ -47,7 +47,6 @@ from ._read import (
     past_intp_in,
     ravelled,
     shape_argument,
-    wide_axes,
 )
 from .axes import _index, _normalize_axis
 from .cases import TRUE, Case, Condition, Split, all_of, any_of, compare, negate
@@ -450,7 +449,7 @@ def diff(
         early = _numpy_diff_order(operand, n, axis)
         if early is not None:
             return early
-    wide = one_axis("diff", axis, allow_none=False) or wide_axes("diff", axis)
+    wide = one_axis("diff", axis, allow_none=False)
     if wide is not None:
         return wide
     axis = _index(axis)
@@ -549,7 +548,7 @@ def _numpy_diff_order(operand: Sizes, n: object, axis: object) -> Outcome[Shape]
         return refused("diff-order", f"diff: the order must be non-negative, not {n!r}")
     if not operand:
         return refused("diff-scalar", "diff: the array has no axes")
-    wide = one_axis("diff", axis, allow_none=False) or wide_axes("diff", axis)
+    wide = one_axis("diff", axis, allow_none=False)
     if wide is not None:
         return wide
     fixed = _normalize_axis(axis, len(operand))  # type: ignore[arg-type]
@@ -790,44 +789,6 @@ def _kept(reading: Outcome[Shape] | None, answer: Outcome[Shape]) -> Outcome[Sha
     return reading
 
 
-def _numpy_repeats(repeats: object) -> object:
-    """`repeats` as NumPy's `repeat` reads them into an `intp` array, or the refusal of what it cannot.
-
-    An array is cast safely: one of a type that does not cast to `intp`,
-    a `uint64` array, raises `TypeError`. A NumPy `uint64` given alone
-    wraps around into `intp`; in a sequence it is converted as a Python
-    int, past `intp` refused with `OverflowError`.
-    """
-    if isinstance(repeats, (str, PolyForm, AnyDim)):
-        return repeats
-    if hasattr(repeats, "dtype") and not is_numpy_scalar(repeats):
-        dtype: Any = cast(Any, repeats).dtype
-        if dtype.kind not in ("b", "i") and not (dtype.kind == "u" and dtype.itemsize < 8):
-            return refused("argument-type", f"repeat: counts of type {dtype} do not cast safely to intp", "TypeError")
-        return repeats
-    if isinstance(repeats, (list, tuple)):
-        return type(repeats)(_numpy_count(item, listed=True) for item in repeats)
-    return _numpy_count(repeats)
-
-
-def _numpy_count(value: object, listed: bool = False) -> object:
-    """One count as NumPy converts it to `intp`.
-
-    A NumPy integer is converted to an int: one of a sequence (`listed`)
-    by its value, and a `uint64` given alone wrapped around into `intp`.
-    A size, an int and an array are left to the rule.
-    """
-    if not is_numpy_scalar(value):
-        return value
-    whole = int(cast(Any, value))
-    if listed:
-        return whole
-    dtype: Any = cast(Any, value).dtype
-    if dtype.kind == "u" and dtype.itemsize == 8:
-        return whole - 2 * INTP if whole >= INTP else whole
-    return value
-
-
 def _numpy_repeat_overflow(size: Dim, count: Dim) -> Unknown[Shape] | None:
     """Whether `size * count` underflows signed 64-bit `intp` and may wrap to a non-negative size.
 
@@ -936,16 +897,11 @@ def repeat(
                 return refused("argument-overflow", message, "OverflowError")
     if ravelled("repeat", axis):
         axis = None
-    wide = one_axis("repeat", axis) or wide_axes("repeat", axis)
+    wide = one_axis("repeat", axis)
     if wide is not None:
         return wide
     if axis is not None:
         axis = _index(axis)
-    if casts():
-        read = _numpy_repeats(repeats)
-        if isinstance(read, Refused):
-            return read
-        repeats = read  # type: ignore[assignment]
     if checks_intp():
         written = [as_integer(count) for count in _leaves(repeats)[0]]
         large = next((count for count in written if type(count) is int and not -INTP <= count < INTP), None)
@@ -1218,9 +1174,6 @@ def _partition(name: str, operand: Sizes, kth: Kth, axis: _AxisInt | None) -> Ou
         return wide
     if ravelled(name, axis):
         axis = None
-    wide = wide_axes(name, axis)
-    if wide is not None:
-        return wide
     flattened = axis is None
     if axis is None:
         operand, axis = (prod(operand),), -1
@@ -1294,21 +1247,14 @@ def _out_of_bounds(name: str, k: int, size: Dim, axis: int, written: int | None)
 def _kth(name: str, kth: object) -> list[int] | Refused:
     """The indices of a `kth` argument, as NumPy reads them into `intp`.
 
-    `kth` is one integer or a sequence or an array of them (the gate takes
-    no other): an empty list makes an array of floats, and an integer past
-    `uint64` an array of objects, which NumPy refuses.
+    `kth` is one integer or a sequence of them (the gate takes no other):
+    an empty sequence makes an array of floats, which NumPy refuses.
     """
     not_integer = refused("kth-not-integer", f"{name}: kth must be an integer or a sequence of integers", "TypeError")
-    one = not isinstance(kth, (tuple, list)) and not getattr(kth, "ndim", None)
-    items = [kth] if one else list(cast(Sequence[object], kth))
+    items = list(cast(Sequence[object], kth)) if isinstance(kth, (tuple, list)) else [kth]
     if not items:
-        # An empty list is an array of floats; an empty array of integers is no index at all.
-        return [] if getattr(getattr(kth, "dtype", None), "kind", None) in ("i", "u") else not_integer
-    if element_kind(items) not in ("i", "u"):
-        # A float array, as an int past int64 beside one that fits makes, or an object one, past uint64.
         return not_integer
-    # NumPy reads an integer up to 2**64 into intp, where it wraps around.
-    return [k - 2**64 if k >= 2**63 else k for k in (operator.index(cast(int, item)) for item in items)]
+    return [operator.index(cast(int, item)) for item in items]
 
 
 def _shorten(shape: Sizes, axis: int, n: int) -> Outcome[Shape]:

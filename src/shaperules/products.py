@@ -29,14 +29,11 @@ from ._context import ACTIVE, LIBRARY
 from ._gate import gated
 from ._libraries.records import AxesSpelling, RepeatedAxisOrder
 from ._read import (
-    INTP,
     _AxisInt,
     casts,
-    checks_intp,
     is_array,
     is_numpy_scalar,
     one_axis,
-    wide_axes,
 )
 from ._runs import in_run, min_rank, settle
 from .axes import _index, _is_one_axis, _normalize_axis, _reduce
@@ -283,8 +280,6 @@ def tensordot(
 
 def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> Outcome[Shape]:
     left, right = as_shape(a), as_shape(b)
-    if _is_one_axis(axes) and checks_intp() and operator.index(axes) >= INTP:  # type: ignore[arg-type]
-        return refused("argument-overflow", f"tensordot: the count {axes!r} does not fit intp", "OverflowError")
     products = LIBRARY.get().products
     spelling = products.axes_spelling
     if spelling is not AxesSpelling.ANY_INTEGERS and not _spelled(axes, spelling):
@@ -479,7 +474,7 @@ def vecdot(
         # NumPy refuses an operand with no axes before it reads the axis: a sequence, or one past a C int, too.
         which = 0 if not left else 1
         return refused("vecdot-scalar", f"vecdot: operand {which} has no axes")
-    wide = one_axis("vecdot", axis, allow_none=False) or wide_axes("vecdot", axis)
+    wide = one_axis("vecdot", axis, allow_none=False)
     if wide is not None:
         return wide
     axis = _index(axis)

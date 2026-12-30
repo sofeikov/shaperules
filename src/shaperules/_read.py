@@ -138,20 +138,6 @@ def one_axis(rule: str, axis: object, *, allow_none: bool = True) -> Refused | N
     return refused("axis-not-integer", f"{rule} takes one axis, not {type(axis).__name__}", "TypeError")
 
 
-def keepdims_read(rule: str, keepdims: object, whole: bool = False) -> bool:
-    """`keepdims` as a Python bool: the gate takes no other form."""
-    return bool(keepdims)
-
-
-def axes_listed(axis: object) -> list[object]:
-    """The axes of an `axis` argument: one, or each of a sequence, as written."""
-    if is_one(axis):
-        return [axis]
-    if isinstance(axis, Iterable) and not isinstance(axis, (str, bytes)):
-        return list(axis)
-    return [axis]
-
-
 def several_axes(rule: str, axis: object) -> Refused | None:
     """The refusal of a sequence of axes the library's `rule` does not take in that spelling, or None.
 
@@ -176,11 +162,6 @@ def several_axes(rule: str, axis: object) -> Refused | None:
     name = rule.removeprefix("reduce_shape:")
     taken = "a tuple" if spelling is SeveralAxes.TUPLE else "a tuple or a list"
     return refused("axis-not-integer", f"{name} takes several axes as {taken}, not {written}", "TypeError")
-
-
-def wide_axes(rule: str, axis: object, rank: int | None = None, in_turn: bool = False) -> Refused | None:
-    """Always None: the gate rejects any axis outside C `int` `[-2**31, 2**31 - 1]` before the rule runs."""
-    return None
 
 
 def checks_intp() -> bool:

@@ -24,7 +24,7 @@ from ._cases import Later, either, split, split_open, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import INTP, casts, checks_intp, default_int_bound, element_kind, is_bool, is_integral, past_int32
+from ._read import casts, default_int_bound, element_kind, is_bool, past_int32
 from ._runs import min_rank
 from ._slices import length_split
 from .cases import FALSE, TRUE, Case, Condition, Split, all_of, any_of, compare, negate
@@ -258,15 +258,6 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         # NumPy makes an array of floats or of objects of the list, and indexes with no such array.
         message = f"a list in the key makes an array of {'floats' if floats.kind == 'f' else 'objects'}, not an index"
         return refused("index-not-integer", message, "IndexError")
-    if checks_intp():
-        pairs = zip(given, items, strict=True)
-        wide = next(((raw, item) for raw, item in pairs if type(item) is int and not -INTP <= item < INTP), None)
-        if wide is not None:
-            # NumPy reads each integer of the key into intp first: from 2**63 to 2**64 with OverflowError. An object
-            # that is an integer only through `__index__` is no integer to it once it overflows: IndexError.
-            raw, value = wide
-            raises = "OverflowError" if INTP <= value < 2 * INTP and is_integral(raw) else "IndexError"
-            return refused("argument-overflow", f"index {value} does not fit intp", raises)
     if ix.empty_nested_list is not None and any(
         isinstance(raw, (list, tuple)) and len(item.shape) > 1 and 0 in item.shape
         for raw, item in zip(given, items, strict=True)
@@ -1080,9 +1071,6 @@ def _listed(items: list[Any] | tuple[Any, ...] | range) -> IntArray | Mask:
     values = [int(bool(x)) if is_bool(x) else operator.index(x) for x in flat]
     # NumPy makes an empty list an array of integers, as it does no other empty array.
     kind = element_kind(flat) if flat else "i"
-    if kind == "u" and casts():
-        # An array of `uint64`, which NumPy casts to intp for indexing: from 2**63 the positions wrap around.
-        values = [value - 2 * INTP if value >= INTP else value for value in values]
     return _Written(tuple(shape), tuple(values), kind)
 
 
