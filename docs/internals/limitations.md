@@ -20,6 +20,7 @@ A shape can hold a run of axes, `("*B", "n", 3)`, whose length is not known. [Ru
 - A rule never looks inside a run. An axis that is not settled, that is, not among the sizes written before the run counted from the front or after it counted from the back, gives `Unknown`, except where the result is rank-invariant such as `matmul(("*B", "k"), ("k",))` and `matmul(("*B", "k"), ("k", "m"))`.
 - A result that would drop one end of a run, reorder it or turn it into 1s has no spelling and is `Unknown`: `reduce(("*B", "n"), axis=0)`, `transpose(("*B", "n"))`, `reduce(("*B",), keepdims=True)`.
 - A run has no number of elements, so `reshape` and `ravel` of a shape with one have no answer.
+- `synthesize_adapter` takes no run, so `repair_graph` proposes no adapter for an operand with one, not even a `swapaxes` of two settled axes.
 - The one fact about a run is its least length, `rank_at_least`. Nothing can be stated about its sizes, so a reduction over a whole run that needs an element is `Unknown`.
 - An index array or a mask is taken beside a run as an integer or a slice is: the items before `...` take axes before the run and those after it axes after it, so `index((7, "*Ts"), IntArray(("k",)))` is `(k, *Ts)`. An item that takes an axis of the run gives `Unknown`, since which axis it takes depends on the run's length, as an array in a key with no `...` on `(*B, 5)` does. Positions on an empty axis are refused only where the result provably holds an element, which a run never proves.
 
@@ -71,11 +72,11 @@ Public rules, helpers and search entry points enforce explicit ceilings so patho
 | Symbolic formulas (`forms.py`) | `64` terms (`MAX_TERMS`), `16` floor depth (`MAX_DEPTH`), `256` atoms (`MAX_ATOMS`), degree `16` (`MAX_DEGREE`), `256`-bit coeffs/divisors (`MAX_COEFF_BITS`) | Degrades to `sr.ANY` in `dims` |
 | `Facts` (`facts.py`) | `128` unique stated facts (`MAX_FACTS`), `8` alternate equation maps (`_MAX_OTHERS`), `128` free names for witness sampling (`_witness._MAX_NAMES`) | `ValueError` past `MAX_FACTS`; alternate maps / witnesses stop cleanly |
 | `Cases.expanded()` (`cases.py`) | `4,096` combinations (`MAX_EXPANDED`) | `ValueError` (inspect `.splits` or narrow with `.under(facts)`) |
-| `Chain` (`chains.py`) | `1` to `256` steps (`MAX_CHAIN_STEPS`) | `ValueError` |
+| `Chain` (`chains.py`) | `1` to `256` steps (`MAX_CHAIN_STEPS`); the chain of a `GraphRepair` may have more, by the steps of its adapters | `ValueError` |
 | `requires` / `diverge_chain` `max_paths` | `1` to `1,024` (`MAX_PATHS`, default `256`) | `ValueError` |
 | `repair_graph` (`graph.py`) | `max_edits` `1..4` (`MAX_EDITS`), `max_candidates` `1..1,024` (`MAX_CANDIDATES`) | `ValueError` |
 | `synthesize_adapter` (`adapters.py`) | `max_candidates` `1..1,024` (`MAX_CANDIDATES`, default `64`) | `ValueError` |
-| `repairs` (`repairs.py`) | `50,000` candidate calls examined lazily (`_MAX_CANDIDATES_EXAMINED`) | Search stops early and returns repairs proven so far |
+| `repairs` (`repairs.py`) | `50,000` candidate calls examined lazily (`_MAX_CANDIDATES_EXAMINED`); no axis is added to an operand of `32` (`_gate.MAX_AXES`) | Search stops early and returns repairs proven so far |
 | `_smt.find_minimal_model` | `32` binary-search Z3 queries per minimization pass (`_MAX_MINIMIZE_STEPS`) | Returns smallest model found so far |
 | `dtypes.ufunc_table` / `register_ufunc` | `1` to `4` inputs (`MAX_UFUNC_NIN`, up to $17^4 = 83{,}521$ cells per output) | `ValueError` |
 

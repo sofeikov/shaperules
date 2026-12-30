@@ -47,7 +47,7 @@ from ._demand import (
     resized_targets,
     solve_step_edits,
 )
-from ._gate import gated
+from ._gate import _allow_wide_shapes, gated, is_shape
 from .adapters import Adapter, _reshape_mixes_axes, _shapes_equal, _synthesize_adapter_bound
 from .axes import normalize_axes
 from .cases import FALSE, TRUE, AllOf, AnyOf, Condition, all_of, any_of
@@ -56,10 +56,12 @@ from .chains import (
     Ref,
     Step,
     _bind_step,
+    _chain,
     _fresh_in,
     _given_by,
     _Known,
     _minted,
+    _refs,
     _replace_fields,
     _resolve,
     _Scalar,
@@ -92,7 +94,7 @@ from .dims import (
 from .facts import Contradiction, Facts
 from .forms import PolyForm, lower_bound
 from .indexing import IntArray, Mask
-from .layout import Layout, c_order
+from .layout import Layout, _c_order_unchecked
 from .outcome import Known, Outcome, Unknown
 from .repairs import _fits, _matches, _one_spelling, _ones, _open_run
 from .reshaping import _asked, _one_size
@@ -299,7 +301,8 @@ class GraphRepair:
             there, so they can be made in any order. A step has one
             `StepEdit` at most, and an operand one `EdgeEdit`.
         chain: The repaired `Chain`: the chain given with its edited steps,
-            and the steps of each adapter right before the step it feeds.
+            and the steps of each adapter right before the step it feeds. Those
+            may take it past `chains.MAX_CHAIN_STEPS`.
         shapes: Read-only mapping from each input name and each 0-based step
             index of `chain` to its `Shape`, right wherever `guard` holds.
         result: The shape of the sink step, right wherever `guard` holds.
@@ -383,7 +386,8 @@ def repair_graph(
             requires only that every step is proven.
         facts: Facts restricting admissible dimension assignments, or None.
         max_edits: Maximum number of edits in one repair (1 to `MAX_EDITS`).
-        allow_insert: When True, also propose `EdgeEdit` adapter insertions.
+        allow_insert: When True, also propose `EdgeEdit` adapter insertions. An
+            operand whose shape holds a run of axes gets none.
         allow_guarded: When True, also return conditional repairs, after every
             repair the call without it returns. Each path `sr.requires` finds
             through a candidate gives one repair, with the condition of that
@@ -517,6 +521,8 @@ class _Search:
         while any(name.startswith(prefix) for name in chain.inputs):
             prefix += "\0"
         self._prefix = prefix
+        # An input past the gate's limits is refused by the steps of an adapter as it is by the step that reads it.
+        self._refused = {name for name, shape in chain.inputs.items() if not is_shape(shape)}
         self.same = _one_spelling(facts)
         self.known = _Known(Facts() if facts is None else facts)
         self._nodes: dict[str, _Node] = {}
@@ -674,12 +680,13 @@ class _Search:
             for edit in before
         ))
         if key not in self._held:
-            made = _with_edits(Chain(self.chain.inputs, self.chain.steps[:to + 1], layouts=self.chain.layouts), before)
+            start = _chain(dict(self.chain.inputs), self.chain.steps[:to + 1], dict(self.chain.layouts))
+            made = _with_edits(start, before)
             held = _given_by(made, _places(to + 1, before)[to], self.facts, _step_lookup(self.dialect))
             if isinstance(held, Layout) and (held.shape == shape or _shapes_equal(held.shape, shape, self.facts)):
                 # In the names the adapter is made for. Where the first element lies says nothing of a view.
-                held = Layout(cast(Sizes, shape), held.strides)
-                held = None if held == c_order(shape) else held
+                held = Layout._from_parts(cast(Sizes, shape), held.strides)
+                held = None if held == _c_order_unchecked(held.shape) else held
             elif not isinstance(held, _Scalar):
                 # A result with no axes may be a scalar where the walk does not settle it.
                 reason = held.reason if isinstance(held, _Unlaid) else "the layout of the operand is not known"
@@ -771,10 +778,11 @@ class _Search:
                 backward_demands, node.step, demand, values, facts=self.facts, self_interfering=changed
             )
             try:
-                edges = ask()
-                # A producer read twice: an adapter on one of its edges leaves the other operand as it is.
-                twice = len({ref.to for _, ref, _ in edges}) < len(edges)
-                alone = {loc: on_edge for loc, _, on_edge in (ask(one_edge=True) if twice else edges)}
+                with _allow_wide_shapes(_computed(node.step, values)):
+                    edges = ask()
+                    # A producer read twice: an adapter on one of its edges leaves the other operand as it is.
+                    twice = len({ref.to for _, ref, _ in edges}) < len(edges)
+                    alone = {loc: on_edge for loc, _, on_edge in (ask(one_edge=True) if twice else edges)}
                 self._edges[key] = [(loc, ref, on_result, alone[loc]) for loc, ref, on_result in edges]
             except (TypeError, ValueError):
                 # A malformed argument, such as `axes="bad"`: the step says nothing of its operands.
@@ -902,7 +910,7 @@ class _Search:
             } if allow_insert and left > 1 else {}
             for loc, ref in node.reads if allow_insert else ():
                 source = values.get(ref.to)
-                if isinstance(ref, _Fed) or source is None or run_at(source) is not None:
+                if isinstance(ref, _Fed) or source is None or run_at(source) is not None or ref.to in self._refused:
                     continue
                 exact = on_edges.get((index, loc), TOP_DEMAND)
                 for late, (out_d, demand) in enumerate(
@@ -1005,6 +1013,9 @@ class _Search:
             self._draft_paths[draft] = ()
             return ()
         start = min(run.fail, len(draft) - 1)
+        if not all(is_shape(run.values[index]) for index in range(start)):
+            # The walk takes a shape past the gate's limits from a step of its own, and not as an input.
+            start = 0
         inputs: dict[str, Shape] = {}
         for node in draft[start:]:
             for _, ref in node.reads:
@@ -1030,7 +1041,7 @@ class _Search:
                 return Ref(ref.to if isinstance(ref.to, str) else f"{self._prefix}s:{ref.to}")
 
             steps = [_with_refs(node.step, renamed) for node in draft[start:]]
-            self._paths[key] = self.walk(Chain(inputs, steps))
+            self._paths[key] = self.walk(_chain(inputs, tuple(steps), {}))
         found = []
         input_shapes = tuple(self.chain.inputs.values())
         for when, shapes in self._paths[key]:
@@ -1082,14 +1093,17 @@ class _Search:
             _step_paths, self.dialect, chain, facts=self.facts, known=self.known, unknown=self.minted
         )
         wanted = self.wanted
+        # What an adapter gives is computed too, and is an input of `chain` that the user's chain does not have.
+        fed = [id(shape) for name, shape in chain.inputs.items() if name not in self.chain.inputs]
         try:
-            if wanted is None or _open_run(wanted) is None:
-                trails = ask(expect=wanted)
-            else:
-                # A run has one length on each path: ask again for each length there is.
-                ends = {trail.shapes[-1]: None for trail in ask()}
-                spread = dict.fromkeys(_spread(wanted, end) for end in ends)
-                trails = tuple(trail for goal in spread if goal is not None for trail in ask(expect=goal))
+            with _allow_wide_shapes(fed):
+                if wanted is None or _open_run(wanted) is None:
+                    trails = ask(expect=wanted)
+                else:
+                    # A run has one length on each path: ask again for each length there is.
+                    ends = {trail.shapes[-1]: None for trail in ask()}
+                    spread = dict.fromkeys(_spread(wanted, end) for end in ends)
+                    trails = tuple(trail for goal in spread if goal is not None for trail in ask(expect=goal))
         except (TypeError, ValueError):
             return ()
         return tuple((trail.when, trail.shapes) for trail in trails if not _fresh_in(trail.when, self.minted))
@@ -1270,6 +1284,17 @@ def _forward_pass(chain: Chain, facts: Facts | None, dialect: Any | None) -> tup
     return tuple(shapes), len(chain.steps)
 
 
+def _computed(step: Step, values: Mapping[str | int, Shape]) -> list[int]:
+    """The `id` of each shape `step` reads that an earlier step or an adapter gives, for `_allow_wide_shapes`.
+
+    As in `requires`, the gate's limits hold what the caller gives, and not these.
+    """
+    return [
+        id(values[ref.to]) for ref in _refs((step.args, *step.kwargs.values()))
+        if ref.to in values and (isinstance(ref.to, int) or isinstance(ref, _Fed))
+    ]
+
+
 def _ask_step(
     step: Step,
     values: Mapping[str | int, Shape],
@@ -1283,7 +1308,8 @@ def _ask_step(
     except KeyError:
         return Unknown("an operand of this step is not proven")
     kwargs["facts"] = facts
-    return _step_lookup(dialect)(step.rule)(*args, **kwargs)
+    with _allow_wide_shapes(_computed(step, values)):
+        return _step_lookup(dialect)(step.rule)(*args, **kwargs)
 
 
 def _forward_reachability(draft: Draft) -> tuple[frozenset[int], ...]:
@@ -1563,8 +1589,10 @@ def _normal_slice(item: slice, size: Any, facts: Facts | None) -> Any:
     parts = (item.start, item.stop, item.step)
     if isinstance(size, int) and all(part is None or type(part) is int for part in parts) and item.step != 0:
         # Two ranges are one where they take the same axes: `[0:1]` and `[0:1:2]`.
-        taken = range(*item.indices(size))
-        return (*taken[:1], len(taken), taken.step if len(taken) > 1 else 1)
+        first, end, by = item.indices(size)
+        # Not `len` of a range, which stops at `sys.maxsize`: a computed size may be larger.
+        count = max(0, (end - first + by - (1 if by > 0 else -1)) // by)
+        return (*((first,) if count else ()), count, by if count > 1 else 1)
     step = 1 if item.step is None else item.step
     if type(step) is not int or step <= 0:
         return (item.start, item.stop, step)
@@ -1663,7 +1691,7 @@ def _with_edits(chain: Chain, edits: Sequence[Edit]) -> Chain:
                     source = Ref(len(out) - 1)
                 step = _replace_operand(step, edit.arg_index, source)
         out.append(step)
-    return Chain(dict(chain.inputs), out, layouts=dict(chain.layouts) if chain.layouts else None)
+    return _chain(dict(chain.inputs), tuple(out), dict(chain.layouts))
 
 
 def _places(count: int, edits: Sequence[Edit]) -> list[int]:
@@ -1877,15 +1905,9 @@ def _field_changes(before: Step, after: Step) -> list[tuple[str, Any, Any, bool,
     new_bound = _bind_step(after, partial=True)
     changes: list[tuple[str, Any, Any, bool, Any]] = []
     for name in _COMPARED_FIELDS:
-        if name == "keepdims":
-            old = None if old_bound is None else old_bound.explicit.get(name)
-            new = None if new_bound is None else new_bound.explicit.get(name)
-            differs = bool(old) != bool(new)
-        else:
-            old = None if old_bound is None else old_bound.effective.get(name)
-            new = None if new_bound is None else new_bound.effective.get(name)
-            differs = _text(old) != _text(new)
-        if differs:
+        old = None if old_bound is None else old_bound.effective.get(name)
+        new = None if new_bound is None else new_bound.effective.get(name)
+        if (bool(old) != bool(new)) if name == "keepdims" else (_text(old) != _text(new)):
             if old_bound is not None and name in old_bound.explicit:
                 changes.append((name, old, new, True, old_bound.explicit[name]))
             else:
@@ -1913,9 +1935,18 @@ def _describe_step(before: Step, after: Step) -> str:
             else:
                 parts.append(f"{name} {_format_arg(old)} -> {_format_arg(new)}")
         return ", ".join(parts)
-    if before.args != after.args:
+    if before.args != after.args and before.kwargs == after.kwargs:
         return f"args {_format_arg(before.args)} -> {_format_arg(after.args)}"
-    return "edit"
+    old, new = _operands(before), _operands(after)
+    return "edit" if old == new else f"args {_format_arg(old)} -> {_format_arg(new)}"
+
+
+def _operands(step: Step) -> tuple[Any, ...]:
+    """The operands of a step in the order of the rule, those given by keyword too."""
+    bound = _bind_step(step, partial=True)
+    return () if bound is None else tuple(
+        value for name, value in bound.explicit.items() if name not in _COMPARED_FIELDS
+    )
 
 
 def _format_arg(value: Any) -> str:

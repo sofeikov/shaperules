@@ -607,7 +607,7 @@ def test_guarded_shapes_hold_every_step() -> None:
     (Step("transpose", Ref("x")), "(2, 1, 0)", "(0, 1, 2)"),
     (Step("swapaxes", Ref("x"), -1, 0), "axis1 -1 -> 0, axis2 0 -> 2", "axis1 -1 -> 1"),
     (Step("moveaxis", Ref("x"), (0,), (-1,)), "source (0,) -> 0, destination (-1,) -> 2", "destination (-1,) -> 1"),
-    (Step("reduce", Ref("x"), 0), "keepdims None -> False", "axis 0 -> 1"),
+    (Step("reduce", Ref("x"), 0), "keepdims False -> False", "axis 0 -> 1"),
     (Step("expand_dims", Ref("x"), -1), "axis -1 -> 3", "axis -1 -> -2"),
     (Step("reshape", Ref("x"), ("A", "B", "C")), "newshape (A, B, C) -> (A, B, -1)", "newshape (A, B, C) -> (-1,)"),
 ])
@@ -1308,7 +1308,7 @@ def test_an_arg_reduction_can_keep_its_axis(axis: int) -> None:
     squeezed = Chain({"x": (4, 5, 6)}, [kept, Step("squeeze", Ref(0), axis=2)])
     assert f"node 0 (arg_reduce): axis {axis} -> 2" in map(str, sr.repair_graph(squeezed, expect=(4, 5)))
     dropped = Chain({"x": (3, 4)}, [Step("arg_reduce", Ref("x"), axis=1), Step("broadcast", Ref(0), Ref("x"))])
-    assert "node 0 (arg_reduce): keepdims None -> True" in map(str, sr.repair_graph(dropped, expect=(3, 4)))
+    assert "node 0 (arg_reduce): keepdims False -> True" in map(str, sr.repair_graph(dropped, expect=(3, 4)))
 
 
 # --- One search for any number of edits (#284, #287, #288) ---
@@ -1346,7 +1346,7 @@ def _norm(b: Any, t: Any, d: Any) -> tuple[Chain, tuple[Any, ...]]:
     (_attention, "BHTSD", (2, 4, 5, 7, 8), "edge k -> node 0[1]: swapaxes(2, 3)"),
     (_linear, "NDK", (5, 4, 3), "edge w -> node 0[1]: swapaxes(0, 1)"),
     (_two_products, "NDKM", (5, 4, 3, 7), "edge v -> node 1[1]: swapaxes(0, 1)"),
-    (_norm, "BTD", (5, 4, 3), "node 0 (reduce): keepdims None -> True"),
+    (_norm, "BTD", (5, 4, 3), "node 0 (reduce): keepdims False -> True"),
 ])
 def test_names_are_repaired_as_integers_are(
     chain: Callable[..., tuple[Chain, tuple[Any, ...]]], names: str, sizes: tuple[int, ...], first: str
@@ -1604,7 +1604,7 @@ def test_a_run_in_expect_takes_any_number_of_axes(expect: tuple[Any, ...], fits:
 def test_an_operand_with_no_axes_does_not_stop_the_search() -> None:
     """The step after a sum of everything has no axes to move, and no solver raises (#284)."""
     chain = Chain({"x": ("A",)}, [Step("reduce", Ref("x")), Step("transpose", Ref(0), (0,))])
-    assert str(_check_guarded(chain, (1,))[0]) == "node 0 (reduce): keepdims None -> True"
+    assert str(_check_guarded(chain, (1,))[0]) == "node 0 (reduce): keepdims False -> True"
     assert str(_check_guarded(chain, ("A",))[0]) == "node 0 (reduce): axis None -> ()"
     two = Chain({"x": ("A", "B")}, chain.steps)
     assert str(_check_guarded(two, ("A",))[0]) == "node 0 (reduce): axis None -> 1"
@@ -1665,7 +1665,7 @@ def test_a_kept_axis_in_the_words_of_the_library(library: str) -> None:
     spoken = sr.library(library)
     for step in (Step("reduce_shape", "sum", Ref("x"), axis=-1), Step("reduce", Ref("x"), axis=-1)):
         chain = Chain({"x": ("B", "N")}, [step, Step("broadcast", Ref("x"), Ref(0))])
-        kept = any("keepdims None -> True" in text for text in _texts(spoken.repair_graph(chain, expect=("B", "N"))))
+        kept = any("keepdims False -> True" in text for text in _texts(spoken.repair_graph(chain, expect=("B", "N"))))
         assert kept is (library == "numpy" or step.rule == "reduce_shape")
 
 
@@ -3067,7 +3067,7 @@ def test_missing_keepdims_ranks_first_for_symbolic_and_concrete_shapes(
     ):
         chain = Chain({"x": shape}, [step, Step("broadcast", Ref("x"), Ref(0))])
         found = sr.repair_graph(chain, expect=expect)
-        assert str(found[0]) == f"node 0 ({step.rule}): keepdims None -> True"
+        assert str(found[0]) == f"node 0 ({step.rule}): keepdims False -> True"
 
 
 def test_repair_graph_edge_edit_preserves_adapter_inversion_order() -> None:

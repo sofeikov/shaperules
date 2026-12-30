@@ -24,7 +24,7 @@ from typing import Any, cast
 
 from . import forms
 from ._context import LIBRARY
-from ._gate import gated
+from ._gate import MAX_AXES, gated
 from ._libraries.records import EmptyOperand
 from ._read import _AxisInt
 from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, equal, names, run_at, run_names
@@ -168,7 +168,8 @@ def repairs(
             result is that shape are returned. An `ANY` in it is any size,
             and `ANY_RUN` any run. None returns every repair.
         axis: The `axis` of `concatenate` and `stack`, which stays as
-            written. The other two rules take none.
+            written. The other two rules take none. `stack` takes None only
+            under MLX, which reads it as 0.
         facts: Facts about the names, which the proofs use.
 
     Returns:
@@ -178,7 +179,8 @@ def repairs(
 
     Raises:
         ValueError: For a rule other than the four, two operands not given
-            to `matmul`, or an `axis` given to a rule that takes none.
+            to `matmul`, an `axis` given to a rule that takes none, or None
+            given to `stack` under a library that does not take it.
 
     Example:
         >>> import shaperules as sr
@@ -199,7 +201,9 @@ def repairs(
     if name in (Rule.BROADCAST, Rule.MATMUL) and axis != 0:
         raise ValueError(f"{name} takes no axis")
     if name is Rule.STACK and axis is None:
-        raise ValueError("stack takes an integer axis, not None")
+        if not LIBRARY.get().joins.stack_none_is_zero:
+            raise ValueError("stack takes an integer axis, not None")
+        axis = 0
     same = _one_spelling(facts)
     wanted = None if expect is None else same(as_shape(expect))
 
@@ -553,11 +557,14 @@ def _candidates(
 
 
 def _edits(operand: int, shape: Shape, facts: Facts | None) -> list[tuple[Edit, Shape]]:
-    """The edits of one operand that change it, each with the shape it gives, one edit per shape."""
+    """The edits of one operand that change it, each with the shape it gives, one edit per shape.
+
+    An operand of as many axes as a rule takes gets no other one: no rule could be asked about it.
+    """
     at = run_at(shape)
     sizes = [i for i in range(len(shape)) if i != at]
     out: list[tuple[Edit, Shape]] = []
-    for j in range(len(shape), -1, -1):
+    for j in range(len(shape), -1, -1) if len(sizes) < MAX_AXES else ():
         edited = (*shape[:j], 1, *shape[j:])
         out.append((Edit(ADD_AXIS, operand, (_axis(edited, j),)), edited))
     for second in reversed(sizes):

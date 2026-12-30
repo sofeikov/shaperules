@@ -28,7 +28,7 @@ A vector and a matrix that do not broadcast:
 
 ```
 
-The rule is `broadcast`, `matmul`, `concatenate` or `stack`, as the function or by its name. The operands are given as the rule takes them, and `concatenate` and `stack` take `axis=` as well.
+The rule is `broadcast`, `matmul`, `concatenate` or `stack`, as the function or by its name. The operands are given as the rule takes them, and `concatenate` and `stack` take `axis=` as well. `sr.library("mlx").repairs` also takes `axis=None` for `stack`, which MLX reads as 0.
 
 Each repair is valid, and they mean different things. `a[..., None]` gives `(n, k)`. `b.swapaxes(-2, -1)` gives `(k, n)`. Without more information there is no way to choose between them. A client that knows the shape it wants, such as the declared return of a function or the argument of the next call, passes it as `expect`. Then only the repairs with that result are returned:
 
