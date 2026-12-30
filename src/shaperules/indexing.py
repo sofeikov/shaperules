@@ -43,6 +43,7 @@ from .dims import (
     at_most,
     bounds,
     dim,
+    equal,
     fmt,
     fmt_shape,
     fresh,
@@ -54,6 +55,7 @@ from .dims import (
     ranked,
     run_at,
     sub,
+    unequal,
 )
 from .elementwise import _broadcast
 from .facts import Facts, _given, uses_facts
@@ -103,29 +105,33 @@ class Mask:
 
     shape: Sizes
     length: Dim = field()
-    _minted: bool = field(default=False, repr=False, compare=False)
+    # The length where the mask made its name itself, or None. `dataclasses.replace` hands it to the new
+    # mask, which keeps it only with that same length.
+    _minted: Dim | None = field(default=None, repr=False, compare=False)
 
-    def __init__(self, shape: ShapeLike | str, length: DimLike | None = None) -> None:
+    def __init__(
+        self, shape: ShapeLike | str, length: DimLike | None = None, *, _minted: Dim | None = None
+    ) -> None:
         sizes = ranked(shape)
         total = prod(sizes)
         # A mask with no elements selects none: no name is made for that count.
         if length is None:
             count: Dim = 0 if total == 0 else fresh("k")
-            minted = not isinstance(count, int)
+            _minted = None if isinstance(count, int) else count
         else:
             count = dim(length)
-            minted = False
+            if count != _minted:
+                _minted = None
         if isinstance(count, int) and isinstance(total, int) and count > total:
             raise ValueError(f"a mask of shape {fmt_shape(sizes)} selects at most {total} elements, not {count}")
         object.__setattr__(self, "shape", sizes)
         object.__setattr__(self, "length", count)
-        object.__setattr__(self, "_minted", minted)
+        object.__setattr__(self, "_minted", _minted)
 
     def __invert__(self) -> Mask:
         """The mask of the elements this one does not select."""
-        inverted = Mask(self.shape, sub(prod(self.shape), self.length))
-        object.__setattr__(inverted, "_minted", self._minted)
-        return inverted
+        rest = sub(prod(self.shape), self.length)
+        return Mask(self.shape, rest, _minted=None if self._minted is None else rest)
 
 
 @dataclass(frozen=True, init=False)
@@ -237,6 +243,8 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     if ix.negative_doubled and isinstance(key, tuple):
         items, doubled_doubt = _doubled(entries, items)
     answer = _indexed(entries, items, ix)
+    if ix.default_int_key:
+        answer = _with_overflow(answer, _overflow(entries, items))
     if doubled_doubt is not None:
         likely = answer.likely if isinstance(answer, Unknown) else answer
         return Unknown(doubled_doubt.reason, likely)
@@ -921,6 +929,147 @@ def _axis_overflow(size: Dim, axis: int, bound: int) -> Refused:
     return refused("argument-overflow", message, "OverflowError", axis=axis, sizes=(size,))
 
 
+_ARRAY_BOUND = 2**63
+"""The size from which no axis exists in JAX, whose own index arithmetic is in 64 bits in either mode."""
+
+
+def _overflow(operand: Shape, items: list[Any]) -> Refused | Unknown[Shape] | None:
+    """Where a position of the key does not fit the default integer (`Indexing.default_int_key`), or None.
+
+    JAX reads a key by one of three paths, and only the last, a gather,
+    converts positions in a way that raises:
+
+    - `lax.slice` takes integers in range and slices;
+    - `lax.dynamic_slice` takes integers out of range and index arrays of
+      no axes too, with slices of step 1 and -1;
+    - a gather takes the rest: an index array of some axes, a mask or a
+      boolean scalar anywhere in the key, or a slice of another step beside
+      what the first path does not take.
+
+    A gather raises for an axis longer than the default integer holds under
+    an index array or a mask, and for the start of a slice whose step is
+    not 1 past that integer. With an array of some axes, a mask or a
+    boolean scalar in the key it raises for a negative integer whose
+    position, counted from the end, is past it as well. A start of a slice
+    of step 1 wraps around instead, and the shape is right.
+
+    Only an axis proven that long is asked about: a named size with no
+    facts is read as one that fits. On such an axis the answer is `Unknown`
+    where the path or the position is not settled, and for a key with a
+    boolean scalar and `None`, whose items JAX reads with the wrong axes.
+    """
+    if not any(
+        isinstance(item, (IntArray, Mask)) or (isinstance(item, slice) and item.step is not None) for item in items
+    ):
+        return None
+    if sum(1 for item in items if item is Ellipsis) > 1:
+        return None
+    walk = _slices.placed(items, len(operand), _takes)
+    if walk is None:
+        return None
+    bound = default_int_bound()
+    arrays = any(isinstance(item, Mask) or (isinstance(item, IntArray) and bool(item.shape)) for item in items)
+    gathered = True if arrays else _gathered(operand, walk)
+    if any(item is None for item in items) and any(isinstance(item, Mask) and not item.shape for item in items):
+        gathered = None
+    label = run_at(operand)
+    doubt: Unknown[Shape] | None = None
+    for item, axis, count in walk:
+        for at in range(axis, axis + count) if item is not Ellipsis else ():
+            size = operand[at]
+            if isinstance(size, Run):
+                return None
+            if gathered is False and not isinstance(item, IntArray):
+                continue
+            past: bool | None = False
+            if isinstance(item, (IntArray, Mask)):
+                past = at_least(size, bound)
+            elif isinstance(item, slice):
+                past = _start_past(size, item, bound)
+            elif arrays and item < 0 and at_least(size, bound):
+                past = _is_past(add(size, item), bound)
+            certain = gathered
+            if isinstance(item, IntArray) and past and gathered is not True and at_least(size, _ARRAY_BOUND):
+                certain = True
+            if past is False or certain is False:
+                continue
+            place = at if label is None or at < label else at - len(operand)
+            if past and certain:
+                return _axis_overflow(size, place, bound)
+            if doubt is None:
+                doubt = Unknown(
+                    f"index: a position on axis {place}, of size {fmt(size)}, may not fit the default integer, of "
+                    f"{bound.bit_length()} bits, that {LIBRARY.get().name} gathers it with"
+                )
+    return doubt
+
+
+def _gathered(operand: Shape, walk: list[tuple[Any, int, int]]) -> bool | None:
+    """Whether JAX gathers a key with no mask and no index array of some axes (`_overflow`); None where not proven."""
+    stepped: bool | None = False
+    for item, _, _ in walk:
+        step = _slices.part(item.step) if isinstance(item, slice) else None
+        if step is None or stepped or equal(step, 1) or (isinstance(step, int) and step == -1):
+            continue
+        stepped = True if isinstance(step, int) or (unequal(step, 1) and unequal(add(step, 1), 0)) else None
+    beside: bool | None = False
+    for item, axis, _ in walk:
+        if not isinstance(item, (int, IntArray)):
+            continue
+        size = operand[axis]
+        if isinstance(size, Run):
+            return None
+        if at_most(size, 0):
+            # Neither path takes a position on an axis of size 0.
+            return True
+        if isinstance(item, IntArray):
+            beside = True
+        elif stepped is not False and not beside:
+            needed = item + 1 if item >= 0 else -item
+            if not at_least(size, needed):
+                beside = True if at_most(size, needed - 1) else None
+    if stepped is False or beside is False:
+        return False
+    return True if stepped and beside else None
+
+
+def _is_past(position: Dim, bound: int) -> bool | None:
+    """Whether a position is `bound` or more; None where not proven."""
+    if at_least(position, bound):
+        return True
+    return False if at_most(position, bound - 1) else None
+
+
+def _start_past(size: Dim, item: slice, bound: int) -> bool | None:
+    """Whether a slice whose step is not 1 starts at `bound` or later on an axis so long; None where not proven."""
+    start, step = _slices.part(item.start), _slices.part(item.step)
+    if step is None or step == 0 or equal(step, 1) or not at_least(size, bound):
+        return False
+    sign = _slices.step_sign(step)
+    if sign is None or isinstance(start, AnyDim):
+        return None
+    forward = sign > 0
+    where, sure = _slices.bound_at(size, start, forward, 0 if forward else add(size, -1))
+    if where is None or not sure:
+        # Not proven to be there, but no later than a start that is itself counted from the front.
+        fits = start is not None and never_negative(start) and at_most(start, bound - 1)
+        return False if fits else None
+    past = _is_past(where, bound)
+    return past if past is not True or not forward or unequal(step, 1) else None
+
+
+def _with_overflow(answer: Outcome[Shape], overflow: Refused | Unknown[Shape] | None) -> Outcome[Shape]:
+    """`answer`, where a position of the key does not fit the default integer (`_overflow`).
+
+    Where the rule refuses the key for another reason too, JAX may meet
+    either fault first, and the exception that this refusal names covers
+    both. A mask that does not fit its axes always comes first.
+    """
+    if overflow is None or (isinstance(answer, Refused) and answer.refusal.kind == "index-mask-shape"):
+        return answer
+    return answer if isinstance(answer, Refused) and isinstance(overflow, Unknown) else overflow
+
+
 def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = None) -> Outcome[Shape]:
     """An index with an `IntArray` or a `Mask`: NumPy's advanced indexing.
 
@@ -1117,8 +1266,9 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 return apart
             return _first_fault([*(anyway for _, anyway, _, _ in checks), apart])
         # When they broadcast, the advanced indices pick no element exactly when
-        # one of their sizes is 0: the product of all of them is 0 just then.
-        picked = prod(d for shape in shapes for d in shape)
+        # one of their sizes is 0: the product of all of them is 0 just then. Each size is taken
+        # once, so that several arrays of one shape stay within `forms.MAX_DEGREE`.
+        picked = prod(dict.fromkeys(d for shape in shapes for d in shape))
         parts: list[Dim | Run | Outcome[Dim] | Outcome[Shape]] = [plain for plain, _, _, _ in checks]
         if not together:
             parts.append(joined)
@@ -1199,10 +1349,6 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
             else:
                 arr = IntArray(()) if isinstance(item, int) else item
                 pos_check = _positions(size, arr, axis, picked, held, empty, scalars)
-                if ix.default_int_key and isinstance(item, IntArray):
-                    bound = default_int_bound()
-                    if at_least(size, bound):
-                        pos_check = _axis_overflow(size, axis, bound)
                 positioned.append(pos_check)
                 if can_case:
                     pos_piece = _positions_piece(

@@ -11,7 +11,7 @@ integer form.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from math import gcd, isqrt
 from typing import Any, cast
 
@@ -147,8 +147,12 @@ def step_sign(step: Dim | None) -> int | None:
 
 
 def slice_count(size: int, item: slice) -> int:
-    """How many elements `item` selects from an axis of `size`: `len(range(*item.indices(size)))`."""
-    return len(range(*item.indices(size)))
+    """How many elements `item` selects from an axis of `size`: `len(range(*item.indices(size)))`.
+
+    Counted without the range, whose `len` overflows past `sys.maxsize`.
+    """
+    start, stop, step = item.indices(size)
+    return max(0, -((start - stop) // step))
 
 
 def _floor_divisors(form: PolyForm) -> tuple[int, ...]:
@@ -173,12 +177,11 @@ def _int_root(n: int, d: int) -> int:
         return n
     if d == 2:
         return isqrt(n)
-    r = max(1, int(round(n ** (1.0 / d))))
-    while (r + 1) ** d <= n:
-        r += 1
-    while r > 0 and r ** d > n:
-        r -= 1
-    return r
+    # Newton's method in integers, from a power of 2 above the root: each step falls until it reaches the floor.
+    root = 1 << -(-n.bit_length() // d)
+    while (lower := ((d - 1) * root + n // root ** (d - 1)) // d) < root:
+        root = lower
+    return root
 
 
 def _align(value: int, name: str, facts: Facts | None, *, high: int | None = None) -> int:
@@ -202,6 +205,26 @@ def _align(value: int, name: str, facts: Facts | None, *, high: int | None = Non
             candidate -= step
         return candidate if candidate >= low else low
     return candidate
+
+
+def _undivided(value: int, stride: int, divs: Sequence[int], excluded: Collection[int], low: int) -> int:
+    """The first of `value`, `value + stride`, ... that no divisor divides and is not excluded, or `value` if none is.
+
+    The search goes no further than the largest divisor, and stops below
+    `low`. The places each divisor divides are evenly spaced, and `k`
+    evenly spaced sets that cover `2**k` places in a row cover them all
+    (Crittenden and Vanden Eynden, 1970), so `2**k` places that `k`
+    divisors leave none of end it. Each excluded value can spoil one
+    more such stretch.
+    """
+    shifted = value
+    for _ in range(min(max(divs), (len(excluded) + 1) << len(divs))):
+        if shifted < low:
+            break
+        if all(shifted % d != 0 for d in divs) and shifted not in excluded:
+            return shifted
+        shifted += stride
+    return value
 
 
 def _align_residues(
@@ -238,14 +261,7 @@ def _align_residues(
             while cand >= low and cand in excluded:
                 cand -= mod
             if other_divs and cand >= low:
-                shifted = cand
-                for _ in range(max(other_divs)):
-                    if all(shifted % d != 0 for d in other_divs) and shifted not in excluded:
-                        cand = shifted
-                        break
-                    shifted -= mod
-                    if shifted < low:
-                        break
+                cand = _undivided(cand, -mod, other_divs, excluded, low)
             if cand < low:
                 cand = low + (rem - low) % mod
                 while cand <= high and cand in excluded:
@@ -258,12 +274,7 @@ def _align_residues(
             while cand in excluded:
                 cand += mod
             if other_divs:
-                shifted = cand
-                for _ in range(max(other_divs)):
-                    if all(shifted % d != 0 for d in other_divs) and shifted not in excluded:
-                        cand = shifted
-                        break
-                    shifted += mod
+                cand = _undivided(cand, mod, other_divs, excluded, low)
         if cand not in out:
             out.append(cand)
     return tuple(out) if out else (_align(value, name, facts, high=high),)
