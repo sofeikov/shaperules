@@ -214,7 +214,7 @@ Known(value='int8')
 
 ## The exceptions
 
-A refusal names the class MLX raises for the call, not NumPy's. MLX has no `AxisError`, and one kind of refusal raises different classes in different functions: an axis out of range is `IndexError` from `concatenate`, where NumPy raises `AxisError`. Where the measured calls of one rule and kind raised several classes, the refusal names the narrowest class they all derive from, down to `Exception`, so catching the named class always catches what MLX raises. A rule and kind never measured name `Exception` too. Because MLX stores shape dimensions in signed 32-bit integers, a refusal whose resulting dimension leaves `int32` (such as `tile` of `(3,)` by `-(2**30)`) raises `OverflowError` in MLX instead of the measured class (`ValueError`) ([#438](https://github.com/sofeikov/shaperules/issues/438)).
+A refusal names the class MLX raises for the call, not NumPy's. MLX has no `AxisError`, and one kind of refusal raises different classes in different functions: an axis out of range is `IndexError` from `concatenate`, where NumPy raises `AxisError`. Where the measured calls of one rule and kind raised several classes, the refusal names the narrowest class they all derive from, down to `Exception`, so catching the named class always catches what MLX raises. A rule and kind never measured name `Exception` too. Because MLX stores shape dimensions in signed 32-bit integers, a refusal whose resulting dimension leaves `int32` (such as `tile` of `(3,)` by `-(10**9)`) raises `OverflowError` in MLX instead of the measured class (`ValueError`) ([#438](https://github.com/sofeikov/shaperules/issues/438)).
 
 ```python
 >>> mlx.concatenate([(2, 3), (2, 3)], axis=2).refusal.raises
@@ -240,7 +240,6 @@ mlx returns one operand as it is, reading neither the axis nor the operand's axe
 
 - **`broadcast`**: an axis size outside signed 32-bit integers, where `mx.broadcast_shapes` aborts with `SIGABRT` on two-operand calls.
 - **`concatenate`**: one operand, which MLX gives back as it is, the axis unchecked: `concatenate([a(2,)], axis=3)` is `(2,)`.
-- **`index`**: a slice with a positive or negative step whose span (including a facts-bounded minimum span for small steps) plus step size minus 1 reaches `2**31`, where MLX's 32-bit length arithmetic silently produces a shape of `0` or `-1` ([#438](https://github.com/sofeikov/shaperules/issues/438), [#470](https://github.com/sofeikov/shaperules/issues/470)).
 - **`like`**: a bare NumPy integer scalar as `shape`, where `mx.zeros` raises `RuntimeError: std::bad_cast`.
 - **`pad`**: mode `"edge"` of an axis that may hold no element, padded on one side only, by an edge it does not have.
 - **`reduce_shape`**: `median` over no axes, `axis=()`, of an array with axes, which MLX refuses where every other reduction takes it as no axes.
@@ -280,6 +279,7 @@ What is not modelled for NumPy is not modelled for MLX either ([Limitations](../
 - Devices other than the CPU, where nothing was measured.
 - The rules were measured against MLX 0.32.5 on the CPU. A later MLX is compared weekly, and a difference there is fixed by measuring again.
 - `concatenate` of runs of axes whose ranks differ, where the axis is out of range while the run is short: the likely reading of the `Unknown` is `join-rank`, `ValueError`, where MLX raises `IndexError` for the axis ([#250](https://github.com/sofeikov/shaperules/issues/250)).
+- Signed 32-bit slice-length overflow on axes of size `>= 2**30` (where `(span + abs(step) - 1) >= 2**31` silently produces `0` or `-1` in MLX) is not modelled.
 
 ## Next
 

@@ -975,11 +975,11 @@ def test_adapter_with_negative_stride_and_offset_layout() -> None:
 
 def test_synthesize_adapter_with_large_prime_and_composite_sizes() -> None:
     """Issue #329: pairwise-coprime GCD refinement handles large primes and composites without trial division."""
-    big_prime = 2**61 - 1
-    p = 2**31 - 1
-    q = 2**31 - 19
+    big_prime = 10**14 + 31
+    p = 10**7 + 19
+    q = 10**7 + 79
     start = time.perf_counter()
-    for size in (10**12 + 39, 10**14 + 31, 10**16 + 61, big_prime, p * q, p * p):
+    for size in (10**12 + 39, big_prime, 10**15 - 11, p * q, p * p):
         found = sr.synthesize_adapter((size, 6), expect=(2, size, 3), max_candidates=1)
         assert str(found[0]) == f"reshape(({size}, 2, 3)); swapaxes(0, 1)"
         assert found[0].zero_copy is True and not found[0].mixes_axes

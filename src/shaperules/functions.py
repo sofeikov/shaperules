@@ -23,7 +23,6 @@ from ._assemble import (
     below_when_large,
     check_only,
     doubted_empty,
-    guarded,
     meet,
     meet_split,
 )
@@ -32,11 +31,9 @@ from ._context import ACTIVE, LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, PadNegative, ScalarRepeat
 from ._read import (
-    INTP,
     _AxisInt,
     as_integer,
     casts,
-    checks_intp,
     default_int_bound,
     element_kind,
     is_bool,
@@ -44,8 +41,6 @@ from ._read import (
     is_one,
     one_axis,
     past_int32,
-    past_intp_in,
-    ravelled,
     shape_argument,
 )
 from .axes import _index, _normalize_axis
@@ -62,7 +57,6 @@ from .dims import (
     as_shape,
     at_least,
     at_most,
-    bounds,
     can_be,
     dim,
     equal,
@@ -130,9 +124,6 @@ def like(
     library = LIBRARY.get()
     if not library.functions.like_shape:
         return Unknown(f"like: {library.name}'s zeros_like takes no shape=, so no call stands for this one")
-    too_large = past_intp_in("like", wanted)
-    if too_large is not None:
-        return too_large
     if "like" in library.arguments.int32_arguments:
         like_items = listed(wanted) if isinstance(wanted, str) else cast("Iterable[object]", wanted)
         wide_int32 = past_int32("like", like_items, "size")
@@ -201,10 +192,6 @@ def pad(
             return typed
     elif mode not in PAD_MODES:
         return Unknown(f"pad: mode {mode!r} is not covered")
-    if "pad" in library.arguments.int32_arguments:
-        wide_int32 = past_int32("pad", _leaves(pad_width)[0], "width")
-        if wide_int32 is not None:
-            return wide_int32
     functions = library.functions
     if functions.pad_modes is not None and mode in PAD_MODES and mode not in functions.pad_modes:
         return Unknown(f"pad: {library.name}'s pad has no mode {mode!r}")
@@ -584,19 +571,11 @@ def tile(shape: ShapeLike | str, reps: Count | Sequence[Count], *, facts: Facts 
     if _one_count(reps) and Rule.TILE not in LIBRARY.get().functions.int_as_shape:
         message = f"tile: the repetitions {reps!r} are one count, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
-    if "tile" in LIBRARY.get().arguments.int32_arguments:
-        wide_int32 = past_int32("tile", _leaves(reps)[0], "repetition")
-        if wide_int32 is not None:
-            return wide_int32
-    if not casts():
-        return _tiled(operand, reps)
-    read = _numpy_reps(reps)
-    answer = _tiled(operand, read.shaped)
-    return _numpy_tile(operand, read, _written(reps), answer)
+    return _tiled(operand, reps)
 
 
 def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
-    """`tile` of repetitions read as integers and sizes, as each library but NumPy reads them."""
+    """`tile` of repetitions read as integers and sizes."""
     counts = _counts(reps)
     rank = max(len(operand), len(counts))
     operand = (1,) * (rank - len(operand)) + operand
@@ -604,16 +583,6 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
     out = tuple(mul(size, count) for size, count in zip(operand, counts, strict=True))
     # The result where every size the facts hold to 0 is written as 0: the product of any repetition.
     emptied = tuple(0 if at_most(size, 0) else d for size, d in zip(operand, out, strict=True))
-    wide = next((count for count in counts if type(count) is int and not -INTP <= count < INTP), None)
-    if wide is not None and checks_intp():
-        # NumPy repeats the elements by each count, which it reads into intp; an empty array it only reshapes.
-        return guarded(
-            operand,
-            refused("argument-overflow", f"tile: the repetition {wide} does not fit intp", "OverflowError"),
-            Known(emptied),
-            f"tile: the repetition {wide} does not fit intp, which is refused unless the array is empty",
-            refused_when="nonempty",
-        )
     if all(isinstance(count, AnyDim) or never_negative(count) for count in counts):
         return Known(out)
     refuses = LIBRARY.get().functions.tile_negative_refused
@@ -676,162 +645,6 @@ def _tiled(operand: Sizes, reps: object) -> Outcome[Shape]:
     )
 
 
-class _Reps(NamedTuple):
-    """`reps` as NumPy's `tile` reads them, at the two places it reads them."""
-
-    walked: list[object]
-    """Each repetition as `repeat` reads it, for an array that holds an element: an integer, wrapped around into
-    `intp` as `repeat` converts a NumPy `uint64`, or a size."""
-    shaped: list[object]
-    """Each repetition as the sizes of the result are multiplied by it, for the rule: an integer or a size."""
-
-
-def _numpy_reps(reps: object) -> _Reps:
-    """`reps` as NumPy's `tile` reads them, in Python.
-
-    NumPy makes a tuple of `reps`, or a tuple of one where it is not a
-    sequence, and returns the array as it is where every repetition
-    compares equal to 1. `_numpy_tile` reads the rest.
-    """
-    if isinstance(reps, (str, PolyForm, AnyDim)):
-        return _Reps([reps], [reps])
-    one = _one_count(reps) or getattr(reps, "ndim", None) == 0
-    items = [reps] if one else list(cast("Iterable[object]", reps))
-    if all(not isinstance(item, (str, PolyForm, AnyDim)) and item == 1 for item in items):
-        return _Reps([1] * len(items), [1] * len(items))
-    walked: list[object] = []
-    shaped: list[object] = []
-    for item in items:
-        # Each is a size or an integer in `intp` (the gate takes no other).
-        whole = _count(item)
-        shaped.append(whole)
-        walked.append(whole)
-    return _Reps(walked, shaped)
-
-
-def _numpy_tile(operand: Sizes, reps: _Reps, written: str, answer: Outcome[Shape]) -> Outcome[Shape]:
-    """NumPy's `tile` in its order, where `answer` is the rule's reading of the repetitions as integers.
-
-    For an array that holds an element NumPy repeats it along each axis
-    in turn whose repetition is not 1, as `repeat` reads that repetition:
-    a negative one is refused with `ValueError` and one past `intp` with
-    `OverflowError`, whichever comes first. It then reshapes the result to
-    the sizes times the repetitions. An empty array is only reshaped: a
-    size past `intp` refuses with `ValueError`, and then a negative one
-    with `ValueError`. `written` is `reps` as the caller wrote them.
-    """
-    rank = max(len(operand), len(reps.walked))
-    sizes = (1,) * (rank - len(operand)) + operand
-    pad = rank - len(reps.walked)
-    walked = [1] * pad + reps.walked
-    shaped = [1] * pad + reps.shaped
-    negative = refused("negative-size", f"tile: a negative repetition in {written}")
-    full: Refused | None = None
-    for count in walked:
-        if isinstance(count, int):
-            if count == 1:
-                continue
-            if not -INTP <= count < INTP:
-                full = refused("argument-overflow", f"tile: the repetition {count} does not fit intp", "OverflowError")
-                break
-            if count < 0:
-                full = negative
-                break
-            continue
-        if at_most(cast(Dim, count), -1):
-            full = negative
-            break
-        if not isinstance(count, AnyDim) and not never_negative(cast(Dim, count)):
-            # A size such as `k - 1`: the rule's answer says what follows from it.
-            break
-    empty: Refused | None = None
-    for size, count in zip(sizes, shaped, strict=True):
-        if isinstance(size, int) and isinstance(count, int) and not -INTP <= size * count < INTP:
-            empty = refused("argument-overflow", f"tile: the size {size * count} does not fit intp")
-            break
-    if empty is None and any(
-        at_most(cast(Dim, count), -1) and at_least(size, 1) for size, count in zip(sizes, shaped, strict=True)
-    ):
-        empty = negative
-    if LIBRARY.get().functions.tile_negative_refused:
-        # A library that refuses a negative repetition wherever it is written reads an empty array as a full one.
-        empty = full
-    total = prod(sizes)
-    if at_least(total, 1):
-        return _kept(full, answer)
-    if at_most(total, 0):
-        return _kept(empty, answer)
-    if full == empty or (full is None and _alike(answer, empty)):
-        return _kept(full, answer)
-    # The array is likely empty where a size is below 1 wherever no name is 0 or 1, as `2 - m` is.
-    reading: Outcome[Shape] | None = empty if any(below_when_large(size, 1) for size in sizes) else full
-    if reading is None:
-        reading = answer
-    likely = reading.likely if isinstance(reading, Unknown) else reading
-    if isinstance(answer, Unknown) and (answer.likely == likely or _alike(likely, answer.likely)):
-        return answer
-    reason = f"tile: the repetitions {written} are read one way where the array holds an element and another where "
-    return Unknown(reason + "it is empty", likely)
-
-
-def _alike(one: object, other: object) -> bool:
-    """Whether two answers are refusals of one kind and one exception, whatever their messages."""
-    return (
-        isinstance(one, Refused) and isinstance(other, Refused)
-        and (one.refusal.kind, one.refusal.raises) == (other.refusal.kind, other.refusal.raises)
-    )
-
-
-def _kept(reading: Outcome[Shape] | None, answer: Outcome[Shape]) -> Outcome[Shape]:
-    """NumPy's `reading` where it differs from the rule's `answer`, and `answer` where they agree, or it is None."""
-    if reading is None or _alike(reading, answer):
-        return answer
-    return reading
-
-
-def _numpy_repeat_overflow(size: Dim, count: Dim) -> Unknown[Shape] | None:
-    """Whether `size * count` underflows signed 64-bit `intp` and may wrap to a non-negative size.
-
-    In NumPy and `array-api-strict`, both scalar and single-element
-    sequence counts multiply `size * count` in signed 64-bit `intp`:
-    when the product is below `-INTP` and wraps modulo `2**64` to a
-    non-negative value, the call does not raise `ValueError` for a
-    negative dimension (returning `(0,)` when it wraps to `0`, or failing
-    allocation when positive).
-    """
-    reason = "repeat: size * count overflows signed 64-bit intp, wrapping negative counts to a non-negative size"
-    size_bounds = None if isinstance(size, AnyDim) else bounds(size)
-    count_bounds = None if isinstance(count, AnyDim) else bounds(count)
-    size_int = (
-        size
-        if isinstance(size, int)
-        else size_bounds[0]
-        if size_bounds is not None and size_bounds[0] is not None and size_bounds[0] == size_bounds[1]
-        else None
-    )
-    count_int = (
-        count
-        if isinstance(count, int)
-        else count_bounds[0]
-        if count_bounds is not None and count_bounds[0] is not None and count_bounds[0] == count_bounds[1]
-        else None
-    )
-    if size_int is not None and count_int is not None:
-        product = size_int * count_int
-        if size_int >= 1 and count_int < 0 and product < -INTP:
-            wrapped = ((product + INTP) % (2 * INTP)) - INTP
-            if wrapped >= 0:
-                return Unknown(reason)
-        return None
-    if count_int is not None:
-        if count_int <= -(INTP // 2) and not at_most(size, 2 if count_int == -(INTP // 2) else 1):
-            return Unknown(reason)
-        return None
-    if not isinstance(size, AnyDim) and not isinstance(count, AnyDim) and at_most(mul(size, count), -INTP - 1):
-        return Unknown(reason)
-    return None
-
-
 @gated
 @uses_facts
 def repeat(
@@ -875,38 +688,11 @@ def repeat(
         return refused("repeat-one-count", f"repeat: the counts {_written(repeats)} are not one count", "TypeError")
     if functions.repeat_python_count and is_numpy_scalar(repeats):
         return refused("repeat-count-type", f"repeat: the count {repeats!r} is not a Python int", "TypeError")
-    if "repeat" in LIBRARY.get().arguments.int32_arguments:
-        wide_int32 = past_int32("repeat", _leaves(repeats)[0], "count")
-        if wide_int32 is not None:
-            return wide_int32
-    if LIBRARY.get().indexing.default_int_key and not _one_count(repeats):
-        # JAX converts a sequence of counts with `jnp.asarray(repeats, dtype=int)` before calling `jnp.repeat`.
-        bound = default_int_bound()
-        for raw in _leaves(repeats)[0]:
-            if is_bool(raw):
-                continue
-            count = _count(raw)
-            if isinstance(count, AnyDim):
-                continue
-            if (
-                (type(count) is int and not -bound <= count < bound)
-                or (isinstance(count, PolyForm) and (at_least(count, bound) or at_most(count, -bound - 1)))
-            ):
-                bits = bound.bit_length()
-                message = f"repeat: the count {fmt(count)} does not fit the default integer, of {bits} bits"
-                return refused("argument-overflow", message, "OverflowError")
-    if ravelled("repeat", axis):
-        axis = None
     wide = one_axis("repeat", axis)
     if wide is not None:
         return wide
     if axis is not None:
         axis = _index(axis)
-    if checks_intp():
-        written = [as_integer(count) for count in _leaves(repeats)[0]]
-        large = next((count for count in written if type(count) is int and not -INTP <= count < INTP), None)
-        if large is not None:
-            return refused("argument-overflow", f"repeat: the count {large} does not fit intp", "OverflowError")
     if axis is None:
         operand, fixed = (prod(operand),), 0
     elif not operand and functions.repeat_scalar_axis is ScalarRepeat.IGNORED:
@@ -976,10 +762,6 @@ def repeat(
                 Unknown(f"repeat: the count {fmt(count)} may be negative", negative if likely_bad else answer),
                 [partial(_repeat_one_split, before, size, after, count, refuses_empty, negative)],
             )
-        if casts():
-            overflowed = _numpy_repeat_overflow(size, count)
-            if overflowed is not None:
-                return overflowed
         if at_least(size, 1):
             return negative
         if depends_empty:
@@ -1172,8 +954,6 @@ def _partition(name: str, operand: Sizes, kth: Kth, axis: _AxisInt | None) -> Ou
     wide = one_axis(name, axis)
     if wide is not None:
         return wide
-    if ravelled(name, axis):
-        axis = None
     flattened = axis is None
     if axis is None:
         operand, axis = (prod(operand),), -1
@@ -1218,12 +998,7 @@ def _in_bounds(name: str, operand: Sizes, fixed: int, written: int | None, indic
         k, need = next((k, need) for k, need in needs if not at_least(size, need))
         unless = "" if at_least(total, 1) else ", or the array to be empty"
         reason = f"{name}: kth {k} needs {fmt(size)} to be at least {need}{unless}"
-        past = next((k for k, need in needs if need >= INTP), None)
-        if past is not None and not empty_when_large:
-            # No axis is as long as intp has values, as `2**63` read into intp asks: likely refused.
-            answer = Unknown(reason, _out_of_bounds(name, past, size, fixed, written))
-        else:
-            answer = Unknown(reason, out)
+        answer = Unknown(reason, out)
     if fits is None:
         return answer
     held, first = fits, next(k for k, need in needs if need == most)

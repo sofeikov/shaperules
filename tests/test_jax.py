@@ -598,28 +598,24 @@ def test_the_axes_of_a_reduction_are_what_hashes(name: str) -> None:
     assert jax.reduce((2, 3), (0,)) == sr.Known((3,))
 
 
-def test_an_index_past_the_default_integer_is_refused() -> None:
-    """JAX32 makes the key's Python ints int32 arrays first: one past int32 is an OverflowError; past intp is gated."""
-    jax32 = _jax("jax32")
-    bound = 2**31
-    for key in (bound, -bound - 1, (bound, sr.IntArray((2,))), ([bound],), (slice(None), [0, -bound - 1])):
-        answer = jax32.index((5, 3), key)
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "argument-overflow", key
-    assert (
-        jax32.index((5,), bound - 1) == jax32.index((5,), -bound) == jax32.index((5,), np.int64(bound - 1))
-        == sr.Known(())
-    )
-    assert jax32.index((5,), slice(bound, None)) == sr.Known((0,))
-    jax64 = _jax("jax64")
-    for key in (2**63, -(2**63) - 1, ([2**63],)):
+def test_an_index_past_the_control_ceiling_is_unsupported() -> None:
+    """Index items and slice steps outside `[-10**9, 10**9]` are turned away at the gate in both modes."""
+    for name in ("jax32", "jax64"):
+        jax = _jax(name)
+        for key in (
+            2**31, -(2**31) - 1, np.int64(2**31), (2**31, sr.IntArray((2,))), ([2**31],), (slice(None), [0, -(2**31)]),
+            slice(None, None, 2**31), (sr.IntArray((1,)), slice(None, None, 2**31)), slice(None, None, -(2**63)),
+        ):
+            with pytest.raises(sr.UnsupportedArgument):
+                jax.index((5, 3), key)
+        assert jax.index((5,), 10**9) == jax.index((5,), -(10**9)) == jax.index((5,), np.int64(10**9)) == sr.Known(())
+        assert jax.index((5,), slice(10**9, None)) == sr.Known((0,))
+        assert isinstance(jax.index((2,), (None, False)), sr.Unknown)
+        for tile_rep in (-(2**63), 2**31):
+            with pytest.raises(sr.UnsupportedArgument):
+                jax.tile((), tile_rep)
         with pytest.raises(sr.UnsupportedArgument):
-            jax64.index((5, 3), key)
-    assert jax64.index((5,), 2**63 - 1) == jax64.index((5,), -(2**63)) == sr.Known(())
-
-
-def test_jax32_takes_a_numpy_integer_past_int32() -> None:
-    assert _jax().index((5,), np.int64(2**31)) == sr.Known(())
-    assert sr.library("jax").index((5,), 2**31).refusal.kind == "argument-overflow"  # type: ignore[union-attr]
+            jax.repeat((0,), [2**31])
 
 
 def test_jax32_axis_limit_for_index_arrays_and_searchsorted() -> None:
@@ -667,7 +663,7 @@ def test_jax32_axis_limit_for_index_arrays_and_searchsorted() -> None:
     assert jax64.index((bound,), idx) == sr.Known((2,))
     assert jax64.index((bound,), sr.IntArray(())) == sr.Known(())
     assert jax64.searchsorted((bound,), (3,)) == sr.Known((3,))
-    assert jax64.index((2**32,), bound) == sr.Known(())
+    assert jax64.index((2**32,), 10**9) == sr.Known(())
 
 
 def test_a_range_in_a_tuple_key_is_unsupported_and_numpy_bools_are_unsupported() -> None:
@@ -799,227 +795,6 @@ def test_jax_broadcast_to_and_reshape_negative_target_classes_364() -> None:
         reshaped = jax.reshape((3,), ("1-n", -1, 0), facts=sr.Facts().at_least("n", 2))
         assert isinstance(reshaped, sr.Refused) and reshaped.refusal.raises == "Exception", (name, reshaped)
         assert jax.reshape((3,), (-2, -1, 0)).refusal.raises == "Exception"  # type: ignore[union-attr]
-
-
-@pytest.mark.parametrize("name", ["jax32", "jax64"])
-def test_jax_slice_step_overflow(name: str) -> None:
-    """Signed int64 slice-step overflow and step -2**63 are Unknown under JAX in both modes."""
-    intp = 2**63
-    jax = _jax(name)
-    # Step -2**63 fails eagerly with TypeError even on (0,) and (1,) while eval_shape succeeds.
-    for shape in ((0,), (1,), (2,), (5,), ("n",)):
-        assert isinstance(jax.index(shape, slice(None, None, -intp)), sr.Unknown), (name, shape)
-        assert isinstance(jax.index(shape, (slice(None, None, -intp),)), sr.Unknown), (name, shape)
-    # np.int64(-2**63) also triggers the guard.
-    assert isinstance(jax.index((1,), slice(None, None, np.int64(-intp))), sr.Unknown)
-    # Positive step exact boundary: (stop - start) + step - 1 >= 2**63.
-    for shape, key in (
-        ((5,), slice(None, None, intp - 1)),
-        ((2,), slice(None, None, intp - 1)),
-        ((5,), slice(3, 5, intp - 1)),
-        ((5,), slice(2, 5, intp - 2)),
-        ((5,), slice(1, 5, intp - 3)),
-        ((5,), (None, slice(None, None, intp - 1))),
-        ((2, 3, 5), (sr.Mask((2, 3)), slice(None, None, intp - 1))),
-        ((5, "*B", 3), (slice(None, None, intp - 1), ..., slice(None))),
-        (("*B", 5), (slice(None, None, intp - 1),)),
-        (("n",), slice(None, None, intp - 1)),
-        (("n",), slice(None, None, intp - 2)),
-        (("n",), slice(None, None, intp - 3)),
-    ):
-        assert isinstance(jax.index(shape, key), sr.Unknown), (name, shape, key)
-    # Safe boundaries and normal symbolic steps stay Known.
-    assert jax.index((0,), slice(None, None, intp - 1)) == sr.Known((0,))
-    assert jax.index((1,), slice(None, None, intp - 1)) == sr.Known((1,))
-    assert jax.index((5,), slice(4, 5, intp - 1)) == sr.Known((1,))
-    assert jax.index((5,), slice(3, 5, intp - 2)) == sr.Known((1,))
-    assert jax.index((5,), slice(2, 5, intp - 3)) == sr.Known((1,))
-    assert jax.index((1, "*B"), (slice(None, None, intp - 1),)) == sr.Known((1, sr.Run("B")))
-    assert jax.index(("n",), slice(None, None, 2)) == sr.Known((sr.dim("(n + 1)//2"),))
-    for fact_n, step, should_guard in ((1, intp - 1, False), (2, intp - 2, False), (3, intp - 2, True)):
-        ans = jax.index(("n",), slice(None, None, step), facts=sr.Facts().at_most("n", fact_n))
-        if should_guard:
-            assert isinstance(ans, sr.Unknown) and "overflow" in ans.reason, (name, fact_n, step, ans)
-        else:
-            assert isinstance(ans, sr.Known), (name, fact_n, step, ans)
-    # Boolean scalar beside None guard still fires.
-    assert isinstance(jax.index((2,), (None, False)), sr.Unknown)
-
-
-def test_jax32_negative_int_beside_advanced_index_is_unknown() -> None:
-    """JAX adds axis size to a negative Python int beside an index array or mask before int conversion."""
-    jax32 = sr.library("jax")
-    jax64 = sr.library("jax", x64=True)
-    bound = 2**31
-    idx = sr.IntArray((1,))
-
-    class MyMask(sr.Mask):
-        pass
-
-    # Values in [-bound - axis_size, -bound - 1] succeed in JAX when beside an index array, mask, bool, or list.
-    for shape, key in (
-        ((1, 2), (idx, -bound - 1)),
-        ((1, 2), (idx, -bound - 2)),
-        ((2, 1), (-bound - 1, idx)),
-        ((2, 2), (sr.Mask((2,)), -bound - 1)),
-        ((2, 2), (MyMask((2,)), -bound - 1)),
-        ((2,), (sr.Mask(()), -bound - 1)),
-        ((2,), (MyMask(()), -bound - 1)),
-        ((2,), (True, -bound - 1)),
-        ((2,), (False, -bound - 1)),
-        ((2,), (None, False, -bound - 1)),
-        ((0,), (None, False, -bound - 1)),
-        ((0, 0), (None, False, -bound - 1)),
-        ((2, 2), ([0], -bound - 1)),
-        ((2, 2), ([True, False], -bound - 1)),
-        ((2, 2, 2), (idx, None, -bound - 1)),
-        ((2, 2, 2), (..., -bound - 1, idx)),
-        ((2, 2, 2), (idx, -bound - 1, -bound - 2)),
-        ((1, "n"), (idx, -bound - 1)),
-        ((1, "n"), (idx, -bound - 3)),
-        (("*B", 2), (idx, -bound - 1)),
-        ((0, "*B", 2), (idx, ..., -bound - 1)),
-    ):
-        ans = jax32.index(shape, key)
-        assert isinstance(ans, sr.Unknown) and "negative int" in ans.reason, (shape, key, ans)
-
-    # Facts proving the axis is long enough stay Unknown; proving it too short stays Refused.
-    assert isinstance(jax32.index((1, "n"), (idx, -bound - 1), facts=sr.Facts().at_least("n", 1)), sr.Unknown)
-    assert isinstance(jax32.index((1, "n"), (idx, -bound - 3), facts=sr.Facts().at_least("n", 3)), sr.Unknown)
-    for shape, key, facts in (
-        ((1, 2), (idx, -bound - 3), None),
-        ((1, 0), (idx, -bound - 1), None),
-        ((2, 1), (idx, -bound - 2), None),
-        ((0,), (sr.Mask(()), -bound - 1), None),
-        ((0,), (None, False, -bound - 2), None),
-        ((1, 2), (sr.IntArray(()), -bound - 1), None),
-        ((1, 2), (slice(None), -bound - 1), None),
-        ((1, 2), (idx, bound), None),
-        ((1, 2), (idx, [-bound - 1]), None),
-        ((1, 2, 2), (idx, -bound - 1, -bound - 3), None),
-        ((1, 2, 2), (idx, -bound - 1, bound), None),
-        ((1, 2, 2), (idx, -bound - 1, [-bound - 1]), None),
-        ((1, "n"), (idx, -bound - 1), sr.Facts().at_most("n", 0)),
-        ((1, "n"), (idx, -bound - 3), sr.Facts().at_most("n", 2)),
-        ((2, "*B", 0), (idx, ..., -bound - 1), None),
-        ((2, 2), (idx, -bound - 1, ..., ...), None),
-        ((2, 2), (idx, -bound - 1, 0), None),
-    ):
-        ans = jax32.index(shape, key, facts=facts)
-        assert isinstance(ans, sr.Refused) and ans.refusal.kind == "argument-overflow", (shape, key, facts, ans)
-
-    # In 64-bit mode, -2**31 - 1 fits int64 and stays Known.
-    assert jax64.index((1, 2), (idx, -bound - 1)) == sr.Known((1,))
-    assert jax64.index((1, 2), (idx, -bound - 3)) == sr.Known((1,))
-
-
-def test_jax_repeat_sequence_counts_outside_default_int() -> None:
-    """JAX converts a sequence of repeat counts via `jnp.asarray(repeats, dtype=int)`."""
-    jax32 = sr.library("jax")
-    jax64 = sr.library("jax", x64=True)
-    bound32 = 2**31
-    bound64 = 2**63
-
-    # Sequence counts outside [-2**31, 2**31 - 1] overflow in jax32 before shape/axis checks.
-    for shape, counts, axis in (
-        ((0,), [bound32], None),
-        ((0,), (bound32,), None),
-        ((0,), [2**63 - 1], None),
-        ((0,), [-bound32 - 1], None),
-        ((0,), [np.int64(bound32)], None),
-        ((2,), [1, bound32], 0),
-        ((2,), [bound32], None),
-        ((2,), [bound32], 5),
-    ):
-        ans = jax32.repeat(shape, counts, axis=axis)
-        assert isinstance(ans, sr.Refused), (shape, counts, axis, ans)
-        assert ans.refusal.kind == "argument-overflow" and ans.refusal.raises == "Exception", (shape, counts, ans)
-
-    # Direct rule call (before Dialect relabelling) names OverflowError.
-    token = sr._context.LIBRARY.set(JAX32)
-    try:
-        raw = sr.repeat((0,), [bound32])
-        assert isinstance(raw, sr.Refused)
-        assert raw.refusal.kind == "argument-overflow" and raw.refusal.raises == "OverflowError"
-    finally:
-        sr._context.LIBRARY.reset(token)
-
-    # Exact boundaries, scalar repeat, and jax64 accept values in range.
-    assert jax32.repeat((0,), [bound32 - 1]) == sr.Known((0,))
-    assert jax32.repeat((0,), [-bound32]) == sr.Known((0,))
-    assert jax32.repeat((0,), bound32) == sr.Known((0,))
-    assert jax32.repeat((0,), 2**63 - 1) == sr.Known((0,))
-    assert jax64.repeat((0,), [bound32]) == sr.Known((0,))
-    assert jax64.repeat((0,), [bound64 - 1]) == sr.Known((0,))
-
-    # Facts-pinned formulas outside the default integer range are also refused.
-    k = sr.sym("k")
-    for facts, counts in (
-        (sr.Facts().equal("k", bound32), [k]),
-        (sr.Facts().at_least("k", bound32), [k]),
-        (sr.Facts().equal("k", bound32 - 1), [sr.dim("k + 1")]),
-        (sr.Facts().at_most("k", 0), [sr.dims.sub(k, bound32 + 1)]),
-    ):
-        ans = jax32.repeat((0,), counts, facts=facts)
-        assert isinstance(ans, sr.Refused) and ans.refusal.kind == "argument-overflow", (facts, counts, ans)
-    assert jax32.repeat((0,), [k]) == sr.Known((0,))
-    assert jax32.repeat((0,), [k], facts=sr.Facts().equal("k", bound32 - 1)) == sr.Known((0,))
-    ref64 = jax64.repeat((0,), [k], facts=sr.Facts().at_least("k", bound64))
-    assert isinstance(ref64, sr.Refused) and ref64.refusal.kind == "argument-overflow"
-
-
-@pytest.mark.parametrize("x64", [False, True])
-def test_jax_tile_intp_neg_is_unknown(x64: bool) -> None:
-    """Repetition `-2**63` triggers an internal AssertionError in JAX's tile instead of MLIRError."""
-    jax = sr.library("jax", x64=x64)
-    assert "tile" in jax.bugs
-    neg_intp = -(2**63)
-    reason = f"jax hits an internal AssertionError in tile for repetition {neg_intp} instead of MLIRError"
-    for shape, reps in (
-        ((), neg_intp),
-        ((2,), (neg_intp,)),
-        ((0,), neg_intp),
-        ((), np.int64(neg_intp)),
-        ((2,), (0, neg_intp)),
-        ((2,), (neg_intp, -1)),
-    ):
-        assert jax.tile(shape, reps) == sr.Unknown(reason), (x64, shape, reps)
-
-    for shape, reps in (
-        ((), neg_intp + 1),
-        ((2,), (neg_intp + 1,)),
-        ((), -1),
-        ((2,), (-1,)),
-    ):
-        ans = jax.tile(shape, reps)
-        assert isinstance(ans, sr.Refused), (x64, shape, reps, ans)
-        assert (ans.refusal.kind, ans.refusal.raises) == ("negative-size", "MLIRError"), (x64, shape, reps, ans)
-
-    sym_rep = sr.dims.sub(sr.sym("n"), 2**63)
-    assert jax.tile((), sym_rep, facts=sr.Facts().equal("n", 0)) == sr.Unknown(reason)
-    plus_one = jax.tile((), sym_rep, facts=sr.Facts().equal("n", 1))
-    assert isinstance(plus_one, sr.Refused) and (plus_one.refusal.kind, plus_one.refusal.raises) == (
-        "negative-size",
-        "MLIRError",
-    )
-    unbounded = jax.tile((), sym_rep)
-    assert isinstance(unbounded, sr.Unknown) and unbounded != sr.Unknown(reason)
-
-
-@pytest.mark.parametrize("x64", [False, True])
-def test_jax_slice_step_past_int32_beside_advanced_index(x64: bool) -> None:
-    """A slice step outside signed `int32` beside an index array or mask raises `OverflowError` in both modes (#438)."""
-    jax = sr.library("jax", x64=x64)
-    for key in (
-        (sr.IntArray((1,)), slice(None, None, 2**31)),
-        (sr.IntArray((1,)), slice(None, None, -(2**31) - 1)),
-        (sr.Mask((3,), 1), slice(None, None, 2**31)),
-    ):
-        ans = jax.index((3, 4), key)
-        assert isinstance(ans, sr.Unknown) and "32-bit" in ans.reason, (x64, key, ans)
-    assert jax.index((3, 4), (sr.IntArray((1,)), slice(None, None, 2**31 - 1))) == sr.Known((1, 1))
-    if x64:
-        assert jax.index((3, 4), (slice(None), slice(None, None, 2**31))) == sr.Known((3, 1))
 
 
 @pytest.mark.parametrize("x64", [False, True])

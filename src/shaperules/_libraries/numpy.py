@@ -214,7 +214,6 @@ _IN_C = (
     ReductionName.NANMIN, ReductionName.PTP,
 )
 _TUPLE_ONLY = (*_IN_C, ReductionName.MEAN, ReductionName.STD, ReductionName.VAR)
-_ONE_AXIS_IN_C = (ReductionName.ARGMAX, ReductionName.ARGMIN, ReductionName.NANARGMAX, ReductionName.NANARGMIN)
 
 ARGUMENTS = Arguments(
     several_axes=MappingProxyType({
@@ -223,21 +222,9 @@ ARGUMENTS = Arguments(
         "expand_dims": SeveralAxes.LIST,
         **{f"reduce_shape:{name}": SeveralAxes.TUPLE for name in _TUPLE_ONLY},
     }),
-    c_integers=MappingProxyType({
-        name: "ValueError"
-        for name in (
-            "reduce", "arg_reduce", "cumulative", "squeeze", "concatenate", "repeat", "vecdot", "argpartition",
-            *(f"reduce_shape:{name}" for name in (*_IN_C, *_ONE_AXIS_IN_C)),
-        )
-    }),
     int_as_axes=True,
     negative_size=True,
     pad_width_signed=True,
-    ravel_axis=frozenset({
-        "arg_reduce", "reduce_shape:argmax", "reduce_shape:argmin", "cumulative", "repeat", "concatenate",
-        "argpartition",
-    }),
-    ravel_axis_by_dtype=frozenset({"reduce_shape:nanargmax", "reduce_shape:nanargmin"}),
     numpy_casts=True,
     declared_types=False,
     int32_arguments=MappingProxyType({}),

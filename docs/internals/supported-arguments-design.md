@@ -19,7 +19,7 @@ Every cut was checked against strict runtime clients ([Writing a client](../guid
 
 - **Single-fault `refusal.raises`.** Strict clients re-raise `RAISES[answer.refusal.raises]` eagerly so callers' `except ValueError:` / `except IndexError:` blocks agree with the library. Only calls with two or more simultaneous faults drop the ordering guarantee.
 - **Signed and small unsigned NumPy integer scalars (`int8`–`int64`, `uint8`–`uint32`).** Real NumPy code passes `np.argmax(...)` or `arr[0]` (`np.int64`) directly as an axis, count or index. Only `np.ndarray`, `np.uint64` and `np.bool_` are cut from control arguments.
-- **64-bit `intp` bounds for sizes, counts, widths, `kth`, slices and indices.** Real 64-bit workloads have 3-billion-element arrays (`> 2**31`) and `clients.md` checks `2**61`. Only axis/rank/`diff.n`/`tensordot`-count arguments use the 32-bit `C int` bound `[-2**31, 2**31 - 1]`; sizes, counts, widths, `kth`, slice bounds and integer indices use `intp`, `[-2**63, 2**63 - 1]`. `max_axes=64` stays unchanged.
+- **Practical integer ceilings for axes, sizes and control arguments.** Real 64-bit workloads have multi-billion-element arrays (`> 2**31`), so shape sizes and strides allow `[-10**15, 10**15]` (including literal constants in size strings and `PolyForm` formulas). Axis/rank/`diff.n`/`tensordot`-count arguments use `[-1024, 1024]` (keeping out-of-range axis refusals while excluding `NPY_RAVEL_AXIS = -2**31`), and control arguments (`repeats`, `reps`, `pad_width`, `kth`, slice bounds, integer index items and index lists) use `[-10**9, 10**9]`, safely below signed 32-bit overflow.
 - **`list` where people write lists.** `transpose(s, [1, 0])`, `moveaxis`, `expand_dims`, `squeeze`, `torch` reductions (`torch.sum(x, [0, 1])`) and flat, non-empty, homogeneous `list[int]` or `list[bool]` in `index` (`a[[0, 2]]`, `a[[True, False]]`) stay supported.
 - **Python scalar literals in `dtypes`, including `True`/`False`.** Callers evaluating `x + True` pass literal Python booleans alongside `1` and `1.5`.
 
@@ -29,12 +29,13 @@ All checks live in `shaperules._gate` and raise `sr.UnsupportedArgument` (a `Typ
 
 1. **Control integers (`_is_scalar_int`).** Exact Python `int` or a NumPy integer scalar other than `np.uint64` and `np.timedelta64`. No `np.ndarray` of any rank, no `np.uint64`, no `bool`, no `np.bool_`, no `int` subclasses, no `__index__` objects.
 2. **Value bounds at the gate.**
-   - Axis-like kinds (`INTEGER`, `AXES`, `REDUCED_AXES`, `TRANSPOSE_AXES`, `TENSORDOT_AXES`): every integer must lie in `[-2**31, 2**31 - 1]`.
-   - Size-like kinds (`SIZE`, `SHAPE`, `SHAPE_OR_NONE`, `OPERAND`, `NEW_SHAPE`, `NEW_SHAPE_OR_NONE`, `SHAPES`, `COUNTS`, `KTH`, `PAD_WIDTH`, `INDEX_KEY`, `SLICE`, `function_shape.operands`): every integer must lie in `[-2**63, 2**63 - 1]`.
+   - Axis-like kinds (`INTEGER`, `AXES`, `REDUCED_AXES`, `TRANSPOSE_AXES`, `TENSORDOT_AXES`): every integer must lie in `[-1024, 1024]`.
+   - Size-like kinds (`SIZE`, `STRIDE`, `SHAPE`, `SHAPE_OR_NONE`, `OPERAND`, `NEW_SHAPE`, `NEW_SHAPE_OR_NONE`, `SHAPES`, `function_shape.operands`): every integer, and every literal constant, coefficient and floor divisor inside size strings and `PolyForm` formulas, must lie in `[-10**15, 10**15]`.
+   - Control-argument kinds (`COUNTS`, `KTH`, `PAD_WIDTH`, `INDEX_KEY`, `SLICE`): every integer, and every literal constant, coefficient and floor divisor inside formula strings and `PolyForm` formulas, must lie in `[-10**9, 10**9]`.
    - Huge integers refused by the gate are formatted by bit length in `_gate._shown` so formatting never hits Python's `int_max_str_digits` limit.
 3. **Booleans (`BOOL`, `KEEPDIMS`, `INDEX_KEY`).** Exact Python `bool` only across all libraries—never `np.bool_` and never a 0-d bool `ndarray`.
 4. **Reduction axes (`REDUCED_AXES`).** Under any library whose `several_axes` restricts reductions to tuples or static hashable axes (`SeveralAxes.TUPLE` or `SeveralAxes.STATIC`—both NumPy and JAX), `REDUCED_AXES` accepts `None`, one axis integer, or a `tuple` of them—not a `list`. Under torch (`SeveralAxes.LIST`), `list` stays supported.
-5. **Index lists (`INDEX_KEY`).** A `list` in an index key (alone or inside a `tuple`) must be non-empty and flat, holding either only exact Python `int` values in `[-2**63, 2**63 - 1]` or only exact Python `bool` values—never nested, never empty, never mixed `bool`+`int`, and never holding NumPy scalars or arrays.
+5. **Index lists (`INDEX_KEY`).** A `list` in an index key (alone or inside a `tuple`) must be non-empty and flat, holding either only exact Python `int` values in `[-10**9, 10**9]` or only exact Python `bool` values—never nested, never empty, never mixed `bool`+`int`, and never holding NumPy scalars or arrays.
 6. **Pad widths (`PAD_WIDTH`).** One size, a non-empty `tuple`/`list` of sizes, or a non-empty `tuple`/`list` of non-empty `tuple`/`list`s of sizes all of the same length (no ragged `([1], 1)`, no empty `()` or `((),)`, no 2-d arrays).
 7. **Tensordot axes (`TENSORDOT_AXES`).** One axis integer, or a 2-element `tuple`/`list` whose two items are each an axis integer or a `tuple`/`list` of axis integers (no 1-d or 2-d arrays).
 8. **Simplified per-library narrowing.** Because `np.ndarray` and `np.bool_` are unsupported under NumPy too, `narrowing` only narrows `REDUCED_AXES` (NumPy and JAX), `TRANSPOSE_AXES` (torch and JAX: no single int) and `OPERAND` (torch: no NumPy integer scalar in `broadcast`).
@@ -48,7 +49,7 @@ All checks live in `shaperules._gate` and raise `sr.UnsupportedArgument` (a `Typ
    - `ZeroD.__init__` validates that its `dtype` is a concrete array element type (`str`, the type `bool`, `np.dtype`, a `np.generic` subclass, or `torch.dtype`), raising `UnsupportedArgument` for Python values (`ZeroD(300)`), weak types (`ZeroD(int)`), nested `ZeroD` or arbitrary objects.
    - `dtypes.ufunc_table` refuses ufuncs whose loops are all object loops (`np.frompyfunc`), raising `ValueError`.
 2. **Layouts (`shaperules.layout`).**
-   - Every public function in `shaperules.layout` (`c_order`, `f_order`, `text`, `index`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `c_contiguous`, `f_contiguous`, `reshape`, `ravel`, `overlap`, `in_place`) is gated through `_gate.LAYOUT_TABLE` using a new `LAYOUT` kind (`type(x) is Layout`) and `STRIDE` kind (an `intp` scalar integer, `str`, `PolyForm` or `AnyDim`).
+   - Every public function in `shaperules.layout` (`c_order`, `f_order`, `text`, `index`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `c_contiguous`, `f_contiguous`, `reshape`, `ravel`, `overlap`, `in_place`) is gated through `_gate.LAYOUT_TABLE` using a new `LAYOUT` kind (`type(x) is Layout`) and `STRIDE` kind (a size-range scalar integer, `str`, `PolyForm` or `AnyDim`).
    - `Layout.__init__` checks exact sequence/size/stride types.
    - `layout._is_int`'s private `__index__` / 0-d array / `np.bool_` classification is removed.
 3. **Helpers and builders (`dims`, `facts`, `IntArray`, `Mask`).**
@@ -68,6 +69,6 @@ When a call violates one rule, `shaperules` returns `Refused` with that rule's `
 
 Because the gate enforces bounds and excludes arrays, `np.uint64`, `np.bool_` and ragged/mixed inputs before any rule runs:
 
-- `_read.wide_axes`, `_read.past_intp_in`, `_read.keepdims_read` (for `np.bool_`) and `uint64` wrapping in `functions._numpy_reps` are no longer reachable from NumPy/torch calls; dead overflow branches and `keepdims` NumPy-bool uncertainty are cleaned up while keeping JAX32's `int32` index-overflow check intact.
+- `_read.wide_axes`, `_read.past_intp_in`, `_read.keepdims_read`, `NPY_RAVEL_AXIS` plumbing, `functions._numpy_reps`/`_numpy_tile`/`_numpy_repeat_overflow`, and control-argument `int32`/`int64` overflow emulation guards in `_dialect.py`, `functions.py` and `indexing.py` have been removed, while keeping shape-size `int32` checks for MLX (`broadcast`, `like`, `reshape`, `broadcast_to`) and JAX32 (`index` axis sizes, `searchsorted`, and `repeat` count totals) as well as narrow NumPy scalar overflow guards intact.
 - `tools/check_profile.py` treats `UnsupportedArgument` on legacy grid entries (`[]`, `([[], []],)`) as out of scope rather than a failure, leaving `tools/comparison.json`'s grid counts untouched.
 - Verified with `uv run ruff check .`, `uv run mypy` (strict), `uv run pytest` (full NumPy suite, matrices, doctests and markdown check), and the PR's CI jobs for torch and JAX.

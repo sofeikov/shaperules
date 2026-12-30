@@ -136,15 +136,8 @@ def step_sign(step: Dim | None) -> int | None:
 
 
 def slice_count(size: int, item: slice) -> int:
-    """How many elements `item` selects from an axis of `size`: `len(range(*item.indices(size)))`.
-
-    Worked out in Python's integers, since `len` of a range raises
-    `OverflowError` past `sys.maxsize`, a size the rules answer for.
-    """
-    start, stop, step = item.indices(size)
-    if step > 0:
-        return (stop - start + step - 1) // step if stop > start else 0
-    return (start - stop - step - 1) // -step if start > stop else 0
+    """How many elements `item` selects from an axis of `size`: `len(range(*item.indices(size)))`."""
+    return len(range(*item.indices(size)))
 
 
 def _floor_divisors(form: PolyForm) -> tuple[int, ...]:

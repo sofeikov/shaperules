@@ -221,12 +221,9 @@ ARGUMENTS = Arguments(
         rule: SeveralAxes.LIST
         for rule in ("reduce", "squeeze", "moveaxis", *(f"reduce_shape:{name}" for name in REDUCTIONS))
     }),
-    c_integers=None,
     int_as_axes=False,
     negative_size=False,
     pad_width_signed=False,
-    ravel_axis=frozenset(),
-    ravel_axis_by_dtype=frozenset(),
     numpy_casts=False,
     declared_types=True,
     int32_arguments=MappingProxyType({}),

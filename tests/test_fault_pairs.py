@@ -468,10 +468,6 @@ def test_two_faults_are_refused_as_numpy_refuses_them(rule: str) -> None:
 
 UNBUILT = {
     ("diff", "join-empty"): "np.diff always joins the array itself",
-    ("tile", "argument-overflow"): "product past intp on an empty array: (0, 2**62) tiled by (1, 4)",
-    ("reshape", "argument-overflow"): "a size past intp written as text, such as '9223372036854775808'",
-    ("broadcast_to", "argument-overflow"): "a size past intp written as text, such as '9223372036854775808'",
-    ("like", "argument-overflow"): "a size past intp written as text, such as '9223372036854775808'",
     ("expand_dims", "axis-not-integer"): "only under libraries whose expand_dims takes one axis (torch)",
 }
 """Refusal kinds the documentation gives a rule that no fault here makes, and why."""

@@ -36,19 +36,22 @@ from typing import Any, ParamSpec, TypeVar, cast
 from ._context import LIBRARY
 from ._libraries import NUMPY, Library
 from ._libraries.records import SeveralAxes
-from .dims import AnyDim, Run
-from .forms import PolyForm
+from .dims import AnyDim, Run, _formula, listed
+from .forms import Floor, PolyForm
 from .outcome import UnsupportedArgument
 from .rules import AdapterOp, Product, Reduction, Rule
 
 P = ParamSpec("P")
 R = TypeVar("R")
 _K = TypeVar("_K", bound=str)
-C_INT = 2**31
-"""Axis, rank and small-count integer bound: `[-2**31, 2**31 - 1]`."""
+AXIS_LIMIT = 1024
+"""Axis, rank and small-count integer bound: `[-1024, 1024]`."""
 
-INTP = 2**63
-"""Size, count, width, position, slice and index integer bound: `[-2**63, 2**63 - 1]`."""
+SIZE_LIMIT = 10**15
+"""Shape size and stride integer bound: `[-10**15, 10**15]`."""
+
+CONTROL_LIMIT = 10**9
+"""Control-argument integer bound (slices, counts, widths, kth, index items): `[-10**9, 10**9]`."""
 
 
 class _Numpy:
@@ -89,22 +92,28 @@ def is_scalar_int(value: object) -> bool:
     return not (isinstance(value, numpy.unsignedinteger) and value.itemsize >= 8)  # type: ignore[attr-defined]
 
 
-def is_axis_int(value: object) -> bool:
-    """One axis-range integer: a supported scalar integer in `[-2**31, 2**31 - 1]`."""
+def _int_within(value: object, limit: int) -> bool:
+    """One supported scalar integer within `[-limit, limit]`."""
     if type(value) is int:
-        return -C_INT <= value < C_INT
+        return -limit <= value <= limit
     if not is_scalar_int(value):
         return False
-    whole = int(cast(Any, value))
-    return -C_INT <= whole < C_INT
+    return -limit <= int(cast(Any, value)) <= limit
+
+
+def is_axis_int(value: object) -> bool:
+    """One axis-range integer: a supported scalar integer in `[-1024, 1024]`."""
+    return _int_within(value, AXIS_LIMIT)
 
 
 def is_int(value: object) -> bool:
-    """One size-range integer: a supported scalar integer in `[-2**63, 2**63 - 1]`."""
-    if type(value) is int:
-        return -INTP <= value < INTP
-    # Every non-uint64 NumPy integer scalar fits signed 64-bit `intp`.
-    return is_scalar_int(value)
+    """One size-range integer: a supported scalar integer in `[-10**15, 10**15]`."""
+    return _int_within(value, SIZE_LIMIT)
+
+
+def is_control_int(value: object) -> bool:
+    """One control-argument integer: a supported scalar integer in `[-10**9, 10**9]`."""
+    return _int_within(value, CONTROL_LIMIT)
 
 
 def is_bool(value: object) -> bool:
@@ -127,7 +136,69 @@ def _is_shape_sequence(value: object) -> bool:
     return torch is not None and kind is getattr(torch, "Size", None)
 
 
-_FORM_TYPES = frozenset({str, PolyForm, AnyDim})
+def _poly_within(form: PolyForm, limit: int) -> bool:
+    """Whether every constant, coefficient and floor divisor inside `form` fits `[-limit, limit]`."""
+    seen: set[int] = set()
+    stack: list[PolyForm] = [form]
+    while stack:
+        current = stack.pop()
+        key = id(current)
+        if key in seen:
+            continue
+        seen.add(key)
+        for mono, coeff in current.terms:
+            if not -limit <= coeff <= limit:
+                return False
+            for atom in mono:
+                if type(atom) is Floor:
+                    if atom.div > limit:
+                        return False
+                    stack.append(atom.inner)
+    return True
+
+
+def _text_size_within(text: str, limit: int) -> bool:
+    """Whether literal constants in a size formula fit `[-limit, limit]`; malformed text stays for `as_shape`."""
+    stripped = text.strip()
+    if stripped == "?" or stripped.isidentifier():
+        return True
+    try:
+        parsed = _formula(stripped)
+    except ValueError:
+        return True
+    if type(parsed) is int:
+        return -limit <= parsed <= limit
+    if type(parsed) is PolyForm:
+        return _poly_within(parsed, limit)
+    return True
+
+
+def _text_shape_within(text: str, limit: int) -> bool:
+    """Whether every size item in a shape written as text fits `[-limit, limit]`."""
+    try:
+        parts = listed(text)
+    except ValueError:
+        return True
+    for part in parts:
+        if part.startswith("*"):
+            continue
+        if not _text_size_within(part, limit):
+            return False
+    return True
+
+
+def _size_within(value: object, limit: int) -> bool:
+    """One size whose integer value or literal constants fit `[-limit, limit]`."""
+    kind = type(value)
+    if kind is int:
+        return -limit <= value <= limit  # type: ignore[operator]
+    if kind is str:
+        return _text_size_within(cast(str, value), limit)
+    if kind is PolyForm:
+        return _poly_within(cast(PolyForm, value), limit)
+    if kind is AnyDim:
+        return True
+    return _int_within(value, limit)
 
 
 def is_axis_ints(value: object) -> bool:
@@ -141,20 +212,22 @@ def is_axes(value: object) -> bool:
 
 
 def is_size(value: object) -> bool:
-    """One size: a supported `intp` integer, a formula as text, a form or `ANY`."""
-    kind = type(value)
-    if kind is int:
-        return -INTP <= value < INTP  # type: ignore[operator]
-    return kind in _FORM_TYPES or is_scalar_int(value)
+    """One size: a supported integer in `[-10**15, 10**15]`, a formula as text, a form or `ANY`."""
+    return _size_within(value, SIZE_LIMIT)
+
+
+def is_control_size(value: object) -> bool:
+    """One control-argument size: a supported integer in `[-10**9, 10**9]`, a formula as text, a form or `ANY`."""
+    return _size_within(value, CONTROL_LIMIT)
 
 
 _WIDE_SHAPES: ContextVar[frozenset[int]] = ContextVar("_WIDE_SHAPES", default=frozenset())
-"""Object ids of trusted internally computed shapes allowed to hold non-negative ints >= INTP."""
+"""Object ids of trusted internally computed shapes allowed to hold non-negative ints or forms past `SIZE_LIMIT`."""
 
 
 @contextmanager
 def _allow_wide_shapes(ids: Iterable[int]) -> Iterator[None]:
-    """Permit `is_shape` to accept non-negative `int`s `>= INTP` for the exact objects whose `id`s are given."""
+    """Permit `is_shape` to accept computed sizes past `SIZE_LIMIT` for the exact objects whose `id`s are given."""
     extra = frozenset(ids)
     if not extra:
         yield
@@ -174,12 +247,12 @@ def is_shape(value: object) -> bool:
         for item in value:  # type: ignore[attr-defined]
             if isinstance(item, Run):
                 continue
-            if wide and type(item) is int and item >= 0:
+            if wide and ((type(item) is int and item >= 0) or type(item) is PolyForm):
                 continue
             if not is_size(item):
                 return False
         return True
-    return type(value) is str
+    return type(value) is str and _text_shape_within(value, SIZE_LIMIT)
 
 
 def _optional(check: Callable[[object], bool]) -> Callable[[object], bool]:
@@ -187,12 +260,14 @@ def _optional(check: Callable[[object], bool]) -> Callable[[object], bool]:
 
 
 def is_operand(value: object) -> bool:
-    """An operand of `broadcast`: a shape, or one `intp` integer."""
+    """An operand of `broadcast`: a shape, or one size-range integer."""
     return is_shape(value) or is_int(value)
 
 
 def is_new_shape(value: object) -> bool:
     """A shape given as an argument of the library's function: a shape or one size."""
+    if type(value) is str:
+        return _text_shape_within(value, SIZE_LIMIT)
     return is_shape(value) or is_size(value)
 
 
@@ -202,27 +277,27 @@ def is_shapes(value: object) -> bool:
 
 
 def is_counts(value: object) -> bool:
-    """One count or several: sizes, alone or in a `tuple` or a `list`."""
-    if is_size(value):
+    """One count or several: control-range sizes, alone or in a `tuple` or a `list`."""
+    if is_control_size(value):
         return True
-    return _is_sequence(value) and all(is_size(item) for item in value)  # type: ignore[attr-defined]
+    return _is_sequence(value) and all(is_control_size(item) for item in value)  # type: ignore[attr-defined]
 
 
 def is_kth(value: object) -> bool:
-    """One position or several: `intp` integers, alone or in a `tuple` or a `list`."""
-    if is_int(value):
+    """One position or several: control-range integers, alone or in a `tuple` or a `list`."""
+    if is_control_int(value):
         return True
-    return _is_sequence(value) and all(is_int(item) for item in value)  # type: ignore[attr-defined]
+    return _is_sequence(value) and all(is_control_int(item) for item in value)  # type: ignore[attr-defined]
 
 
 def is_pad_width(value: object) -> bool:
     """One width, a non-empty sequence of widths, or a non-empty regular sequence of non-empty width sequences."""
-    if is_size(value):
+    if is_control_size(value):
         return True
     if not _is_sequence(value) or not value:
         return False
     items = cast(Sequence[object], value)
-    if all(is_size(item) for item in items):
+    if all(is_control_size(item) for item in items):
         return True
     first = items[0]
     if not _is_sequence(first) or not first:
@@ -230,7 +305,7 @@ def is_pad_width(value: object) -> bool:
     width = len(cast(Sequence[object], first))
     return all(
         _is_sequence(item) and len(cast(Sequence[object], item)) == width
-        and all(is_size(inner) for inner in cast(Sequence[object], item))
+        and all(is_control_size(inner) for inner in cast(Sequence[object], item))
         for item in items
     )
 
@@ -246,22 +321,27 @@ def is_tensordot_axes(value: object) -> bool:
 
 
 def _is_slice(value: object) -> bool:
-    """A slice whose start, stop and step are each None, one `intp` integer, a form or `ANY`."""
+    """A slice whose start, stop and step are each None, one control-range integer, a form or `ANY`."""
     if type(value) is not slice:
         return False
     for part in (value.start, value.stop, value.step):
-        if part is not None and type(part) is not PolyForm and type(part) is not AnyDim and not is_int(part):
+        if part is None or type(part) is AnyDim:
+            continue
+        if type(part) is PolyForm:
+            if not _poly_within(part, CONTROL_LIMIT):
+                return False
+        elif not is_control_int(part):
             return False
     return True
 
 
 def _is_listed(value: object) -> bool:
-    """A non-empty flat `list` of plain `intp` `int`s, or a non-empty flat `list` of plain `bool`s."""
+    """A non-empty flat `list` of plain `int`s in `[-10**9, 10**9]`, or a non-empty flat `list` of plain `bool`s."""
     if type(value) is not list or not value:
         return False
     first = type(value[0])
     if first is int:
-        return all(type(item) is int and -INTP <= item < INTP for item in value)
+        return all(type(item) is int and -CONTROL_LIMIT <= item <= CONTROL_LIMIT for item in value)
     if first is bool:
         return all(type(item) is bool for item in value)
     return False
@@ -281,7 +361,7 @@ def _is_index_item(value: object) -> bool:
     if kind is bool:
         return True
     if kind is int:
-        return -INTP <= value < INTP  # type: ignore[operator]
+        return -CONTROL_LIMIT <= value <= CONTROL_LIMIT  # type: ignore[operator]
     if kind is slice:
         return _is_slice(value)
     if kind is list:
@@ -290,7 +370,7 @@ def _is_index_item(value: object) -> bool:
         from .indexing import IntArray, Mask
 
         _ARRAYS = (IntArray, Mask)
-    return isinstance(value, _ARRAYS) or is_scalar_int(value)
+    return isinstance(value, _ARRAYS) or is_control_int(value)
 
 
 def is_index_key(value: object) -> bool:
@@ -404,10 +484,11 @@ class Kind:
     reason: str = ""
 
 
-_AXIS_INT = "an int or signed/small NumPy integer in [-2**31, 2**31 - 1]"
-_SIZE_INT = "an int or signed/small NumPy integer in [-2**63, 2**63 - 1]"
+_AXIS_INT = "an int or signed/small NumPy integer in [-1024, 1024]"
+_SIZE_INT = "an int or signed/small NumPy integer in [-10**15, 10**15]"
+_CONTROL_INT = "an int or signed/small NumPy integer in [-10**9, 10**9]"
 _SIZES = (
-    "sizes (ints or signed/small NumPy integers in intp, formulas as text such as 'n+1', forms, ANY) "
+    "sizes (ints or signed/small NumPy integers in [-10**15, 10**15], formulas as text such as 'n+1', forms, ANY) "
     "and at most one run such as '*B'"
 )
 
@@ -429,11 +510,11 @@ NEW_SHAPE_OR_NONE = Kind("new shape or None", f"None or {NEW_SHAPE.forms}", _opt
 SHAPES = Kind("shapes", "a tuple or list of shapes, each a tuple or list of sizes or a text", is_shapes)
 SIZE = Kind("size", f"a size: {_SIZE_INT}, a formula as text, a form or ANY", is_size)
 STRIDE = Kind("stride", f"a stride: {_SIZE_INT}, a formula as text, a form or ANY", is_size)
-COUNTS = Kind("counts", f"a count ({_SIZE_INT}, or a size such as 'k'), or a tuple or list of them", is_counts)
-KTH = Kind("kth", f"{_SIZE_INT}, or a tuple or list of them", is_kth)
+COUNTS = Kind("counts", f"a count ({_CONTROL_INT}, or a size such as 'k'), or a tuple or list of them", is_counts)
+KTH = Kind("kth", f"{_CONTROL_INT}, or a tuple or list of them", is_kth)
 PAD_WIDTH = Kind(
     "pad widths",
-    f"a width ({_SIZE_INT}, or a size such as 'k'), a non-empty tuple or list of widths, "
+    f"a width ({_CONTROL_INT}, or a size such as 'k'), a non-empty tuple or list of widths, "
     "or a non-empty regular tuple or list of width sequences",
     is_pad_width,
 )
@@ -444,11 +525,13 @@ TENSORDOT_AXES = Kind(
 )
 INDEX_KEY = Kind(
     "index key",
-    "an index item (an int or NumPy integer in intp, a Python bool, a slice of integers, forms or None, None, ..., "
-    "an IntArray, a Mask, or a non-empty flat list of plain ints or plain bools) or a tuple of them",
+    "an index item (an int or NumPy integer in [-10**9, 10**9], a Python bool, a slice of integers, forms or None, "
+    "None, ..., an IntArray, a Mask, or a non-empty flat list of plain ints or plain bools) or a tuple of them",
     is_index_key,
 )
-SLICE = Kind("slice", "a slice whose start, stop and step are None, integers in intp, forms or ANY", _is_slice)
+SLICE = Kind(
+    "slice", "a slice whose start, stop and step are None, integers in [-10**9, 10**9], forms or ANY", _is_slice
+)
 MASK = Kind("mask", "a Mask", is_mask)
 NAME = Kind("name", "a str", is_text)
 REDUCTION_NAME = Kind("reduction name", "a Reduction or str", is_reduction_name)
@@ -519,7 +602,7 @@ TABLE: dict[Rule, dict[str, Kind]] = {
     Rule.ARGPARTITION: {**_SHAPED, "kth": KTH, "axis": AXES},
     Rule.DIFF: {**_SHAPED, "n": INTEGER, "axis": AXES, "prepend": SHAPE_OR_NONE, "append": SHAPE_OR_NONE},
     Rule.FUNCTION_SHAPE: {"name": NAME, "operands": Kind("operand or size", f"{SHAPE.forms}, or {SIZE.forms}",
-                                                         lambda value: is_shape(value) or is_size(value)),
+                                                         is_new_shape),
                           "settings": SETTINGS, "facts": FACTS},
     Rule.LIKE: {**_SHAPED, "new_shape": NEW_SHAPE_OR_NONE},
     Rule.PAD: {**_SHAPED, "pad_width": PAD_WIDTH, "mode": NAME},
@@ -635,7 +718,7 @@ def _not_one_axis(value: object) -> bool:
 
 
 def _shape_or_int(value: object) -> bool:
-    return (type(value) is int and -INTP <= value < INTP) or is_shape(value)
+    return (type(value) is int and -SIZE_LIMIT <= value <= SIZE_LIMIT) or is_shape(value)
 
 
 @functools.cache
@@ -661,7 +744,7 @@ def narrowing(library: Library) -> Mapping[Kind, Kind]:
             TRANSPOSE_AXES, f"None, or a tuple or list of integers ({_AXIS_INT})", _not_one_axis,
         )
     if Rule.BROADCAST not in library.functions.int_as_shape:
-        forms = f"a shape (a tuple or list of {_SIZES}, or text), or an int in [-2**63, 2**63 - 1]"
+        forms = f"a shape (a tuple or list of {_SIZES}, or text), or an int in [-10**15, 10**15]"
         narrower[OPERAND] = _restricted(OPERAND, forms, _shape_or_int)
     return MappingProxyType(narrower)
 

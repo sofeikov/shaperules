@@ -285,14 +285,14 @@ True
 
 ```
 
-Every library takes `max_axes` and `max_size`, None by default for no limit. `max_size` holds each size of a result and the product of its sizes other than 0, as NumPy multiplies them, so a result with no element is held to it too. NumPy's limits are 64 axes and, on a 64-bit platform, `2**63 - 1` for a size and for that product, which `max_axes=64` and `max_size=2**63 - 1` give. An array NumPy allocates is held to its bytes as well, the product times the size of one element, so a `float64` array of `2**61` elements is refused already. The rules do not read the element type: for the results of one type, divide by its item size, `max_size=(2**63 - 1) // 8` for `float64`:
+Every library takes `max_axes` and `max_size`, None by default for no limit. `max_size` holds each size of a result and the product of its sizes other than 0, as NumPy multiplies them, so a result with no element is held to it too. NumPy's limits are 64 axes and, on a 64-bit platform, `2**63 - 1` for a size and for that product, which `max_axes=64` and `max_size=2**63 - 1` give. An array NumPy allocates is held to its bytes as well, the product times the size of one element, so a `float64` array of `2**61` elements is refused already. The rules do not read the element type: for the results of one type, divide by its item size, `max_size=(2**63 - 1) // 8` for `float64`. A size written in a call is held to `[-10**15, 10**15]` at the gate ([Supported arguments](../reference/arguments.md)), so these limits matter for the products and computed results the rules prove:
 
 ```python
->>> strict.like((), (2**61,))
-Known(value=(2305843009213693952,))
->>> sr.library("numpy", max_size=(2**63 - 1) // 8).like((), (2**61,)).refusal.kind
+>>> strict.like((), (10**15,))
+Known(value=(1000000000000000,))
+>>> sr.library("numpy", max_size=10**12).like((), (10**15,)).refusal.kind
 'size-too-large'
->>> strict.broadcast((1, 2**62, 0), (4, 1, 1)).refusal.kind
+>>> strict.broadcast((1, 10**15, 0), (10**4, 1, 1)).refusal.kind
 'size-too-large'
 
 ```

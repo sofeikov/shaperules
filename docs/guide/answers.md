@@ -389,12 +389,12 @@ A rule answers `Refused` when the library would raise for the shapes or element 
 >>> sr.reduce((3,), axis=True)
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-2**31, 2**31 - 1], or a tuple of them, not bool True
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-1024, 1024], or a tuple of them, not bool True
 
 >>> sr.index((3,), "x")
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: index: key must be an index item (an int or NumPy integer in intp, a Python bool, a slice of integers, forms or None, None, ..., an IntArray, a Mask, or a non-empty flat list of plain ints or plain bools) or a tuple of them, not str 'x'
+shaperules.outcome.UnsupportedArgument: index: key must be an index item (an int or NumPy integer in [-10**9, 10**9], a Python bool, a slice of integers, forms or None, None, ..., an IntArray, a Mask, or a non-empty flat list of plain ints or plain bools) or a tuple of them, not str 'x'
 
 >>> sr.slice_length(3, slice(None, None, 0))
 Traceback (most recent call last):

@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, ParamSpec, TypeVar, cast
 
-from . import _slices, axes, elementwise, functions, indexing, products, reshaping
+from . import axes, elementwise, functions, indexing, products, reshaping
 from . import dtypes as _dtypes
 from ._context import ACTIVE, LIBRARY
 from ._gate import gate_of
@@ -39,7 +39,7 @@ from ._libraries.jax import JAX32, JAX64
 from ._libraries.mlx import MLX
 from ._libraries.torch import TORCH
 from ._raises import relabel
-from ._read import C_INT, INTP, default_int_bound, is_bool, is_numpy_scalar, is_scalar_int, outside_int32
+from ._read import default_int_bound, is_bool, is_numpy_scalar, outside_int32
 from .adapters import _synthesize_adapter_bound as _synthesize_adapter_bound
 from .adapters import synthesize_adapter as _synthesize_adapter
 from .chains import _requires_bound as _requires_bound
@@ -58,16 +58,13 @@ from .dims import (
     fmt,
     fmt_shape,
     never_negative,
-    normalize,
     prod,
 )
 from .dims import add as dims_add
-from .dims import sub as dims_sub
 from .facts import Facts
-from .forms import PolyForm
 from .graph import _repair_graph_bound as _repair_graph_bound
 from .graph import repair_graph as _repair_graph
-from .indexing import IntArray, Mask
+from .indexing import Mask
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 from .repairs import Repair
 from .repairs import _rule_name as _repaired_rule
@@ -969,433 +966,6 @@ def _ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     return _int_past_the_default(call, answer) or _integer_exponent_with_no_axes(call, answer)
 
 
-def _sequence_axis_count(item: list[Any] | tuple[Any, ...]) -> int | None:
-    """Axes consumed by a list/tuple in a raw key: rank if all leaves are bools, else 1; None if ragged."""
-    shape: list[int] = []
-    level: Any = item
-    while isinstance(level, (list, tuple)):
-        shape.append(len(level))
-        level = level[0] if level else None
-    all_bool = bool(shape) and shape[-1] > 0
-
-    def walk(value: Any, depth: int) -> bool:
-        nonlocal all_bool
-        if depth == len(shape):
-            if not is_bool(value):
-                all_bool = False
-            return True
-        if not isinstance(value, (list, tuple)) or len(value) != shape[depth]:
-            return False
-        return all(walk(one, depth + 1) for one in value)
-
-    if not walk(item, 0):
-        return None
-    return len(shape) if all_bool else 1
-
-
-def _key_axis_count(item: object) -> int | None:
-    """How many operand axes a raw key item consumes: `bool`, `None`, and `...` consume none; `Mask` its rank."""
-    if type(item) is bool or item is None or item is Ellipsis:
-        return 0
-    if isinstance(item, Mask):
-        return len(item.shape)
-    if isinstance(item, (list, tuple)):
-        return _sequence_axis_count(item)
-    return 1
-
-
-def _align_items(items: tuple[Any, ...], operand: Shape) -> list[tuple[Any, Dim | None]] | None:
-    """Pair each item in `items` with the operand axis size it indexes, or None when ambiguous under a `Run`.
-
-    Returns `None` when the key has multiple ellipses, a ragged nested
-    sequence, or consumes more axes than a run-free operand has.
-    """
-    if sum(1 for item in items if item is Ellipsis) > 1:
-        return None
-    counts: list[int] = []
-    for item in items:
-        count = _key_axis_count(item)
-        if count is None:
-            return None
-        counts.append(count)
-    if not any(isinstance(size, Run) for size in operand):
-        walk = _slices.placed(items, len(operand), _raw_count_from(items, counts))
-        if walk is None:
-            return None
-        return [
-            (item, cast(Dim, operand[axis]) if count == 1 and axis < len(operand) else None)
-            for item, axis, count in walk
-        ]
-    aligned: list[tuple[Any, Dim | None]] = []
-    ellipsis_at: int | None = None
-    left = 0
-    for idx, (item, count) in enumerate(zip(items, counts, strict=True)):
-        if item is Ellipsis:
-            ellipsis_at = idx
-            break
-        if left >= 0 and left + count <= len(operand) and not any(
-            isinstance(operand[axis], Run) for axis in range(left, left + count)
-        ):
-            axis_size: Dim | None = cast(Dim, operand[left]) if count == 1 else None
-            left += count
-        else:
-            left = -1
-            axis_size = None
-        aligned.append((item, axis_size))
-    if ellipsis_at is not None:
-        right = len(operand) - 1
-        for idx in range(len(items) - 1, ellipsis_at, -1):
-            item, count = items[idx], counts[idx]
-            if right >= 0 and right - count + 1 >= 0 and not any(
-                isinstance(operand[axis], Run) for axis in range(right - count + 1, right + 1)
-            ):
-                axis_size = cast(Dim, operand[right]) if count == 1 else None
-                right -= count
-            else:
-                right = -1
-                axis_size = None
-            aligned.append((item, axis_size))
-    return aligned
-
-
-def _raw_count_from(items: tuple[Any, ...], counts: list[int]) -> Callable[[Any], int]:
-    """Lookup axis counts by identity for `_slices.placed`."""
-    by_id = {id(item): count for item, count in zip(items, counts, strict=True)}
-    return lambda item: by_id[id(item)]
-
-
-def _align_slices(items: tuple[Any, ...], operand: Shape) -> list[tuple[slice, Dim | None]]:
-    """Pair each `slice` in `items` with the operand axis size it indexes, or None when ambiguous under a `Run`."""
-    aligned = _align_items(items, operand)
-    if aligned is None:
-        return []
-    return [(item, axis_size) for item, axis_size in aligned if type(item) is slice]
-
-
-def _pinned_int(value: object, facts: Facts | None) -> int | None:
-    """An integer value directly, a NumPy integer scalar, or a size pinned to one integer by `facts`."""
-    if type(value) is int:
-        return value
-    if is_scalar_int(value):
-        return int(cast(Any, value))
-    if isinstance(value, PolyForm):
-        d = normalize(value)
-        if isinstance(d, int):
-            return d
-        if facts is not None:
-            low, high = bounds(d, facts)
-            if low is not None and low == high:
-                return low
-    return None
-
-
-def _min_slice_span(
-    item: slice,
-    axis_size: Dim | None,
-    size: int | None,
-    start: int | None,
-    stop: int | None,
-    facts: Facts | None,
-    step: int,
-) -> int | None:
-    """Lower bound on the slice span (`s_stop - s_start` for `step > 0`, `s_start - s_stop` for `step < 0`)."""
-    if axis_size is None or isinstance(axis_size, AnyDim):
-        return None
-    if size is not None:
-        size_low: int | None = size
-        size_high: int | None = size
-    else:
-        size_low, size_high = bounds(axis_size, facts)
-    if size_low is None or size_low <= 0:
-        return None
-    if step > 0:
-        if item.start is None:
-            start_high: int | None = 0
-        elif start is not None:
-            if start >= 0:
-                start_high = start
-            elif size_high is not None:
-                start_high = max(size_high + start, 0)
-            else:
-                start_high = None
-        else:
-            start_high = None
-        if item.stop is None:
-            stop_low: int | None = size_low
-        elif stop is not None:
-            stop_low = min(stop, size_low) if stop >= 0 else max(size_low + stop, 0)
-        elif isinstance(item.stop, PolyForm):
-            sl = bounds(item.stop, facts)[0]
-            stop_low = min(sl, size_low) if sl is not None and sl >= 0 else None
-        else:
-            stop_low = None
-        if start_high is not None and stop_low is not None and stop_low > start_high:
-            return stop_low - start_high
-        return None
-    if item.start is None:
-        start_low: int | None = size_low - 1
-    elif start is not None:
-        start_low = min(start, size_low - 1) if start >= 0 else max(size_low + start, -1)
-    elif isinstance(item.start, PolyForm):
-        sl = bounds(item.start, facts)[0]
-        start_low = min(sl, size_low - 1) if sl is not None and sl >= 0 else None
-    else:
-        start_low = None
-    if item.stop is None:
-        stop_high: int | None = -1
-    elif stop is not None:
-        if stop >= 0:
-            stop_high = stop
-        elif size_high is not None:
-            stop_high = max(size_high + stop, -1)
-        else:
-            stop_high = None
-    else:
-        stop_high = None
-    if start_low is not None and stop_high is not None and start_low > stop_high:
-        return start_low - stop_high
-    return None
-
-
-def _slice_step_overflow(
-    call: Call,
-    answer: Outcome[Any],
-    *,
-    bound: int = INTP,
-    negative_intp: bool = False,
-    negative_overflow: bool = False,
-) -> str | None:
-    """Signed integer slice-step overflow bug shared by JAX, torch, and MLX in `index`.
-
-    With a positive step whose `(stop - start) + step - 1` reaches `bound`,
-    torch returns `(0,)` or raises `RuntimeError`, JAX raises `RuntimeError`
-    eagerly while `eval_shape` returns `(1,)`, and MLX (`bound=2**31`,
-    `negative_overflow=True`) silently returns shape `(0,)` or `(-1,)` for
-    both positive and negative steps. With `negative_intp=True`, JAX also
-    raises `TypeError` eagerly on step `-2**63` even on axes of size 0 or 1
-    while tracing succeeds.
-    """
-    if isinstance(answer, Refused):
-        return None
-    key = call["key"]
-    items = key if isinstance(key, tuple) else (key,)
-    if not any(type(item) is slice and item.step is not None for item in items):
-        return None
-    facts: Facts | None = call["facts"]
-    operand = as_shape(call["shape"])
-    bits = bound.bit_length()
-    for item, axis_size in _align_slices(items, operand):
-        step = _pinned_int(item.step, facts)
-        if step is None or step == 0:
-            continue
-        if step < 0:
-            if negative_intp and step == -INTP:
-                return f"fails eagerly on a slice with step {-INTP} while tracing succeeds"
-            if not negative_overflow or step == -1:
-                continue
-            start = None if item.start is None else _pinned_int(item.start, facts)
-            stop = None if item.stop is None else _pinned_int(item.stop, facts)
-            size = None if axis_size is None else _pinned_int(axis_size, facts)
-            if size is not None and size < 0:
-                continue
-            start_known = item.start is None or start is not None
-            stop_known = item.stop is None or stop is not None
-            if size is not None and start_known and stop_known:
-                s_start, s_stop, s_step = slice(start, stop, step).indices(size)
-                if s_start > s_stop and (s_start - s_stop) + (-s_step) - 1 >= bound:
-                    return (
-                        f"overflows signed {bits}-bit arithmetic in slice length for step {step} "
-                        f"over {s_start - s_stop} elements"
-                    )
-            elif (
-                (min_span := _min_slice_span(item, axis_size, size, start, stop, facts, step)) is not None
-                and min_span + (-step) - 1 >= bound
-            ):
-                return (
-                    f"overflows signed {bits}-bit arithmetic in slice length for step {step} "
-                    f"over at least {min_span} elements"
-                )
-            elif -step >= bound // 2:
-                if size is not None and (size == 0 or (size == 1 and -step < bound)):
-                    continue
-                if (
-                    axis_size is not None
-                    and not isinstance(axis_size, AnyDim)
-                    and at_most(axis_size, bound - (-step), facts)
-                ):
-                    continue
-                if start_known and stop_known and start is not None and stop is not None:
-                    if start >= 0 and stop >= 0 and start <= stop:
-                        continue
-                    if start < 0 and stop < 0 and start <= stop:
-                        continue
-                return (
-                    f"may overflow signed {bits}-bit arithmetic in slice length for step {step} "
-                    f"on an axis whose size is not proven at most {bound - (-step)}"
-                )
-            continue
-        if step == 1:
-            continue
-        start = None if item.start is None else _pinned_int(item.start, facts)
-        stop = None if item.stop is None else _pinned_int(item.stop, facts)
-        size = None if axis_size is None else _pinned_int(axis_size, facts)
-        if size is not None and size < 0:
-            continue
-        start_known = item.start is None or start is not None
-        stop_known = item.stop is None or stop is not None
-        if size is not None and start_known and stop_known:
-            s_start, s_stop, s_step = slice(start, stop, step).indices(size)
-            if s_stop > s_start and (s_stop - s_start) + s_step - 1 >= bound:
-                return (
-                    f"overflows signed {bits}-bit arithmetic in slice length for step {step} "
-                    f"over {s_stop - s_start} elements"
-                )
-        elif (
-            (min_span := _min_slice_span(item, axis_size, size, start, stop, facts, step)) is not None
-            and min_span + step - 1 >= bound
-        ):
-            return (
-                f"overflows signed {bits}-bit arithmetic in slice length for step {step} "
-                f"over at least {min_span} elements"
-            )
-        elif step >= bound // 2:
-            if size is not None and (size == 0 or (size == 1 and step < bound)):
-                continue
-            if axis_size is not None and not isinstance(axis_size, AnyDim) and at_most(axis_size, bound - step, facts):
-                continue
-            if start_known and stop_known and start is not None and stop is not None:
-                if start >= 0 and stop >= 0 and stop <= start:
-                    continue
-                if start < 0 and stop < 0 and stop <= start:
-                    continue
-            return (
-                f"may overflow signed {bits}-bit arithmetic in slice length for step {step} "
-                f"on an axis whose size is not proven at most {bound - step}"
-            )
-    return None
-
-
-def _has_overflowing_sequence_int(value: object, bound: int) -> bool:
-    """Whether a nested list or tuple contains a non-bool Python int outside `[-bound, bound - 1]`."""
-    if isinstance(value, int) and not isinstance(value, bool):
-        return not (-bound <= value < bound)
-    if isinstance(value, (list, tuple)):
-        return any(_has_overflowing_sequence_int(item, bound) for item in value)
-    return False
-
-
-def _triggers_jax_gather(item: object) -> bool:
-    """Whether `item` puts JAX indexing on the gather or mask path that adds `axis_size` before int conversion."""
-    if is_bool(item) or isinstance(item, (Mask, list, tuple)):
-        return True
-    return isinstance(item, IntArray) and len(item.shape) > 0
-
-
-def _negative_int_beside_advanced(call: Call, answer: Outcome[Any]) -> str | None:
-    """JAX's bug in `index`: a negative Python int below `-bound` beside an index array or mask.
-
-    On its gather and boolean-mask paths, JAX adds `axis_size` to a bare
-    negative Python `int` before converting it to the mode's default signed
-    integer (`int32` in `jax32`, `int64` in `jax64`). Thus `v < -bound`
-    succeeds whenever `v + axis_size >= -bound` (for example `(1, 2)` with
-    `(IntArray((1,)), -2**31 - 1)` in 32-bit mode), whereas basic indexing,
-    values with `v + axis_size < -bound`, positive values `>= bound`, and
-    overflowing ints inside a list or tuple still raise `OverflowError`.
-    """
-    if not isinstance(answer, Refused) or answer.refusal.kind != "argument-overflow":
-        return None
-    key = call["key"]
-    if not isinstance(key, tuple) or not any(_triggers_jax_gather(item) for item in key):
-        return None
-    bound = default_int_bound()
-    if any(_has_overflowing_sequence_int(item, bound) for item in key if isinstance(item, (list, tuple))):
-        return None
-    has_neg_overflow = False
-    for item in key:
-        if isinstance(item, int) and not isinstance(item, bool):
-            if item >= bound:
-                return None
-            if item < -bound:
-                has_neg_overflow = True
-    if not has_neg_overflow:
-        return None
-    aligned = _align_items(key, as_shape(call["shape"]))
-    if aligned is None:
-        return None
-    facts: Facts | None = call["facts"]
-    has_none_bool_scalar = any(item is None for item in key) and any(
-        is_bool(item) or (isinstance(item, Mask) and not item.shape) for item in key
-    )
-    for item, axis_size in aligned:
-        if isinstance(item, int) and not isinstance(item, bool) and item < -bound:
-            # With both `None` and a boolean scalar, JAX's axis misplacement can align `-bound - 1`
-            # against an inserted axis of size 1 so `-bound - 1 + 1 == -bound` succeeds even on size 0.
-            if has_none_bool_scalar and item == -bound - 1:
-                continue
-            if axis_size is not None and not isinstance(axis_size, AnyDim):
-                if at_most(axis_size, -bound - item - 1, facts):
-                    return None
-    return (
-        "adds axis size to a negative int beside an index array or mask before converting to the default integer, "
-        f"so a value below {-bound} may succeed instead of raising OverflowError"
-    )
-
-
-def _is_int_item(item: object) -> bool:
-    """Whether a raw index item is a non-bool integer or symbolic size."""
-    return (type(item) is int) or is_scalar_int(item) or isinstance(item, (PolyForm, AnyDim))
-
-
-def _in_axis_bounds(item: object, axis_size: Dim | None, facts: Facts | None) -> bool:
-    """Whether an integer index item is proven within `[-axis_size, axis_size - 1]`."""
-    if axis_size is None or isinstance(axis_size, AnyDim) or isinstance(item, AnyDim):
-        return False
-    value: Dim = int(cast(Any, item)) if is_scalar_int(item) else cast(Dim, item)
-    lo_sum = bounds(dims_add(axis_size, value), facts)[0]
-    lo_diff = bounds(dims_sub(axis_size, value), facts)[0]
-    return lo_sum is not None and lo_sum >= 0 and lo_diff is not None and lo_diff >= 1
-
-
-def _slice_step_past_int32_beside_advanced(call: Call, answer: Outcome[Any]) -> str | None:
-    """JAX's bug in `index`: a slice step outside signed `int32` beside an index array, mask, or out-of-range int.
-
-    In JAX 0.12.1 (both 32-bit and 64-bit modes, including under `eval_shape`),
-    indexing with an advanced index or an integer outside its axis bounds and a
-    slice whose step leaves signed 32-bit integers fails with `OverflowError`.
-    """
-    if isinstance(answer, Refused):
-        return None
-    key = call["key"]
-    if not isinstance(key, tuple):
-        return None
-    facts: Facts | None = call["facts"]
-    has_step_past_int32 = False
-    for item in key:
-        if type(item) is not slice or item.step is None:
-            continue
-        step = _pinned_int(item.step, facts)
-        if step is not None and not -C_INT <= step < C_INT:
-            has_step_past_int32 = True
-            break
-        if isinstance(item.step, PolyForm) and (
-            at_least(item.step, C_INT, facts) or at_most(item.step, -C_INT - 1, facts)
-        ):
-            has_step_past_int32 = True
-            break
-    if not has_step_past_int32:
-        return None
-    if any(is_bool(item) or isinstance(item, (IntArray, Mask, list, tuple)) for item in key):
-        return "refuses a slice step outside signed 32-bit int beside an index array or mask"
-    if not any(_is_int_item(item) for item in key):
-        return None
-    aligned = _align_items(key, as_shape(call["shape"]))
-    if aligned is None or any(
-        _is_int_item(item) and not _in_axis_bounds(item, axis_size, facts) for item, axis_size in aligned
-    ):
-        return "refuses a slice step outside signed 32-bit int beside an integer that may be out of range"
-    return None
-
-
 def _narrow_numpy_int_overflow(
     call: Call,
     answer: Outcome[Any],
@@ -1451,16 +1021,6 @@ def _narrow_numpy_int_overflow(
     return reason
 
 
-def _jax_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
-    """JAX's `index` bugs: boolean scalar with `None`, negative int, slice-step overflow, and `int32` step."""
-    return (
-        _boolean_scalar_key(call, answer)
-        or _negative_int_beside_advanced(call, answer)
-        or _slice_step_overflow(call, answer, negative_intp=True)
-        or _slice_step_past_int32_beside_advanced(call, answer)
-    )
-
-
 def _repeat_total_overflow(call: Call, answer: Outcome[Any]) -> str | None:
     """JAX's bug in `repeat`: a sequence of counts whose total passes the mode's default signed integer range."""
     if isinstance(answer, Refused):
@@ -1497,29 +1057,11 @@ def _jax_repeat_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     )
 
 
-def _jax_tile_intp_neg(call: Call, answer: Outcome[Any]) -> str | None:
-    """JAX's bug in `tile`: repetition `-2**63` triggers an internal `AssertionError` instead of `MLIRError`.
-
-    In JAX 0.12.1 (both 32-bit and 64-bit modes), `jnp.tile(x, -2**63)` and
-    `jnp.tile(x, (-2**63,))` hit an internal `AssertionError`, whereas
-    `-2**63 + 1` and `-1` raise `MLIRError`.
-    """
-    if not isinstance(answer, Refused) or answer.refusal.kind != "negative-size":
-        return None
-    facts: Facts | None = call["facts"]
-    for raw in functions._leaves(call["reps"])[0]:
-        count = functions._count(raw)
-        if not isinstance(count, AnyDim) and equal(count, -INTP, facts):
-            return f"hits an internal AssertionError in tile for repetition {-INTP} instead of MLIRError"
-    return None
-
-
 JAX_BUGS: dict[Rule, Bug] = {
-    Rule.INDEX: _jax_index_bugs,
+    Rule.INDEX: _boolean_scalar_key,
     Rule.MOVEAXIS: _repeated_destination,
     Rule.PAD: _jax_pad_bugs,
     Rule.REPEAT: _jax_repeat_bugs,
-    Rule.TILE: _jax_tile_intp_neg,
     Rule.UFUNC_DTYPE: _ufunc_bugs,
     Rule.UFUNC_DTYPES: _ufunc_bugs,
 }
@@ -1575,105 +1117,7 @@ def _torch_ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     return None
 
 
-_SYMINT_MIN = -(INTP // 2)
-"""The smallest concrete integer stored inline in torch's `SymIntArrayRef` (`-2**62`)."""
-
-
-def _torch_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
-    """torch's bug in `index`: signed `int64` slice-step overflow."""
-    return _slice_step_overflow(call, answer, negative_intp=False)
-
-
-def _torch_repeat_stride_overflow(call: Call, answer: Outcome[Any]) -> str | None:
-    """torch's bug in `repeat`: large count on an empty tensor overflows internal stride/numel arithmetic.
-
-    With `axis` given on an empty tensor, torch can raise `RuntimeError`
-    (`Stride calculation overflowed`, `numel: integer multiplication
-    overflow`, or `SymIntArrayRef` heap-allocated `SymInt`) even when the
-    output shape is empty: e.g. `repeat((0, 2), 2**62, axis=0)` overflows
-    `2**62 * 2 >= 2**63`, while `repeat((0, 2), 2**62 - 1, axis=0)` and
-    `repeat((0, 1), 2**63 - 1, axis=0)` succeed. It also overflows on
-    non-zero repeated axes of empty tensors such as
-    `repeat((0, 2), 2**62, axis=1)` and `repeat((2, 3, 0), 2**62 - 1, axis=2)`.
-    """
-    if not isinstance(answer, Known) or call["axis"] is None:
-        return None
-    facts: Facts | None = call["facts"]
-    counts = functions._counts(call["repeats"])
-    if len(counts) != 1:
-        return None
-    count = counts[0]
-    count_int = _pinned_int(count, facts)
-    if count_int is None:
-        if isinstance(count, AnyDim):
-            return None
-        low, high = bounds(count, facts)
-        if low is not None and (low == high or low >= 1):
-            count_int = low
-        else:
-            return None
-    if count_int <= 0:
-        return None
-    operand = as_shape(call["shape"])
-    if not operand:
-        return None
-    has_zero = False
-    has_unbounded = False
-    known_prod = 1
-    for d in operand:
-        if isinstance(d, Run):
-            has_zero = True
-            has_unbounded = True
-            continue
-        size_int = _pinned_int(d, facts)
-        if size_int is not None:
-            if size_int == 0:
-                has_zero = True
-            else:
-                known_prod *= size_int
-        elif isinstance(d, AnyDim):
-            has_zero = True
-            has_unbounded = True
-        else:
-            low, high = bounds(d, facts)
-            if low is None or low == 0:
-                has_zero = True
-            if high is None:
-                has_unbounded = True
-            elif high >= 1:
-                known_prod *= high
-    if has_zero and (count_int * known_prod >= INTP or (has_unbounded and count_int >= INTP // 2)):
-        return "overflows internal stride calculation when repeating an empty axis by a large count"
-    return None
-
-
-def _torch_tile_symint_overflow(call: Call, answer: Outcome[Any]) -> str | None:
-    """torch's bug in `tile`: a repetition below `-2**62` fails `SymIntArrayRef` even on an empty array.
-
-    `torch.tile(torch.empty((0,)), (-2**62,))` returns `(0,)`, while
-    `(-2**62 - 1,)` and `(-2**63,)` raise `RuntimeError` because the
-    non-owning `IntArrayRef` conversion rejects heap-allocated `SymInt`
-    values outside the inline range.
-    """
-    if not isinstance(answer, Known):
-        return None
-    facts: Facts | None = call["facts"]
-    for count in functions._counts(call["reps"]):
-        value = _pinned_int(count, facts)
-        if value is not None:
-            if value < _SYMINT_MIN:
-                return f"refuses a negative repetition below {_SYMINT_MIN} in SymIntArrayRef even on an empty array"
-        elif not isinstance(count, AnyDim):
-            low, high = bounds(count, facts)
-            if (low is not None and low < _SYMINT_MIN) or (high is not None and high < _SYMINT_MIN):
-                return f"refuses a negative repetition below {_SYMINT_MIN} in SymIntArrayRef even on an empty array"
-    return None
-
-
 TORCH_BUGS: dict[Rule, Bug] = {
-    Rule.INDEX: _torch_index_bugs,
-    Rule.REPEAT: _torch_repeat_stride_overflow,
-    Rule.TILE: _torch_tile_symint_overflow,
     Rule.UFUNC_DTYPE: _torch_ufunc_bugs,
     Rule.UFUNC_DTYPES: _torch_ufunc_bugs,
 }
@@ -1830,15 +1274,9 @@ def _mlx_like_numpy_scalar(call: Call, answer: Outcome[Any]) -> str | None:
     return None
 
 
-def _mlx_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
-    """MLX's bug in `index`: signed `int32` slice-step overflow silently gives size 0 or negative."""
-    return _slice_step_overflow(call, answer, bound=C_INT, negative_overflow=True)
-
-
 MLX_BUGS: dict[Rule, Bug] = {
     Rule.BROADCAST: _broadcast_int32_overflow,
     Rule.CONCATENATE: _lone_operand,
-    Rule.INDEX: _mlx_index_bugs,
     Rule.LIKE: _mlx_like_numpy_scalar,
     Rule.PAD: _edge_of_nothing,
     Rule.REDUCE_SHAPE: _median_of_no_axes,

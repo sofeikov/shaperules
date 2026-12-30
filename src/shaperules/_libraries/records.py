@@ -416,12 +416,11 @@ class Indexing:
     read.
     """
     default_int_key: bool
-    """Whether each Python int of the key, alone or in a list, is made an array of the default integer first.
+    """Whether axis sizes indexed by an `IntArray` or `searchsorted` must fit the library's default integer.
 
-    JAX does, before it clamps the integers into their axes: one outside
-    the range of `int32`, or of `int64` in its 64-bit mode, raises
-    `OverflowError`, refused as `argument-overflow`. A NumPy integer
-    keeps its own type, and a slice's bounds are read as they are.
+    JAX converts axis indices to its default integer (`int32`, or `int64` in
+    its 64-bit mode): an axis whose size does not fit raises `OverflowError`,
+    refused as `argument-overflow`.
     """
     bool_items: Refusal | None
     """The refusal of a Python bool anywhere in the key, or None where it is a mask with no axes.
@@ -794,16 +793,6 @@ class Arguments:
     `average` and their `nan` forms any sequence. torch and JAX read any
     sequence as several axes, as the rules always did.
     """
-    c_integers: Mapping[str, str] | None
-    """Whether an axis must fit a C `int` and a count, a size or a position `intp`, refused as `argument-overflow`.
-
-    The map names, by rule as `several_axes` keys it, the class NumPy
-    raises for an axis past a C `int` that fits `intp`: `ValueError` for a
-    function written in C, `OverflowError` for one written in Python, which
-    is the class for a rule missing and for every integer past `intp`.
-    None reads every Python int as it is, so a large axis is only out of
-    range, as torch and JAX were measured to read one up to 2**63.
-    """
     int_as_axes: bool
     """Whether `transpose` takes one integer as its axes, a sequence of one, as NumPy does; torch and JAX refuse it."""
     negative_size: bool
@@ -816,42 +805,17 @@ class Arguments:
     """Whether `pad` takes widths only of a signed integer type and a mode only of its own.
 
     NumPy makes an array of `pad_width` and raises `TypeError` unless its
-    type is a signed integer: a bool, an unsigned integer, an empty
-    sequence or an integer past `int64` is refused. It raises `ValueError`
-    for widths nested three deep and for a mode it does not have. Where
-    False, the rule reads the widths as integers and answers `Unknown` for
-    a mode it does not cover, as it did before.
-    """
-    ravel_axis: frozenset[str]
-    """The rules, keyed as `several_axes` keys them, that read the axis -2**31 as no axis, the array flattened.
-
-    -2**31 is NumPy's `NPY_RAVEL_AXIS`: `argmax`, `argmin`, `cumsum`,
-    `repeat`, `concatenate` and `argpartition` read it as `axis=None`;
-    the rest find it out of range. torch and JAX: none.
-    """
-    ravel_axis_by_dtype: frozenset[str]
-    """The rules, keyed as `several_axes` keys them, that read -2**31 as no axis for some element types only.
-
-    NumPy's `nanargmax` and `nanargmin` flatten an integer or bool array
-    at `axis=-2**31` (`NPY_RAVEL_AXIS`) and raise `AxisError` for a float
-    or complex one; when the array is empty they raise `ValueError` for
-    every element type. torch, JAX, and MLX: none.
+    type is a signed integer: a bool, an unsigned integer or an empty
+    sequence is refused. It raises `ValueError` for widths nested three deep
+    and for a mode it does not have. Where False, the rule reads the widths
+    as integers and answers `Unknown` for a mode it does not cover, as it
+    did before.
     """
     numpy_casts: bool
     """Whether the counts, shapes, positions and keys are read through NumPy's own conversions.
 
-    - `repeat` makes an `intp` array of its counts: a NumPy `uint64` given
-      alone wraps around into `intp`, and an array refuses (`TypeError`)
-      unless its type casts safely to `intp`: a `uint64` array does not.
-    - `tile` returns the array where every repetition compares equal to 1,
-      repeats an array that holds elements along each axis in turn, and
-      only reshapes an empty one (`_numpy_tile`).
-    - A list of positions from 2**63 to 2**64 - 1 is an array of `uint64`,
-      whose positions wrap around into `intp`.
     - `diff` compares `n` with 0 before it reads the axis.
     - `reshape(None)` returns the array as it is.
-    - A list in an index key is the array NumPy makes of it: integers beside
-      a `uint64` make floats, which raise `IndexError`.
     - The 0-d arrays among `tensordot`'s axes are unhashable from NumPy 2.5.
 
     Where False, the rules read these as they did before: torch and JAX.
@@ -870,13 +834,13 @@ class Arguments:
     `axis-not-integer`, `TypeError`, as under every library. torch: True.
     """
     int32_arguments: Mapping[str, str]
-    """The rules whose integer arguments must fit a 32-bit signed int (`-2**31` to `2**31 - 1`), by exception.
+    """The rules whose shape-size arguments must fit a 32-bit signed int (`-2**31` to `2**31 - 1`), by exception.
 
     Each key is a rule name as `Library.raises` keys it, and its value is
     the exception class raised when a value does not fit
-    (`"argument-overflow"`). MLX uses 32-bit signed integers for indices,
-    slice bounds, pad widths, tile repetitions, repeat counts, and shape
-    dimensions. NumPy, torch, JAX, and array-api-strict use an empty map.
+    (`"argument-overflow"`). MLX uses 32-bit signed integers for shape
+    dimensions (`like`, `reshape`, `broadcast_to`). NumPy, torch, JAX, and
+    array-api-strict use an empty map.
     """
 
 

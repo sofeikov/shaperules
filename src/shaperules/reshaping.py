@@ -28,14 +28,12 @@ from ._gate import gated, ungated
 from ._libraries.records import CheckOrder, EmptyOperand
 from ._raises import UNMEASURED
 from ._read import (
-    INTP,
     _AxisInt,
     as_integer,
     casts,
     is_one,
     one_axis,
     past_int32,
-    ravelled,
     text_integer,
 )
 from ._runs import in_run, min_rank, place, settle
@@ -120,11 +118,6 @@ def reshape(
         wide_int32 = past_int32("reshape", _items(newshape), "size")
         if wide_int32 is not None:
             return wide_int32
-    if arguments.c_integers is not None:
-        for item in _items(newshape):
-            value = text_integer(item) if isinstance(item, str) else as_integer(item)
-            if type(value) is int and not -INTP <= value < INTP:
-                return refused("argument-overflow", f"reshape: the size {value} does not fit intp")
     asked = _asked(newshape, arguments.negative_size)
     holes = [i for i, d in enumerate(asked) if d is None]
     if len(holes) > 1:
@@ -902,8 +895,6 @@ def concatenate(
         keeps, so an axis out of range for an operand that may be `(0,)`
         is in doubt.
     """
-    if ravelled("concatenate", axis):
-        axis = None
     wide = one_axis("concatenate", axis)
     if wide is not None:
         return wide

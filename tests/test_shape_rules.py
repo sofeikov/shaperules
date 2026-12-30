@@ -1841,15 +1841,14 @@ def test_partition_empty_when_large_331() -> None:
     for answer in (
         sr.partition(("2 - m",), 3),
         sr.argpartition(("2 - m",), 3),
-        sr.partition(("n", "2 - m"), 2**63 - 1, axis=0),
-        sr.argpartition(("n", "2 - m"), 2**63 - 1, axis=0),
+        sr.partition(("n", "2 - m"), 10**9, axis=0),
+        sr.argpartition(("n", "2 - m"), 10**9, axis=0),
     ):
         assert isinstance(answer, sr.Unknown), answer
         assert isinstance(answer.likely, sr.Known), answer
-    # When no axis is empty when large, the 2**63 branch stays likely refused.
-    huge = sr.partition(("n", "m"), 2**63 - 1, axis=0)
-    assert isinstance(huge, sr.Unknown) and isinstance(huge.likely, sr.Refused)
-    assert huge.likely.refusal.kind == "kth-out-of-bounds"
+    # kth past [-10**9, 10**9] is turned away at the gate.
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.partition(("n", "m"), 2**63 - 1, axis=0)
 
 
 @numpy_only
@@ -1906,85 +1905,16 @@ def test_joint_conflict_sizes_on_one_axis_369() -> None:
 
 
 @numpy_only
-@pytest.mark.parametrize("name", ["nanargmax", "nanargmin"])
-def test_nanargmax_nanargmin_ravel_axis_by_dtype(name: str) -> None:
-    ravel = -(2**31)
-    for empty_shape in ((0,), (2, 0)):
-        for kd in (False, True):
-            ans = sr.reduce_shape(name, empty_shape, ravel, keepdims=kd)
-            assert isinstance(ans, sr.Refused)
-            assert ans.refusal.kind == "reduce-empty" and ans.refusal.raises == "ValueError"
-    for shape, kd, likely in (
-        ((), False, ()),
-        ((), True, ()),
-        ((2, 3), False, ()),
-        ((2, 3), True, (1, 1)),
-        (("n", 3), False, ()),
-        (("n", 3), True, (1, 1)),
-        (("*B",), False, ()),
-    ):
-        ans = sr.reduce_shape(name, shape, ravel, keepdims=kd)
-        assert isinstance(ans, sr.Unknown) and ans.likely == sr.Known(likely), (name, shape, kd, ans)
-        assert sr.reduce_shape(name, shape, np.int32(ravel), keepdims=kd) == ans
-    # Proven empty via Facts still refuses with ValueError for every dtype.
-    empty_sym = sr.reduce_shape(name, ("n", 3), ravel, facts=sr.Facts().equal("n", 0))
-    assert isinstance(empty_sym, sr.Refused)
-    assert empty_sym.refusal.kind == "reduce-empty" and empty_sym.refusal.raises == "ValueError"
-
-
-@numpy_only
-def test_repeat_negative_count_intp_overflow() -> None:
-    """Signed 64-bit `size * count` overflow in `repeat` wraps negative counts to non-negative sizes."""
-    intp = 2**63
-    # Wrapped value >= 0: NumPy returns `(0,)` or fails allocation instead of raising `ValueError` for negative size.
-    for shape, repeats, axis in (
-        ((2,), -intp, None),
-        ((2,), -intp, 0),
-        ((2,), [-intp], 0),
-        ((2,), np.int64(-intp), 0),
-        ((4,), -intp, 0),
-        ((4,), -(intp // 2), 0),
-        ((2, 2), -(intp // 2), None),
-        ((2,), -(intp // 2) - 1, 0),
-        ((2,), [-(intp // 2) - 1], 0),
-        ((2, 3), -(intp // 2), 1),
-        ((5,), -(intp // 5) - 1, 0),
-    ):
-        answer = sr.repeat(shape, repeats, axis)
-        assert isinstance(answer, sr.Unknown) and "overflows signed 64-bit intp" in answer.reason, (
-            shape, repeats, axis, answer
-        )
-    # No overflow, or wrapped value still negative: stays Refused('negative-size').
-    for shape, repeats, axis in (
-        ((2,), -(intp // 2), 0),
-        ((2,), [-(intp // 2)], 0),
-        ((2, 2), -(intp // 2), 0),
-        ((3,), -intp, 0),
-        ((3,), [-intp], 0),
-        ((5,), -(intp // 2), 0),
-        ((1,), -intp, 0),
-    ):
-        answer = sr.repeat(shape, repeats, axis)
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "negative-size", (
-            shape, repeats, axis, answer
-        )
-    # Empty axis depends on NumPy version (passes before 2.6, raises ValueError from 2.6).
-    for empty_ans in (sr.repeat((0,), -intp, 0), sr.repeat((2, 0), -(intp // 2), 1)):
-        assert isinstance(empty_ans, sr.Unknown) and isinstance(empty_ans.likely, sr.Refused)
-        assert empty_ans.likely.refusal.kind == "negative-size"
-    # Symbolic and Facts-pinned cases.
-    assert isinstance(sr.repeat(("n",), -intp, 0), sr.Unknown)
-    assert isinstance(sr.repeat(("n",), -(intp // 2), 0), sr.Unknown)
-    assert isinstance(sr.repeat(("n",), -intp, 0, facts=sr.Facts().at_most("n", 1)), sr.Unknown)
-    assert sr.repeat(("n",), -intp, 0, facts=sr.Facts().equal("n", 3)).refusal.kind == "negative-size"  # type: ignore[union-attr]
-    assert isinstance(sr.repeat(("n",), -intp, 0, facts=sr.Facts().equal("n", 2)), sr.Unknown)
-    assert isinstance(sr.repeat((2,), f"k - {intp}", 0, facts=sr.Facts().equal("k", 0)), sr.Unknown)
-    assert sr.repeat((3,), f"k - {intp}", 0, facts=sr.Facts().equal("k", 0)).refusal.kind == "negative-size"  # type: ignore[union-attr]
-    assert isinstance(sr.repeat((2,), "1 - k", 0, facts=sr.Facts().at_least("k", intp // 2 + 2)), sr.Unknown)
-    # Bounded symbolic size where overflow is impossible keeps doubted_empty (likely Refused).
-    bounded = sr.repeat(("n",), -(intp // 2), 0, facts=sr.Facts().at_most("n", 2))
-    assert isinstance(bounded, sr.Unknown) and isinstance(bounded.likely, sr.Refused)
-    assert bounded.likely.refusal.kind == "negative-size"
+def test_ravel_axis_and_intp_wrapping_counts_are_unsupported() -> None:
+    """NumPy's `NPY_RAVEL_AXIS` (`-2**31`) and counts that wrap `size * count` past `intp` are outside the gate."""
+    for name in ("nanargmax", "nanargmin"):
+        for axis in (-(2**31), np.int32(-(2**31))):
+            with pytest.raises(sr.UnsupportedArgument):
+                sr.reduce_shape(name, (2, 3), axis)
+    for repeats in (-(2**63), [-(2**63)], np.int64(-(2**63)), -(2**62), "k - 9223372036854775808"):
+        with pytest.raises(sr.UnsupportedArgument):
+            sr.repeat((2,), repeats, 0)
+    assert sr.repeat((3,), -(10**9), 0).refusal.kind == "negative-size"  # type: ignore[union-attr]
 
 
 # --- Cross-library divergence witness checks (issue #240) ---------------------------------------------------

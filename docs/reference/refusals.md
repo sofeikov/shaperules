@@ -56,7 +56,7 @@ A refusal stays a refusal whatever the class, since the call still raises.
 |---|---|---|---|
 | `axis-out-of-range` | `AxisError`; `IndexError` from `tensordot` | `diff`, `repeat`, `partition`, `argpartition`, `reduce`, `reduce_shape`, `arg_reduce`, `cumulative`, `transpose`, `swapaxes`, `moveaxis`, `squeeze`, `expand_dims`, `concatenate`, `stack`, `vecdot`, `tensordot`, `normalize_axis`, `normalize_axes` | An axis is not in the range the number of axes allows. |
 | `axis-repeated` | `ValueError` | `reduce`, `reduce_shape`, `transpose`, `moveaxis`, `squeeze`, `expand_dims`, `normalize_axes` | The same axis is named twice. `squeeze` under MLX brings every axis into range first, so an axis out of range among them is `axis-out-of-range` (`Axes.squeeze_repeated_axis`). |
-| `argument-overflow` | `OverflowError` | `tile`, `reshape`, `broadcast_to`, `like`; never under torch, and under JAX only `index` | An integer does not fit the type the library converts it to. Control integers outside `[-2**31, 2**31 - 1]` (for axes, ranks and `diff.n`) or `[-2**63, 2**63 - 1]` (for sizes, counts, widths, `kth` and indices) are turned away at the gate with `sr.UnsupportedArgument` ([Supported arguments](arguments.md)). What remains is a size of `reshape`, `broadcast_to` or `like` written as text past `intp`, a product of `tile` on an empty array past `intp`, or, under JAX, a Python `int` in an index key outside the mode's default integer (`int32`, or `int64` with x64). |
+| `argument-overflow` | `OverflowError` | `reshape`, `broadcast_to` and `like` under MLX, and `index` and `searchsorted` under JAX; NumPy never does | A shape size does not fit the signed 32-bit integer type the library converts it to. Out-of-range integers—outside `[-1024, 1024]` for axes, ranks and `diff.n`, outside `[-10**15, 10**15]` for sizes and strides, and outside `[-10**9, 10**9]` for counts, widths, `kth`, slices and index items—are turned away at the gate with `sr.UnsupportedArgument` ([Supported arguments](arguments.md)). What remains is a shape size outside `[-2**31, 2**31 - 1]` in MLX (`reshape`, `broadcast_to`, `like`) or an axis of size `>= 2**31` indexed by an `IntArray` or `searchsorted` under JAX in 32-bit mode. |
 | `axis-not-integer` | `TypeError` | `arg_reduce`, `reduce_shape`, `squeeze`, `expand_dims`, `cumulative`, `swapaxes`, `concatenate`, `stack`, `diff`, `repeat`, `partition`, `argpartition`, `vecdot` | `argmax`, `argmin`, `nanargmax` and `nanargmin` were given a tuple of axes; they take one. `squeeze` was given a list where NumPy takes only a tuple. A function that takes one axis (`cumulative`, `swapaxes`, `concatenate`, `stack`, `diff`, `repeat`, `partition`, `argpartition`, `vecdot`) was given a tuple or a list. Under a library whose `expand_dims` takes one axis (torch), `expand_dims` was given a sequence of axes. Lists of axes in `reduce` and `reduce_shape` under NumPy and JAX, and all arrays, floats, sets and `__index__` objects everywhere, raise `sr.UnsupportedArgument` instead ([Supported arguments](arguments.md)). |
 | `reduce-empty` | `ValueError` | `reduce` with `needs_elements=True`, `reduce_shape`, `arg_reduce` | The axes reduced hold no element, and the reduction has no value for an empty input. |
 | `average-empty` | `ZeroDivisionError` | `reduce_shape` for `average` | The result has no elements, and `np.average` divides by their number. |
@@ -155,10 +155,10 @@ Refused only by a `Dialect` made with a limit, `sr.library(name, max_axes=...)` 
 'too-many-axes'
 >>> np64.index((1,) * 64, None).refusal.raises
 'IndexError'
->>> np64.broadcast((2**62,), (2**62, 1)).refusal.kind
+>>> np64.broadcast((10**12,), (10**12, 1)).refusal.kind
 'size-too-large'
->>> sr.broadcast((2**62,), (2**62, 1))
-Known(value=(4611686018427387904, 4611686018427387904))
+>>> sr.broadcast((10**12,), (10**12, 1))
+Known(value=(1000000000000, 1000000000000))
 
 ```
 

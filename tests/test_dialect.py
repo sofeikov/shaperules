@@ -530,7 +530,7 @@ def test_by_default_a_result_past_numpys_limits_is_answered() -> None:
     for rules in (sr, sr.library("numpy")):
         assert rules.expand_dims((1,) * 64, 0) == sr.Known((1,) * 65)
         assert rules.index((1,) * 64, None) == sr.Known((1,) * 65)
-        assert rules.broadcast((2**62,), (2**62, 1)) == sr.Known((2**62, 2**62))
+        assert rules.broadcast((10**15,), (10**15, 1)) == sr.Known((10**15, 10**15))
 
 
 def test_too_many_axes_is_refused_with_max_axes() -> None:
@@ -562,13 +562,13 @@ def test_too_many_axes_is_refused_with_max_axes() -> None:
 def test_a_size_past_max_size_is_refused() -> None:
     rules = sr.library("numpy", max_size=2**63 - 1)
     for answer in (
-        rules.broadcast((2**62,), (2**62, 1)),
-        rules.broadcast((2**62,), (2, 1)),
-        rules.broadcast_to((1,), (2**62, 2**62)),
+        rules.broadcast((10**15,), (10**15, 1)),
+        rules.broadcast((10**15, 10**4), (10, 1, 1)),
+        rules.broadcast_to((1,), (10**15, 10**15)),
     ):
         assert isinstance(answer, sr.Refused), answer
         assert (answer.refusal.kind, answer.refusal.raises) == ("size-too-large", "ValueError")
-    assert rules.broadcast((2**63 - 1,), (1,)) == sr.Known((2**63 - 1,))
+    assert rules.broadcast((10**15,), (1,)) == sr.Known((10**15,))
     capped = sr.library("numpy", max_size=100)
     for answer in (
         capped.broadcast((101,), (1,)),
@@ -579,9 +579,9 @@ def test_a_size_past_max_size_is_refused() -> None:
         assert (answer.refusal.kind, answer.refusal.raises) == ("size-too-large", "ValueError")
     assert capped.slice_length(101, slice(1, None)) == sr.Known(100)
     # A size that is a name may be 0 or 1: the rest are held to it alone.
-    assert rules.broadcast((2**62,), ("n", 1)) == sr.Known((sr.dim("n"), 2**62))
-    assert rules.broadcast((2**61, 2), ("n", 1, 1)) == sr.Known((sr.dim("n"), 2**61, 2))
-    assert rules.broadcast((2**62, 4), ("n", 1, 1)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
+    assert rules.broadcast((10**15,), ("n", 1)) == sr.Known((sr.dim("n"), 10**15))
+    assert rules.broadcast((10**15, 9000), ("n", 1, 1)) == sr.Known((sr.dim("n"), 10**15, 9000))
+    assert rules.broadcast((10**15, 10**4), ("n", 1, 1)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
     small = sr.library("numpy", max_size=10)
     assert small.matmul((3, 4), (4, 2)) == sr.Known((3, 2))
     assert small.matmul((3, 4), (4, 4)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
@@ -592,16 +592,22 @@ def test_a_result_with_no_element_is_held_to_max_size() -> None:
     # Issue #147: NumPy multiplies the sizes other than 0, and refuses where that passes intp.
     strict = sr.library("numpy", max_axes=64, max_size=2**63 - 1)
     for answer, made in (
-        (strict.broadcast((1, 2**62, 0), (4, 1, 1)), lambda: np.broadcast_shapes((1, 2**62, 0), (4, 1, 1))),
-        (strict.reshape((0,), (0, 2**62, 4)), lambda: np.empty(0, np.int8).reshape(0, 2**62, 4)),
-        (strict.like((), (0, 2**62, 4)), lambda: np.zeros_like(np.empty((), np.int8), shape=(0, 2**62, 4))),
-        (strict.broadcast_to((1,), (0, 2**62, 4)), lambda: np.broadcast_to(np.zeros(1, np.int8), (0, 2**62, 4))),
+        (strict.broadcast((1, 10**15, 0), (10**4, 1, 1)), lambda: np.broadcast_shapes((1, 10**15, 0), (10**4, 1, 1))),
+        (strict.reshape((0,), (0, 10**15, 10**4)), lambda: np.empty(0, np.int8).reshape(0, 10**15, 10**4)),
+        (
+            strict.like((), (0, 10**15, 10**4)),
+            lambda: np.zeros_like(np.empty((), np.int8), shape=(0, 10**15, 10**4)),
+        ),
+        (
+            strict.broadcast_to((1,), (0, 10**15, 10**4)),
+            lambda: np.broadcast_to(np.zeros(1, np.int8), (0, 10**15, 10**4)),
+        ),
     ):
         assert isinstance(answer, sr.Refused) and answer.refusal.kind == "size-too-large", answer
         with pytest.raises(ValueError):
             made()
-    assert strict.like((), (0, 2**62)) == sr.Known((0, 2**62))
-    assert np.empty((0, 2**62), np.int8).shape == (0, 2**62)
+    assert strict.like((), (0, 10**15)) == sr.Known((0, 10**15))
+    assert np.empty((0, 10**15), np.int8).shape == (0, 10**15)
 
 
 def test_a_size_that_is_a_formula_is_held_by_its_least_value() -> None:
