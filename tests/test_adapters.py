@@ -19,6 +19,7 @@ import shaperules as sr
 from shaperules import Known, Layout, Unknown, adapters
 from shaperules.adapters import Adapter, AdapterOp, Adapters, AdapterStep
 from shaperules.cases import FALSE, TRUE
+from shaperules.dims import Shape
 
 from .test_smt import _condition_limits
 
@@ -756,13 +757,14 @@ def test_property_no_reshape_leaves_the_shape_as_it_is(
             shape = made
 
 
-def _documented_key(adapter: Adapter) -> tuple[Any, ...]:
+def _documented_key(adapter: Adapter, source: Shape, facts: sr.Facts | None) -> tuple[Any, ...]:
     """The documented order, up to the text of the steps."""
     ops = [step.op.value for step in adapter.steps]
     simplest = ("swapaxes", "moveaxis", "transpose")
     moves = [simplest.index(op) for op in ops if op in simplest]
     view = {True: 0, None: 1, False: 2}[adapter.zero_copy]
-    return adapter.mixes_axes, view, len(ops), ops.count("reshape"), max(moves, default=-1)
+    inversions = adapters._axis_inversions(adapter.steps, source, facts)
+    return adapter.mixes_axes, view, len(ops), ops.count("reshape"), inversions, max(moves, default=-1)
 
 
 @EXAMPLES
@@ -780,7 +782,7 @@ def test_property_fewer_candidates_are_the_first_of_more(
     options: dict[str, Any] = {"expect": tuple(target), "layout": layout, "facts": facts}
     found = sr.synthesize_adapter(layout.shape, max_candidates=12, **options)
     assert sr.synthesize_adapter(layout.shape, max_candidates=count, **options) == found[:count]
-    keys = [_documented_key(adapter) for adapter in found]
+    keys = [_documented_key(adapter, layout.shape, facts) for adapter in found]
     assert keys == sorted(keys)
     if len(found) < 12:
         kept = tuple(adapter for adapter in found if adapter.zero_copy is not False)
@@ -1190,3 +1192,56 @@ def test_synthesize_adapter_zero_sized_axes() -> None:
     assert all(a.mixes_axes for a in sr.synthesize_adapter((0, 3, 4), expect=(0, 5, 7)))
     assert all(a.mixes_axes for a in sr.synthesize_adapter((0, 3), expect=(0, 0)))
     assert str(sr.synthesize_adapter((0, 3), expect=(0,))[0]) == "reshape((0,))"
+
+
+def test_adapter_preserves_split_and_equal_axis_order() -> None:
+    """Issue #471: prefer preserving split-piece and equal-axis order over a cheaper axis move."""
+    image = sr.synthesize_adapter(("B", "H*W", "C"), expect=("B", "C", "H", "W"))
+    assert [str(a) for a in image[:2]] == [
+        "reshape((B, H, W, C)); moveaxis(3, 1)",
+        "reshape((B, W, H, C)); swapaxes(1, 3)",
+    ]
+    x = np.arange(2 * 3 * 5 * 7).reshape(2, 3 * 5, 7)
+    sizes = {"B": 2, "H": 3, "W": 5, "C": 7}
+    assert np.array_equal(_execute(image[0], x, sizes), x.reshape(2, 3, 5, 7).transpose(0, 3, 1, 2))
+
+    concrete = sr.synthesize_adapter(("B", 12, "C"), expect=("B", "C", 3, 4))
+    assert [str(a) for a in concrete[:2]] == [
+        "reshape((B, 3, 4, C)); moveaxis(3, 1)",
+        "reshape((B, 4, 3, C)); swapaxes(1, 3)",
+    ]
+    xc = np.arange(2 * 12 * 5).reshape(2, 12, 5)
+    assert np.array_equal(_execute(concrete[0], xc, {"B": 2, "C": 5}), xc.reshape(2, 3, 4, 5).transpose(0, 3, 1, 2))
+
+    square_sym = sr.synthesize_adapter(("B", "H*H", "C"), expect=("B", "C", "H", "H"))
+    assert [str(a) for a in square_sym[:2]] == [
+        "reshape((B, H, H, C)); moveaxis(3, 1)",
+        "reshape((B, H, H, C)); swapaxes(1, 3)",
+    ]
+
+    square_lit = sr.synthesize_adapter(("B", 4, "C"), expect=("B", "C", 2, 2))
+    assert [str(a) for a in square_lit[:2]] == [
+        "reshape((B, 2, 2, C)); moveaxis(3, 1)",
+        "reshape((B, 2, 2, C)); swapaxes(1, 3)",
+    ]
+    xl = np.arange(2 * 4 * 5).reshape(2, 4, 5)
+    assert np.array_equal(_execute(square_lit[0], xl, {"B": 2, "C": 5}), xl.reshape(2, 2, 2, 5).transpose(0, 3, 1, 2))
+
+    sep_eq = sr.synthesize_adapter(("B", "H", "H", "C"), expect=("B", "C", "H", "H"))
+    assert [str(a) for a in sep_eq[:2]] == [
+        "moveaxis(3, 1)",
+        "swapaxes(1, 3)",
+    ]
+
+    fact_eq = sr.synthesize_adapter(("B", "H", "W", "C"), expect=("B", "C", "H", "W"), facts=sr.Facts().equal("H", "W"))
+    assert [str(a) for a in fact_eq[:2]] == [
+        "moveaxis(3, 1)",
+        "swapaxes(1, 3)",
+    ]
+
+    # Zero-copy still ranks ahead of order inversions when memory contiguity demands it.
+    regroup = sr.synthesize_adapter((3, 4), expect=(2, 6))
+    assert regroup[0].zero_copy is True and regroup[0].mixes_axes
+    f_like = Layout(("B", "D", "H"), ("D*H", 1, "D"))
+    contig = sr.synthesize_adapter(("B", "D", "H"), expect=("B", "H*D"), layout=f_like, zero_copy=True)
+    assert str(contig[0]) == "swapaxes(1, 2); reshape((B, D*H))" and contig[0].zero_copy is True

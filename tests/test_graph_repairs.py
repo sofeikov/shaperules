@@ -3041,3 +3041,30 @@ def test_transformer_block_two_bugs_still_found_with_max_edits_2() -> None:
     assert found and all(len(r.edits) == 2 for r in found)
     expected = "node 9 (transpose): axes (0, 1, 2, 3) -> (0, 2, 1, 3); node 20 (reduce_shape): keepdims False -> True"
     assert expected in _texts(found)
+
+
+@pytest.mark.parametrize("shape", [("B", "T", "D"), (2, 5, 7)])
+@pytest.mark.parametrize("use_expect", [True, False])
+def test_missing_keepdims_ranks_first_for_symbolic_and_concrete_shapes(
+    shape: tuple[Any, ...], use_expect: bool
+) -> None:
+    """Issue #471: lost counts names dropped relative to the original step, so keepdims=True beats changing axis."""
+    expect = shape if use_expect else None
+    for step in (
+        Step("reduce_shape", "mean", Ref("x"), axis=(1, 2)),
+        Step("reduce", Ref("x"), axis=(1, 2)),
+    ):
+        chain = Chain({"x": shape}, [step, Step("broadcast", Ref("x"), Ref(0))])
+        found = sr.repair_graph(chain, expect=expect)
+        assert str(found[0]) == f"node 0 ({step.rule}): keepdims None -> True"
+
+
+def test_repair_graph_edge_edit_preserves_adapter_inversion_order() -> None:
+    """Issue #471: repair_graph preserves adapter order inversions even when names sort in reverse."""
+    chain = Chain(
+        inputs={"x": ("B", "Y*X", "C"), "w": ("B", "C", "Y", "X")},
+        steps=[Step("broadcast", Ref("x"), Ref("w"))],
+    )
+    found = sr.repair_graph(chain, expect=("B", "C", "Y", "X"))
+    assert found
+    assert str(found[0]) == "edge x -> node 0[0]: reshape((B, Y, X, C)); moveaxis(3, 1)"
