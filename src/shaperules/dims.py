@@ -851,6 +851,8 @@ def equal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         if isinstance(diff, PolyForm) and forms.has_floor(diff):
             return _smt.prove_poly((), diff, "==", 0) is True
         return False
+    if known._stated and (found := _smt.compared(known._stated, a, "==", b)) != _smt.OPEN:
+        return found is True
     if known.bounds(diff) == (0, 0):
         return True
     # The bounds of a difference can be looser than those of each side:
@@ -904,6 +906,8 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         return not can_be(a, b, known)
     if forms.provably_ne(a, b):
         return True
+    if known is not None and known._stated and (found := _smt.compared(known._stated, a, "!=", b)) != _smt.OPEN:
+        return found is True
     if known is not None and known._fixed:
         sa, sb = known.simplify(a), known.simplify(b)
         if isinstance(sa, int):
@@ -961,6 +965,10 @@ def can_be(value: DimLike, target: _AxisInt, facts: Facts | None = None) -> bool
         return value == target
     if not forms.can_equal(value, target):
         return False
+    if known is not None and known._stated:
+        found = _smt.compared(known._stated, value, "==", target)
+        if found != _smt.OPEN:
+            return found is not False
     if known is not None:
         low, high = known.bounds(value)
         if (low is not None and target < low) or (high is not None and target > high):
@@ -983,6 +991,8 @@ def can_be(value: DimLike, target: _AxisInt, facts: Facts | None = None) -> bool
 
 def _prove_compare(a: Dim | int, op: str, b: Dim | int, known: Facts) -> bool | None:
     """Decide `a op b` under `known`: True when always true, False when always false, None when open."""
+    if known._stated and (found := _smt.compared(known._stated, a, op, b)) != _smt.OPEN:
+        return found
     if isinstance(b, int) and (name := forms.as_name(a)) is not None:
         low, high = known.bounds(a)
         if op == "==":

@@ -6,6 +6,7 @@ import itertools
 import math
 import os
 import pickle
+import random
 import string
 import warnings
 from collections.abc import Callable
@@ -2383,3 +2384,71 @@ def test_requires_deduplicates_reversed_any_of_clauses() -> None:
     assert res.guard.text() == "a == 1 or b == 1"
     assert res.guard == any_of(compare("a", "==", 1), compare("b", "==", 1))
 
+
+
+def _long_sum(count: int) -> Chain:
+    """`x + b0 + b1 + ...`, each term a vector with its own size."""
+    inputs = {"x": ("n",), **{f"b{i}": (f"g{i}",) for i in range(count)}}
+    return Chain(inputs, [Step("broadcast", Ref(i - 1) if i else Ref("x"), Ref(f"b{i}")) for i in range(count)])
+
+
+def test_requires_of_a_long_sum_names_the_first_size_that_is_not_1() -> None:
+    pre = sr.requires(_long_sum(3))
+    assert pre.complete
+    assert [(str(path.when), sr.fmt_shape(path.shape)) for path in pre.paths] == [
+        ("n != 1 and (g0 == n or g0 == 1) and (g1 == n or g1 == 1) and (g2 == n or g2 == 1)", "(n,)"),
+        ("g0 != 1 and n == 1 and (g0 == g1 or g1 == 1) and (g0 == g2 or g2 == 1)", "(g0,)"),
+        ("g0 == 1 and g1 != 1 and n == 1 and (g1 == g2 or g2 == 1)", "(g1,)"),
+        ("g0 == 1 and g1 == 1 and n == 1", "(g2,)"),
+    ]
+    for n, *terms in itertools.product(range(4), repeat=4):
+        sizes = {"n": n, **{f"g{i}": size for i, size in enumerate(terms)}}
+        assert pre.guard.holds(sizes) == (len({n, *terms} - {1}) <= 1)
+
+
+def test_requires_of_a_long_sum_works_out_only_what_a_step_adds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A path that a step leaves as it is but for one more "or" is not folded and substituted anew."""
+    whole: list[object] = []
+    carry = chains._carry_pins
+
+    def counted(condition: sr.Condition) -> tuple[sr.Condition, dict[str, int]]:
+        whole.append(condition)
+        return carry(condition)
+
+    monkeypatch.setattr(chains, "_carry_pins", counted)
+    # At 80 terms a path states more than `MAX_FACTS` facts, so that some of them are left out.
+    for count in (10, 80):
+        whole.clear()
+        pre = sr.requires(_long_sum(count))
+        assert pre.complete and len(pre.paths) == count + 1
+        # One for each step, where a path splits off: the pairs of a path and a step are `count**2 / 2`.
+        assert len(whole) <= 2 * count
+
+
+def test_a_condition_grown_part_by_part_is_the_one_folded_at_once() -> None:
+    """`_Known.narrowed` gives what `_carry_pins` gives for the whole condition, whatever a part says."""
+    pick = random.Random(7)
+    sides = ["a", "b", "c", "d", "a+1", "2*b", "c-1"]
+
+    def part(deep: int) -> sr.Condition:
+        if deep and pick.random() < 0.5:
+            join = pick.choice((all_of, any_of))
+            return join(*(part(deep - 1) for _ in range(pick.randint(1, 3))))
+        if pick.random() < 0.15:
+            return divides(pick.choice("abcd"), pick.choice((2, 3)))
+        right = pick.choice([0, 1, 1, 2, *sides])
+        return compare(pick.choice(sides), pick.choice(("==", "!=", "<=", ">=")), right)
+
+    for _ in range(1500):
+        known = chains._Known(sr.Facts())
+        when = TRUE
+        for _ in range(5):
+            more = part(2)
+            whole, pins = chains._carry_pins(all_of(when, more))
+            grown, grown_pins = known.narrowed(when, more)
+            assert grown == whole, (str(when), str(more))
+            if whole == FALSE:
+                break
+            assert grown_pins == pins
+            assert str(known.where(grown)) == str(chains._Known(sr.Facts()).where(whole))
+            when = whole

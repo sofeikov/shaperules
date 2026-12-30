@@ -45,7 +45,7 @@ import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cmp_to_key
+from functools import cmp_to_key, lru_cache
 from math import gcd
 from typing import Any, Generic, TypeVar, cast
 
@@ -1596,13 +1596,58 @@ def _cmp_condition(a: Condition, b: Condition) -> int:
 _COND_TAG: dict[type[Condition], int] = {Compare: 0, Divides: 1, AllOf: 2, AnyOf: 3}
 _CONDITION_KEY = cmp_to_key(_cmp_condition)
 
+_KEYED = 3
+"""How deep a condition may nest to be sorted by `_key`, which compares by recursion."""
+
+
+@lru_cache(maxsize=1 << 14)
+def _key(condition: Condition, deep: int = _KEYED) -> tuple[object, ...] | None:
+    """A tuple that sorts as `_cmp_condition` does, None for a condition that nests deeper than `deep`."""
+    if isinstance(condition, Compare):
+        return 0, _cond_side_key(condition.left), _OP_ORDER[condition.op], _cond_side_key(condition.right)
+    if isinstance(condition, Divides):
+        return 1, _cond_side_key(condition.size), condition.divisor, condition.negated
+    assert isinstance(condition, (AllOf, AnyOf))
+    keys = [_key(part, deep - 1) for part in condition.parts] if deep else [None]
+    return None if None in keys else (_COND_TAG[condition.__class__], tuple(keys))
+
+
+def _in_order(parts: Iterable[Condition]) -> tuple[Condition, ...]:
+    """The conditions sorted by `_cmp_condition`."""
+    parts = tuple(parts)
+    if len(parts) < 2:
+        return parts
+    keys = [_key(part) for part in parts]
+    if None in keys:
+        return tuple(sorted(parts, key=_CONDITION_KEY))
+    return tuple(parts[at] for at in sorted(range(len(parts)), key=cast("list[tuple[Any, ...]]", keys).__getitem__))
+
+
+def _placed(parts: Sequence[Condition], added: Iterable[Condition]) -> tuple[Condition, ...] | None:
+    """Sorted conditions with some more, each once, in their places. None where one nests too deep for `_key`."""
+    out = list(parts)
+    for one in added:
+        low, high, key = 0, len(out), cast("tuple[Any, ...] | None", _key(one))
+        while low < high:
+            middle = (low + high) // 2
+            other = cast("tuple[Any, ...] | None", _key(out[middle]))
+            if key is None or other is None:
+                return None
+            if other < key:
+                low = middle + 1
+            else:
+                high = middle
+        if low == len(out) or out[low] != one:
+            out.insert(low, one)
+    return tuple(out)
+
 
 def _rebuild_all_of(parts: tuple[Condition, ...]) -> AllOf:
-    return AllOf(tuple(sorted(parts, key=_CONDITION_KEY))) if len(parts) > 1 else AllOf(parts)
+    return AllOf(_in_order(parts))
 
 
 def _rebuild_any_of(parts: tuple[Condition, ...]) -> AnyOf:
-    return AnyOf(tuple(sorted(parts, key=_CONDITION_KEY))) if len(parts) > 1 else AnyOf(parts)
+    return AnyOf(_in_order(parts))
 
 
 def all_of(*conditions: Condition) -> Condition:
@@ -1653,8 +1698,7 @@ def all_of(*conditions: Condition) -> Condition:
         return TRUE
     if len(merged) == 1:
         return merged[0]
-    merged.sort(key=_CONDITION_KEY)
-    return AllOf(tuple(merged))
+    return AllOf(_in_order(merged))
 
 
 def any_of(*conditions: Condition) -> Condition:
@@ -1693,7 +1737,7 @@ def _any_of(conditions: Sequence[Condition], opposites: Mapping[Condition, Condi
         return FALSE
     if len(parts) == 1:
         return parts[0]
-    return AnyOf(tuple(sorted(parts, key=_CONDITION_KEY)))
+    return AnyOf(_in_order(parts))
 
 
 def _in_disjunction(condition: Condition, flat: Mapping[Condition, None]) -> bool:

@@ -709,7 +709,8 @@ def test_an_assumed_bound_proves_nothing(monkeypatch: pytest.MonkeyPatch) -> Non
     # Issue #321: the long passes assume that no size is over `_LARGEST`, which this one is.
     monkeypatch.setattr(_smt, "_PASSES", [passed for passed in _smt._PASSES if passed[-1]])
     _forget()
-    huge = (("n", ">=", _smt._LARGEST + 1),)
+    # The product keeps the question from `_order`, which holds sizes of any length.
+    huge = (("n", "<=", dims.dim("m*m")), ("n", ">=", _smt._LARGEST + 1))
     assert _smt.check_stated_sat(huge) is None
     assert _smt.prove_poly(huge, dims.dim("n"), "<=", 1) is None
     _forget()

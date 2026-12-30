@@ -1,0 +1,120 @@
+"""Tests for `_order`, which decides comparisons of two sizes in Python, and for the facts a question is asked with."""
+from __future__ import annotations
+
+import itertools
+import random
+from typing import Any
+
+import pytest
+
+import shaperules as sr
+from shaperules import _order, _smt, _witness, dims, forms
+from shaperules.cases import AllOf, AnyOf, Compare, Condition
+
+
+def _literal(pick: random.Random, names: str) -> Condition:
+    left, right = dims.dim(pick.choice(names)), dims.dim(pick.randint(0, 4))
+    if pick.random() < 0.6:
+        right = forms.add(forms.atom(pick.choice(names)), forms.const(pick.randint(-3, 3)))
+    if pick.random() < 0.2:
+        left = dims.mul(left, 2)
+        if isinstance(right, forms.PolyForm):
+            right = forms.add(forms.scale(right, 2), forms.const(pick.randint(0, 1)))
+    return Compare(left, pick.choice(("==", "!=", "<=", ">=")), right)
+
+
+def _condition(pick: random.Random, names: str, deep: int) -> Condition:
+    if deep and pick.random() < 0.6:
+        join = pick.choice((AllOf, AnyOf))
+        return join(tuple(_condition(pick, names, deep - 1) for _ in range(pick.randint(1, 4))))
+    return _literal(pick, names)
+
+
+def _some_facts(pick: random.Random, names: str) -> tuple[tuple[str, str, dims.Dim], ...]:
+    facts: list[tuple[str, str, dims.Dim]] = [
+        (pick.choice(names), pick.choice(("<=", ">=", "!=")), pick.randint(0, 4)) for _ in range(pick.randint(0, 3))
+    ]
+    if len(names) > 1:
+        low, high = pick.sample(names, 2)
+        facts.append((low, "<=", dims.dim(high)))
+    return tuple(facts)
+
+
+def test_an_order_answers_as_all_small_sizes_do() -> None:
+    """What the sizes up to 15 say is the answer: these comparisons of at most three names need no larger one."""
+    seen = set()
+    for seed in range(700):
+        pick = random.Random(seed)
+        names = "abc"[:pick.randint(1, 3)]
+        facts, condition = _some_facts(pick, names), _condition(pick, names, 2)
+        claim = _order.read_condition(condition)
+        assert claim is not None
+        every = (dict(zip(names, values, strict=True)) for values in itertools.product(range(16), repeat=len(names)))
+        fit = [sizes for sizes in every if all(_witness.keeps(fact, sizes) for fact in facts)]
+        held = [sizes for sizes in fit if condition.holds(sizes)]
+        order = _order.Order(facts)
+        case = (facts, str(condition))
+        assert order.holds is bool(fit), case
+        assert order.allows((claim,)) is bool(held), case
+        verdict = True if len(held) == len(fit) else None if held else False
+        assert order.verdict(claim) is verdict, case
+        fixed = {name: held[0][name] for name in names if len({sizes[name] for sizes in held}) == 1}
+        assert order.fixed(names, (claim,)) == (fixed if held else None), case
+        seen.add(verdict)
+    assert seen == {True, False, None}
+
+
+def test_an_order_says_nothing_past_its_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    facts = tuple((f"a{i}", "!=", forms.atom(f"a{i + 1}")) for i in range(20))
+    claim = _order.read(forms.atom("a0"), "<=", 5)
+    assert claim is not None
+    assert _order.Order(facts).verdict(claim) is None
+    monkeypatch.setattr(_order, "_MAX_WORK", 3)
+    assert _order.Order(facts).verdict(claim) == _order.OPEN
+
+
+def test_an_order_leaves_open_what_a_fact_it_does_not_hold_may_settle() -> None:
+    square = (("n", "==", dims.dim("m*m")), ("n", "<=", 3), ("n", ">=", 2))
+    order = _order.Order(square)
+    assert not order.exact and order.holds
+    # No square is 2 or 3, but only the bounds are held here.
+    assert order.allows((_order.ALWAYS,)) is None
+    assert _smt.check_stated_sat(square) is False
+
+
+@pytest.mark.parametrize("link", ["chain", "equal", "shuffled", "star", "offsets"])
+def test_a_broadcast_of_chained_names_asks_no_z3(link: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """32 operands whose names the facts chain are decided in Python, whatever the shape of the chain."""
+    count = 32
+    pairs = [(f"a{i}", f"a{i + 1}") for i in range(count - 1)]
+    if link == "shuffled":
+        random.Random(3).shuffle(pairs)
+    if link == "star":
+        pairs = [(f"a{i}", "a0") for i in range(1, count)]
+    facts = sr.Facts().equal("a0", "a1") if link == "equal" else sr.Facts()
+    for low, high in pairs:
+        facts = facts.at_most(low, f"{high}+3" if link == "offsets" else high)
+    asked: list[int] = []
+    real = _smt._z3
+
+    def counted() -> Any:
+        asked.append(1)
+        return real()
+
+    monkeypatch.setattr(_smt, "_z3", counted)
+    answer = sr.broadcast(*[(f"a{i}",) for i in range(count)], facts=facts)
+    assert isinstance(answer, sr.Unknown) and answer.cases is not None
+    assert not asked
+
+
+def test_facts_of_other_names_change_no_answer() -> None:
+    """A question is asked with the facts that its names reach."""
+    near = sr.Facts().at_most("n", "m").not_equal("n", 1)
+    far = near
+    for i in range(20):
+        far = far.at_most(f"q{i}", f"q{i + 1}")
+    for shapes in ([("n",), ("m",)], [("n",), ("k",)], [("n", "m"), ("m", "k")]):
+        one, other = sr.broadcast(*shapes, facts=near), sr.broadcast(*shapes, facts=far)
+        assert repr(one) == repr(other)
+        assert isinstance(one, sr.Unknown) and isinstance(other, sr.Unknown)
+        assert repr(one.cases) == repr(other.cases)
