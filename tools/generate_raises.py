@@ -148,6 +148,14 @@ def mapping(raised: dict[str, list[str]]) -> dict[tuple[str, str], str]:
     return out
 
 
+def widened(raised: dict[str, list[str]]) -> set[tuple[str, str]]:
+    """The (rule, kind) pairs whose entry stands for several classes and is not `Exception`, which always may."""
+    found = mapping(raised)
+    pairs = {(rule, kind): names for key, names in {**raised, **stood_for(raised)}.items()
+             for rule, kind in [key.split("|")]}
+    return {pair for pair, name in found.items() if name != "Exception" and len(set(pairs[pair])) > 1}
+
+
 def _refusing(cells: str) -> set[str]:
     return {code for code in cells if code in codes.REFUSALS}
 
@@ -378,6 +386,22 @@ def render(data: dict[str, Any]) -> str:
         ]
         lines += [f"    ({rule!r}, {kind!r}): {name!r},".replace("'", '"') for (rule, kind), name in found.items()]
         lines.append("})")
+    several: dict[str, set[tuple[str, str]]] = {}
+    for _, key in LIBRARIES:
+        # Both modes of JAX are one library, `jax`.
+        several.setdefault(key.removesuffix("32").removesuffix("64"), set()).update(widened(entries[key]["raises"]))
+    lines += ["", "WIDENED = MappingProxyType({"]
+    lines += [
+        f"    {name!r}: frozenset({{{', '.join(map(str, sorted(pairs)))}}}),".replace("'", '"')
+        for name, pairs in several.items() if pairs
+    ]
+    lines += [
+        "})",
+        '"""By library, the (rule, kind) pairs above whose class is the base of several that were raised.',
+        "",
+        "An entry `Exception` is not listed: it may stand for any class.",
+        '"""',
+    ]
     return "\n".join(lines) + "\n"
 
 

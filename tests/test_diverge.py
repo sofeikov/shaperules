@@ -1,8 +1,12 @@
 """Tests for cross-library semantic divergence finding and witness synthesis (#240)."""
 from __future__ import annotations
 
+import copy
+import functools
 import itertools
 import os
+import pickle
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -29,12 +33,13 @@ from shaperules import (
 from shaperules._smt import find_minimal_model
 from shaperules.cases import FALSE, TRUE, all_of, compare
 from shaperules.chains import Chain, Ref, Step
+from shaperules.diverge import _collect_call_domain
 
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "80")), deadline=None)
 LIBRARIES = ("numpy", "torch", "jax", "mlx", "array-api-strict")
 
 
-def _sub_arg(value: Any, sizes: dict[str, int]) -> Any:
+def _sub_arg(value: Any, sizes: Mapping[str, int]) -> Any:
     """Substitute concrete integer sizes into a rule argument."""
     if isinstance(value, sr.PolyForm):
         return sr.forms.evaluate(value, sizes)
@@ -109,10 +114,29 @@ def _assert_witness_reproduces(
     assert got is regime.kind, f"witness {regime.witness}: expected {regime.kind}, got {got} ({la!r} vs {lb!r})"
 
 
+def _assert_every_witness_reproduces(
+    lib_a: str | sr.Dialect,
+    lib_b: str | sr.Dialect,
+    rule: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    report: DivergenceReport,
+) -> None:
+    """Each witness, put into the call, gives a report of the regime's kind alone."""
+    for regime in report.regimes:
+        if regime.witness is None:
+            continue
+        assert regime.when.holds(regime.witness)
+        at = [_sub_arg(arg, regime.witness) for arg in args]
+        kept = {key: _sub_arg(value, regime.witness) for key, value in kwargs.items()}
+        found = diverge(lib_a, lib_b, rule, *at, **kept)
+        assert [one.kind for one in found.regimes] == [regime.kind], (lib_a, lib_b, rule, args, kwargs, regime)
+
+
 def _eval_chain_concrete(
     dialect: sr.Dialect,
     chain: Chain,
-    sizes: dict[str, int],
+    sizes: Mapping[str, int],
 ) -> tuple[int | None, sr.Outcome[Any]]:
     """Run concrete `chain` on `dialect`; return `(stopped_step, outcome)`."""
     env: dict[str | int, Any] = {
@@ -138,18 +162,18 @@ def _eval_chain_concrete(
 
 def test_example_1_index_numpy_vs_jax() -> None:
     report = diverge("numpy", "jax", "index", ("n", 4), 5)
-    assert report.complete
+    # JAX's class for an integer out of bounds is known as `Exception` only, which `IndexError` is one of (#509).
+    assert not report.complete
     assert not report.agrees
     assert report.agree_guard == compare("n", ">=", 6)
     by_kind = {r.kind: r for r in report.regimes}
-    assert set(by_kind) == {DivergenceKind.AGREE, DivergenceKind.CRASH, DivergenceKind.EXCEPTION}
+    assert set(by_kind) == {DivergenceKind.AGREE, DivergenceKind.CRASH, DivergenceKind.UNPROVEN}
     assert by_kind[DivergenceKind.AGREE].witness is None
     assert by_kind[DivergenceKind.CRASH].witness == {"n": 1}
-    assert by_kind[DivergenceKind.EXCEPTION].witness == {"n": 0}
-    assert by_kind[DivergenceKind.EXCEPTION].left.refusal.raises == "IndexError"  # type: ignore[union-attr]
-    assert by_kind[DivergenceKind.EXCEPTION].right.refusal.raises == "Exception"  # type: ignore[union-attr]
-    for reg in report.divergences:
-        _assert_witness_reproduces("numpy", "jax", "index", (("n", 4), 5), {}, reg)
+    assert by_kind[DivergenceKind.UNPROVEN].witness is None
+    assert by_kind[DivergenceKind.UNPROVEN].left.refusal.raises == "IndexError"  # type: ignore[union-attr]
+    assert by_kind[DivergenceKind.UNPROVEN].right.refusal.raises == "Exception"  # type: ignore[union-attr]
+    _assert_witness_reproduces("numpy", "jax", "index", (("n", 4), 5), {}, by_kind[DivergenceKind.CRASH])
     assert np.zeros((1, 4))[5:].shape == (0, 4)
     with pytest.raises(IndexError):
         _ = np.zeros((1, 4))[5]
@@ -427,13 +451,13 @@ def test_unproven_cases() -> None:
 
 def test_witness_minimality_and_nonneg_operand_sizes() -> None:
     # Operand dim `n - 2` forces n >= 2.
-    rep = diverge("numpy", "jax", "index", ("n - 2", 4), 5)
+    rep = diverge("numpy", "mlx", "index", ("n - 2", 4), 5)
     assert rep.complete
     by_kind = {r.kind: r for r in rep.regimes}
     assert by_kind[DivergenceKind.EXCEPTION].witness == {"n": 2}
     assert by_kind[DivergenceKind.CRASH].witness == {"n": 3}
     for reg in rep.divergences:
-        _assert_witness_reproduces("numpy", "jax", "index", (("n - 2", 4), 5), {}, reg)
+        _assert_witness_reproduces("numpy", "mlx", "index", (("n - 2", 4), 5), {}, reg)
 
     # Direct minimal model test: sum minimization + lexicographic tie-breaking.
     verdict, model = find_minimal_model((), all_of(compare("a + b", ">=", 3), compare("a", ">=", 1)), ("a", "b"))
@@ -552,6 +576,201 @@ def test_api_validation_and_rule_spellings() -> None:
         diverge("numpy", "torch", "transpose", (3,), 0)
 
 
+# --- Issue #509 --------------------------------------------------------------------------------------------
+
+
+def _summary(report: DivergenceReport) -> list[tuple[str, str, Mapping[str, int] | None]]:
+    return [(str(r.when), r.kind.value, r.witness) for r in report.regimes]
+
+
+@pytest.mark.parametrize(("pair", "rule", "args", "kinds"), [
+    # Both raise ValueError; JAX's class is known as `Exception` only.
+    (("numpy", "jax"), "clip", ((2, 2), (3,), None), DivergenceKind.UNPROVEN),
+    # array-api-strict raises AxisError or ValueError, so its ValueError beside JAX's is not agreement.
+    (("array-api-strict", "jax"), "cumulative", ((3,), 1), DivergenceKind.UNPROVEN),
+    # The same of torch's nanmean, RuntimeError or NotImplementedError, beside a class of another branch.
+    (("numpy", "torch"), "reduce_shape", ("nanmean", (2, 2), (0, 0)), DivergenceKind.EXCEPTION),
+    # AxisError is both a ValueError and an IndexError.
+    (("numpy", "jax"), "reduce_shape", ("sum", (2,), 3), DivergenceKind.UNPROVEN),
+    (("numpy", "torch"), "reduce_shape", ("sum", (2,), 3), DivergenceKind.UNPROVEN),
+    # One class each, and neither is the other's base.
+    (("numpy", "torch"), "broadcast", ((3,), (4,)), DivergenceKind.EXCEPTION),
+    (("numpy", "array-api-strict"), "reduce_shape", ("sum", (2,), 3), DivergenceKind.AGREE),
+    # One library beside itself raises what it raises.
+    (("jax", "jax"), "clip", ((2, 2), (3,), None), DivergenceKind.AGREE),
+    (("array-api-strict", "array-api-strict"), "cumulative", ((3,), 1), DivergenceKind.AGREE),
+])
+def test_exception_classes_known_only_by_a_base_are_not_compared_as_exact(
+    pair: tuple[str, str], rule: str, args: tuple[Any, ...], kinds: DivergenceKind
+) -> None:
+    for one, two in (pair, pair[::-1]):
+        report = diverge(one, two, rule, *args)
+        assert [r.kind for r in report.regimes] == [kinds]
+        assert report.complete == (kinds is not DivergenceKind.UNPROVEN)
+        at = 1 if rule == "reduce_shape" else 0
+        chain = Chain({"x": args[at]}, [Step(rule, *args[:at], Ref("x"), *args[at + 1:])])
+        assert [r.kind for r in diverge_chain(one, two, chain).regimes] == [kinds]
+
+
+def test_a_bug_guard_splits_the_sizes_it_reads() -> None:
+    # A library with no pad: undecided everywhere, and JAX's bug only at n == 0.
+    strict = diverge("jax", "array-api-strict", "pad", ("n",), 1, mode="mean")
+    assert not strict.complete
+    assert _summary(strict) == [("n >= 1", "unproven", None), ("n == 0", "library-bug", {"n": 0})]
+    # torch's pad has no mode mean: a certain crash wherever JAX has no bug.
+    torch = diverge("jax", "torch", "pad", ("n",), 1, mode="mean")
+    assert torch.complete
+    assert _summary(torch) == [("n >= 1", "crash", {"n": 1}), ("n == 0", "library-bug", {"n": 0})]
+    chain = Chain({"x": ("n",)}, [Step("pad", Ref("x"), 1, mode="mean")])
+    assert _summary(diverge_chain("jax", "torch", chain)) == _summary(torch)
+    # Beside a library of no answer, a bug at every size is a bug, and still leaves the call undecided.
+    everywhere = diverge("jax", "array-api-strict", "pad", (0,), 1, mode="mean")
+    assert [r.kind for r in everywhere.regimes] == [DivergenceKind.LIBRARY_BUG_RISK] and not everywhere.complete
+
+
+@pytest.mark.parametrize(("pair", "rule", "args", "kwargs", "expected"), [
+    # Several sizes: a bug where either is 0.
+    (("jax", "torch"), "pad", (("n", "m"), 1), {"mode": "mean"},
+     [("m >= 1 and n >= 1", "crash"), ("m == 0 or n == 0", "library-bug")]),
+    # Only the padded axis counts for MLX's edge, and an axis padded by 0 is not.
+    (("numpy", "mlx"), "pad", (("n", "m"), ((0, 0), (1, 1))), {"mode": "edge"},
+     [("m >= 1", "agree"), ("m == 0", "library-bug")]),
+    (("torch", "mlx"), "pad", (("n",), (0, "k")), {"mode": "edge"},
+     [("k == 0 or n >= 1", "crash"), ("k >= 1 and n == 0", "library-bug")]),
+    # JAX refuses a negative width before it reads the axis.
+    (("jax", "torch"), "pad", (("n",), "k - 1"), {"mode": "mean"},
+     [("k >= 1 and n >= 1", "crash"), ("k == 0", "exception"), ("k >= 1 and n == 0", "library-bug")]),
+    # Counts that may be negative.
+    (("numpy", "jax"), "repeat", ((2,), ("k - 1", 2), 0), {},
+     [("k >= 1", "agree"), ("k == 0", "library-bug")]),
+    # A narrow NumPy integer: `n + 2` past 127.
+    (("numpy", "jax"), "pad", (("n",), np.int8(1)), {}, [("n <= 125", "agree"), ("n >= 126", "library-bug")]),
+])
+def test_other_guards_split_at_their_own_sizes(
+    pair: tuple[str, str], rule: str, args: tuple[Any, ...], kwargs: dict[str, Any], expected: list[tuple[str, str]]
+) -> None:
+    report = diverge(*pair, rule, *args, **kwargs)
+    assert report.complete
+    assert sorted((when, kind) for when, kind, _ in _summary(report)) == sorted(expected)
+    assert all(r.witness is not None for r in report.divergences)
+    _assert_every_witness_reproduces(*pair, rule, args, kwargs, report)
+
+
+def test_a_bug_that_no_fact_splits_is_not_complete() -> None:
+    # `a + b >= 1` is no fact: the regime holds sizes with the bug and sizes without it.
+    report = diverge("numpy", "jax", "pad", ("a + b",), 1, mode="mean")
+    assert _summary(report) == [("True", "library-bug", {"a": 0, "b": 0})]
+    assert not report.complete
+    # No witness is given that does not have the bug: at k == 0 JAX refuses every count of elements but 2.
+    counts = diverge("numpy", "jax", "repeat", ("n",), ("k - 1", 2), 0)
+    assert not counts.complete
+    _assert_every_witness_reproduces("numpy", "jax", "repeat", (("n",), ("k - 1", 2), 0), {}, counts)
+
+
+@pytest.mark.parametrize(("rule", "args", "names"), [
+    ("reshape", ((6,), (4, "n")), {"n"}),
+    ("reshape", ((6,), "n"), {"n"}),
+    ("reshape", ((6,), "(4, n)"), {"n"}),
+    ("reshape", (("m",), ("n - 1", 2)), {"m", "n"}),
+    ("broadcast_to", ((2, 3), ("n",)), {"n"}),
+    ("broadcast_to", (("m",), ("n", "k")), {"m", "n", "k"}),
+    ("like", ((3,), ("n - 1",)), {"n"}),
+])
+def test_witnesses_name_the_sizes_of_a_new_shape(rule: str, args: tuple[Any, ...], names: set[str]) -> None:
+    found = 0
+    chain = Chain({"x": args[0]}, [Step(rule, Ref("x"), *args[1:])])
+    for one, two in itertools.combinations(LIBRARIES, 2):
+        for report in (diverge(one, two, rule, *args), diverge_chain(one, two, chain)):
+            for regime in report.regimes:
+                if regime.witness is not None:
+                    found += 1
+                    assert set(regime.witness) == names, (one, two, regime)
+        if args[1] != "(4, n)":
+            _assert_every_witness_reproduces(one, two, rule, args, {}, diverge(one, two, rule, *args))
+    assert found
+    assert diverge("numpy", "torch", "reshape", (6,), (4, "n")).regimes[0].witness == {"n": 0}
+
+
+def test_a_merged_witness_names_every_name_of_the_joined_condition() -> None:
+    from shaperules.diverge import _merge_regimes
+
+    left, right = Known((1,)), sr.outcome.refused("broadcast", "no")
+    one = Regime(compare("a", ">=", 1), DivergenceKind.CRASH, left, right, {"a": 1})
+    two = Regime(compare("b", ">=", 3), DivergenceKind.CRASH, left, right, {"b": 3})
+    (merged,) = _merge_regimes([one, two], Facts().at_least("b", 1), (sr.sym("a"), sr.sym("b")))
+    assert merged.witness == {"a": 1, "b": 1}
+    assert merged.when.holds(merged.witness)
+
+
+def test_the_count_of_a_mask_is_at_most_its_size() -> None:
+    empty = Facts().equal("n", 0)
+    for mask in (sr.Mask(("n",)), ~sr.Mask(("n",)), sr.Mask(("n",), "k")):
+        args = (("n", "m"), (mask, 0))
+        report = diverge("jax", "numpy", "index", *args, facts=empty)
+        assert report.complete
+        assert [r.kind for r in report.regimes] == [DivergenceKind.AGREE, DivergenceKind.CRASH]
+        for regime in report.divergences:
+            assert regime.witness is not None and regime.witness["n"] == 0
+            # The count is named where the regime depends on it, and is then the only one there is.
+            counts = {name: 0 for name in sr.dims.names(mask.length)}
+            assert _sub_arg(mask.length, {**counts, **regime.witness}) == 0
+        chain = Chain({"x": args[0]}, [Step("index", Ref("x"), args[1])])
+        by_chain = diverge_chain("jax", "numpy", chain, facts=empty)
+        if not mask._minted:
+            assert _summary(by_chain) == _summary(report)
+    # A count the caller names, of a mask of a known size and of two axes, and one given that is a formula.
+    for shape, mask in [
+        ((3, "m"), sr.Mask((3,), "k")), (("n", 3, "m"), sr.Mask(("n", 3), "k")), (("n", "m"), sr.Mask(("n",), "2*k")),
+    ]:
+        for one, two in itertools.combinations(LIBRARIES, 2):
+            report = diverge(one, two, "index", shape, (mask, 5))
+            _assert_every_witness_reproduces(one, two, "index", (shape, (mask, 5)), {}, report)
+    # No mask of `n` elements selects `n + 1`: there is no such call.
+    assert diverge("jax", "numpy", "index", ("n",), sr.Mask(("n",), "n + 1")).regimes == ()
+    assert diverge("numpy", "torch", "argwhere", sr.Mask(("n",), "n + 1")).regimes == ()
+
+
+def test_reports_are_hashable_and_witnesses_read_only() -> None:
+    reports = [
+        diverge("numpy", "jax", "index", ("n", 4), 5),
+        diverge("jax", "torch", "pad", ("n",), 1, mode="mean"),
+        diverge("numpy", "torch", "partition", ("n",), 0),
+    ]
+    again = [
+        diverge("numpy", "jax", "index", ("n", 4), 5),
+        diverge("jax", "torch", "pad", ("n",), 1, mode="mean"),
+        diverge("numpy", "torch", "partition", ("n",), 0),
+    ]
+    for report, other in zip(reports, again, strict=True):
+        assert report == other and hash(report) == hash(other)
+        for same in (pickle.loads(pickle.dumps(report)), copy.deepcopy(report), copy.copy(report)):
+            assert same == report and hash(same) == hash(report)
+    assert len({*reports, *again}) == 3
+    witness = {"a": 1, "b": 2}
+    regime = Regime(TRUE, DivergenceKind.CRASH, Known(1), Known(2), witness)
+    assert regime == Regime(TRUE, DivergenceKind.CRASH, Known(1), Known(2), {"b": 2, "a": 1})
+    assert hash(regime) == hash(Regime(TRUE, DivergenceKind.CRASH, Known(1), Known(2), {"b": 2, "a": 1}))
+    witness["a"] = 7
+    assert regime.witness == {"a": 1, "b": 2}
+    with pytest.raises(TypeError):
+        regime.witness["a"] = 3  # type: ignore[index]
+
+
+def test_a_callable_that_is_no_rule_is_refused() -> None:
+    def matmul(a: Any, b: Any) -> Any: ...
+
+    others = (matmul, sr.layout.index, sr.layout.transpose, np.matmul, functools.partial(sr.matmul, (2, 3)), len)
+    for other in others:
+        with pytest.raises(ValueError, match="is not a rule of shaperules"):
+            diverge("numpy", "torch", other, (2, 3), (3, 4))
+    for rule in sr.matmul, sr.library("numpy").matmul, sr.library("torch").matmul, sr.library("jax", max_axes=4).matmul:
+        assert diverge("numpy", "torch", rule, (2, 3), (3, 4)).agrees
+    # A rule that a library does not hold is that rule still.
+    assert not diverge("numpy", "torch", sr.library("torch").partition, ("n",), 0).complete
+    with pytest.raises(ValueError, match="plain value"):
+        diverge("numpy", "torch", sr.library("torch").repairs, "matmul", [(2, 3), (3, 4)])
+
+
 # --- Hypothesis property tests -----------------------------------------------------------------------------
 
 
@@ -566,7 +785,9 @@ _SHAPE_STRATEGY = st.lists(_DIM_STRATEGY, min_size=1, max_size=2).map(tuple)
 def _symbolic_call(
     draw: st.DrawFn,
 ) -> tuple[str, tuple[Any, ...], dict[str, Any]]:
-    kind = draw(st.sampled_from(["broadcast", "index", "squeeze", "reshape", "reduce_shape", "matmul"]))
+    kind = draw(st.sampled_from([
+        "broadcast", "index", "squeeze", "reshape", "reduce_shape", "matmul", "broadcast_to", "pad", "mask",
+    ]))
     if kind == "broadcast":
         s1 = draw(_SHAPE_STRATEGY)
         s2 = draw(_SHAPE_STRATEGY)
@@ -581,8 +802,17 @@ def _symbolic_call(
         return "squeeze", (s, axis), {}
     if kind == "reshape":
         s = draw(_SHAPE_STRATEGY)
-        target = draw(st.sampled_from([(-1,), (1, -1), (2, -1)]))
+        target = draw(st.sampled_from([(-1,), (1, -1), (2, -1), (4, "a"), ("c", -1), ("c - 1", 2)]))
         return "reshape", (s, target), {}
+    if kind == "broadcast_to":
+        return "broadcast_to", (draw(_SHAPE_STRATEGY), draw(_SHAPE_STRATEGY)), {}
+    if kind == "pad":
+        width = draw(st.sampled_from([0, 1, (0, 1), "c", "c - 1"]))
+        return "pad", (draw(_SHAPE_STRATEGY), width), {"mode": draw(st.sampled_from(["constant", "mean", "edge"]))}
+    if kind == "mask":
+        size = draw(_DIM_STRATEGY)
+        count = 0 if size == 0 else draw(st.sampled_from([0, 1, "c"]))
+        return "index", ((size, "b"), (sr.Mask((size,), count), 0)), {}
     if kind == "reduce_shape":
         s = draw(_SHAPE_STRATEGY)
         name = draw(st.sampled_from(["sum", "max", "mean"]))
@@ -606,15 +836,20 @@ def test_property_agree_guard_and_witnesses(
 
     da, db = sr.library(lib_a), sr.library(lib_b)
     guard = report.agree_guard
-    names = sorted(set(guard.names()) | set().union(*(r.when.names() for r in report.regimes)))
+    of_call, _ = _collect_call_domain(Rule(rule), args, kwargs)
+    names = sorted(of_call.union(guard.names(), *(r.when.names() for r in report.regimes)))
 
     # 1. Soundness of agree_guard across small concrete assignments.
     if guard != FALSE:
-        for vals in itertools.islice(itertools.product((0, 1, 2, 3), repeat=len(names)), 16):
+        for vals in itertools.islice(itertools.product((0, 1, 2, 3), repeat=len(names)), 64):
             sizes = dict(zip(names, vals, strict=True))
             if not guard.holds(sizes):
                 continue
-            c_args = tuple(_sub_arg(a, sizes) for a in args)
+            try:
+                c_args = tuple(_sub_arg(a, sizes) for a in args)
+            except ValueError:
+                # A mask that selects more elements than it has is no call.
+                continue
             c_kwargs = {k: _sub_arg(v, sizes) for k, v in kwargs.items()}
             oa = getattr(da, rule)(*c_args, **c_kwargs)
             ob = getattr(db, rule)(*c_args, **c_kwargs)
@@ -622,7 +857,9 @@ def test_property_agree_guard_and_witnesses(
                 lib_a, lib_b, rule, args, kwargs, sizes, oa, ob
             )
 
-    # 2. Witness reproduction for every CRASH / SILENT_SHAPE / EXCEPTION regime.
+    # 2. Every CRASH / SILENT_SHAPE / EXCEPTION regime has a witness, and every witness reproduces its regime.
     for reg in report.regimes:
         if reg.kind in (DivergenceKind.CRASH, DivergenceKind.SILENT_SHAPE, DivergenceKind.EXCEPTION):
             _assert_witness_reproduces(da, db, rule, args, kwargs, reg)
+        hash(reg)
+    _assert_every_witness_reproduces(da, db, rule, args, kwargs, report)

@@ -137,7 +137,7 @@ Under NumPy 2.1 and 2.2, `**` also inspected float and 0-d exponents (`bool ** 2
 Inside the engine, refusals keep NumPy's exception class names so internal checks remain simple. At the `Dialect` boundary, `shaperules._raises.relabel` replaces `refusal.raises` using generated maps in `src/shaperules/_libraries/raises.py` (built by `tools/generate_raises.py` from `tools/comparison.json` and the generated tables).
 
 - Keys are `(rule, refusal_kind)`, except `reduce_shape`, which keys by `reduce_shape:<name>` so each reduction maps to its own exception class.
-- When one `(rule, kind)` raises multiple classes across calls, the map stores their narrowest common base class down to `Exception`.
+- When one `(rule, kind)` raises multiple classes across calls, the map stores their narrowest common base class down to `Exception`. `WIDENED`, beside the maps, lists the pairs where that base is a class other than `Exception`, so that `sr.diverge` does not take it for the class raised.
 - Element-type and value-dependent refusals (`no-loop`, `int-overflow`, `negative-power`, `int-value`) vary per cell rather than per rule. The map marks them `AS_MEASURED`, and `relabel` preserves the cell's measured class stored in `Refusal.measured` (which stays out of `repr` and `==`).
 - Lazy `Unknown.cases` are relabeled by wrapping the lazy callable rather than forcing evaluation.
 
