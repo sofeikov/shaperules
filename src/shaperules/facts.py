@@ -27,7 +27,7 @@ A run of axes can be empty as a name can be 0, and a fact says it is not:
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from math import gcd, lcm
 from typing import Any, ParamSpec, TypeVar, cast
@@ -477,6 +477,44 @@ class Facts:
             return (sizes,)
         ways = [self._written(sizes, values) for values in (self._fixed, *(other for other, _ in self._others))]
         return tuple(dict.fromkeys(ways))
+
+    def _prefer_names(self, value: Dim, allowed: Collection[str]) -> Dim:
+        """Rewrite canonical plain-name aliases in `value` back to equivalent names in `allowed`."""
+        if not self._fixed or not isinstance(value, PolyForm):
+            return value
+        foreign = [name for name in forms.names(value) if name not in allowed]
+        if not foreign:
+            return value
+        parent: dict[str, str] = {}
+
+        def root(who: str) -> str:
+            while parent.get(who, who) != who:
+                who = parent[who]
+            return who
+
+        for values in (self._fixed, *(other for other, _ in self._others)):
+            for who, mapped in values.items():
+                target = forms.as_name(mapped)
+                if target is not None:
+                    a, b = root(who), root(target)
+                    if a != b:
+                        parent[max(a, b)] = min(a, b)
+        if not parent:
+            return value
+        local: dict[str, str] = {}
+        for name in sorted(allowed):
+            r = root(name)
+            if r not in local:
+                local[r] = name
+        repl: dict[str, int | PolyForm] = {}
+        for name in foreign:
+            choice = local.get(root(name))
+            if choice is not None and choice != name:
+                repl[name] = forms.atom(choice)
+        if not repl:
+            return value
+        out = forms.substitute_bounded(value, repl)
+        return value if out is None else normalize(out)
 
     def rank_at_least(self, run: str | Run, bound: _AxisInt) -> Facts:
         """These facts and "the run has at least `bound` axes".

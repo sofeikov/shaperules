@@ -313,6 +313,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
                     return Refused(mismatch)
                 if factored is not None:
                     hole, is_pos = factored
+                    hole = known._prefer_names(hole, allowed)
                     is_pos = is_pos or at_least(rest, 1)
                     if set(names(hole)) <= allowed:
                         return _found_quotient(hole, rest, is_pos, filled, mismatch)
@@ -325,6 +326,11 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             if isinstance(fixed_total, AnyDim) or isinstance(fixed_rest, (AnyDim, int)):
                 continue
             cand = _reduce_quotient(fixed_total, fixed_rest)
+            if cand is not None:
+                c_base = known._prefer_names(cand[0], allowed)
+                c_q = known._prefer_names(cand[1], allowed)
+                if not isinstance(c_base, AnyDim) and not isinstance(c_q, AnyDim):
+                    cand = (c_base, c_q, cand[2])
             if cand is not None and set(forms.names(cand[0])) <= allowed and set(forms.names(cand[1])) <= allowed:
                 if _always_nonpositive(cand[0]) or _never_divides(cand[1], cand[2]):
                     return Refused(mismatch)
@@ -621,6 +627,9 @@ def _in_allowed(hole: Dim, known: Facts, allowed: Collection[str]) -> Dim:
         return hole
     allowed_set = set(allowed)
     if set(forms.names(hole)) <= allowed_set:
+        return hole
+    hole = known._prefer_names(hole, allowed_set)
+    if isinstance(hole, (int, AnyDim)) or set(forms.names(hole)) <= allowed_set:
         return hole
     maps = (known._fixed, *(other for other, _ in known._others))
     best_floor: Dim | None = None
