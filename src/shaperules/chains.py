@@ -718,14 +718,19 @@ def _masks(value: Any) -> Iterator[indexing.Mask]:
 
 def _told(minted: frozenset[str], facts: Facts) -> dict[str, int | PolyForm]:
     """What the facts say the names of `minted` are, for those they fix to a size that holds none of them."""
+    if not minted or not facts._fixed:
+        return {}
+    allowed = {
+        n
+        for mapping in (facts._fixed, *(other for other, _ in facts._others))
+        for k, v in mapping.items()
+        for n in (k, *(forms.names(v) if isinstance(v, PolyForm) else ()))
+        if n not in minted
+    }
     told: dict[str, int | PolyForm] = {}
-    for name in minted if facts._fixed else ():
-        value = facts._fixed.get(name, forms.atom(name))
-        if forms.as_name(value) in minted:
-            # Of equal names the facts keep the first in order, which may be the mask's: `m` is written `k#1`.
-            known = sorted(one for one, other in facts._fixed.items() if other == value and one not in minted)
-            value = forms.atom(known[0]) if known else value
-        if minted.isdisjoint(names(value)):
+    for name in minted:
+        value = facts.express_in(facts.simplify(forms.atom(name)), allowed, nonneg=True)
+        if not isinstance(value, AnyDim) and minted.isdisjoint(names(value)):
             told[name] = value
     return told
 

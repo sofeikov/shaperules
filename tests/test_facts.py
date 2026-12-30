@@ -2018,8 +2018,6 @@ def test_reshape_negative_one_with_equal_and_floor_facts() -> None:
 
 
 def test_reshape_rewrites_fact_only_quotients_into_allowed_names() -> None:
-    from shaperules.reshaping import _in_allowed
-
     m, n = sr.sym("m"), sr.sym("n")
 
     # Exact reproducer from #484: `m == 2*k, n == m` must emit `m`, never fact-only `2*k`.
@@ -2046,20 +2044,24 @@ def test_reshape_rewrites_fact_only_quotients_into_allowed_names() -> None:
     f_odd = sr.Facts().equal("m", "2*k + 1").equal("n", 2)
     r_odd = sr.reshape(("m - 1",), (-1, "n"), facts=f_odd)
     assert r_odd == Known((sr.dim("(m - 1)//2"), n))
-    assert _in_allowed(sr.dim("k"), f_odd, {"m"}) == sr.dim("(m - 1)//2")
+    assert f_odd.express_in(sr.dim("k"), {"m"}, nonneg=True, allow_floor=True) == sr.dim("(m - 1)//2")
 
     # `m == k + 1` -> `m - 1`, and `m == k - 1` -> `m + 1` (preferred over floor `d//2`).
     f_plus = sr.Facts().equal("m", "k + 1").equal("d", "2*k").equal("n", 2).at_least("m", 1)
     assert sr.reshape(("d", "m"), (-1, "n", "m"), facts=f_plus) == Known((sr.dim("m - 1"), n, m))
-    assert _in_allowed(sr.dim("k"), sr.Facts().equal("m", "k + 1"), {"m"}) == sr.dim("m - 1")
+    assert sr.Facts().equal("m", "k + 1").express_in(sr.dim("k"), {"m"}, nonneg=True, allow_floor=True) == sr.dim(
+        "m - 1"
+    )
     f_minus = sr.Facts().equal("m", "k - 1").equal("d", "2*k").equal("n", 2).at_least("m", 1)
     assert sr.reshape(("d", "m"), (-1, "n", "m"), facts=f_minus) == Known((sr.dim("m + 1"), n, m))
-    assert _in_allowed(sr.dim("k"), sr.Facts().equal("m", "k - 1"), {"m"}) == sr.dim("m + 1")
+    assert sr.Facts().equal("m", "k - 1").express_in(sr.dim("k"), {"m"}, nonneg=True, allow_floor=True) == sr.dim(
+        "m + 1"
+    )
 
     # Negative slope: `m == 10 - 2*k` -> `k == (10 - m)//2`, `2*k == 10 - m`.
     f_neg = sr.Facts().equal("m", "10 - 2*k")
-    assert _in_allowed(sr.dim("k"), f_neg, {"m"}) == sr.dim("(10 - m)//2")
-    assert _in_allowed(sr.dim("2*k"), f_neg, {"m"}) == sr.dim("10 - m")
+    assert f_neg.express_in(sr.dim("k"), {"m"}, nonneg=True, allow_floor=True) == sr.dim("(10 - m)//2")
+    assert f_neg.express_in(sr.dim("2*k"), {"m"}, nonneg=True, allow_floor=True) == sr.dim("10 - m")
 
     # Chained equalities: `m == 2*a, a == 2*k`.
     f_chain = sr.Facts().equal("m", "2*a").equal("a", "2*k").equal("n", 2).equal("d", 4)
@@ -2070,13 +2072,13 @@ def test_reshape_rewrites_fact_only_quotients_into_allowed_names() -> None:
     f_nl = sr.Facts().equal("m", "2*p*q").equal("n", "m").at_least("m", 1)
     assert sr.reshape(("m", "n", "n"), (-1, "m", "m"), facts=f_nl) == Known((m, m, m))
 
-    # `m == 2*a + 3*b, n == a` (where `direct` rewrites `a -> n` inside `expr` before linear inversion).
+    # `m == 2*a + 3*b, n == a` (cached alias rewrites `a -> n` inside `expr` before linear inversion).
     f_direct_in_expr = sr.Facts().equal("m", "2*a + 3*b").equal("n", "a")
-    assert _in_allowed(sr.dim("b"), f_direct_in_expr, {"m", "n"}) == sr.dim("(m - 2*n)//3")
+    assert f_direct_in_expr.express_in(sr.dim("b"), {"m", "n"}, nonneg=True, allow_floor=True) == sr.dim("(m - 2*n)//3")
 
     # Fact-only LHS `z == m - 2*k` eliminated when substituted into `z + 2*k`.
     f_lhs = sr.Facts().equal("z", "m - 2*k")
-    assert _in_allowed(sr.dim("z + 2*k"), f_lhs, {"m"}) == m
+    assert f_lhs.express_in(sr.dim("z + 2*k"), {"m"}, nonneg=True, allow_floor=True) == m
 
     # Exact `d == h*hd` from #462 still resolves to `hd` when no call-local expression exists.
     heads = sr.Facts().equal("d", "h*hd").at_least("h", 1).at_least("b", 1).at_least("t", 1)
@@ -2084,14 +2086,16 @@ def test_reshape_rewrites_fact_only_quotients_into_allowed_names() -> None:
         (sr.sym("b"), sr.sym("t"), sr.sym("h"), sr.sym("hd"))
     )
 
-    # Direct `_in_allowed` checks for exact_div, offset, squared, floor-bearing, and multi-variable cases.
-    assert _in_allowed(sr.dim("4*k"), sr.Facts().equal("m", "2*k"), {"m"}) == sr.dim("2*m")
-    assert _in_allowed(sr.dim("2*p*q + n"), sr.Facts().equal("m", "2*p*q"), {"m", "n"}) == sr.dim("m + n")
-    assert _in_allowed(sr.dim("4*k*k"), sr.Facts().equal("m", "2*k"), {"m"}) == sr.dim("m*m")
-    assert _in_allowed(sr.dim("2*(k//2)"), sr.Facts().equal("m", "2*k"), {"m"}) == sr.dim("2*(m//4)")
-    assert _in_allowed(sr.dim("2*a + 2*b"), sr.Facts().equal("m", "2*a").equal("n", "2*b"), {"m", "n"}) == sr.dim(
-        "m + n"
-    )
+    # Direct `express_in` checks for exact_div, offset, squared, floor-bearing, and multi-variable cases.
+    f_double = sr.Facts().equal("m", "2*k")
+    assert f_double.express_in(sr.dim("4*k"), {"m"}, nonneg=True, allow_floor=True) == sr.dim("2*m")
+    f_prod = sr.Facts().equal("m", "2*p*q")
+    assert f_prod.express_in(sr.dim("2*p*q + n"), {"m", "n"}, nonneg=True, allow_floor=True) == sr.dim("m + n")
+    assert f_double.express_in(sr.dim("4*k*k"), {"m"}, nonneg=True, allow_floor=True) == sr.dim("m*m")
+    assert f_double.express_in(sr.dim("2*(k//2)"), {"m"}, nonneg=True, allow_floor=True) == sr.dim("2*(m//4)")
+    assert sr.Facts().equal("m", "2*a").equal("n", "2*b").express_in(
+        sr.dim("2*a + 2*b"), {"m", "n"}, nonneg=True, allow_floor=True
+    ) == sr.dim("m + n")
 
 
 def test_propagate_equations_caps_excluded_values(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2342,4 +2346,88 @@ def test_facts_only_reshape_quotient_and_oracle_multi_witness() -> None:
             lambda real: np.reshape(empty(real[0]), (-1,)),
             facts=sr.Facts(),
         )
+
+
+def test_facts_express_in() -> None:
+    # Transitive plain-name equivalence classes pick the alphabetically smallest allowed name.
+    f_alias = sr.Facts().equal("a", "b").equal("b", "c").equal("c", "d")
+    assert f_alias.express_in("a", {"c", "d"}) == sr.sym("c")
+    assert f_alias.express_in("2*a + 1", {"d"}) == sr.dim("2*d + 1")
+
+    # Pass-through for constants, ANY, empty facts, and already-allowed forms.
+    assert f_alias.express_in(5, {"c"}) == 5
+    assert f_alias.express_in(sr.ANY, {"c"}) is sr.ANY
+    assert sr.Facts().express_in("a", {"b"}) == sr.sym("a")
+    assert f_alias.express_in("c + 1", {"c"}) == sr.dim("c + 1")
+
+    # `allow_floor=False` rejects floor inversions while keeping exact ones.
+    f_double = sr.Facts().equal("m", "2*k")
+    assert f_double.express_in("k", {"m"}) == sr.sym("k")
+    assert f_double.express_in("k", {"m"}, allow_floor=True) == sr.dim("m//2")
+    assert f_double.express_in("4*k", {"m"}) == sr.dim("2*m")
+    assert f_double.express_in("4*k*k", {"m"}) == sr.dim("m*m")
+
+    # `nonneg=False` allows signed differences; `nonneg=True` requires proven non-negativity.
+    f_diff = sr.Facts().equal("m", "k + 1")
+    neg_k = sr.dims.sub(0, sr.sym("k"))
+    assert f_diff.express_in(neg_k, {"m"}, nonneg=False) == sr.dims.sub(1, sr.sym("m"))
+    assert f_diff.express_in(neg_k, {"m"}, nonneg=True) == neg_k
+    assert f_diff.express_in("k", {"m"}, nonneg=True) == sr.dim("m - 1")
+
+    # Linear inversion with negative constant term (`m == n - 1` -> `b = -1` inside `_linear_in_one`).
+    f_minus_one = sr.Facts().equal("m", "n - 1")
+    assert f_minus_one.express_in(sr.dim("k*(k + n - 1)"), {"k", "m"}, nonneg=True, allow_floor=True) == sr.dim(
+        "k*(k + m)"
+    )
+
+    # Minted-name alias reversal (as in `chains._told`): `k#1` sorts before `m`.
+    fresh_k = sr.fresh("k")
+    f_minted = sr.Facts().equal("m", fresh_k)
+    assert f_minted.express_in(fresh_k, {"m"}, nonneg=True) == sr.sym("m")
+
+    # Unrewritable foreign name stays unchanged.
+    assert sr.Facts().equal("d", "h*w").express_in("w", {"d", "h"}, nonneg=True, allow_floor=True) == sr.sym("w")
+
+
+def test_facts_consistent_with() -> None:
+    # Empty assignment is always consistent.
+    f = sr.Facts().at_least("a", 2).at_most("a", 10).multiple_of("a", 2).not_equal("a", 6)
+    assert f.consistent_with({})
+    assert f.consistent_with({"a": 4})
+    assert not f.consistent_with({"a": 1})
+    assert not f.consistent_with({"a": 3})
+    assert not f.consistent_with({"a": 6})
+    assert not f.consistent_with({"a": 12})
+
+    # Partial assignment propagating through `==` detects non-divisibility and out-of-range values.
+    f_eq = sr.Facts().equal("m", "2*k").at_most("k", 5)
+    assert f_eq.consistent_with({"m": 6})
+    assert not f_eq.consistent_with({"m": 5})
+    assert not f_eq.consistent_with({"m": 12})
+
+    # Multi-variable `==` with one variable left unassigned pins the remaining variable and checks exclusions/divisors.
+    f_sum = sr.Facts().equal("a", "b + c").not_equal("b", 3).multiple_of("b", 3)
+    assert f_sum.consistent_with({"a": 10, "c": 4})  # b = 6
+    assert not f_sum.consistent_with({"a": 7, "c": 4})  # b = 3 is excluded
+    assert not f_sum.consistent_with({"a": 8, "c": 4})  # b = 4 not multiple of 3
+
+    # Transitive `<=` and `!=` propagation across unassigned names.
+    f_chain = sr.Facts().at_most("a", "b").at_most("b", "c").at_most("c", 5)
+    assert f_chain.consistent_with({"a": 5})
+    assert not f_chain.consistent_with({"a": 6})
+
+    f_neq = sr.Facts().equal("a", "b").not_equal("a", "c").at_most("c", 4).at_least("c", 4)
+    assert f_neq.consistent_with({"b": 3})
+    assert not f_neq.consistent_with({"b": 4})
+
+    # Floor-bearing `<=` relaxation under partial assignment: `a <= (b + c)//2` with `a = 5, b = 2` needs `c >= 8`.
+    f_floor = sr.Facts().at_most("a", "(b + c)//2").at_most("c", 7)
+    assert f_floor.consistent_with({"a": 4, "b": 2})
+    assert not f_floor.consistent_with({"a": 5, "b": 2})
+
+    # Derived `_negated_linear_bounds` (`a == b - c` implies `c <= b`).
+    f_sub = sr.Facts().equal("a", "b - c")
+    assert f_sub.consistent_with({"b": 5, "c": 3})
+    assert not f_sub.consistent_with({"b": 2, "c": 5})
+
 

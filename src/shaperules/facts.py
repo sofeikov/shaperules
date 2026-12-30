@@ -45,9 +45,13 @@ from .dims import (
     _integers,
     _run_sizes,
     dim,
+    dim_or_int,
+    exact_div,
+    floordiv,
     fmt,
     fmt_shape,
     names,
+    never_negative,
     normalize,
     sym,
 )
@@ -127,6 +131,7 @@ class Facts:
         "_rank",
         "_fixed",
         "_others",
+        "_aliases",
         "_excluded",
         "_neq",
         "_divisors",
@@ -143,6 +148,7 @@ class Facts:
     _rank: dict[str, int]
     _fixed: dict[str, int | PolyForm]
     _others: tuple[tuple[dict[str, int | PolyForm], tuple[tuple[str, Dim], ...]], ...]
+    _aliases: dict[str, tuple[str, ...]]
     _excluded: dict[str, frozenset[int]]
     _neq: frozenset[tuple[str, str]]
     _divisors: dict[str, int]
@@ -225,8 +231,11 @@ class Facts:
         eq_complex_names = (
             complex_names
             if not complete or dropped
-            else _eq_complex_names(sizes, within, equations, pruned_neq)
+            else _complex_names(
+                sizes, within, equations, pruned_excluded, pruned_divisors, pruned_neq, include_discrete=False
+            )
         )
+        aliases = _plain_aliases(fixed, others)
         rank: dict[str, int] = {}
         for who, relation, bound in stated:
             if relation == _RANK:
@@ -240,6 +249,7 @@ class Facts:
         object.__setattr__(self, "_rank", rank)
         object.__setattr__(self, "_fixed", fixed)
         object.__setattr__(self, "_others", tuple(others))
+        object.__setattr__(self, "_aliases", aliases)
         object.__setattr__(self, "_excluded", pruned_excluded)
         object.__setattr__(self, "_neq", frozenset(pruned_neq))
         object.__setattr__(self, "_divisors", pruned_divisors)
@@ -478,43 +488,194 @@ class Facts:
         ways = [self._written(sizes, values) for values in (self._fixed, *(other for other, _ in self._others))]
         return tuple(dict.fromkeys(ways))
 
-    def _prefer_names(self, value: Dim, allowed: Collection[str]) -> Dim:
-        """Rewrite canonical plain-name aliases in `value` back to equivalent names in `allowed`."""
-        if not self._fixed or not isinstance(value, PolyForm):
+    def _prefer_aliases(self, value: PolyForm, allowed: Collection[str]) -> Dim:
+        """Rewrite foreign plain-name aliases in `value` to the first equivalent name in `allowed`."""
+        if not self._aliases:
             return value
-        foreign = [name for name in forms.names(value) if name not in allowed]
-        if not foreign:
-            return value
-        parent: dict[str, str] = {}
-
-        def root(who: str) -> str:
-            while parent.get(who, who) != who:
-                who = parent[who]
-            return who
-
-        for values in (self._fixed, *(other for other, _ in self._others)):
-            for who, mapped in values.items():
-                target = forms.as_name(mapped)
-                if target is not None:
-                    a, b = root(who), root(target)
-                    if a != b:
-                        parent[max(a, b)] = min(a, b)
-        if not parent:
-            return value
-        local: dict[str, str] = {}
-        for name in sorted(allowed):
-            r = root(name)
-            if r not in local:
-                local[r] = name
         repl: dict[str, int | PolyForm] = {}
-        for name in foreign:
-            choice = local.get(root(name))
-            if choice is not None and choice != name:
-                repl[name] = forms.atom(choice)
+        for name in forms.names(value):
+            if name in allowed:
+                continue
+            group = self._aliases.get(name)
+            if group is None:
+                continue
+            for cand in group:
+                if cand in allowed:
+                    repl[name] = forms.atom(cand)
+                    break
         if not repl:
             return value
         out = forms.substitute_bounded(value, repl)
         return value if out is None else normalize(out)
+
+    def express_in(
+        self,
+        value: DimLike,
+        allowed: Collection[str],
+        *,
+        nonneg: bool = False,
+        allow_floor: bool = False,
+    ) -> Dim:
+        """Rewrite `value` into names from `allowed` using equalities in these facts.
+
+        Applies cached plain-name alias groups first, then tries direct
+        equation matching and linear inversion over the equality maps in
+        these facts. Returns `value` (with any plain-name aliases replaced)
+        when no expression in `allowed` is found.
+
+        Args:
+            value: A size or formula to project.
+            allowed: Names permitted in the rewritten result.
+            nonneg: When True, accept only results proven non-negative under
+                these facts.
+            allow_floor: When True, allow floor-division inversions such as
+                `k -> m // 2` from `m == 2*k` when no floor-free rewrite is
+                found.
+
+        Returns:
+            An equivalent size in `allowed` when found, otherwise `value`
+            with any plain-name aliases resolved.
+        """
+        cur: Dim = (
+            value
+            if type(value) is int or type(value) is PolyForm or type(value) is AnyDim
+            else dim_or_int(value)
+        )
+        if not self._fixed or isinstance(cur, (int, AnyDim)):
+            return cur
+        allowed_set = allowed if isinstance(allowed, (set, frozenset)) else frozenset(allowed)
+        if set(forms.names(cur)) <= allowed_set:
+            return cur
+        aliased = self._prefer_aliases(cur, allowed_set)
+        if isinstance(aliased, (int, AnyDim)) or set(forms.names(aliased)) <= allowed_set:
+            return aliased
+
+        def _valid(cand: Dim) -> bool:
+            if isinstance(cand, AnyDim):
+                return False
+            if isinstance(cand, int):
+                return not nonneg or cand >= 0
+            if not (set(forms.names(cand)) <= allowed_set and forms.within(cand)):
+                return False
+            return not nonneg or never_negative(cand, self)
+
+        maps = (self._fixed, *(other for other, _ in self._others))
+        best_floor: Dim | None = None
+        for mapping in maps:
+            if not mapping:
+                continue
+            items = sorted(mapping.items())
+            cur_map: Dim = aliased
+            max_steps = sum(1 for n in forms.names(cur_map) if n not in allowed_set)
+            for _ in range(max_steps):
+                if isinstance(cur_map, (int, AnyDim)):
+                    break
+                cur_missing = {n for n in forms.names(cur_map) if n not in allowed_set}
+                if not cur_missing:
+                    break
+                n_missing = len(cur_missing)
+                exact_step: Dim | None = None
+                floor_step: Dim | None = None
+                for who, expr in items:
+                    if not isinstance(expr, PolyForm):
+                        continue
+                    rewritten = self._prefer_aliases(expr, allowed_set)
+                    if not isinstance(rewritten, PolyForm):
+                        continue
+                    if who not in allowed_set:
+                        if who in cur_missing:
+                            subbed = forms.substitute_bounded(cur_map, {who: rewritten})
+                            if subbed is not None:
+                                cand = normalize(subbed)
+                                if _valid(cand):
+                                    return cand
+                                if (
+                                    exact_step is None
+                                    and not isinstance(cand, (int, AnyDim))
+                                    and sum(1 for n in forms.names(cand) if n not in allowed_set) < n_missing
+                                ):
+                                    exact_step = cand
+                        continue
+                    if cur_map == rewritten:
+                        cand = forms.atom(who)
+                        if _valid(cand):
+                            return cand
+                    q = exact_div(cur_map, rewritten)
+                    if q is not None and not isinstance(q, AnyDim) and set(forms.names(q)) <= allowed_set:
+                        q_poly = forms.const(q) if isinstance(q, int) else q
+                        prod_cand = forms._mul_bounded(forms.atom(who), q_poly, forms.MAX_TERMS)
+                        if prod_cand is not None:
+                            cand = normalize(prod_cand)
+                            if _valid(cand):
+                                return cand
+                    diff_poly = forms.sub(cur_map, rewritten)
+                    if forms.within(diff_poly) and set(forms.names(diff_poly)) <= allowed_set:
+                        cand = normalize(forms.add(forms.atom(who), diff_poly))
+                        if _valid(cand):
+                            return cand
+                    if allow_floor and best_floor is None:
+                        q_rev = exact_div(rewritten, cur_map)
+                        if isinstance(q_rev, int) and q_rev > 1:
+                            cand = floordiv(forms.atom(who), q_rev)
+                            if _valid(cand):
+                                best_floor = cand
+                    linear = _linear_in_one(rewritten, allowed_set)
+                    if linear is None:
+                        continue
+                    x, a, b = linear
+                    if x not in cur_missing:
+                        continue
+                    a_pos = a if a > 0 else -a
+                    rhs_poly = forms.sub(forms.atom(who), b) if a > 0 else forms.sub(b, forms.atom(who))
+                    rhs_dim = normalize(rhs_poly)
+                    if isinstance(rhs_dim, AnyDim):
+                        continue
+                    if a_pos == 1:
+                        subbed = forms.substitute_bounded(cur_map, {x: rhs_dim})
+                        if subbed is not None:
+                            cand = normalize(subbed)
+                            if _valid(cand):
+                                return cand
+                            if (
+                                exact_step is None
+                                and not isinstance(cand, (int, AnyDim))
+                                and sum(1 for n in forms.names(cand) if n not in allowed_set) < n_missing
+                            ):
+                                exact_step = cand
+                    else:
+                        if cur_map._depth == 0:
+                            scaled_cand = _invert_linear_exact(cur_map, x, a_pos, rhs_poly)
+                            if scaled_cand is not None:
+                                if _valid(scaled_cand):
+                                    return scaled_cand
+                                if (
+                                    exact_step is None
+                                    and not isinstance(scaled_cand, (int, AnyDim))
+                                    and sum(1 for n in forms.names(scaled_cand) if n not in allowed_set) < n_missing
+                                ):
+                                    exact_step = scaled_cand
+                        if allow_floor:
+                            q_dim = floordiv(rhs_dim, a_pos)
+                            if not isinstance(q_dim, AnyDim):
+                                subbed = forms.substitute_bounded(cur_map, {x: q_dim})
+                                if subbed is not None:
+                                    cand = normalize(subbed)
+                                    if _valid(cand):
+                                        if best_floor is None:
+                                            best_floor = cand
+                                    elif (
+                                        floor_step is None
+                                        and not isinstance(cand, (int, AnyDim))
+                                        and sum(1 for n in forms.names(cand) if n not in allowed_set) < n_missing
+                                    ):
+                                        floor_step = cand
+                if exact_step is not None:
+                    cur_map = exact_step
+                elif floor_step is not None:
+                    cur_map = floor_step
+                else:
+                    break
+        return best_floor if best_floor is not None else aliased
 
     def rank_at_least(self, run: str | Run, bound: _AxisInt) -> Facts:
         """These facts and "the run has at least `bound` axes".
@@ -792,6 +953,199 @@ class Facts:
                 return False
         return True
 
+    def consistent_with(self, sizes: Mapping[str, int] | Mapping[DimLike, int]) -> bool:
+        """Whether a partial assignment of sizes is consistent with these facts under bound propagation.
+
+        Checks `holds(sizes)` and propagates the fixed values through
+        remaining `<=`, `==`, `!=`, divisor, and excluded-value facts without
+        running SMT. Returns False when propagation finds a contradiction, and
+        True when no contradiction is found.
+
+        Args:
+            sizes: A non-negative integer size for each assigned name.
+
+        Returns:
+            True when no propagation conflict is found, False otherwise.
+
+        Raises:
+            TypeError: When `sizes` is not a mapping or a size is not an integer.
+            ValueError: When a size is negative or a name is invalid.
+        """
+        partial = _integers(sizes)
+        if not partial:
+            return True
+        extended = dict(partial)
+        if self._fixed:
+            for who, val in self._fixed.items():
+                if isinstance(val, int):
+                    if who in extended:
+                        if extended[who] != val:
+                            return False
+                    else:
+                        extended[who] = val
+                elif all(n in extended for n in forms.names(val)):
+                    v = forms.evaluate(val, extended)
+                    if v < 0:
+                        return False
+                    if who in extended:
+                        if extended[who] != v:
+                            return False
+                    else:
+                        extended[who] = v
+        if not self.holds(extended):
+            return False
+        for who, bound in self._raw_within:
+            if who not in extended:
+                continue
+            if isinstance(bound, int):
+                if extended[who] > bound:
+                    return False
+            elif isinstance(bound, PolyForm) and all(n in extended for n in forms.names(bound)):
+                if extended[who] > forms.evaluate(bound, extended):
+                    return False
+        if not self._stated:
+            return True
+        rel_within: list[tuple[str, Dim]] = []
+        rel_eqs: list[tuple[str, PolyForm]] = []
+        rel_neq: list[tuple[str, str]] = []
+        seen_within: set[tuple[str, Dim]] = set()
+        for who, rel, bound in self._stated:
+            if rel == "<=":
+                b_names = forms.names(bound) if isinstance(bound, PolyForm) else ()
+                if who not in extended or any(n not in extended for n in b_names):
+                    if (who, bound) not in seen_within:
+                        seen_within.add((who, bound))
+                        rel_within.append((who, bound))
+            elif rel == "==" and isinstance(bound, PolyForm):
+                b_names = forms.names(bound)
+                if who not in extended or any(n not in extended for n in b_names):
+                    rel_eqs.append((who, bound))
+                    if (who, bound) not in seen_within:
+                        seen_within.add((who, bound))
+                        rel_within.append((who, bound))
+            elif rel == "!=" and isinstance(bound, PolyForm):
+                other = forms.as_name(bound)
+                if other is not None and (who not in extended or other not in extended):
+                    rel_neq.append((who, other) if who < other else (other, who))
+        for who, bound in self._raw_within:
+            if isinstance(bound, AnyDim):
+                continue
+            b_names = forms.names(bound) if isinstance(bound, PolyForm) else ()
+            if (who not in extended or any(n not in extended for n in b_names)) and (who, bound) not in seen_within:
+                seen_within.add((who, bound))
+                rel_within.append((who, bound))
+        if not rel_within and not rel_eqs and not rel_neq:
+            return True
+        reached = set(extended)
+        while True:
+            added = False
+            for who, bound in rel_within:
+                b_names = forms.names(bound) if isinstance(bound, PolyForm) else ()
+                if who in reached or any(n in reached for n in b_names):
+                    if who not in reached:
+                        reached.add(who)
+                        added = True
+                    for n in b_names:
+                        if n not in reached:
+                            reached.add(n)
+                            added = True
+            for a, b in rel_neq:
+                if a in reached or b in reached:
+                    if a not in reached:
+                        reached.add(a)
+                        added = True
+                    if b not in reached:
+                        reached.add(b)
+                        added = True
+            if not added:
+                break
+        active_within = [
+            (who, bound)
+            for who, bound in rel_within
+            if who in reached and (not isinstance(bound, PolyForm) or all(n in reached for n in forms.names(bound)))
+        ]
+        active_eqs = [
+            (who, expr)
+            for who, expr in rel_eqs
+            if who in reached and all(n in reached for n in forms.names(expr))
+        ]
+        active_neq = [(a, b) for a, b in rel_neq if a in reached and b in reached]
+        if not active_within and not active_eqs and not active_neq:
+            return True
+        lo: dict[str, int] = {n: extended[n] if n in extended else self._low.get(n, 0) for n in reached}
+        hi: dict[str, int] = {n: extended[n] for n in extended}
+        for n in reached:
+            if n not in hi and n in self._high:
+                hi[n] = self._high[n]
+        excluded: dict[str, set[int]] = {n: set(self._excluded[n]) for n in reached if n in self._excluded}
+        divisors: dict[str, int] = {n: self._divisors[n] for n in reached if n in self._divisors}
+        plain = {(who, target) for who, bound in active_within if (target := forms.as_name(bound)) is not None}
+        plain_eq = tuple(sorted((a, b) for a, b in plain if a < b and (b, a) in plain))
+        tried: list[tuple[str, Dim, tuple[PolyForm, ...]]] = [(who, bound, ()) for who, bound in active_within]
+        max_bits = max((v.bit_length() for v in extended.values()), default=64)
+        low_cap = max(64, max_bits) + 256
+        div_cap = max((d.bit_length() for d in divisors.values()), default=0) + 128
+        excl_cap = sum(len(s) for s in excluded.values()) + len(active_neq) + _EXCLUDED_CAP
+        try:
+            _propagate_bounds(
+                tried,
+                active_eqs,
+                active_neq,
+                plain,
+                plain_eq,
+                lo,
+                hi,
+                excluded,
+                divisors,
+                rounds=len(active_within) + len(active_neq) + 2,
+                low_cap=low_cap,
+                div_cap=div_cap,
+                excl_cap=excl_cap,
+                substitute_pinned=True,
+            )
+        except Contradiction:
+            return False
+        return True
+
+    def _name_domain(self, name: str) -> tuple[int, int | None, int, frozenset[int]]:
+        """The derived `(low, high, divisor, excluded)` domain for one raw atom name."""
+        return (
+            self._low.get(name, 0),
+            self._high.get(name),
+            self._divisors.get(name, 1),
+            self._excluded.get(name, frozenset()),
+        )
+
+    def _congruence(self, size: Dim) -> tuple[int, int]:
+        """Return `(mod, rem)` such that `size ≡ rem (mod mod)` holds under these facts."""
+        if not isinstance(size, PolyForm):
+            return 1, 0
+        candidates: list[PolyForm] = [size]
+        if self._fixed:
+            simplified = self.simplify(size)
+            if isinstance(simplified, PolyForm) and simplified != size:
+                candidates.append(simplified)
+        m, r = 1, 0
+        for form in candidates:
+            step = _form_divisor(form, self._divisors)
+            if step > 1:
+                m, r = _combine_congruence(m, r, step, forms.constant(form) % step)
+        return m, r
+
+    def _capped_forms(self, names_in: Collection[str]) -> list[tuple[PolyForm, int]]:
+        """Fixed formulas over `names_in` paired with the derived upper bound of their LHS name."""
+        if not self._fixed or not self._high:
+            return []
+        allowed = names_in if isinstance(names_in, (set, frozenset)) else frozenset(names_in)
+        out: list[tuple[PolyForm, int]] = []
+        for who, val in self._fixed.items():
+            who_high = self._high.get(who)
+            if who_high is not None and isinstance(val, PolyForm):
+                v_names = set(forms.names(val))
+                if v_names and v_names <= allowed:
+                    out.append((val, who_high))
+        return out
+
     def _step(self, form: PolyForm) -> int:
         """The gcd of the guaranteed multiples of `form`'s non-constant terms under `_divisors`."""
         return _form_divisor(form, self._divisors)
@@ -1035,42 +1389,21 @@ def _derive(
     as_stated = [equation for equation in raw_equations if equation not in equations]
     equations += as_stated
     tried += [(who, expr, ()) for who, expr in as_stated]
-    converged = True
-    for _ in range(_ROUNDS + len(tried)):
-        changed = False
-        for who, bound, forms_tried in tried:
-            most = _most(who, bound, forms_tried, low, high) if forms_tried else _interval(bound, low, high)[1]
-            if most is not None and (who not in high or most < high[who]):
-                high[who] = most
-                changed = True
-            single = forms.as_linear(bound)
-            if single is not None:
-                other, a, c = single
-                if a > 0:
-                    # who <= a * other + c, so other >= (who - c) / a, rounded up.
-                    need = -((c - low.get(who, 0)) // a)
-                    if need > low.get(other, 0) and (other in high or need.bit_length() <= low_cap):
-                        low[other] = need
-                        changed = True
-                else:
-                    # who <= a * other + c with a < 0, so (-a) * other <= c - who.
-                    other_most = (c - low.get(who, 0)) // -a
-                    if other not in high or other_most < high[other]:
-                        high[other] = other_most
-                        changed = True
-        if equations and _propagate_equations(equations, low, high, excluded, divisors, low_cap, div_cap, excl_cap):
-            changed = True
-        if neq_pairs and _propagate_neq(neq_pairs, plain, low, high, excluded, low_cap):
-            changed = True
-        if (excluded or divisors) and plain_eq and _sync_plain_eq(plain_eq, excluded, divisors, div_cap):
-            changed = True
-        if (excluded or divisors) and _tighten_discrete(low, high, excluded, divisors):
-            changed = True
-        _check(low, high)
-        if not changed:
-            break
-    else:
-        converged = False
+    converged = _propagate_bounds(
+        tried,
+        equations,
+        neq_pairs,
+        plain,
+        plain_eq,
+        low,
+        high,
+        excluded,
+        divisors,
+        rounds=_ROUNDS + len(tried),
+        low_cap=low_cap,
+        div_cap=div_cap,
+        excl_cap=excl_cap,
+    )
     for diff in unsolved:
         _check_zero(diff, low, high, divisors)
     non_eq_within = [
@@ -1146,6 +1479,200 @@ def _derive(
     return low, high, tuple(within), excluded, divisors, tuple(equations), neq_pairs, complete
 
 
+def _propagate_bounds(
+    tried: Sequence[tuple[str, Dim, tuple[PolyForm, ...]]],
+    equations: Sequence[tuple[str, PolyForm]],
+    neq_pairs: Sequence[tuple[str, str]],
+    plain: set[tuple[str, str]],
+    plain_eq: Sequence[tuple[str, str]],
+    low: dict[str, int],
+    high: dict[str, int],
+    excluded: dict[str, set[int]],
+    divisors: dict[str, int],
+    *,
+    rounds: int,
+    low_cap: int,
+    div_cap: int,
+    excl_cap: int,
+    substitute_pinned: bool = False,
+) -> bool:
+    """Run pure-Python interval, equation, `!=`, divisor, and exclusion propagation.
+
+    Returns True when a fixed point is reached within `rounds`, False otherwise.
+    Raises `Contradiction` when any constraint is violated.
+    """
+    for _ in range(rounds):
+        changed = False
+        fixed_now: dict[str, int] | None = (
+            {n: high[n] for n in high if low.get(n, 0) == high[n]} if substitute_pinned else None
+        )
+        for who, bound, forms_tried in tried:
+            most = _most(who, bound, forms_tried, low, high) if forms_tried else _interval(bound, low, high)[1]
+            if most is not None and (who not in high or most < high[who]):
+                high[who] = most
+                changed = True
+            if isinstance(bound, PolyForm):
+                sub_b = forms.substitute_bounded(bound, fixed_now) if fixed_now else bound
+                if isinstance(sub_b, PolyForm):
+                    single = forms.as_linear(sub_b)
+                    target_lo = low.get(who, 0)
+                    if (
+                        single is None
+                        and substitute_pinned
+                        and (relaxed := forms.relaxed(sub_b, upper=True)) is not None
+                    ):
+                        looser, times = relaxed
+                        if isinstance(looser, PolyForm):
+                            single = forms.as_linear(looser)
+                            target_lo = target_lo * times
+                    if single is not None:
+                        other, a, c = single
+                        if a > 0:
+                            # who <= a * other + c, so other >= (who - c) / a, rounded up.
+                            need = -((c - target_lo) // a)
+                            if need > low.get(other, 0) and (other in high or need.bit_length() <= low_cap):
+                                low[other] = need
+                                changed = True
+                        else:
+                            # who <= a * other + c with a < 0, so (-a) * other <= c - who.
+                            other_most = (c - target_lo) // -a
+                            if other not in high or other_most < high[other]:
+                                high[other] = other_most
+                                changed = True
+        if equations:
+            eff_equations: Sequence[tuple[str, PolyForm]] = equations
+            if fixed_now:
+                sub_eqs: list[tuple[str, PolyForm]] = []
+                for who, expr in equations:
+                    subbed = forms.substitute_bounded(expr, fixed_now)
+                    sub_eqs.append((who, subbed if isinstance(subbed, PolyForm) else expr))
+                eff_equations = sub_eqs
+            if _propagate_equations(eff_equations, low, high, excluded, divisors, low_cap, div_cap, excl_cap):
+                changed = True
+        if neq_pairs and _propagate_neq(neq_pairs, plain, low, high, excluded, low_cap):
+            changed = True
+        if (excluded or divisors) and plain_eq and _sync_plain_eq(plain_eq, excluded, divisors, div_cap):
+            changed = True
+        if (excluded or divisors) and _tighten_discrete(low, high, excluded, divisors):
+            changed = True
+        _check(low, high)
+        if not changed:
+            return True
+    return False
+
+
+def _plain_aliases(
+    fixed: Mapping[str, int | PolyForm],
+    others: Sequence[tuple[Mapping[str, int | PolyForm], tuple[tuple[str, Dim], ...]]],
+) -> dict[str, tuple[str, ...]]:
+    """Sorted plain-name equivalence classes implied by `fixed` and `others`."""
+    if not fixed:
+        return {}
+    parent: dict[str, str] = {}
+
+    def root(who: str) -> str:
+        while parent.get(who, who) != who:
+            who = parent[who]
+        return who
+
+    for values in (fixed, *(other for other, _ in others)):
+        for who, mapped in values.items():
+            target = forms.as_name(mapped)
+            if target is not None:
+                a, b = root(who), root(target)
+                if a != b:
+                    parent[max(a, b)] = min(a, b)
+    if not parent:
+        return {}
+    groups: dict[str, list[str]] = {}
+    for who in parent:
+        r = root(who)
+        groups.setdefault(r, [r]).append(who)
+    out: dict[str, tuple[str, ...]] = {}
+    for members in groups.values():
+        ordered = tuple(sorted(set(members)))
+        for who in ordered:
+            out[who] = ordered
+    return out
+
+
+def _linear_in_one(expr: PolyForm, allowed: Collection[str]) -> tuple[str, int, PolyForm] | None:
+    """When floor-free `expr` is `a*x + b` for one non-`allowed` name `x` and `b` in `allowed`, return `(x, a, b)`."""
+    if expr._depth > 0:
+        return None
+    missing = [n for n in forms.names(expr) if n not in allowed]
+    if len(missing) != 1:
+        return None
+    x = missing[0]
+    a: int | None = None
+    rest: list[tuple[forms.Monomial, int]] = []
+    for mono, coeff in expr.terms:
+        if x in mono:
+            if mono != (x,):
+                return None
+            a = coeff
+        else:
+            rest.append((mono, coeff))
+    if a is None:
+        return None
+    return x, a, PolyForm(tuple(rest))
+
+
+def _invert_linear_exact(hole: PolyForm, x: str, a_pos: int, rhs: PolyForm) -> Dim | None:
+    """Rewrite floor-free `hole` using `a_pos * x == rhs` (`a_pos > 1`) when `a_pos**deg` divides the scaled form."""
+    deg = max((mono.count(x) for mono, _ in hole.terms), default=0)
+    if deg == 0 or deg > forms.MAX_DEGREE or (a_pos.bit_length() - 1) * deg > forms.MAX_COEFF_BITS:
+        return None
+    a_pow = a_pos**deg
+    if a_pow.bit_length() > forms.MAX_COEFF_BITS:
+        return None
+    rhs_pows: list[PolyForm] = [forms.const(1)]
+    for _ in range(deg):
+        nxt = forms._mul_bounded(rhs_pows[-1], rhs, forms.MAX_TERMS)
+        if nxt is None:
+            return None
+        rhs_pows.append(nxt)
+    out: dict[forms.Monomial, int] = {}
+    for mono, coeff in hole.terms:
+        d = mono.count(x)
+        scaled_coeff = coeff * (a_pos ** (deg - d))
+        if scaled_coeff.bit_length() > forms.MAX_COEFF_BITS:
+            return None
+        rest = tuple(atom for atom in mono if atom != x)
+        term_base = PolyForm(((rest, scaled_coeff),))
+        term: PolyForm | None = term_base if d == 0 else forms._mul_bounded(term_base, rhs_pows[d], forms.MAX_TERMS)
+        if term is None:
+            return None
+        for tm, tc in term.terms:
+            total = out.get(tm, 0) + tc
+            if total == 0:
+                out.pop(tm, None)
+            else:
+                if tm not in out and len(out) >= forms.MAX_TERMS:
+                    return None
+                out[tm] = total
+    scaled = forms._build(out)
+    if not scaled.terms:
+        return 0
+    if not forms.within(scaled):
+        return None
+    return exact_div(scaled, a_pow)
+
+
+def _combine_congruence(m1: int, r1: int, m2: int, r2: int) -> tuple[int, int]:
+    """Combine `x ≡ r1 (mod m1)` and `x ≡ r2 (mod m2)` via the Chinese remainder theorem."""
+    if m1 <= 1:
+        return m2, r2
+    if m2 <= 1:
+        return m1, r1
+    g = gcd(m1, m2)
+    if (r2 - r1) % g != 0:
+        return (m1, r1) if m1 >= m2 else (m2, r2)
+    m = (m1 // g) * m2
+    t = (((r2 - r1) // g) * pow(m1 // g, -1, m2 // g)) % (m2 // g)
+    return m, (r1 + m1 * t) % m
+
+
 def _equations(stated: tuple[tuple[str, str, Dim], ...]) -> list[tuple[str, PolyForm]]:
     """The facts `name == formula`."""
     return [(who, bound) for who, relation, bound in stated if relation == "==" and isinstance(bound, PolyForm)]
@@ -1204,9 +1731,11 @@ def _complex_names(
     excluded: Mapping[str, frozenset[int]],
     divisors: Mapping[str, int],
     neq_pairs: set[tuple[str, str]],
+    *,
+    include_discrete: bool = True,
 ) -> frozenset[str]:
-    """Names coupled through equations, non-int inequalities, exclusions, divisors, or `!=` pairs."""
-    seeds: set[str] = set(excluded) | set(divisors)
+    """Names coupled through equations, non-int inequalities, `!=` pairs, and optionally exclusions or divisors."""
+    seeds: set[str] = (set(excluded) | set(divisors)) if include_discrete else set()
     adj: dict[str, set[str]] = {}
     for a, b in neq_pairs:
         seeds.add(a)
@@ -1221,55 +1750,8 @@ def _complex_names(
                 adj.setdefault(a, set()).update(group)
         elif relation == "<=" and isinstance(bound, PolyForm):
             group = [who, *forms.names(bound)]
-            seeds.update(group)
-            for a in group:
-                adj.setdefault(a, set()).update(group)
-    for who, expr in equations:
-        group = [who, *forms.names(expr)]
-        seeds.update(group)
-        for a in group:
-            adj.setdefault(a, set()).update(group)
-    for who, bound in within:
-        if isinstance(bound, PolyForm):
-            group = [who, *forms.names(bound)]
-            seeds.update(group)
-            for a in group:
-                adj.setdefault(a, set()).update(group)
-    if not seeds:
-        return frozenset()
-    visited = set(seeds)
-    stack = list(seeds)
-    while stack:
-        cur = stack.pop()
-        for nxt in adj.get(cur, ()):
-            if nxt not in visited:
-                visited.add(nxt)
-                stack.append(nxt)
-    return frozenset(visited)
-
-
-def _eq_complex_names(
-    sizes: tuple[tuple[str, str, Dim], ...],
-    within: tuple[tuple[str, Dim], ...],
-    equations: tuple[tuple[str, PolyForm], ...],
-    neq_pairs: set[tuple[str, str]],
-) -> frozenset[str]:
-    """Names coupled for linear floor-free equality proofs after `fixed` has removed `plain_eq` pairs."""
-    seeds: set[str] = set()
-    adj: dict[str, set[str]] = {}
-    for a, b in neq_pairs:
-        seeds.add(a)
-        seeds.add(b)
-        adj.setdefault(a, set()).add(b)
-        adj.setdefault(b, set()).add(a)
-    for who, relation, bound in sizes:
-        if relation == "==" and isinstance(bound, PolyForm):
-            group = [who, *forms.names(bound)]
-            seeds.update(group)
-            for a in group:
-                adj.setdefault(a, set()).update(group)
-        elif relation == "<=" and isinstance(bound, PolyForm):
-            group = [who, *forms.names(bound)]
+            if include_discrete:
+                seeds.update(group)
             for a in group:
                 adj.setdefault(a, set()).update(group)
     for who, expr in equations:
