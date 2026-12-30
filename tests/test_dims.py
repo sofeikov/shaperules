@@ -292,6 +292,25 @@ def test_exact_division_by_a_polynomial() -> None:
     assert dims.exact_div("m*(n//2)", "n//2") == sr.dim("m")
 
 
+def test_exact_division_with_facts() -> None:
+    # Equalities resolve exact division when `facts` is passed, while default stays pure algebraic.
+    f_eq = sr.Facts().equal("d", "h*w")
+    assert dims.exact_div("b*d", "h") is None
+    assert dims.exact_div("b*d", "h", facts=f_eq) == sr.dim("b*w")
+
+    # Divisors resolve integer and Floor-atom quotients via divisor-basis expansion.
+    f_div = sr.Facts().multiple_of("n", 4)
+    assert dims.exact_div("n", 2, facts=f_div) == sr.dim("n//2")
+    assert dims.exact_div("n", "n//2", facts=f_div) == 2
+
+    f_pair = sr.Facts().multiple_of("n", 6).multiple_of("m", 4)
+    assert dims.exact_div("n*m", 8, facts=f_pair) == sr.dim("3*(n//6)*(m//4)")
+
+    # Invalid `facts` type raises TypeError.
+    with pytest.raises(TypeError):
+        dims.exact_div("n", 2, facts="bad")  # type: ignore[arg-type]
+
+
 def test_a_form_too_large_is_any() -> None:
     names = [f"a{i}" for i in range(7)]
     total = dims.prod(f"{x} + 1" for x in names)

@@ -634,7 +634,7 @@ def _solve_reshape(
             if in_shape is not None and run_at(in_shape) is None:
                 in_vol = prod(cast(tuple[Dim, ...], in_shape))
                 others = prod(tuple(spec[i] for i in range(len(spec)) if i != idx))
-                quot = exact_div(in_vol, others)
+                quot = exact_div(in_vol, others, facts=facts)
                 if quot is not None:
                     exact_spec = list(spec)
                     exact_spec[idx] = quot
@@ -683,10 +683,7 @@ def _size_left(in_shape: Shape | None, others: Sequence[Any], facts: Facts | Non
         return None
     total = prod(cast(tuple[Dim, ...], in_shape))
     rest = prod(cast(tuple[Dim, ...], sizes))
-    left = exact_div(total, rest)
-    if left is None and facts is not None:
-        left = exact_div(facts.simplify(total), facts.simplify(rest))
-    return left
+    return exact_div(total, rest, facts=facts)
 
 
 def _solve_broadcast_to(
@@ -1023,7 +1020,7 @@ def _with_open_axis_filled(source: Shape, slots: Sequence[SlotDemand], facts: Fa
     if len(open_axes) != 1:
         return
     sizes = [1 if i in open_axes or slot.dim is None else slot.dim for i, slot in enumerate(slots)]
-    size = exact_div(prod(cast(tuple[Dim, ...], source)), prod(sizes))
+    size = exact_div(prod(cast(tuple[Dim, ...], source)), prod(sizes), facts=facts)
     if size is not None and slot_accepts(slots[open_axes[0]], size, facts):
         sizes[open_axes[0]] = size
         yield tuple(sizes)

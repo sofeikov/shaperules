@@ -1150,6 +1150,75 @@ class Facts:
         """The gcd of the guaranteed multiples of `form`'s non-constant terms under `_divisors`."""
         return _form_divisor(form, self._divisors)
 
+    def _excludes_name(self, name: str, value: int) -> bool:
+        """Whether `_excluded` or `_divisors` alone proves `name != value`."""
+        return (bool(self._excluded) and value in self._excluded.get(name, ())) or (
+            bool(self._divisors) and value % self._divisors.get(name, 1) != 0
+        )
+
+    def _excludes_zero(self, diff: PolyForm) -> bool:
+        """Whether `_divisors` or `_excluded` alone proves `diff != 0`."""
+        if self._divisors:
+            step = _form_divisor(diff, self._divisors)
+            if step > 1 and forms.constant(diff) % step != 0:
+                return True
+        if self._excluded:
+            linear = forms.as_linear(diff)
+            if linear is not None:
+                name, coeff, const = linear
+                if const % coeff == 0 and -const // coeff in self._excluded.get(name, ()):
+                    return True
+        return False
+
+    def _divisor_subs(self, polys: Sequence[PolyForm], *, minimal: bool) -> dict[str, PolyForm]:
+        """Build `name -> step * (name // step)` substitutions implied by `_divisors` for `Floor` names."""
+        if not self._divisors:
+            return {}
+        found: dict[str, set[int]] = {}
+        seen_floors: set[Floor] = set()
+        stack: list[PolyForm] = list(polys)
+        while stack:
+            poly = stack.pop()
+            if poly._depth == 0:
+                continue
+            for mono, _ in poly.terms:
+                for atom in mono:
+                    if isinstance(atom, Floor) and atom not in seen_floors:
+                        seen_floors.add(atom)
+                        for name in forms.names(atom.inner):
+                            if self._divisors.get(name, 1) > 1:
+                                found.setdefault(name, set()).add(atom.div)
+                        stack.append(atom.inner)
+        subs: dict[str, PolyForm] = {}
+        for name, seen_divs in found.items():
+            fact_div = self._divisors[name]
+            if minimal:
+                matching = [div for div in seen_divs if fact_div % div == 0]
+                if not matching:
+                    continue
+                step = lcm(*matching)
+            else:
+                step = fact_div
+            subs[name] = forms.scale(forms.floor_div(forms.atom(name), step), step)
+        return subs
+
+    def _divisor_subs_for(self, polys: Sequence[PolyForm], *, divisor: int | None = None) -> dict[str, PolyForm]:
+        """Build `name -> step * (name // step)` substitutions for `_divisors` names in `polys`."""
+        if not self._divisors:
+            return {}
+        subs: dict[str, PolyForm] = {}
+        for poly in polys:
+            for name in forms.names(poly):
+                if name in subs:
+                    continue
+                fact_div = self._divisors.get(name, 1)
+                if divisor is not None:
+                    if fact_div % divisor == 0:
+                        subs[name] = forms.scale(forms.floor_div(forms.atom(name), divisor), divisor)
+                elif fact_div > 1:
+                    subs[name] = forms.scale(forms.floor_div(forms.atom(name), fact_div), fact_div)
+        return subs
+
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Facts) and set(self._stated) == set(other._stated)
 
