@@ -1591,15 +1591,35 @@ def _lone_operand(call: Call, answer: Outcome[Any]) -> str | None:
 
 
 def _edge_of_nothing(call: Call, answer: Outcome[Any]) -> str | None:
-    """MLX's bug in `pad`: mode `"edge"` of an array that may hold no element.
+    """MLX's bug in `pad`: mode `"edge"` of an axis that may hold no element, padded on either side.
 
     MLX pads an empty axis by its edge, which is not there, where both sides
     are padded, and refuses it where one side alone is: `(0,)` padded by 1
     is `(2,)` and by `(0, 1)` refused, `ValueError`, where NumPy refuses
-    both. Widths refused in every mode are answered.
+    both. An empty axis left unpadded `(0, 0)` is returned unchanged, even
+    when other axes are padded. Widths refused in every mode are answered.
     """
     if not _pads_nothing(call, answer, frozenset({"edge"})):
         return None
+    facts = call["facts"]
+    sizes = as_shape(call["shape"])
+    pad_width = call["pad_width"]
+    if any(isinstance(size, Run) for size in sizes):
+        read = functions._pad_pairs(pad_width, 1, False, False)
+        if not isinstance(read, Refused):
+            pairs, _ = read
+            if len(pairs) == 1 and equal(pairs[0][0], 0, facts) and equal(pairs[0][1], 0, facts):
+                return None
+    else:
+        read = functions._pad_pairs(pad_width, len(sizes), False, False)
+        if not isinstance(read, Refused):
+            pairs, _ = read
+            if all(
+                (not isinstance(size, Run) and at_least(size, 1, facts))
+                or (equal(before, 0, facts) and equal(after, 0, facts))
+                for size, (before, after) in zip(sizes, pairs, strict=True)
+            ):
+                return None
     return "pads in mode 'edge' an axis that may hold no element, by an edge it does not have"
 
 

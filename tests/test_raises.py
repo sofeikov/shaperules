@@ -304,6 +304,13 @@ def renamed(value: Any, library: Any, rule: str) -> Any:
             assert not value.refusal.measured
             name = UNMEASURED
         return sr.Refused(dataclasses.replace(value.refusal, raises=name))
+    if isinstance(value, sr.Unknown):
+        return sr.Unknown(
+            value.reason,
+            renamed(value.likely, library, rule),
+            renamed(value.doubts, library, rule),
+            renamed(value.partial, library, rule),
+        )
     if isinstance(value, sr.Doubt):
         return dataclasses.replace(value, likely=renamed(value.likely, library, rule))
     if type(value) is tuple:

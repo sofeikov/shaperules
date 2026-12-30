@@ -2783,3 +2783,14 @@ def test_fresh_stride_name_does_not_collide_with_unknown_layout_strides() -> Non
         for repair in found:
             assert isinstance(repair.edits[0], EdgeEdit)
             assert isinstance(repair.edits[0].adapter.view, sr.Unknown)
+
+
+def test_repair_graph_preserves_repeat_open_region_guard() -> None:
+    chain = Chain({"x": ("n", "d")}, [Step("repeat", Ref("x"), "m-k", axis=0)])
+    assert sr.repair_graph(chain) == ()
+    guarded = sr.repair_graph(chain, allow_guarded=True)
+    assert guarded
+    for repair in guarded:
+        assert str(repair.guard) == "-k+m >= 0"
+        assert repair.guard.holds({"m": 3, "k": 3}) is True
+        assert repair.guard.holds({"m": 2, "k": 3}) is False

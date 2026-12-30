@@ -67,7 +67,7 @@ from .dims import (
 )
 from .facts import _CHECK_UNIQUE, Contradiction, Facts, _solve_unit, _stated
 from .forms import PolyForm
-from .outcome import Known, Refused
+from .outcome import Known, Outcome, Refused, Unknown
 
 T_co = TypeVar("T_co", covariant=True)
 
@@ -716,11 +716,11 @@ class Case(Generic[T_co]):
 
     Attributes:
         when: The condition.
-        then: The answer under it: a `Known` or a `Refused`.
+        then: The answer under it: a `Known`, a `Refused` or an `Unknown`.
     """
 
     when: Condition
-    then: Known[T_co] | Refused
+    then: Outcome[T_co]
 
 
 @dataclass(frozen=True, slots=True)
@@ -740,12 +740,12 @@ class Split:
 
     @property
     def valid(self) -> Condition:
-        """Where this place gives sizes and not a refusal."""
-        refusals = [case.when for case in self.cases if isinstance(case.then, Refused)]
-        if not refusals:
+        """Where this place gives sizes and neither a refusal nor an open region."""
+        non_known = [case.when for case in self.cases if not isinstance(case.then, Known)]
+        if not non_known:
             return TRUE
         answers = [case.when for case in self.cases if isinstance(case.then, Known)]
-        one, other = negate(any_of(*refusals)), any_of(*answers)
+        one, other = negate(any_of(*non_known)), any_of(*answers)
         return one if len(str(one)) < len(str(other)) else other
 
 
@@ -775,7 +775,7 @@ class Cases:
         """Where NumPy gives a result and does not raise: every place valid, joined by "and"."""
         return all_of(*(split.valid for split in self.splits))
 
-    def at(self, sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Known[Any] | Refused:
+    def at(self, sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Outcome[Any]:
         """The answer at one assignment.
 
         Args:
@@ -783,7 +783,8 @@ class Cases:
                 takes them.
 
         Returns:
-            The answer, with the sizes put in, or the refusal.
+            The answer, with the sizes put in, the refusal, or the open
+            `Unknown`.
 
         Raises:
             ValueError: When not exactly one case of a place holds, which
@@ -799,9 +800,9 @@ class Cases:
             if len(holding) != 1:
                 raise ValueError(f"{len(holding)} cases hold at {dict(sizes)}, not one")
             then = holding[0].then
-            return then if isinstance(then, Refused) else Known(_substitute_value(then.value, sizes))
+            return then if isinstance(then, (Refused, Unknown)) else Known(_substitute_value(then.value, sizes))
         shape: list[Dim] = []
-        refusal: Refused | None = None
+        not_known: Refused | Unknown[Any] | None = None
         for part in self.parts:
             if not isinstance(part, Split):
                 shape.append(substitute(part, sizes))
@@ -810,13 +811,13 @@ class Cases:
             if len(holding) != 1:
                 raise ValueError(f"{len(holding)} cases hold at {dict(sizes)}, not one")
             then = holding[0].then
-            if isinstance(then, Refused):
-                refusal = refusal or then
+            if isinstance(then, (Refused, Unknown)):
+                not_known = not_known or then
             else:
                 shape.extend(substitute(d, sizes) for d in then.value)
-        return refusal if refusal is not None else Known(tuple(shape))
+        return not_known if not_known is not None else Known(tuple(shape))
 
-    def under(self, facts: Facts) -> Known[Any] | Refused | Cases:
+    def under(self, facts: Facts) -> Outcome[Any] | Cases:
         """The cases left once the facts are known.
 
         A case whose condition the facts rule out is dropped, and what the
@@ -828,7 +829,7 @@ class Cases:
 
         Returns:
             The answer, when the facts leave one case at every place or a
-            refusal at one, else the cases left.
+            refusal or open region at one, else the cases left.
 
         Raises:
             TypeError: When `facts` is not a `Facts`.
@@ -857,9 +858,18 @@ class Cases:
                 parts.append(Split(tuple(left)))
                 continue
             then = common
+            if isinstance(then, Unknown):
+                if any(
+                    isinstance(case.then, (Refused, Unknown))
+                    for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
+                ):
+                    parts.append(Split((Case(TRUE, then),)))
+                    break
+                return then
             if isinstance(then, Refused):
                 if any(
-                    isinstance(case.then, Refused) and case.then.refusal.kind != then.refusal.kind
+                    isinstance(case.then, Unknown)
+                    or (isinstance(case.then, Refused) and case.then.refusal.kind != then.refusal.kind)
                     for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
                 ):
                     parts.append(Split((Case(TRUE, then),)))
@@ -874,10 +884,10 @@ class Cases:
         """Every case of the whole answer: the places multiplied out.
 
         A case is a choice of one answer at each place, its condition the
-        conditions of those answers joined by "and". The refusal of a
-        place is one case, under the condition that the places before it
-        are valid. Cases with the same answer are joined by "or". Exactly
-        one case holds at every assignment.
+        conditions of those answers joined by "and". The refusal or open
+        region of a place is one case, under the condition that the places
+        before it are valid. Cases with the same answer are joined by "or".
+        Exactly one case holds at every assignment.
 
         Returns:
             The cases, those with a `Known` answer first. There are as many
@@ -888,8 +898,8 @@ class Cases:
             split = self.parts[0]
             assert isinstance(split, Split)
             known = [case for case in split.cases if isinstance(case.then, Known)]
-            refused = [case for case in split.cases if isinstance(case.then, Refused)]
-            return tuple(_tidy_values([*known, *refused]))
+            other = [case for case in split.cases if not isinstance(case.then, Known)]
+            return tuple(_tidy_values([*known, *other]))
         splits = self.splits
         choices = [[case for case in split.cases if isinstance(case.then, Known)] for split in splits]
         out: list[Case[Sizes]] = []
@@ -907,7 +917,7 @@ class Cases:
         for i, split in enumerate(splits):
             before = [earlier.valid for earlier in splits[:i]]
             for case in split.cases:
-                if isinstance(case.then, Refused):
+                if not isinstance(case.then, Known):
                     out.append(Case(all_of(*before, case.when), case.then))
         return tuple(_tidy(out))
 
@@ -917,8 +927,8 @@ class Cases:
             split = self.parts[0]
             assert isinstance(split, Split)
             known = [case for case in split.cases if isinstance(case.then, Known)]
-            refused = [case for case in split.cases if isinstance(case.then, Refused)]
-            tidied = _tidy_values([*known, *refused])
+            other = [case for case in split.cases if not isinstance(case.then, Known)]
+            tidied = _tidy_values([*known, *other])
             return None if len(tidied) > limit else tuple(tidied)
         partial: list[tuple[Condition, Sizes]] = [(TRUE, ())]
         for part in self.parts:
@@ -954,21 +964,21 @@ class Cases:
                 for shape, conds in next_whens.items()
             ]
         splits = self.splits
-        refused_whens: dict[Refused, list[Condition]] = {}
+        other_whens: dict[Refused | Unknown[Any], list[Condition]] = {}
         for i, split in enumerate(splits):
             before = [earlier.valid for earlier in splits[:i]]
             for case in split.cases:
-                if isinstance(case.then, Refused):
+                if not isinstance(case.then, Known):
                     when = all_of(*before, case.when)
                     if when == FALSE:
                         continue
-                    if case.then not in refused_whens and len(partial) + len(refused_whens) >= limit:
+                    if case.then not in other_whens and len(partial) + len(other_whens) >= limit:
                         return None
-                    refused_whens.setdefault(case.then, []).append(when)
+                    other_whens.setdefault(case.then, []).append(when)
         out: list[Case[Any]] = [Case(when, Known(shape)) for when, shape in partial]
         out.extend(
-            Case(conds[0] if len(conds) == 1 else any_of(*conds), ref)
-            for ref, conds in refused_whens.items()
+            Case(conds[0] if len(conds) == 1 else any_of(*conds), outcome)
+            for outcome, conds in other_whens.items()
         )
         return tuple(out)
 
@@ -1706,7 +1716,7 @@ def _substitute_value(value: Any, sizes: Mapping[str, int]) -> Any:
 
 def _tidy_values(cases: Iterable[Case[Any]]) -> list[Case[Any]]:
     """Simplify value cases: drop `FALSE`, put pins into each answer, and join equal answers by "or"."""
-    whens: dict[Known[Any] | Refused, list[Condition]] = {}
+    whens: dict[Outcome[Any], list[Condition]] = {}
     for case in cases:
         if case.when == FALSE:
             continue
@@ -1733,7 +1743,7 @@ def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:
     """
     # The conditions of each answer, in the order the answers first come;
     # each answer's are joined once, at the end, so the join is linear.
-    whens: dict[Known[Sizes] | Refused, list[Condition]] = {}
+    whens: dict[Outcome[Sizes], list[Condition]] = {}
     for case in cases:
         if case.when == FALSE:
             continue
