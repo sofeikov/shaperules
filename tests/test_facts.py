@@ -1638,6 +1638,124 @@ def test_chain_of_40_floored_halves_bounds_work(monkeypatch: pytest.MonkeyPatch)
         pinned.at_least("x0", 1)
 
 
+def test_bounds_do_not_weaken_under_upper_bounds() -> None:
+    # sofeikov/shaperules#461: adding a true upper bound or equality must not loosen
+    # SOS quadratic, floor-division relaxation, or swap bounds.
+    f = sr.Facts().at_least("n", 64)
+    f_capped = f.at_most("n", 512)
+    assert sr.slice_length("n - n//2", slice(None, 8), facts=f) == Known(8)
+    assert sr.slice_length("n - n//2", slice(None, 8), facts=f_capped) == Known(8)
+    assert sr.dims.bounds("n - n//2", f) == (32, None)
+    assert sr.dims.bounds("n - n//2", f_capped) == (32, 256)
+
+    # Halved / floor-divided forms and negated variants under caps.
+    assert sr.dims.bounds("n//2 - n", f) == (None, -32)
+    assert sr.dims.bounds("n//2 - n", f_capped) == (-256, -32)
+    assert sr.dims.bounds("n - (n + 1)//2", f) == (32, None)
+    assert sr.dims.bounds("n - (n + 1)//2", f_capped) == (32, 256)
+    f10 = sr.Facts().at_least("n", 10)
+    f10_100 = f10.at_most("n", 100)
+    assert sr.dims.bounds("n - n//3", f10) == (7, None)
+    assert sr.dims.bounds("n - n//3", f10_100) == (7, 67)
+    assert sr.dims.bounds("n//3 - n", f10) == (None, -7)
+    assert sr.dims.bounds("n//3 - n", f10_100) == (-67, -7)
+    assert sr.dims.bounds("n - n//4", sr.Facts().at_least("n", 16)) == (12, None)
+    assert sr.dims.bounds("n - n//4", sr.Facts().at_least("n", 16).at_most("n", 100)) == (12, 75)
+    assert sr.dims.bounds("2*(n//2) - n", sr.Facts()) == (-1, 0)
+    assert sr.dims.bounds("2*(n//2) - n", f10_100) == (-1, 0)
+    assert sr.dims.bounds("n - k//2", sr.Facts().at_most("k", "n")) == (0, None)
+    assert sr.dims.bounds("n - k//2", sr.Facts().at_most("k", "n").at_most("n", 100)) == (0, 100)
+    nested_lo, nested_hi = sr.dims.bounds("n - (n - n//2)//2", f)
+    nested_cap_lo, nested_cap_hi = sr.dims.bounds("n - (n - n//2)//2", f_capped)
+    assert nested_lo is not None and nested_lo >= 48 and nested_hi is None
+    assert nested_cap_lo is not None and nested_cap_lo >= nested_lo
+    assert nested_cap_hi is not None and nested_cap_hi <= 384
+
+    # Multivariate quadratics / SOS and negated SOS under upper bounds.
+    square = "n*n - 2*n*m + m*m"
+    neg_square = "-n*n + 2*n*m - m*m"
+    caps = sr.Facts().at_most("n", 10).at_most("m", 10)
+    box = caps.at_least("n", 5).at_least("m", 5)
+    assert sr.dims.bounds(square, sr.Facts()) == (0, None)
+    assert sr.dims.bounds(square, caps) == (0, 200)
+    assert sr.dims.bounds(square, box) == (0, 150)
+    assert sr.dims.bounds(neg_square, sr.Facts()) == (None, 0)
+    assert sr.dims.bounds(neg_square, caps) == (-200, 0)
+    assert sr.dims.bounds(neg_square, box) == (-150, 0)
+    assert sr.dims.bounds("n*n - 2*n + m*m - 2*m", sr.Facts()) == (-2, None)
+    assert sr.dims.bounds("n*n - 2*n + m*m - 2*m", caps) == (-2, 200)
+    assert sr.dims.bounds("n*n - 2*n*m + m*m + k - k//2", sr.Facts()) == (0, None)
+    assert sr.dims.bounds("n*n - 2*n*m + m*m + k - k//2", caps.at_most("k", 20)) == (0, 210)
+
+    # Formula equalities do not drop bounds that held on the original names.
+    assert sr.dims.bounds(square, sr.Facts().equal("n", "a*b")) == (0, None)
+    assert sr.dims.bounds("n - n//2", f.equal("n", "a*b")) == (32, None)
+    assert sr.dims.bounds("n - n//2", f_capped.equal("n", "a*b")) == (32, 256)
+    assert sr.dims.bounds("n - k", sr.Facts().at_most("k", "n").equal("k", "2*a")) == (0, None)
+    assert sr.dims.bounds("n - k", sr.Facts().at_most("k", "n").equal("k", "a*b")) == (0, None)
+    assert sr.dims.bounds("n - m", sr.Facts().at_most("m", "k").at_most("k", "n").equal("k", "2*a")) == (0, None)
+    assert sr.dims.bounds("n - k//2", sr.Facts().at_most("k", "n").equal("k", "a*b")) == (0, None)
+
+
+@st.composite
+def _monotonicity_expr(draw: st.DrawFn) -> sr.Dim:
+    kind = draw(st.sampled_from(["formula", "diff", "diff_div", "quad", "neg_quad"]))
+    if kind == "formula":
+        return seen([draw(formulas())])[0]
+    if kind == "diff":
+        a, b = seen([draw(formulas()), draw(formulas())])
+        assume(not isinstance(a, sr.AnyDim) and not isinstance(b, sr.AnyDim))
+        return sub(a, b)
+    if kind == "diff_div":
+        a, b = seen([draw(formulas()), draw(formulas())])
+        assume(not isinstance(a, sr.AnyDim) and not isinstance(b, sr.AnyDim))
+        d = draw(st.integers(2, 4))
+        if draw(st.booleans()):
+            return sub(a, sr.dims.floordiv(b, d))
+        return sub(sr.dims.floordiv(a, d), b)
+    a_name, b_name = draw(st.permutations(NAMES[:3]))[:2]
+    c = draw(st.integers(-3, 3))
+    if kind == "quad":
+        return sr.parse(f"{a_name}*{a_name} - 2*{a_name}*{b_name} + {b_name}*{b_name} + {c}*{a_name}")
+    return sr.parse(f"-{a_name}*{a_name} + 2*{a_name}*{b_name} - {b_name}*{b_name} + {c}*{a_name}")
+
+
+@st.composite
+def _extra_bound_fact(draw: st.DrawFn) -> tuple[str, str, int | str]:
+    name = draw(st.sampled_from(NAMES))
+    kind = draw(st.sampled_from(["at_least", "at_most_int", "at_most_other", "not_equal", "multiple_of"]))
+    if kind == "at_least":
+        return ("at_least", name, draw(st.integers(0, 10)))
+    if kind == "at_most_int":
+        return ("at_most", name, draw(st.integers(0, 10)))
+    if kind == "at_most_other":
+        other = draw(st.sampled_from([n for n in NAMES if n != name]))
+        shift = draw(st.sampled_from(["", "-1", "+1", "*2"]))
+        return ("at_most", name, f"{other}{shift}")
+    if kind == "not_equal":
+        return ("not_equal", name, draw(st.integers(0, 4)))
+    return ("multiple_of", name, draw(st.sampled_from([2, 3, 4])))
+
+
+@RUNS
+@given(_monotonicity_expr(), facts(), _extra_bound_fact())
+def test_bounds_are_monotonic_under_added_bounds(
+    size: sr.Dim, f: sr.Facts, step: tuple[str, str, int | str]
+) -> None:
+    assume(not isinstance(size, sr.AnyDim))
+    method, name, bound = step
+    try:
+        tighter = getattr(f, method)(name, bound)
+    except ValueError:
+        assume(False)
+    low, high = f.bounds(size)
+    new_low, new_high = tighter.bounds(size)
+    if low is not None:
+        assert new_low is not None and new_low >= low, (size, f, step, (low, high), (new_low, new_high))
+    if high is not None:
+        assert new_high is not None and new_high <= high, (size, f, step, (low, high), (new_low, new_high))
+
+
 def test_reshape_and_requires_negative_size_under_facts() -> None:
     """Issue #460: negative target sizes or factored quotients under Facts never raise ValueError."""
     from shaperules.cases import FALSE

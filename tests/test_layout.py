@@ -492,15 +492,15 @@ def test_the_likely_start_of_a_slice_is_clamped_to_the_axis() -> None:
     for n in range(2, 8):
         x = np.arange(n, dtype=np.int64)
         assert (x[1 - n::-1].ctypes.data - x.ctypes.data) // ITEM == 1
-    # Issue #190: a named start, backward over a short axis, is past its end on a long axis: the last element.
-    for start in (sr.dim("m"), sr.dim("m - 2")):
+    # Issue #190 / #461: a backward named start past a short axis for every non-0/1 name clamps to the last element.
+    for start in (sr.dim("m"), sr.dim("2*m - 2")):
         answer = L.index(L.c_order((3,)), slice(start, None, -1))
         layout = answer.best()
         assert isinstance(answer, Unknown) and layout is not None, answer
         assert layout.offset == 2 and layout.shape == (3,), answer
     for m in range(5, 12):
         x = np.arange(3, dtype=np.int64)
-        for start in (m, m - 2):
+        for start in (m, 2 * m - 2):
             assert (x[start::-1].ctypes.data - x.ctypes.data) // ITEM == 2 and x[start::-1].shape == (3,)
 
 

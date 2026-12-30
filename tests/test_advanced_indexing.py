@@ -317,8 +317,8 @@ def test_a_slice_bound_that_is_a_size() -> None:
     assert sr.slice_length(n, slice(None, sr.dim("n - 1"))).likely == Known(sr.dim("n - 1"))  # type: ignore[union-attr]
     assert sr.slice_length(n, slice(None, sr.dims.neg(k))).likely == Known(sr.dim("n - k"))  # type: ignore[union-attr]
     assert sr.slice_length(n, slice(None, None, k)).likely == Known(sr.ANY)  # type: ignore[union-attr]
-    # A name is large beside an axis of known size, so the stop is likely past its end (issue #166).
-    assert sr.slice_length(10, slice(None, k)).likely == Known(10)  # type: ignore[union-attr]
+    # A named bound on a known axis fits inside the axis in the likely reading (issue #461).
+    assert sr.slice_length(10, slice(None, k)).likely == Known(k)  # type: ignore[union-attr]
     for bad in ("k", 1.0):
         with pytest.raises(TypeError):
             sr.index((n,), slice(None, bad))
@@ -451,9 +451,9 @@ def test_a_slice_whose_bound_is_a_size_reads_it_as_numpy_does() -> None:
             if _bound_value(sr.dim(size), sizes) >= 0:
                 assert _length(size, item, sizes) == _bound_value(sr.dim(length), sizes), (size, item, sizes)
     answer = sr.slice_length(3, slice(None, m))
-    assert isinstance(answer, Unknown) and answer.likely == Known(3), answer
-    for value in range(3, 9):
-        assert _length("3", slice(None, m), {"m": value}) == 3
+    assert isinstance(answer, Unknown) and answer.likely == Known(m), answer
+    assert _length("3", slice(None, m), {"m": 2}) == 2
+    assert sr.slice_length(2, slice(None, m)).likely == Known(2)  # type: ignore[union-attr]
     # With `a >= 1` the slice starts at the end of an axis of 1: nothing is selected.
     a, b = sr.dim("a"), sr.dim("b")
     assert sr.slice_length(1, slice(a, b), facts=sr.Facts().at_least("a", 1)) == Known(0)
