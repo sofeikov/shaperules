@@ -28,7 +28,7 @@ from ._assemble import (
     meet_split,
 )
 from ._cases import Later, either, holding, split, split_open, with_cases
-from ._context import LIBRARY
+from ._context import ACTIVE, LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, PadNegative, ScalarRepeat
 from ._read import (
@@ -1698,9 +1698,13 @@ class FoundRule:
             TypeError: When a setting's keyword is not text or its value
                 is not hashable, such as a list where a tuple is meant.
         """
-        names = self.names
-        if len(self.ranks) > len(_LETTERS) or any(r is not None and r < 0 for r in self.ranks):
+        if not isinstance(self.ranks, tuple):
+            raise TypeError(f"ranks is a tuple of ints or None, not {type(self.ranks).__name__}: {self.ranks!r}")
+        if len(self.ranks) > len(_LETTERS) or any(
+            r is not None and (isinstance(r, bool) or not isinstance(r, int) or r < 0) for r in self.ranks
+        ):
             raise ValueError(f"not the ranks of operands: {self.ranks!r}")
+        names = self.names
         if not self.many and len(self.results) != 1:
             raise ValueError("a rule of one result has one shape in results")
         for result in self.results:
@@ -1850,9 +1854,13 @@ def _function_name(name: object) -> str:
 
 
 def _value_key(value: object) -> tuple[Any, ...]:
-    """A hashable, type-aware key for a setting value, distinguishing equal values of different types."""
+    """A hashable, type-aware key for a setting value, matching `_same_value`."""
     if isinstance(value, tuple):
         return (type(value), tuple(_value_key(item) for item in value))
+    if is_bool(value):
+        return (bool, bool(value))
+    if is_one(value):
+        return (int, as_integer(value))
     return (type(value), value)
 
 
@@ -1895,11 +1903,14 @@ def register(name: str, rule: FoundRule, replace: bool = False) -> None:
     if "." not in name.strip("."):
         raise ValueError(f"a registered function has a dotted name, such as 'scipy.signal.fftconvolve': {name!r}")
     rule.check()
-    held = _REGISTERED.setdefault(name, {})
     key = _rule_key(rule)
-    if key in held and not replace:
+    held = _REGISTERED.get(name)
+    if held is not None and key in held and not replace:
         raise ValueError(f"a rule for {name!r} at these ranks and settings is registered already; pass replace=True")
-    held[key] = rule
+    if held is None:
+        _REGISTERED[name] = {key: rule}
+    else:
+        held[key] = rule
 
 
 def unregister(name: str) -> None:
@@ -2092,7 +2103,7 @@ def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
                 likely_raises = refused("found", message, exception, sizes=(a, b))
     for pattern, exception in rule.raises:
         held = [_maybe_in_class(ch, size) for ch, size in zip(pattern, sizes, strict=True)]
-        if False in held:
+        if False in held or not _pattern_possible(pattern, sizes):
             continue
         at = ", ".join(f"{n}={fmt(s)}" for ch, n, s in zip(pattern, names, sizes, strict=True) if ch != "*")
         if all(held):
@@ -2134,6 +2145,17 @@ def _answer(name: str, rule: FoundRule, sizes: list[Dim]) -> Outcome[Any]:
     if likely_raises is not None:
         return Unknown(reason, likely_raises)
     return Unknown(reason, Known(tuple(shapes) if rule.many else shapes[0]))
+
+
+def _pattern_possible(pattern: str, sizes: Sequence[Dim]) -> bool:
+    """Whether all class constraints of `pattern` can hold at once for `sizes` under active facts."""
+    checks: list[Condition] = []
+    for ch, size in zip(pattern, sizes, strict=True):
+        if ch == "*" or isinstance(size, AnyDim):
+            continue
+        op, bound = {"0": ("==", 0), "1": ("==", 1), "2": (">=", 2), "+": (">=", 1)}[ch]
+        checks.append(compare(size, op, bound))
+    return len(checks) < 2 or all_of(*checks).under(ACTIVE.get()) is not False
 
 
 def _in_class(ch: str, size: int) -> bool:

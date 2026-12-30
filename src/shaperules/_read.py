@@ -251,17 +251,41 @@ def shape_argument(value: object) -> object:
     return tuple(as_integer(item) for item in cast("Iterable[object]", value))
 
 
+def text_integer(item: str) -> object:
+    """A size written as text: the integer it spells, such as `"-2"` or `"-2*1"`, or the text, to be read as a size."""
+    try:
+        return int(item.strip())
+    except ValueError:
+        pass
+    from .dims import _formula
+
+    try:
+        value = _formula(item)
+    except ValueError:
+        return item
+    return value if type(value) is int else item
+
+
 def past_intp_in(rule: str, sizes: object) -> Refused | None:
     """The refusal of a size past `intp` in a shape argument, as NumPy's `ValueError`, or None.
 
     Only under a library that converts sizes to `intp`; `sizes` is the
     argument as `shape_argument` reads it.
     """
-    if not isinstance(sizes, tuple) or isinstance(sizes, PolyForm) or not checks_intp():
+    if not checks_intp() or isinstance(sizes, PolyForm):
         return None
-    for size in sizes:
-        if type(size) is int and not -INTP <= size < INTP:
-            return refused("argument-overflow", f"{rule}: the size {size} does not fit intp", "ValueError")
+    if isinstance(sizes, str):
+        from .dims import listed
+
+        items: Iterable[object] = listed(sizes)
+    elif isinstance(sizes, tuple):
+        items = sizes
+    else:
+        return None
+    for size in items:
+        value = text_integer(size) if isinstance(size, str) else size
+        if type(value) is int and not -INTP <= value < INTP:
+            return refused("argument-overflow", f"{rule}: the size {value} does not fit intp", "ValueError")
     return None
 
 
