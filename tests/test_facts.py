@@ -1926,3 +1926,94 @@ def test_reshape_and_requires_negative_target_under_facts(
                 assert pre.necessary.holds(sizes), (src, dst_tuple, given, sizes, pre.necessary)
 
 
+def test_reshape_negative_one_with_equal_and_floor_facts() -> None:
+    heads = sr.Facts().equal("d", "h*hd").at_least("h", 1).at_least("b", 1).at_least("t", 1)
+    b, t, h, hd, n, k = (sr.sym(name) for name in ("b", "t", "h", "hd", "n", "k"))
+    assert sr.reshape(("b", "t", "d"), ("b", "t", "h", "hd"), facts=heads) == Known((b, t, h, hd))
+    assert sr.reshape(("b", "t", "d"), ("b", "t", "h", -1), facts=heads) == Known((b, t, h, hd))
+
+    even = sr.Facts().at_least("n", 1).multiple_of("n", 2)
+    assert sr.reshape(("n//2", 2, 3), ("n", 3), facts=even) == Known((n, 3))
+    assert sr.reshape(("n//2", 2, 3), ("n", -1), facts=even) == Known((n, 3))
+
+    # Symbolic quotient, 0 elements, floor in rest, nested floor, and powers of a floor.
+    assert sr.reshape(("n//2", 2, "k"), ("n", -1), facts=even) == Known((n, k))
+    assert sr.reshape(("n//2", 2, 0), ("n", -1), facts=even) == Known((n, 0))
+    assert sr.reshape(("n", 3), ("n//2", 2, -1), facts=even) == Known((sr.dim("n//2"), 2, 3))
+    assert sr.reshape(("n//2", "n//2", 4), ("n", -1), facts=even) == Known((n, n))
+    assert sr.reshape(("n//2", "n//2", 2), ("n", -1), facts=even) == Known((n, sr.dim("n//2")))
+    nested = sr.Facts().at_least("n", 1).multiple_of("n", 6).multiple_of("m", 3)
+    assert sr.reshape(("(n//2 + m)//3", 6), ("n + 2*m", -1), facts=nested) == Known((sr.dim("n + 2*m"), 1))
+    # Sum of floors with different divisors.
+    six = sr.Facts().at_least("n", 1).multiple_of("n", 2).at_least("m", 1).multiple_of("m", 3)
+    assert sr.reshape(("n//2 + m//3", 6), ("3*n + 2*m", -1), facts=six) == Known((sr.dim("3*n + 2*m"), 1))
+    # Floor inside a non-divisible outer floor still simplifies when exact.
+    assert sr.reshape(("((n//2)*2 + 1)//3", 3), ("(n + 1)//3", -1), facts=even) == Known((sr.dim("(n + 1)//3"), 3))
+    # Fact-introduced quotient through factored reshape.
+    even_hd = sr.Facts().equal("d", "h*hd").multiple_of("hd", 2).at_least("h", 1)
+    assert sr.reshape(("d",), ("2*h", -1), facts=even_hd) == Known((sr.dim("2*h"), sr.dim("hd//2")))
+    # Combination of equal fact introducing a name and floor division.
+    both = sr.Facts().equal("d", "h*hd").multiple_of("n", 2).at_least("h", 1).at_least("n", 1)
+    assert sr.reshape(("n//2", 2, "d"), ("n", "h", -1), facts=both) == Known((n, h, hd))
+    # Call-local name is still preferred when one exists.
+    same = sr.Facts().equal("b", "a").at_least("c", 1)
+    assert sr.reshape(("b", "c"), ("c", -1), facts=same) == Known((sr.sym("c"), b))
+
+    # When rest may be 0, answer Unknown with a >= 1 split rather than unsound Known.
+    heads_zero = sr.Facts().equal("d", "h*hd")
+    r_heads = sr.reshape(("b", "t", "d"), ("b", "t", "h", -1), facts=heads_zero)
+    assert isinstance(r_heads, Unknown) and r_heads.likely == Known((b, t, h, hd))
+    assert r_heads.cases is not None
+    assert r_heads.cases.at({"b": 2, "t": 3, "h": 4, "hd": 5}) == Known((2, 3, 4, 5))
+    assert isinstance(r_heads.cases.at({"b": 2, "t": 3, "h": 0, "hd": 5}), Refused)
+
+    even_zero = sr.Facts().multiple_of("n", 2)
+    r_even = sr.reshape(("n//2", 2, 3), ("n", -1), facts=even_zero)
+    assert isinstance(r_even, Unknown) and r_even.likely == Known((n, 3))
+    assert r_even.cases is not None
+    assert r_even.cases.at({"n": 4}) == Known((4, 3))
+    assert isinstance(r_even.cases.at({"n": 0}), Refused)
+
+    r_rest = sr.reshape(("n", 3), ("n//2", 2, -1), facts=even_zero)
+    assert isinstance(r_rest, Unknown) and r_rest.likely == Known((sr.dim("n//2"), 2, 3))
+    assert r_rest.cases is not None
+    assert r_rest.cases.at({"n": 4}) == Known((2, 2, 3))
+    assert isinstance(r_rest.cases.at({"n": 0}), Refused)
+
+    r_zero_elem = sr.reshape(("n//2", 2, 0), ("n", -1), facts=even_zero)
+    assert isinstance(r_zero_elem, Unknown) and r_zero_elem.likely == Known((n, 0))
+    assert r_zero_elem.cases is not None
+    assert r_zero_elem.cases.at({"n": 4}) == Known((4, 0))
+    assert isinstance(r_zero_elem.cases.at({"n": 0}), Refused)
+
+    # Without divisibility (or with normalized (n-1)//2), floor must remain opaque.
+    no_div = sr.Facts().at_least("n", 1)
+    assert isinstance(sr.reshape(("n//2", 2, 3), ("n", -1), facts=no_div), Unknown)
+    assert isinstance(sr.reshape(("(n-1)//2", 2, 3), ("n", -1), facts=even), Unknown)
+    # Divisor cancelled to 0 in rest refuses.
+    assert isinstance(sr.reshape(("n",), ("n - 2*(n//2)", -1), facts=even), Refused)
+
+    # Works identically across all library dialects.
+    for lib in (
+        sr.library("numpy"),
+        sr.library("torch"),
+        sr.library("jax"),
+        sr.library("jax", x64=True),
+        sr.library("mlx"),
+        sr.library("array-api-strict"),
+    ):
+        assert lib.reshape(("b", "t", "d"), ("b", "t", "h", "hd"), facts=heads) == Known((b, t, h, hd)), lib.name
+        assert lib.reshape(("b", "t", "d"), ("b", "t", "h", -1), facts=heads) == Known((b, t, h, hd)), lib.name
+        assert lib.reshape(("n//2", 2, 3), ("n", 3), facts=even) == Known((n, 3)), lib.name
+        assert lib.reshape(("n//2", 2, 3), ("n", -1), facts=even) == Known((n, 3)), lib.name
+
+    # repair_graph proposes no edits for the already-valid chains.
+    heads_chain = Chain({"x": ("b", "t", "d")}, [Step("reshape", Ref("x"), ("b", "t", "h", -1))])
+    even_chain = Chain({"x": ("n//2", 2, 3)}, [Step("reshape", Ref("x"), ("n", -1))])
+    heads_repairs = sr.repair_graph(heads_chain, facts=heads)
+    even_repairs = sr.repair_graph(even_chain, facts=even)
+    assert len(heads_repairs) == 1 and heads_repairs[0].edits == () and heads_repairs[0].result == (b, t, h, hd)
+    assert len(even_repairs) == 1 and even_repairs[0].edits == () and even_repairs[0].result == (n, 3)
+
+
+
