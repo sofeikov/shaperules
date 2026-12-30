@@ -317,6 +317,9 @@ class GraphRepair:
     result: Shape
     guard: Condition = field(default=TRUE)
 
+    def __hash__(self) -> int:
+        return hash((self.edits, self.chain, frozenset(self.shapes.items()), self.result, self.guard))
+
     def __reduce__(
         self,
     ) -> tuple[
