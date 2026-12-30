@@ -1083,7 +1083,8 @@ def _by_value(
         else:
             small = _CELL_AT[key](values.probes, profile, nout, _SMALL[key])
             assert small is not None
-            doubts.append((profile, small, _WORDS[key]))
+            typical = _typical_cell(key, values.probes, profile, nout, small)
+            doubts.append((profile, typical, _WORDS[key]))
             continue
         if key == _PY_INT or cell != table:
             found.append(cell)
@@ -1104,8 +1105,10 @@ def _by_value(
         return Unknown(f"what {name} does with the Python {_plural(operands, library)} "
                        f"{_listing(operands, library.dtypes)} is not tabulated", None if len(errors) > 1 else answer)
     likely: Known[tuple[str, ...]] | Refused | None = answer
-    if found:
-        cell = _combine_values([*found, *(small for _, small, _ in doubts)], [], table, converted_first=converted_first)
+    if found or any(typical != table for _, typical, _ in doubts):
+        cell = _combine_values(
+            [*found, *(typical for _, typical, _ in doubts)], [], table, converted_first=converted_first
+        )
         guess = None if cell is None else _value_answer(name, cell, table, answer, operands, given, library)
         likely = None if isinstance(guess, Unknown) else guess
     others = sorted(
@@ -1325,6 +1328,34 @@ def _float_cell_at(probes: tuple[float, ...], profile: str, nout: int, value: fl
             return None
         return at(edge) if at(edge) == at(inner) else None  # type: ignore[arg-type]
     return at(below) if at(below) == at(above) else None
+
+
+def _typical_cell(key: str, probes: tuple[Any, ...], profile: str, nout: int, small: str) -> str:
+    """The likely cell of a Python number given only by its type.
+
+    Normally the answer at `_SMALL[key]` (`1`, `1.0`, `1j`). Where that
+    value is short-circuited to succeed while both neighbours (or `2` and
+    `-1` for an `int`, when only `0`/`1` succeed) refuse, as in torch's
+    `power` of `uint16` or `float8` tensors, return the refusal cell so
+    `likely` does not claim a type that almost every value refuses.
+    """
+    if _is_error(small):
+        return small
+    if key == _PY_INT:
+        two = _cell_at(probes, profile, nout, 2)
+        neg = _cell_at(probes, profile, nout, -1)
+        if two is not None and _is_error(two) and neg is not None and _is_error(neg):
+            return two
+        return small
+    if key == "py:float":
+        for i, probe in enumerate(probes):
+            if _same_float(probe, 1.0) and 0 < i < len(probes) - 1:
+                left = profile[(i - 1) * nout:i * nout]
+                right = profile[(i + 1) * nout:(i + 2) * nout]
+                if left == right and _is_error(left):
+                    return left
+        return small
+    return small
 
 
 def _float_cell_near(probes: tuple[float, ...], profile: str, nout: int, value: float) -> str | None:
