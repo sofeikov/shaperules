@@ -303,15 +303,18 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
                         compare.answer_text(answer_rep, library)]
                 ]
             # Sequence of repeat counts whose total passes signed 32-bit int.
-            asked_rep_total = rules.repeat((3,), [10**9] * 3, axis=0)
-            answer_rep_total = library.answer(lambda a: rep_fn(a, [10**9] * 3, axis=0), [((3,), "float32")])
-            got_rep_total = verdict(asked_rep_total, answer_rep_total)
-            counts.setdefault("repeat", Counter())[got_rep_total] += 1
-            if got_rep_total.startswith("wrong"):
-                wrong["repeat|repeat|" + got_rep_total] = [
-                    1, [0, "repeat((3,), [10**9] * 3, axis=0)", str(asked_rep_total),
-                        compare.answer_text(answer_rep_total, library)]
-                ]
+            # Guarded to jax32 only: in jax64, 3 * 10**9 fits in int64 and jnp.repeat
+            # materializes a 3B-element host index array (~24 GB), OOM-killing the runner.
+            if name == "jax32":
+                asked_rep_total = rules.repeat((3,), [10**9] * 3, axis=0)
+                answer_rep_total = library.answer(lambda a: rep_fn(a, [10**9] * 3, axis=0), [((3,), "float32")])
+                got_rep_total = verdict(asked_rep_total, answer_rep_total)
+                counts.setdefault("repeat", Counter())[got_rep_total] += 1
+                if got_rep_total.startswith("wrong"):
+                    wrong["repeat|repeat|" + got_rep_total] = [
+                        1, [0, "repeat((3,), [10**9] * 3, axis=0)", str(asked_rep_total),
+                            compare.answer_text(answer_rep_total, library)]
+                    ]
             asked_pad = rules.pad((100,), np.int8(20))
             pad_fn = library.call("pad")
             answer_pad = library.answer(lambda a: pad_fn(a, np.int8(20)), [((100,), "float32")])
