@@ -114,7 +114,7 @@ def _solve_one(
     elif rule is Rule.RESHAPE:
         cands = _solve_reshape(step, first_shape, out_demand, facts, max_solutions)
     elif rule is Rule.BROADCAST_TO:
-        cands = _solve_broadcast_to(step, out_demand, facts, max_solutions)
+        cands = _solve_broadcast_to(step, first_shape, out_demand, facts, max_solutions)
     elif rule is Rule.INDEX:
         cands = _solve_index(step, first_shape, out_demand, facts, max_solutions)
     elif rule in (Rule.CONCATENATE, Rule.STACK):
@@ -691,6 +691,7 @@ def _size_left(in_shape: Shape | None, others: Sequence[Any], facts: Facts | Non
 
 def _solve_broadcast_to(
     step: Step,
+    in_shape: Shape | None,
     out_demand: ShapeDemand,
     facts: Facts | None,
     limit: int,
@@ -698,9 +699,18 @@ def _solve_broadcast_to(
     """Solve `broadcast_to` target directly from `out_demand` at any DAG depth."""
     if not _has_field(step, "target"):
         return []
-    edits: list[Step] = []
-    for target in instantiate_targets(out_demand, None, facts=facts, limit=limit):
-        edits.append(_replace_fields(step, ("target", target)))
+    targets = instantiate_targets(out_demand, None, facts=facts, limit=limit)
+    if not targets and in_shape is not None and run_at(in_shape) is None:
+        # Fill open slots from `in_shape` without filtering by element count.
+        found = [
+            target for option in _options(out_demand)
+            for target in _demanded_shapes(option, in_shape, facts)
+            if demand_accepts(out_demand, target, facts)
+        ]
+        unique = list(dict.fromkeys(found))
+        proven = [target for target in unique if demand_proven(out_demand, target, facts)]
+        targets = (proven + [target for target in unique if target not in proven])[:limit]
+    edits = [_replace_fields(step, ("target", target)) for target in targets]
     target_arg = _argument(step, "target")
     if _one_size(target_arg):
         edits.append(_replace_fields(step, ("target", (target_arg,))))
@@ -737,17 +747,17 @@ def _solve_index(
             rest = [x for j, x in enumerate(items) if j != i]
             _append_key(variants, seen, rest[0] if len(rest) == 1 else tuple(rest))
 
-    # Insert a None at every position.
-    for pos in range(len(items) + 1):
-        _append_key(variants, seen, tuple([*items[:pos], None, *items[pos:]]))
-
-    # Move an existing None or strip all Nones.
+    # Move each existing None to every other position.
     for i, item in enumerate(items):
-        if item is not None:
+        if item is None:
             rest = [x for j, x in enumerate(items) if j != i]
             for pos in range(len(rest) + 1):
-                _append_key(variants, seen, tuple([*rest[:pos], item, None, *rest[pos:]]))
-                _append_key(variants, seen, tuple([*rest[:pos], None, item, *rest[pos:]]))
+                if pos != i:
+                    _append_key(variants, seen, tuple([*rest[:pos], None, *rest[pos:]]))
+
+    # Insert a None at every position, or strip all Nones.
+    for pos in range(len(items) + 1):
+        _append_key(variants, seen, tuple([*items[:pos], None, *items[pos:]]))
     _append_key(variants, seen, tuple(x for x in items if x is not None))
 
     return [_replace_fields(step, ("key", variant)) for variant in variants[:limit]]
@@ -782,11 +792,26 @@ def _solve_join(
     return edits
 
 
+def _binary_operands(step: Step) -> tuple[Any, Any] | None:
+    """Read `(a, b)` operands of a binary contraction, or None if missing, duplicated, or over-supplied."""
+    order = _field_order(step.rule)
+    if len(step.args) > len(order):
+        return None
+    for idx, name in enumerate(order):
+        if idx < len(step.args) and name in step.kwargs:
+            return None
+    if not (_has_field(step, "a") and _has_field(step, "b")):
+        return None
+    return _argument(step, "a"), _argument(step, "b")
+
+
 def _solve_exchange(step: Step) -> list[Step]:
     """Exchange the two operands of a binary contraction."""
-    if len(step.args) != 2:
+    operands = _binary_operands(step)
+    if operands is None:
         return []
-    return [Step(step.rule, step.args[1], step.args[0], **dict(step.kwargs))]
+    a, b = operands
+    return [_replace_fields(step, ("a", b), ("b", a))]
 
 
 def _solve_tensordot(
@@ -799,10 +824,11 @@ def _solve_tensordot(
     """Solve `tensordot` operand exchange or contraction `axes`."""
     del out_demand
     edits = _solve_exchange(step)
-    if len(step.args) != 2:
+    operands = _binary_operands(step)
+    if operands is None:
         return edits
-    a = _shape_at(step.args[0], values)
-    b = _shape_at(step.args[1], values)
+    a = _shape_at(operands[0], values)
+    b = _shape_at(operands[1], values)
     if a is None or b is None or run_at(a) is not None or run_at(b) is not None:
         return edits
     max_n = min(len(a), len(b))
@@ -828,10 +854,11 @@ def _solve_vecdot(
 ) -> list[Step]:
     """Solve `vecdot` contraction axis."""
     del out_demand, facts
-    if len(step.args) < 2:
+    operands = _binary_operands(step)
+    if operands is None:
         return []
-    a = _shape_at(step.args[0], values)
-    b = _shape_at(step.args[1], values)
+    a = _shape_at(operands[0], values)
+    b = _shape_at(operands[1], values)
     if a is None or b is None or run_at(a) is not None or run_at(b) is not None:
         return []
     rank = max(len(a), len(b))
@@ -935,8 +962,8 @@ def _demanded_shapes(demand: ShapeDemand, source_shape: Shape | None, facts: Fac
         yield from _sized_shapes(slots, source, demand.numel, facts)
         return
     if source is None:
-        if all(s.kind is SlotKind.EXACT and s.dim is not None for s in slots):
-            yield tuple(s.dim for s in slots if s.dim is not None)
+        if slots and len(slots) >= demand.min_rank:
+            yield from _sized_shapes(slots, None, demand.numel, facts)
         return
 
     # A suffix is lined up with the last axes of the source.
