@@ -28,24 +28,20 @@ from enum import StrEnum
 from typing import Any, cast
 
 from . import _dialect, _gate, _smt, forms
-from ._context import LIBRARY
 from ._dialect import Dialect, library
 from .cases import FALSE, TRUE, AnyOf, Case, Cases, Condition, _is_small, _reduce, all_of, any_of, compare
 from .chains import (
     _PATH_LENGTH,
     MAX_PATHS,
     Chain,
-    Ref,
     _carry_pins,
     _either,
     _fresh_in,
     _Known,
     _live_after,
     _minted,
-    _resolve,
     _tidy_guard,
     _told,
-    _wide_ids,
 )
 from .dims import AnyDim, Dim, Run, Shape, as_shape, dim, dim_or_int, substitute_shape
 from .facts import Contradiction, Facts
@@ -63,15 +59,7 @@ __all__ = [
 ]
 
 _MAX_CASES = 256
-_NO_FACTS_RULES: frozenset[Rule] = frozenset({
-    Rule.CAN_CAST,
-    Rule.PRODUCT_DTYPE,
-    Rule.REDUCE_DTYPE,
-    Rule.RESULT_TYPE,
-    Rule.UFUNC_DTYPE,
-    Rule.UFUNC_DTYPES,
-    Rule.UFUNC_METHOD_DTYPE,
-})
+_NO_FACTS_RULES: frozenset[Rule] = _dialect._DTYPE_RULES
 _NOT_SHAPED_SIZED: frozenset[Rule] = _dialect.SIZED
 _FREE_NAME_KINDS = frozenset({"newshape", "newshape or None", "counts", "pad widths", "slice"})
 
@@ -210,37 +198,6 @@ def _check_facts(facts: Facts | None) -> Facts:
     raise TypeError(f"facts must be a Facts object or None, not {type(facts).__name__}")
 
 
-def _effective_call(
-    rule: Rule, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> tuple[Rule, tuple[Any, ...], dict[str, Any]]:
-    """Map `Rule.RAVEL` onto `Rule.RESHAPE` with `newshape=(-1,)`, leaving other rules unchanged."""
-    if rule is not Rule.RAVEL:
-        return rule, args, kwargs
-    if args:
-        return Rule.RESHAPE, (args[0], (-1,)), {k: v for k, v in kwargs.items() if k != "shape"}
-    if "shape" in kwargs:
-        rest = {k: v for k, v in kwargs.items() if k != "shape"}
-        return Rule.RESHAPE, (kwargs["shape"], (-1,)), rest
-    return Rule.RESHAPE, args, kwargs
-
-
-def _call_dialect(
-    dialect: Dialect,
-    rule: Rule,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-    facts: Facts,
-) -> Outcome[Any]:
-    if rule is Rule.RAVEL:
-        if args:
-            return dialect.reshape(args[0], (-1,), facts=facts)
-        return dialect.reshape(kwargs["shape"], (-1,), facts=facts)
-    fn = cast(Callable[..., Outcome[Any]], getattr(dialect, rule.value))
-    if rule in _NO_FACTS_RULES:
-        return fn(*args, **kwargs)
-    return fn(*args, **kwargs, facts=facts)
-
-
 def _add_dim_nonneg(value: Any, call_names: set[str], nonneg: list[Dim]) -> None:
     if isinstance(value, PolyForm):
         call_names.update(forms.names(value))
@@ -303,7 +260,7 @@ def _collect_call_domain(
     kwargs: dict[str, Any],
 ) -> tuple[set[str], list[Dim]]:
     """Collect variable names and operand sizes that must stay non-negative."""
-    eff_rule, eff_args, eff_kwargs = _effective_call(rule, args, kwargs)
+    eff_rule, eff_args, eff_kwargs = _dialect._effective_call(rule, args, kwargs)
     call_names: set[str] = set()
     nonneg: list[Dim] = []
     if eff_rule in _NO_FACTS_RULES:
@@ -349,16 +306,6 @@ def _collect_call_domain(
     return call_names, nonneg
 
 
-def _replace_refs(value: Any) -> Any:
-    if isinstance(value, Ref):
-        return ()
-    if type(value) is list:
-        return [_replace_refs(item) for item in value]
-    if type(value) is tuple:
-        return tuple(_replace_refs(item) for item in value)
-    return value
-
-
 def _collect_chain_domain(chain: Chain) -> tuple[set[str], list[Dim]]:
     call_names: set[str] = set()
     nonneg: list[Dim] = []
@@ -368,8 +315,7 @@ def _collect_chain_domain(chain: Chain) -> tuple[set[str], list[Dim]]:
                 call_names.update(forms.names(size))
                 nonneg.append(size)
     for step in chain.steps:
-        dummy_args = tuple(_replace_refs(arg) for arg in step.args)
-        dummy_kwargs = {k: _replace_refs(v) for k, v in step.kwargs.items()}
+        dummy_args, dummy_kwargs = step._resolve_args(None)
         step_names, step_nonneg = _collect_call_domain(step.rule, dummy_args, dummy_kwargs)
         call_names.update(step_names)
         nonneg.extend(step_nonneg)
@@ -387,7 +333,7 @@ def _is_bug_risk(
     """Whether `answer` is an unsplit `Unknown` caused by a library bug guard or `UNKNOWN_BY_DESIGN`."""
     if not isinstance(answer, Unknown) or answer.cases is not None:
         return False
-    eff_rule, eff_args, eff_kwargs = _effective_call(rule, args, kwargs)
+    eff_rule, eff_args, eff_kwargs = _dialect._effective_call(rule, args, kwargs)
     if eff_rule in dialect.bugs:
         bug_kwargs = eff_kwargs if eff_rule in _NO_FACTS_RULES else {**eff_kwargs, "facts": facts}
         try:
@@ -415,16 +361,7 @@ def _apply_limits(
         cell_facts = cell_when.facts_part(facts)
     except Contradiction:
         return None
-    eff_rule, eff_args, eff_kwargs = _effective_call(rule, args, kwargs)
-    token = LIBRARY.set(dialect._profile)
-    try:
-        limited = dialect._limited(eff_rule, then, eff_args, {**eff_kwargs, "facts": cell_facts})
-    finally:
-        LIBRARY.reset(token)
-    if isinstance(limited, Refused):
-        label_kwargs = eff_kwargs
-        return _dialect._relabel(limited, dialect._profile, eff_rule, eff_args, label_kwargs)
-    return then
+    return dialect._apply_limit(rule, then, args, kwargs, cell_facts)
 
 
 def _expand_outcome(
@@ -811,7 +748,7 @@ def _intersect_outcomes(
         unsplit_args, unsplit_kwargs = args_a, kwargs_a
         unsplit_is_right = False
 
-    eff_rule, _, _ = _effective_call(rule, unsplit_args, unsplit_kwargs)
+    eff_rule, _, _ = _dialect._effective_call(rule, unsplit_args, unsplit_kwargs)
     if eff_rule not in unsplit_dialect.held or eff_rule in _NO_FACTS_RULES or len(known_cases) <= 1:
         return [(TRUE, ans_a, ans_b, None, None)], False
 
@@ -827,7 +764,7 @@ def _intersect_outcomes(
             sub_ans = unsplit_ans
             sub_bug: bool | None = base_bug
         else:
-            sub_ans = _call_dialect(unsplit_dialect, rule, unsplit_args, unsplit_kwargs, sub_facts)
+            sub_ans = unsplit_dialect._call_rule(rule, unsplit_args, unsplit_kwargs, facts=sub_facts)
             sub_bug = _is_bug_risk(unsplit_dialect, rule, unsplit_args, unsplit_kwargs, sub_ans, sub_facts)
         if not isinstance(sub_ans, Unknown) or sub_ans.cases is not None or sub_bug != base_bug:
             any_improved = True
@@ -905,8 +842,8 @@ def diverge(
     call_names, nonneg_list = _collect_call_domain(resolved_rule, args, kwargs)
     nonneg = _dedupe_nonneg(nonneg_list)
 
-    ans_a = _call_dialect(dialect_a, resolved_rule, args, kwargs, base_facts)
-    ans_b = _call_dialect(dialect_b, resolved_rule, args, kwargs, base_facts)
+    ans_a = dialect_a._call_rule(resolved_rule, args, kwargs, facts=base_facts)
+    ans_b = dialect_b._call_rule(resolved_rule, args, kwargs, facts=base_facts)
 
     cells, hit_budget = _intersect_outcomes(
         dialect_a, dialect_b, resolved_rule, args, kwargs, args, kwargs, ans_a, ans_b, base_facts, _MAX_CASES
@@ -1024,17 +961,12 @@ def diverge_chain(
         overflow = False
 
         for state in states:
-            args_a = tuple(_resolve(arg, state.shapes_a) for arg in step.args)
-            kwargs_a = {k: _resolve(v, state.shapes_a) for k, v in step.kwargs.items()}
-            args_b = tuple(_resolve(arg, state.shapes_b) for arg in step.args)
-            kwargs_b = {k: _resolve(v, state.shapes_b) for k, v in step.kwargs.items()}
-            wide = (
-                *_wide_ids((step.args, *step.kwargs.values()), state.shapes_a),
-                *_wide_ids((step.args, *step.kwargs.values()), state.shapes_b),
-            )
+            args_a, kwargs_a = step._resolve_args(state.shapes_a)
+            args_b, kwargs_b = step._resolve_args(state.shapes_b)
+            wide = (*step._wide_ids(state.shapes_a), *step._wide_ids(state.shapes_b))
             with _gate._allow_wide_shapes(wide):
-                ans_a = _call_dialect(dialect_a, step.rule, args_a, kwargs_a, state.facts)
-                ans_b = _call_dialect(dialect_b, step.rule, args_b, kwargs_b, state.facts)
+                ans_a = dialect_a._call_rule(step.rule, args_a, kwargs_a, facts=state.facts)
+                ans_b = dialect_b._call_rule(step.rule, args_b, kwargs_b, facts=state.facts)
                 cells, hit_budget = _intersect_outcomes(
                     dialect_a,
                     dialect_b,

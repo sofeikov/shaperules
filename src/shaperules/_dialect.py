@@ -358,6 +358,43 @@ class Dialect:
         # Pickled as the call to `library` that gives it, which returns the same object.
         return (_library_of, (self.name, dict(self._settings)))
 
+    def _call_rule(
+        self,
+        rule: Rule,
+        args: tuple[Any, ...],
+        kwargs: Mapping[str, Any] = MappingProxyType({}),
+        *,
+        facts: Facts | None = None,
+    ) -> Outcome[Any]:
+        """Invoke `rule` on this dialect, mapping `Rule.RAVEL` onto `reshape(..., (-1,))`."""
+        eff_rule, eff_args, eff_kwargs = _effective_call(rule, args, kwargs)
+        fn = cast(Callable[..., Outcome[Any]], getattr(self, eff_rule.value))
+        if facts is not None and eff_rule not in _DTYPE_RULES and "facts" not in eff_kwargs:
+            eff_kwargs["facts"] = facts
+        return fn(*eff_args, **eff_kwargs)
+
+    def _apply_limit(
+        self,
+        rule: Rule,
+        answer: Outcome[Any],
+        args: tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+        facts: Facts | None = None,
+    ) -> Outcome[Any]:
+        """Apply this dialect's `max_axes`/`max_size` limits to an expanded `Known` case, relabeling any refusal."""
+        if self._limited is None or not isinstance(answer, Known):
+            return answer
+        eff_rule, eff_args, eff_kwargs = _effective_call(rule, args, kwargs)
+        call_kwargs = {**eff_kwargs, "facts": facts} if facts is not None else eff_kwargs
+        token = LIBRARY.set(self._profile)
+        try:
+            limited = self._limited(eff_rule, answer, eff_args, call_kwargs)
+        finally:
+            LIBRARY.reset(token)
+        if isinstance(limited, Refused):
+            return _relabel(limited, self._profile, eff_rule, eff_args, eff_kwargs)
+        return answer
+
 
 _RULE_FUNCTIONS: dict[Rule, Callable[..., Any]] = {
     Rule(name): value.__func__ for name, value in vars(Dialect).items() if isinstance(value, staticmethod)
@@ -538,6 +575,32 @@ def kept(profile: Library, name: Rule | str, bug: Bug, args: tuple[Any, ...], kw
         return _bug_asker(rule, bug)(args, kwargs, rule(*args, **kwargs))
     finally:
         LIBRARY.reset(token)
+
+
+_DTYPE_RULES: frozenset[Rule] = frozenset({
+    Rule.CAN_CAST,
+    Rule.PRODUCT_DTYPE,
+    Rule.REDUCE_DTYPE,
+    Rule.RESULT_TYPE,
+    Rule.UFUNC_DTYPE,
+    Rule.UFUNC_DTYPES,
+    Rule.UFUNC_METHOD_DTYPE,
+})
+"""Outcome-returning dtype rules that take no `facts` keyword argument."""
+
+
+def _effective_call(
+    rule: Rule, args: tuple[Any, ...], kwargs: Mapping[str, Any]
+) -> tuple[Rule, tuple[Any, ...], dict[str, Any]]:
+    """Map `Rule.RAVEL` onto `Rule.RESHAPE` with `newshape=(-1,)`, leaving other rules unchanged."""
+    if rule is not Rule.RAVEL:
+        return rule, args, dict(kwargs)
+    if args:
+        return Rule.RESHAPE, (args[0], (-1,)), {k: v for k, v in kwargs.items() if k != "shape"}
+    if "shape" in kwargs:
+        rest = {k: v for k, v in kwargs.items() if k != "shape"}
+        return Rule.RESHAPE, (kwargs["shape"], (-1,)), rest
+    return Rule.RESHAPE, args, dict(kwargs)
 
 
 SHAPED: frozenset[Rule] = frozenset({

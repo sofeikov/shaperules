@@ -37,7 +37,7 @@ from . import indexing as _indexing
 from . import reshaping as _reshaping
 from ._assemble import apart_when_large
 from ._context import ACTIVE, LIBRARY, charge_layout
-from ._gate import _allow_wide_shapes, _is_sequence, _shown, gated_layout, is_scalar_int, is_shape
+from ._gate import _is_sequence, _shown, gated_layout, is_scalar_int, is_shape, ungated
 from ._libraries.records import SqueezeOther
 from ._read import _AxisInt
 from .cases import (
@@ -92,6 +92,11 @@ from .elementwise import broadcast_to as _broadcast_to
 from .facts import Contradiction, Facts, _given, _with_points, uses_facts
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown, UnsupportedArgument, refused
+
+_index_shape = ungated(_indexing.index)
+_squeeze_shape = ungated(_axes.squeeze)
+_reshape_shape = ungated(_reshaping.reshape)
+_broadcast_to_shape = ungated(_broadcast_to)
 
 Stride = Dim | int
 """A stride in elements: a size that may be negative, such as `-1` or `-n`."""
@@ -272,8 +277,7 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
     for item in items:
         if not (item is None or item is Ellipsis or isinstance(item, slice) or is_scalar_int(item)):
             raise TypeError(f"a layout follows basic indexing only, not {item!r}: arrays, masks and bools copy")
-    with _allow_wide_shapes((id(layout.shape),)):
-        answer = _indexing.index(layout.shape, key)
+    answer = _index_shape(layout.shape, key)
     if isinstance(answer, Refused):
         return answer
     if isinstance(answer, Unknown) and isinstance(answer.likely, Refused):
@@ -413,8 +417,7 @@ def squeeze(
         The layout of the view. `Unknown` where the shape rule is: an axis
         that may or may not be 1.
     """
-    with _allow_wide_shapes((id(layout.shape),)):
-        answer = _axes.squeeze(layout.shape, axis)
+    answer = _squeeze_shape(layout.shape, axis)
     if isinstance(answer, Refused):
         return answer
     rank = len(layout.shape)
@@ -520,8 +523,7 @@ def reshape(
         The likely reading of an `Unknown` is the answer when every name
         is at least 2.
     """
-    with _allow_wide_shapes((id(layout.shape),)):
-        shape_answer = _reshaping.reshape(layout.shape, newshape)
+    shape_answer = _reshape_shape(layout.shape, newshape)
     answer = _reshape(layout, newshape, shape_answer)
     if not isinstance(answer, Unknown):
         return answer
@@ -551,8 +553,7 @@ def _reshape(
     layout: Layout, newshape: Sequence[DimLike] | DimLike, shape_answer: Outcome[Shape] | None = None
 ) -> Outcome[Reshaped]:
     if shape_answer is None:
-        with _allow_wide_shapes((id(layout.shape),)):
-            answer = _reshaping.reshape(layout.shape, newshape)
+        answer = _reshape_shape(layout.shape, newshape)
     else:
         answer = shape_answer
     if isinstance(answer, Refused):
@@ -601,8 +602,7 @@ def ravel(layout: Layout, *, facts: Facts | None = None) -> Outcome[Reshaped]:
         are equal; its likely reading is the answer when every name is at
         least 2, or else the likely reading of `c_contiguous`.
     """
-    with _allow_wide_shapes((id(layout.shape),)):
-        shape_answer = _reshaping.reshape(layout.shape, (-1,))
+    shape_answer = _reshape_shape(layout.shape, (-1,))
     answer = _ravel(layout, shape_answer)
     if not isinstance(answer, Unknown):
         return answer
@@ -613,8 +613,7 @@ def ravel(layout: Layout, *, facts: Facts | None = None) -> Outcome[Reshaped]:
 
 def _ravel(layout: Layout, shape_answer: Outcome[Shape] | None = None) -> Outcome[Reshaped]:
     if shape_answer is None:
-        with _allow_wide_shapes((id(layout.shape),)):
-            answer = _reshaping.reshape(layout.shape, (-1,))
+        answer = _reshape_shape(layout.shape, (-1,))
     else:
         answer = shape_answer
     if isinstance(answer, Refused):
@@ -1357,8 +1356,7 @@ def _stretched(operand: Layout, shape: Sizes) -> list[Layout] | Refused | Unknow
     if extra > 0:
         lead = sizes[:extra]
         if any(not can_be(d, 1) for d in lead):
-            with _allow_wide_shapes((id(sizes), id(shape))):
-                refusal = _broadcast_to(sizes, shape)
+            refusal = _broadcast_to_shape(sizes, shape)
             if isinstance(refusal, Unknown):
                 # A size of the target that may be negative: no shape, and no assignment, at those sizes.
                 return Unknown(refusal.reason, Known(False))
@@ -1368,8 +1366,7 @@ def _stretched(operand: Layout, shape: Sizes) -> list[Layout] | Refused | Unknow
             listing = ", ".join(fmt(d) for d in lead if not equal(d, 1))
             return Unknown(f"the operand has more axes than the target, so {listing} must be 1", Known(False))
         sizes, steps = sizes[extra:], steps[extra:]
-    with _allow_wide_shapes((id(sizes), id(shape))):
-        answer = _broadcast_to(sizes, shape)
+    answer = _broadcast_to_shape(sizes, shape)
     if isinstance(answer, Refused):
         return answer
     if isinstance(answer, Unknown):

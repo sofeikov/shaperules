@@ -35,11 +35,14 @@ import itertools
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from . import axes, elementwise, forms, functions, indexing, layout, products, reshaping
 from ._context import _WALK_LAYOUT_BUDGET, LAYOUT_BUDGET, LayoutBudget
 from ._gate import _allow_wide_shapes, gated, is_scalar_int
+
+if TYPE_CHECKING:
+    from ._dialect import Dialect
 from .cases import (
     FALSE,
     MAX_EXPANDED,
@@ -386,6 +389,32 @@ class Step:
     ]:
         return (_step, (self.rule, _thaw(self.args), _thaw(self.kwargs)))
 
+    def _resolve_args(
+        self, shapes: Mapping[str | int, Shape] | None
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        """Resolve all `Ref`s in `args` and `kwargs` from `shapes`, or to `()` when `shapes` is None."""
+        args = tuple(_resolve(arg, shapes) for arg in self.args)
+        kwargs = {key: _resolve(value, shapes) for key, value in self.kwargs.items()}
+        return args, kwargs
+
+    def _wide_ids(self, shapes: Mapping[str | int, Shape]) -> tuple[int, ...]:
+        """Object ids of shapes resolved from earlier steps (`Ref(int)`) in this step's arguments."""
+        return _wide_ids((self.args, *self.kwargs.values()), shapes)
+
+    def _call(
+        self,
+        dialect: Dialect | None,
+        shapes: Mapping[str | int, Shape],
+        facts: Facts | None = None,
+    ) -> Outcome[Any]:
+        """Resolve `self` against `shapes` and call its rule on `dialect` (or NumPy), allowing wide `Ref` shapes."""
+        args, kwargs = self._resolve_args(shapes)
+        wide = self._wide_ids(shapes)
+        with _allow_wide_shapes(wide):
+            if dialect is not None:
+                return dialect._call_rule(self.rule, args, kwargs, facts=facts)
+            return _SHAPE_RULES[self.rule](*args, **kwargs, facts=facts)
+
 
 MAX_CHAIN_STEPS = 256
 """The most steps one `Chain` holds."""
@@ -634,9 +663,9 @@ def _check_ref(ref: Ref, step_index: int, inputs: Mapping[str, Shape]) -> None:
         raise ValueError(f"step {step_index}: reference to step {ref.to} must name an earlier step")
 
 
-def _resolve(value: Any, shapes: Mapping[str | int, Shape]) -> Any:
+def _resolve(value: Any, shapes: Mapping[str | int, Shape] | None) -> Any:
     if isinstance(value, Ref):
-        return shapes[value.to]
+        return () if shapes is None else shapes[value.to]
     kind = type(value)
     if kind is list:
         return [_resolve(item, shapes) for item in value]
@@ -1513,15 +1542,6 @@ def _index_ordered(key: Any, shape: Shape, facts: Facts) -> Condition:
     return any_of(*(negate(is_one(size)) for size in left), all_of(*one_long))
 
 
-def _operands(value: Any) -> list[Ref]:
-    """Every `Ref` in a step's argument, in lists and tuples too."""
-    if isinstance(value, Ref):
-        return [value]
-    if type(value) in (list, tuple):
-        return [ref for item in value for ref in _operands(item)]
-    return []
-
-
 def _positive_constants(facts: Facts) -> Facts:
     """The facts that pin a name to a positive integer constant `k >= 1`."""
     pinned = [(who, value) for who, value in facts._fixed.items() if type(value) is int and value >= 1]
@@ -1589,7 +1609,7 @@ def _unlaid(step: Step, state: _State, shape: Shape) -> _Unlaid | None:
     """The result of a step the shape rule answered where it may not be in C order, or None where it is."""
     assert state.layouts is not None
     held = state.layouts
-    refs = [ref for arg in (*step.args, *step.kwargs.values()) for ref in _operands(arg)]
+    refs = list(_refs((step.args, *step.kwargs.values())))
     if step.rule in _C_ORDER_RULES:
         return None
     if step.rule in (Rule.DOT, Rule.INNER) and all(state.shapes[ref.to] for ref in refs):
@@ -1647,10 +1667,8 @@ def _given_by(
     state = _State(TRUE, shapes, Facts() if facts is None else facts, layouts)
     for at in sorted(needed):
         step = chain.steps[at]
-        args = tuple(_resolve(arg, state.shapes) for arg in step.args)
-        kwargs = {key: _resolve(value, state.shapes) for key, value in step.kwargs.items()}
-        wide = _wide_ids((step.args, *step.kwargs.values()), state.shapes)
-        with _allow_wide_shapes(wide):
+        args, kwargs = step._resolve_args(state.shapes)
+        with _allow_wide_shapes(step._wide_ids(state.shapes)):
             answer = lookup(step.rule)(*args, **kwargs, facts=state.facts)
         if not isinstance(answer, Known):
             return _Unlaid(f"the shape {step.rule} gives is not proven", ())
@@ -1838,7 +1856,7 @@ def _narrowed(trail: _Trail, case: Condition, shape: Shape, known: _Known) -> _T
         return None
 
 
-def _past_limits(dialect: Any | None, step: Step, state: _State, shape: Shape, facts: Facts) -> bool:
+def _past_limits(dialect: Dialect | None, step: Step, state: _State, shape: Shape, facts: Facts) -> bool:
     """Whether the limits of `dialect` refuse a step whose result has `shape`.
 
     Its rules hold only a `Known` answer to them, not the cases of an
@@ -1846,9 +1864,8 @@ def _past_limits(dialect: Any | None, step: Step, state: _State, shape: Shape, f
     """
     if dialect is None or dialect._limited is None:
         return False
-    kwargs = {key: _resolve(value, state.shapes) for key, value in step.kwargs.items()}
-    held = dialect._limited(step.rule, Known(shape), _resolve(step.args, state.shapes), {**kwargs, "facts": facts})
-    return isinstance(held, Refused)
+    args, kwargs = step._resolve_args(state.shapes)
+    return isinstance(dialect._apply_limit(step.rule, Known(shape), args, kwargs, facts), Refused)
 
 
 def _walk(
@@ -1893,7 +1910,6 @@ def _walk_with_guard(
     `unknown` holds the lengths of masks (`_minted`) of the whole chain, where
     `chain` is the end of one and the shapes of its first steps are its inputs.
     """
-    lookup = _step_lookup(dialect)
     if facts is None:
         base_facts = Facts()
     elif isinstance(facts, Facts):
@@ -2000,13 +2016,7 @@ def _walk_with_guard(
                         continue
                     answer: Outcome[Any] = view_answer
             if not handled_view:
-                rule_fn = lookup(step.rule)
-                args = tuple(_resolve(arg, state.shapes) for arg in step.args)
-                kwargs = {k: _resolve(v, state.shapes) for k, v in step.kwargs.items()}
-                kwargs["facts"] = state.facts
-                wide = _wide_ids((step.args, *step.kwargs.values()), state.shapes)
-                with _allow_wide_shapes(wide):
-                    answer = rule_fn(*args, **kwargs)
+                answer = step._call(dialect, state.shapes, state.facts)
 
             if isinstance(answer, Refused):
                 continue
@@ -2329,9 +2339,10 @@ def _step_lookup(dialect: Any | None) -> Callable[[Rule], Callable[..., Outcome[
         return _SHAPE_RULES.__getitem__
 
     def lookup(rule: Rule) -> Callable[..., Outcome[Any]]:
-        if rule is Rule.RAVEL:
-            return lambda shape, *, facts=None: dialect.reshape(shape, (-1,), facts=facts)
-        return getattr(dialect, rule.value)  # type: ignore[no-any-return]
+        def call(*args: Any, **kwargs: Any) -> Outcome[Any]:
+            return cast(Outcome[Any], dialect._call_rule(rule, args, kwargs))
+
+        return call
 
     return lookup
 
