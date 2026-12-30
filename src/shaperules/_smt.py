@@ -100,7 +100,7 @@ _MAX_REMAINDERS = 64
 _MAX_WAYS = 4
 """How many parts of a condition joined by "or" are tried one by one before Z3 is asked."""
 
-_MAXOPEN_PINS = 3
+_MAX_OPEN_PINS = 3
 """`_solve_unique_impl` stops looking for pinned names after this many it cannot decide."""
 
 _MAX_MINIMIZE_STEPS = 32
@@ -227,9 +227,10 @@ class _Groups:
                 found = self._facts[next(iter(reached))], self.stated
             else:
                 found = tuple(fact for fact in self.stated if self._group[fact[0]] in reached), self.stated
+            if len(self._seen) >= _MOST_VIEWS:
+                self._seen.clear()
             self._seen[reached] = found
         return found
-
 
     def compared(self, left: Dim | int, op: str, right: Dim | int) -> _order.Verdict:
         """`compared`, kept."""
@@ -262,6 +263,9 @@ _MISSING = object()
 
 _MOST_COMPARED = 4096
 """How many comparisons are kept with the facts they were asked under."""
+
+_MOST_VIEWS = 1024
+"""How many sets of groups are kept with the facts that they hold."""
 
 
 @lru_cache(maxsize=1024)
@@ -1042,7 +1046,7 @@ def _solve_unique_impl(
     remaining = list(names)
     pinned: list[tuple[str, int]] = []
     undecided = 0
-    while remaining and undecided < _MAXOPEN_PINS:
+    while remaining and undecided < _MAX_OPEN_PINS:
         name = remaining.pop(0)
         model_env, other, model = _decide_cached(name)
         if other == "unsat":

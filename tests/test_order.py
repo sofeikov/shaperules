@@ -8,8 +8,10 @@ from typing import Any
 import pytest
 
 import shaperules as sr
-from shaperules import _order, _smt, _witness, dims, forms
-from shaperules.cases import AllOf, AnyOf, Compare, Condition
+from shaperules import _order, _points, _smt, _witness, dims, forms
+from shaperules.cases import AllOf, AnyOf, Compare, Condition, all_of, any_of, compare
+
+from .test_smt import contexts
 
 
 def _literal(pick: random.Random, names: str) -> Condition:
@@ -118,3 +120,27 @@ def test_facts_of_other_names_change_no_answer() -> None:
         assert repr(one) == repr(other)
         assert isinstance(one, sr.Unknown) and isinstance(other, sr.Unknown)
         assert repr(one.cases) == repr(other.cases)
+
+
+def test_facts_that_leave_a_name_alone_are_not_asked_about(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bounds of a name that no fact ties to another say all there is: the other facts are not looked at."""
+    facts = sr.Facts().at_least("a", 11).at_least("b", 11).equal("d", "a*b").equal("d", "c*c+7")
+    made, answer = contexts(monkeypatch, lambda: sr.squeeze(("n",), facts=facts))
+    assert made == 0 and isinstance(answer, sr.Unknown)
+
+
+def test_points_ask_the_order_before_z3(monkeypatch: pytest.MonkeyPatch) -> None:
+    facts = sr.Facts().at_most("a", "b").at_most("b", "c")
+    condition = all_of(compare("a", "<=", "c"), any_of(compare("a", "<=", "b"), compare("a", "==", 1)))
+    seen = _points.seeing(facts, ("a", "b", "c"))
+    assert seen._seen is not None
+    assert contexts(monkeypatch, lambda: _points.prove_condition(seen, condition)) == (0, True)
+
+
+def test_the_groups_of_facts_kept_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_smt, "_MOST_VIEWS", 8)
+    groups = _smt._Groups(tuple((f"a{i}", ">=", 1) for i in range(8)))
+    for one, other in itertools.combinations(range(8), 2):
+        short, whole = groups.views((f"a{one}", f"a{other}"))
+        assert {who for who, _, _ in short} == {f"a{one}", f"a{other}"} and whole == groups.stated
+        assert len(groups._seen) <= 8

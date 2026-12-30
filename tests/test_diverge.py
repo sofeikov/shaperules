@@ -543,10 +543,11 @@ def _spelled(report: DivergenceReport) -> list[Any]:
     return [(r.kind, r.step, str(r.when), repr(r.left), repr(r.right), r.witness) for r in report.regimes]
 
 
-@pytest.mark.parametrize("steps", [3, 7])
-def test_a_long_chain_of_slices_is_as_python_slices(steps: int) -> None:
+@pytest.mark.parametrize("steps, regimes", [(3, 5), (7, 9), (12, 12)])
+def test_a_long_chain_of_slices_is_as_python_slices(steps: int, regimes: int) -> None:
+    # Of 12 slices, Z3 settles some impossible cells only by the shorter condition they would be shown with.
     report = diverge_chain("numpy", "jax", _sliced(steps))
-    assert report.complete and report.agrees and len(report.regimes) == steps + 2
+    assert report.complete and report.agrees and len(report.regimes) == regimes
     draw = random.Random(steps)
     met = set()
     for _ in range(300):
@@ -588,6 +589,24 @@ def test_a_chain_past_its_budget_leaves_its_paths_open(monkeypatch: pytest.Monke
     open_ = [r for r in report.regimes if r.kind is DivergenceKind.UNPROVEN]
     assert open_ and all(r.left == Unknown("too many comparisons") and r.step == 4 for r in open_)
     assert _spelled(report) == _spelled(diverge_chain("numpy", "jax", _sliced(5)))
+
+
+def test_a_chain_that_matches_by_name_draws_no_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes = {"x": ("b", "d0"), **{f"w{i}": (f"d{i}", f"d{i + 1}") for i in range(6)}}
+    chain = Chain(sizes, [Step("matmul", Ref(i - 1) if i else Ref("x"), Ref(f"w{i}")) for i in range(6)])
+    drawn: list[None] = []
+    asked = sys.modules["shaperules.diverge"]._Asked
+    take = asked._take
+    monkeypatch.setattr(asked, "_take", lambda self, rows: drawn.append(None) or take(self, rows))
+    assert diverge_chain("numpy", "jax", chain).agrees and not drawn
+    assert diverge_chain("numpy", "jax", _sliced(3)).agrees and drawn
+
+
+def test_a_call_that_splits_alike_is_compared_case_by_case() -> None:
+    # 27 cases on each side make 729 pairs, of which 27 can hold: only those count towards the most cells of a call.
+    key = tuple(slice(sr.dim(f"s{i}"), sr.dim(f"e{i}")) for i in range(3))
+    report = diverge("numpy", "torch", "index", ("a", "b", "c"), key)
+    assert report.complete and report.agrees and len(report.regimes) == 27
 
 
 def test_the_same_split_of_both_libraries_meets_case_by_case() -> None:

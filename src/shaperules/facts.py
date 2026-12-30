@@ -876,11 +876,11 @@ class Facts:
                 swaps = self._swaps[within] = _Swaps(within, self._low, self._high)
             if swaps.reads(value):
                 if want_low:
-                    found = swaps.asked( forms.neg(value))
+                    found = swaps.asked(forms.neg(value))
                     if found is not None and (low is None or -found > low):
                         low = -found
                 if want_high:
-                    found = swaps.asked( value)
+                    found = swaps.asked(value)
                     if found is not None and (high is None or found < high):
                         high = found
         if divided and isinstance(value, PolyForm) and _mixed(value, within):
@@ -2258,14 +2258,14 @@ class _Swaps:
     """
 
     __slots__ = (
-        "cut", "_left", "_low", "_high", "_rows", "_by_form", "_of", "_adds", "_takes", "_ranges", "_holding",
+        "cut", "_work", "_low", "_high", "_rows", "_by_form", "_of", "_adds", "_takes", "_ranges", "_holding",
         "_loose", "_plain", "_removed", "_made",
     )  # fmt: skip
 
     def __init__(self, within: Iterable[tuple[str, Dim]], low: Mapping[str, int], high: Mapping[str, int]) -> None:
         self.cut = False
         """Whether the work ran out, so that a lesser bound may have been left out."""
-        self._left = _SWAP_WORK
+        self._work = [_SWAP_WORK]
         self._low, self._high = dict(low), dict(high)
         self._rows: list[_Row] = []
         self._made: dict[tuple[PolyForm, str, PolyForm], PolyForm | None] = {}
@@ -2391,15 +2391,15 @@ class _Swaps:
 
     def asked(self, value: PolyForm) -> int | None:
         """`most` of a size asked about, with work of its own, so that no question depends on another."""
-        self._left = _SWAP_WORK
-        return self.most(None, value)
+        return self.most(None, value, [_SWAP_WORK])
 
-    def most(self, who: str | None, value: PolyForm) -> int | None:
+    def most(self, who: str | None, value: PolyForm, work: list[int] | None = None) -> int | None:
         """The least of the greatest values the swaps of a size give.
 
         Args:
             who: The name the size bounds, as `_greatest` takes it, or None for the value of the size itself.
             value: The size, which does not hold `who`.
+            work: How many terms may still be read, counted down in place. That of all the facts if not given.
 
         Returns:
             The greatest value, or None where no swap gives one.
@@ -2407,6 +2407,7 @@ class _Swaps:
         Raises:
             Contradiction: When a bound comes back to `who` and leaves it no size.
         """
+        work = self._work if work is None else work
         if value._degree > 1 or value._depth:
             firsts = self._firsts(value)
         else:
@@ -2426,14 +2427,14 @@ class _Swaps:
                 return None
         found: int | None = None
         for i in firsts:
-            if self._left <= 0:
+            if work[0] <= 0:
                 self.cut = True
                 break
             first = self._rows[i]
             if plain and self._unbound(first.tangled) and who not in first.tangled:
-                most = self._swap(who, row, first)
+                most = self._swap(who, row, first, work)
             else:
-                most = self._built(who, value, first, 2)
+                most = self._built(who, value, first, 2, work)
             if most is not None and (found is None or most < found):
                 found = most
         return found
@@ -2477,7 +2478,7 @@ class _Swaps:
                     out.add(a)
         return self._in_order((n,) for n in up - out)
 
-    def _built(self, who: str | None, value: PolyForm, fact: _Row, depth: int) -> int | None:
+    def _built(self, who: str | None, value: PolyForm, fact: _Row, depth: int, work: list[int]) -> int | None:
         """What a swap and those after it give, with each size built: the general way."""
         name = fact.key[0]
         assert isinstance(name, str)
@@ -2488,7 +2489,7 @@ class _Swaps:
             swapped = forms.substitute_bounded(value, {name: fact.form})
             if who is not None:
                 self._made[made] = swapped  # Asked again as the bounds of the names tighten.
-        self._left -= _BUILT_COST * (len(value.terms) + len(fact.terms))
+        work[0] -= _BUILT_COST * (len(value.terms) + len(fact.terms))
         if swapped is None:
             return None
         if who is None:
@@ -2504,15 +2505,15 @@ class _Swaps:
             for a in m:
                 held[a] = held.get(a, 0) + (1 if m.count(a) == 1 else len(swapped.terms))
         for i in self._firsts(swapped):
-            if self._left <= 0:
+            if work[0] <= 0:
                 self.cut = True
                 break
             fact = self._rows[i]
-            self._left -= 1
+            work[0] -= 1
             # The swap removes the terms that hold the name, and cancels no more than the terms it adds below 0.
             if unlimited > held.get(fact.key[0], 0) * (2 + len(fact.neg)):
                 continue
-            most = self._built(who, swapped, fact, depth - 1)
+            most = self._built(who, swapped, fact, depth - 1, work)
             if most is not None and (found is None or most < found):
                 found = most
         return found
@@ -2533,13 +2534,13 @@ class _Swaps:
             return top // (1 - own)
         return most if own == 1 or most is None else top + own * most
 
-    def _swap(self, who: str | None, row: _Row, first: _Row) -> int | None:
+    def _swap(self, who: str | None, row: _Row, first: _Row, work: list[int]) -> int | None:
         """What a swap by `first`, and each swap after it, gives, with no size built."""
         terms, more = row.terms, first.terms
         x = first.key
         me: forms.Monomial = () if who is None else (who,)
         times = terms[x]
-        self._left -= 2 + len(row.neg) + len(first.neg) + len(row.cancels) + len(first.cancels)
+        work[0] -= 2 + len(row.neg) + len(first.neg) + len(row.cancels) + len(first.cancels)
         open_, top = row.open + first.open, row.top + times * first.top
         most = self._range(x)[1]
         if most is None:
@@ -2603,10 +2604,10 @@ class _Swaps:
             by = own if y == me else terms.get(y, 0) + times * more.get(y, 0)
             if by <= 0:
                 continue
-            if self._left <= 0:
+            if work[0] <= 0:
                 self.cut = True
                 break
-            self._left -= 1 + len(second.neg) + len(taken)
+            work[0] -= 1 + len(second.neg) + len(taken)
             open2, top2 = open_ + second.open, top + by * second.top
             own2 = 0 if y == me else own
             if y != me:

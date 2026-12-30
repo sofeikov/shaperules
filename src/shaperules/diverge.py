@@ -83,10 +83,11 @@ _MAX_ASKED = 256
 _MAX_WITNESSES = 4
 """How many assignments of a bug-risk regime are tried for one at which the library has the bug."""
 
-_MOST_WORK = 6_000_000
+_MOST_WORK = 40_000_000
 """How many comparisons the cells of one chain may state in all, each cell taken for `_CELL_WORK` more.
 
-About a minute of work. The paths still open then end as `UNPROVEN`, after the same cell on every machine.
+The paths still open then end as `UNPROVEN`, after the same cell on every machine. The facts of each path and the
+questions to Z3 are not counted, so a chain of few cells that are hard to settle can take minutes within it.
 """
 _CELL_WORK = 500
 _POINTS = 256
@@ -532,7 +533,7 @@ class _Asked:
     never a verdict, and they live as long as the call.
     """
 
-    __slots__ = ("facts", "names", "nonneg", "points", "reduced", "tidied", "work", "_every", "_met", "_new")
+    __slots__ = ("facts", "names", "nonneg", "points", "reduced", "tidied", "work", "_begun", "_every", "_met", "_new")
 
     def __init__(self, facts: Facts, names: set[str], nonneg: tuple[Dim, ...]) -> None:
         self.facts = facts
@@ -546,6 +547,7 @@ class _Asked:
         self.tidied: dict[Condition, Condition | None] = {}
         self.points: _points.Points | None = None
         self.work = 0
+        self._begun = False
         self._met: list[dict[str, int]] = []
         self._new: list[dict[str, int]] = []
 
@@ -555,7 +557,13 @@ class _Asked:
         return self.work > _MOST_WORK
 
     def begin(self) -> None:
-        """Draw the first points, which the facts and the names alone decide."""
+        """Draw the first points, which the facts and the names alone decide.
+
+        Not before some cell holds at some sizes only: a chain whose shapes match by name has no use for them.
+        """
+        if self._begun:
+            return
+        self._begun = True
         drawn = _points.drawn(self.facts, self._every)
         if drawn is not None:
             self._take(drawn.rows(drawn.all, _POINTS))
@@ -591,6 +599,8 @@ class _Asked:
 
     def carry(self, paths: Sequence[Condition]) -> None:
         """Points for the next step: some of those on each path, one of each cell so far, and others close to them."""
+        if not self._begun:
+            return
         rows: dict[tuple[int, ...], dict[str, int]] = {}
 
         def add(row: dict[str, int]) -> None:
@@ -662,6 +672,16 @@ def _aligned_runs(shape_a: Shape, shape_b: Shape) -> bool:
     return True
 
 
+def _left_open(
+    asked: _Asked, when: Condition, left: Outcome[Any], right: Outcome[Any], step: int | None
+) -> tuple[list[Regime], bool]:
+    """The regime of a cell that Z3 left open, or none where the shorter condition it is shown with never holds."""
+    shown = asked.shown(when)
+    if shown == FALSE or _smt.prove_condition(asked.facts._stated, shown) is False:
+        return [], True
+    return [Regime(shown, DivergenceKind.UNPROVEN, left, right, None, step)], False
+
+
 def _compare_known_shapes(
     shape_a: Shape,
     shape_b: Shape,
@@ -682,7 +702,7 @@ def _compare_known_shapes(
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         return [Regime(asked.shown(cell_when), DivergenceKind.AGREE, left, right, None, step)], True
 
     has_run = any(isinstance(d, Run) for d in (*shape_a, *shape_b))
@@ -693,7 +713,7 @@ def _compare_known_shapes(
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         disjoint = (max_a is not None and max_a < min_b) or (max_b is not None and max_b < min_a)
         if disjoint:
             return [Regime(asked.shown(cell_when), DivergenceKind.SILENT_SHAPE, left, right, witness, step)], True
@@ -704,7 +724,7 @@ def _compare_known_shapes(
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         return [Regime(asked.shown(cell_when), DivergenceKind.SILENT_SHAPE, left, right, witness, step)], True
 
     has_any = False
@@ -737,17 +757,9 @@ def _compare_known_shapes(
                 )
             )
         elif verdict == "unknown":
-            out.append(
-                Regime(
-                    asked.shown(diff_when),
-                    DivergenceKind.UNPROVEN,
-                    left,
-                    right,
-                    None,
-                    step,
-                )
-            )
-            complete = False
+            open_regimes, impossible = _left_open(asked, diff_when, left, right, step)
+            out.extend(open_regimes)
+            complete = complete and impossible
 
     same_when = all_of(cell_when, known_eq)
     if same_when != FALSE:
@@ -761,17 +773,9 @@ def _compare_known_shapes(
             else:
                 out.append(Regime(same_shown, DivergenceKind.AGREE, left, right, None, step))
         elif verdict == "unknown":
-            out.append(
-                Regime(
-                    asked.shown(same_when),
-                    DivergenceKind.UNPROVEN,
-                    left,
-                    right,
-                    None,
-                    step,
-                )
-            )
-            complete = False
+            open_regimes, impossible = _left_open(asked, same_when, left, right, step)
+            out.extend(open_regimes)
+            complete = complete and impossible
 
     return out, complete
 
@@ -843,7 +847,7 @@ def _classify_cell(
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         is_bug_a = (
             left_bug
             if left_bug is not None
@@ -889,7 +893,7 @@ def _classify_cell(
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         return [Regime(asked.shown(cell_when), DivergenceKind.CRASH, left, right, witness, step)], True
 
     if isinstance(left, Refused) and isinstance(right, Refused):
@@ -907,7 +911,7 @@ def _classify_cell(
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         if same_exc is None:
             return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
         if not same_exc:
@@ -923,7 +927,7 @@ def _classify_cell(
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         if equal_val:
             return [Regime(asked.shown(cell_when), DivergenceKind.AGREE, left, right, None, step)], True
         return [Regime(asked.shown(cell_when), DivergenceKind.SILENT_DTYPE, left, right, witness, step)], True
@@ -1367,7 +1371,6 @@ def diverge_chain(
 
     call_names, nonneg_list = _collect_chain_domain(chain)
     asked = _Asked(base_facts, call_names, _dedupe_nonneg(nonneg_list))
-    asked.begin()
     if asked.possible(TRUE, asked.names) == "unsat":
         return DivergenceReport((), True)
 
@@ -1421,6 +1424,8 @@ def diverge_chain(
                     full_when, pins = _carry_pins(all_of(state.when, subst_when))
                     if full_when == FALSE:
                         continue
+                    if full_when != TRUE:
+                        asked.begin()
                     if asked.ran_out(full_when):
                         overflow = "too many comparisons"
                         break

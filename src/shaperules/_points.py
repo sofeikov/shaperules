@@ -17,7 +17,7 @@ from functools import lru_cache
 from random import Random
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-from . import _smt, _witness, forms
+from . import _order, _smt, _witness, forms
 from ._context import _LAYOUT_Z3_COST, charge_layout
 from .forms import PolyForm
 
@@ -458,6 +458,12 @@ def _all_alike(
 
     With None come sizes at which it is not so, where Z3 finds some.
     """
+    claim = _order.read_condition(condition)
+    if claim is not None:
+        # The sizes of the points keep to the facts, so these do not contradict each other.
+        other_way = _order.order(stated).allows((_order.opposite(claim) if holds else claim,))
+        if other_way is not None:
+            return (None if other_way else holds), ()
 
     def other(env: _smt._Env, asked: Any) -> list[Any]:
         return [env.z3.Not(asked) if holds else asked]

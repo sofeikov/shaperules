@@ -824,6 +824,12 @@ def _read(value: DimLike | int) -> Dim | int:
     return dim_or_int(value)
 
 
+def _coupled(known: Facts, *sizes: Dim | int) -> bool:
+    """Whether a fact ties a name of the sizes to another name: otherwise the bounds of the names say all there is."""
+    names = known._complex_names
+    return bool(names) and any(isinstance(size, PolyForm) and not names.isdisjoint(forms.names(size)) for size in sizes)
+
+
 def equal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     """Whether two sizes are equal for every assignment of their names.
 
@@ -851,7 +857,7 @@ def equal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         if isinstance(diff, PolyForm) and forms.has_floor(diff):
             return _smt.prove_poly((), diff, "==", 0) is True
         return False
-    if known._stated and (found := _smt.compared(known._stated, a, "==", b)) != _smt.OPEN:
+    if _coupled(known, a, b) and (found := _smt.compared(known._stated, a, "==", b)) != _smt.OPEN:
         return found is True
     if known.bounds(diff) == (0, 0):
         return True
@@ -906,7 +912,7 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         return not can_be(a, b, known)
     if forms.provably_ne(a, b):
         return True
-    if known is not None and known._stated and (found := _smt.compared(known._stated, a, "!=", b)) != _smt.OPEN:
+    if known is not None and _coupled(known, a, b) and (found := _smt.compared(known._stated, a, "!=", b)) != _smt.OPEN:
         return found is True
     if known is not None and known._fixed:
         sa, sb = known.simplify(a), known.simplify(b)
@@ -965,7 +971,7 @@ def can_be(value: DimLike, target: _AxisInt, facts: Facts | None = None) -> bool
         return value == target
     if not forms.can_equal(value, target):
         return False
-    if known is not None and known._stated:
+    if known is not None and _coupled(known, value):
         found = _smt.compared(known._stated, value, "==", target)
         if found != _smt.OPEN:
             return found is not False
@@ -991,7 +997,7 @@ def can_be(value: DimLike, target: _AxisInt, facts: Facts | None = None) -> bool
 
 def _prove_compare(a: Dim | int, op: str, b: Dim | int, known: Facts) -> bool | None:
     """Decide `a op b` under `known`: True when always true, False when always false, None when open."""
-    if known._stated and (found := _smt.compared(known._stated, a, op, b)) != _smt.OPEN:
+    if _coupled(known, a, b) and (found := _smt.compared(known._stated, a, op, b)) != _smt.OPEN:
         return found
     if isinstance(b, int) and (name := forms.as_name(a)) is not None:
         low, high = known.bounds(a)

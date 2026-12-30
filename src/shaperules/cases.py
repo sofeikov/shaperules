@@ -1730,17 +1730,14 @@ def _any_of(conditions: Sequence[Condition], opposites: Mapping[Condition, Condi
             if part == TRUE:
                 return TRUE
             flat[part] = None
+    if len(flat) < 2:
+        return next(iter(flat), FALSE)
     if any(
         _in_disjunction(negate(part) if (known := opposites.get(part)) is None else known, flat)
         for part in flat
     ):
         return TRUE
-    parts = tuple(flat)
-    if not parts:
-        return FALSE
-    if len(parts) == 1:
-        return parts[0]
-    return AnyOf(_in_order(parts))
+    return AnyOf(_in_order(tuple(flat)))
 
 
 def _in_disjunction(condition: Condition, flat: Mapping[Condition, None]) -> bool:
@@ -1754,6 +1751,7 @@ def _plus(value: Dim | int, c: int) -> Dim | int:
     return value + c if isinstance(value, int) else _difference(value, -c)
 
 
+@lru_cache(maxsize=1 << 13)
 def _on_one_name(name: str, a: int, c: int, op: str) -> Condition:
     """`a*name + c op 0` as a comparison of the name with an integer."""
     n = forms.atom(name)

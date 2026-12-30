@@ -2517,6 +2517,38 @@ def test_work_of_swaps_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
         sr.Facts().at_most("a", "b - 1").at_most("b", "c").at_most("c", "a")
 
 
+def test_work_of_one_question_is_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A question asked while another is worked out, as a second thread does, takes none of its work."""
+    k = 12
+
+    def asked(i: int) -> Any:
+        return sub(sr.dim("+".join(f"x{j}" for j in range(k) if j != i) + "+z1"), sr.dim("z2"))
+
+    f = sr.Facts().at_most("z1", "z2")
+    for i in range(k):
+        f = f.at_most(f"x{i}", "+".join(f"x{(i + j) % k}" for j in range(1, 5)) + f"-w{i}").at_most(f"x{i}", 50)
+
+    def bounds(i: int, work: int) -> tuple[int | None, int | None]:
+        monkeypatch.setattr(facts_module, "_SWAP_WORK", work)
+        f._met.clear()
+        return f.bounds(asked(i))
+
+    whole = bounds(1, 2**18)
+    enough = next(work for work in itertools.count(0, 10) if bounds(1, work) == whole)
+    assert enough
+    swap, inside = facts_module._Swaps._swap, [False]
+
+    def interrupted(self: Any, *args: Any) -> int | None:
+        if not inside[0]:
+            inside[0] = True
+            f.bounds(asked(5))
+        return swap(self, *args)
+
+    monkeypatch.setattr(facts_module._Swaps, "_swap", interrupted)
+    assert bounds(1, enough) == whole
+    assert inside[0]
+
+
 @st.composite
 def _swap_questions(
     draw: st.DrawFn,
