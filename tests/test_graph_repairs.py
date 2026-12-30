@@ -947,11 +947,11 @@ def test_guarded_repairs_through_other_libraries() -> None:
 
 
 def test_guarded_repairs_keep_the_limits_of_the_dialect() -> None:
-    chain = Chain({"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 64 + (5,))])
+    chain = Chain({"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 31 + (5,))])
     assert _told(sr.repair_graph(chain, allow_guarded=True))[0][2] == "n == 5 or n == 1"
-    assert sr.library("numpy", max_axes=64).repair_graph(chain, allow_guarded=True) == ()
-    wide = Chain({"x": (1,) * 32 + ("n",)}, [Step("dot", Ref("x"), ("k", 1))])
-    for rules, kept in ((sr, ["k == n"]), (sr.library("numpy", max_axes=64), [])):
+    assert sr.library("numpy", max_axes=31).repair_graph(chain, allow_guarded=True) == ()
+    wide = Chain({"x": (1,) * 32}, [Step("expand_dims", Ref("x"), 0)])
+    for rules, kept in ((sr, ["True"]), (sr.library("numpy", max_axes=32), [])):
         found = rules.repair_graph(wide, allow_guarded=True)
         assert [str(repair.guard) for repair in found if not repair.edits] == kept
 

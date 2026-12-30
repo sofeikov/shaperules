@@ -45,10 +45,10 @@ Every rule accepts a shape as a tuple or list of sizes, or as one string such as
 
     Each argument is first checked for its form: [Supported arguments](../reference/arguments.md) lists the forms, and any other raises `sr.UnsupportedArgument`. Control arguments in those forms:
 
-    - Control integers are plain Python `int` or signed / small unsigned NumPy integer scalars (`np.int8`–`np.int64`, `np.uint8`–`np.uint32`), bounded to `[-2**31, 2**31 - 1]` for axes, ranks, `diff`'s `n` and `tensordot`'s count, and `[-2**63, 2**63 - 1]` (`intp`) for sizes, shapes, counts, widths, `kth`, slice bounds and index items. Values outside those ranges, `np.uint64`, `np.bool_`, `IntEnum`, `__index__` objects and NumPy arrays raise `sr.UnsupportedArgument`.
+    - Control integers are plain Python `int` or signed / small unsigned NumPy integer scalars (`np.int8`–`np.int64`, `np.uint8`–`np.uint32`), bounded to `[-1024, 1024]` for axes, `diff`'s `n` and `tensordot`'s count, `[0, 32]` for `rank`, `[-10**15, 10**15]` for sizes and shapes, and `[-10**9, 10**9]` for counts, widths, `kth`, slice bounds and index items. Input shapes, axis sequences, `Mask`/`IntArray` shapes and index-key tuples are capped at 32 items. Values outside those ranges or caps, `np.uint64`, `np.bool_`, `IntEnum`, `__index__` objects and NumPy arrays raise `sr.UnsupportedArgument`.
     - Several axes of a reduction (`reduce` and `reduce_shape`) under NumPy and JAX are a `tuple` (a `list` raises `sr.UnsupportedArgument`); torch also accepts a `list`.
     - A Python `bool` is not an integer, but a Python `bool` in an index key is a mask, as in NumPy. Boolean flags such as `keepdims` take only a Python `bool` (`True` or `False`).
-    - Lists inside an index key are non-empty, flat and homogeneous: all plain Python `int`s in `intp` or all plain Python `bool`s. Nested or empty lists, ragged `pad_width` sequences and mixed int/bool lists raise `sr.UnsupportedArgument`.
+    - Lists inside an index key are non-empty, flat and homogeneous: all plain Python `int`s in `[-10**9, 10**9]` or all plain Python `bool`s. Nested or empty lists, ragged `pad_width` sequences and mixed int/bool lists raise `sr.UnsupportedArgument`.
 
     [Refusals](../reference/refusals.md) gives each refusal `kind` and exception. On a call with one fault, `refusal.raises` matches the exception the library raises; on a call with two or more faults at once, the rule returns `Refused` for one of them without promising which fault the library checks first. torch and JAX additionally narrow a few forms where their functions take fewer ([Supported arguments](../reference/arguments.md#under-torch-and-jax)).
 
@@ -1016,8 +1016,6 @@ When a key has several faults, the rule returns `Refused` for one of them (singl
 "the mask's size n on axis 0 must be 0 or the axis's size 3, and where that holds: index 7 is out of bounds for axis 1 with size 3"
 
 ```
-
-A mask alone in the key, with as many axes and as many elements as the array, is one index to NumPy, not an index array per axis, so the limit of 64 index arrays does not hold it: `index((1,) * 64, Mask((1,) * 64))` is `(k,)`, and the same mask beside `...` is refused.
 
 Where a mask meets an axis of another name, or index arrays meet sizes that may not broadcast, each place is a `Doubt`, as in `broadcast`: a mask's doubt is `index-mask-shape` with the mask's size and the axis's, and the arrays' is `index-broadcast`, at the axis of their broadcast shape counted from the back. The likely reading is the one where every pair of sizes is equal, so the mask fits and the arrays broadcast:
 

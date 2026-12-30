@@ -78,11 +78,8 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "JAX, both modes", where they are not NumPy's.
     assert differing(NUMPY.indexing, JAX32.indexing) == {
         "int_needs", "int_beside_arrays", "empty_axis_positions", "list_key", "scalar_bool_adjacency",
-        "empty_nested_list", "numpy_bool", "written_positions", "max_key",
-        "max_index_arrays", "default_int_key",
+        "empty_nested_list", "numpy_bool", "written_positions", "default_int_key",
     }
-    # JAX takes a key of any length and any number of index arrays (#147).
-    assert JAX32.indexing.max_key is None and JAX32.indexing.max_index_arrays is None
     assert [JAX32.indexing.int_needs(p) for p in (-4, -1, 0, 5)] == [1, 1, 1, 1]
     assert JAX32.indexing.int_beside_arrays is IntRole.POSITION
     assert JAX32.indexing.list_key is not None and JAX32.indexing.list_key.raises == "TypeError"
@@ -585,7 +582,9 @@ def test_the_axes_of_a_reduction_are_what_hashes(name: str) -> None:
     """Some reductions hash their axis, and a list or an array has no hash: under JAX none takes one (#186)."""
     jax = _jax()
     for axis in ([0], np.array([0]), np.array(0), (np.array(0),), range(1)):
-        with pytest.raises(sr.UnsupportedArgument, match=r"axis must be None, .* or a tuple of them under jax"):
+        with pytest.raises(
+            sr.UnsupportedArgument, match=r"axis must be None, .* or a tuple of at most 32 of them under jax"
+        ):
             jax.reduce_shape(name, (2, 3), axis)
         with pytest.raises(sr.UnsupportedArgument, match="under jax"):
             jax.reduce((2, 3), axis)

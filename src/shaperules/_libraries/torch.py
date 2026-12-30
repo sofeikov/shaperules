@@ -26,7 +26,6 @@ from types import MappingProxyType
 
 from ..outcome import Refusal
 from ..rules import Reduction as ReductionName
-from ..rules import Rule
 from . import generated, raises
 from .numpy import INDEXING as NUMPY_INDEXING
 from .numpy import REDUCTIONS as NUMPY_REDUCTIONS
@@ -74,8 +73,6 @@ INDEXING = Indexing(
     # A list of fewer than 32 items that holds a sequence, a slice, `...`, `None` or a tensor is a tuple.
     list_as_tuple=True,
     numpy_bool=False,
-    max_key=None,
-    max_index_arrays=None,
     lone_key_taken=False,
     zero_step_unknown=None,
     negative_doubled=False,
@@ -255,7 +252,6 @@ TORCH = Library(
     python_int_words=None,
     ints_in_object_arrays=False,
     methods_refused=frozenset(),
-    operand_axes={Rule.VECDOT: 64},
     arguments=ARGUMENTS,
     raises=raises.TORCH,
 )

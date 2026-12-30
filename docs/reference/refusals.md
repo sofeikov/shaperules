@@ -108,8 +108,7 @@ NumPy compares the shapes of the arrays of `stack` before it looks at the axis. 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
 | `index-out-of-bounds` | `IndexError` | `index` | An integer index is outside its axis for every assignment, an array of positions picks an element of an axis of size 0, or a position of a list or tuple written in the key is outside its axis where the advanced indices pick an element. NumPy 2.1 and 2.2 let a written position out of bounds pass when the result has no elements, so there the answer is `Unknown`, likely this refusal; torch always lets it pass there (`Indexing.written_positions`). MLX takes a negative integer `i` of a tuple key with no index array, on an axis of size `n`, as `i + 2n` where `-2n <= i <= -n - 2`, so `index((2, 3), (-4,))` is `(3,)` under MLX; an axis that may fall in that stretch is `Unknown` (`Indexing.negative_doubled`). For a written list the refusal names the first position out of bounds, in the order written, and `sizes` holds the size of the axis and that position; NumPy reads the positions of each array in turn, in the order the key writes them, so `index((1, 0), ([5, 0], [0]))` names axis 0. `axis` is the axis as the message counts it, and `sizes` is the size of the axis, then the integer as written; for an array of positions, the size alone. |
-| `index-too-many` | `IndexError` | `index` | The key names more axes than the array has, or, under NumPy, is a tuple of more than 128 items, twice its most axes, whatever the array (`Indexing.max_key`). |
-| `index-arrays` | `IndexError` | `index`, under NumPy; torch and JAX take any number | The key holds more than 64 index arrays, or 64 where the axes the index leaves besides them, its subspace, hold one element between them, as they do on an array with no axes: `index((), (True,) * 64)` (`Indexing.max_index_arrays`). An array of positions or a list counts one, a mask one for each of its axes, a bool one, an integer none; a mask alone in the key with as many axes and elements as the array is one index, and counts none. Where the axes left may hold one element, as `(n,)` does, the answer is `Unknown`. A slice of step 0 is refused first, as NumPy reads the steps before it counts the arrays. |
+| `index-too-many` | `IndexError` | `index` | The key names more axes than the array has. |
 | `index-ellipsis` | `IndexError` | `index` | The key holds more than one `...`. |
 | `index-mask-shape` | `IndexError` | `index` | An axis of a mask is neither 0 nor the size of the axis it covers. |
 | `index-broadcast` | `IndexError` | `index` | The arrays, masks and integers of an advanced index do not broadcast together. NumPy checks the masks against their axes and the integers against theirs first, so a mask that does not fit or an integer out of bounds is the refusal. Where the sizes may not broadcast, the likely refusal is this one too. |
@@ -145,17 +144,17 @@ Refused only by a `Dialect` made with a limit, `sr.library(name, max_axes=...)` 
 
 | Kind | Raises | Answered by | Meaning |
 |---|---|---|---|
-| `too-many-axes` | `ValueError`; `IndexError` from `index` and `stack`; `RuntimeError` for an operand of `dot`, `inner`, `broadcast` and `broadcast_arrays` | every rule that answers a shape, under `max_axes` | The result has more axes than `max_axes`. A run of axes counts as none, so a shape with one is refused only where its other axes are already too many. A `Known` with a run is answered as if the run were short enough, so where its rank may pass the limit it is not proved: `expand_dims(("*B",) + (1,) * 63, 0)` is `Known` under `max_axes=64`, and NumPy refuses it at every run that is not empty. NumPy's limit is 64. Under NumPy's limits `dot`, `inner`, `broadcast` and `broadcast_arrays` also refuse an operand of more than 32 axes, as `RuntimeError`, which NumPy's `dot`, `inner`, `broadcast_shapes` and `broadcast_arrays` raise; NumPy's limit there is 32 whatever `max_axes` is. |
+| `too-many-axes` | `ValueError`; `IndexError` from `index` and `stack` | every rule that answers a shape, under `max_axes` | The result has more axes than `max_axes`. A run of axes counts as none, so a shape with one is refused only where its other axes are already too many. A `Known` with a run is answered as if the run were short enough, so where its rank may pass the limit it is not proved: `expand_dims(("*B",) + (1,) * 31, 0)` is `Known` under `max_axes=32`, and refuses at every run that is not empty. Input shapes are capped at 32 explicit axes at the gate ([Supported arguments](arguments.md)), while operations such as `expand_dims`, `outer`, `tensordot`, `stack` or `index` with `None` can produce higher-rank results that `max_axes` holds to a ceiling (such as 32 or NumPy's 64). |
 | `size-too-large` | `ValueError` | every rule that answers a shape or a size, under `max_size` | A size of the result, or the product of its sizes other than 0, is larger than `max_size`: NumPy multiplies the sizes other than 0, so a result with no element is refused too. No size that is a formula is checked by its value at each assignment: it is held by its least value, so `n + 11` is refused under `max_size=10` and `n` is not, and a size that may be 0 counts as 1 in the product, a run of axes as none. NumPy's limit is `2**63 - 1` on a 64-bit platform; an array it allocates is held to its bytes too, the product times the size of one element ([Clients](../guide/clients.md#library-limits)). |
 
 ```python
 >>> import shaperules as sr
->>> np64 = sr.library("numpy", max_axes=64, max_size=2**63 - 1)
->>> np64.expand_dims((1,) * 64, 0).refusal.kind
+>>> np32 = sr.library("numpy", max_axes=32, max_size=2**63 - 1)
+>>> np32.expand_dims((1,) * 32, 0).refusal.kind
 'too-many-axes'
->>> np64.index((1,) * 64, None).refusal.raises
+>>> np32.index((1,) * 32, None).refusal.raises
 'IndexError'
->>> np64.broadcast((10**12,), (10**12, 1)).refusal.kind
+>>> np32.broadcast((10**12,), (10**12, 1)).refusal.kind
 'size-too-large'
 >>> sr.broadcast((10**12,), (10**12, 1))
 Known(value=(1000000000000, 1000000000000))
@@ -242,7 +241,6 @@ Each call below gets the refusal named on its line. The test suite runs this blo
 ...     sr.index((3, 4), (..., ...)),
 ...     sr.index((3, 4), sr.Mask((3, 5))),
 ...     sr.index((3, 4), (sr.IntArray((2,)), sr.IntArray((3,)))),
-...     sr.index((), (True,) * 64),
 ...     sr.index((3, 4), slice(None, None, 0)),
 ...     sr.nonzero(sr.Mask(())),
 ...     sr.ufunc_dtype("subtract", "bool", "bool"),
@@ -278,7 +276,6 @@ index-too-many        IndexError
 index-ellipsis        IndexError
 index-mask-shape      IndexError
 index-broadcast       IndexError
-index-arrays          IndexError
 slice-step-zero       ValueError
 nonzero-scalar        ValueError
 no-loop               TypeError

@@ -3,8 +3,10 @@
 An argument is refused unless its form is on the list of its kind (#186; see supported-arguments-design.md).
 The check is by exact type and value range, not by what an object answers to: an integer is `type(x) is int` or a
 signed or small unsigned NumPy integer scalar (never a bool, `np.uint64`, an `IntEnum` member, any other `int`
-subclass, an `__index__` object or a NumPy `ndarray`), within C `int` for axes and `intp` for sizes, counts, widths,
-positions and indices; a bool is `type(x) is bool` (never `np.bool_`); a sequence is a `tuple` or a `list` (never a
+subclass, an `__index__` object or a NumPy `ndarray`), within `[-1024, 1024]` for axes, `[0, 32]` for ranks,
+`[-10**15, 10**15]` for sizes and strides, and `[-10**9, 10**9]` for counts, widths, positions, slice bounds and
+index items; shapes have at most 32 explicit axes, axis sequences at most 32 items, and index-key tuples at most
+32 items; a bool is `type(x) is bool` (never `np.bool_`); a sequence is a `tuple` or a `list` (never a
 namedtuple, a generator, a set, a dict or a `range`). Nothing here imports NumPy or torch: a value that is one of
 their objects was made with that library loaded.
 
@@ -45,7 +47,13 @@ P = ParamSpec("P")
 R = TypeVar("R")
 _K = TypeVar("_K", bound=str)
 AXIS_LIMIT = 1024
-"""Axis, rank and small-count integer bound: `[-1024, 1024]`."""
+"""Axis and small-count integer bound: `[-1024, 1024]`."""
+
+MAX_AXES = 32
+"""Most explicit axes of an input shape, `rank` argument, or axis sequence: `32`."""
+
+MAX_KEY = 32
+"""Most items of an index key tuple: `32`."""
 
 SIZE_LIMIT = 10**15
 """Shape size and stride integer bound: `[-10**15, 10**15]`."""
@@ -104,6 +112,15 @@ def _int_within(value: object, limit: int) -> bool:
 def is_axis_int(value: object) -> bool:
     """One axis-range integer: a supported scalar integer in `[-1024, 1024]`."""
     return _int_within(value, AXIS_LIMIT)
+
+
+def is_rank(value: object) -> bool:
+    """One rank: a supported scalar integer in `[0, 32]`."""
+    if type(value) is int:
+        return 0 <= value <= MAX_AXES
+    if not is_scalar_int(value):
+        return False
+    return 0 <= int(cast(Any, value)) <= MAX_AXES
 
 
 def is_int(value: object) -> bool:
@@ -174,14 +191,18 @@ def _text_size_within(text: str, limit: int) -> bool:
 
 
 def _text_shape_within(text: str, limit: int) -> bool:
-    """Whether every size item in a shape written as text fits `[-limit, limit]`."""
+    """Whether every size item in a shape written as text fits `[-limit, limit]` and has at most `MAX_AXES` axes."""
     try:
         parts = listed(text)
     except ValueError:
         return True
+    explicit = 0
     for part in parts:
         if part.startswith("*"):
             continue
+        explicit += 1
+        if explicit > MAX_AXES:
+            return False
         if not _text_size_within(part, limit):
             return False
     return True
@@ -202,8 +223,12 @@ def _size_within(value: object, limit: int) -> bool:
 
 
 def is_axis_ints(value: object) -> bool:
-    """Several axis-range integers: a `tuple` or a `list` of them."""
-    return _is_sequence(value) and all(is_axis_int(item) for item in value)  # type: ignore[attr-defined]
+    """Several axis-range integers: a `tuple` or a `list` of at most `MAX_AXES` of them."""
+    return (
+        _is_sequence(value)
+        and len(cast(Sequence[object], value)) <= MAX_AXES
+        and all(is_axis_int(item) for item in cast(Sequence[object], value))
+    )
 
 
 def is_axes(value: object) -> bool:
@@ -240,13 +265,17 @@ def _allow_wide_shapes(ids: Iterable[int]) -> Iterator[None]:
 
 
 def is_shape(value: object) -> bool:
-    """A shape: text, or a `tuple`, `list` or `torch.Size` of sizes and runs."""
+    """A shape: text, or a `tuple`, `list` or `torch.Size` of at most `MAX_AXES` explicit sizes and runs."""
     if _is_shape_sequence(value):
         wide_ids = _WIDE_SHAPES.get()
         wide = bool(wide_ids) and id(value) in wide_ids
+        explicit = 0
         for item in value:  # type: ignore[attr-defined]
-            if isinstance(item, Run):
+            if isinstance(item, Run) or (type(item) is str and item.strip().startswith("*")):
                 continue
+            explicit += 1
+            if not wide and explicit > MAX_AXES:
+                return False
             if wide and ((type(item) is int and item >= 0) or type(item) is PolyForm):
                 continue
             if not is_size(item):
@@ -370,21 +399,23 @@ def _is_index_item(value: object) -> bool:
         from .indexing import IntArray, Mask
 
         _ARRAYS = (IntArray, Mask)
-    return isinstance(value, _ARRAYS) or is_control_int(value)
+    if isinstance(value, _ARRAYS):
+        return len(value.shape) <= MAX_AXES  # type: ignore[attr-defined]
+    return is_control_int(value)
 
 
 def is_index_key(value: object) -> bool:
-    """An index key: one item, or a `tuple` of them."""
+    """An index key: one item, or a `tuple` of at most `MAX_KEY` of them."""
     if type(value) is tuple:
-        return all(_is_index_item(item) for item in value)
+        return len(value) <= MAX_KEY and all(_is_index_item(item) for item in value)
     return _is_index_item(value)
 
 
 def is_mask(value: object) -> bool:
-    """A `Mask`."""
+    """A `Mask` of at most `MAX_AXES` axes."""
     from .indexing import Mask
 
-    return isinstance(value, Mask)
+    return isinstance(value, Mask) and len(value.shape) <= MAX_AXES
 
 
 def is_text(value: object) -> bool:
@@ -492,22 +523,33 @@ _SIZES = (
     "and at most one run such as '*B'"
 )
 
-AXES = Kind("axes", f"None, {_AXIS_INT}, or a tuple or list of them", is_axes)
+AXES = Kind("axes", f"None, {_AXIS_INT}, or a tuple or list of at most {MAX_AXES} of them", is_axes)
 REDUCED_AXES = Kind("axes", AXES.forms, is_axes)
 """The axes of a reduction: narrowed to tuples under libraries whose reductions take only tuples or hashable axes."""
 TRANSPOSE_AXES = Kind("axes", AXES.forms, is_axes)
 """The axes of `transpose`: narrowed apart under a library that takes no one integer there."""
 INTEGER = Kind("integer", _AXIS_INT, is_axis_int)
+RANK = Kind("rank", f"an int or signed/small NumPy integer in [0, {MAX_AXES}]", is_rank)
 BOOL = Kind("bool", "a Python bool", is_bool)
 KEEPDIMS = Kind("bool", "a Python bool", is_bool)
-SHAPE = Kind("shape", f"a shape: a tuple or list of {_SIZES}, or the same as text such as '(n, 3)'", is_shape)
+SHAPE = Kind(
+    "shape",
+    f"a shape: a tuple or list of at most {MAX_AXES} {_SIZES}, or the same as text such as '(n, 3)'",
+    is_shape,
+)
 SHAPE_OR_NONE = Kind("shape or None", f"None or {SHAPE.forms}", _optional(is_shape))
-OPERAND = Kind("operand", f"a shape (a tuple or list of {_SIZES}, or text), or {_SIZE_INT}", is_operand)
+OPERAND = Kind(
+    "operand", f"a shape (a tuple or list of at most {MAX_AXES} {_SIZES}, or text), or {_SIZE_INT}", is_operand
+)
 NEW_SHAPE = Kind(
-    "new shape", f"one size, or a tuple or list of sizes ({_SIZES}), or text such as '(n, 3)'", is_new_shape,
+    "new shape",
+    f"one size, or a tuple or list of at most {MAX_AXES} sizes ({_SIZES}), or text such as '(n, 3)'",
+    is_new_shape,
 )
 NEW_SHAPE_OR_NONE = Kind("new shape or None", f"None or {NEW_SHAPE.forms}", _optional(is_new_shape))
-SHAPES = Kind("shapes", "a tuple or list of shapes, each a tuple or list of sizes or a text", is_shapes)
+SHAPES = Kind(
+    "shapes", f"a tuple or list of shapes, each a tuple or list of at most {MAX_AXES} sizes or a text", is_shapes
+)
 SIZE = Kind("size", f"a size: {_SIZE_INT}, a formula as text, a form or ANY", is_size)
 STRIDE = Kind("stride", f"a stride: {_SIZE_INT}, a formula as text, a form or ANY", is_size)
 COUNTS = Kind("counts", f"a count ({_CONTROL_INT}, or a size such as 'k'), or a tuple or list of them", is_counts)
@@ -526,13 +568,14 @@ TENSORDOT_AXES = Kind(
 INDEX_KEY = Kind(
     "index key",
     "an index item (an int or NumPy integer in [-10**9, 10**9], a Python bool, a slice of integers, forms or None, "
-    "None, ..., an IntArray, a Mask, or a non-empty flat list of plain ints or plain bools) or a tuple of them",
+    f"None, ..., an IntArray or Mask of at most {MAX_AXES} axes, or a non-empty flat list of plain ints or plain "
+    f"bools) or a tuple of at most {MAX_KEY} of them",
     is_index_key,
 )
 SLICE = Kind(
     "slice", "a slice whose start, stop and step are None, integers in [-10**9, 10**9], forms or ANY", _is_slice
 )
-MASK = Kind("mask", "a Mask", is_mask)
+MASK = Kind("mask", f"a Mask of at most {MAX_AXES} axes", is_mask)
 NAME = Kind("name", "a str", is_text)
 REDUCTION_NAME = Kind("reduction name", "a Reduction or str", is_reduction_name)
 PRODUCT_NAME = Kind("product name", "a Product, Rule or str", is_product_name)
@@ -567,8 +610,8 @@ TABLE: dict[Rule, dict[str, Kind]] = {
     Rule.CUMULATIVE: {**_SHAPED, "axis": AXES},
     Rule.EXPAND_DIMS: {**_SHAPED, "axis": AXES},
     Rule.MOVEAXIS: {**_SHAPED, "source": AXES, "destination": AXES},
-    Rule.NORMALIZE_AXES: {"axis": AXES, "rank": INTEGER},
-    Rule.NORMALIZE_AXIS: {"axis": AXES, "rank": INTEGER},
+    Rule.NORMALIZE_AXES: {"axis": AXES, "rank": RANK},
+    Rule.NORMALIZE_AXIS: {"axis": AXES, "rank": RANK},
     Rule.REDUCE: {**_SHAPED, "axis": REDUCED_AXES, "keepdims": KEEPDIMS, "needs_elements": BOOL, "scalar_axis": BOOL},
     Rule.REDUCE_SHAPE: {"name": REDUCTION_NAME, **_SHAPED, "axis": REDUCED_AXES, "keepdims": KEEPDIMS},
     Rule.REDUCE_SHAPE_NAMES: {},
@@ -737,14 +780,16 @@ def narrowing(library: Library) -> Mapping[Kind, Kind]:
     arguments = library.arguments
     if any(spelling in (SeveralAxes.TUPLE, SeveralAxes.STATIC) for spelling in arguments.several_axes.values()):
         narrower[REDUCED_AXES] = _restricted(
-            REDUCED_AXES, f"None, {_AXIS_INT}, or a tuple of them", _tuple_axes,
+            REDUCED_AXES, f"None, {_AXIS_INT}, or a tuple of at most {MAX_AXES} of them", _tuple_axes,
         )
     if not arguments.int_as_axes:
         narrower[TRANSPOSE_AXES] = _restricted(
-            TRANSPOSE_AXES, f"None, or a tuple or list of integers ({_AXIS_INT})", _not_one_axis,
+            TRANSPOSE_AXES, f"None, or a tuple or list of at most {MAX_AXES} integers ({_AXIS_INT})", _not_one_axis,
         )
     if Rule.BROADCAST not in library.functions.int_as_shape:
-        forms = f"a shape (a tuple or list of {_SIZES}, or text), or an int in [-10**15, 10**15]"
+        forms = (
+            f"a shape (a tuple or list of at most {MAX_AXES} {_SIZES}, or text), or an int in [-10**15, 10**15]"
+        )
         narrower[OPERAND] = _restricted(OPERAND, forms, _shape_or_int)
     return MappingProxyType(narrower)
 

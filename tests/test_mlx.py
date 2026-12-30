@@ -97,7 +97,7 @@ def test_the_types_and_exceptions_are_mlxs_own() -> None:
 
 def test_mlx_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.indexing, MLX.indexing) == {
-        "booleans", "empty_ellipsis_separates", "int_beside_arrays", "lone_key_taken", "max_index_arrays", "max_key",
+        "booleans", "empty_ellipsis_separates", "int_beside_arrays", "lone_key_taken",
         "negative_doubled", "written_positions", "zero_step_unknown",
     }
     assert MLX.indexing.int_beside_arrays is IntRole.GATHERED

@@ -361,23 +361,6 @@ class Indexing:
     that is not an index. A bool array with no axes, `np.array(True)`, is
     a mask with no axes in all three.
     """
-    max_key: int | None
-    """The most items a tuple key may hold, or None for any number.
-
-    NumPy refuses a key of more than 128 items, twice its most axes, with
-    `IndexError`, whatever the array: `index-too-many`. torch and JAX take
-    any number. At least 64: the fast path answers a key of up to 64 items
-    without reading this.
-    """
-    max_index_arrays: int | None
-    """The most index arrays a key may hold, or None for any number.
-
-    An array of positions or a list counts one, a mask one for each of its
-    axes and a bool one; an integer none. NumPy takes 64, and 63 where the
-    axes the index leaves besides them, its subspace, hold one element
-    between them, as they do when there are none: `index-arrays`, an
-    `IndexError`. torch and JAX take any number.
-    """
     lone_key_taken: bool
     """Whether a key that is not a tuple, one integer or one index array, is read as MLX's `take` reads it.
 
@@ -1192,16 +1175,6 @@ class Library:
     one input. torch has no ufunc objects. A registered ufunc, a NumPy
     ufunc, is refused by its own number of inputs and outputs.
     """
-    operand_axes: Mapping[Rule, int]
-    """The most axes an operand of a rule may have, where the library takes fewer there than in its arrays.
-
-    By the rule's public name. NumPy's `dot`, `inner`, `broadcast_shapes`
-    and `broadcast_arrays` go through its old iterator of 32 operands and
-    refuse an operand of more than 32 axes with `RuntimeError`, where
-    `add` and `matmul` take 64. A `Dialect` holds it only with a
-    `max_axes`, as it holds NumPy's other limits (`_dialect._operands_within`).
-    Not measured under torch and JAX: none.
-    """
     arguments: Arguments
     raises: Mapping[tuple[str, str], str] | None
     """The exception the library raises for a refusal, by the rule and the refusal's kind, or None for NumPy's own.
@@ -1219,7 +1192,6 @@ class Library:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "reductions", MappingProxyType(dict(self.reductions)))
-        object.__setattr__(self, "operand_axes", MappingProxyType(dict(self.operand_axes)))
         if self.raises is not None:
             object.__setattr__(self, "raises", MappingProxyType(dict(self.raises)))
         object.__setattr__(self, "dtypes", Dtypes(self.types, self.promotion is Promotion.KIND_ORDERED))

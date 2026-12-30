@@ -301,7 +301,8 @@ def test_a_form_outside_the_list_is_unsupported(rule: str, parameter: str, form:
 
 ACCEPTED: dict[_gate.Kind, list[object]] = {
     _gate.INTEGER: [1, -1, 1024, -1024, np.int8(1), np.int32(-1), np.uint16(2)],
-    _gate.AXES: [None, 0, -1, 1024, -1024, np.int64(0), (0, 1), [0, 1], (np.int32(0),), ()],
+    _gate.RANK: [0, 1, 32, np.int8(0), np.int64(32), np.uint8(5)],
+    _gate.AXES: [None, 0, -1, 1024, -1024, np.int64(0), (0, 1), [0, 1], (np.int32(0),), (), tuple(range(32))],
     _gate.REDUCED_AXES: [None, 0, np.int64(0), (0, 1), [0, 1], ()],
     _gate.TRANSPOSE_AXES: [None, 0, np.int64(0), (1, 0), [1, 0]],
     _gate.BOOL: [True, False],
@@ -310,8 +311,11 @@ ACCEPTED: dict[_gate.Kind, list[object]] = {
         3, 10**15, -(10**15), np.int64(3), np.uint32(5), "n", "n + 1", sr.sym("k"), sr.ANY,
         "1000000000000000",
     ],
-    _gate.SHAPE: [(), (2, 3), [2, 3], ("n", 3), (sr.ANY, "*B"), "n, 3", (np.int64(2),), (sr.dim("m + 1"),)],
-    _gate.NEW_SHAPE: [6, -1, 3_000_000_000, (2, 3), [2, -1], np.int64(6), ("n", 2)],
+    _gate.SHAPE: [
+        (), (2, 3), [2, 3], ("n", 3), (sr.ANY, "*B"), "n, 3", (np.int64(2),), (sr.dim("m + 1"),),
+        (1,) * 32, ("*B",) + (1,) * 32, "*B, " + ", ".join(["1"] * 32),
+    ],
+    _gate.NEW_SHAPE: [6, -1, 3_000_000_000, (2, 3), [2, -1], np.int64(6), ("n", 2), (1,) * 32],
     _gate.NEW_SHAPE_OR_NONE: [None, 6, (2, 3), np.int64(6)],
     _gate.OPERAND: [(2, 3), [2, 3], 3, np.int64(3), "n, 3"],
     _gate.SHAPES: [[(2,), (3,)], ((2,), "n"), []],
@@ -322,8 +326,10 @@ ACCEPTED: dict[_gate.Kind, list[object]] = {
     _gate.INDEX_KEY: [
         0, -1, 10**9, -(10**9), np.int64(0), True, None, Ellipsis, slice(1, None), slice(sr.dim("n"), None, 2),
         [0, 1], [True, False], (0, slice(None), None, Ellipsis), IntArray((2,)), Mask((3,)), ([0], [1]),
+        (None,) * 32, Mask((1,) * 32), IntArray((1,) * 32),
     ],
     _gate.SLICE: [slice(None), slice(1, 3), slice(-1, None, -1), slice(sr.dim("k"), sr.ANY), slice(np.int64(1), None)],
+    _gate.MASK: [Mask((2, 3)), Mask((1,) * 32)],
     _gate.NAME: ["sum"],
     _gate.REDUCTION_NAME: ["sum", sr.Reduction.SUM, sr.Reduction.NANMAX],
     _gate.PRODUCT_NAME: ["matmul", sr.Product.MATMUL, sr.Rule.MATMUL],
@@ -350,32 +356,40 @@ def test_a_kind_takes_its_forms(kind: _gate.Kind) -> None:
 
 REFUSED: dict[_gate.Kind, list[object]] = {
     _gate.INTEGER: [True, np.True_, 1025, -1025, np.uint32(2**31), np.uint64(1), np.array(1), (1,)],
+    _gate.RANK: [True, np.True_, -1, 33, 64, np.int64(-1), np.int64(33), np.uint64(1), np.array(1), (1,)],
     _gate.AXES: [
-        True, (True,), 1025, -1025, 2**31, -(2**31), (1025,), np.array([0]), np.uint64(0), range(1), (0, (1,)), "0",
+        True, (True,), 1025, -1025, 2**31, -(2**31), (1025,), tuple(range(33)), list(range(33)),
+        np.array([0]), np.uint64(0), range(1), (0, (1,)), "0",
     ],
     _gate.BOOL: [1, 0, None, np.True_, np.False_, np.array(True), "yes"],
     _gate.SHAPE: [
         None, 3, (10**15 + 1,), (-(10**15) - 1,), (np.uint64(2),), np.array([2, 3]), ((2,),), (2.0,), (True,),
         ("10000000000000000",), "(n, 10000000000000000)", (sr.dim("n + 10000000000000000"),),
-        ("n // 10000000000000000",),
+        ("n // 10000000000000000",), (1,) * 33, [1] * 33, ("*B",) + (1,) * 33, ", ".join(["1"] * 33),
     ],
-    _gate.NEW_SHAPE: [None, 10**15 + 1, "10000000000000000", np.array([2, 3]), np.uint64(6), (True,)],
+    _gate.NEW_SHAPE: [
+        None, 10**15 + 1, "10000000000000000", np.array([2, 3]), np.uint64(6), (True,), (1,) * 33,
+        ", ".join(["1"] * 33),
+    ],
     _gate.COUNTS: [True, 10**9 + 1, -(10**9) - 1, "k + 10000000000", np.uint64(2), [[2]], np.array([2]), [True, 1]],
     _gate.KTH: [True, 10**9 + 1, 3_000_000_000, np.uint64(1), [[0]], np.array([0]), [True]],
     _gate.PAD_WIDTH: [
         True, 10**9 + 1, np.uint64(1), (), ((),), ([1], 1), ((1,), (2, 3)), [[[1, 2]]], np.array([[1, 2]]), (True, 1),
     ],
     _gate.TENSORDOT_AXES: [
-        True, 1025, (1025, 0), np.array([1, 0]), np.array([[1], [0]]), (True, False), (), ([1],), ([1], [0], []),
+        True, 1025, (1025, 0), (tuple(range(33)), tuple(range(33))), np.array([1, 0]), np.array([[1], [0]]),
+        (True, False), (), ([1],), ([1], [0], []),
     ],
     _gate.INDEX_KEY: [
         1.5, "x", 10**9 + 1, -(10**9) - 1, np.True_, np.uint64(0), np.array(0), np.array(True), np.array([0, 1]),
         range(2), [], [[]], [[0, 1]], ((0, 1),), [True, 1], [np.int64(0)], [10**9 + 1], [0, slice(None)], [0, None],
         slice(True, None), slice(10**9 + 1, None), slice(sr.dim("n + 10000000000"), None),
+        (None,) * 33, (True,) * 33, Mask((1,) * 33), IntArray((1,) * 33),
     ],
     _gate.SLICE: [
         0, slice(1.5, None), slice(True, None), slice("k", None), slice(10**9 + 1, None), slice(np.uint64(1), None),
     ],
+    _gate.MASK: [Mask((1,) * 33), IntArray((2,)), (2, 3)],
     _gate.NAME: [np.str_("sum"), b"sum", None],
     _gate.REDUCTION_NAME: [np.str_("sum"), b"sum", None, sr.Rule.MATMUL, sr.Product.DOT],
     _gate.PRODUCT_NAME: [np.str_("matmul"), b"matmul", None, sr.Reduction.SUM, sr.AdapterOp.RESHAPE],

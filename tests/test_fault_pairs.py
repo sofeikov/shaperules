@@ -252,22 +252,8 @@ def named(name: str) -> Callable[..., Any]:
     return function  # type: ignore[no-any-return]
 
 
-class Trues(tuple[bool, ...]):
-    """A key of `True`s, named by its length."""
-
-    def __repr__(self) -> str:
-        return f"(True,) * {len(self)}"
-
-
-class Ones(tuple[int, ...]):
-    """A shape of ones, named by its length."""
-
-    def __repr__(self) -> str:
-        return f"(1,) * {len(self)}"
-
-
-SHAPE_FAULTS_2D = ((4, 3), (2, 4), Ones((1,) * 33))
-"""Operands beside (2, 3) that do not broadcast with it, and one of more axes than NumPy's iterator takes."""
+SHAPE_FAULTS_2D = ((4, 3), (2, 4))
+"""Operands beside (2, 3) that do not broadcast with it."""
 
 
 def two_operands(rule: str, ask: Callable[..., Any], numpy: Callable[..., Any], a: Param, b: Param) -> Spec:
@@ -387,9 +373,9 @@ def specs() -> list[Spec]:
                      Param("a", (5, 2, 3), ((), (5, 2, 4), (6, 2, 3))),
                      Param("b", (5, 3, 4), ((), (5, 6, 4), (7, 3, 4)))),
         two_operands("dot", sr.dot, np.dot,
-                     Param("a", (2, 3), ((2, 4), Ones((1,) * 33))), Param("b", (3, 4), ((5, 4), Ones((1,) * 33)))),
+                     Param("a", (2, 3), ((2, 4),)), Param("b", (3, 4), ((5, 4),))),
         two_operands("inner", sr.inner, np.inner,
-                     Param("a", (2, 3), ((2, 4), Ones((1,) * 33))), Param("b", (4, 3), ((4, 5), Ones((1,) * 33)))),
+                     Param("a", (2, 3), ((2, 4),)), Param("b", (4, 3), ((4, 5),))),
         two_operands("searchsorted", sr.searchsorted, np.searchsorted,
                      Param("a", (3,), ((), (2, 3))), Param("b", (2,))),
         Spec("broadcast", (Param("shapes", [(2, 3)], (), SHAPE_FAULTS_2D, ((2, 3),), list, form=OPERANDS),),
@@ -405,7 +391,7 @@ def specs() -> list[Spec]:
              sr.clip, lambda a, a_min, a_max: np.clip(z(*a), z(*a_min), z(*a_max))),
         Spec("index", (
             Param("shape", (2, 2, 3), ((),)),
-            Param("key", (0,), ((..., ...), (0, 0, 0, 0), Trues((True,) * 65)),
+            Param("key", (0,), ((..., ...), (0, 0, 0, 0)),
                   (5, slice(None, None, 0), slice(np.True_, None), M((5,)), A((2,)), A((3,)), 2**63, [5],
                    [1, np.uint64(1)], ...)),
         ), sr.index, lambda shape, key: z(*shape)[key]),
@@ -453,10 +439,6 @@ KNOWN: list[Known_] = [
     # failure.
     *every(reductions("nanargmax", "nanargmin"), "element type",
            "Unknown(likely=Refused(axis-not-integer, TypeError))*", strict=False, numpy="2.5-"),
-    # docs/internals/limitations.md: NumPy's 32-operand iterator limit, RuntimeError from dot, inner,
-    # broadcast_shapes and broadcast_arrays, is held under `max_axes`. Not a failure.
-    *every(("dot", "inner", "broadcast", "broadcast_arrays"), "limitations: NumPy's limits",
-           "*NumPy raises RuntimeError(*"),
 ]
 """The families that fail today: rule, pattern over the case's name, pattern over why, issue."""
 

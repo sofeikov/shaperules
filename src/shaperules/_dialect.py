@@ -334,7 +334,7 @@ class Dialect:
         self._settings = dict(settings or {}) | {key: value for key, value in limits.items() if value is not None}
         self._limited: Limited | None = (
             None if self.max_axes is None and self.max_size is None
-            else functools.partial(_limited, profile, self.max_axes, self.max_size)
+            else functools.partial(_limited, self.max_axes, self.max_size)
         )
         why_not_map: dict[Rule, str] = {Rule(name): why for name, why in (why_not or {}).items()}
         self.dtypes = LibraryDtypes(profile.dtypes)
@@ -412,14 +412,6 @@ def _relabel(answer: R, profile: Library, rule: Rule, args: tuple[Any, ...], kwa
         # A value with no axes beside matmul or vecdot: the library raises what the product itself raises for it.
         label = _SCALAR_PRODUCTS[outcome.refusal.kind].value
     elif (
-        isinstance(outcome, Refused)
-        and outcome.refusal.kind == "too-many-axes"
-        and rule in profile.operand_axes
-        and outcome.refusal.raises == "RuntimeError"
-    ):
-        # `_operands_within` already names the `RuntimeError` past `Library.operand_axes`; `raises.py` has no entry.
-        return answer
-    elif (
         profile.name == "array-api-strict"
         and isinstance(outcome, Refused)
         and (rule, outcome.refusal.kind) in {(Rule.RESHAPE, "shape-not-a-tuple"), (Rule.REPEAT, "repeat-count-type")}
@@ -486,8 +478,7 @@ def _answering(
             token = set_library(profile)
             try:
                 found = cast("tuple[Repair, ...]", rule(*args, **kwargs))
-                # A repair is a call this `Dialect` proves: its result is held to the limits, as the rule's is,
-                # and its operands to the library's limit on them.
+                # A repair is a call this `Dialect` proves: its result is held to the limits, as the rule's is.
                 asked = _repaired_rule(cast(Any, args[0] if args else kwargs["rule"]))
                 facts = {"facts": kwargs.get("facts")}
                 kept = tuple(
@@ -571,84 +562,18 @@ Limited = Callable[[Rule, Any, tuple[Any, ...], dict[str, Any]], Any]
 
 
 def _limited(
-    profile: Library, max_axes: int | None, max_size: int | None,
+    max_axes: int | None, max_size: int | None,
     rule: Rule, answer: Any, args: tuple[Any, ...], kwargs: dict[str, Any],
 ) -> Any:
-    """`answer`, or the refusal of a call whose result or operands are past the limits, None for no limit.
+    """`answer`, or the refusal of a call whose result is past the limits, None for no limit.
 
     `_walk` in `shaperules.chains` holds each case of an `Unknown` to the
     limits by this too. Asked with the library set.
     """
     if isinstance(answer, Known):
         facts = kwargs.get("facts")
-        answer = _within(answer, rule, max_axes, max_size, facts if isinstance(facts, Facts) else None)
-        if isinstance(answer, Refused):
-            # A result past the limits is refused first, as NumPy makes the result before it iterates.
-            return answer
-    # The library's limit on the axes of an operand of this rule, held with the limit on a result's.
-    most = None if max_axes is None else profile.operand_axes.get(rule)
-    past = None if most is None else _operands_within(rule, answer, args, kwargs, most, max_axes)
-    return answer if past is None else past
-
-
-def _operands_within(
-    rule: Rule, answer: object, args: tuple[Any, ...], kwargs: dict[str, Any], most: int, max_axes: int | None
-) -> Refused | None:
-    """The refusal of an operand with more axes than the library's `rule` takes, `most`, or None.
-
-    NumPy's `dot`, `inner`, `broadcast_shapes` and `broadcast_arrays` take
-    32 axes an operand (`Library.operand_axes`), and raise `RuntimeError`
-    past them; `array-api-strict`'s `broadcast_shapes`, `broadcast_arrays`
-    and `vecdot` delegate to `np.broadcast_arrays` and share that limit;
-    torch's `vecdot` takes 64 axes an operand and raises `RuntimeError`
-    past them. `dot` and `inner` compare the sizes they sum first, and
-    multiply by an operand with no axes, so only a `Known` answer of
-    operands that each have an axis is refused. `vecdot` under
-    `array-api-strict` checks `axis` and the contracted sizes before
-    calling `np.broadcast_arrays`, so a `Known` answer or a `vecdot-batch`
-    refusal is refused, while other refusals and `Unknown` answers stay;
-    under torch, `vecdot` broadcasts first so `vecdot-batch` stays as it
-    is. `broadcast` counts the axes before it compares the sizes, so its
-    `Known`, `Unknown` and `broadcast` refusal are all refused. A run of
-    axes counts as none, and when `most < max_axes`, an operand with more
-    axes than `max_axes` (which the library cannot make) is left to the
-    rule. Asked with the library set.
-    """
-    if rule in (Rule.DOT, Rule.INNER):
-        if not isinstance(answer, Known):
-            return None
-        written = [*args[:2], *(kwargs[key] for key in ("a", "b") if key in kwargs)]
-        operands = [as_shape(shape) for shape in written]
-        if any(not shape for shape in operands):
-            return None
-    elif rule is Rule.VECDOT:
-        if not isinstance(answer, Known) and not (
-            isinstance(answer, Refused)
-            and answer.refusal.kind == "vecdot-batch"
-            and not LIBRARY.get().products.vecdot_broadcasts_first
-        ):
-            return None
-        written = [*args[:2], *(kwargs[key] for key in ("a", "b") if key in kwargs)]
-        operands = [as_shape(shape) for shape in written]
-    elif rule is Rule.CLIP:
-        a = args[0] if len(args) > 0 else kwargs.get("a")
-        a_min = args[1] if len(args) > 1 else kwargs.get("a_min")
-        a_max = args[2] if len(args) > 2 else kwargs.get("a_max")
-        if a_min is None and a_max is None:
-            return None
-        if isinstance(answer, Refused) and answer.refusal.kind != "broadcast":
-            return None
-        operands = [as_shape(shape) for shape in (a, a_min, a_max) if shape is not None]
-    else:
-        if isinstance(answer, Refused) and answer.refusal.kind != "broadcast":
-            return None
-        operands = [as_shape(elementwise._one_axis(shape)) for shape in args]  # type: ignore[arg-type]
-    counts = [sum(1 for size in shape if not isinstance(size, Run)) for shape in operands]
-    over = next((count for count in counts if count > most), None)
-    if over is None or (max_axes is not None and most < max_axes and max(counts) > max_axes):
-        return None
-    message = f"{rule}: this function supports up to {most} dimensions an operand, but an operand has {over}"
-    return refused("too-many-axes", message, "RuntimeError")
+        return _within(answer, rule, max_axes, max_size, facts if isinstance(facts, Facts) else None)
+    return answer
 
 
 def _limit(setting: str, value: object) -> int | None:
@@ -1597,7 +1522,7 @@ def library(name: str, **settings: Any) -> Dialect:
         'index-boolean'
         >>> sr.library("array-api-strict").index((2, 3), (0,)).refusal.kind
         'index-every-axis'
-        >>> sr.library("numpy", max_axes=64).expand_dims((1,) * 64, 0).refusal.kind
+        >>> sr.library("numpy", max_axes=32).expand_dims((1,) * 32, 0).refusal.kind
         'too-many-axes'
 
     Args:
