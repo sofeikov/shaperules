@@ -620,6 +620,8 @@ def check_cases(
         if isinstance(claimed, Known):
             assert not isinstance(real, BaseException), where
             assert matches(claimed.value, sizes, real), where
+        elif isinstance(claimed, Unknown):
+            continue
         else:
             assert refused_as(real, claimed.refusal.raises), where
 

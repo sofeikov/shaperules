@@ -1308,6 +1308,8 @@ def _any_order(step: Step, state: _State, shape: Shape) -> bool:
         return False
     # The rule may need a condition, as for the `-1` of `(b, -1)`: each shape it then gives must join none.
     for case in answer.cases.expanded():
+        if isinstance(case.then, Unknown):
+            return False
         if isinstance(case.then, Known):
             pins = _carry_pins(case.when)[1]
             try:
@@ -1979,7 +1981,8 @@ def _walk(
                 known_count *= sum(1 for case in split.cases if isinstance(case.then, Known))
                 if known_count == 0:
                     break
-            if known_count == 0:
+            has_unknown = any(isinstance(case.then, Unknown) for split in cases.splits for case in split.cases)
+            if known_count == 0 and not has_unknown:
                 continue
             if known_count > huge_cases:
                 overflow = True
@@ -1987,8 +1990,18 @@ def _walk(
 
             expanded = cases.expanded()
             candidates: list[_Met] = []
+            step_case_open: list[Open] = []
             has_fresh = False
             for case in expanded:
+                if isinstance(case.then, Unknown):
+                    case_when = case.when._substitute(told) if told else case.when
+                    open_when, _ = _carry_pins(all_of(state.when, case_when))
+                    if open_when != FALSE and known.where(open_when) is not None:
+                        if _fresh_in(open_when, minted):
+                            has_fresh = True
+                            break
+                        step_case_open.append(Open(step_index, open_when, case.then.reason))
+                    continue
                 if not isinstance(case.then, Known):
                     continue
                 if handled_view:
@@ -2058,6 +2071,7 @@ def _walk(
                 step_open.append(Open(step_index, state.when, answer.reason))
                 continue
 
+            step_open.extend(step_case_open)
             for candidate in candidates:
                 if record(*candidate):
                     overflow = True

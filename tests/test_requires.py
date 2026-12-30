@@ -2363,3 +2363,19 @@ def test_step_snapshots_mutable_args_and_kwargs() -> None:
     replaced = replace(step, args=(arg_list,))
     arg_list.append(Ref(99))
     assert replaced.args == ([Ref("x")],)
+
+
+def test_repeat_open_region_requires() -> None:
+    """repeat with a symbolic count splits its version-dependent empty-axis region into Open."""
+    chain = Chain({"x": ("n", "d")}, [Step("repeat", Ref("x"), "m-k", axis=0)])
+    pre = sr.requires(chain)
+    assert str(pre.guard) == "-k+m >= 0"
+    assert pre.complete is False
+    assert str(pre.necessary) == "-k+m >= 0 or n == 0"
+    assert len(pre.open) == 1
+    assert str(pre.open[0].when) == "-k+m <= -1 and n == 0"
+    assert "from NumPy 2.6" in pre.open[0].reason
+    for n, m, k in itertools.product(range(4), repeat=3):
+        sizes = {"n": n, "m": m, "k": k}
+        assert pre.guard.holds(sizes) == (m >= k)
+        assert pre.necessary.holds(sizes) == (m >= k or n == 0)

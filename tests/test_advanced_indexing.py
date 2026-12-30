@@ -129,6 +129,8 @@ def check_advanced(
             if isinstance(claimed, Known):
                 assert not isinstance(real, BaseException), where_cases
                 assert matches(claimed.value, sizes, real), where_cases
+            elif isinstance(claimed, Unknown):
+                continue
             else:
                 assert refused_as(real, claimed.refusal.raises), where_cases
         if isinstance(answer, Known):
@@ -879,3 +881,99 @@ def test_divisor_and_excluded_slice_bounds_265() -> None:
     sq_split = _slices.length_split(sr.dim("n*n"), slice(-2, 3))
     assert sq_split is not None and not isinstance(sq_split, (Known, Refused))
     assert all(case.then != Known((2,)) for case in sq_split.cases)
+
+
+@numpy_only
+def test_index_positions_same_dim_as_axis_463() -> None:
+    """Part 1a: `x[perm]` is `Known` when `size == 0 and count >= 1` is unsatisfiable."""
+    import shaperules
+    from shaperules.chains import Chain, Ref, Step
+
+    n, d = sr.sym("n"), sr.sym("d")
+    assert sr.index((n, d), sr.IntArray((n,))) == Known((n, d))
+    req = shaperules.requires(Chain({"x": ("n", "d")}, [Step("index", Ref("x"), sr.IntArray((n,)))]))
+    assert str(req.guard) == "True" and req.complete is True
+    # Also holds under facts implying count <= size.
+    assert sr.index((n, d), sr.IntArray(("m",)), facts=sr.Facts().at_most("m", "n")) == Known((sr.dim("m"), d))
+    # Still Unknown when count may be >= 1 while size == 0.
+    assert isinstance(sr.index((n, d), sr.IntArray(("k",))), Unknown)
+
+
+@numpy_only
+def test_jax_kept_slice_empty_condition_is_lazy_463() -> None:
+    """Part 1b: JAX `x[:-1, ids]` and `x[:-1, [0, 1, 2]]` compute `kept_empty` lazily from `kept_pieces`."""
+    from unittest.mock import patch
+
+    import shaperules
+    from shaperules.chains import Chain, Ref, Step
+
+    jax = shaperules.library("jax")
+    for key in (
+        (slice(None, -1), sr.IntArray((3,))),
+        (slice(None, -1), [0, 1, 2]),
+    ):
+        with patch("shaperules.indexing.length_split", wraps=sr._slices.length_split) as mock_ls:
+            answer = jax.index(("b", "t"), key)
+            assert isinstance(answer, Unknown)
+            assert mock_ls.call_count == 0
+            cases = answer.cases
+            assert cases is not None and mock_ls.call_count > 0
+            assert cases.valid.holds({"b": 0, "t": 0}) is True
+            assert cases.valid.holds({"b": 1, "t": 0}) is True
+            assert cases.valid.holds({"b": 2, "t": 0}) is False
+            assert cases.valid.holds({"b": 2, "t": 1}) is True
+        req = jax.requires(Chain({"x": ("b", "t")}, [Step("index", Ref("x"), key)]))
+        assert req.complete is True
+        for b in range(4):
+            for t in range(3):
+                assert req.guard.holds({"b": b, "t": t}) == (t >= 1 or b <= 1), (key, b, t, req.guard)
+
+
+@numpy_only
+def test_empty_axis_positions_symbolic_count_by_library_463() -> None:
+    """Part 1c: empty-axis decision runs before `not at_least(count, 1)` for ACCEPT and MLX gathered."""
+    import shaperules
+
+    k, n = sr.sym("k"), sr.sym("n")
+    jax = shaperules.library("jax")
+    assert jax.index((0, 0), sr.IntArray((k,))) == Known((k, 0))
+    jax_nonempty = jax.index((0, 3), sr.IntArray((k,)))
+    assert isinstance(jax_nonempty, Unknown) and isinstance(jax_nonempty.likely, Refused)
+    jax_sym = jax.index((0, n), sr.IntArray((k,)))
+    assert isinstance(jax_sym, Unknown) and isinstance(jax_sym.likely, Refused)
+    assert jax_sym.cases is not None
+    assert jax_sym.cases.at({"k": 0, "n": 3}) == Known((0, 3))
+    assert jax_sym.cases.at({"k": 2, "n": 0}) == Known((2, 0))
+    assert isinstance(jax_sym.cases.at({"k": 2, "n": 3}), Refused)
+
+    # NumPy keeps its refusal-likely Unknown and cases at k == 0.
+    np_ans = sr.index((0, 3), sr.IntArray((k,)))
+    assert isinstance(np_ans, Unknown) and isinstance(np_ans.likely, Refused)
+    assert np_ans.cases is not None
+    assert np_ans.cases.at({"k": 0}) == Known((0, 3))
+    assert isinstance(np_ans.cases.at({"k": 2}), Refused)
+
+    # Torch keeps its refusal-likely Unknown for (0, 0)[k].
+    torch_ans = shaperules.library("torch").index((0, 0), sr.IntArray((k,)))
+    assert isinstance(torch_ans, Unknown) and isinstance(torch_ans.likely, Refused)
+
+    # MLX tuple key gathers into an empty slice (likely=None); lone key uses `take` (REFUSE, likely=Refused).
+    mlx = shaperules.library("mlx")
+    mlx_tuple = mlx.index((0, 0), (sr.IntArray((k,)),))
+    assert isinstance(mlx_tuple, Unknown) and mlx_tuple.likely is None
+    mlx_lone = mlx.index((0, 0), sr.IntArray((k,)))
+    assert isinstance(mlx_lone, Unknown) and isinstance(mlx_lone.likely, Refused)
+    assert mlx_lone.cases is not None
+    assert mlx_lone.cases.at({"k": 0}) == Known((0, 0))
+    assert isinstance(mlx_lone.cases.at({"k": 2}), Refused)
+
+    # NumPy `Decision.DEPENDS` exposes open-region cases for `x[ids]` so `requires` keeps its valid guard.
+    from shaperules.chains import Chain, Ref, Step
+
+    req = sr.requires(Chain({"x": ("n", "d")}, [Step("index", Ref("x"), sr.IntArray(("m",)))]))
+    assert req.complete is False
+    assert str(req.guard) == "n >= 1 or m == 0"
+    assert str(req.necessary) == "n >= 1 or m == 0 or d == 0"
+    assert len(req.open) == 1
+    assert str(req.open[0].when) == "m >= 1 and n == 0 and d == 0"
+

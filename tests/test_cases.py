@@ -1095,9 +1095,20 @@ def test_reduction_and_function_cases() -> None:
     # repeat: single negative or formula count (version-dependent on empty axis under NumPy 2.1–2.6),
     # and sequence of counts (length before sign).
     rp1 = sr.repeat(("n", 3), -1, axis=0)
-    assert isinstance(rp1, Unknown) and rp1.cases is None and "from NumPy 2.6" in rp1.reason
+    assert isinstance(rp1, Unknown) and rp1.cases is not None and "from NumPy 2.6" in rp1.reason
+    assert rp1.cases.valid == FALSE
+    assert isinstance(rp1.cases.at({"n": 2}), Refused)
+    rp1_open = rp1.cases.at({"n": 0})
+    assert isinstance(rp1_open, Unknown) and "from NumPy 2.6" in rp1_open.reason
+    rp_empty = sr.repeat((0, 3), -1, axis=0)
+    assert isinstance(rp_empty, Unknown) and rp_empty.cases is None and "from NumPy 2.6" in rp_empty.reason
     rp_sym = sr.repeat(("n", 3), "k - 1", axis=0)
-    assert isinstance(rp_sym, Unknown) and rp_sym.cases is None and "from NumPy 2.6" in rp_sym.reason
+    assert isinstance(rp_sym, Unknown) and rp_sym.cases is not None and "from NumPy 2.6" in rp_sym.reason
+    assert str(rp_sym.cases.valid) == "k >= 1"
+    assert rp_sym.cases.at({"n": 2, "k": 3}) == Known((4, 3))
+    assert isinstance(rp_sym.cases.at({"n": 2, "k": 0}), Refused)
+    rp_sym_open = rp_sym.cases.at({"n": 0, "k": 0})
+    assert isinstance(rp_sym_open, Unknown) and "from NumPy 2.6" in rp_sym_open.reason
     jrp = jax.repeat(("n", 3), "k - 1", axis=0)
     assert isinstance(jrp, Unknown) and jrp.cases is not None
     assert str(jrp.cases.valid) == "k >= 1"
@@ -1358,13 +1369,18 @@ def test_advanced_index_cases() -> None:
     assert isinstance(ia_sym, Unknown) and ia_sym.cases is not None
     assert str(ia_sym.cases.valid) == "n >= 1 or k == 0"
 
-    # Under NumPy, IntArray beside a kept axis that may be 0 is version-dependent without facts,
-    # and writes cases once facts rule out an empty kept axis.
+    # Under NumPy, IntArray beside a kept axis that may be 0 writes open-region cases for the version-dependent
+    # empty-kept corner, and settles that corner once facts rule out an empty kept axis.
     ia_kept = sr.index(("n", "m"), sr.IntArray((3,)))
-    assert isinstance(ia_kept, Unknown) and ia_kept.cases is None
+    assert isinstance(ia_kept, Unknown) and ia_kept.cases is not None
+    assert str(ia_kept.cases.valid) == "n >= 1"
+    assert ia_kept.cases.at({"n": 2, "m": 0}) == Known((3, 0))
+    assert isinstance(ia_kept.cases.at({"n": 0, "m": 2}), Refused)
+    assert isinstance(ia_kept.cases.at({"n": 0, "m": 0}), Unknown)
     ia_kept_f = sr.index(("n", "m"), sr.IntArray((3,)), facts=sr.Facts().at_least("m", 1))
     assert isinstance(ia_kept_f, Unknown) and ia_kept_f.cases is not None
     assert str(ia_kept_f.cases.valid) == "n >= 1"
+    assert isinstance(ia_kept_f.cases.at({"n": 0, "m": 2}), Refused)
 
     # torch (REFUSE) and JAX (ACCEPT) decide kept axes without version dependence.
     torch_ia = sr.library("torch").index(("n", "m"), sr.IntArray((3,)))
@@ -1552,3 +1568,111 @@ def test_deeply_nested_points_facts_and_pins_at_depth_1200() -> None:
     assert wrapped.as_facts() is not None
     assert wrapped.facts_part() is not None
     assert wrapped.pins() == {"a": 7}
+
+
+def test_open_region_cases() -> None:
+    """Case.then holds Unknown alongside Known and Refused, preserving partition semantics."""
+    from shaperules import _cases, _raises
+    from shaperules.cases import Case, Cases, Split
+    from shaperules.outcome import refused
+
+    open_u: Unknown[Any] = Unknown("version-dependent on empty axis")
+    neg = refused("negative-size", "negative count")
+    other = refused("other-kind", "other refusal")
+
+    # Split.valid treats both Refused and Unknown as non-valid.
+    sp = Split((
+        Case(compare("k", ">=", 1), Known((1,))),
+        Case(all_of(compare("k", "==", 0), compare("n", ">=", 1)), neg),
+        Case(all_of(compare("k", "==", 0), compare("n", "==", 0)), open_u),
+    ))
+    assert str(sp.valid) == "k >= 1"
+
+    # Cases.at returns the first Refused or Unknown split encountered.
+    cases = Cases((sp,))
+    assert cases.at({"k": 2, "n": 0}) == Known((1,))
+    assert cases.at({"k": 0, "n": 3}) == neg
+    assert cases.at({"k": 0, "n": 0}) == open_u
+
+    # Multi-split: first non-Known wins in Cases.at, and earlier Unknown prevents early return in Cases.under.
+    sp_unknown = Split((Case(compare("a", "==", 0), open_u), Case(compare("a", ">=", 1), Known((2,)))))
+    sp_ref = Split((Case(TRUE, neg),))
+    multi = Cases((sp_unknown, sp_ref))
+    assert multi.at({"a": 0}) == open_u
+    assert multi.at({"a": 1}) == neg
+    under_empty = multi.under(sr.Facts())
+    assert isinstance(under_empty, Cases)
+    assert [
+        (str(c.when), type(c.then).__name__) for c in under_empty.expanded()
+    ] == [("a == 0", "Unknown"), ("a >= 1", "Refused")]
+    assert multi.under(sr.Facts().at_most("a", 0)) == open_u
+    assert multi.under(sr.Facts().at_least("a", 1)) == neg
+
+    # Single surviving Unknown after an earlier split with Refused keeps the split.
+    sp_ref_first = Split((Case(compare("a", "==", 0), other), Case(compare("a", ">=", 1), Known((2,)))))
+    multi_u = Cases((sp_ref_first, Split((Case(compare("b", ">=", 0), open_u),))))
+    assert isinstance(multi_u.under(sr.Facts()), Cases)
+    assert multi_u.under(sr.Facts().at_least("a", 1)) == open_u
+    assert multi_u.under(sr.Facts().at_most("a", 0)) == other
+
+    # Multi-split expanded() emits Known product first, then Refused/Unknown under earlier.valid.
+    sp_known_or_u = Split((Case(compare("a", ">=", 1), Known(("a",))), Case(compare("a", "==", 0), open_u)))
+    sp_known_or_r = Split((Case(compare("b", ">=", 1), Known(("b",))), Case(compare("b", "==", 0), neg)))
+    both = Cases((sp_known_or_u, sp_known_or_r))
+    expanded = both.expanded()
+    assert [(str(c.when), type(c.then).__name__) for c in expanded] == [
+        ("a >= 1 and b >= 1", "Known"),
+        ("a == 0", "Unknown"),
+        ("a >= 1 and b == 0", "Refused"),
+    ]
+    bounded = both._expanded_bounded(10)
+    assert bounded == expanded
+
+    # Value cases preserve Unknown in at, under, expanded, and _expanded_bounded.
+    val_cases = Cases((Split((
+        Case(compare("n", ">=", 2), Known(True)),
+        Case(compare("n", "==", 1), neg),
+        Case(compare("n", "==", 0), open_u),
+    )),))
+    assert val_cases.at({"n": 2}) == Known(True)
+    assert val_cases.at({"n": 1}) == neg
+    assert val_cases.at({"n": 0}) == open_u
+    assert val_cases.under(sr.Facts().at_most("n", 0)) == open_u
+    assert [(str(c.when), type(c.then).__name__) for c in val_cases.expanded()] == [
+        ("n >= 2", "Known"),
+        ("n == 1", "Refused"),
+        ("n == 0", "Unknown"),
+    ]
+    assert val_cases._expanded_bounded(10) == val_cases.expanded()
+
+    # _cases.join returns None for a wholly open single Case(TRUE, Unknown) split.
+    assert _cases.join([Split((Case(TRUE, open_u),))]) is None
+    assert _cases.join([sp_unknown, open_u]) is None or isinstance(_cases.join([sp_unknown, open_u]), Cases)
+    joined_after_u = _cases.join([sp_unknown, neg])
+    assert isinstance(joined_after_u, Cases)
+    assert joined_after_u.at({"a": 0}) == open_u
+    assert joined_after_u.at({"a": 1}) == neg
+
+    # _raises relabels Unknown cases inside a Split.
+    u_with_likely: Unknown[Any] = Unknown("open", neg)
+    sp_rel = _raises._split(
+        Split((Case(compare("n", "==", 0), u_with_likely), Case(compare("n", ">=", 1), neg))),
+        {("repeat", "negative-size"): "RuntimeError"},
+        "repeat",
+    )
+    assert isinstance(sp_rel.cases[0].then, Unknown)
+    assert isinstance(sp_rel.cases[0].then.likely, Refused)
+    assert sp_rel.cases[0].then.likely.refusal.raises == "RuntimeError"
+    assert isinstance(sp_rel.cases[1].then, Refused)
+    assert sp_rel.cases[1].then.refusal.raises == "RuntimeError"
+
+    # repeat under Decision.DEPENDS keeps cases=None when wholly open, and splits otherwise.
+    rp = sr.repeat(("n", "d"), "m-k", axis=0)
+    assert isinstance(rp, Unknown) and rp.cases is not None
+    assert str(rp.cases.valid) == "-k+m >= 0"
+    assert rp.cases.valid.holds({"m": 3, "k": 3, "n": 0}) is True
+    assert rp.cases.valid.holds({"m": 2, "k": 3, "n": 0}) is False
+    assert isinstance(rp.cases.at({"m": 2, "k": 3, "n": 1}), Refused)
+    assert isinstance(rp.cases.at({"m": 2, "k": 3, "n": 0}), Unknown)
+    rp_all_open = sr.repeat((0, "d"), -1, axis=0)
+    assert isinstance(rp_all_open, Unknown) and rp_all_open.cases is None

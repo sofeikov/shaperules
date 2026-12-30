@@ -124,6 +124,10 @@ def _cases_relabelled(answer: Unknown[Any], names: Names, rule: str) -> Cases | 
 
 def _split(split: Split, names: Names, rule: str) -> Split:
     return Split(tuple(
-        Case(case.when, _refused(case.then, names, rule)) if isinstance(case.then, Refused) else case
+        Case(case.when, _refused(case.then, names, rule))
+        if isinstance(case.then, Refused)
+        else Case(case.when, _unknown(case.then, names, rule))
+        if isinstance(case.then, Unknown)
+        else case
         for case in split.cases
     ))

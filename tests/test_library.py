@@ -2203,9 +2203,9 @@ def unwritten(groups: dict[str, Callable[[], Iterator[tuple[str, Callable[[], ob
 # What the rules hand `_cases.later` to write a piece of their cases with, in `partial`s.
 PIECE_WRITERS = {
     "either", "meet_split", "nonempty_split", "stretch_split", "stretch_to_split", "length_split", "_integer_split",
-    "_mask_axis_split", "_positions_split", "_two_cases", "_divided", "_divided_factored", "_zero_step_cases",
-    "_signed_cases", "_shorten_split", "_tile_split", "_repeat_one_split", "_repeat_many_split", "_pad_split",
-    "_pad_needs_split",
+    "_mask_axis_split", "_positions_split", "_positions_split_lazy", "_positions_depends_split_lazy", "_two_cases",
+    "_divided", "_divided_factored", "_zero_step_cases", "_signed_cases", "_shorten_split", "_tile_split",
+    "_repeat_one_split", "_repeat_one_depends_split", "_repeat_many_split", "_pad_split", "_pad_needs_split",
     "_layout_contiguous_cases", "_layout_ravel_cases", "_layout_reshape_cases", "_layout_index_cases",
     "_layout_squeeze_cases",
 }
@@ -2224,6 +2224,10 @@ def test_no_case_is_written_from_the_library() -> None:
     batched = functions_under(pad_last_axes=frozenset({"reflect"}), pad_negative=PadNegative.CROPS)
     answers.append(batched(lambda: sr.pad(("b", 3, "h"), ((0, 0), ("k", 0), (1, 1)), "reflect")))
     answers.append(sr.repeat((3,), "k - 1"))
+    answers.append(sr.repeat(("n",), "m - k"))
+    answers.append(sr.index(("n", "m"), sr.IntArray((3,))))
+    accept = indexed(dataclasses.replace(NUMPY.indexing, empty_axis_positions=Decision.ACCEPT))
+    answers.append(accept(("b", "t"), (slice(None, -1), sr.IntArray((3,)))))
     reached = set().union(*(writers(answer) for answer in answers))
     assert reached >= PIECE_WRITERS, f"the golden calls no longer reach {sorted(PIECE_WRITERS - reached)}"
     written_unreadable(answers)
@@ -2238,8 +2242,12 @@ def test_every_piece_writer_is_known() -> None:
                 first = node.args[0] if node.args else None
                 # `_written` joins the pieces; `_cases_relabelled` renames cases already written
                 # (`_raises.py`), and `tests/test_raises.py` writes them with the library unreadable;
-                # `_narrowed` calls one of the writers of `layout.py`, and narrows its cases by facts.
-                if isinstance(first, ast.Name) and first.id not in {"_written", "_cases_relabelled", "_narrowed"}:
+                # `_narrowed` calls one of the writers of `layout.py`, and narrows its cases by facts;
+                # `_kept_empty_from_pieces` is passed as a helper callable to `_positions_split_lazy` and
+                # `_positions_depends_split_lazy`.
+                if isinstance(first, ast.Name) and first.id not in {
+                    "_written", "_cases_relabelled", "_narrowed", "_kept_empty_from_pieces"
+                }:
                     found.add(first.id)
     assert found == PIECE_WRITERS
 

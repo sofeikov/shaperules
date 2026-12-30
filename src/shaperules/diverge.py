@@ -404,9 +404,9 @@ def _apply_limits(
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
     cell_when: Condition,
-    then: Known[Any] | Refused,
+    then: Outcome[Any],
     facts: Facts,
-) -> Known[Any] | Refused | None:
+) -> Outcome[Any] | None:
     """Apply `dialect`'s `max_axes`/`max_size` limits to an expanded `Known` case."""
     if dialect._limited is None or not isinstance(then, Known):
         return then
