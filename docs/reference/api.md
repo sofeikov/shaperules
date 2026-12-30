@@ -132,6 +132,14 @@ Described in [Preconditions of a chain](../guide/requires.md) and [Preconditions
 
 ::: shaperules.chains
 
+## Cross-library divergence
+
+Module `shaperules.diverge`. At the top level: `diverge`, `diverge_chain`, `DivergenceKind`, `Regime`, `DivergenceReport`.
+
+Described in [Cross-library divergence](../guide/diverge.md).
+
+::: shaperules.diverge
+
 ## Matching shapes
 
 Module `shaperules.matching`. At the top level: `match_shapes`, `Bindings`. `shaperules.matching.KINDS` lists the kinds of refusal it gives.

@@ -220,6 +220,7 @@ class Dialect:
     dtypes: LibraryDtypes
     max_axes: int | None
     max_size: int | None
+    _profile: Library
 
     # Axes.
     arg_reduce = staticmethod(axes.arg_reduce)
@@ -325,6 +326,7 @@ class Dialect:
             )
         bugs_map: dict[Rule, Bug] = {Rule(name): bug for name, bug in raw_bugs.items()}
         self.name = profile.name
+        self._profile = profile
         self.held = kept
         self.bugs = MappingProxyType(bugs_map)
         self.max_axes, self.max_size = _limit("max_axes", max_axes), _limit("max_size", max_size)
@@ -1736,6 +1738,42 @@ ARRAY_API_STRICT_NOT_HELD: dict[Rule, str] = {
     )
 }
 """Why array-api-strict does not answer for a rule it does not hold: the standard has no such function."""
+
+UNKNOWN_BY_DESIGN: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    "torch": (
+        # torch takes several `...`, and which axes each stands for is not modelled.
+        "an index with several '...' is taken",
+        # torch's reductions differ over a tuple of axes, `axis=()` and keepdims: `reduce` has no name.
+        "the reductions of torch differ",
+        # torch's broadcast_to makes a tensor of a negative size where the target holds a 0.
+        "broadcast_to: torch makes a tensor of a negative size",
+        # torch.cat has no dim=None and torch.count_nonzero no keepdim: no call stands for them (#162).
+        "torch's concatenate takes no axis=None",
+        "torch's count_nonzero takes no keepdims",
+        # torch refuses some wraps longer than the rest of a cropped axis, by where the copies overlap in memory (#354).
+        "pad: mode 'wrap' may crop and pad at once",
+    ),
+    # JAX's quantile family keeps an axis for keepdims=True on an array with no axes: `reduce` has no name.
+    "jax": ("the reductions of jax differ",),
+    "mlx": (
+        # MLX's reductions differ over empty arrays: `argmax` refuses any, `median` one whose axes reduced are empty.
+        "the reductions of mlx differ",
+        "the arg reductions of mlx differ",
+        # MLX's pad has the modes constant and edge only: the rules answer no other.
+        "pad: mlx's pad has no mode",
+        # MLX's gather from an empty axis reads some slices of the key before it and others after.
+        "index: mlx takes positions",
+        # MLX's slice divides by its step: a step of 0 is `(0,)` on Apple silicon and ends the process on x86-64.
+        "index: mlx's slice divides by its step",
+        # MLX brings a negative integer of a tuple into range twice: the rules answer an axis that may be so.
+        "index: mlx brings a negative integer of a tuple into range twice",
+    ),
+    "array-api-strict": (
+        # The Array API's zeros_like takes no shape=: no call stands for it.
+        "zeros_like takes no shape=",
+    ),
+})
+"""Phrases in the reasons a library's rules give `Unknown` for known sizes by its decisions, not for want of a rule."""
 
 MEASURED: dict[str, tuple[Library, Mapping[Rule, Bug], frozenset[Rule]]] = {
     "jax32": (JAX32, JAX_BUGS, JAX_HELD),

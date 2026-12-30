@@ -279,6 +279,7 @@ def samples() -> list[Any]:
         (adapters := sr.synthesize_adapter((dims.mul(k, m), 2), (2, k, m))), *adapters, adapters[0].steps[-1],
         *sr.repairs("broadcast", [(k, 3), (k,)]), outcome.ShapeRefused(refusal.refusal),
         outcome.ShapeUnknown(unknown.reason),
+        (div_report := sr.diverge("numpy", "jax", "index", (k, 4), 5)), *div_report.regimes,
     ]
 
 
