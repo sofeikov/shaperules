@@ -1315,7 +1315,14 @@ def _cases_of(when: Condition, depth: int = 2, limit: int = _MAX_CASES) -> tuple
             if level >= depth:
                 continue
             parts = _parts(item)
-            at = next((j for j, part in enumerate(parts) if isinstance(part, AnyOf)), None)
+            at = next(
+                (
+                    j
+                    for j, part in enumerate(parts)
+                    if isinstance(part, AnyOf) and any(isinstance(b, (AllOf, AnyOf)) for b in part.parts)
+                ),
+                next((j for j, part in enumerate(parts) if isinstance(part, AnyOf)), None),
+            )
             if at is None:
                 continue
             choice = parts[at]
@@ -1377,10 +1384,21 @@ def _way_implies(
     known = where(way)
     if known is None:
         return True
-    # What `when` states may be more than facts can hold, such as `A == 0 or A+1 == B`.
-    if any(all(part in stated or part.under(known) is True for part in _parts(guard)) for guard in guards):
+    # What `when` states may be more than facts can hold, such as `A == 0 or A+1 == B` or `t//2 != 1`.
+    stated_set = frozenset(stated)
+    if any(all(_part_holds(part, stated_set, known) for part in _parts(guard)) for guard in guards):
         return True
     return len(guards) > 1 and any_of(*guards).under(known) is True
+
+
+def _part_holds(part: Condition, stated: frozenset[Condition], known: Facts) -> bool:
+    """Whether `part` follows from `stated` or `known`, including any branch of an `AnyOf`."""
+    if part in stated or part.under(known) is True:
+        return True
+    return isinstance(part, AnyOf) and any(
+        all(sub in stated or sub.under(known) is True for sub in _parts(branch))
+        for branch in part.parts
+    )
 
 
 def _parts(when: Condition) -> tuple[Condition, ...]:

@@ -9,10 +9,10 @@ Exactly one case of each place holds at every assignment of the names.
     >>> answer = sr.broadcast(("n",), (3,))
     >>> for case in answer.cases.expanded():
     ...     print(case.when, "->", case.then)
-    n == 3 or n == 1 -> Known(value=(3,))
+    n == 1 or n == 3 -> Known(value=(3,))
     n != 1 and n != 3 -> Refused(refusal=Refusal(kind='broadcast', ...))
     >>> print(answer.cases.valid)
-    n == 3 or n == 1
+    n == 1 or n == 3
 
 A condition prints as a Python expression over the names, so a client can
 put it in a guard, and evaluates itself at an assignment with `holds`:
@@ -45,6 +45,7 @@ import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cmp_to_key
 from math import gcd
 from typing import Any, Generic, TypeVar, cast
 
@@ -75,6 +76,7 @@ _T = TypeVar("_T")
 
 _NO_FACTS = Facts()
 _OPS = ("==", "!=", "<=", ">=")
+_OP_ORDER = {"==": 0, ">=": 1, "<=": 2, "!=": 3}
 
 MAX_EXPANDED = 4096
 """The most combinations `Cases.expanded()` multiplies out before raising `ValueError`."""
@@ -453,9 +455,9 @@ class AllOf(Condition):
     def __eq__(self, other: object) -> bool:
         return _same(self, other) if other.__class__ is self.__class__ else NotImplemented
 
-    def __reduce__(self) -> tuple[type[AllOf], tuple[tuple[Condition, ...]]]:
-        # Made again from the parts: the hash of a name differs from one process to the next.
-        return (AllOf, (self.parts,))
+    def __reduce__(self) -> tuple[Callable[[tuple[Condition, ...]], AllOf], tuple[tuple[Condition, ...]]]:
+        # Re-sort parts on unpickle: fresh names may sort differently across processes, and hashes differ.
+        return (_rebuild_all_of, (self.parts,))
 
     def _holds(self, sizes: Mapping[str, int]) -> bool:
         return _holds_iter(self, sizes)
@@ -502,8 +504,9 @@ class AnyOf(Condition):
     def __eq__(self, other: object) -> bool:
         return _same(self, other) if other.__class__ is self.__class__ else NotImplemented
 
-    def __reduce__(self) -> tuple[type[AnyOf], tuple[tuple[Condition, ...]]]:
-        return (AnyOf, (self.parts,))
+    def __reduce__(self) -> tuple[Callable[[tuple[Condition, ...]], AnyOf], tuple[tuple[Condition, ...]]]:
+        # Re-sort parts on unpickle: fresh names may sort differently across processes, and hashes differ.
+        return (_rebuild_any_of, (self.parts,))
 
     def _holds(self, sizes: Mapping[str, int]) -> bool:
         return _holds_iter(self, sizes)
@@ -1525,6 +1528,77 @@ def _negated(condition: Condition) -> Condition:
     return result
 
 
+def _cond_side_key(side: Dim | int) -> tuple[object, ...]:
+    """Total ordering key for a side of a `Compare` or `Divides`, including every term."""
+    if isinstance(side, PolyForm):
+        return (0, forms._poly_key(side))
+    if isinstance(side, int):
+        return (1, side)
+    return (2,)
+
+
+def _cmp_values(a: Any, b: Any) -> int:
+    if a == b:
+        return 0
+    return -1 if a < b else 1
+
+
+def _cmp_condition(a: Condition, b: Condition) -> int:
+    """Deterministic total ordering on conditions, without recursion."""
+    stack: list[tuple[Condition, Condition] | int] = [(a, b)]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, int):
+            return item
+        x, y = item
+        if x is y:
+            continue
+        tx, ty = _COND_TAG[x.__class__], _COND_TAG[y.__class__]
+        if tx != ty:
+            return -1 if tx < ty else 1
+        if isinstance(x, Compare):
+            assert isinstance(y, Compare)
+            res = _cmp_values(_cond_side_key(x.left), _cond_side_key(y.left))
+            if res:
+                return res
+            ox, oy = _OP_ORDER[x.op], _OP_ORDER[y.op]
+            if ox != oy:
+                return -1 if ox < oy else 1
+            res = _cmp_values(_cond_side_key(x.right), _cond_side_key(y.right))
+            if res:
+                return res
+        elif isinstance(x, Divides):
+            assert isinstance(y, Divides)
+            res = _cmp_values(_cond_side_key(x.size), _cond_side_key(y.size))
+            if res:
+                return res
+            if x.divisor != y.divisor:
+                return -1 if x.divisor < y.divisor else 1
+            if x.negated != y.negated:
+                return -1 if not x.negated else 1
+        else:
+            assert isinstance(x, (AllOf, AnyOf)) and isinstance(y, (AllOf, AnyOf))
+            xp, yp = x.parts, y.parts
+            nx, ny = len(xp), len(yp)
+            if nx != ny:
+                stack.append(-1 if nx < ny else 1)
+            for i in range(min(nx, ny) - 1, -1, -1):
+                stack.append((xp[i], yp[i]))
+    return 0
+
+
+_COND_TAG: dict[type[Condition], int] = {Compare: 0, Divides: 1, AllOf: 2, AnyOf: 3}
+_CONDITION_KEY = cmp_to_key(_cmp_condition)
+
+
+def _rebuild_all_of(parts: tuple[Condition, ...]) -> AllOf:
+    return AllOf(tuple(sorted(parts, key=_CONDITION_KEY))) if len(parts) > 1 else AllOf(parts)
+
+
+def _rebuild_any_of(parts: tuple[Condition, ...]) -> AnyOf:
+    return AnyOf(tuple(sorted(parts, key=_CONDITION_KEY))) if len(parts) > 1 else AnyOf(parts)
+
+
 def all_of(*conditions: Condition) -> Condition:
     """The conditions joined by "and", simplified.
 
@@ -1571,7 +1645,10 @@ def all_of(*conditions: Condition) -> Condition:
             merged.append(item)
     if not merged:
         return TRUE
-    return merged[0] if len(merged) == 1 else AllOf(tuple(merged))
+    if len(merged) == 1:
+        return merged[0]
+    merged.sort(key=_CONDITION_KEY)
+    return AllOf(tuple(merged))
 
 
 def any_of(*conditions: Condition) -> Condition:
@@ -1600,10 +1677,24 @@ def _any_of(conditions: Sequence[Condition], opposites: Mapping[Condition, Condi
             if part == TRUE:
                 return TRUE
             flat[part] = None
-    if any((negate(part) if (known := opposites.get(part)) is None else known) in flat for part in flat):
+    if any(
+        _in_disjunction(negate(part) if (known := opposites.get(part)) is None else known, flat)
+        for part in flat
+    ):
         return TRUE
     parts = tuple(flat)
-    return parts[0] if len(parts) == 1 else AnyOf(parts)
+    if not parts:
+        return FALSE
+    if len(parts) == 1:
+        return parts[0]
+    return AnyOf(tuple(sorted(parts, key=_CONDITION_KEY)))
+
+
+def _in_disjunction(condition: Condition, flat: Mapping[Condition, None]) -> bool:
+    """Whether `condition` is in `flat`, directly or via all branches of a flattened `AnyOf`."""
+    if condition in flat:
+        return True
+    return isinstance(condition, AnyOf) and bool(condition.parts) and all(part in flat for part in condition.parts)
 
 
 def _plus(value: Dim | int, c: int) -> Dim | int:

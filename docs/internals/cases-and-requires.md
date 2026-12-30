@@ -94,7 +94,7 @@ The rules answer one call at a time. `sr.requires` answers the function-level qu
 ... )
 >>> pre = sr.requires(chain)
 >>> print(pre.guard)
-(d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)
+(d == e and g >= 1 and h == 1) or (d == e and h >= 2 and (g == h or g == 1))
 >>> pre.complete
 True
 
@@ -115,9 +115,9 @@ Every intermediate shape produced along a chain is already a formula over the in
 n >= 1 -> (n-1, m)
 n == 0 -> (0, m)
 >>> show(sr.broadcast(("n-1", "m"), ("k", 1)))
-n != 2 and (k == 1 or k == n-1) -> (n-1, m)
+n != 2 and (k == n-1 or k == 1) -> (n-1, m)
 n == 2 -> (k, m)
-n != 2 and k != 1 and k != n-1 -> broadcast
+k != n-1 and k != 1 and n != 2 -> broadcast
 
 ```
 

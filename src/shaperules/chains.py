@@ -20,7 +20,7 @@ paths whose remaining live shapes agree, and returns a `Precondition`:
     >>> pre.complete
     True
     >>> print(pre.guard)
-    (d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)
+    (d == e and g >= 1 and h == 1) or (d == e and h >= 2 and (g == h or g == 1))
 
 `guard` is a proof in one direction: wherever it holds, the chain runs without
 raising. Where `complete` is True it is exact: it holds if and only if the
@@ -975,15 +975,46 @@ def _either(*conditions: Condition) -> Condition:
     return all_of(*common, any_of(*rests))
 
 
-def _ways(when: Condition, depth: int = 2) -> tuple[Condition, ...]:
+def _ways(when: Condition, depth: int = 2, focus: frozenset[str] = frozenset()) -> tuple[Condition, ...]:
     """The conditions that `_either` joined, and those joined in them, `depth` levels down.
 
-    The "or" of a joined condition comes last, and each way states the parts before it too.
+    Prefers the last `AnyOf` with a compound branch, else (when `focus` is set)
+    the last `AnyOf` mentioning a name in `focus`, else the last `AnyOf`.
     """
-    *common, last = _clause_parts(when) or [when]
-    if not depth or not isinstance(last, AnyOf):
+    if not depth:
         return (when,)
-    return tuple(way for part in last.parts for way in _ways(all_of(*common, part), depth - 1))
+    parts = _clause_parts(when) or [when]
+    idx = next(
+        (
+            j
+            for j in range(len(parts) - 1, -1, -1)
+            if isinstance(parts[j], AnyOf)
+            and any(isinstance(b, (AllOf, AnyOf)) for b in cast(AnyOf, parts[j]).parts)
+        ),
+        None,
+    )
+    if idx is None and focus:
+        idx = next(
+            (
+                j
+                for j in range(len(parts) - 1, -1, -1)
+                if isinstance(parts[j], AnyOf) and not focus.isdisjoint(parts[j].names())
+            ),
+            None,
+        )
+    if idx is None:
+        idx = next((j for j in range(len(parts) - 1, -1, -1) if isinstance(parts[j], AnyOf)), None)
+    if idx is None:
+        return (when,)
+    chosen = parts[idx]
+    assert isinstance(chosen, AnyOf)
+    common = parts[:idx] + parts[idx + 1 :]
+    return tuple(
+        way
+        for part in chosen.parts
+        for way in _ways(all_of(*common, part), depth - 1, focus)
+        if way != FALSE
+    )
 
 
 def _two_name_equal(left: Dim | int, right: Dim | int) -> tuple[str, str] | None:
@@ -1869,7 +1900,7 @@ class _Known:
         self._equal: dict[tuple[Dim, Dim], bool] = {}
         self._held: dict[Condition, Facts | None] = {}
         self._light: dict[Condition, Facts | None] = {}
-        self._ways: dict[Condition, tuple[Condition, ...]] = {}
+        self._ways: dict[tuple[Condition, frozenset[str]], tuple[Condition, ...]] = {}
 
     def where(self, when: Condition) -> Facts | None:
         """The facts where `when` holds, or None where they contradict it."""
@@ -1900,11 +1931,12 @@ class _Known:
             self._equal[a, b] = equal(a, b, self.facts)
         return self._equal[a, b]
 
-    def ways(self, when: Condition) -> tuple[Condition, ...]:
+    def ways(self, when: Condition, focus: frozenset[str] = frozenset()) -> tuple[Condition, ...]:
         """The cases of `when` (`_ways`)."""
-        if when not in self._ways:
-            self._ways[when] = _ways(when)
-        return self._ways[when]
+        key = (when, focus)
+        if key not in self._ways:
+            self._ways[key] = _ways(when, focus=focus)
+        return self._ways[key]
 
 
 def _writes(shapes: tuple[Shape, ...], trail: _Trail, known: _Known) -> bool:
@@ -1914,7 +1946,14 @@ def _writes(shapes: tuple[Shape, ...], trail: _Trail, known: _Known) -> bool:
         for one, two in zip(shapes, trail.shapes, strict=True) if one != two
         for ours, theirs in itertools.zip_longest(one, two) if ours != theirs
     )
-    for way in known.ways(trail.when) if pairs else ():
+    focus = frozenset(
+        name
+        for pair in pairs
+        for side in pair
+        if isinstance(side, PolyForm)
+        for name in forms.names(side)
+    )
+    for way in known.ways(trail.when, focus) if pairs else ():
         facts = known.where(way)
         if facts is not None and not all(
             isinstance(ours, (int, PolyForm)) and isinstance(theirs, (int, PolyForm)) and equal(ours, theirs, facts)

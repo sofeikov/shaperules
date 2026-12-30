@@ -409,7 +409,7 @@ def test_mlp_example_against_numpy() -> None:
     assert pre.complete is True
     assert pre.open == ()
     assert pre.guard == pre.necessary
-    assert str(pre.guard) == "(d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)"
+    assert str(pre.guard) == "(d == e and g >= 1 and h == 1) or (d == e and h >= 2 and (g == h or g == 1))"
     code = _eval_compiled(str(pre.guard))
     for n, d, e, h, g in itertools.product(range(4), repeat=5):
         sizes = {"n": n, "d": d, "e": e, "h": h, "g": g}
@@ -552,7 +552,7 @@ def test_fresh_name_from_mask_opens_unless_named() -> None:
     )
     pre_named = sr.requires(named)
     assert pre_named.complete is True
-    assert str(pre_named.guard) == "k == 3 or k == 1"
+    assert str(pre_named.guard) == "k == 1 or k == 3"
 
     # Fresh name untouched by any condition stays complete.
     untouched = Chain(
@@ -730,7 +730,7 @@ def test_guard_tidying_rewrites() -> None:
     # (A and X) or (A and ~X and B) -> (A and X) or (A and B)
     raw = any_of(all_of(a, x), all_of(a, ~x, b))
     tidied = _tidy_guard(raw)
-    assert str(tidied) == "(a == 1 and n == 1) or (a == 1 and b == 2)"
+    assert str(tidied) == "(a == 1 and b == 2) or (a == 1 and n == 1)"
     # A or (A and B) -> A
     assert _tidy_guard(any_of(a, all_of(a, b))) == a
     # n == 0 and n >= 1 cancel cleanly.
@@ -1918,7 +1918,7 @@ def test_requires_attention_reshape_and_advanced_index() -> None:
 @pytest.mark.parametrize(("limits", "inputs", "steps", "guard"), [
     # The shape of a case is held to the limits.
     ({"max_axes": 31}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 31 + (5,))], "False"),
-    ({"max_axes": 32}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 31 + (5,))], "n == 5 or n == 1"),
+    ({"max_axes": 32}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 31 + (5,))], "n == 1 or n == 5"),
     ({"max_size": 100}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (200,))], "False"),
     # One case is past the limit and the other is not, and no later step reads the result.
     ({"max_axes": 1}, {"x": ("n", 4)}, [Step("squeeze", Ref("x")), Step("expand_dims", (), 0)], "n == 1"),
@@ -2368,3 +2368,18 @@ def test_repeat_open_region_requires() -> None:
         sizes = {"n": n, "m": m, "k": k}
         assert pre.guard.holds(sizes) == (m >= k)
         assert pre.necessary.holds(sizes) == (m >= k or n == 0)
+
+
+def test_requires_deduplicates_reversed_any_of_clauses() -> None:
+    """Issue #503: broadcasting transposed and original inputs emits one canonical AnyOf clause."""
+    chain = Chain(
+        inputs={"x": ("a", "b")},
+        steps=[
+            Step("transpose", Ref("x"), (1, 0)),
+            Step("broadcast", Ref("x"), Ref(0)),
+        ],
+    )
+    res = sr.requires(chain, facts=sr.Facts().not_equal("a", "b"))
+    assert res.guard.text() == "a == 1 or b == 1"
+    assert res.guard == any_of(compare("a", "==", 1), compare("b", "==", 1))
+

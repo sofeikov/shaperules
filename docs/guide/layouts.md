@@ -127,10 +127,10 @@ When `c_contiguous`, `f_contiguous`, `ravel`, `reshape`, `index` or `squeeze` an
 >>> t_mn = layout.transpose(layout.c_order(("m", "n"))).unwrap()
 >>> for case in layout.c_contiguous(t_mn).cases.expanded():
 ...     print(case.when, "->", case.then)
-n == 0 or m == 0 or m == 1 or n == 1 -> Known(value=True)
-n >= 2 and m >= 2 -> Known(value=False)
+m == 0 or m == 1 or n == 0 or n == 1 -> Known(value=True)
+m >= 2 and n >= 2 -> Known(value=False)
 >>> print(layout.reshape(t_mn, (-1,)).cases.valid)
-n <= 1 or m <= 1
+m <= 1 or n <= 1
 
 ```
 
