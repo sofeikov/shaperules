@@ -129,6 +129,7 @@ BASE: dict[str, dict[str, Any]] = {
         "allow_insert": True,
         "allow_guarded": False,
         "max_candidates": 64,
+        "prove_view": True,
     },
     "repeat": {"shape": (3,), "repeats": 2, "axis": None},
     "requires": {
@@ -145,6 +146,7 @@ BASE: dict[str, dict[str, Any]] = {
         "layout": None,
         "zero_copy": False,
         "max_candidates": 64,
+        "prove_view": True,
     },
     "reshape": {"shape": (6,), "newshape": (2, 3)},
     "result_type": {"operands": ("int8", "int16")},

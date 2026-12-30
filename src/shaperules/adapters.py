@@ -160,10 +160,11 @@ class Adapter:
         complete: Whether `guard` is exact: when True, the pipeline copies
             wherever `guard` fails. When False, it may still be a view there.
             It is False when `shaperules.requires` left a path open, when the
-            search spent its shared 4,096-unit view-proof budget, and for a
-            library whose buffers are not modelled. This is about the view
-            guard, not whether `synthesize_adapter` cut its returned list
-            short (see `Adapters.truncated`).
+            search spent its shared 4,096-unit view-proof budget, when
+            `prove_view=False` skipped view proofs, and for a library whose
+            buffers are not modelled. This is about the view guard, not whether
+            `synthesize_adapter` cut its returned list short (see
+            `Adapters.truncated`).
         mixes_axes: Whether the pipeline cuts an axis of the source and joins
             a piece of it with a piece of another axis. False says that each
             axis of the result is one piece of one source axis, or a join of
@@ -260,6 +261,7 @@ def synthesize_adapter(
     layout: Layout | None = None,
     zero_copy: bool = False,
     max_candidates: int = 64,
+    prove_view: bool = True,
 ) -> Adapters:
     """Synthesize the shortest proven view pipelines from `source` to `expect`.
 
@@ -291,6 +293,10 @@ def synthesize_adapter(
         zero_copy: When True, drop pipelines proven to copy. A pipeline whose
             view is `Unknown` is kept.
         max_candidates: Maximum number of ranked adapters returned (1 to `MAX_CANDIDATES`).
+        prove_view: When False, skip view and layout proofs for non-identity
+            pipelines. Non-identity adapters report `view=Unknown(...)`,
+            `guard=FALSE`, and `complete=False`, matching non-NumPy dialects.
+            The identity remains a proven view. `layout` validation still runs.
 
     Returns:
         An `Adapters` tuple (a `tuple[Adapter, ...]` subclass with a read-only
@@ -326,6 +332,7 @@ def synthesize_adapter(
         layout=layout,
         zero_copy=zero_copy,
         max_candidates=max_candidates,
+        prove_view=prove_view,
     )
 
 
@@ -339,6 +346,7 @@ def _synthesize_adapter_bound(
     held: _Scalar | _Unlaid | None = None,
     zero_copy: bool = False,
     max_candidates: int = 64,
+    prove_view: bool = True,
 ) -> Adapters:
     """Run `synthesize_adapter` verifying shapes through `dialect` when provided.
 
@@ -371,7 +379,7 @@ def _synthesize_adapter_bound(
         initial_layout = Layout(source_shape, [forms.atom(f"stride {axis}") for axis in range(len(source_shape))])
     else:
         initial_layout = _layout.c_order(source_shape) if layout is None else layout
-    search = _Search(source_shape, target, initial_layout, facts, dialect, zero_copy, held)
+    search = _Search(source_shape, target, initial_layout, facts, dialect, zero_copy, held, prove_view)
     items = list(itertools.islice(search.ranked(), max_candidates))
     truncated = search.has_more() if len(items) == max_candidates else search.truncated
     return Adapters(items, truncated=truncated)
@@ -539,6 +547,7 @@ class _Search:
         dialect: Any | None,
         zero_copy: bool,
         held: _Scalar | _Unlaid | None = None,
+        prove_view: bool = True,
     ) -> None:
         self.source = source
         self.target = target
@@ -547,7 +556,8 @@ class _Search:
         self.dialect = dialect
         self.zero_copy = zero_copy
         self.held = held
-        self.models_buffers = dialect is None or dialect.name == "numpy"
+        self.prove_view = prove_view
+        self.models_buffers = prove_view and (dialect is None or dialect.name == "numpy")
         self.sizes = _Sizes(source, layout, target, facts)
         # Not every library has `swapaxes`, nor an `expand_dims` that takes several axes.
         self.swaps = self._takes(AdapterOp.SWAPAXES, (1, 1), 0, 1)
@@ -658,6 +668,7 @@ class _Search:
             inversions,
             self.held,
             self.budget,
+            self.prove_view,
         )
 
     def _passes(self) -> Iterator[tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]]]:
@@ -1535,6 +1546,7 @@ def _prove(
     inversions: int = 0,
     held: _Scalar | _Unlaid | None = None,
     budget: LayoutBudget | None = None,
+    prove_view: bool = True,
 ) -> Adapter | None:
     """Verify shape soundness (under `dialect`) and strided zero-copy status."""
     shape: Shape = source
@@ -1547,7 +1559,7 @@ def _prove(
     if not _shapes_equal(shape, target, facts):
         return None
 
-    proof = _prove_buffer(steps, source, target, initial_layout, facts, dialect, sizes, held, budget)
+    proof = _prove_buffer(steps, source, target, initial_layout, facts, dialect, sizes, held, budget, prove_view)
     if proof is None:
         return None
     guard, complete, doubt = proof
@@ -1571,6 +1583,7 @@ def _prove_buffer(
     sizes: _Sizes,
     held: _Scalar | _Unlaid | None = None,
     budget: LayoutBudget | None = None,
+    prove_view: bool = True,
 ) -> BufferProof | None:
     """Say when `steps` keep the buffer: `(guard, complete, doubt)`, or None where a layout rule refuses.
 
@@ -1579,6 +1592,8 @@ def _prove_buffer(
     """
     if not steps:
         return TRUE, True, Unknown("the identity has no step to copy")
+    if not prove_view:
+        return FALSE, False, Unknown("view proofs were skipped")
     if dialect is not None and dialect.name != "numpy":
         reason = f"zero-copy layout proofs are supported for numpy only, not {dialect.name}"
         return FALSE, False, Unknown(reason)

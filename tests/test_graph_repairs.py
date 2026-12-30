@@ -50,6 +50,7 @@ from shaperules.graph import (
     _spread,
     _with_edits,
 )
+from shaperules.outcome import Unknown
 
 from .oracle import SIZES, satisfiable
 from .test_smt import contexts
@@ -3144,3 +3145,59 @@ def test_search_memoizes_reshape_mixes_axes(monkeypatch: pytest.MonkeyPatch) -> 
     assert search.reshape_mixes_axes(s, t) is True
     assert search.reshape_mixes_axes(s, t) is True
     assert calls == [(s, t)]
+
+
+def test_repair_graph_prove_view_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #504: `prove_view=False` skips `_given_by` layout tracking and adapter view proofs."""
+    numpy_lib = sr.library("numpy")
+    chain = Chain(
+        inputs={"x": ("B", "H", "T", "D"), "w": ("B", "T", "D", "K")},
+        steps=[
+            Step("transpose", Ref("x"), (0, 2, 1, 3)),
+            Step("matmul", Ref(0), Ref("w")),
+        ],
+    )
+    expect = ("B", "T", "H", "K")
+    # Default `prove_view=True` tracks intermediate layouts and proves adapter views.
+    given_calls = 0
+    orig_given_by = graph._given_by
+
+    def counted_given_by(*args: Any, **kwargs: Any) -> Any:
+        nonlocal given_calls
+        given_calls += 1
+        return orig_given_by(*args, **kwargs)
+
+    monkeypatch.setattr(graph, "_given_by", counted_given_by)
+
+    # Use an intermediate reshape/matmul chain that triggers an EdgeEdit on step 0's output.
+    edge_chain = Chain(
+        inputs={"x": ("B", "T", "H*D"), "w": ("B", "H", "D", "K")},
+        steps=[
+            Step("swapaxes", Ref("x"), 0, 1),
+            Step("matmul", Ref(0), Ref("w")),
+        ],
+    )
+    proven = sr.repair_graph(edge_chain, expect=("B", "H", "T", "K"))
+    proven_edges = [edit for repair in proven for edit in repair.edits if isinstance(edit, EdgeEdit)]
+    assert proven_edges and given_calls > 0
+    assert any(edit.adapter.complete for edit in proven_edges)
+
+    for call in (sr.repair_graph, numpy_lib.repair_graph):
+        given_calls = 0
+        skipped = call(edge_chain, expect=("B", "H", "T", "K"), prove_view=False)
+        assert skipped
+        assert given_calls == 0
+        edge_edits = [edit for repair in skipped for edit in repair.edits if isinstance(edit, EdgeEdit)]
+        assert edge_edits
+        for edit in edge_edits:
+            assert edit.adapter.steps
+            assert isinstance(edit.adapter.view, Unknown)
+            assert edit.adapter.zero_copy is None
+            assert edit.adapter.guard == FALSE
+            assert edit.adapter.complete is False
+
+    # Gate rejects non-bool `prove_view` values.
+    for bad in (0, 1, None):
+        for call in (sr.repair_graph, numpy_lib.repair_graph):
+            with pytest.raises(sr.UnsupportedArgument):
+                call(chain, expect=expect, prove_view=bad)  # type: ignore[arg-type]
