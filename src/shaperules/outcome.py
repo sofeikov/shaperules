@@ -273,12 +273,19 @@ class Unknown(Generic[T_co]):
             in `doubts` and not here.
         cases: What the answer is, by cases: at each place that depends
             on the sizes, a condition on the names and the answer under
-            it (see `shaperules.cases`). None when the rule does not
-            write them: outside the trial (`broadcast`, `index` with
-            integers and slices, `squeeze`, `reshape`), or where a size
-            is `ANY`, a shape holds a run of axes, or a layout has too
-            many. Written the first time it is read, and left out of `==`,
-            so an answer compares as it did before cases were written.
+            it (see `shaperules.cases`). Written by `broadcast` (and
+            `where`, `clip`, `broadcast_arrays`), `broadcast_to`, `matmul`,
+            `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`,
+            `hstack`, `vstack`, `column_stack`, `dstack`, the reductions
+            that need an element (`reduce`, `arg_reduce`, `reduce_shape`,
+            including `average`), `diff`, `tile`, `repeat`, `pad`, `index`
+            (integers, slices, index arrays and masks), `squeeze`,
+            `reshape`, `partition` and `argpartition`. None for every other
+            rule, or where a size is `ANY`, a shape holds a run of axes,
+            a rule hits a case limit or an unmodelled check (such as an
+            unproved symbolic slice step), or a layout has too many.
+            Written the first time it is read, and left out of `==`, so an
+            answer compares as it did before cases were written.
     """
 
     reason: str
