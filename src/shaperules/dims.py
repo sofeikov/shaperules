@@ -1266,7 +1266,7 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
     for name, size in sizes.items():
         if type(size) is not int or size < 0 or type(name) is not str or not name.isascii():
             break
-        if not name.isidentifier() and not name.replace(".", "_").isidentifier():
+        if not name.isidentifier() and (not name or "#" in name or name.isdecimal() or _NOT_IN_A_NAME.search(name)):
             break
     else:
         return cast("Mapping[str, int]", sizes)
@@ -1284,15 +1284,20 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
     return out
 
 
-_NOT_IN_A_NAME = re.compile(r"[\s+\-*/%(),?]")
-"""What a formula or a shape is written with, and a name is not."""
+_NOT_IN_A_NAME = re.compile(r"[+\-*%(),?]|(?<! )/")
+"""What a formula or a shape is written with, and a name is not.
+
+The names that this package makes for itself have a space, which no name of a caller has: `<axis 0>`, `stride 0`, ` s1`
+or `n /4`. They are put in with the same functions, and a caller of `substitute` reads its `ValueError` as "no sizes
+take this case", so to refuse one of them would lose a case without a word.
+"""
 
 
 def _size_name(name: object) -> str:
     """The name a size is given for: text, as `sym` reads it, or the size of one name.
 
-    `sym` reads fewer names than a form may hold, such as `n'`, `if` or `k#1`: those are names here too. A formula
-    (`a+b`), an integer (`3`) and an empty text are not.
+    `sym` reads fewer names than a form may hold, such as `n'`, `if`, `k#1` or our own `<axis 0>`: those are names
+    here too. A formula (`a+b`), an integer (`3`) and an empty text are not.
     """
     if isinstance(name, str):
         name = name if name.isascii() else unicodedata.normalize("NFKC", name)

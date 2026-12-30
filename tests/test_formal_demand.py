@@ -702,6 +702,18 @@ def test_galois_z3_axiswise_and_reshape(
     _check_galois_z3(step, env, d_out, facts)
 
 
+@pytest.mark.parametrize("shape", [(0,), (1,), (2,), ("n",), (0, 1), ("n", 0), (0, "n+1"), (1, 2, 0)])
+def test_galois_z3_of_diff(shape: tuple[int | str, ...]) -> None:
+    """Cases that `test_galois_z3_axiswise_and_reshape` found (#512): `st.data()` takes no `@example`."""
+    env: dict[str | int, Shape] = {"x": sr.as_shape(shape)}
+    for axis in range(-len(shape), len(shape)):
+        for n in (1, 2):
+            step = Step("diff", Ref("x"), n, axis=axis)
+            outcome = _SHAPE_RULES[step.rule](env["x"], n, axis=axis)
+            if isinstance(outcome, Known):
+                _check_galois_z3(step, env, fixed_demand([exact_slot(d) for d in outcome.value]))
+
+
 @SETTINGS
 @given(_sym_shape_st(max_size=3), _sym_shape_st(max_size=3), st.data(), _facts_st())
 def test_galois_z3_joins(

@@ -7,8 +7,9 @@ import random
 import pytest
 
 import shaperules as sr
-from shaperules import Facts, Known, Refused, _points, _smt, cases, chains, dims, forms
+from shaperules import Facts, Known, Refused, _points, _smt, adapters, cases, chains, dims, forms
 from shaperules import facts as facts_module
+from shaperules._demand import backward_demands, demand_accepts, exact_slot, fixed_demand, join_demand
 from shaperules.chains import Chain, Ref, Step
 
 
@@ -199,7 +200,7 @@ def test_a_run_is_named_without_its_star() -> None:
 
 
 def test_a_formula_is_no_name() -> None:
-    for key in ("a+b", "2*a", "a//2", "(a)", "3", "", " a", "a b", "*a", "?", "a-1", "a\uff0bb"):
+    for key in ("a+b", "2*a", "a//2", "(a)", "3", "", "a + b", "a // 2", "*a", "?", "a-1", "a/2", "a\uff0bb"):
         with pytest.raises(ValueError, match="a size is given for one name"):
             sr.match_shapes({"x": "a+b, a"}, {"x": (5, 1)}, known={key: 3})
         with pytest.raises(ValueError, match="a size is given for one name"):
@@ -219,6 +220,67 @@ def test_names_a_form_may_hold_are_taken(name: str) -> None:
 def test_a_fresh_name_is_taken_as_text() -> None:
     held = dims.fresh("k")
     assert dims.substitute(held, {dims.names(held)[0]: 3}) == 3
+
+
+# The names that the package makes for itself: of `_demand`, of `adapters` and of `_smt`.
+_OUR_NAMES = ("<axis 0>", "<other a 0>", "stride 0", " s1", "n /4")
+
+
+@pytest.mark.parametrize("name", _OUR_NAMES)
+def test_our_own_names_are_taken(name: str) -> None:
+    """A caller reads the `ValueError` of a substitution as "no sizes take this case": a name refused loses the case."""
+    held = forms.atom(name)
+    for sizes in ({name: 3}, {"b": 1, name: 3}, {"k#1": 1, name: 3}):
+        assert dims.substitute(held, sizes) == 3
+        assert dims.substitute_shape((held, "c"), sizes) == (3, dims.dim("c"))
+        assert cases.compare(held, "==", 3).holds(sizes)
+        assert cases.compare(held, "==", 3).substitute(sizes) == cases.TRUE
+    assert Facts().at_least("n", 1).holds({"n": 1, name: 3})
+
+
+def test_a_demand_keeps_the_case_of_an_empty_axis() -> None:
+    """`diff` of 0 elements has 0 elements, as `diff` of 1 has."""
+    step = Step("diff", Ref("x"), 1, axis=0)
+    (_, _, demand), = backward_demands(step, fixed_demand([exact_slot(0)]), {"x": (0,)})
+    assert demand == join_demand(fixed_demand([exact_slot(1)]), fixed_demand([exact_slot(0)]))
+
+
+@pytest.mark.parametrize("step", [
+    *(Step("diff", Ref("x"), n, axis=axis) for n in (1, 2, 3) for axis in (0, -1)),
+    Step("diff", Ref("x"), 1, axis=0, prepend=Ref("y")),
+    Step("diff", Ref("x"), 2, axis=-1, append=Ref("y")),
+    Step("squeeze", Ref("x"), axis=0),
+    Step("pad", Ref("x"), 1),
+    Step("tile", Ref("x"), 0),
+    Step("tile", Ref("x"), (2, 1, 1)),
+    Step("repeat", Ref("x"), 2, axis=0),
+    Step("partition", Ref("x"), 1, axis=-1),
+    Step("argpartition", Ref("x"), 1, axis=0),
+    Step("arg_reduce", Ref("x"), axis=0),
+    Step("reduce", Ref("x"), axis=None, keepdims=True),
+], ids=str)
+def test_a_demand_takes_every_operand_that_gives_the_output(step: Step) -> None:
+    rule = chains._SHAPE_RULES[step.rule]
+    ran = 0
+    for x in [(a,) for a in range(5)] + list(itertools.product(range(4), repeat=2)):
+        for y in ([x, (1,) * len(x)] if any(value == Ref("y") for value in step.kwargs.values()) else [x]):
+            shapes: dict[str | int, sr.Shape] = {"x": x, "y": y}
+            args, kwargs = step._resolve_args(shapes)
+            answer = rule(*args, **kwargs)
+            if not isinstance(answer, Known):
+                continue
+            ran += 1
+            for _, ref, demand in backward_demands(step, fixed_demand(map(exact_slot, answer.value)), shapes):
+                assert demand_accepts(demand, shapes[ref.to]), (shapes, answer, demand)
+    assert ran
+
+
+def test_an_adapter_search_keeps_its_witness_for_unknown_strides() -> None:
+    laid = sr.Layout(("n", "k"), [forms.atom("stride 0"), forms.atom("stride 1")])
+    source = (dims.dim("n"), dims.dim("k"))
+    for facts in (None, Facts().at_least("n", 1)):
+        witness = adapters._Sizes(source, laid, source[::-1], facts).witness
+        assert witness is not None and set(witness) == {"n", "k", "stride 0", "stride 1"}
 
 
 # --- item 8 ---------------------------------------------------------------------------------------------------
