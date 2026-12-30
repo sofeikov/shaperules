@@ -36,9 +36,21 @@ This research track asks how far we can push exact, complete decision procedures
 | Artifact 1 | Empirical Z3 query census, AST classifier, SMT-LIB2 corpus, and 4-tactic Z3 baseline | Complete (in this folder) |
 | Artifact 2A | Exact `QF_MDO` decision algorithm and soundness proof + factored-product pre-pass spec + executable IR | Complete (in this folder) |
 | Artifact 2B | Lean 4 Riesz refinement proof in `proofs/ShaperulesProofs/` (pure `Init`, no Mathlib) | Complete (`proofs/ShaperulesProofs/RieszRefinement.lean`) |
+| Artifact 2C | Lean 4 generalized multi-axis `AxisFormula` (sums and products) covering `concatenate`, `pad`, `outer`, `tile`, `repeat`, and remaining single-axis ops ([#528](https://github.com/sofeikov/shaperules/issues/528)) | Planned ([#528](https://github.com/sofeikov/shaperules/issues/528)) |
+| Artifact 2D | Lean 4 multi-equality and shared/repeated-variable Riesz elimination (`a*b == a*c`, `a*a == b*c`, chained equalities) ([#529](https://github.com/sofeikov/shaperules/issues/529)) | Planned ([#529](https://github.com/sofeikov/shaperules/issues/529)) |
+| Artifact 2E | Lean 4 non-constant divisibility in `Compares` and `Deciding.lean` for `reshape(..., -1)` ([#530](https://github.com/sofeikov/shaperules/issues/530)) | Planned ([#530](https://github.com/sofeikov/shaperules/issues/530)) |
+| Artifact 2F | SMT completeness proof for `Stratified_LIA_MDO` with nonzero-residue congruences $x \equiv r \pmod m$ ([#531](https://github.com/sofeikov/shaperules/issues/531)) | Planned ([#531](https://github.com/sofeikov/shaperules/issues/531)) |
+| Artifact 2G | SMT decidability analysis and structural decision procedure for `Layout_Bilinear` (40 organic `unknown`s, 14 Z3 timeouts) ([#532](https://github.com/sofeikov/shaperules/issues/532)) | Planned ([#532](https://github.com/sofeikov/shaperules/issues/532)) |
 | Artifact 3 | Standalone `QF_MDO` + factored-product solver prototype and differential verification | Planned |
-| Artifact 4 | Extended `tests/deciding.py` deciding sets for `reshape` and pure product equalities | Planned |
+| Artifact 4 | Extended `tests/deciding.py` deciding sets for `reshape`, pure product equalities, and generalized ops | Planned |
 | Artifact 5 | Upstream Z3 tactic RFC and SMT-LIB2 benchmark evaluation | Gated on Artifact 3 |
+
+## Completeness frontier
+
+Two distinct completeness targets govern this track:
+
+- **Lean 4 deciding sets (rules vs. NumPy):** Single-axis ops (`broadcast`, `index`, `reduce`, `matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `stack`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `cumulative`, `arg_reduce`, `like`, `broadcast_to`, `clip`, `where`, `diff`, `partition`, `argpartition`, `searchsorted`) already fit `Deciding.lean` and only need `Compares` definitions. `reshape` without `-1` and single `a*b == c*d` equalities are proved in `RieszRefinement.lean`. Artifacts 2C–2E ([#528](https://github.com/sofeikov/shaperules/issues/528), [#529](https://github.com/sofeikov/shaperules/issues/529), [#530](https://github.com/sofeikov/shaperules/issues/530)) close multi-axis sum/product ops (`concatenate`, `hstack`, `vstack`, `dstack`, `column_stack`, `pad`, `outer`, `tile`, `repeat`), chained/shared-variable product equalities, and `reshape(..., -1)`. Variable-rank runs (`*B`) and arbitrary `Facts` remain separate open scope.
+- **SMT solver (`src/shaperules/_smt.py`):** `QF_MDO` is proved complete and the factored-product pre-pass is proved sound in [qf-mdo-spec.md](qf-mdo-spec.md) (67.9% of hard queries). Artifacts 2F–2G ([#531](https://github.com/sofeikov/shaperules/issues/531), [#532](https://github.com/sofeikov/shaperules/issues/532)) extend theoretical and empirical coverage to `Stratified_LIA_MDO` and `Layout_Bilinear`. True `* -> + -> *` cycles in `Cyclic_NIA` (after factoring) are Turing-equivalent to Hilbert's 10th Problem and remain provably undecidable in general.
 
 ## Quickstart
 
