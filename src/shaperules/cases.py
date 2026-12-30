@@ -1266,6 +1266,25 @@ def compare(left: DimLike | int, op: str, right: DimLike | int) -> Condition:
     return _compare(left, op, right)
 
 
+_FLIP_OP = {"==": "==", "!=": "!=", "<=": ">=", ">=": "<="}
+
+
+def _side_key(side: Dim | int) -> tuple[object, ...]:
+    """A total ordering key for the sides of a `Compare`, ignoring a polynomial's constant term.
+
+    `PolyForm` values sort before `int`, keeping `name op int` in that order.
+    Ignoring the constant keeps the order unchanged when `negate` shifts the
+    right-hand constant by 1.
+    """
+    if isinstance(side, int):
+        return (1, side)
+    assert isinstance(side, PolyForm)
+    terms = side.terms[:-1] if side.terms and not side.terms[-1][0] else side.terms
+    if not terms:
+        return (1, forms.constant(side))
+    return (0, tuple((forms._mono_key(m), c) for m, c in terms))
+
+
 def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
     """`compare` of two sides already read, neither `ANY`: a side may hold more than `forms.MAX_TERMS` terms.
 
@@ -1277,8 +1296,10 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
         name = forms.as_name(left)
         if name is not None:
             return _on_one_name(name, 1, -right, op)
-    elif left != right and forms.as_name(left) is not None and forms.as_name(right) is not None:
+    elif left != right and (ln := forms.as_name(left)) is not None and (rn := forms.as_name(right)) is not None:
         # Two names: nothing about either decides it. The cases of a broadcast hold many.
+        if ln > rn:
+            return Compare(right, _FLIP_OP[op], left)
         return Compare(left, op, right)
     difference = _difference(left, right)
     if isinstance(difference, int):
@@ -1291,6 +1312,11 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
         low = forms.lower_bound(difference if op == "<=" else forms.neg(difference))
         if low == 0:
             op = "=="
+    if _side_key(left) > _side_key(right):
+        left, right, op = right, left, _FLIP_OP[op]
+    if isinstance(left, PolyForm) and (c := forms.constant(left)):
+        left = _plus(left, -c)
+        right = _plus(right, -c)
     out = Compare(left, op, right)
     # Only a claim that would go to Z3 is worth the points.
     known = (
