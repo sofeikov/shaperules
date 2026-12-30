@@ -57,6 +57,7 @@ from .chains import (
     _Known,
     _live_after,
     _minted,
+    _taken,
     _tidy_guard,
     _told,
 )
@@ -1271,6 +1272,7 @@ def diverge_chain(
     longest = _PATH_LENGTH * max(256, max_paths)
 
     initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
+    taken = _taken(chain)
     states: list[_ChainState] = [_ChainState(TRUE, dict(initial_shapes), dict(initial_shapes), base_facts)]
     regimes: list[Regime] = []
     complete = True
@@ -1285,7 +1287,7 @@ def diverge_chain(
         for state in states:
             args_a, kwargs_a = step._resolve_args(state.shapes_a)
             args_b, kwargs_b = step._resolve_args(state.shapes_b)
-            wide = (*step._wide_ids(state.shapes_a), *step._wide_ids(state.shapes_b))
+            wide = (*step._wide_ids(state.shapes_a, taken), *step._wide_ids(state.shapes_b, taken))
             with _gate._allow_wide_shapes(wide):
                 ans_a = dialect_a._call_rule(step.rule, args_a, kwargs_a, facts=state.facts)
                 ans_b = dialect_b._call_rule(step.rule, args_b, kwargs_b, facts=state.facts)

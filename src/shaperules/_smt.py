@@ -1232,6 +1232,19 @@ def _canonical_eq_sign(expr: Dim | int, op: str, rhs: Dim | int) -> Dim | int:
     return expr
 
 
+def _broken_somewhere(stated: Stated, expr: Dim | int, op: str, rhs: Dim | int, rlimit: int) -> TriResult:
+    """Whether Z3 finds sizes that keep to `stated` and break `expr op rhs`."""
+
+    def _build(env: _Env) -> tuple[Any, ...]:
+        if env.put is not None:
+            return (compare_to_z3(expr, _NEGATED[op], rhs, env),)
+        # The sides are kept too: Z3 simplifies a term in another way once nothing else holds it, and loses some proofs.
+        left, right = to_z3(expr, env), to_z3(rhs, env)
+        return _witness.OPERATORS[_NEGATED[op]](left, right), left, right
+
+    return _Question(stated, _build).decide(lambda env, built: built[:1], rlimit)
+
+
 @lru_cache(maxsize=4096)
 @_or_undecided(None)
 def _prove_poly_cached(
@@ -1246,14 +1259,7 @@ def _prove_poly_cached(
         if not _witness.compared(_witness.value(expr, sizes), op, _witness.value(rhs, sizes)):
             return False
 
-    def _build(env: _Env) -> tuple[Any, ...]:
-        if env.put is not None:
-            return (compare_to_z3(expr, _NEGATED[op], rhs, env),)
-        # The sides are kept too: Z3 simplifies a term in another way once nothing else holds it, and loses some proofs.
-        left, right = to_z3(expr, env), to_z3(rhs, env)
-        return _witness.OPERATORS[_NEGATED[op]](left, right), left, right
-
-    verdict = _Question(stated, _build).decide(lambda env, built: built[:1], rlimit)
+    verdict = _broken_somewhere(stated, expr, op, rhs, rlimit)
     if verdict == "unknown":
         if stated and _prove_poly_cached((), expr, op, rhs, rlimit) is True:
             return True
@@ -1272,6 +1278,21 @@ def _prove_poly_cached(
     return verdict == "unsat"
 
 
+@lru_cache(maxsize=2048)
+@_or_undecided(None)
+def _prove_other_sign_cached(stated: Stated, expr: PolyForm, op: str, rlimit: int) -> bool | None:
+    """`_prove_poly_cached(stated, -expr, op, 0)` where it left `expr op 0` open: what Z3 alone finds in that sign.
+
+    The search depends on the sign, and finds some proofs in one of the two only. The canonical sign is always tried
+    first, so `a - b` and `b - a` have one answer, whichever was asked before.
+    """
+    verdict = _broken_somewhere(stated, forms.neg(expr), op, 0, rlimit)
+    if verdict != "unknown":
+        return verdict == "unsat"
+    # Facts can hide a proof that needs none of them. What breaks the claim without them may not keep to them.
+    return True if stated and _prove_other_sign_cached((), expr, op, rlimit) is True else None
+
+
 def prove_poly(
     stated: Stated, expr: Dim | int, op: str, rhs: Dim | int = 0, *, rlimit: int = DEFAULT_RLIMIT
 ) -> bool | None:
@@ -1282,7 +1303,11 @@ def prove_poly(
     `unknown`.
     """
     charge_layout(_LAYOUT_Z3_COST)
-    return _prove_poly_cached(_canonical(stated), _canonical_eq_sign(expr, op, rhs), op, rhs, rlimit)
+    stated, expr = _canonical(stated), _canonical_eq_sign(expr, op, rhs)
+    verdict = _prove_poly_cached(stated, expr, op, rhs, rlimit)
+    if verdict is None and op in ("==", "!=") and rhs == 0 and isinstance(expr, PolyForm):
+        return _prove_other_sign_cached(stated, expr, op, rlimit)
+    return verdict
 
 
 def _poly_divides_residues(form: PolyForm, divisor: int) -> bool | None:

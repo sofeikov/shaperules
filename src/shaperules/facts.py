@@ -69,6 +69,12 @@ _MAX_OTHERS = 8
 # bounds that are true, so facts that need more keep the bounds they have.
 _ROUNDS = 200
 _EXCLUDED_CAP = 64
+_MOST_STEPS = 8
+"""`Facts._between_multiples` tries the common divisor of every two terms where their divisors are no more than this."""
+
+_MOST_MET = 512
+"""How many forms one `Facts` keeps the bounds of before it forgets them all."""
+
 _OPERATORS = frozenset("+-*/() ")
 _CHECK_UNIQUE: ContextVar[bool] = ContextVar("_CHECK_UNIQUE", default=True)
 
@@ -138,6 +144,7 @@ class Facts:
         "_complex_names",
         "_eq_complex_names",
         "_seen",
+        "_met",
     )
 
     _stated: tuple[tuple[str, str, Dim], ...]
@@ -155,6 +162,7 @@ class Facts:
     _complex_names: frozenset[str]
     _eq_complex_names: frozenset[str]
     _seen: _points.Seen
+    _met: dict[PolyForm, tuple[int | None, int | None]]
 
     def __init__(self) -> None:
         self._set(())
@@ -256,6 +264,7 @@ class Facts:
         object.__setattr__(self, "_complex_names", complex_names)
         object.__setattr__(self, "_eq_complex_names", eq_complex_names)
         object.__setattr__(self, "_seen", seen)
+        object.__setattr__(self, "_met", {})
         for who in dict.fromkeys(who for who, _ in within) if fixed else ():
             # `_derive` found each name's bounds as the rules read them, but over the facts as stated:
             # once the fixed names are written as their values, a bound may cancel further.
@@ -754,6 +763,19 @@ class Facts:
             value: Dim | int = size
         else:
             value = dim(size)
+        if not self._within or not isinstance(value, PolyForm):
+            return self._bounded(value)
+        # Facts such as `n <= m-k` are put into a form in many ways, and a rule asks about one form again and again.
+        found = self._met.get(value)
+        if found is None:
+            found = self._bounded(value)
+            if len(self._met) >= _MOST_MET:
+                self._met.clear()
+            self._met[value] = found
+        return found
+
+    def _bounded(self, value: Dim) -> tuple[int | None, int | None]:
+        """`bounds`, worked out."""
         if not self._fixed:
             return self._bounds(value, {}, self._within)
         low, high = self._bounds(value, self._fixed, self._within)
@@ -892,8 +914,9 @@ class Facts:
             TypeError: When `sizes` or `runs` is not a mapping, a run's
                 sizes are not a sequence (a text or bytes among them), or a
                 size is not an integer, a bool among them.
-            ValueError: When a size is negative, or two spellings of one
-                run name are given two sizes.
+            ValueError: When a size is negative, a name given is a formula,
+                a run's name is not one (the run `*B` is named `"B"`), or two
+                spellings of one run name are given two sizes.
         """
         sizes = _integers(sizes)
         if runs is not None and not isinstance(runs, Mapping):
@@ -1157,7 +1180,7 @@ class Facts:
         )
 
     def _excludes_zero(self, diff: PolyForm) -> bool:
-        """Whether `_divisors` or `_excluded` alone proves `diff != 0`."""
+        """Whether `_divisors`, `_excluded` or the bounds between two multiples prove `diff != 0`."""
         if self._divisors:
             step = _form_divisor(diff, self._divisors)
             if step > 1 and forms.constant(diff) % step != 0:
@@ -1168,6 +1191,30 @@ class Facts:
                 name, coeff, const = linear
                 if const % coeff == 0 and -const // coeff in self._excluded.get(name, ()):
                     return True
+        return self._between_multiples(diff)
+
+    def _between_multiples(self, diff: PolyForm) -> bool:
+        """Whether an integer divides some terms of `diff` and no value within the bounds of the others.
+
+        `k - 8*g` is not 0 for `2 <= k <= 7`: no multiple of 8 lies there. The constant counts with the others.
+        """
+        if not self._high and not self._within:
+            return False
+        steps = [_form_divisor(PolyForm((term,)), self._divisors) for term in diff.terms]
+        tried = set(steps)
+        if len(tried) <= _MOST_STEPS:
+            tried |= {gcd(a, b) for a in tried for b in tried}
+        # A constant has the step 0, which every integer divides: it is put with the others by hand.
+        for step in sorted(tried - {0, 1}, reverse=True):
+            others = [term for term, own in zip(diff.terms, steps, strict=True) if own % step]
+            if not others or len(others) == len(steps):
+                continue
+            if not self._within and None in _interval(PolyForm(tuple(others)), self._low, self._high)[:2]:
+                continue
+            others.extend(term for term in diff.terms if not term[0])
+            low, high = self.bounds(PolyForm(tuple(others)))
+            if low is not None and high is not None and high // step * step < low:
+                return True
         return False
 
     def _divisor_subs(self, polys: Sequence[PolyForm], *, minimal: bool) -> dict[str, PolyForm]:
