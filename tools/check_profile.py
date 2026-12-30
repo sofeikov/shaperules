@@ -179,6 +179,8 @@ VALUE_CALLS: tuple[tuple[str, tuple[Any, ...], bool], ...] = (
     ("power", ("uint8", ZeroD("int8")), True),
     ("power", ("uint8", ZeroD("float32")), False),
     ("power", ("bfloat16", 0j), False),
+    ("power", ("bfloat16", 1 + 0j), False),
+    ("power", (1 + 0j, "bfloat16"), False),
 )
 """The calls asked of `ufunc_dtype` and `ufunc_dtypes`: a ufunc, its operands, and whether its operator is asked.
 
@@ -280,6 +282,15 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
                     1, [0, f"index((3, 4), (IntArray((1,)), slice(None, None, {step_jax})))",
                         str(asked_idx), compare.answer_text(answer_idx, library)]
                 ]
+            asked_idx_oob = rules.index((3, 4), (9, slice(None, None, step_jax)))
+            answer_idx_oob = library.answer(lambda a: a[9, ::step_jax], [((3, 4), "float32")])
+            got_idx_oob = verdict(asked_idx_oob, answer_idx_oob)
+            counts.setdefault("index", Counter())[got_idx_oob] += 1
+            if got_idx_oob.startswith("wrong"):
+                wrong["index|index|" + got_idx_oob] = [
+                    1, [0, f"index((3, 4), (9, slice(None, None, {step_jax})))",
+                        str(asked_idx_oob), compare.answer_text(answer_idx_oob, library)]
+                ]
             # Narrow NumPy integer scalars overflow result-size arithmetic in JAX repeat and pad.
             asked_rep = rules.repeat((100,), np.uint8(4), axis=0)
             rep_fn = library.call("repeat")
@@ -291,6 +302,19 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
                     1, [0, "repeat((100,), np.uint8(4), axis=0)", str(asked_rep),
                         compare.answer_text(answer_rep, library)]
                 ]
+            # Sequence of repeat counts whose total passes signed 32-bit int.
+            # Guarded to jax32 only: in jax64, 3 * 10**9 fits in int64 and jnp.repeat
+            # materializes a 3B-element host index array (~24 GB), OOM-killing the runner.
+            if name == "jax32":
+                asked_rep_total = rules.repeat((3,), [10**9] * 3, axis=0)
+                answer_rep_total = library.answer(lambda a: rep_fn(a, [10**9] * 3, axis=0), [((3,), "float32")])
+                got_rep_total = verdict(asked_rep_total, answer_rep_total)
+                counts.setdefault("repeat", Counter())[got_rep_total] += 1
+                if got_rep_total.startswith("wrong"):
+                    wrong["repeat|repeat|" + got_rep_total] = [
+                        1, [0, "repeat((3,), [10**9] * 3, axis=0)", str(asked_rep_total),
+                            compare.answer_text(answer_rep_total, library)]
+                    ]
             asked_pad = rules.pad((100,), np.int8(20))
             pad_fn = library.call("pad")
             answer_pad = library.answer(lambda a: pad_fn(a, np.int8(20)), [((100,), "float32")])
@@ -299,6 +323,18 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
             if got_pad.startswith("wrong"):
                 wrong["pad|pad|" + got_pad] = [
                     1, [0, "pad((100,), np.int8(20))", str(asked_pad), compare.answer_text(answer_pad, library)]
+                ]
+            # Narrow unsigned NumPy integer pad width in mode 'reflect'.
+            asked_pad_reflect = rules.pad((224, 224), np.uint8(3), "reflect")
+            answer_pad_reflect = library.answer(
+                lambda a: pad_fn(a, np.uint8(3), mode="reflect"), [((224, 224), "float32")]
+            )
+            got_pad_reflect = verdict(asked_pad_reflect, answer_pad_reflect)
+            counts.setdefault("pad", Counter())[got_pad_reflect] += 1
+            if got_pad_reflect.startswith("wrong"):
+                wrong["pad|pad|" + got_pad_reflect] = [
+                    1, [0, "pad((224, 224), np.uint8(3), 'reflect')", str(asked_pad_reflect),
+                        compare.answer_text(answer_pad_reflect, library)]
                 ]
         if name == "array-api-strict":
             import numpy as np
@@ -387,6 +423,16 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
                         1, [0, f"index((7,), slice(None, None, {step_mlx}))",
                             str(asked_mlx_idx), compare.answer_text(answer_mlx_idx, library)]
                     ]
+            # Small slice step on an axis of size 2**31 - 1 overflows MLX signed int32 length arithmetic.
+            asked_mlx_small = rules.index((2**31 - 1,), slice(None, None, 2))
+            answer_mlx_small = library.answer(lambda a: a[::2], [((2**31 - 1,), "bool")])
+            got_mlx_small = verdict(asked_mlx_small, answer_mlx_small)
+            counts.setdefault("index", Counter())[got_mlx_small] += 1
+            if got_mlx_small.startswith("wrong"):
+                wrong[f"index|index|{got_mlx_small}"] = [
+                    1, [0, "index((2**31 - 1,), slice(None, None, 2))",
+                        str(asked_mlx_small), compare.answer_text(answer_mlx_small, library)]
+                ]
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
             "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},
             "wrong": {**{key: [count, example[1:]] for key, (count, example) in sorted(wrong.items())},

@@ -61,6 +61,8 @@ from .dims import (
     normalize,
     prod,
 )
+from .dims import add as dims_add
+from .dims import sub as dims_sub
 from .facts import Facts
 from .forms import PolyForm
 from .graph import _repair_graph_bound as _repair_graph_bound
@@ -1087,6 +1089,74 @@ def _pinned_int(value: object, facts: Facts | None) -> int | None:
     return None
 
 
+def _min_slice_span(
+    item: slice,
+    axis_size: Dim | None,
+    size: int | None,
+    start: int | None,
+    stop: int | None,
+    facts: Facts | None,
+    step: int,
+) -> int | None:
+    """Lower bound on the slice span (`s_stop - s_start` for `step > 0`, `s_start - s_stop` for `step < 0`)."""
+    if axis_size is None or isinstance(axis_size, AnyDim):
+        return None
+    if size is not None:
+        size_low: int | None = size
+        size_high: int | None = size
+    else:
+        size_low, size_high = bounds(axis_size, facts)
+    if size_low is None or size_low <= 0:
+        return None
+    if step > 0:
+        if item.start is None:
+            start_high: int | None = 0
+        elif start is not None:
+            if start >= 0:
+                start_high = start
+            elif size_high is not None:
+                start_high = max(size_high + start, 0)
+            else:
+                start_high = None
+        else:
+            start_high = None
+        if item.stop is None:
+            stop_low: int | None = size_low
+        elif stop is not None:
+            stop_low = min(stop, size_low) if stop >= 0 else max(size_low + stop, 0)
+        elif isinstance(item.stop, PolyForm):
+            sl = bounds(item.stop, facts)[0]
+            stop_low = min(sl, size_low) if sl is not None and sl >= 0 else None
+        else:
+            stop_low = None
+        if start_high is not None and stop_low is not None and stop_low > start_high:
+            return stop_low - start_high
+        return None
+    if item.start is None:
+        start_low: int | None = size_low - 1
+    elif start is not None:
+        start_low = min(start, size_low - 1) if start >= 0 else max(size_low + start, -1)
+    elif isinstance(item.start, PolyForm):
+        sl = bounds(item.start, facts)[0]
+        start_low = min(sl, size_low - 1) if sl is not None and sl >= 0 else None
+    else:
+        start_low = None
+    if item.stop is None:
+        stop_high: int | None = -1
+    elif stop is not None:
+        if stop >= 0:
+            stop_high = stop
+        elif size_high is not None:
+            stop_high = max(size_high + stop, -1)
+        else:
+            stop_high = None
+    else:
+        stop_high = None
+    if start_low is not None and stop_high is not None and start_low > stop_high:
+        return start_low - stop_high
+    return None
+
+
 def _slice_step_overflow(
     call: Call,
     answer: Outcome[Any],
@@ -1126,6 +1196,8 @@ def _slice_step_overflow(
             start = None if item.start is None else _pinned_int(item.start, facts)
             stop = None if item.stop is None else _pinned_int(item.stop, facts)
             size = None if axis_size is None else _pinned_int(axis_size, facts)
+            if size is not None and size < 0:
+                continue
             start_known = item.start is None or start is not None
             stop_known = item.stop is None or stop is not None
             if size is not None and start_known and stop_known:
@@ -1135,6 +1207,14 @@ def _slice_step_overflow(
                         f"overflows signed {bits}-bit arithmetic in slice length for step {step} "
                         f"over {s_start - s_stop} elements"
                     )
+            elif (
+                (min_span := _min_slice_span(item, axis_size, size, start, stop, facts, step)) is not None
+                and min_span + (-step) - 1 >= bound
+            ):
+                return (
+                    f"overflows signed {bits}-bit arithmetic in slice length for step {step} "
+                    f"over at least {min_span} elements"
+                )
             elif -step >= bound // 2:
                 if size is not None and (size == 0 or (size == 1 and -step < bound)):
                     continue
@@ -1159,6 +1239,8 @@ def _slice_step_overflow(
         start = None if item.start is None else _pinned_int(item.start, facts)
         stop = None if item.stop is None else _pinned_int(item.stop, facts)
         size = None if axis_size is None else _pinned_int(axis_size, facts)
+        if size is not None and size < 0:
+            continue
         start_known = item.start is None or start is not None
         stop_known = item.stop is None or stop is not None
         if size is not None and start_known and stop_known:
@@ -1168,6 +1250,14 @@ def _slice_step_overflow(
                     f"overflows signed {bits}-bit arithmetic in slice length for step {step} "
                     f"over {s_stop - s_start} elements"
                 )
+        elif (
+            (min_span := _min_slice_span(item, axis_size, size, start, stop, facts, step)) is not None
+            and min_span + step - 1 >= bound
+        ):
+            return (
+                f"overflows signed {bits}-bit arithmetic in slice length for step {step} "
+                f"over at least {min_span} elements"
+            )
         elif step >= bound // 2:
             if size is not None and (size == 0 or (size == 1 and step < bound)):
                 continue
@@ -1251,36 +1341,68 @@ def _negative_int_beside_advanced(call: Call, answer: Outcome[Any]) -> str | Non
     )
 
 
+def _is_int_item(item: object) -> bool:
+    """Whether a raw index item is a non-bool integer or symbolic size."""
+    return (type(item) is int) or is_scalar_int(item) or isinstance(item, (PolyForm, AnyDim))
+
+
+def _in_axis_bounds(item: object, axis_size: Dim | None, facts: Facts | None) -> bool:
+    """Whether an integer index item is proven within `[-axis_size, axis_size - 1]`."""
+    if axis_size is None or isinstance(axis_size, AnyDim) or isinstance(item, AnyDim):
+        return False
+    value: Dim = int(cast(Any, item)) if is_scalar_int(item) else cast(Dim, item)
+    lo_sum = bounds(dims_add(axis_size, value), facts)[0]
+    lo_diff = bounds(dims_sub(axis_size, value), facts)[0]
+    return lo_sum is not None and lo_sum >= 0 and lo_diff is not None and lo_diff >= 1
+
+
 def _slice_step_past_int32_beside_advanced(call: Call, answer: Outcome[Any]) -> str | None:
-    """JAX's bug in `index`: a slice step outside signed `int32` beside an index array or mask raises `OverflowError`.
+    """JAX's bug in `index`: a slice step outside signed `int32` beside an index array, mask, or out-of-range int.
 
     In JAX 0.12.1 (both 32-bit and 64-bit modes, including under `eval_shape`),
-    indexing with an advanced index and a slice whose step leaves signed 32-bit
-    integers fails with `OverflowError`.
+    indexing with an advanced index or an integer outside its axis bounds and a
+    slice whose step leaves signed 32-bit integers fails with `OverflowError`.
     """
     if isinstance(answer, Refused):
         return None
     key = call["key"]
-    if not isinstance(key, tuple) or not any(
-        is_bool(item) or isinstance(item, (IntArray, Mask, list, tuple)) for item in key
-    ):
+    if not isinstance(key, tuple):
         return None
     facts: Facts | None = call["facts"]
+    has_step_past_int32 = False
     for item in key:
         if type(item) is not slice or item.step is None:
             continue
         step = _pinned_int(item.step, facts)
         if step is not None and not -C_INT <= step < C_INT:
-            return "refuses a slice step outside signed 32-bit int beside an index array or mask"
+            has_step_past_int32 = True
+            break
         if isinstance(item.step, PolyForm) and (
             at_least(item.step, C_INT, facts) or at_most(item.step, -C_INT - 1, facts)
         ):
-            return "refuses a slice step outside signed 32-bit int beside an index array or mask"
+            has_step_past_int32 = True
+            break
+    if not has_step_past_int32:
+        return None
+    if any(is_bool(item) or isinstance(item, (IntArray, Mask, list, tuple)) for item in key):
+        return "refuses a slice step outside signed 32-bit int beside an index array or mask"
+    if not any(_is_int_item(item) for item in key):
+        return None
+    aligned = _align_items(key, as_shape(call["shape"]))
+    if aligned is None or any(
+        _is_int_item(item) and not _in_axis_bounds(item, axis_size, facts) for item, axis_size in aligned
+    ):
+        return "refuses a slice step outside signed 32-bit int beside an integer that may be out of range"
     return None
 
 
 def _narrow_numpy_int_overflow(
-    call: Call, answer: Outcome[Any], arg_name: str, *, flattens_without_axis: bool = False
+    call: Call,
+    answer: Outcome[Any],
+    arg_name: str,
+    *,
+    flattens_without_axis: bool = False,
+    check_unsigned_mode: bool = False,
 ) -> str | None:
     """JAX computes `repeat`/`pad` result sizes in the dtype of a narrow NumPy integer argument, which may overflow."""
     if isinstance(answer, Refused):
@@ -1295,6 +1417,13 @@ def _narrow_numpy_int_overflow(
     ]
     if not narrow:
         return None
+    if check_unsigned_mode:
+        mode = call.get("mode")
+        if mode is not None and mode != "constant" and any(dt.kind == "u" for dt in narrow):
+            return (
+                f"negates a narrow NumPy integer pad width in mode {mode!r}, "
+                "which may wrap or raise TypeError for unsigned types"
+            )
     reason = "computes result sizes in the dtype of a narrow NumPy integer argument, which may overflow"
     max_val = min(
         (1 << (dt.itemsize * 8 - 1)) - 1 if dt.kind == "i" else (1 << (dt.itemsize * 8)) - 1
@@ -1332,15 +1461,39 @@ def _jax_index_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     )
 
 
+def _repeat_total_overflow(call: Call, answer: Outcome[Any]) -> str | None:
+    """JAX's bug in `repeat`: a sequence of counts whose total passes the mode's default signed integer range."""
+    if isinstance(answer, Refused):
+        return None
+    repeats = call["repeats"]
+    if functions._one_count(repeats):
+        return None
+    bound = default_int_bound()
+    facts: Facts | None = call["facts"]
+    counts = functions._counts(repeats)
+    total: Dim = 0
+    for count in counts:
+        if isinstance(count, AnyDim):
+            return None
+        total = dims_add(total, count)
+    if at_least(total, bound, facts):
+        return f"overflows signed {bound.bit_length()}-bit integer total of repeat counts"
+    return None
+
+
 def _jax_pad_bugs(call: Call, answer: Outcome[Any]) -> str | None:
-    """JAX's `pad` bugs: statistic of an empty axis, and narrow NumPy integer width overflow."""
-    return _statistic_of_nothing(call, answer) or _narrow_numpy_int_overflow(call, answer, "pad_width")
+    """JAX's `pad` bugs: statistic of an empty axis, and narrow NumPy integer width overflow/negation."""
+    return _statistic_of_nothing(call, answer) or _narrow_numpy_int_overflow(
+        call, answer, "pad_width", check_unsigned_mode=True
+    )
 
 
 def _jax_repeat_bugs(call: Call, answer: Outcome[Any]) -> str | None:
-    """JAX's `repeat` bugs: negative counts in a sequence, and narrow NumPy integer count overflow."""
-    return _negative_counts(call, answer) or _narrow_numpy_int_overflow(
-        call, answer, "repeats", flattens_without_axis=True
+    """JAX's `repeat` bugs: negative counts in a sequence, narrow NumPy integer count overflow, and total overflow."""
+    return (
+        _negative_counts(call, answer)
+        or _narrow_numpy_int_overflow(call, answer, "repeats", flattens_without_axis=True)
+        or _repeat_total_overflow(call, answer)
     )
 
 
@@ -1399,7 +1552,7 @@ def _is_bf16(operand: object, dtypes: Dtypes) -> bool:
 
 
 def _torch_ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
-    """torch's bug in `power`: `bfloat16 ** 0j` works on one element only.
+    """torch's bug in `power`: `bfloat16` with `0j` or `1+0j` works on one element only.
 
     torch gives `bcomplex32` for `()` and `(1,)`, and raises
     `NotImplementedError: "fill_cpu" not implemented for 'BComplex32'`
@@ -1412,11 +1565,11 @@ def _torch_ufunc_bugs(call: Call, answer: Outcome[Any]) -> str | None:
     dtypes = LIBRARY.get().dtypes
     a, b = operands
     if (
-        (_is_bf16(a, dtypes) and isinstance(b, complex) and b == 0)
-        or (isinstance(a, complex) and a == 0 and _is_bf16(b, dtypes))
+        (_is_bf16(a, dtypes) and isinstance(b, complex) and b in (0, 1))
+        or (isinstance(a, complex) and a in (0, 1) and _is_bf16(b, dtypes))
     ):
         return (
-            f"answers {name} of bfloat16 and 0j on one element only, "
+            f"answers {name} of bfloat16 and 0j or 1+0j on one element only, "
             "and raises NotImplementedError for 0 or 3 elements"
         )
     return None

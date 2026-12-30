@@ -259,7 +259,7 @@ def match_shapes(
         return drained
 
     undecided = False
-    if waiting:
+    while waiting:
         clash = _clash(waiting, sizes, origin)
         if clash is not None:
             return clash
@@ -267,26 +267,28 @@ def match_shapes(
         if isinstance(solved, Refused):
             return solved
         undecided = solved == _UNDECIDED
-        if solved == _BOUND:
-            drained = _drain()
-            if drained is not None:
-                return drained
+        if solved != _BOUND:
+            break
+        drained = _drain()
+        if drained is not None:
+            return drained
     if facts is not None:
         broken = _broken(facts, sizes, origin, runs, run_origin)
         if broken is not None:
             return broken
-        if waiting:
+        while waiting:
             solved = _smt_solve(waiting, sizes, origin, facts=facts)
             if isinstance(solved, Refused):
                 return solved
             undecided = solved == _UNDECIDED
-            if solved == _BOUND:
-                drained = _drain()
-                if drained is not None:
-                    return drained
-                broken = _broken(facts, sizes, origin, runs, run_origin)
-                if broken is not None:
-                    return broken
+            if solved != _BOUND:
+                break
+            drained = _drain()
+            if drained is not None:
+                return drained
+            broken = _broken(facts, sizes, origin, runs, run_origin)
+            if broken is not None:
+                return broken
     if waiting:
         return Unknown(_open(waiting, sizes, undecided=undecided))
     return Known(Bindings(sizes, runs))
@@ -316,6 +318,7 @@ def _smt_solve(
         # Constrain already-bound names in Z3 as well so facts linking them to free names apply.
         for name, value in sizes.items():
             eqs.append((forms.atom(name), value))
+    eqs.sort(key=lambda pair: (repr(pair[0]), pair[1]))
     verdict, pinned = _smt.solve_unique(eqs, free_names, stated=stated)
     if verdict == "unsat":
         axes = "; ".join(

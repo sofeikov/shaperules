@@ -1699,7 +1699,9 @@ def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcom
     likely = True
     step: Stride = 1
     for d, s in zip(reversed(shape), reversed(strides), strict=True):
-        if equal(d, 1) or equal(s, step):
+        if at_most(d, 1):
+            continue
+        if equal(s, step):
             pass
         elif not can_be(d, 1) and unequal(s, step):
             broken = True
@@ -1739,7 +1741,9 @@ def _in_c_order(shape: Sizes, strides: tuple[Stride, ...]) -> bool:
         return True
     step: Stride = 1
     for d, s in zip(reversed(shape), reversed(strides), strict=True):
-        if not (equal(d, 1) or equal(s, step)):
+        if at_most(d, 1):
+            continue
+        if not equal(s, step):
             return False
         step = mul(step, d)
     return True

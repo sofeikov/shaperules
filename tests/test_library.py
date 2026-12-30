@@ -2260,9 +2260,10 @@ def test_every_piece_writer_is_known() -> None:
                 # (`_raises.py`), and `tests/test_raises.py` writes them with the library unreadable;
                 # `_narrowed` calls one of the writers of `layout.py`, and narrows its cases by facts;
                 # `_kept_empty_from_pieces` is passed as a helper callable to `_positions_split_lazy` and
-                # `_positions_depends_split_lazy`.
+                # `_positions_depends_split_lazy`; `_positive_step_cases` is passed inside `met` to
+                # `_zero_step_cases`, not directly to `_cases.later`.
                 if isinstance(first, ast.Name) and first.id not in {
-                    "_written", "_cases_relabelled", "_narrowed", "_kept_empty_from_pieces"
+                    "_written", "_cases_relabelled", "_narrowed", "_kept_empty_from_pieces", "_positive_step_cases"
                 }:
                     found.add(first.id)
     assert found == PIECE_WRITERS

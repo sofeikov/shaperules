@@ -845,6 +845,12 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
     if forms.provably_ne(a, b):
         return True
     if known is None:
+        low_a, high_a = forms.lower_bound(a), forms.upper_bound(a)
+        low_b, high_b = forms.lower_bound(b), forms.upper_bound(b)
+        if (high_a is not None and low_b is not None and high_a < low_b) or (
+            high_b is not None and low_a is not None and high_b < low_a
+        ):
+            return True
         diff = _difference(a, b)
         if not _smt.needs_smt(diff, None, check_frobenius=True):
             return False
@@ -1388,9 +1394,12 @@ def _formula(text: str) -> Dim:
         raise ValueError(f"not a size formula: {text!r}; # is not part of one")
     try:
         tree = ast.parse(source, mode="eval")
-        value = _fold(tree.body, text)
     except SyntaxError as error:
         raise ValueError(f"not a size formula: {text!r}") from error
+    except (RecursionError, MemoryError):
+        raise ValueError(f"a size formula is nested too deeply: {text[:40]!r}...") from None
+    try:
+        value = _fold(tree.body, text)
     except RecursionError:
         raise ValueError(f"a size formula is nested too deeply: {text[:40]!r}...") from None
     return value

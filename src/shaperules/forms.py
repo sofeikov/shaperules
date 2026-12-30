@@ -1988,6 +1988,10 @@ def from_repr(text: str | ast.AST) -> PolyForm:
     Raises:
         ValueError: When the text is not the `repr` of a form, or a
             product in it multiplies out to more than `MAX_TERMS` terms.
+
+    String inputs are parsed with `ast.parse`, so forms with deeply nested
+    floored divisions (around 40 levels or more) hit CPython's parenthesis
+    nesting limit and raise `ValueError`; use `pickle` instead.
     """
     if isinstance(text, str):
         try:

@@ -13,6 +13,7 @@ from ._assemble import (
     assemble,
     at_least_when_large,
     at_once,
+    below_when_large,
     between,
     checked_first,
     first_doubt,
@@ -26,7 +27,18 @@ from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._libraries.records import CheckOrder, EmptyOperand
 from ._raises import UNMEASURED
-from ._read import INTP, _AxisInt, as_integer, casts, is_one, one_axis, past_int32, ravelled, wide_axes
+from ._read import (
+    INTP,
+    _AxisInt,
+    as_integer,
+    casts,
+    is_one,
+    one_axis,
+    past_int32,
+    ravelled,
+    text_integer,
+    wide_axes,
+)
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
 from .cases import FALSE, TRUE, Case, Condition, Split, _divides, all_of, compare, divides
@@ -40,7 +52,6 @@ from .dims import (
     Shape,
     ShapeLike,
     Sizes,
-    _formula,
     add,
     as_shape,
     at_least,
@@ -67,6 +78,8 @@ from .facts import Contradiction, Facts, uses_facts
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refusal, Refused, Unknown, refused
 from .rules import Rule
+
+_text_integer = text_integer  # used by _step_edits
 
 
 @gated
@@ -110,7 +123,7 @@ def reshape(
             return wide_int32
     if arguments.c_integers is not None:
         for item in _items(newshape):
-            value = _text_integer(item) if isinstance(item, str) else as_integer(item)
+            value = text_integer(item) if isinstance(item, str) else as_integer(item)
             if type(value) is int and not -INTP <= value < INTP:
                 return refused("argument-overflow", f"reshape: the size {value} does not fit intp")
     asked = _asked(newshape, arguments.negative_size)
@@ -263,10 +276,10 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             hole = floordiv(total, rest)
             if not isinstance(hole, AnyDim) and never_negative(hole):
                 return Known(filled(hole))
-    if _a_multiple_of(rest, total):
+    if _a_multiple_of(rest, total) or _fewer_elements(total, rest):
         # `p` elements into `(2 * p, -1)`: half an element a row. And
         # where `p` is 0 the other sizes multiply to 0, so -1 has no one
-        # value. NumPy raises either way.
+        # value. Likewise where `0 < total < rest` is proven. NumPy raises either way.
         return Refused(mismatch)
     if known is not None and (
         (isinstance(total, PolyForm) and total._depth > 0)
@@ -625,19 +638,6 @@ def _items(newshape: object) -> Sequence[object]:
     return list(cast("Iterable[object]", newshape))
 
 
-def _text_integer(item: str) -> object:
-    """A size written as text: the integer it spells, such as `"-2"` or `"-2*1"`, or the text, to be read as a size."""
-    try:
-        return int(item.strip())
-    except ValueError:
-        pass
-    try:
-        value = _formula(item)
-    except ValueError:
-        return item
-    return value if type(value) is int else item
-
-
 def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) -> list[Dim | None]:
     """The sizes asked for, with None where the caller wrote -1, or any negative size with `any_negative`.
 
@@ -648,7 +648,7 @@ def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) ->
     for item in _items(newshape):
         if isinstance(item, Run) or (isinstance(item, str) and item.strip().startswith("*")):
             raise RunNotModelled(as_shape([item]))
-        value = _text_integer(item) if isinstance(item, str) else as_integer(item)
+        value = text_integer(item) if isinstance(item, str) else as_integer(item)
         if (type(value) is int and (value == -1 or (any_negative and value < 0))) or item == "-1":
             out.append(None)
         elif type(value) is int and value < 0:
@@ -658,8 +658,17 @@ def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) ->
     return out
 
 
+def _fewer_elements(total: Dim, rest: Dim) -> bool:
+    """Whether `0 < total < rest` is proven, so that `rest` never divides `total`."""
+    if isinstance(total, AnyDim) or isinstance(rest, AnyDim):
+        return False
+    return at_least(total, 1) and at_least(sub(rest, total), 1)
+
+
 def _never_fits(total: Dim, rest: Dim) -> bool:
-    """Whether -1 has no value for any assignment: the other sizes hold 0, never divide, or are a multiple."""
+    """Whether -1 has no value for any assignment: the other sizes hold 0, never divide, are a multiple, or exceed."""
+    if _fewer_elements(total, rest):
+        return True
     if isinstance(rest, int):
         return rest == 0 or _never_divides(total, rest)
     return _never_divides(total, _content(rest)) or _a_multiple_of(rest, total)
@@ -697,7 +706,10 @@ def _signed(
     first = fmt(cast(Dim, asked[doubtful[0]]))
     reason = f"reshape: the size {first} in {wanted} may be negative, where it is not the size of its axis"
     facts = ACTIVE.get()
+    likely_signs = tuple(below_when_large(cast(Dim, asked[i]), 0) for i in doubtful)
     if len(doubtful) > _SIGNED_MOST:
+        if any(likely_signs):
+            return Unknown(reason)
         plain_when = all_of(*(compare(cast(Dim, asked[i]), ">=", 0) for i in doubtful))
         if plain_when.under(facts) is False:
             return Unknown(reason)
@@ -707,6 +719,8 @@ def _signed(
     holes = sum(1 for d in asked if d is None)
     two = refused("reshape-two-unknowns", "reshape: only one size can be -1")
     likely = None
+    likely_set = False
+    likely_in_branch: Outcome[Shape] | None = None
     readings: list[tuple[Condition, Outcome[Shape]]] = []
     for signs in product((False, True), repeat=len(doubtful)):
         below = [i for i, sign in zip(doubtful, signs, strict=True) if sign]
@@ -716,16 +730,25 @@ def _signed(
         ))
         if when.under(facts) is False:
             continue
+        is_likely = signs == likely_signs
         found: list[tuple[Condition, Outcome[Shape]]] = []
         if not below:
             plain = _reshape(operand, asked, wanted)
-            likely = plain.likely if isinstance(plain, Unknown) else plain
+            if is_likely:
+                likely = plain.likely if isinstance(plain, Unknown) else plain
+                likely_set = True
             found.append((when, plain))
         elif any_negative:
             if len(below) + holes > 1:
+                if is_likely:
+                    likely = two
+                    likely_set = True
                 found.append((when, two))
             else:
                 hole = _reshape(operand, [None if j == below[0] else d for j, d in enumerate(asked)], wanted)
+                if is_likely:
+                    likely = hole.likely if isinstance(hole, Unknown) else hole
+                    likely_set = True
                 found.append((when, hole))
         else:
             # Only -1 is the size to work out: two of them are refused first, then any size of -2 or less,
@@ -740,10 +763,10 @@ def _signed(
                     continue
                 minus = [i for i, one in zip(below, ones, strict=True) if one]
                 if len(minus) + holes > 1:
-                    found.append((branch, two))
+                    branch_answer: Outcome[Shape] = two
                 elif len(minus) < len(below):
                     if negative_unknown is not None:
-                        answer = _reshape_negative(
+                        branch_answer = _reshape_negative(
                             operand,
                             [None if j in minus else d for j, d in enumerate(asked)],
                             wanted,
@@ -751,14 +774,21 @@ def _signed(
                             condition=branch,
                             facts=facts,
                         )
-                        found.append((branch, answer))
                     else:
                         size = cast(Dim, asked[next(i for i, one in zip(below, ones, strict=True) if not one)])
                         message = f"reshape: the size {fmt(size)} in {wanted} is negative"
-                        found.append((branch, refused("reshape-size", message)))
+                        branch_answer = refused("reshape-size", message)
                 else:
-                    hole = _reshape(operand, [None if j == minus[0] else d for j, d in enumerate(asked)], wanted)
-                    found.append((branch, hole))
+                    branch_answer = _reshape(
+                        operand, [None if j == minus[0] else d for j, d in enumerate(asked)], wanted
+                    )
+                if is_likely:
+                    if not any(ones):
+                        likely = branch_answer.likely if isinstance(branch_answer, Unknown) else branch_answer
+                        likely_set = True
+                    elif likely_in_branch is None:
+                        likely_in_branch = branch_answer
+                found.append((branch, branch_answer))
         readings.extend(found)
     answers = [answer for _, answer in readings]
     if answers and all(isinstance(answer, Refused) for answer in answers):
@@ -771,9 +801,10 @@ def _signed(
         return refusals[0]
     if answers and all(isinstance(answer, Known) and answer == answers[0] for answer in answers):
         return answers[0]
-    if likely is None and answers:
-        first_answer = answers[0]
-        likely = first_answer.likely if isinstance(first_answer, Unknown) else first_answer
+    if not likely_set:
+        fallback = likely_in_branch if likely_in_branch is not None else (answers[0] if answers else None)
+        if fallback is not None:
+            likely = fallback.likely if isinstance(fallback, Unknown) else fallback
     return with_cases(Unknown(reason, likely), [partial(_signed_cases, tuple(readings))])
 
 

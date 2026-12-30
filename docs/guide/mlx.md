@@ -240,7 +240,7 @@ mlx returns one operand as it is, reading neither the axis nor the operand's axe
 
 - **`broadcast`**: an axis size outside signed 32-bit integers, where `mx.broadcast_shapes` aborts with `SIGABRT` on two-operand calls.
 - **`concatenate`**: one operand, which MLX gives back as it is, the axis unchecked: `concatenate([a(2,)], axis=3)` is `(2,)`.
-- **`index`**: a slice with a positive or negative step whose span plus step size minus 1 reaches `2**31`, where MLX's 32-bit length arithmetic silently produces a shape of `0` or `-1` ([#438](https://github.com/sofeikov/shaperules/issues/438)).
+- **`index`**: a slice with a positive or negative step whose span (including a facts-bounded minimum span for small steps) plus step size minus 1 reaches `2**31`, where MLX's 32-bit length arithmetic silently produces a shape of `0` or `-1` ([#438](https://github.com/sofeikov/shaperules/issues/438), [#470](https://github.com/sofeikov/shaperules/issues/470)).
 - **`like`**: a bare NumPy integer scalar as `shape`, where `mx.zeros` raises `RuntimeError: std::bad_cast`.
 - **`pad`**: mode `"edge"` of an axis that may hold no element, padded on one side only, by an edge it does not have.
 - **`reduce_shape`**: `median` over no axes, `axis=()`, of an array with axes, which MLX refuses where every other reduction takes it as no axes.

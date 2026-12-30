@@ -53,6 +53,7 @@ DEFAULT_RLIMIT = 100_000
 """Default Z3 resource limit of the first pass of a query."""
 
 _BASE: Mapping[str, bool | int] = {
+    "ctrl_c": False,
     "smt.arith.nl.nra": False,
     "smt.arith.nl.nra_check_assignment": False,
     "smt.arith.nl.grobner_max_simplified": 50,
@@ -1235,6 +1236,13 @@ def _prove_nonneg_by_slack(stated: Stated, expr: Dim | int, op: str, rhs: Dim | 
     return False
 
 
+def _canonical_eq_sign(expr: Dim | int, op: str, rhs: Dim | int) -> Dim | int:
+    """For `expr == 0` / `expr != 0`, normalize the leading coefficient positive so `a - b` and `b - a` match."""
+    if op in ("==", "!=") and rhs == 0 and isinstance(expr, PolyForm) and expr.terms and expr.terms[0][1] < 0:
+        return forms.neg(expr)
+    return expr
+
+
 @lru_cache(maxsize=4096)
 @_or_undecided(None)
 def _prove_poly_cached(
@@ -1242,6 +1250,7 @@ def _prove_poly_cached(
 ) -> bool | None:
     if op not in _NEGATED:
         raise ValueError(f"unsupported operator: {op!r}")
+    expr = _canonical_eq_sign(expr, op, rhs)
     if _proved_by_squares(expr, op, rhs):
         return True
     for sizes in _tried(stated, (expr, rhs), *(((expr, rhs),) if op == "!=" else ())):
@@ -1284,7 +1293,7 @@ def prove_poly(
     `unknown`.
     """
     charge_layout(_LAYOUT_Z3_COST)
-    return _prove_poly_cached(_canonical(stated), expr, op, rhs, rlimit)
+    return _prove_poly_cached(_canonical(stated), _canonical_eq_sign(expr, op, rhs), op, rhs, rlimit)
 
 
 def _poly_divides_residues(form: PolyForm, divisor: int) -> bool | None:

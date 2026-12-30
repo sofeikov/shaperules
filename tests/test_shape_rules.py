@@ -353,7 +353,7 @@ def test_facts_that_hold_a_name_below_2_leave_no_likely_proof() -> None:
     held = sr.Facts().at_most("k", 1)
     assert sr.reshape((1,), (-1, "k")).likely.refusal.kind == "reshape-size"  # type: ignore[union-attr]
     assert sr.reshape((1,), (-1, "k"), facts=held).likely == sr.Known((sr.ANY, sr.dim("k")))
-    assert sr.reshape((1,), (-1, "k"), facts=sr.Facts().at_least("k", 2)).likely.refusal.kind == "reshape-size"  # type: ignore[union-attr]
+    assert sr.reshape((1,), (-1, "k"), facts=sr.Facts().at_least("k", 2)).refusal.kind == "reshape-size"  # type: ignore[union-attr]
     # A name the facts fix is read as its value: with `k == 3`, `2 - m + k` is not empty wherever `m` is 2.
     assert sr.reduce_shape("max", ("2 - m + k",), facts=sr.Facts().equal("k", 3)).likely == sr.Known(())
 

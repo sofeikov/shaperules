@@ -34,7 +34,7 @@ from ._cases import Later, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._raises import UNMEASURED
-from ._read import as_integer, is_bool, past_int32, past_intp_in, shape_argument
+from ._read import as_integer, is_bool, past_int32, past_intp_in, shape_argument, text_integer
 from ._read import is_one as is_integer
 from ._runs import min_rank
 from .dims import (
@@ -408,26 +408,27 @@ def broadcast_to(
         if wide_int32 is not None:
             return wide_int32
     keeps_size = LIBRARY.get().functions.broadcast_to_keeps_size
-    if not isinstance(wanted, str):
-        neg_positions = {i for i, d in enumerate(wanted) if isinstance(d, int) and d < 0}
-        if neg_positions and not keeps_size:
-            return refused("broadcast-to-negative", f"broadcast_to: the target {tuple(wanted)} has a negative size")
-        if neg_positions:
-            non_neg = as_shape(cast("list[DimLike | Run]", [d for i, d in enumerate(wanted) if i not in neg_positions]))
-            it = iter(non_neg)
-            parsed: tuple[Dim | Run | int, ...] = tuple(
-                wanted[i] if i in neg_positions else next(it) for i in range(len(wanted))
-            )
-            kept = _sizes_kept(source, parsed)
-            if not isinstance(kept, tuple):
-                return kept
-            goal: Shape = kept
-            sizes: list[Dim] = list(kept)
-        else:
-            goal = as_shape(wanted)
-            sizes = [size for size in goal if not isinstance(size, Run)]
+    raw_items: tuple[object, ...] = (
+        tuple(text_integer(item) for item in listed(wanted))
+        if isinstance(wanted, str)
+        else tuple(text_integer(d) if isinstance(d, str) else d for d in wanted)
+    )
+    neg_positions = {i for i, d in enumerate(raw_items) if isinstance(d, int) and d < 0}
+    if neg_positions and not keeps_size:
+        return refused("broadcast-to-negative", f"broadcast_to: the target {raw_items} has a negative size")
+    if neg_positions:
+        non_neg = as_shape(cast("list[DimLike | Run]", [d for i, d in enumerate(raw_items) if i not in neg_positions]))
+        it = iter(non_neg)
+        parsed: tuple[Dim | Run | int, ...] = tuple(
+            cast("int", raw_items[i]) if i in neg_positions else next(it) for i in range(len(raw_items))
+        )
+        kept = _sizes_kept(source, parsed)
+        if not isinstance(kept, tuple):
+            return kept
+        goal: Shape = kept
+        sizes: list[Dim] = list(kept)
     else:
-        goal = as_shape(wanted)
+        goal = as_shape(cast("ShapeLike", raw_items))
         sizes = [size for size in goal if not isinstance(size, Run)]
     if any(at_most(size, -1) for size in sizes):
         if not keeps_size:
