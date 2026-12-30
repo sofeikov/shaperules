@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 import inspect
 import operator
+import os
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
@@ -1762,6 +1763,16 @@ def _library_dtypes(key: str) -> LibraryDtypes:
 
 
 _LIBRARY_LOCK = threading.Lock()
+
+
+def _reset_library_lock() -> None:
+    # The parent may have forked while another thread held this lock.
+    global _LIBRARY_LOCK
+    _LIBRARY_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_library_lock)
 
 
 def _cached(build: Callable[..., Dialect], *args: Any) -> Dialect:
