@@ -20,7 +20,6 @@ meet-semilattice `(ShapeDemand, <=, meet, TOP_DEMAND, BOT_DEMAND)`:
 from __future__ import annotations
 
 import functools
-import inspect
 import itertools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -33,7 +32,7 @@ from ._libraries import Library
 from ._read import is_one
 from .axes import _normalize_axis
 from .cases import AllOf, Case, Cases, Compare, Condition, Split
-from .chains import _SHAPE_RULES, Ref, Step
+from .chains import _SHAPE_RULES, Ref, Step, _rule_signature
 from .dims import (
     AnyDim,
     Dim,
@@ -66,9 +65,6 @@ a tuple of that and the index there: `(0, 1)`, or `("shapes", 1)`.
 
 EdgeDemand: TypeAlias = tuple[ArgLoc, Ref, "ShapeDemand"]
 """A backward demand attached to one operand edge of a step."""
-
-FieldUpdate: TypeAlias = tuple[str, Any]
-"""One argument replacement `(field_name, value)` for a `Step`."""
 
 
 class SlotKind(StrEnum):
@@ -893,48 +889,6 @@ def _collect_refs(path: tuple[int | str, ...], value: Any, out: list[tuple[ArgLo
             _collect_refs((*path, index), item, out)
 
 
-def _argument(step: Step, name: str, default: Any = None) -> Any:
-    """Read a step argument positionally or by keyword."""
-    if name in step.kwargs:
-        return step.kwargs[name]
-    order = _field_order(step.rule)
-    if name in order:
-        idx = order.index(name)
-        if idx < len(step.args):
-            return step.args[idx]
-    return default
-
-
-@functools.cache
-def _signature(rule: Rule) -> tuple[tuple[str, ...], str | None, frozenset[str]]:
-    """The parameters of `rule`: those a position fills, in order; the one that takes the rest; and every name."""
-    parameters = inspect.signature(_SHAPE_RULES[rule]).parameters.values()
-    order = tuple(p.name for p in parameters if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    rest = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_POSITIONAL), None)
-    named = frozenset(p.name for p in parameters if p.kind is not inspect.Parameter.VAR_POSITIONAL)
-    return order, rest, named - {"facts"}
-
-
-def _field_order(rule: Rule) -> tuple[str, ...]:
-    """The parameters of `rule` a position fills, in order, by name."""
-    return _signature(rule)[0]
-
-
-def _replace_fields(step: Step, *updates: FieldUpdate) -> Step:
-    """Return a copy of `step` with `updates` preserving positional/keyword style."""
-    args = list(step.args)
-    kwargs = dict(step.kwargs)
-    order = _field_order(step.rule)
-    for name, value in updates:
-        if name in kwargs:
-            kwargs[name] = value
-        elif name in order and order.index(name) < len(args):
-            args[order.index(name)] = value
-        else:
-            kwargs[name] = value
-    return Step(step.rule, *args, **kwargs)
-
-
 def _bcast_or_top(size: Dim, facts: Facts | None, *, assume_ne_one: bool = False) -> SlotDemand:
     """Return `Bcast(size)` when sibling size is proven not `1` (or assumed so for hints), else `TOP_SLOT`."""
     if isinstance(size, AnyDim) or (equal(size, 1, facts) if assume_ne_one else not unequal(size, 1, facts)):
@@ -1087,17 +1041,15 @@ def _edge_call(step: Step, loc: ArgLoc, known: Mapping[str | int, Shape]) -> _Ed
             return tuple(fill((*path, i), item) for i, item in enumerate(value))
         return value
 
-    order, rest, named = _signature(step.rule)
+    sig = _rule_signature(step.rule)
     given = [fill((i,), value) for i, value in enumerate(step.args)]
-    arguments: dict[str, Any] = dict(zip(order, given, strict=False))
-    if rest is not None:
-        arguments[rest] = tuple(given[len(order):])
-    elif len(given) > len(order):
+    filled_kwargs = {name: fill((name,), value) for name, value in step.kwargs.items()}
+    bound = sig.bind_args(given, filled_kwargs, partial=True)
+    if bound is None:
         return None
-    for name, value in step.kwargs.items():
-        if name in arguments or name not in named:
-            return None
-        arguments[name] = fill((name,), value)
+    arguments = dict(bound.explicit)
+    if sig.var_positional is not None:
+        arguments.setdefault(sig.var_positional, ())
     normalized = sorted(((k, _canonical_key(v)) for k, v in arguments.items()), key=lambda item: item[0])
     return _EdgeCall(step.rule, arguments, repr(normalized))
 
@@ -1630,7 +1582,7 @@ def _axiswise_backward(call: _EdgeCall, out_demand: ShapeDemand, facts: Facts | 
         found = cases_of(rank)
         return None if found is None else [_branch_demand(branch, out_demand, facts) for branch in found]
 
-    if call.get("axis", _default_axis(rule)) is None and rule in _FLATTENING:
+    if call.get("axis", _rule_signature(rule).defaults.get("axis", 0)) is None and rule in _FLATTENING:
         # The operand is flattened first, so its volume is what an operand of one axis has as its size.
         volumes = of_rank(1)
         if volumes is None:
@@ -1668,13 +1620,6 @@ def _is_plain(value: Any) -> bool:
     if type(value) in (list, tuple, PolyForm):
         return type(value) is PolyForm or all(_is_plain(item) for item in value)
     return value is None or type(value) in (bool, int, str, float, AnyDim, _Unseen) or isinstance(value, StrEnum)
-
-
-@functools.cache
-def _default_axis(rule: Rule) -> Any:
-    """The default of the parameter `axis` of `rule`; a value that is not None where it has no such parameter."""
-    parameter = inspect.signature(_SHAPE_RULES[rule]).parameters.get("axis")
-    return 0 if parameter is None else parameter.default
 
 
 def _takes_every_axis(library: Library, call: _EdgeCall) -> bool:

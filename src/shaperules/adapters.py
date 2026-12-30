@@ -192,6 +192,7 @@ class Adapter:
     guard: Condition = field(default=TRUE)
     complete: bool = True
     mixes_axes: bool = False
+    _inversions: int = field(default=0, repr=False, compare=False)
 
     @property
     def zero_copy(self) -> bool | None:
@@ -611,7 +612,7 @@ class _Search:
             if self.zero_copy and self._shape_proven and key[1] == 2:
                 continue
             spare -= 1
-            adapter = self._prove(steps, key[0])
+            adapter = self._prove(steps, key[0], key[4])
             if adapter is None:
                 continue
             self._shape_proven = True
@@ -623,7 +624,8 @@ class _Search:
         if not self._shape_proven:
             # No pipeline follows the axes: only then is the bare reshape given.
             steps = (AdapterStep(AdapterOp.RESHAPE, (self.target,)),)
-            adapter = self._prove(steps, _mixes_axes(steps, self.source, self.sizes))
+            mixes_axes, inversions = _axis_flow(steps, self.source, self.sizes)
+            adapter = self._prove(steps, mixes_axes, inversions)
             if adapter is not None and not (self.zero_copy and adapter.zero_copy is False):
                 yield adapter
 
@@ -637,7 +639,7 @@ class _Search:
         heapq.heappush(self.heap, (key, steps, None))
         return 1
 
-    def _prove(self, steps: Pipeline, mixes_axes: bool) -> Adapter | None:
+    def _prove(self, steps: Pipeline, mixes_axes: bool, inversions: int = 0) -> Adapter | None:
         return _prove(
             steps,
             self.source,
@@ -647,6 +649,7 @@ class _Search:
             self.dialect,
             self.sizes,
             mixes_axes,
+            inversions,
             self.held,
             self.budget,
         )
@@ -1600,6 +1603,7 @@ def _prove(
     dialect: Any | None,
     sizes: _Sizes,
     mixes_axes: bool,
+    inversions: int = 0,
     held: _Scalar | _Unlaid | None = None,
     budget: LayoutBudget | None = None,
 ) -> Adapter | None:
@@ -1625,7 +1629,7 @@ def _prove(
         view = Known(False)
     else:
         view = doubt
-    return Adapter(steps, target, view, guard, complete, mixes_axes)
+    return Adapter(steps, target, view, guard, complete, mixes_axes, _inversions=inversions)
 
 
 def _prove_buffer(
