@@ -2395,6 +2395,29 @@ def _solve_unit(diff: PolyForm) -> tuple[str, PolyForm] | None:
     return name, forms.neg(rest) if coeff == 1 else rest
 
 
+def _solve_upper(diff: PolyForm) -> tuple[str, int | PolyForm] | None:
+    """Solve `diff <= 0` for a name whose reduced coefficient is 1 and that appears nowhere else in `diff`."""
+    if len(diff.terms) > forms.MAX_TERMS + 1:
+        return None
+    g = gcd(*(abs(c) for _, c in diff.terms))
+    if g > 1:
+        diff = PolyForm(tuple((m, c // g) for m, c in diff.terms))
+    candidates: list[str] = []
+    for mono, c in diff.terms:
+        if c != 1 or len(mono) != 1 or not isinstance(mono[0], str):
+            continue
+        name = mono[0]
+        if sum(1 for m, _ in diff.terms if name in m) == 1 and not _inside_floor(diff, name):
+            candidates.append(name)
+    if not candidates:
+        return None
+    name = max(candidates)
+    rest = PolyForm(tuple(term for term in diff.terms if term[0] != (name,)))
+    bound = forms.neg(rest)
+    const = forms.as_constant(bound)
+    return name, bound if const is None else const
+
+
 def _check_fixed(
     within: tuple[tuple[str, Dim], ...],
     fixed: Mapping[str, int | PolyForm],

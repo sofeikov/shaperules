@@ -1235,6 +1235,34 @@ def test_condition_facts_part() -> None:
     assert all_of(oversized, compare("m", ">=", 1)).facts_part() == sr.Facts().at_least("m", 1)
 
 
+def test_compare_as_facts_solves_symbolic_upper_bounds() -> None:
+    sf = sr.forms
+    m, n = sf.atom("M"), sf.atom("N")
+    # Exact #502 repro: _compare flips N <= M - 1 to M >= N + 1.
+    assert compare(n, "<=", sf.sub(m, sf.const(1))).facts_part(sr.Facts()) == sr.Facts().at_most("N", "M - 1")
+    assert compare(m, "<=", sf.sub(n, sf.const(1))).facts_part(sr.Facts()) == sr.Facts().at_most("M", "N - 1")
+    assert compare("N", "<=", "M + 1").facts_part(sr.Facts()) == sr.Facts().at_most("N", "M + 1")
+    assert compare("N + 1", "<=", "M").as_facts() == sr.Facts().at_most("N", "M - 1")
+    with pytest.raises(sr.facts.Contradiction):
+        compare("M", ">=", "N + 1").as_facts(sr.Facts().at_most("M", 0))
+    assert compare("2*N + 2", "<=", "2*M").as_facts() == sr.Facts().at_most("N", "M - 1")
+    sum_bound = compare("N + K", "<=", "M").as_facts()
+    assert sum_bound in (sr.Facts().at_most("N", "M - K"), sr.Facts().at_most("K", "M - N"))
+    # Non-unit positive coefficients and floor occurrences return None.
+    assert compare("2*N", "<=", "M - 1").as_facts() is None
+    assert compare("M", ">=", "2*N + 1").as_facts() is None
+    assert compare("N + N//2", "<=", "M").as_facts() is None
+    # Overly wide polynomials and bounds outside forms.within safely return None.
+    wide = sf.PolyForm(tuple(((f"x{i:02d}",), 1) for i in range(sf.MAX_TERMS + 1)))
+    assert sr.cases.Compare(sf.atom("n"), "<=", wide).as_facts() is None
+    assert sr.cases.Compare(sf.add(sf.atom("n"), sf.const(1)), "<=", wide).as_facts() is None
+    deep = sf.atom("a")
+    for _ in range(sf.MAX_DEPTH + 1):
+        deep = sf.PolyForm((((sf.Floor(deep, 2),), 1),))
+    assert sr.cases.Compare(sf.atom("n"), "<=", deep).as_facts() is None
+    assert sr.cases.Compare(sf.add(sf.atom("n"), sf.const(1)), "<=", deep).as_facts() is None
+
+
 @RUNS
 @given(conditions(), st.dictionaries(st.sampled_from(["n", "m", "k"]), st.integers(0, 4)))
 def test_condition_substitute_agrees_with_holds(condition: sr.Condition, pins: dict[str, int]) -> None:
