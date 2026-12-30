@@ -293,8 +293,23 @@ class Compare(Condition):
                     return self.op != "=="
                 if known._divisors and b % known._divisors.get(name, 1) != 0:
                     return self.op != "=="
-                if known._fixed and name in known._fixed and not can_be(a, b, known):
-                    return self.op != "=="
+                if not _smt.needs_smt(a, known, equality=True):
+                    if known._fixed and name in known._fixed and not can_be(a, b, known):
+                        return self.op != "=="
+                    return None
+                if self.op == "!=":
+                    if not can_be(a, b, known):
+                        return True
+                    return False if equal(a, b, known) else None
+                if equal(a, b, known):
+                    return True
+                return False if not can_be(a, b, known) else None
+            if _smt.needs_smt(a, known, equality=True):
+                if _points.prove_poly(known, a, self.op, b) is True:
+                    return True
+                other = "<" if self.op == ">=" else ">"
+                if _points.prove_poly(known, a, other, b) is True:
+                    return False
             return None
         if self.op in ("==", "!="):
             same = True if equal(a, b, known) else False if unequal(a, b, known) else None
@@ -1093,8 +1108,12 @@ def _divides(size: Dim | int, divisor: int, facts: Facts) -> bool | None:
                 return verdict
     size = ways[0]
     low, high = facts.bounds(size)
-    if low is not None and low == high:
-        return low % divisor == 0
+    if low is not None and high is not None:
+        if low == high:
+            return low % divisor == 0
+        # No multiple of `divisor` lies in `[low, high]` when the smallest one >= `low` exceeds `high`.
+        if low + (-low) % divisor > high:
+            return False
     if _smt.needs_smt(size, facts):
         return _points.prove_divides(facts, size, divisor)
     return None
