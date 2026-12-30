@@ -1025,3 +1025,165 @@ def test_zero_copy_truncated_skips_unproved_copies() -> None:
     )
     assert len(one_multi) == 1 and one_multi.truncated
     assert one_multi[0] == full_multi[0]
+
+
+def test_synthesize_adapter_multiple_of_head_split() -> None:
+    """Issue #465: `multiple_of` facts produce non-mixing adapters and exact `_Sizes.quotient` results."""
+    facts = sr.Facts().multiple_of("C", 8)
+    found = sr.synthesize_adapter(("B", "T", "C"), expect=("B", 8, "T", "C//8"), facts=facts)
+    assert [str(a) for a in found] == [
+        "reshape((B, T, 8, C//8)); swapaxes(1, 2)",
+        "reshape((B, T, C//8, 8)); moveaxis(3, 1)",
+    ]
+    assert all(not a.mixes_axes and a.view == Known(True) for a in found)
+    for c in (0, 8, 16, 24):
+        sizes = {"B": 2, "T": 3, "C": c}
+        x = np.arange(2 * 3 * c).reshape((2, 3, c))
+        y = _execute(found[0], x, sizes)
+        assert y.shape == (2, 8, 3, c // 8)
+        if x.size:
+            assert np.shares_memory(x, y)
+
+    # Sub-divisors, multiple factors, sums, products, and reverse merges.
+    sub4 = sr.synthesize_adapter(("B", "T", "C"), expect=("B", 4, "T", "C//4"), facts=facts)
+    assert str(sub4[0]) == "reshape((B, T, 4, C//4)); swapaxes(1, 2)"
+    assert not sub4[0].mixes_axes and sub4[0].view == Known(True)
+
+    split24 = sr.synthesize_adapter(("B", "T", "C"), expect=("B", 2, 4, "T", "C//8"), facts=facts)
+    assert not split24[0].mixes_axes and split24[0].view == Known(True)
+
+    scaled = sr.synthesize_adapter(("B", "T", "C"), expect=("B", 4, "T", "2*(C//8)"), facts=facts)
+    assert str(scaled[0]) == "reshape((B, T, 4, 2*(C//8))); swapaxes(1, 2)"
+    assert not scaled[0].mixes_axes and scaled[0].view == Known(True)
+
+    plus3 = sr.synthesize_adapter(("B", "T", "C"), expect=("B", 8, "T", "(C+3)//8"), facts=facts)
+    assert str(plus3[0]) == "reshape((B, T, 8, C//8)); swapaxes(1, 2)"
+    assert not plus3[0].mixes_axes and plus3[0].view == Known(True)
+
+    reverse = sr.synthesize_adapter(("B", 8, "T", "C//8"), expect=("B", "T", "C"), facts=facts)
+    assert str(reverse[0]) == "swapaxes(1, 2); reshape((B, T, C))"
+    assert not reverse[0].mixes_axes
+
+    prod_split = sr.synthesize_adapter(("B", "T*C"), expect=("B", 8, "T", "C//8"), facts=facts)
+    assert str(prod_split[0]) == "reshape((B, 8, T, C//8))"
+    assert not prod_split[0].mixes_axes and prod_split[0].view == Known(True)
+
+    eq_prod = sr.synthesize_adapter(
+        ("B", "T", "C*H"), expect=("B", 8, "T", "(C//8)*D"), facts=facts.equal("H", "D")
+    )
+    assert str(eq_prod[0]) == "reshape((B, T, 8, D*(C//8))); swapaxes(1, 2)"
+    assert not eq_prod[0].mixes_axes and eq_prod[0].view == Known(True)
+
+    summed = sr.synthesize_adapter(
+        ("C+D",), expect=(8, "C//8 + D//8"), facts=facts.multiple_of("D", 8)
+    )
+    assert str(summed[0]) == "reshape((8, C//8+D//8))"
+    assert not summed[0].mixes_axes and summed[0].view == Known(True)
+
+    f12 = sr.Facts().multiple_of("C", 4).multiple_of("C", 6)
+    for k in (3, 4, 6, 12):
+        res = sr.synthesize_adapter(("B", "T", "C"), expect=("B", k, "T", f"C//{k}"), facts=f12)
+        assert str(res[0]) == f"reshape((B, T, {k}, C//{k})); swapaxes(1, 2)"
+        assert not res[0].mixes_axes and res[0].view == Known(True)
+
+    # Non-C-order layout with `multiple_of`.
+    fortran = sr.synthesize_adapter(
+        ("B", "C"), expect=("B", 8, "C//8"), facts=facts, layout=Layout(("B", "C"), (1, "B"))
+    )
+    assert str(fortran[0]) == "reshape((B, 8, C//8))"
+    assert not fortran[0].mixes_axes and fortran[0].view == Known(True)
+
+    # Untouched `multiple_of` axis is not unnecessarily split.
+    untouched = sr.synthesize_adapter(("C", "D"), expect=("D", "C"), facts=facts)
+    assert [str(a) for a in untouched] == ["swapaxes(0, 1)"]
+
+    # `_Sizes.quotient` handles `multiple_of` directly (used by `_mixes_axes` and `_kept_layout`).
+    src_shape = sr.as_shape(("B", "T", "C"))
+    sz = adapters._Sizes(src_shape, sr.layout.c_order(src_shape), sr.as_shape(("B", 8, "T", "C//8")), facts)  # type: ignore[arg-type]
+    assert sz.quotient(sr.dim("C"), 8) == sr.dim("C//8")
+    assert sz.quotient(sr.dim("C"), sr.dim("C//8")) == 8
+    assert sz.quotient(sr.dim("C"), 4) == sr.dim("C//4")
+    assert sz.quotient(sr.dim("C"), sr.dim("C//4")) == 4
+    assert sz.quotient(sr.dim("C//2"), 4) == sr.dim("C//8")
+    assert sz.quotient(sr.dim("C"), 3) is None
+    assert sz.quotient(sr.dim("C"), 16) is None
+
+
+def test_synthesize_adapter_multiple_of_unsound_and_zero_cases() -> None:
+    """Unsound `multiple_of` splits are rejected; `C == 0` never invents a non-mixing split."""
+    assert sr.synthesize_adapter(("B", "T", "C"), expect=("B", 8, "T", "C//8")) == ()
+    assert sr.synthesize_adapter(
+        ("B", "T", "C"), expect=("B", 3, "T", "C//3"), facts=sr.Facts().multiple_of("C", 8)
+    ) == ()
+    assert sr.synthesize_adapter(
+        ("B", "T", "C"), expect=("B", 8, "T", "C//8"), facts=sr.Facts().multiple_of("C", 4)
+    ) == ()
+    assert sr.synthesize_adapter(
+        ("B", "T", "C"), expect=("B", 8, "T", "(C+8)//8"), facts=sr.Facts().multiple_of("C", 8)
+    ) == ()
+    zero_c = sr.synthesize_adapter(
+        ("B", "T", "C"), expect=("B", 8, "T", "C//8"), facts=sr.Facts().multiple_of("C", 8).equal("C", 0)
+    )
+    assert len(zero_c) == 1 and zero_c[0].mixes_axes and zero_c[0].view == Known(True)
+
+
+def test_synthesize_adapter_zero_sized_axes() -> None:
+    """Issue #465: matching zero-sized axes keep non-mixing adapters without dropping zero constraints."""
+    found = sr.synthesize_adapter((0, 3, 4), expect=(0, 4, 3))
+    assert str(found[0]) == "swapaxes(1, 2)"
+    assert not found[0].mixes_axes and found[0].view == Known(True)
+    x = np.zeros((0, 3, 4))
+    assert _execute(found[0], x, {}).shape == (0, 4, 3)
+
+    moved = sr.synthesize_adapter((0, 3, 4), expect=(4, 0, 3))
+    assert str(moved[0]) == "moveaxis(2, 0)"
+    assert not moved[0].mixes_axes and moved[0].view == Known(True)
+
+    joined = sr.synthesize_adapter((0, 3, 4), expect=(0, 12))
+    assert str(joined[0]) == "reshape((0, 12))" and not joined[0].mixes_axes
+
+    split = sr.synthesize_adapter((0, 12), expect=(0, 3, 4))
+    assert str(split[0]) == "reshape((0, 3, 4))" and not split[0].mixes_axes
+
+    two_zeros = sr.synthesize_adapter((0, 3, 0, 4), expect=(0, 4, 0, 3))
+    assert str(two_zeros[0]) == "swapaxes(1, 3)" and not two_zeros[0].mixes_axes
+
+    # Literal block coalescing preserves the zero axis separately.
+    block = sr.synthesize_adapter((0, 4, 3, "T"), expect=(0, 2, "T", 6))
+    assert str(block[0]) == "reshape((0, 2, 6, T)); swapaxes(2, 3)"
+    assert block[0].mixes_axes and block[0].view == Known(True)
+
+    # Combined zero axis + `multiple_of` split.
+    both = sr.synthesize_adapter(
+        (0, "B", "T", "C"), expect=(0, "B", 8, "T", "C//8"), facts=sr.Facts().multiple_of("C", 8)
+    )
+    assert str(both[0]) == "reshape((0, B, T, 8, C//8)); swapaxes(2, 3)"
+    assert not both[0].mixes_axes and both[0].view == Known(True)
+
+    # Symbolic zero via facts and non-C-order layout.
+    for z_facts in (sr.Facts().equal("Z", 0), sr.Facts().at_most("Z", 0)):
+        sym_zero = sr.synthesize_adapter(("Z", 3, 4), expect=("Z", 4, 3), facts=z_facts)
+        assert str(sym_zero[0]) == "swapaxes(1, 2)"
+        assert not sym_zero[0].mixes_axes and sym_zero[0].view == Known(True)
+
+    non_c = sr.synthesize_adapter((0, 3, 4), expect=(0, 4, 3), layout=Layout((0, 3, 4), (0, 1, 3)))
+    assert str(non_c[0]) == "swapaxes(1, 2)"
+    assert not non_c[0].mixes_axes and non_c[0].view == Known(True)
+
+    # Empty array reshapes are views, so `zero_copy=True` must not drop candidates via `_view_bound`.
+    all_empty = sr.synthesize_adapter((0, 3, 4), expect=(0, 2, 6))
+    zc_empty = sr.synthesize_adapter((0, 3, 4), expect=(0, 2, 6), zero_copy=True)
+    assert all_empty and zc_empty == all_empty
+    assert all(a.view == Known(True) and a.mixes_axes for a in zc_empty)
+
+    # Unit axes alongside a zero axis.
+    assert str(sr.synthesize_adapter((0, 3), expect=(0, 1, 3))[0]) == "expand_dims(1)"
+    assert str(sr.synthesize_adapter((0, 1, 3), expect=(0, 3))[0]) == "squeeze(1)"
+
+    # Mismatched / unsound zero cases stay mixed or refused.
+    assert sr.synthesize_adapter(("A", 3, 4), expect=(0, 4, 3)) == ()
+    assert adapters._refine((0, 3), (0, 0), None) is None
+    assert adapters._refine((0,), (3,), None) is None
+    assert all(a.mixes_axes for a in sr.synthesize_adapter((0, 3, 4), expect=(0, 5, 7)))
+    assert all(a.mixes_axes for a in sr.synthesize_adapter((0, 3), expect=(0, 0)))
+    assert str(sr.synthesize_adapter((0, 3), expect=(0,))[0]) == "reshape((0,))"
