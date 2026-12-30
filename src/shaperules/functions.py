@@ -27,7 +27,7 @@ from ._assemble import (
     meet,
     meet_split,
 )
-from ._cases import Later, either, holding, split, with_cases
+from ._cases import Later, either, holding, split, split_open, with_cases
 from ._context import LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, PadNegative, ScalarRepeat
@@ -998,10 +998,18 @@ def repeat(
             if depends_empty and not at_least(size, 1):
                 likely_bad = below_when_large(count, 0)
                 empty_answer = Known(before + (0,) + after) if at_most(size, 0) else answer
-                return Unknown(
-                    f"repeat: the count {fmt(count)} may be negative, which on an empty axis is a ValueError "
-                    "from NumPy 2.6 and passes before it",
-                    negative if likely_bad else empty_answer,
+                open_unknown: Unknown[Sizes] = Unknown(
+                    f"repeat: a negative count in {_written(repeats)} on an empty axis is a ValueError from "
+                    "NumPy 2.6, and passes before it",
+                    negative,
+                )
+                return with_cases(
+                    Unknown(
+                        f"repeat: the count {fmt(count)} may be negative, which on an empty axis is a ValueError "
+                        "from NumPy 2.6 and passes before it",
+                        negative if likely_bad else empty_answer,
+                    ),
+                    [partial(_repeat_one_depends_split, before, size, after, count, negative, open_unknown)],
                 )
             # A size such as `n - 1`: refused where it is negative, which a size is not likely to be.
             # A count such as `1 - n` is negative wherever no name is 0 or 1: likely refused,
@@ -1025,10 +1033,18 @@ def repeat(
                     "NumPy 2.6, and passes before it",
                     negative,
                 )
-            return Unknown(
-                f"repeat: a negative count in {_written(repeats)} is refused on a non-empty axis, and on an "
-                "empty axis is a ValueError from NumPy 2.6 and passes before it",
+            open_unknown = Unknown(
+                f"repeat: a negative count in {_written(repeats)} on an empty axis is a ValueError from "
+                "NumPy 2.6, and passes before it",
                 negative,
+            )
+            return with_cases(
+                Unknown(
+                    f"repeat: a negative count in {_written(repeats)} is refused on a non-empty axis, and on an "
+                    "empty axis is a ValueError from NumPy 2.6 and passes before it",
+                    negative,
+                ),
+                [partial(_repeat_one_depends_split, before, size, after, count, negative, open_unknown)],
             )
         return with_cases(
             doubted_empty(
@@ -1343,13 +1359,29 @@ def _tile_split(
 
 def _repeat_one_split(
     before: Sizes, size: Dim, after: Sizes, count: Dim, always_refused: bool, negative: Refused
-) -> Split | Known[Sizes] | Refused | None:
+) -> Split | Outcome[Sizes] | None:
     """The cases of `repeat` by one count that is or may be negative."""
     if isinstance(count, AnyDim) or (not always_refused and isinstance(size, AnyDim)):
         return None
     fits = compare(count, ">=", 0) if always_refused else any_of(compare(count, ">=", 0), compare(size, "==", 0))
     new_size: Dim = 0 if at_most(count, -1) else mul(size, count)
     return either(fits, Known(before + (new_size,) + after), negative)
+
+
+def _repeat_one_depends_split(
+    before: Sizes, size: Dim, after: Sizes, count: Dim, negative: Refused, open_unknown: Unknown[Sizes]
+) -> Split | Outcome[Sizes] | None:
+    """The cases of `repeat` by one count where a negative count on an empty axis is version-dependent."""
+    if isinstance(count, AnyDim) or isinstance(size, AnyDim):
+        return None
+    nonneg = compare(count, ">=", 0)
+    neg = compare(count, "<=", -1)
+    new_size: Dim = 0 if at_most(count, -1) else mul(size, count)
+    return split_open([
+        Case(nonneg, Known(before + (new_size,) + after)),
+        Case(all_of(neg, compare(size, ">=", 1)), negative),
+        Case(all_of(neg, compare(size, "==", 0)), open_unknown),
+    ])
 
 
 def _repeat_many_split(

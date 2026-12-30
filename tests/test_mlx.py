@@ -342,6 +342,14 @@ def test_a_negative_integer_that_may_be_brought_into_range_twice_is_unknown() ->
     assert mlx.index(("*b", 3), (..., -5)) == sr.Known((sr.Run("b"),))
     # A lone integer is a take, not a tuple's: unchecked.
     assert mlx.index((2, 3), -3) == sr.Known((3,))
+    # Part 3c (#463): `_doubled` preserves the likely answer from `_indexed`.
+    doubled_likely = mlx.index(("b", "t", "h"), (slice(None), -4))
+    assert isinstance(doubled_likely, sr.Unknown) and "into range twice" in doubled_likely.reason
+    assert doubled_likely.likely == sr.Known((sr.dim("b"), sr.dim("h")))
+    k_likely = mlx.index(("k", 3), (-4,))
+    assert isinstance(k_likely, sr.Unknown) and k_likely.likely == sr.Known((3,))
+    refused_likely = mlx.index(("k", 0), (-4, 0))
+    assert isinstance(refused_likely, sr.Unknown) and isinstance(refused_likely.likely, sr.Refused)
 
 
 def test_a_pad_mode_mlx_has_not_is_unknown() -> None:
@@ -609,6 +617,100 @@ def test_mlx_positions_on_empty_axis_likely_answer() -> None:
     assert _kind(mlx.index((0, 4), (sr.IntArray((3,)),))) == "index-out-of-bounds"
     sym = mlx.index((0, "n"), (sr.IntArray((3,)),))
     assert isinstance(sym, sr.Unknown) and isinstance(sym.likely, sr.Refused)
+
+
+def test_mlx_edge_pad_allows_unpadded_empty_axes() -> None:
+    """MLX 0.32.5 pads mode='edge' cleanly when every possibly-empty axis has width (0, 0)."""
+    mlx = _mlx()
+    assert mlx.pad(("b", 3, 32, 32), ((0, 0), (0, 0), (1, 1), (1, 1)), "edge") == sr.Known(
+        (sr.dim("b"), 3, 34, 34)
+    )
+    assert mlx.pad((0, 3), ((0, 0), (1, 1)), "edge") == sr.Known((0, 5))
+    assert mlx.pad((0, 3), ((0, 0), (0, 1)), "edge") == sr.Known((0, 4))
+    assert mlx.pad((0, 0), ((0, 0), (0, 0)), "edge") == sr.Known((0, 0))
+    assert mlx.pad((0, 3), 0, "edge") == sr.Known((0, 3))
+    assert mlx.pad((0, 3), (0, 0), "edge") == sr.Known((0, 3))
+    assert mlx.pad((0, 3), ((0, 0),), "edge") == sr.Known((0, 3))
+    # Padding an empty or possibly-empty axis still triggers the MLX bug guard.
+    for shape, width in (
+        ((0, 3), ((1, 1), (0, 0))),
+        ((0, 3), ((0, 1), (0, 0))),
+        ((0, 3), (1, 0)),
+        ((0, 3), 1),
+        ((0,), (1, 0)),
+        (("b", 3), ((1, 0), (0, 0))),
+        (("b", 3), (("k", 0), (1, 1))),
+        ((0, 3), (("k - 1", 0), (1, 1))),
+    ):
+        ans = mlx.pad(shape, width, "edge")
+        assert isinstance(ans, sr.Unknown) and "edge it does not have" in ans.reason, (shape, width, ans)
+    # Facts proving the axis is non-empty or its widths are zero clear the guard.
+    assert mlx.pad(("b", 3), ((1, 0), (0, 0)), "edge", facts=sr.Facts().at_least("b", 1)) == sr.Known(
+        (sr.dim("b+1"), 3)
+    )
+    assert mlx.pad(("b", 3), (("k", 0), (1, 1)), "edge", facts=sr.Facts().equal("k", 0)) == sr.Known(
+        (sr.dim("b+k"), 5)
+    )
+    # Negative widths are refused in constant mode too, before reading the array.
+    assert _kind(mlx.pad((0, 3), ((-1, 0), (0, 0)), "edge")) == "pad-width"
+    # Direct Run-shape check on the guard helper: scalar/pair zero clears, non-zero keeps the guard.
+    assert _dialect._edge_of_nothing(
+        {"shape": ("*B", 0), "pad_width": 0, "mode": "edge", "facts": None}, sr.Unknown("placeholder")
+    ) is None
+    assert _dialect._edge_of_nothing(
+        {"shape": ("*B", 0), "pad_width": (0, 0), "mode": "edge", "facts": None}, sr.Unknown("placeholder")
+    ) is None
+    assert _dialect._edge_of_nothing(
+        {"shape": ("*B", 0), "pad_width": (1, 0), "mode": "edge", "facts": None}, sr.Unknown("placeholder")
+    ) is not None
+    # JAX's statistic guard stays untouched even when every width is (0, 0).
+    jax_ans = sr.library("jax").pad((0, 3), ((0, 0), (0, 0)), "maximum")
+    assert isinstance(jax_ans, sr.Unknown) and "statistic of nothing" in jax_ans.reason
+
+
+def test_mlx_arg_reduce_attaches_nonempty_cases() -> None:
+    """MLX's arg_reduce attaches nonempty_split cases matching reduce_shape('argmax', ...)."""
+    from shaperules.chains import Chain, Ref, Step
+
+    mlx = sr.library("mlx")
+    # 1-d symbolic arg_reduce
+    one_d = mlx.arg_reduce(("n",))
+    one_d_argmax = mlx.reduce_shape("argmax", ("n",))
+    assert isinstance(one_d, sr.Unknown) and one_d.cases is not None
+    assert isinstance(one_d_argmax, sr.Unknown) and one_d_argmax.cases is not None
+    req_1d = mlx.requires(Chain({"x": ("n",)}, [Step("arg_reduce", Ref("x"))]))
+    req_1d_argmax = mlx.requires(Chain({"x": ("n",)}, [Step("reduce_shape", "argmax", Ref("x"))]))
+    assert req_1d.complete is True
+    assert str(req_1d.guard) == "n >= 1"
+    assert req_1d.guard == req_1d_argmax.guard
+    # 2-d symbolic arg_reduce with axis=0 requires both axes to be non-empty under MLX
+    two_d = mlx.arg_reduce(("m", "n"), axis=0)
+    two_d_argmax = mlx.reduce_shape("argmax", ("m", "n"), axis=0)
+    assert isinstance(two_d, sr.Unknown) and two_d.cases is not None
+    assert isinstance(two_d_argmax, sr.Unknown) and two_d_argmax.cases is not None
+    req_2d = mlx.requires(Chain({"x": ("m", "n")}, [Step("arg_reduce", Ref("x"), axis=0)]))
+    req_2d_argmax = mlx.requires(Chain({"x": ("m", "n")}, [Step("reduce_shape", "argmax", Ref("x"), axis=0)]))
+    assert req_2d.complete is True
+    assert req_2d.guard == req_2d_argmax.guard
+    assert str(req_2d.guard) == "m >= 1 and n >= 1"
+    req_2d_kd = mlx.requires(
+        Chain({"x": ("m", "n")}, [Step("arg_reduce", Ref("x"), axis=0, keepdims=True)])
+    )
+    req_2d_kd_argmax = mlx.requires(
+        Chain({"x": ("m", "n")}, [Step("reduce_shape", "argmax", Ref("x"), axis=0, keepdims=True)])
+    )
+    assert req_2d_kd.complete is True
+    assert req_2d_kd.guard == req_2d_kd_argmax.guard
+    # Concrete and fact-constrained calls still resolve cleanly.
+    assert _kind(mlx.arg_reduce((2, 0), axis=0)) == "reduce-empty-array"
+    assert mlx.arg_reduce((2, 3), axis=0) == sr.Known((3,))
+    assert mlx.arg_reduce(("m", "n"), axis=0, facts=sr.Facts().at_least("m", 1).at_least("n", 1)) == sr.Known(
+        (sr.dim("n"),)
+    )
+    # NumPy only requires the searched axis to be non-empty.
+    req_np = sr.requires(Chain({"x": ("m", "n")}, [Step("arg_reduce", Ref("x"), axis=0)]))
+    assert req_np.complete is True
+    assert str(req_np.guard) == "m >= 1"
 
 
 def _set_mlx() -> Any:

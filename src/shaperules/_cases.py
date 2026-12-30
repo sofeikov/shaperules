@@ -14,16 +14,7 @@ from .outcome import Known, Outcome, Refused, Unknown
 T = TypeVar("T")
 
 
-def split(cases: Iterable[Case[Sizes]]) -> Split | Known[Sizes] | Refused:
-    """One place from its cases: a `Split`, or its one answer when only one case is left.
-
-    Args:
-        cases: The cases of the place, which between them cover every
-            assignment.
-
-    Returns:
-        The place.
-    """
+def _build_split(cases: Iterable[Case[Sizes]]) -> Split | Outcome[Sizes]:
     cases = tuple(cases)
     left = _tidy(cases)
     if not left:
@@ -35,6 +26,27 @@ def split(cases: Iterable[Case[Sizes]]) -> Split | Known[Sizes] | Refused:
     return Split(tuple(left))
 
 
+def split(cases: Iterable[Case[Sizes]]) -> Split | Known[Sizes] | Refused:
+    """One place from its cases: a `Split`, or its one answer when only one case is left.
+
+    Args:
+        cases: The cases of the place, which between them cover every
+            assignment.
+
+    Returns:
+        The place.
+    """
+    out = _build_split(cases)
+    if isinstance(out, Unknown):
+        raise TypeError("use split_open for a split that may collapse to Unknown")
+    return out
+
+
+def split_open(cases: Iterable[Case[Sizes]]) -> Split | Outcome[Sizes]:
+    """Like `split`, allowing a single surviving `Unknown` case."""
+    return _build_split(cases)
+
+
 def either(
     when: Condition, then: Known[Sizes] | Refused, otherwise: Known[Sizes] | Refused
 ) -> Split | Known[Sizes] | Refused:
@@ -42,14 +54,14 @@ def either(
     return split([Case(when, then), Case(~when, otherwise)])
 
 
-Piece = Dim | Run | Known[Any] | Refused | Split | None
+Piece = Dim | Run | Outcome[Any] | Split | None
 """A part of a rule's result as `join` reads it; None where the rule writes no cases."""
 
 Later = Piece | Callable[[], Piece]
 """A piece, or a function that writes it, called only when the cases are read."""
 
 
-def join(pieces: Sequence[Later]) -> Cases | Known[Sizes] | Refused | None:
+def join(pieces: Sequence[Later]) -> Cases | Outcome[Sizes] | None:
     """The cases of a result from its parts, in axis order.
 
     Args:
@@ -66,15 +78,36 @@ def join(pieces: Sequence[Later]) -> Cases | Known[Sizes] | Refused | None:
         piece = part() if callable(part) else part
         if piece is None or isinstance(piece, Run):
             return None
+        if isinstance(piece, Unknown):
+            if any(
+                isinstance(case.then, (Refused, Unknown))
+                for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
+            ):
+                parts.append(Split((Case(TRUE, piece),)))
+                break
+            return piece
         if isinstance(piece, Refused):
             if any(
-                isinstance(case.then, Refused) and case.then.refusal.kind != piece.refusal.kind
+                isinstance(case.then, Unknown)
+                or (isinstance(case.then, Refused) and case.then.refusal.kind != piece.refusal.kind)
                 for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
             ):
                 parts.append(Split((Case(TRUE, piece),)))
                 break
             return piece
         if isinstance(piece, Split):
+            if (
+                len(piece.cases) == 1
+                and piece.cases[0].when == TRUE
+                and isinstance(piece.cases[0].then, Unknown)
+            ):
+                if any(
+                    isinstance(case.then, (Refused, Unknown))
+                    for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
+                ):
+                    parts.append(piece)
+                    break
+                return None
             parts.append(piece)
         elif isinstance(piece, Known):
             value = piece.value
@@ -88,6 +121,14 @@ def join(pieces: Sequence[Later]) -> Cases | Known[Sizes] | Refused | None:
             parts.append(piece)
     if not any(isinstance(part, Split) for part in parts):
         return Known(cast(Sizes, tuple(parts)))
+    if (
+        len(parts) == 1
+        and isinstance(parts[0], Split)
+        and len(parts[0].cases) == 1
+        and parts[0].cases[0].when == TRUE
+        and isinstance(parts[0].cases[0].then, Unknown)
+    ):
+        return None
     return Cases(tuple(parts))
 
 
@@ -154,10 +195,12 @@ def _written(pieces: Sequence[Later]) -> Cases | str | None:
         return str(why)
     finally:
         ACTIVE.reset(token)
-    return cases if cases is None or isinstance(cases, Cases) else always(cases)
+    if cases is None or isinstance(cases, Unknown):
+        return None
+    return cases if isinstance(cases, Cases) else always(cases)
 
 
-def always(answer: Known[Sizes] | Refused) -> Cases:
+def always(answer: Outcome[Sizes]) -> Cases:
     """The cases of an answer that holds at every assignment: one case, `TRUE`."""
     if isinstance(answer, Known):
         return Cases(tuple(answer.value))

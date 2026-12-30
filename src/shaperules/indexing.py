@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import itertools
 import operator
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
 from types import EllipsisType
@@ -11,14 +11,14 @@ from typing import Any, cast
 
 from . import _fast, _slices
 from ._assemble import assemble, below_when_large, between, check_only, doubted_empty, meet, stretch_split
-from ._cases import Later, either, split, with_cases
-from ._context import LIBRARY
+from ._cases import Later, either, split, split_open, with_cases
+from ._context import ACTIVE, LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
 from ._read import INTP, casts, checks_intp, default_int_bound, element_kind, is_bool, is_integral, past_int32
 from ._runs import min_rank
 from ._slices import length_split
-from .cases import FALSE, TRUE, Case, Condition, Split, any_of, compare
+from .cases import FALSE, TRUE, Case, Condition, Split, all_of, any_of, compare, negate
 from .dims import (
     ANY,
     AnyDim,
@@ -238,11 +238,9 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         wide_int32 = past_int32("index", checked_values, "index")
         if wide_int32 is not None:
             return wide_int32
+    doubled_doubt: Unknown[Shape] | None = None
     if ix.negative_doubled and isinstance(key, tuple):
-        doubled = _doubled(entries, items)
-        if isinstance(doubled, Unknown):
-            return doubled
-        items = doubled
+        items, doubled_doubt = _doubled(entries, items)
     floats = next((item for item in items if isinstance(item, _Written) and item.kind not in ("i", "u", "b")), None)
     if floats is not None and casts():
         # NumPy makes an array of floats or of objects of the list, and indexes with no such array.
@@ -263,6 +261,9 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     ):
         return Refused(ix.empty_nested_list)
     answer = _indexed(entries, items, ix)
+    if doubled_doubt is not None:
+        likely = answer.likely if isinstance(answer, Unknown) else answer
+        return Unknown(doubled_doubt.reason, likely)
     if isinstance(standard, Unknown):
         # The Array API may refuse the key where its sizes are not known; elsewhere NumPy's answer stands.
         likely = answer.likely if isinstance(answer, Unknown) else answer
@@ -439,36 +440,41 @@ def _within(bound: Dim, size: Dim) -> bool | None:
     return None
 
 
-def _doubled(entries: Shape, items: list[Any]) -> list[Any] | Unknown[Shape]:
+def _doubled(entries: Shape, items: list[Any]) -> tuple[list[Any], Unknown[Shape] | None]:
     """The items of a tuple key, each negative integer MLX brings into range twice in its place (`negative_doubled`).
 
     An integer `i` of an axis of size `n` with `-2n <= i <= -n - 2` is
     taken as `i + 2n`; with `i` from -1 to -3 that stretch is empty. A key
     with an index array gathers its integers instead, and one with a mask
-    is refused before: both are left as they are. An `Unknown` where an
-    axis may fall in the stretch, or the integer's axis is not known.
+    is refused before: both are left as they are. An `Unknown` doubt is
+    returned alongside the items where an axis may fall in the stretch, or
+    the integer's axis is not known, while concrete doubled integers are
+    still substituted so `_indexed` can compute the likely answer.
     """
     if any(isinstance(item, (IntArray, Mask)) for item in items):
-        return items
+        return items, None
     places = [at for at, item in enumerate(items) if type(item) is int and item <= -4]
     if not places:
-        return items
+        return items, None
     name = LIBRARY.get().name
     ellipsis = next((at for at, item in enumerate(items) if item is Ellipsis), None)
     consuming = [at for at, item in enumerate(items) if item is not None and item is not Ellipsis]
     run = run_at(entries)
     if run is None and len(consuming) > len(entries):
         # Too many indices: refused as the rules refuse them.
-        return items
+        return items, None
     out = list(items)
+    doubt: Unknown[Shape] | None = None
     for at in places:
         position = cast(int, items[at])
         before = ellipsis is None or at < ellipsis
         order = consuming.index(at)
         axis = order if before else len(entries) - (len(consuming) - order)
         if run is not None and (axis >= run if before else axis <= run):
-            twice = f"index: {name} brings a negative integer of a tuple into range twice"
-            return Unknown(f"{twice}, and {position} indexes a run")
+            if doubt is None:
+                twice = f"index: {name} brings a negative integer of a tuple into range twice"
+                doubt = Unknown(f"{twice}, and {position} indexes a run")
+            continue
         size = cast(Dim, entries[axis])
         least, most = -(position // 2), -position - 2
         if at_most(size, least - 1) or at_least(size, most + 1):
@@ -477,12 +483,13 @@ def _doubled(entries: Shape, items: list[Any]) -> list[Any] | Unknown[Shape]:
         if isinstance(size, int):
             out[at] = position + 2 * size
             continue
-        where = f"{fmt(size)} is {least}" if least == most else f"{least} <= {fmt(size)} <= {most}"
-        return Unknown(
-            f"index: {name} brings a negative integer of a tuple into range twice: {position} is taken as "
-            f"{position} + 2*{fmt(size)} where {where}"
-        )
-    return out
+        if doubt is None:
+            where = f"{fmt(size)} is {least}" if least == most else f"{least} <= {fmt(size)} <= {most}"
+            doubt = Unknown(
+                f"index: {name} brings a negative integer of a tuple into range twice: {position} is taken as "
+                f"{position} + 2*{fmt(size)} where {where}"
+            )
+    return out, doubt
 
 
 @cache
@@ -1255,6 +1262,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
         can_case = run is None and not any(is_step for _, _, is_step in met)
         kept_all_positive = False
         kept_empty_cond: Condition | None = None
+        kept_empty_lazy: Callable[[], Condition | None] | None = None
         if can_case:
             kept_dims: list[Dim] = []
             unknown_kept = False
@@ -1281,6 +1289,11 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                         kept_empty_cond = FALSE if kept_all_positive else compare(kept_prod, "==", 0)
             elif any(not isinstance(d, AnyDim) and at_most(d, 0) for d in kept_dims):
                 kept_empty_cond = TRUE
+            elif any(callable(kp_piece) for kp_piece in kept_pieces):
+                kept_empty_lazy = partial(_kept_empty_from_pieces, tuple(kp for kp in kept_pieces if kp is not None))
+        kept_empty_source: Condition | Callable[[], Condition | None] | None = (
+            kept_empty_cond if kept_empty_cond is not None else kept_empty_lazy
+        )
         # The positions of each array in the order written, as NumPy reads them: those on an axis of
         # size 0, and those of a list, which are known and checked as integers are where the arrays
         # pick an element.
@@ -1307,7 +1320,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 positioned.append(pos_check)
                 if can_case:
                     pos_piece = _positions_piece(
-                        size, arr, axis, picked, empty, scalars, kept_all_positive, kept_empty_cond, pos_check
+                        size, arr, axis, picked, empty, scalars, kept_all_positive, kept_empty_source, pos_check
                     )
                     if pos_piece is None:
                         can_case = False
@@ -1318,7 +1331,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 positioned.append(w_check)
                 if can_case:
                     w_piece = _written_piece(
-                        size, item, axis, picked, ix, kept_all_positive, kept_empty_cond, w_check
+                        size, item, axis, picked, ix, kept_all_positive, kept_empty_source, w_check
                     )
                     if w_piece is None:
                         can_case = False
@@ -1608,6 +1621,12 @@ def _positions(
     count = picked if array else 1
     if at_most(count, 0) or at_least(size, 1):
         return Known(())
+    if (
+        not isinstance(size, AnyDim)
+        and not isinstance(count, AnyDim)
+        and all_of(compare(size, "==", 0), compare(count, ">=", 1)).under(ACTIVE.get()) is False
+    ):
+        return Known(())
     refusal = refused(
         "index-out-of-bounds",
         f"an array of positions of shape {fmt_shape(item.shape)} indexes axis {axis}, of size {fmt(size)}",
@@ -1615,15 +1634,18 @@ def _positions(
         axis=axis,
         sizes=(size,),
     )
-    if at_most(size, 0) and not at_least(count, 1):
-        # Every position is out of bounds, and the advanced indices may pick none.
-        return Unknown(
-            f"positions on axis {axis}, of size {fmt(size)}, are out of bounds unless the index arrays are empty",
-            refusal,
-        )
     if at_most(size, 0):
         if not array:
             return refusal
+        if (
+            empty is Decision.REFUSE
+            or (empty is Decision.DEPENDS and LIBRARY.get().indexing.int_beside_arrays is not IntRole.GATHERED)
+        ) and not at_least(count, 1):
+            # Every position is out of bounds, and the advanced indices may pick none.
+            return Unknown(
+                f"positions on axis {axis}, of size {fmt(size)}, are out of bounds unless the index arrays are empty",
+                refusal,
+            )
         where = f"positions on axis {axis}, of size {fmt(size)},"
         library = LIBRARY.get()
         depends = (
@@ -1677,6 +1699,105 @@ def _positions_split(
     return either(fits, Known(()), refusal)
 
 
+def _kept_empty_from_pieces(kept_pieces: Sequence[Later | None]) -> Condition | None:
+    """The condition that some kept axis is empty, computed lazily from `kept_pieces`."""
+    conds: list[Condition] = []
+    has_unknown = False
+    for kp in kept_pieces:
+        if kp is None:
+            continue
+        piece = kp() if callable(kp) else kp
+        if piece is None or isinstance(piece, (Run, Refused, Unknown)):
+            has_unknown = True
+        elif isinstance(piece, Split):
+            split_conds: list[Condition] = []
+            split_unknown = False
+            for case in piece.cases:
+                if not isinstance(case.then, Known):
+                    continue
+                value = case.then.value
+                if not (isinstance(value, tuple) and len(value) == 1) or isinstance(value[0], (AnyDim, Run)):
+                    split_unknown = True
+                    break
+                empty_when = all_of(case.when, compare(value[0], "==", 0))
+                if empty_when != FALSE:
+                    split_conds.append(empty_when)
+            if split_unknown:
+                has_unknown = True
+                continue
+            axis_empty = any_of(*split_conds)
+            if axis_empty == TRUE:
+                return TRUE
+            if axis_empty != FALSE:
+                conds.append(axis_empty)
+        elif isinstance(piece, Known):
+            value = piece.value
+            if isinstance(value, tuple):
+                if len(value) != 1:
+                    has_unknown = True
+                    continue
+                axis_size = value[0]
+            else:
+                axis_size = value
+            if isinstance(axis_size, (AnyDim, Run)):
+                has_unknown = True
+                continue
+            if at_most(axis_size, 0):
+                return TRUE
+            axis_empty = compare(axis_size, "==", 0)
+            if axis_empty != FALSE:
+                conds.append(axis_empty)
+        elif isinstance(piece, AnyDim):
+            has_unknown = True
+        else:
+            if at_most(piece, 0):
+                return TRUE
+            axis_empty = compare(piece, "==", 0)
+            if axis_empty != FALSE:
+                conds.append(axis_empty)
+    if has_unknown:
+        return None
+    return any_of(*conds)
+
+
+def _positions_split_lazy(
+    size: Dim,
+    picked: Dim,
+    kept_empty: Condition | Callable[[], Condition | None],
+    needed: int,
+    refusal: Refused,
+) -> Split | Known[Sizes] | Refused | None:
+    """`_positions_split` with `kept_empty` resolved only when the cases are built."""
+    empty = kept_empty() if callable(kept_empty) else kept_empty
+    if empty is None:
+        return None
+    return _positions_split(size, picked, empty, needed, refusal)
+
+
+def _positions_depends_split_lazy(
+    size: Dim,
+    picked: Dim,
+    kept_empty: Condition | Callable[[], Condition | None],
+    needed: int,
+    refusal: Refused,
+    open_unknown: Unknown[Sizes],
+) -> Split | Outcome[Sizes] | None:
+    """Three-way split for `Decision.DEPENDS`: valid, refused (non-empty kept axes), or open (empty kept axis)."""
+    empty = kept_empty() if callable(kept_empty) else kept_empty
+    if empty is None:
+        return None
+    if empty == FALSE:
+        return _positions_split(size, picked, FALSE, needed, refusal)
+    fits = any_of(compare(size, ">=", needed), compare(picked, "==", 0))
+    bad = all_of(negate(fits), negate(empty))
+    unclear = all_of(negate(fits), empty)
+    return split_open([
+        Case(fits, Known(())),
+        Case(bad, refusal),
+        Case(unclear, open_unknown),
+    ])
+
+
 def _positions_piece(
     size: Dim,
     item: IntArray,
@@ -1685,10 +1806,10 @@ def _positions_piece(
     empty: Decision,
     scalars: bool,
     kept_all_positive: bool,
-    kept_empty: Condition | None,
+    kept_empty: Condition | Callable[[], Condition | None] | None,
     check: Outcome[Shape],
 ) -> Later | None:
-    """The lazy piece for `_positions`, or None when the answer depends on the NumPy version or `ANY`."""
+    """The lazy piece for `_positions`, or None when `ANY` or the kept axes are open."""
     if not isinstance(check, Unknown):
         return check
     array = bool(item.shape) or scalars
@@ -1698,12 +1819,24 @@ def _positions_piece(
     refusal = _position_refusal(size, item, axis)
     if not array or empty is Decision.REFUSE or kept_all_positive:
         return partial(_positions_split, size, count, FALSE, 1, refusal)
+    if kept_empty is None:
+        return None
     if empty is Decision.ACCEPT:
-        if kept_empty is None:
-            return None
+        if callable(kept_empty):
+            return partial(_positions_split_lazy, size, count, kept_empty, 1, refusal)
         return partial(_positions_split, size, count, kept_empty, 1, refusal)
-    # NumPy (`Decision.DEPENDS`) with a kept axis that may be empty: 2.1-2.2 and 2.3+ disagree at size == 0.
-    return None
+    library = LIBRARY.get()
+    where = f"positions on axis {axis}, of size {fmt(size)},"
+    if library.indexing.int_beside_arrays is IntRole.GATHERED:
+        open_unknown: Unknown[Sizes] = Unknown(
+            f"index: {library.name} takes {where} only where the slice it gathers holds no element"
+        )
+    else:
+        open_unknown = Unknown(
+            f"{where} are an IndexError from NumPy 2.3, and pass before it when the result may have no elements",
+            refusal,
+        )
+    return partial(_positions_depends_split_lazy, size, count, kept_empty, 1, refusal, open_unknown)
 
 
 def _written_piece(
@@ -1713,10 +1846,10 @@ def _written_piece(
     picked: Dim,
     ix: Indexing,
     kept_all_positive: bool,
-    kept_empty: Condition | None,
+    kept_empty: Condition | Callable[[], Condition | None] | None,
     check: Outcome[Shape],
 ) -> Later | None:
-    """The lazy piece for `_written` list positions, or None when version-dependent or `ANY`."""
+    """The lazy piece for `_written` list positions, or None when `ANY` or the kept axes are open."""
     if not isinstance(check, Unknown):
         return check
     if isinstance(size, AnyDim) or isinstance(picked, AnyDim):
@@ -1733,11 +1866,18 @@ def _written_piece(
     )
     if ix.written_positions is Decision.REFUSE or kept_all_positive:
         return partial(_positions_split, size, picked, FALSE, needed, refusal)
+    if kept_empty is None:
+        return None
     if ix.written_positions is Decision.ACCEPT:
-        if kept_empty is None:
-            return None
+        if callable(kept_empty):
+            return partial(_positions_split_lazy, size, picked, kept_empty, needed, refusal)
         return partial(_positions_split, size, picked, kept_empty, needed, refusal)
-    return None
+    open_unknown: Unknown[Sizes] = Unknown(
+        f"index {position} is out of bounds for axis {axis}: an IndexError from NumPy 2.3, "
+        "which passes before it when the result may have no elements",
+        refusal,
+    )
+    return partial(_positions_depends_split_lazy, size, picked, kept_empty, needed, refusal, open_unknown)
 
 
 def _one_position(size: Dim, axis: int, ix: Indexing) -> Outcome[Shape]:

@@ -2929,3 +2929,14 @@ def test_issue_465_cross_part_repairs() -> None:
     zero_repairs = sr.repair_graph(zero, expect=(0, 4, 3))
     zero_edges = [edit for edit in zero_repairs[0].edits if isinstance(edit, EdgeEdit)]
     assert len(zero_edges) == 1 and zero_edges[0].adapter.mixes_axes is False
+
+
+def test_repair_graph_preserves_repeat_open_region_guard() -> None:
+    chain = Chain({"x": ("n", "d")}, [Step("repeat", Ref("x"), "m-k", axis=0)])
+    assert sr.repair_graph(chain) == ()
+    guarded = sr.repair_graph(chain, allow_guarded=True)
+    assert guarded
+    for repair in guarded:
+        assert str(repair.guard) == "-k+m >= 0"
+        assert repair.guard.holds({"m": 3, "k": 3}) is True
+        assert repair.guard.holds({"m": 2, "k": 3}) is False

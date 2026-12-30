@@ -393,8 +393,11 @@ def arg_reduce(
     # Not `reduce`'s family, whose doubts are of the other reductions: torch's `max` refuses `keepdims=True` with
     # no axis, and its `argmax` takes it.
     library = LIBRARY.get()
-    answer = _family(library, True, shape, axis, keepdims, _reduce(shape, axis, keepdims, True, True))
-    if _members_need_an_element(library, True) and not isinstance(answer, Refused):
+    needs_any_empty = _members_need_an_element(library, True)
+    answer = _family(
+        library, True, shape, axis, keepdims, _reduce(shape, axis, keepdims, not needs_any_empty, True)
+    )
+    if needs_any_empty and not isinstance(answer, Refused):
         # MLX's `argmax` and `argmin` refuse an empty array whatever the axis searched.
         answer = _holding_an_element("arg_reduce", shape, answer)
     return answer

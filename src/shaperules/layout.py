@@ -2078,7 +2078,7 @@ def _layout_reshape_cases(layout: Layout, shape_answer: Outcome[Shape], under: F
     tree = _Reshaping(under, found)
     try:
         for sc in shape_cases:
-            if isinstance(sc.then, Refused):
+            if isinstance(sc.then, (Refused, Unknown)):
                 tree.out.append(sc)
                 continue
             target = cast(Sizes, sc.then.value)
@@ -2453,7 +2453,7 @@ def _layout_index_cases(layout: Layout, key: Any, shape_answer: Outcome[Shape]) 
 
     out: list[Case[Any]] = []
     for sc in shape_cases:
-        if isinstance(sc.then, Refused):
+        if isinstance(sc.then, (Refused, Unknown)):
             out.append(sc)
             continue
         shape = cast(Sizes, sc.then.value)
