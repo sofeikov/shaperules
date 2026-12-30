@@ -3,11 +3,22 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from functools import partial
-from typing import Any, TypeVar, cast
+from typing import Any, TypeVar
 
 from ._context import ACTIVE
 from ._context import RanOut as RanOut
-from .cases import TRUE, Case, Cases, Condition, Split, _tidy
+from .cases import (
+    TRUE,
+    Case,
+    Cases,
+    Condition,
+    Split,
+    _append_part,
+    _finish_parts,
+    _is_open_sentinel,
+    _Stop,
+    _tidy,
+)
 from .dims import Dim, Run, Shape, Sizes
 from .outcome import Known, Outcome, Refused, Unknown
 
@@ -78,58 +89,21 @@ def join(pieces: Sequence[Later]) -> Cases | Outcome[Sizes] | None:
         piece = part() if callable(part) else part
         if piece is None or isinstance(piece, Run):
             return None
-        if isinstance(piece, Unknown):
-            if any(
-                isinstance(case.then, (Refused, Unknown))
-                for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
-            ):
-                parts.append(Split((Case(TRUE, piece),)))
-                break
-            return piece
-        if isinstance(piece, Refused):
-            if any(
-                isinstance(case.then, Unknown)
-                or (isinstance(case.then, Refused) and case.then.refusal.kind != piece.refusal.kind)
-                for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
-            ):
-                parts.append(Split((Case(TRUE, piece),)))
-                break
-            return piece
-        if isinstance(piece, Split):
-            if (
-                len(piece.cases) == 1
-                and piece.cases[0].when == TRUE
-                and isinstance(piece.cases[0].then, Unknown)
-            ):
-                if any(
-                    isinstance(case.then, (Refused, Unknown))
-                    for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
-                ):
-                    parts.append(piece)
-                    break
-                return None
-            parts.append(piece)
-        elif isinstance(piece, Known):
+        if isinstance(piece, Known):
             value = piece.value
-            if isinstance(value, tuple) and not hasattr(value, "_fields"):
-                if any(isinstance(d, Run) for d in value):
-                    return None
-                parts.extend(value)
-            else:
-                parts.append(value)
-        else:
-            parts.append(piece)
-    if not any(isinstance(part, Split) for part in parts):
-        return Known(cast(Sizes, tuple(parts)))
-    if (
-        len(parts) == 1
-        and isinstance(parts[0], Split)
-        and len(parts[0].cases) == 1
-        and parts[0].cases[0].when == TRUE
-        and isinstance(parts[0].cases[0].then, Unknown)
-    ):
-        return None
-    return Cases(tuple(parts))
+            if isinstance(value, tuple) and not hasattr(value, "_fields") and any(isinstance(d, Run) for d in value):
+                return None
+        if isinstance(piece, Split) and _is_open_sentinel(piece):
+            outcome = _append_part(parts, piece.cases[0].then)
+            if isinstance(outcome, _Stop):
+                break
+            return None
+        outcome = _append_part(parts, piece)
+        if isinstance(outcome, _Stop):
+            break
+        if outcome is not None:
+            return outcome
+    return _finish_parts(parts)
 
 
 def with_cases(answer: Outcome[Shape], pieces: Sequence[Later]) -> Outcome[Shape]:

@@ -191,14 +191,14 @@ def test_stated_with_charges_same_layout_budget_cold_and_warm() -> None:
     cold = LayoutBudget(100, "ran out")
     tok = LAYOUT_BUDGET.set(cold)
     try:
-        r_cold = cases._stated_with(cond, empty, True)
+        r_cold = cases._stated_with(cond, empty)
     finally:
         LAYOUT_BUDGET.reset(tok)
 
     warm = LayoutBudget(100, "ran out")
     tok = LAYOUT_BUDGET.set(warm)
     try:
-        r_warm = cases._stated_with(cond, empty, True)
+        r_warm = cases._stated_with(cond, empty)
     finally:
         LAYOUT_BUDGET.reset(tok)
 
@@ -211,9 +211,79 @@ def test_stated_with_charges_same_layout_budget_cold_and_warm() -> None:
     tok = LAYOUT_BUDGET.set(tight)
     try:
         with pytest.raises(RanOut, match="ran out"):
-            cases._stated_with(cond, empty, True)
+            cases._stated_with(cond, empty)
     finally:
         LAYOUT_BUDGET.reset(tok)
+
+
+def test_stated_with_cold_miss_respects_tight_parent_budget_without_running_z3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cold `_stated_with` miss must stop on an exhausted or tight parent `LayoutBudget` before running Z3."""
+    for mod in (_smt, _points, cases):
+        for name in dir(mod):
+            obj = getattr(mod, name)
+            if hasattr(obj, "cache_clear"):
+                obj.cache_clear()
+    cond = cases.compare("a*b", "==", "c")
+    empty = sr.Facts()
+
+    orig_unique = _smt._unique_from_stated_cached
+    z3_calls = 0
+
+    def spy_unique(*args: object) -> object:
+        nonlocal z3_calls
+        z3_calls += 1
+        return orig_unique(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(_smt, "_unique_from_stated_cached", spy_unique)
+
+    # Tight parent budget stops immediately before Z3 runs and does not poison the cache.
+    tight = LayoutBudget(_LAYOUT_Z3_COST - 1, "ran out")
+    tok = LAYOUT_BUDGET.set(tight)
+    try:
+        with pytest.raises(RanOut, match="ran out"):
+            cases._stated_with(cond, empty)
+    finally:
+        LAYOUT_BUDGET.reset(tok)
+    assert z3_calls == 0
+
+    # Exhausted parent budget also stops before Z3 runs.
+    exhausted = LayoutBudget(0, "already spent")
+    with pytest.raises(RanOut, match="already spent"):
+        exhausted.take(1)
+    assert exhausted.exhausted()
+    tok = LAYOUT_BUDGET.set(exhausted)
+    try:
+        with pytest.raises(RanOut, match="already spent"):
+            cases._stated_with(cond, empty)
+    finally:
+        LAYOUT_BUDGET.reset(tok)
+    assert z3_calls == 0
+
+    # A subsequent cold miss with room runs Z3 once and charges `_LAYOUT_Z3_COST` without double-charging.
+    roomy = LayoutBudget(100, "ran out")
+    tok = LAYOUT_BUDGET.set(roomy)
+    try:
+        res_cold = cases._stated_with(cond, empty)
+    finally:
+        LAYOUT_BUDGET.reset(tok)
+    assert z3_calls >= 1
+    assert 100 - roomy.left == _LAYOUT_Z3_COST
+
+    # Light mode (`_CHECK_UNIQUE=False`) uses its own cache entry and charges nothing.
+    calls_before = z3_calls
+    light_budget = LayoutBudget(100, "ran out")
+    tok_b = LAYOUT_BUDGET.set(light_budget)
+    tok_u = sr.facts._CHECK_UNIQUE.set(False)
+    try:
+        res_light = cases._stated_with(cond, empty)
+    finally:
+        sr.facts._CHECK_UNIQUE.reset(tok_u)
+        LAYOUT_BUDGET.reset(tok_b)
+    assert res_light == res_cold
+    assert z3_calls == calls_before
+    assert light_budget.left == 100
 
 
 def test_stated_with_warmed_without_budget_still_charges_under_budget() -> None:
@@ -227,12 +297,12 @@ def test_stated_with_warmed_without_budget_still_charges_under_budget() -> None:
     empty = sr.Facts()
 
     assert LAYOUT_BUDGET.get() is None
-    cases._stated_with(cond, empty, True)
+    cases._stated_with(cond, empty)
 
     budget = LayoutBudget(100, "ran out")
     tok = LAYOUT_BUDGET.set(budget)
     try:
-        cases._stated_with(cond, empty, True)
+        cases._stated_with(cond, empty)
     finally:
         LAYOUT_BUDGET.reset(tok)
     assert 100 - budget.left == _LAYOUT_Z3_COST

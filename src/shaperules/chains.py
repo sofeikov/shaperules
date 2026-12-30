@@ -73,7 +73,7 @@ from .dims import (
     substitute_shape,
     unequal,
 )
-from .facts import Contradiction, Facts
+from .facts import _CHECK_UNIQUE, Contradiction, Facts
 from .forms import PolyForm
 from .layout import Layout, Reshaped
 from .outcome import Known, Outcome, Refused, Unknown, refused
@@ -1761,10 +1761,13 @@ class _Known:
         if when in self._held:
             return self._held[when]
         if when not in self._light:
+            token = _CHECK_UNIQUE.set(False)
             try:
-                self._light[when] = when._facts_part_light(self.facts)
+                self._light[when] = when.facts_part(self.facts)
             except Contradiction:
                 self._light[when] = None
+            finally:
+                _CHECK_UNIQUE.reset(token)
         return self._light[when]
 
     def equal(self, a: Dim, b: Dim) -> bool:
@@ -1923,7 +1926,6 @@ def _walk_with_guard(
     walk_budget: LayoutBudget | None = (
         LayoutBudget(_WALK_LAYOUT_BUDGET, layout._RAN_OUT, parent=budget) if no_copy else None
     )
-    huge_cases = MAX_EXPANDED
     longest = _PATH_LENGTH * max(256, max_paths)
     last_step = len(chain.steps) - 1
 
@@ -2067,19 +2069,10 @@ def _walk_with_guard(
                 step_open.append(Open(step_index, state.when, why))
                 continue
 
-            known_count = 1
-            for split in cases.splits:
-                known_count *= sum(1 for case in split.cases if isinstance(case.then, Known))
-                if known_count == 0:
-                    break
-            has_unknown = any(isinstance(case.then, Unknown) for split in cases.splits for case in split.cases)
-            if known_count == 0 and not has_unknown:
-                continue
-            if known_count > huge_cases:
+            expanded = cases._expanded_bounded(MAX_EXPANDED)
+            if expanded is None:
                 overflow = True
                 break
-
-            expanded = cases.expanded()
             candidates: list[_Met] = []
             step_case_open: list[Open] = []
             has_fresh = False

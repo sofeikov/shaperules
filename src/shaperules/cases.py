@@ -40,7 +40,6 @@ slice step).
 """
 from __future__ import annotations
 
-import functools
 import itertools
 import os
 import threading
@@ -50,6 +49,7 @@ from math import gcd
 from typing import Any, Generic, TypeVar, cast
 
 from . import _points, _smt, _witness, forms
+from ._context import metered_cache
 from ._read import _AxisInt, integer
 from .dims import (
     AnyDim,
@@ -72,6 +72,7 @@ from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
 
 T_co = TypeVar("T_co", covariant=True)
+_T = TypeVar("_T")
 
 _NO_FACTS = Facts()
 _OPS = ("==", "!=", "<=", ">=")
@@ -182,13 +183,6 @@ class Condition:
         except ValueError:
             return facts
         return facts if found is None else found
-
-    def _facts_part_light(self, facts: Facts) -> Facts:
-        token = _CHECK_UNIQUE.set(False)
-        try:
-            return self._facts_part(facts)
-        finally:
-            _CHECK_UNIQUE.reset(token)
 
     def pins(self) -> dict[str, int]:
         """The names the condition fixes to one integer: `n == 3`, or one among parts joined by "and".
@@ -510,9 +504,6 @@ class AllOf(Condition):
     def _facts_part(self, facts: Facts) -> Facts:
         return _facts_part_iter(self, facts)
 
-    def _facts_part_light(self, facts: Facts) -> Facts:
-        return _facts_part_iter(self, facts, check_unique=False)
-
     def _pins(self, out: dict[str, int]) -> None:
         _pins_iter(self, out)
 
@@ -561,9 +552,6 @@ class AnyOf(Condition):
     def _facts_part(self, facts: Facts) -> Facts:
         return _facts_part_iter(self, facts)
 
-    def _facts_part_light(self, facts: Facts) -> Facts:
-        return _facts_part_iter(self, facts, check_unique=False)
-
     def _pins(self, out: dict[str, int]) -> None:
         _pins_iter(self, out)
 
@@ -577,46 +565,18 @@ class AnyOf(Condition):
         return _text(self, display or _python_name)
 
 
-class _BudgetMeter:
-    """Measures layout budget units charged inside `_stated_with_cost` without raising `RanOut`."""
-
-    __slots__ = ("spent",)
-
-    def __init__(self) -> None:
-        self.spent = 0
-
-    def exhausted(self) -> bool:
-        return False
-
-    def take(self, cost: int = 1) -> None:
-        self.spent += cost
+@metered_cache(maxsize=1 << 12)
+def _stated_with_cached(
+    part: Condition, facts: Facts, check_unique: bool
+) -> tuple[tuple[str, str, Dim], ...]:
+    """The facts and those of one part of a condition, keyed by `_CHECK_UNIQUE` mode."""
+    del check_unique
+    return part._facts_part(facts)._stated
 
 
-@functools.lru_cache(maxsize=1 << 12)
-def _stated_with_cost(
-    part: Condition, facts: Facts, check_unique: bool = True
-) -> tuple[tuple[tuple[str, str, Dim], ...], int]:
-    """The facts, those of one part of a condition, and the layout budget units it charged."""
-    from ._context import LAYOUT_BUDGET
-
-    meter = _BudgetMeter()
-    # Cast: duck-typed meter avoids importing `LayoutBudget` solely for subclassing.
-    token = LAYOUT_BUDGET.set(meter)  # type: ignore[arg-type]
-    try:
-        stated = (part._facts_part(facts) if check_unique else part._facts_part_light(facts))._stated
-    finally:
-        LAYOUT_BUDGET.reset(token)
-    return stated, meter.spent
-
-
-def _stated_with(part: Condition, facts: Facts, check_unique: bool = True) -> tuple[tuple[str, str, Dim], ...]:
+def _stated_with(part: Condition, facts: Facts) -> tuple[tuple[str, str, Dim], ...]:
     """The facts, and those of one part of a condition. Kept: a longer condition is most often a kept one and a part."""
-    from ._context import charge_layout
-
-    stated, cost = _stated_with_cost(part, facts, check_unique)
-    if cost:
-        charge_layout(cost)
-    return stated
+    return _stated_with_cached(part, facts, _CHECK_UNIQUE.get())
 
 
 def _conjuncts(condition: AllOf | AnyOf) -> Iterator[Condition]:
@@ -644,14 +604,14 @@ def _as_facts_iter(condition: AllOf | AnyOf, facts: Facts | None) -> Facts | Non
     return out
 
 
-def _facts_part_iter(condition: AllOf | AnyOf, facts: Facts, *, check_unique: bool = True) -> Facts:
+def _facts_part_iter(condition: AllOf | AnyOf, facts: Facts) -> Facts:
     """Add every fact-convertible leaf part of a conjunction without recursing into `_stated_with`."""
     # Each leaf is read by itself, and what the facts imply together is then worked out once, not once a part.
     given = set(facts._stated)
     found: list[tuple[str, str, Dim]] = []
     for part in _conjuncts(condition):
         if not isinstance(part, AnyOf):
-            found.extend(_stated_with(part, facts, check_unique))
+            found.extend(_stated_with(part, facts))
     new = dict.fromkeys(fact for fact in found if fact not in given)
     if not new:
         return facts
@@ -660,7 +620,7 @@ def _facts_part_iter(condition: AllOf | AnyOf, facts: Facts, *, check_unique: bo
         return facts
     if len(new) > room:
         new = dict.fromkeys(itertools.islice(new, room))
-    return _stated((*facts._stated, *new), _points.narrowed(facts._seen, new), check_unique=check_unique)
+    return _stated((*facts._stated, *new), _points.narrowed(facts._seen, new))
 
 
 def _pins_iter(condition: AllOf | AnyOf, out: dict[str, int]) -> None:
@@ -943,31 +903,13 @@ class Cases:
                 parts.append(part)
                 continue
             common = _common(left, facts) if len(left) > 1 else left[0].then
-            if common is None:
-                parts.append(Split(tuple(left)))
-                continue
-            then = common
-            if isinstance(then, Unknown):
-                if any(
-                    isinstance(case.then, (Refused, Unknown))
-                    for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
-                ):
-                    parts.append(Split((Case(TRUE, then),)))
-                    break
-                return then
-            if isinstance(then, Refused):
-                if any(
-                    isinstance(case.then, Unknown)
-                    or (isinstance(case.then, Refused) and case.then.refusal.kind != then.refusal.kind)
-                    for earlier in parts if isinstance(earlier, Split) for case in earlier.cases
-                ):
-                    parts.append(Split((Case(TRUE, then),)))
-                    break
-                return then
-            parts.extend(then.value)
-        if not any(isinstance(part, Split) for part in parts):
-            return Known(cast(Sizes, tuple(parts)))
-        return Cases(tuple(parts))
+            piece: Outcome[Any] | Split = Split(tuple(left)) if common is None else common
+            outcome = _append_part(parts, piece)
+            if isinstance(outcome, _Stop):
+                break
+            if outcome is not None:
+                return outcome
+        return _finish_parts(parts)
 
     def expanded(self) -> tuple[Case[Any], ...]:
         """Every case of the whole answer: the places multiplied out.
@@ -987,62 +929,59 @@ class Cases:
             ValueError: When multiplying out the places would exceed
                 `MAX_EXPANDED` combinations.
         """
-        if _is_value_cases(self.parts):
-            split = self.parts[0]
-            assert isinstance(split, Split)
-            known = [case for case in split.cases if isinstance(case.then, Known)]
-            other = [case for case in split.cases if not isinstance(case.then, Known)]
-            return tuple(_tidy_values([*known, *other]))
-        splits = self.splits
-        choices = [[case for case in split.cases if isinstance(case.then, Known)] for split in splits]
-        known_total = 1
-        for choice in choices:
-            known_total *= len(choice)
-            if known_total > MAX_EXPANDED:
-                raise ValueError(
-                    f"expanding cases would produce more than {MAX_EXPANDED} combinations; "
-                    "inspect .splits or narrow with .under(facts)"
-                )
-        out: list[Case[Sizes]] = []
-        for combo in itertools.product(*choices):
-            picked = iter(combo)
-            shape: list[Dim] = []
-            for part in self.parts:
-                if isinstance(part, Split):
-                    then = next(picked).then
-                    assert isinstance(then, Known)
-                    shape.extend(then.value)
-                else:
-                    shape.append(part)
-            out.append(Case(all_of(*(case.when for case in combo)), Known(tuple(shape))))
-        for i, split in enumerate(splits):
-            before = [earlier.valid for earlier in splits[:i]]
-            for case in split.cases:
-                if not isinstance(case.then, Known):
-                    out.append(Case(all_of(*before, case.when), case.then))
-        return tuple(_tidy(out))
+        out = self._expand(MAX_EXPANDED, count_other=False)
+        if out is None:
+            raise ValueError(
+                f"expanding cases would produce more than {MAX_EXPANDED} combinations; "
+                "inspect .splits or narrow with .under(facts)"
+            )
+        return out
 
     def _expanded_bounded(self, limit: int) -> tuple[Case[Any], ...] | None:
         """`expanded`, multiplying out one `Split` at a time and returning None once more than `limit` cases remain."""
+        return self._expand(limit, count_other=True)
+
+    def _expand(self, limit: int, *, count_other: bool) -> tuple[Case[Any], ...] | None:
+        """Multiply out `self` one `Split` at a time, preserving per-branch `FALSE` pruning before merging."""
         if _is_value_cases(self.parts):
             split = self.parts[0]
             assert isinstance(split, Split)
             known = [case for case in split.cases if isinstance(case.then, Known)]
             other = [case for case in split.cases if not isinstance(case.then, Known)]
-            tidied = _tidy_values([*known, *other])
-            return None if len(tidied) > limit else tuple(tidied)
+            tidied = _tidy([*known, *other])
+            return None if count_other and len(tidied) > limit else tuple(tidied)
+        unmerged_limit = max(limit, MAX_EXPANDED) if count_other else limit
         partial: list[tuple[Condition, Sizes]] = [(TRUE, ())]
         for part in self.parts:
             if not partial:
                 break
             if not isinstance(part, Split):
-                partial = [(when, (*shape, part)) for when, shape in partial]
+                if isinstance(part, PolyForm):
+                    next_dim: list[tuple[Condition, Sizes]] = []
+                    seen_dim: set[Sizes] = set()
+                    for when, cur_shape in partial:
+                        dim: Dim = part
+                        fixed = when.pins()
+                        if fixed:
+                            try:
+                                dim = substitute(dim, fixed)
+                            except ValueError:
+                                continue
+                        shape = (*cur_shape, dim)
+                        if (shape not in seen_dim and len(seen_dim) >= limit) or len(next_dim) >= unmerged_limit:
+                            return None
+                        seen_dim.add(shape)
+                        next_dim.append((when, shape))
+                    partial = next_dim
+                else:
+                    partial = [(when, (*shape, part)) for when, shape in partial]
                 continue
             known_cases = [case for case in part.cases if isinstance(case.then, Known)]
             if not known_cases:
                 partial = []
                 break
-            next_whens: dict[Sizes, list[Condition]] = {}
+            next_partial: list[tuple[Condition, Sizes]] = []
+            seen_shapes: set[Sizes] = set()
             for cur_when, cur_shape in partial:
                 for case in known_cases:
                     when = all_of(cur_when, case.when)
@@ -1057,13 +996,23 @@ class Cases:
                             shape = tuple(substitute(d, fixed) for d in shape)
                         except ValueError:
                             continue
-                    if shape not in next_whens and len(next_whens) >= limit:
+                    if (
+                        (shape not in seen_shapes and len(seen_shapes) >= limit)
+                        or len(next_partial) >= unmerged_limit
+                    ):
                         return None
-                    next_whens.setdefault(shape, []).append(when)
-            partial = [
-                (conds[0] if len(conds) == 1 else any_of(*conds), shape)
-                for shape, conds in next_whens.items()
-            ]
+                    seen_shapes.add(shape)
+                    next_partial.append((when, shape))
+            partial = next_partial
+        known_whens: dict[Sizes, list[Condition]] = {}
+        for when, shape in partial:
+            known_whens.setdefault(shape, []).append(when)
+        out: list[Case[Any]] = [
+            Case(conds[0] if len(conds) == 1 else any_of(*conds), Known(shape))
+            for shape, conds in known_whens.items()
+        ]
+        if count_other and len(out) > limit:
+            return None
         splits = self.splits
         other_whens: dict[Refused | Unknown[Any], list[Condition]] = {}
         for i, split in enumerate(splits):
@@ -1073,15 +1022,82 @@ class Cases:
                     when = all_of(*before, case.when)
                     if when == FALSE:
                         continue
-                    if case.then not in other_whens and len(partial) + len(other_whens) >= limit:
+                    if count_other and case.then not in other_whens and len(out) + len(other_whens) >= limit:
                         return None
                     other_whens.setdefault(case.then, []).append(when)
-        out: list[Case[Any]] = [Case(when, Known(shape)) for when, shape in partial]
         out.extend(
             Case(conds[0] if len(conds) == 1 else any_of(*conds), outcome)
             for outcome, conds in other_whens.items()
         )
         return tuple(out)
+
+
+class _Stop:
+    """Sentinel returned by `_append_part` when a terminal `Refused`/`Unknown` split ends the sequence."""
+
+
+_STOP = _Stop()
+
+
+def _has_earlier_outcome(parts: Sequence[Dim | Split], refused_kind: str | None = None) -> bool:
+    """Whether an earlier `Split` in `parts` has an `Unknown` or (optionally different-kind) `Refused` case."""
+    for earlier in parts:
+        if not isinstance(earlier, Split):
+            continue
+        for case in earlier.cases:
+            if isinstance(case.then, Unknown):
+                return True
+            if isinstance(case.then, Refused) and (
+                refused_kind is None or case.then.refusal.kind != refused_kind
+            ):
+                return True
+    return False
+
+
+def _is_open_sentinel(part: Dim | Split) -> bool:
+    """Whether `part` is a single unconditional `Unknown` split `Split((Case(TRUE, Unknown),))`."""
+    return (
+        isinstance(part, Split)
+        and len(part.cases) == 1
+        and part.cases[0].when == TRUE
+        and isinstance(part.cases[0].then, Unknown)
+    )
+
+
+def _append_part(
+    parts: list[Dim | Split],
+    piece: Dim | Outcome[Any] | Split,
+) -> Outcome[Any] | _Stop | None:
+    """Append `piece` to `parts`, preserving sequential `Refused`/`Unknown` precedence."""
+    if isinstance(piece, Unknown):
+        if _has_earlier_outcome(parts):
+            parts.append(Split((Case(TRUE, piece),)))
+            return _STOP
+        return piece
+    if isinstance(piece, Refused):
+        if _has_earlier_outcome(parts, piece.refusal.kind):
+            parts.append(Split((Case(TRUE, piece),)))
+            return _STOP
+        return piece
+    if isinstance(piece, Split):
+        parts.append(piece)
+        return None
+    if isinstance(piece, Known):
+        value = piece.value
+        if isinstance(value, tuple) and not hasattr(value, "_fields"):
+            parts.extend(value)
+        else:
+            parts.append(value)
+        return None
+    parts.append(piece)
+    return None
+
+
+def _finish_parts(parts: Sequence[Dim | Split]) -> Cases | Known[Sizes]:
+    """Turn accumulated `parts` into a `Known` shape when no `Split` remains, else `Cases`."""
+    if not any(isinstance(part, Split) for part in parts):
+        return Known(cast(Sizes, tuple(parts)))
+    return Cases(tuple(parts))
 
 
 def _given(facts: Facts | None) -> Facts:
@@ -1469,6 +1485,11 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_negated_lock)
 
 
+def _load_negated(condition: Condition) -> Condition | None:
+    with _negated_lock:
+        return _negated_cache.get(condition)
+
+
 def _store_negated(condition: Condition, opposite: Condition) -> None:
     with _negated_lock:
         if len(_negated_cache) >= _NEGATED_CACHE_SIZE and condition not in _negated_cache:
@@ -1494,7 +1515,7 @@ def _negated(condition: Condition) -> Condition:
     # cases of one call recur across their conditions.
     if not isinstance(condition, (Compare, Divides, AllOf, AnyOf)):
         raise TypeError(f"not a condition: {condition!r}")
-    cached = _negated_cache.get(condition)
+    cached = _load_negated(condition)
     if cached is not None:
         return cached
     if not isinstance(condition, (AllOf, AnyOf)):
@@ -1514,7 +1535,7 @@ def _negated(condition: Condition) -> Condition:
             idx += 1
             if not isinstance(part, (Compare, Divides, AllOf, AnyOf)):
                 raise TypeError(f"not a condition: {part!r}")
-            known = _negated_cache.get(part)
+            known = _load_negated(part)
             if known is not None:
                 built.append(known)
                 continue
@@ -1847,7 +1868,7 @@ def _values_under(split: Split, facts: Facts) -> tuple[Case[Any], ...]:
         for case in split.cases
         if (when := _reduce(case.when, facts, rlimit=_LAYOUT_RLIMIT)) != FALSE
     ]
-    return tuple(_tidy_values(left or split.cases))
+    return tuple(_tidy(left or split.cases))
 
 
 def _substitute_value(value: Any, sizes: Mapping[str, int]) -> Any:
@@ -1859,27 +1880,7 @@ def _substitute_value(value: Any, sizes: Mapping[str, int]) -> Any:
     return value
 
 
-def _tidy_values(cases: Iterable[Case[Any]]) -> list[Case[Any]]:
-    """Simplify value cases: drop `FALSE`, put pins into each answer, and join equal answers by "or"."""
-    whens: dict[Outcome[Any], list[Condition]] = {}
-    for case in cases:
-        if case.when == FALSE:
-            continue
-        then = case.then
-        fixed = case.when.pins()
-        if fixed and isinstance(then, Known):
-            try:
-                then = Known(_substitute_value(then.value, fixed))
-            except ValueError:
-                continue
-        whens.setdefault(then, []).append(case.when)
-    return [
-        Case(conditions[0] if len(conditions) == 1 else any_of(*conditions), then)
-        for then, conditions in whens.items()
-    ]
-
-
-def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:
+def _tidy(cases: Iterable[Case[_T]]) -> list[Case[_T]]:
     """Cases in their simplest spelling.
 
     A name the condition fixes is put into the answer (`n == 3` makes `n`
@@ -1888,7 +1889,7 @@ def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:
     """
     # The conditions of each answer, in the order the answers first come;
     # each answer's are joined once, at the end, so the join is linear.
-    whens: dict[Outcome[Sizes], list[Condition]] = {}
+    whens: dict[Outcome[_T], list[Condition]] = {}
     for case in cases:
         if case.when == FALSE:
             continue
@@ -1896,7 +1897,7 @@ def _tidy(cases: Iterable[Case[Sizes]]) -> list[Case[Sizes]]:
         fixed = case.when.pins()
         if fixed and isinstance(then, Known):
             try:
-                then = Known(tuple(substitute(d, fixed) for d in then.value))
+                then = Known(_substitute_value(then.value, fixed))
             except ValueError:
                 # A size below 0: the case holds only where the operands are not sizes.
                 continue

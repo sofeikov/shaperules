@@ -1,0 +1,1 @@
+Enforce the active parent `LayoutBudget` immediately on cold `cases._stated_with` cache misses via `_context.BudgetMeter` and `metered_cache`, lock `_negated_cache` reads, unify light `Facts` handling on `_CHECK_UNIQUE`, and consolidate `Cases` part assembly and bounded expansion.
