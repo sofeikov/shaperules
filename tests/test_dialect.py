@@ -816,3 +816,39 @@ def test_mypy_keeps_each_rules_signature(tmp_path: Path) -> None:
     assert "Too few arguments" in errors[0]
     assert 'Unexpected keyword argument "axs"' in errors[1]
     assert '"Dialect" has no attribute "nothing"' in errors[2]
+
+
+def test_dialect_call_rule_and_apply_limit_shared_contract() -> None:
+    """`Dialect._call_rule` and `_apply_limit` handle `Rule.RAVEL`, dtype rules, `LIBRARY`, and relabeling."""
+    torch_lim = sr.library("torch", max_size=5)
+    assert torch_lim._call_rule(sr.Rule.RAVEL, ((2, 3),)) == torch_lim.reshape((2, 3), (-1,))
+    assert torch_lim._call_rule(sr.Rule.RAVEL, (), {"shape": (2, 2)}) == sr.Known((4,))
+    assert torch_lim._call_rule(sr.Rule.CAN_CAST, ("int32", "float32"), facts=sr.Facts()) == torch_lim.can_cast(
+        "int32", "float32"
+    )
+
+    # `_apply_limit` maps `Rule.RAVEL` and relabels the refusal for the dialect's library.
+    limited_ravel = torch_lim._apply_limit(sr.Rule.RAVEL, sr.Known((6,)), ((2, 3),), {}, sr.Facts())
+    assert isinstance(limited_ravel, sr.Refused)
+    assert limited_ravel.refusal.kind == "size-too-large"
+    assert limited_ravel.refusal.raises == torch_lim.reshape((2, 3), (-1,)).refusal.raises  # type: ignore[union-attr]
+
+    # Literal step arguments remain gated in chains and diverge_chain while wide intermediate Ref shapes pass.
+    from shaperules import layout as sr_layout
+    from shaperules.chains import Chain, Ref, Step
+
+    oversized = (sr._gate.SIZE_LIMIT + 1,)
+    bad_chain = Chain(inputs={"a": (2,)}, steps=[Step("broadcast", Ref("a"), oversized)])
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.requires(bad_chain)
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.diverge_chain("numpy", "torch", bad_chain)
+
+    # Wide intermediate Ref shapes still work in layout rules without `_allow_wide_shapes`.
+    wide_lay = sr_layout.Layout._from_parts((sr._gate.SIZE_LIMIT + 1, 2), (2, 1), 0)
+    wide_sq = sr_layout.Layout._from_parts((sr._gate.SIZE_LIMIT + 1, 1), (1, 1), 0)
+    assert isinstance(sr_layout.index(wide_lay, (slice(None), 0)), sr.Known)
+    assert isinstance(sr_layout.squeeze(wide_sq), sr.Known)
+    assert isinstance(sr_layout.reshape(wide_lay, (-1,)), sr.Known)
+    assert isinstance(sr_layout.ravel(wide_lay), sr.Known)
+    assert isinstance(sr_layout.in_place(wide_lay, wide_lay), sr.Known)

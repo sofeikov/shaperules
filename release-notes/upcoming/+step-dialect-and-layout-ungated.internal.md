@@ -1,0 +1,1 @@
+Replace `_allow_wide_shapes` calls in `layout.py` with `ungated` bindings and unify `Rule.RAVEL`-aware `Step`/`Dialect` invocation, `Ref` resolution, and post-expansion limit application across `_dialect.py`, `chains.py`, and `diverge.py`.
