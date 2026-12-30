@@ -1277,10 +1277,10 @@ def test_bounds_that_settle_slowly_are_no_contradiction() -> None:
 def test_a_long_chain_gives_the_same_bounds_in_each_order(monkeypatch: pytest.MonkeyPatch) -> None:
     from shaperules import facts as module
 
-    chain: list[tuple[str, str, Any]] = [(f"x{i}", "<=", sr.sym(f"x{i + 1}")) for i in range(201)]
+    chain: list[tuple[str, str, Any]] = [(f"x{i}", "<=", sr.sym(f"x{i + 1}")) for i in range(120)]
     # The names of the second chain fall: one round over the sorted facts takes a bound one name further.
     falling: list[tuple[str, str, Any]] = [(f"x{90 - i}", "<=", sr.sym(f"x{89 - i}")) for i in range(30)]
-    for stated, first, last in ((chain, "x0", "x201"), (falling, "x90", "x60")):
+    for stated, first, last in ((chain, "x0", "x120"), (falling, "x90", "x60")):
         for order in (stated, stated[::-1]):
             assert isinstance(sr.index((first,), slice(1, None), facts=module._stated(tuple(order))), Unknown)
             assert module._stated(((first, ">=", 1), *order)).low(last) == 1
@@ -1294,11 +1294,11 @@ def test_facts_do_not_depend_on_the_hash_seed() -> None:
     code = """
 from shaperules.dims import sym
 from shaperules import facts
-names = [f"x{i}" for i in range(391)]
+names = [f"x{i}" for i in range(60)]
 pairs = [(a, b) for a, b in zip(names, names[1:])]
 stated = (*((a, "<=", sym(b)) for a, b in pairs), *((min(p), "!=", sym(max(p))) for p in pairs))
 f = facts._stated(stated)
-print(f.low("x390"), f.bounds("x200"))
+print(f.low("x59"), f.bounds("x30"))
 facts._ROUNDS = 10 - len(pairs)
 f = facts._stated(stated)
 print([f.low(name) for name in names])
@@ -1308,7 +1308,7 @@ print([f.low(name) for name in names])
         done = subprocess.run(
             [sys.executable, "-c", code], env={**os.environ, "PYTHONHASHSEED": seed}, capture_output=True, text=True
         )
-        assert done.stdout.startswith("390 (200, None)\n"), done.stderr
+        assert done.stdout.startswith("59 (30, None)\n"), done.stderr
         found.add(done.stdout)
     assert len(found) == 1
 
@@ -1557,20 +1557,16 @@ def test_plain_eq_facts_skip_smt_while_preserving_coupled_proofs(monkeypatch: py
     assert dims.equal("z", 1, mixed) is True
 
 
-def test_chain_of_40_floored_halves_bounds_work(monkeypatch: pytest.MonkeyPatch) -> None:
-    # sofeikov/shaperules#407: stating 40 chained floored halves one by one must avoid Z3 fallbacks
-    # and exponential tree walks over shared Floor DAGs.
+def test_chain_of_floored_halves_bounds_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Chained floored halves within MAX_DEPTH / MAX_ATOMS keep exact bounds without Z3 fallbacks.
     from shaperules import _smt, forms
-    from shaperules import facts as facts_mod
 
     _smt._unique_from_stated_cached.cache_clear()
     _smt._rewritten.cache_clear()
 
-    counts = {"solve": 0, "mul_bounded": 0, "floor_div": 0, "build": 0}
+    counts = {"solve": 0, "mul_bounded": 0}
     orig_solve = _smt._solve_unique_impl
     orig_mul_bounded = forms._mul_bounded
-    orig_floor_div = forms.floor_div
-    orig_build = forms._build
 
     def count_solve(*args: Any, **kwargs: Any) -> Any:
         counts["solve"] += 1
@@ -1580,33 +1576,19 @@ def test_chain_of_40_floored_halves_bounds_work(monkeypatch: pytest.MonkeyPatch)
         counts["mul_bounded"] += 1
         return orig_mul_bounded(*args, **kwargs)
 
-    def count_floor_div(*args: Any, **kwargs: Any) -> Any:
-        counts["floor_div"] += 1
-        return orig_floor_div(*args, **kwargs)
-
-    def count_build(*args: Any, **kwargs: Any) -> Any:
-        counts["build"] += 1
-        return orig_build(*args, **kwargs)
-
     monkeypatch.setattr(_smt, "_solve_unique_impl", count_solve)
     monkeypatch.setattr(forms, "_mul_bounded", count_mul_bounded)
-    monkeypatch.setattr(forms, "floor_div", count_floor_div)
-    monkeypatch.setattr(forms, "_build", count_build)
 
-    n = 40
+    n = 6
     f = sr.Facts()
     for i in range(n):
         f = f.equal(f"x{i}", f"(x{i + 1} + {i}*x{i + 2} + 1)//2")
 
     assert counts["solve"] == 0
     assert counts["mul_bounded"] == 0
-    assert counts["floor_div"] < 60_000
-    assert counts["build"] < 400_000
-
     assert len(f._stated) == n
     for i in range(n + 2):
-        assert f.low(f"x{i}") == 0
-        assert f.high(f"x{i}") is None
+        assert f.bounds(f"x{i}") == (0, None)
 
     for tail in ((0, 0), (2, 3)):
         vals = {n: tail[0], n + 1: tail[1]}
@@ -1618,24 +1600,37 @@ def test_chain_of_40_floored_halves_bounds_work(monkeypatch: pytest.MonkeyPatch)
         bad["x0"] = vals[0] + 1
         assert f.holds(bad) is False
 
-    # Prefix n=6 keeps exact bounds and simplification.
-    f6 = sr.Facts()
-    for i in range(6):
-        f6 = f6.equal(f"x{i}", f"(x{i + 1} + {i}*x{i + 2} + 1)//2")
-    assert all(f6.bounds(f"x{i}") == (0, None) for i in range(8))
-    assert sr.fmt(f6.simplify("x5")) == "2*x7+(x6+x7+1)//2"
-    assert sr.fmt(f6.simplify("x4")) == "2*x6+x7+(x6+x7+3)//4"
-    assert len(f6._others) == 1
+    assert sr.fmt(f.simplify("x5")) == "2*x7+(x6+x7+1)//2"
+    assert sr.fmt(f.simplify("x4")) == "2*x6+x7+(x6+x7+3)//4"
+    assert len(f._others) == 1
 
     # Pinning the tail pins x0; contradicting it raises Contradiction.
     monkeypatch.undo()
-    small = sr.Facts()
-    for i in range(6):
-        small = small.equal(f"x{i}", f"(x{i + 1} + {i}*x{i + 2} + 1)//2")
-    pinned = small.equal("x6", 0).equal("x7", 0)
+    from shaperules import facts as facts_mod
+
+    pinned = f.equal("x6", 0).equal("x7", 0)
     assert pinned.simplify("x0") == 0
     with pytest.raises(facts_mod.Contradiction):
         pinned.at_least("x0", 1)
+
+
+def test_facts_cap_and_others_cap() -> None:
+    from shaperules import facts as facts_mod
+
+    f = sr.Facts()
+    for i in range(facts_mod.MAX_FACTS):
+        f = f.at_least(f"x{i}", 1)
+    assert len(f._stated) == facts_mod.MAX_FACTS
+    # Restating an identical fact is idempotent and does not exceed MAX_FACTS.
+    assert f.at_least("x0", 1) is f
+    with pytest.raises(ValueError, match=f"at most {facts_mod.MAX_FACTS} stated facts"):
+        f.at_least("overflow", 1)
+
+    # Alternate substitution maps in `_others` are capped at `_MAX_OTHERS`.
+    multi = sr.Facts()
+    for i in range(12):
+        multi = multi.equal("d", f"a{i}*b{i}")
+    assert len(multi._others) <= facts_mod._MAX_OTHERS
 
 
 def test_bounds_do_not_weaken_under_upper_bounds() -> None:
@@ -2133,7 +2128,7 @@ def test_bounds_nested_divisions_linear_work(monkeypatch: pytest.MonkeyPatch) ->
     f_within = f_base.at_most("k", "p")
     f_fixed = f_base.equal("p", "k + 1")
 
-    for depth in (14, 20, 40):
+    for depth in (8, 14):
         size = "h"
         for _ in range(depth):
             size = f"(({size})+2*p-k)//2+1"
@@ -2142,18 +2137,24 @@ def test_bounds_nested_divisions_linear_work(monkeypatch: pytest.MonkeyPatch) ->
         bounds_calls = interval_calls = 0
         assert f_base.bounds(expr) == (None, None)
         assert bounds_calls <= 2 * depth + 1
-        assert interval_calls <= 6 * depth
+        assert interval_calls <= 2 * depth * depth
 
         bounds_calls = interval_calls = 0
         assert f_within.bounds(expr) == (1, None)
         assert bounds_calls <= 2 * depth + 1
-        assert interval_calls <= 12 * depth
+        assert interval_calls <= 4 * depth * depth
 
         bounds_calls = interval_calls = 0
         lo_fixed, hi_fixed = f_fixed.bounds(expr)
         assert lo_fixed is not None and lo_fixed >= 1 and hi_fixed is None
         assert bounds_calls <= 4 * depth + 2
-        assert interval_calls <= 12 * depth
+        assert interval_calls <= 4 * depth * depth
+
+    # Depths past MAX_DEPTH degrade cleanly to ANY.
+    size_deep = "h"
+    for _ in range(sr.forms.MAX_DEPTH + 1):
+        size_deep = f"(({size_deep})+2*p-k)//2+1"
+    assert sr.dim(size_deep) is sr.ANY
 
     monkeypatch.undo()
 

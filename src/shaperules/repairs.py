@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import itertools
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -46,6 +46,9 @@ SWAP_AXES = "swap-axes"
 MOVE_AXIS = "move-axis"
 DROP_AXIS = "drop-axis"
 EXCHANGE = "exchange"
+
+_MAX_CANDIDATES_EXAMINED = 50_000
+"""The most edited candidate calls `repairs` examines before stopping."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,7 +233,9 @@ def repairs(
     asked: dict[tuple[Shape, ...], Shape | None] = {}
     proven: dict[frozenset[Edit], Shape] = {}
     found: list[Repair] = []
-    for edits, shapes in _candidates(original, options, exchange=name is Rule.MATMUL, plans=plans):
+    for edits, shapes in itertools.islice(
+        _candidates(original, options, exchange=name is Rule.MATMUL, plans=plans), _MAX_CANDIDATES_EXAMINED
+    ):
         first = shapes not in asked
         if first:
             asked[shapes] = ask(shapes)
@@ -476,7 +481,7 @@ def _candidates(
     options: list[list[tuple[Edit, Shape]]],
     exchange: bool,
     plans: list[_Plan] | None = None,
-) -> list[_Call]:
+) -> Iterator[_Call]:
     """Every call with at most two edits, at most one to each operand, fewest edits first."""
     swap = Edit(EXCHANGE, None)
 
@@ -490,51 +495,61 @@ def _candidates(
         return edits, tuple(shapes)
 
     if plans is None:
-        out = [edited([])]
+        yield edited([])
         singles = [(i, edit, s) for i, listing in enumerate(options) for edit, s in listing]
-        out.extend(edited([one]) for one in singles)
+        for one in singles:
+            yield edited([one])
         if exchange:
-            out.append(edited([], exchanged=True))
+            yield edited([], exchanged=True)
         for first in range(len(singles)):
             for second in range(first + 1, len(singles)):
                 if singles[first][0] != singles[second][0]:
-                    out.append(edited([singles[first], singles[second]]))
+                    yield edited([singles[first], singles[second]])
         if exchange:
-            out.extend(edited([one], exchanged=True) for one in singles)
-        return out
+            for one in singles:
+                yield edited([one], exchanged=True)
+        return
 
     if not plans:
-        return []
-    out = [edited([])] if any(not must for must, _ in plans) else []
+        return
+    if any(not must for must, _ in plans):
+        yield edited([])
     viable = [
         (i, edit, s, ok)
         for i, listing in enumerate(options)
         for edit, s in listing
         if (ok := frozenset(p for p, (_, fits) in enumerate(plans) if fits(s)))
     ]
-    out.extend(edited([(i, edit, s)]) for i, edit, s, ok in viable if any(plans[p][0] <= {i} for p in ok))
+    for i, edit, s, ok in viable:
+        if any(plans[p][0] <= {i} for p in ok):
+            yield edited([(i, edit, s)])
     if len(plans) == 1 and plans[0][0]:
         must = plans[0][0]
         if len(must) == 2:
             m1, m2 = sorted(must)
-            out.extend(
-                edited([(i1, e1, s1), (i2, e2, s2)])
-                for i1, e1, s1, _ in viable if i1 == m1
-                for i2, e2, s2, _ in viable if i2 == m2
-            )
+            for i1, e1, s1, _ in viable:
+                if i1 == m1:
+                    for i2, e2, s2, _ in viable:
+                        if i2 == m2:
+                            yield edited([(i1, e1, s1), (i2, e2, s2)])
         else:
             (m,) = must
             at_m = [(i, edit, s) for i, edit, s, _ in viable if i == m]
-            out.extend(edited([(i, e, s), two]) for i, e, s, _ in viable if i < m for two in at_m)
-            out.extend(edited([one, (i, e, s)]) for one in at_m for i, e, s, _ in viable if i > m)
-        return out
+            for i, e, s, _ in viable:
+                if i < m:
+                    for two in at_m:
+                        yield edited([(i, e, s), two])
+            for one in at_m:
+                for i, e, s, _ in viable:
+                    if i > m:
+                        yield edited([one, (i, e, s)])
+        return
     for first in range(len(viable)):
         i1, e1, s1, ok1 = viable[first]
         for second in range(first + 1, len(viable)):
             i2, e2, s2, ok2 = viable[second]
             if i1 != i2 and any(plans[p][0] <= {i1, i2} for p in ok1 & ok2):
-                out.append(edited([(i1, e1, s1), (i2, e2, s2)]))
-    return out
+                yield edited([(i1, e1, s1), (i2, e2, s2)])
 
 
 def _edits(operand: int, shape: Shape, facts: Facts | None) -> list[tuple[Edit, Shape]]:

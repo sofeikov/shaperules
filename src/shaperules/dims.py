@@ -158,19 +158,18 @@ def normalize(value: PolyForm | int | AnyDim) -> Dim:
         value: An integer, a form, or `ANY`.
 
     Returns:
-        An `int` for a constant, `ANY` for a form of more than
-        `forms.MAX_TERMS` terms, else the form itself. The depth and the
-        atoms of its divisions are checked where they are made, by
-        `floordiv`.
+        An `int` for a constant, `ANY` for a form past `forms.MAX_TERMS` or
+        `forms.within` (`MAX_DEPTH`, `MAX_ATOMS`, `MAX_DEGREE`,
+        `MAX_COEFF_BITS`), else the form itself.
     """
     if isinstance(value, PolyForm):
         terms = value.terms
-        if len(terms) > 1:
-            return ANY if len(terms) > forms.MAX_TERMS else value
         if not terms:
             return 0
-        if not terms[0][0]:
+        if len(terms) == 1 and not terms[0][0]:
             return terms[0][1]
+        if len(terms) > forms.MAX_TERMS or not forms.within(value):
+            return ANY
     return value
 
 
@@ -258,7 +257,7 @@ def dim(value: DimLike) -> Dim:
     if type(value) is PolyForm:
         # The common case first: a form that is no constant and not too large.
         terms = value.terms
-        if (len(terms) > 1 or (terms and terms[0][0])) and len(terms) <= forms.MAX_TERMS:
+        if (len(terms) > 1 or (terms and terms[0][0])) and len(terms) <= forms.MAX_TERMS and forms.within(value):
             return value
     if is_bool(value):
         raise TypeError("a size is an integer, a formula or ANY, not a bool")
@@ -599,7 +598,7 @@ def neg(a: DimLike) -> Dim | int:
         return -x
     if isinstance(x, AnyDim):
         return ANY
-    return forms.neg(x)
+    return normalize(forms.neg(x))
 
 
 def sub(a: DimLike, b: DimLike) -> Dim:
@@ -661,7 +660,7 @@ def mul(a: DimLike, b: DimLike) -> Dim:
     if isinstance(x, int):
         x, y = y, x
     if isinstance(y, int):
-        return x if y == 1 else forms.scale(_poly(x), y)
+        return x if y == 1 else normalize(forms.scale(_poly(x), y))
     return normalize(forms.mul(_poly(x), y))
 
 

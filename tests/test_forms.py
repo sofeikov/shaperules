@@ -38,7 +38,7 @@ def _naive_substitute(form: PolyForm, values: dict[str, int | PolyForm]) -> Poly
 def test_shifted_stops_at_max_atoms_for_nested_divisions() -> None:
     # sofeikov/shaperules#330: nested divisions multiply atoms at each level even with few outer terms.
     by = {"n": 2, "m": 2, "k": 2}
-    for depth in (1, 2, 3, 4):
+    for depth in (1, 2, 3):
         size = dims.dim(_nested_div(depth))
         assert isinstance(size, PolyForm)
         repl: dict[str, int | PolyForm] = {
@@ -46,30 +46,29 @@ def test_shifted_stops_at_max_atoms_for_nested_divisions() -> None:
         }
         want = _naive_substitute(size, repl)
         assert forms.shifted(size, by) == want
-    for depth in (1, 2, 3, 4, 5):
-        size = dims.dim(_nested_div(depth))
-        assert isinstance(size, PolyForm)
         got = forms.shifted(size, by)
         assert got is not None and forms.within(got)
-    for depth in (6, 12, 13, 60):
+    for depth in (4, 6, 12, 16):
         size = dims.dim(_nested_div(depth))
         assert isinstance(size, PolyForm)
         assert forms.shifted(size, by) is None
         assert isinstance(sr.squeeze((size,), 0), sr.Unknown)
         assert isinstance(sr.broadcast_to((size,), (7,)), sr.Unknown)
+    # Depths past MAX_DEPTH degrade straight to ANY at dims.dim.
+    assert dims.dim(_nested_div(forms.MAX_DEPTH + 1)) is sr.ANY
 
 
 def test_shifted_stops_at_max_atoms_in_intermediate_term_and_sum() -> None:
-    # A product of two divisions each under MAX_ATOMS can exceed MAX_ATOMS when multiplied together.
-    d5 = dims.dim(_nested_div(5))
-    assert isinstance(d5, PolyForm)
+    # A product or sum of two divisions each under MAX_ATOMS can exceed MAX_ATOMS together.
+    d3 = dims.dim(_nested_div(3))
+    assert isinstance(d3, PolyForm)
     # Build a distinct division of the same shape so both stay inside the shift.
-    other = dims.dim(_nested_div(5).replace("n", "p").replace("m", "q").replace("k", "r"))
+    other = dims.dim(_nested_div(3).replace("n", "p").replace("m", "q").replace("k", "r"))
     assert isinstance(other, PolyForm)
     by = {"n": 2, "m": 2, "k": 2, "p": 2, "q": 2, "r": 2}
-    assert forms.shifted(d5, by) is not None
-    assert forms.shifted(forms.mul(d5, other), by) is None
-    assert forms.shifted(forms.add(d5, other), by) is None
+    assert forms.shifted(d3, by) is not None
+    assert forms.shifted(forms.mul(d3, other), by) is None
+    assert forms.shifted(forms.add(d3, other), by) is None
 
 
 def test_shifted_reshape_deep_nested_division_returns_unknown() -> None:
@@ -164,30 +163,36 @@ def test_mul_bounded_matches_mul_and_stops_at_limit() -> None:
     assert forms._mul_bounded(big, forms.const(1), forms.MAX_TERMS) is None
     assert forms._mul_bounded(forms.const(1), big, forms.MAX_TERMS) is None
 
-    # Product of two valid forms exceeding MAX_ATOMS returns None.
-    half = forms.monomial(("a",) * (forms.MAX_ATOMS // 2 + 1))
-    assert forms.within(half)
-    assert forms._mul_bounded(half, half, forms.MAX_TERMS) is None
+    # Product of two valid forms exceeding MAX_DEGREE returns None.
+    half_deg = forms.monomial(("a",) * (forms.MAX_DEGREE // 2 + 1))
+    assert forms.within(half_deg)
+    assert forms._mul_bounded(half_deg, half_deg, forms.MAX_TERMS) is None
+
+    # Product of two valid forms staying within MAX_DEGREE but exceeding MAX_ATOMS returns None.
+    # Each term has degree 8 (20 terms = 160 atoms <= 256); times (x + y) gives 40 terms of degree 9 (360 > 256).
+    many_atoms = PolyForm(tuple(((f"a{i}",) * 8, 1) for i in range(20)))
+    assert forms.within(many_atoms)
+    assert forms._mul_bounded(many_atoms, a, forms.MAX_TERMS) is None
 
 
 def test_substitute_bounded_matches_and_aborts_on_blowup() -> None:
     import time
 
-    # Degree-64 univariate polynomial (33 terms), as built by 6 squarings.
+    # Degree-16 univariate polynomial (9 terms), as built by 3 squarings from a*a.
     sq = dims.parse("a*a")
     assert isinstance(sq, PolyForm)
     repl_sq = dims.parse("a*a + 1")
     assert isinstance(repl_sq, PolyForm)
-    for _ in range(5):
+    for _ in range(3):
         got = forms.substitute_bounded(sq, {"a": repl_sq})
         assert got is not None
         sq = got
-    assert len(sq.terms) == 33
+    assert len(sq.terms) == 9 and sq._degree == forms.MAX_DEGREE
 
-    # One more squaring yields 65 terms (> MAX_TERMS).
+    # One more squaring yields degree 32 (> MAX_DEGREE).
     assert forms.substitute_bounded(sq, {"a": repl_sq}) is None
 
-    # Substituting a 3-term polynomial into sq aborts immediately.
+    # Substituting a 3-term polynomial into sq aborts immediately (exceeds MAX_DEGREE and MAX_TERMS).
     tri = dims.parse("a*b + c + 1")
     assert isinstance(tri, PolyForm)
     t0 = time.perf_counter()
@@ -200,7 +205,7 @@ def test_substitute_bounded_matches_and_aborts_on_blowup() -> None:
     assert dims._substitute(sq_z, {"a": tri}) is sr.ANY  # type: ignore[dict-item]
     assert time.perf_counter() - t0 < 0.05
 
-    # Power-of-64 binomial aborts without exponential expansion.
+    # Power-of-64 binomial aborts immediately without exponential expansion.
     p64 = forms.monomial(("a",) * 64)
     x_plus_y = dims.parse("x + y")
     assert isinstance(x_plus_y, PolyForm)
@@ -216,7 +221,7 @@ def test_substitute_bounded_matches_and_aborts_on_blowup() -> None:
     assert forms.substitute_bounded(fl, {"n": two_k_plus_1}) == want
 
     # Nested floor growth past MAX_ATOMS returns None.
-    deep = dims.dim(_nested_div(6))
+    deep = dims.dim(_nested_div(4))
     assert isinstance(deep, PolyForm)
     assert (
         forms.substitute_bounded(
@@ -234,6 +239,37 @@ def test_substitute_bounded_matches_and_aborts_on_blowup() -> None:
         poly, {"x": a_plus_b}
     )
     assert forms.substitute_bounded(poly, {"x": a_plus_b}, max_terms=5) is None
+
+
+def test_degree_and_coeff_bit_ceilings() -> None:
+    # Degree cap: <= MAX_DEGREE stays PolyForm; > MAX_DEGREE degrades to ANY in dims.
+    at_deg = dims.parse("*".join(["n"] * forms.MAX_DEGREE))
+    assert isinstance(at_deg, PolyForm) and forms.within(at_deg)
+    assert dims.parse("*".join(["n"] * (forms.MAX_DEGREE + 1))) is sr.ANY
+    assert dims.mul(at_deg, "n") is sr.ANY
+
+    # Coefficient and divisor bit cap: <= MAX_COEFF_BITS stays PolyForm; wider degrades to ANY.
+    fit = (1 << forms.MAX_COEFF_BITS) - 1
+    wide = 1 << forms.MAX_COEFF_BITS
+    assert isinstance(dims.mul("n", fit), PolyForm)
+    assert dims.mul("n", wide) is sr.ANY
+    assert isinstance(dims.floordiv("n", fit), PolyForm)
+    assert dims.floordiv("n", wide) is sr.ANY
+
+    # relaxed() aborts cleanly when lcm of floor divisors exceeds MAX_COEFF_BITS.
+    primes = [
+        101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197,
+        199, 211, 223, 227, 229, 233, 239, 241, 251, 257, 263, 269, 271, 277, 281, 283, 293, 307, 311, 313,
+    ]
+    expr = forms.ZERO
+    for i, p in enumerate(primes):
+        expr = forms.add(expr, forms.floor_div(forms.atom(f"n{i}"), p))
+    assert forms.relaxed(expr, upper=False) is None
+
+    # _sos_residual aborts cleanly on over-wide coefficients.
+    huge = 1 << (forms.MAX_COEFF_BITS + 10)
+    quad = forms.add(forms.scale(forms.monomial(("a", "a")), huge), forms.const(1))
+    assert forms._sos_residual(quad) is None
 
 
 @given(

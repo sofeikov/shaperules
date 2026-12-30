@@ -584,3 +584,23 @@ def test_pruned_plans_match_unpruned_search_across_facts_and_torch() -> None:
                     module._never_known, module._plans = orig_nk, orig_pl
                 assert quick == slow, (rule, operands, axis, facts, lib)
 
+
+def test_repairs_candidate_budget_bounds_high_rank_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = sys.modules["shaperules.repairs"]
+    examined = 0
+    orig_candidates = module._candidates
+
+    def counting_candidates(*args: Any, **kwargs: Any) -> Any:
+        nonlocal examined
+        for item in orig_candidates(*args, **kwargs):
+            examined += 1
+            yield item
+
+    monkeypatch.setattr(module, "_candidates", counting_candidates)
+    monkeypatch.setattr(module, "_MAX_CANDIDATES_EXAMINED", 500)
+    # Two rank-12 shapes produce thousands of 2-edit pairs; the lazy generator stops at the budget.
+    a = tuple(f"a{i}" for i in range(12))
+    b = tuple(f"b{i}" for i in range(12))
+    assert sr.repairs(sr.broadcast, [a, b]) == ()
+    assert examined == 500
+

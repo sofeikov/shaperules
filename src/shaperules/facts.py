@@ -54,6 +54,12 @@ from .dims import (
 from .forms import Floor, PolyForm
 from .outcome import Unknown
 
+MAX_FACTS = 128
+"""The most stated facts one `Facts` object holds."""
+
+_MAX_OTHERS = 8
+"""The most alternate substitution maps kept for multi-equation equivalences."""
+
 # How many times the derived bounds are tightened, beside one round for each
 # bound: a chain of `n` facts settles in at most `n` rounds. Each round gives
 # bounds that are true, so facts that need more keep the bounds they have.
@@ -154,6 +160,9 @@ class Facts:
         *,
         check_unique: bool | None = None,
     ) -> None:
+        stated = tuple(dict.fromkeys(stated))
+        if len(stated) > MAX_FACTS:
+            raise ValueError(f"a Facts object holds at most {MAX_FACTS} stated facts")
         use_unique = _CHECK_UNIQUE.get() if check_unique is None else check_unique
         # Sorted, each once: equal facts imply the same, whatever the order they were stated in.
         sizes = _smt._canonical(stated)
@@ -261,8 +270,11 @@ class Facts:
         return self
 
     def _with(self, *facts: tuple[str, str, Dim]) -> Facts:
+        added = tuple(dict.fromkeys(fact for fact in facts if fact not in self._stated))
+        if not added:
+            return self
         out = object.__new__(Facts)
-        out._set((*self._stated, *facts), _points.narrowed(self._seen, facts))
+        out._set((*self._stated, *added), _points.narrowed(self._seen, added))
         return out
 
     def at_least(self, name: DimLike, bound: _AxisInt) -> Facts:
@@ -452,9 +464,8 @@ class Facts:
         """The sizes with each name written as its value."""
         if not values:
             return sizes
-        floor_cache: dict[Floor, PolyForm] = {}
         return tuple(
-            (ANY if (out := forms.substitute_bounded(d, values, _floor_cache=floor_cache)) is None else normalize(out))
+            (ANY if (out := forms.substitute_bounded(d, values)) is None else normalize(out))
             if isinstance(d, PolyForm)
             else d
             for d in sizes
@@ -546,13 +557,10 @@ class Facts:
             value = dim(size)
         if not self._fixed:
             return self._bounds(value, {}, self._within)
-        interval_memo: dict[PolyForm, tuple[int | None, int | None, bool]] | None = (
-            {} if isinstance(value, PolyForm) else None
-        )
-        low, high = self._bounds(value, self._fixed, self._within, _interval_memo=interval_memo)
+        low, high = self._bounds(value, self._fixed, self._within)
         for fixed, within in self._others:
             # With `d == 64*g` and `d == h*w`, only `h*w` in place of `d` shows that `b*d - b*h*w` is 0.
-            other_low, other_high = self._bounds(value, fixed, within, _interval_memo=interval_memo)
+            other_low, other_high = self._bounds(value, fixed, within)
             if other_low is not None and (low is None or other_low > low):
                 low = other_low
             if other_high is not None and (high is None or other_high < high):
@@ -569,7 +577,7 @@ class Facts:
             # Also bound the original form before substitution so a formula substitution
             # (such as `n == m - 1`, `n == a*b`, or `k == 2*a` with `k <= n`) never weakens
             # an interval, quadratic, swap, or division bound on the original names (#224, #461).
-            orig_low, orig_high = self._bounds(value, {}, self._raw_within, _interval_memo=interval_memo)
+            orig_low, orig_high = self._bounds(value, {}, self._raw_within)
             if orig_low is not None and (low is None or orig_low > low):
                 low = orig_low
             if orig_high is not None and (high is None or orig_high < high):
@@ -584,7 +592,6 @@ class Facts:
         *,
         want_low: bool = True,
         want_high: bool = True,
-        _interval_memo: dict[PolyForm, tuple[int | None, int | None, bool]] | None = None,
     ) -> tuple[int | None, int | None]:
         """`bounds`, with the names written as `fixed` has them and `within` the facts `name <= size` over the rest."""
         if fixed and isinstance(value, PolyForm):
@@ -594,9 +601,7 @@ class Facts:
             if sub is not None:
                 value = sub
                 fixed = {}
-        if _interval_memo is None and isinstance(value, PolyForm) and value._depth > 0:
-            _interval_memo = {}
-        low, high, divided = _interval(value, self._low, self._high, _interval_memo)
+        low, high, divided = _interval(value, self._low, self._high)
         if isinstance(value, PolyForm) and value._depth == 0:
             quad = forms._univariate_quadratic(value)
             if quad is not None:
@@ -638,12 +643,12 @@ class Facts:
         if isinstance(value, PolyForm) and within:
             if want_low:
                 for swapped in _swaps(value, within, lower=True):
-                    found, _, _ = _interval(swapped, self._low, self._high, _interval_memo)
+                    found, _, _ = _interval(swapped, self._low, self._high)
                     if found is not None and (low is None or found > low):
                         low = found
             if want_high:
                 for swapped in _swaps(value, within, lower=False):
-                    _, found, _ = _interval(swapped, self._low, self._high, _interval_memo)
+                    _, found, _ = _interval(swapped, self._low, self._high)
                     if found is not None and (high is None or found < high):
                         high = found
         if divided and isinstance(value, PolyForm) and _mixed(value, within):
@@ -652,14 +657,14 @@ class Facts:
             # its range it is at least `(2*n - n)/2` and at most `(2*n - n + 1)/2`.
             if want_low and (relaxed := forms.relaxed(value, upper=False)) is not None:
                 looser, times = relaxed
-                least = self._bounds(looser, fixed, within, want_high=False, _interval_memo=_interval_memo)[0]
+                least = self._bounds(looser, fixed, within, want_high=False)[0]
                 if least is not None:
                     r_low = -(-least // times)
                     if low is None or r_low > low:
                         low = r_low
             if want_high and (relaxed := forms.relaxed(value, upper=True)) is not None:
                 looser, times = relaxed
-                most = self._bounds(looser, fixed, within, want_low=False, _interval_memo=_interval_memo)[1]
+                most = self._bounds(looser, fixed, within, want_low=False)[1]
                 if most is not None:
                     r_high = most // times
                     if high is None or r_high < high:
@@ -1515,14 +1520,8 @@ def _form_divisor(
     divisors: Mapping[str, int],
     *,
     include_constant: bool = False,
-    _memo: dict[PolyForm, int] | None = None,
 ) -> int:
     """The gcd of every term's guaranteed factor under `divisors`, 0 when no term qualifies."""
-    if include_constant and form._depth > 0:
-        if _memo is not None and form in _memo:
-            return _memo[form]
-    if _memo is None and form._depth > 0:
-        _memo = {}
     step = 0
     for m, c in form.terms:
         if not m:
@@ -1534,12 +1533,10 @@ def _form_divisor(
             if isinstance(a, str):
                 factor *= divisors.get(a, 1)
             else:
-                inner = _form_divisor(a.inner, divisors, include_constant=True, _memo=_memo)
+                inner = _form_divisor(a.inner, divisors, include_constant=True)
                 if inner and inner % a.div == 0:
                     factor *= inner // a.div
         step = gcd(step, factor)
-    if include_constant and _memo is not None and form._depth > 0:
-        _memo[form] = step
     return step
 
 
@@ -1743,19 +1740,18 @@ def _other_values(
         values: Mapping[str, int | PolyForm], among: Sequence[tuple[str, PolyForm]]
     ) -> list[tuple[str, PolyForm]]:
         out: list[tuple[str, PolyForm]] = []
-        floor_cache: dict[Floor, PolyForm] = {}
         for who, expr in among:
             if (who, expr) in skip:
                 continue
-            left = forms.substitute_bounded(forms.atom(who), values, _floor_cache=floor_cache)
-            right = forms.substitute_bounded(expr, values, _floor_cache=floor_cache)
+            left = forms.substitute_bounded(forms.atom(who), values)
+            right = forms.substitute_bounded(expr, values)
             if left is not None and right is not None and left != right:
                 out.append((who, expr))
         return out
 
     out: list[dict[str, int | PolyForm]] = []
     waiting = left_open(fixed, stated)
-    while waiting:
+    while waiting and len(out) < _MAX_OTHERS:
         first = tuple(dict.fromkeys((*waiting, *stated)))
         other = _fixed(low, high, within, first, excluded, divisors)
         out.append(other)
@@ -1779,10 +1775,9 @@ def _add_fixed(fixed: dict[str, int | PolyForm], name: str, value: int | PolyFor
             return False
     updates: dict[str, int | PolyForm] = {}
     repl: dict[str, int | PolyForm] = {name: value}
-    floor_cache: dict[Floor, PolyForm] = {}
     for k, existing in fixed.items():
         if isinstance(existing, PolyForm) and name in forms.names(existing):
-            updated = forms.substitute_bounded(existing, repl, _floor_cache=floor_cache)
+            updated = forms.substitute_bounded(existing, repl)
             if updated is None:
                 return False
             const = forms.as_constant(updated)
@@ -1826,16 +1821,11 @@ def _check_fixed(
         sb = forms.substitute(forms.atom(b), fixed)
         if sa == sb:
             raise Contradiction(f"the facts contradict each other: {a} cannot differ from {b}")
-    floor_cache: dict[Floor, PolyForm] = {}
     for who, bound in within:
         if isinstance(bound, AnyDim):
             continue
-        sub_who = forms.substitute_bounded(forms.atom(who), fixed, _floor_cache=floor_cache)
-        sub_bound = (
-            forms.const(bound)
-            if isinstance(bound, int)
-            else forms.substitute_bounded(bound, fixed, _floor_cache=floor_cache)
-        )
+        sub_who = forms.substitute_bounded(forms.atom(who), fixed)
+        sub_bound = forms.const(bound) if isinstance(bound, int) else forms.substitute_bounded(bound, fixed)
         if sub_who is None or sub_bound is None:
             continue
         diff = forms.sub(sub_bound, sub_who)
@@ -1867,7 +1857,6 @@ def _rewritten(
 ) -> tuple[tuple[str, Dim], ...]:
     """The facts `name <= size` over the names left once the fixed ones are written as their values."""
     out: list[tuple[str, Dim]] = []
-    floor_cache: dict[Floor, PolyForm] = {}
     for who, bound in within:
         value = fixed.get(who)
         if isinstance(value, int):
@@ -1884,7 +1873,7 @@ def _rewritten(
                 who = linear[0]
                 offset = linear[2]
         if isinstance(bound, PolyForm):
-            sub_bound = forms.substitute_bounded(bound, fixed, _floor_cache=floor_cache)
+            sub_bound = forms.substitute_bounded(bound, fixed)
             if sub_bound is None:
                 continue
             bound = sub_bound
@@ -1918,7 +1907,6 @@ def _interval(
     value: Dim,
     low: Mapping[str, int],
     high: Mapping[str, int],
-    _memo: dict[PolyForm, tuple[int | None, int | None, bool]] | None = None,
 ) -> tuple[int | None, int | None, bool]:
     """The least and greatest value of a formula when each name keeps to its bounds, and whether it holds a division.
 
@@ -1931,13 +1919,6 @@ def _interval(
         return value, value, False
     if isinstance(value, AnyDim):
         return None, None, False
-    if value._depth > 0:
-        if _memo is None:
-            _memo = {}
-        else:
-            cached = _memo.get(value)
-            if cached is not None:
-                return cached
     least: int | None = 0
     most: int | None = 0
     divided = False
@@ -1949,7 +1930,7 @@ def _interval(
                 a, b = low.get(atom, 0), high.get(atom)
             else:
                 divided = True
-                a, b = _atom_interval(atom, low, high, _memo)
+                a, b = _atom_interval(atom, low, high)
             small *= a
             large = 0 if b == 0 or large == 0 else None if large is None or b is None else large * b
         if c > 0:
@@ -1958,10 +1939,7 @@ def _interval(
         else:
             least = None if least is None or large is None else least + c * large
             most = None if most is None else most + c * small
-    result = least, most, divided
-    if _memo is not None and value._depth > 0:
-        _memo[value] = result
-    return result
+    return least, most, divided
 
 
 def _mixed(value: PolyForm, within: tuple[tuple[str, Dim], ...]) -> bool:
@@ -1983,11 +1961,10 @@ def _atom_interval(
     atom: str | Floor,
     low: Mapping[str, int],
     high: Mapping[str, int],
-    _memo: dict[PolyForm, tuple[int | None, int | None, bool]] | None = None,
 ) -> tuple[int, int | None]:
     if isinstance(atom, str):
         return low.get(atom, 0), high.get(atom)
-    least, most, _ = _interval(atom.inner, low, high, _memo)
+    least, most, _ = _interval(atom.inner, low, high)
     return (
         0 if least is None else max(0, least // atom.div),
         None if most is None else most // atom.div,

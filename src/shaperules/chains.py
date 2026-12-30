@@ -42,6 +42,7 @@ from ._context import _WALK_LAYOUT_BUDGET, LAYOUT_BUDGET, LayoutBudget
 from ._gate import _allow_wide_shapes, gated, is_scalar_int
 from .cases import (
     FALSE,
+    MAX_EXPANDED,
     TRUE,
     AllOf,
     AnyOf,
@@ -369,6 +370,13 @@ class Step:
         return (_step, (self.rule, _thaw(self.args), _thaw(self.kwargs)))
 
 
+MAX_CHAIN_STEPS = 256
+"""The most steps one `Chain` holds."""
+
+MAX_PATHS = 1024
+"""The largest `max_paths` value `requires` accepts."""
+
+
 def _chain(inputs: dict[str, Shape], steps: tuple[Step, ...], layouts: dict[str, Layout]) -> Chain:
     return Chain(inputs, steps, layouts=layouts)
 
@@ -427,6 +435,8 @@ class Chain:
         step_tuple = tuple(steps)
         if not step_tuple:
             raise ValueError("a chain must have at least one step")
+        if len(step_tuple) > MAX_CHAIN_STEPS:
+            raise ValueError(f"a chain holds at most {MAX_CHAIN_STEPS} steps, not {len(step_tuple)}")
         for i, step in enumerate(step_tuple):
             if not isinstance(step, Step):
                 raise TypeError(f"step {i} must be a Step, not {type(step).__name__}")
@@ -1864,8 +1874,8 @@ def _walk_with_guard(
         base_facts = facts
     else:
         raise TypeError(f"facts must be a Facts object, not {facts!r}")
-    if max_paths < 1:
-        raise ValueError(f"max_paths must be at least 1, not {max_paths}")
+    if max_paths < 1 or max_paths > MAX_PATHS:
+        raise ValueError(f"max_paths must be between 1 and {MAX_PATHS}, not {max_paths}")
     if known is None:
         known = _Known(base_facts)
     expected = None if expect is None else as_shape(expect)
@@ -1890,7 +1900,7 @@ def _walk_with_guard(
     walk_budget: LayoutBudget | None = (
         LayoutBudget(_WALK_LAYOUT_BUDGET, layout._RAN_OUT, parent=budget) if no_copy else None
     )
-    huge_cases = max(4096, max_paths * 16)
+    huge_cases = MAX_EXPANDED
     longest = _PATH_LENGTH * max(256, max_paths)
     last_step = len(chain.steps) - 1
 
@@ -2346,11 +2356,12 @@ def requires(
         facts: Facts already known about the names. None states none.
         expect: A shape the last step's result must equal (`ANY` matches any
             size at that axis). None leaves the last shape unconstrained.
-        max_paths: Maximum number of live paths followed at one step; above
-            this the pass stops and marks the paths open with `"too many cases"`.
-            It also stops, with `"too many comparisons"`, where the
-            conditions of those paths together hold more than 256
-            comparisons for each of `max_paths`, which counts as 256 at least.
+        max_paths: Maximum number of live paths followed at one step
+            (1 to `MAX_PATHS`); above this the pass stops and marks the paths
+            open with `"too many cases"`. It also stops, with `"too many
+            comparisons"`, where the conditions of those paths together hold
+            more than 256 comparisons for each of `max_paths`, which counts
+            as 256 at least.
         no_copy: When True, also requires that every `reshape` and `ravel` in
             the chain keeps its buffer (no copy), carrying layouts through
             `shaperules.layout`. Each view stops after 256 search steps, and
@@ -2366,7 +2377,8 @@ def requires(
     Raises:
         UnsupportedArgument: When an argument is not of a supported form.
         TypeError: When `facts` is neither a `Facts` nor None.
-        ValueError: When `max_paths` is below 1, `expect` is not a shape, or
-            `no_copy=True` is asked on a library other than NumPy.
+        ValueError: When `max_paths` is outside `1..MAX_PATHS`, `expect` is
+            not a shape, or `no_copy=True` is asked on a library other than
+            NumPy.
     """
     return _requires_impl(chain, facts, expect, max_paths, None, no_copy=bool(no_copy))

@@ -159,4 +159,11 @@ def test_register_ufunc_refuses_arguments_of_the_wrong_kind() -> None:
         dtypes.register_ufunc(3, table)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="UfuncTable"):
         dtypes.register_ufunc("a.c", "table")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="1 to 4 inputs"):
+        dtypes.register_ufunc("test.wide", dtypes.UfuncTable(5, 1, ""))
+    with pytest.raises(ValueError, match="1 to 4 inputs"):
+        dtypes.register_ufunc("test.huge", dtypes.UfuncTable(1000, 1, ""))
+    fake = type("FakeUfunc", (), {"nin": 5, "nout": 1, "signature": None, "reduce": None, "__name__": "wide"})()
+    with pytest.raises(ValueError, match="1 to 4"):
+        dtypes.ufunc_table(fake)
     assert dtypes._REGISTERED == {}

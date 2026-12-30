@@ -870,8 +870,8 @@ def test_adapters_truncated_flag_and_exact_fit() -> None:
     four_64 = run(4, 64)
     assert len(four_64) == 48 and not four_64.truncated
 
-    four_100k = run(4, 100_000)
-    assert len(four_100k) == 48 and not four_100k.truncated
+    four_1k = run(4, 1024)
+    assert len(four_1k) == 48 and not four_1k.truncated
 
     five_64 = run(5, 64)
     assert len(five_64) == 64 and five_64.truncated
@@ -879,16 +879,19 @@ def test_adapters_truncated_flag_and_exact_fit() -> None:
     five_exact = run(5, 240)
     assert len(five_exact) == 240 and not five_exact.truncated
 
-    five_100k = run(5, 100_000)
-    assert len(five_100k) == 240 and not five_100k.truncated
+    five_1k = run(5, 1024)
+    assert len(five_1k) == 240 and not five_1k.truncated
 
     six_64 = run(6, 64)
     assert len(six_64) == 64 and six_64.truncated
 
-    six_100k = run(6, 100_000)
-    assert len(six_100k) == 512 and six_100k.truncated
+    six_1k = run(6, 1024)
+    assert len(six_1k) == 512 and six_1k.truncated
 
-    assert all(a.complete for a in five_64) and all(a.complete for a in six_100k)
+    with pytest.raises(ValueError, match="between 1 and 1024"):
+        run(4, 1025)
+
+    assert all(a.complete for a in five_64) and all(a.complete for a in six_1k)
 
 
 def test_adapters_container_semantics() -> None:

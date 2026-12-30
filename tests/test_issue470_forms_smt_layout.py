@@ -115,9 +115,10 @@ def test_prove_poly_canonicalizes_eq_sign() -> None:
 # --- forms-2 --------------------------------------------------------------------------------------------------
 
 
-def test_unequal_matches_for_facts_none_and_empty_facts() -> None:
+def test_unequal_matches_for_facts_none_and_empty_facts(monkeypatch: pytest.MonkeyPatch) -> None:
     """`dims.unequal(a, b, None)` and `dims.unequal(a, b, Facts())` agree even when `a - b` exceeds MAX_TERMS."""
-    c = 2**600
+    monkeypatch.setattr(_smt, "_MAX_BITS", 100)
+    c = 2**150
     a = forms.add(
         forms.const(1),
         forms.scale(forms.sub(forms.scale(forms.floor_div(forms.atom("x"), 2), 3), forms.scale(forms.atom("x"), 2)), c),

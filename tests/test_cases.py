@@ -1558,9 +1558,17 @@ def test_deeply_nested_points_facts_and_pins_at_depth_1200() -> None:
     all_c = compare(a, ">=", 1)
     for i in range(depth):
         all_c = AllOf((all_c, compare(a, "!=", i + 2)))
-    assert all_c.as_facts() is not None
-    assert all_c.facts_part() is not None
+    with pytest.raises(ValueError, match="at most 128 stated facts"):
+        all_c.as_facts()
+    partial = all_c.facts_part()
+    assert len(partial._stated) == sr.facts.MAX_FACTS
     assert all_c.pins() == {}
+
+    # Deep AllOf with <= MAX_FACTS unique facts still converts without RecursionError.
+    all_repeated = compare(a, ">=", 1)
+    for i in range(depth):
+        all_repeated = AllOf((all_repeated, compare(a, "!=", (i % 10) + 2)))
+    assert all_repeated.as_facts() is not None
 
     wrapped = compare(a, "==", 7)
     for _ in range(depth):
@@ -1568,6 +1576,26 @@ def test_deeply_nested_points_facts_and_pins_at_depth_1200() -> None:
     assert wrapped.as_facts() is not None
     assert wrapped.facts_part() is not None
     assert wrapped.pins() == {"a": 7}
+
+
+def test_expanded_ceiling_and_split_valid_guard() -> None:
+    from shaperules.cases import MAX_EXPANDED, AllOf, AnyOf, Case, Split
+
+    # 13-axis symbolic broadcast has 2**13 = 8,192 > MAX_EXPANDED Known combinations.
+    ans = sr.broadcast(tuple(f"a{i}" for i in range(13)), tuple(f"b{i}" for i in range(13)))
+    assert isinstance(ans, sr.Unknown) and ans.cases is not None
+    with pytest.raises(ValueError, match=str(MAX_EXPANDED)):
+        ans.cases.expanded()
+
+    # Split.valid must not suffer exponential str() blowup on shared-DAG conditions.
+    c = compare("a", ">=", 1)
+    for _ in range(30):
+        c = AnyOf((c, c))
+    sp = Split(
+        (Case(c, sr.Known((1,))), Case(AllOf((compare("b", ">=", 1), compare("b", ">=", 1))), sr.Unknown("open")))
+    )
+    valid = sp.valid
+    assert isinstance(valid, sr.cases.Condition)
 
 
 def test_open_region_cases() -> None:
