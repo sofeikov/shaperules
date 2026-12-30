@@ -1432,6 +1432,9 @@ def test_like_with_a_size_that_may_be_negative() -> None:
     assert sr.like((3,), ("n-1",), facts=sr.Facts().at_most("n", 0)).refusal.kind == "negative-size"  # type: ignore[union-attr]
     assert sr.like((3,), ("n", "k+1")) == sr.Known((sr.dim("n"), sr.dim("k+1")))
     assert sr.like((3,), -1).refusal.kind == "negative-size"  # type: ignore[union-attr]
+    for target in ("(-1, 3)", ("-1", 3), "-1", "-2*1, 3"):
+        neg = sr.like((2, 3), target)  # type: ignore[arg-type]
+        assert isinstance(neg, sr.Refused) and neg.refusal.kind == "negative-size", (target, neg)
 
 
 @numpy_only

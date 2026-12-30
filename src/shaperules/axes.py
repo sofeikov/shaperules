@@ -23,7 +23,6 @@ from ._libraries.records import (
 )
 from ._read import (
     _AxisInt,
-    casts,
     integer,
     is_bool,
     is_one,
@@ -1026,12 +1025,7 @@ def expand_dims(
     spelled = several_axes(Rule.EXPAND_DIMS, axis)
     if spelled is not None:
         return spelled
-    answer = _expand_dims(operand, axis)
-    if casts() and isinstance(axis, (tuple, list)) and type(axis) not in (tuple, list):
-        # NumPy 2.1 reads anything but a tuple or a list as one axis, which a subclass of them is not; 2.5 takes it.
-        reason = "expand_dims: NumPy 2.1 refuses a subclass of tuple or list as axes with TypeError, and 2.5 takes it"
-        return Unknown(reason, answer.likely if isinstance(answer, Unknown) else answer)
-    return answer
+    return _expand_dims(operand, axis)
 
 
 def _expand_dims(operand: Shape, axis: _AxisInt | Sequence[_AxisInt]) -> Outcome[Shape]:

@@ -23,7 +23,7 @@ import pytest
 import shaperules as sr
 from shaperules import _dialect, _raises
 from shaperules._libraries import NUMPY, raises
-from shaperules._raises import UNMEASURED, relabel
+from shaperules._raises import UNMEASURED, collapse_refusals, relabel
 from shaperules.cases import Case, Cases, Split
 
 from .test_library import written_unreadable
@@ -377,3 +377,42 @@ def test_every_answer_is_relabelled_whole(prefix: str) -> None:
 def test_the_relabelling_reads_no_library() -> None:
     # `relabel` is given the library; it never reads the one the rules answer for.
     assert "LIBRARY" not in Path(_raises.__file__).read_text()
+
+
+def test_collapse_refusals_preserves_common_class_and_widens_diverging_branches() -> None:
+    val = sr.Refused(sr.Refusal("broadcast-to-rank", "rank", "ValueError"))
+    neg = sr.Refused(sr.Refusal("broadcast-to-negative", "negative", "ValueError"))
+    idx = sr.Refused(sr.Refusal("index-out-of-bounds", "bounds", "IndexError"))
+
+    # Under NumPy (`raises is None`), identical classes keep the first refusal and differing classes widen.
+    assert collapse_refusals("broadcast_to", (val, neg), NUMPY) is val
+    widened_np = collapse_refusals("broadcast_to", (val, idx), NUMPY)
+    assert widened_np.refusal.kind == "broadcast-to-rank" and widened_np.refusal.raises == UNMEASURED
+
+    # When every branch maps to the same class under a library, keep the first refusal for `relabel`.
+    same = dataclasses.replace(
+        NUMPY,
+        raises={("broadcast_to", "broadcast-to-rank"): "RuntimeError",
+                ("broadcast_to", "broadcast-to-negative"): "RuntimeError"},
+    )
+    collapsed_same = collapse_refusals("broadcast_to", (val, neg), same)
+    assert collapsed_same is val
+    assert relabel(collapsed_same, same, "broadcast_to").refusal.raises == "RuntimeError"  # type: ignore[union-attr]
+
+    # When one branch is UNMEASURED, pick it and widen to Exception.
+    unmeasured = dataclasses.replace(NUMPY, raises={("broadcast_to", "broadcast-to-rank"): "ValueError"})
+    collapsed_unmeasured = collapse_refusals("broadcast_to", (val, neg), unmeasured)
+    assert collapsed_unmeasured.refusal.kind == "broadcast-to-negative"
+    assert collapsed_unmeasured.refusal.raises == UNMEASURED
+    assert relabel(collapsed_unmeasured, unmeasured, "broadcast_to").refusal.raises == UNMEASURED  # type: ignore[union-attr]
+
+    # When two branches map to distinct measured classes, widen to Exception and keep it across `relabel`.
+    distinct = dataclasses.replace(
+        NUMPY,
+        raises={("broadcast_to", "broadcast-to-rank"): "IndexError",
+                ("broadcast_to", "broadcast-to-negative"): "ValueError"},
+    )
+    collapsed_distinct = collapse_refusals("broadcast_to", (val, neg), distinct)
+    assert collapsed_distinct.refusal.raises == UNMEASURED
+    relabelled_distinct = relabel(collapsed_distinct, distinct, "broadcast_to")
+    assert isinstance(relabelled_distinct, sr.Refused) and relabelled_distinct.refusal.raises == UNMEASURED

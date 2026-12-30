@@ -82,15 +82,6 @@ INDEXING = Indexing(
     # JAX checks every mask against its axes before it broadcasts the index arrays.
     empty_ellipsis_separates=True,
     masks_before_broadcast=True,
-    # JAX makes a list of empty lists a float array; a flat `[]` it takes as integers.
-    empty_nested_list=Refusal(
-        "index-float-list",
-        "a list of empty lists is an array of floats, which is not an index",
-        "TypeError",
-    ),
-    # Refused whatever it holds, `list_key`.
-    list_as_tuple=False,
-    numpy_bool=False,
     lone_key_taken=False,
     zero_step_unknown=None,
     negative_doubled=False,
@@ -204,7 +195,6 @@ ARGUMENTS = Arguments(
     negative_size=False,
     pad_width_signed=False,
     numpy_casts=False,
-    declared_types=False,
     int32_arguments=MappingProxyType({}),
 )
 

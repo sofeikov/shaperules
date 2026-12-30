@@ -26,14 +26,13 @@ from ._cases import Later, either, split, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._libraries.records import CheckOrder, EmptyOperand
-from ._raises import UNMEASURED
+from ._raises import collapse_refusals
 from ._read import (
     _AxisInt,
-    as_integer,
-    casts,
     is_one,
     one_axis,
-    past_int32,
+    read_target_shape,
+    target_items,
     text_integer,
 )
 from ._runs import in_run, min_rank, place, settle
@@ -59,7 +58,6 @@ from .dims import (
     floordiv,
     fmt,
     fmt_shape,
-    listed,
     names,
     never_negative,
     normalize,
@@ -105,20 +103,14 @@ def reshape(
         the signs of the sizes.
     """
     operand = ranked(shape)
-    if newshape is None and casts():
-        # `ndarray.reshape(None)` returns the array as it is; `numpy.reshape(a, None)` does on NumPy 2.5, not 2.1.
-        return Unknown("reshape: NumPy 2.5 returns the array for the shape None, and 2.1 refuses it", Known(operand))
     functions = LIBRARY.get().functions
-    if _one_size(newshape) and Rule.RESHAPE not in functions.int_as_shape:
-        return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is one size, not a sequence", "TypeError")
     if isinstance(newshape, list) and not functions.reshape_takes_list:
         return refused("shape-not-a-tuple", f"reshape: the shape {newshape!r} is a list, not a tuple", "TypeError")
+    parsed_target = read_target_shape(Rule.RESHAPE, newshape, text_as_one=True)
+    if isinstance(parsed_target, Refused):
+        return parsed_target
     arguments = LIBRARY.get().arguments
-    if "reshape" in arguments.int32_arguments:
-        wide_int32 = past_int32("reshape", _items(newshape), "size")
-        if wide_int32 is not None:
-            return wide_int32
-    asked = _asked(newshape, arguments.negative_size)
+    asked = _asked_items(parsed_target.items, arguments.negative_size)
     holes = [i for i, d in enumerate(asked) if d is None]
     if len(holes) > 1:
         return refused("reshape-two-unknowns", "reshape: only one size can be -1")
@@ -841,37 +833,32 @@ def _divided_factored(
 def _one_size(newshape: object) -> bool:
     """Whether a new shape is written as one size rather than a sequence of them."""
     if isinstance(newshape, str):
-        return "," not in newshape
+        return "," not in newshape and newshape.strip() not in ("", "()")
     return isinstance(newshape, (AnyDim, PolyForm)) or is_one(newshape)
 
 
-def _items(newshape: object) -> Sequence[object]:
-    """The sizes of a new shape as written: one, or each of a sequence or a text."""
-    if isinstance(newshape, str) and "," in newshape:
-        return listed(newshape)
-    if isinstance(newshape, (str, AnyDim, PolyForm)) or is_one(newshape):
-        return [newshape]
-    return list(cast("Iterable[object]", newshape))
-
-
-def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) -> list[Dim | None]:
-    """The sizes asked for, with None where the caller wrote -1, or any negative size with `any_negative`.
+def _asked_items(items: Sequence[object], any_negative: bool = False) -> list[Dim | None]:
+    """The sizes asked for from normalized target items, with None where a negative placeholder stands.
 
     Without `any_negative` a negative integer other than -1 stays as it
     is, for the rule to refuse.
     """
     out: list[Dim | None] = []
-    for item in _items(newshape):
-        if isinstance(item, Run) or (isinstance(item, str) and item.strip().startswith("*")):
-            raise RunNotModelled(as_shape([item]))
-        value = text_integer(item) if isinstance(item, str) else as_integer(item)
-        if (type(value) is int and (value == -1 or (any_negative and value < 0))) or item == "-1":
+    for value in items:
+        if isinstance(value, Run) or (isinstance(value, str) and value.strip().startswith("*")):
+            raise RunNotModelled(as_shape([value]))
+        if type(value) is int and (value == -1 or (any_negative and value < 0)):
             out.append(None)
         elif type(value) is int and value < 0:
             out.append(value)
         else:
             out.append(dim(value))  # type: ignore[arg-type]
     return out
+
+
+def _asked(newshape: Sequence[DimLike] | DimLike, any_negative: bool = False) -> list[Dim | None]:
+    """The sizes asked for, with None where the caller wrote -1, or any negative size with `any_negative`."""
+    return _asked_items(target_items(newshape), any_negative)
 
 
 def _fewer_elements(total: Dim, rest: Dim) -> bool:
@@ -1008,13 +995,7 @@ def _signed(
         readings.extend(found)
     answers = [answer for _, answer in readings]
     if answers and all(isinstance(answer, Refused) for answer in answers):
-        refusals = cast("list[Refused]", answers)
-        raises_map = LIBRARY.get().raises
-        if raises_map is not None:
-            classes = {raises_map.get(("reshape", r.refusal.kind), UNMEASURED): r for r in refusals}
-            if len(classes) > 1 and UNMEASURED in classes:
-                return classes[UNMEASURED]
-        return refusals[0]
+        return collapse_refusals("reshape", cast("list[Refused]", answers), LIBRARY.get())
     if answers and all(isinstance(answer, Known) and answer == answers[0] for answer in answers):
         return answers[0]
     if not likely_set:

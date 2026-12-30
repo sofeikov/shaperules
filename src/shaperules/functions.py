@@ -40,8 +40,7 @@ from ._read import (
     is_numpy_scalar,
     is_one,
     one_axis,
-    past_int32,
-    shape_argument,
+    read_target_shape,
 )
 from .axes import _index, _normalize_axis
 from .cases import TRUE, Case, Condition, Split, all_of, any_of, compare, negate
@@ -62,7 +61,6 @@ from .dims import (
     equal,
     fmt,
     fmt_shape,
-    listed,
     mul,
     never_negative,
     normalize,
@@ -120,18 +118,15 @@ def like(
     if new_shape is None:
         return Known(ranked(shape))
     as_shape(shape)  # The operand is checked to be a shape even where its sizes are not read.
-    wanted = shape_argument(new_shape)
     library = LIBRARY.get()
     if not library.functions.like_shape:
         return Unknown(f"like: {library.name}'s zeros_like takes no shape=, so no call stands for this one")
-    if "like" in library.arguments.int32_arguments:
-        like_items = listed(wanted) if isinstance(wanted, str) else cast("Iterable[object]", wanted)
-        wide_int32 = past_int32("like", like_items, "size")
-        if wide_int32 is not None:
-            return wide_int32
-    if not isinstance(wanted, str) and any(isinstance(d, int) and d < 0 for d in wanted):  # type: ignore[attr-defined]
-        return refused("negative-size", f"the shape {tuple(wanted)} has a negative size")  # type: ignore[arg-type]
-    out = ranked(wanted)  # type: ignore[arg-type]
+    parsed_target = read_target_shape(Rule.LIKE, new_shape, check_int_as_shape=False)
+    if isinstance(parsed_target, Refused):
+        return parsed_target
+    if parsed_target.negative:
+        return refused("negative-size", f"the shape {parsed_target.items} has a negative size")
+    out = ranked(cast("ShapeLike", parsed_target.items))
     if any(at_most(size, -1) for size in out):
         return refused("negative-size", f"the shape {fmt_shape(out)} has a negative size")
     doubtful = [size for size in out if not isinstance(size, AnyDim) and not never_negative(size)]
@@ -335,16 +330,11 @@ def _pad_width_typed(pad_width: object) -> Refused | None:
     pairs is broadcast from, and for an empty array of integers, whose
     least width it cannot find.
     """
-    if hasattr(pad_width, "dtype") and not is_numpy_scalar(pad_width):
-        dtype: Any = cast(Any, pad_width).dtype
-        kind = "f" if dtype.kind == "u" and dtype.itemsize == 8 else dtype.kind
-        depth, size = int(cast(Any, pad_width).ndim), int(cast(Any, pad_width).size)
-    else:
-        nested = _regular(pad_width)
-        if nested is None:
-            return refused("pad-width", f"pad: pad_width {_written(pad_width)} is not a regular array")
-        leaves, sizes = nested
-        kind, depth, size = element_kind(leaves), len(sizes), len(leaves)
+    nested = _regular(pad_width)
+    if nested is None:
+        return refused("pad-width", f"pad: pad_width {_written(pad_width)} is not a regular array")
+    leaves, sizes = nested
+    kind, depth, size = element_kind(leaves), len(sizes), len(leaves)
     if kind != "i":
         message = f"pad: pad_width {_written(pad_width)} is not of a signed integer type"
         return refused("pad-width", message, "TypeError")

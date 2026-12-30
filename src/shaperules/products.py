@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import operator
 import warnings
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from functools import partial
 from typing import cast
@@ -31,8 +31,6 @@ from ._libraries.records import AxesSpelling, RepeatedAxisOrder
 from ._read import (
     _AxisInt,
     casts,
-    is_array,
-    is_numpy_scalar,
     one_axis,
 )
 from ._runs import in_run, min_rank, settle
@@ -288,10 +286,6 @@ def _tensordot(a: ShapeLike | str, b: ShapeLike | str, axes: TensordotAxes) -> O
             AxesSpelling.ANY_INTEGERS_TWO_SEQUENCES: "an integer, or a pair of sequences of them",
         }.get(spelling, "a Python int, or a pair of lists of them")
         return refused("tensordot-axes", f"tensordot: axes is {written}, not {axes!r}", "TypeError")
-    if casts():
-        read = _numpy_axes(axes)
-        if read is not None:
-            return read
     axes_a, axes_b = _tensordot_axes(axes, left)
     # Only a count of 0 or less, or two empty lists, sums over nothing.
     if not axes_a and not axes_b and products.negative_count_refused and _negative(axes):
@@ -859,31 +853,6 @@ def _tensordot_axes(axes: TensordotAxes, left: Shape) -> tuple[list[int], list[i
     return _listed(first), _listed(second)
 
 
-def _numpy_axes(axes: object) -> Outcome[Shape] | None:
-    """NumPy's refusals of `axes` that the walk over the pairs does not make, or None.
-
-    NumPy puts the axes listed in a set, which a 0-d array does not allow
-    from NumPy 2.5; NumPy 2.1 reads one as its integer.
-    """
-    if _is_one_axis(axes):
-        return None
-    listed = _axes_listed(axes)
-    if any(getattr(x, "ndim", None) == 0 and not is_numpy_scalar(x) for x in listed):
-        refusal = refused("argument-type", f"tensordot: an axis listed in {axes!r} is an array", "TypeError")
-        reason = "tensordot: NumPy 2.5 refuses a 0-d array among the axes, and 2.1 reads it as an integer"
-        return Unknown(reason, refusal)
-    return None
-
-
-def _axes_listed(axes: object) -> list[object]:
-    """Each axis listed in a pair of `axes`, as written: the parts' items, or a part that is one axis."""
-    listed: list[object] = []
-    for part in cast("Iterable[object]", axes):
-        several = isinstance(part, (tuple, list)) or is_array(part)
-        listed.extend(cast("Iterable[object]", part) if several else [part])
-    return listed
-
-
 def _spelled(axes: object, spelling: AxesSpelling) -> bool:
     """Whether `axes` is spelled as a library that reads only some spellings takes it: JAX, torch or MLX."""
     if spelling is AxesSpelling.ANY_INTEGERS_TWO_SEQUENCES:
@@ -909,8 +878,8 @@ def _negative(axes: TensordotAxes) -> bool:
 
 
 def _listed(value: object) -> list[int]:
-    if isinstance(value, Sequence) or is_array(value):
-        return [operator.index(x) for x in value]  # type: ignore[attr-defined]
+    if isinstance(value, Sequence):
+        return [operator.index(x) for x in value]
     return [operator.index(value)]  # type: ignore[arg-type]
 
 

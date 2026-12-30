@@ -1,28 +1,28 @@
-"""The integer arguments of the rules, read as NumPy reads them: axes, counts, sizes and positions.
+"""The integer and target-shape arguments of the rules, read as NumPy reads them: axes, counts, sizes and positions.
 
 One reader for every rule, so that one argument is read the same way wherever it is written (#125):
 
-- An integer is anything `operator.index` takes: an `int`, a NumPy integer, an integer array with no axes.
-- A bool is a Python bool or a NumPy one, a scalar `np.bool_` or a bool array with no axes, whatever the NumPy
-  installed: NumPy 2.1 gives `np.bool_` an `__index__` and 2.5 does not, so reading it with `operator.index` made the
-  answer depend on the NumPy installed rather than on the library modelled.
-- A shape, where NumPy takes one, is one integer or a sequence of sizes: `np.broadcast_to(a, 4)`, `np.int64(4)` and
-  `np.array([4])` are all `(4,)`.
-- Libraries whose shape arguments are narrowed to 32-bit integers (`Library.arguments.int32_arguments`) refuse sizes
-  outside signed 32-bit `int32` (`past_int32`).
+- A supported scalar integer is an exact `int`, or a NumPy integer scalar other than `np.uint64` and `np.timedelta64`
+  (`is_scalar_int`).
+- A bool is an exact Python `bool` (`is_bool`).
+- A `NEW_SHAPE` target (`reshape`, `broadcast_to`, `like`) is read through one shared front-end (`read_target_shape`)
+  checking `Functions.int_as_shape`, `Arguments.int32_arguments` (`past_int32`), negative text literals
+  (`text_integer`), and negative integer literals.
 
-Nothing here imports NumPy: an array is known by its `ndim` and its `dtype`.
+Nothing here imports NumPy: NumPy types are cached once NumPy is already in `sys.modules`.
 """
 from __future__ import annotations
 
 import sys
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from ._context import LIBRARY
 from ._libraries.records import SeveralAxes
 from .forms import PolyForm
 from .outcome import Refused, refused
+from .rules import Rule
 
 if TYPE_CHECKING:
     import numpy as np
@@ -38,14 +38,42 @@ INTP = 2**63
 """Signed 64-bit integer bound: `[-2**63, 2**63 - 1]`."""
 
 
+class _Numpy:
+    """NumPy's types checked once NumPy is loaded."""
+
+    loaded = False
+    integer: type = type(None)
+    unsignedinteger: type = type(None)
+    timedelta64: type = type(None)
+    dtype: type = type(None)
+    generic: type = type(None)
+
+
+def _numpy() -> type[_Numpy] | None:
+    """NumPy's types, or None where NumPy is not loaded: then no value is a NumPy object."""
+    if _Numpy.loaded:
+        return _Numpy
+    numpy = sys.modules.get("numpy")
+    if numpy is None:
+        return None
+    _Numpy.integer = numpy.integer
+    _Numpy.unsignedinteger = numpy.unsignedinteger
+    # `timedelta64` derives from `numpy.signedinteger`, and is no integer.
+    _Numpy.timedelta64 = numpy.timedelta64
+    _Numpy.dtype = numpy.dtype
+    _Numpy.generic = numpy.generic
+    _Numpy.loaded = True
+    return _Numpy
+
+
 def is_scalar_int(value: object) -> bool:
     """One supported integer: an exact `int`, or a NumPy integer scalar other than 64-bit unsigned and `timedelta64`."""
     if type(value) is int:
         return True
-    numpy = sys.modules.get("numpy")
+    numpy = _numpy()
     if numpy is None or not isinstance(value, numpy.integer) or isinstance(value, numpy.timedelta64):
         return False
-    return not (isinstance(value, numpy.unsignedinteger) and value.itemsize >= 8)
+    return not (isinstance(value, numpy.unsignedinteger) and value.itemsize >= 8)  # type: ignore[attr-defined]
 
 
 def is_bool(value: object) -> bool:
@@ -55,26 +83,13 @@ def is_bool(value: object) -> bool:
 
 def is_numpy_scalar(value: object) -> bool:
     """Whether a value is a NumPy scalar, such as `np.int64(2)`, rather than an array."""
-    numpy = sys.modules.get("numpy")
+    numpy = _numpy()
     return numpy is not None and isinstance(value, numpy.generic)
 
 
-def is_integral(value: object) -> bool:
-    """Whether a value is a supported scalar integer (not a bool, subclass, `uint64`, array or `__index__` object)."""
-    return is_scalar_int(value)
-
-
 def casts() -> bool:
-    """Whether the library reads counts, shapes and keys through NumPy's conversions (`Arguments.numpy_casts`)."""
+    """Whether the library reads counts and `diff` order through NumPy's conversions (`Arguments.numpy_casts`)."""
     return LIBRARY.get().arguments.numpy_casts
-
-
-def is_array(value: object) -> bool:
-    """Whether a value is an array with axes, of NumPy or of another library: not a list, a tuple or a text."""
-    if isinstance(value, (list, tuple, str, bytes)):
-        return False
-    ndim = getattr(value, "ndim", None)
-    return isinstance(ndim, int) and ndim > 0
 
 
 def is_one(value: object) -> bool:
@@ -190,24 +205,63 @@ def element_kind(values: Iterable[object]) -> str:
     return "b" if "b" in kinds else "f"
 
 
-def shape_argument(value: object) -> object:
-    """A shape argument as NumPy reads it: one size of any kind is a shape of one axis.
+@dataclass(frozen=True, slots=True)
+class TargetShape:
+    """A signed `NEW_SHAPE` target after front-end checks, with negative literals separated."""
 
-    A sequence keeps its items in order, each integer of any kind read
-    as an `int`; a text is left to `as_shape`, and one form or `ANY`
-    becomes a one-element tuple.
-    """
+    items: tuple[object, ...]
+    """Normalized items (`text_integer` and `as_integer` applied; sizes and runs not yet parsed)."""
+    negative: frozenset[int]
+    """Positions in `items` holding a negative integer literal."""
+
+
+def _is_one_size(value: object, *, text_as_one: bool = False) -> bool:
+    """Whether a target shape argument is written as one size rather than a sequence of them."""
     if isinstance(value, str):
-        return value
-    if isinstance(value, PolyForm):
-        return (value,)
-    if is_one(value):
-        return (as_integer(value),)
+        return text_as_one and "," not in value and value.strip() not in ("", "()")
     from .dims import AnyDim
 
-    if isinstance(value, AnyDim):
-        return (value,)
-    return tuple(as_integer(item) for item in cast("Iterable[object]", value))
+    return isinstance(value, (AnyDim, PolyForm)) or is_one(value)
+
+
+def target_items(value: object) -> tuple[object, ...]:
+    """Unpack a `NEW_SHAPE` target into normalized items, resolving `text_integer` and `as_integer`."""
+    if isinstance(value, str):
+        from .dims import listed
+
+        raw: Iterable[object] = listed(value)
+    elif _is_one_size(value):
+        raw = (value,)
+    else:
+        raw = cast("Iterable[object]", value)
+    return tuple(text_integer(item) if isinstance(item, str) else as_integer(item) for item in raw)
+
+
+def read_target_shape(
+    rule: Rule,
+    raw: object,
+    *,
+    check_int_as_shape: bool = True,
+    text_as_one: bool = False,
+    noun: str = "shape",
+) -> TargetShape | Refused:
+    """Shared front-end for `NEW_SHAPE` targets (`reshape`, `broadcast_to`, `like`).
+
+    Checks `Functions.int_as_shape` when `check_int_as_shape` is True,
+    unpacks a scalar, sequence or text into normalized items (applying
+    `text_integer` and `as_integer`), enforces `Arguments.int32_arguments`,
+    and records which positions hold negative integer literals.
+    """
+    library = LIBRARY.get()
+    if check_int_as_shape and _is_one_size(raw, text_as_one=text_as_one) and rule not in library.functions.int_as_shape:
+        return refused("shape-not-a-tuple", f"{rule}: the {noun} {raw!r} is one size, not a sequence", "TypeError")
+    items = target_items(raw)
+    if rule in library.arguments.int32_arguments:
+        wide = past_int32(rule, items, "size")
+        if wide is not None:
+            return wide
+    negative = frozenset(i for i, item in enumerate(items) if type(item) is int and item < 0)
+    return TargetShape(items, negative)
 
 
 def text_integer(item: str) -> object:

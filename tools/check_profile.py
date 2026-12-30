@@ -56,9 +56,13 @@ import subprocess
 import sys
 import warnings
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -196,6 +200,105 @@ def given(operand: Any, library: Any) -> Any:
     return library.ones((1,), operand) if isinstance(operand, str) else operand
 
 
+@dataclass(frozen=True, slots=True)
+class ExtraProbe:
+    """One probe checked outside `compare_libraries.py`'s grid, for specific libraries."""
+
+    libraries: frozenset[str]
+    rule: str
+    label: str
+    call_text: str
+    ask: Callable[[_dialect.Dialect], Any]
+    answer: Callable[[Any], Any]
+
+
+EXTRA_PROBES: tuple[ExtraProbe, ...] = (
+    # Narrow NumPy integer scalars overflow result-size arithmetic in JAX repeat and pad.
+    ExtraProbe(
+        frozenset({"jax32", "jax64"}),
+        "repeat",
+        "repeat",
+        "repeat((100,), np.uint8(4), axis=0)",
+        lambda rules: rules.repeat((100,), np.uint8(4), axis=0),
+        lambda lib: lib.answer(lambda a: lib.call("repeat")(a, np.uint8(4), axis=0), [((100,), "float32")]),
+    ),
+    # Sequence of repeat counts whose total passes signed 32-bit int.
+    # Guarded to jax32 only: in jax64, 3 * 10**9 fits in int64 and jnp.repeat
+    # materializes a 3B-element host index array (~24 GB), OOM-killing the runner.
+    ExtraProbe(
+        frozenset({"jax32"}),
+        "repeat",
+        "repeat",
+        "repeat((3,), [10**9] * 3, axis=0)",
+        lambda rules: rules.repeat((3,), [10**9] * 3, axis=0),
+        lambda lib: lib.answer(lambda a: lib.call("repeat")(a, [10**9] * 3, axis=0), [((3,), "float32")]),
+    ),
+    ExtraProbe(
+        frozenset({"jax32", "jax64"}),
+        "pad",
+        "pad",
+        "pad((100,), np.int8(20))",
+        lambda rules: rules.pad((100,), np.int8(20)),
+        lambda lib: lib.answer(lambda a: lib.call("pad")(a, np.int8(20)), [((100,), "float32")]),
+    ),
+    # Narrow unsigned NumPy integer pad width in mode 'reflect'.
+    ExtraProbe(
+        frozenset({"jax32", "jax64"}),
+        "pad",
+        "pad",
+        "pad((224, 224), np.uint8(3), 'reflect')",
+        lambda rules: rules.pad((224, 224), np.uint8(3), "reflect"),
+        lambda lib: lib.answer(
+            lambda a: lib.call("pad")(a, np.uint8(3), mode="reflect"), [((224, 224), "float32")]
+        ),
+    ),
+    # Not in compare_libraries.py's grid; verify `_relabel` preserves `TypeError`.
+    ExtraProbe(
+        frozenset({"array-api-strict"}),
+        "reshape",
+        "reshape",
+        "reshape((2, 3), -1)",
+        lambda rules: rules.reshape((2, 3), -1),
+        lambda lib: lib.answer(lambda a: lib.call("reshape")(a, -1), [((2, 3), "float32")]),
+    ),
+    ExtraProbe(
+        frozenset({"array-api-strict"}),
+        "reshape",
+        "reshape",
+        "reshape((2, 3), [6])",
+        lambda rules: rules.reshape((2, 3), [6]),
+        lambda lib: lib.answer(lambda a: lib.call("reshape")(a, [6]), [((2, 3), "float32")]),
+    ),
+    ExtraProbe(
+        frozenset({"array-api-strict"}),
+        "repeat",
+        "repeat",
+        "repeat((2, 3), np.int64(2))",
+        lambda rules: rules.repeat((2, 3), np.int64(2)),
+        lambda lib: lib.answer(lambda a: lib.call("repeat")(a, np.int64(2)), [((2, 3), "float32")]),
+    ),
+    # Single-operand (2**31,) safely raises OverflowError in MLX, unlike two-operand calls which SIGABRT.
+    ExtraProbe(
+        frozenset({"mlx"}),
+        "broadcast",
+        "broadcast_shapes",
+        "broadcast_shapes((2**31,))",
+        lambda rules: rules.broadcast((2**31,)),
+        lambda lib: lib.answer(lib.call("broadcast_shapes"), ((2**31,),)),
+    ),
+    # Bare NumPy integer scalar as shape raises RuntimeError (std::bad_cast) in mx.zeros.
+    ExtraProbe(
+        frozenset({"mlx"}),
+        "like",
+        "zeros_like",
+        "like((), np.int64(2))",
+        lambda rules: rules.like((), np.int64(2)),
+        lambda lib: lib.answer(lambda a: lib.call("zeros_like")(a, shape=np.int64(2)), [((), "float32")]),
+    ),
+)
+"""Targeted probes outside `compare_libraries.py`'s grid, checked per library by `check_one`."""
+
+
 def check_values(name: str, library: Any, rules: _dialect.Dialect) -> tuple[dict[str, Counter[str]], dict[str, Any]]:
     """`VALUE_CALLS` asked of the rules and made on the library: the counts per rule, and the wrong calls."""
     counts: dict[str, Counter[str]] = {"ufunc_dtype": Counter(), "ufunc_dtypes": Counter()}
@@ -257,96 +360,16 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
     if shard is None or shard[0] == 0:
         by_value, wrong_values = check_values(name, library, rules)
         counts.update(by_value)
-        if name in ("jax32", "jax64"):
-            import numpy as np
-
-            # Narrow NumPy integer scalars overflow result-size arithmetic in JAX repeat and pad.
-            asked_rep = rules.repeat((100,), np.uint8(4), axis=0)
-            rep_fn = library.call("repeat")
-            answer_rep = library.answer(lambda a: rep_fn(a, np.uint8(4), axis=0), [((100,), "float32")])
-            got_rep = verdict(asked_rep, answer_rep)
-            counts.setdefault("repeat", Counter())[got_rep] += 1
-            if got_rep.startswith("wrong"):
-                wrong["repeat|repeat|" + got_rep] = [
-                    1, [0, "repeat((100,), np.uint8(4), axis=0)", str(asked_rep),
-                        compare.answer_text(answer_rep, library)]
-                ]
-            # Sequence of repeat counts whose total passes signed 32-bit int.
-            # Guarded to jax32 only: in jax64, 3 * 10**9 fits in int64 and jnp.repeat
-            # materializes a 3B-element host index array (~24 GB), OOM-killing the runner.
-            if name == "jax32":
-                asked_rep_total = rules.repeat((3,), [10**9] * 3, axis=0)
-                answer_rep_total = library.answer(lambda a: rep_fn(a, [10**9] * 3, axis=0), [((3,), "float32")])
-                got_rep_total = verdict(asked_rep_total, answer_rep_total)
-                counts.setdefault("repeat", Counter())[got_rep_total] += 1
-                if got_rep_total.startswith("wrong"):
-                    wrong["repeat|repeat|" + got_rep_total] = [
-                        1, [0, "repeat((3,), [10**9] * 3, axis=0)", str(asked_rep_total),
-                            compare.answer_text(answer_rep_total, library)]
-                    ]
-            asked_pad = rules.pad((100,), np.int8(20))
-            pad_fn = library.call("pad")
-            answer_pad = library.answer(lambda a: pad_fn(a, np.int8(20)), [((100,), "float32")])
-            got_pad = verdict(asked_pad, answer_pad)
-            counts.setdefault("pad", Counter())[got_pad] += 1
-            if got_pad.startswith("wrong"):
-                wrong["pad|pad|" + got_pad] = [
-                    1, [0, "pad((100,), np.int8(20))", str(asked_pad), compare.answer_text(answer_pad, library)]
-                ]
-            # Narrow unsigned NumPy integer pad width in mode 'reflect'.
-            asked_pad_reflect = rules.pad((224, 224), np.uint8(3), "reflect")
-            answer_pad_reflect = library.answer(
-                lambda a: pad_fn(a, np.uint8(3), mode="reflect"), [((224, 224), "float32")]
-            )
-            got_pad_reflect = verdict(asked_pad_reflect, answer_pad_reflect)
-            counts.setdefault("pad", Counter())[got_pad_reflect] += 1
-            if got_pad_reflect.startswith("wrong"):
-                wrong["pad|pad|" + got_pad_reflect] = [
-                    1, [0, "pad((224, 224), np.uint8(3), 'reflect')", str(asked_pad_reflect),
-                        compare.answer_text(answer_pad_reflect, library)]
-                ]
-        if name == "array-api-strict":
-            import numpy as np
-
-            # Not in compare_libraries.py's grid; verify `_relabel` preserves `TypeError`.
-            reshape_fn = library.call("reshape")
-            repeat_fn = library.call("repeat")
-            for rule_name, label, call_text, asked_aa, fn in (
-                ("reshape", "reshape", "reshape((2, 3), -1)",
-                 rules.reshape((2, 3), -1), lambda a: reshape_fn(a, -1)),
-                ("reshape", "reshape", "reshape((2, 3), [6])",
-                 rules.reshape((2, 3), [6]), lambda a: reshape_fn(a, [6])),
-                ("repeat", "repeat", "repeat((2, 3), np.int64(2))",
-                 rules.repeat((2, 3), np.int64(2)), lambda a: repeat_fn(a, np.int64(2))),
-            ):
-                answer_aa = library.answer(fn, [((2, 3), "float32")])
-                got_aa = verdict(asked_aa, answer_aa)
-                counts.setdefault(rule_name, Counter())[got_aa] += 1
-                if got_aa.startswith("wrong"):
-                    wrong[f"{rule_name}|{label}|{got_aa}"] = [
-                        1, [0, call_text, str(asked_aa), compare.answer_text(answer_aa, library)]
-                    ]
-        if name == "mlx":
-            # Single-operand (2**31,) safely raises OverflowError in MLX, unlike two-operand calls which SIGABRT.
-            asked = rules.broadcast((2**31,))
-            answer = library.answer(library.call("broadcast_shapes"), ((2**31,),))
-            got = verdict(asked, answer)
-            counts.setdefault("broadcast", Counter())[got] += 1
-            if got.startswith("wrong"):
-                wrong["broadcast|broadcast_shapes|" + got] = [
-                    1, [0, "broadcast_shapes((2**31,))", str(asked), compare.answer_text(answer, library)]
-                ]
-            # Bare NumPy integer scalar as shape raises RuntimeError (std::bad_cast) in mx.zeros.
-            import numpy as np
-
-            asked_like = rules.like((), np.int64(2))
-            like_fn = library.call("zeros_like")
-            answer_like = library.answer(lambda a: like_fn(a, shape=np.int64(2)), [((), "float32")])
-            got_like = verdict(asked_like, answer_like)
-            counts.setdefault("like", Counter())[got_like] += 1
-            if got_like.startswith("wrong"):
-                wrong["like|zeros_like|" + got_like] = [
-                    1, [0, "like((), np.int64(2))", str(asked_like), compare.answer_text(answer_like, library)]
+        for probe in EXTRA_PROBES:
+            if name not in probe.libraries:
+                continue
+            asked_extra = probe.ask(rules)
+            answer_extra = probe.answer(library)
+            got_extra = verdict(asked_extra, answer_extra)
+            counts.setdefault(probe.rule, Counter())[got_extra] += 1
+            if got_extra.startswith("wrong"):
+                wrong[f"{probe.rule}|{probe.label}|{got_extra}"] = [
+                    1, [0, probe.call_text, str(asked_extra), compare.answer_text(answer_extra, library)]
                 ]
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
             "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},

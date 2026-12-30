@@ -64,9 +64,6 @@ INDEXING = Indexing(
     empty_ellipsis_separates=True,
     # The masks first, then the integers, and the arrays broadcast last.
     masks_before_broadcast=True,
-    empty_nested_list=None,
-    list_as_tuple=False,
-    numpy_bool=True,
     lone_key_taken=False,
     zero_step_unknown=None,
     negative_doubled=False,
@@ -223,7 +220,6 @@ ARGUMENTS = Arguments(
     negative_size=True,
     pad_width_signed=True,
     numpy_casts=True,
-    declared_types=False,
     int32_arguments=MappingProxyType({}),
 )
 
