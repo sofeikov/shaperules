@@ -10,7 +10,16 @@ from types import EllipsisType
 from typing import Any, cast
 
 from . import _fast, _slices
-from ._assemble import assemble, below_when_large, between, check_only, doubted_empty, meet, stretch_split
+from ._assemble import (
+    apart_when_large,
+    assemble,
+    below_when_large,
+    between,
+    check_only,
+    doubted_empty,
+    meet,
+    stretch_split,
+)
 from ._cases import Later, either, split, split_open, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated
@@ -32,12 +41,15 @@ from .dims import (
     as_shape,
     at_least,
     at_most,
+    bounds,
     dim,
     equal,
     fmt,
     fmt_shape,
     fresh,
+    neg,
     never_negative,
+    never_positive,
     prod,
     rank_low,
     ranked,
@@ -266,6 +278,8 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         return Unknown(doubled_doubt.reason, likely)
     if isinstance(standard, Unknown):
         # The Array API may refuse the key where its sizes are not known; elsewhere NumPy's answer stands.
+        if isinstance(standard.likely, Refused):
+            return Unknown(standard.reason, standard.likely)
         likely = answer.likely if isinstance(answer, Unknown) else answer
         return Unknown(standard.reason, likely)
     if ix.max_index_arrays is None:
@@ -389,11 +403,15 @@ def _standard(
             within = _within(bound, size)
             if within is False:
                 return Refused(ix.slice_bounds)
-            if within is None and doubt is None:
-                doubt = Unknown(
-                    f"index: {name} refuses a slice bound outside its axis, and {fmt(bound)} may be outside "
-                    f"-{fmt(size)} to {fmt(size)}"
-                )
+            if within is None:
+                bound_likely = Refused(ix.slice_bounds) if _outside_when_large(bound, size) else None
+                if doubt is None or (bound_likely is not None and not isinstance(doubt.likely, Refused)):
+                    low = f"-{fmt(size)}" if isinstance(size, AnyDim) else fmt(neg(size))
+                    doubt = Unknown(
+                        f"index: {name} refuses a slice bound outside its axis, and {fmt(bound)} may be outside "
+                        f"{low} to {fmt(size)}",
+                        bound_likely,
+                    )
     return doubt
 
 
@@ -438,6 +456,21 @@ def _within(bound: Dim, size: Dim) -> bool | None:
     if at_most(above, -1) or at_most(below, -1):
         return False
     return None
+
+
+def _outside_when_large(bound: Dim, size: Dim) -> bool:
+    """Whether `bound` falls outside `-size` to `size` whenever unbounded names grow large."""
+    if isinstance(bound, AnyDim) or isinstance(size, AnyDim):
+        return False
+    for margin in (sub(size, bound), add(size, bound)):
+        if isinstance(margin, AnyDim):
+            continue
+        if below_when_large(margin, 0):
+            return True
+        low, high = bounds(margin)
+        if high is not None and low is None:
+            return True
+    return False
 
 
 def _doubled(entries: Shape, items: list[Any]) -> tuple[list[Any], Unknown[Shape] | None]:
@@ -813,16 +846,35 @@ _Met = tuple[Outcome[Shape], Later, bool]
 """A check NumPy makes before the arrays, its piece of the cases, and whether it is the step of a slice."""
 
 
-def _step_doubt(item: object) -> _Met | None:
-    """The check of a slice whose step is a size that may be 0: NumPy's `ValueError` there. None for any other item."""
+def _step_doubt(item: object, ix: Indexing | None = None) -> _Met | None:
+    """The check of a slice whose step is a size that may be 0 (or negative if refused). None for any other item."""
     if not isinstance(item, slice):
         return None
     step = _slices.part(item.step)
     if step is None or _slices.step_sign(step) is not None:
         return None
-    check: Unknown[Shape] = Unknown(f"the slice's step {fmt(step)} must not be 0", Known(()))
+    if ix is not None and ix.negative_step is not None:
+        neg_refusal = Refused(ix.negative_step)
+        check_likely: Known[Shape] | Refused = (
+            neg_refusal if never_positive(step) or below_when_large(step, 0) else Known(())
+        )
+        check: Unknown[Shape] = Unknown(f"the slice's step {fmt(step)} must be at least 1", check_likely)
+        piece: Later = None if isinstance(step, AnyDim) else partial(_positive_step_cases, step, neg_refusal)
+        return check, piece, True
+    check = Unknown(f"the slice's step {fmt(step)} must not be 0", Known(()))
     piece = None if isinstance(step, AnyDim) else partial(either, compare(step, "==", 0), _STEP_ZERO, Known(()))
     return check, piece, True
+
+
+def _positive_step_cases(step: Dim, neg_refusal: Refused) -> Split | Known[Sizes] | Refused | None:
+    """The cases of a slice step under a library that refuses negative steps."""
+    if isinstance(step, AnyDim):
+        return None
+    return split([
+        Case(compare(step, "==", 0), _STEP_ZERO),
+        Case(compare(step, "<=", -1), neg_refusal),
+        Case(compare(step, ">=", 1), Known(())),
+    ])
 
 
 def _stopped(
@@ -840,7 +892,7 @@ def _stopped(
         return _with_steps(
             _zero_step(checks, pieces, step), [*met, (refusal, refusal, False)], cased=pieces is not None
         )
-    doubt = _step_doubt(item)
+    doubt = _step_doubt(item, ix)
     if doubt is not None:
         met.append(doubt)
     return None
@@ -866,6 +918,10 @@ def _with_steps(answer: Outcome[Shape], met: Sequence[_Met], cased: bool = True)
     elif isinstance(answer, Refused):
         refusal, before = answer, list(met)
     else:
+        if isinstance(answer, Unknown) and not isinstance(answer.likely, Refused):
+            for check, _, is_step in met:
+                if is_step and isinstance(check, Unknown) and isinstance(check.likely, Refused):
+                    return Unknown(f"{check.reason}; {answer.reason}", check.likely, answer.doubts, answer.partial)
         return answer
     if refusal.refusal.kind == "slice-step-zero":
         # A step of 0 raises that refusal too: only a step before a check that may refuse is read.
@@ -1141,7 +1197,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 kept.append(1)
                 kept_pieces.append(1)
             else:
-                doubt = _step_doubt(item)
+                doubt = _step_doubt(item, ix)
                 if doubt is not None and zero is None:
                     met.append(doubt)
                 size = cast(Dim, operand[axis])
@@ -1566,10 +1622,12 @@ def _as_equal(joined: Outcome[Shape], apart: Refused) -> Outcome[Shape]:
 
     Each doubt is named `"index-broadcast"`, the refusal it would be, and
     one that `broadcast` left with no likely size (two names) takes the
-    first of them. The likely shape is then the partial shape with each
-    doubt's size, unless a doubt is likely a refusal: sizes never equal,
-    which fit only if one of them is 1. That refusal is `apart`, NumPy's
-    `IndexError`, not the `ValueError` of `broadcast`.
+    first of them unless two of its sizes differ whenever no name is 0 or 1
+    (as `n - k` and `n` do), in which case it keeps no likely size. The
+    likely shape is then the partial shape with each doubt's size, unless
+    a doubt is likely a refusal: sizes never equal, which fit only if one
+    of them is 1. That refusal is `apart`, NumPy's `IndexError`, not the
+    `ValueError` of `broadcast`.
     """
     if isinstance(joined, Refused):
         return apart
@@ -1581,7 +1639,11 @@ def _as_equal(joined: Outcome[Shape], apart: Refused) -> Outcome[Shape]:
     def settled(doubt: Doubt) -> Doubt:
         likely = doubt.likely
         if likely is None:
-            likely = Known(next((d for d in doubt.sizes if not isinstance(d, AnyDim)), ANY))
+            distinct = tuple(d for d in doubt.sizes if not isinstance(d, AnyDim))
+            if any(apart_when_large(a, b) for i, a in enumerate(distinct) for b in distinct[i + 1:]):
+                likely = None
+            else:
+                likely = Known(distinct[0] if distinct else ANY)
         elif isinstance(likely, Refused):
             likely = apart
         return Doubt("index-broadcast", doubt.sizes, doubt.axis, likely)

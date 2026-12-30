@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from . import forms
 from ._cases import split
-from ._context import ACTIVE
+from ._context import ACTIVE, LIBRARY
 from ._read import is_scalar_int
 from .cases import TRUE, Case, Condition, Split, all_of, compare
 from .dims import (
@@ -814,7 +814,7 @@ def _remove_mono(mono: forms.Monomial, divisor: forms.Monomial) -> forms.Monomia
     return tuple(rest)
 
 
-def _poly_divmod(numer: Dim, denom: PolyForm) -> tuple[Dim, Dim] | None:
+def _poly_divmod(numer: Dim, denom: PolyForm, lead_index: int = 0) -> tuple[Dim, Dim] | None:
     """Split `numer` as `q * denom + r` with polynomial division, or None when unresolvable."""
     exact = exact_div(numer, denom)
     if exact is not None:
@@ -823,7 +823,7 @@ def _poly_divmod(numer: Dim, denom: PolyForm) -> tuple[Dim, Dim] | None:
         return 0, numer
     if isinstance(numer, AnyDim) or not denom.terms:
         return None
-    lead_mono, lead_coeff = denom.terms[0]
+    lead_mono, lead_coeff = denom.terms[lead_index]
     remainder = numer
     quotient = forms.ZERO
     for _ in range(4 * forms.MAX_TERMS):
@@ -855,6 +855,24 @@ def _poly_divmod(numer: Dim, denom: PolyForm) -> tuple[Dim, Dim] | None:
     return norm_q, norm_r
 
 
+def _poly_divmods(numer: Dim, denom: PolyForm) -> list[tuple[Dim, Dim]]:
+    """Candidate `(q, r)` splits of `numer = q * denom + r`, independent of which term sorts first."""
+    exact = exact_div(numer, denom)
+    if exact is not None:
+        return [(exact, 0)]
+    if isinstance(numer, int):
+        return [(0, numer)]
+    if isinstance(numer, AnyDim) or not denom.terms:
+        return []
+    indices = [i for i, (mono, _) in enumerate(denom.terms) if mono] or [0]
+    found: list[tuple[Dim, Dim]] = []
+    for i in indices:
+        dm = _poly_divmod(numer, denom, i)
+        if dm is not None and dm not in found:
+            found.append(dm)
+    return found
+
+
 def _symbolic_ceil_div(span: Dim, k: Dim) -> Dim | None:
     """Prove `ceil(span / k)` where `k` is already known to be at least 1, or return None."""
 
@@ -871,24 +889,22 @@ def _symbolic_ceil_div(span: Dim, k: Dim) -> Dim | None:
             if never_positive(s):
                 return 0
             return None
-        dm = _poly_divmod(s, d)
-        if dm is None:
-            return None
-        q, r = dm
-        if r == 0:
-            return q if never_negative(q) else None
-        if at_least(r, 1) and never_negative(sub(d, r)):
-            if never_negative(q) or (never_negative(add(q, 1)) and never_negative(s)):
-                out = add(q, 1)
-                return None if isinstance(out, AnyDim) else out
-        rem_neg = neg(r)
-        if (
-            not isinstance(rem_neg, AnyDim)
-            and at_least(rem_neg, 1)
-            and never_negative(sub(sub(d, 1), rem_neg))
-            and (at_least(q, 1) or (never_negative(q) and never_negative(s)))
-        ):
-            return q
+        for q, r in _poly_divmods(s, d):
+            if r == 0:
+                if never_negative(q):
+                    return q
+                continue
+            if at_least(r, 1) and never_negative(sub(d, r)):
+                if never_negative(q) or (never_negative(add(q, 1)) and never_negative(s)):
+                    out = add(q, 1)
+                    if not isinstance(out, AnyDim):
+                        return out
+            if (
+                never_positive(r)
+                and never_negative(add(sub(d, 1), r))
+                and (at_least(q, 1) or (never_negative(q) and never_negative(s)))
+            ):
+                return q
         return None
 
     found = _check_pair(span, k)
@@ -918,7 +934,12 @@ def _symbolic_step_length(size: Dim, start: Dim | None, stop: Dim | None, step: 
     if sign == 0:
         raise ValueError("slice step cannot be zero")
     if sign is None:
-        if not isinstance(size, AnyDim) and bounds(size) == (0, 0) and unequal(step, 0):
+        if (
+            not isinstance(size, AnyDim)
+            and bounds(size) == (0, 0)
+            and unequal(step, 0)
+            and LIBRARY.get().indexing.negative_step is None
+        ):
             return Known(0)
         return unknown
     forward = sign == 1
