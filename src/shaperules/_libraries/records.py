@@ -822,49 +822,6 @@ class Arguments:
     False, the rule reads the widths as integers and answers `Unknown` for
     a mode it does not cover, as it did before.
     """
-    keepdims_integer: frozenset[str]
-    """The rules, keyed as `several_axes` keys them, whose `keepdims` the library converts to an integer.
-
-    NumPy's reductions written in C, and those that pass `keepdims` on to
-    them (`mean`, `std`, `var`, `average`, the `nan` ones but `nanmedian`
-    and the quantiles), raise `TypeError` for `None`, a float, a text or a
-    bool array with no axes, and from NumPy 2.3 for `np.True_`, and
-    `OverflowError` for an integer that does not fit a C `int`. `median`,
-    the quantiles and `argmax` read it by its truth. torch and JAX: none.
-    """
-    keepdims_whole_unread: frozenset[str]
-    """The rules of `keepdims_integer` that, given no axis and a false `keepdims`, return before converting it.
-
-    NumPy's `count_nonzero` counts the whole array where `axis is None and
-    not keepdims`, so `keepdims=None` is taken there and refused over an
-    axis. torch and JAX: none.
-    """
-    keepdims_after_range: frozenset[str]
-    """The rules of `keepdims_integer` that bring each axis into range before they convert `keepdims`.
-
-    NumPy's `mean`, `std`, `var`, `average`, `nanstd` and `nanvar` bring
-    the axes into range in Python before the reduction in C converts
-    `keepdims`, so an axis out of range or past a C `int` is refused
-    before a `keepdims` that is not an integer, `np.True_` too, under
-    every NumPy. The reductions written in C convert `keepdims` first.
-    torch and JAX: none.
-    """
-    keepdims_after_repeated: frozenset[str]
-    """The rules of `keepdims_after_range` that also look for an axis named twice before they convert `keepdims`.
-
-    All of NumPy's but `mean`, which leaves that to the reduction in C,
-    after `keepdims`. torch and JAX: none.
-    """
-    empty_in_c: frozenset[str]
-    """The rules, keyed as `several_axes` keys them, that hand their axis and `keepdims` to a reduction written in C
-    where the array holds no element.
-
-    NumPy's `nanmedian`, `nanquantile` and `nanpercentile` return
-    `np.nanmean(a, axis, keepdims=keepdims)` for an empty array, which
-    reads both as `sum` does: several axes only as a tuple, an axis from
-    2**31 a `ValueError`, and `keepdims` as an integer. Elsewhere they
-    read them as `median` does. torch and JAX: none.
-    """
     ravel_axis: frozenset[str]
     """The rules, keyed as `several_axes` keys them, that read the axis -2**31 as no axis, the array flattened.
 

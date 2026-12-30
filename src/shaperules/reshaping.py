@@ -37,7 +37,6 @@ from ._read import (
     past_int32,
     ravelled,
     text_integer,
-    wide_axes,
 )
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
@@ -905,7 +904,7 @@ def concatenate(
     """
     if ravelled("concatenate", axis):
         axis = None
-    wide = one_axis("concatenate", axis) or wide_axes("concatenate", axis)
+    wide = one_axis("concatenate", axis)
     if wide is not None:
         return wide
     library = LIBRARY.get()
@@ -1044,7 +1043,7 @@ def stack(shapes: Sequence[ShapeLike | str], axis: _AxisInt = 0, *, facts: Facts
     """
     if axis is None and LIBRARY.get().joins.stack_none_is_zero:
         axis = 0
-    spelled = one_axis("stack", axis, allow_none=False) or wide_axes("stack", axis)
+    spelled = one_axis("stack", axis, allow_none=False)
     every = [as_shape(s) for s in shapes]
     if not every:
         return refused("join-empty", "stack: need at least one array")
