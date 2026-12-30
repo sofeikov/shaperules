@@ -172,6 +172,7 @@ FUNCTIONS = Functions(
     broadcast_needs_shapes=False,
     like_shape=True,
     int_as_shape=frozenset({Rule.TILE, Rule.RESHAPE, Rule.BROADCAST_TO, Rule.BROADCAST}),
+    broadcast_numpy_sizes=True,
     reshape_takes_list=True,
     reshape_negative_unknown=None,
 )

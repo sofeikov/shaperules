@@ -13,6 +13,7 @@ import operator
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
+from numbers import Number
 from typing import Any, NamedTuple, cast
 
 from . import forms
@@ -96,7 +97,7 @@ PAD_MODES = (
 @gated
 @uses_facts
 def like(
-    shape: ShapeLike | str, new_shape: ShapeLike | str | int | None = None, *, facts: Facts | None = None
+    shape: ShapeLike | str, new_shape: ShapeLike | DimLike | None = None, *, facts: Facts | None = None
 ) -> Outcome[Shape]:
     """The shape of `numpy.zeros_like`, `ones_like`, `empty_like` and `full_like`.
 
@@ -105,7 +106,7 @@ def like(
 
     Args:
         shape: The shape of the operand.
-        new_shape: The `shape=` argument. An integer is a shape of one
+        new_shape: The `shape=` argument. One size is a shape of one
             axis. A size that may be negative, such as `n - 1`, answers
             `Unknown`.
         facts: Facts about the names, which the proofs use. None states none.
@@ -1572,7 +1573,25 @@ def _value_key(value: object) -> tuple[Any, ...]:
         return (bool, bool(value))
     if is_one(value):
         return (int, as_integer(value))
-    return (type(value), value)
+    return _nan_key(value) or (type(value), value)
+
+
+def _nan_key(value: object) -> tuple[Any, ...] | None:
+    """What stands for a value that is or holds `nan`, which does not equal itself; None for any other value.
+
+    Two values have the same key where they would be equal if `nan` equalled `nan`, whatever their types: `float`,
+    `complex`, a NumPy scalar or an array with no axes. A setting of `nan` is one setting (#514).
+    """
+    kind = getattr(getattr(value, "dtype", None), "kind", None)
+    if kind in ("m", "M") and getattr(value, "ndim", None) == 0:
+        # NumPy's `NaT`: one of `datetime64` and one of `timedelta64`, in any unit.
+        return ("NaT", kind) if value != value else None
+    if getattr(value, "ndim", None) == 0 and callable(getattr(value, "item", None)):
+        value = cast(Any, value).item()
+    if not isinstance(value, Number) or value == value:
+        return None
+    number = complex(cast(Any, value))
+    return ("nan", *("nan" if part != part else part for part in (number.real, number.imag)))
 
 
 def _rule_key(rule: FoundRule) -> tuple[tuple[int | None, ...], tuple[tuple[str, tuple[Any, ...]], ...]]:
@@ -1738,7 +1757,7 @@ def _same_settings(found: Sequence[tuple[str, Any]], given: Sequence[tuple[str, 
 
     An integer matches an integer of any type, not a float or a bool, which
     NumPy refuses where it reads an integer: `axis=0.0` and `axis=False`
-    are not `axis=0`.
+    are not `axis=0`. `nan` matches `nan`.
     """
     return len(found) == len(given) and all(
         name == other and _same_value(value, wanted)
@@ -1763,6 +1782,9 @@ def _same_value(found: object, given: object) -> bool:
     if isinstance(found, str):
         # NumPy reads text settings, `kind=` and `order=`, as text only: not a NumPy array of text.
         return isinstance(given, str) and found == given
+    nan = _nan_key(found)
+    if nan is not None:
+        return nan == _nan_key(given)
     try:
         return bool(found == given)
     except (TypeError, ValueError):

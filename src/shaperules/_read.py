@@ -216,11 +216,23 @@ class TargetShape:
 
 
 def _is_one_size(value: object, *, text_as_one: bool = False) -> bool:
-    """Whether a target shape argument is written as one size rather than a sequence of them."""
-    if isinstance(value, str):
-        return text_as_one and "," not in value and value.strip() not in ("", "()")
-    from .dims import AnyDim
+    """Whether a target shape argument is written as one size rather than a sequence of them.
 
+    With `text_as_one`, so is a text of one size and no comma, `"n"` or `"(n)"`, as Python reads `n` and `(n)`. A run
+    of axes, `"*B"`, stands for several sizes, and a text that is no size is left for `as_shape` to refuse.
+    """
+    from .dims import AnyDim, _formula, listed
+
+    if isinstance(value, str):
+        if not text_as_one or "," in value:
+            return False
+        parts = listed(value)
+        if not parts or parts[0].startswith("*"):
+            return False
+        try:
+            return parts[0] == "?" or _formula(parts[0]) is not None
+        except ValueError:
+            return False
     return isinstance(value, (AnyDim, PolyForm)) or is_one(value)
 
 

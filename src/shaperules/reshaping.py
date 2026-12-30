@@ -207,7 +207,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         return Unknown("reshape: the number of elements is not known", Known(filled(ANY)))
     known = ACTIVE.get()
     allowed = {*names(total), *names(rest)}
-    best = _BestQuotient(allowed)
+    best = _BestQuotient(allowed, None if isinstance(rest, int) else known)
     reduced: tuple[Dim, Dim, int] | None = None
     rest_positive = at_least(rest, 1)
 
@@ -283,6 +283,12 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             if (wt, wr) not in stage1:
                 stage1.append((wt, wr))
     for num, den in stage1:
+        outcome = _try_pair(num, den, unscaled=True)
+        if outcome is not None:
+            return outcome
+    if known is not None and best.hole is not None and best.rank < 2:
+        # The quotient names a size that is not in the call: put in only what the names of the call write.
+        num, den = _written_in(allowed, total, rest, known)
         outcome = _try_pair(num, den, unscaled=True)
         if outcome is not None:
             return outcome
@@ -365,23 +371,49 @@ def _found_quotient(
 
 
 class _BestQuotient:
-    """Tracks the highest-ranked `-1` quotient candidate (`local+pos > local+cond > foreign+pos > foreign+cond`)."""
+    """Tracks the highest-ranked `-1` quotient candidate (`local+pos > local+cond > foreign+pos > foreign+cond`).
 
-    __slots__ = ("allowed", "hole", "rank")
+    A quotient that `known` fixes to an integer is that integer: `(m+1)//2` is 1 where `m == 1`.
+    """
 
-    def __init__(self, allowed: set[str]) -> None:
+    __slots__ = ("allowed", "hole", "known", "rank")
+
+    def __init__(self, allowed: set[str], known: Facts | None) -> None:
         self.allowed = allowed
+        self.known = known
         self.hole: Dim | None = None
         self.rank = -1
 
     def consider(self, hole: Dim, positive: bool) -> bool:
         """Record `(hole, positive)`; return True when a local proven-positive quotient is found."""
+        if self.known is not None and not isinstance(hole, int):
+            hole = next((way for (way,) in self.known._ways(hole) if isinstance(way, int) and way >= 0), hole)
         local = set(forms.names(hole)) <= self.allowed
         rank = (2 if local else 0) + (1 if positive else 0)
         if rank > self.rank:
             self.hole = hole
             self.rank = rank
         return self.rank == 3
+
+
+def _written_in(allowed: set[str], total: Dim, rest: Dim, known: Facts) -> tuple[Dim, ...]:
+    """The pair with each name that `known` fixes written as its value, where names of `allowed` write that value.
+
+    With `m == n` and `a == h*w`, `m*(a//2)` over `n` is `m*(a//2)` over `m`: `a` stays, since the call has no `h`.
+    Names of one value that the call cannot write are written as the first of them.
+    """
+    # `_fixed` writes each value as far as the facts go: with `w == 2*b` and `b == h*m`, that of `w` is `2*h*m`.
+    stated = {who: to for who, op, to in known._stated if op == "==" and set(forms.names(to)) <= allowed}
+    values: dict[str, int | PolyForm] = {}
+    first: dict[PolyForm, str] = {}
+    for name in sorted(allowed):
+        value = known._fixed.get(name)
+        if isinstance(value, PolyForm) and not set(forms.names(value)) <= allowed:
+            given = stated.get(name)
+            value = given if isinstance(given, PolyForm) else forms.atom(first.setdefault(value, name))
+        if value is not None and value != forms.atom(name):
+            values[name] = value
+    return known._written((total, rest), values)
 
 
 def _scaled_pair(total: Dim, rest: Dim, known: Facts) -> tuple[Dim, Dim] | None:

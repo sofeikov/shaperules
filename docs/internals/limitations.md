@@ -64,7 +64,7 @@ Public rules, helpers and search entry points enforce explicit ceilings so patho
 | Surface | Ceiling | Past the ceiling |
 |---|---|---|
 | Axis-range integers (`axis`, `axes`, `source`, `destination`, `axis1`, `axis2`, `tensordot.axes`, `diff.n`) | `[-1024, 1024]` (`_gate.AXIS_LIMIT`) | `sr.UnsupportedArgument` |
-| Size-range integers and formula literals (shapes, strides, `newshape`, `target`, `broadcast` scalars) | `[-10**15, 10**15]` (`_gate.SIZE_LIMIT`) | `sr.UnsupportedArgument` |
+| Size-range integers and formula literals (shapes, strides, `newshape`, `target`, `broadcast` scalars, `Mask` / `IntArray` shapes and a `Mask`'s `length`) | `[-10**15, 10**15]` (`_gate.SIZE_LIMIT`) | `sr.UnsupportedArgument` |
 | Control-argument integers and formula literals (`repeats`, `reps`, `pad_width`, `kth`, slices, index items/lists) | `[-10**9, 10**9]` (`_gate.CONTROL_LIMIT`) | `sr.UnsupportedArgument` |
 | Input shape rank, `rank` argument, axis sequences, `Mask` / `IntArray` rank | `<= 32` (`_gate.MAX_AXES`) | `sr.UnsupportedArgument` |
 | Index-key tuple length | `<= 32` (`_gate.MAX_KEY`) | `sr.UnsupportedArgument` |

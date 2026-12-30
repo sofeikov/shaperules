@@ -120,7 +120,7 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.functions, TORCH.functions) == {
         "clip_needs_a_bound", "expand_dims_one_axis", "repeat_scalar_axis", "repeat_negative_refused",
         "diff_needs_an_axis", "searchsorted_batched", "pad_last_axes", "pad_negative", "diff_ends_strict",
-        "broadcast_to_keeps_size",
+        "broadcast_to_keeps_size", "broadcast_numpy_sizes",
         "int_as_shape",
     }
     assert TORCH.functions.repeat_scalar_axis is ScalarRepeat.REFUSED

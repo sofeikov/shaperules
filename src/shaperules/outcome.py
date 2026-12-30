@@ -295,9 +295,10 @@ class Unknown(Generic[T_co]):
     partial: tuple[Any, ...] | None = field(default=None, repr=False)
     # The cases, or what writes them on first read: most callers never read
     # them, and writing them can cost far more than the rule itself. A text
-    # says why they could not be written, where that is not `reason`.
+    # says why they could not be written, where that is not `reason`. An
+    # argument of the class only so that `dataclasses.replace` hands them on.
     _cases: Cases | str | Callable[[], Cases | str | None] | None = field(
-        default=None, init=False, repr=False, compare=False
+        default=None, repr=False, compare=False, kw_only=True
     )
 
     @property

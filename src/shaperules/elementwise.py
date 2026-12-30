@@ -346,7 +346,7 @@ def _sizes_kept(source: Shape, wanted: tuple[Dim | Run | int, ...]) -> Outcome[S
 @gated
 @uses_facts
 def broadcast_to(
-    shape: ShapeLike | str, target: ShapeLike | str | int, *, facts: Facts | None = None
+    shape: ShapeLike | str, target: ShapeLike | DimLike, *, facts: Facts | None = None
 ) -> Outcome[Shape]:
     """The shape of `numpy.broadcast_to`: the target, when the array stretches to it.
 
@@ -367,8 +367,8 @@ def broadcast_to(
 
     Args:
         shape: The shape of the array.
-        target: The shape asked for. An integer is a shape of one axis,
-            where the library takes one. Where the library keeps a size
+        target: The shape asked for. One size, `3`, `"n"` or a form, is a
+            shape of one axis, where the library takes one. Where the library keeps a size
             for -1, as torch does, -1 at an axis of the array is its size.
             A size that may be negative, such as `n - 1`, answers
             `Unknown`, as `like` does, unless the call is refused where
@@ -392,7 +392,7 @@ def broadcast_to(
         '(*B, 3)'
     """
     source = as_shape(shape)
-    parsed_target = read_target_shape(Rule.BROADCAST_TO, target, noun="target")
+    parsed_target = read_target_shape(Rule.BROADCAST_TO, target, text_as_one=True, noun="target")
     if isinstance(parsed_target, Refused):
         return parsed_target
     raw_items, neg_positions = parsed_target.items, parsed_target.negative

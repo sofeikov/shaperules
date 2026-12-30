@@ -241,7 +241,7 @@ mlx returns one operand as it is, reading neither the axis nor the operand's axe
 - **`broadcast`**: an axis size outside signed 32-bit integers, where `mx.broadcast_shapes` aborts with `SIGABRT` on two-operand calls.
 - **`concatenate`**: one operand, which MLX gives back as it is, the axis unchecked: `concatenate([a(2,)], axis=3)` is `(2,)`.
 - **`like`**: a bare NumPy integer scalar as `shape`, where `mx.zeros` raises `RuntimeError: std::bad_cast`.
-- **`pad`**: mode `"edge"` of an axis that may hold no element, padded on one side only, by an edge it does not have.
+- **`pad`**: mode `"edge"` of an axis that may hold no element, padded on either side, by an edge it does not have.
 - **`reduce_shape`**: `median` over no axes, `axis=()`, of an array with axes, which MLX refuses where every other reduction takes it as no axes.
 - **`vecdot`**: operands of different ranks. MLX does not move the axis to the end of each operand: it reads the axis from the front of each, then broadcasts the operands as they are. With the ranks equal it answers as NumPy does.
 

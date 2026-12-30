@@ -177,6 +177,7 @@ FUNCTIONS = Functions(
     like_shape=True,
     # `mx.tile` takes one count; `mx.reshape` and `mx.broadcast_to` refuse one size with `TypeError`.
     int_as_shape=frozenset({Rule.TILE}),
+    broadcast_numpy_sizes=True,
     reshape_takes_list=True,
     # `mx.reshape(mx.zeros(6), (-2, -3))` returns shape `(-2, -3)` and `mx.reshape(mx.zeros(0), (0, -2))` `(0, -2)`.
     reshape_negative_unknown=(

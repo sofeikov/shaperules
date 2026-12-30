@@ -502,10 +502,11 @@ JAX32 = MappingProxyType({
     ("where", "broadcast"): "ValueError",
 })
 
-# MLX, version 0.32.5: 103 (rule, kind) pairs.
+# MLX, version 0.32.5: 104 (rule, kind) pairs.
 MLX = MappingProxyType({
     ("arg_reduce", "axis-not-integer"): "TypeError",
     ("arg_reduce", "axis-out-of-range"): "Exception",
+    ("arg_reduce", "reduce-empty-array"): "ValueError",
     ("broadcast", "broadcast"): "ValueError",
     ("broadcast_arrays", "broadcast"): "ValueError",
     ("broadcast_to", "broadcast-to"): "ValueError",

@@ -98,7 +98,7 @@ A function is called a few thousand times, on arrays of up to a few thousand ele
 
 ```
 
-`function_shape` takes the operands' shapes, and a size for an integer operand, and the settings, which must be those the rule was found with. Where the sizes may fall where the function raised, the reason says so. Where they surely do, the likely reading is a `Refused` of kind `found`:
+`function_shape` takes the operands' shapes, and a size for an integer operand, and the settings, which must be those the rule was found with; `nan` is the same setting as `nan`. Where the sizes may fall where the function raised, the reason says so. Where they surely do, the likely reading is a `Refused` of kind `found`:
 
 ```python
 >>> sr.function_shape("numpy.take", ("n", "m"), ("k",), settings={"axis": 0}).reason

@@ -200,6 +200,8 @@ FUNCTIONS = Functions(
     broadcast_needs_shapes=False,
     like_shape=True,
     int_as_shape=frozenset(),
+    # `torch.broadcast_shapes((np.int64(2),), (2,))` raises `AssertionError`.
+    broadcast_numpy_sizes=False,
     reshape_takes_list=True,
     reshape_negative_unknown=None,
 )

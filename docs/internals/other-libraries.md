@@ -139,7 +139,7 @@ Four are MLX's bugs, which answer `Unknown` (`shaperules._dialect.MLX_BUGS`), ea
 
 - **`vecdot` of operands of different ranks.** With the ranks equal MLX answers as NumPy in every cell. With them different it does not move the axis to the end of each operand: it brings a negative axis into range by the larger rank and requires it in range of both, compares the two sizes at that position counted from the front of each operand, then broadcasts the operands as they are and sums over the axis. So `vecdot(a(0,), a(0, 0), axis=-1)` is refused, `ValueError`, where NumPy gives `(0,)` (660 cells, every negative axis of the grid with the ranks different and 180 with axis 0), and `vecdot(a(0,), a(0, 1), axis=0)` is `(0,)` where NumPy gives `(1,)` (90).
 - **`concatenate` of one operand** gives it back as it is, the axis unchecked: `concatenate([a()], axis=0)` is `()` and `concatenate([a(2,)], axis=3)` is `(2,)` (177).
-- **`pad` in mode `"edge"` of an axis that may hold no element**, padded on one side only.
+- **`pad` in mode `"edge"` of an axis that may hold no element**, padded on either side.
 - **`median` over no axes**, `axis=()`, of an array with axes is refused, where every other reduction takes it as no axes.
 
 MLX holds every rule its property tests pass for, the element-type rules and the plain helpers (`_dialect.MLX_HELD`). It does not hold `partition` and `argpartition`, since its `kth` must be one integer and is checked against the axis even of an empty array, nor the rules torch and JAX leave out (`_dialect.MLX_NOT_HELD`).
