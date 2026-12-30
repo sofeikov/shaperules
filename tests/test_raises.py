@@ -144,6 +144,21 @@ def test_multi_function_rules_name_narrowest_common_class_468() -> None:
     assert sr.like((3,), (2, -1)).refusal.raises == "ValueError"  # type: ignore[union-attr]
 
 
+def test_cumulative_raises_covers_cumulative_sum_and_cumulative_prod_473() -> None:
+    # Issue #473: under array-api-strict, cumulative_sum raises AxisError while cumulative_prod raises ValueError
+    # on 0-d arrays with an out-of-range axis; the narrowest common base is ValueError.
+    strict = sr.library("array-api-strict")
+    for shape, axis in (((), 1), ((), -2), ((2, 3), 2)):
+        answer = strict.cumulative(shape, axis=axis)
+        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-out-of-range"
+        assert answer.refusal.raises == "ValueError"
+    assert raises.ARRAY_API_STRICT["cumulative", "axis-out-of-range"] == "ValueError"
+    assert sr.cumulative((), axis=1).refusal.raises == "AxisError"  # type: ignore[union-attr]
+    assert sr.library("torch").cumulative((), axis=1).refusal.raises == "IndexError"  # type: ignore[union-attr]
+    assert sr.library("jax").cumulative((), axis=1).refusal.raises == "ValueError"  # type: ignore[union-attr]
+    assert sr.library("mlx").cumulative((), axis=1).refusal.raises == "IndexError"  # type: ignore[union-attr]
+
+
 def test_a_profile_holds_its_map_read_only() -> None:
     held = TORCH.raises
     assert held == raises.TORCH

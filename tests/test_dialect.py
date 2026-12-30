@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy as _copy
 import dataclasses
+import gc
 import importlib.util
 import inspect
 import math
@@ -16,6 +17,7 @@ import pickle
 import sys
 import textwrap
 import types
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -741,6 +743,61 @@ def test_the_limits_are_settings_of_each_library() -> None:
     assert repr(wide) == "shaperules.library('jax', max_axes=3, x64=True)"
     assert pickle.loads(pickle.dumps(wide)) is wide and wide is not sr.library("jax", max_axes=3)
     assert sr.library("numpy", max_axes=np.int64(3)) is sr.library("numpy", max_axes=3)
+
+
+def test_limited_dialect_cache_is_bounded() -> None:
+    """Varying `max_size` / `max_axes` stays bounded in memory while defaults stay cached (#466)."""
+    defaults = [
+        sr.library("numpy"),
+        sr.library("jax"),
+        sr.library("jax", x64=True),
+        sr.library("torch"),
+        sr.library("mlx"),
+        sr.library("array-api-strict"),
+    ]
+    cap = _dialect._LIBRARY_CACHE_SIZE
+    cold = sr.library("numpy", max_size=10_000_001)
+    cold_ref = weakref.ref(cold)
+    del cold
+    hot = sr.library("numpy", max_size=10_000_002)
+
+    for offset in range(cap + 20):
+        sr.library("numpy", max_size=20_000_000 + offset)
+        if offset % (cap // 2) == 0:
+            # Touching `hot` keeps it in the LRU window.
+            assert sr.library("numpy", max_size=10_000_002) is hot
+        assert len(_dialect._LIMITED_DIALECTS) <= cap
+
+    # Unlimited defaults are never evicted by limited calls.
+    assert [
+        sr.library("numpy"),
+        sr.library("jax"),
+        sr.library("jax", x64=True),
+        sr.library("torch"),
+        sr.library("mlx"),
+        sr.library("array-api-strict"),
+    ] == defaults
+    for fresh, saved in zip(
+        (
+            sr.library("numpy"),
+            sr.library("jax"),
+            sr.library("jax", x64=True),
+            sr.library("torch"),
+            sr.library("mlx"),
+            sr.library("array-api-strict"),
+        ),
+        defaults,
+        strict=True,
+    ):
+        assert fresh is saved
+
+    # The evicted dialect is collectible, and re-requesting it still enforces its limit and caches again.
+    gc.collect()
+    assert cold_ref() is None
+    rebuilt = sr.library("numpy", max_size=10_000_001)
+    assert rebuilt is sr.library("numpy", max_size=10_000_001)
+    assert rebuilt.max_size == 10_000_001
+    assert rebuilt.broadcast((10_000_002,), (1,)).refusal.kind == "size-too-large"  # type: ignore[union-attr]
 
 
 def test_every_rule_that_answers_a_shape_or_a_size_is_held_to_the_limits() -> None:

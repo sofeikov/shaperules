@@ -34,7 +34,7 @@ Each rule keeps NumPy's name and arguments. The answer is what the standard's co
 |---|---|
 | `concatenate` | `xp.concat` |
 | `transpose` | `xp.permute_dims`, the axes reversed for `axes=None` |
-| `cumulative` | `xp.cumulative_sum`, of the array flattened for `axis=None` |
+| `cumulative` | `xp.cumulative_sum` and `xp.cumulative_prod`, of the array flattened for `axis=None` |
 | `outer` | `xp.linalg.outer` |
 | `tile` | `xp.tile`, its repetitions a tuple: one repetition `2` stands for `(2,)`, and a list for a tuple |
 | `repeat` | `xp.repeat`, several counts, a tuple or a list, as an array of `int64` |
@@ -112,6 +112,7 @@ index: array-api-strict refuses a slice bound outside its axis, and 5 may be out
 - **`vecdot`** takes a negative axis only, `ValueError` for 0 or more, and pads the shorter operand's shape with 1s in front before it reads the axis: the two padded sizes there must be equal, with no stretching of a 1, and the rest broadcast. So an operand with no axes is taken beside one whose axis has one element, and two with no axes are refused, `IndexError`. Where each operand has the axis among its own, the answer is NumPy's.
 - **`outer`** takes two operands of one axis each.
 - **`squeeze`** needs its axes named: `axis=None` is refused, `ValueError`.
+- **`cumulative`** of a 0-d array with `axis=0` or `axis=-1` answers `Unknown`: `xp.cumulative_sum` returns `(1,)` while `xp.cumulative_prod` raises `ValueError`. An out-of-range axis names `ValueError`, which covers both `AxisError` and `ValueError`.
 - **`reshape`** takes a tuple only: one integer, `-1` too, and a list are refused, `TypeError`. `broadcast_to` takes both.
 - **`repeat`** takes a Python int as its one count: a NumPy integer is refused, `TypeError`.
 - **`zeros_like`** and its kin take no `shape=`: a shape given answers `Unknown`, since no call stands for it.
@@ -131,6 +132,10 @@ Known(value=(3,))
 'squeeze-no-axis'
 >>> strict.squeeze((1, 2), 0)
 Known(value=(2,))
+>>> isinstance(strict.cumulative((), 0), sr.Unknown)
+True
+>>> strict.cumulative((), 1).refusal.raises
+'ValueError'
 >>> strict.reshape((2, 3), -1).refusal.kind
 'shape-not-a-tuple'
 >>> strict.reshape((2, 3), [6]).refusal.kind
@@ -200,6 +205,7 @@ A refusal names the class array-api-strict raises for the call. It runs NumPy un
 ## Answers left `Unknown` by design
 
 - `like` with a `shape=`, which the standard's `zeros_like` has no argument for.
+- `cumulative` of a 0-d array with `axis=0` or `axis=-1`, where `xp.cumulative_sum` returns `(1,)` and `xp.cumulative_prod` raises `ValueError`.
 - A slice bound beside an axis whose size is a name it may pass, and a key with no `...` beside a run of axes, which leaves how many axes the key must name open.
 - `vecdot` with a run where the axis may fall outside an operand's own axes, so the padding is open.
 

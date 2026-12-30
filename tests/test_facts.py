@@ -2016,4 +2016,156 @@ def test_reshape_negative_one_with_equal_and_floor_facts() -> None:
     assert len(even_repairs) == 1 and even_repairs[0].edits == () and even_repairs[0].result == (n, 3)
 
 
+def test_propagate_equations_caps_excluded_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    # sofeikov/shaperules#466 part 3.1: redundant or cyclic linear equations with `not_equal`
+    # must not generate unbounded excluded sets in `_propagate_equations`.
+    from shaperules import facts as facts_mod
+
+    rounds = 0
+    max_set = 0
+    orig_propagate = facts_mod._propagate_equations
+
+    def counted_propagate(
+        equations: Any,
+        low: Any,
+        high: Any,
+        excluded: Any,
+        divisors: Any,
+        low_cap: int,
+        div_cap: int,
+        excl_cap: int,
+    ) -> bool:
+        nonlocal rounds, max_set
+        rounds += 1
+        res = orig_propagate(equations, low, high, excluded, divisors, low_cap, div_cap, excl_cap)
+        for vals in excluded.values():
+            if len(vals) > max_set:
+                max_set = len(vals)
+        return res
+
+    monkeypatch.setattr(facts_mod, "_propagate_equations", counted_propagate)
+
+    # Reproducer from #466 (3 redundant equations) plus 4th and 5th redundant equations.
+    f = sr.Facts().not_equal("a", 6).equal("b", "2*a-3").equal("a", "3*b-6").equal("b", "4*a-9")
+    assert f.bounds("a") == (3, 3)
+    assert f.bounds("b") == (3, 3)
+    assert f.holds({"a": 3, "b": 3}) and not f.holds({"a": 6, "b": 9})
+    assert rounds <= 10
+    assert max_set <= 4
+
+    f5 = f.equal("a", "5*b-12").equal("b", "6*a-15")
+    assert f5.bounds("a") == (3, 3)
+    assert f5.bounds("b") == (3, 3)
+    assert rounds <= 15
+    assert max_set <= 4
+
+    # Unsolved cyclic linear system (not pinned until Z3 runs) stays bounded during propagation.
+    rounds = 0
+    max_set = 0
+    unsolved = (
+        sr.Facts()
+        .not_equal("a", (2**40) * (3**40))
+        .equal("x", "2*a")
+        .equal("x", "3*b")
+        .equal("y", "3*a")
+        .equal("y", "2*b")
+        .equal("z", "5*a")
+        .equal("z", "2*b")
+    )
+    assert all(unsolved.bounds(name) == (0, 0) for name in ("a", "b", "x", "y", "z"))
+    assert max_set <= facts_mod._EXCLUDED_CAP + 4
+    assert rounds < facts_mod._ROUNDS
+
+    monkeypatch.undo()
+
+    # Contradictions on pinned values are still detected, both reduced and unsolved.
+    with pytest.raises(facts_mod.Contradiction):
+        sr.Facts().not_equal("a", 3).equal("b", "2*a-3").equal("a", "3*b-6")
+    with pytest.raises(facts_mod.Contradiction):
+        sr.Facts().not_equal("b", 3).equal("b", "2*a-3").equal("a", "3*b-6")
+    with pytest.raises(facts_mod.Contradiction):
+        (
+            sr.Facts()
+            .not_equal("a", 1)
+            .equal("x", "2*a - 2")
+            .equal("x", "3*b - 3")
+            .equal("y", "3*a - 3")
+            .equal("y", "2*b - 2")
+        )
+
+    # Normal excluded-value propagation and boundary tightening stay exact.
+    fwd = sr.Facts().not_equal("a", 6).equal("b", "2*a-3")
+    assert not sr.dims.can_be("b", 9, fwd)
+    bwd = sr.Facts().not_equal("b", 9).equal("b", "2*a-3")
+    assert not sr.dims.can_be("a", 6, bwd)
+    tight = sr.Facts().at_least("a", 2).at_most("a", 4).equal("b", "2*a-3").not_equal("b", 1)
+    assert tight.bounds("a") == (3, 4) and tight.bounds("b") == (3, 5)
+    tight_b = sr.Facts().at_least("b", 1).equal("b", "2*a-3").not_equal("b", 1)
+    assert tight_b.low("a") == 3 and tight_b.low("b") == 3
+    neg_slope = sr.Facts().at_most("b", 5).equal("b", "7 - 2*a").not_equal("b", 5)
+    assert neg_slope.low("a") == 2 and neg_slope.high("b") == 3
+
+
+def test_bounds_nested_divisions_linear_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    # sofeikov/shaperules#466 part 3.2: `Facts._bounds` and `_interval` must do O(depth)
+    # work on nested floor divisions instead of O(2^depth) or O(depth^2).
+    from shaperules import facts as facts_mod
+
+    bounds_calls = 0
+    interval_calls = 0
+    orig_bounds = sr.Facts._bounds
+    orig_interval = facts_mod._interval
+
+    def counted_bounds(self: sr.Facts, *args: Any, **kwargs: Any) -> tuple[int | None, int | None]:
+        nonlocal bounds_calls
+        bounds_calls += 1
+        return orig_bounds(self, *args, **kwargs)
+
+    def counted_interval(*args: Any, **kwargs: Any) -> tuple[int | None, int | None, bool]:
+        nonlocal interval_calls
+        interval_calls += 1
+        return orig_interval(*args, **kwargs)
+
+    monkeypatch.setattr(sr.Facts, "_bounds", counted_bounds)
+    monkeypatch.setattr(facts_mod, "_interval", counted_interval)
+
+    f_base = sr.Facts().at_least("h", 1)
+    f_within = f_base.at_most("k", "p")
+    f_fixed = f_base.equal("p", "k + 1")
+
+    for depth in (14, 20, 40):
+        size = "h"
+        for _ in range(depth):
+            size = f"(({size})+2*p-k)//2+1"
+        expr = sr.dim(size)
+
+        bounds_calls = interval_calls = 0
+        assert f_base.bounds(expr) == (None, None)
+        assert bounds_calls <= 2 * depth + 1
+        assert interval_calls <= 6 * depth
+
+        bounds_calls = interval_calls = 0
+        assert f_within.bounds(expr) == (1, None)
+        assert bounds_calls <= 2 * depth + 1
+        assert interval_calls <= 12 * depth
+
+        bounds_calls = interval_calls = 0
+        lo_fixed, hi_fixed = f_fixed.bounds(expr)
+        assert lo_fixed is not None and lo_fixed >= 1 and hi_fixed is None
+        assert bounds_calls <= 4 * depth + 2
+        assert interval_calls <= 12 * depth
+
+    monkeypatch.undo()
+
+    # Exact reproducer from #466 returns the same Unknown/likely answer (and Known with k <= p).
+    size14 = "h"
+    for _ in range(14):
+        size14 = f"(({size14})+2*p-k)//2+1"
+    ans = sr.index((size14,), slice(1, None), facts=f_base)
+    assert isinstance(ans, Unknown) and ans.likely == Known((sr.dims.sub(sr.dim(size14), 1),))
+    ans_within = sr.index((size14,), slice(1, None), facts=f_within)
+    assert ans_within == Known((sr.dims.sub(sr.dim(size14), 1),))
+
+
+
 

@@ -11,9 +11,9 @@ comparison's grid. The standard's version is part of the answer: it is in
 another version would be another profile.
 
 Names stay NumPy's: `concatenate` is `xp.concat`, `transpose` is
-`xp.permute_dims`, `cumsum` is `xp.cumulative_sum`, and the call that stands
-for each NumPy function is the one the comparison's adapter makes
-(`tools/libraries.py`). A NumPy reduction the standard has no counterpart
+`xp.permute_dims`, `cumsum` is `xp.cumulative_sum`, `cumprod` is
+`xp.cumulative_prod`, and the call that stands for each NumPy function is
+the one the comparison's adapter makes (`tools/libraries.py`). A NumPy reduction the standard has no counterpart
 for, such as `nanmax`, `median` or `quantile`, has no record here, and the
 rules answer `Unknown` for it, as for a reduction they do not cover. A rule
 of a function the standard does not have, such as `dot` or `pad`, is not
@@ -44,7 +44,7 @@ from .numpy import ARGUMENTS as NUMPY_ARGUMENTS
 from .numpy import INDEXING as NUMPY_INDEXING
 from .numpy import NUMPY
 from .numpy import REDUCTIONS as NUMPY_REDUCTIONS
-from .records import Library, Promotion, Versions
+from .records import Decision, Library, Promotion, Versions
 
 _WHY = "the Array API"
 
@@ -85,6 +85,8 @@ AXES = replace(
     squeeze_needs_an_axis=Refusal(
         "squeeze-no-axis", f"{_WHY}'s squeeze needs its axes named, not axis=None", "ValueError"
     ),
+    # `xp.cumulative_sum(a, axis=0/-1)` gives `(1,)` on 0-d `a`, while `xp.cumulative_prod` raises `ValueError`.
+    cumulative_scalar_axis=Decision.DEPENDS,
 )
 
 PRODUCTS = replace(

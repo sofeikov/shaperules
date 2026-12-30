@@ -183,7 +183,7 @@ def test_a_comparison_of_one_name_is_spelled_as_a_bound() -> None:
     assert compare("2*n", "==", 3) == FALSE
     assert compare("n", ">=", 0) == TRUE
     assert str(compare("n*m", "<=", 0)) == "m*n == 0"
-    assert str(compare("n", "==", "m")) == "n == m"
+    assert str(compare("n", "==", "m")) == "m == n"
 
 
 def test_and_merges_what_is_said_of_one_name() -> None:
@@ -705,7 +705,7 @@ def test_a_size_of_as_many_terms_as_a_size_keeps_is_compared() -> None:
     assert same.holds({**{f"x{i}": 1 for i in range(64)}, "n": 64})
     assert not same.holds({**{f"x{i}": 0 for i in range(64)}, "n": 1})
     assert compare(wide, ">=", wide) == TRUE
-    assert str(compare(wide, ">=", "n")) == f"{sr.fmt(wide)} >= n"
+    assert str(compare(wide, ">=", "n")) == f"n <= {sr.fmt(wide)}"
 
 
 def test_a_condition_past_the_term_limit_is_negated_and_joined() -> None:
@@ -897,7 +897,7 @@ def test_product_cases() -> None:
     torch = sr.library("torch")
     tvd = torch.vecdot(("b", "k"), (3, "m"))
     assert isinstance(tvd, Unknown) and tvd.cases is not None
-    assert str(tvd.cases.valid) == "(b == 3 or b == 1) and (k == 1 or m == 1 or m == k)"
+    assert str(tvd.cases.valid) == "(b == 3 or b == 1) and (k == 1 or m == 1 or k == m)"
     assert tvd.cases.at({"b": 1, "k": 1, "m": 5}) == Known((3,))
     tvd_bad = tvd.cases.at({"b": 3, "k": 2, "m": 5})
     assert isinstance(tvd_bad, Refused) and tvd_bad.refusal.raises == "RuntimeError"
@@ -926,7 +926,7 @@ def test_join_and_broadcast_to_cases() -> None:
     # concatenate matches columns off the joined axis and sums the joined axis.
     cat = sr.concatenate([("a", "n", 3), ("b", "m", "k")], axis=0)
     assert isinstance(cat, Unknown) and cat.cases is not None
-    assert str(cat.cases.valid) == "n == m and k == 3"
+    assert str(cat.cases.valid) == "m == n and k == 3"
     assert cat.cases.at({"a": 2, "b": 4, "n": 5, "m": 5, "k": 3}) == Known((6, 5, 3))
     cat_bad = cat.cases.at({"a": 2, "b": 4, "n": 5, "m": 6, "k": 3})
     assert isinstance(cat_bad, Refused) and cat_bad.refusal.kind == "join-mismatch"
@@ -956,13 +956,13 @@ def test_join_and_broadcast_to_cases() -> None:
     # hstack, vstack, column_stack, dstack inherit concatenate's cases.
     hs = sr.hstack([("n", 2), ("m", 3)])
     assert isinstance(hs, Unknown) and hs.cases is not None
-    assert str(hs.cases.valid) == "n == m" and hs.cases.at({"n": 4, "m": 4}) == Known((4, 5))
+    assert str(hs.cases.valid) == "m == n" and hs.cases.at({"n": 4, "m": 4}) == Known((4, 5))
     vs = sr.vstack([("n",), ("m",)])
     assert isinstance(vs, Unknown) and vs.cases is not None
-    assert str(vs.cases.valid) == "n == m" and vs.cases.at({"n": 4, "m": 4}) == Known((2, 4))
+    assert str(vs.cases.valid) == "m == n" and vs.cases.at({"n": 4, "m": 4}) == Known((2, 4))
     cs = sr.column_stack([("n",), ("m", 3)])
     assert isinstance(cs, Unknown) and cs.cases is not None
-    assert str(cs.cases.valid) == "n == m" and cs.cases.at({"n": 4, "m": 4}) == Known((4, 4))
+    assert str(cs.cases.valid) == "m == n" and cs.cases.at({"n": 4, "m": 4}) == Known((4, 4))
     ds = sr.dstack([("n", "m"), (2, 3)])
     assert isinstance(ds, Unknown) and ds.cases is not None
     assert str(ds.cases.valid) == "n == 2 and m == 3" and ds.cases.at({"n": 2, "m": 3}) == Known((2, 3, 2))

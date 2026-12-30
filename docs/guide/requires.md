@@ -88,7 +88,7 @@ Pass `no_copy=True` to require that no `reshape` or `ravel` in the chain copies 
 >>> print(sr.requires(flat).guard)
 True
 >>> print(sr.requires(flat, no_copy=True).guard)
-n == 0 or m == 0 or n == 1 or (n >= 2 and m == 1)
+n <= 1 or m <= 1
 
 ```
 

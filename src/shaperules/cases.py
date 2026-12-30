@@ -293,8 +293,23 @@ class Compare(Condition):
                     return self.op != "=="
                 if known._divisors and b % known._divisors.get(name, 1) != 0:
                     return self.op != "=="
-                if known._fixed and name in known._fixed and not can_be(a, b, known):
-                    return self.op != "=="
+                if not _smt.needs_smt(a, known, equality=True):
+                    if known._fixed and name in known._fixed and not can_be(a, b, known):
+                        return self.op != "=="
+                    return None
+                if self.op == "!=":
+                    if not can_be(a, b, known):
+                        return True
+                    return False if equal(a, b, known) else None
+                if equal(a, b, known):
+                    return True
+                return False if not can_be(a, b, known) else None
+            if _smt.needs_smt(a, known, equality=True):
+                if _points.prove_poly(known, a, self.op, b) is True:
+                    return True
+                other = "<" if self.op == ">=" else ">"
+                if _points.prove_poly(known, a, other, b) is True:
+                    return False
             return None
         if self.op in ("==", "!="):
             same = True if equal(a, b, known) else False if unequal(a, b, known) else None
@@ -1129,8 +1144,12 @@ def _divides(size: Dim | int, divisor: int, facts: Facts) -> bool | None:
                 return verdict
     size = ways[0]
     low, high = facts.bounds(size)
-    if low is not None and low == high:
-        return low % divisor == 0
+    if low is not None and high is not None:
+        if low == high:
+            return low % divisor == 0
+        # No multiple of `divisor` lies in `[low, high]` when the smallest one >= `low` exceeds `high`.
+        if low + (-low) % divisor > high:
+            return False
     if _smt.needs_smt(size, facts):
         return _points.prove_divides(facts, size, divisor)
     return None
@@ -1283,6 +1302,25 @@ def compare(left: DimLike | int, op: str, right: DimLike | int) -> Condition:
     return _compare(left, op, right)
 
 
+_FLIP_OP = {"==": "==", "!=": "!=", "<=": ">=", ">=": "<="}
+
+
+def _side_key(side: Dim | int) -> tuple[object, ...]:
+    """A total ordering key for the sides of a `Compare`, ignoring a polynomial's constant term.
+
+    `PolyForm` values sort before `int`, keeping `name op int` in that order.
+    Ignoring the constant keeps the order unchanged when `negate` shifts the
+    right-hand constant by 1.
+    """
+    if isinstance(side, int):
+        return (1, side)
+    assert isinstance(side, PolyForm)
+    terms = side.terms[:-1] if side.terms and not side.terms[-1][0] else side.terms
+    if not terms:
+        return (1, forms.constant(side))
+    return (0, tuple((forms._mono_key(m), c) for m, c in terms))
+
+
 def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
     """`compare` of two sides already read, neither `ANY`: a side may hold more than `forms.MAX_TERMS` terms.
 
@@ -1294,8 +1332,10 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
         name = forms.as_name(left)
         if name is not None:
             return _on_one_name(name, 1, -right, op)
-    elif left != right and forms.as_name(left) is not None and forms.as_name(right) is not None:
+    elif left != right and (ln := forms.as_name(left)) is not None and (rn := forms.as_name(right)) is not None:
         # Two names: nothing about either decides it. The cases of a broadcast hold many.
+        if ln > rn:
+            return Compare(right, _FLIP_OP[op], left)
         return Compare(left, op, right)
     difference = _difference(left, right)
     if isinstance(difference, int):
@@ -1308,6 +1348,11 @@ def _compare(left: Dim | int, op: str, right: Dim | int) -> Condition:
         low = forms.lower_bound(difference if op == "<=" else forms.neg(difference))
         if low == 0:
             op = "=="
+    if _side_key(left) > _side_key(right):
+        left, right, op = right, left, _FLIP_OP[op]
+    if isinstance(left, PolyForm) and (c := forms.constant(left)):
+        left = _plus(left, -c)
+        right = _plus(right, -c)
     out = Compare(left, op, right)
     # Only a claim that would go to Z3 is worth the points.
     known = (
@@ -1593,6 +1638,27 @@ class _Range:
         return out or [TRUE]
 
 
+def _as_regions(condition: Condition, facts: Facts, limit: int = 16) -> list[Facts] | None:
+    """The regions a condition splits `facts` into, or None when facts cannot express it."""
+    try:
+        region = condition.as_facts(facts)
+    except Contradiction:
+        return []
+    except ValueError:
+        return None
+    if region is not None:
+        return [region]
+    if isinstance(condition, AnyOf):
+        out: list[Facts] = []
+        for part in condition.parts:
+            sub = _as_regions(part, facts, limit - len(out))
+            if sub is None or len(out) + len(sub) > limit:
+                return None
+            out.extend(sub)
+        return out
+    return None
+
+
 def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
     """One answer for all the cases left, when each case's own facts make its answer equal to it.
 
@@ -1605,17 +1671,10 @@ def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
     regions: list[tuple[Facts, Sizes]] = []
     for case in cases:
         assert isinstance(case.then, Known)
-        try:
-            region = case.when.as_facts(facts)
-        except Contradiction:
-            # The case contradicts the facts: it never holds under them.
-            continue
-        except ValueError:
-            # Any other refusal is no proof that the case never holds: nothing is decided.
+        found = _as_regions(case.when, facts)
+        if found is None:
             return None
-        if region is None:
-            return None
-        regions.append((region, case.then.value))
+        regions.extend((region, case.then.value) for region in found)
     for _, candidate in regions:
         if all(
             len(shape) == len(candidate) and all(equal(a, b, region) for a, b in zip(candidate, shape, strict=True))

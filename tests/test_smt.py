@@ -1192,3 +1192,101 @@ def test_issue_264_zero_z3_and_reshape_fact_simplification(monkeypatch: pytest.M
     assert r3.cases.at({"m": 3, "n": 3}) == Known((2, 3, 2))
     assert isinstance(r3.cases.at({"m": 2, "n": 2}), Refused)
     assert isinstance(r3.cases.at({"m": 0, "n": 0}), Refused)
+
+
+def test_many_free_names_facts_avoid_z3_and_preserve_deductions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Issue #466 (Part 2): Facts with >64 free names and products must not fall back to Z3 per fact.
+    _forget()
+    solve_calls: list[tuple[int, int]] = []
+    orig_solve = _smt._solve_unique_impl
+
+    def spy_solve(
+        stated: _smt.Stated,
+        equations: tuple[_smt.Equation, ...],
+        names: tuple[str, ...],
+        rlimit: int,
+    ) -> tuple[_smt.TriResult, tuple[tuple[str, int], ...]]:
+        solve_calls.append((len(stated), len(names)))
+        return orig_solve(stated, equations, names, rlimit)
+
+    monkeypatch.setattr(_smt, "_solve_unique_impl", spy_solve)
+
+    # 40 disjoint layers: 120 free names (c/h/w) and 160 total names.
+    facts = Facts()
+    for i in range(40):
+        facts = facts.equal(f"d{i}", f"c{i}*h{i}*w{i}")
+        for name in "chw":
+            facts = facts.at_least(f"{name}{i}", 1)
+    assert solve_calls == []
+    assert len(facts._stated) == 160
+    assert len(facts._fixed) == 40
+    for i in range(40):
+        assert facts.bounds(f"d{i}") == (1, None)
+        for name in "chw":
+            assert facts.bounds(f"{name}{i}") == (1, None)
+
+    # Pinning and contradiction detection still work accurately in >64-name Facts.
+    pinned = facts.equal("d39", 1)
+    assert pinned.bounds("c39") == (1, 1)
+    assert pinned.bounds("h39") == (1, 1)
+    assert pinned.bounds("w39") == (1, 1)
+    assert pinned.bounds("c0") == (1, None)
+    with pytest.raises(Contradiction):
+        facts.equal("d39", 1).at_least("c39", 2)
+
+    # A single connected component with >64 free names (30 layers, 90 free names) also uses witnesses.
+    solve_calls.clear()
+    connected = Facts()
+    for i in range(30):
+        connected = connected.equal(f"d{i}", f"c{i}*h{i}*w{i}")
+        for name in "chw":
+            connected = connected.at_least(f"{name}{i}", 1)
+        if i > 0:
+            connected = connected.at_most(f"c{i - 1}", f"c{i}")
+    assert solve_calls == []
+    assert connected.bounds("d29") == (1, None)
+    assert len(list(_witness.points({}, connected._stated, ("d0", "d29")))) >= 2
+
+
+def test_rewritten_scales_without_cubic_blowup(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Issue #466 (Part 3.3): pairwise equalities over 128 names must not scan all equations per step or call Z3.
+    _forget()
+    n = 128
+    eqs = tuple((dims.sym(f"n{i}"), dims.sym(f"n{j}")) for i in range(n) for j in range(i + 1, n))
+    least = tuple((f"n{i}", ">=", 2) for i in range(n))
+    solved_calls = 0
+    orig_solved = _smt._solved
+
+    def count_solved(zero: forms.PolyForm) -> tuple[str, forms.PolyForm] | None:
+        nonlocal solved_calls
+        solved_calls += 1
+        return orig_solved(zero)
+
+    monkeypatch.setattr(_smt, "_solved", count_solved)
+    put, rest = _smt._rewritten(least, eqs)
+    assert len(put) == n - 1
+    assert set(put.values()) == {dims.sym("n99")}
+    assert len(rest) == n
+    assert solved_calls == n - 1
+
+    made, res = contexts(monkeypatch, lambda: sr.broadcast(*[(f"n{i}",) for i in range(n)]))
+    assert made == 0
+    assert isinstance(res, Unknown) and res.likely is None
+
+    # Alias + divisibility, cycle, and `_TooLong` edge cases preserve exact semantics.
+    _smt._rewritten.cache_clear()
+    put_div, rest_div = _smt._rewritten(
+        _smt._canonical((("a", "==", dims.sym("d")), ("d", "%", 8), ("d", "%", 12)))
+    )
+    assert put_div["a"] == put_div["d"] and dims.fmt(put_div["d"]) == "24*d /8 /3"
+    assert rest_div == ()
+
+    _smt._rewritten.cache_clear()
+    put_cyc, rest_cyc = _smt._rewritten(
+        _smt._canonical((("a", "==", dims.sym("b")), ("b", "==", dims.sym("c")), ("c", "==", dims.sym("a"))))
+    )
+    assert put_cyc == {"a": dims.sym("c"), "b": dims.sym("c")} and rest_cyc == ()
+
+    _smt._rewritten.cache_clear()
+    huge_stated = _smt._canonical((("x", "==", dims.sym("y")), ("x", "==", 10**600)))
+    assert _smt._rewritten(huge_stated) == ({}, huge_stated)

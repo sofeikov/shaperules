@@ -748,7 +748,8 @@ def measured_axes() -> Axes:
         expected = {
             "sum": sr.Known(()), "sum (0,)": "axis-out-of-range", "sum (-1,) keepdims": "axis-out-of-range",
             "mean": "axis-out-of-range", "nanmean": zero["nanmean"], "reduce": sr.Known(()), "argmax": sr.Known(()),
-            "cumsum": sr.Known((1,)), "squeeze": sr.Known(()), "squeeze (0,)": "axis-out-of-range",
+            "cumsum": kind(zero["cumsum"]) if isinstance(zero["cumsum"], sr.Refused) else zero["cumsum"],
+            "squeeze": sr.Known(()), "squeeze (0,)": "axis-out-of-range",
             "swapaxes": "axis-out-of-range", "moveaxis": "axis-out-of-range", "moveaxis [0]": "axis-out-of-range",
         }
         if moveaxis_one_axis:
@@ -757,6 +758,20 @@ def measured_axes() -> Axes:
             expected
         )
         assert isinstance(zero["nanmean"], sr.Unknown)
+    cumulative_scalar_axis = (
+        decided(zero["cumsum"])
+        if zero_d is ZeroDAxis.PER_FUNCTION
+        else _context.LIBRARY.get().axes.cumulative_scalar_axis
+    )
+    if zero_d is ZeroDAxis.PER_FUNCTION:
+        if cumulative_scalar_axis is Decision.ACCEPT:
+            assert zero["cumsum"] == sr.cumulative((), -1) == sr.Known((1,))
+        elif cumulative_scalar_axis is Decision.REFUSE:
+            assert kind(zero["cumsum"]) == kind(sr.cumulative((), -1)) == "axis-out-of-range"
+        else:
+            assert isinstance(zero["cumsum"], sr.Unknown) and zero["cumsum"].likely is None
+            minus_one = sr.cumulative((), -1)
+            assert isinstance(minus_one, sr.Unknown) and minus_one.likely is None
     # An axis that one axis does not have is refused whatever the library.
     for answer in (sr.reduce_shape("sum", (), axis=1), sr.cumulative((), 1), sr.squeeze((), 1), sr.swapaxes((), 0, 1),
                    sr.moveaxis((), 1, 0), sr.reduce_shape("sum", (), axis=(0, -1))):
@@ -828,7 +843,7 @@ def measured_axes() -> Axes:
         zero_d=zero_d, squeeze_other=squeeze_other, check_order=check_order, reduce_repeated_axis=reduce_repeated_axis,
         moveaxis_alike=moveaxis_alike, moveaxis_one_axis=moveaxis_one_axis,
         transpose_repeated_axis=transpose_repeated_axis, squeeze_repeated_axis=squeeze_repeated_axis,
-        squeeze_needs_an_axis=squeeze_needs_an_axis,
+        squeeze_needs_an_axis=squeeze_needs_an_axis, cumulative_scalar_axis=cumulative_scalar_axis,
     )
 
 
@@ -846,6 +861,7 @@ def axes_variants() -> Iterator[Axes]:
         "transpose_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
         "squeeze_repeated_axis": [RepeatedAxisOrder.REPEATED_FIRST, RepeatedAxisOrder.RANGE_FIRST],
         "squeeze_needs_an_axis": [None, sr.Refusal("squeeze-no-axis", "squeeze needs its axes named", "ValueError")],
+        "cumulative_scalar_axis": list(Decision),
     }
     assert set(values) == {field.name for field in dataclasses.fields(Axes)}
     for field, options in values.items():

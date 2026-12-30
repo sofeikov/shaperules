@@ -19,7 +19,7 @@ from . import forms
 from ._cases import split
 from ._context import ACTIVE, LIBRARY
 from ._read import is_scalar_int
-from .cases import TRUE, Case, Condition, Split, all_of, compare
+from .cases import FALSE, TRUE, Case, Cases, Condition, Split, all_of, compare
 from .dims import (
     ANY,
     AnyDim,
@@ -1026,9 +1026,11 @@ def length(size: Dim, item: slice) -> Outcome[Dim]:
             return Known(one.value[0])
         return Unknown(f"the slice of an axis of size {fmt(size)} depends on how its bounds compare", None)
     crossed = span_sign < 0
-    if crossed or isinstance(count, int):
+    if crossed or isinstance(count, int) or (ACTIVE.get() is not None and never_positive(span)):
         # One length at every size is likely here, as for a start past the end: the cases say whether.
         one = _sized_split(size, start, stop, stride)
+        if isinstance(one, Split) and (facts := ACTIVE.get()) is not None:
+            one = Cases((one,)).under(facts)  # type: ignore[assignment]
         if isinstance(one, Known):
             return Known(one.value[0])
     if crossed:
@@ -1314,13 +1316,19 @@ def _sized_split(size: Dim, start: Dim | None, stop: Dim | None, stride: int) ->
             if isinstance(span, AnyDim) or isinstance(count, AnyDim):
                 # Past `forms.MAX_TERMS` terms, which a condition cannot mention: no cases.
                 return None
-            if never_negative(span):
-                cases.append(Case(when, Known((count,))))
-            elif never_positive(span):
+            if never_positive(span):
                 cases.append(Case(when, Known((0,))))
+            elif never_negative(span) and (when == TRUE or facts is None):
+                cases.append(Case(when, Known((count,))))
             else:
-                cases.append(Case(all_of(when, compare(span, ">=", 1)), Known((count,))))
-                cases.append(Case(all_of(when, compare(span, "<=", 0)), Known((0,))))
+                pos = all_of(when, compare(span, ">=", 1))
+                if pos == FALSE:
+                    cases.append(Case(when, Known((0,))))
+                elif never_negative(span):
+                    cases.append(Case(when, Known((count,))))
+                else:
+                    cases.append(Case(pos, Known((count,))))
+                    cases.append(Case(all_of(when, compare(span, "<=", 0)), Known((0,))))
     return split(cases)
 
 

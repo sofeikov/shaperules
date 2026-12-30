@@ -257,7 +257,7 @@
     "cumprod": [
      [
       "xp.cumulative_prod",
-      ""
+      "axis=None: of the array reshaped to (-1,), axis=0"
      ]
     ],
     "cumsum": [
@@ -1475,7 +1475,8 @@
      "ValueError"
     ],
     "cumulative|axis-out-of-range": [
-     "AxisError"
+     "AxisError",
+     "ValueError"
     ],
     "diff|axis-out-of-range": [
      "AxisError"
@@ -1864,6 +1865,30 @@
      ]
     ],
     "cumulative": [
+     [
+      "xp.cumulative_prod",
+      "same shape",
+      333,
+      "cumprod(a(), axis=None)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "xp.cumulative_prod",
+      "refused",
+      175,
+      "cumprod(a(), axis=1)",
+      "AxisError",
+      "ValueError"
+     ],
+     [
+      "xp.cumulative_prod",
+      "refused where NumPy answers",
+      2,
+      "cumprod(a(), axis=0)",
+      "(1,)",
+      "ValueError"
+     ],
      [
       "xp.cumulative_sum",
       "same shape",
@@ -5111,6 +5136,30 @@
      ]
     ],
     "cumulative": [
+     [
+      "jnp.cumprod",
+      "same shape",
+      333,
+      "cumprod(a(), axis=None)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "jnp.cumprod",
+      "refused",
+      175,
+      "cumprod(a(), axis=1)",
+      "AxisError",
+      "ValueError"
+     ],
+     [
+      "jnp.cumprod",
+      "refused where NumPy answers",
+      2,
+      "cumprod(a(), axis=0)",
+      "(1,)",
+      "ValueError"
+     ],
      [
       "jnp.cumsum",
       "same shape",
@@ -8863,6 +8912,30 @@
     ],
     "cumulative": [
      [
+      "jnp.cumprod",
+      "same shape",
+      333,
+      "cumprod(a(), axis=None)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "jnp.cumprod",
+      "refused",
+      175,
+      "cumprod(a(), axis=1)",
+      "AxisError",
+      "ValueError"
+     ],
+     [
+      "jnp.cumprod",
+      "refused where NumPy answers",
+      2,
+      "cumprod(a(), axis=0)",
+      "(1,)",
+      "ValueError"
+     ],
+     [
       "jnp.cumsum",
       "same shape",
       333,
@@ -12207,6 +12280,30 @@
     ],
     "cumulative": [
      [
+      "mx.cumprod",
+      "same shape",
+      333,
+      "cumprod(a(), axis=None)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "mx.cumprod",
+      "refused",
+      175,
+      "cumprod(a(), axis=1)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "mx.cumprod",
+      "refused where NumPy answers",
+      2,
+      "cumprod(a(), axis=0)",
+      "(1,)",
+      "IndexError"
+     ],
+     [
       "mx.cumsum",
       "same shape",
       333,
@@ -15039,7 +15136,7 @@
     "clip": 6970,
     "column_stack": 1686,
     "concatenate": 10116,
-    "cumulative": 510,
+    "cumulative": 1020,
     "diff": 1700,
     "dot": 7225,
     "dstack": 1686,
@@ -17852,6 +17949,30 @@
      ]
     ],
     "cumulative": [
+     [
+      "torch.cumprod",
+      "same shape",
+      333,
+      "cumprod(a(), axis=None)",
+      "(1,)",
+      "(1,)"
+     ],
+     [
+      "torch.cumprod",
+      "refused",
+      175,
+      "cumprod(a(), axis=1)",
+      "AxisError",
+      "IndexError"
+     ],
+     [
+      "torch.cumprod",
+      "other shape",
+      2,
+      "cumprod(a(), axis=0)",
+      "(1,)",
+      "()"
+     ],
      [
       "torch.cumsum",
       "same shape",

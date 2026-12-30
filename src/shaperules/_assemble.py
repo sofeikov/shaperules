@@ -9,7 +9,7 @@ from typing import Any, Literal, cast
 from . import _smt, forms
 from ._cases import split
 from ._context import ACTIVE
-from .cases import Case, Condition, Split, all_of, any_of, compare, negate
+from .cases import FALSE, Case, Condition, Split, all_of, any_of, compare, negate
 from .dims import (
     ANY,
     AnyDim,
@@ -244,6 +244,9 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
     fitting = None if facts is None else _one_or_pinned(distinct, facts)
     if fitting is not None:
         return Known(fitting)
+    covered = None if facts is None else _covered(distinct, facts)
+    if covered is not None:
+        return Known(covered)
     never: tuple[Dim, Dim] | None = None
     for i, a in enumerate(distinct):
         for b in distinct[i + 1:]:
@@ -333,6 +336,37 @@ def _only_one_or(size: Dim, value: int, facts: Facts) -> bool:
     return _one_or(facts.bounds(size), value)
 
 
+def _covered(distinct: Sequence[Dim], facts: Facts) -> Dim | None:
+    """A size every other one is 1 or equal to, at every assignment the facts allow.
+
+    With `n <= 1`, `n` is 0 (`== 2*n`) or 1: `2*n` is the broadcast result
+    of `n` and `2*n` in either order.
+    """
+    if (not facts._high and not facts._complex_names) or any(isinstance(d, AnyDim) for d in distinct):
+        return None
+    name_sets = [set(forms.names(d)) if isinstance(d, PolyForm) else set() for d in distinct]
+    bounded = facts._high.keys()
+    coupled = facts._complex_names
+    for i, d in enumerate(distinct):
+        d_names = name_sets[i]
+        if all(
+            j == i
+            or (
+                (
+                    isinstance(d, int)
+                    or bool(name_sets[j] & d_names)
+                    or bool(name_sets[j] & coupled)
+                    or bool(d_names & coupled)
+                    or (bool(name_sets[j]) and name_sets[j] <= bounded and d_names <= bounded)
+                )
+                and any_of(compare(e, "==", 1), compare(e, "==", d)).under(facts) is True
+            )
+            for j, e in enumerate(distinct)
+        ):
+            return d
+    return None
+
+
 def stretch_split(dims: Sequence[Dim], refusal: Refusal, *, keep: bool = True) -> Split | Known[Sizes] | Refused | None:
     """The cases of one axis of a broadcast, where `stretch` answers `Unknown`.
 
@@ -361,6 +395,12 @@ def stretch_split(dims: Sequence[Dim], refusal: Refusal, *, keep: bool = True) -
         fits = all_of(*(any_of(compare(d, "==", ints[0]), compare(d, "==", 1)) for d in rest))
         then = Known((ints[0],)) if keep else Known(())
         return split([Case(fits, then), Case(negate(fits), Refused(refusal))])
+    # Sizes that are never 1 come first: `2*n` covers `n` in one case (`n == 1 or n == 0 -> 2*n`)
+    # instead of splitting into `n == 0 -> 0` and `n == 1 -> 2`.
+    never_one = [d for d in rest if compare(d, "==", 1) == FALSE]
+    if never_one:
+        fixed = set(never_one)
+        rest = [*never_one, *(d for d in rest if d not in fixed)]
     cases: list[Case[Sizes]] = []
     refusals: list[Condition] = []
     for i, d in enumerate(rest):
@@ -646,9 +686,11 @@ def _never_a_product(form: PolyForm, value: int) -> bool:
     left = value // c
     if left > _MOST_FACTORED:
         return False
+    if left < 2 or len(mono) >= left.bit_length():
+        return True
     powers = [mono.count(a) for a in sorted(set(mono), key=str)]
-    divisors = [d for d in range(2, isqrt(left) + 1) if left % d == 0] if left > 0 else []
-    divisors = sorted({*divisors, *(left // d for d in divisors), *([left] if left >= 2 else [])})
+    divisors = [d for d in range(2, isqrt(left) + 1) if left % d == 0]
+    divisors = sorted({*divisors, *(left // d for d in divisors), left})
     return not _factors(left, powers, divisors)
 
 
@@ -657,15 +699,41 @@ def _factors(value: int, powers: Sequence[int], divisors: Sequence[int]) -> bool
 
     `divisors` holds every divisor of the first value asked, past 1.
     """
-    if not powers:
+    count = len(powers)
+    if count == 0:
         return value == 1
-    first, rest = powers[0], powers[1:]
-    for d in divisors:
-        if d > value:
-            break
-        if value % d == 0 and forms.is_power(d, first) and _factors(value // d, rest, divisors):
-            return True
-    return False
+    if value < 2 or sum(powers) >= value.bit_length():
+        return False
+    ordered = sorted(powers, reverse=True)
+    # Each remaining power p needs a factor of at least 2**p.
+    min_tail = [1] * (count + 1)
+    for i in range(count - 1, -1, -1):
+        min_tail[i] = min_tail[i + 1] << ordered[i]
+    by_power = {
+        p: divisors if p == 1 else [d for d in divisors if forms.is_power(d, p)]
+        for p in set(ordered)
+    }
+    last_candidates = frozenset(by_power[ordered[-1]])
+    failed: set[tuple[int, int]] = set()
+
+    def search(remaining: int, index: int) -> bool:
+        if index == count - 1:
+            return remaining in last_candidates
+        if remaining < min_tail[index]:
+            return False
+        state = (remaining, index)
+        if state in failed:
+            return False
+        max_d = remaining // min_tail[index + 1]
+        for d in by_power[ordered[index]]:
+            if d > max_d:
+                break
+            if remaining % d == 0 and search(remaining // d, index + 1):
+                return True
+        failed.add(state)
+        return False
+
+    return search(value, 0)
 
 
 def large(size: Dim) -> Dim:

@@ -294,9 +294,15 @@ def _monotone_sizes(zero: PolyForm, name: str) -> set[int] | None:
 
 def _next_step(zeros: list[PolyForm], divided: list[tuple[PolyForm, int]]) -> tuple[str, PolyForm] | None:
     """A name that `_rewritten` can leave out, and the formula for it."""
-    found = [step for zero in zeros if (step := _solved(zero)) is not None]
-    if found:
-        return next((step for step in found if _never_below_0(step[1])), found[0])
+    fallback: tuple[str, PolyForm] | None = None
+    for zero in zeros:
+        step = _solved(zero)
+        if step is not None:
+            if _never_below_0(step[1]):
+                return step
+            fallback = fallback or step
+    if fallback is not None:
+        return fallback
     for size, divisor in divided:
         linear = forms.as_linear(size)
         if linear is not None and linear[2] == 0:
@@ -321,6 +327,7 @@ def _rewritten(stated: Stated, equations: tuple[Equation, ...] = ()) -> tuple[Ma
     to be, as no size is. Each step takes away a name or a divisor, so the
     steps end.
     """
+    stated_set = frozenset(stated)
     zeros = [diff for left, right in equations if (diff := _difference(left, right)) is not None]
     divided: list[tuple[PolyForm, int]] = []
     others: list[tuple[PolyForm, str, Dim]] = []
@@ -330,24 +337,36 @@ def _rewritten(stated: Stated, equations: tuple[Equation, ...] = ()) -> tuple[Ma
         if relation == _DIVIDES:
             assert isinstance(bound, int)
             divided.append((size, bound))
-        elif diff is not None and (relation == "==" or _mirrored(who, relation, bound) in stated):
+        elif diff is not None and (relation == "==" or _mirrored(who, relation, bound) in stated_set):
             zeros.append(diff)
         else:
             others.append((size, relation, bound))
     steps: list[tuple[str, PolyForm]] = []
     try:
+        zeros = list(dict.fromkeys(_reduced(zero, 0)[0] for zero in zeros if zero.terms))
+        divided = [part for size, divisor in divided if (part := _reduced(size, divisor))[1] > 1]
         while True:
-            zeros = [_reduced(zero, 0)[0] for zero in zeros if zero.terms]
-            divided = [part for size, divisor in divided if (part := _reduced(size, divisor))[1] > 1]
             step = _next_step(zeros, divided)
             if step is None:
                 break
             steps.append(step)
-            if not _never_below_0(step[1]):
-                others.append((step[1], ">=", 0))
-            now = dict([step])
-            zeros = [_put(zero, now) for zero in zeros]
-            divided = [(_put(size, now), divisor) for size, divisor in divided]
+            var, repl = step
+            if not _never_below_0(repl):
+                others.append((repl, ">=", 0))
+            now = {var: repl}
+            zeros = list(dict.fromkeys(
+                _reduced(z, 0)[0]
+                for zero in zeros
+                if (z := _put(zero, now) if var in forms.names(zero) else zero).terms
+            ))
+            if divided:
+                divided = [
+                    part
+                    for size, divisor in divided
+                    if (
+                        part := _reduced(_put(size, now), divisor) if var in forms.names(size) else (size, divisor)
+                    )[1] > 1
+                ]
         put: dict[str, PolyForm] = {}
         for name, form in reversed(steps):
             put[name] = _put(form, put)
@@ -369,6 +388,8 @@ def _mirrored(who: str, relation: str, bound: Dim) -> tuple[str, str, Dim] | Non
 def _reduced(size: PolyForm, divisor: int) -> tuple[PolyForm, int]:
     """`divisor` divides `size`, without the integer factor that they share: `4 | 6*n` is `2 | 3*n`."""
     common = gcd(divisor, *(coeff for _, coeff in size.terms))
+    if common <= 1:
+        return size, divisor
     return PolyForm(tuple((mono, coeff // common) for mono, coeff in size.terms)), divisor // common
 
 

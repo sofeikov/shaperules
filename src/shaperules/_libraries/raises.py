@@ -624,7 +624,7 @@ ARRAY_API_STRICT = MappingProxyType({
     ("concatenate", "join-mismatch"): "ValueError",
     ("concatenate", "join-rank"): "ValueError",
     ("concatenate", "join-scalar"): "ValueError",
-    ("cumulative", "axis-out-of-range"): "AxisError",
+    ("cumulative", "axis-out-of-range"): "ValueError",
     ("diff", "axis-out-of-range"): "AxisError",
     ("diff", "diff-order"): "ValueError",
     ("diff", "diff-scalar"): "ValueError",

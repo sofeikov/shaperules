@@ -569,6 +569,15 @@ class Axes:
     The Array API's `squeeze` needs its axes named: array-api-strict raises
     `ValueError` for `axis=None`, before it reads the array.
     """
+    cumulative_scalar_axis: Decision
+    """Whether `cumulative` takes `axis=0` or `-1` on an array with no axes, read where `zero_d` is `PER_FUNCTION`.
+
+    NumPy's `cumsum` and `cumprod` both treat a scalar as one element along
+    axis 0 or -1 (`ACCEPT`). Under array-api-strict 2.6.1, `cumulative_sum`
+    returns `(1,)` while `cumulative_prod` raises `ValueError`, so the
+    cumulative functions differ (`DEPENDS`, answered `Unknown` with no
+    likely reading).
+    """
 
 
 @dataclass(frozen=True)
