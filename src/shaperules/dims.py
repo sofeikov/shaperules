@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ast
 import keyword
+import re
 import sys
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -1257,13 +1258,15 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
     Raises:
         TypeError: When `sizes` is not a mapping, a size is not an integer
             (a bool among them), or a name is not text or a name's size.
-        ValueError: When a size is negative, a name's size is not one
-            name, or two spellings of one name are given two sizes.
+        ValueError: When a size is negative, a name or its size is a
+            formula, or two spellings of one name are given two sizes.
     """
     if not isinstance(sizes, Mapping):
         raise TypeError(f"the sizes are a mapping from names to integers, not {type(sizes).__name__}")
     for name, size in sizes.items():
-        if type(size) is not int or size < 0 or type(name) is not str or not name.isascii() or "#" in name:
+        if type(size) is not int or size < 0 or type(name) is not str or not name.isascii():
+            break
+        if not name.isidentifier() and (not name or "#" in name or name.isdecimal() or _NOT_IN_A_NAME.search(name)):
             break
     else:
         return cast("Mapping[str, int]", sizes)
@@ -1281,11 +1284,27 @@ def _integers(sizes: Mapping[str, int] | Mapping[DimLike, int]) -> Mapping[str, 
     return out
 
 
+_NOT_IN_A_NAME = re.compile(r"[+\-*%(),?]|(?<! )/")
+"""What a formula or a shape is written with, and a name is not.
+
+The names that this package makes for itself have a space, which no name of a caller has: `<axis 0>`, `stride 0`, ` s1`
+or `n /4`. They are put in with the same functions, and a caller of `substitute` reads its `ValueError` as "no sizes
+take this case", so to refuse one of them would lose a case without a word.
+"""
+
+
 def _size_name(name: object) -> str:
-    """The name a size is given for: text, as `sym` reads it, or the size of one name."""
+    """The name a size is given for: text, as `sym` reads it, or the size of one name.
+
+    `sym` reads fewer names than a form may hold, such as `n'`, `if`, `k#1` or our own `<axis 0>`: those are names
+    here too. A formula (`a+b`), an integer (`3`) and an empty text are not.
+    """
     if isinstance(name, str):
+        name = name if name.isascii() else unicodedata.normalize("NFKC", name)
+        if not name or name.isdecimal() or _NOT_IN_A_NAME.search(name):
+            raise ValueError(f"a size is given for one name, not for {name!r}")
         # A worker that got our `k#1` gives it back in its text as `k#1.` and our tag.
-        return forms.imported(name if name.isascii() else unicodedata.normalize("NFKC", name))
+        return forms.imported(name)
     if isinstance(name, PolyForm):
         single = forms.as_name(name)
         if single is None:
@@ -1330,8 +1349,10 @@ def substitute_shape(
 
     Raises:
         ValueError: When the names given make a size negative, or never a
-            size whatever the names left are, a size given is negative, or
-            two spellings of one run name are given two sizes.
+            size whatever the names left are, a size given is negative, a
+            name given is a formula, a run's name is not one (the run `*B`
+            is named `"B"`), or two spellings of one run name are given two
+            sizes.
         TypeError: When a size given is not an integer, a name is not
             text or a name's size, or `runs` is not a mapping from names
             to sequences of sizes.
@@ -1353,17 +1374,17 @@ _V = TypeVar("_V")
 
 
 def _run_sizes(runs: Mapping[str, _V]) -> Mapping[str, _V]:
-    """The sizes of runs by name, each name read in NFKC form as `Run` reads it."""
+    """The sizes of runs by name, each name read as `Run` reads it: `*B` is none, and is refused."""
     if not isinstance(runs, Mapping):
         raise TypeError(f"runs is a mapping from names to sizes, not {type(runs).__name__}")
     for name, value in runs.items():
         if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
             raise TypeError(f"the sizes of run {name!r} are a sequence, not {type(value).__name__}")
-    if all(not isinstance(name, str) or name.isascii() for name in runs):
-        return runs
     out: dict[str, _V] = {}
     for name, value in runs.items():
-        key = unicodedata.normalize("NFKC", name) if isinstance(name, str) else name
+        if type(name) is not str:
+            raise TypeError(f"a run's name is a str, not {type(name).__name__}")
+        key = cast(str, Run(name).name)
         if key in out and out[key] != value:
             raise ValueError(f"run {key!r} is given two sizes: {out[key]!r} and {value!r}")
         out[key] = value

@@ -32,6 +32,7 @@ from __future__ import annotations
 import functools
 import inspect
 import itertools
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -39,7 +40,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from . import axes, elementwise, forms, functions, indexing, layout, products, reshaping
 from ._context import _WALK_LAYOUT_BUDGET, LAYOUT_BUDGET, LayoutBudget
-from ._gate import _allow_wide_shapes, gated, is_scalar_int
+from ._gate import _allow_wide_shapes, gated, is_scalar_int, is_shape
 
 if TYPE_CHECKING:
     from ._dialect import Dialect
@@ -49,6 +50,7 @@ from .cases import (
     TRUE,
     AllOf,
     AnyOf,
+    Cases,
     Compare,
     Condition,
     Divides,
@@ -397,19 +399,22 @@ class Step:
         kwargs = {key: _resolve(value, shapes) for key, value in self.kwargs.items()}
         return args, kwargs
 
-    def _wide_ids(self, shapes: Mapping[str | int, Shape]) -> tuple[int, ...]:
-        """Object ids of shapes resolved from earlier steps (`Ref(int)`) in this step's arguments."""
-        return _wide_ids((self.args, *self.kwargs.values()), shapes)
+    def _wide_ids(
+        self, shapes: Mapping[str | int, Shape], taken: frozenset[str] = frozenset()
+    ) -> tuple[int, ...]:
+        """Object ids of the shapes in this step's arguments that may be wide (`_wide_ids`)."""
+        return _wide_ids((self.args, *self.kwargs.values()), shapes, taken)
 
     def _call(
         self,
         dialect: Dialect | None,
         shapes: Mapping[str | int, Shape],
         facts: Facts | None = None,
+        taken: frozenset[str] = frozenset(),
     ) -> Outcome[Any]:
         """Resolve `self` against `shapes` and call its rule on `dialect` (or NumPy), allowing wide `Ref` shapes."""
         args, kwargs = self._resolve_args(shapes)
-        wide = self._wide_ids(shapes)
+        wide = self._wide_ids(shapes, taken)
         with _allow_wide_shapes(wide):
             if dialect is not None:
                 return dialect._call_rule(self.rule, args, kwargs, facts=facts)
@@ -677,9 +682,20 @@ def _resolve(value: Any, shapes: Mapping[str | int, Shape] | None) -> Any:
     return value
 
 
-def _wide_ids(value: Any, shapes: Mapping[str | int, Shape]) -> tuple[int, ...]:
-    """Object ids of shapes resolved from earlier steps (`Ref(int)`) inside `value`."""
-    return tuple(id(shapes[ref.to]) for ref in _refs(value) if isinstance(ref.to, int))
+def _wide_ids(
+    value: Any, shapes: Mapping[str | int, Shape], taken: frozenset[str] = frozenset()
+) -> tuple[int, ...]:
+    """Object ids of the shapes inside `value` that a chain worked out: of earlier steps, and of the inputs `taken`."""
+    return tuple(id(shapes[ref.to]) for ref in _refs(value) if isinstance(ref.to, int) or ref.to in taken)
+
+
+def _taken(chain: Chain) -> frozenset[str]:
+    """The inputs that the rules take as the chain gives them.
+
+    A condition found on the way may put a size into such an input that is past what a caller may write: with
+    `n == 2000`, `10**12*n` is `2*10**15`. The rules must take it then too.
+    """
+    return frozenset(name for name, shape in chain.inputs.items() if is_shape(shape))
 
 
 def _live_after(steps: tuple[Step, ...]) -> tuple[tuple[str | int, ...], ...]:
@@ -1245,6 +1261,10 @@ def _match_expect(
     return Path(new_when, shape)
 
 
+_MAX_WAYS = 8
+"""The most ways that `_by_way` splits one path into."""
+
+
 _MAX_TRAILS = 8
 """The most ways to write the steps' shapes that one path of `_walk` keeps."""
 
@@ -1279,6 +1299,10 @@ class _State:
     layouts: dict[str | int, _Held] | None = None
     trails: tuple[_Trail, ...] = ()
     node_id: int = -1
+    taken: frozenset[str] = frozenset()
+    """The inputs that `_taken` gives for the chain."""
+    way: bool = False
+    """Whether `_by_way` made this path."""
 
 
 def _in_c_order(shape: Shape, offset: Dim | int = 0) -> _Laid:
@@ -1478,7 +1502,7 @@ def _view_step(
         raw_kwargs = {key: value for key, value in step.kwargs.items() if step.args or key != "shape"}
         args = tuple(_resolve(arg, state.shapes) for arg in raw_args)
         kwargs = {key: _resolve(value, state.shapes) for key, value in raw_kwargs.items()}
-        wide = _wide_ids((raw_args, *raw_kwargs.values()), state.shapes)
+        wide = _wide_ids((raw_args, *raw_kwargs.values()), state.shapes, state.taken)
         with _allow_wide_shapes(wide):
             return True, getattr(layout, step.rule.value)(operand.layout, *args, **kwargs, facts=state.facts)
     if step.rule in (Rule.RESHAPE, Rule.RAVEL):
@@ -1502,7 +1526,7 @@ def _any_order(step: Step, state: _State, shape: Shape) -> bool:
     `(b, t, k//2, 2)` do so at every size, also where `b` is 1.
     """
     raw_newshape = _argument(step, "newshape")
-    wide = (id(shape), *_wide_ids(raw_newshape, state.shapes))
+    wide = (id(shape), *_wide_ids(raw_newshape, state.shapes, state.taken))
     with _allow_wide_shapes(wide):
         answer = reshaping.reshape(shape, _resolve(raw_newshape, state.shapes), facts=state.facts)
     if isinstance(answer, Known):
@@ -1885,7 +1909,73 @@ def _by_order(
             known = when.facts_part(facts)
         except Contradiction:
             continue
-        split.append(_State(when, state.shapes, known, {**state.layouts, first.to: lay}, state.trails))
+        layouts = {**state.layouts, first.to: lay}
+        split.append(_State(when, state.shapes, known, layouts, state.trails, taken=state.taken))
+    return split
+
+
+def _ask(
+    step: Step, dialect: Dialect | None, state: _State, no_copy: bool
+) -> tuple[bool, Outcome[Any] | None]:
+    """The answer to a step on one path, and whether `_view_step` gave it: None where it has none, for a run of axes."""
+    if no_copy:
+        handled, answer = _view_step(step, state)
+        if handled:
+            return True, answer
+    return False, step._call(dialect, state.shapes, state.facts, state.taken)
+
+
+def _cases_of(answer: Unknown[Any], budget: LayoutBudget | None) -> Cases | str:
+    """The cases of an open answer, worked out within `budget` where one is given, or why it has none."""
+    if budget is not None and callable(answer._cases):
+        if budget.exhausted():
+            return layout._RAN_OUT
+        token = LAYOUT_BUDGET.set(budget)
+        try:
+            cases = answer.cases
+        finally:
+            LAYOUT_BUDGET.reset(token)
+    else:
+        cases = answer.cases
+    if cases is not None:
+        return cases
+    return answer._cases if isinstance(answer._cases, str) else answer.reason
+
+
+def _settles(answer: Outcome[Any] | None, budget: LayoutBudget | None) -> bool:
+    """Whether a path can go on from an answer: it is no open one without cases."""
+    if isinstance(answer, Unknown):
+        return not isinstance(_cases_of(answer, budget), str)
+    return answer is not None
+
+
+def _by_way(state: _State, known: _Known) -> list[_State]:
+    """A path whose condition holds an "or", split into the ways it joins, each with the sizes it pins put in.
+
+    `n == 1 or 2*b == n` gives a rule no equality to use, so a `reshape` that each of the two answers is open on the
+    whole path. Empty where there is one way only, or more than `_MAX_WAYS`.
+    """
+    ways = known.ways(state.when)
+    if not 1 < len(ways) <= _MAX_WAYS:
+        return []
+    split: list[_State] = []
+    for way in dict.fromkeys(ways):
+        when, pins = _carry_pins(way)
+        facts = None if when == FALSE else known.where(when)
+        if facts is None:
+            continue
+        shapes, layouts = state.shapes, state.layouts
+        trails = [_narrowed(trail, way, None, known) for trail in state.trails]
+        if pins:
+            try:
+                shapes = {key: substitute_shape(shape, pins) for key, shape in shapes.items()}
+                if layouts is not None:
+                    layouts = {key: None if held is None else held._substitute(pins) for key, held in layouts.items()}
+            except ValueError:
+                # A size falls below 0 there, so no sizes take this way.
+                continue
+        kept = tuple(trail for trail in trails if trail is not None)
+        split.append(_State(when, shapes, facts, layouts, kept, taken=state.taken, way=True))
     return split
 
 
@@ -1989,15 +2079,15 @@ def _joined(paths: Sequence[tuple[_Trail, ...]], known: _Known) -> tuple[_Trail,
     return tuple(_Trail(_either(*(trail.when for trail in group)), group[0].shapes) for group in groups)
 
 
-def _narrowed(trail: _Trail, case: Condition, shape: Shape, known: _Known) -> _Trail | None:
-    """A trail one step on, by a case that gives `shape`, or None where that case is not met on it."""
+def _narrowed(trail: _Trail, case: Condition, shape: Shape | None, known: _Known) -> _Trail | None:
+    """A trail one step on, by a case that gives `shape` (None for no step), or None where the case is not met on it."""
     when, pins = _carry_pins(all_of(trail.when, case))
     if when == FALSE:
         return None
     try:
         if known.where(when) is None:
             return None
-        shapes = (*trail.shapes, shape)
+        shapes = trail.shapes if shape is None else (*trail.shapes, shape)
         return _Trail(when, tuple(substitute_shape(one, pins) for one in shapes) if pins else shapes)
     except ValueError:
         # A size falls below 0 there.
@@ -2045,6 +2135,7 @@ def _walk_with_guard(
     known: _Known | None = None,
     unknown: frozenset[str] | None = None,
     budget: LayoutBudget | None = None,
+    by_way: bool = True,
 ) -> tuple[list[_Route], list[Open], Condition | None]:
     """Follow the chain forward: the paths that reach the end, and those left open.
 
@@ -2057,6 +2148,9 @@ def _walk_with_guard(
     `known` keeps what `facts` give under each condition, for several walks.
     `unknown` holds the lengths of masks (`_minted`) of the whole chain, where
     `chain` is the end of one and the shapes of its first steps are its inputs.
+    With `by_way` a path left open is split where that helps (`_by_way`).
+    Where the walk then runs out of room it is made again without, so a split
+    never costs a path that was followed to the end.
     """
     if facts is None:
         base_facts = Facts()
@@ -2079,14 +2173,16 @@ def _walk_with_guard(
     initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
     initial_layouts = _given(chain) if no_copy else None
     first_trails = (_Trail(TRUE, ()),) if keep_shapes else ()
+    taken = _taken(chain)
     track_guards = expected is None
     node_when: list[Condition] = [TRUE]
     clean_edges: list[tuple[int, tuple[int, ...]]] = []
     incoming: dict[int, list[tuple[int, bool]]] = {0: []}
     paths: list[_State] = [
-        _State(TRUE, initial_shapes, base_facts, initial_layouts, first_trails, 0 if track_guards else -1)
+        _State(TRUE, initial_shapes, base_facts, initial_layouts, first_trails, 0 if track_guards else -1, taken)
     ]
     opened: list[Open] = []
+    ways_tried = False
     walk_budget: LayoutBudget | None = (
         LayoutBudget(_WALK_LAYOUT_BUDGET, layout._RAN_OUT, parent=budget) if no_copy else None
     )
@@ -2154,17 +2250,14 @@ def _walk_with_guard(
             _merged.setdefault(merge_key, []).append((when, shapes_tuple, layouts_tuple, trails, parent_id))
             return len(_merged) > max_paths, bid
 
-        for state in paths:
-            handled_view = False
-            if no_copy:
-                handled_view, view_answer = _view_step(step, state)
-                if handled_view:
-                    if view_answer is None:
-                        step_open.append(Open(step_index, state.when, "layout does not support runs of axes"))
-                        continue
-                    answer: Outcome[Any] = view_answer
-            if not handled_view:
-                answer = step._call(dialect, state.shapes, state.facts)
+        # A path split by `_by_way` was asked already, to see whether that settles it.
+        asked: deque[tuple[_State, tuple[bool, Outcome[Any] | None] | None]] = deque((state, None) for state in paths)
+        while asked:
+            state, told_before = asked.popleft()
+            handled_view, answer = told_before or _ask(step, dialect, state, no_copy)
+            if answer is None:
+                step_open.append(Open(step_index, state.when, "layout does not support runs of axes"))
+                continue
 
             if isinstance(answer, Refused):
                 continue
@@ -2211,20 +2304,23 @@ def _walk_with_guard(
                 continue
 
             assert isinstance(answer, Unknown)
-            if handled_view and walk_budget is not None and callable(answer._cases):
-                if walk_budget.exhausted():
-                    step_open.append(Open(step_index, state.when, layout._RAN_OUT))
+            cases = _cases_of(answer, walk_budget if handled_view else None)
+            if isinstance(cases, str):
+                # What a split spends of a caller's `budget`, a second walk would not have.
+                ways = _by_way(state, known) if by_way and budget is None and not state.way else []
+                ways_tried = ways_tried or bool(ways)
+                answers = [_ask(step, dialect, way, no_copy) for way in ways]
+                if not any(_settles(found, walk_budget if handled else None) for handled, found in answers):
+                    step_open.append(Open(step_index, state.when, cases))
                     continue
-                token = LAYOUT_BUDGET.set(walk_budget)
-                try:
-                    cases = answer.cases
-                finally:
-                    LAYOUT_BUDGET.reset(token)
-            else:
-                cases = answer.cases
-            if cases is None:
-                why = answer._cases if isinstance(answer._cases, str) else answer.reason
-                step_open.append(Open(step_index, state.when, why))
+                if track_guards:
+                    way_ids = tuple(range(len(node_when), len(node_when) + len(ways)))
+                    for pid, way in zip(way_ids, ways, strict=True):
+                        node_when.append(way.when)
+                        incoming[pid] = [(state.node_id, True)]
+                        way.node_id = pid
+                    clean_edges.append((state.node_id, way_ids))
+                asked.extendleft(reversed(list(zip(ways, answers, strict=True))))
                 continue
 
             expanded = cases._expanded_bounded(MAX_EXPANDED)
@@ -2237,7 +2333,7 @@ def _walk_with_guard(
             dropped_case = False
             for case in expanded:
                 if isinstance(case.then, Unknown):
-                    dropped_case = True
+                    # `cases.valid` leaves an open region out, so the cases that follow still make it up.
                     case_when = case.when._substitute(told) if told else case.when
                     open_when, _ = _carry_pins(all_of(state.when, case_when))
                     if open_when != FALSE and known.where(open_when) is not None:
@@ -2362,8 +2458,12 @@ def _walk_with_guard(
                 continue
             shapes_map = dict(zip(live_keys, shapes_tuple, strict=True))
             layouts_map = dict(zip(live_keys, layouts_tuple, strict=True)) if layouts_tuple is not None else None
-            next_paths.append(_State(cond, shapes_map, path_facts, layouts_map, trails, bid))
+            next_paths.append(_State(cond, shapes_map, path_facts, layouts_map, trails, bid, taken))
         too_large = not _is_small(AnyOf(tuple(path.when for path in next_paths)), longest)
+        if ways_tried and (overflow or too_large or (walk_budget is not None and walk_budget.exhausted())):
+            return _walk_with_guard(
+                chain, facts, expect, max_paths, dialect, no_copy, keep_shapes, known, unknown, budget, by_way=False
+            )
         if overflow or too_large:
             reason = "too many cases" if overflow else "too many comparisons"
             opened.extend(Open(step_index, state.when, reason) for state in paths)

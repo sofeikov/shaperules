@@ -859,6 +859,12 @@ class Cases:
             values = _values_under(split, facts)
             return values[0].then if len(values) == 1 else Cases((Split(values),))
         parts: list[Dim | Split] = []
+        if facts._within:
+            # Z3 is asked about every comparison of names with a fact such as `e <= n-s`. Most are open, which a point
+            # shows for far less. Other facts seldom leave a question to Z3, and drawing would cost more than it saves.
+            asked = {name for part in self.splits for case in part.cases for name in case.when.names()}
+            if not facts._complex_names.isdisjoint(asked):
+                facts = _points.seeing(facts, asked)
         for part in self.parts:
             if not isinstance(part, Split):
                 parts.append(part)
@@ -1765,25 +1771,24 @@ class _Range:
         return out or [TRUE]
 
 
-def _as_regions(condition: Condition, facts: Facts, limit: int = 16) -> list[Facts] | None:
-    """The regions a condition splits `facts` into, or None when facts cannot express it."""
-    try:
-        region = condition.as_facts(facts)
-    except Contradiction:
-        return []
-    except ValueError:
-        return None
-    if region is not None:
-        return [region]
-    if isinstance(condition, AnyOf):
-        out: list[Facts] = []
-        for part in condition.parts:
-            sub = _as_regions(part, facts, limit - len(out))
-            if sub is None or len(out) + len(sub) > limit:
-                return None
-            out.extend(sub)
-        return out
-    return None
+def _regions(condition: Condition, facts: Facts, limit: int = 16) -> Iterator[Facts | None]:
+    """The regions a condition splits `facts` into, one by one, and None once facts cannot express it."""
+    waiting = [condition]
+    while waiting:
+        part = waiting.pop()
+        try:
+            region = part.as_facts(facts)
+        except Contradiction:
+            continue
+        except ValueError:
+            region = None
+        if region is None and isinstance(part, AnyOf):
+            waiting.extend(reversed(part.parts))
+            continue
+        limit -= 1
+        yield None if limit < 0 else region
+        if region is None or limit < 0:
+            return
 
 
 def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
@@ -1795,20 +1800,55 @@ def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
     """
     if not all(isinstance(case.then, Known) for case in cases):
         return None
-    regions: list[tuple[Facts, Sizes]] = []
+    if _shown_apart(cases, facts):
+        return None
+    # Most places have no such answer, and each region costs a `Facts`: the regions are made one by one, and the first
+    # that leaves no answer right in all of them ends it.
+    left = list(dict.fromkeys(cast("Known[Sizes]", case.then).value for case in cases))
+    met: set[Sizes] = set()
     for case in cases:
-        assert isinstance(case.then, Known)
-        found = _as_regions(case.when, facts)
-        if found is None:
-            return None
-        regions.extend((region, case.then.value) for region in found)
-    for _, candidate in regions:
-        if all(
-            len(shape) == len(candidate) and all(equal(a, b, region) for a, b in zip(candidate, shape, strict=True))
-            for region, shape in regions
-        ):
-            return Known(candidate)
-    return None
+        shape = cast("Known[Sizes]", case.then).value
+        for region in _regions(case.when, facts):
+            if region is None:
+                return None
+            met.add(shape)
+            left = [
+                candidate
+                for candidate in left
+                if len(shape) == len(candidate)
+                and all(equal(a, b, region) for a, b in zip(candidate, shape, strict=True))
+            ]
+            if not left:
+                return None
+    return next((Known(candidate) for candidate in left if candidate in met), None)
+
+
+def _shown_apart(cases: Sequence[Case[Sizes]], facts: Facts) -> bool:
+    """Whether points of the facts show that no answer of the cases is right in all of them.
+
+    Each region costs `_common` a `Facts` of its own, with the bounds and the search that come with one, and most
+    places have two answers that differ: a point where a case holds and another's answer is not its own says so.
+    """
+    seen = facts._seen or _points.seeing(facts, frozenset().union(*(case.when.names() for case in cases)))._seen
+    if seen is None:
+        return False
+    points, among = seen
+    try:
+        held = [(points.where(case.when) & among, cast("Known[Sizes]", case.then).value) for case in cases]
+        return all(
+            any(
+                here
+                and (
+                    len(shape) != len(candidate)
+                    or any(points.compared(a, "==", b) & here != here for a, b in zip(candidate, shape, strict=True))
+                )
+                for here, shape in held
+            )
+            for _, candidate in held
+        )
+    except KeyError:
+        # A name without a size there, or `ANY`.
+        return False
 
 
 def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int | None = None) -> Condition:

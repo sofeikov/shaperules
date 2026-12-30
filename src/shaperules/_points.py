@@ -207,7 +207,19 @@ def drawn(facts: Facts, names: tuple[str, ...]) -> Points | None:
         if isinstance(value, PolyForm):
             every.update(forms.names(value))
     free = sorted(every.difference(fixed))
-    size = _DRAWN if known else _MOST
+    if not known:
+        return _drawn(facts, known, free, _MOST)
+    if _in_order(facts):
+        # Most draws keep to such facts, since `_drawn` takes the sizes within them: a few draws do.
+        points = _drawn(facts, known, free, _MOST)
+        if points is not None and points.all.bit_count() >= _ENOUGH:
+            return points
+    return _drawn(facts, known, free, _DRAWN)
+
+
+def _drawn(facts: Facts, known: list[tuple[str, str, Dim]], free: list[str], size: int) -> Points | None:
+    """`drawn`, of `size` draws, with the `known` facts about sizes and the names `free` that none of them fixes."""
+    fixed = facts._fixed
     columns: dict[str, list[int]] = {}
     for at, who in enumerate(free):
         low, high, step = facts._low.get(who, 0), facts._high.get(who), facts._divisors.get(who, 1)
@@ -227,9 +239,17 @@ def drawn(facts: Facts, names: tuple[str, ...]) -> Points | None:
         columns[free[left_out]][at] = product
     if not known:
         return Points(columns, size)
-    tried = Points(columns, size)
-    allowed = tried.all
     try:
+        for who, bound in _in_order(facts):
+            # Names drawn one by one seldom keep to many facts like `e <= n-s`: each size is taken within its bound.
+            low, step = facts._low.get(who, 0), facts._divisors.get(who, 1)
+            most = Points(columns, size).values(bound)
+            columns[who] = [
+                value if value <= top or top < low else low + (value - low) % (top - low + 1) // step * step
+                for value, top in zip(columns[who], most, strict=True)
+            ]
+        tried = Points(columns, size)
+        allowed = tried.all
         for who, value in fixed.items():
             columns[who] = [value] * size if isinstance(value, int) else tried.values(value)
             allowed &= tried.compared(forms.atom(who), ">=", 0)
@@ -240,6 +260,19 @@ def drawn(facts: Facts, names: tuple[str, ...]) -> Points | None:
     if not kept:
         return None
     return Points({who: [column[at] for at in kept] for who, column in columns.items()}, len(kept))
+
+
+def _in_order(facts: Facts) -> list[tuple[str, PolyForm]]:
+    """The facts `name <= size` over names, each after those about the names of its size where no cycle prevents it."""
+    waiting = [(who, bound) for who, bound in facts._within if isinstance(bound, PolyForm) and who not in facts._fixed]
+    waiting = [fact for fact in waiting if facts._fixed.keys().isdisjoint(forms.names(fact[1]))]
+    out: list[tuple[str, PolyForm]] = []
+    while waiting:
+        bounded = {who for who, _ in waiting}
+        ready = [fact for fact in waiting if bounded.isdisjoint(forms.names(fact[1]))] or waiting[:1]
+        out.extend(ready)
+        waiting = [fact for fact in waiting if fact not in ready]
+    return out
 
 
 def seeing(facts: Facts, names: Iterable[str]) -> Facts:

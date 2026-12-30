@@ -500,11 +500,7 @@ def _runs(runs: Mapping[str, Sequence[int]], what: str) -> dict[str, tuple[int, 
         raise TypeError(f"{what} must be a mapping from run names to shapes, not {type(runs).__name__}")
     out: dict[str, tuple[int, ...]] = {}
     for name, axes in _run_sizes(runs).items():
-        if type(name) is not str:
-            raise TypeError(f"a run's name is a str, not {type(name).__name__}")
-        held = Run(name).name
-        assert held is not None
-        out[held] = _concrete(axes, f"the axes of *{held}")
+        out[name] = _concrete(axes, f"the axes of *{name}")
     return out
 
 

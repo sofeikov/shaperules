@@ -149,7 +149,7 @@ Starting from a single path `(TRUE, inputs)`:
 1. For each step and active path, evaluate the step's rule on the path's shapes under `facts` extended by `path.when.facts_part(facts)`.
 2. `Known` advances the path with the resulting shape. `Refused` drops the path.
 3. `Unknown` with `cases` forks one path per non-refusal entry in `cases.expanded()`, joins conditions with `all_of`, substitutes any integer pins into both the condition and every held shape, and drops paths whose condition simplifies to `FALSE` or triggers `Contradiction`.
-4. `Unknown` without `cases` moves the path to `open`.
+4. `Unknown` without `cases` splits a path whose condition holds an "or" into its ways, up to 8, where that gives at least one of them an answer (`_by_way`): after a broadcast of `n` and `2*b`, neither `n == 1 or 2*b == n` nor its facts settle `reshape(n, -1)`, and each of the two alone does. Otherwise it moves the path to `open`. A broadcast itself does not split, or a path would double at each of its axes. Where the walk then runs out of room (step 6), it is made again without such splits.
 5. After each step, paths whose **still-live** shapes (shapes read by later steps plus the final result) are equal merge into one path with their conditions joined by `or`. When a joined condition holds more than 32 comparisons, common parts are factored out (`A and (B or C)`) so repeated layers stay compact.
 6. The pass stops and marks active paths `open` if live paths exceed `max_paths` (`"too many cases"`), if total comparisons exceed `256 * max(max_paths, 256)` (`"too many comparisons"`), or if a `no_copy=True` layout walk hits its 256-step per-layout cap or shared 3,072-unit budget (`"too many layout cases"`, see [Layouts](layouts.md)).
 
