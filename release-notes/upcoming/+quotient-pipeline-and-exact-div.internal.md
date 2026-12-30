@@ -1,1 +1,0 @@
-Unified `forms.clear_exact_floors` across `reshaping.py` and `_smt.py`, collapsed `reshaping._reshape`'s overlapping quotient passes into one candidate pipeline, added fact-aware `dims.exact_div(..., facts=...)` shared by `adapters.py`, `_step_edits.py`, and `_demand.py`, and unified `dims.unequal`, `dims.can_be`, and `cases.Compare.under` relational proving.

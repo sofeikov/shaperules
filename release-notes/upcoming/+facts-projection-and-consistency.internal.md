@@ -1,1 +1,0 @@
-Added `Facts.express_in` (backed by cached plain-name equivalence classes and equation inversion) and `Facts.consistent_with` (sharing `Facts`'s pure-Python bound propagation core) to replace duplicated name-projection, partial-assignment consistency, complex-name, and monomial-division helpers across `facts.py`, `reshaping.py`, `_slices.py`, and `chains.py`.
