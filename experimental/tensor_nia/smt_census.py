@@ -28,26 +28,127 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from experimental.tensor_nia.smt_classifier import (
     ALL_FRAGMENTS,
+    Fragment,
+    SmtLogic,
+    SmtStatus,
+    Subtag,
     assertions_to_smt2,
     classify_assertions,
 )
 
 # ---------------------------------------------------------------------------
-# Non-invasive runtime capture hook over `shaperules._smt`
+# String enums and runtime constants
 # ---------------------------------------------------------------------------
 
 _CENSUS_ENV_VAR = "SHAPERULES_SMT_CENSUS_OUT"
 _CENSUS_SOURCE_ENV_VAR = "SHAPERULES_SMT_CENSUS_SOURCE"
 
 
+class Verdict(StrEnum):
+    """Solver outcome recorded for a Z3 query or tactic benchmark run."""
+
+    SAT = "sat"
+    UNSAT = "unsat"
+    UNKNOWN = "unknown"
+    TIMEOUT = "timeout"
+    ERROR = "error"
+    MIXED = "mixed"
+
+
+class TacticName(StrEnum):
+    """Z3 solver configuration evaluated in the 4-tactic baseline benchmark."""
+
+    SHAPERULES_SIMPLE = "shaperules_simple"
+    Z3_DEFAULT = "z3_default"
+    Z3_QFNIA = "z3_qfnia"
+    Z3_NLA2BV_16 = "z3_nla2bv_16"
+
+
+ALL_TACTICS: tuple[TacticName, ...] = tuple(TacticName)
+
+
+class CaptureSource(StrEnum):
+    """Workload source tag identifying where a captured Z3 query originated."""
+
+    PYTEST = "pytest"
+    STRESS = "stress"
+    CUSTOM = "custom"
+    UNIT = "unit"
+    UNKNOWN = "unknown"
+
+
+class SubsetName(StrEnum):
+    """Named export subset inside the SMT-LIB2 benchmark directory."""
+
+    HARD = "hard"
+
+
+class CliCommand(StrEnum):
+    """Top-level CLI subcommand accepted by `smt_census.main`."""
+
+    ALL = "all"
+    AGGREGATE = "aggregate"
+    STRESS = "stress"
+
+
+_SMT_ENTRY_POINTS: frozenset[str] = frozenset({
+    "check_stated_sat",
+    "unique_from_stated",
+    "solve_unique",
+    "prove_poly",
+    "prove_divides",
+    "prove_condition",
+    "joint_unsat",
+    "find_model",
+    "find_minimal_model",
+    "prove_layouts_disjoint",
+    "prove_in_place_safe",
+    "layout_overlap_smt",
+    "layout_in_place_smt",
+    "_all_alike",
+    "_overlap_witness_universal",
+    "_in_place_witness_universal",
+    "_solve_unique_impl",
+})
+
+_ORCHESTRATION_MODULES: frozenset[str] = frozenset({
+    "chains",
+    "adapters",
+    "graph",
+    "diverge",
+    "layout",
+    "matching",
+    "repairs",
+})
+
+_DIRECT_SMT_CALLER = "direct_smt"
+
+# ---------------------------------------------------------------------------
+# Non-invasive runtime capture hook over `shaperules._smt`
+# ---------------------------------------------------------------------------
+
+
 @dataclass
 class _QueryStats:
-    """Mutable per-logical-query pass telemetry collected during `_smt._check` calls."""
+    """Mutable per-logical-query pass telemetry collected during `_smt._check` calls.
+
+    Attributes:
+        num_passes: Total number of Z3 `solver.check()` passes executed for this query.
+        z3_check_ms: Cumulative milliseconds spent inside `solver.check()`.
+        hit_largest_unsat_core: Whether a bounded pass returned `unsat` with a non-empty
+            `unsat_core()` (forcing `_smt` to discard the `unsat` as `unknown`).
+        last_pass_bounded: Whether the most recent pass passed `size <= _LARGEST` assumptions.
+        won_on_bounded_pass: Whether a bounded pass produced a definite `sat`/`unsat` verdict.
+        used_rewritten: Whether `_smt._Question` evaluated its `_in_fewer_names` rewrite.
+        won_on_rewritten: Whether a definite verdict came from the rewritten query.
+        rewritten_buckets: Fragment buckets observed on rewritten versions of this query.
+    """
 
     num_passes: int = 0
     z3_check_ms: float = 0.0
@@ -56,15 +157,26 @@ class _QueryStats:
     won_on_bounded_pass: bool = False
     used_rewritten: bool = False
     won_on_rewritten: bool = False
-    rewritten_buckets: set[str] = field(default_factory=set)
+    rewritten_buckets: set[Fragment] = field(default_factory=set)
 
 
 class _CensusRecorder:
-    """Thread-safe, per-process JSONL recorder for logical `shaperules._smt` queries."""
+    """Thread-safe, per-process JSONL recorder for logical `shaperules._smt` queries.
 
-    def __init__(self, out_path: Path, *, source: str = "unknown") -> None:
+    Attributes:
+        out_path: Path to the JSONL log file written by this process.
+        source: `CaptureSource` label attached to every emitted record.
+    """
+
+    def __init__(self, out_path: Path, *, source: CaptureSource | str = CaptureSource.UNKNOWN) -> None:
+        """Open the JSONL output file and prepare thread-local capture state.
+
+        Args:
+            out_path: Destination JSONL path (parent directories are created automatically).
+            source: Workload source tag attached to every recorded query.
+        """
         self.out_path = out_path
-        self.source = source
+        self.source = str(source)
         self.out_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._fh = self.out_path.open("a", encoding="utf-8")
@@ -75,9 +187,19 @@ class _CensusRecorder:
         self._originals: dict[str, Any] = {}
 
     def set_scenario(self, name: str) -> None:
+        """Set the active scenario label recorded in each query's `workload` field.
+
+        Args:
+            name: Scenario identifier (or empty string to fall back to `PYTEST_CURRENT_TEST`).
+        """
         self._scenario = name
 
     def _current_workload(self) -> str:
+        """Resolve the current workload identifier from the scenario label or pytest env var.
+
+        Returns:
+            Active scenario name, current pytest node ID, or `self.source` fallback.
+        """
         if self._scenario:
             return self._scenario
         pytest_test = os.environ.get("PYTEST_CURRENT_TEST", "")
@@ -86,10 +208,15 @@ class _CensusRecorder:
         return self.source
 
     def _detect_provenance(self) -> tuple[str, str]:
-        """Walk the Python stack to identify `(entry_point, caller_module)`."""
+        """Walk the Python call stack to identify `(entry_point, caller_module)`.
+
+        Returns:
+            A pair `(entry_point, caller_module)` naming the `_smt`/`_points` entry
+            function and the highest-level `shaperules` caller module (or `"direct_smt"`).
+        """
         frame = inspect.currentframe()
-        entry_point = "unknown"
-        caller_module = "direct_smt"
+        entry_point = str(Verdict.UNKNOWN)
+        caller_module = _DIRECT_SMT_CALLER
         try:
             cur = frame.f_back if frame is not None else None
             while cur is not None:
@@ -97,35 +224,14 @@ class _CensusRecorder:
                 fn = cur.f_code.co_name
                 if mod in ("shaperules._smt", "shaperules._points"):
                     if not fn.startswith(("wrapped_", "_check", "_decide", "_answers", "_solver", "_decide_cached")):
-                        if fn in (
-                            "check_stated_sat",
-                            "unique_from_stated",
-                            "solve_unique",
-                            "prove_poly",
-                            "prove_divides",
-                            "prove_condition",
-                            "joint_unsat",
-                            "find_model",
-                            "find_minimal_model",
-                            "prove_layouts_disjoint",
-                            "prove_in_place_safe",
-                            "layout_overlap_smt",
-                            "layout_in_place_smt",
-                            "_all_alike",
-                            "_overlap_witness_universal",
-                            "_in_place_witness_universal",
-                            "_solve_unique_impl",
-                        ):
-                            if entry_point == "unknown":
+                        if fn in _SMT_ENTRY_POINTS:
+                            if entry_point == Verdict.UNKNOWN:
                                 entry_point = fn
                             elif entry_point == "_solve_unique_impl" and fn in ("unique_from_stated", "solve_unique"):
                                 entry_point = fn
                 elif mod.startswith("shaperules."):
                     short = mod.removeprefix("shaperules.")
-                    if caller_module == "direct_smt":
-                        caller_module = short
-                    elif short in ("chains", "adapters", "graph", "diverge", "layout", "matching", "repairs"):
-                        # Prefer the highest-level orchestration module on the stack.
+                    if caller_module == _DIRECT_SMT_CALLER or short in _ORCHESTRATION_MODULES:
                         caller_module = short
                 cur = cur.f_back
         finally:
@@ -138,7 +244,7 @@ class _CensusRecorder:
         assertions: Sequence[Any],
         ctx: Any,
         z3: Any,
-        verdict: str,
+        verdict: Verdict | str,
         rlimit: int,
         duration_ms: float,
         stats: _QueryStats,
@@ -146,27 +252,49 @@ class _CensusRecorder:
         caller_module: str,
         was_rewritten_only: bool = False,
     ) -> None:
+        """Classify a completed Z3 query and append its JSONL telemetry record.
+
+        Args:
+            assertions: Z3 boolean assertions submitted to the solver.
+            ctx: Z3 `Context` owning `assertions`.
+            z3: Loaded `z3` module.
+            verdict: Final solver outcome (`Verdict.SAT`, `UNSAT`, or `UNKNOWN`).
+            rlimit: Resource limit supplied to `_smt` (0 for standalone direct calls).
+            duration_ms: Total wall-clock duration of the logical query in milliseconds.
+            stats: Per-pass telemetry accumulated during `_smt._check` calls.
+            entry_point: Name of the `_smt`/`_points` entry function.
+            caller_module: High-level `shaperules` caller module name.
+            was_rewritten_only: Whether `assertions` already came from `_in_fewer_names`.
+        """
+        verdict_str = str(verdict)
         try:
             cls = classify_assertions(assertions, z3=z3)
-            logic = "QF_LIA" if cls.bucket == "QF_LIA" else "QF_NIA"
+            logic = SmtLogic.QF_LIA if cls.bucket == Fragment.QF_LIA else SmtLogic.QF_NIA
+            smt_status = (
+                SmtStatus.SAT
+                if verdict_str == Verdict.SAT
+                else SmtStatus.UNSAT
+                if verdict_str == Verdict.UNSAT
+                else SmtStatus.UNKNOWN
+            )
             smt2_text, digest = assertions_to_smt2(
                 assertions,
                 ctx=ctx,
                 logic=logic,
-                status=verdict,
+                status=smt_status,
                 z3=z3,
             )
         except Exception as exc:  # pragma: no cover - defensive telemetry guard
-            record = {
+            error_rec = {
                 "error": repr(exc),
                 "source": self.source,
                 "workload": self._current_workload(),
                 "entry_point": entry_point,
                 "caller_module": caller_module,
-                "verdict": verdict,
+                "verdict": verdict_str,
             }
             with self._lock:
-                self._fh.write(json.dumps(record) + "\n")
+                self._fh.write(json.dumps(error_rec) + "\n")
             return
 
         with self._lock:
@@ -179,15 +307,15 @@ class _CensusRecorder:
                 "entry_point": entry_point,
                 "caller_module": caller_module,
                 "rlimit": rlimit,
-                "verdict": verdict,
+                "verdict": verdict_str,
                 "duration_ms": round(duration_ms, 4),
                 "z3_check_ms": round(stats.z3_check_ms, 4),
                 "num_passes": stats.num_passes,
                 "used_rewritten": stats.used_rewritten or was_rewritten_only,
-                "won_on_rewritten": stats.won_on_rewritten or (was_rewritten_only and verdict != "unknown"),
+                "won_on_rewritten": stats.won_on_rewritten or (was_rewritten_only and verdict_str != Verdict.UNKNOWN),
                 "won_on_bounded_pass": stats.won_on_bounded_pass,
                 "hit_largest_unsat_core": stats.hit_largest_unsat_core,
-                "rewritten_buckets": sorted(stats.rewritten_buckets),
+                "rewritten_buckets": sorted(str(b) for b in stats.rewritten_buckets),
             }
             if is_new:
                 entry_rec["classification"] = cls.to_dict()
@@ -195,6 +323,7 @@ class _CensusRecorder:
             self._fh.write(json.dumps(entry_rec) + "\n")
 
     def install(self) -> None:
+        """Monkey-patch `shaperules._smt` entry hooks in memory without modifying source files."""
         if self._installed:
             return
         from shaperules import _smt
@@ -213,6 +342,16 @@ class _CensusRecorder:
         }
 
         def wrapped_check(solver: Any, z3: Any, assumed: Sequence[Any] = ()) -> Any:
+            """Intercept `_smt._check` to capture pass timing, `unsat_core` hits, and direct calls.
+
+            Args:
+                solver: Z3 solver instance.
+                z3: Loaded `z3` module.
+                assumed: Optional temporary assumption literals (e.g. `size <= _LARGEST`).
+
+            Returns:
+                Tri-state verdict string (`"sat"`, `"unsat"`, or `"unknown"`).
+            """
             depth = getattr(recorder._local, "depth", 0)
             stats: _QueryStats | None = getattr(recorder._local, "stats", None)
             t0 = time.perf_counter()
@@ -220,17 +359,15 @@ class _CensusRecorder:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             hit_core = False
             if raw_verdict == z3.sat:
-                verdict = "sat"
+                verdict = Verdict.SAT
             elif raw_verdict == z3.unsat:
-                if not assumed:
-                    verdict = "unsat"
-                elif not solver.unsat_core():
-                    verdict = "unsat"
+                if not assumed or not solver.unsat_core():
+                    verdict = Verdict.UNSAT
                 else:
-                    verdict = "unknown"
+                    verdict = Verdict.UNKNOWN
                     hit_core = True
             else:
-                verdict = "unknown"
+                verdict = Verdict.UNKNOWN
 
             if depth > 0 and stats is not None:
                 stats.num_passes += 1
@@ -238,7 +375,7 @@ class _CensusRecorder:
                 stats.last_pass_bounded = bool(assumed)
                 if hit_core:
                     stats.hit_largest_unsat_core = True
-                if verdict != "unknown" and assumed:
+                if verdict != Verdict.UNKNOWN and assumed:
                     stats.won_on_bounded_pass = True
             elif depth == 0:
                 # Standalone solver call (`layout_overlap_smt`, `layout_in_place_smt`, witness checks).
@@ -248,7 +385,7 @@ class _CensusRecorder:
                     z3_check_ms=elapsed_ms,
                     hit_largest_unsat_core=hit_core,
                     last_pass_bounded=bool(assumed),
-                    won_on_bounded_pass=(verdict != "unknown" and bool(assumed)),
+                    won_on_bounded_pass=(verdict != Verdict.UNKNOWN and bool(assumed)),
                 )
                 recorder._write_record(
                     assertions=list(solver.assertions()),
@@ -261,11 +398,21 @@ class _CensusRecorder:
                     entry_point=entry_point,
                     caller_module=caller_module,
                 )
-            return verdict
+            return str(verdict)
 
         def wrapped_decide(
             env: Any, asserted: Sequence[Any], rlimit: int
         ) -> Iterator[tuple[Any, Any, Any]]:
+            """Intercept `_smt._decide` to track rewritten-query usage and bucket transitions.
+
+            Args:
+                env: `_smt._Env` instance owning the Z3 variables and domain.
+                asserted: Assertions passed to `_smt._decide`.
+                rlimit: Z3 resource limit for the pass sequence.
+
+            Yields:
+                `(env, verdict, model)` tuples forwarded unchanged from `_smt._decide`.
+            """
             stats: _QueryStats | None = getattr(recorder._local, "stats", None)
             if stats is not None and env.put is not None:
                 stats.used_rewritten = True
@@ -275,11 +422,21 @@ class _CensusRecorder:
                 except Exception:
                     pass
             for item in orig_decide(env, asserted, rlimit):
-                if stats is not None and env.put is not None and item[1] != "unknown":
+                if stats is not None and env.put is not None and Verdict(item[1]) != Verdict.UNKNOWN:
                     stats.won_on_rewritten = True
                 yield item
 
         def wrapped_q_decide(q_self: Any, ask: Callable[[Any, Any], Sequence[Any]], rlimit: int) -> Any:
+            """Intercept `_smt._Question.decide` to log the logical query and aggregate pass stats.
+
+            Args:
+                q_self: `_smt._Question` instance.
+                ask: Callback producing query-specific Z3 assertions for `(env, built)`.
+                rlimit: Z3 resource limit.
+
+            Returns:
+                Tri-state verdict returned by the original `_Question.decide`.
+            """
             prev_depth = getattr(recorder._local, "depth", 0)
             prev_stats = getattr(recorder._local, "stats", None)
             stats = _QueryStats()
@@ -309,6 +466,16 @@ class _CensusRecorder:
             return verdict
 
         def wrapped_pc_check(pc_self: Any, extra: Sequence[Any], rlimit: int) -> Any:
+            """Intercept `_smt._PassCache.check` for `solve_unique` and `find_minimal_model`.
+
+            Args:
+                pc_self: `_smt._PassCache` instance.
+                extra: Additional assertions pushed for this incremental check.
+                rlimit: Z3 resource limit.
+
+            Returns:
+                `(verdict, model)` pair returned by the original `_PassCache.check`.
+            """
             prev_depth = getattr(recorder._local, "depth", 0)
             prev_stats = getattr(recorder._local, "stats", None)
             stats = _QueryStats()
@@ -350,6 +517,7 @@ class _CensusRecorder:
         self._installed = True
 
     def uninstall(self) -> None:
+        """Restore the original `shaperules._smt` functions and methods."""
         if not self._installed:
             return
         from shaperules import _smt
@@ -362,6 +530,7 @@ class _CensusRecorder:
         self._installed = False
 
     def close(self) -> None:
+        """Uninstall hooks and flush/close the underlying JSONL file handle."""
         self.uninstall()
         with self._lock:
             if not self._fh.closed:
@@ -370,8 +539,18 @@ class _CensusRecorder:
 
 
 @contextlib.contextmanager
-def capture_queries(out_path: Path, *, source: str = "custom") -> Iterator[_CensusRecorder]:
-    """Context manager installing the non-invasive `_smt` census hook."""
+def capture_queries(
+    out_path: Path, *, source: CaptureSource | str = CaptureSource.CUSTOM
+) -> Iterator[_CensusRecorder]:
+    """Context manager installing the non-invasive `_smt` census hook.
+
+    Args:
+        out_path: Destination JSONL file path for captured query records.
+        source: `CaptureSource` label written into every captured record.
+
+    Yields:
+        Active `_CensusRecorder` instance (call `.set_scenario(...)` to tag workloads).
+    """
     rec = _CensusRecorder(out_path, source=source)
     rec.install()
     try:
@@ -380,16 +559,21 @@ def capture_queries(out_path: Path, *, source: str = "custom") -> Iterator[_Cens
         rec.close()
 
 
-# Pytest plugin integration (activated when loaded via `-p tools.smt_census` with env var set).
+# Pytest plugin integration (activated via `-p experimental.tensor_nia.smt_census`).
 _PYTEST_RECORDER: _CensusRecorder | None = None
 
 
 def pytest_configure(config: Any) -> None:  # noqa: ARG001
+    """Pytest hook installing a per-PID `_CensusRecorder` when `SHAPERULES_SMT_CENSUS_OUT` is set.
+
+    Args:
+        config: Pytest `Config` object passed by the plugin manager.
+    """
     global _PYTEST_RECORDER
     out_dir = os.environ.get(_CENSUS_ENV_VAR)
     if not out_dir:
         return
-    source = os.environ.get(_CENSUS_SOURCE_ENV_VAR, "pytest")
+    source = os.environ.get(_CENSUS_SOURCE_ENV_VAR, str(CaptureSource.PYTEST))
     out_path = Path(out_dir) / f"pid_{os.getpid()}.jsonl"
     rec = _CensusRecorder(out_path, source=source)
     rec.install()
@@ -398,6 +582,12 @@ def pytest_configure(config: Any) -> None:  # noqa: ARG001
 
 
 def pytest_sessionfinish(session: Any, exitstatus: int) -> None:  # noqa: ARG001
+    """Pytest hook flushing and closing the active per-PID `_CensusRecorder` on exit.
+
+    Args:
+        session: Pytest `Session` object.
+        exitstatus: Process exit code produced by pytest.
+    """
     global _PYTEST_RECORDER
     if _PYTEST_RECORDER is not None:
         _PYTEST_RECORDER.close()
@@ -405,7 +595,7 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:  # noqa: ARG001
 
 
 def _clear_smt_caches() -> None:
-    """Clear all LRU caches inside `shaperules._smt` and `shaperules._points`."""
+    """Clear all `@lru_cache` tables inside `shaperules._smt` and `shaperules._points`."""
     from shaperules import _points, _smt
 
     for obj in (*vars(_smt).values(), *vars(_points).values()):
@@ -420,9 +610,18 @@ def _clear_smt_caches() -> None:
 
 
 def _run_scenario(rec: _CensusRecorder, name: str, fn: Callable[[], object]) -> dict[str, Any]:
-    """Execute one stress scenario with cleared SMT caches and record wall time."""
+    """Execute one stress scenario with cleared SMT caches and record its wall time.
+
+    Args:
+        rec: Active `_CensusRecorder` receiving emitted Z3 queries.
+        name: Short scenario name prefixed with `"stress::"` in captured logs.
+        fn: Zero-argument callable executing the `shaperules` workload.
+
+    Returns:
+        Summary dictionary containing `scenario`, `elapsed_ms`, and `summary`.
+    """
     _clear_smt_caches()
-    rec.set_scenario(f"stress::{name}")
+    rec.set_scenario(f"{CaptureSource.STRESS}::{name}")
     t0 = time.perf_counter()
     outcome_summary = "ok"
     try:
@@ -437,7 +636,18 @@ def _run_scenario(rec: _CensusRecorder, name: str, fn: Callable[[], object]) -> 
 
 
 def run_stress_suite(out_path: Path) -> list[dict[str, Any]]:
-    """Run a deterministic, comprehensive stress suite of hard nonlinear `shaperules` workloads."""
+    """Run the 67-scenario deterministic stress suite of nonlinear `shaperules` workloads.
+
+    Exercises multi-step `Chain` + `requires(..., no_copy=True)` pipelines, symbolic-stride
+    `layout` checks (`reshape`, `overlap`, `in_place`), `synthesize_adapter`, `repair_graph`,
+    `diverge`/`diverge_chain`, `match_shapes`, `Facts`, `dims`, and `cases`.
+
+    Args:
+        out_path: Destination JSONL path for captured Z3 queries.
+
+    Returns:
+        List of per-scenario result dictionaries (`scenario`, `elapsed_ms`, `summary`).
+    """
     import shaperules as sr
     from shaperules import Facts, Layout, cases, dims, layout
     from shaperules.chains import Chain, Ref, Step
@@ -689,6 +899,14 @@ def run_stress_suite(out_path: Path) -> list[dict[str, Any]]:
     ])
 
     def _expand_if_unknown(outcome: Any) -> Any:
+        """Materialize and expand `outcome.cases` when `outcome` is an `Unknown` with cases.
+
+        Args:
+            outcome: Outcome returned by a `shaperules.layout` rule.
+
+        Returns:
+            Expanded case tuple if `outcome` is `Unknown` with non-None `cases`, else `outcome`.
+        """
         if isinstance(outcome, sr.Unknown) and outcome.cases is not None:
             return outcome.cases.expanded()
         return outcome
@@ -1146,7 +1364,7 @@ def run_stress_suite(out_path: Path) -> list[dict[str, Any]]:
     ])
 
     results: list[dict[str, Any]] = []
-    with capture_queries(out_path, source="stress") as rec:
+    with capture_queries(out_path, source=CaptureSource.STRESS) as rec:
         for name, fn in scenarios:
             results.append(_run_scenario(rec, name, fn))
     return results
@@ -1158,7 +1376,15 @@ def run_stress_suite(out_path: Path) -> list[dict[str, Any]]:
 
 
 def _aggregate_jsonl(paths: Sequence[Path]) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
-    """Merge per-PID JSONL logs into deduplicated query entries keyed by canonical SHA-256."""
+    """Merge per-PID JSONL capture logs into deduplicated query entries keyed by canonical SHA-256.
+
+    Args:
+        paths: Sequence of JSONL log paths emitted by `_CensusRecorder`.
+
+    Returns:
+        A pair `(entries, meta_counts)` mapping each canonical SMT-LIB2 body digest
+        to its merged telemetry record alongside total call and capture-error counts.
+    """
     entries: dict[str, dict[str, Any]] = {}
     meta_counts: Counter[str] = Counter()
 
@@ -1220,7 +1446,7 @@ def _aggregate_jsonl(paths: Sequence[Path]) -> tuple[dict[str, dict[str, Any]], 
                 entry["durations_ms"].append(float(rec["duration_ms"]))
                 entry["z3_check_ms"].append(float(rec["z3_check_ms"]))
                 entry["max_passes"] = max(entry["max_passes"], int(rec["num_passes"]))
-                if v == "unknown":
+                if v == Verdict.UNKNOWN:
                     entry["any_unknown"] = True
                 if rec.get("used_rewritten"):
                     entry["any_used_rewritten"] = True
@@ -1249,26 +1475,42 @@ def _aggregate_jsonl(paths: Sequence[Path]) -> tuple[dict[str, dict[str, Any]], 
         entry["max_z3_check_ms"] = round(max(z3_durs), 3) if z3_durs else 0.0
         entry["total_z3_check_ms"] = round(sum(z3_durs), 3)
         # Primary verdict: prefer sat/unsat if decided at standard rlimit, else unknown.
-        if entry["verdicts"].get("sat", 0) > 0 and entry["verdicts"].get("unsat", 0) == 0:
-            entry["primary_verdict"] = "sat"
-        elif entry["verdicts"].get("unsat", 0) > 0 and entry["verdicts"].get("sat", 0) == 0:
-            entry["primary_verdict"] = "unsat"
-        elif entry["verdicts"].get("unknown", 0) > 0:
-            entry["primary_verdict"] = "unknown"
+        if entry["verdicts"].get(Verdict.SAT, 0) > 0 and entry["verdicts"].get(Verdict.UNSAT, 0) == 0:
+            entry["primary_verdict"] = str(Verdict.SAT)
+        elif entry["verdicts"].get(Verdict.UNSAT, 0) > 0 and entry["verdicts"].get(Verdict.SAT, 0) == 0:
+            entry["primary_verdict"] = str(Verdict.UNSAT)
+        elif entry["verdicts"].get(Verdict.UNKNOWN, 0) > 0:
+            entry["primary_verdict"] = str(Verdict.UNKNOWN)
         else:
-            entry["primary_verdict"] = "mixed"
+            entry["primary_verdict"] = str(Verdict.MIXED)
 
     return entries, dict(meta_counts)
 
 
 def _only_low_rlimit_unknown(entry: Mapping[str, Any]) -> bool:
-    """Whether every call recorded for this query used a synthetic tiny rlimit (< 1000)."""
+    """Check whether every call for `entry` used a synthetic tiny `rlimit` (< 1000).
+
+    Args:
+        entry: Aggregated query dictionary from `_aggregate_jsonl`.
+
+    Returns:
+        `True` if all recorded nonzero `rlimit` values for `entry` are strictly below 1000.
+    """
     rlimits = [int(k) for k in entry["rlimits"] if k.isdigit() and int(k) > 0]
     return bool(rlimits) and all(r < 1000 for r in rlimits)
 
 
 def _is_hard_query(entry: Mapping[str, Any], *, slow_ms: float = 50.0) -> bool:
-    """Whether a query belongs in the curated `hard/` subset."""
+    """Determine whether an aggregated query belongs in the curated `hard/` subset.
+
+    Args:
+        entry: Aggregated query dictionary from `_aggregate_jsonl`.
+        slow_ms: Wall-clock threshold (in milliseconds) for marking nonlinear queries as slow.
+
+    Returns:
+        `True` if the query hit `_LARGEST`'s `unsat_core()`, returned `unknown` at a
+        standard `rlimit`, or is nonlinear and took at least `slow_ms` milliseconds.
+    """
     cls = entry["classification"]
     if cls is None:
         return False
@@ -1276,7 +1518,7 @@ def _is_hard_query(entry: Mapping[str, Any], *, slow_ms: float = 50.0) -> bool:
         return True
     if entry["any_unknown"] and not _only_low_rlimit_unknown(entry):
         return True
-    return bool(cls["bucket"] != "QF_LIA" and entry["max_duration_ms"] >= slow_ms)
+    return bool(cls["bucket"] != Fragment.QF_LIA and entry["max_duration_ms"] >= slow_ms)
 
 
 def _export_corpus(
@@ -1285,9 +1527,20 @@ def _export_corpus(
     *,
     max_per_nl_bucket: int = 120,
     max_lia_sample: int = 40,
-    slow_ms: float = 20.0,
+    slow_ms: float = 50.0,
 ) -> list[dict[str, Any]]:
-    """Export curated `.smt2` files organized by bucket plus `hard/`."""
+    """Export standalone `.smt2` files organized under `queries/hard/` and per-bucket folders.
+
+    Args:
+        entries: Deduplicated query mapping produced by `_aggregate_jsonl`.
+        out_dir: Output directory under which `queries/` is populated.
+        max_per_nl_bucket: Maximum non-hard queries exported per nonlinear `Fragment`.
+        max_lia_sample: Maximum non-hard `QF_LIA` queries exported as a linear baseline sample.
+        slow_ms: Latency threshold (ms) used to classify slow nonlinear queries into `hard/`.
+
+    Returns:
+        Manifest list containing metadata dictionaries for every exported `.smt2` file.
+    """
     queries_dir = out_dir / "queries"
     if queries_dir.exists():
         for p in sorted(queries_dir.rglob("*.smt2")):
@@ -1295,6 +1548,14 @@ def _export_corpus(
     queries_dir.mkdir(parents=True, exist_ok=True)
 
     def hardness_rank(e: dict[str, Any]) -> tuple[int, int, int, float, int, int]:
+        """Compute descending sort key prioritizing unknown, largest-core, slow, and complex queries.
+
+        Args:
+            e: Aggregated query dictionary.
+
+        Returns:
+            Tuple ranking hardness from highest to lowest.
+        """
         cls = e["classification"]
         return (
             1 if e["any_unknown"] else 0,
@@ -1306,16 +1567,30 @@ def _export_corpus(
         )
 
     def format_smt2(e: dict[str, Any], rel_path: str) -> str:
+        """Render one aggregated query entry as a self-contained `.smt2` file with metadata comments.
+
+        Args:
+            e: Aggregated query dictionary containing `smt2_body` and `classification`.
+            rel_path: Relative path under `out_dir` recorded in the file header comment.
+
+        Returns:
+            Formatted SMT-LIB2 document string ready to write to disk.
+        """
         cls = e["classification"]
         raw = str(e["smt2_body"])
-        # Strip existing logic/status headers so we emit uniform rich headers.
         body_lines = [
             ln
             for ln in raw.splitlines()
             if not ln.startswith(("; ", "(set-logic", "(set-info :status"))
         ]
-        logic = "QF_LIA" if cls["bucket"] == "QF_LIA" else "QF_NIA"
-        status = e["primary_verdict"] if e["primary_verdict"] in ("sat", "unsat") else "unknown"
+        logic = SmtLogic.QF_LIA if cls["bucket"] == Fragment.QF_LIA else SmtLogic.QF_NIA
+        status = (
+            SmtStatus.SAT
+            if e["primary_verdict"] == Verdict.SAT
+            else SmtStatus.UNSAT
+            if e["primary_verdict"] == Verdict.UNSAT
+            else SmtStatus.UNKNOWN
+        )
         dims_comment = (
             f"; dims: vars={cls['num_vars']} (dim={cls['num_dim_vars']}, idx={cls['num_idx_vars']}, "
             f"any={cls['num_any_vars']}) atoms={cls['num_atoms']} nl_atoms={cls['num_nl_atoms']} "
@@ -1349,17 +1624,17 @@ def _export_corpus(
         key=hardness_rank,
         reverse=True,
     )
-    hard_dir = queries_dir / "hard"
+    hard_dir = queries_dir / str(SubsetName.HARD)
     hard_dir.mkdir(parents=True, exist_ok=True)
     for idx, e in enumerate(hard_entries, 1):
         bucket_slug = e["classification"]["bucket"].lower()
         fname = f"{idx:03d}_{bucket_slug}_{e['digest'][:10]}.smt2"
-        rel = f"queries/hard/{fname}"
+        rel = f"queries/{SubsetName.HARD}/{fname}"
         (hard_dir / fname).write_text(format_smt2(e, rel), encoding="utf-8")
         exported_digests.add(e["digest"])
         manifest.append({
             "rel_path": rel,
-            "subset": "hard",
+            "subset": str(SubsetName.HARD),
             "digest": e["digest"],
             "bucket": e["classification"]["bucket"],
             "subtags": e["classification"]["subtags"],
@@ -1377,7 +1652,7 @@ def _export_corpus(
             "max_inferred_upper_bound": e["classification"]["max_inferred_upper_bound"],
         })
 
-    # 2. Export per-bucket corpus (all remaining unique nonlinear queries up to cap, plus LIA sample).
+    # 2. Export per-bucket corpus (remaining unique nonlinear queries up to cap, plus LIA sample).
     by_bucket: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in entries.values():
         if e["classification"] is None:
@@ -1385,7 +1660,7 @@ def _export_corpus(
         by_bucket[e["classification"]["bucket"]].append(e)
 
     for bucket in ALL_FRAGMENTS:
-        cap = max_lia_sample if bucket == "QF_LIA" else max_per_nl_bucket
+        cap = max_lia_sample if bucket == Fragment.QF_LIA else max_per_nl_bucket
         b_dir = queries_dir / bucket.lower()
         b_dir.mkdir(parents=True, exist_ok=True)
         candidates = sorted(
@@ -1402,7 +1677,7 @@ def _export_corpus(
                 "rel_path": rel,
                 "subset": bucket.lower(),
                 "digest": e["digest"],
-                "bucket": bucket,
+                "bucket": str(bucket),
                 "subtags": e["classification"]["subtags"],
                 "sr_verdicts": e["verdicts"],
                 "sr_max_ms": e["max_duration_ms"],
@@ -1422,14 +1697,18 @@ def _export_corpus(
 
 
 def _z3_tactic_worker_loop(conn: Any) -> None:
-    """Persistent child process running one `(smt2, tactic, timeout_ms, rlimit)` per request."""
+    """Persistent child-process loop executing one `(smt2, tactic, timeout_ms, rlimit)` per request.
+
+    Args:
+        conn: Multiprocessing pipe endpoint receiving task tuples and sending result dicts.
+    """
     import z3
 
-    makers: Mapping[str, Callable[[Any, int, int], Any]] = {
-        "shaperules_simple": lambda ctx, rl, tms: _mk_sr_simple(z3, ctx, rl, tms),
-        "z3_default": lambda ctx, _rl, tms: _mk_default(z3, ctx, tms),
-        "z3_qfnia": lambda ctx, _rl, tms: _mk_qfnia(z3, ctx, tms),
-        "z3_nla2bv_16": lambda ctx, _rl, tms: _mk_nla2bv(z3, ctx, 16, tms),
+    makers: Mapping[TacticName, Callable[[Any, int, int], Any]] = {
+        TacticName.SHAPERULES_SIMPLE: lambda ctx, rl, tms: _mk_sr_simple(z3, ctx, rl, tms),
+        TacticName.Z3_DEFAULT: lambda ctx, _rl, tms: _mk_default(z3, ctx, tms),
+        TacticName.Z3_QFNIA: lambda ctx, _rl, tms: _mk_qfnia(z3, ctx, tms),
+        TacticName.Z3_NLA2BV_16: lambda ctx, _rl, tms: _mk_nla2bv(z3, ctx, 16, tms),
     }
 
     while True:
@@ -1446,17 +1725,23 @@ def _z3_tactic_worker_loop(conn: Any) -> None:
         timer.start()
         try:
             assertions = z3.parse_smt2_string(clean_smt2, ctx=ctx)
-            solver = makers[tactic_name](ctx, sr_rlimit, timeout_ms)
+            solver = makers[TacticName(tactic_name)](ctx, sr_rlimit, timeout_ms)
             solver.add(*assertions)
             t0 = time.perf_counter()
             raw = solver.check()
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            verdict = "sat" if raw == z3.sat else "unsat" if raw == z3.unsat else "unknown"
-            if verdict == "unknown" and elapsed_ms >= timeout_ms * 0.95:
-                verdict = "timeout"
-            conn.send({"verdict": verdict, "ms": round(elapsed_ms, 3)})
+            verdict = (
+                Verdict.SAT
+                if raw == z3.sat
+                else Verdict.UNSAT
+                if raw == z3.unsat
+                else Verdict.UNKNOWN
+            )
+            if verdict == Verdict.UNKNOWN and elapsed_ms >= timeout_ms * 0.95:
+                verdict = Verdict.TIMEOUT
+            conn.send({"verdict": str(verdict), "ms": round(elapsed_ms, 3)})
         except Exception as exc:
-            conn.send({"verdict": "error", "ms": 0.0, "error": repr(exc)})
+            conn.send({"verdict": str(Verdict.ERROR), "ms": 0.0, "error": repr(exc)})
         finally:
             timer.cancel()
 
@@ -1465,12 +1750,18 @@ class _KillableZ3Runner:
     """Manages one persistent Z3 worker process with hard OS-level SIGKILL on hung `nlsat` calls."""
 
     def __init__(self, mp_ctx: Any) -> None:
+        """Spawn the persistent child worker process.
+
+        Args:
+            mp_ctx: Multiprocessing context (for example `multiprocessing.get_context("spawn")`).
+        """
         self._mp_ctx = mp_ctx
         self._proc: Any = None
         self._conn: Any = None
         self._start()
 
     def _start(self) -> None:
+        """Create a pipe and start a fresh child process running `_z3_tactic_worker_loop`."""
         parent_conn, child_conn = self._mp_ctx.Pipe()
         proc = self._mp_ctx.Process(target=_z3_tactic_worker_loop, args=(child_conn,), daemon=True)
         proc.start()
@@ -1479,26 +1770,46 @@ class _KillableZ3Runner:
         self._conn = parent_conn
 
     def _restart(self) -> None:
+        """Kill any existing child worker and spawn a replacement process."""
         self.close()
         self._start()
 
-    def run(self, clean_smt2: str, tactic_name: str, timeout_ms: int, sr_rlimit: int) -> dict[str, Any]:
+    def run(
+        self,
+        clean_smt2: str,
+        tactic_name: TacticName,
+        timeout_ms: int,
+        sr_rlimit: int,
+    ) -> dict[str, Any]:
+        """Run one SMT-LIB2 formula under `tactic_name` with a hard wall-clock kill deadline.
+
+        Args:
+            clean_smt2: SMT-LIB2 declarations and assertions (without `set-logic`/`check-sat`).
+            tactic_name: Target `TacticName` solver configuration.
+            timeout_ms: Soft Z3 timeout in milliseconds (hard SIGKILL fires 600 ms later).
+            sr_rlimit: Z3 `rlimit` applied when `tactic_name == TacticName.SHAPERULES_SIMPLE`.
+
+        Returns:
+            Dictionary with `"verdict"` (`Verdict` value), `"ms"` latency, and optional
+            `"killed": True` if the worker had to be SIGKILLed.
+        """
         hard_limit_s = timeout_ms / 1000.0 + 0.6
         t0 = time.perf_counter()
         try:
-            self._conn.send((clean_smt2, tactic_name, timeout_ms, sr_rlimit))
+            self._conn.send((clean_smt2, str(tactic_name), timeout_ms, sr_rlimit))
             if self._conn.poll(hard_limit_s):
                 res: dict[str, Any] = self._conn.recv()
                 return res
         except (EOFError, BrokenPipeError):
             self._restart()
-            return {"verdict": "error", "ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+            return {"verdict": str(Verdict.ERROR), "ms": round((time.perf_counter() - t0) * 1000.0, 3)}
         # Worker ignored Z3 timeout and `ctx.interrupt()` (e.g. stuck in `nlsat` / big-int C++).
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self._restart()
-        return {"verdict": "timeout", "ms": round(elapsed_ms, 3), "killed": True}
+        return {"verdict": str(Verdict.TIMEOUT), "ms": round(elapsed_ms, 3), "killed": True}
 
     def close(self) -> None:
+        """Shut down the child worker cleanly, falling back to `SIGKILL` if still alive."""
         if self._conn is not None:
             try:
                 self._conn.send(None)
@@ -1517,6 +1828,17 @@ class _KillableZ3Runner:
 
 
 def _mk_sr_simple(z3: Any, ctx: Any, rlimit: int, timeout_ms: int) -> Any:
+    """Create a `z3.SimpleSolver` configured to match `shaperules._smt._BASE` pass 0.
+
+    Args:
+        z3: Loaded `z3` module.
+        ctx: Z3 `Context`.
+        rlimit: Deterministic resource limit.
+        timeout_ms: Wall-clock timeout in milliseconds.
+
+    Returns:
+        Configured `z3.SimpleSolver` instance.
+    """
     s = z3.SimpleSolver(ctx=ctx)
     s.set("rlimit", rlimit)
     s.set("timeout", timeout_ms)
@@ -1528,18 +1850,49 @@ def _mk_sr_simple(z3: Any, ctx: Any, rlimit: int, timeout_ms: int) -> Any:
 
 
 def _mk_default(z3: Any, ctx: Any, timeout_ms: int) -> Any:
+    """Create a stock `z3.Solver` using Z3's default tactic portfolio.
+
+    Args:
+        z3: Loaded `z3` module.
+        ctx: Z3 `Context`.
+        timeout_ms: Wall-clock timeout in milliseconds.
+
+    Returns:
+        Configured `z3.Solver` instance.
+    """
     s = z3.Solver(ctx=ctx)
     s.set("timeout", timeout_ms)
     return s
 
 
 def _mk_qfnia(z3: Any, ctx: Any, timeout_ms: int) -> Any:
+    """Create a solver backed by Z3's built-in `qfnia` tactic.
+
+    Args:
+        z3: Loaded `z3` module.
+        ctx: Z3 `Context`.
+        timeout_ms: Wall-clock timeout in milliseconds.
+
+    Returns:
+        Configured Z3 solver for the `qfnia` tactic.
+    """
     s = z3.Tactic("qfnia", ctx=ctx).solver()
     s.set("timeout", timeout_ms)
     return s
 
 
 def _mk_nla2bv(z3: Any, ctx: Any, bits: int, timeout_ms: int) -> Any:
+    """Create a solver running `simplify -> nla2bv(bits) -> smt` bit-blasting.
+
+    Args:
+        z3: Loaded `z3` module.
+        ctx: Z3 `Context`.
+        bits: Bit-vector width passed to `nla2bv_bv_size`.
+        timeout_ms: Wall-clock timeout in milliseconds.
+
+    Returns:
+        Configured Z3 solver using bounded bit-vector reduction.
+    """
     t = z3.Then(
         z3.Tactic("simplify", ctx=ctx),
         z3.With(z3.Tactic("nla2bv", ctx=ctx), nla2bv_bv_size=bits),
@@ -1560,12 +1913,27 @@ def benchmark_corpus(
     workers: int | None = None,
     max_non_hard_per_bucket: int = 50,
 ) -> dict[str, Any]:
-    """Benchmark all `hard/` queries plus a stratified sample of non-hard nonlinear queries."""
-    tactics = ("shaperules_simple", "z3_default", "z3_qfnia", "z3_nla2bv_16")
-    hard_targets = [m for m in manifest if m["subset"] == "hard"]
+    """Benchmark all `hard/` queries plus a stratified sample of non-hard nonlinear queries.
+
+    Evaluates every target query across all four `TacticName` configurations using
+    kill-safe worker processes and verifies zero `sat`/`unsat` disagreements.
+
+    Args:
+        out_dir: Root directory containing the exported `.smt2` files listed in `manifest`.
+        manifest: Export manifest returned by `_export_corpus`.
+        timeout_ms: Soft per-query per-tactic Z3 timeout in milliseconds.
+        sr_rlimit: Resource limit applied to `TacticName.SHAPERULES_SIMPLE`.
+        workers: Number of parallel killable Z3 worker processes (defaults to `min(6, cpus)`).
+        max_non_hard_per_bucket: Maximum non-hard queries sampled per nonlinear fragment.
+
+    Returns:
+        Nested benchmark report dictionary containing overall, `hard_subset`, per-bucket,
+        and per-file tactic verdicts and latency statistics plus `soundness_conflicts`.
+    """
+    hard_targets = [m for m in manifest if m["subset"] == SubsetName.HARD]
     non_hard_by_b: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for m in manifest:
-        if m["subset"] != "hard" and m["bucket"] != "QF_LIA":
+        if m["subset"] != SubsetName.HARD and m["bucket"] != Fragment.QF_LIA:
             non_hard_by_b[m["bucket"]].append(m)
     targets = list(hard_targets)
     for b in ALL_FRAGMENTS:
@@ -1591,6 +1959,7 @@ def benchmark_corpus(
     num_workers = workers or max(1, min(6, (os.cpu_count() or 2)))
 
     def worker_thread() -> None:
+        """Pull queued `.smt2` items and evaluate all `ALL_TACTICS` on one `_KillableZ3Runner`."""
         nonlocal next_idx, done_count
         runner = _KillableZ3Runner(mp_ctx)
         try:
@@ -1602,10 +1971,10 @@ def benchmark_corpus(
                     next_idx += 1
                 file_res: dict[str, Any] = {}
                 definite: set[str] = set()
-                for tac in tactics:
+                for tac in ALL_TACTICS:
                     r = runner.run(clean_smt2, tac, timeout_ms, sr_rlimit)
-                    file_res[tac] = r
-                    if r["verdict"] in ("sat", "unsat"):
+                    file_res[str(tac)] = r
+                    if r["verdict"] in (Verdict.SAT, Verdict.UNSAT):
                         definite.add(r["verdict"])
                 with lock:
                     by_rel[rel_path] = file_res
@@ -1624,24 +1993,32 @@ def benchmark_corpus(
         th.join()
 
     def summarize(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """Aggregate per-tactic verdict counts and latency percentiles over `items`.
+
+        Args:
+            items: Manifest entries included in this slice.
+
+        Returns:
+            Dictionary keyed by `"count"` and each `TacticName` string value.
+        """
         summary: dict[str, Any] = {"count": len(items)}
-        for tac in tactics:
+        for tac in ALL_TACTICS:
             vc: Counter[str] = Counter()
             killed = 0
             times: list[float] = []
             for it in items:
-                r = by_rel[it["rel_path"]][tac]
+                r = by_rel[it["rel_path"]][str(tac)]
                 vc[r["verdict"]] += 1
                 if r.get("killed"):
                     killed += 1
                 times.append(float(r["ms"]))
             times.sort()
             p95 = times[int(0.95 * (len(times) - 1))] if times else 0.0
-            summary[tac] = {
-                "sat": vc["sat"],
-                "unsat": vc["unsat"],
-                "unknown": vc["unknown"],
-                "timeout": vc["timeout"],
+            summary[str(tac)] = {
+                "sat": vc[Verdict.SAT],
+                "unsat": vc[Verdict.UNSAT],
+                "unknown": vc[Verdict.UNKNOWN],
+                "timeout": vc[Verdict.TIMEOUT],
                 "killed_hung": killed,
                 "median_ms": round(statistics.median(times), 2) if times else 0.0,
                 "p95_ms": round(p95, 2),
@@ -1654,13 +2031,13 @@ def benchmark_corpus(
     for b in ALL_FRAGMENTS:
         b_items = [m for m in targets if m["bucket"] == b]
         if b_items:
-            by_bucket[b] = summarize(b_items)
+            by_bucket[str(b)] = summarize(b_items)
 
     by_bucket_hard: dict[str, Any] = {}
     for b in ALL_FRAGMENTS:
         b_items = [m for m in hard_targets if m["bucket"] == b]
         if b_items:
-            by_bucket_hard[b] = summarize(b_items)
+            by_bucket_hard[str(b)] = summarize(b_items)
 
     return {
         "timeout_ms": timeout_ms,
@@ -1683,15 +2060,36 @@ def _build_summary(
     bench: Mapping[str, Any] | None,
     stress_results: Sequence[dict[str, Any]] | None,
 ) -> dict[str, Any]:
-    """Build complete machine-readable census summary."""
+    """Assemble the complete machine-readable census summary written to `summary.json`.
+
+    Args:
+        entries: Deduplicated query dictionary from `_aggregate_jsonl`.
+        meta_counts: Aggregate call and capture-error counts from `_aggregate_jsonl`.
+        manifest: Export manifest from `_export_corpus`.
+        bench: Optional 4-tactic benchmark report from `benchmark_corpus`.
+        stress_results: Optional list of stress scenario timings from `run_stress_suite`.
+
+    Returns:
+        JSON-serializable summary dictionary containing overall, organic-API, caller,
+        entry-point, subtag, rewrite-transition, manifest, and benchmark tables.
+    """
+
     def _bucket_table(subset_entries: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Compute per-fragment aggregate counters over `subset_entries`.
+
+        Args:
+            subset_entries: Subset of deduplicated query entries to tabulate.
+
+        Returns:
+            Dictionary keyed by `Fragment` value mapping to per-bucket statistics.
+        """
         table: dict[str, dict[str, Any]] = {}
         for b in ALL_FRAGMENTS:
             b_entries = [e for e in subset_entries if e["classification"] and e["classification"]["bucket"] == b]
             total_calls = sum(e["total_calls"] for e in b_entries)
             unknown_unique = sum(1 for e in b_entries if e["any_unknown"] and not _only_low_rlimit_unknown(e))
             unknown_calls = sum(
-                e["verdicts"].get("unknown", 0) for e in b_entries if not _only_low_rlimit_unknown(e)
+                e["verdicts"].get(Verdict.UNKNOWN, 0) for e in b_entries if not _only_low_rlimit_unknown(e)
             )
             largest_core = sum(1 for e in b_entries if e["any_hit_largest_unsat_core"])
             won_rewritten = sum(1 for e in b_entries if e["any_won_on_rewritten"])
@@ -1701,14 +2099,16 @@ def _build_summary(
             nl_in_floor = sum(1 for e in b_entries if e["classification"]["nonlinear_in_floor"])
             nl_in_mod = sum(1 for e in b_entries if e["classification"]["nonlinear_in_mod"])
             disguised = sum(
-                1 for e in b_entries if "disguised_factored_product" in e["classification"]["subtags"]
+                1 for e in b_entries if Subtag.DISGUISED_FACTORED_PRODUCT in e["classification"]["subtags"]
             )
             durs = [e["max_duration_ms"] for e in b_entries]
-            table[b] = {
+            table[str(b)] = {
                 "unique_queries": len(b_entries),
                 "total_calls": total_calls,
-                "unique_from_tests": sum(1 for e in b_entries if e["calls_by_source"].get("pytest", 0) > 0),
-                "unique_from_stress": sum(1 for e in b_entries if e["calls_by_source"].get("stress", 0) > 0),
+                "unique_from_tests": sum(1 for e in b_entries if e["calls_by_source"].get(CaptureSource.PYTEST, 0) > 0),
+                "unique_from_stress": sum(
+                    1 for e in b_entries if e["calls_by_source"].get(CaptureSource.STRESS, 0) > 0
+                ),
                 "unknown_unique": unknown_unique,
                 "unknown_calls": unknown_calls,
                 "hit_largest_unsat_core": largest_core,
@@ -1726,7 +2126,7 @@ def _build_summary(
 
     all_entries = list(entries.values())
     organic_entries = [
-        e for e in all_entries if any(cm != "direct_smt" for cm in e["caller_modules"])
+        e for e in all_entries if any(cm != _DIRECT_SMT_CALLER for cm in e["caller_modules"])
     ]
     bucket_stats = _bucket_table(all_entries)
     organic_bucket_stats = _bucket_table(organic_entries)
@@ -1746,7 +2146,7 @@ def _build_summary(
             by_caller[cm][b] += 1
         for ep in e["entry_points"]:
             by_entry[ep][b] += 1
-        if b != "QF_LIA":
+        if b != Fragment.QF_LIA:
             for st in cls["subtags"]:
                 subtag_counts_nl[st] += 1
         for rb in e["rewritten_buckets"]:
@@ -1761,11 +2161,11 @@ def _build_summary(
         "capture_errors": meta_counts.get("capture_errors", 0),
         "unique_queries": len(entries),
         "unique_nonlinear_queries": sum(
-            bucket_stats[b]["unique_queries"] for b in ALL_FRAGMENTS if b != "QF_LIA"
+            bucket_stats[str(b)]["unique_queries"] for b in ALL_FRAGMENTS if b != Fragment.QF_LIA
         ),
         "organic_unique_queries": len(organic_entries),
         "organic_unique_nonlinear_queries": sum(
-            organic_bucket_stats[b]["unique_queries"] for b in ALL_FRAGMENTS if b != "QF_LIA"
+            organic_bucket_stats[str(b)]["unique_queries"] for b in ALL_FRAGMENTS if b != Fragment.QF_LIA
         ),
         "synthetic_low_rlimit_unknowns": sum(
             1 for e in all_entries if e["any_unknown"] and _only_low_rlimit_unknown(e)
@@ -1777,7 +2177,7 @@ def _build_summary(
         "nonlinear_subtags": dict(subtag_counts_nl.most_common()),
         "rewritten_bucket_transitions": dict(rewritten_transitions.most_common()),
         "exported_count": len(manifest),
-        "exported_hard_count": sum(1 for m in manifest if m["subset"] == "hard"),
+        "exported_hard_count": sum(1 for m in manifest if m["subset"] == SubsetName.HARD),
         "manifest": list(manifest),
         "stress_scenarios": list(stress_results) if stress_results is not None else [],
         "tactic_benchmark": bench,
@@ -1785,6 +2185,11 @@ def _build_summary(
 
 
 def _print_console_summary(summary: Mapping[str, Any]) -> None:
+    """Print Markdown-formatted bucket and tactic benchmark summary tables to stdout.
+
+    Args:
+        summary: Census summary dictionary produced by `_build_summary`.
+    """
     print(f"Z3 version: {summary['z3_version']}")
     print(
         f"Total Z3 calls: {summary['total_calls']} | Unique queries: {summary['unique_queries']} "
@@ -1795,7 +2200,7 @@ def _print_console_summary(summary: Mapping[str, Any]) -> None:
     print("| Bucket | Unique | Calls | Unknown (uniq) | LargestCore | FiniteDom | Power>1 | Max ms |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|")
     for b in ALL_FRAGMENTS:
-        s = summary["by_bucket"][b]
+        s = summary["by_bucket"][str(b)]
         print(
             f"| {b} | {s['unique_queries']} | {s['total_calls']} | {s['unknown_unique']} | "
             f"{s['hit_largest_unsat_core']} | {s['all_vars_upper_bounded']} | {s['has_power_gt1']} | "
@@ -1807,8 +2212,8 @@ def _print_console_summary(summary: Mapping[str, Any]) -> None:
         print(f"Tactic benchmark ({bench['total_benchmarked']} queries, timeout={bench['timeout_ms']}ms):")
         print("| Tactic | sat | unsat | unknown | timeout (killed) | median ms | p95 ms | total ms |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|")
-        for tac in ("shaperules_simple", "z3_default", "z3_qfnia", "z3_nla2bv_16"):
-            r = bench["overall"][tac]
+        for tac in ALL_TACTICS:
+            r = bench["overall"][str(tac)]
             print(
                 f"| {tac} | {r['sat']} | {r['unsat']} | {r['unknown']} | "
                 f"{r['timeout']} ({r['killed_hung']}) | {r['median_ms']} | {r['p95_ms']} | {r['total_ms']} |"
@@ -1816,12 +2221,20 @@ def _print_console_summary(summary: Mapping[str, Any]) -> None:
 
 
 def _run_pytest_harvest(work_dir: Path, test_targets: Sequence[str]) -> None:
-    """Run pytest with the census plugin enabled against the NumPy-only test suite."""
+    """Run pytest with the census plugin enabled against the NumPy-only test suite.
+
+    Args:
+        work_dir: Working directory where per-PID raw JSONL files are stored under `pytest_raw/`.
+        test_targets: Pytest file paths passed on the command line.
+
+    Raises:
+        RuntimeError: If the pytest subprocess exits with a non-zero status code.
+    """
     pytest_dir = work_dir / "pytest_raw"
     pytest_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env[_CENSUS_ENV_VAR] = str(pytest_dir)
-    env[_CENSUS_SOURCE_ENV_VAR] = "pytest"
+    env[_CENSUS_SOURCE_ENV_VAR] = str(CaptureSource.PYTEST)
     cmd = [
         sys.executable,
         "-m",
@@ -1872,10 +2285,21 @@ DEFAULT_PYTEST_TARGETS: tuple[str, ...] = (
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for harvesting, aggregating, exporting, and benchmarking Z3 queries.
+
+    Args:
+        argv: Optional sequence of command-line arguments (defaults to `sys.argv[1:]`).
+
+    Returns:
+        Process exit status code (`0` on success).
+
+    Raises:
+        RuntimeError: If pytest harvesting fails or Z3 tactics disagree on `sat` vs `unsat`.
+    """
     parser = argparse.ArgumentParser(description="Capture, classify, export, and benchmark shaperules Z3 queries.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_all = sub.add_parser("all", help="Run pytest harvest + stress suite + export + Z3 tactic benchmark.")
+    p_all = sub.add_parser(str(CliCommand.ALL), help="Run pytest harvest + stress suite + export + Z3 benchmark.")
     p_all.add_argument("--out", type=Path, default=Path("experimental/tensor_nia/benchmarks"))
     p_all.add_argument("--work-dir", type=Path, default=None)
     p_all.add_argument("--timeout-ms", type=int, default=1000)
@@ -1886,7 +2310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_all.add_argument("--tests", nargs="*", default=None)
 
     p_agg = sub.add_parser(
-        "aggregate",
+        str(CliCommand.AGGREGATE),
         help="Aggregate existing JSONL work-dir, export .smt2, and optionally benchmark.",
     )
     p_agg.add_argument("--work-dir", type=Path, required=True)
@@ -1896,17 +2320,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_agg.add_argument("--max-per-bucket", type=int, default=120)
     p_agg.add_argument("--skip-benchmark", action="store_true")
 
-    p_stress = sub.add_parser("stress", help="Run only the stress suite and write raw JSONL.")
+    p_stress = sub.add_parser(str(CliCommand.STRESS), help="Run only the stress suite and write raw JSONL.")
     p_stress.add_argument("--out-jsonl", type=Path, required=True)
 
     args = parser.parse_args(argv)
+    cmd = CliCommand(args.cmd)
 
-    if args.cmd == "stress":
+    if cmd == CliCommand.STRESS:
         res = run_stress_suite(args.out_jsonl)
         print(json.dumps(res, indent=2))
         return 0
 
-    if args.cmd == "aggregate":
+    if cmd == CliCommand.AGGREGATE:
         agg_out_dir: Path = args.out
         agg_out_dir.mkdir(parents=True, exist_ok=True)
         jsonl_files = sorted(args.work_dir.rglob("*.jsonl"))
@@ -1962,9 +2387,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         bench: dict[str, Any] | None = None
         if not args.skip_benchmark:
+            n_bench = sum(1 for m in manifest if m["subset"] == SubsetName.HARD or m["bucket"] != Fragment.QF_LIA)
             print(
-                f"[4/4] Benchmarking {sum(1 for m in manifest if m['subset'] == 'hard' or m['bucket'] != 'QF_LIA')} "
-                f"exported .smt2 queries across 4 Z3 tactics...",
+                f"[4/4] Benchmarking {n_bench} exported .smt2 queries across {len(ALL_TACTICS)} Z3 tactics...",
                 flush=True,
             )
             bench = benchmark_corpus(out_dir, manifest, timeout_ms=args.timeout_ms)
