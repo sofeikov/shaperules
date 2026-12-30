@@ -89,7 +89,7 @@ Part 2 of the design gives a library as a set of decisions: what it does where l
 | a key of more than 128 items, or more than 64 index arrays, 63 where the axes left hold one element | refused, `IndexError`; a mask alone in the key with all the array's elements is one index, not an array per axis | taken | taken | not measured | not measured |
 | a boolean scalar beside `None` | `(1, 0, 2)` | as NumPy | `(1, 0, 1)`, a JAX bug | refused | refused: no boolean index |
 | `axis=()` in a reduction | no axes | every axis for `sum`, `mean`, `amax` and others, no axes for `any` and `all` | no axes | no axes | no axes |
-| a 0-d array with axis 0 | depends on the function | taken as rank 1 in every function but `repeat` and `tensordot`, which refuse it | refused in every function but `repeat` | as NumPy | refused in every function, `IndexError` |
+| a 0-d array with axis 0 | depends on the function | taken as rank 1 in every function but `repeat` and `tensordot`, which refuse it | refused in every function but `repeat` | as NumPy, except `cumulative_prod` raises `ValueError` | refused in every function, `IndexError` |
 | a tuple of axes | taken | refused by `torch.max`, `prod` and `median`, taken by `torch.amax` | taken | taken | taken |
 | a reduction's axis named twice before one out of range, `mean` of `(2,)` over `(-1, 0, 1)` | the axis out of range, `AxisError` | not measured | the axis out of range: `IndexError` from `mean`, `std` and `var`, `ValueError` from the others, and from `nanmean` `IndexError` for an array of ints or bools, which it reduces as `mean` does | not measured | not measured |
 | `transpose` by axes with one named twice and one out of range, `(0, 0, 5)` of `(3, 1, 2)` | the axis named twice, `ValueError` | not measured | the axis out of range, `ValueError`, where an axis named twice alone is `TypeError` | not measured | not measured |
@@ -161,6 +161,7 @@ array-api-strict's profile (`shaperules._libraries.array_api_strict.ARRAY_API_ST
 - **`vecdot`** takes a negative axis only, `vecdot(a(0,), a(0,), axis=0)` refused (924), and pads the shorter operand with 1s in front before it reads the axis, so it answers where NumPy refuses an operand with no axes or one too short for the axis, `vecdot(a(), a(1,), axis=-1)` (42): the two padded sizes at the axis must be equal, and the rest broadcast; two operands with no axes are refused, `IndexError` (`Products.vecdot_pads`).
 - **`outer`** takes two operands of one axis each (7,209, `outer(a(), a())`), as torch's does (`Products.outer_vectors_only`).
 - **`squeeze`** needs its axes named: `axis=None` is refused, `ValueError` (85) (`Axes.squeeze_needs_an_axis`).
+- **`cumulative`** on a 0-d array with `axis=0` or `axis=-1`: `xp.cumulative_sum` returns `(1,)` while `xp.cumulative_prod` raises `ValueError` (2, `cumprod(a(), axis=0)`), so `cumulative` answers `Unknown` there (`Axes.cumulative_scalar_axis`), and an out-of-range axis names `ValueError` across both functions ([#473](https://github.com/sofeikov/shaperules/issues/473)).
 - **`reshape`** takes a tuple only: one integer, `reshape(a(2, 3), -1)`, and a list, `[2, -1]`, are refused, `TypeError`, where `broadcast_to` takes both (`Functions.int_as_shape`, `reshape_takes_list`), and **`repeat`** takes a Python int as its one count, a NumPy integer refused, `TypeError` (`Functions.repeat_python_count`). The grid asks neither ([#353](https://github.com/sofeikov/shaperules/issues/353)).
 - **`zeros_like`** takes no `shape=` (425, no counterpart): `like` with a shape answers `Unknown` (`Functions.like_shape`).
 - **No counterpart** for `dot`, `inner`, `swapaxes`, `pad`, `hstack`, `vstack`, `dstack`, `column_stack`, `partition`, `argpartition`, `argwhere` and `flatnonzero`, which `_dialect.ARRAY_API_STRICT_NOT_HELD` names, nor for `amax`, `amin`, `median`, `average`, `ptp`, `percentile`, `quantile` and the reductions that skip NaNs, which answer `Unknown`. A function the standard does not have answers `Unknown` rather than a refusal of its own kind, as under every library: a refusal says the call raises for its shapes or types, and there is no such call.
@@ -283,7 +284,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.conjugate` | `torch.conj` | `jnp.conjugate` | `jnp.conjugate` | `xp.conj` | `mx.conjugate` |
 | `np.copysign` | `torch.copysign` | `jnp.copysign` | `jnp.copysign` | `xp.copysign` | none |
 | `np.count_nonzero` | `torch.count_nonzero` (dim=axis; no keepdim) | `jnp.count_nonzero` | `jnp.count_nonzero` | `xp.count_nonzero` | `mx.count_nonzero` |
-| `np.cumprod` | `torch.cumprod` (dim=axis; axis=None: of a.flatten(), dim=0) | `jnp.cumprod` | `jnp.cumprod` | `xp.cumulative_prod` | `mx.cumprod` |
+| `np.cumprod` | `torch.cumprod` (dim=axis; axis=None: of a.flatten(), dim=0) | `jnp.cumprod` | `jnp.cumprod` | `xp.cumulative_prod` (axis=None: of the array reshaped to (-1,), axis=0) | `mx.cumprod` |
 | `np.cumsum` | `torch.cumsum` (dim=axis; axis=None: of a.flatten(), dim=0) | `jnp.cumsum` | `jnp.cumsum` | `xp.cumulative_sum` (axis=None: of the array reshaped to (-1,), axis=0) | `mx.cumsum` |
 | `np.deg2rad` | `torch.deg2rad` | `jnp.deg2rad` | `jnp.deg2rad` | none | `mx.radians` |
 | `np.degrees` | none | `jnp.degrees` | `jnp.degrees` | none | `mx.degrees` |
@@ -435,7 +436,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `tensordot` | 9600 | 3256 differ | agrees | agrees | agrees | agrees |
 | `where` | 3200 | agrees | agrees | agrees | agrees | agrees |
 | `clip` | 6970 | 85 differ | agrees | agrees | agrees | 85 differ |
-| `cumulative` | 510 | 2 differ | 2 differ | 2 differ | agrees | 2 differ |
+| `cumulative` | 1020 | 4 differ | 4 differ | 4 differ | 2 differ | 4 differ |
 | `transpose` | 1020 | agrees | agrees | agrees | agrees | agrees |
 | `swapaxes` | 1275 | 4 differ | agrees | agrees | no counterpart | agrees |
 | `moveaxis` | 935 | 2 differ | 144 differ | 144 differ | agrees | 165 differ |
@@ -498,6 +499,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `vecdot` | `torch.linalg.vecdot` | answers where NumPy refuses | 3278 | `vecdot(a(), a(), axis=0)` | ValueError | () |
 | `tensordot` | `torch.tensordot` | answers where NumPy refuses | 3256 | `tensordot(a(0,), a(1,), 1)` | ValueError | () |
 | `clip` | `torch.clamp` | refused where NumPy answers | 85 | `clip(a(), None, None)` | () | RuntimeError |
+| `cumulative` | `torch.cumprod` | other shape | 2 | `cumprod(a(), axis=0)` | (1,) | () |
 | `cumulative` | `torch.cumsum` | other shape | 2 | `cumsum(a(), axis=0)` | (1,) | () |
 | `swapaxes` | `torch.swapaxes` | answers where NumPy refuses | 4 | `swapaxes(a(), 0, 0)` | AxisError | () |
 | `moveaxis` | `torch.moveaxis` | answers where NumPy refuses | 2 | `moveaxis(a(), 0, -1)` | AxisError | () |
@@ -565,6 +567,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 
 | Rule | Call | Outcome | Count | Smallest call | NumPy | JAX, 32-bit |
 |---|---|---|---|---|---|---|
+| `cumulative` | `jnp.cumprod` | refused where NumPy answers | 2 | `cumprod(a(), axis=0)` | (1,) | ValueError |
 | `cumulative` | `jnp.cumsum` | refused where NumPy answers | 2 | `cumsum(a(), axis=0)` | (1,) | ValueError |
 | `moveaxis` | `jnp.moveaxis` | answers where NumPy refuses | 144 | `moveaxis(a(0, 0), (0, 1), (0, 0))` | ValueError | (0, 0) |
 | `squeeze` | `jnp.squeeze` | refused where NumPy answers | 2 | `squeeze(a(), axis=0)` | () | ValueError |
@@ -610,6 +613,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 
 | Rule | Call | Outcome | Count | Smallest call | NumPy | JAX, 64-bit |
 |---|---|---|---|---|---|---|
+| `cumulative` | `jnp.cumprod` | refused where NumPy answers | 2 | `cumprod(a(), axis=0)` | (1,) | ValueError |
 | `cumulative` | `jnp.cumsum` | refused where NumPy answers | 2 | `cumsum(a(), axis=0)` | (1,) | ValueError |
 | `moveaxis` | `jnp.moveaxis` | answers where NumPy refuses | 144 | `moveaxis(a(0, 0), (0, 1), (0, 0))` | ValueError | (0, 0) |
 | `squeeze` | `jnp.squeeze` | refused where NumPy answers | 2 | `squeeze(a(), axis=0)` | () | ValueError |
@@ -658,6 +662,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `outer` | `xp.linalg.outer` | refused where NumPy answers | 7209 | `outer(a(), a())` | (1, 1) | ValueError |
 | `vecdot` | `xp.vecdot` | refused where NumPy answers | 924 | `vecdot(a(0,), a(0,), axis=0)` | () | ValueError |
 | `vecdot` | `xp.vecdot` | answers where NumPy refuses | 42 | `vecdot(a(), a(1,), axis=-1)` | ValueError | () |
+| `cumulative` | `xp.cumulative_prod` | refused where NumPy answers | 2 | `cumprod(a(), axis=0)` | (1,) | ValueError |
 | `squeeze` | `xp.squeeze` | refused where NumPy answers | 85 | `squeeze(a(), axis=None)` | () | ValueError |
 | `index` | `a[key]` | refused where NumPy answers | 2119 | `a()[True]` | (1,) | IndexError |
 | `like` | `xp.empty_like` | no counterpart | 510 | `empty_like(a(), shape=2)` | (2,) | no counterpart |
@@ -672,6 +677,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `vecdot` | `mx.vecdot` | other shape | 90 | `vecdot(a(0,), a(0, 1), axis=0)` | (1,) | (0,) |
 | `vecdot` | `mx.vecdot` | refused where NumPy answers | 660 | `vecdot(a(0,), a(0, 0), axis=-1)` | (0,) | ValueError |
 | `clip` | `mx.clip` | refused where NumPy answers | 85 | `clip(a(), None, None)` | () | ValueError |
+| `cumulative` | `mx.cumprod` | refused where NumPy answers | 2 | `cumprod(a(), axis=0)` | (1,) | IndexError |
 | `cumulative` | `mx.cumsum` | refused where NumPy answers | 2 | `cumsum(a(), axis=0)` | (1,) | IndexError |
 | `moveaxis` | `mx.moveaxis` | refused where NumPy answers | 165 | `moveaxis(a(), (), ())` | () | TypeError |
 | `squeeze` | `mx.squeeze` | refused where NumPy answers | 2 | `squeeze(a(), axis=0)` | () | IndexError |
@@ -719,7 +725,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `concatenate` | `join-mismatch` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` | `ValueError` |
 | `concatenate` | `join-rank` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | `ValueError` | `ValueError` |
 | `concatenate` | `join-scalar` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `IndexError` |
-| `cumulative` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` | `IndexError` |
+| `cumulative` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError`, `ValueError` | `IndexError` |
 | `diff` | `axis-out-of-range` | `AxisError` | `IndexError` | `ValueError` | `ValueError` | `AxisError` | `IndexError` |
 | `diff` | `diff-order` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `diff` | `diff-scalar` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `IndexError` |

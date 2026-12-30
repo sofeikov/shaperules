@@ -499,9 +499,13 @@ def test_arg_reduce(shape: tuple[str, ...], axis: int | None, keepdims: bool) ->
 
 @RUNS
 @given(shapes(), st.one_of(st.none(), axes))
+@example((), 0)
+@example((), -1)
+@example((), 1)
 def test_cumulative(shape: tuple[str, ...], axis: int | None) -> None:
     answer = sr.cumulative(seen(shape), axis)
     check(answer, [shape], lambda real: xp.cumsum(empty(real[0]), axis=axis))
+    check(answer, [shape], lambda real: xp.cumprod(empty(real[0]), axis=axis))
 
 
 @RUNS

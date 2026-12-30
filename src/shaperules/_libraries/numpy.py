@@ -265,6 +265,7 @@ NUMPY = Library(
         transpose_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
         squeeze_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
         squeeze_needs_an_axis=None,
+        cumulative_scalar_axis=Decision.ACCEPT,
     ),
     joins=Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True, stack_none_is_zero=False),
     # NumPy always refuses a repeated axis paired with an out-of-range one (ValueError on 2.5, IndexError or

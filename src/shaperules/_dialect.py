@@ -1791,6 +1791,8 @@ UNKNOWN_BY_DESIGN: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "array-api-strict": (
         # The Array API's zeros_like takes no shape=: no call stands for it.
         "zeros_like takes no shape=",
+        # cumulative_sum accepts 0-d arrays with axis=0/-1 while cumulative_prod raises ValueError (#473).
+        "the cumulative functions of array-api-strict differ",
     ),
 })
 """Phrases in the reasons a library's rules give `Unknown` for known sizes by its decisions, not for want of a rule."""

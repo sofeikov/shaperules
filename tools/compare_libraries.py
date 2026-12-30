@@ -319,6 +319,7 @@ def _rules() -> list[Rule]:
     like_shapes = (None, 2, -1, (), (0, 3), (2, 3), (2, -1))
     like_cases = _cases(_one(SHAPES), [((), _kw(shape=s)) for s in like_shapes])
     full_like_cases = _cases(_one(SHAPES), [((0,), _kw(shape=s)) for s in like_shapes])
+    cumulative_cases = _cases(_one(SHAPES), [((), _kw(axis=a)) for a in (None, 0, 1, -1, 3, -4)])
     rules = [
         Rule("broadcast", "broadcast_shapes", _cases(PAIRS, [((), ())], "shapes"),
              lambda c: sr.broadcast(*c.shapes),
@@ -342,8 +343,9 @@ def _rules() -> list[Rule]:
         Rule("clip", "clip", _cases(
             [(a, low, high) for a in SHAPES for low in (None, *SMALL) for high in (None, ())], [((), ())]),
             lambda c: sr.clip(*c.shapes)),
-        Rule("cumulative", "cumsum", _cases(_one(SHAPES), [((), _kw(axis=a)) for a in (None, 0, 1, -1, 3, -4)]),
-             lambda c: sr.cumulative(c.shapes[0], dict(c.keywords)["axis"])),
+        Rule("cumulative", "cumsum", cumulative_cases,
+             lambda c: sr.cumulative(c.shapes[0], dict(c.keywords)["axis"]),
+             siblings=(Sibling("cumprod", cumulative_cases),)),
         Rule("transpose", "transpose", _cases(_one(SHAPES), [((order,), ()) for order in (
             None, (), (0,), (1, 0), (0, 1), (0, 1, 2), (2, 1, 0), (0, 0), (0, -1), (3, 0, 1, 2),
             # An axis named twice beside one out of range: JAX brings every axis into range first (#55).
