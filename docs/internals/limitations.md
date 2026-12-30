@@ -74,6 +74,8 @@ Proving that two sizes differ uses a fast pure-Python tier (sign checks, parity/
 
 A formula of more than 64 terms is `ANY`.
 
+`forms.from_repr` parses text with Python's `ast.parse`, so a `repr` with deeply nested floored divisions (around 40 levels or more) hits CPython's parenthesis nesting limit and raises `ValueError`; use `pickle` to round-trip deeply nested forms ([#470](https://github.com/sofeikov/shaperules/issues/470)).
+
 ### Names can be zero
 
 Proofs hold for every assignment, and 0 is a legal size. Several rules that "obviously" work are therefore `Unknown` for a plain name, with the obvious result as the likely reading. A [fact about the name](../guide/facts.md), passed as `facts=`, turns each into a proof:

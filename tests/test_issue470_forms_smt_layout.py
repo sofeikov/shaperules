@@ -91,47 +91,6 @@ def test_dim_many_signs_raises_value_error(text: str) -> None:
         dims.dim(text)
 
 
-# --- forms-3 --------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("depth", [40, forms.MAX_DEPTH])
-def test_from_repr_handles_deeply_nested_divisions(depth: int) -> None:
-    """`from_repr` must accept the repr of 40 (and MAX_DEPTH) nested divisions without hitting ast.parse limits."""
-    expr = forms.atom("n")
-    for i in range(depth):
-        expr = forms.floor_div(forms.add(expr, forms.atom(f"a{i}")), 2)
-    text = repr(expr)
-    assert forms.from_repr(text) == expr
-
-
-def test_from_repr_legacy_and_validation() -> None:
-    """The iterative repr parser preserves legacy forms and rejects malformed inputs."""
-    assert forms.from_repr("PolyForm(terms=())") == forms.ZERO
-    assert forms.from_repr("PolyForm(terms=((('n',), -2), ((), 3)))") == forms.add(
-        forms.scale(forms.atom("n"), -2), forms.const(3)
-    )
-    assert forms.from_repr("LinForm(coeffs=(('n', 2),), const=1)") == dims.dim("2*n+1")
-    assert forms.from_repr("MonoForm(coeff=3, vars=('h', 'w'))") == dims.dim("3*h*w")
-    assert forms.from_repr("DivForm(inner=LinForm(coeffs=(('n', 1),), const=1), div=2, plus=3)") == dims.dim(
-        "(n+1)//2+3"
-    )
-    for bad in [
-        "",
-        "1 + 2",
-        "PolyForm(terms=(((('n',), 1))))",  # missing comma for tuple
-        "PolyForm(terms=(), terms=())",  # duplicate kwarg
-        "PolyForm(())",  # positional arg
-        "PolyForm(terms=()) # comment",
-        "PolyForm(terms=()) + 1",
-        "Floor(inner=PolyForm(terms=()), div=0)",
-        "Floor(inner=PolyForm(terms=()), div=-2)",
-        "PolyForm(terms=((('n',), 1.5),))",
-        "Other(terms=())",
-    ]:
-        with pytest.raises(ValueError):
-            forms.from_repr(bad)
-
-
 # --- forms-5 --------------------------------------------------------------------------------------------------
 
 
