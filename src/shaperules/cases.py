@@ -66,7 +66,7 @@ from .dims import (
     names,
     substitute,
 )
-from .facts import _CHECK_UNIQUE, MAX_FACTS, Contradiction, Facts, _solve_unit, _stated
+from .facts import _CHECK_UNIQUE, MAX_FACTS, Contradiction, Facts, _solve_unit, _solve_upper, _stated
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
 
@@ -344,10 +344,20 @@ class Compare(Condition):
         if (
             name is not None
             and not isinstance(large, AnyDim)
-            and not (isinstance(large, PolyForm) and len(large.terms) > forms.MAX_TERMS)
+            and not (isinstance(large, PolyForm) and (len(large.terms) > forms.MAX_TERMS or not forms.within(large)))
             and name not in names(large)
         ):
             return out.at_most(small, large)
+        if not isinstance(small, AnyDim) and not isinstance(large, AnyDim):
+            diff = _difference(small, large)
+            if isinstance(diff, PolyForm):
+                solved_upper = _solve_upper(diff)
+                if solved_upper is not None:
+                    who, bound = solved_upper
+                    if isinstance(bound, int) or (
+                        len(bound.terms) <= forms.MAX_TERMS and forms.within(bound)
+                    ):
+                        return out.at_most(forms.atom(who), bound)
         return None
 
     def _pins(self, out: dict[str, int]) -> None:
