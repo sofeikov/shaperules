@@ -23,7 +23,7 @@ A linear layer followed by a bias add and a reduction over the last axis:
 ... )
 >>> pre = sr.requires(chain)
 >>> print(pre.guard)
-(d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)
+(d == e and g >= 1 and h == 1) or (d == e and h >= 2 and (g == h or g == 1))
 >>> pre.complete
 True
 
@@ -46,7 +46,7 @@ A `Chain` holds `inputs`, a mapping from input names to shapes, and `steps`, a s
 ```python
 >>> for path in pre.paths:
 ...     print(path.when, "->", sr.fmt_shape(path.shape))
-(d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1) -> (n,)
+(d == e and g >= 1 and h == 1) or (d == e and h >= 2 and (g == h or g == 1)) -> (n,)
 
 ```
 
@@ -60,7 +60,7 @@ Pass `facts=` to state what is already known about the names; `requires` narrows
 >>> sr.requires(chain, facts=sr.Facts().at_least("h", 2)).guard
 AllOf(parts=(...))
 >>> print(sr.requires(chain, facts=sr.Facts().at_least("h", 2)).guard)
-d == e and (g == 1 or g == h)
+d == e and (g == h or g == 1)
 
 ```
 
@@ -69,7 +69,7 @@ Pass `expect=` to require the last step's shape to equal a given shape. Paths of
 ```python
 >>> sq = Chain(inputs={"x": ("n", "m")}, steps=[Step("squeeze", Ref("x"))])
 >>> print(sr.requires(sq, expect=(3,)).guard)
-(m == 3 and n == 1) or (n == 3 and m == 1)
+(m == 1 and n == 3) or (m == 3 and n == 1)
 
 ```
 
@@ -88,7 +88,7 @@ Pass `no_copy=True` to require that no `reshape` or `ravel` in the chain copies 
 >>> print(sr.requires(flat).guard)
 True
 >>> print(sr.requires(flat, no_copy=True).guard)
-n <= 1 or m <= 1
+m <= 1 or n <= 1
 
 ```
 
@@ -104,7 +104,7 @@ An advanced index is in C order where the axes it leaves hold a number of elemen
 >>> facts = sr.Facts().at_least("n", 1).at_least("d", 1).at_least("b", 1).at_least("t", 1)
 >>> pre = sr.requires(lookup, facts=facts, no_copy=True)
 >>> print(pre.guard)
-d != 1 or t == 1 or b == 1
+b == 1 or d != 1 or t == 1
 >>> pre.complete
 False
 
@@ -146,7 +146,7 @@ Pass non-default input layouts with `layouts=`, or directly as `Layout` values i
 ...     steps=[Step("ravel", Ref("x"))],
 ... )
 >>> print(sr.requires(f_flat, no_copy=True).guard)
-m == 0 or n == 0 or m == 1 or n == 1
+m == 0 or m == 1 or n == 0 or n == 1
 
 ```
 

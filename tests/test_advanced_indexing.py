@@ -886,8 +886,8 @@ def test_empty_axis_positions_symbolic_count_by_library_463() -> None:
 
     req = sr.requires(Chain({"x": ("n", "d")}, [Step("index", Ref("x"), sr.IntArray(("m",)))]))
     assert req.complete is False
-    assert str(req.guard) == "n >= 1 or m == 0"
-    assert str(req.necessary) == "n >= 1 or m == 0 or d == 0"
+    assert str(req.guard) == "m == 0 or n >= 1"
+    assert str(req.necessary) == "d == 0 or m == 0 or n >= 1"
     assert len(req.open) == 1
-    assert str(req.open[0].when) == "m >= 1 and n == 0 and d == 0"
+    assert str(req.open[0].when) == "d == 0 and m >= 1 and n == 0"
 

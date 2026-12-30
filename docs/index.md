@@ -69,7 +69,7 @@ Known(value=(8, 5, 3))
 >>> doubt.likely
 Known(value=(3,))
 >>> print(doubt.cases.valid)
-n == 3 or n == 1
+n == 1 or n == 3
 
 ```
 

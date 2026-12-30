@@ -42,7 +42,7 @@ N = sr.sym("n")
 TABLE: list[tuple[Callable[[], sr.Outcome[Any]], list[tuple[str, str]], Callable[[int], object]]] = [
     (
         lambda: sr.broadcast(("n",), (3,)),
-        [("n == 3 or n == 1", "(3,)"), ("n != 1 and n != 3", "ValueError")],
+        [("n == 1 or n == 3", "(3,)"), ("n != 1 and n != 3", "ValueError")],
         lambda n: np.broadcast_shapes((n,), (3,)),
     ),
     (
@@ -107,7 +107,7 @@ def test_the_table(
 def test_a_guard_from_an_unknown() -> None:
     answer = sr.broadcast(("n", "m"), (3, 4))
     assert isinstance(answer, Unknown) and answer.cases is not None
-    assert str(answer.cases.valid) == "(n == 3 or n == 1) and (m == 4 or m == 1)"
+    assert str(answer.cases.valid) == "(m == 1 or m == 4) and (n == 1 or n == 3)"
     assert [len(split.cases) for split in answer.cases.splits] == [2, 2]
 
 
@@ -169,7 +169,7 @@ def test_an_answer_pickles_with_its_cases() -> None:
     answer = sr.broadcast(("n", "m"), (3, 4))
     again = pickle.loads(pickle.dumps(answer))
     assert again == answer and again.cases == answer.cases
-    assert str(again.cases.valid) == "(n == 3 or n == 1) and (m == 4 or m == 1)"
+    assert str(again.cases.valid) == "(m == 1 or m == 4) and (n == 1 or n == 3)"
 
 
 # Conditions.
@@ -192,7 +192,7 @@ def test_and_merges_what_is_said_of_one_name() -> None:
     assert all_of(compare("n", ">=", 3), compare("n", "<=", 2)) == FALSE
     assert str(all_of(compare("n", "!=", 1), compare("n", "==", 0))) == "n == 0"
     assert str(all_of(compare("n", "!=", 3), compare("m", ">=", 1), compare("n", "<=", 4))) == (
-        "n <= 4 and n != 3 and m >= 1"
+        "m >= 1 and n <= 4 and n != 3"
     )
 
 
@@ -206,14 +206,14 @@ def test_negation() -> None:
     assert str(negate(any_of(compare("n", "==", 3), compare("n", "==", 1)))) == "n != 1 and n != 3"
     assert str(~compare("n", ">=", 5)) == "n <= 4"
     assert str(~divides("n", 2)) == "n % 2 != 0"
-    assert str(~(compare("n", "==", 1) & compare("m", "==", 1))) == "n != 1 or m != 1"
+    assert str(~(compare("n", "==", 1) & compare("m", "==", 1))) == "m != 1 or n != 1"
 
 
 def test_printing_groups_what_python_would_read_otherwise() -> None:
     both = all_of(any_of(compare("n", "==", 3), compare("n", "==", 1)), compare("m", ">=", 1))
-    assert str(both) == "(n == 3 or n == 1) and m >= 1"
+    assert str(both) == "m >= 1 and (n == 1 or n == 3)"
     either = any_of(all_of(compare("n", "!=", 1), compare("m", "==", "n")), compare("n", "==", 1))
-    assert str(either) == "(n != 1 and m == n) or n == 1"
+    assert str(either) == "n == 1 or (m == n and n != 1)"
     assert str(divides("n + 1", 2)) == "(n+1) % 2 == 0"
     assert str(divides("(n+1)//2", 3)) == "((n+1)//2) % 3 == 0"
 
@@ -384,7 +384,7 @@ def test_a_rule_given_facts_takes_the_one_case_left() -> None:
 def test_facts_narrow_the_cases_they_do_not_settle() -> None:
     answer = sr.broadcast(("n",), ("m",), facts=sr.Facts().at_least("n", 2))
     assert isinstance(answer, Unknown) and answer.cases is not None
-    assert [str(case.when) for case in answer.cases.expanded()] == ["m == 1 or m == n", "m != 1 and m != n"]
+    assert [str(case.when) for case in answer.cases.expanded()] == ["m == n or m == 1", "m != n and m != 1"]
 
 
 def test_squeeze_reads_its_facts_through_the_cases() -> None:
@@ -747,12 +747,12 @@ def test_a_name_python_does_not_read_is_printed_between_backticks() -> None:
     answer = sr.broadcast(picked.value, (3,))
     assert isinstance(answer, Unknown) and answer.cases is not None
     guard = answer.cases.valid
-    assert str(guard) == f"`{name}` == 3 or `{name}` == 1"
+    assert str(guard) == f"`{name}` == 1 or `{name}` == 3"
     # Python refuses the text, where without the backticks it read `k#1` as `k`.
     with pytest.raises(SyntaxError):
         eval(str(guard), {}, {})
     shown = name.replace("#", "_")
-    assert guard.text(lambda n: n.replace("#", "_")) == f"{shown} == 3 or {shown} == 1"
+    assert guard.text(lambda n: n.replace("#", "_")) == f"{shown} == 1 or {shown} == 3"
     assert guard.holds({name: 3}) and not guard.holds({name: 5})
     assert str(divides(sr.dims.add(count, 1), 2)) == f"(`{name}`+1) % 2 == 0"
     assert str(compare("pkg.mod.N", ">=", 1)) == "pkg.mod.N >= 1"
@@ -814,7 +814,7 @@ def test_conditions_nested_deep_print_and_join(depth: int) -> None:
     # Built twice, the two are equal part by part, and compared without recursion.
     assert c == again and c is not again and not (c != again)
     text = str(c)
-    assert text.count("(") == text.count(")") and text.startswith("(" * (depth - 2))
+    assert text.count("(") == text.count(")") and text.endswith(")" * (depth - 2))
     assert ~c != c and hash(c) == hash(type(c)(c.parts))
     # Shallow enough for Python's parser, the text evaluates as `holds` does.
     shallow = compare("n", ">=", 1)
@@ -846,7 +846,7 @@ def test_product_cases() -> None:
     # matmul checks inner sizes before batch axes.
     mm = sr.matmul(("b", 2, "d"), (3, "e", 5))
     assert isinstance(mm, Unknown) and mm.cases is not None
-    assert str(mm.cases.valid) == "d == e and (b == 3 or b == 1)"
+    assert str(mm.cases.valid) == "d == e and (b == 1 or b == 3)"
     assert mm.cases.at({"b": 1, "d": 4, "e": 4}) == Known((3, 2, 5))
     core_bad = mm.cases.at({"b": 2, "d": 4, "e": 5})
     batch_bad = mm.cases.at({"b": 2, "d": 4, "e": 4})
@@ -887,7 +887,7 @@ def test_product_cases() -> None:
     # vecdot checks the summed axis before the batch axes under NumPy, and broadcasts whole under torch.
     vd = sr.vecdot(("b", "k"), (3, "m"))
     assert isinstance(vd, Unknown) and vd.cases is not None
-    assert str(vd.cases.valid) == "k == m and (b == 3 or b == 1)"
+    assert str(vd.cases.valid) == "k == m and (b == 1 or b == 3)"
     assert vd.cases.at({"b": 1, "k": 4, "m": 4}) == Known((3,))
     vd_core = vd.cases.at({"b": 2, "k": 4, "m": 5})
     vd_batch = vd.cases.at({"b": 2, "k": 4, "m": 4})
@@ -897,7 +897,7 @@ def test_product_cases() -> None:
     torch = sr.library("torch")
     tvd = torch.vecdot(("b", "k"), (3, "m"))
     assert isinstance(tvd, Unknown) and tvd.cases is not None
-    assert str(tvd.cases.valid) == "(b == 3 or b == 1) and (k == 1 or m == 1 or k == m)"
+    assert str(tvd.cases.valid) == "(b == 1 or b == 3) and (k == m or k == 1 or m == 1)"
     assert tvd.cases.at({"b": 1, "k": 1, "m": 5}) == Known((3,))
     tvd_bad = tvd.cases.at({"b": 3, "k": 2, "m": 5})
     assert isinstance(tvd_bad, Refused) and tvd_bad.refusal.raises == "RuntimeError"
@@ -926,7 +926,7 @@ def test_join_and_broadcast_to_cases() -> None:
     # concatenate matches columns off the joined axis and sums the joined axis.
     cat = sr.concatenate([("a", "n", 3), ("b", "m", "k")], axis=0)
     assert isinstance(cat, Unknown) and cat.cases is not None
-    assert str(cat.cases.valid) == "m == n and k == 3"
+    assert str(cat.cases.valid) == "k == 3 and m == n"
     assert cat.cases.at({"a": 2, "b": 4, "n": 5, "m": 5, "k": 3}) == Known((6, 5, 3))
     cat_bad = cat.cases.at({"a": 2, "b": 4, "n": 5, "m": 6, "k": 3})
     assert isinstance(cat_bad, Refused) and cat_bad.refusal.kind == "join-mismatch"
@@ -943,7 +943,7 @@ def test_join_and_broadcast_to_cases() -> None:
     # stack matches every column and inserts the count at `axis`, checking shapes before `axis`.
     stk = sr.stack([("n", 3), (2, "m")], axis=1)
     assert isinstance(stk, Unknown) and stk.cases is not None
-    assert str(stk.cases.valid) == "n == 2 and m == 3"
+    assert str(stk.cases.valid) == "m == 3 and n == 2"
     assert stk.cases.at({"n": 2, "m": 3}) == Known((2, 2, 3))
     stk_oob = sr.stack([(1,), ("n",)], axis=5)
     assert isinstance(stk_oob, Unknown) and stk_oob.cases is not None
@@ -965,7 +965,7 @@ def test_join_and_broadcast_to_cases() -> None:
     assert str(cs.cases.valid) == "m == n" and cs.cases.at({"n": 4, "m": 4}) == Known((4, 4))
     ds = sr.dstack([("n", "m"), (2, 3)])
     assert isinstance(ds, Unknown) and ds.cases is not None
-    assert str(ds.cases.valid) == "n == 2 and m == 3" and ds.cases.at({"n": 2, "m": 3}) == Known((2, 3, 2))
+    assert str(ds.cases.valid) == "m == 3 and n == 2" and ds.cases.at({"n": 2, "m": 3}) == Known((2, 3, 2))
 
     # broadcast_to is asymmetric: only the source size stretches from 1, never the target.
     bt_sym = sr.broadcast_to(("a",), ("b",))
@@ -981,7 +981,7 @@ def test_join_and_broadcast_to_cases() -> None:
     assert isinstance(bt_target.cases.at({"n": 1}), Refused)
     bt_lead = sr.broadcast_to(("n",), ("k", 3))
     assert isinstance(bt_lead, Unknown) and bt_lead.cases is not None
-    assert str(bt_lead.cases.valid) == "n == 3 or n == 1"
+    assert str(bt_lead.cases.valid) == "n == 1 or n == 3"
     assert bt_lead.cases.at({"k": 5, "n": 1}) == Known((5, 3))
 
     # A target size that may be negative leaves cases as None until facts prove it non-negative.
@@ -1007,7 +1007,7 @@ def test_join_and_broadcast_to_cases() -> None:
     torch = sr.library("torch")
     tbt = torch.broadcast_to(("n", "m"), (3, -1, 4))
     assert isinstance(tbt, Unknown) and tbt.cases is not None
-    assert str(tbt.cases.valid) == "m == 4 or m == 1"
+    assert str(tbt.cases.valid) == "m == 1 or m == 4"
     assert tbt.cases.at({"n": 5, "m": 1}) == Known((3, 5, 4))
     tbt_bad = tbt.cases.at({"n": 5, "m": 2})
     assert isinstance(tbt_bad, Refused) and tbt_bad.refusal.raises == "RuntimeError"
@@ -1024,7 +1024,7 @@ def test_reduction_and_function_cases() -> None:
 
     mx_all = sr.reduce_shape("max", ("n", "m"), axis=None)
     assert isinstance(mx_all, Unknown) and mx_all.cases is not None
-    assert str(mx_all.cases.valid) == "n >= 1 and m >= 1"
+    assert str(mx_all.cases.valid) == "m >= 1 and n >= 1"
     assert mx_all.cases.at({"n": 1, "m": 2}) == Known(())
     assert isinstance(mx_all.cases.at({"n": 0, "m": 2}), Refused)
 
@@ -1044,7 +1044,7 @@ def test_reduction_and_function_cases() -> None:
     assert isinstance(qt_multi, Unknown) and qt_multi.cases is None
     qt_multi_nonempty = sr.reduce_shape("quantile", ("n", "m", 3), axis=(0, 1))
     assert isinstance(qt_multi_nonempty, Unknown) and qt_multi_nonempty.cases is not None
-    assert str(qt_multi_nonempty.cases.valid) == "n >= 1 and m >= 1"
+    assert str(qt_multi_nonempty.cases.valid) == "m >= 1 and n >= 1"
 
     # average raises ZeroDivisionError when the result holds no elements.
     avg = sr.reduce_shape("average", ("n", 3), axis=1)
@@ -1125,7 +1125,7 @@ def test_reduction_and_function_cases() -> None:
     assert isinstance(rm_neg, Refused) and rm_neg.refusal.kind == "negative-size"
     rp_many_sym = sr.repeat(("n",), ["k - 1", 2], axis=0)
     assert isinstance(rp_many_sym, Unknown) and rp_many_sym.cases is not None
-    assert str(rp_many_sym.cases.valid) == "n == 2 and k >= 1"
+    assert str(rp_many_sym.cases.valid) == "k >= 1 and n == 2"
     assert rp_many_sym.cases.at({"n": 2, "k": 1}) == Known((2,))
     assert isinstance(rp_many_sym.cases.at({"n": 2, "k": 0}), Refused)
     assert isinstance(rp_many_sym.cases.at({"n": 1, "k": 1}), Refused)
@@ -1395,7 +1395,7 @@ def test_advanced_index_cases() -> None:
     # IntArray with symbolic shape passes when empty (k == 0) or axis has an element (n >= 1).
     ia_sym = sr.index(("n",), sr.IntArray(("k",)))
     assert isinstance(ia_sym, Unknown) and ia_sym.cases is not None
-    assert str(ia_sym.cases.valid) == "n >= 1 or k == 0"
+    assert str(ia_sym.cases.valid) == "k == 0 or n >= 1"
 
     # Under NumPy, IntArray beside a kept axis that may be 0 writes open-region cases for the version-dependent
     # empty-kept corner, and settles that corner once facts rule out an empty kept axis.
@@ -1416,12 +1416,12 @@ def test_advanced_index_cases() -> None:
     assert str(torch_ia.cases.valid) == "n >= 1"
     jax_ia = sr.library("jax").index(("n", "m"), sr.IntArray((3,)))
     assert isinstance(jax_ia, Unknown) and jax_ia.cases is not None
-    assert str(jax_ia.cases.valid) == "n >= 1 or m == 0"
+    assert str(jax_ia.cases.valid) == "m == 0 or n >= 1"
 
     # Mask: NumPy/JAX allow empty mask axis (k == 0 or k == n); torch requires exact match (k == n).
     mk = sr.index(("n", "m"), sr.Mask(("k",), length="j"))
     assert isinstance(mk, Unknown) and mk.cases is not None
-    assert str(mk.cases.valid) == "k == 0 or k == n"
+    assert str(mk.cases.valid) == "k == n or k == 0"
     torch_mk = sr.library("torch").index(("n", "m"), sr.Mask(("k",), length="j"))
     assert isinstance(torch_mk, Unknown) and torch_mk.cases is not None
     assert str(torch_mk.cases.valid) == "k == n"
@@ -1491,10 +1491,10 @@ def test_expanded_bounded_matches_and_stops_at_limit() -> None:
     exp = pruned.expanded()
     assert pruned._expanded_bounded(10) == exp
     assert [(str(c.when), c.then) for c in exp] == [
-        ("n == 0 and m == 0", Known((0, 0, 7))),
-        ("n == 0 and m >= 1", Known((0, 1, 7))),
-        ("n >= 1 and m == 0", Known((0, 0, 8))),
-        ("n >= 1 and m >= 1", Known((sr.dim("m"), 1, 8))),
+        ("m == 0 and n == 0", Known((0, 0, 7))),
+        ("m >= 1 and n == 0", Known((0, 1, 7))),
+        ("m == 0 and n >= 1", Known((0, 0, 8))),
+        ("m >= 1 and n >= 1", Known((sr.dim("m"), 1, 8))),
     ]
 
     # A trailing plain Dim picks up pins fixed by an earlier Split in both expanded() and _expanded_bounded().
@@ -1758,3 +1758,58 @@ def test_open_region_cases() -> None:
     assert isinstance(rp.cases.at({"m": 2, "k": 3, "n": 0}), Unknown)
     rp_all_open = sr.repeat((0, "d"), -1, axis=0)
     assert isinstance(rp_all_open, Unknown) and rp_all_open.cases is None
+
+
+def test_canonical_condition_ordering_and_deduplication() -> None:
+    """Issue #503: AllOf and AnyOf sort parts canonically with an iterative total comparator."""
+    a1, b1 = compare("a", "==", 1), compare("b", "==", 1)
+    assert any_of(b1, a1) == any_of(a1, b1)
+    assert hash(any_of(b1, a1)) == hash(any_of(a1, b1))
+    assert str(any_of(b1, a1)) == "a == 1 or b == 1"
+    assert all_of(b1, a1) == all_of(a1, b1)
+    assert hash(all_of(b1, a1)) == hash(all_of(a1, b1))
+    assert str(all_of(b1, a1)) == "a == 1 and b == 1"
+
+    # Nested deduplication in both directions.
+    assert all_of(any_of(a1, b1), any_of(b1, a1)) == any_of(a1, b1)
+    assert any_of(all_of(a1, b1), all_of(b1, a1)) == all_of(a1, b1)
+
+    # Constant terms participate in Compare ordering (distinct formulas remain distinct and sorted).
+    c1, c2 = compare("a + 1", "<=", "b"), compare("a + 2", "<=", "b")
+    assert c1 != c2
+    assert any_of(c2, c1) == any_of(c1, c2)
+    assert all_of(c2, c1) == all_of(c1, c2)
+
+    # Negation involution and excluded middle on multi-part AllOf/AnyOf.
+    for cond in (
+        all_of(a1, b1),
+        any_of(a1, b1),
+        all_of(any_of(a1, b1), compare("c", ">=", 2), divides("d", 3)),
+        any_of(all_of(a1, b1), compare("c", "!=", 4), ~divides("d", 2)),
+    ):
+        assert negate(negate(cond)) == cond
+        assert any_of(cond, negate(cond)) == TRUE
+
+    # 5000-deep nested conditions sort and compare without RecursionError.
+    def build_deep(depth: int, seed: int) -> sr.Condition:
+        cond: sr.Condition = compare("n", ">=", seed)
+        for i in range(depth):
+            part = compare("m", "==", i)
+            cond = (cond & part) if i % 2 else (cond | part)
+        return cond
+
+    deep_a = build_deep(5000, 1)
+    deep_b = build_deep(5000, 2)
+    joined_ab = all_of(deep_a, deep_b)
+    joined_ba = all_of(deep_b, deep_a)
+    assert joined_ab == joined_ba
+    assert hash(joined_ab) == hash(joined_ba)
+    assert any_of(deep_a, deep_b) == any_of(deep_b, deep_a)
+    assert all_of(deep_a, deep_a) == deep_a
+    # Prefix-length tie-breaker on equal nested prefixes (shorter first).
+    short = sr.cases.AllOf((a1,))
+    long = sr.cases.AllOf((a1, b1))
+    assert sr.cases._cmp_condition(short, long) == -1
+    assert sr.cases._cmp_condition(long, short) == 1
+    assert sr.cases._cmp_condition(short, short) == 0
+

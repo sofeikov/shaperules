@@ -207,7 +207,7 @@ The reason says in words what the answer depends on. `cases` says it as data: fo
 >>> answer = sr.broadcast(("n",), (3,))
 >>> for case in answer.cases.expanded():
 ...     print(case.when, "->", case.then)
-n == 3 or n == 1 -> Known(value=(3,))
+n == 1 or n == 3 -> Known(value=(3,))
 n != 1 and n != 3 -> Refused(refusal=Refusal(kind='broadcast', ...))
 
 ```
@@ -230,9 +230,9 @@ n == 0 -> (0, 4)
 >>> answer = sr.broadcast(("n", "m"), (3, 4))
 >>> guard = answer.cases.valid
 >>> print(guard)
-(n == 3 or n == 1) and (m == 4 or m == 1)
+(m == 1 or m == 4) and (n == 1 or n == 3)
 >>> print(f"assert {guard}, 'a does not broadcast with b'")
-assert (n == 3 or n == 1) and (m == 4 or m == 1), 'a does not broadcast with b'
+assert (m == 1 or m == 4) and (n == 1 or n == 3), 'a does not broadcast with b'
 
 ```
 

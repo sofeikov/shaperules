@@ -558,8 +558,8 @@ def test_guarded_repair_for_each_path_with_its_own_shape() -> None:
     joined = Chain({"x": ("A", "C"), "y": ("B",)}, [Step("transpose", Ref("x")), Step("broadcast", Ref(0), Ref("y"))])
     swapped = "node 0 (transpose): axes None -> (0, 1) (no-op; remove step)"
     told = _told(_check_guarded(joined))
-    assert told[:2] == [("no edit", "(C, A)", "A != 1 and (B == 1 or A == B)"), ("no edit", "(C, B)", "A == 1")]
-    assert (swapped, "(A, C)", "C != 1 and (B == 1 or B == C)") in told
+    assert told[:2] == [("no edit", "(C, A)", "A != 1 and (A == B or B == 1)"), ("no edit", "(C, B)", "A == 1")]
+    assert (swapped, "(A, C)", "C != 1 and (B == C or B == 1)") in told
     assert (swapped, "(A, B)", "C == 1") in told
 
 
@@ -597,7 +597,7 @@ def test_guarded_shapes_hold_every_step() -> None:
     )
     found = _check_guarded(chain)
     assert _told(found)[:2] == [
-        ("no edit", "(B, A, 1)", "B != 1 and (C == 1 or B == C)"), ("no edit", "(C, A, 1)", "B == 1")
+        ("no edit", "(B, A, 1)", "B != 1 and (B == C or C == 1)"), ("no edit", "(C, A, 1)", "B == 1")
     ]
     assert [sr.fmt_shape(found[1].shapes[index]) for index in range(3)] == ["(A, C)", "(1, A, C)", "(C, A, 1)"]
 
@@ -728,7 +728,7 @@ def test_the_ways_of_a_joined_condition_state_what_it_shares() -> None:
     assert _ways(all_of(one, two)) == (all_of(one, two),)
     assert _ways(any_of(one, two)) == (one, two)
     assert _ways(all_of(one, any_of(inner, five))) == (
-        all_of(one, two, three), all_of(one, two, four), all_of(one, five)
+        all_of(one, five), all_of(one, two, three), all_of(one, two, four)
     )
 
 
@@ -956,7 +956,7 @@ def test_guarded_repairs_through_other_libraries() -> None:
 
 def test_guarded_repairs_keep_the_limits_of_the_dialect() -> None:
     chain = Chain({"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 31 + (5,))])
-    assert _told(sr.repair_graph(chain, allow_guarded=True))[0][2] == "n == 5 or n == 1"
+    assert _told(sr.repair_graph(chain, allow_guarded=True))[0][2] == "n == 1 or n == 5"
     assert sr.library("numpy", max_axes=31).repair_graph(chain, allow_guarded=True) == ()
     wide = Chain({"x": (1,) * 32}, [Step("expand_dims", Ref("x"), 0)])
     for rules, kept in ((sr, ["True"]), (sr.library("numpy", max_axes=32), [])):
@@ -2172,8 +2172,8 @@ def _at_least(least: int, sizes: str) -> sr.Facts:
 
 
 @pytest.mark.parametrize(("chain", "expect", "facts", "most", "repairs"), [
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 41),
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 12),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 53),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 16),
     (_ATTENTION, ("B", "T", _HD), None, 50, 64),
 ])
 def test_a_guarded_search_asks_z3_little(
@@ -2184,6 +2184,9 @@ def test_a_guarded_search_asks_z3_little(
     # Issue #465 stopped `_solve_index` from reordering `Ellipsis` across slices (64 -> 48, 10 -> 8).
     # Issue #464 Part 2 puts never-1 sizes first in `stretch_split`, cutting Z3 contexts (77, 176) and merging
     # duplicate cases while finding 2 new valid edits in each rotary case (48 -> 41, 8 -> 12; 0 unsound).
+    # Issue #503 canonicalizes `AllOf`/`AnyOf` part order and fixes `_cases_of`, `_part_holds`, and `_ways`
+    # focus/FALSE handling; Z3 contexts stay low (197, 209 <= 400) with 0 lost unique repairs and 0 unsound
+    # repairs (41 -> 53, 12 -> 16).
     made, found = contexts(
         monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
     )

@@ -105,7 +105,7 @@ Known(value=(8, 5, 3))
 >>> doubt.likely
 Known(value=(3,))
 >>> print(doubt.cases.valid)
-n == 3 or n == 1
+n == 1 or n == 3
 
 ```
 
@@ -144,7 +144,7 @@ The shape rules answer one call at a time. `sr.requires` walks a whole chain of 
 ... )
 >>> pre = sr.requires(mlp)
 >>> print(pre.guard)
-(d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)
+(d == e and g >= 1 and h == 1) or (d == e and h >= 2 and (g == h or g == 1))
 >>> pre.complete
 True
 >>> parts = pre.paths[0].parts(generic=True)
@@ -171,7 +171,7 @@ b*s >= 1 and d % 4 == 0
 ...     steps=[Step("transpose", Ref("x")), Step("reshape", Ref(0), (-1,))],
 ... )
 >>> print(sr.requires(t_flat, no_copy=True).guard)
-n <= 1 or m <= 1
+m <= 1 or n <= 1
 
 ```
 
