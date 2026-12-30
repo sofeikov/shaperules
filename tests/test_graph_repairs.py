@@ -1429,7 +1429,7 @@ def test_one_call_is_listed_in_one_way_only() -> None:
         # A new axis after a slice of the one there is, whatever the place of the ellipsis.
         chain = Chain({"x": (size,)}, [Step("index", Ref("x"), (slice(None), Ellipsis))])
         found = _texts(sr.repair_graph(chain, expect=(size, 1), allow_insert=False))
-        before, after = "(:, ...)", "(..., :, None)"
+        before, after = "(:, ...)", "(:, ..., None)"
         assert found == [f"node 0 (index): key {before} -> {after}"]
 
 
@@ -2164,8 +2164,8 @@ def _at_least(least: int, sizes: str) -> sr.Facts:
 
 
 @pytest.mark.parametrize(("chain", "expect", "facts", "most", "repairs"), [
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 64),
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 10),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 48),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 8),
     (_ATTENTION, ("B", "T", _HD), None, 50, 64),
 ])
 def test_a_guarded_search_asks_z3_little(
@@ -2173,6 +2173,7 @@ def test_a_guarded_search_asks_z3_little(
 ) -> None:
     # Issue #357: these made 5082, 2945 and 2059 contexts, and make 207, 197 and 4.
     # Issue #333 dropped 2 redundant conditional repairs from the second rotary case (12 -> 10).
+    # Issue #465 stopped `_solve_index` from reordering `Ellipsis` across slices (64 -> 48, 10 -> 8).
     made, found = contexts(
         monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
     )
@@ -2201,13 +2202,14 @@ _EIGHT = Chain({"x": tuple("ABCDEKMN"), "y": tuple("NMKEDCBA")}, [
 @pytest.mark.parametrize(("library", "chain", "expect", "facts", "repairs"), [
     ("torch", _NORMALIZATION, None, None, 0),
     ("numpy", _GROUP_NORM, ("b", "g*c", "h", "w"), _at_least(1, "bgchw"), 64),
-    ("numpy", _ATTENTION, ("B", "T", _HD), None, 26),
+    ("numpy", _ATTENTION, ("B", "T", _HD), None, 27),
     ("numpy", _EIGHT, tuple("NMKEDCBA"), None, 3),
 ])
 def test_a_search_for_two_edits_asks_z3_little(
     monkeypatch: pytest.MonkeyPatch, library: str, chain: Chain, expect: Any, facts: sr.Facts | None, repairs: int
 ) -> None:
     # Issue #356: these made 2992, 3090, 1063 and 910 contexts, and make 13, 0, 9 and 0.
+    # Issue #465 adds one proven reshape pair for `_ATTENTION` (26 -> 27).
     repair = sr.library(library).repair_graph
     made, found = contexts(monkeypatch, lambda: repair(chain, expect=expect, facts=facts, max_edits=2))
     assert made <= 50 and len(found) == repairs
@@ -2881,3 +2883,49 @@ def test_repair_order_prefers_fewer_adapters_with_max_edits_2() -> None:
     mix_counts = [sum(isinstance(edit, EdgeEdit) for edit in repair.edits) for repair in mix_found]
     assert 1 in mix_counts and 2 in mix_counts
     assert mix_counts == sorted(mix_counts)
+
+
+def test_issue_465_cross_part_repairs() -> None:
+    """Combined regression tests across demand, step-edits, adapters, and graph fixes for issue #465."""
+    # Part 1: reshape followed by transpose and matmul keeps the reshape edit first.
+    split = Step("reshape", Ref("q"), ("B", "H", "T", "D"))
+    turn = Step("transpose", Ref(0), (0, 2, 1, 3))
+    alone = Chain({"q": ("B", "T", "H*D")}, [split, turn])
+    full = Chain({"q": ("B", "T", "H*D"), "k": ("B", "H", "D", "S")}, [split, turn, Step("matmul", Ref(1), Ref("k"))])
+    assert str(sr.repair_graph(alone, expect=("B", "H", "T", "D"))[0]) == (
+        "node 0 (reshape): newshape (B, H, T, D) -> (B, T, H, D)"
+    )
+    assert str(sr.repair_graph(full, expect=("B", "H", "T", "S"))[0]) == (
+        "node 0 (reshape): newshape (B, H, T, D) -> (B, T, H, D)"
+    )
+
+    # Part 2 + Part 4: tensordot positional/keyword/omitted axes and named vecdot operands.
+    ab = {"a": ("N", "D"), "b": ("D", "K")}
+    for step in (
+        Step("tensordot", Ref("a"), Ref("b"), 2),
+        Step("tensordot", Ref("a"), Ref("b"), axes=2),
+        Step("tensordot", Ref("a"), Ref("b")),
+    ):
+        assert _texts(sr.repair_graph(Chain(ab, [step]), expect=("N", "K"))) == ["node 0 (tensordot): axes 2 -> 1"]
+    vec = Chain({"a": (3, 5), "b": (3, 5)}, [Step("vecdot", a=Ref("a"), b=Ref("b"))])
+    assert _texts(sr.repair_graph(vec, expect=(5,))) == ["node 0 (vecdot): axis -1 -> 0"]
+
+    # Part 2: broadcast_to followed by matmul returns both (1, Q, D) and (B, Q, D).
+    bcast = Chain(
+        {"q": ("Q", "D"), "k": ("B", "D", "S")},
+        [Step("broadcast_to", Ref("q"), ("Q", "B", "D")), Step("matmul", Ref(0), Ref("k"))],
+    )
+    assert _texts(sr.repair_graph(bcast, expect=("B", "Q", "S"))) == [
+        "node 0 (broadcast_to): target (Q, B, D) -> (1, Q, D)",
+        "node 0 (broadcast_to): target (Q, B, D) -> (B, Q, D)",
+    ]
+
+    # Part 3 + Part 4: repair_graph proposes non-mixing EdgeEdits for multiple_of splits and zero-sized axes.
+    div = Chain({"x": ("B", "T", "C")}, [Step("broadcast", Ref("x"))])
+    div_repairs = sr.repair_graph(div, expect=("B", 8, "T", "C//8"), facts=sr.Facts().multiple_of("C", 8))
+    div_edges = [edit for edit in div_repairs[0].edits if isinstance(edit, EdgeEdit)]
+    assert len(div_edges) == 1 and div_edges[0].adapter.mixes_axes is False
+    zero = Chain({"x": (0, 3, 4)}, [Step("broadcast", Ref("x"))])
+    zero_repairs = sr.repair_graph(zero, expect=(0, 4, 3))
+    zero_edges = [edit for edit in zero_repairs[0].edits if isinstance(edit, EdgeEdit)]
+    assert len(zero_edges) == 1 and zero_edges[0].adapter.mixes_axes is False
