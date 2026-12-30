@@ -37,7 +37,7 @@ from . import indexing as _indexing
 from . import reshaping as _reshaping
 from ._assemble import apart_when_large
 from ._context import ACTIVE, LIBRARY, charge_layout
-from ._gate import _is_sequence, _shown, gated_layout, is_scalar_int, is_shape, ungated
+from ._gate import _allow_wide_shapes, _is_sequence, _shown, gated_layout, is_scalar_int, is_shape, ungated
 from ._libraries.records import SqueezeOther
 from ._read import _AxisInt
 from .cases import (
@@ -724,8 +724,9 @@ def _overlap_axes(
     depth: int,
 ) -> tuple[bool | None, list[str]]:
     if depth > 0:
-        sub_a = Layout(tuple(d for d, _ in axes_a), tuple(s for _, s in axes_a), offset_a)
-        sub_b = Layout(tuple(d for d, _ in axes_b), tuple(s for _, s in axes_b), offset_b)
+        # Axes joined into one may have more elements than a caller may write as a size.
+        sub_a = Layout._from_parts(tuple(d for d, _ in axes_a), tuple(s for _, s in axes_a), offset_a)
+        sub_b = Layout._from_parts(tuple(d for d, _ in axes_b), tuple(s for _, s in axes_b), offset_b)
         one, two = _span(sub_a), _span(sub_b)
         if _apart(one, two) or _apart(two, one) or _separated(sub_a, sub_b):
             return False, []
@@ -1204,10 +1205,10 @@ def _in_place_axes(
         split = _diophantine.block_decompose_in_place(axes, delta, _quotient)
         if split is not None:
             outer, q_d, inner, r_d, target_nonwrapping = split
-            outer_t = Layout(tuple(d for d, _, _ in outer), tuple(st for _, st, _ in outer), 0)
-            outer_r = Layout(tuple(d for d, _, _ in outer), tuple(sr for _, _, sr in outer), q_d)
-            inner_t = Layout(tuple(d for d, _, _ in inner), tuple(st for _, st, _ in inner), 0)
-            inner_r = Layout(tuple(d for d, _, _ in inner), tuple(sr for _, _, sr in inner), r_d)
+            outer_t = Layout._from_parts(tuple(d for d, _, _ in outer), tuple(st for _, st, _ in outer), 0)
+            outer_r = Layout._from_parts(tuple(d for d, _, _ in outer), tuple(sr for _, _, sr in outer), q_d)
+            inner_t = Layout._from_parts(tuple(d for d, _, _ in inner), tuple(st for _, st, _ in inner), 0)
+            inner_r = Layout._from_parts(tuple(d for d, _, _ in inner), tuple(sr for _, _, sr in inner), r_d)
             sub_waw_safe = target_waw_safe or (target_nonwrapping and _once(outer_t) and _once(inner_t))
             out_a_n, out_ne_a = _diophantine.normalize_overlap_axes(outer_t.shape, outer_t.strides)
             out_b_n, out_ne_b = _diophantine.normalize_overlap_axes(outer_r.shape, outer_r.strides)
@@ -1669,7 +1670,9 @@ def _moved(layout: Layout, rule: Callable[[Sizes], Outcome[Shape]]) -> Outcome[L
     so where each axis went can be read from its result.
     """
     tags = tuple(range(2, 2 + len(layout.shape)))
-    answer = rule(tags)
+    # A layout made by `expand_dims` may have more axes than a caller may write.
+    with _allow_wide_shapes((id(tags),)):
+        answer = rule(tags)
     if isinstance(answer, Refused):
         return answer
     assert isinstance(answer, Known)
@@ -1695,10 +1698,12 @@ def _contiguous(shape: Sizes, strides: tuple[Stride, ...], order: str) -> Outcom
     reasons: list[str] = []
     likely = True
     step: Stride = 1
+    ones: list[Dim] = []
     for d, s in zip(reversed(shape), reversed(strides), strict=True):
         if at_most(d, 1):
+            ones.append(d)
             continue
-        if equal(s, step):
+        if _continues(s, step, ones):
             pass
         elif not can_be(d, 1) and unequal(s, step):
             broken = True
@@ -1737,13 +1742,36 @@ def _in_c_order(shape: Sizes, strides: tuple[Stride, ...]) -> bool:
     if any(_is_zero(d) for d in shape):
         return True
     step: Stride = 1
+    ones: list[Dim] = []
     for d, s in zip(reversed(shape), reversed(strides), strict=True):
         if at_most(d, 1):
+            ones.append(d)
             continue
-        if not equal(s, step):
+        if not _continues(s, step, ones):
             return False
         step = mul(step, d)
     return True
+
+
+def _continues(stride: Stride, step: Stride, ones: Sequence[Dim]) -> bool:
+    """Whether a stride is proven to be `step` in every array with elements, where each of `ones` is at most 1.
+
+    `step` is the product of the sizes after the axis without `ones`, each of which is 1 where the array has an
+    element. The stride may be written with any of them: with `m <= 1`, `c_order((n, m))` has the stride `m`.
+    """
+    if equal(stride, step):
+        return True
+    ones = [d for d in ones if not equal(d, 1)]
+    if not ones:
+        return False
+    if equal(stride, mul(step, prod(ones))):
+        return True
+    try:
+        facts = _expand_layout_products(all_of(*(compare(d, "==", 1) for d in ones))).facts_part(ACTIVE.get())
+    except Contradiction:
+        # They are never all 1: the array has no element at any size.
+        return True
+    return equal(stride, step, facts)
 
 
 def _apart_when_large(a: Stride, b: Stride) -> bool:

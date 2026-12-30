@@ -1,6 +1,7 @@
 """Rules that regroup elements: reshape, concatenate, stack, and the stacks built on concatenate."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import partial
 from itertools import combinations, product
@@ -37,7 +38,7 @@ from ._read import (
 )
 from ._runs import in_run, min_rank, place, settle
 from .axes import _index, _normalize_axis
-from .cases import FALSE, TRUE, Case, Condition, Split, _divides, all_of, compare, divides
+from .cases import FALSE, TRUE, Case, Condition, Split, _divides, all_of, any_of, compare, divides
 from .dims import (
     ANY,
     AnyDim,
@@ -180,6 +181,10 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         "reshape-size",
         f"reshape: cannot reshape {fmt_shape(operand)} ({fmt(total)} elements) into {wanted}",
     )
+    if isinstance(total, AnyDim) or isinstance(rest, AnyDim):
+        apart = _reshape_apart(operand, asked, wanted, mismatch)
+        if apart is not None:
+            return apart
     if not holes:
         target: Sizes = tuple(given)
         if equal(total, rest):
@@ -318,6 +323,85 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         return with_cases(answer, [partial(_divided_factored, base, q, k, asked, Refused(mismatch))])
     # `n` elements into `(m, -1)` gives `n / m`, which is not a size formula.
     return answer
+
+
+def _reshape_apart(
+    operand: Sizes, asked: Sequence[Dim | None], wanted: str, mismatch: Refusal
+) -> Outcome[Shape] | None:
+    """`_reshape` where a product of all sizes is past the limits of a formula: asked without the sizes both have.
+
+    `s*l == s*r` wherever `l == r`, and where `s` is 0. None where the shapes have nothing in common, or a size of
+    them is not known.
+    """
+    given = [d for d in asked if d is not None]
+    if any(isinstance(d, AnyDim) for d in (*operand, *given)):
+        return None
+    left, right, shared = _without_shared(_factors(operand), _factors(given))
+    if not shared:
+        return None
+    holes = len(given) < len(asked)
+    found = _reshape(tuple(left), [*right, *([None] if holes else [])], wanted)
+    open_sizes = [d for d in dict.fromkeys(shared) if not at_least(d, 1)]
+    positive = not open_sizes
+    likely = found if not isinstance(found, Unknown) else found.likely
+
+    def whole(answer: Outcome[Shape] | None) -> Known[Shape] | Refused | None:
+        if isinstance(answer, Known):
+            hole = cast(Sizes, answer.value)[-1] if holes else None
+            return Known(tuple(hole if d is None else d for d in asked))  # type: ignore[misc]
+        return None if answer is None else Refused(mismatch)
+
+    if isinstance(found, Known) and (positive or not holes):
+        return whole(found)
+    if isinstance(found, Refused) and (positive or holes):
+        # -1 has no value where the other sizes hold a 0 either.
+        return whole(found)
+    one, other = prod(left), prod(right)
+    either_zero = [compare(d, "==", 0) for d in open_sizes]
+    listing = ", ".join(map(fmt, open_sizes))
+    then = Known(cast(Sizes, tuple(asked)))
+    if isinstance(found, Known):
+        reason = f"reshape: none of {listing} must be 0 for -1 to have a value"
+        fits: Condition = all_of(*(~zero for zero in either_zero))
+        then = cast("Known[Sizes]", whole(found))
+    elif isinstance(found, Refused):
+        reason = f"reshape: the numbers of elements differ unless one of {listing} is 0"
+        fits = any_of(*either_zero)
+    else:
+        must = "divide by" if holes else "be"
+        reason = f"reshape: without the sizes both shapes have, {fmt(one)} elements must {must} {fmt(other)}"
+        if holes or isinstance(one, AnyDim) or isinstance(other, AnyDim):
+            return Unknown(reason, whole(likely))
+        fits = any_of(*either_zero, compare(one, "==", other))
+    return with_cases(Unknown(reason, whole(likely)), [partial(either, fits, then, Refused(mismatch))])
+
+
+def _factors(sizes: Iterable[Dim]) -> list[Dim]:
+    """Sizes with the product of those given: a product of names is given as its names."""
+    out: list[Dim] = []
+    for size in sizes:
+        if isinstance(size, PolyForm) and len(size.terms) == 1:
+            (mono, coeff), = size.terms
+            # A floored division may be negative, so a product with one stays whole.
+            if all(isinstance(atom, str) for atom in mono):
+                out += [coeff, *(forms.atom(atom) for atom in mono)]
+                continue
+        out.append(size)
+    return [size for size in out if size != 1]
+
+
+def _without_shared(left: Sequence[Dim], right: Sequence[Dim]) -> tuple[list[Dim], list[Dim], list[Dim]]:
+    """What is left of two lists of sizes without the pairs proven equal, and one size of each pair."""
+    counts = Counter(left) & Counter(right)
+    shared = list(counts.elements())
+    one, two = list((Counter(left) - counts).elements()), list((Counter(right) - counts).elements())
+    for size in tuple(one):
+        twin = next((at for at, other in enumerate(two) if equal(size, other)), None)
+        if twin is not None:
+            one.remove(size)
+            del two[twin]
+            shared.append(size)
+    return one, two, shared
 
 
 def _reduce_quotient(total: Dim, rest: Dim) -> tuple[Dim, Dim, int] | None:

@@ -44,6 +44,7 @@ from .dims import (
     Sizes,
     as_shape,
     at_least,
+    at_most,
     equal,
     exact_div,
     fmt_shape,
@@ -270,7 +271,9 @@ def synthesize_adapter(
     merge and insert units) over a uniform content-primitive `PolyForm`
     factorization. A `reshape(expect)` that reads the whole tensor as one
     axis follows no axis, so it is given only when no other pipeline is
-    proven. One that reads neighbouring axes of literal sizes in another way
+    proven, or when all sizes are literal and it keeps the axes: it joins
+    whole axes and cuts others, as `reshape((4, 2, 2))` of `(2, 2, 4)` does.
+    One that reads neighbouring axes of literal sizes in another way
     can be listed too, with `mixes_axes` True, after every pipeline that keeps
     the axes. Under `sr.library(...)` a pipeline has only steps that library
     takes: without `swapaxes`, two axes are exchanged by a `moveaxis` or a
@@ -282,7 +285,9 @@ def synthesize_adapter(
     of plans, pipelines and proofs (including a shared 4,096-unit view-proof
     budget across all candidate proofs), so for many equal axes the list may
     miss some pipelines. When `max_candidates` or an internal limit cuts the
-    search short, the returned `Adapters` tuple has `truncated=True`.
+    search short, the returned `Adapters` tuple has `truncated=True`. It is
+    empty where the facts make a size of either shape negative: no array has
+    that shape.
 
     Args:
         source: Producer shape without a run of axes.
@@ -375,15 +380,23 @@ def _synthesize_adapter_bound(
     target = cast(Sizes, raw_target)
     if layout is not None and layout.shape != source_shape:
         raise ValueError(f"layout has shape {fmt_shape(layout.shape)}, expected {fmt_shape(source_shape)}")
+    if any(_never_a_size(size, facts) for size in (*source_shape, *target)):
+        return Adapters()
     if isinstance(held, _Unlaid):
         unknown = tuple(forms.atom(f"stride {axis}") for axis in range(len(source_shape)))
         initial_layout = Layout._from_parts(source_shape, unknown)
     else:
         initial_layout = _layout._c_order_unchecked(source_shape) if layout is None else layout
     search = _Search(source_shape, target, initial_layout, facts, dialect, zero_copy, held, prove_view)
-    items = list(itertools.islice(search.ranked(), max_candidates))
-    truncated = search.has_more() if len(items) == max_candidates else search.truncated
+    ranked = search.ranked()
+    items = list(itertools.islice(ranked, max_candidates))
+    truncated = search.has_more(ranked) if len(items) == max_candidates else search.truncated
     return Adapters(items, truncated=truncated)
+
+
+def _never_a_size(size: Dim, facts: Facts | None) -> bool:
+    """Say whether a size is proven negative, as `b-1` is where `b == 0`."""
+    return isinstance(size, PolyForm) and any(coeff < 0 for _, coeff in size.terms) and at_most(size, -1, facts)
 
 
 def _move_cost(step: AdapterStep) -> int:
@@ -577,21 +590,31 @@ class _Search:
         """Say whether the library's own rule proves a call."""
         return isinstance(_shape_rule(op, self.dialect)(*args), Known)
 
-    def has_more(self) -> bool:
-        """Say whether unreturned candidates or an internal cap left work undone without running extra proofs."""
-        if self.truncated:
+    def has_more(self, ranked: Iterator[Adapter]) -> bool:
+        """Say whether `ranked`, stopped after an adapter, would give another one, or an internal cap cut it short.
+
+        A pipeline that waits is an adapter once its shape is proven, which costs much less than its view. Where proven
+        copies are dropped, the view decides too, and the search goes on to the next adapter.
+        """
+        if self.truncated or any(adapter is not None for *_, adapter in self.heap):
             return True
-        skip_copies = self.zero_copy and self._shape_proven
-        if any(adapter is not None or not (skip_copies and key[1] == 2) for key, _, adapter in self.heap):
-            return True
-        while self.coming is not None:
-            for steps, view_class in self.coming[1]:
-                if skip_copies and view_class == 2:
-                    continue
-                if steps not in self.seen:
-                    return True
-            self.coming = next(self._pass_iter, None)
+        if self.zero_copy and self.models_buffers:
+            return next(ranked, None) is not None or self.truncated
+        spare = _MAX_SPARE_PROOFS
+        for steps in itertools.chain([steps for _, steps, _ in self.heap], self._unseen()):
+            if spare <= 0 or self._fits(steps):
+                return True
+            spare -= 1
         return self.truncated
+
+    def _unseen(self) -> Iterator[Pipeline]:
+        """Yield the pipelines that the passes left would add."""
+        while self.coming is not None:
+            for steps, _ in self.coming[1]:
+                if steps not in self.seen:
+                    self.seen.add(steps)
+                    yield steps
+            self.coming = next(self._pass_iter, None)
 
     def ranked(self) -> Iterator[Adapter]:
         """Yield the proven adapters, the first of the documented order first."""
@@ -629,7 +652,7 @@ class _Search:
             if self.zero_copy and self._shape_proven and key[1] == 2:
                 continue
             spare -= 1
-            adapter = self._prove(steps, key[0], key[4])
+            adapter = self._prove(steps, key[0], key[4], copies=key[1] == 2)
             if adapter is None:
                 continue
             self._shape_proven = True
@@ -656,7 +679,12 @@ class _Search:
         heapq.heappush(self.heap, (key, steps, None))
         return 1
 
-    def _prove(self, steps: Pipeline, mixes_axes: bool, inversions: int = 0) -> Adapter | None:
+    def _fits(self, steps: Pipeline) -> bool:
+        return _fits(steps, self.source, self.target, self.facts, self.dialect)
+
+    def _prove(
+        self, steps: Pipeline, mixes_axes: bool, inversions: int = 0, *, copies: bool = False
+    ) -> Adapter | None:
         return _prove(
             steps,
             self.source,
@@ -670,6 +698,7 @@ class _Search:
             self.held,
             self.budget,
             self.prove_view,
+            copies,
         )
 
     def _passes(self) -> Iterator[tuple[tuple[bool, int, int], Iterator[tuple[Pipeline, int]]]]:
@@ -691,15 +720,38 @@ class _Search:
         # that reading follows no axis.
         joined = self._coalesced(modes, literal=True)
         blocks = [joined] if 1 < len(joined) < len(modes) else []
+        whole = self._whole_reshape() if len(joined) == 1 < len(modes) else ()
         for views in (True, False):
             found = [self._pipelines(modes, keep=True, views=views), *(self._pipelines(b, views=views) for b in blocks)]
-            yield (False, 0, 1), itertools.chain(*found)
+            yield (False, 0, 1), itertools.chain(whole, *found)
+        mixes = not self._has_a_name_of_0_or_1()
         for views in (True, False):
-            yield (True, 0, 1), self._pipelines(modes, views=views)
+            yield (mixes, 0, 1), self._pipelines(modes, views=views)
         if not self.seen:
             joined = self._coalesced(modes, literal=False)
             if 1 < len(joined) < len(modes):
                 yield (False, 0, 1), self._pipelines(joined)
+
+    def _has_a_name_of_0_or_1(self) -> bool:
+        """Say whether the facts leave a name 0 and 1 alone: `n*n` is then `n`.
+
+        A plan that cuts an axis and joins a piece of it may then keep the axes after all.
+        """
+        facts = self.facts
+        if facts is None:
+            return False
+        atoms = {forms.atom(name) for size in (*self.source, *self.target) for name in forms.names(size)}
+        return any(facts.low(atom) == 0 and facts.high(atom) == 1 for atom in atoms)
+
+    def _whole_reshape(self) -> tuple[tuple[Pipeline, int], ...]:
+        """Give the reshape to the target of one contiguous block of literal axes, where it keeps the axes.
+
+        `_refine` leaves the sizes whole where both shapes have the same ones, so no plan cuts and joins them.
+        """
+        steps = (AdapterStep(AdapterOp.RESHAPE, (self.target,)),)
+        if self.sizes.same_shape(self.source, self.target) or _mixes_axes(steps, self.source, self.sizes):
+            return ()
+        return ((steps, 0),)
 
     def _coalesced(self, modes: Sequence[Atom], *, literal: bool) -> list[Atom]:
         """Join adjacent contiguous modes, or only those whose sizes are both literal integers."""
@@ -1548,24 +1600,13 @@ def _prove(
     held: _Scalar | _Unlaid | None = None,
     budget: LayoutBudget | None = None,
     prove_view: bool = True,
+    copies: bool = False,
 ) -> Adapter | None:
-    """Verify shape soundness (under `dialect`) and strided zero-copy status."""
-    shape: Shape = source
-    for step in steps:
-        rule = _shape_rule(step.op, dialect)
-        try:
-            # `repair_graph` adapts shapes that steps give, which may be past the gate's limits.
-            with _allow_wide_shapes((id(shape),)):
-                outcome = rule(shape, *step.args, facts=facts)
-        except UnsupportedArgument:
-            # The step itself writes out such a size, so no caller could ask about it.
-            return None
-        if not isinstance(outcome, Known):
-            return None
-        shape = outcome.value
-    if not _shapes_equal(shape, target, facts):
+    """Verify shape soundness (under `dialect`) and strided zero-copy status; `copies` says that a copy is proven."""
+    if not _fits(steps, source, target, facts, dialect):
         return None
-
+    if copies:
+        return Adapter(steps, target, Known(False), FALSE, True, mixes_axes, _inversions=inversions)
     proof = _prove_buffer(steps, source, target, initial_layout, facts, dialect, sizes, held, budget, prove_view)
     if proof is None:
         return None
@@ -1578,6 +1619,24 @@ def _prove(
     else:
         view = doubt
     return Adapter(steps, target, view, guard, complete, mixes_axes, _inversions=inversions)
+
+
+def _fits(steps: Pipeline, source: Sizes, target: Sizes, facts: Facts | None, dialect: Any | None) -> bool:
+    """Say whether the shape rules (of `dialect`) prove that `steps` turn `source` into `target`."""
+    shape: Shape = source
+    for step in steps:
+        rule = _shape_rule(step.op, dialect)
+        try:
+            # `repair_graph` adapts shapes that steps give, which may be past the gate's limits.
+            with _allow_wide_shapes((id(shape),)):
+                outcome = rule(shape, *step.args, facts=facts)
+        except UnsupportedArgument:
+            # The step itself writes out such a size, so no caller could ask about it.
+            return False
+        if not isinstance(outcome, Known):
+            return False
+        shape = outcome.value
+    return _shapes_equal(shape, target, facts)
 
 
 def _prove_buffer(

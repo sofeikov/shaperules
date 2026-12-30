@@ -101,7 +101,9 @@ To build the factorization, `adapters.py` computes a common multiplicative refin
 
 *Example:* `(3, 4) -> (2, 6)` has no axis-preserving pipeline because `4` splits into `2` and `2`, and one piece joins `3`.
 
-**Flat-reshape fallback.** When $\operatorname{vol}(S) \equiv_F \operatorname{vol}(T)$ and no other pipeline passes the shape proof, `synthesize_adapter` emits `reshape(T)` directly and verifies it like any other candidate. Negative sizes (including `-1`) are refused with `ValueError`.
+**Flat-reshape fallback.** When $\operatorname{vol}(S) \equiv_F \operatorname{vol}(T)$ and no other pipeline passes the shape proof, `synthesize_adapter` emits `reshape(T)` directly and verifies it like any other candidate. Negative sizes (including `-1`) are refused with `ValueError`, and a size that $F$ makes negative, as `b-1` with `b == 0`, gives an empty `Adapters`: no array has that shape.
+
+**Whole-block reshape.** A block of all axes follows no axis, so step 4 does not cut it. Where every size is literal, the source is contiguous and `reshape(T)` mixes no axes, as for `(2, 2, 4) -> (4, 2, 1, 2)`, the first pass adds it: step 3 leaves matching sizes uncut, so no partition finds it.
 
 ### 2.5 Ordering, lowering, and worked examples
 
@@ -109,7 +111,7 @@ Given a partition $(G_0, \dots, G_{q'-1})$ of $\mathcal{A}$:
 
 1. **Intra-group ordering:** Order each group $G_j$ along a directed Hamiltonian path in $E_{\text{coal}}^{+}$ first (unconditional zero-copy), else in $E_{\text{coal}}^{+} \cup E_{\text{coal}}^{?}$ (guarded zero-copy), else in canonical index order (proven copy). Search stops after `_MAX_PATH_NODES = 1000` partial paths and skips graphs with two sources or two sinks.
 2. **Split-axis chunk ordering:** Try orders of the pieces of a split axis that preserve contiguous joins first (treating stride-0 modes as interchangeable), up to `_MAX_CHUNK_ORDERS = 36` per partition.
-3. **Partition enumeration:** Depth-first search runs in four passes (axis-preserving views, axis-preserving, views, then all), visiting target axes ordered by their factors so permuting target axes never loses a view at a cap.
+3. **Partition enumeration:** Depth-first search runs in four passes (axis-preserving views, axis-preserving, views, then all), visiting target axes ordered by their factors so permuting target axes never loses a view at a cap. The last two passes add only pipelines that mix axes, unless a name may be 0 or 1 alone: `n*n` is then `n`, and a pipeline they find may keep the axes.
 4. **Global permutation $\pi$:** Concatenating ordered groups gives $\tilde{\mathcal{A}} = G_0^{\text{ord}} \mathbin{\Vert} \dots \mathbin{\Vert} G_{q'-1}^{\text{ord}}$, fixing $\pi \in S_m$ without $m!$ search.
 5. **Lowering to `AdapterStep`:** Phase 1 emits one `reshape(S_atoms)` only when a source axis splits. Phase 2 emits the cheapest op allowed by the active library (`None`, `swapaxes`, `moveaxis`, or `transpose`). Phase 3 emits one `reshape(T)` if any group has two or more atoms; when $\pi = \text{id}$, Phases 1 and 3 collapse into a single op. Without a trailing `reshape`, unit axes stay in place and excess units use `squeeze` or `expand_dims` (one step per axis where a library like torch accepts only one axis).
 
@@ -131,7 +133,7 @@ Valid adapters sort deterministically by:
 
 $$\text{order}(A) = (\text{mixes\_axes},\; \text{view\_class},\; \lvert A.\text{steps} \rvert,\; \text{reshapes}(A),\; \text{inversions}(A),\; \text{move}(A),\; \text{canonical}(A.\text{steps})),$$
 
-where `view_class` orders `Known(True)` (0), `Unknown` (1), `Known(False)` (2), `inversions` counts reversed pairs of pieces from the same cut axis or equal-sized separate axes, and `move` orders no move (0), `swapaxes` (1), `moveaxis` (2), `transpose` (3). Candidates sit in a best-first heap under lower bounds of their key (using a concrete witness assignment to lower-bound `view_class`), so proofs run only as needed and `max_candidates=k` always returns the exact prefix of the full list.
+where `view_class` orders `Known(True)` (0), `Unknown` (1), `Known(False)` (2), `inversions` counts reversed pairs of pieces from the same cut axis or equal-sized separate axes, and `move` orders no move (0), `swapaxes` (1), `moveaxis` (2), `transpose` (3). Candidates sit in a best-first heap under lower bounds of their key (using a concrete witness assignment to lower-bound `view_class`), so proofs run only as needed and `max_candidates=k` always returns the exact prefix of the full list. A lower bound of `Known(False)` is itself the proof of a copy, so it takes nothing from the budget. `truncated` tries the pipelines that are left until one passes the shape proof, and with `zero_copy=True` the layout proof too.
 
 ## 3. Bidirectional abstract interpretation (`repair_graph`)
 
