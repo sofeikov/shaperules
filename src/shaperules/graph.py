@@ -49,7 +49,7 @@ from ._demand import (
     solve_step_edits,
 )
 from ._gate import gated
-from .adapters import Adapter, _reshape_mixes_axes, _shapes_equal, _synthesize_adapter_bound
+from .adapters import Adapter, _axis_inversions, _reshape_mixes_axes, _shapes_equal, _synthesize_adapter_bound
 from .axes import normalize_axes
 from .cases import FALSE, TRUE, AllOf, AnyOf, Condition, all_of, any_of
 from .chains import (
@@ -123,7 +123,7 @@ _LEADING_PATHS = 4
 Edit: TypeAlias = "StepEdit | EdgeEdit"
 """One repair edit: an in-place argument change or an edge-adapter insertion."""
 
-RepairOrder: TypeAlias = tuple["_Proof", bool, int, int, int, bool, int, bool, int, int, bool, int, str]
+RepairOrder: TypeAlias = tuple["_Proof", bool, int, int, int, bool, int, int, bool, int, int, bool, int, str]
 """Deterministic sort key for a `GraphRepair`."""
 
 ShapeList: TypeAlias = tuple[Shape, ...]
@@ -402,9 +402,12 @@ def repair_graph(
         before `EdgeEdit`, edits keeping the shape asked for by `reshape` or
         `broadcast_to`, adapters and `reshape` edits that keep the axes before
         those that mix them (`Adapter.mixes_axes`), adapter view class
-        (`Known(True)` before `Unknown` before `Known(False)`), input-name
-        preservation, minimal node disturbance, no extra size-1 axes, earliest
-        edited step index, and canonical edit text. Of the conditional repairs
+        (`Known(True)` before `Unknown` before `Known(False)`), fewer adapter
+        order inversions (of pieces of a cut axis and of equal-sized axes),
+        input-name preservation, minimal node disturbance (names lost relative
+        to what the original step kept, or its input when it failed, and rank
+        change), no extra size-1 axes, earliest edited step index, and
+        canonical edit text. Of the conditional repairs
         of one candidate, the first 4 are ranked so, and the others come after
         those of every other candidate.
 
@@ -1092,8 +1095,14 @@ class _Search:
             ])
             if key not in nearest or distance < nearest[key][0]:
                 nearest[key] = distance, one
+        user_values = self.beyond(self.user, self.run(self.user))
         order = functools.partial(
-            _repair_order, user=self.user, input_names=input_names, most_ones=most_ones, facts=self.facts
+            _repair_order,
+            user=self.user,
+            input_names=input_names,
+            most_ones=most_ones,
+            facts=self.facts,
+            user_values=user_values,
         )
         serial = itertools.count()
         heap: list[tuple[RepairOrder, int, _Found | GraphRepair]] = [
@@ -1704,6 +1713,7 @@ def _repair_order(
     input_names: set[str],
     most_ones: int,
     facts: Facts | None = None,
+    user_values: Mapping[str | int, Shape] | None = None,
 ) -> RepairOrder:
     """The rank of the repair of `found` that makes `edits`, or without them a rank none of its repairs is before."""
     adapters = [edit.adapter for edit in edits if isinstance(edit, EdgeEdit)]
@@ -1711,6 +1721,11 @@ def _repair_order(
     mixes_axes = any(adapter.mixes_axes for adapter in adapters)
     views = [adapter.view for adapter in adapters]
     edge_view_rank = max([(0 if view.value else 2) if isinstance(view, Known) else 1 for view in views], default=0)
+    edge_inversions = sum(
+        _axis_inversions(edit.adapter.steps, src, facts)
+        for edit in edits
+        if isinstance(edit, EdgeEdit) and (src := found.values.get(edit.source_ref.to)) is not None
+    )
     other_shape = 0
     lost = 0
     rank_change = 0
@@ -1727,7 +1742,10 @@ def _repair_order(
             other_shape += 1
         if before.rule is Rule.RESHAPE and _reshape_mixes_axes(in_shape, out_shape, facts):
             mixes_axes = True
-        lost += len(set(_shape_names(in_shape)) - set(_shape_names(out_shape)))
+        kept_in = set(_shape_names(in_shape))
+        if user_values is not None and (before_out := user_values.get(change.step)) is not None:
+            kept_in &= set(_shape_names(before_out))
+        lost += len(kept_in - set(_shape_names(out_shape)))
         rank_change += abs(len(out_shape) - (len(in_shape) if asked is None else len(asked)))
     result = found.values[len(user) - 1]
     kept = input_names <= {*names(result), *run_names(result)}
@@ -1735,7 +1753,7 @@ def _repair_order(
     crowded = found.position >= _LEADING_PATHS
     return (
         found.proof, crowded, len(changes), sum(change.fed is not None for change in changes), other_shape,
-        mixes_axes, edge_view_rank, not kept, lost, rank_change, _ones(result) > most_ones,
+        mixes_axes, edge_view_rank, edge_inversions, not kept, lost, rank_change, _ones(result) > most_ones,
         min((change.step for change in changes), default=0), "; ".join(map(str, edits)),
     )
 

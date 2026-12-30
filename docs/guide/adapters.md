@@ -112,8 +112,11 @@ Valid pipelines are ordered deterministically by:
 2. `view`, `Known(True)` before `Unknown` before `Known(False)`;
 3. fewer steps;
 4. fewer `reshape` steps;
-5. the simpler axis move: none, `swapaxes`, `moveaxis`, `transpose`;
-6. canonical step text.
+5. fewer order inversions among pieces of a cut axis or equal-sized source axes;
+6. the simpler axis move: none, `swapaxes`, `moveaxis`, `transpose`;
+7. canonical step text.
+
+Splitting a composite axis such as `H*W` or `12` has more than one element order with the same shape; the first pipeline follows the target's axis order rather than inverting factors to use a cheaper move, and callers whose data uses another factor order should inspect later candidates.
 
 The first pipeline below is one step longer than the bare `reshape`, but keeps the axes of 4 and 3 apart.
 
