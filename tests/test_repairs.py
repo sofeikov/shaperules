@@ -502,3 +502,85 @@ def test_edits_in_words() -> None:
     assert str(Edit("drop-axis", 2, (-1,))) == "operand 2: drop axis -1, of size 1"
     assert str(Edit("exchange", None)) == "exchange the two operands"
 
+
+def test_many_operands_and_lower_bound_facts_pruning_issue_466() -> None:
+    """Issue #466 part 1: lower-bound facts stay unbounded in `_never_known`, and wide joins prune early."""
+    module = sys.modules["shaperules.repairs"]
+
+    x = ("b", "h", "t", "d")
+    facts = sr.Facts()
+    for name in x:
+        facts = facts.at_least(name, 1)
+    assert module._bound_names(facts) == frozenset()
+    assert module._bound_names(sr.Facts().not_equal("b", 3).not_equal("b", "h").multiple_of("d", 4)) == frozenset()
+    assert module._bound_names(sr.Facts().rank_at_least("B", 1)) == frozenset()
+    assert module._bound_names(sr.Facts().at_most("b", 4)) == frozenset({"b"})
+    assert module._bound_names(sr.Facts().equal("b", "2*h")) == frozenset({"b", "h"})
+
+    plain = sr.repairs("broadcast", [x] * 3)
+    with_facts = sr.repairs("broadcast", [x] * 3, facts=facts)
+    assert with_facts == plain
+
+    for n in (16, 32):
+        operands = [("b", "n", "d")] * (n - 1) + [("b", "d", "n")]
+        for rule in ("stack", "concatenate"):
+            found = sr.repairs(rule, operands, facts=facts)
+            assert [str(r) for r in found] == [f"operand {n - 1}: swap axes -2 and -1"]
+        found_axis2 = sr.repairs("concatenate", operands, axis=2, facts=facts)
+        assert [str(r) for r in found_axis2] == [f"operand {n - 1}: swap axes -2 and -1"]
+        found_flat = sr.repairs("concatenate", operands, axis=None, facts=facts)
+        assert [str(r) for r in found_flat] == ["no edit"]
+
+    two_broken = [("b", "n", "d")] * 30 + [("b", "d", "n"), ("n", "b", "d")]
+    for rule in ("stack", "concatenate"):
+        found = sr.repairs(rule, two_broken)
+        assert [str(r) for r in found] == [
+            "operand 30: swap axes -2 and -1; operand 31: swap axes -3 and -2"
+        ]
+
+    three_broken = [("b", "n", "d")] * 29 + [("b", "d", "n")] * 3
+    for rule in ("stack", "concatenate", "broadcast"):
+        assert sr.repairs(rule, three_broken) == ()
+
+
+def test_pruned_plans_match_unpruned_search_across_facts_and_torch() -> None:
+    """Candidate pruning and `_never_known` give exact parity with unpruned search, including torch `(0,)` drops."""
+    module = sys.modules["shaperules.repairs"]
+    fact_cases = [
+        None,
+        sr.Facts().at_least("b", 1).at_least("n", 1).at_least("d", 1),
+        sr.Facts().not_equal("n", "d").multiple_of("d", 4),
+        sr.Facts().equal("n", "d"),
+        sr.Facts().at_most("n", 1),
+        sr.Facts().equal("z", 0),
+    ]
+    call_cases: list[tuple[str, list[tuple[Any, ...]], int | None]] = [
+        ("broadcast", [("b", "n", "d")] * 3 + [("b", "d", "n")], 0),
+        ("broadcast", [("b", "n", "d")] * 3 + [("b", "n")], 0),
+        ("stack", [("b", "n", "d")] * 3 + [("b", "d", "n")], 0),
+        ("stack", [("b", "n", "d")] * 2 + [("b", "n")], -1),
+        ("concatenate", [("b", "n", "d")] * 3 + [("b", "d", "n")], 0),
+        ("concatenate", [("b", "n", "d")] * 3 + [("b", "d", "n")], 1),
+        ("concatenate", [("b", "n", "d")] * 3 + [("b", "d", "n")], None),
+        ("concatenate", [(1, 0), (2, 3), (2, 3), (2, 3)], 0),
+        ("concatenate", [(0,), (2, 3), (2, 3), (2, 3)], 0),
+        ("concatenate", [("z",), (2, 3), (2, 3), (2, 3)], 0),
+        ("concatenate", [("n",), (2, 3), (2, 3), (2, 3)], 0),
+        ("concatenate", [(0,), (0,), (0,)], 99),
+    ]
+    for rule, operands, axis in call_cases:
+        for facts in fact_cases:
+            for lib in (None, "torch"):
+                if lib == "torch" and rule == "concatenate" and axis is None:
+                    continue
+                api: Any = sr if lib is None else sr.library(lib)
+                quick = api.repairs(rule, operands, facts=facts, axis=axis)
+                orig_nk, orig_pl = module._never_known, module._plans
+                module._never_known = lambda *args: False
+                module._plans = lambda *args: None
+                try:
+                    slow = api.repairs(rule, operands, facts=facts, axis=axis)
+                finally:
+                    module._never_known, module._plans = orig_nk, orig_pl
+                assert quick == slow, (rule, operands, axis, facts, lib)
+

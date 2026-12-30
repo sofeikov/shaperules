@@ -32,8 +32,8 @@ OPERATORS: Mapping[str, Callable[[Any, Any], Any]] = {
 }
 """Comparison operators shared across witness checks, vectorized points, cases, facts, and Z3 expressions."""
 
-_MAX_NAMES = 64
-"""A question over more names is not tried: each point costs a step for every name of every term."""
+_MAX_NAMES = 1024
+"""A question over more free names is not tried: each point costs a step for every name of every term."""
 
 _MAX_ONLY = 24
 """Maximum number of single-name perturbations tried per witness search."""
@@ -81,6 +81,7 @@ def _evaluation_order(
 
         def root(name: str) -> str:
             while parent.get(name, name) != name:
+                parent[name] = parent.get(parent[name], parent[name])
                 name = parent[name]
             return name
 
@@ -108,7 +109,7 @@ def _evaluation_order(
     deps: dict[str, set[str]] = {}
     dependents: dict[str, list[str]] = {}
     for name, expr in defs.items():
-        needed = set(forms.names(expr)) & defs.keys() if isinstance(expr, PolyForm) else set()
+        needed = {n for n in forms.names(expr) if n in defs} if isinstance(expr, PolyForm) else set()
         deps[name] = needed
         for dep in needed:
             dependents.setdefault(dep, []).append(name)
@@ -160,16 +161,17 @@ def points(
                 low[who] = max(low[who], bound)
             if relation in ("<=", "=="):
                 high[who] = min(high.get(who, bound), bound)
+    if high and any(most < low[name] for name, most in high.items()):
+        return
     seen: set[tuple[int, ...]] = set()
     for step in (*_STEPS, *(_only(at) for at in range(min(len(free), _MAX_ONLY)))):
         sizes = {name: low[name] + step(place) for place, name in enumerate(free)}
-        sizes.update({name: most for name, most in high.items() if sizes[name] > most})
+        if high:
+            sizes.update({name: most for name, most in high.items() if sizes[name] > most})
         key = tuple(sizes.values())
         if key in seen:
             continue
         seen.add(key)
-        if any(size < 0 for size in sizes.values()):
-            continue
         valid = True
         for name, expr in order:
             val = expr if isinstance(expr, int) else forms.evaluate(expr, sizes)

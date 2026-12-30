@@ -58,6 +58,7 @@ from .outcome import Unknown
 # bound: a chain of `n` facts settles in at most `n` rounds. Each round gives
 # bounds that are true, so facts that need more keep the bounds they have.
 _ROUNDS = 200
+_EXCLUDED_CAP = 64
 _OPERATORS = frozenset("+-*/() ")
 _CHECK_UNIQUE: ContextVar[bool] = ContextVar("_CHECK_UNIQUE", default=True)
 
@@ -545,10 +546,13 @@ class Facts:
             value = dim(size)
         if not self._fixed:
             return self._bounds(value, {}, self._within)
-        low, high = self._bounds(value, self._fixed, self._within)
+        interval_memo: dict[PolyForm, tuple[int | None, int | None, bool]] | None = (
+            {} if isinstance(value, PolyForm) else None
+        )
+        low, high = self._bounds(value, self._fixed, self._within, _interval_memo=interval_memo)
         for fixed, within in self._others:
             # With `d == 64*g` and `d == h*w`, only `h*w` in place of `d` shows that `b*d - b*h*w` is 0.
-            other_low, other_high = self._bounds(value, fixed, within)
+            other_low, other_high = self._bounds(value, fixed, within, _interval_memo=interval_memo)
             if other_low is not None and (low is None or other_low > low):
                 low = other_low
             if other_high is not None and (high is None or other_high < high):
@@ -565,7 +569,7 @@ class Facts:
             # Also bound the original form before substitution so a formula substitution
             # (such as `n == m - 1`, `n == a*b`, or `k == 2*a` with `k <= n`) never weakens
             # an interval, quadratic, swap, or division bound on the original names (#224, #461).
-            orig_low, orig_high = self._bounds(value, {}, self._raw_within)
+            orig_low, orig_high = self._bounds(value, {}, self._raw_within, _interval_memo=interval_memo)
             if orig_low is not None and (low is None or orig_low > low):
                 low = orig_low
             if orig_high is not None and (high is None or orig_high < high):
@@ -580,6 +584,7 @@ class Facts:
         *,
         want_low: bool = True,
         want_high: bool = True,
+        _interval_memo: dict[PolyForm, tuple[int | None, int | None, bool]] | None = None,
     ) -> tuple[int | None, int | None]:
         """`bounds`, with the names written as `fixed` has them and `within` the facts `name <= size` over the rest."""
         if fixed and isinstance(value, PolyForm):
@@ -589,7 +594,9 @@ class Facts:
             if sub is not None:
                 value = sub
                 fixed = {}
-        low, high, divided = _interval(value, self._low, self._high)
+        if _interval_memo is None and isinstance(value, PolyForm) and value._depth > 0:
+            _interval_memo = {}
+        low, high, divided = _interval(value, self._low, self._high, _interval_memo)
         if isinstance(value, PolyForm) and value._depth == 0:
             quad = forms._univariate_quadratic(value)
             if quad is not None:
@@ -631,12 +638,12 @@ class Facts:
         if isinstance(value, PolyForm) and within:
             if want_low:
                 for swapped in _swaps(value, within, lower=True):
-                    found, _, _ = _interval(swapped, self._low, self._high)
+                    found, _, _ = _interval(swapped, self._low, self._high, _interval_memo)
                     if found is not None and (low is None or found > low):
                         low = found
             if want_high:
                 for swapped in _swaps(value, within, lower=False):
-                    _, found, _ = _interval(swapped, self._low, self._high)
+                    _, found, _ = _interval(swapped, self._low, self._high, _interval_memo)
                     if found is not None and (high is None or found < high):
                         high = found
         if divided and isinstance(value, PolyForm) and _mixed(value, within):
@@ -645,14 +652,14 @@ class Facts:
             # its range it is at least `(2*n - n)/2` and at most `(2*n - n + 1)/2`.
             if want_low and (relaxed := forms.relaxed(value, upper=False)) is not None:
                 looser, times = relaxed
-                least = self._bounds(looser, fixed, within, want_high=False)[0]
+                least = self._bounds(looser, fixed, within, want_high=False, _interval_memo=_interval_memo)[0]
                 if least is not None:
                     r_low = -(-least // times)
                     if low is None or r_low > low:
                         low = r_low
             if want_high and (relaxed := forms.relaxed(value, upper=True)) is not None:
                 looser, times = relaxed
-                most = self._bounds(looser, fixed, within, want_low=False)[1]
+                most = self._bounds(looser, fixed, within, want_low=False, _interval_memo=_interval_memo)[1]
                 if most is not None:
                     r_high = most // times
                     if high is None or r_high < high:
@@ -974,9 +981,10 @@ def _derive(
     if excluded or divisors:
         _tighten_discrete(low, high, excluded, divisors)
     _check(low, high)
-    # Caps guard against divergent non-linear cycles growing unboundedly during bound propagation.
+    # Caps guard against divergent non-linear or cyclic equations growing unboundedly during propagation.
     low_cap = max_bits + 256
     div_cap = max((d.bit_length() for d in divisors.values()), default=0) + 128
+    excl_cap = sum(len(s) for s in excluded.values()) + len(neq_pairs) + _EXCLUDED_CAP
     # The bounds made of each bound with a name replaced by a size it is at most, made once.
     falling = {who for who, bound in within if _falls(bound)}
     tried = [(who, bound, _tried(bound, tuple(within), falling) if falling else ()) for who, bound in within]
@@ -1007,7 +1015,7 @@ def _derive(
                     if other not in high or other_most < high[other]:
                         high[other] = other_most
                         changed = True
-        if equations and _propagate_equations(equations, low, high, excluded, divisors, low_cap, div_cap):
+        if equations and _propagate_equations(equations, low, high, excluded, divisors, low_cap, div_cap, excl_cap):
             changed = True
         if neq_pairs and _propagate_neq(neq_pairs, plain, low, high, excluded, low_cap):
             changed = True
@@ -1338,6 +1346,7 @@ def _propagate_equations(
     divisors: dict[str, int],
     low_cap: int,
     div_cap: int,
+    excl_cap: int,
 ) -> bool:
     """Propagate bounds, exclusions and divisors across `who == expr` equalities."""
     changed = False
@@ -1367,18 +1376,42 @@ def _propagate_equations(
                     if need > low.get(other, 0) and (other in high or need.bit_length() <= low_cap):
                         low[other] = need
                         changed = True
-            if who in excluded:
-                for v in tuple(excluded[who]):
+            if who in excluded and (src_who := excluded[who]):
+                low_o = low.get(other, 0)
+                high_o = high.get(other)
+                dst_other = excluded.get(other)
+                for v in tuple(src_who):
                     if (v - c) % a == 0:
                         ov = (v - c) // a
-                        if ov >= 0 and ov not in excluded.get(other, ()):
-                            excluded.setdefault(other, set()).add(ov)
+                        if (
+                            low_o <= ov
+                            and (high_o is None or ov <= high_o)
+                            and (high_o is not None or ov.bit_length() <= low_cap)
+                            and (dst_other is None or ov not in dst_other)
+                        ):
+                            if dst_other is None:
+                                dst_other = excluded[other] = set()
+                            elif len(dst_other) >= excl_cap and ov != low_o and ov != high_o:
+                                continue
+                            dst_other.add(ov)
                             changed = True
-            if other in excluded:
-                for ov in tuple(excluded[other]):
+            if other in excluded and (src_other := excluded[other]):
+                low_w = low.get(who, 0)
+                high_w = high.get(who)
+                dst_who = excluded.get(who)
+                for ov in tuple(src_other):
                     v = a * ov + c
-                    if v >= 0 and v not in excluded.get(who, ()):
-                        excluded.setdefault(who, set()).add(v)
+                    if (
+                        low_w <= v
+                        and (high_w is None or v <= high_w)
+                        and (high_w is not None or v.bit_length() <= low_cap)
+                        and (dst_who is None or v not in dst_who)
+                    ):
+                        if dst_who is None:
+                            dst_who = excluded[who] = set()
+                        elif len(dst_who) >= excl_cap and v != low_w and v != high_w:
+                            continue
+                        dst_who.add(v)
                         changed = True
             d = divisors.get(who, 1)
             if d > 1:
@@ -1442,19 +1475,23 @@ def _tighten_discrete(
     """Tighten `low` and `high` past excluded integers and onto multiples of each name's divisor."""
     changed = False
     for who, out in excluded.items():
+        if not out:
+            continue
         least = low.get(who, 0)
         if least in out:
             while least in out:
                 least += 1
             low[who] = least
             changed = True
-        if who in high:
-            most = high[who]
-            if most in out:
-                while most in out:
-                    most -= 1
-                high[who] = most
-                changed = True
+        most = high.get(who)
+        if most is not None and most in out:
+            while most in out:
+                most -= 1
+            high[who] = most
+            changed = True
+        dead = [v for v in out if v < least or (most is not None and v > most)]
+        if dead:
+            out.difference_update(dead)
     for who, d in divisors.items():
         if d <= 1:
             continue

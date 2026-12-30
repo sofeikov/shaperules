@@ -470,6 +470,46 @@ def test_reshape_into_a_multiple_of_the_elements() -> None:
     assert not isinstance(sr.reshape(("2 * p",), ("p", -1)), sr.Refused)
 
 
+def test_reshape_product_of_many_names_against_highly_composite_size() -> None:
+    """Factoring a product of many names against a highly composite size stays fast and exact (#466)."""
+    from math import isqrt
+
+    from shaperules import _assemble, forms
+
+    # 720720 = 2**4 * 3**2 * 5 * 7 * 11 * 13 has 10 prime factors with multiplicity.
+    eleven = sr.reshape(tuple(f"a{i}" for i in range(11)), (720720,))
+    assert isinstance(eleven, sr.Unknown) and isinstance(eleven.likely, sr.Refused)
+    assert eleven.likely.refusal.kind == "reshape-size"
+
+    ten = sr.reshape(tuple(f"a{i}" for i in range(10)), (720720,))
+    assert isinstance(ten, sr.Unknown) and ten.likely == sr.Known((720720,))
+
+    # Repeated names (higher powers): three squares divide 720720 (2**2 * 2**2 * 3**2), four do not.
+    three_squares = sr.reshape(("a", "a", "b", "b", "c", "c", "d", "e", "f", "g"), (720720,))
+    assert isinstance(three_squares, sr.Unknown) and three_squares.likely == sr.Known((720720,))
+    four_squares = sr.reshape(("a", "a", "b", "b", "c", "c", "d", "d", "e", "f", "g"), (720720,))
+    assert isinstance(four_squares, sr.Unknown) and isinstance(four_squares.likely, sr.Refused)
+    assert four_squares.likely.refusal.kind == "reshape-size"
+
+    # Parity against a plain recursive search across edge cases (0, 1, primes, powers, composites).
+    def reference(value: int, powers: tuple[int, ...], divisors: list[int]) -> bool:
+        if not powers:
+            return value == 1
+        first, rest = powers[0], powers[1:]
+        for d in divisors:
+            if d > value:
+                break
+            if value % d == 0 and forms.is_power(d, first) and reference(value // d, rest, divisors):
+                return True
+        return False
+
+    for value in (0, 1, 2, 4, 7, 8, 12, 16, 24, 36, 72, 144, 360, 720):
+        divisors = [d for d in range(2, isqrt(value) + 1) if value % d == 0] if value > 0 else []
+        divisors = sorted({*divisors, *(value // d for d in divisors), *([value] if value >= 2 else [])})
+        for powers in ((), (1,), (2,), (3,), (1, 1), (2, 1), (1, 2), (2, 2), (1, 1, 1), (2, 1, 1), (1, 1, 1, 1)):
+            assert _assemble._factors(value, powers, divisors) == reference(value, powers, divisors)
+
+
 def test_ufunc_arity() -> None:
     from shaperules.dtypes import ufunc_arity, ufunc_names
 

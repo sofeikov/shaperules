@@ -17,12 +17,15 @@ with the stated shape, for every assignment of the names.
 from __future__ import annotations
 
 import itertools
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
 from . import forms
+from ._context import LIBRARY
 from ._gate import gated
+from ._libraries.records import EmptyOperand
 from ._read import _AxisInt
 from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, equal, names, run_at, run_names
 from .elementwise import broadcast, matmul
@@ -200,7 +203,7 @@ def repairs(
     bound = _bound_names(facts)
 
     def ask(shapes: tuple[Shape, ...]) -> Shape | None:
-        if _never_known(name, shapes, bound):
+        if _never_known(name, shapes, bound, axis):
             return None
         if name is Rule.BROADCAST:
             answer = broadcast(*shapes, facts=facts)
@@ -213,11 +216,21 @@ def repairs(
             answer = stack(shapes, axis, facts=facts)
         return answer.value if isinstance(answer, Known) else None
 
+    if name is Rule.CONCATENATE and axis is None:
+        # Every edit preserves element counts under `facts`, so if flattening already succeeds, no edit is new.
+        direct = ask(original)
+        if direct is not None:
+            gives = same(direct)
+            if wanted is None or _matches(gives, wanted, facts, open_run=False):
+                return (Repair((), original, direct),)
+            return ()
+
     options = [_edits(i, s, facts) for i, s in enumerate(original)]
+    plans = _plans(name, original, bound, axis)
     asked: dict[tuple[Shape, ...], Shape | None] = {}
     proven: dict[frozenset[Edit], Shape] = {}
     found: list[Repair] = []
-    for edits, shapes in _candidates(original, options, exchange=name is Rule.MATMUL):
+    for edits, shapes in _candidates(original, options, exchange=name is Rule.MATMUL, plans=plans):
         first = shapes not in asked
         if first:
             asked[shapes] = ask(shapes)
@@ -240,38 +253,50 @@ def repairs(
 
 
 def _bound_names(facts: Facts | None) -> frozenset[str]:
-    """The names the facts say something about: those `_never_known` cannot read as any size."""
+    """The names the facts may upper-bound or equate: those `_never_known` cannot read as unbounded."""
     if facts is None:
         return frozenset()
     found: set[str] = set()
-    for who, _, bound in facts._stated:
-        found.add(who)
-        found.update(forms.names(bound))
+    for who, relation, bound in facts._stated:
+        # Lower bounds (`>=`), exclusions (`!=`), divisibility (`%`) and run ranks leave a name
+        # infinitely many distinct values above 1 and every other size, so it still clashes freely.
+        if relation in ("<=", "=="):
+            found.add(who)
+            found.update(forms.names(bound))
     return frozenset(found)
 
 
-def _never_known(rule: Rule, shapes: tuple[Shape, ...], bound: frozenset[str]) -> bool:
+def _is_free(size: object, bound: frozenset[str]) -> bool:
+    """Whether `size` is a literal int or a name that `facts` leave unbounded above and unrelated by equality."""
+    if type(size) is int:
+        return True
+    name = forms.as_name(size)
+    return name is not None and name not in bound
+
+
+def _maybe_dropped_1d(shape: Shape, bound: frozenset[str]) -> bool:
+    """Whether a library that drops `(0,)` operands might drop `shape` unconditionally."""
+    return len(shape) == 1 and ((type(shape[0]) is int and shape[0] == 0) or not _is_free(shape[0], bound))
+
+
+def _never_known(
+    rule: Rule, shapes: tuple[Shape, ...], bound: frozenset[str], axis: _AxisInt | None = 0
+) -> bool:
     """Whether the rule surely does not answer `Known` for these operands: a check far cheaper than the rule.
 
     Most of the calls a search tries put two sizes at one place that need
     not fit: two integers that differ, or an integer and a name, or two
     names, each of which can be any size. The rule cannot prove such a
-    call, and is not asked. A name the facts mention may be bound to
-    another, so it is left to the rule, as is every formula and `ANY`.
-    False when the check cannot tell.
+    call, and is not asked. A name the facts upper-bound or equate may be
+    bound to another or to 1, so it is left to the rule, as is every
+    formula and `ANY`. False when the check cannot tell.
     """
-    if rule not in (Rule.BROADCAST, Rule.MATMUL) or any(run_at(s) is not None for s in shapes):
+    if not shapes or any(run_at(s) is not None for s in shapes):
         return False
-
-    def free(size: object) -> bool:
-        if type(size) is int:
-            return True
-        name = forms.as_name(size)
-        return name is not None and name not in bound
 
     def clash(column: Sequence[object], one_fits: bool) -> bool:
         # Two different sizes, each of which can be any size: some assignment does not fit.
-        seen = [d for d in dict.fromkeys(column) if free(d) and not (one_fits and d == 1)]
+        seen = [d for d in dict.fromkeys(column) if _is_free(d, bound) and not (one_fits and d == 1)]
         return len(seen) > 1
 
     def stretched(operands: Sequence[Shape]) -> bool:
@@ -282,12 +307,144 @@ def _never_known(rule: Rule, shapes: tuple[Shape, ...], bound: frozenset[str]) -
 
     if rule is Rule.BROADCAST:
         return stretched(shapes)
-    left, right = shapes
-    if not left or not right:
+    if rule is Rule.MATMUL:
+        left, right = shapes
+        if not left or not right:
+            return False
+        rows = (1, *left) if len(left) == 1 else left
+        columns = (*right, 1) if len(right) == 1 else right
+        return clash([rows[-1], columns[-2]], one_fits=False) or stretched([rows[:-2], columns[:-2]])
+    if type(axis) is not int:
         return False
-    rows = (1, *left) if len(left) == 1 else left
-    columns = (*right, 1) if len(right) == 1 else right
-    return clash([rows[-1], columns[-2]], one_fits=False) or stretched([rows[:-2], columns[:-2]])
+    if rule is Rule.STACK:
+        rank = len(shapes[0])
+        if any(len(s) != rank for s in shapes) or not -rank - 1 <= axis <= rank:
+            return True
+        return any(clash([s[i] for s in shapes], one_fits=False) for i in range(rank))
+    active: Sequence[Shape] = shapes
+    if LIBRARY.get().joins.empty_1d_operand is EmptyOperand.DROPPED:
+        active = [s for s in shapes if not _maybe_dropped_1d(s, bound)]
+        if not active:
+            return False
+    rank = len(active[0])
+    if rank == 0 or any(len(s) != rank for s in active) or not -rank <= axis < rank:
+        return True
+    fixed = axis if axis >= 0 else axis + rank
+    return any(clash([s[i] for s in active], one_fits=False) for i in range(rank) if i != fixed)
+
+
+_Plan = tuple[frozenset[int], Callable[[Shape], bool]]
+"""Operands that must be edited, and a filter each edited shape must satisfy, for one viable target layout."""
+
+
+def _plans(
+    rule: Rule, original: tuple[Shape, ...], bound: frozenset[str], axis: _AxisInt | None
+) -> list[_Plan] | None:
+    """Viable `(must_edit, fits)` plans for at most two edits, or None when no pruning applies.
+
+    With 3 or more operands and at most 2 edited, any free size appearing at an
+    axis in 3 or more operands remains on at least one untouched operand, so no
+    edit can clash with it and every original operand that clashes must be
+    edited. Returns an empty list when no 2-edit combination can survive.
+    """
+    if rule is Rule.MATMUL or len(original) < 3 or any(run_at(s) is not None for s in original):
+        return None
+    if rule is Rule.BROADCAST:
+        max_rank = max((len(s) for s in original), default=0)
+        forced_back: dict[int, object] = {}
+        for back in range(1, max_rank + 1):
+            counts = Counter(
+                d for s in original if len(s) >= back and _is_free(d := s[-back], bound) and d != 1
+            )
+            if not counts:
+                continue
+            top_val, top_count = counts.most_common(1)[0]
+            if sum(counts.values()) - top_count > 2:
+                return []
+            if top_count >= 3:
+                forced_back[back] = top_val
+        must_edit = frozenset(
+            i
+            for i, s in enumerate(original)
+            if any(
+                len(s) >= back and _is_free(s[-back], bound) and s[-back] != 1 and s[-back] != val
+                for back, val in forced_back.items()
+            )
+        )
+        if len(must_edit) > 2:
+            return []
+        if not forced_back:
+            return None
+        forced_items = tuple(forced_back.items())
+
+        def fits_bcast(shape: Shape, items: tuple[tuple[int, object], ...] = forced_items) -> bool:
+            return all(
+                len(shape) < back or not (_is_free(shape[-back], bound) and shape[-back] != 1 and shape[-back] != val)
+                for back, val in items
+            )
+
+        return [(must_edit, fits_bcast)]
+
+    if type(axis) is not int:
+        return None
+    dropping = rule is Rule.CONCATENATE and LIBRARY.get().joins.empty_1d_operand is EmptyOperand.DROPPED
+    kept = [i for i, s in enumerate(original) if not (dropping and _maybe_dropped_1d(s, bound))]
+    if len(kept) < 3:
+        return None
+    rank_counts = Counter(len(original[i]) for i in kept)
+    plans: list[_Plan] = []
+    for rank, r_count in rank_counts.items():
+        if len(kept) - r_count > 2:
+            continue
+        if rule is Rule.STACK:
+            if not -rank - 1 <= axis <= rank:
+                continue
+            skip_axis = -1
+        else:
+            if rank == 0 or not -rank <= axis < rank:
+                continue
+            skip_axis = axis if axis >= 0 else axis + rank
+        wrong_rank = [i for i in kept if len(original[i]) != rank]
+        same_rank = [i for i in kept if len(original[i]) == rank]
+        forced: dict[int, object] = {}
+        impossible = False
+        for a in range(rank):
+            if a == skip_axis:
+                continue
+            counts = Counter(d for i in same_rank if _is_free(d := original[i][a], bound))
+            if not counts:
+                continue
+            top_val, top_count = counts.most_common(1)[0]
+            if len(wrong_rank) + sum(counts.values()) - top_count > 2:
+                impossible = True
+                break
+            if top_count >= 3:
+                forced[a] = top_val
+        if impossible:
+            continue
+        forced_axes = tuple(forced.items())
+        must_set = set(wrong_rank)
+        for i in same_rank:
+            s = original[i]
+            if any(_is_free(s[a], bound) and s[a] != val for a, val in forced_axes):
+                must_set.add(i)
+        if len(must_set) > 2:
+            continue
+
+        def fits_join(
+            shape: Shape,
+            target_rank: int = rank,
+            items: tuple[tuple[int, object], ...] = forced_axes,
+            allow_drop: bool = dropping,
+        ) -> bool:
+            if allow_drop and _maybe_dropped_1d(shape, bound):
+                return True
+            return len(shape) == target_rank and all(
+                not (_is_free(shape[a], bound) and shape[a] != val) for a, val in items
+            )
+
+        plans.append((frozenset(must_set), fits_join))
+    return plans
 
 
 def _rule_name(rule: Rule | AdapterOp | str | Callable[..., Outcome[Shape]]) -> Rule:
@@ -314,7 +471,12 @@ _Call = tuple[tuple[Edit, ...], tuple[Shape, ...]]
 """Edits, and the operands they give."""
 
 
-def _candidates(original: tuple[Shape, ...], options: list[list[tuple[Edit, Shape]]], exchange: bool) -> list[_Call]:
+def _candidates(
+    original: tuple[Shape, ...],
+    options: list[list[tuple[Edit, Shape]]],
+    exchange: bool,
+    plans: list[_Plan] | None = None,
+) -> list[_Call]:
     """Every call with at most two edits, at most one to each operand, fewest edits first."""
     swap = Edit(EXCHANGE, None)
 
@@ -327,17 +489,51 @@ def _candidates(original: tuple[Shape, ...], options: list[list[tuple[Edit, Shap
             return (*edits, swap), (shapes[1], shapes[0])
         return edits, tuple(shapes)
 
-    out = [edited([])]
-    singles = [(i, edit, s) for i, listing in enumerate(options) for edit, s in listing]
-    out.extend(edited([one]) for one in singles)
-    if exchange:
-        out.append(edited([], exchanged=True))
-    for first in range(len(singles)):
-        for second in range(first + 1, len(singles)):
-            if singles[first][0] != singles[second][0]:
-                out.append(edited([singles[first], singles[second]]))
-    if exchange:
-        out.extend(edited([one], exchanged=True) for one in singles)
+    if plans is None:
+        out = [edited([])]
+        singles = [(i, edit, s) for i, listing in enumerate(options) for edit, s in listing]
+        out.extend(edited([one]) for one in singles)
+        if exchange:
+            out.append(edited([], exchanged=True))
+        for first in range(len(singles)):
+            for second in range(first + 1, len(singles)):
+                if singles[first][0] != singles[second][0]:
+                    out.append(edited([singles[first], singles[second]]))
+        if exchange:
+            out.extend(edited([one], exchanged=True) for one in singles)
+        return out
+
+    if not plans:
+        return []
+    out = [edited([])] if any(not must for must, _ in plans) else []
+    viable = [
+        (i, edit, s, ok)
+        for i, listing in enumerate(options)
+        for edit, s in listing
+        if (ok := frozenset(p for p, (_, fits) in enumerate(plans) if fits(s)))
+    ]
+    out.extend(edited([(i, edit, s)]) for i, edit, s, ok in viable if any(plans[p][0] <= {i} for p in ok))
+    if len(plans) == 1 and plans[0][0]:
+        must = plans[0][0]
+        if len(must) == 2:
+            m1, m2 = sorted(must)
+            out.extend(
+                edited([(i1, e1, s1), (i2, e2, s2)])
+                for i1, e1, s1, _ in viable if i1 == m1
+                for i2, e2, s2, _ in viable if i2 == m2
+            )
+        else:
+            (m,) = must
+            at_m = [(i, edit, s) for i, edit, s, _ in viable if i == m]
+            out.extend(edited([(i, e, s), two]) for i, e, s, _ in viable if i < m for two in at_m)
+            out.extend(edited([one, (i, e, s)]) for one in at_m for i, e, s, _ in viable if i > m)
+        return out
+    for first in range(len(viable)):
+        i1, e1, s1, ok1 = viable[first]
+        for second in range(first + 1, len(viable)):
+            i2, e2, s2, ok2 = viable[second]
+            if i1 != i2 and any(plans[p][0] <= {i1, i2} for p in ok1 & ok2):
+                out.append(edited([(i1, e1, s1), (i2, e2, s2)]))
     return out
 
 

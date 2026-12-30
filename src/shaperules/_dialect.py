@@ -23,6 +23,7 @@ import inspect
 import operator
 import os
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, ParamSpec, TypeVar, cast
@@ -1822,7 +1823,12 @@ def _library_dtypes(key: str) -> LibraryDtypes:
     return library(key).dtypes
 
 
+_LIBRARY_CACHE_SIZE = 64
+"""Most limited `Dialect` objects (`max_axes` or `max_size` set) kept in the process cache."""
+
 _LIBRARY_LOCK = threading.Lock()
+_DEFAULT_DIALECTS: dict[tuple[Any, ...], Dialect] = {}
+_LIMITED_DIALECTS: OrderedDict[tuple[Any, ...], Dialect] = OrderedDict()
 
 
 def _reset_library_lock() -> None:
@@ -1835,20 +1841,45 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_library_lock)
 
 
-def _cached(build: Callable[..., Dialect], *args: Any) -> Dialect:
-    """Look up or build a cached `Dialect` under `_LIBRARY_LOCK`."""
+def _cached(
+    build: Callable[..., Dialect],
+    max_axes: int | None,
+    max_size: int | None,
+    *settings: Any,
+) -> Dialect:
+    """Look up or build a cached `Dialect` under `_LIBRARY_LOCK`.
+
+    Unlimited dialects (`max_axes` and `max_size` both None) are kept for
+    the life of the process; limited dialects are held in a bounded LRU
+    cache of `_LIBRARY_CACHE_SIZE` entries.
+    """
+    axes_limit, size_limit = _limit("max_axes", max_axes), _limit("max_size", max_size)
+    key = (build, *settings, axes_limit, size_limit)
     with _LIBRARY_LOCK:
-        return build(*args)
+        if axes_limit is None and size_limit is None:
+            cached = _DEFAULT_DIALECTS.get(key)
+            if cached is None:
+                cached = build(*settings, None, None)
+                _DEFAULT_DIALECTS[key] = cached
+            return cached
+        cached = _LIMITED_DIALECTS.get(key)
+        if cached is not None:
+            _LIMITED_DIALECTS.move_to_end(key)
+            return cached
+        built = build(*settings, axes_limit, size_limit)
+        _LIMITED_DIALECTS[key] = built
+        while len(_LIMITED_DIALECTS) > _LIBRARY_CACHE_SIZE:
+            _LIMITED_DIALECTS.popitem(last=False)
+        return built
 
 
-@functools.cache
 def _numpy_limited(max_axes: int | None, max_size: int | None) -> Dialect:
     return Dialect(NUMPY, RULES, max_axes=max_axes, max_size=max_size)
 
 
 def _numpy(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """NumPy's rules, with the limits a result is held to: none by default."""
-    return _cached(_numpy_limited, _limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_numpy_limited, max_axes, max_size)
 
 
 JAX_NOT_HELD: dict[Rule, str] = {
@@ -1858,7 +1889,6 @@ JAX_NOT_HELD: dict[Rule, str] = {
 """Why JAX does not answer for a rule it does not hold, where there is more to say than that it is not checked."""
 
 
-@functools.cache
 def _jax_mode(x64: bool, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     profile = JAX64 if x64 else JAX32
     return Dialect(
@@ -1876,30 +1906,27 @@ def _jax(*, x64: bool = False, max_axes: int | None = None, max_size: int | None
     """JAX's rules: its 32-bit mode, JAX's default, or with `x64=True` its 64-bit mode (`jax_enable_x64`)."""
     if type(x64) is not bool:
         raise TypeError(f"library('jax') takes x64=True or x64=False, not {x64!r}")
-    return _cached(_jax_mode, x64, _limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_jax_mode, max_axes, max_size, x64)
 
 
-@functools.cache
 def _torch_limited(max_axes: int | None, max_size: int | None) -> Dialect:
     return Dialect(TORCH, TORCH_HELD, TORCH_BUGS, why_not=TORCH_NOT_HELD, max_axes=max_axes, max_size=max_size)
 
 
 def _torch(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """torch's rules. torch takes no setting of its own the rules read, only the limits."""
-    return _cached(_torch_limited, _limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_torch_limited, max_axes, max_size)
 
 
-@functools.cache
 def _mlx_limited(max_axes: int | None, max_size: int | None) -> Dialect:
     return Dialect(MLX, MLX_HELD, MLX_BUGS, why_not=MLX_NOT_HELD, max_axes=max_axes, max_size=max_size)
 
 
 def _mlx(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """MLX's rules, on its CPU device, where it was measured: no setting of its own, only the limits."""
-    return _cached(_mlx_limited, _limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_mlx_limited, max_axes, max_size)
 
 
-@functools.cache
 def _array_api_strict_limited(max_axes: int | None, max_size: int | None) -> Dialect:
     return Dialect(
         ARRAY_API_STRICT,
@@ -1913,7 +1940,7 @@ def _array_api_strict_limited(max_axes: int | None, max_size: int | None) -> Dia
 
 def _array_api_strict(*, max_axes: int | None = None, max_size: int | None = None) -> Dialect:
     """array-api-strict's rules, at the standard's version it was measured on, 2025.12: only the limits."""
-    return _cached(_array_api_strict_limited, _limit("max_axes", max_axes), _limit("max_size", max_size))
+    return _cached(_array_api_strict_limited, max_axes, max_size)
 
 
 _PROFILES: dict[str, Callable[..., Dialect]] = {
@@ -1935,8 +1962,9 @@ def _library_of(name: str, settings: dict[str, Any]) -> Dialect:
 def library(name: str, **settings: Any) -> Dialect:
     """The rules answering for library `name`, under NumPy's names and signatures.
 
-    Each call with the same name and settings returns the same object, so a
-    client can keep one per library or ask again. `"numpy"` takes no
+    Each call with the same name and default settings returns the same
+    object, and limited dialects (`max_axes` or `max_size` set) are held in
+    a bounded cache, so a client can keep one per library or ask again. `"numpy"` takes no
     setting of its own; with no limits its rules give exactly the module
     functions' answers. `"jax"` answers for JAX's 32-bit mode, its
     default, and `x64=True` for its 64-bit mode, where JAX runs with

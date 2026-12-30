@@ -2942,3 +2942,96 @@ def test_repair_graph_preserves_repeat_open_region_guard() -> None:
         assert str(repair.guard) == "-k+m >= 0"
         assert repair.guard.holds({"m": 3, "k": 3}) is True
         assert repair.guard.holds({"m": 2, "k": 3}) is False
+
+
+def _transformer_block(bug: str) -> Chain:
+    """A 27-step Pre-LN transformer block with a configurable shape bug."""
+    steps = [
+        Step("reduce_shape", "mean", Ref("x"), axis=-1, keepdims=True),
+        Step("broadcast", Ref("x"), Ref(0)),
+        Step("broadcast", Ref(1), Ref("g1"), Ref("b1")),
+        Step("matmul", Ref(2), Ref("wq")),
+        Step("matmul", Ref(2), Ref("wk")),
+        Step("matmul", Ref(2), Ref("wv")),
+        Step("reshape", Ref(3), ("B", "T", "H", "D")),
+        Step("transpose", Ref(6), (0, 2, 1, 3)),
+        Step("reshape", Ref(4), ("B", "T", "H", "D")),
+        Step("transpose", Ref(8), (0, 1, 2, 3) if bug in ("attn", "two") else (0, 2, 1, 3)),
+        Step("reshape", Ref(5), ("B", "T", "H", "D")),
+        Step("transpose", Ref(10), (0, 2, 1, 3)),
+        Step("swapaxes", Ref(9), -1, -2),
+        Step("matmul", Ref(7), Ref(12)),
+        Step("broadcast", Ref(13), Ref("mask")),
+        Step("matmul", Ref(14), Ref(11)),
+        Step("transpose", Ref(15), (0, 2, 1, 3)),
+        Step("reshape", Ref(16), ("B", "T", _HD)),
+        Step("matmul", Ref(17), Ref("wo")),
+        Step("broadcast", Ref(18), Ref("x")),
+        Step("reduce_shape", "mean", Ref(19), axis=-1, keepdims=(bug not in ("ln2", "two"))),
+        Step("broadcast", Ref(19), Ref(20)),
+        Step("broadcast", Ref(21), Ref("g2"), Ref("b2")),
+        Step("matmul", Ref(22), Ref("w1")),
+        Step("broadcast", Ref(23), Ref(23)),
+        Step("matmul", Ref(24), Ref("w2")),
+        Step("broadcast", Ref(25), Ref(19)),
+    ]
+    w2_shape = (_HD, "4*H*D") if bug == "w2" else ("4*H*D", _HD)
+    return Chain(
+        {
+            "x": ("B", "T", _HD),
+            "g1": (_HD,),
+            "b1": (_HD,),
+            **dict.fromkeys(("wq", "wk", "wv", "wo"), (_HD, _HD)),
+            "mask": ("T", "T"),
+            "g2": (_HD,),
+            "b2": (_HD,),
+            "w1": (_HD, "4*H*D"),
+            "w2": w2_shape,
+        },
+        steps,
+    )
+
+
+@pytest.mark.parametrize(("bug", "top_edit", "max_expansions"), [
+    ("attn", "node 9 (transpose): axes (0, 1, 2, 3) -> (0, 2, 1, 3)", 250),
+    ("ln2", "node 20 (reduce_shape): keepdims False -> True", 150),
+    ("w2", "edge w2 -> node 25[1]: swapaxes(0, 1)", 150),
+])
+def test_transformer_block_max_edits_2_avoids_full_state_budget(
+    monkeypatch: pytest.MonkeyPatch, bug: str, top_edit: str, max_expansions: int
+) -> None:
+    """Issue #466 part 3.6: a 27-step transformer block with a 1-edit repair does not burn 512 expansions."""
+    chain = _transformer_block(bug)
+    assert len(chain.steps) == 27
+    expect = ("B", "T", _HD)
+
+    orig_children = graph._Search.children
+    calls = 0
+
+    def count_children(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig_children(self, *args, **kwargs)
+
+    monkeypatch.setattr(graph._Search, "children", count_children)
+
+    plain = sr.repair_graph(chain, expect=expect, max_edits=2)
+    assert plain and top_edit in _texts(plain)
+    plain_calls = calls
+    assert plain_calls <= max_expansions, (bug, plain_calls)
+
+    calls = 0
+    guarded = sr.repair_graph(chain, expect=expect, max_edits=2, allow_guarded=True)
+    assert guarded[: len(plain)] == plain
+    assert calls == plain_calls, (bug, calls, plain_calls)
+
+
+def test_transformer_block_two_bugs_still_found_with_max_edits_2() -> None:
+    """Skipping regressed drafts only applies when a smaller repair is already proven; two real bugs are still fixed."""
+    chain = _transformer_block("two")
+    expect = ("B", "T", _HD)
+    assert sr.repair_graph(chain, expect=expect, max_edits=1) == ()
+    found = sr.repair_graph(chain, expect=expect, max_edits=2)
+    assert found and all(len(r.edits) == 2 for r in found)
+    expected = "node 9 (transpose): axes (0, 1, 2, 3) -> (0, 2, 1, 3); node 20 (reduce_shape): keepdims False -> True"
+    assert expected in _texts(found)

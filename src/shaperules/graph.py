@@ -753,28 +753,40 @@ class _Search:
         the search without it, and more is told of what it meets.
         """
         proven: dict[Draft, None] = {}
+        min_proven = max_edits + 1
         # The drafts not proven, each with how far its edits are a guess.
         others: dict[Draft, int] = {self.user: 0}
-        # `(edits, late, serial, draft)`. `late` is 1 where an edit gives what the steps after it do not take yet.
+        regressed_map: dict[Draft, int] = {self.user: 0}
+        # `(edits, late, regressed, serial, draft)`. `late` is 1 where an edit gives what later steps do not take yet;
+        # `regressed` is 1 where an edit moves the first failure earlier than its parent's.
         serial = itertools.count()
-        heap: list[tuple[int, int, int, Draft]] = [(0, 0, next(serial), self.user)]
-        for _ in range(_MAX_STATES):
-            if not heap:
-                break
-            count, late, _, draft = heapq.heappop(heap)
+        heap: list[tuple[int, int, int, int, Draft]] = [(0, 0, 0, next(serial), self.user)]
+        expanded = 0
+        while heap and expanded < _MAX_STATES:
+            count, late, regressed, _, draft = heapq.heappop(heap)
+            if regressed and min_proven <= count:
+                continue
+            expanded += 1
+            parent_fail = self.run(draft).fail
             for place, guess, child in self.children(draft, max_edits - count, allow_insert):
                 guess = max(others[draft], guess)
-                if child in others:
-                    others[child] = min(others[child], guess)
-                    continue
                 if child in proven:
                     continue
-                if self.run(child).standing is _Standing.PROVEN:
+                child_run = self.run(child)
+                if child_run.standing is _Standing.PROVEN:
                     proven[child] = None
+                    if count + 1 < min_proven:
+                        min_proven = count + 1
+                    continue
+                child_reg = max(regressed, 1 if child_run.fail < parent_fail else 0)
+                if child in others:
+                    others[child] = min(others[child], guess)
+                    regressed_map[child] = min(regressed_map[child], child_reg)
                     continue
                 others[child] = guess
+                regressed_map[child] = child_reg
                 if count + 1 < max_edits:
-                    heapq.heappush(heap, (count + 1, max(late, place), next(serial), child))
+                    heapq.heappush(heap, (count + 1, max(late, place), child_reg, next(serial), child))
 
         found: dict[Draft, _Found] = {}
         for draft in proven:
@@ -788,12 +800,15 @@ class _Search:
             # So only the likeliest are followed, each as the one edit, and none where a repair is proven.
             alone = [draft for draft, guess in others.items() if guess and len(self.changes(draft)) == 1]
             guesses = () if proven else sorted(alone, key=others.__getitem__)[:_MAX_GUESSES]
-            waiting = [*(draft for draft, guess in others.items() if not guess), *guesses]
+            waiting = [
+                *(draft for draft, guess in others.items() if not guess and (not proven or not regressed_map[draft])),
+                *guesses,
+            ]
             told = set(others)
             for draft in waiting:
                 listed += self.guarded(draft)
                 # The search makes some edits of two arguments and never the one of them that does as well.
-                for less in self.fewer(draft) if self.paths(draft) else ():
+                for less in self.fewer(draft) if self._draft_paths.get(draft) else ():
                     if less not in told and self.paths(less):
                         told.add(less)
                         waiting.append(less)
@@ -921,11 +936,13 @@ class _Search:
         around.update({ref.to: ref.target for node in draft for _, ref in node.reads if isinstance(ref, _Fed)})
         out: list[_Found] = []
         for when, shapes in paths:
-            verdict = when.under(self.facts)
             # Where no shape is asked for, an edit that gives another result than the chain as written is news.
             plain = [] if draft == self.user else [
                 guard for guard, gives in as_written if self.wanted is not None or gives[-1] == shapes[-1]
             ]
+            if when in fewer or when in plain:
+                continue
+            verdict = when.under(self.facts)
             if verdict is False or _implies(when, (*fewer, *plain), self.known, budget=self._implies_budget):
                 continue
             values = dict(around)
@@ -963,6 +980,7 @@ class _Search:
         if key not in self._paths:
             longer = len(self.changes(draft)) > 1
             if self._walks[longer] >= _MAX_WALKS[longer]:
+                self._draft_paths[draft] = ()
                 return ()
             self._walks[longer] += 1
 

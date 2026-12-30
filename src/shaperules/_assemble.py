@@ -686,9 +686,11 @@ def _never_a_product(form: PolyForm, value: int) -> bool:
     left = value // c
     if left > _MOST_FACTORED:
         return False
+    if left < 2 or len(mono) >= left.bit_length():
+        return True
     powers = [mono.count(a) for a in sorted(set(mono), key=str)]
-    divisors = [d for d in range(2, isqrt(left) + 1) if left % d == 0] if left > 0 else []
-    divisors = sorted({*divisors, *(left // d for d in divisors), *([left] if left >= 2 else [])})
+    divisors = [d for d in range(2, isqrt(left) + 1) if left % d == 0]
+    divisors = sorted({*divisors, *(left // d for d in divisors), left})
     return not _factors(left, powers, divisors)
 
 
@@ -697,15 +699,41 @@ def _factors(value: int, powers: Sequence[int], divisors: Sequence[int]) -> bool
 
     `divisors` holds every divisor of the first value asked, past 1.
     """
-    if not powers:
+    count = len(powers)
+    if count == 0:
         return value == 1
-    first, rest = powers[0], powers[1:]
-    for d in divisors:
-        if d > value:
-            break
-        if value % d == 0 and forms.is_power(d, first) and _factors(value // d, rest, divisors):
-            return True
-    return False
+    if value < 2 or sum(powers) >= value.bit_length():
+        return False
+    ordered = sorted(powers, reverse=True)
+    # Each remaining power p needs a factor of at least 2**p.
+    min_tail = [1] * (count + 1)
+    for i in range(count - 1, -1, -1):
+        min_tail[i] = min_tail[i + 1] << ordered[i]
+    by_power = {
+        p: divisors if p == 1 else [d for d in divisors if forms.is_power(d, p)]
+        for p in set(ordered)
+    }
+    last_candidates = frozenset(by_power[ordered[-1]])
+    failed: set[tuple[int, int]] = set()
+
+    def search(remaining: int, index: int) -> bool:
+        if index == count - 1:
+            return remaining in last_candidates
+        if remaining < min_tail[index]:
+            return False
+        state = (remaining, index)
+        if state in failed:
+            return False
+        max_d = remaining // min_tail[index + 1]
+        for d in by_power[ordered[index]]:
+            if d > max_d:
+                break
+            if remaining % d == 0 and search(remaining // d, index + 1):
+                return True
+        failed.add(state)
+        return False
+
+    return search(value, 0)
 
 
 def large(size: Dim) -> Dim:
