@@ -298,62 +298,63 @@ def check_one(name: str) -> dict[str, Any]:
     wrong: list[str] = []
     named: Counter[str] = Counter()
     for rule in compare.RULES:
-        calls = library.calls(rule.numpy)
-        numpy_call = reference.call(rule.numpy)
-        for case in rule.cases():
-            if not isinstance(reference.answer(case.function(numpy_call), case.operands()), BaseException):
-                continue
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    asked = rule.ask(case)
-            except sr.UnsupportedArgument:
-                # A call the rules take no argument of, `a()[[]]`: nothing to relabel.
-                counts["the rules take no such argument"] += 1
-                continue
-            if not isinstance(asked, sr.Refused):
-                counts["the rules do not refuse"] += 1
-                continue
-            profile = numpy_rules
-            if own_profile is not None:
-                token = _context.LIBRARY.set(own_profile)
+        for numpy_name, cases in rule.grids():
+            calls = library.calls(numpy_name)
+            numpy_call = reference.call(numpy_name)
+            for case in cases():
+                if not isinstance(reference.answer(case.function(numpy_call), case.operands()), BaseException):
+                    continue
                 try:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
-                        own = rule.ask(case)
+                        asked = rule.ask(case)
                 except sr.UnsupportedArgument:
-                    # The profile's rules take no such argument: NumPy's kind stands.
-                    own = None
-                finally:
-                    _context.LIBRARY.reset(token)
-                if isinstance(own, sr.Refused):
-                    asked, profile = own, own_profile
-            relabelled = relabel(asked, profile, rule.name)
-            assert isinstance(relabelled, sr.Refused) and relabelled.refusal.kind == asked.refusal.kind
-            class_name = relabelled.refusal.raises
-            derived = {d: relabel(asked, profile, d) for d in standing_for(rule.name, asked.refusal.kind)}
-            for call in calls:
-                answer = library.answer(case.function(call.function), case.operands())
-                if isinstance(answer, libraries.NoCounterpart):
-                    counts["no counterpart"] += 1
-                elif not isinstance(answer, BaseException):
-                    counts["the library answers"] += 1
-                elif resolve(class_name, answer):
-                    counts["raises the class named"] += 1
-                    named[class_name] += 1
-                else:
-                    counts["raises another class"] += 1
-                    wrong.append(f"{case.text(rule.numpy)}: named {class_name}, raised {type(answer).__name__}")
-                if not isinstance(answer, BaseException) or isinstance(answer, libraries.NoCounterpart):
+                    # A call the rules take no argument of, `a()[[]]`: nothing to relabel.
+                    counts["the rules take no such argument"] += 1
                     continue
-                for derived_rule, other in derived.items():
-                    assert isinstance(other, sr.Refused)
-                    if resolve(other.refusal.raises, answer):
-                        counts[f"{derived_rule}: raises the class named"] += 1
+                if not isinstance(asked, sr.Refused):
+                    counts["the rules do not refuse"] += 1
+                    continue
+                profile = numpy_rules
+                if own_profile is not None:
+                    token = _context.LIBRARY.set(own_profile)
+                    try:
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore")
+                            own = rule.ask(case)
+                    except sr.UnsupportedArgument:
+                        # The profile's rules take no such argument: NumPy's kind stands.
+                        own = None
+                    finally:
+                        _context.LIBRARY.reset(token)
+                    if isinstance(own, sr.Refused):
+                        asked, profile = own, own_profile
+                relabelled = relabel(asked, profile, rule.name)
+                assert isinstance(relabelled, sr.Refused) and relabelled.refusal.kind == asked.refusal.kind
+                class_name = relabelled.refusal.raises
+                derived = {d: relabel(asked, profile, d) for d in standing_for(rule.name, asked.refusal.kind)}
+                for call in calls:
+                    answer = library.answer(case.function(call.function), case.operands())
+                    if isinstance(answer, libraries.NoCounterpart):
+                        counts["no counterpart"] += 1
+                    elif not isinstance(answer, BaseException):
+                        counts["the library answers"] += 1
+                    elif resolve(class_name, answer):
+                        counts["raises the class named"] += 1
+                        named[class_name] += 1
                     else:
-                        counts[f"{derived_rule}: raises another class"] += 1
-                        wrong.append(f"{case.text(rule.numpy)} as {derived_rule}: named {other.refusal.raises}, "
-                                     f"raised {type(answer).__name__}")
+                        counts["raises another class"] += 1
+                        wrong.append(f"{case.text(numpy_name)}: named {class_name}, raised {type(answer).__name__}")
+                    if not isinstance(answer, BaseException) or isinstance(answer, libraries.NoCounterpart):
+                        continue
+                    for derived_rule, other in derived.items():
+                        assert isinstance(other, sr.Refused)
+                        if resolve(other.refusal.raises, answer):
+                            counts[f"{derived_rule}: raises the class named"] += 1
+                        else:
+                            counts[f"{derived_rule}: raises another class"] += 1
+                            wrong.append(f"{case.text(numpy_name)} as {derived_rule}: named {other.refusal.raises}, "
+                                         f"raised {type(answer).__name__}")
     return {"title": library.title, "version": library.version, "counts": dict(counts), "named": dict(named),
             "wrong": wrong}
 
