@@ -10,7 +10,7 @@ import itertools
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -19,7 +19,8 @@ from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 import shaperules as sr
-from shaperules import Known, Refused, Unknown, layout
+from shaperules import Known, Refused, Unknown, forms, layout
+from shaperules import facts as facts_module
 from shaperules.chains import Chain, Ref, Step
 from shaperules.dims import names as dim_names
 from shaperules.dims import sub
@@ -2431,3 +2432,180 @@ def test_facts_consistent_with() -> None:
     assert not f_sub.consistent_with({"b": 2, "c": 5})
 
 
+
+
+def _dense(k: int, most: int | None = None) -> sr.Facts:
+    """`k` facts, each name at most the sum of the others less 1, and each name at most `most`."""
+    f = sr.Facts()
+    for i in range(k):
+        f = f.at_most(f"x{i}", "+".join(f"x{j}" for j in range(k) if j != i) + "-1")
+        if most is not None:
+            f = f.at_most(f"x{i}", most)
+    return f
+
+
+def test_many_long_facts_answer() -> None:
+    """Facts of many terms bound what fewer facts of the same shape bound."""
+    f = _dense(24)
+    assert (f._low, f._high, f._fixed) == ({}, {}, {})
+    assert f.bounds(sr.dim("x0 + x1")) == (0, None)
+    # x0 <= x1 + ... + x23 - 1, so the rest is at least x0 + 1.
+    rest = "+".join(f"x{j}" for j in range(1, 24))
+    assert f.bounds(sub(sr.dim(rest), sr.dim("x0"))) == (1, None)
+    assert f.at_most("y", "x0 - 1").bounds(sub(sr.dim(rest), sr.dim("y"))) == (2, None)
+    with pytest.raises(ValueError, match="contradict"):
+        g = f
+        for j in range(2, 24):
+            g = g.at_most(f"x{j}", 0)
+
+    # The size left by a swap may have more than the 64 terms a size keeps.
+    f = sr.Facts().at_most("a", "y" + "".join(f"-g{i}" for i in range(10)))
+    assert f.bounds(sr.dim("+".join(f"m{i}" for i in range(59)) + "+y-a")) == (0, None)
+
+
+@pytest.mark.parametrize("most", [None, 100])
+def test_many_long_facts_work(monkeypatch: pytest.MonkeyPatch, most: int | None) -> None:
+    """The swaps of dense facts build no size, and take a second swap only where it can matter."""
+    k = 24
+    calls = {"swap": 0, "built": 0}
+    swap, built = facts_module._Swaps._swap, facts_module._Swaps._built
+
+    def counted_swap(self: Any, *args: Any) -> int | None:
+        calls["swap"] += 1
+        return swap(self, *args)
+
+    def counted_built(self: Any, *args: Any) -> int | None:
+        calls["built"] += 1
+        return built(self, *args)
+
+    monkeypatch.setattr(facts_module._Swaps, "_swap", counted_swap)
+    monkeypatch.setattr(facts_module._Swaps, "_built", counted_built)
+    f = _dense(k, most)
+    # With no greatest size for any name, two swaps leave a name with none: nothing to read.
+    # Otherwise each of `len(f._stated)` calls reads at most `k * k` swaps a round, in a few rounds.
+    assert calls["built"] == 0
+    assert calls["swap"] <= (0 if most is None else 3 * len(f._stated) * k * k)
+
+
+def _mixed_signs(i: int) -> str:
+    return "q" + "".join(f"{'+' if (i * j) % 3 else '-'}x{j}" for j in range(12) if j != i)
+
+
+def test_work_of_swaps_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Past the work allowed the bounds are weaker and true, and do not depend on the order of the facts."""
+    def stated(order: Sequence[int]) -> sr.Facts:
+        f = sr.Facts().at_most("q", 9)
+        for i in order:
+            f = f.at_most(f"x{i}", _mixed_signs(i))
+        return f
+
+    asked = [sub(sr.dim(_mixed_signs(i)), sr.dim(f"x{i}")) for i in range(12)]
+    whole = stated(range(12))
+    full = [whole.bounds(size) for size in asked]
+    for work in (100, 30, 0):
+        monkeypatch.setattr(facts_module, "_SWAP_WORK", work)
+        cut, back = stated(range(12)), stated(range(11, -1, -1))
+        assert (cut._low, cut._high) == (back._low, back._high)
+        few = [cut.bounds(size) for size in asked]
+        assert few == [back.bounds(size) for size in asked] == [cut.bounds(size) for size in asked]
+        for (low, high), (least, most) in zip(few, full, strict=True):
+            assert low is None or (least is not None and low <= least)
+            assert high is None or (most is not None and high >= most)
+    assert few != full
+    # What the swaps no longer show, Z3 still refuses.
+    with pytest.raises(ValueError, match="contradict"):
+        sr.Facts().at_most("a", "b - 1").at_most("b", "c").at_most("c", "a")
+
+
+def test_work_of_one_question_is_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A question asked while another is worked out, as a second thread does, takes none of its work."""
+    k = 12
+
+    def asked(i: int) -> Any:
+        return sub(sr.dim("+".join(f"x{j}" for j in range(k) if j != i) + "+z1"), sr.dim("z2"))
+
+    f = sr.Facts().at_most("z1", "z2")
+    for i in range(k):
+        f = f.at_most(f"x{i}", "+".join(f"x{(i + j) % k}" for j in range(1, 5)) + f"-w{i}").at_most(f"x{i}", 50)
+
+    def bounds(i: int, work: int) -> tuple[int | None, int | None]:
+        monkeypatch.setattr(facts_module, "_SWAP_WORK", work)
+        f._met.clear()
+        return f.bounds(asked(i))
+
+    whole = bounds(1, 2**18)
+    enough = next(work for work in itertools.count(0, 10) if bounds(1, work) == whole)
+    assert enough
+    swap, inside = facts_module._Swaps._swap, [False]
+
+    def interrupted(self: Any, *args: Any) -> int | None:
+        if not inside[0]:
+            inside[0] = True
+            f.bounds(asked(5))
+        return swap(self, *args)
+
+    monkeypatch.setattr(facts_module._Swaps, "_swap", interrupted)
+    assert bounds(1, enough) == whole
+    assert inside[0]
+
+
+@st.composite
+def _swap_questions(
+    draw: st.DrawFn,
+) -> tuple[str | None, forms.PolyForm, list[tuple[str, forms.PolyForm]], dict[str, int], dict[str, int]]:
+    """A name or None, a size without it, facts `name <= size`, and any least and greatest sizes."""
+    letters = "abcdef"
+
+    def form(without: str | None) -> forms.PolyForm:
+        some = [n for n in letters if n != without]
+        out = forms.const(draw(st.integers(-4, 4)))
+        for _ in range(draw(st.integers(1, 4))):
+            name, other = draw(st.sampled_from(some)), draw(st.sampled_from(some))
+            atom = forms.atom(name)
+            kind = draw(st.sampled_from(["name", "name", "name", "product", "half"]))
+            if kind == "product":
+                atom = forms.mul(atom, forms.atom(other))
+            elif kind == "half":
+                atom = forms.floor_div(forms.add(atom, forms.atom(other)), 2)
+            out = forms.add(out, forms.scale(atom, draw(st.sampled_from([1, 1, 2, -1, -1, -3]))))
+        return out
+
+    who = draw(st.sampled_from([None, *letters]))
+    within = [(name, form(name)) for name in draw(st.lists(st.sampled_from(letters), min_size=1, max_size=6))]
+    low = draw(st.dictionaries(st.sampled_from(letters), st.integers(0, 4)))
+    high = {n: low.get(n, 0) + c for n, c in draw(st.dictionaries(st.sampled_from(letters), st.integers(0, 6))).items()}
+    return who, form(who), within, low, high
+
+
+@given(_swap_questions())
+def test_swaps_against_each_size_built(
+    question: tuple[str | None, forms.PolyForm, list[tuple[str, forms.PolyForm]], dict[str, int], dict[str, int]],
+) -> None:
+    """`_Swaps` gives the least of what every size one or two swaps make gives, at any bounds of the names."""
+    who, value, within, low, high = question
+
+    def swapped(size: forms.PolyForm, depth: int) -> Iterator[forms.PolyForm]:
+        for name, bound in within if depth else ():
+            if {c > 0 for mono, c in size.terms if name in mono} != {True} or facts_module._inside_floor(size, name):
+                continue
+            made = forms.substitute(size, {name: bound})
+            yield made
+            yield from swapped(made, depth - 1)
+
+    def every() -> list[int | None]:
+        if who is None:
+            return [facts_module._interval(size, low, high)[1] for size in swapped(value, 2)]
+        return [facts_module._greatest(who, size, low, high) for size in swapped(value, 2)]
+
+    def least(read: Callable[[], list[int | None]]) -> int | str | None:
+        # Beside what the size gives with no swap, as the callers read it.
+        rest = [facts_module._interval(value, low, high)[1], high.get(who) if who is not None else None]
+        try:
+            found = min((most for most in (*rest, *read()) if most is not None), default=None)
+        except facts_module.Contradiction:
+            return "refused"
+        return "refused" if who is not None and found is not None and found < low.get(who, 0) else found
+
+    swaps = facts_module._Swaps(within, {}, {})
+    swaps.follow(low, high)
+    assert least(lambda: [swaps.most(who, value)]) == least(every)

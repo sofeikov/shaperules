@@ -27,10 +27,10 @@ A run of axes can be empty as a name can be 0, and a fact says it is not:
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from math import gcd, lcm
-from typing import Any, ParamSpec, TypeVar, cast
+from typing import Any, NoReturn, ParamSpec, TypeVar, cast
 
 from . import _points, _smt, _witness, forms
 from ._context import ACTIVE
@@ -75,6 +75,14 @@ _MOST_STEPS = 8
 _MOST_MET = 512
 """How many forms one `Facts` keeps the bounds of before it forgets them all."""
 
+_SWAP_WORK = 2**18
+"""The most terms `_Swaps` reads for one `Facts`, or for one question to it.
+
+Past it the bounds left out are true but not found, so an answer is weaker and never wrong. The
+facts are read in sorted order, so what is left out depends on the facts and on nothing else.
+"""
+# How many terms read a term of a size built counts for: building one costs about this much more.
+_BUILT_COST = 4
 _OPERATORS = frozenset("+-*/() ")
 _CHECK_UNIQUE: ContextVar[bool] = ContextVar("_CHECK_UNIQUE", default=True)
 
@@ -145,6 +153,7 @@ class Facts:
         "_eq_complex_names",
         "_seen",
         "_met",
+        "_swaps",
     )
 
     _stated: tuple[tuple[str, str, Dim], ...]
@@ -163,6 +172,7 @@ class Facts:
     _eq_complex_names: frozenset[str]
     _seen: _points.Seen
     _met: dict[PolyForm, tuple[int | None, int | None]]
+    _swaps: dict[tuple[tuple[str, Dim], ...], _Swaps]
 
     def __init__(self) -> None:
         self._set(())
@@ -235,14 +245,11 @@ class Facts:
                 if kept:
                     pruned_excluded[who] = kept
         pruned_divisors = {who: d for who, d in divisors.items() if d > 1}
-        complex_names = _complex_names(sizes, within, equations, pruned_excluded, pruned_divisors, pruned_neq)
-        eq_complex_names = (
-            complex_names
-            if not complete or dropped
-            else _complex_names(
-                sizes, within, equations, pruned_excluded, pruned_divisors, pruned_neq, include_discrete=False
-            )
+        complex_names, eq_complex_names = _complex_names(
+            sizes, within, equations, pruned_excluded, pruned_divisors, pruned_neq
         )
+        if not complete or dropped:
+            eq_complex_names = complex_names
         aliases = _plain_aliases(fixed, others)
         rank: dict[str, int] = {}
         for who, relation, bound in stated:
@@ -265,6 +272,8 @@ class Facts:
         object.__setattr__(self, "_eq_complex_names", eq_complex_names)
         object.__setattr__(self, "_seen", seen)
         object.__setattr__(self, "_met", {})
+        # Filled as `bounds` is asked: the `_Swaps` of `_within`, `_raw_within` and each of `_others`.
+        object.__setattr__(self, "_swaps", {})
         for who in dict.fromkeys(who for who, _ in within) if fixed else ():
             # `_derive` found each name's bounds as the rules read them, but over the facts as stated:
             # once the fixed names are written as their values, a bound may cancel further.
@@ -862,14 +871,16 @@ class Facts:
                         if neg_low is not None and (high is None or -neg_low < high):
                             high = -neg_low
         if isinstance(value, PolyForm) and within:
-            if want_low:
-                for swapped in _swaps(value, within, lower=True):
-                    found, _, _ = _interval(swapped, self._low, self._high)
-                    if found is not None and (low is None or found > low):
-                        low = found
-            if want_high:
-                for swapped in _swaps(value, within, lower=False):
-                    _, found, _ = _interval(swapped, self._low, self._high)
+            swaps = self._swaps.get(within)
+            if swaps is None:
+                swaps = self._swaps[within] = _Swaps(within, self._low, self._high)
+            if swaps.reads(value):
+                if want_low:
+                    found = swaps.asked(forms.neg(value))
+                    if found is not None and (low is None or -found > low):
+                        low = -found
+                if want_high:
+                    found = swaps.asked(value)
                     if found is not None and (high is None or found < high):
                         high = found
         if divided and isinstance(value, PolyForm) and _mixed(value, within):
@@ -1104,14 +1115,13 @@ class Facts:
         divisors: dict[str, int] = {n: self._divisors[n] for n in reached if n in self._divisors}
         plain = {(who, target) for who, bound in active_within if (target := forms.as_name(bound)) is not None}
         plain_eq = tuple(sorted((a, b) for a, b in plain if a < b and (b, a) in plain))
-        tried: list[tuple[str, Dim, tuple[PolyForm, ...]]] = [(who, bound, ()) for who, bound in active_within]
         max_bits = max((v.bit_length() for v in extended.values()), default=64)
         low_cap = max(64, max_bits) + 256
         div_cap = max((d.bit_length() for d in divisors.values()), default=0) + 128
         excl_cap = sum(len(s) for s in excluded.values()) + len(active_neq) + _EXCLUDED_CAP
         try:
             _propagate_bounds(
-                tried,
+                active_within,
                 active_eqs,
                 active_neq,
                 plain,
@@ -1498,13 +1508,11 @@ def _derive(
     low_cap = max_bits + 256
     div_cap = max((d.bit_length() for d in divisors.values()), default=0) + 128
     excl_cap = sum(len(s) for s in excluded.values()) + len(neq_pairs) + _EXCLUDED_CAP
-    # The bounds made of each bound with a name replaced by a size it is at most, made once.
-    falling = {who for who, bound in within if _falls(bound)}
-    tried = [(who, bound, _tried(bound, tuple(within), falling) if falling else ()) for who, bound in within]
+    swaps, swapped = _swapped(within, low, high)
     # An equation reduced away still bounds its names: `b == a + c` gives `a <= b` where `a` is written as `b*b`.
     as_stated = [equation for equation in raw_equations if equation not in equations]
     equations += as_stated
-    tried += [(who, expr, ()) for who, expr in as_stated]
+    tried = [*within, *as_stated]
     converged = _propagate_bounds(
         tried,
         equations,
@@ -1519,6 +1527,8 @@ def _derive(
         low_cap=low_cap,
         div_cap=div_cap,
         excl_cap=excl_cap,
+        swaps=swaps,
+        swapped=swapped,
     )
     for diff in unsolved:
         _check_zero(diff, low, high, divisors)
@@ -1591,12 +1601,14 @@ def _derive(
                 _check(low, high)
         elif _smt.check_stated_sat(stated) is False:
             raise Contradiction("the facts contradict each other")
+    if swaps is not None and swaps.cut:
+        converged = False
     complete = converged and not unsynced_divisors and (check_unique or not needs_smt_check)
     return low, high, tuple(within), excluded, divisors, tuple(equations), neq_pairs, complete
 
 
 def _propagate_bounds(
-    tried: Sequence[tuple[str, Dim, tuple[PolyForm, ...]]],
+    tried: Sequence[tuple[str, Dim]],
     equations: Sequence[tuple[str, PolyForm]],
     neq_pairs: Sequence[tuple[str, str]],
     plain: set[tuple[str, str]],
@@ -1611,8 +1623,12 @@ def _propagate_bounds(
     div_cap: int,
     excl_cap: int,
     substitute_pinned: bool = False,
+    swaps: _Swaps | None = None,
+    swapped: Collection[int] = (),
 ) -> bool:
     """Run pure-Python interval, equation, `!=`, divisor, and exclusion propagation.
+
+    `swapped` are the places in `tried` of the bounds read with their names replaced too, as `swaps` reads them.
 
     Returns True when a fixed point is reached within `rounds`, False otherwise.
     Raises `Contradiction` when any constraint is violated.
@@ -1622,8 +1638,13 @@ def _propagate_bounds(
         fixed_now: dict[str, int] | None = (
             {n: high[n] for n in high if low.get(n, 0) == high[n]} if substitute_pinned else None
         )
-        for who, bound, forms_tried in tried:
-            most = _most(who, bound, forms_tried, low, high) if forms_tried else _interval(bound, low, high)[1]
+        for i, (who, bound) in enumerate(tried):
+            most = _interval(bound, low, high)[1]
+            if i in swapped and swaps is not None and isinstance(bound, PolyForm):
+                swaps.follow(low, high)
+                found = swaps.most(who, bound)
+                if found is not None and (most is None or found < most):
+                    most = found
             if most is not None and (who not in high or most < high[who]):
                 high[who] = most
                 changed = True
@@ -1847,51 +1868,32 @@ def _complex_names(
     excluded: Mapping[str, frozenset[int]],
     divisors: Mapping[str, int],
     neq_pairs: set[tuple[str, str]],
-    *,
-    include_discrete: bool = True,
-) -> frozenset[str]:
-    """Names coupled through equations, non-int inequalities, `!=` pairs, and optionally exclusions or divisors."""
-    seeds: set[str] = (set(excluded) | set(divisors)) if include_discrete else set()
-    adj: dict[str, set[str]] = {}
-    for a, b in neq_pairs:
-        seeds.add(a)
-        seeds.add(b)
-        adj.setdefault(a, set()).add(b)
-        adj.setdefault(b, set()).add(a)
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Names coupled through equations, non-int inequalities, `!=` pairs, exclusions or divisors.
+
+    The second set leaves out those coupled only through exclusions, divisors and the inequalities as stated.
+    """
+    groups: list[tuple[str, ...]] = list(neq_pairs)
+    groups += [(who, *forms.names(expr)) for who, expr in equations]
+    groups += [(who, *forms.names(bound)) for who, bound in within if isinstance(bound, PolyForm)]
+    ordered: list[tuple[str, ...]] = []
     for who, relation, bound in sizes:
-        if relation == "==" and isinstance(bound, PolyForm):
-            group = [who, *forms.names(bound)]
-            seeds.update(group)
-            for a in group:
-                adj.setdefault(a, set()).update(group)
-        elif relation == "<=" and isinstance(bound, PolyForm):
-            group = [who, *forms.names(bound)]
-            if include_discrete:
+        if isinstance(bound, PolyForm) and (relation == "==" or relation == "<="):
+            (groups if relation == "==" else ordered).append((who, *forms.names(bound)))
+    seeds = {name for group in groups for name in group}
+    discrete = seeds.union(excluded, divisors, *ordered)
+
+    # A group of `groups` is in `seeds` as a whole, so only one of `ordered` can add a name.
+    apart = [group for group in ordered if not seeds.issuperset(group)]
+    while apart:
+        still = [group for group in apart if seeds.isdisjoint(group)]
+        for group in apart:
+            if not seeds.isdisjoint(group):
                 seeds.update(group)
-            for a in group:
-                adj.setdefault(a, set()).update(group)
-    for who, expr in equations:
-        group = [who, *forms.names(expr)]
-        seeds.update(group)
-        for a in group:
-            adj.setdefault(a, set()).update(group)
-    for who, bound in within:
-        if isinstance(bound, PolyForm):
-            group = [who, *forms.names(bound)]
-            seeds.update(group)
-            for a in group:
-                adj.setdefault(a, set()).update(group)
-    if not seeds:
-        return frozenset()
-    visited = set(seeds)
-    stack = list(seeds)
-    while stack:
-        cur = stack.pop()
-        for nxt in adj.get(cur, ()):
-            if nxt not in visited:
-                visited.add(nxt)
-                stack.append(nxt)
-    return frozenset(visited)
+        if len(still) == len(apart):
+            break
+        apart = still
+    return frozenset(discrete), frozenset(seeds)
 
 
 def _reduce_equations(
@@ -2176,31 +2178,25 @@ def _form_divisor(
     return step
 
 
-def _tried(bound: Dim, within: tuple[tuple[str, Dim], ...], falling: set[str]) -> tuple[PolyForm, ...]:
-    """The bounds made of a bound with a name replaced by a size it is at most, as `bounds` tries them.
+def _swapped(
+    within: Sequence[tuple[str, Dim]], low: Mapping[str, int], high: Mapping[str, int]
+) -> tuple[_Swaps | None, frozenset[int]]:
+    """The reader of the bounds `within` with their names replaced, and the places of those worth reading so.
 
-    So `n <= m - k` and `m <= k` give `n <= k - k`, which is 0. None are
-    made where neither the bound nor the bounds of its names, and of
+    None is where neither the bound nor the bounds of its names, and of
     theirs, has a negative coefficient: there each swap gives no less than
-    the bounds of the names give already, and the swaps of many facts
-    would cost far more than the rest.
-
-    Args:
-        bound: The size a name is at most.
-        within: The facts `name <= size`.
-        falling: The names at most a size with a negative coefficient.
-
-    Returns:
-        The bounds made, the bound itself left out; none for an integer.
+    the bounds of the names give already.
     """
-    if not isinstance(bound, PolyForm):
-        return ()
-    if not _falls(bound):
-        near = set(forms.names(bound))
-        near.update(name for who, size in within if who in near for name in names(size))
-        if not near & falling:
-            return ()
-    return tuple(dict.fromkeys(form for form in _swaps(bound, within, lower=False) if form != bound))
+    falls = [_falls(bound) for _, bound in within]
+    if not any(falls):
+        return None, frozenset()
+    falling = {who for (who, _), fall in zip(within, falls, strict=True) if fall}
+    near = falling | {who for who, bound in within if not falling.isdisjoint(names(bound))}
+    bounded = {who for who, _ in within}
+    places = frozenset(
+        i for i, (_, bound) in enumerate(within) if not (bounded if falls[i] else near).isdisjoint(names(bound))
+    )
+    return (_Swaps(within, low, high) if places else None), places
 
 
 def _falls(bound: Dim) -> bool:
@@ -2208,28 +2204,463 @@ def _falls(bound: Dim) -> bool:
     return isinstance(bound, PolyForm) and any(c < 0 for _, c in bound.terms)
 
 
-def _most(
-    who: str, bound: Dim, tried: tuple[PolyForm, ...], low: Mapping[str, int], high: Mapping[str, int]
-) -> int | None:
-    """The greatest size `who <= bound` allows `who`, each name of the bound kept to its own facts.
+class _Row:
+    """A size `name` is at most, or a size asked about, as `_Swaps` reads it.
+
+    Attributes:
+        key: The monomial of the name bounded.
+        form: The size.
+        terms: The coefficient of each monomial.
+        neg: The monomials with a negative coefficient, the constant left out.
+        cancels: The monomials with a positive coefficient that some fact holds with a negative one.
+        tangled: The names in a product or inside a division.
+        open: How many terms have no greatest value.
+        top: The sum of the greatest values of the other terms.
+    """
+
+    __slots__ = ("key", "form", "terms", "neg", "cancels", "tangled", "open", "top")
+
+    def __init__(self, name: str | None, form: PolyForm) -> None:
+        self.key: forms.Monomial = () if name is None else (name,)
+        self.form = form
+        self.terms = dict(form.terms)
+        self.neg = [m for m, c in form.terms if c < 0 and m]
+        self.cancels: list[forms.Monomial] = []
+        self.tangled: frozenset[str] = frozenset()
+        if form._degree > 1 or form._depth:
+            self.tangled = frozenset(
+                n
+                for m in self.terms
+                if len(m) > 1 or (m and not isinstance(m[0], str))
+                for a in m
+                for n in ((a,) if isinstance(a, str) else forms.names(a.inner))
+            )
+        self.open = 0
+        self.top = 0
+
+
+class _Swaps:
+    """The bounds made of a size with one name, or two in turn, replaced by a size it is at most.
+
+    `n <= m - k` and `m <= k` give `n <= k - k`, which is 0. The size left
+    by a swap is not built: where the name stands alone in one term, what
+    a swap changes in the greatest value is read from the few monomials
+    the two sizes hold with opposite signs. A second swap is read only
+    where it can give less than the first: where its size holds such a
+    monomial, or the name bounded, or is less than the greatest size of
+    its name known so far. A name in a product takes the general way,
+    which builds the sizes.
 
     Args:
-        who: The name.
-        bound: The size it is at most, which does not hold `who`.
-        tried: The bounds `_tried` makes of it.
-        low: The least size of each name found so far.
-        high: The greatest size of each name found so far.
-
-    Raises:
-        ValueError: When a bound comes back to `who` and leaves it no size:
-            `k <= n - 1` and `n <= k` give `k <= k - 1`.
+        within: The facts `name <= size`.
+        low: The least size of each name.
+        high: The greatest size of each name.
     """
-    most = _interval(bound, low, high)[1]
-    for form in tried:
-        found = _greatest(who, form, low, high)
-        if found is not None and (most is None or found < most):
-            most = found
-    return most
+
+    __slots__ = (
+        "cut", "_work", "_low", "_high", "_rows", "_by_form", "_of", "_adds", "_takes", "_ranges", "_holding",
+        "_loose", "_plain", "_removed", "_made",
+    )  # fmt: skip
+
+    def __init__(self, within: Iterable[tuple[str, Dim]], low: Mapping[str, int], high: Mapping[str, int]) -> None:
+        self.cut = False
+        """Whether the work ran out, so that a lesser bound may have been left out."""
+        self._work = [_SWAP_WORK]
+        self._low, self._high = dict(low), dict(high)
+        self._rows: list[_Row] = []
+        self._made: dict[tuple[PolyForm, str, PolyForm], PolyForm | None] = {}
+        self._by_form: dict[PolyForm, _Row] = {}
+        # By monomial: the rows that bound it, that add it, and that take it away.
+        self._of: dict[forms.Monomial, list[int]] = {}
+        self._adds: dict[forms.Monomial, list[int]] = {}
+        self._takes: dict[forms.Monomial, list[int]] = {}
+        self._ranges: dict[forms.Monomial, tuple[int, int | None]] = {}
+        self._holding: dict[str, list[forms.Monomial]] = {}
+        for who, bound in within:
+            if isinstance(bound, AnyDim):
+                continue
+            row = _Row(who, bound if isinstance(bound, PolyForm) else forms.const(bound))
+            i = len(self._rows)
+            self._rows.append(row)
+            self._by_form.setdefault(row.form, row)
+            self._of.setdefault(row.key, []).append(i)
+            for m, c in row.form.terms:
+                if m:
+                    (self._adds if c > 0 else self._takes).setdefault(m, []).append(i)
+                    if m not in self._ranges:
+                        self._ranges[m] = self._read(m)
+                        for a in dict.fromkeys(m):
+                            for name in (a,) if isinstance(a, str) else forms.names(a.inner):
+                                self._holding.setdefault(name, []).append(m)
+        for row in self._rows:
+            self._fill(row)
+        # Whether no fact holds a name some fact bounds in a product or a division: each swap then removes one term.
+        self._plain = all(self._unbound(row.tangled) for row in self._rows)
+        # Where no term holds two names some fact bounds: how many terms two swaps remove or cancel at most, for each
+        # term that holds the name. A swap cancels no more terms than it adds below 0, and the first may add the second
+        # name to as many terms as hold the first, times those that hold it in the fact.
+        self._removed: int | None = None
+        if not self._plain:
+            held = [self._most_held(row.form) for row in self._rows]
+            if None not in held:
+                negative = max(len(row.neg) for row in self._rows)
+                self._removed = (2 + negative) * (2 + max(n for n in held if n is not None))
+        self._loose = self._found_loose()
+
+    def _range(self, mono: forms.Monomial) -> tuple[int, int | None]:
+        """The least and greatest value of a product of atoms."""
+        known = self._ranges.get(mono)
+        return self._read(mono) if known is None else known
+
+    def _read(self, mono: forms.Monomial) -> tuple[int, int | None]:
+        least: int = 1
+        most: int | None = 1
+        for atom in mono:
+            a, b = _atom_interval(atom, self._low, self._high)
+            least *= a
+            most = 0 if b == 0 or most == 0 else None if most is None or b is None else most * b
+        return least, most
+
+    def _unbound(self, some: Iterable[str]) -> bool:
+        """Whether no fact bounds any of the names."""
+        for n in some:
+            if (n,) in self._of:
+                return False
+        return True
+
+    def _fill(self, row: _Row) -> None:
+        """Set what a row keeps of the bounds of the names and of the other facts."""
+        row.open = row.top = 0
+        row.cancels = []
+        for m, c in row.form.terms:
+            if not m:
+                row.top += c
+                continue
+            least, most = self._ranges.get(m) or self._read(m)
+            if c < 0:
+                row.top += c * least
+                continue
+            if most is None:
+                row.open += 1
+            else:
+                row.top += c * most
+            if m in self._takes:
+                row.cancels.append(m)
+
+    def _found_loose(self) -> list[int]:
+        """The facts that give less than the greatest size of the name known so far: a swap by one always counts."""
+        return [
+            i
+            for i, row in enumerate(self._rows)
+            if not row.open and ((most := self._range(row.key)[1]) is None or row.top < most)
+        ]
+
+    def follow(self, low: Mapping[str, int], high: Mapping[str, int]) -> None:
+        """Read the bounds of the names again where they are not those known so far."""
+        if low == self._low and high == self._high:
+            return
+        changed = [
+            n
+            for n in low.keys() | high.keys()
+            if low.get(n, 0) != self._low.get(n, 0) or high.get(n) != self._high.get(n)
+        ]
+        self._low, self._high = dict(low), dict(high)
+        for m in {m for n in changed for m in self._holding.get(n, ())}:
+            (least, most), self._ranges[m] = self._ranges[m], self._read(m)
+            new_least, new_most = self._ranges[m]
+            for i in self._takes.get(m, ()):
+                row = self._rows[i]
+                row.top += row.terms[m] * (new_least - least)
+            if new_most == most:
+                continue
+            for i in self._adds.get(m, ()):
+                row = self._rows[i]
+                if most is None:
+                    row.open -= 1
+                else:
+                    row.top -= row.terms[m] * most
+                if new_most is None:
+                    row.open += 1
+                else:
+                    row.top += row.terms[m] * new_most
+        self._loose = self._found_loose()
+
+    def reads(self, value: PolyForm) -> bool:
+        """Whether a fact bounds a name of the size, so that a swap in it is possible."""
+        return not self._unbound(forms.names(value))
+
+    def asked(self, value: PolyForm) -> int | None:
+        """`most` of a size asked about, with work of its own, so that no question depends on another."""
+        return self.most(None, value, [_SWAP_WORK])
+
+    def most(self, who: str | None, value: PolyForm, work: list[int] | None = None) -> int | None:
+        """The least of the greatest values the swaps of a size give.
+
+        Args:
+            who: The name the size bounds, as `_greatest` takes it, or None for the value of the size itself.
+            value: The size, which does not hold `who`.
+            work: How many terms may still be read, counted down in place. That of all the facts if not given.
+
+        Returns:
+            The greatest value, or None where no swap gives one.
+
+        Raises:
+            Contradiction: When a bound comes back to `who` and leaves it no size.
+        """
+        work = self._work if work is None else work
+        if value._degree > 1 or value._depth:
+            firsts = self._firsts(value)
+        else:
+            firsts = self._in_order(m for m, c in value.terms if c > 0)
+        if not firsts:
+            return None
+        row = self._by_form.get(value)
+        if row is None:
+            row = _Row(None, value)
+            self._fill(row)
+        plain = self._unbound(row.tangled)
+        if plain and self._plain and row.open - len(row.cancels) > 2:
+            return None  # Two swaps leave a term with no greatest value.
+        if self._removed is not None and row.open > self._removed:
+            held = self._most_held(value)
+            if held is not None and row.open > held * self._removed:
+                return None
+        found: int | None = None
+        for i in firsts:
+            if work[0] <= 0:
+                self.cut = True
+                break
+            first = self._rows[i]
+            if plain and self._unbound(first.tangled) and who not in first.tangled:
+                most = self._swap(who, row, first, work)
+            else:
+                most = self._built(who, value, first, 2, work)
+            if most is not None and (found is None or most < found):
+                found = most
+        return found
+
+    def _in_order(self, monomials: Iterable[forms.Monomial]) -> list[int]:
+        """The facts that bound a name among the monomials, in the order they were given."""
+        found: list[int] = []
+        for m in monomials:
+            if m in self._of:
+                found += self._of[m]
+        found.sort()
+        return found
+
+    def _most_held(self, value: PolyForm) -> int | None:
+        """The most terms that hold one name some fact bounds, or None where a term holds two, or a power of one."""
+        held: dict[forms.Atom, int] = {}
+        for m, _ in value.terms:
+            bounded = [a for a in m if (a,) in self._of]
+            if len(bounded) > 1:
+                return None
+            for a in bounded:
+                held[a] = held.get(a, 0) + 1
+        return max(held.values(), default=0)
+
+    def _firsts(self, value: PolyForm) -> list[int]:
+        """The facts to swap a name of a size by, in the order they were given.
+
+        A name is replaced where each term that holds it has a positive
+        coefficient: every other atom of such a term is at least 0, so the
+        size only grows with the name. A name inside a division is left alone.
+        """
+        up: set[str] = set()
+        out: set[str] = set()
+        for m, c in value.terms:
+            for a in m:
+                if not isinstance(a, str):
+                    out.update(forms.names(a.inner))
+                elif c > 0:
+                    up.add(a)
+                else:
+                    out.add(a)
+        return self._in_order((n,) for n in up - out)
+
+    def _built(self, who: str | None, value: PolyForm, fact: _Row, depth: int, work: list[int]) -> int | None:
+        """What a swap and those after it give, with each size built: the general way."""
+        name = fact.key[0]
+        assert isinstance(name, str)
+        made = (value, name, fact.form)
+        if made in self._made:
+            swapped = self._made[made]
+        else:
+            swapped = forms.substitute_bounded(value, {name: fact.form})
+            if who is not None:
+                self._made[made] = swapped  # Asked again as the bounds of the names tighten.
+        work[0] -= _BUILT_COST * (len(value.terms) + len(fact.terms))
+        if swapped is None:
+            return None
+        if who is None:
+            found = _interval(swapped, self._low, self._high)[1]
+        else:
+            found = _greatest(who, swapped, self._low, self._high)
+        if depth < 2:
+            return found
+        # The terms with no greatest value, and how many terms hold each name, one with a power counted as many.
+        unlimited = sum(c > 0 and m not in ((), (who,)) and self._range(m)[1] is None for m, c in swapped.terms)
+        held: dict[forms.Atom, int] = {}
+        for m, _ in swapped.terms if unlimited else ():
+            for a in m:
+                held[a] = held.get(a, 0) + (1 if m.count(a) == 1 else len(swapped.terms))
+        for i in self._firsts(swapped):
+            if work[0] <= 0:
+                self.cut = True
+                break
+            fact = self._rows[i]
+            work[0] -= 1
+            # The swap removes the terms that hold the name, and cancels no more than the terms it adds below 0.
+            if unlimited > held.get(fact.key[0], 0) * (2 + len(fact.neg)):
+                continue
+            most = self._built(who, swapped, fact, depth - 1, work)
+            if most is not None and (found is None or most < found):
+                found = most
+        return found
+
+    def _shared(self, plus: int, minus: int, mono: forms.Monomial) -> tuple[int, int]:
+        """What `plus` and `minus` of one monomial in one term change in `open` and `top`, beside two terms."""
+        least, most = self._range(mono)
+        if most is not None:
+            return 0, -min(plus, -minus) * (most - least)
+        return (0, -minus * least) if plus + minus > 0 else (-1, plus * least)
+
+    def _limit(self, who: str, own: int, open_: int, top: int) -> int | None:
+        """The greatest size `who <= own*who + rest` allows `who`; `rest` has the `open_` and `top` given."""
+        if open_:
+            return None
+        most = self._high.get(who)
+        if own < 1:
+            return top // (1 - own)
+        return most if own == 1 or most is None else top + own * most
+
+    def _swap(self, who: str | None, row: _Row, first: _Row, work: list[int]) -> int | None:
+        """What a swap by `first`, and each swap after it, gives, with no size built."""
+        terms, more = row.terms, first.terms
+        x = first.key
+        me: forms.Monomial = () if who is None else (who,)
+        times = terms[x]
+        work[0] -= 2 + len(row.neg) + len(first.neg) + len(row.cancels) + len(first.cancels)
+        open_, top = row.open + first.open, row.top + times * first.top
+        most = self._range(x)[1]
+        if most is None:
+            open_ -= 1
+        else:
+            top -= times * most
+        own = 0
+        added = first.open  # Those of the terms added with no greatest value that stay.
+        if who is not None and me in more:
+            own = times * more[me]
+            added -= own > 0 and self._range(me)[1] is None
+            open_, top = self._without(me, own, open_, top)
+        # The monomials taken away once swapped, and what the two sizes share with opposite signs.
+        taken: list[tuple[forms.Monomial, int]] = []
+        for m in row.neg:
+            c = terms[m]
+            if m in more:
+                if (plus := times * more[m]) > 0:
+                    d_open, d_top = self._shared(plus, c, m)
+                    open_, top, added = open_ + d_open, top + d_top, added + d_open
+                c += plus
+            if c < 0:
+                taken.append((m, c))
+        for m in first.neg:
+            if m == me:
+                continue
+            c = times * more[m]
+            if m in terms:
+                if (plus := terms[m]) < 0:
+                    continue  # Read above.
+                d_open, d_top = self._shared(plus, c, m)
+                open_, top = open_ + d_open, top + d_top
+                c += plus
+            if c < 0:
+                taken.append((m, c))
+        if who is None:
+            found = None if open_ else top
+        else:
+            if own == 1 and not open_ and top < 0:
+                self._contradicts(who, row, first)
+            found = self._limit(who, own, open_, top)
+        # `open_` counts a monomial that both sizes add twice, so at least this many have no greatest value.
+        still = max(row.open - (most is None), added) - len(row.cancels) - len(first.cancels)
+        if self._plain and still > 1:
+            return found  # One more swap leaves a term with no greatest value.
+        seconds = set(self._loose)
+        for m, _ in taken:
+            seconds.update(self._adds.get(m, ()))
+        for m in (*row.cancels, *first.cancels):
+            if (0 if m == x else terms.get(m, 0)) + times * more.get(m, 0) > 0:
+                seconds.update(self._takes[m])
+        if who is not None:
+            seconds.update(self._takes.get(me, ()))
+            if own < 1:
+                seconds.update(self._adds.get(me, ()))
+        for i in sorted(seconds):
+            second = self._rows[i]
+            y = second.key
+            if y == x:
+                continue
+            by = own if y == me else terms.get(y, 0) + times * more.get(y, 0)
+            if by <= 0:
+                continue
+            if work[0] <= 0:
+                self.cut = True
+                break
+            work[0] -= 1 + len(second.neg) + len(taken)
+            open2, top2 = open_ + second.open, top + by * second.top
+            own2 = 0 if y == me else own
+            if y != me:
+                largest = self._range(y)[1]
+                if largest is None:
+                    open2 -= (terms.get(y, 0) > 0) + (more.get(y, 0) > 0)
+                else:
+                    top2 -= by * largest
+            last = second.terms
+            spread = who is not None and who in second.tangled
+            if who is not None and me in last:
+                own2 += by * last[me]
+                open2, top2 = self._without(me, by * last[me], open2, top2)
+            for m in second.neg:
+                if m != me and m != x:
+                    here, there = terms.get(m, 0), more.get(m, 0)
+                    if here + times * there > 0:
+                        d_open, d_top = self._shared(here + times * there, by * last[m], m)
+                        open2, top2 = open2 + d_open * ((here > 0) + (there > 0)), top2 + d_top
+            for m, c in taken:
+                if (plus := last.get(m, 0)) > 0:
+                    d_open, d_top = self._shared(by * plus, c, m)
+                    open2, top2 = open2 + d_open, top2 + d_top
+            if open2:
+                continue
+            if who is None:
+                limit: int | None = top2
+            elif spread:
+                least, largest = self._range(me)
+                limit = None if own2 > 0 and largest is None else top2 + own2 * (least if own2 < 0 else largest or 0)
+            else:
+                if own2 == 1 and top2 < 0:
+                    self._contradicts(who, row, first, second)
+                limit = self._limit(who, own2, open2, top2)
+            if limit is not None and (found is None or limit < found):
+                found = limit
+        return found
+
+    def _without(self, mono: forms.Monomial, c: int, open_: int, top: int) -> tuple[int, int]:
+        """`open` and `top` without the term `c*mono`."""
+        least, most = self._range(mono)
+        if c < 0:
+            return open_, top - c * least
+        return (open_ - 1, top) if most is None else (open_, top - c * most)
+
+    def _contradicts(self, who: str, row: _Row, *facts: _Row) -> NoReturn:
+        """Refuse facts whose bound on a name comes back to it and leaves it no size."""
+        form = row.form
+        for fact in facts:
+            name = fact.key[0]
+            assert isinstance(name, str)
+            form = forms.substitute(form, {name: fact.form})
+        raise Contradiction(f"the facts contradict each other: {who} would be at most {fmt(form)}")
 
 
 def _greatest(who: str, form: PolyForm, low: Mapping[str, int], high: Mapping[str, int]) -> int | None:
@@ -2628,30 +3059,6 @@ def _atom_interval(
         0 if least is None else max(0, least // atom.div),
         None if most is None else most // atom.div,
     )
-
-
-def _swaps(value: PolyForm, within: tuple[tuple[str, Dim], ...], lower: bool, depth: int = 2) -> Iterator[PolyForm]:
-    """The formula with a name replaced by a size it is at most, where that gives a bound.
-
-    For a lower bound a name whose terms all have a negative coefficient is
-    replaced, for an upper bound one whose terms all have a positive one:
-    `n - k` with `k <= n` is at least `n - n`, which is 0. Every other
-    atom of such a term is at least 0, so the term only moves one way as
-    the name grows. A name inside a division is left alone.
-    """
-    if depth == 0:
-        return
-    for who, bound in within:
-        if isinstance(bound, AnyDim):
-            continue
-        signs = {c < 0 for mono, c in value.terms if who in mono}
-        if signs != {lower} or _inside_floor(value, who):
-            continue
-        swapped = forms.substitute_bounded(value, {who: bound})
-        if swapped is None:
-            continue
-        yield swapped
-        yield from _swaps(swapped, within, lower, depth - 1)
 
 
 def _inside_floor(value: PolyForm, who: str) -> bool:

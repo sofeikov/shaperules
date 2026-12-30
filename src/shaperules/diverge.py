@@ -29,7 +29,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, TypeAlias, cast
 
-from . import _dialect, _gate, _smt, forms
+from . import _dialect, _gate, _points, _smt, forms
 from ._dialect import Dialect, library
 from ._libraries.raises import WIDENED
 from ._raises import UNMEASURED
@@ -40,6 +40,7 @@ from .cases import (
     Case,
     Cases,
     Condition,
+    _condition_nodes,
     _is_small,
     _reduce,
     all_of,
@@ -54,7 +55,6 @@ from .chains import (
     _carry_pins,
     _either,
     _fresh_in,
-    _Known,
     _live_after,
     _minted,
     _taken,
@@ -62,7 +62,7 @@ from .chains import (
     _told,
 )
 from .dims import AnyDim, Dim, Run, Shape, as_shape, dim, dim_or_int, listed, prod, sub, substitute_shape
-from .facts import Contradiction, Facts
+from .facts import Contradiction, Facts, _with_points
 from .forms import PolyForm
 from .indexing import IntArray, Mask
 from .outcome import Known, Outcome, Refusal, Refused, Unknown
@@ -82,6 +82,27 @@ _MAX_ASKED = 256
 
 _MAX_WITNESSES = 4
 """How many assignments of a bug-risk regime are tried for one at which the library has the bug."""
+
+_MOST_WORK = 40_000_000
+"""How many comparisons the cells of one chain may state in all, each cell taken for `_CELL_WORK` more.
+
+The paths still open then end as `UNPROVEN`, after the same cell on every machine. The facts of each path and the
+questions to Z3 are not counted, so a chain of few cells that are hard to settle can take minutes within it.
+"""
+_CELL_WORK = 500
+_LAST_RLIMIT = 10 * _smt.DEFAULT_RLIMIT
+"""The limit of the last question about a cell that Z3 left open.
+
+Near the usual limit the answer turned on the version of Python, which decides when Z3 may forget a term.
+"""
+_POINTS = 256
+"""How many of the points drawn at first are kept."""
+_ON_PATH = 24
+"""How many points of each path go on to the next step."""
+_MOST_POINTS = 2048
+"""How many points one step tries a condition at."""
+_CLOSE = 2
+"""Beside how many points of a path that has fewer than `_ON_PATH` others are tried."""
 
 _NO_FACTS_RULES: frozenset[Rule] = _dialect._DTYPE_RULES
 _NOT_SHAPED_SIZED: frozenset[Rule] = _dialect.SIZED
@@ -509,18 +530,127 @@ def _never_negative(size: Dim) -> bool:
     return low is not None and low >= 0
 
 
-def _check_sat_or_minimal(
-    stated: _smt.Stated,
-    cond: Condition,
-    names: tuple[str, ...],
-    nonneg: tuple[Dim, ...],
-    *,
-    need_witness: bool,
-) -> tuple[_smt.TriResult, dict[str, int] | None]:
-    if not need_witness:
-        if cond == TRUE and not stated and all(map(_never_negative, nonneg)):
-            return "sat", None
-    return _smt.find_minimal_model(stated, cond, names, nonneg=nonneg)
+class _Asked:
+    """What one call has found out about the conditions of its cells, under the facts it was given.
+
+    Each size found where a cell holds is kept, and is a point (`_points`) for the questions after it: a cell or a
+    path that holds at one is possible, and a claim that fails at one has no proof. The points change the work and
+    never a verdict, and they live as long as the call.
+    """
+
+    __slots__ = ("facts", "names", "nonneg", "points", "reduced", "tidied", "work", "_begun", "_every", "_met", "_new")
+
+    def __init__(self, facts: Facts, names: set[str], nonneg: tuple[Dim, ...]) -> None:
+        self.facts = facts
+        self.names = tuple(sorted(names))
+        self.nonneg = nonneg
+        self._every = tuple(sorted(names.union(*(
+            (who, *(forms.names(bound) if isinstance(bound, PolyForm) else ())) for who, _, bound in facts._stated
+        ))))
+        # What `_reduce` and `_tidy_guard` made of each part: the cells of a path share all but a few.
+        self.reduced: dict[Condition, Condition | None] = {}
+        self.tidied: dict[Condition, Condition | None] = {}
+        self.points: _points.Points | None = None
+        self.work = 0
+        self._begun = False
+        self._met: list[dict[str, int]] = []
+        self._new: list[dict[str, int]] = []
+
+    def ran_out(self, condition: Condition) -> bool:
+        """Count one more cell, and say whether the work of the call is past `_MOST_WORK`."""
+        self.work += _CELL_WORK + _condition_nodes(condition, _MOST_WORK)
+        return self.work > _MOST_WORK
+
+    def begin(self) -> None:
+        """Draw the first points, which the facts and the names alone decide.
+
+        Not before some cell holds at some sizes only: a chain whose shapes match by name has no use for them.
+        """
+        if self._begun:
+            return
+        self._begun = True
+        drawn = _points.drawn(self.facts, self._every)
+        if drawn is not None:
+            self._take(drawn.rows(drawn.all, _POINTS))
+
+    def _take(self, rows: Sequence[Mapping[str, int]]) -> None:
+        points = _points.of(rows, self._every, gather=True)
+        try:
+            allowed = points.allowed(self.facts._stated, points.all)
+            for size in self.nonneg:
+                allowed &= points.compared(size, ">=", 0)
+        except KeyError:
+            self.points = None
+            return
+        if not allowed:
+            self.points = None
+            return
+        if allowed != points.all:
+            points = _points.of(points.rows(allowed, len(rows)), self._every, gather=True)
+        self.points = points
+
+    def at(self, condition: Condition) -> int:
+        """The points where a condition holds."""
+        if self.points is None:
+            return 0
+        try:
+            return self.points.where(condition)
+        except KeyError:
+            return 0
+
+    def seen(self) -> Facts:
+        """The facts with the points."""
+        return self.facts if self.points is None else _with_points(self.facts, (self.points, self.points.all))
+
+    def carry(self, paths: Sequence[Condition]) -> None:
+        """Points for the next step: some of those on each path, one of each cell so far, and others close to them."""
+        if not self._begun:
+            return
+        rows: dict[tuple[int, ...], dict[str, int]] = {}
+
+        def add(row: dict[str, int]) -> None:
+            rows.setdefault(tuple(row[name] for name in self._every), row)
+
+        close = self._new
+        for path in paths:
+            on_path = [] if self.points is None else self.points.rows(self.at(path), _ON_PATH)
+            for row in on_path:
+                add(row)
+            if len(on_path) < _ON_PATH:
+                close.extend(on_path[:_CLOSE])
+        if self.points is not None and self.points.found is not None:
+            self._met.extend({name: sizes.get(name, 0) for name in self._every} for sizes in self.points.found)
+        for row in self._met:
+            add(row)
+        for row in _points.close(close):
+            add(row)
+        self._new = []
+        if rows:
+            self._take(list(rows.values())[:_MOST_POINTS])
+
+    def possible(self, condition: Condition, names: tuple[str, ...]) -> _smt.TriResult:
+        """Whether some sizes keep to the facts and the condition."""
+        if condition == TRUE and not self.facts._stated and all(map(_never_negative, self.nonneg)):
+            return "sat"
+        if (points := self.points) is not None and (holds := self.at(condition)):
+            self._met.extend(points.rows(holds, 1))
+            return "sat"
+        verdict, sizes = _smt.find_minimal_model(
+            self.facts._stated, condition, names, nonneg=self.nonneg, least=False
+        )
+        if sizes is not None:
+            row = {name: sizes.get(name, 0) for name in self._every}
+            self._new.append(row)
+            (self._met if self.points is None or self.points.found is None else self.points.found).append(row)
+        return verdict
+
+    def least(self, condition: Condition, names: tuple[str, ...]) -> tuple[_smt.TriResult, dict[str, int] | None]:
+        """Whether some sizes keep to the facts and the condition, and the least of them."""
+        return _smt.find_minimal_model(self.facts._stated, condition, names, nonneg=self.nonneg)
+
+    def shown(self, condition: Condition) -> Condition:
+        """The condition as a regime states it: without what the facts settle."""
+        return _tidy_guard(_reduce(condition, self.seen(), kept=self.reduced), self.tidied)
 
 
 def _rank_interval(shape: Shape, facts: Facts) -> tuple[int, int | None]:
@@ -547,16 +677,24 @@ def _aligned_runs(shape_a: Shape, shape_b: Shape) -> bool:
     return True
 
 
+def _left_open(
+    asked: _Asked, when: Condition, left: Outcome[Any], right: Outcome[Any], step: int | None
+) -> tuple[list[Regime], bool]:
+    """The regime of a cell that Z3 left open, or none where the shorter condition it is shown with never holds."""
+    shown = asked.shown(when)
+    if shown == FALSE or _smt.prove_condition(asked.facts._stated, shown, rlimit=_LAST_RLIMIT) is False:
+        return [], True
+    return [Regime(shown, DivergenceKind.UNPROVEN, left, right, None, step)], False
+
+
 def _compare_known_shapes(
     shape_a: Shape,
     shape_b: Shape,
     cell_when: Condition,
-    shown_when: Condition,
     left: Known[Any],
     right: Known[Any],
-    base_facts: Facts,
+    asked: _Asked,
     witness_names: tuple[str, ...],
-    nonneg: tuple[Dim, ...],
     step: int | None,
 ) -> tuple[list[Regime], bool]:
     """Compare two `Known` shapes/sizes under `cell_when`."""
@@ -565,36 +703,34 @@ def _compare_known_shapes(
         for d in (*shape_a, *shape_b)
     )
     if shape_a == shape_b and not has_any_or_anon_run:
-        verdict, _ = _check_sat_or_minimal(
-            base_facts._stated, cell_when, witness_names, nonneg, need_witness=False
-        )
+        verdict = asked.possible(cell_when, witness_names)
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
-        return [Regime(shown_when, DivergenceKind.AGREE, left, right, None, step)], True
+            return _left_open(asked, cell_when, left, right, step)
+        return [Regime(asked.shown(cell_when), DivergenceKind.AGREE, left, right, None, step)], True
 
     has_run = any(isinstance(d, Run) for d in (*shape_a, *shape_b))
     if has_run and not _aligned_runs(shape_a, shape_b):
-        min_a, max_a = _rank_interval(shape_a, base_facts)
-        min_b, max_b = _rank_interval(shape_b, base_facts)
-        verdict, witness = _smt.find_minimal_model(base_facts._stated, cell_when, witness_names, nonneg=nonneg)
+        min_a, max_a = _rank_interval(shape_a, asked.facts)
+        min_b, max_b = _rank_interval(shape_b, asked.facts)
+        verdict, witness = asked.least(cell_when, witness_names)
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         disjoint = (max_a is not None and max_a < min_b) or (max_b is not None and max_b < min_a)
         if disjoint:
-            return [Regime(shown_when, DivergenceKind.SILENT_SHAPE, left, right, witness, step)], True
-        return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return [Regime(asked.shown(cell_when), DivergenceKind.SILENT_SHAPE, left, right, witness, step)], True
+        return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
 
     if len(shape_a) != len(shape_b):
-        verdict, witness = _smt.find_minimal_model(base_facts._stated, cell_when, witness_names, nonneg=nonneg)
+        verdict, witness = asked.least(cell_when, witness_names)
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
-        return [Regime(shown_when, DivergenceKind.SILENT_SHAPE, left, right, witness, step)], True
+            return _left_open(asked, cell_when, left, right, step)
+        return [Regime(asked.shown(cell_when), DivergenceKind.SILENT_SHAPE, left, right, witness, step)], True
 
     has_any = False
     eq_parts: list[Condition] = []
@@ -613,11 +749,11 @@ def _compare_known_shapes(
     diff_when = all_of(cell_when, ~known_eq)
     if diff_when != FALSE:
         diff_names = tuple(sorted(set(witness_names) | set(diff_when.names())))
-        verdict, witness = _smt.find_minimal_model(base_facts._stated, diff_when, diff_names, nonneg=nonneg)
+        verdict, witness = asked.least(diff_when, diff_names)
         if verdict == "sat":
             out.append(
                 Regime(
-                    _tidy_guard(_reduce(diff_when, base_facts)),
+                    asked.shown(diff_when),
                     DivergenceKind.SILENT_SHAPE,
                     left,
                     right,
@@ -626,43 +762,25 @@ def _compare_known_shapes(
                 )
             )
         elif verdict == "unknown":
-            out.append(
-                Regime(
-                    _tidy_guard(_reduce(diff_when, base_facts)),
-                    DivergenceKind.UNPROVEN,
-                    left,
-                    right,
-                    None,
-                    step,
-                )
-            )
-            complete = False
+            open_regimes, impossible = _left_open(asked, diff_when, left, right, step)
+            out.extend(open_regimes)
+            complete = complete and impossible
 
     same_when = all_of(cell_when, known_eq)
     if same_when != FALSE:
         same_names = tuple(sorted(set(witness_names) | set(same_when.names())))
-        verdict, _ = _check_sat_or_minimal(
-            base_facts._stated, same_when, same_names, nonneg, need_witness=False
-        )
+        verdict = asked.possible(same_when, same_names)
         if verdict == "sat":
-            same_shown = _tidy_guard(_reduce(same_when, base_facts))
+            same_shown = asked.shown(same_when)
             if has_any:
                 out.append(Regime(same_shown, DivergenceKind.UNPROVEN, left, right, None, step))
                 complete = False
             else:
                 out.append(Regime(same_shown, DivergenceKind.AGREE, left, right, None, step))
         elif verdict == "unknown":
-            out.append(
-                Regime(
-                    _tidy_guard(_reduce(same_when, base_facts)),
-                    DivergenceKind.UNPROVEN,
-                    left,
-                    right,
-                    None,
-                    step,
-                )
-            )
-            complete = False
+            open_regimes, impossible = _left_open(asked, same_when, left, right, step)
+            out.extend(open_regimes)
+            complete = complete and impossible
 
     return out, complete
 
@@ -720,45 +838,42 @@ def _classify_cell(
     cell_when: Condition,
     left: Outcome[Any],
     right: Outcome[Any],
-    base_facts: Facts,
-    call_names: set[str],
-    nonneg: tuple[Dim, ...],
+    asked: _Asked,
     step: int | None,
     *,
     left_bug: bool | None = None,
     right_bug: bool | None = None,
 ) -> tuple[list[Regime], bool]:
     """Classify one intersected cell `(cell_when, left, right)`."""
-    witness_names = tuple(sorted(call_names | set(cell_when.names())))
-    shown_when = _tidy_guard(_reduce(cell_when, base_facts))
+    witness_names = tuple(sorted({*asked.names, *cell_when.names()}))
 
     if isinstance(left, Unknown) or isinstance(right, Unknown):
-        verdict, witness = _smt.find_minimal_model(base_facts._stated, cell_when, witness_names, nonneg=nonneg)
+        verdict, witness = asked.least(cell_when, witness_names)
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         is_bug_a = (
             left_bug
             if left_bug is not None
-            else _is_bug_risk(dialect_a, rule, args_a, kwargs_a, left, base_facts)
+            else _is_bug_risk(dialect_a, rule, args_a, kwargs_a, left, asked.facts)
         )
         is_bug_b = (
             right_bug
             if right_bug is not None
-            else _is_bug_risk(dialect_b, rule, args_b, kwargs_b, right, base_facts)
+            else _is_bug_risk(dialect_b, rule, args_b, kwargs_b, right, asked.facts)
         )
         if is_bug_a or is_bug_b:
             # Beside the bug, a plain `Unknown` still leaves the other library's answer open.
             decided = (is_bug_a or not _is_open(left)) and (is_bug_b or not _is_open(right))
 
             def has_bug(sizes: Mapping[str, int]) -> bool:
-                return (is_bug_a and _has_bug_at(dialect_a, rule, args_a, kwargs_a, sizes, base_facts)) or (
-                    is_bug_b and _has_bug_at(dialect_b, rule, args_b, kwargs_b, sizes, base_facts)
+                return (is_bug_a and _has_bug_at(dialect_a, rule, args_a, kwargs_a, sizes, asked.facts)) or (
+                    is_bug_b and _has_bug_at(dialect_b, rule, args_b, kwargs_b, sizes, asked.facts)
                 )
 
             def solved(when: Condition) -> dict[str, int] | None:
-                return _smt.find_minimal_model(base_facts._stated, when, witness_names, nonneg=nonneg)[1]
+                return asked.least(when, witness_names)[1]
 
             tried = cell_when
             for _ in range(_MAX_WITNESSES):
@@ -770,20 +885,21 @@ def _classify_cell(
                 witness = None
             if decided and witness is not None:
                 # A guard read at sizes that no fact states, such as `a + b >= 1`, keeps calls that have no bug too.
-                larger = solved(all_of(cell_when, *_larger(rule, args_a, kwargs_a, cell_when, base_facts)))
+                larger = solved(all_of(cell_when, *_larger(rule, args_a, kwargs_a, cell_when, asked.facts)))
                 decided = larger is None or has_bug(larger)
             else:
                 decided = False
+            shown_when = asked.shown(cell_when)
             return [Regime(shown_when, DivergenceKind.LIBRARY_BUG_RISK, left, right, witness, step)], decided
-        return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
+        return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
 
     if isinstance(left, Known) and isinstance(right, Refused) or isinstance(left, Refused) and isinstance(right, Known):
-        verdict, witness = _smt.find_minimal_model(base_facts._stated, cell_when, witness_names, nonneg=nonneg)
+        verdict, witness = asked.least(cell_when, witness_names)
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
-        return [Regime(shown_when, DivergenceKind.CRASH, left, right, witness, step)], True
+            return _left_open(asked, cell_when, left, right, step)
+        return [Regime(asked.shown(cell_when), DivergenceKind.CRASH, left, right, witness, step)], True
 
     if isinstance(left, Refused) and isinstance(right, Refused):
         same_exc = dialect_a is dialect_b or _same_exception(
@@ -792,32 +908,34 @@ def _classify_cell(
             _stands_for_several(dialect_a, rule, args_a, kwargs_a, left.refusal),
             _stands_for_several(dialect_b, rule, args_b, kwargs_b, right.refusal),
         )
-        verdict, witness = _check_sat_or_minimal(
-            base_facts._stated, cell_when, witness_names, nonneg, need_witness=same_exc is False
+        verdict, witness = (
+            asked.least(cell_when, witness_names)
+            if same_exc is False
+            else (asked.possible(cell_when, witness_names), None)
         )
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         if same_exc is None:
-            return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return [Regime(asked.shown(cell_when), DivergenceKind.UNPROVEN, left, right, None, step)], False
         if not same_exc:
-            return [Regime(shown_when, DivergenceKind.EXCEPTION, left, right, witness, step)], True
-        return [Regime(shown_when, DivergenceKind.AGREE, left, right, None, step)], True
+            return [Regime(asked.shown(cell_when), DivergenceKind.EXCEPTION, left, right, witness, step)], True
+        return [Regime(asked.shown(cell_when), DivergenceKind.AGREE, left, right, None, step)], True
 
     assert isinstance(left, Known) and isinstance(right, Known)
     if rule in _NO_FACTS_RULES:
         equal_val = left.value == right.value and type(left.value) is type(right.value)
-        verdict, witness = _check_sat_or_minimal(
-            base_facts._stated, cell_when, witness_names, nonneg, need_witness=not equal_val
+        verdict, witness = (
+            (asked.possible(cell_when, witness_names), None) if equal_val else asked.least(cell_when, witness_names)
         )
         if verdict == "unsat":
             return [], True
         if verdict == "unknown":
-            return [Regime(shown_when, DivergenceKind.UNPROVEN, left, right, None, step)], False
+            return _left_open(asked, cell_when, left, right, step)
         if equal_val:
-            return [Regime(shown_when, DivergenceKind.AGREE, left, right, None, step)], True
-        return [Regime(shown_when, DivergenceKind.SILENT_DTYPE, left, right, witness, step)], True
+            return [Regime(asked.shown(cell_when), DivergenceKind.AGREE, left, right, None, step)], True
+        return [Regime(asked.shown(cell_when), DivergenceKind.SILENT_DTYPE, left, right, witness, step)], True
 
     if rule in _NOT_SHAPED_SIZED:
         shape_a: Shape = (left.value,)
@@ -830,12 +948,10 @@ def _classify_cell(
         shape_a,
         shape_b,
         cell_when,
-        shown_when,
         left,
         right,
-        base_facts,
+        asked,
         witness_names,
-        nonneg,
         step,
     )
 
@@ -844,7 +960,7 @@ def _witness_key(witness: Mapping[str, int]) -> tuple[int, list[tuple[str, int]]
     return (sum(witness.values()), sorted(witness.items()))
 
 
-def _merge_regimes(regimes: Sequence[Regime], facts: Facts, nonneg: tuple[Dim, ...]) -> tuple[Regime, ...]:
+def _merge_regimes(regimes: Sequence[Regime], asked: _Asked) -> tuple[Regime, ...]:
     """Merge regimes sharing identical `(kind, left, right, step)`, keeping the least of their witnesses.
 
     The witness kept names every name of the joined condition and of the
@@ -861,10 +977,10 @@ def _merge_regimes(regimes: Sequence[Regime], facts: Facts, nonneg: tuple[Dim, .
             continue
         when = group[0].when
         for regime in group[1:]:
-            when = _tidy_guard(any_of(when, regime.when))
+            when = _tidy_guard(any_of(when, regime.when), asked.tidied)
         names = set(when.names()).union(*(regime.witness or () for regime in group))
         found = [
-            _with_names(regime.when, regime.witness, names, facts, nonneg)
+            _with_names(regime.when, regime.witness, names, asked)
             for regime in group
             if regime.witness is not None
         ]
@@ -873,12 +989,12 @@ def _merge_regimes(regimes: Sequence[Regime], facts: Facts, nonneg: tuple[Dim, .
 
 
 def _with_names(
-    when: Condition, witness: Mapping[str, int], names: set[str], facts: Facts, nonneg: tuple[Dim, ...]
+    when: Condition, witness: Mapping[str, int], names: set[str], asked: _Asked
 ) -> Mapping[str, int]:
     """A witness of `when` with a size for every one of `names`: `witness` where it has them all."""
     if names <= witness.keys():
         return witness
-    _, fuller = _smt.find_minimal_model(facts._stated, when, names | witness.keys(), nonneg=nonneg)
+    _, fuller = asked.least(when, tuple(sorted(names | witness.keys())))
     return witness if fuller is None else fuller
 
 
@@ -1064,8 +1180,13 @@ def _intersect_outcomes(
 
     # Both sides split cleanly.
     if pieces_a is not None and pieces_b is not None:
+        # One piece of an answer holds at any sizes: where both answers split at one condition, the piece under it
+        # on one side meets no other piece on the other side.
+        whens_a, whens_b = {piece[0] for piece in pieces_a}, {piece[0] for piece in pieces_b}
         for piece_a in pieces_a:
             for piece_b in pieces_b:
+                if piece_a[0] != piece_b[0] and (piece_a[0] in whens_b or piece_b[0] in whens_a):
+                    continue
                 add(piece_a, piece_b, ours_is_left=True)
                 if len(cells) > max_cases:
                     return whole, True
@@ -1163,7 +1284,7 @@ def diverge(
     base_facts = _check_facts(facts)
 
     call_names, nonneg_list = _collect_call_domain(resolved_rule, args, kwargs)
-    nonneg = _dedupe_nonneg(nonneg_list)
+    asked = _Asked(base_facts, call_names, _dedupe_nonneg(nonneg_list))
 
     ans_a = dialect_a._call_rule(resolved_rule, args, kwargs, facts=base_facts)
     ans_b = dialect_b._call_rule(resolved_rule, args, kwargs, facts=base_facts)
@@ -1172,9 +1293,7 @@ def diverge(
         dialect_a, dialect_b, resolved_rule, args, kwargs, args, kwargs, ans_a, ans_b, base_facts, _MAX_CASES
     )
     if hit_budget:
-        witness_names = tuple(sorted(call_names))
-        verdict, _ = _check_sat_or_minimal(base_facts._stated, TRUE, witness_names, nonneg, need_witness=False)
-        if verdict == "unsat":
+        if asked.possible(TRUE, asked.names) == "unsat":
             return DivergenceReport((), True)
         return DivergenceReport((Regime(TRUE, DivergenceKind.UNPROVEN, ans_a, ans_b, None, None),), False)
 
@@ -1192,9 +1311,7 @@ def diverge(
             cell_when,
             left,
             right,
-            base_facts,
-            call_names,
-            nonneg,
+            asked,
             None,
             left_bug=left_bug,
             right_bug=right_bug,
@@ -1203,7 +1320,7 @@ def diverge(
         if not cell_complete:
             complete = False
 
-    return DivergenceReport(_merge_regimes(regimes, base_facts, nonneg), complete)
+    return DivergenceReport(_merge_regimes(regimes, asked), complete)
 
 
 @dataclass(slots=True)
@@ -1258,13 +1375,10 @@ def diverge_chain(
         raise ValueError(f"max_paths must be between 1 and {MAX_PATHS}, not {max_paths}")
 
     call_names, nonneg_list = _collect_chain_domain(chain)
-    nonneg = _dedupe_nonneg(nonneg_list)
-    initial_names = tuple(sorted(call_names))
-    init_verdict, _ = _check_sat_or_minimal(base_facts._stated, TRUE, initial_names, nonneg, need_witness=False)
-    if init_verdict == "unsat":
+    asked = _Asked(base_facts, call_names, _dedupe_nonneg(nonneg_list))
+    if asked.possible(TRUE, asked.names) == "unsat":
         return DivergenceReport((), True)
 
-    known = _Known(base_facts)
     minted = _minted(chain)
     told = _told(minted, base_facts)
     live_keys_by_step = _live_after(chain.steps)
@@ -1273,7 +1387,7 @@ def diverge_chain(
 
     initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
     taken = _taken(chain)
-    states: list[_ChainState] = [_ChainState(TRUE, dict(initial_shapes), dict(initial_shapes), base_facts)]
+    states: list[_ChainState] = [_ChainState(TRUE, dict(initial_shapes), dict(initial_shapes), asked.seen())]
     regimes: list[Regime] = []
     complete = True
 
@@ -1282,7 +1396,7 @@ def diverge_chain(
             break
         live_keys = live_keys_by_step[step_index]
         merged: dict[tuple[tuple[Shape, ...], tuple[Shape, ...]], list[Condition]] = {}
-        overflow = False
+        overflow: str | None = None
 
         for state in states:
             args_a, kwargs_a = step._resolve_args(state.shapes_a)
@@ -1305,7 +1419,7 @@ def diverge_chain(
                     max_paths,
                 )
                 if hit_budget:
-                    shown = _tidy_guard(_reduce(state.when, base_facts))
+                    shown = asked.shown(state.when)
                     regimes.append(Regime(shown, DivergenceKind.UNPROVEN, ans_a, ans_b, None, step_index))
                     complete = False
                     continue
@@ -1315,10 +1429,15 @@ def diverge_chain(
                     full_when, pins = _carry_pins(all_of(state.when, subst_when))
                     if full_when == FALSE:
                         continue
+                    if full_when != TRUE:
+                        asked.begin()
+                    if asked.ran_out(full_when):
+                        overflow = "too many comparisons"
+                        break
                     if _fresh_in(full_when, minted):
-                        if _smt.find_minimal_model(base_facts._stated, full_when, (), nonneg=nonneg)[0] == "unsat":
+                        if asked.least(full_when, ())[0] == "unsat":
                             continue
-                        shown = _tidy_guard(_reduce(state.when, base_facts))
+                        shown = asked.shown(state.when)
                         regimes.append(Regime(shown, DivergenceKind.UNPROVEN, ans_a, ans_b, None, step_index))
                         complete = False
                         continue
@@ -1334,9 +1453,7 @@ def diverge_chain(
                         full_when,
                         left,
                         right,
-                        base_facts,
-                        call_names,
-                        nonneg,
+                        asked,
                         step_index,
                         left_bug=left_bug,
                         right_bug=right_bug,
@@ -1378,7 +1495,7 @@ def diverge_chain(
                             continue
                         merged.setdefault((live_a, live_b), []).append(adv_when)
                         if len(merged) > max_paths:
-                            overflow = True
+                            overflow = "too many cases"
                             break
                     if overflow:
                         break
@@ -1387,13 +1504,13 @@ def diverge_chain(
 
         if overflow:
             for state in states:
-                shown = _tidy_guard(_reduce(state.when, base_facts))
+                shown = asked.shown(state.when)
                 regimes.append(
                     Regime(
                         shown,
                         DivergenceKind.UNPROVEN,
-                        Unknown("too many cases"),
-                        Unknown("too many cases"),
+                        Unknown(overflow),
+                        Unknown(overflow),
                         None,
                         step_index,
                     )
@@ -1402,10 +1519,12 @@ def diverge_chain(
             break
 
         next_states: list[_ChainState] = []
-        for (live_a, live_b), whens in merged.items():
-            cond = _tidy_guard(_either(*whens))
-            path_facts = known.where(cond)
-            if path_facts is None:
+        paths = [(live, _tidy_guard(_either(*whens), asked.tidied)) for live, whens in merged.items()]
+        asked.carry([cond for _, cond in paths])
+        for (live_a, live_b), cond in paths:
+            try:
+                path_facts = cond.facts_part(asked.seen())
+            except Contradiction:
                 continue
             next_states.append(
                 _ChainState(
@@ -1417,7 +1536,7 @@ def diverge_chain(
             )
         if next_states and not _is_small(AnyOf(tuple(s.when for s in next_states)), longest):
             for state in states:
-                shown = _tidy_guard(_reduce(state.when, base_facts))
+                shown = asked.shown(state.when)
                 regimes.append(
                     Regime(
                         shown,
@@ -1432,4 +1551,4 @@ def diverge_chain(
             break
         states = next_states
 
-    return DivergenceReport(_merge_regimes(regimes, base_facts, nonneg), complete)
+    return DivergenceReport(_merge_regimes(regimes, asked), complete)

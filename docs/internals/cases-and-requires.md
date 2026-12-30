@@ -153,6 +153,8 @@ Starting from a single path `(TRUE, inputs)`:
 5. After each step, paths whose **still-live** shapes (shapes read by later steps plus the final result) are equal merge into one path with their conditions joined by `or`. When a joined condition holds more than 32 comparisons, common parts are factored out (`A and (B or C)`) so repeated layers stay compact.
 6. The pass stops and marks active paths `open` if live paths exceed `max_paths` (`"too many cases"`), if total comparisons exceed `256 * max(max_paths, 256)` (`"too many comparisons"`), or if a `no_copy=True` layout walk hits its 256-step per-layout cap or shared 3,072-unit budget (`"too many layout cases"`, see [Layouts](layouts.md)).
 
+The condition of a path grows by a few parts at each step, so `_Known.narrowed` puts only the new parts in their places among the sorted parts of the condition. For example, `n != 1 and (a == n or a == 1)` gains `(b == n or b == 1)`, and neither its other parts nor the facts of the path are worked out again. The whole condition is joined and substituted anew only where a new part fixes a name to an integer, or says something new of a name that the condition already fixes or bounds. A sum of $s$ vectors, each with its own size, has up to $s$ paths at each step, so it still asks the rule about $s^2/2$ times.
+
 Carrying the full `Condition` beside `facts_part` keeps disjunctions (`b == 1 or b == 2*c`) exact while bound conjuncts (including `n != m`, divisibility, and equalities) still unlock proofs for downstream calls.
 
 After the pass, `_tidy_guard` applies two sound Boolean rewrites until fixed point to shrink branch artifacts without attempting global minimization:

@@ -3,7 +3,11 @@
 All `import z3` calls live here, loaded lazily on first use. An answer
 depends only on the question:
 
-- A few small sizes are tried first (`_witness`). One that breaks a claim
+- A question is asked about the facts that its names reach (`_views`). Facts
+  about other names do not change its answer where they hold at some sizes.
+- Where it only compares names that differ by an integer, it is decided in
+  Python (`_order`).
+- A few small sizes are tried next (`_witness`). One that breaks a claim
   shows that it has no proof, and Z3 is not asked.
 - Every query gets a `z3.Context` of its own. In a shared one, earlier
   queries number the terms, and the numbers steer the search.
@@ -39,7 +43,7 @@ from math import gcd, isqrt, lcm
 from operator import mul
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, TypeVar
 
-from . import _witness, forms
+from . import _order, _witness, forms
 from ._context import _LAYOUT_Z3_COST, charge_layout
 from .forms import Floor, PolyForm
 
@@ -101,6 +105,8 @@ _MAX_OPEN_PINS = 3
 
 _MAX_MINIMIZE_STEPS = 32
 """The most binary-search Z3 queries `find_minimal_model` makes for the sum or for one variable."""
+
+OPEN = _order.OPEN
 
 _RANK = "rank>="
 _DIVIDES = "%"
@@ -168,6 +174,138 @@ def _fact_key(fact: tuple[str, str, Dim]) -> tuple[object, ...]:
 def _canonical(stated: Stated) -> Stated:
     """The facts Z3 reads, each once and sorted: equal `Facts` ask the same question."""
     return tuple(sorted({fact for fact in stated if fact[1] != _RANK}, key=_fact_key))
+
+
+class _Groups:
+    """Facts in groups: two facts are in one where they share a name, or others link them."""
+
+    __slots__ = ("stated", "_group", "_facts", "_held", "_seen", "_compared")
+
+    def __init__(self, stated: Stated) -> None:
+        self.stated = stated
+        first: dict[str, str] = {}
+
+        def root(name: str) -> str:
+            while (up := first.setdefault(name, name)) != name:
+                first[name] = name = first[up]
+            return name
+
+        for who, _, bound in stated:
+            at = root(who)
+            for name in forms.names(bound) if isinstance(bound, PolyForm) else ():
+                first[root(name)] = at
+        self._group = {name: root(name) for name in tuple(first)}
+        facts: dict[str, list[tuple[str, str, Dim]]] = {}
+        for fact in stated:
+            facts.setdefault(self._group[fact[0]], []).append(fact)
+        self._facts = {group: tuple(some) for group, some in facts.items()}
+        self._held: dict[str, bool] = {}
+        self._seen: dict[frozenset[str], tuple[Stated, ...]] = {}
+        self._compared: dict[tuple[object, ...], Any] = {}
+
+    def _holds(self, group: str) -> bool:
+        """Whether some sizes are known to keep to the facts of `group`."""
+        held = self._held.get(group)
+        if held is None:
+            held = self._held[group] = _check_stated_sat_cached(self._facts[group], DEFAULT_RLIMIT) is True
+        return held
+
+    def views(self, names: Iterable[str]) -> tuple[Stated, ...]:
+        """The facts that `names` reach, then all of them. All of them alone where the others may contradict."""
+        if len(self._facts) < 2:
+            if self._facts and self._group.keys().isdisjoint(names) and self._holds(next(iter(self._facts))):
+                return (), self.stated
+            return (self.stated,)
+        reached = frozenset(self._group[name] for name in names if name in self._group)
+        found = self._seen.get(reached)
+        if found is None:
+            if len(reached) == len(self._facts) or not all(
+                self._holds(group) for group in self._facts if group not in reached
+            ):
+                found = (self.stated,)
+            elif len(reached) == 1:
+                found = self._facts[next(iter(reached))], self.stated
+            else:
+                found = tuple(fact for fact in self.stated if self._group[fact[0]] in reached), self.stated
+            if len(self._seen) >= _MOST_VIEWS:
+                self._seen.clear()
+            self._seen[reached] = found
+        return found
+
+    def compared(self, left: Dim | int, op: str, right: Dim | int) -> _order.Verdict:
+        """`compared`, kept."""
+        if op == "!=":
+            equal = self.compared(left, "==", right)
+            return not equal if isinstance(equal, bool) else equal
+        key = left, op, right
+        found: _order.Verdict = self._compared.get(key, _MISSING)
+        if found is not _MISSING:
+            return found
+        if len(self._compared) >= _MOST_COMPARED:
+            self._compared.clear()
+        self._compared[key] = found = self._compare(left, op, right)
+        return found
+
+    def _compare(self, left: Dim | int, op: str, right: Dim | int) -> _order.Verdict:
+        claim = _order.read(left, op, right)
+        if claim is None:
+            return OPEN
+        names: set[str] = set()
+        _collect_names(left, names)
+        _collect_names(right, names)
+        order = _order.order(self.views(names)[0])
+        if order.holds is not True:
+            return OPEN
+        return order.verdict(claim)
+
+
+_MISSING = object()
+
+_MOST_COMPARED = 4096
+"""How many comparisons are kept with the facts they were asked under."""
+
+_MOST_VIEWS = 1024
+"""How many sets of groups are kept with the facts that they hold."""
+
+
+@lru_cache(maxsize=1024)
+def _groups(stated: Stated) -> _Groups:
+    return _Groups(_canonical(stated))
+
+
+_last_groups: tuple[Stated, _Groups] | None = None
+
+
+def _groups_of(stated: Stated) -> _Groups:
+    """`_groups`, without a look at the facts where they are the object asked about last."""
+    global _last_groups
+    last = _last_groups
+    if last is None or last[0] is not stated:
+        _last_groups = last = stated, _groups(stated)
+    return last[1]
+
+
+def compared(stated: Stated, left: Dim | int, op: str, right: Dim | int) -> _order.Verdict:
+    """Whether `left op right` holds at every size the facts allow (True), at none (False), or at some only (None).
+
+    `OPEN` where the comparison or a fact that it reaches says more than how two names differ, so that `_order`
+    does not decide it.
+    """
+    return _groups_of(stated).compared(left, op, right)
+
+
+def _views(stated: Stated, sizes: Iterable[Dim | int]) -> tuple[Stated, ...]:
+    """The facts to ask a question over `sizes` about: those its names reach, then all where these leave it open.
+
+    A solution of the question under the facts it reaches and one of the other facts make one of both, as they share
+    no name. So the answer is the same, and the short question comes back where the long one never does.
+    """
+    if not stated:
+        return ((),)
+    names: set[str] = set()
+    for size in sizes:
+        _collect_names(size, names)
+    return _groups_of(stated).views(names)
 
 
 def _put(form: PolyForm, put: Mapping[str, PolyForm]) -> PolyForm:
@@ -411,6 +549,14 @@ def _tried(stated: Stated, sizes: Sequence[Dim | int], *equations: Equation) -> 
     yield from _witness.points(put, stated, asked)
 
 
+def stated_names(stated: Stated) -> set[str]:
+    """Every name that the facts mention."""
+    found = {who for who, *_ in stated}
+    for *_, bound in stated:
+        _collect_names(bound, found)
+    return found
+
+
 def _is_any(value: object) -> bool:
     """Whether `value` is an `AnyDim` without importing `dims` at module load."""
     return not isinstance(value, (int, PolyForm))
@@ -422,7 +568,7 @@ class _Env:
     With `put`, the formulas of `_rewritten`, a question is translated in its rewritten form.
     """
 
-    __slots__ = ("z3", "ctx", "put", "changed", "vars", "anys", "products", "bits", "dropped")
+    __slots__ = ("z3", "ctx", "put", "changed", "vars", "anys", "products", "bits", "dropped", "conditions")
 
     def __init__(self, z3: Any, ctx: Any, put: Mapping[str, PolyForm] | None = None) -> None:
         self.z3 = z3
@@ -434,6 +580,7 @@ class _Env:
         self.products: dict[int, tuple[Any, Any]] = {}
         self.bits = 0
         self.dropped = False
+        self.conditions: dict[Condition, tuple[Any, int]] = {}
 
     def split(self, factors: list[Any], most: int) -> list[Any]:
         """At most `most` factors with the product of `factors`: a new variable stands for each group."""
@@ -659,47 +806,62 @@ def _fact_to_z3(fact: tuple[str | PolyForm, str, Dim], env: _Env) -> list[Any]:
 
 
 def condition_to_z3(cond: Condition, env: _Env) -> Any:
-    """Translate a `shaperules.cases.Condition` into a Z3 `BoolRef`, without recursion."""
-    cls = cond.__class__.__name__
-    if cls == "Compare":
-        return compare_to_z3(cond.left, cond.op, cond.right, env)  # type: ignore[attr-defined]
-    if cls == "Divides":
-        size = to_z3(cond.size, env)  # type: ignore[attr-defined]
-        divisor: int = cond.divisor  # type: ignore[attr-defined]
-        negated: bool = cond.negated  # type: ignore[attr-defined]
-        rest = size % env.int(divisor)
-        return (rest != 0) if negated else (rest == 0)
-    if cls not in ("AllOf", "AnyOf"):
-        raise TypeError(f"unsupported condition: {cond!r}")
-    stack: list[tuple[str, tuple[Condition, ...], int, list[Any]]] = [(cls, cond.parts, 0, [])]  # type: ignore[attr-defined]
+    """Translate a `shaperules.cases.Condition` into a Z3 `BoolRef`, without recursion.
+
+    A part that comes again is the same term of the context, so it is looked up, and only its integers are counted
+    again. One that needs new variables is translated each time.
+    """
+    if cond.__class__.__name__ not in ("AllOf", "AnyOf"):
+        return _leaf_to_z3(cond, env)
+    kept = env.conditions
+    # Each open part with where its parts are up to, the terms made of them, and the bits and new variables before it.
+    stack: list[tuple[Condition, int, list[Any], int, int]] = [(cond, 0, [], env.bits, _new_variables(env))]
     result: Any = None
     while stack:
-        kind, parts, idx, built = stack[-1]
+        node, idx, built, bits, new = stack[-1]
         if result is not None:
             built.append(result)
             result = None
+        parts: tuple[Condition, ...] = node.parts  # type: ignore[attr-defined]
         while idx < len(parts):
             part = parts[idx]
             idx += 1
-            part_cls = part.__class__.__name__
-            if part_cls == "Compare":
-                built.append(compare_to_z3(part.left, part.op, part.right, env))  # type: ignore[attr-defined]
-            elif part_cls == "Divides":
-                size = to_z3(part.size, env)  # type: ignore[attr-defined]
-                divisor = part.divisor  # type: ignore[attr-defined]
-                negated = part.negated  # type: ignore[attr-defined]
-                rest = size % env.int(divisor)
-                built.append((rest != 0) if negated else (rest == 0))
-            elif part_cls in ("AllOf", "AnyOf"):
-                stack[-1] = (kind, parts, idx, built)
-                stack.append((part_cls, part.parts, 0, []))  # type: ignore[attr-defined]
+            known = kept.get(part)
+            if known is not None:
+                built.append(known[0])
+                env.bits += known[1]
+            elif part.__class__.__name__ in ("AllOf", "AnyOf"):
+                stack[-1] = (node, idx, built, bits, new)
+                stack.append((part, 0, [], env.bits, _new_variables(env)))
                 break
             else:
-                raise TypeError(f"unsupported condition: {part!r}")
+                before = env.bits, _new_variables(env)
+                built.append(_leaf_to_z3(part, env))
+                if _new_variables(env) == before[1]:
+                    kept[part] = built[-1], env.bits - before[0]
         else:
             stack.pop()
-            result = _and(env.z3, env.ctx, built) if kind == "AllOf" else _or(env.z3, env.ctx, built)
+            join = _and if node.__class__.__name__ == "AllOf" else _or
+            result = join(env.z3, env.ctx, built)
+            if _new_variables(env) == new:
+                kept[node] = result, env.bits - bits
     return result
+
+
+def _new_variables(env: _Env) -> int:
+    """How many variables of `env` stand for no name: a part that adds one is not the same term twice."""
+    return len(env.anys) + len(env.products)
+
+
+def _leaf_to_z3(cond: Condition, env: _Env) -> Any:
+    cls = cond.__class__.__name__
+    if cls == "Compare":
+        return compare_to_z3(cond.left, cond.op, cond.right, env)  # type: ignore[attr-defined]
+    if cls != "Divides":
+        raise TypeError(f"unsupported condition: {cond!r}")
+    size = to_z3(cond.size, env)  # type: ignore[attr-defined]
+    rest = size % env.int(cond.divisor)  # type: ignore[attr-defined]
+    return (rest != 0) if cond.negated else (rest == 0)  # type: ignore[attr-defined]
 
 
 def is_nonlinear(form: PolyForm) -> bool:
@@ -765,6 +927,8 @@ def _collect_names(value: Dim | int, out: set[str]) -> None:
 
 @lru_cache(maxsize=2048)
 def _check_stated_sat_cached(stated: Stated, rlimit: int) -> bool | None:
+    if (held := _order.order(stated).allows(())) is not None:
+        return held
     if next(_tried(stated, ()), None) is not None:
         return True
     verdict = _Question(stated, lambda env: None).decide(lambda env, _: (), rlimit)
@@ -896,6 +1060,17 @@ def _solve_unique_impl(
     return "sat", tuple(pinned)
 
 
+def _fixed_by_order(
+    stated: Stated, claims: Sequence[_order.Claim], names: tuple[str, ...]
+) -> tuple[TriResult, tuple[tuple[str, int], ...]] | None:
+    """The answer of `_solve_unique_impl` where `_order` decides it, else None."""
+    order = _order.order(stated)
+    if order.allows(claims) is False:
+        return "unsat", ()
+    fixed = order.fixed(names, claims)
+    return None if fixed is None else ("sat", tuple((name, fixed[name]) for name in names if name in fixed))
+
+
 @lru_cache(maxsize=2048)
 def _unique_from_stated_cached(
     stated: Stated, names: tuple[str, ...], rlimit: int
@@ -907,7 +1082,7 @@ def _unique_from_stated_cached(
         if not left:
             # Each name has two sizes, so none is pinned.
             return "sat", ()
-    return _solve_unique_impl(stated, (), names, rlimit)
+    return _fixed_by_order(stated, (), names) or _solve_unique_impl(stated, (), names, rlimit)
 
 
 def unique_from_stated(
@@ -1253,6 +1428,9 @@ def _prove_poly_cached(
     if op not in _NEGATED:
         raise ValueError(f"unsupported operator: {op!r}")
     expr = _canonical_eq_sign(expr, op, rhs)
+    claim = _order.read(expr, op, rhs)
+    if claim is not None and (fails := _order.order(stated).allows((_order.opposite(claim),))) is not None:
+        return not fails
     if _proved_by_squares(expr, op, rhs):
         return True
     for sizes in _tried(stated, (expr, rhs), *(((expr, rhs),) if op == "!=" else ())):
@@ -1303,11 +1481,18 @@ def prove_poly(
     `unknown`.
     """
     charge_layout(_LAYOUT_Z3_COST)
-    stated, expr = _canonical(stated), _canonical_eq_sign(expr, op, rhs)
-    verdict = _prove_poly_cached(stated, expr, op, rhs, rlimit)
-    if verdict is None and op in ("==", "!=") and rhs == 0 and isinstance(expr, PolyForm):
-        return _prove_other_sign_cached(stated, expr, op, rlimit)
-    return verdict
+    expr = _canonical_eq_sign(expr, op, rhs)
+    views = _views(stated, (expr, rhs))
+    for facts in views:
+        found = _prove_poly_cached(facts, expr, op, rhs, rlimit)
+        if found is not None:
+            return found
+    if op in ("==", "!=") and rhs == 0 and isinstance(expr, PolyForm):
+        for facts in views:
+            found = _prove_other_sign_cached(facts, expr, op, rlimit)
+            if found is not None:
+                return found
+    return None
 
 
 def _poly_divides_residues(form: PolyForm, divisor: int) -> bool | None:
@@ -1316,10 +1501,10 @@ def _poly_divides_residues(form: PolyForm, divisor: int) -> bool | None:
 
 
 @lru_cache(maxsize=2048)
-@_or_undecided(None)
+@_or_undecided(OPEN)
 def _prove_divides_cached(
     stated: Stated, expr: Dim | int, divisor: int, rlimit: int
-) -> bool | None:
+) -> _order.Verdict:
     if _is_any(expr):
         return None
     if isinstance(expr, int):
@@ -1347,8 +1532,8 @@ def _prove_divides_cached(
     never_holds = question.decide(lambda env, rest: [rest == 0], rlimit)
     if never_holds == "unsat":
         return False
-    if stated and "unknown" in (never_fails, never_holds):
-        return _prove_divides_cached((), expr, divisor, rlimit)
+    if "unknown" in (never_fails, never_holds):
+        return _prove_divides_cached((), expr, divisor, rlimit) if stated else OPEN
     return None
 
 
@@ -1357,7 +1542,11 @@ def prove_divides(
 ) -> bool | None:
     """Return True if `divisor` always divides `expr`, False if never, None otherwise."""
     charge_layout(_LAYOUT_Z3_COST)
-    return _prove_divides_cached(_canonical(stated), expr, divisor, rlimit)
+    for facts in _views(stated, (expr,)):
+        found = _prove_divides_cached(facts, expr, divisor, rlimit)
+        if found != OPEN:
+            return found
+    return None
 
 
 def _at_sizes(stated: Stated, cond: Condition) -> set[bool]:
@@ -1408,8 +1597,13 @@ def _sides(cond: Condition) -> list[tuple[Dim | int, str, Dim | int]]:
 
 
 @lru_cache(maxsize=2048)
-@_or_undecided(None)
-def _prove_condition_cached(stated: Stated, cond: Condition, rlimit: int) -> bool | None:
+@_or_undecided(OPEN)
+def _prove_condition_cached(stated: Stated, cond: Condition, rlimit: int) -> _order.Verdict:
+    claim = _order.read_condition(cond)
+    if claim is not None:
+        verdict = _order.order(stated).verdict(claim)
+        if verdict != OPEN:
+            return verdict
     found = _at_sizes(stated, cond)
     if len(found) == 2:
         return None
@@ -1417,21 +1611,25 @@ def _prove_condition_cached(stated: Stated, cond: Condition, rlimit: int) -> boo
         # Some sizes keep to the facts, so the condition does not hold for want of any.
         return False
     question = _Question(stated, lambda env: condition_to_z3(cond, env))
-    always = question.decide(lambda env, holds: [env.z3.Not(holds)], rlimit)
-    if always == "unsat":
+    fails = question.decide(lambda env, holds: [env.z3.Not(holds)], rlimit)
+    if fails == "unsat":
         return True
     never = question.decide(lambda env, holds: [holds], rlimit)
     if never == "unsat":
         return False
-    if stated and "unknown" in (always, never):
-        return _prove_condition_cached((), cond, rlimit)
+    if "unknown" in (fails, never):
+        return _prove_condition_cached((), cond, rlimit) if stated else OPEN
     return None
 
 
 def prove_condition(stated: Stated, cond: Condition, *, rlimit: int = DEFAULT_RLIMIT) -> bool | None:
     """Return True if `cond` always holds under `stated`, False if never, None otherwise."""
     charge_layout(_LAYOUT_Z3_COST)
-    return _prove_condition_cached(_canonical(stated), cond, rlimit)
+    for facts in _views(stated, map(forms.atom, cond.names())):
+        found = _prove_condition_cached(facts, cond, rlimit)
+        if found != OPEN:
+            return found
+    return None
 
 
 @lru_cache(maxsize=2048)
@@ -1441,6 +1639,9 @@ def _solve_unique_cached(
     stated: Stated,
     rlimit: int,
 ) -> tuple[TriResult, tuple[tuple[str, int], ...]]:
+    claims = [claim for left, right in equations if (claim := _order.read(left, "==", right)) is not None]
+    if len(claims) == len(equations) and (found := _fixed_by_order(stated, claims, names)) is not None:
+        return found
     return _solve_unique_impl(stated, equations, names, rlimit)
 
 
@@ -1458,7 +1659,7 @@ def solve_unique(
 
 
 @lru_cache(maxsize=4096)
-@_or_undecided(False)
+@_or_undecided(OPEN)
 def _joint_unsat_cached(
     constraints: tuple[Constraint, ...],
     sizes: tuple[Dim | int, ...],
@@ -1466,7 +1667,7 @@ def _joint_unsat_cached(
     assume_large: bool,
     fixed_low_names: frozenset[str],
     rlimit: int,
-) -> bool:
+) -> bool | _order.Open:
     if not constraints:
         return False
     free_names: set[str] = set()
@@ -1514,20 +1715,59 @@ def _joint_unsat_cached(
         return [*size_exprs, *(to_z3(forms.atom(name), env) >= 2 for name in large)], constraint_exprs
 
     large = [name for name in sorted(free_names) if name not in fixed_low_names]
+    claims = _joint_claims(constraints, sizes, large, _can_skip_one if assume_large else None)
+    if claims is not None:
+        added, asked = claims
+        order = _order.order(stated)
+        some = order.allows(added) if large else True
+        if some is False or not asked:
+            return False
+        if some and (fit := order.allows((*added, *asked))) is not None:
+            return not fit
     if _fits_at_sizes(stated, constraints, sizes, large):
         return False
     question = _Question(stated, _build)
     if assume_large and not question.built[1]:
         return False
     # Ensure the `>= 2` heuristic itself agrees with `stated` and `sizes` before rejecting `likely`.
-    if large and question.decide(lambda env, built: built[0], rlimit) != "sat":
-        return False
+    if large and (agrees := question.decide(lambda env, built: built[0], rlimit)) != "sat":
+        return False if agrees == "unsat" else OPEN
     verdict = question.decide(lambda env, built: [*built[0], *built[1]], rlimit)
-    if verdict == "unsat":
-        return True
-    if verdict == "unknown" and stated:
-        return _joint_unsat_cached(constraints, sizes, (), assume_large, fixed_low_names, rlimit)
-    return False
+    if verdict == "unknown":
+        return _joint_unsat_cached(constraints, sizes, (), assume_large, fixed_low_names, rlimit) if stated else OPEN
+    return verdict == "unsat"
+
+
+_STRETCHES = {"meet": 0, "broadcast_to": 1, "broadcast": 2}
+"""How many of the two sides of a constraint may be 1 and stretch, the first ones."""
+
+
+def _joint_claims(
+    constraints: tuple[Constraint, ...],
+    sizes: tuple[Dim | int, ...],
+    large: Sequence[str],
+    not_one: Callable[[Dim | int], bool] | None,
+) -> tuple[list[_order.Claim], list[_order.Claim]] | None:
+    """What `_joint_unsat_cached` adds to the facts, and `constraints`. None where `_order` cannot read all of it.
+
+    `not_one` tells the sides that are taken not to be 1, where sizes are assumed to be large.
+    """
+    added = [_order.read(size, ">=", 0) for size in sizes if not _is_any(size)]
+    added += [_order.read(forms.atom(name), ">=", 2) for name in large]
+    asked: list[_order.Claim | None] = []
+    for kind, *sides in constraints:
+        ones = sides[:_STRETCHES.get(kind, 0)]
+        if kind not in _STRETCHES:
+            return None
+        if not_one is not None and 1 in ones:
+            continue
+        ways = [_order.read(sides[0], "==", sides[1])]
+        if not_one is None or not all(map(not_one, ones)):
+            ways += [_order.read(side, "==", 1) for side in ones]
+        some = [way for way in ways if way is not None]
+        asked.append(_order.Some(some) if len(some) == len(ways) else None)
+    read = [claim for claim in added if claim is not None], [claim for claim in asked if claim is not None]
+    return read if len(read[0]) == len(added) and len(read[1]) == len(asked) else None
 
 
 def _fits_at_sizes(
@@ -1567,7 +1807,12 @@ def joint_unsat(
     disjunctions collapse to equality (for sharpening `Unknown.likely`).
     """
     sizes = tuple(dict.fromkeys(sizes))
-    return _joint_unsat_cached(constraints, sizes, _canonical(stated), assume_large, fixed_low_names, rlimit)
+    sides = [side for _, a, b in constraints for side in (a, b)]
+    for facts in _views(stated, (*sides, *sizes)):
+        found = _joint_unsat_cached(constraints, sizes, facts, assume_large, fixed_low_names, rlimit)
+        if found != OPEN:
+            return found is True
+    return False
 
 
 @_or_undecided(None)
@@ -1620,8 +1865,11 @@ def find_minimal_model(
     *,
     nonneg: Sequence[Dim | int] = (),
     rlimit: int = DEFAULT_RLIMIT,
+    least: bool = True,
 ) -> tuple[TriResult, dict[str, int] | None]:
     """Find a satisfying assignment for `(stated, cond, nonneg >= 0)` minimizing sum then lexicographically.
+
+    Without `least`, the first assignment found is the answer: enough where only the verdict is read.
 
     Returns `("sat", model)` with values for every name in `names`,
     `("unsat", None)` when proven unsatisfiable, or `("unknown", None)` when
@@ -1684,7 +1932,7 @@ def find_minimal_model(
         return "unknown", None
 
     best = _extract_model(model, active_env, sorted_names)
-    if not sorted_names or sum(best.values()) == 0:
+    if not least or not sorted_names or sum(best.values()) == 0:
         return "sat", best
 
     min_rlimit = min(rlimit, 20_000)

@@ -6,6 +6,8 @@ import functools
 import itertools
 import os
 import pickle
+import random
+import sys
 from collections.abc import Mapping
 from typing import Any
 
@@ -34,6 +36,8 @@ from shaperules._smt import find_minimal_model
 from shaperules.cases import FALSE, TRUE, all_of, compare
 from shaperules.chains import Chain, Ref, Step
 from shaperules.diverge import _collect_call_domain
+
+from .test_smt import contexts
 
 RUNS = settings(max_examples=int(os.environ.get("SHAPERULES_EXAMPLES", "80")), deadline=None)
 LIBRARIES = ("numpy", "torch", "jax", "mlx", "array-api-strict")
@@ -319,17 +323,15 @@ def test_silent_shape_split_and_runs() -> None:
     assert rep_run.complete and rep_run.agrees
 
     # Disjoint ranks on anonymous run vs concrete shape inside _compare_known_shapes.
-    from shaperules.diverge import _compare_known_shapes
+    from shaperules.diverge import _Asked, _compare_known_shapes
 
     regs, ok = _compare_known_shapes(
         ("*B", 1, 2, 3),
         (1, 2),
         TRUE,
-        TRUE,
         Known(("*B", 1, 2, 3)),
         Known((1, 2)),
-        Facts(),
-        (),
+        _Asked(Facts(), set(), ()),
         (),
         None,
     )
@@ -528,6 +530,101 @@ def test_chain_upstream_pruning_and_ravel_and_lists() -> None:
 # --- API validation ----------------------------------------------------------------------------------------
 
 
+def _sliced(steps: int, names: str = "se", pairs: int = 5) -> Chain:
+    """A chain of slices with a few pairs of names in turn: its paths meet again, and their conditions grow."""
+    low, high = names
+    return Chain({"x": ("a", "c")}, [
+        Step("index", Ref(i - 1) if i else Ref("x"), slice(sr.dim(f"{low}{i % pairs}"), sr.dim(f"{high}{i % pairs}")))
+        for i in range(steps)
+    ])
+
+
+def _spelled(report: DivergenceReport) -> list[Any]:
+    return [(r.kind, r.step, str(r.when), repr(r.left), repr(r.right), r.witness) for r in report.regimes]
+
+
+@pytest.mark.parametrize("steps, regimes", [(3, 5), (7, 9), (12, 12)])
+def test_a_long_chain_of_slices_is_as_python_slices(steps: int, regimes: int) -> None:
+    # Of 12 slices, Z3 settles some impossible cells only by the shorter condition they would be shown with.
+    report = diverge_chain("numpy", "jax", _sliced(steps))
+    assert report.complete and report.agrees and len(report.regimes) == regimes
+    draw = random.Random(steps)
+    met = set()
+    for _ in range(300):
+        sizes = {"a": draw.randint(0, 40), "c": draw.randint(0, 3)}
+        for i in range(5):
+            sizes[f"s{i}"], sizes[f"e{i}"] = draw.choice([0, 0, 1, 2, 9]), draw.choice([5, 20, 30, 40])
+        kept = range(sizes["a"])
+        for i in range(steps):
+            kept = kept[sizes[f"s{i % 5}"]:sizes[f"e{i % 5}"]]
+        holding = [at for at, r in enumerate(report.regimes) if r.when.holds(sizes)]
+        assert len(holding) == 1, sizes
+        found = report.regimes[holding[0]].left
+        assert isinstance(found, Known) and sr.dims.substitute_shape(found.value, sizes) == (len(kept), sizes["c"])
+        met.add(holding[0])
+    assert len(met) >= 3
+
+
+def test_a_long_chain_asks_z3_little(monkeypatch: pytest.MonkeyPatch) -> None:
+    # One context for each cell of each path at each step, and thousands for the rules, before the sizes found where
+    # one cell holds were tried in the questions after it: 1,186 at 6 steps.
+    made, report = contexts(monkeypatch, lambda: diverge_chain("numpy", "jax", _sliced(6)))
+    assert report.agrees and made <= 200
+    again, other = contexts(monkeypatch, lambda: diverge_chain("numpy", "jax", _sliced(6, "uv")))
+    assert other.agrees and again <= 200
+
+
+def test_the_answer_of_a_chain_does_not_depend_on_what_was_asked_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = contexts(monkeypatch, lambda: diverge_chain("numpy", "torch", _sliced(4)))[1]
+    diverge_chain("jax", "numpy", _sliced(5))
+    sr.requires(_sliced(4))
+    assert _spelled(diverge_chain("numpy", "torch", _sliced(4))) == _spelled(first)
+
+
+def test_a_chain_past_its_budget_leaves_its_paths_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    whole = diverge_chain("numpy", "jax", _sliced(5))
+    monkeypatch.setattr(sys.modules["shaperules.diverge"], "_MOST_WORK", 20_000)
+    report = diverge_chain("numpy", "jax", _sliced(5))
+    assert whole.complete and not report.complete
+    open_ = [r for r in report.regimes if r.kind is DivergenceKind.UNPROVEN]
+    assert open_ and all(r.left == Unknown("too many comparisons") and r.step == 4 for r in open_)
+    assert _spelled(report) == _spelled(diverge_chain("numpy", "jax", _sliced(5)))
+
+
+def test_a_chain_that_matches_by_name_draws_no_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes = {"x": ("b", "d0"), **{f"w{i}": (f"d{i}", f"d{i + 1}") for i in range(6)}}
+    chain = Chain(sizes, [Step("matmul", Ref(i - 1) if i else Ref("x"), Ref(f"w{i}")) for i in range(6)])
+    drawn: list[None] = []
+    asked = sys.modules["shaperules.diverge"]._Asked
+    take = asked._take
+    monkeypatch.setattr(asked, "_take", lambda self, rows: drawn.append(None) or take(self, rows))
+    assert diverge_chain("numpy", "jax", chain).agrees and not drawn
+    assert diverge_chain("numpy", "jax", _sliced(3)).agrees and drawn
+
+
+def test_a_call_that_splits_alike_is_compared_case_by_case() -> None:
+    # 27 cases on each side make 729 pairs, of which 27 can hold: only those count towards the most cells of a call.
+    key = tuple(slice(sr.dim(f"s{i}"), sr.dim(f"e{i}")) for i in range(3))
+    report = diverge("numpy", "torch", "index", ("a", "b", "c"), key)
+    assert report.complete and report.agrees and len(report.regimes) == 27
+
+
+def test_the_same_split_of_both_libraries_meets_case_by_case() -> None:
+    # Each case of one library meets the equal case of the other only: the least sizes of a refusal are still found.
+    chain = Chain({"x": ("a",)}, [
+        Step("index", Ref("x"), slice(sr.dim("s"), sr.dim("e"))), Step("index", Ref(0), 4),
+    ])
+    report = diverge_chain("numpy", "jax", chain)
+    # Where both refuse, the classes the two profiles name do not decide whether the exceptions are the same.
+    assert not report.complete
+    assert [(r.kind, r.step, r.witness) for r in report.regimes] == [
+        (DivergenceKind.AGREE, None, None),
+        (DivergenceKind.CRASH, 1, {"a": 1, "e": 1, "s": 0}),
+        (DivergenceKind.UNPROVEN, 1, None),
+        (DivergenceKind.CRASH, 1, {"a": 1, "e": 2, "s": 0}),
+    ]
+
+
 def test_api_validation_and_rule_spellings() -> None:
     # Rule enum, AdapterOp, str, and callable all accepted.
     r_str = diverge("numpy", "torch", "squeeze", ("B", 3), 0)
@@ -692,12 +789,13 @@ def test_witnesses_name_the_sizes_of_a_new_shape(rule: str, args: tuple[Any, ...
 
 
 def test_a_merged_witness_names_every_name_of_the_joined_condition() -> None:
-    from shaperules.diverge import _merge_regimes
+    from shaperules.diverge import _Asked, _merge_regimes
 
     left, right = Known((1,)), sr.outcome.refused("broadcast", "no")
     one = Regime(compare("a", ">=", 1), DivergenceKind.CRASH, left, right, {"a": 1})
     two = Regime(compare("b", ">=", 3), DivergenceKind.CRASH, left, right, {"b": 3})
-    (merged,) = _merge_regimes([one, two], Facts().at_least("b", 1), (sr.sym("a"), sr.sym("b")))
+    asked = _Asked(Facts().at_least("b", 1), {"a", "b"}, (sr.sym("a"), sr.sym("b")))
+    (merged,) = _merge_regimes([one, two], asked)
     assert merged.witness == {"a": 1, "b": 1}
     assert merged.when.holds(merged.witness)
 

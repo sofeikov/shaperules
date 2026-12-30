@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from functools import lru_cache
 from math import isqrt
 from typing import Any, Literal, cast
 
@@ -550,6 +551,8 @@ def apart_when_large(a: Dim, b: Dim) -> bool:
     a, b = read
     if isinstance(a, int) and isinstance(b, int):
         return a != b
+    if forms.as_name(a) is not None and forms.as_name(b) is not None:
+        return False  # Two names may be equal, whatever their sizes are.
     if forms.provably_ne(large(a), large(b)):
         return True
     if isinstance(a, int):
@@ -736,6 +739,7 @@ def _factors(value: int, powers: Sequence[int], divisors: Sequence[int]) -> bool
     return search(value, 0)
 
 
+@lru_cache(maxsize=2048)
 def large(size: Dim) -> Dim:
     """A size with each name written as 2 more than itself: the size where no name is 0 or 1, over names from 0 up.
 

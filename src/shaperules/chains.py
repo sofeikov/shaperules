@@ -54,7 +54,9 @@ from .cases import (
     Compare,
     Condition,
     Divides,
+    _bound,
     _is_small,
+    _placed,
     all_of,
     any_of,
     compare,
@@ -737,6 +739,87 @@ def _carry_pins(when: Condition) -> tuple[Condition, dict[str, int]]:
     return rebuilt, pins
 
 
+@dataclass(frozen=True, slots=True)
+class _Joined:
+    """What `_grown` reads of a condition that `_carry_pins` gave.
+
+    Attributes:
+        pins: The names it fixes to one integer, which no other part of it mentions.
+        ranged: The names that a part of it compares with an integer.
+        count: How many comparisons it joins, or more.
+    """
+
+    pins: dict[str, int]
+    ranged: frozenset[str]
+    count: int
+
+    @classmethod
+    def of(cls, when: Condition, pins: dict[str, int]) -> _Joined:
+        bounds = map(_bound, _clause_parts(when))
+        return cls(pins, frozenset(bound[0] for bound in bounds if bound is not None), _comparisons(when))
+
+
+def _comparisons(condition: Condition) -> int:
+    """How many comparisons a condition joins, a part that holds none counted as one."""
+    stack, found = [condition], 0
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (AllOf, AnyOf)) and item.parts:
+            stack.extend(item.parts)
+        else:
+            found += 1
+    return found
+
+
+def _grown(when: Condition, joined: _Joined, more: Condition) -> tuple[Condition, _Joined] | None:
+    """`_carry_pins` of `when` and `more`, by putting the parts of `more` in their places among those of `when`.
+
+    None where `more` fixes a name, or says something new of a name that `when` fixes or bounds: its parts may then
+    change. A part that `when` states adds nothing, and one that it denies leaves no size.
+    """
+    held = _clause_parts(when)
+    added: list[Condition] = []
+    for part in _clause_parts(all_of(more)):
+        if (bound := _bound(part)) is not None and bound[0] in joined.ranged:
+            if part in held:
+                continue
+            if negate(part) in held:
+                return FALSE, joined
+        added.append(part)
+    if not added:
+        return when, joined
+    names_in: set[str] = set()
+    ranged: list[str] = []
+    for part in added:
+        part._collect(names_in)
+        if (bound := _bound(part)) is not None:
+            if bound[1] == "==" or bound[0] in joined.ranged:
+                return None
+            ranged.append(bound[0])
+        elif isinstance(part, AnyOf) and len(part.parts) < 2:
+            return None
+    if not joined.pins.keys().isdisjoint(names_in):
+        return None
+    parts = _placed(held, added)
+    if parts is None:
+        return None
+    return (AllOf(parts) if len(parts) > 1 else parts[0]), _Joined(
+        joined.pins,
+        joined.ranged.union(ranged) if ranged else joined.ranged,
+        joined.count + sum(map(_comparisons, added)),
+    )
+
+
+def _with_pins(shape: Shape, pins: Mapping[str, int]) -> Shape:
+    """`substitute_shape`, without a look at every pin for a shape that holds only integers and names not pinned."""
+    if all(
+        d not in pins if isinstance(d, str) else isinstance(d, (int, Run, AnyDim))
+        for d in (forms.as_name(size) or size for size in shape)
+    ):
+        return shape
+    return substitute_shape(shape, pins)
+
+
 def _minted(chain: Chain) -> frozenset[str]:
     """The fresh names no caller knows before the chain runs: the lengths of the masks in its steps, `k#1`.
 
@@ -788,6 +871,7 @@ def _fresh_in(condition: Condition, minted: frozenset[str]) -> tuple[str, ...]:
     return tuple(name for name in condition.names() if name in minted) if minted else ()
 
 
+@functools.lru_cache(maxsize=1 << 13)
 def _opposite(condition: Condition) -> Condition:
     """The negation of `condition`, normalized so `n == 0` and `n >= 1` are each other's opposite."""
     neg = negate(condition)
@@ -803,6 +887,12 @@ def _clause_parts(condition: Condition) -> list[Condition]:
 
 
 def _tidy_clauses(raw: list[Condition]) -> Condition:
+    if all(isinstance(part, (Compare, Divides)) for part in raw):
+        # A clause of one comparison is only ever dropped for an equal one, or meets its opposite.
+        single = dict.fromkeys(raw)
+        if any(_opposite(part) in single for part in single):
+            return TRUE
+        return any_of(*map(all_of, single))
     clauses: list[list[Condition]] = [_clause_parts(part) for part in raw]
     sets: list[set[Condition]] = [set(parts) for parts in clauses]
 
@@ -830,12 +920,17 @@ def _tidy_clauses(raw: list[Condition]) -> Condition:
             continue
 
         # 2. Drop redundant opposite: `(A and X) or (A and not X and B)` -> `(A and X) or (A and B)`.
+        # Few parts have their opposite in another clause, so each is looked up among the clauses that state it.
+        stating: dict[Condition, set[int]] = {}
+        for j, sj in enumerate(sets):
+            for part in sj:
+                stating.setdefault(part, set()).add(j)
         for i in range(len(clauses)):
             si = sets[i]
             for lit in list(clauses[i]):
                 opp = _opposite(lit)
                 opp_parts = opp.parts if isinstance(opp, AllOf) else (opp,)
-                if not opp_parts:
+                if not opp_parts or not (others := stating.get(opp_parts[0])):
                     continue
                 si_rest = si - {lit}
                 # Drop only what `not X` adds to `A`: `not (a >= 3 or a == 0)` is `a <= 2 and a >= 1`,
@@ -843,13 +938,15 @@ def _tidy_clauses(raw: list[Condition]) -> Condition:
                 drop = set(opp_parts) - si_rest
                 if not drop:
                     continue
-                for j in range(len(clauses)):
+                for j in sorted(others):
                     if i == j:
                         continue
                     sj = sets[j]
-                    if all(p in sj for p in opp_parts) and all(p in sj for p in si_rest):
+                    if all(p in sj for p in opp_parts) and si_rest <= sj:
                         clauses[j] = [p for p in clauses[j] if p not in drop]
                         sets[j] = sj - drop
+                        for p in drop:
+                            stating[p].discard(j)
                         if not sets[j]:
                             return TRUE
                         changed = True
@@ -858,17 +955,23 @@ def _tidy_clauses(raw: list[Condition]) -> Condition:
     return any_of(*rebuilt)
 
 
-def _tidy_guard(condition: Condition) -> Condition:
-    """Apply `(A & X) | (A & ~X & B) -> (A & X) | (A & B)` and `A | (A & B) -> A` until fixed point."""
+def _tidy_guard(condition: Condition, kept: dict[Condition, Condition | None] | None = None) -> Condition:
+    """Apply `(A & X) | (A & ~X & B) -> (A & X) | (A & B)` and `A | (A & B) -> A` until fixed point.
+
+    `kept` holds what became of each part, None where it stays as it is, for a caller with many conditions that share
+    their parts.
+    """
     if not (isinstance(condition, AllOf) or (isinstance(condition, AnyOf) and len(condition.parts) > 1)):
         return condition
     stack: list[tuple[AllOf | AnyOf, int, list[Condition]]] = [(condition, 0, [])]
     result: Condition | None = None
+    kept = {} if kept is None else kept
     while stack:
         node, idx, built = stack[-1]
         if result is not None:
             clean = result
             result = None
+            kept[node.parts[idx - 1]] = None if clean is node.parts[idx - 1] else clean
             if isinstance(node, AnyOf) and clean == TRUE:
                 stack.pop()
                 result = TRUE
@@ -879,9 +982,12 @@ def _tidy_guard(condition: Condition) -> Condition:
             part = parts[idx]
             idx += 1
             if isinstance(part, AllOf) or (isinstance(part, AnyOf) and len(part.parts) > 1):
-                stack[-1] = (node, idx, built)
-                stack.append((part, 0, []))
-                break
+                if part not in kept:
+                    stack[-1] = (node, idx, built)
+                    stack.append((part, 0, []))
+                    break
+                known = kept[part]
+                part = part if known is None else known
             if isinstance(node, AnyOf) and part == TRUE:
                 stack.pop()
                 result = TRUE
@@ -988,6 +1094,8 @@ def _either(*conditions: Condition) -> Condition:
     steps, a guard would double at each step where paths split and meet again. A short one is written out, a clause for
     each path: it reads well, and `_tidy_guard` simplifies clauses beside each other.
     """
+    if len(conditions) == 1:
+        return conditions[0]
     if _is_small(AnyOf(conditions)):
         return any_of(*conditions)
     common, rests = _split_common(conditions)
@@ -1986,12 +2094,13 @@ class _Known:
     compared pair by pair, so the same condition comes back many times.
     """
 
-    __slots__ = ("facts", "_equal", "_held", "_light", "_ways")
+    __slots__ = ("facts", "_equal", "_held", "_joined", "_light", "_ways")
 
     def __init__(self, facts: Facts) -> None:
         self.facts = facts
         self._equal: dict[tuple[Dim, Dim], bool] = {}
         self._held: dict[Condition, Facts | None] = {}
+        self._joined: dict[Condition, _Joined] = {TRUE: _Joined({}, frozenset(), 1)}
         self._light: dict[Condition, Facts | None] = {}
         self._ways: dict[tuple[Condition, frozenset[str]], tuple[Condition, ...]] = {}
 
@@ -2003,6 +2112,33 @@ class _Known:
             except Contradiction:
                 self._held[when] = None
         return self._held[when]
+
+    def narrowed(self, when: Condition, more: Condition) -> tuple[Condition, dict[str, int]]:
+        """`_carry_pins` of `when` and `more`: the condition, and the names it fixes to one integer.
+
+        The conditions of a path grow by one step after another, so where `when` is one of them only what `more`
+        adds is worked out.
+        """
+        joined = self._joined.get(when)
+        grown = None if joined is None else _grown(when, joined, more)
+        if grown is None:
+            out, pins = _carry_pins(all_of(when, more))
+            if out != FALSE and out not in self._joined:
+                self._joined[out] = _Joined.of(out, pins)
+            return out, pins
+        out, joined = grown
+        if out == FALSE:
+            return out, {}
+        self._joined[out] = joined
+        if when in self._held and all(isinstance(part, AnyOf) for part in _clause_parts(more)):
+            # No part that is new becomes a fact.
+            self._held.setdefault(out, self._held[when])
+        return out, joined.pins
+
+    def comparisons(self, when: Condition) -> int:
+        """`_comparisons` of `when`."""
+        joined = self._joined.get(when)
+        return _comparisons(when) if joined is None else joined.count
 
     def where_light(self, when: Condition) -> Facts | None:
         """The facts where `when` holds without the Z3 unique-value search, or None where they contradict it."""
@@ -2081,14 +2217,14 @@ def _joined(paths: Sequence[tuple[_Trail, ...]], known: _Known) -> tuple[_Trail,
 
 def _narrowed(trail: _Trail, case: Condition, shape: Shape | None, known: _Known) -> _Trail | None:
     """A trail one step on, by a case that gives `shape` (None for no step), or None where the case is not met on it."""
-    when, pins = _carry_pins(all_of(trail.when, case))
+    when, pins = known.narrowed(trail.when, case)
     if when == FALSE:
         return None
     try:
         if known.where(when) is None:
             return None
         shapes = trail.shapes if shape is None else (*trail.shapes, shape)
-        return _Trail(when, tuple(substitute_shape(one, pins) for one in shapes) if pins else shapes)
+        return _Trail(when, tuple(_with_pins(one, pins) for one in shapes) if pins else shapes)
     except ValueError:
         # A size falls below 0 there.
         return None
@@ -2279,7 +2415,7 @@ def _walk_with_guard(
                     result_shape = answer.value
                     if pins:
                         try:
-                            result_shape = substitute_shape(result_shape, pins)
+                            result_shape = _with_pins(result_shape, pins)
                         except ValueError:
                             continue
                     result_lay = _held(step, state, result_shape) if no_copy else None
@@ -2335,7 +2471,7 @@ def _walk_with_guard(
                 if isinstance(case.then, Unknown):
                     # `cases.valid` leaves an open region out, so the cases that follow still make it up.
                     case_when = case.when._substitute(told) if told else case.when
-                    open_when, _ = _carry_pins(all_of(state.when, case_when))
+                    open_when, _ = known.narrowed(state.when, case_when)
                     if open_when != FALSE and known.where(open_when) is not None:
                         if _fresh_in(open_when, minted):
                             has_fresh = True
@@ -2355,7 +2491,7 @@ def _walk_with_guard(
                     case_lay = _held(step, state, case_shape) if no_copy else None
 
                 case_when = case.when._substitute(told) if told else case.when
-                new_when, pins = _carry_pins(all_of(state.when, case_when))
+                new_when, pins = known.narrowed(state.when, case_when)
                 if new_when == FALSE:
                     continue
                 if _fresh_in(new_when, minted):
@@ -2389,7 +2525,7 @@ def _walk_with_guard(
                     sh: Shape = case_shape if k == step_index else state.shapes[k]
                     if pins:
                         try:
-                            sh = substitute_shape(sh, pins)
+                            sh = _with_pins(sh, pins)
                         except ValueError:
                             valid_shapes = False
                             break
@@ -2459,7 +2595,9 @@ def _walk_with_guard(
             shapes_map = dict(zip(live_keys, shapes_tuple, strict=True))
             layouts_map = dict(zip(live_keys, layouts_tuple, strict=True)) if layouts_tuple is not None else None
             next_paths.append(_State(cond, shapes_map, path_facts, layouts_map, trails, bid, taken))
-        too_large = not _is_small(AnyOf(tuple(path.when for path in next_paths)), longest)
+        too_large = sum(known.comparisons(path.when) for path in next_paths) > longest and not _is_small(
+            AnyOf(tuple(path.when for path in next_paths)), longest
+        )
         if ways_tried and (overflow or too_large or (walk_budget is not None and walk_budget.exhausted())):
             return _walk_with_guard(
                 chain, facts, expect, max_paths, dialect, no_copy, keep_shapes, known, unknown, budget, by_way=False

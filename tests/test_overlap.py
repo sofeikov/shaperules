@@ -259,17 +259,19 @@ def test_single_elements() -> None:
     assert L.overlap(view(u, -1, None), view(u, slice(None, None, -1), None)) == Known(True)
 
 
-def _strided_overlap_pair(rank: int) -> st.SearchStrategy[tuple[L.Layout, L.Layout]]:
-    from .test_in_place import placed, strided
+# `test_in_place` reads the names above, so it is imported below them, and as a module: either file may load first.
+# An import while Hypothesis draws would run its `@given` lines inside a test, which the health check refuses.
+from . import test_in_place as in_place  # noqa: E402
 
-    return st.tuples(strided(rank), strided(rank)).map(lambda pair: (placed(*pair[0]), placed(*pair[1])))
+
+def _strided_overlap_pair(rank: int) -> st.SearchStrategy[tuple[L.Layout, L.Layout]]:
+    pairs = st.tuples(in_place.strided(rank), in_place.strided(rank))
+    return pairs.map(lambda pair: (in_place.placed(*pair[0]), in_place.placed(*pair[1])))
 
 
 @RUNS
 @given(st.integers(1, 3).flatmap(_strided_overlap_pair))
 def test_overlap_of_strided_layouts(pair: tuple[L.Layout, L.Layout]) -> None:
-    from .test_in_place import made
-
     a, b = pair
     answer = L.overlap(a, b)
     if isinstance(answer, Unknown):
@@ -281,6 +283,6 @@ def test_overlap_of_strided_layouts(pair: tuple[L.Layout, L.Layout]) -> None:
         for lay in (a, b)
     ]
     owner = np.arange(max(reach, default=0) + 1, dtype=np.int64)
-    ra, rb = made(owner, a), made(owner, b)
+    ra, rb = in_place.made(owner, a), in_place.made(owner, b)
     real = bool(np.shares_memory(ra, rb))
     assert real == answer.value, f"{L.text(a)} vs {L.text(b)}: {answer}, numpy says {real}"

@@ -45,7 +45,7 @@ import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cmp_to_key
+from functools import cmp_to_key, lru_cache
 from math import gcd
 from typing import Any, Generic, TypeVar, cast
 
@@ -1276,6 +1276,7 @@ def _settled(condition: Condition, facts: Facts, inner: bool = False) -> bool | 
 
 def _cond_needs_smt(condition: Condition, facts: Facts) -> bool:
     stack: list[Condition] = [condition]
+    joined = bool(facts._stated) or isinstance(condition, (AllOf, AnyOf))
     seen_vars: set[str] = set()
     shared = False
     while stack:
@@ -1300,7 +1301,9 @@ def _cond_needs_smt(condition: Condition, facts: Facts) -> bool:
             if seen_vars & part_vars:
                 shared = True
             seen_vars.update(part_vars)
-    return shared and (bool(facts._stated) or isinstance(condition, (AllOf, AnyOf)))
+        if shared and joined:
+            return True
+    return False
 
 
 def _plain_step(size: PolyForm) -> int:
@@ -1596,13 +1599,58 @@ def _cmp_condition(a: Condition, b: Condition) -> int:
 _COND_TAG: dict[type[Condition], int] = {Compare: 0, Divides: 1, AllOf: 2, AnyOf: 3}
 _CONDITION_KEY = cmp_to_key(_cmp_condition)
 
+_KEYED = 3
+"""How deep a condition may nest to be sorted by `_key`, which compares by recursion."""
+
+
+@lru_cache(maxsize=1 << 14)
+def _key(condition: Condition, deep: int = _KEYED) -> tuple[object, ...] | None:
+    """A tuple that sorts as `_cmp_condition` does, None for a condition that nests deeper than `deep`."""
+    if isinstance(condition, Compare):
+        return 0, _cond_side_key(condition.left), _OP_ORDER[condition.op], _cond_side_key(condition.right)
+    if isinstance(condition, Divides):
+        return 1, _cond_side_key(condition.size), condition.divisor, condition.negated
+    assert isinstance(condition, (AllOf, AnyOf))
+    keys = [_key(part, deep - 1) for part in condition.parts] if deep else [None]
+    return None if None in keys else (_COND_TAG[condition.__class__], tuple(keys))
+
+
+def _in_order(parts: Iterable[Condition]) -> tuple[Condition, ...]:
+    """The conditions sorted by `_cmp_condition`."""
+    parts = tuple(parts)
+    if len(parts) < 2:
+        return parts
+    keys = [_key(part) for part in parts]
+    if None in keys:
+        return tuple(sorted(parts, key=_CONDITION_KEY))
+    return tuple(parts[at] for at in sorted(range(len(parts)), key=cast("list[tuple[Any, ...]]", keys).__getitem__))
+
+
+def _placed(parts: Sequence[Condition], added: Iterable[Condition]) -> tuple[Condition, ...] | None:
+    """Sorted conditions with some more, each once, in their places. None where one nests too deep for `_key`."""
+    out = list(parts)
+    for one in added:
+        low, high, key = 0, len(out), cast("tuple[Any, ...] | None", _key(one))
+        while low < high:
+            middle = (low + high) // 2
+            other = cast("tuple[Any, ...] | None", _key(out[middle]))
+            if key is None or other is None:
+                return None
+            if other < key:
+                low = middle + 1
+            else:
+                high = middle
+        if low == len(out) or out[low] != one:
+            out.insert(low, one)
+    return tuple(out)
+
 
 def _rebuild_all_of(parts: tuple[Condition, ...]) -> AllOf:
-    return AllOf(tuple(sorted(parts, key=_CONDITION_KEY))) if len(parts) > 1 else AllOf(parts)
+    return AllOf(_in_order(parts))
 
 
 def _rebuild_any_of(parts: tuple[Condition, ...]) -> AnyOf:
-    return AnyOf(tuple(sorted(parts, key=_CONDITION_KEY))) if len(parts) > 1 else AnyOf(parts)
+    return AnyOf(_in_order(parts))
 
 
 def all_of(*conditions: Condition) -> Condition:
@@ -1653,8 +1701,7 @@ def all_of(*conditions: Condition) -> Condition:
         return TRUE
     if len(merged) == 1:
         return merged[0]
-    merged.sort(key=_CONDITION_KEY)
-    return AllOf(tuple(merged))
+    return AllOf(_in_order(merged))
 
 
 def any_of(*conditions: Condition) -> Condition:
@@ -1683,17 +1730,14 @@ def _any_of(conditions: Sequence[Condition], opposites: Mapping[Condition, Condi
             if part == TRUE:
                 return TRUE
             flat[part] = None
+    if len(flat) < 2:
+        return next(iter(flat), FALSE)
     if any(
         _in_disjunction(negate(part) if (known := opposites.get(part)) is None else known, flat)
         for part in flat
     ):
         return TRUE
-    parts = tuple(flat)
-    if not parts:
-        return FALSE
-    if len(parts) == 1:
-        return parts[0]
-    return AnyOf(tuple(sorted(parts, key=_CONDITION_KEY)))
+    return AnyOf(_in_order(tuple(flat)))
 
 
 def _in_disjunction(condition: Condition, flat: Mapping[Condition, None]) -> bool:
@@ -1707,6 +1751,7 @@ def _plus(value: Dim | int, c: int) -> Dim | int:
     return value + c if isinstance(value, int) else _difference(value, -c)
 
 
+@lru_cache(maxsize=1 << 13)
 def _on_one_name(name: str, a: int, c: int, op: str) -> Condition:
     """`a*name + c op 0` as a comparison of the name with an integer."""
     n = forms.atom(name)
@@ -1851,8 +1896,18 @@ def _shown_apart(cases: Sequence[Case[Sizes]], facts: Facts) -> bool:
         return False
 
 
-def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int | None = None) -> Condition:
-    """The condition with what the facts settle taken out, asking Z3 about joined parts within `rlimit`, if given."""
+def _reduce(
+    condition: Condition,
+    facts: Facts,
+    inner: bool = False,
+    rlimit: int | None = None,
+    kept: dict[Condition, Condition | None] | None = None,
+) -> Condition:
+    """The condition with what the facts settle taken out, asking Z3 about joined parts within `rlimit`, if given.
+
+    `kept` holds what became of each part under the same facts and `rlimit`, None where it stays as it is, for a
+    caller that reduces many conditions with the same parts.
+    """
     # From the parts up, so that each comparison is asked once: "and" is
     # decided where its parts are, as `AllOf.under` decides it, and "or" too.
     # A condition the facts leave as it was is kept, not built again.
@@ -1861,10 +1916,12 @@ def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int
         return (TRUE if verdict else FALSE) if verdict is not None else condition
     stack: list[tuple[AllOf | AnyOf, bool, int, list[Condition], bool]] = [(condition, inner, 0, [], True)]
     result: Condition | None = None
+    kept = {} if kept is None else kept
     while stack:
         node, node_inner, idx, built, same = stack[-1]
         absorbing = TRUE if isinstance(node, AnyOf) else FALSE
         if result is not None:
+            kept[node.parts[idx - 1]] = None if result is node.parts[idx - 1] else result
             new = result
             result = None
             if new == absorbing:
@@ -1878,12 +1935,17 @@ def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int
         while idx < len(parts):
             part = parts[idx]
             idx += 1
-            if isinstance(part, (AllOf, AnyOf)):
+            if part in kept:
+                known = kept[part]
+                new = part if known is None else known
+            elif isinstance(part, (AllOf, AnyOf)):
                 stack[-1] = (node, node_inner, idx, built, same)
                 stack.append((part, True, 0, [], True))
                 break
-            verdict = part.under(facts)
-            new = (TRUE if verdict else FALSE) if verdict is not None else part
+            else:
+                verdict = part.under(facts)
+                new = (TRUE if verdict else FALSE) if verdict is not None else part
+                kept[part] = None if verdict is None else new
             if new == absorbing:
                 stack.pop()
                 result = absorbing
