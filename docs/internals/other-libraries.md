@@ -56,7 +56,7 @@ Every array holds `float32`, a type each library has in both of JAX's modes, so 
 
 JAX compiles each operation for each new shape, which would make the grid take most of an hour. Its calls are traced with `jax.eval_shape` instead, which runs the same checks and raises the same exceptions without compiling, and a call that needs a concrete array while tracing, such as a boolean mask, is made eagerly. `--eager` makes every call eagerly, here and for the element types, which are traced and lowered, as [above](#element-types). MLX's calls are built and never evaluated, as [above](#element-types) too. Evaluated, every rule of the grid answers the same but `index`: an integer out of range is not checked, and evaluating the result reads outside the array, so that `a(1,)[-4]` evaluated ended the process with a bus error.
 
-The exception classes are kept per rule and per kind of refusal, where NumPy refuses. The kind is the one shaperules gives that refusal (`Refusal.kind`), the only use the comparison makes of the rules, because one kind raises different classes in different rules.
+The exception classes are kept per rule and per kind of refusal, where NumPy refuses. The kind is the one shaperules gives that refusal (`Refusal.kind`), the only use the comparison makes of the rules, because one kind raises different classes in different rules. Where a rule stands for several functions (`broadcast` for `broadcast_shapes` and `add`; `like` for `zeros_like`, `ones_like`, `empty_like` and `full_like`), the grid measures each sibling function alongside the primary one so the exception classes cover all of them.
 
 ### Regenerating and checking
 
@@ -291,6 +291,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.divmod` | none | `jnp.divmod` | `jnp.divmod` | none | `mx.divmod` (the list it returns as a tuple) |
 | `np.dot` | `torch.dot` | `jnp.dot` | `jnp.dot` | none | none |
 | `np.dstack` | `torch.dstack` | `jnp.dstack` | `jnp.dstack` | none | none |
+| `np.empty_like` | `torch.empty_like` (shape=: a.new_empty(shape)) | `jnp.empty_like` | `jnp.empty_like` | `xp.empty_like` (no shape=) | `mx.empty_like` (shape=: mx.empty(shape, dtype=a.dtype)) |
 | `np.equal` | `torch.eq` | `jnp.equal` | `jnp.equal` | `xp.equal` | `mx.equal` |
 | `np.exp2` | `torch.exp2` | `jnp.exp2` | `jnp.exp2` | none | none |
 | `np.expand_dims` | `torch.unsqueeze` (dim=axis) | `jnp.expand_dims` | `jnp.expand_dims` | `xp.expand_dims` | `mx.expand_dims` |
@@ -300,6 +301,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.fmin` | `torch.fmin` | `jnp.fmin` | `jnp.fmin` | none | none |
 | `np.fmod` | `torch.fmod` | `jnp.fmod` | `jnp.fmod` | none | none |
 | `np.frexp` | `torch.frexp` | `jnp.frexp` | `jnp.frexp` | none | none |
+| `np.full_like` | `torch.full_like` (shape=: a.new_full(shape, fill_value) (int as 1-tuple)) | `jnp.full_like` | `jnp.full_like` | `xp.full_like` (no shape=) | `mx.full_like` (shape=: mx.full(shape, fill_value, dtype=a.dtype)) |
 | `np.gcd` | `torch.gcd` | `jnp.gcd` | `jnp.gcd` | none | none |
 | `np.heaviside` | `torch.heaviside` | `jnp.heaviside` | `jnp.heaviside` | none | none |
 | `np.hstack` | `torch.hstack` | `jnp.hstack` | `jnp.hstack` | none | none |
@@ -333,6 +335,7 @@ The call that stands for each NumPy call in each library. A note says how NumPy'
 | `np.nansum` | `torch.nansum` (dim=axis, keepdim=keepdims) | `jnp.nansum` | `jnp.nansum` | none | none |
 | `np.nanvar` | none | `jnp.nanvar` | `jnp.nanvar` | none | none |
 | `np.nextafter` | `torch.nextafter` | `jnp.nextafter` | `jnp.nextafter` | `xp.nextafter` | none |
+| `np.ones_like` | `torch.ones_like` (shape=: a.new_ones(shape)) | `jnp.ones_like` | `jnp.ones_like` | `xp.ones_like` (no shape=) | `mx.ones_like` (shape=: mx.ones(shape, dtype=a.dtype)) |
 | `np.outer` | `torch.outer` | `jnp.outer` | `jnp.outer` | `xp.linalg.outer` | `mx.outer` |
 | `np.pad` | `torch.nn.functional.pad` (pad_width as a flat list, last axis first; edge: replicate, wrap: circular; but in constant, no widths of 0 for the first axes) | `jnp.pad` | `jnp.pad` | none | `mx.pad` (constant and edge only) |
 | `np.percentile` | `torch.quantile` (q/100, dim=axis, keepdim=keepdims) | `jnp.percentile` | `jnp.percentile` | none | none |
@@ -421,7 +424,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 
 | Rule | Calls | torch | JAX, 32-bit | JAX, 64-bit | array-api-strict | MLX |
 |---|---|---|---|---|---|---|
-| `broadcast` | 7225 | agrees | agrees | agrees | agrees | agrees |
+| `broadcast` | 14450 | agrees | agrees | agrees | agrees | agrees |
 | `broadcast_arrays` | 7225 | agrees | agrees | agrees | agrees | agrees |
 | `broadcast_to` | 7225 | agrees | agrees | agrees | agrees | agrees |
 | `matmul` | 7225 | agrees | agrees | agrees | agrees | agrees |
@@ -451,7 +454,7 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `pad` | 4080 | 623 differ, 1912 none | 485 differ | 485 differ | no counterpart | 266 differ, 2720 none |
 | `diff` | 1700 | 4 differ | agrees | agrees | agrees | 172 differ |
 | `searchsorted` | 340 | 4 differ | agrees | agrees | agrees | agrees |
-| `like` | 510 | agrees | agrees | agrees | 0 differ, 425 none | agrees |
+| `like` | 2380 | agrees | agrees | agrees | 0 differ, 2040 none | agrees |
 | `reduce_shape:all` | 2040 | 2 differ | 4 differ | 4 differ | agrees | 4 differ |
 | `reduce_shape:amax` | 2040 | 167 differ | 4 differ | 4 differ | no counterpart | 4 differ |
 | `reduce_shape:amin` | 2040 | 167 differ | 4 differ | 4 differ | no counterpart | 4 differ |
@@ -657,7 +660,10 @@ The calls of each rule's grid, and how many differ from NumPy in each library.
 | `vecdot` | `xp.vecdot` | answers where NumPy refuses | 42 | `vecdot(a(), a(1,), axis=-1)` | ValueError | () |
 | `squeeze` | `xp.squeeze` | refused where NumPy answers | 85 | `squeeze(a(), axis=None)` | () | ValueError |
 | `index` | `a[key]` | refused where NumPy answers | 2119 | `a()[True]` | (1,) | IndexError |
-| `like` | `xp.zeros_like` | no counterpart | 425 | `zeros_like(a(), shape=2)` | (2,) | no counterpart |
+| `like` | `xp.empty_like` | no counterpart | 510 | `empty_like(a(), shape=2)` | (2,) | no counterpart |
+| `like` | `xp.full_like` | no counterpart | 510 | `full_like(a(), 0, shape=2)` | (2,) | no counterpart |
+| `like` | `xp.ones_like` | no counterpart | 510 | `ones_like(a(), shape=2)` | (2,) | no counterpart |
+| `like` | `xp.zeros_like` | no counterpart | 510 | `zeros_like(a(), shape=2)` | (2,) | no counterpart |
 
 #### MLX
 
@@ -702,7 +708,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `broadcast_arrays` | `broadcast` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `broadcast_to` | `broadcast-to` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `broadcast_to` | `broadcast-to-rank` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
-| `broadcast` | `broadcast` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
+| `broadcast` | `broadcast` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` | `ValueError` |
 | `clip` | `broadcast` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` | `ValueError` |
 | `clip` | `clip-bounds` | none | `RuntimeError` | none | none | none | `ValueError` |
 | `column_stack` | `join-empty` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | no counterpart | no counterpart |
@@ -743,7 +749,7 @@ The exception classes raised where NumPy refuses, by rule and by the kind shaper
 | `index` | `index-too-many` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `IndexError` | `ValueError` |
 | `index` | `unclassified` | `IndexError` | `IndexError` | `TypeError` | `TypeError` | `IndexError` | `ValueError` |
 | `inner` | `inner-core` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | no counterpart | `ValueError` |
-| `like` | `negative-size` | `ValueError` | `RuntimeError` | `TypeError` | `TypeError` | none | `ValueError` |
+| `like` | `negative-size` | `ValueError` | `RuntimeError` | `MLIRError`, `TypeError` | `MLIRError`, `TypeError` | none | `ValueError` |
 | `matmul` | `matmul-batch` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
 | `matmul` | `matmul-core` | `ValueError` | `RuntimeError` | `TypeError`, `ValueError` | `TypeError`, `ValueError` | `ValueError` | `ValueError` |
 | `matmul` | `matmul-scalar` | `ValueError` | `RuntimeError` | `ValueError` | `ValueError` | `ValueError` | `ValueError` |
@@ -1133,11 +1139,11 @@ MLX, `result_type` of an array of the type with an array of another:
 
 ### Every public name
 
-The 122 names of `shaperules.__all__`:
+The 127 names of `shaperules.__all__`:
 
 - **Measured** (43): `arg_reduce` (through the grid of `reduce_shape` (`argmax`, `argmin`)), `broadcast`, `broadcast_arrays`, `broadcast_pair` (through the grid of `broadcast`), `broadcast_to`, `can_cast` (through element types), `clip`, `column_stack`, `concatenate`, `cumulative`, `diff`, `dot`, `dstack`, `DTYPES` (through element types), `dtypes` (through element types), `expand_dims`, `hstack`, `index`, `inner`, `like`, `matmul`, `moveaxis`, `outer`, `pad`, `product_dtype` (through element types), `reduce` (through the grid of `reduce_shape` (`sum`, `max`, `mean`)), `reduce_dtype` (through element types), `reduce_shape`, `repeat`, `reshape`, `result_type` (through element types), `searchsorted`, `squeeze`, `stack`, `swapaxes`, `tensordot`, `tile`, `transpose`, `ufunc_dtype` (through element types), `ufunc_dtypes` (through element types), `vecdot`, `vstack`, `where`.
 - **Neutral, with no library behaviour** (46): `ANY`, `ANY_RUN`, `AnyDim`, `as_shape`, `Case`, `Cases`, `cases`, `Condition`, `Dim`, `dim`, `DimLike`, `dims`, `Doubt`, `Edit`, `Facts`, `facts`, `Floor`, `fmt`, `fmt_shape`, `Form`, `forms`, `fresh`, `IntArray`, `is_known`, `Known`, `Mask`, `Outcome`, `parse`, `PolyForm`, `Refusal`, `Refused`, `Repair`, `RuleError`, `Run`, `Shape`, `shape`, `ShapeLike`, `ShapeRefused`, `ShapeUnknown`, `Sizes`, `Split`, `substitute`, `substitute_shape`, `sym`, `Unknown`, `UnsupportedArgument`.
-- **Not measured** (33): `Adapter`, `AdapterOp`, `Adapters`, `AdapterStep`, `argpartition`, `argwhere`, `Bindings`, `Dialect`, `EdgeEdit`, `flatnonzero`, `FoundRule`, `function_shape`, `functions`, `GraphRepair`, `Layout`, `layout`, `library`, `match_pair`, `match_shapes`, `nonzero`, `normalize_axes`, `normalize_axis`, `partition`, `Product`, `reduce_shape_names`, `Reduction`, `repair_graph`, `repairs`, `requires`, `Rule`, `slice_length`, `StepEdit`, `synthesize_adapter`.
+- **Not measured** (38): `Adapter`, `AdapterOp`, `Adapters`, `AdapterStep`, `argpartition`, `argwhere`, `Bindings`, `Dialect`, `diverge`, `diverge_chain`, `DivergenceKind`, `DivergenceReport`, `EdgeEdit`, `flatnonzero`, `FoundRule`, `function_shape`, `functions`, `GraphRepair`, `Layout`, `layout`, `library`, `match_pair`, `match_shapes`, `nonzero`, `normalize_axes`, `normalize_axis`, `partition`, `Product`, `reduce_shape_names`, `Reduction`, `Regime`, `repair_graph`, `repairs`, `requires`, `Rule`, `slice_length`, `StepEdit`, `synthesize_adapter`.
 
 <!-- End of the generated part. -->
 

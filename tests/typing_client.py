@@ -65,6 +65,19 @@ def main() -> None:
     chain = Chain({"x": (2, 3)}, [Step(sr.Rule.TRANSPOSE, Ref("x"))])
     assert sr.requires(chain).guard == cases.TRUE
 
+    # 5. Cross-library divergence analysis.
+    report = sr.diverge("numpy", "jax", sr.Rule.INDEX, ("n", 4), 5)
+    assert isinstance(report, sr.DivergenceReport)
+    assert not report.agrees
+    assert report.agree_guard == cases.compare("n", ">=", 6)
+    first_div: sr.Regime = report.divergences[0]
+    assert isinstance(first_div.kind, sr.DivergenceKind)
+    assert first_div.witness == {"n": 1}
+    assert first_div.step is None
+    chain_report = sr.diverge_chain("numpy", "torch", chain)
+    assert chain_report.agrees
+    assert chain_report.complete
+
 
 if __name__ == "__main__":
     main()

@@ -219,6 +219,14 @@ def _rule_key(key: Any) -> Any:
 
 
 @dataclass(frozen=True)
+class Sibling:
+    """Another NumPy function the same rule stands for, with its own grid of calls."""
+
+    numpy: str
+    cases: Callable[[], Iterator[Case]]
+
+
+@dataclass(frozen=True)
 class Rule:
     """A rule of shaperules, the NumPy function its grid calls, its cases, and how the rule is asked."""
 
@@ -226,6 +234,13 @@ class Rule:
     numpy: str
     cases: Callable[[], Iterator[Case]]
     ask: Callable[[Case], Any]
+    siblings: tuple[Sibling, ...] = ()
+
+    def grids(self) -> Iterator[tuple[str, Callable[[], Iterator[Case]]]]:
+        """Each NumPy function the rule stands for, primary first, with its grid of calls."""
+        yield self.numpy, self.cases
+        for sibling in self.siblings:
+            yield sibling.numpy, sibling.cases
 
 
 def _cases(shapes: Sequence[Any], arguments: Sequence[tuple[tuple[Any, ...], tuple[tuple[str, Any], ...]]],
@@ -301,9 +316,13 @@ KEYS: tuple[Any, ...] = (
 
 
 def _rules() -> list[Rule]:
+    like_shapes = (None, 2, -1, (), (0, 3), (2, 3), (2, -1))
+    like_cases = _cases(_one(SHAPES), [((), _kw(shape=s)) for s in like_shapes])
+    full_like_cases = _cases(_one(SHAPES), [((0,), _kw(shape=s)) for s in like_shapes])
     rules = [
         Rule("broadcast", "broadcast_shapes", _cases(PAIRS, [((), ())], "shapes"),
-             lambda c: sr.broadcast(*c.shapes)),
+             lambda c: sr.broadcast(*c.shapes),
+             siblings=(Sibling("add", _cases(PAIRS, [((), ())])),)),
         Rule("broadcast_arrays", "broadcast_arrays", _cases(PAIRS, [((), ())]),
              lambda c: sr.broadcast_arrays(*c.shapes)),
         Rule("broadcast_to", "broadcast_to", _cases(_one(SHAPES), [((t,), ()) for t in SHAPES]),
@@ -376,9 +395,13 @@ def _rules() -> list[Rule]:
         Rule("searchsorted", "searchsorted", _cases([(a, v) for a in SHAPES for v in ((), (2,), (2, 3), (0,))],
                                                     [((), ())]),
              lambda c: sr.searchsorted(*c.shapes)),
-        Rule("like", "zeros_like",
-             _cases(_one(SHAPES), [((), _kw(shape=s)) for s in (None, 2, -1, (), (0, 3), (2, 3))]),
-             lambda c: sr.like(c.shapes[0], dict(c.keywords)["shape"])),
+        Rule("like", "zeros_like", like_cases,
+             lambda c: sr.like(c.shapes[0], dict(c.keywords)["shape"]),
+             siblings=(
+                 Sibling("ones_like", like_cases),
+                 Sibling("empty_like", like_cases),
+                 Sibling("full_like", full_like_cases),
+             )),
     ]
     rules += [_reduction(name) for name in sr.reduce_shape_names()]
     return rules
@@ -533,7 +556,10 @@ def rule_shards(shards: int) -> list[list[Rule]]:
     """Partition `RULES` into `shards` lists balanced by number of grid calls."""
     if shards <= 1:
         return [list(RULES)]
-    weighted = sorted(((sum(1 for _ in rule.cases()), i, rule) for i, rule in enumerate(RULES)), reverse=True)
+    weighted = sorted(
+        ((sum(1 for _, cases in rule.grids() for _ in cases()), i, rule) for i, rule in enumerate(RULES)),
+        reverse=True,
+    )
     buckets: list[tuple[int, int, list[Rule]]] = [(0, index, []) for index in range(shards)]
     for weight, _, rule in weighted:
         buckets.sort(key=lambda item: (item[0], item[1]))
@@ -556,37 +582,38 @@ def measure_shapes(
     raises: dict[str, set[str]] = defaultdict(set)
     counts: dict[str, int] = {}
     for rule in rules:
-        calls = library.calls(rule.numpy)
-        numpy_call = reference.call(rule.numpy)
         kinds: dict[tuple[str, str], list[Any]] = {}
         made = 0
-        for case in rule.cases():
-            numpy_answer = reference.answer(case.function(numpy_call), case.operands())
-            kind = refusal_kind(rule, case) if isinstance(numpy_answer, BaseException) else ""
-            if isinstance(numpy_answer, BaseException) and library is reference:
-                raises[f"{rule.name}|{kind}"].add(library.classify(numpy_answer))
-            if library is reference:
-                made += 1
-                continue
-            for call in calls or [libraries.Call(NO_COUNTERPART, library.call(rule.numpy))]:
-                answer = library.answer(case.function(call.function), case.operands())
-                made += 1
-                found = outcome(numpy_answer, answer)
-                if found == REFUSED:
-                    raises[f"{rule.name}|{own_kind(rule, case, profile, kind)}"].add(library.classify(answer))
-                elif found == LIBRARY_REFUSES and profile is not None:
-                    # A refusal the library makes alone, as torch's of a negative step, keyed as its profile refuses.
-                    own = own_kind(rule, case, profile, "unclassified")
-                    if own != "unclassified":
-                        raises[f"{rule.name}|{own}"].add(library.classify(answer))
-                key = (call.label, found)
-                example = (case.size(), case.text(rule.numpy), answer_text(numpy_answer, reference),
-                           answer_text(answer, library))
-                if key not in kinds:
-                    kinds[key] = [0, example]
-                kinds[key][0] += 1
-                if example[0] < kinds[key][1][0]:
-                    kinds[key][1] = example
+        for numpy_name, cases in rule.grids():
+            calls = library.calls(numpy_name)
+            numpy_call = reference.call(numpy_name)
+            for case in cases():
+                numpy_answer = reference.answer(case.function(numpy_call), case.operands())
+                kind = refusal_kind(rule, case) if isinstance(numpy_answer, BaseException) else ""
+                if isinstance(numpy_answer, BaseException) and library is reference:
+                    raises[f"{rule.name}|{kind}"].add(library.classify(numpy_answer))
+                if library is reference:
+                    made += 1
+                    continue
+                for call in calls or [libraries.Call(NO_COUNTERPART, library.call(numpy_name))]:
+                    answer = library.answer(case.function(call.function), case.operands())
+                    made += 1
+                    found = outcome(numpy_answer, answer)
+                    if found == REFUSED:
+                        raises[f"{rule.name}|{own_kind(rule, case, profile, kind)}"].add(library.classify(answer))
+                    elif found == LIBRARY_REFUSES and profile is not None:
+                        # A refusal the library makes alone, as torch's of a negative step, keyed by its profile.
+                        own = own_kind(rule, case, profile, "unclassified")
+                        if own != "unclassified":
+                            raises[f"{rule.name}|{own}"].add(library.classify(answer))
+                    key = (call.label, found)
+                    example = (case.size(), case.text(numpy_name), answer_text(numpy_answer, reference),
+                               answer_text(answer, library))
+                    if key not in kinds:
+                        kinds[key] = [0, example]
+                    kinds[key][0] += 1
+                    if example[0] < kinds[key][1][0]:
+                        kinds[key][1] = example
         counts[rule.name] = made
         if library is not reference:
             shapes[rule.name] = [
@@ -743,7 +770,7 @@ functions, which come from the rules.
 
 def measured_names() -> list[str]:
     """Every NumPy name the comparison calls, in a fixed order."""
-    names = [rule.numpy for rule in RULES] + [row.numpy for row in ROWS]
+    names = [numpy_name for rule in RULES for numpy_name, _ in rule.grids()] + [row.numpy for row in ROWS]
     names += generator.ufunc_names() + list(generator.REDUCTIONS) + list(generator.PRODUCTS)
     names += ["result_type", "can_cast"]
     return list(dict.fromkeys(names))

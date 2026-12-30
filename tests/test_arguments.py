@@ -1157,6 +1157,14 @@ def test_facts_must_be_facts_at_integer_sizes() -> None:
         ("vecdot", lambda: sr.vecdot((3,), (3,), facts=1)),  # type: ignore[arg-type]
         ("vstack", lambda: sr.vstack([(3,), (3,)], facts=1)),  # type: ignore[arg-type]
         ("where", lambda: sr.where((3,), (3,), (3,), facts=1)),  # type: ignore[arg-type]
+        ("diverge", lambda: sr.diverge("numpy", "torch", "broadcast", (3,), facts=1)),  # type: ignore[arg-type]
+        (
+            "diverge_chain",
+            lambda: sr.diverge_chain(
+                "numpy", "torch", sr.chains.Chain({"x": (3,)}, [sr.chains.Step("transpose", sr.chains.Ref("x"))]),
+                facts=1,  # type: ignore[arg-type]
+            ),
+        ),
     ]
     import inspect
 

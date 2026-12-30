@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import functools
 import itertools
+import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1315,6 +1316,16 @@ def negate(condition: Condition) -> Condition:
 _NEGATED_CACHE_SIZE = 1 << 14
 _negated_cache: dict[Condition, Condition] = {}
 _negated_lock = threading.Lock()
+
+
+def _reset_negated_lock() -> None:
+    # The parent may have forked while another thread held this lock.
+    global _negated_lock
+    _negated_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_negated_lock)
 
 
 def _store_negated(condition: Condition, opposite: Condition) -> None:

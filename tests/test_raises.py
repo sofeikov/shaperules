@@ -120,6 +120,30 @@ def test_the_maps_hold_what_was_measured() -> None:
     assert raises.JAX64["tile", "negative-size"] == "MLIRError"
 
 
+def test_multi_function_rules_name_narrowest_common_class_468() -> None:
+    # Issue #468: JAX's broadcast_shapes raises ValueError while a + b raises TypeError for equal-rank mismatches,
+    # and jnp.zeros_like raises TypeError while jnp.empty_like raises MLIRError for negative shapes.
+    for x64 in (False, True):
+        jax = sr.library("jax", x64=x64)
+        bcast = jax.broadcast((32, 10), (32, 12))
+        assert isinstance(bcast, sr.Refused) and bcast.refusal.kind == "broadcast"
+        assert bcast.refusal.raises == "Exception"
+        for bad_shape in (-1, (2, -1)):
+            liked = jax.like((3,), bad_shape)
+            assert isinstance(liked, sr.Refused) and liked.refusal.kind == "negative-size"
+            assert liked.refusal.raises == "Exception"
+    torch = sr.library("torch")
+    assert torch.broadcast((32, 10), (32, 12)).refusal.raises == "RuntimeError"  # type: ignore[union-attr]
+    assert torch.like((3,), (2, -1)).refusal.raises == "RuntimeError"  # type: ignore[union-attr]
+    mlx = sr.library("mlx")
+    assert mlx.broadcast((32, 10), (32, 12)).refusal.raises == "ValueError"  # type: ignore[union-attr]
+    assert mlx.like((3,), (2, -1)).refusal.raises == "ValueError"  # type: ignore[union-attr]
+    strict = sr.library("array-api-strict")
+    assert strict.broadcast((32, 10), (32, 12)).refusal.raises == "ValueError"  # type: ignore[union-attr]
+    assert sr.broadcast((32, 10), (32, 12)).refusal.raises == "ValueError"  # type: ignore[union-attr]
+    assert sr.like((3,), (2, -1)).refusal.raises == "ValueError"  # type: ignore[union-attr]
+
+
 def test_a_profile_holds_its_map_read_only() -> None:
     held = TORCH.raises
     assert held == raises.TORCH

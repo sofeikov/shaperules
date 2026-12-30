@@ -291,7 +291,8 @@ def test_every_rule_with_an_integer_argument_has_slots() -> None:
     # A rule added later that takes an integer, an axis or a shape gets its slots here.
     without = {
         "argwhere", "as_shape", "broadcast_arrays", "broadcast_pair", "can_cast", "clip", "column_stack", "dim",
-        "dot", "dstack", "flatnonzero", "fmt", "fmt_shape", "fresh", "function_shape", "hstack", "inner",
+        "diverge", "diverge_chain", "dot", "dstack", "flatnonzero", "fmt", "fmt_shape", "fresh", "function_shape",
+        "hstack", "inner",
         "is_known", "library", "match_pair", "match_shapes", "matmul", "nonzero", "outer", "parse", "product_dtype",
         "reduce_dtype", "reduce_shape", "reduce_shape_names", "repair_graph", "repairs", "requires", "result_type",
         "searchsorted", "shape", "slice_length", "substitute", "substitute_shape", "sym", "synthesize_adapter",

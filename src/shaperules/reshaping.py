@@ -44,6 +44,7 @@ from .dims import (
     add,
     as_shape,
     at_least,
+    at_most,
     dim,
     equal,
     exact_div,
@@ -211,7 +212,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         # A name the facts fix is written as its value: with `k == 4`, 1 element into `(-1, k)` never divides,
         # and with `k == 3`, 6 elements into `(k, -1)` are `(k, 2)`.
         for fixed_total, fixed_rest in known._ways(total, rest):
-            if _never_fits(fixed_total, fixed_rest):
+            if _always_nonpositive(fixed_rest) or _never_fits(fixed_total, fixed_rest):
                 return Refused(mismatch)
             fixed = 0 if isinstance(fixed_total, int) and fixed_total == 0 else exact_div(fixed_total, fixed_rest)
             if (
@@ -268,7 +269,11 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             if isinstance(fixed_total, AnyDim) or isinstance(fixed_rest, (AnyDim, int)):
                 continue
             cand = _reduce_quotient(fixed_total, fixed_rest)
-            if cand is not None and set(names(cand[0])) <= allowed and set(names(cand[1])) <= allowed:
+            if cand is not None and set(forms.names(cand[0])) <= allowed and set(forms.names(cand[1])) <= allowed:
+                if _always_nonpositive(cand[0]) or _never_divides(cand[1], cand[2]):
+                    return Refused(mismatch)
+                if _always_nonpositive(cand[1]):
+                    continue
                 reduced = cand
                 break
     if reduced is not None and _never_divides(reduced[1], reduced[2]):
@@ -343,6 +348,8 @@ def _factored_reshape(total: Dim, rest: Dim, known: Facts) -> tuple[Dim, bool] |
     for num, den in dict.fromkeys(((total, rest), *known._ways(total, rest))):
         if isinstance(num, AnyDim) or isinstance(den, AnyDim):
             continue
+        if _always_nonpositive(den):
+            return False
         k = _content(den)
         if k <= 1:
             continue
@@ -478,13 +485,17 @@ def _signed(
     """
     first = fmt(cast(Dim, asked[doubtful[0]]))
     reason = f"reshape: the size {first} in {wanted} may be negative, where it is not the size of its axis"
-    plain = _reshape(operand, asked, wanted)
-    likely = plain.likely if isinstance(plain, Unknown) else plain
-    if len(doubtful) > _SIGNED_MOST:
-        return Unknown(reason, likely)
     facts = ACTIVE.get()
+    if len(doubtful) > _SIGNED_MOST:
+        plain_when = all_of(*(compare(cast(Dim, asked[i]), ">=", 0) for i in doubtful))
+        if plain_when.under(facts) is False:
+            return Unknown(reason)
+        plain = _reshape(operand, asked, wanted)
+        likely = plain.likely if isinstance(plain, Unknown) else plain
+        return Unknown(reason, likely)
     holes = sum(1 for d in asked if d is None)
     two = refused("reshape-two-unknowns", "reshape: only one size can be -1")
+    likely = None
     readings: list[tuple[Condition, Outcome[Shape]]] = []
     for signs in product((False, True), repeat=len(doubtful)):
         below = [i for i, sign in zip(doubtful, signs, strict=True) if sign]
@@ -492,8 +503,12 @@ def _signed(
             compare(cast(Dim, asked[i]), "<=" if sign else ">=", -1 if sign else 0)
             for i, sign in zip(doubtful, signs, strict=True)
         ))
+        if when.under(facts) is False:
+            continue
         found: list[tuple[Condition, Outcome[Shape]]] = []
         if not below:
+            plain = _reshape(operand, asked, wanted)
+            likely = plain.likely if isinstance(plain, Unknown) else plain
             found.append((when, plain))
         elif any_negative:
             if len(below) + holes > 1:
@@ -509,11 +524,13 @@ def _signed(
                     compare(cast(Dim, asked[i]), "==" if one else "<=", -1 if one else -2)
                     for i, one in zip(below, ones, strict=True)
                 ))
+                branch = when & within
+                if branch.under(facts) is False:
+                    continue
                 minus = [i for i, one in zip(below, ones, strict=True) if one]
                 if len(minus) + holes > 1:
-                    found.append((when & within, two))
+                    found.append((branch, two))
                 elif len(minus) < len(below):
-                    branch = when & within
                     if negative_unknown is not None:
                         answer = _reshape_negative(
                             operand,
@@ -530,8 +547,8 @@ def _signed(
                         found.append((branch, refused("reshape-size", message)))
                 else:
                     hole = _reshape(operand, [None if j == minus[0] else d for j, d in enumerate(asked)], wanted)
-                    found.append((when & within, hole))
-        readings.extend((condition, answer) for condition, answer in found if condition.under(facts) is not False)
+                    found.append((branch, hole))
+        readings.extend(found)
     answers = [answer for _, answer in readings]
     if answers and all(isinstance(answer, Refused) for answer in answers):
         refusals = cast("list[Refused]", answers)
@@ -543,6 +560,9 @@ def _signed(
         return refusals[0]
     if answers and all(isinstance(answer, Known) and answer == answers[0] for answer in answers):
         return answers[0]
+    if likely is None and answers:
+        first_answer = answers[0]
+        likely = first_answer.likely if isinstance(first_answer, Unknown) else first_answer
     return with_cases(Unknown(reason, likely), [partial(_signed_cases, tuple(readings))])
 
 
@@ -558,6 +578,15 @@ def _signed_cases(readings: Sequence[tuple[Condition, Outcome[Shape]]]) -> Split
         else:
             cases.append(Case(when, cast("Known[Sizes] | Refused", answer)))
     return split(cases)
+
+
+def _always_nonpositive(value: Dim) -> bool:
+    """Whether a size or difference is provably `<= 0` for every assignment."""
+    if isinstance(value, AnyDim):
+        return False
+    if isinstance(value, int):
+        return value <= 0
+    return at_most(value, 0)
 
 
 def _a_multiple_of(rest: Dim, total: Dim) -> bool:
