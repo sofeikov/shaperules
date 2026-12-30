@@ -53,7 +53,7 @@ from .dims import (
     substitute,
 )
 from .facts import _RANK, Facts
-from .forms import PolyForm
+from .forms import Floor, PolyForm
 from .layout import Layout, Reshaped, Stride
 from .outcome import Known, Outcome, Unknown
 from .reshaping import reshape
@@ -409,6 +409,7 @@ class _Sizes:
         self.witness = self._find_witness(source, (*source, *strides, *target))
         self.concrete = all(type(value) is int for value in (*source, *strides))
         self.nonempty = all(at_least(size, 1, facts) for size in source)
+        self.empty = any(self.equal(size, 0) for size in source)
 
     def _find_witness(self, source: Sizes, values: Sequence[Stride]) -> dict[str, int] | None:
         """Try a few assignments: distinct sizes of at least 2 where the facts allow it."""
@@ -491,7 +492,7 @@ class _Sizes:
         key = (whole, part)
         if key not in self._quotients:
             top, bottom = (_to_poly(self.facts.simplify(d) if self.facts is not None else d) for d in key)
-            found = None if top is None or bottom is None else _quotient(top, bottom)
+            found = None if top is None or bottom is None else _quotient_with_facts(top, bottom, self.facts)
             self._quotients[key] = None if found is None else normalize(found)
         return self._quotients[key]
 
@@ -675,6 +676,8 @@ class _Search:
             if (
                 out
                 and (not literal or (type(out[-1][0]) is int and type(size) is int))
+                and not self.sizes.equal(out[-1][0], 0)
+                and not self.sizes.equal(size, 0)
                 and self.sizes.linked(out[-1][1], size, stride)
             ):
                 out[-1] = (mul(out[-1][0], size), stride)
@@ -754,6 +757,8 @@ class _Search:
         """
         if not self.models_buffers:
             return 1
+        if self.sizes.empty:
+            return 0
         bound = 0
         for group in groups:
             last: tuple[int, int] | None = None
@@ -1087,25 +1092,118 @@ class _Refined(NamedTuple):
     demand: tuple[Counts, ...]
 
 
-def _refine(src_dims: Sequence[Dim], tgt_dims: Sequence[Dim], facts: Facts | None) -> _Refined | None:
-    """Split source modes and target axes into common atomic factors, or None where their products do not match."""
-    n_src = len(src_dims)
-    factored: list[FactoredMode] = []
-    for size in (*src_dims, *tgt_dims):
-        poly = _to_poly(facts.simplify(size) if facts is not None else size)
-        if poly is None:
+def _floor_divisors(polys: Sequence[PolyForm], facts: Facts) -> dict[str, set[int]]:
+    """Collect the `Floor.div` values appearing over each `facts._divisors` name inside `polys`."""
+    found: dict[str, set[int]] = {}
+    seen_floors: set[Floor] = set()
+    stack: list[PolyForm] = list(polys)
+    while stack:
+        poly = stack.pop()
+        if poly._depth == 0:
+            continue
+        for mono, _ in poly.terms:
+            for atom in mono:
+                if isinstance(atom, Floor) and atom not in seen_floors:
+                    seen_floors.add(atom)
+                    for name in forms.names(atom.inner):
+                        if facts._divisors.get(name, 1) > 1:
+                            found.setdefault(name, set()).add(atom.div)
+                    stack.append(atom.inner)
+    return found
+
+
+def _divisor_subs(polys: Sequence[PolyForm], facts: Facts, *, minimal: bool) -> dict[str, PolyForm]:
+    """Build `name -> step * (name // step)` substitutions implied by `facts._divisors` for `Floor` names."""
+    if not facts._divisors:
+        return {}
+    subs: dict[str, PolyForm] = {}
+    for name, seen_divs in _floor_divisors(polys, facts).items():
+        fact_div = facts._divisors[name]
+        if minimal:
+            matching = [div for div in seen_divs if fact_div % div == 0]
+            if not matching:
+                continue
+            step = math.lcm(*matching)
+        else:
+            step = fact_div
+        subs[name] = forms.scale(forms.floor_div(forms.atom(name), step), step)
+    return subs
+
+
+def _apply_subs(polys: Sequence[PolyForm], subs: Mapping[str, PolyForm]) -> list[PolyForm] | None:
+    """Substitute `subs` into each polynomial, returning None if any exceeds form bounds."""
+    out: list[PolyForm] = []
+    floor_cache: dict[Floor, PolyForm] = {}
+    for poly in polys:
+        replaced = forms.substitute_bounded(poly, subs, _floor_cache=floor_cache)
+        if replaced is None:
             return None
+        out.append(replaced)
+    return out
+
+
+def _quotient_with_facts(top: PolyForm, bottom: PolyForm, facts: Facts | None) -> PolyForm | None:
+    """Divide `top` by `bottom` as `_quotient` does, expanding `facts._divisors` names when needed."""
+    found = _quotient(top, bottom)
+    if found is not None or facts is None or not facts._divisors:
+        return found
+    divisor = forms.as_constant(bottom)
+    if divisor is not None and divisor > 1:
+        subs = {
+            name: forms.scale(forms.floor_div(forms.atom(name), divisor), divisor)
+            for name in dict.fromkeys(forms.names(top))
+            if facts._divisors.get(name, 1) % divisor == 0
+        }
+        if subs:
+            replaced = _apply_subs((top,), subs)
+            if replaced is not None:
+                found = _quotient(replaced[0], bottom)
+                if found is not None:
+                    return found
+    for minimal in (True, False):
+        subs = _divisor_subs((top, bottom), facts, minimal=minimal)
+        if not subs:
+            continue
+        replaced = _apply_subs((top, bottom), subs)
+        if replaced is not None:
+            found = _quotient(replaced[0], replaced[1])
+            if found is not None:
+                return found
+    all_subs = {
+        name: forms.scale(forms.floor_div(forms.atom(name), facts._divisors[name]), facts._divisors[name])
+        for name in dict.fromkeys((*forms.names(top), *forms.names(bottom)))
+        if facts._divisors.get(name, 1) > 1
+    }
+    if all_subs:
+        replaced = _apply_subs((top, bottom), all_subs)
+        if replaced is not None:
+            return _quotient(replaced[0], replaced[1])
+    return None
+
+
+def _refine_polys(polys: Sequence[PolyForm], n_src: int) -> _Refined | None:
+    """Split source and target polynomials into common atomic factors, or None where their products do not match."""
+    ints: list[int] = []
+    zeros: list[bool] = []
+    syms_list: list[Counter[PolyForm]] = []
+    for poly in polys:
         content, syms, prim = _factor_poly(poly)
         if content == 0:
-            return None
+            # Track a zero-sized axis as its own indivisible atom so matching zeros can be aligned/permuted
+            # without dropping zero constraints or sending 0 through primitive/coprime factorization.
+            zeros.append(True)
+            ints.append(1)
+            syms_list.append(Counter())
+            continue
+        zeros.append(False)
         if prim != forms.const(1):
             syms[prim] += 1
-        factored.append((content, syms))
+        ints.append(content)
+        syms_list.append(syms)
 
     # Cross-axis primitive division refinement (handles (n*n - 1) vs (n - 1, n + 1)).
-    ints: list[int] = []
     factors: list[Counter[Dim]] = []
-    for (content, _), refined in zip(factored, _refine_primitives([syms for _, syms in factored]), strict=True):
+    for index, (content, refined) in enumerate(zip(ints, _refine_primitives(syms_list), strict=True)):
         counts: Counter[Dim] = Counter()
         for factor, times in refined.items():
             value = forms.as_constant(factor)
@@ -1113,15 +1211,17 @@ def _refine(src_dims: Sequence[Dim], tgt_dims: Sequence[Dim], facts: Facts | Non
                 counts[normalize(factor)] += times
             else:
                 content *= value**times
-        ints.append(content)
+        ints[index] = content
         factors.append(counts)
 
     # Keep integer contents unsplit when their multisets (>1) already match 1-to-1;
     # otherwise refine them into a pairwise-coprime GCD basis without factoring large primes.
     matched = Counter(v for v in ints[:n_src] if v > 1) == Counter(v for v in ints[n_src:] if v > 1)
     basis = [] if matched else _coprime_base(v for v in ints if v > 1)
-    for content, counts in zip(ints, factors, strict=True):
-        if content > 1:
+    for is_zero, content, counts in zip(zeros, ints, factors, strict=True):
+        if is_zero:
+            counts[0] += 1
+        elif content > 1:
             counts.update({content: 1} if matched else _coprime_factors(content, basis))
 
     # Order the distinct atoms deterministically.
@@ -1131,6 +1231,30 @@ def _refine(src_dims: Sequence[Dim], tgt_dims: Sequence[Dim], facts: Facts | Non
     if [sum(column) for column in zip(*supply, strict=True)] != [sum(column) for column in zip(*demand, strict=True)]:
         return None
     return _Refined(atoms, supply, demand)
+
+
+def _refine(src_dims: Sequence[Dim], tgt_dims: Sequence[Dim], facts: Facts | None) -> _Refined | None:
+    """Split source modes and target axes into common atomic factors, or None where their products do not match."""
+    n_src = len(src_dims)
+    polys: list[PolyForm] = []
+    for size in (*src_dims, *tgt_dims):
+        poly = _to_poly(facts.simplify(size) if facts is not None else size)
+        if poly is None:
+            return None
+        polys.append(poly)
+    found = _refine_polys(polys, n_src)
+    if found is not None or facts is None or not facts._divisors:
+        return found
+    for minimal in (True, False):
+        subs = _divisor_subs(polys, facts, minimal=minimal)
+        if not subs:
+            continue
+        replaced = _apply_subs(polys, subs)
+        if replaced is not None:
+            found = _refine_polys(replaced, n_src)
+            if found is not None:
+                return found
+    return None
 
 
 class _Plan(NamedTuple):

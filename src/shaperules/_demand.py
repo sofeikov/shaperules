@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias, cast
 from . import forms
 from ._context import LIBRARY
 from ._libraries import Library
+from ._read import is_one
 from .axes import _normalize_axis
 from .cases import AllOf, Case, Cases, Compare, Condition, Split
 from .chains import _SHAPE_RULES, Ref, Step
@@ -1722,9 +1723,26 @@ def _operand_ranks(call: _EdgeCall, out_rank: int | None) -> tuple[int, ...] | N
 
     A rule adds or takes away at most the axes its parameters name. An operand
     with no axes is always asked about: some libraries read it as one with one.
+    Where the output's rank is open, parameters that fix the operand's rank
+    (explicit `transpose` `axes`, or per-axis `pad_width` sequences) still
+    determine it.
     """
     rule = call.rule
     if out_rank is None:
+        if rule is Rule.TRANSPOSE:
+            axes = call.get("axes")
+            if isinstance(axes, (tuple, list)):
+                return (len(axes),)
+            if is_one(axes):
+                return (1,)
+        elif rule is Rule.PAD:
+            pad_width = call.get("pad_width")
+            if (
+                isinstance(pad_width, (tuple, list))
+                and len(pad_width) >= 2
+                and all(isinstance(item, (tuple, list)) for item in pad_width)
+            ):
+                return (len(pad_width),)
         return None
     if rule is Rule.TILE:
         return tuple(range(out_rank, -1, -1))

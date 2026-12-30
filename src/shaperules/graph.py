@@ -123,7 +123,7 @@ _LEADING_PATHS = 4
 Edit: TypeAlias = "StepEdit | EdgeEdit"
 """One repair edit: an in-place argument change or an edge-adapter insertion."""
 
-RepairOrder: TypeAlias = tuple["_Proof", bool, int, bool, int, bool, int, bool, int, int, bool, int, str]
+RepairOrder: TypeAlias = tuple["_Proof", bool, int, int, int, bool, int, bool, int, int, bool, int, str]
 """Deterministic sort key for a `GraphRepair`."""
 
 ShapeList: TypeAlias = tuple[Shape, ...]
@@ -1047,7 +1047,7 @@ class _Search:
         shapes = (*self.chain.inputs.values(), *(() if self.wanted is None else (self.wanted,)))
         input_names = {n for shape in self.chain.inputs.values() for n in (*names(shape), *run_names(shape))}
         most_ones = max(map(_ones, shapes), default=0)
-        nearest: dict[tuple[Any, ...], tuple[tuple[int, int, int, str], _Found]] = {}
+        nearest: dict[tuple[Any, ...], tuple[tuple[int, int, int, int, int, str], _Found]] = {}
         for one in found:
             changes = self.changes(one.draft)
             key = (
@@ -1701,7 +1701,7 @@ def _repair_order(
     # Paths past the first few of a candidate come last, so that one candidate cannot fill `max_candidates`.
     crowded = found.position >= _LEADING_PATHS
     return (
-        found.proof, crowded, len(changes), any(change.fed is not None for change in changes), other_shape,
+        found.proof, crowded, len(changes), sum(change.fed is not None for change in changes), other_shape,
         mixes_axes, edge_view_rank, not kept, lost, rank_change, _ones(result) > most_ones,
         min((change.step for change in changes), default=0), "; ".join(map(str, edits)),
     )
@@ -1760,7 +1760,15 @@ def _call_text(step: Step) -> str:
 
 
 _MISSING = object()
-_DEFAULT_AXIS_ZERO: frozenset[Rule] = frozenset({Rule.CONCATENATE, Rule.STACK})
+_DEFAULT_FIELDS: dict[tuple[Rule, str], Any] = {
+    (Rule.CONCATENATE, "axis"): 0,
+    (Rule.STACK, "axis"): 0,
+    (Rule.VECDOT, "axis"): -1,
+    (Rule.ARGPARTITION, "axis"): -1,
+    (Rule.PARTITION, "axis"): -1,
+    (Rule.DIFF, "axis"): -1,
+    (Rule.TENSORDOT, "axes"): 2,
+}
 
 
 def _has_negative_dim(shapes: Iterable[Shape], known: Facts) -> bool:
@@ -1777,10 +1785,10 @@ def _has_negative_dim(shapes: Iterable[Shape], known: Facts) -> bool:
 
 
 def _read_field(step: Step, name: str) -> Any:
-    """Read `name` from `step`, using `0` for omitted `axis` on `concatenate` and `stack`."""
+    """Read `name` from `step`, using the rule's default for omitted `axis` and `axes` arguments."""
     value = _argument(step, name, _MISSING)
     if value is _MISSING:
-        return 0 if name == "axis" and step.rule in _DEFAULT_AXIS_ZERO else None
+        return _DEFAULT_FIELDS.get((step.rule, name))
     return value
 
 
@@ -1867,20 +1875,49 @@ def _only_tuple(old: Any, new: Any) -> bool:
     return _one_size(old) and len(new) == 1 and _text(old) == _text(new[0])
 
 
-def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, int, str]:
+def _different_kind(old: Any, new: Any) -> bool:
+    """Whether `new` switches between an integer spelling and a tuple or list spelling."""
+    if type(old) is int:
+        return type(new) is not int
+    if isinstance(old, (tuple, list)):
+        return not isinstance(new, (tuple, list))
+    return False
+
+
+def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, int, int, int, str]:
     """How far edited calls are from what the user wrote, to choose between two ways to write the same calls.
 
     Fewer changed arguments are nearer, then keeping the values written (turning
     only a list or a single size into a tuple), then those in the user's own
     style: no axis from the end and no -1 where he wrote none, and no None for
-    an argument he gave.
+    an argument he gave; then matching whether he wrote an integer or a
+    sequence; then simpler (non-sequence) values before sequences.
     """
-    changed = [field for before, after in steps for field in _changed_fields(before, after)]
-    reworded = sum(not _only_tuple(old, new) for _, old, new in changed)
+    changed = [
+        (name, _argument(before, name, _MISSING), old, new)
+        for before, after in steps
+        for name, old, new in _changed_fields(before, after)
+    ]
+    reworded = sum(not _only_tuple(old, new) for _, _, old, new in changed)
+    # Count "-" against the argument the user wrote, not an omitted rule default such as `vecdot`'s `-1`.
     foreign = sum(
-        (new is None and old is not None) + ("-" in _text(new) and "-" not in _text(old)) for _, old, new in changed
+        (new is None and old is not None)
+        + ("-" in _text(new) and (written is _MISSING or "-" not in _text(written)))
+        for _, written, old, new in changed
     )
-    return len(changed), reworded, foreign, "; ".join(_text(new) for _, _, new in changed)
+    other_kind = sum(_different_kind(old, new) for _, _, old, new in changed)
+    nested = sum(isinstance(new, (tuple, list)) for _, _, _, new in changed)
+    return len(changed), reworded, foreign, other_kind, nested, "; ".join(_text(new) for _, _, _, new in changed)
+
+
+def _format_shape_item(item: Any) -> str:
+    """Format one item of a shape-like step argument, leaving `-1` and valid dimensions unquoted."""
+    if type(item) is int and item < 0:
+        return str(item)
+    try:
+        return fmt(as_shape((item,))[0])
+    except (TypeError, ValueError):
+        return _format_arg(item)
 
 
 def _format_shape_arg(value: Any) -> str:
@@ -1889,7 +1926,10 @@ def _format_shape_arg(value: Any) -> str:
         try:
             shape = as_shape(value)
         except (TypeError, ValueError):
-            return _format_arg(value)
+            parts = [_format_shape_item(item) for item in value]
+            if isinstance(value, list):
+                return "[" + ", ".join(parts) + "]"
+            return f"({parts[0]},)" if len(parts) == 1 else "(" + ", ".join(parts) + ")"
         if isinstance(value, list):
             return "[" + ", ".join(fmt(d) for d in shape) + "]"
         return fmt_shape(shape)
