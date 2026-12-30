@@ -1453,6 +1453,32 @@ def test_expanded_bounded_matches_and_stops_at_limit() -> None:
     bounded = same.cases._expanded_bounded(256)
     assert bounded is not None and len(bounded) == 3
 
+    # Identical intermediate shapes stay unmerged during expansion so later splits still prune FALSE branches.
+    from shaperules.cases import Case, Cases, Split
+
+    s1 = Split((Case(compare("n", "==", 0), Known((0,))), Case(compare("n", ">=", 1), Known((sr.dim("m"),)))))
+    s2 = Split((Case(compare("m", "==", 0), Known((0,))), Case(compare("m", ">=", 1), Known((1,)))))
+    s3 = Split((Case(compare("n", "==", 0), Known((7,))), Case(compare("n", ">=", 1), Known((8,)))))
+    pruned = Cases((s1, s2, s3))
+    exp = pruned.expanded()
+    assert pruned._expanded_bounded(10) == exp
+    assert [(str(c.when), c.then) for c in exp] == [
+        ("n == 0 and m == 0", Known((0, 0, 7))),
+        ("n == 0 and m >= 1", Known((0, 1, 7))),
+        ("n >= 1 and m == 0", Known((0, 0, 8))),
+        ("n >= 1 and m >= 1", Known((sr.dim("m"), 1, 8))),
+    ]
+
+    # A trailing plain Dim picks up pins fixed by an earlier Split in both expanded() and _expanded_bounded().
+    pinned_tail = Cases((
+        Split((Case(compare("n", "==", 3), Known((1,))), Case(compare("n", "!=", 3), Known((2,))))),
+        sr.dim("n"),
+    ))
+    assert pinned_tail.expanded() == pinned_tail._expanded_bounded(10) == (
+        Case(compare("n", "==", 3), Known((1, 3))),
+        Case(compare("n", "!=", 3), Known((2, sr.dim("n")))),
+    )
+
 
 @pytest.mark.parametrize(
     "sl",
