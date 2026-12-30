@@ -1278,27 +1278,128 @@ def _is_basic_index_key(key: Any) -> bool:
     return all(item is None or item is Ellipsis or isinstance(item, slice) or is_scalar_int(item) for item in items)
 
 
-@functools.cache
-def _signature(rule: Rule) -> inspect.Signature:
-    """The signature of a shape rule."""
-    return inspect.signature(_SHAPE_RULES[rule])
+@dataclass(frozen=True, slots=True)
+class _RuleSignature:
+    """Cached parameter layout and defaults for one `Rule` (excluding `facts`)."""
+
+    rule: Rule
+    positional: tuple[str, ...]
+    var_positional: str | None
+    named: frozenset[str]
+    parameter_order: tuple[str, ...]
+    required: frozenset[str]
+    defaults: Mapping[str, Any]
+
+    def bind_args(
+        self, args: Sequence[Any], kwargs: Mapping[str, Any], *, partial: bool = False
+    ) -> _BoundStep | None:
+        """Bind positional and keyword arguments against this rule's signature.
+
+        Returns `None` when too many positional arguments are passed, an
+        argument is passed both positionally and by keyword, an unknown keyword
+        argument is passed, or (unless `partial=True`) a required parameter is
+        omitted.
+        """
+        if self.var_positional is None and len(args) > len(self.positional):
+            return None
+        raw: dict[str, Any] = dict(zip(self.positional, args, strict=False))
+        if self.var_positional is not None and len(args) > len(self.positional):
+            raw[self.var_positional] = tuple(args[len(self.positional):])
+        for name, value in kwargs.items():
+            if name not in self.named or name in raw:
+                return None
+            raw[name] = value
+        if not partial and not (self.required <= raw.keys()):
+            return None
+        explicit = {name: raw[name] for name in self.parameter_order if name in raw}
+        effective: dict[str, Any] = {}
+        for name in self.parameter_order:
+            if name in raw:
+                effective[name] = raw[name]
+            elif name == self.var_positional:
+                effective[name] = ()
+            elif name in self.defaults:
+                effective[name] = self.defaults[name]
+        return _BoundStep(self, MappingProxyType(explicit), MappingProxyType(effective))
+
+    def bind(self, step: Step, *, partial: bool = False) -> _BoundStep | None:
+        """Bind `step`'s arguments against this rule's signature, or return `None` if invalid."""
+        if step.rule is not self.rule:
+            return None
+        return self.bind_args(step.args, step.kwargs, partial=partial)
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundStep:
+    """A `Step` bound against its `_RuleSignature`.
+
+    Attributes:
+        signature: The `_RuleSignature` of the step's rule.
+        explicit: Arguments passed by the caller, keyed by parameter name in
+            signature order.
+        effective: Arguments with signature defaults (and `()` for an omitted
+            `*varargs` parameter) applied, in signature order.
+    """
+
+    signature: _RuleSignature
+    explicit: Mapping[str, Any]
+    effective: Mapping[str, Any]
+
+    @property
+    def defaults(self) -> Mapping[str, Any]:
+        """The signature's parameter defaults, keyed by parameter name."""
+        return self.signature.defaults
+
+    @property
+    def complete(self) -> bool:
+        """Whether every required parameter of the rule was supplied."""
+        return self.signature.required <= self.explicit.keys()
 
 
 @functools.cache
-def _positional_names(rule: Rule) -> tuple[str, ...]:
-    """The positional-or-keyword parameter names of `rule`, in order."""
-    return tuple(
-        param.name
-        for param in _signature(rule).parameters.values()
-        if param.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+def _rule_signature(rule: Rule) -> _RuleSignature:
+    """Return the cached `_RuleSignature` of `rule`."""
+    params = [param for param in inspect.signature(_SHAPE_RULES[rule]).parameters.values() if param.name != "facts"]
+    positional = tuple(p.name for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    var_positional = next((p.name for p in params if p.kind is inspect.Parameter.VAR_POSITIONAL), None)
+    named = frozenset(p.name for p in params if p.kind is not inspect.Parameter.VAR_POSITIONAL)
+    parameter_order = tuple(p.name for p in params)
+    required = frozenset(
+        p.name for p in params
+        if p.kind is not inspect.Parameter.VAR_POSITIONAL and p.default is inspect.Parameter.empty
     )
+    defaults = MappingProxyType({
+        p.name: p.default for p in params
+        if p.kind is not inspect.Parameter.VAR_POSITIONAL and p.default is not inspect.Parameter.empty
+    })
+    return _RuleSignature(rule, positional, var_positional, named, parameter_order, required, defaults)
+
+
+def _bind_step(step: Step, *, partial: bool = False) -> _BoundStep | None:
+    """Bind `step`'s arguments against its rule's `_RuleSignature`, or return `None` if invalid."""
+    return _rule_signature(step.rule).bind(step, partial=partial)
+
+
+def _replace_fields(step: Step, *updates: tuple[str, Any]) -> Step:
+    """Return a copy of `step` with `updates` preserving positional/keyword style."""
+    args = list(step.args)
+    kwargs = dict(step.kwargs)
+    order = _rule_signature(step.rule).positional
+    for name, value in updates:
+        if name in kwargs:
+            kwargs[name] = value
+        elif name in order and order.index(name) < len(args):
+            args[order.index(name)] = value
+        else:
+            kwargs[name] = value
+    return Step(step.rule, *args, **kwargs)
 
 
 def _argument(step: Step, name: str, default: Any = None) -> Any:
     """Read a step argument positionally or by keyword."""
     if name in step.kwargs:
         return step.kwargs[name]
-    order = _positional_names(step.rule)
+    order = _rule_signature(step.rule).positional
     if name in order:
         idx = order.index(name)
         if idx < len(step.args):

@@ -17,10 +17,7 @@ from ._demand import (
     ShapeDemand,
     SlotDemand,
     SlotKind,
-    _argument,
-    _field_order,
     _options,
-    _replace_fields,
     demand_accepts,
     demand_proven,
     exact_slot,
@@ -29,7 +26,7 @@ from ._demand import (
     slot_proven,
 )
 from ._read import as_integer
-from .chains import Ref, Step, _resolve
+from .chains import Ref, Step, _bind_step, _replace_fields, _resolve
 from .dims import AnyDim, Dim, Run, Shape, as_shape, equal, exact_div, prod, run_at, unequal
 from .facts import Facts
 from .reshaping import _one_size, _text_integer
@@ -45,14 +42,6 @@ def _shape_at(arg: Any, known: Mapping[str | int, Shape]) -> Shape | None:
         return as_shape(resolved)
     except (KeyError, TypeError, ValueError):
         return None
-
-
-def _has_field(step: Step, name: str) -> bool:
-    """Return True when `step` specifies `name` positionally or by keyword."""
-    if name in step.kwargs:
-        return True
-    order = _field_order(step.rule)
-    return name in order and order.index(name) < len(step.args)
 
 
 def _moveaxis_perm(rank: int, source: int, destination: int) -> tuple[int, ...]:
@@ -132,9 +121,12 @@ def _solve_one(
 
 def _first_operand_shape(step: Step, values: Mapping[str | int, Shape]) -> Shape | None:
     """Return the proven shape of `step`'s first array operand, or None."""
-    order = _field_order(step.rule)
+    bound = _bind_step(step, partial=True)
+    if bound is None:
+        return None
+    order = bound.signature.positional
     name = "shape" if "shape" in order else order[0] if order else None
-    arg = None if name is None else _argument(step, name)
+    arg = None if name is None else bound.explicit.get(name)
     if arg is None:
         return None
     if step.rule in (Rule.CONCATENATE, Rule.STACK):
@@ -282,7 +274,8 @@ def _same_sizes(order: Sequence[int], kinds: Sequence[int], limit: int) -> Itera
 
 def _local_perm_neighbors(step: Step, rank: int, limit: int) -> list[tuple[int, ...]]:
     """Identity, reverse and swaps, those near the axes a step names first, then the other orders up to `limit`."""
-    written = _argument(step, "axes")
+    bound = _bind_step(step, partial=True)
+    written = None if bound is None else bound.explicit.get("axes")
     if rank and isinstance(written, Sequence) and not isinstance(written, (str, bytes)):
         try:
             base_list = [int(a) % rank for a in written]
@@ -316,7 +309,9 @@ def _solve_swapaxes(
     if in_shape is None or run_at(in_shape) is not None:
         return []
     rank = len(in_shape)
-    first, second = _argument(step, "axis1"), _argument(step, "axis2")
+    bound = _bind_step(step, partial=True)
+    first = None if bound is None else bound.explicit.get("axis1")
+    second = None if bound is None else bound.explicit.get("axis2")
     edits: list[Step] = []
     for i, j in (*itertools.combinations(range(rank), 2), *((i, i) for i in range(rank))):
         swapped = list(in_shape)
@@ -362,7 +357,8 @@ def _solve_reduce(
     limit: int,
 ) -> list[Step]:
     """Solve `(axis, keepdims)` via DP subsequence alignment for any rank."""
-    keepdims = bool(_argument(step, "keepdims", False))
+    bound = _bind_step(step, partial=True)
+    keepdims = False if bound is None else bool(bound.effective.get("keepdims", False))
     # An arg reduction takes one axis or all of them, never a tuple.
     one_axis = step.rule is Rule.ARG_REDUCE
     edits: list[Step] = []
@@ -412,7 +408,7 @@ def _solve_reduce(
     elif out_demand.kind is PatternKind.SUFFIX:
         t_slots = out_demand.slots
         # For suffix demands (like broadcast upstream), check keepdims=True first.
-        cur_axis = _argument(step, "axis")
+        cur_axis = None if bound is None else bound.explicit.get("axis")
         if cur_axis is None:
             edits.append(_reduction(step, None, True))
         elif isinstance(cur_axis, int):
@@ -463,7 +459,8 @@ def _suffix_results(slots: Sequence[SlotDemand], rank: int, facts: Facts | None)
 
 def _reduction(step: Step, axis: Any, keepdims: bool) -> Step:
     """The reduction `step` over `axis`, with `keepdims` written only where it changes."""
-    if bool(_argument(step, "keepdims", False)) == keepdims:
+    bound = _bind_step(step, partial=True)
+    if (False if bound is None else bool(bound.effective.get("keepdims", False))) == keepdims:
         return _replace_fields(step, ("axis", axis))
     return _replace_fields(step, ("axis", axis), ("keepdims", keepdims))
 
@@ -615,7 +612,8 @@ def _solve_reshape(
     limit: int,
 ) -> list[Step]:
     """Solve `reshape` `newshape` directly from `out_demand` at any DAG depth."""
-    if not _has_field(step, "newshape"):
+    bound = _bind_step(step, partial=True)
+    if bound is None or "newshape" not in bound.explicit:
         return []
     edits: list[Step] = []
 
@@ -641,7 +639,7 @@ def _solve_reshape(
                     edits.append(_replace_fields(step, ("newshape", tuple(exact_spec))))
 
     # One entry of the written newshape anew: the size the others leave it, and -1.
-    newshape = _argument(step, "newshape")
+    newshape = bound.explicit["newshape"]
     if isinstance(newshape, Sequence) and not isinstance(newshape, (str, bytes)):
         dims = list(newshape)
         if not isinstance(newshape, tuple):
@@ -694,7 +692,8 @@ def _solve_broadcast_to(
     limit: int,
 ) -> list[Step]:
     """Solve `broadcast_to` target directly from `out_demand` at any DAG depth."""
-    if not _has_field(step, "target"):
+    bound = _bind_step(step, partial=True)
+    if bound is None or "target" not in bound.explicit:
         return []
     targets = instantiate_targets(out_demand, None, facts=facts, limit=limit)
     if not targets and in_shape is not None and run_at(in_shape) is None:
@@ -708,7 +707,7 @@ def _solve_broadcast_to(
         proven = [target for target in unique if demand_proven(out_demand, target, facts)]
         targets = (proven + [target for target in unique if target not in proven])[:limit]
     edits = [_replace_fields(step, ("target", target)) for target in targets]
-    target_arg = _argument(step, "target")
+    target_arg = bound.explicit["target"]
     if _one_size(target_arg):
         edits.append(_replace_fields(step, ("target", (target_arg,))))
     return edits
@@ -723,9 +722,10 @@ def _solve_index(
 ) -> list[Step]:
     """Solve basic `index` key edits: add/remove/move `None` and int <-> unit-slice."""
     del in_shape, out_demand, facts
-    if not _has_field(step, "key"):
+    bound = _bind_step(step, partial=True)
+    if bound is None or "key" not in bound.explicit:
         return []
-    key = _argument(step, "key")
+    key = bound.explicit["key"]
     items: list[Any] = list(key) if isinstance(key, tuple) else [key]
     variants: list[object] = []
     seen: set[str] = set()
@@ -789,26 +789,12 @@ def _solve_join(
     return edits
 
 
-def _binary_operands(step: Step) -> tuple[Any, Any] | None:
-    """Read `(a, b)` operands of a binary contraction, or None if missing, duplicated, or over-supplied."""
-    order = _field_order(step.rule)
-    if len(step.args) > len(order):
-        return None
-    for idx, name in enumerate(order):
-        if idx < len(step.args) and name in step.kwargs:
-            return None
-    if not (_has_field(step, "a") and _has_field(step, "b")):
-        return None
-    return _argument(step, "a"), _argument(step, "b")
-
-
 def _solve_exchange(step: Step) -> list[Step]:
     """Exchange the two operands of a binary contraction."""
-    operands = _binary_operands(step)
-    if operands is None:
+    bound = _bind_step(step)
+    if bound is None or "a" not in bound.explicit or "b" not in bound.explicit:
         return []
-    a, b = operands
-    return [_replace_fields(step, ("a", b), ("b", a))]
+    return [_replace_fields(step, ("a", bound.explicit["b"]), ("b", bound.explicit["a"]))]
 
 
 def _solve_tensordot(
@@ -820,12 +806,12 @@ def _solve_tensordot(
 ) -> list[Step]:
     """Solve `tensordot` operand exchange or contraction `axes`."""
     del out_demand
-    edits = _solve_exchange(step)
-    operands = _binary_operands(step)
-    if operands is None:
-        return edits
-    a = _shape_at(operands[0], values)
-    b = _shape_at(operands[1], values)
+    bound = _bind_step(step)
+    if bound is None or "a" not in bound.explicit or "b" not in bound.explicit:
+        return []
+    edits = [_replace_fields(step, ("a", bound.explicit["b"]), ("b", bound.explicit["a"]))]
+    a = _shape_at(bound.explicit["a"], values)
+    b = _shape_at(bound.explicit["b"], values)
     if a is None or b is None or run_at(a) is not None or run_at(b) is not None:
         return edits
     max_n = min(len(a), len(b))
@@ -851,11 +837,11 @@ def _solve_vecdot(
 ) -> list[Step]:
     """Solve `vecdot` contraction axis."""
     del out_demand, facts
-    operands = _binary_operands(step)
-    if operands is None:
+    bound = _bind_step(step)
+    if bound is None or "a" not in bound.explicit or "b" not in bound.explicit:
         return []
-    a = _shape_at(operands[0], values)
-    b = _shape_at(operands[1], values)
+    a = _shape_at(bound.explicit["a"], values)
+    b = _shape_at(bound.explicit["b"], values)
     if a is None or b is None or run_at(a) is not None or run_at(b) is not None:
         return []
     rank = max(len(a), len(b))

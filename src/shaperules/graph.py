@@ -38,7 +38,6 @@ from ._demand import (
     ShapeDemand,
     _broadcast_target_hint,
     _operand_refs,
-    _replace_fields,
     backward_demands,
     demand_from_shape,
     instantiate_targets,
@@ -49,21 +48,21 @@ from ._demand import (
     solve_step_edits,
 )
 from ._gate import gated
-from .adapters import Adapter, _axis_inversions, _reshape_mixes_axes, _shapes_equal, _synthesize_adapter_bound
+from .adapters import Adapter, _reshape_mixes_axes, _shapes_equal, _synthesize_adapter_bound
 from .axes import normalize_axes
 from .cases import FALSE, TRUE, AllOf, AnyOf, Condition, all_of, any_of
 from .chains import (
     Chain,
     Ref,
     Step,
-    _argument,
+    _bind_step,
     _fresh_in,
     _given_by,
     _Known,
     _minted,
+    _replace_fields,
     _resolve,
     _Scalar,
-    _signature,
     _Source,
     _step_lookup,
     _step_paths,
@@ -515,6 +514,7 @@ class _Search:
         self._held: dict[tuple[Any, ...], _Source] = {}
         self._adapters: dict[tuple[_Source, Shape, Shape], tuple[Adapter, ...]] = {}
         self._adaptable: dict[tuple[Shape, Shape], bool] = {}
+        self._reshape_mixed: dict[tuple[Shape, Shape], bool] = {}
         self._runs: dict[Draft, _Run] = {}
         self._paths: dict[tuple[Any, ...], tuple[tuple[Condition, ShapeList], ...]] = {}
         self._draft_paths: dict[Draft, tuple[tuple[Condition, ShapeList], ...]] = {}
@@ -618,6 +618,13 @@ class _Search:
             before, after = (prod(cast(tuple[Dim, ...], shape)) for shape in key)
             self._adaptable[key] = equal(before, after, self.facts) and not _matches(source, target, self.facts)
         return self._adaptable[key]
+
+    def reshape_mixes_axes(self, source: Shape, target: Shape) -> bool:
+        """Whether reshaping `source` to `target` mixes axes, memoized per search."""
+        key = (source, target)
+        if key not in self._reshape_mixed:
+            self._reshape_mixed[key] = _reshape_mixes_axes(source, target, self.facts)
+        return self._reshape_mixed[key]
 
     def adapters(
         self, fed: _Fed, values: Mapping[str | int, Shape], edits: Sequence[Edit]
@@ -1103,6 +1110,7 @@ class _Search:
             most_ones=most_ones,
             facts=self.facts,
             user_values=user_values,
+            reshape_mixes_axes=self.reshape_mixes_axes,
         )
         serial = itertools.count()
         heap: list[tuple[RepairOrder, int, _Found | GraphRepair]] = [
@@ -1386,12 +1394,10 @@ def _normal_call(step: Step, values: Mapping[str | int, Shape], facts: Facts | N
     None where the arguments do not fit the rule. An argument that cannot be
     read, such as an axis out of range, is left as written.
     """
-    try:
-        bound = _signature(step.rule).bind(*step.args, **step.kwargs)
-        bound.apply_defaults()
-    except TypeError:
+    bound = _bind_step(step)
+    if bound is None:
         return None
-    call = dict(bound.arguments)
+    call = dict(bound.effective)
     try:
         if "keepdims" in call:
             call["keepdims"] = bool(call["keepdims"])
@@ -1543,10 +1549,11 @@ def _is_no_op_step(step: Step, values: Mapping[str | int, Shape]) -> bool:
     """Whether `step` (`transpose`, `swapaxes`, or `moveaxis`) leaves its operand's shape and axis order unchanged."""
     if step.rule not in _PERMUTE_RULES:
         return False
+    bound = _bind_step(step)
+    if bound is None:
+        return False
+    call = bound.effective
     try:
-        bound = _signature(step.rule).bind(*step.args, **step.kwargs)
-        bound.apply_defaults()
-        call = dict(bound.arguments)
         operands = _operand_shapes(call, values)
     except (KeyError, TypeError, ValueError):
         return False
@@ -1675,17 +1682,20 @@ def _with_item(value: Any, path: tuple[int | str, ...], new_ref: Ref | Shape) ->
 
 def _asked_shape(step: Step) -> tuple[Dim | None, ...] | None:
     """The shape `step` asks for (`reshape` or `broadcast_to`), with `None` for `-1`, or `None` if unavailable."""
+    bound = _bind_step(step, partial=True)
+    if bound is None:
+        return None
     if step.rule is Rule.RESHAPE:
-        newshape = _argument(step, "newshape", _MISSING)
-        if newshape is _MISSING or newshape is None:
+        newshape = bound.explicit.get("newshape")
+        if newshape is None:
             return None
         try:
             return tuple(_asked(newshape))
         except (RunNotModelled, TypeError, ValueError):
             return None
     if step.rule is Rule.BROADCAST_TO:
-        target = _argument(step, "target", _MISSING)
-        if target is _MISSING or target is None:
+        target = bound.explicit.get("target")
+        if target is None:
             return None
         try:
             parsed = as_shape((target,) if _one_size(target) else target)
@@ -1714,6 +1724,7 @@ def _repair_order(
     most_ones: int,
     facts: Facts | None = None,
     user_values: Mapping[str | int, Shape] | None = None,
+    reshape_mixes_axes: Callable[[Shape, Shape], bool] | None = None,
 ) -> RepairOrder:
     """The rank of the repair of `found` that makes `edits`, or without them a rank none of its repairs is before."""
     adapters = [edit.adapter for edit in edits if isinstance(edit, EdgeEdit)]
@@ -1721,11 +1732,7 @@ def _repair_order(
     mixes_axes = any(adapter.mixes_axes for adapter in adapters)
     views = [adapter.view for adapter in adapters]
     edge_view_rank = max([(0 if view.value else 2) if isinstance(view, Known) else 1 for view in views], default=0)
-    edge_inversions = sum(
-        _axis_inversions(edit.adapter.steps, src, facts)
-        for edit in edits
-        if isinstance(edit, EdgeEdit) and (src := found.values.get(edit.source_ref.to)) is not None
-    )
+    edge_inversions = sum(adapter._inversions for adapter in adapters)
     other_shape = 0
     lost = 0
     rank_change = 0
@@ -1740,7 +1747,11 @@ def _repair_order(
         asked = _asked_shape(before)
         if asked is None or not _matches_asked(out_shape, asked, facts):
             other_shape += 1
-        if before.rule is Rule.RESHAPE and _reshape_mixes_axes(in_shape, out_shape, facts):
+        if before.rule is Rule.RESHAPE and (
+            _reshape_mixes_axes(in_shape, out_shape, facts)
+            if reshape_mixes_axes is None
+            else reshape_mixes_axes(in_shape, out_shape)
+        ):
             mixes_axes = True
         kept_in = set(_shape_names(in_shape))
         if user_values is not None and (before_out := user_values.get(change.step)) is not None:
@@ -1810,16 +1821,9 @@ def _call_text(step: Step) -> str:
     return f"{step.rule}({_text(step.args)}, {_text(sorted(step.kwargs.items()))})"
 
 
-_MISSING = object()
-_DEFAULT_FIELDS: dict[tuple[Rule, str], Any] = {
-    (Rule.CONCATENATE, "axis"): 0,
-    (Rule.STACK, "axis"): 0,
-    (Rule.VECDOT, "axis"): -1,
-    (Rule.ARGPARTITION, "axis"): -1,
-    (Rule.PARTITION, "axis"): -1,
-    (Rule.DIFF, "axis"): -1,
-    (Rule.TENSORDOT, "axes"): 2,
-}
+_COMPARED_FIELDS: tuple[str, ...] = (
+    "keepdims", "axis", "axes", "source", "destination", "axis1", "axis2", "newshape", "target", "key",
+)
 
 
 def _has_negative_dim(shapes: Iterable[Shape], known: Facts) -> bool:
@@ -1835,22 +1839,31 @@ def _has_negative_dim(shapes: Iterable[Shape], known: Facts) -> bool:
     return False
 
 
-def _read_field(step: Step, name: str) -> Any:
-    """Read `name` from `step`, using the rule's default for omitted `axis` and `axes` arguments."""
-    value = _argument(step, name, _MISSING)
-    if value is _MISSING:
-        return _DEFAULT_FIELDS.get((step.rule, name))
-    return value
+def _field_changes(before: Step, after: Step) -> list[tuple[str, Any, Any, bool, Any]]:
+    """Return `(name, old, new, written, explicit_old)` for each argument where `before` and `after` differ."""
+    old_bound = _bind_step(before, partial=True)
+    new_bound = _bind_step(after, partial=True)
+    changes: list[tuple[str, Any, Any, bool, Any]] = []
+    for name in _COMPARED_FIELDS:
+        if name == "keepdims":
+            old = None if old_bound is None else old_bound.explicit.get(name)
+            new = None if new_bound is None else new_bound.explicit.get(name)
+            differs = bool(old) != bool(new)
+        else:
+            old = None if old_bound is None else old_bound.effective.get(name)
+            new = None if new_bound is None else new_bound.effective.get(name)
+            differs = _text(old) != _text(new)
+        if differs:
+            if old_bound is not None and name in old_bound.explicit:
+                changes.append((name, old, new, True, old_bound.explicit[name]))
+            else:
+                changes.append((name, old, new, False, None))
+    return changes
 
 
 def _changed_fields(before: Step, after: Step) -> list[tuple[str, Any, Any]]:
     """The arguments two calls of one rule differ in, as `(name, before, after)`."""
-    changed: list[tuple[str, Any, Any]] = []
-    for name in ("keepdims", "axis", "axes", "source", "destination", "axis1", "axis2", "newshape", "target", "key"):
-        old, new = _read_field(before, name), _read_field(after, name)
-        if (bool(old) != bool(new)) if name == "keepdims" else (_text(old) != _text(new)):
-            changed.append((name, old, new))
-    return changed
+    return [(name, old, new) for name, old, new, _, _ in _field_changes(before, after)]
 
 
 def _describe_step(before: Step, after: Step) -> str:
@@ -1944,21 +1957,17 @@ def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, int, int, i
     an argument he gave; then matching whether he wrote an integer or a
     sequence; then simpler (non-sequence) values before sequences.
     """
-    changed = [
-        (name, _argument(before, name, _MISSING), old, new)
-        for before, after in steps
-        for name, old, new in _changed_fields(before, after)
-    ]
-    reworded = sum(not _only_tuple(old, new) for _, _, old, new in changed)
+    changed = [change for before, after in steps for change in _field_changes(before, after)]
+    reworded = sum(not _only_tuple(old, new) for _, old, new, _, _ in changed)
     # Count "-" against the argument the user wrote, not an omitted rule default such as `vecdot`'s `-1`.
     foreign = sum(
         (new is None and old is not None)
-        + ("-" in _text(new) and (written is _MISSING or "-" not in _text(written)))
-        for _, written, old, new in changed
+        + ("-" in _text(new) and (not written or "-" not in _text(explicit_old)))
+        for _, old, new, written, explicit_old in changed
     )
-    other_kind = sum(_different_kind(old, new) for _, _, old, new in changed)
-    nested = sum(isinstance(new, (tuple, list)) for _, _, _, new in changed)
-    return len(changed), reworded, foreign, other_kind, nested, "; ".join(_text(new) for _, _, _, new in changed)
+    other_kind = sum(_different_kind(old, new) for _, old, new, _, _ in changed)
+    nested = sum(isinstance(new, (tuple, list)) for _, _, new, _, _ in changed)
+    return len(changed), reworded, foreign, other_kind, nested, "; ".join(_text(new) for _, _, new, _, _ in changed)
 
 
 def _format_shape_item(item: Any) -> str:

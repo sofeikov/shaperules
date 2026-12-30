@@ -23,9 +23,12 @@ from shaperules.chains import (
     Chain,
     Ref,
     Step,
+    _bind_step,
     _joined,
     _Known,
+    _replace_fields,
     _resolve,
+    _rule_signature,
     _step_lookup,
     _step_paths,
     _Trail,
@@ -44,7 +47,6 @@ from shaperules.graph import (
     _normal_call,
     _operand_refs,
     _places,
-    _replace_fields,
     _spread,
     _with_edits,
 )
@@ -2829,8 +2831,10 @@ def test_read_field_uses_non_none_axis_and_axes_defaults() -> None:
     assert _changed_fields(
         Step("tensordot", Ref("a"), Ref("b")), Step("tensordot", Ref("a"), Ref("b"), axes=2)
     ) == []
-    assert graph._read_field(Step("tensordot", Ref("a"), Ref("b")), "axes") == 2
-    assert graph._read_field(Step("tensordot", Ref("a"), Ref("b"), axes=None), "axes") is None
+    td_default = _bind_step(Step("tensordot", Ref("a"), Ref("b")))
+    td_none = _bind_step(Step("tensordot", Ref("a"), Ref("b"), axes=None))
+    assert td_default is not None and td_default.effective["axes"] == 2 and "axes" not in td_default.explicit
+    assert td_none is not None and td_none.effective["axes"] is None and td_none.explicit["axes"] is None
     for rule, field, default in (
         ("concatenate", "axis", 0),
         ("stack", "axis", 0),
@@ -2845,10 +2849,13 @@ def test_read_field_uses_non_none_axis_and_axes_defaults() -> None:
                 (Ref("a"),) if rule == "diff" else (Ref("a"), Ref("b"))
             )
         )
-        assert graph._read_field(Step(rule, *args), field) == default
-        assert graph._read_field(Step(rule, *args, **{field: None}), field) is None
-    assert graph._read_field(Step("reduce", Ref("a")), "axis") is None
-    assert graph._read_field(Step("reduce", Ref("a")), "keepdims") is None
+        omitted = _bind_step(Step(rule, *args))
+        explicit = _bind_step(Step(rule, *args, **{field: None}))
+        assert omitted is not None and omitted.effective[field] == default and field not in omitted.explicit
+        assert explicit is not None and explicit.effective[field] is None and explicit.explicit[field] is None
+    red = _bind_step(Step("reduce", Ref("a")))
+    assert red is not None and red.effective["axis"] is None and red.effective["keepdims"] is False
+    assert "axis" not in red.explicit and "keepdims" not in red.explicit
 
 
 def test_tensordot_distance_prefers_count_matching_user_style() -> None:
@@ -3068,3 +3075,69 @@ def test_repair_graph_edge_edit_preserves_adapter_inversion_order() -> None:
     found = sr.repair_graph(chain, expect=("B", "C", "Y", "X"))
     assert found
     assert str(found[0]) == "edge x -> node 0[0]: reshape((B, Y, X, C)); moveaxis(3, 1)"
+
+
+def test_bind_step_and__replace_fields() -> None:
+    """`bind_step` handles positional, keyword, varargs, defaults, and invalid args; `replace_fields` keeps style."""
+    # Positional, keyword, and defaults.
+    pos = _bind_step(Step("tensordot", Ref("a"), Ref("b"), 1))
+    kw = _bind_step(Step("tensordot", b=Ref("b"), a=Ref("a")))
+    assert pos is not None and kw is not None
+    assert dict(pos.explicit) == {"a": Ref("a"), "b": Ref("b"), "axes": 1}
+    assert dict(pos.effective) == {"a": Ref("a"), "b": Ref("b"), "axes": 1}
+    assert list(kw.explicit) == ["a", "b"]
+    assert list(kw.effective) == ["a", "b", "axes"]
+    assert kw.effective["axes"] == 2 and kw.defaults["axes"] == 2 and kw.complete is True
+    assert "facts" not in kw.defaults and "facts" not in kw.effective
+
+    # Variadic positional rules (`broadcast`, `function_shape`).
+    bcast = _bind_step(Step("broadcast", Ref("x"), Ref("y")))
+    bcast_empty = _bind_step(Step("broadcast"))
+    fn = _bind_step(Step("function_shape", "add", Ref("x"), settings={"a": 1}))
+    assert bcast is not None and bcast.explicit["shapes"] == (Ref("x"), Ref("y"))
+    assert bcast_empty is not None and "shapes" not in bcast_empty.explicit and bcast_empty.effective["shapes"] == ()
+    assert fn is not None and fn.explicit["operands"] == (Ref("x"),) and fn.effective["settings"] == {"a": 1}
+    assert _bind_step(Step("broadcast", shapes=(Ref("x"),))) is None
+
+    # Duplicate, extra positional, unknown keyword, and missing required arguments.
+    assert _bind_step(Step("matmul", Ref("a"), Ref("b"), a=Ref("c"))) is None
+    assert _bind_step(Step("matmul", Ref("a"), Ref("b"), Ref("c"))) is None
+    assert _bind_step(Step("matmul", Ref("a"), Ref("b"), bogus=1)) is None
+    assert _bind_step(Step("reshape", Ref("x"))) is None
+    partial = _bind_step(Step("reshape", Ref("x")), partial=True)
+    assert partial is not None and partial.complete is False and dict(partial.explicit) == {"shape": Ref("x")}
+    assert _bind_step(Step("matmul", Ref("a"), Ref("b"), a=Ref("c")), partial=True) is None
+    assert _bind_step(Step("matmul", Ref("a"), Ref("b"), bogus=1), partial=True) is None
+    assert _rule_signature(sr.Rule.RESHAPE).bind(Step("matmul", Ref("a"), Ref("b"))) is None
+
+    # `replace_fields` preserves positional vs keyword placement and adds new fields as keywords.
+    assert _replace_fields(Step("tensordot", Ref("a"), Ref("b"), 2), ("axes", 1)) == Step(
+        "tensordot", Ref("a"), Ref("b"), 1
+    )
+    assert _replace_fields(Step("tensordot", Ref("a"), Ref("b"), axes=2), ("axes", 1)) == Step(
+        "tensordot", Ref("a"), Ref("b"), axes=1
+    )
+    assert _replace_fields(Step("tensordot", Ref("a"), Ref("b")), ("axes", 1)) == Step(
+        "tensordot", Ref("a"), Ref("b"), axes=1
+    )
+    assert _replace_fields(Step("matmul", Ref("a"), b=Ref("b")), ("a", Ref("b")), ("b", Ref("a"))) == Step(
+        "matmul", Ref("b"), b=Ref("a")
+    )
+
+
+def test_search_memoizes_reshape_mixes_axes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`graph._Search` caches `(source, target)` reshape axis-flow checks instead of rebuilding `_Sizes` repeatedly."""
+    calls: list[tuple[sr.Shape, sr.Shape]] = []
+    orig = graph._reshape_mixes_axes
+
+    def counted(source: sr.Shape, target: sr.Shape, facts: sr.Facts | None = None) -> bool:
+        calls.append((source, target))
+        return orig(source, target, facts)
+
+    monkeypatch.setattr(graph, "_reshape_mixes_axes", counted)
+    chain = Chain({"x": (3, 4)}, [Step("reshape", Ref("x"), (2, 6))])
+    search = graph._Search(chain, None, None, None, False)
+    s, t = sr.shape(3, 4), sr.shape(2, 6)
+    assert search.reshape_mixes_axes(s, t) is True
+    assert search.reshape_mixes_axes(s, t) is True
+    assert calls == [(s, t)]

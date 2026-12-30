@@ -764,6 +764,7 @@ def _documented_key(adapter: Adapter, source: Shape, facts: sr.Facts | None) -> 
     moves = [simplest.index(op) for op in ops if op in simplest]
     view = {True: 0, None: 1, False: 2}[adapter.zero_copy]
     inversions = adapters._axis_inversions(adapter.steps, source, facts)
+    assert adapter._inversions == inversions
     return adapter.mixes_axes, view, len(ops), ops.count("reshape"), inversions, max(moves, default=-1)
 
 
@@ -1245,3 +1246,22 @@ def test_adapter_preserves_split_and_equal_axis_order() -> None:
     f_like = Layout(("B", "D", "H"), ("D*H", 1, "D"))
     contig = sr.synthesize_adapter(("B", "D", "H"), expect=("B", "H*D"), layout=f_like, zero_copy=True)
     assert str(contig[0]) == "swapaxes(1, 2); reshape((B, D*H))" and contig[0].zero_copy is True
+
+
+def test_adapter_stores_inversions_and_preserves_hash_equality_repr_and_pickle() -> None:
+    """`Adapter._inversions` matches `_axis_inversions` without leaking into public equality, hashing, or repr."""
+    found = sr.synthesize_adapter(("B", "H*W", "C"), expect=("B", "C", "H", "W"))
+    assert len(found) >= 2
+    assert found[0]._inversions == 0
+    assert found[1]._inversions == 1
+    source = sr.as_shape(("B", "H*W", "C"))
+    for adapter in found:
+        assert adapter._inversions == adapters._axis_inversions(adapter.steps, source)
+        restored = pickle.loads(pickle.dumps(adapter))
+        assert restored == adapter and hash(restored) == hash(adapter)
+        assert restored._inversions == adapter._inversions
+        rebuilt = Adapter(
+            adapter.steps, adapter.result, adapter.view, adapter.guard, adapter.complete, adapter.mixes_axes
+        )
+        assert rebuilt == adapter and hash(rebuilt) == hash(adapter)
+        assert "_inversions" not in repr(adapter)
