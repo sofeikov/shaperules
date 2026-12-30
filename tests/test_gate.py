@@ -318,7 +318,7 @@ ACCEPTED: dict[_gate.Kind, list[object]] = {
     _gate.NEW_SHAPE: [6, -1, 3_000_000_000, (2, 3), [2, -1], np.int64(6), ("n", 2), (1,) * 32],
     _gate.NEW_SHAPE_OR_NONE: [None, 6, (2, 3), np.int64(6)],
     _gate.OPERAND: [(2, 3), [2, 3], 3, np.int64(3), "n, 3"],
-    _gate.SHAPES: [[(2,), (3,)], ((2,), "n"), []],
+    _gate.SHAPES: [[(2,), (3,)], ((2,), "n"), [], [(2,)] * 32],
     _gate.COUNTS: [2, np.int64(2), [1, 2], (1, 2), "k", ["k", 1]],
     _gate.KTH: [0, -1, 10**9, -(10**9), [0, 1], (0,), np.int64(1)],
     _gate.PAD_WIDTH: [1, "k", (1, 2), [[1, 2], [3, 4]], ((1,),), np.int64(1)],
@@ -371,6 +371,7 @@ REFUSED: dict[_gate.Kind, list[object]] = {
         None, 10**15 + 1, "10000000000000000", np.array([2, 3]), np.uint64(6), (True,), (1,) * 33,
         ", ".join(["1"] * 33),
     ],
+    _gate.SHAPES: [[(2,)] * 33, ((2,),) * 33],
     _gate.COUNTS: [True, 10**9 + 1, -(10**9) - 1, "k + 10000000000", np.uint64(2), [[2]], np.array([2]), [True, 1]],
     _gate.KTH: [True, 10**9 + 1, 3_000_000_000, np.uint64(1), [[0]], np.array([0]), [True]],
     _gate.PAD_WIDTH: [
@@ -416,6 +417,38 @@ def test_a_supported_value_the_library_refuses_is_still_refused() -> None:
     assert isinstance(sr.repeat((3,), -1), sr.Refused)
     assert isinstance(sr.reduce_shape("argmax", (2, 3), (0,)), sr.Refused)
     assert isinstance(sr.can_cast("int8", "int16", "bogus"), sr.Refused)
+
+
+def test_variadic_operand_cap() -> None:
+    ok_shapes = [(2,)] * _gate.MAX_OPERANDS
+    too_many = [(2,)] * (_gate.MAX_OPERANDS + 1)
+
+    assert sr.broadcast(*ok_shapes) == sr.Known((2,))
+    assert sr.broadcast_arrays(*ok_shapes) == sr.Known((2,))
+    assert sr.library("torch").broadcast(*ok_shapes) == sr.Known((2,))
+    assert sr.concatenate(ok_shapes) == sr.Known((64,))
+    assert sr.stack(ok_shapes) == sr.Known((32, 2))
+    assert sr.hstack(ok_shapes) == sr.Known((64,))
+    assert sr.vstack(ok_shapes) == sr.Known((32, 2))
+    assert sr.dstack(ok_shapes) == sr.Known((1, 2, 32))
+    assert sr.column_stack(ok_shapes) == sr.Known((2, 32))
+    assert sr.repairs(sr.broadcast, ok_shapes)
+
+    for call in (
+        lambda: sr.broadcast(*too_many),
+        lambda: sr.broadcast_arrays(*too_many),
+        lambda: sr.library("torch").broadcast(*too_many),
+        lambda: sr.library("mlx").broadcast(*too_many),
+        lambda: sr.concatenate(too_many),
+        lambda: sr.stack(too_many),
+        lambda: sr.hstack(too_many),
+        lambda: sr.vstack(too_many),
+        lambda: sr.dstack(too_many),
+        lambda: sr.column_stack(too_many),
+        lambda: sr.repairs(sr.broadcast, too_many),
+    ):
+        with pytest.raises(sr.UnsupportedArgument):
+            call()
 
 
 def test_zero_d_validates_its_dtype() -> None:

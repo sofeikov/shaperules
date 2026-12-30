@@ -406,7 +406,7 @@ def test_a_layout_refuses_a_bool_and_an_array_of_no_axes() -> None:
 
 def test_overlap_with_facts_gives_up_past_max_terms() -> None:
     """Issue #127: a stride that is a product of many names no longer expands into 2**d terms."""
-    for rank in (16, 24):
+    for rank in (8, 16):
         names = tuple(f"x{i}" for i in range(rank))
         f = sr.Facts()
         for n in names:

@@ -315,8 +315,9 @@ def test_a_shift_stops_at_the_term_limit() -> None:
     names = [f"a{i}" for i in range(24)]
     six = forms.shifted(form("*".join(names[:6])), dict.fromkeys(names, 2))
     assert six is not None and len(six.terms) == 64
-    for count in (7, 24):
+    for count in (7, forms.MAX_DEGREE):
         assert forms.shifted(form("*".join(names[:count])), dict.fromkeys(names, 2)) is None
+    assert sr.dim("*".join(names[:24])) is sr.ANY
     # Like terms merge as they are written: 40 names, each 2 more, are 41 terms, not 80.
     wide = [f"x{i}" for i in range(40)]
     assert forms.shifted(form("+".join(wide)), dict.fromkeys(wide, 2)) == form("+".join(wide) + " + 80")

@@ -99,6 +99,9 @@ _MAX_WAYS = 4
 _MAX_OPEN_PINS = 3
 """`_solve_unique_impl` stops looking for pinned names after this many it cannot decide."""
 
+_MAX_MINIMIZE_STEPS = 32
+"""The most binary-search Z3 queries `find_minimal_model` makes for the sum or for one variable."""
+
 _RANK = "rank>="
 _DIVIDES = "%"
 
@@ -1686,7 +1689,9 @@ def find_minimal_model(
             current_sum = sum(best.values())
 
     lo, hi = 0, current_sum
-    while lo < hi:
+    steps = 0
+    while lo < hi and steps < _MAX_MINIMIZE_STEPS:
+        steps += 1
         mid = (lo + hi) // 2
         check_v, check_m = active_cache.check([*domain_guard, total_expr <= active_env.int(mid)], min_rlimit)
         if check_v == "sat" and check_m is not None:
@@ -1702,7 +1707,9 @@ def find_minimal_model(
         for idx, name in enumerate(sorted_names[:-1]):
             if best[name] > 0:
                 lo, hi = 0, best[name]
-                while lo < hi:
+                lex_steps = 0
+                while lo < hi and lex_steps < _MAX_MINIMIZE_STEPS:
+                    lex_steps += 1
                     mid = (lo + hi) // 2
                     check_v, check_m = active_cache.check(
                         [*prefix, var_exprs[idx] <= active_env.int(mid)], min_rlimit

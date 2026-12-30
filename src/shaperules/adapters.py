@@ -244,6 +244,10 @@ class Adapters(tuple[Adapter, ...]):
         return f"Adapters({inner}, truncated=True)" if self._truncated else inner
 
 
+MAX_CANDIDATES = 1024
+"""The largest `max_candidates` value `synthesize_adapter` accepts."""
+
+
 @gated
 def synthesize_adapter(
     source: ShapeLike | str,
@@ -283,7 +287,7 @@ def synthesize_adapter(
         layout: Producer buffer `Layout`. None assumes C order.
         zero_copy: When True, drop pipelines proven to copy. A pipeline whose
             view is `Unknown` is kept.
-        max_candidates: Maximum number of ranked adapters returned.
+        max_candidates: Maximum number of ranked adapters returned (1 to `MAX_CANDIDATES`).
 
     Returns:
         An `Adapters` tuple (a `tuple[Adapter, ...]` subclass with a read-only
@@ -295,9 +299,9 @@ def synthesize_adapter(
     Raises:
         TypeError: When `facts` is not a `Facts` or None, or `layout` is not a
             `Layout` or None.
-        ValueError: When `max_candidates < 1`, either shape contains a run of
-            axes or a negative size, such as `-1`, or `layout.shape` does not
-            match `source`.
+        ValueError: When `max_candidates` is outside `1..MAX_CANDIDATES`,
+            either shape contains a run of axes or a negative size, such as
+            `-1`, or `layout.shape` does not match `source`.
 
     Example:
         >>> import shaperules as sr
@@ -344,8 +348,12 @@ def _synthesize_adapter_bound(
         raise TypeError(f"facts must be a Facts object, not {facts!r}")
     if layout is not None and not isinstance(layout, Layout):
         raise TypeError(f"layout must be a Layout object or None, not {layout!r}")
-    if isinstance(max_candidates, bool) or type(max_candidates) is not int or max_candidates < 1:
-        raise ValueError(f"max_candidates must be a positive int, not {max_candidates!r}")
+    if (
+        isinstance(max_candidates, bool)
+        or type(max_candidates) is not int
+        or not (1 <= max_candidates <= MAX_CANDIDATES)
+    ):
+        raise ValueError(f"max_candidates must be an int between 1 and {MAX_CANDIDATES}, not {max_candidates!r}")
 
     raw_source = as_shape(source)
     raw_target = as_shape(expect)
@@ -1133,9 +1141,8 @@ def _divisor_subs(polys: Sequence[PolyForm], facts: Facts, *, minimal: bool) -> 
 def _apply_subs(polys: Sequence[PolyForm], subs: Mapping[str, PolyForm]) -> list[PolyForm] | None:
     """Substitute `subs` into each polynomial, returning None if any exceeds form bounds."""
     out: list[PolyForm] = []
-    floor_cache: dict[Floor, PolyForm] = {}
     for poly in polys:
-        replaced = forms.substitute_bounded(poly, subs, _floor_cache=floor_cache)
+        replaced = forms.substitute_bounded(poly, subs)
         if replaced is None:
             return None
         out.append(replaced)

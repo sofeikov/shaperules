@@ -123,9 +123,9 @@ def test_a_claim_about_an_unknown_name_or_size_goes_to_z3() -> None:
 
 
 def test_a_product_of_many_factors_is_compared() -> None:
-    """A product is worked out in a loop: one of a thousand factors does not reach Python's limit of recursion."""
-    size = "*".join(["n"] * 1100)
-    assert str(compare(size, "<=", "k*m")) == f"{size} <= k*m"
+    """Long operator chains are worked out in a loop without hitting Python's recursion limit."""
+    assert str(compare("+".join(["n"] * 1100), "<=", "k*m")) == "k*m >= 1100*n"
+    assert dims.dim("*".join(["n"] * 1100)) is ANY
 
 
 def test_only_a_claim_for_z3_draws_points(monkeypatch: pytest.MonkeyPatch) -> None:

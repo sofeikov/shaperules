@@ -860,8 +860,14 @@ def test_one_candidate_does_not_fill_the_repairs() -> None:
     assert len(sr.requires(chain).paths) == 32
     found = [str(repair) for repair in sr.repair_graph(chain, allow_guarded=True)]
     assert found[:5].count("no edit") == 4 and len(set(found)) > 10
-    everything = [str(repair) for repair in sr.repair_graph(chain, allow_guarded=True, max_candidates=5000)]
+    everything = [str(repair) for repair in sr.repair_graph(chain, allow_guarded=True, max_candidates=1024)]
     assert everything[: len(found)] == found and everything.count("no edit") == 32
+    with pytest.raises(ValueError, match="between 1 and 4"):
+        sr.repair_graph(chain, max_edits=5)
+    with pytest.raises(ValueError, match="between 1 and 1024"):
+        sr.repair_graph(chain, max_candidates=1025)
+    with pytest.raises(ValueError, match="at most 256 steps"):
+        Chain({"x": (2, 2)}, [Step("transpose", Ref("x"))] * 257)
 
 
 def test_two_edits_are_kept_where_neither_alone_runs() -> None:

@@ -331,6 +331,13 @@ class GraphRepair:
         return "; ".join(str(edit) for edit in self.edits) or "no edit"
 
 
+MAX_EDITS = 4
+"""The largest `max_edits` value `repair_graph` accepts."""
+
+MAX_CANDIDATES = 1024
+"""The largest `max_candidates` value `repair_graph` accepts."""
+
+
 @gated
 def repair_graph(
     chain: Chain,
@@ -372,7 +379,7 @@ def repair_graph(
             most. A run with a name, `"*S"`, matches that run only. None
             requires only that every step is proven.
         facts: Facts restricting admissible dimension assignments, or None.
-        max_edits: Maximum number of edits in one repair (must be >= 1).
+        max_edits: Maximum number of edits in one repair (1 to `MAX_EDITS`).
         allow_insert: When True, also propose `EdgeEdit` adapter insertions.
         allow_guarded: When True, also return conditional repairs, after every
             repair the call without it returns. Each path `sr.requires` finds
@@ -385,7 +392,7 @@ def repair_graph(
             allows. The check splits `"or"` parts inside the guard into up to
             32 cases (2 levels deep), with a budget of 512 non-syntactic cases
             across one call; past either limit it keeps the repair.
-        max_candidates: Maximum number of ranked repairs returned.
+        max_candidates: Maximum number of ranked repairs returned (1 to `MAX_CANDIDATES`).
 
     Returns:
         Repairs sorted by: proven before conditional, fewer edits, `StepEdit`
@@ -401,7 +408,8 @@ def repair_graph(
     Raises:
         TypeError: When `chain` is not a `Chain`, or `facts` is neither `Facts`
             nor None.
-        ValueError: When `max_edits < 1`, `max_candidates < 1`, or `expect` is
+        ValueError: When `max_edits` is outside `1..MAX_EDITS`,
+            `max_candidates` is outside `1..MAX_CANDIDATES`, or `expect` is
             not a valid shape.
 
     Example:
@@ -450,10 +458,14 @@ def _repair_graph_bound(
         raise TypeError(f"repair_graph asks for a Chain, not {type(chain).__name__}")
     if facts is not None and not isinstance(facts, Facts):
         raise TypeError(f"facts must be a Facts object, not {facts!r}")
-    if isinstance(max_edits, bool) or type(max_edits) is not int or max_edits < 1:
-        raise ValueError(f"max_edits must be a positive int, not {max_edits!r}")
-    if isinstance(max_candidates, bool) or type(max_candidates) is not int or max_candidates < 1:
-        raise ValueError(f"max_candidates must be a positive int, not {max_candidates!r}")
+    if isinstance(max_edits, bool) or type(max_edits) is not int or not (1 <= max_edits <= MAX_EDITS):
+        raise ValueError(f"max_edits must be an int between 1 and {MAX_EDITS}, not {max_edits!r}")
+    if (
+        isinstance(max_candidates, bool)
+        or type(max_candidates) is not int
+        or not (1 <= max_candidates <= MAX_CANDIDATES)
+    ):
+        raise ValueError(f"max_candidates must be an int between 1 and {MAX_CANDIDATES}, not {max_candidates!r}")
 
     wanted = None if expect is None else as_shape(expect)
     search = _Search(chain, wanted, facts, dialect, allow_guarded)

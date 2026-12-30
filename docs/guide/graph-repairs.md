@@ -41,7 +41,7 @@ Because demands flow backward from the sink and failing nodes, `repair_graph` so
 
 ## Edge-adapter insertions and multi-edit search
 
-When no existing upstream parameter can fix a mismatch, `allow_insert=True` (the default) inserts an `EdgeEdit` built by `sr.synthesize_adapter` on the blamed edge. Pass `max_edits=2` or higher to search for coordinated multi-edit repairs.
+When no existing upstream parameter can fix a mismatch, `allow_insert=True` (the default) inserts an `EdgeEdit` built by `sr.synthesize_adapter` on the blamed edge. Pass `max_edits=2` (up to `4`, `graph.MAX_EDITS`) to search for coordinated multi-edit repairs; `max_candidates` accepts `1` to `1,024` (`graph.MAX_CANDIDATES`, default `64`), and `Chain` holds up to `256` steps.
 
 ```python
 >>> mat = Chain(

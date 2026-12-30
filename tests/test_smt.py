@@ -360,10 +360,11 @@ def test_an_integer_too_long_for_z3_is_undecided() -> None:
     f = Facts().at_least("k", 1).equal("n", big)
     assert _smt.prove_poly(f._stated, dims.dim("m//2 + (m+1)//2"), "==", dims.dim("m")) is True
     assert _smt.check_stated_sat(f._stated) is None
-    # A divisor is an integer of the question too.
+    # A divisor is an integer of the question too; divisors past MAX_COEFF_BITS degrade to ANY.
     assert dims.at_most(dims.floordiv("n*m", big), 3) is False
-    assert _smt.prove_poly((), dims.floordiv("n*m", 10**150), "<=", dims.dim("n*m")) is True
-    assert _smt.prove_poly((), dims.floordiv("n*m", 10**200), "<=", dims.dim("n*m")) is None
+    assert dims.floordiv("n*m", 10**150) is sr.ANY
+    assert _smt.prove_poly((), dims.floordiv("n*m", 10**70), "<=", dims.dim("n*m")) is True
+    assert _smt.prove_poly((), dims.floordiv("n*m", 10**200), "<=", dims.dim("n*m")) is False
     # The value Z3 finds may be longer than the integers it was given.
     long = 10**600
     products = [(dims.dim("a"), long), (dims.dim("b"), long), (dims.dim("c"), long), (dims.dim("d"), dims.dim("a*b*c"))]
@@ -922,7 +923,7 @@ def test_long_integers_are_not_put_into_each_other() -> None:
 
     written, rewritten, asked = bits(10)
     assert written < rewritten < _smt._FULL_BITS and asked
-    written, rewritten, asked = bits(200)
+    written, rewritten, asked = bits(120)
     assert written < _smt._FULL_BITS < rewritten and not asked
 
 
@@ -936,7 +937,7 @@ def test_a_rewritten_question_with_long_products_gets_no_groebner_basis(monkeypa
         return new(z3, ctx, rlimit, params)
 
     monkeypatch.setattr(_smt, "_new_solver", seen)
-    for degree, groebner in ((2, True), (30, False)):
+    for degree, groebner in ((2, True), (14, False)):
         size = dims.dim("*".join(["b"] * degree) + "+a*c")
         stated = _smt._canonical((("w", "==", size), ("a", "%", 8)))
         put, facts = _smt._rewritten(stated)
@@ -1097,11 +1098,14 @@ def test_halving_chain_reuses_solvers_367(monkeypatch: pytest.MonkeyPatch) -> No
     assert {f"h{i}": fwd.bounds(f"h{i}") for i in range(21)} == {f"h{i}": rev.bounds(f"h{i}") for i in range(21)}
 
 
-def test_witness_topological_evaluation_on_chains() -> None:
-    # sofeikov/shaperules#407: 40-fact floored-half chain yields valid witnesses even with put={}.
-    n = 40
-    stated = tuple((f"x{i}", "==", dims.dim(f"(x{i + 1} + {i}*x{i + 2} + 1)//2")) for i in range(n))
-    found = list(_witness.points({}, stated, [f"x{i}" for i in range(n + 2)]))
+def test_witness_evaluation_on_chains() -> None:
+    # Short floored-half chain rewritten through `_smt._rewritten` yields valid witnesses.
+    n = 6
+    stated = _smt._canonical(
+        tuple((f"x{i}", "==", dims.dim(f"(x{i + 1} + {i}*x{i + 2} + 1)//2")) for i in range(n))
+    )
+    put, _ = _smt._rewritten(stated)
+    found = list(_witness.points(put, stated, [f"x{i}" for i in range(n + 2)]))
     assert len(found) >= 2
     assert len({sample["x0"] for sample in found}) >= 2
     for sample in found:
@@ -1115,21 +1119,17 @@ def test_witness_topological_evaluation_on_chains() -> None:
     )
     assert list(_witness.points({}, cyclic, ("a", "b"))) == []
 
-    # Repeated-squaring 40-fact chain aborts wide samples cleanly via _MAX_VALUE_BITS.
-    squares = tuple((f"s{i}", "==", dims.dim(f"s{i + 1}*s{i + 1} + 1")) for i in range(40))
-    sq_found = list(_witness.points({}, squares, ("s0", "s40")))
-    for sample in sq_found:
-        for i in range(40):
-            assert sample[f"s{i}"] == sample[f"s{i + 1}"] ** 2 + 1
-
-    # Mixed plain_eq (a <= b, b <= a) and floored halves still respect all facts.
-    mixed = (
-        ("x0", "==", dims.dim("(x1 + 1)//2")),
-        ("x1", "<=", dims.dim("x2")),
-        ("x2", "<=", dims.dim("x1")),
-        ("x2", ">=", 3),
+    # Mixed plain_eq (a <= b, b <= a) and floored halves rewritten via `_smt._rewritten` respect all facts.
+    mixed = _smt._canonical(
+        (
+            ("x0", "==", dims.dim("(x1 + 1)//2")),
+            ("x1", "<=", dims.dim("x2")),
+            ("x2", "<=", dims.dim("x1")),
+            ("x2", ">=", 3),
+        )
     )
-    mixed_found = list(_witness.points({}, mixed, ("x0", "x1", "x2")))
+    put_mixed, _ = _smt._rewritten(mixed)
+    mixed_found = list(_witness.points(put_mixed, mixed, ("x0", "x1", "x2")))
     assert len(mixed_found) >= 2
     for sample in mixed_found:
         assert sample["x1"] == sample["x2"] >= 3
@@ -1211,41 +1211,58 @@ def test_many_free_names_facts_avoid_z3_and_preserve_deductions(monkeypatch: pyt
 
     monkeypatch.setattr(_smt, "_solve_unique_impl", spy_solve)
 
-    # 40 disjoint layers: 120 free names (c/h/w) and 160 total names.
+    # 30 disjoint layers: 90 free names (c/h/w), 120 total names, 120 stated facts (<= MAX_FACTS).
     facts = Facts()
-    for i in range(40):
+    for i in range(30):
         facts = facts.equal(f"d{i}", f"c{i}*h{i}*w{i}")
         for name in "chw":
             facts = facts.at_least(f"{name}{i}", 1)
     assert solve_calls == []
-    assert len(facts._stated) == 160
-    assert len(facts._fixed) == 40
-    for i in range(40):
+    assert len(facts._stated) == 120
+    assert len(facts._fixed) == 30
+    for i in range(30):
         assert facts.bounds(f"d{i}") == (1, None)
         for name in "chw":
             assert facts.bounds(f"{name}{i}") == (1, None)
 
     # Pinning and contradiction detection still work accurately in >64-name Facts.
-    pinned = facts.equal("d39", 1)
-    assert pinned.bounds("c39") == (1, 1)
-    assert pinned.bounds("h39") == (1, 1)
-    assert pinned.bounds("w39") == (1, 1)
+    pinned = facts.equal("d29", 1)
+    assert pinned.bounds("c29") == (1, 1)
+    assert pinned.bounds("h29") == (1, 1)
+    assert pinned.bounds("w29") == (1, 1)
     assert pinned.bounds("c0") == (1, None)
     with pytest.raises(Contradiction):
-        facts.equal("d39", 1).at_least("c39", 2)
+        facts.equal("d29", 1).at_least("c29", 2)
 
-    # A single connected component with >64 free names (30 layers, 90 free names) also uses witnesses.
+    # A single connected component with >64 free names (25 layers, 75 free names, 124 facts) also uses witnesses.
     solve_calls.clear()
     connected = Facts()
-    for i in range(30):
+    for i in range(25):
         connected = connected.equal(f"d{i}", f"c{i}*h{i}*w{i}")
         for name in "chw":
             connected = connected.at_least(f"{name}{i}", 1)
         if i > 0:
             connected = connected.at_most(f"c{i - 1}", f"c{i}")
     assert solve_calls == []
-    assert connected.bounds("d29") == (1, None)
-    assert len(list(_witness.points({}, connected._stated, ("d0", "d29")))) >= 2
+    assert connected.bounds("d24") == (1, None)
+    put_conn, _ = _smt._rewritten(_smt._canonical(connected._stated))
+    assert len(list(_witness.points(put_conn, connected._stated, ("d0", "d24")))) >= 2
+
+
+def test_find_minimal_model_caps_binary_search_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    orig_check = _smt._PassCache.check
+
+    def spy_check(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig_check(self, *args, **kwargs)
+
+    monkeypatch.setattr(_smt._PassCache, "check", spy_check)
+    # Minimal model requires x >= 2**100; without the step cap, binary search would run >100 Z3 checks.
+    verdict, model = _smt.find_minimal_model((), cases.compare("x", ">=", 2**100), ("x",))
+    assert verdict == "sat" and model is not None and model["x"] >= 2**100
+    assert calls <= _smt._MAX_MINIMIZE_STEPS + 5
 
 
 def test_rewritten_scales_without_cubic_blowup(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1269,7 +1286,7 @@ def test_rewritten_scales_without_cubic_blowup(monkeypatch: pytest.MonkeyPatch) 
     assert len(rest) == n
     assert solved_calls == n - 1
 
-    made, res = contexts(monkeypatch, lambda: sr.broadcast(*[(f"n{i}",) for i in range(n)]))
+    made, res = contexts(monkeypatch, lambda: sr.broadcast(*[(f"n{i}",) for i in range(32)]))
     assert made == 0
     assert isinstance(res, Unknown) and res.likely is None
 

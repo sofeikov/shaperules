@@ -31,7 +31,7 @@ True
 
 `h == 1` is a path of its own: there `bias`'s `g` stretches over `h`, so `max` over the last axis needs `g >= 1` rather than `h >= 1`. Where `pre.complete` is True, `pre.guard` is exact: evaluated as Python with sizes for the names, it is True if and only if NumPy runs every step of the chain without raising.
 
-A `Chain` holds `inputs`, a mapping from input names to shapes, and `steps`, a sequence of `Step` calls. Each `Step` takes the shape rule's name as a string followed by the positional and keyword arguments that rule takes, with `Ref("name")` for an input and `Ref(i)` for the result of an earlier step (0-based). A `Ref` may appear inside a list or tuple, as in `Step("concatenate", [Ref("a"), Ref(0)], axis=1)`, and a plain shape such as `(3, 1)` is a constant operand.
+A `Chain` holds `inputs`, a mapping from input names to shapes, and `steps`, a sequence of 1 to 256 `Step` calls (`chains.MAX_CHAIN_STEPS`). Each `Step` takes the shape rule's name as a string followed by the positional and keyword arguments that rule takes, with `Ref("name")` for an input and `Ref(i)` for the result of an earlier step (0-based). A `Ref` may appear inside a list or tuple, as in `Step("concatenate", [Ref("a"), Ref(0)], axis=1)`, and a plain shape such as `(3, 1)` is a constant operand.
 
 ## Reading the result
 
@@ -165,7 +165,7 @@ A path stops and enters `open` in five situations:
 
 - A step answers `Unknown` without `cases` (for example, `reshape` with a symbolic divisor such as `("m", -1)`, an operand holding `ANY`, or a run of axes `*B`).
 - A condition of a step, or of `expect`, depends on the length of an unnamed `Mask(shape)` in the chain, which nobody knows before the chain runs. Naming the length (`Mask(shape, length="k")`) makes `k` an input name so the path stays closed, and so does a fact that fixes the length to an integer, to another name or to a formula. A size of your own from `sr.fresh`, such as the target of a `reshape`, is a name like any other: the guard holds it.
-- A step produces more than `max_paths` live paths (256 by default): the pass stops and opens the paths entering that step with the reason `"too many cases"`.
+- A step produces more than `max_paths` live paths (`256` by default; accepts `1` to `1,024`, `chains.MAX_PATHS`): the pass stops and opens the paths entering that step with the reason `"too many cases"`.
 - The conditions of the live paths together hold more than 65,536 comparisons (256 for each of `max_paths`, so a `max_paths` above 256 raises it): the pass stops in the same way, with the reason `"too many comparisons"`. A stack of layers `x @ w + b` stays far below this, since a long condition that several paths share is written once: 16 layers hold about 200. A stack of `x + (x @ w + b)` grows with the square of the layers, and 12 layers hold about 3,000. A stack of `(x @ w + b) + x` in which every size has a name of its own reaches it at 8 layers.
 - With `no_copy=True`, a `reshape` or another view has too many cases: the reason is `"too many layout cases"`. Whether NumPy keeps the buffer depends on which axes are 0 or 1 and on which products of sizes are equal. The search for one view's cases stops after 256 steps, and one walk shares a budget of 3,072 work units across all its views (1 unit per search step or expanded case and 4 per Z3 question, charged before cache lookup so results stay deterministic). `max_paths` does not change either limit. Fewer names in the shapes help, and facts that rule out 0 and 1 prune branches early.
 

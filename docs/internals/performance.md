@@ -2,7 +2,7 @@
 
 A run-time client asks a question for every call it records, so the cost of one question matters. A rule over integer sizes takes a fast path: when every size of every operand is a plain `int`, the answer is built directly, with no formulas and no answer per axis. `broadcast`, `matmul` and `index` have one. `ufunc_dtype` keeps its answer for operands written as names, so a repeated question is one lookup.
 
-The fast path answers only what is valid. A call NumPy refuses, a size that is a name, a size that is not a plain `int` (a NumPy integer, a bool) and an index key of more than 64 items go the general way, which gives the same answer for every input the fast path answers. `tests/test_fast_path.py` holds the two to each other. A shape with a [run of axes](runs.md) always goes the general way.
+The fast path answers only what is valid. A call NumPy refuses, a size that is a name, or a size that is not a plain `int` (a NumPy integer, a bool) goes the general way, which gives the same answer for every input the fast path answers. `tests/test_fast_path.py` holds the two to each other. A shape with a [run of axes](runs.md) always goes the general way.
 
 ## Timings
 
@@ -22,7 +22,7 @@ A question about names takes the general path and costs about what it did. So do
 
 The [cases](cases.md) of an `Unknown` are written the first time they are read, since they can cost far more than the rule: a broadcast of `(n, m)` with `(3, 4)` takes about 16 µs, and 45 µs with its cases read. A rule given facts, other than those of `shaperules.layout`, writes them at once, to answer with the case the facts leave, and an `Unknown` from `broadcast`, `index`, `squeeze` or `reshape` then costs several times what it did: that broadcast takes about 80 µs with `facts=`. See [Cases: design](cases.md#what-they-cost).
 
-The cases are written even when the facts settle nothing, since the facts can leave one case where the rule, which reads them too, answers `Unknown`. The conditions of the cases are built in time linear in their size, but their size grows with the operands: a broadcast of $k$ operands of one axis each, every size a different name, has pairwise checks and conditions over all pairs of operands, so its cost grows at least as $k^2$. With 128 such operands, `broadcast` stays in Python without calling Z3 and takes under 1 s.
+The cases are written even when the facts settle nothing, since the facts can leave one case where the rule, which reads them too, answers `Unknown`. The conditions of the cases are built in time linear in their size, but their size grows with the operands: a broadcast of $k$ operands of one axis each, every size a different name, has pairwise checks and conditions over all pairs of operands, so its cost grows at least as $k^2$. Up to the gate ceiling of 32 operands (`_gate.MAX_OPERANDS`), `broadcast` stays in Python without calling Z3 and finishes in a few milliseconds.
 
 To take the table again:
 
@@ -46,15 +46,15 @@ The timings vary by a few tenths of a microsecond from run to run. The common Ti
 
 Integer sizes take the fast path of the rule: `sr.repairs(sr.matmul, [(2, 3), (2, 3)])` takes 0.13 ms.
 
-An operand of $r$ axes has about $r^2$ edits, mostly moves of one axis, and a repair edits two operands, so the calls tried grow as $r^4$ for two operands and $o^2 r^4$ for $o$. Each costs the check, a few microseconds; the rule is asked only for the few the check lets through. Two `matmul` operands of 10 names each try about 17,000 calls and take 0.06 s; a `broadcast` of two integer shapes of 12 axes tries about 36,000 and takes 0.12 s. Rank 4 with three operands, `facts=` included, takes a few milliseconds.
+An operand of $r$ axes has about $r^2$ edits, mostly moves of one axis, and a repair edits two operands, so the candidate space grows as $r^4$ for two operands and $o^2 r^4$ for $o$ (capped at 32 operands at the gate). Candidates are generated lazily in fewest-edits-first order and the search stops after examining at most 50,000 candidates (`repairs._MAX_CANDIDATES_EXAMINED`) so high-rank searches never exhaust memory. Each candidate costs the fast pre-check, a few microseconds; the rule is asked only for the few the check lets through. Two `matmul` operands of 10 names each try about 17,000 calls and take 0.06 s; a `broadcast` of two integer shapes of 12 axes tries about 36,000 and takes 0.12 s. Rank 4 with three operands, `facts=` included, takes a few milliseconds.
 
 ## Cases.expanded
 
-[`Cases.expanded`](cases.md) multiplies the places out, so its cases are as many as the product of the shapes at each place: a broadcast of two shapes of $r$ names each has $2^r$ shapes. Cases with one shape are joined in one pass, so the time grows with the number of cases and the size of each: with $r = 13$, 8205 cases, it takes 0.6 s.
+[`Cases.expanded`](cases.md) multiplies the places out, so its cases are as many as the product of the shapes at each place: a broadcast of two shapes of $r$ names each has $2^r$ shapes. To prevent exponential hangs, `Cases.expanded()` raises `ValueError` once multiplying out the places would exceed `cases.MAX_EXPANDED` (4,096 combinations), so up to $r = 12$ (4,096 shapes) expands while $r = 13$ (8,192 shapes) refuses immediately; inspect `.splits` or narrow with `.under(facts)` instead.
 
 ## Scaling limits and caches
 
-- **Witness sampling (`Facts`):** Fast witness generation samples up to 1,024 free names (`_witness._MAX_NAMES`). Larger `Facts` with nonlinear or coupled equations skip witness sampling and fall back to Z3.
+- **Witness sampling (`Facts`):** Fast witness generation samples up to 128 free names (`_witness._MAX_NAMES`), and `Facts` holds at most 128 unique stated facts (`facts.MAX_FACTS`) with up to 8 alternate substitution maps. Larger nonlinear or coupled systems skip witness sampling and fall back to Z3.
 - **Excluded-value propagation (`Facts`):** Propagating `not_equal` exclusions across linear equations caps interior excluded values per variable (while still propagating boundary exclusions and checking consistency with Z3) so redundant or cyclic linear systems terminate in milliseconds.
 - **Limited `Dialect` cache (`sr.library`):** Default unlimited library dialects stay cached for the life of the process. Dialects with `max_axes` or `max_size` set use a bounded 64-entry LRU cache so varying limits keep process memory bounded.
 - **Multi-edit graph repair (`repair_graph`):** With `max_edits=2`, once a smaller repair is already proven, the search skips drafts that break an earlier working step. Even with that pruning, `repair_graph(max_edits=2, allow_guarded=True)` on large graphs (such as a 27-step transformer block) still takes several seconds because walking conditional paths with `sr.requires` is expensive.

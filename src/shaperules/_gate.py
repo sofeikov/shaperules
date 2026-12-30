@@ -5,10 +5,10 @@ The check is by exact type and value range, not by what an object answers to: an
 signed or small unsigned NumPy integer scalar (never a bool, `np.uint64`, an `IntEnum` member, any other `int`
 subclass, an `__index__` object or a NumPy `ndarray`), within `[-1024, 1024]` for axes, `[0, 32]` for ranks,
 `[-10**15, 10**15]` for sizes and strides, and `[-10**9, 10**9]` for counts, widths, positions, slice bounds and
-index items; shapes have at most 32 explicit axes, axis sequences at most 32 items, and index-key tuples at most
-32 items; a bool is `type(x) is bool` (never `np.bool_`); a sequence is a `tuple` or a `list` (never a
-namedtuple, a generator, a set, a dict or a `range`). Nothing here imports NumPy or torch: a value that is one of
-their objects was made with that library loaded.
+index items; shapes have at most 32 explicit axes, axis sequences at most 32 items, index-key tuples at most
+32 items, and variadic shape rules at most 32 operands; a bool is `type(x) is bool` (never `np.bool_`); a sequence
+is a `tuple` or a `list` (never a namedtuple, a generator, a set, a dict or a `range`). Nothing here imports NumPy or
+torch: a value that is one of their objects was made with that library loaded.
 
 `TABLE` gives each `Dialect` rule's parameters their kinds, `LAYOUT_TABLE` gives `shaperules.layout`'s functions
 theirs, and `gated` / `gated_layout` put the check in front of each function once, at import: the rule body sees only
@@ -54,6 +54,9 @@ MAX_AXES = 32
 
 MAX_KEY = 32
 """Most items of an index key tuple: `32`."""
+
+MAX_OPERANDS = 32
+"""Most operands of variadic shape rules (`broadcast`, joins, stacks, `repairs`): `32`."""
 
 SIZE_LIMIT = 10**15
 """Shape size and stride integer bound: `[-10**15, 10**15]`."""
@@ -301,8 +304,12 @@ def is_new_shape(value: object) -> bool:
 
 
 def is_shapes(value: object) -> bool:
-    """Several operands' shapes: a `tuple` or a `list` of shapes."""
-    return _is_sequence(value) and all(is_shape(item) for item in value)  # type: ignore[attr-defined]
+    """Several operands' shapes: a `tuple` or a `list` of at most `MAX_OPERANDS` shapes."""
+    return (
+        _is_sequence(value)
+        and len(cast(Sequence[object], value)) <= MAX_OPERANDS
+        and all(is_shape(item) for item in cast(Sequence[object], value))
+    )
 
 
 def is_counts(value: object) -> bool:
@@ -513,6 +520,7 @@ class Kind:
     forms: str
     check: Callable[[object], bool] | None = None
     reason: str = ""
+    max_items: int | None = None
 
 
 _AXIS_INT = "an int or signed/small NumPy integer in [-1024, 1024]"
@@ -539,7 +547,10 @@ SHAPE = Kind(
 )
 SHAPE_OR_NONE = Kind("shape or None", f"None or {SHAPE.forms}", _optional(is_shape))
 OPERAND = Kind(
-    "operand", f"a shape (a tuple or list of at most {MAX_AXES} {_SIZES}, or text), or {_SIZE_INT}", is_operand
+    "operand",
+    f"a shape (a tuple or list of at most {MAX_AXES} {_SIZES}, or text), or {_SIZE_INT}",
+    is_operand,
+    max_items=MAX_OPERANDS,
 )
 NEW_SHAPE = Kind(
     "new shape",
@@ -548,7 +559,9 @@ NEW_SHAPE = Kind(
 )
 NEW_SHAPE_OR_NONE = Kind("new shape or None", f"None or {NEW_SHAPE.forms}", _optional(is_new_shape))
 SHAPES = Kind(
-    "shapes", f"a tuple or list of shapes, each a tuple or list of at most {MAX_AXES} sizes or a text", is_shapes
+    "shapes",
+    f"a tuple or list of at most {MAX_OPERANDS} shapes, each a tuple or list of at most {MAX_AXES} sizes or a text",
+    is_shapes,
 )
 SIZE = Kind("size", f"a size: {_SIZE_INT}, a formula as text, a form or ANY", is_size)
 STRIDE = Kind("stride", f"a stride: {_SIZE_INT}, a formula as text, a form or ANY", is_size)
@@ -748,7 +761,7 @@ def _restricted(kind: Kind, forms: str, also: Callable[[object], bool]) -> Kind:
     """`kind`, taking only the values `also` takes too: a narrower kind, whose forms in words are `forms`."""
     check = kind.check
     assert check is not None
-    return Kind(kind.name, forms, lambda value: check(value) and also(value))
+    return Kind(kind.name, forms, lambda value: check(value) and also(value), max_items=kind.max_items)
 
 
 def _tuple_axes(value: object) -> bool:
@@ -848,6 +861,12 @@ def _check(rule: str, layout: _Layout, kinds: Mapping[str, Kind], where: Mapping
                 raise _refuse(rule, argument, kind, args[at], where.get(argument, ""))
         if rest is not None and given > count:
             argument, kind = rest
+            if kind.max_items is not None and given - count > kind.max_items:
+                raise UnsupportedArgument(
+                    rule,
+                    argument,
+                    f"{rule}: {argument} takes at most {kind.max_items} operands, not {given - count}",
+                )
             for value in args[count:]:
                 if not kind.check(value):  # type: ignore[misc]
                     raise _refuse(rule, argument, kind, value, where.get(argument, ""))

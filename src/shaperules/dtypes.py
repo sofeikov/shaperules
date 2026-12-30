@@ -714,6 +714,10 @@ class UfuncTable:
     inputs: tuple[str, ...] = _tables.INPUTS
 
 
+MAX_UFUNC_NIN = 4
+"""The most inputs a ufunc table holds (`17 ** nin` cells per output)."""
+
+
 def ufunc_table(ufunc: Any) -> UfuncTable:
     """Ask a ufunc what it returns, for every mix of the element types covered.
 
@@ -740,6 +744,8 @@ def ufunc_table(ufunc: Any) -> UfuncTable:
         raise TypeError(f"not a ufunc: {ufunc!r}")
     if ufunc.signature is not None:
         raise ValueError(f"{ufunc.__name__} is a generalized ufunc ({ufunc.signature}); its table is not by element")
+    if ufunc.nin < 1 or ufunc.nin > MAX_UFUNC_NIN:
+        raise ValueError(f"{ufunc.__name__} has {ufunc.nin} inputs; ufunc tables support 1 to {MAX_UFUNC_NIN}")
     loops = getattr(ufunc, "types", None)
     if loops and all("O" in signature for signature in loops):
         raise ValueError(f"{ufunc.__name__} has only object loops, whose result type depends on the values")
@@ -784,7 +790,9 @@ def register_ufunc(name: str, table: UfuncTable, replace: bool = False) -> None:
         raise ValueError(f"a ufunc is registered as {name!r} already; pass replace=True to replace it")
     if table.inputs != _tables.INPUTS:
         raise ValueError("the table was built for other inputs; build it again with ufunc_table")
-    if table.nin < 1 or table.nout < 1 or len(table.cells) != table.nout * len(table.inputs) ** table.nin:
+    if table.nin < 1 or table.nin > MAX_UFUNC_NIN:
+        raise ValueError(f"ufunc tables support 1 to {MAX_UFUNC_NIN} inputs, not {table.nin}")
+    if table.nout < 1 or len(table.cells) != table.nout * len(table.inputs) ** table.nin:
         raise ValueError(f"the table does not fit a ufunc of {table.nin} inputs and {table.nout} outputs")
     if table.methods and ((table.nin, table.nout) != (2, 1) or len(table.methods) != len(DTYPES)):
         raise ValueError("the table's methods are for a ufunc of two inputs and one output, one per element type")

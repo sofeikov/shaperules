@@ -33,6 +33,7 @@ from ._dialect import Dialect, library
 from .cases import FALSE, TRUE, AnyOf, Case, Cases, Condition, _is_small, _reduce, all_of, any_of, compare
 from .chains import (
     _PATH_LENGTH,
+    MAX_PATHS,
     Chain,
     Ref,
     _carry_pins,
@@ -993,8 +994,8 @@ def diverge_chain(
     base_facts = _check_facts(facts)
     if isinstance(max_paths, bool) or not isinstance(max_paths, int):
         raise TypeError(f"max_paths must be an int, not {type(max_paths).__name__}")
-    if max_paths < 1:
-        raise ValueError(f"max_paths must be at least 1, not {max_paths}")
+    if max_paths < 1 or max_paths > MAX_PATHS:
+        raise ValueError(f"max_paths must be between 1 and {MAX_PATHS}, not {max_paths}")
 
     call_names, nonneg_list = _collect_chain_domain(chain)
     nonneg = _dedupe_nonneg(nonneg_list)

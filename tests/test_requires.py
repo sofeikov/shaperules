@@ -628,7 +628,9 @@ def test_an_open_path_says_that_the_layout_cases_ran_out() -> None:
     pre = sr.requires(_transposed_pairs("abcdef"), no_copy=True)
     assert not pre.complete and [(o.step, o.reason) for o in pre.open] == [(1, "too many layout cases")]
     # More paths do not help: the budget is that of one layout.
-    assert sr.requires(_transposed_pairs("abcdef"), no_copy=True, max_paths=4096).open == pre.open
+    assert sr.requires(_transposed_pairs("abcdef"), no_copy=True, max_paths=1024).open == pre.open
+    with pytest.raises(ValueError, match="between 1 and 1024"):
+        sr.requires(_transposed_pairs("abcdef"), no_copy=True, max_paths=1025)
     # Where a size is unknown, the reason of the shape rule is the right one.
     unknown = Chain({"x": ("a", "b")}, [Step("transpose", Ref("x")), Step("reshape", Ref(0), ("m", -1))])
     assert [o.reason for o in sr.requires(unknown, no_copy=True).open] == ["reshape: a*b elements must divide by m"]

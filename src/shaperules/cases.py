@@ -65,7 +65,7 @@ from .dims import (
     substitute,
     unequal,
 )
-from .facts import _CHECK_UNIQUE, Contradiction, Facts, _solve_unit, _stated
+from .facts import _CHECK_UNIQUE, MAX_FACTS, Contradiction, Facts, _solve_unit, _stated
 from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
 
@@ -73,6 +73,12 @@ T_co = TypeVar("T_co", covariant=True)
 
 _NO_FACTS = Facts()
 _OPS = ("==", "!=", "<=", ">=")
+
+MAX_EXPANDED = 4096
+"""The most combinations `Cases.expanded()` multiplies out before raising `ValueError`."""
+
+_VALID_STR_NODES = 64
+"""Node-count ceiling below which `Split.valid` breaks ties by `len(str(...))`."""
 
 
 class Condition:
@@ -165,7 +171,14 @@ class Condition:
         return self._facts_part(_given(facts))
 
     def _facts_part(self, facts: Facts) -> Facts:
-        found = self.as_facts(facts)
+        if len(facts._stated) >= MAX_FACTS:
+            return facts
+        try:
+            found = self.as_facts(facts)
+        except Contradiction:
+            raise
+        except ValueError:
+            return facts
         return facts if found is None else found
 
     def _facts_part_light(self, facts: Facts) -> Facts:
@@ -640,6 +653,11 @@ def _facts_part_iter(condition: AllOf | AnyOf, facts: Facts, *, check_unique: bo
     new = dict.fromkeys(fact for fact in found if fact not in given)
     if not new:
         return facts
+    room = MAX_FACTS - len(facts._stated)
+    if room <= 0:
+        return facts
+    if len(new) > room:
+        new = dict.fromkeys(itertools.islice(new, room))
     return _stated((*facts._stated, *new), _points.narrowed(facts._seen, new), check_unique=check_unique)
 
 
@@ -774,6 +792,20 @@ class Case(Generic[T_co]):
     then: Outcome[T_co]
 
 
+def _condition_nodes(condition: Condition, limit: int) -> int:
+    """Count nodes in `condition` iteratively, stopping once `limit` is exceeded."""
+    count = 0
+    stack: list[Condition] = [condition]
+    while stack:
+        node = stack.pop()
+        count += 1
+        if count > limit:
+            return count
+        if isinstance(node, (AllOf, AnyOf)):
+            stack.extend(node.parts)
+    return count
+
+
 @dataclass(frozen=True, slots=True)
 class Split:
     """A place in a result whose sizes depend on the names, and its cases.
@@ -797,7 +829,11 @@ class Split:
             return TRUE
         answers = [case.when for case in self.cases if isinstance(case.then, Known)]
         one, other = negate(any_of(*non_known)), any_of(*answers)
-        return one if len(str(one)) < len(str(other)) else other
+        n_one = _condition_nodes(one, _VALID_STR_NODES)
+        n_other = _condition_nodes(other, _VALID_STR_NODES)
+        if n_one <= _VALID_STR_NODES and n_other <= _VALID_STR_NODES:
+            return one if len(str(one)) < len(str(other)) else other
+        return one if n_one < n_other else other
 
 
 @dataclass(frozen=True, slots=True)
@@ -944,6 +980,10 @@ class Cases:
             The cases, those with a `Known` answer first. There are as many
             as the product of the number of shapes at each place, and a few
             more.
+
+        Raises:
+            ValueError: When multiplying out the places would exceed
+                `MAX_EXPANDED` combinations.
         """
         if _is_value_cases(self.parts):
             split = self.parts[0]
@@ -953,6 +993,14 @@ class Cases:
             return tuple(_tidy_values([*known, *other]))
         splits = self.splits
         choices = [[case for case in split.cases if isinstance(case.then, Known)] for split in splits]
+        known_total = 1
+        for choice in choices:
+            known_total *= len(choice)
+            if known_total > MAX_EXPANDED:
+                raise ValueError(
+                    f"expanding cases would produce more than {MAX_EXPANDED} combinations; "
+                    "inspect .splits or narrow with .under(facts)"
+                )
         out: list[Case[Sizes]] = []
         for combo in itertools.product(*choices):
             picked = iter(combo)

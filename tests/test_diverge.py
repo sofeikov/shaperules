@@ -539,9 +539,13 @@ def test_api_validation_and_rule_spellings() -> None:
         chain = Chain({"x": (2,)}, [Step("transpose", Ref("x"))])
         diverge_chain("numpy", "torch", chain, max_paths=True)
 
-    with pytest.raises(ValueError, match="at least 1"):
+    with pytest.raises(ValueError, match="between 1 and 1024"):
         chain = Chain({"x": (2,)}, [Step("transpose", Ref("x"))])
         diverge_chain("numpy", "torch", chain, max_paths=0)
+
+    with pytest.raises(ValueError, match="between 1 and 1024"):
+        chain = Chain({"x": (2,)}, [Step("transpose", Ref("x"))])
+        diverge_chain("numpy", "torch", chain, max_paths=1025)
 
     # UnsupportedArgument propagates from dialect gates.
     with pytest.raises(UnsupportedArgument):

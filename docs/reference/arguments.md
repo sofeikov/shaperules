@@ -43,14 +43,17 @@ Control integers are bounded at the gate:
 - **Size-range integers (`[-10**15, 10**15]`):** sizes, shapes, operands of `broadcast` and `broadcast_arrays`, `newshape` of `reshape`, `target` of `broadcast_to`, `new_shape` of `like`, and layout strides and offsets passed to the functions of `shaperules.layout` (not `Layout(...)` itself). Literal integer constants, coefficients and floor divisors inside size strings and `PolyForm` formulas are held to the same bound at the gate.
 - **Control-argument integers (`[-10**9, 10**9]`):** `repeats`, `reps`, `pad_width`, `kth`, slice bounds (`start`, `stop`, `step`), integer index items, and integer list index items (including literal integer constants, coefficients and floor divisors in formula strings and `PolyForm` formulas passed in those positions).
 - **Rank and key-length caps (`<= 32`):** input shapes (including `newshape`, `target`, `new_shape`, `Mask` and `IntArray` shapes) have at most 32 explicit axes (runs such as `"*B"` do not count toward the 32), axis sequences have at most 32 items, and tuple index keys have at most 32 items.
+- **Variadic operand cap (`<= 32`):** `broadcast`, `broadcast_arrays`, `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack` and `repairs` accept at most 32 operands.
+
+For the full table of gate, formula, solver, `Facts`, `Cases`, `Chain` and search ceilings (and what overflow edge cases are explicitly out of scope), see [Supported envelope](../internals/limitations.md#supported-envelope).
 
 ## Sizes and shapes
 
 A size is a size-range integer, a formula as text (`"n"`, `"2*n + 1"`), a form made by `sr.dim` or `sr.sym`, or `sr.ANY`. Symbol names (`sr.sym`, `sr.Run` and the prefix of `sr.fresh`) are valid dot-separated Python identifiers that are not Python keywords (such as `"n"`, `"batch"`, `"pkg.mod.N"`).
 
 - A shape is a `tuple` or a `list` of at most 32 explicit sizes, with at most one run of axes such as `"*B"`, or the same as text such as `"(n, 3)"`. A `torch.Size` is a shape too. A `range`, a namedtuple, a generator, a set and a NumPy array are not.
-- `shapes` of the joins and stacks (`concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`) and the `operands` of `repairs` are a `tuple` or a `list` of shapes.
-- An operand of `broadcast` and `broadcast_arrays` is a shape or one size-range integer. An operand of `function_shape` is a shape or a size.
+- `shapes` of the joins and stacks (`concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`) and the `operands` of `repairs` are a `tuple` or a `list` of at most 32 shapes.
+- An operand of `broadcast` and `broadcast_arrays` (at most 32 operands) is a shape or one size-range integer. An operand of `function_shape` is a shape or a size.
 - A new shape, `newshape` of `reshape`, `target` of `broadcast_to` and `new_shape` of `like` (or `None` there), is one size, a `tuple` or a `list` of sizes, or text. array-api-strict's `reshape` takes neither one size nor a `list`, and the rule answers `Refused` there.
 - `a_min` and `a_max` of `clip`, `prepend` and `append` of `diff`, and `expect` of `repairs` and `requires` are a shape or `None`.
 - `a` and `b` of `broadcast_pair` and `match_pair`, and `size` of `slice_length`, are one size.
@@ -75,7 +78,7 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 - `keepdims` of the reductions, `needs_elements` and `scalar_axis` of `reduce`, and `operator` of `ufunc_dtype` and `ufunc_dtypes` are a Python `bool`, nothing else: not `np.True_`, `0`, `1`, `None` or an array.
 - The name of a reduction in `reduce_shape` and `reduce_dtype` is a `Reduction` member or a `str` (never `bytes` or `np.str_`). The name of a product in `product_dtype` is a `Product` member, a `Rule` member, or a `str`. The `name` of `function_shape`, `mode` of `pad`, the function names of the ufunc rules (`ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `ufunc_arity`), and `casting` of `can_cast` are a `str` (never `bytes` such as `b"safe"`).
 - `rule` of `repairs` is a `Rule` member, an `AdapterOp` member, a rule's name as a `str`, or the rule itself.
-- `chain` of `requires` is a `Chain`, `max_paths` of `requires` is a Python `int`, and `no_copy` of `requires` is a Python `bool`.
+- `chain` of `requires` and `repair_graph` is a `Chain` of 1 to 256 steps, `max_paths` of `requires` is a Python `int` in `1..1024`, `max_edits` of `repair_graph` is a Python `int` in `1..4`, `max_candidates` of `repair_graph` and `synthesize_adapter` is a Python `int` in `1..1024`, and `no_copy` of `requires` is a Python `bool`.
 - The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask` of at most 32 axes.
 - Element-type operands (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `reduce_dtype`, `product_dtype`) are a `str` name, a `np.dtype` or `torch.dtype`, a NumPy scalar type, a Python number (`bool`, `int`, `float`, `complex`) or its type (or `object`), or a `ZeroD`. `ZeroD(dtype)` takes only an array element type (`str`, `bool`, `object`, a NumPy or torch dtype, or a NumPy scalar type).
 - Every public function of `shaperules.layout` takes `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates the exact types of its `shape`, `strides` and `offset` without bounding `strides` or `offset` to `[-10**15, 10**15]`.

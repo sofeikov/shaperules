@@ -296,7 +296,8 @@ def test_divisions_nested_deep_are_any() -> None:
 def test_divisions_that_double_their_text_are_any() -> None:
     # `n*3//2` is `n + n//2`, and each `*3//2` holds the size before it twice.
     assert sr.fmt(sr.dim("n*3//2*3//2")) == "n+n//2+(n+n//2)//2"
-    assert isinstance(sr.dim("n*3//2" + "*3//2" * 8), sr.PolyForm)
+    assert isinstance(sr.dim("n*3//2" + "*3//2" * 6), sr.PolyForm)
+    assert sr.dim("n*3//2" + "*3//2" * 7) is sr.ANY
     assert sr.dim("n*3//2" + "*3//2" * 500) is sr.ANY
 
 

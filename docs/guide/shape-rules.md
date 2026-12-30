@@ -1121,7 +1121,7 @@ A step that is a size has no formula, since $\lceil n / k \rceil$ is not one, an
 
 ## Axis helpers
 
-[`normalize_axis(axis, rank)`][shaperules.axes.normalize_axis] brings one axis into `range(rank)`, counting a negative axis from the end, where `rank` is the number of axes. [`normalize_axes(axis, rank)`][shaperules.axes.normalize_axes] does the same for an `axis` argument that may be one axis, several, or `None`. Both return a `Refused` for an axis out of range or named twice; an axis or rank outside `[-2**31, 2**31 - 1]` raises `sr.UnsupportedArgument` at the gate. They are the checks the rules above use, exported for a client that writes its own rule.
+[`normalize_axis(axis, rank)`][shaperules.axes.normalize_axis] brings one axis into `range(rank)`, counting a negative axis from the end, where `rank` is the number of axes. [`normalize_axes(axis, rank)`][shaperules.axes.normalize_axes] does the same for an `axis` argument that may be one axis, several, or `None`. Both return a `Refused` for an axis out of range or named twice; an axis outside `[-1024, 1024]` or a rank outside `[0, 32]` raises `sr.UnsupportedArgument` at the gate. They are the checks the rules above use, exported for a client that writes its own rule.
 
 ```python
 >>> sr.normalize_axis(-1, 3)

@@ -155,7 +155,7 @@ Beyond that a division is an atom, and the algebra does not look inside it. `n//
 
 ### Formulas too large to keep
 
-Multiplying out can make many terms. A formula of more than 64 terms is read as `ANY`. So is a division nested more than 64 deep, one inside another, or one whose formula holds more than 4096 names and divisions written out, as a division that holds another twice can double its text with each. No formula is ever approximated.
+Multiplying out can make many terms. A formula past any of the algebra limits—more than `64` terms (`forms.MAX_TERMS`), a division nested more than `16` deep (`forms.MAX_DEPTH`), more than `256` names and divisions written out (`forms.MAX_ATOMS`), polynomial degree above `16` (`forms.MAX_DEGREE`), or any coefficient or floor divisor wider than `256` bits (`forms.MAX_COEFF_BITS`)—is read as `ANY`. No formula is ever approximated.
 
 ```python
 >>> sr.dim("(a + 1)*(b + 1)*(c + 1)*(d + 1)*(e + 1)*(f + 1)*(g + 1)")
