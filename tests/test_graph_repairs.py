@@ -606,7 +606,7 @@ def test_guarded_shapes_hold_every_step() -> None:
     (Step("moveaxis", Ref("x"), (0,), (-1,)), "source (0,) -> 0, destination (-1,) -> 2", "destination (-1,) -> 1"),
     (Step("reduce", Ref("x"), 0), "keepdims None -> False", "axis 0 -> 1"),
     (Step("expand_dims", Ref("x"), -1), "axis -1 -> 3", "axis -1 -> -2"),
-    (Step("reshape", Ref("x"), ("A", "B", "C")), "newshape (A, B, C) -> ('A', 'B', -1)", "newshape (A, B, C) -> (-1,)"),
+    (Step("reshape", Ref("x"), ("A", "B", "C")), "newshape (A, B, C) -> (A, B, -1)", "newshape (A, B, C) -> (-1,)"),
 ])
 def test_an_edit_that_changes_nothing_is_never_listed(step: Step, same: str, other: str) -> None:
     # The broadcast then runs under a guard, whatever the first step gives.
@@ -2783,3 +2783,101 @@ def test_fresh_stride_name_does_not_collide_with_unknown_layout_strides() -> Non
         for repair in found:
             assert isinstance(repair.edits[0], EdgeEdit)
             assert isinstance(repair.edits[0].adapter.view, sr.Unknown)
+
+
+def test_format_shape_arg_leaves_negative_reshape_dims_unquoted() -> None:
+    """Issue #465 part 4: reshape targets with `-1` format without quotes around symbolic names."""
+    chain = Chain({"x": ("b", "t", "d")}, [Step("reshape", Ref("x"), ("b", -1))])
+    assert str(sr.repair_graph(chain, expect=("b", "d", "t"))[0]) == "node 0 (reshape): newshape (b, -1) -> (b, d, t)"
+    for raw, want in (
+        (("b", -1), "(b, -1)"),
+        (["b", -1], "[b, -1]"),
+        ((-1,), "(-1,)"),
+        ([-1], "[-1]"),
+        (("b", "2*d", -1), "(b, 2*d, -1)"),
+        (("b", -2), "(b, -2)"),
+        (("b", "bad@dim", -1), "(b, 'bad@dim', -1)"),
+        (("b", "-1"), "(b, '-1')"),
+        (("b", True, -1), "(b, True, -1)"),
+        (("b", None, -1), "(b, None, -1)"),
+    ):
+        assert graph._format_shape_arg(raw) == want
+
+
+def test_read_field_uses_non_none_axis_and_axes_defaults() -> None:
+    """Issue #465 part 4: omitted `axis`/`axes` report rule defaults while explicit `None` stays `None`."""
+    vecdot_chain = Chain({"a": (3, 5), "b": (3, 5)}, [Step("vecdot", Ref("a"), Ref("b"))])
+    assert str(sr.repair_graph(vecdot_chain, expect=(5,))[0]) == "node 0 (vecdot): axis -1 -> 0"
+    explicit_neg = Chain({"a": (3, 5), "b": (3, 5)}, [Step("vecdot", Ref("a"), Ref("b"), axis=-1)])
+    assert str(sr.repair_graph(explicit_neg, expect=(5,))[0]) == "node 0 (vecdot): axis -1 -> -2"
+    explicit_none = Chain({"a": (3, 5), "b": (3, 5)}, [Step("vecdot", Ref("a"), Ref("b"), axis=None)])
+    assert str(sr.repair_graph(explicit_none, expect=(5,))[0]) == "node 0 (vecdot): axis None -> 0"
+
+    assert _changed_fields(
+        Step("vecdot", Ref("a"), Ref("b")), Step("vecdot", Ref("a"), Ref("b"), axis=-1)
+    ) == []
+    assert _changed_fields(
+        Step("tensordot", Ref("a"), Ref("b")), Step("tensordot", Ref("a"), Ref("b"), axes=2)
+    ) == []
+    assert graph._read_field(Step("tensordot", Ref("a"), Ref("b")), "axes") == 2
+    assert graph._read_field(Step("tensordot", Ref("a"), Ref("b"), axes=None), "axes") is None
+    for rule, field, default in (
+        ("concatenate", "axis", 0),
+        ("stack", "axis", 0),
+        ("vecdot", "axis", -1),
+        ("argpartition", "axis", -1),
+        ("partition", "axis", -1),
+        ("diff", "axis", -1),
+        ("tensordot", "axes", 2),
+    ):
+        args: tuple[Any, ...] = ([Ref("a"), Ref("b")],) if rule in ("concatenate", "stack") else (
+            (Ref("a"), 0) if rule in ("argpartition", "partition") else (
+                (Ref("a"),) if rule == "diff" else (Ref("a"), Ref("b"))
+            )
+        )
+        assert graph._read_field(Step(rule, *args), field) == default
+        assert graph._read_field(Step(rule, *args, **{field: None}), field) is None
+    assert graph._read_field(Step("reduce", Ref("a")), "axis") is None
+    assert graph._read_field(Step("reduce", Ref("a")), "keepdims") is None
+
+
+def test_tensordot_distance_prefers_count_matching_user_style() -> None:
+    """Issue #465 part 4: `tensordot` prefers `axes=1` over `axes=([1], [0])` unless user passed sequences."""
+    chain = Chain({"a": ("N", "D"), "b": ("D", "K")}, [Step("tensordot", Ref("a"), Ref("b"), axes=2)])
+    assert str(sr.repair_graph(chain, expect=("N", "K"))[0]) == "node 0 (tensordot): axes 2 -> 1"
+    omitted = Chain({"a": ("N", "D"), "b": ("D", "K")}, [Step("tensordot", Ref("a"), Ref("b"))])
+    assert str(sr.repair_graph(omitted, expect=("N", "K"))[0]) == "node 0 (tensordot): axes 2 -> 1"
+
+    a, b = Ref("a"), Ref("b")
+    as_count = Step("tensordot", a, b, axes=1)
+    as_lists = Step("tensordot", a, b, axes=([1], [0]))
+    for written in (Step("tensordot", a, b, axes=2), Step("tensordot", a, b), Step("tensordot", a, b, axes=None)):
+        assert graph._distance([(written, as_count)]) < graph._distance([(written, as_lists)])
+    seq_written = Step("tensordot", a, b, axes=([0, 1], [0, 1]))
+    assert graph._distance([(seq_written, as_lists)]) < graph._distance([(seq_written, as_count)])
+
+
+def test_repair_order_prefers_fewer_adapters_with_max_edits_2() -> None:
+    """Issue #465 part 4: one StepEdit plus one EdgeEdit sorts before two EdgeEdits."""
+    chain = Chain(
+        {"x": ("B", "D", "T"), "w": ("K", "D")},
+        [Step("transpose", Ref("x"), (0, 1, 2)), Step("matmul", Ref(0), Ref("w"))],
+    )
+    found = sr.repair_graph(chain, expect=("B", "T", "K"), max_edits=2)
+    counts = [sum(isinstance(edit, EdgeEdit) for edit in repair.edits) for repair in found]
+    assert 1 in counts and 2 in counts
+    assert counts == sorted(counts)
+    assert str(found[0]) == "node 0 (transpose): axes (0, 1, 2) -> (0, 2, 1); edge w -> node 1[1]: swapaxes(0, 1)"
+
+    mix_chain = Chain(
+        {"x": ("B", "T", "D"), "w": ("K", "D")},
+        [
+            Step("reduce", Ref("x"), axis=-1, keepdims=False),
+            Step("broadcast", Ref(0), Ref("x")),
+            Step("matmul", Ref(1), Ref("w")),
+        ],
+    )
+    mix_found = sr.repair_graph(mix_chain, expect=("B", "T", "K"), max_edits=2)
+    mix_counts = [sum(isinstance(edit, EdgeEdit) for edit in repair.edits) for repair in mix_found]
+    assert 1 in mix_counts and 2 in mix_counts
+    assert mix_counts == sorted(mix_counts)
