@@ -596,11 +596,12 @@ def test_the_same_split_of_both_libraries_meets_case_by_case() -> None:
         Step("index", Ref("x"), slice(sr.dim("s"), sr.dim("e"))), Step("index", Ref(0), 4),
     ])
     report = diverge_chain("numpy", "jax", chain)
-    assert report.complete
+    # Where both refuse, the classes the two profiles name do not decide whether the exceptions are the same.
+    assert not report.complete
     assert [(r.kind, r.step, r.witness) for r in report.regimes] == [
         (DivergenceKind.AGREE, None, None),
         (DivergenceKind.CRASH, 1, {"a": 1, "e": 1, "s": 0}),
-        (DivergenceKind.EXCEPTION, 1, {"a": 0, "e": 0, "s": 0}),
+        (DivergenceKind.UNPROVEN, 1, None),
         (DivergenceKind.CRASH, 1, {"a": 1, "e": 2, "s": 0}),
     ]
 
@@ -769,12 +770,13 @@ def test_witnesses_name_the_sizes_of_a_new_shape(rule: str, args: tuple[Any, ...
 
 
 def test_a_merged_witness_names_every_name_of_the_joined_condition() -> None:
-    from shaperules.diverge import _merge_regimes
+    from shaperules.diverge import _Asked, _merge_regimes
 
     left, right = Known((1,)), sr.outcome.refused("broadcast", "no")
     one = Regime(compare("a", ">=", 1), DivergenceKind.CRASH, left, right, {"a": 1})
     two = Regime(compare("b", ">=", 3), DivergenceKind.CRASH, left, right, {"b": 3})
-    (merged,) = _merge_regimes([one, two], Facts().at_least("b", 1), (sr.sym("a"), sr.sym("b")))
+    asked = _Asked(Facts().at_least("b", 1), {"a", "b"}, (sr.sym("a"), sr.sym("b")))
+    (merged,) = _merge_regimes([one, two], asked)
     assert merged.witness == {"a": 1, "b": 1}
     assert merged.when.holds(merged.witness)
 
