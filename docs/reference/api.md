@@ -110,7 +110,7 @@ Described in [Repairs](../guide/repairs.md).
 
 ## Adapters
 
-Module `shaperules.adapters`. At the top level: `synthesize_adapter`, `Adapter`, `AdapterStep`, `AdapterOp` (`AdapterOp` is defined in `shaperules.rules` and re-exported from `shaperules.adapters` and the top level).
+Module `shaperules.adapters`. At the top level: `synthesize_adapter`, `Adapter`, `Adapters`, `AdapterStep`, `AdapterOp` (`AdapterOp` is defined in `shaperules.rules` and re-exported from `shaperules.adapters` and the top level).
 
 Described in [Adapters](../guide/adapters.md) and [Algebraic graph repair and adapters: design](../internals/graph-repair-design.md).
 

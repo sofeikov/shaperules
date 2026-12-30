@@ -230,9 +230,9 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
                 and fixed is not None
                 and (isinstance(fixed, AnyDim) or never_negative(fixed))
             ):
-                fixed = known._prefer_names(fixed, allowed)
+                fixed = _in_allowed(fixed, known, allowed)
                 is_pos = at_least(fixed_rest, 1)
-                if set(names(fixed)) <= allowed:
+                if set(forms.names(fixed)) <= allowed:
                     # Only where the facts fix a name of the other sizes, or the other sizes are not an integer.
                     return _found_quotient(fixed, rest, is_pos, filled, mismatch)
                 if fallback_fixed is None or (is_pos and not fallback_pos):
@@ -287,9 +287,9 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
                 return Refused(mismatch)
             q = 0 if isinstance(num, int) and num == 0 else exact_div(num, den)
             if q is not None and (isinstance(q, AnyDim) or never_negative(q)):
-                q = known._prefer_names(q, allowed)
+                q = _in_allowed(q, known, allowed)
                 is_pos = at_least(rest, 1) or at_least(den, 1)
-                if set(names(q)) <= allowed:
+                if set(forms.names(q)) <= allowed:
                     return _found_quotient(q, rest, is_pos, filled, mismatch)
                 if fallback_fixed is None or (is_pos and not fallback_pos):
                     fallback_fixed = (q, den)
@@ -301,8 +301,8 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
                 if verdict is True:
                     hole = floordiv(num, den)
                     if not isinstance(hole, AnyDim) and never_negative(hole):
-                        hole = known._prefer_names(hole, allowed)
-                        if set(names(hole)) <= allowed:
+                        hole = _in_allowed(hole, known, allowed)
+                        if set(forms.names(hole)) <= allowed:
                             return Known(filled(hole))
                         if fallback_fixed is None or not fallback_pos:
                             fallback_fixed = (hole, den)
@@ -348,7 +348,11 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             return Refused(mismatch)
         if factored is not None:
             hole, positive = factored
-            return _found_quotient(hole, rest, positive, filled, mismatch)
+            if set(forms.names(hole)) <= allowed:
+                return _found_quotient(hole, rest, positive, filled, mismatch)
+            if fallback_fixed is None or (positive and not fallback_pos):
+                fallback_fixed = (hole, rest)
+                fallback_pos = positive
     if fallback_fixed is not None:
         return _found_quotient(fallback_fixed[0], rest, fallback_pos, filled, mismatch)
     reason = f"reshape: {fmt(total)} elements must divide by {fmt(rest)}"
@@ -545,6 +549,216 @@ def _scaled_pair(total: Dim, rest: Dim, known: Facts) -> tuple[Dim, Dim] | None:
     return num, den
 
 
+def _linear_in_one(expr: PolyForm, allowed: Collection[str]) -> tuple[str, int, PolyForm] | None:
+    """When floor-free `expr` is `a*x + b` for one non-`allowed` name `x` and `b` in `allowed`, return `(x, a, b)`."""
+    if expr._depth > 0:
+        return None
+    missing = [n for n in forms.names(expr) if n not in allowed]
+    if len(missing) != 1:
+        return None
+    x = missing[0]
+    a: int | None = None
+    rest: list[tuple[forms.Monomial, int]] = []
+    for mono, coeff in expr.terms:
+        if x in mono:
+            if mono != (x,):
+                return None
+            a = coeff
+        else:
+            rest.append((mono, coeff))
+    if a is None:
+        return None
+    return x, a, PolyForm(tuple(rest))
+
+
+def _invert_linear_exact(hole: PolyForm, x: str, a_pos: int, rhs: PolyForm) -> Dim | None:
+    """Rewrite floor-free `hole` using `a_pos * x == rhs` (`a_pos > 1`) when `a_pos**deg` divides the scaled form."""
+    deg = max((mono.count(x) for mono, _ in hole.terms), default=0)
+    if deg == 0 or deg > forms.MAX_DEGREE or (a_pos.bit_length() - 1) * deg > forms.MAX_COEFF_BITS:
+        return None
+    a_pow = a_pos**deg
+    if a_pow.bit_length() > forms.MAX_COEFF_BITS:
+        return None
+    rhs_pows: list[PolyForm] = [forms.const(1)]
+    for _ in range(deg):
+        nxt = forms._mul_bounded(rhs_pows[-1], rhs, forms.MAX_TERMS)
+        if nxt is None:
+            return None
+        rhs_pows.append(nxt)
+    out: dict[forms.Monomial, int] = {}
+    for mono, coeff in hole.terms:
+        d = mono.count(x)
+        scaled_coeff = coeff * (a_pos ** (deg - d))
+        if scaled_coeff.bit_length() > forms.MAX_COEFF_BITS:
+            return None
+        rest = tuple(atom for atom in mono if atom != x)
+        term_base = PolyForm(((rest, scaled_coeff),))
+        term: PolyForm | None = term_base if d == 0 else forms._mul_bounded(term_base, rhs_pows[d], forms.MAX_TERMS)
+        if term is None:
+            return None
+        for tm, tc in term.terms:
+            total = out.get(tm, 0) + tc
+            if total == 0:
+                out.pop(tm, None)
+            else:
+                if tm not in out and len(out) >= forms.MAX_TERMS:
+                    return None
+                out[tm] = total
+    scaled = forms._build(out)
+    if not scaled.terms:
+        return 0
+    if not forms.within(scaled):
+        return None
+    return exact_div(scaled, a_pow)
+
+
+def _valid_allowed(cand: Dim, allowed: Collection[str], known: Facts) -> bool:
+    """Whether `cand` is a non-`AnyDim`, bounded, non-negative formula using only names in `allowed`."""
+    if isinstance(cand, AnyDim):
+        return False
+    if isinstance(cand, int):
+        return cand >= 0
+    return set(forms.names(cand)) <= set(allowed) and forms.within(cand) and never_negative(cand, known)
+
+
+def _in_allowed(hole: Dim, known: Facts, allowed: Collection[str]) -> Dim:
+    """Rewrite `hole` into `allowed` names using `known`'s equalities when possible, else return `hole`."""
+    if isinstance(hole, (int, AnyDim)):
+        return hole
+    allowed_set = set(allowed)
+    if set(forms.names(hole)) <= allowed_set:
+        return hole
+    hole = known._prefer_names(hole, allowed_set)
+    if isinstance(hole, (int, AnyDim)) or set(forms.names(hole)) <= allowed_set:
+        return hole
+    maps = (known._fixed, *(other for other, _ in known._others))
+    best_floor: Dim | None = None
+    for mapping in maps:
+        if not mapping:
+            continue
+        direct: dict[str, int | PolyForm] = {}
+        items = sorted(mapping.items())
+        for who, expr in items:
+            if who in allowed_set and isinstance(expr, PolyForm):
+                fact_name = forms.as_name(expr)
+                if fact_name is not None and fact_name not in allowed_set:
+                    direct.setdefault(fact_name, forms.atom(who))
+        cur: Dim = hole
+        if direct and isinstance(cur, PolyForm):
+            subbed = forms.substitute_bounded(cur, direct)
+            if subbed is not None:
+                cand = normalize(subbed)
+                if _valid_allowed(cand, allowed_set, known):
+                    return cand
+                if not isinstance(cand, (int, AnyDim)):
+                    cur = cand
+        max_steps = sum(1 for n in forms.names(cur) if n not in allowed_set)
+        for _ in range(max_steps):
+            if isinstance(cur, (int, AnyDim)):
+                break
+            cur_missing = {n for n in forms.names(cur) if n not in allowed_set}
+            if not cur_missing:
+                break
+            n_missing = len(cur_missing)
+            exact_step: Dim | None = None
+            floor_step: Dim | None = None
+            for who, expr in items:
+                if not isinstance(expr, PolyForm):
+                    continue
+                if who not in allowed_set:
+                    if who in cur_missing:
+                        subbed = forms.substitute_bounded(cur, {who: expr})
+                        if subbed is not None:
+                            cand = normalize(subbed)
+                            if _valid_allowed(cand, allowed_set, known):
+                                return cand
+                    continue
+                if cur == expr:
+                    cand = forms.atom(who)
+                    if _valid_allowed(cand, allowed_set, known):
+                        return cand
+                q = exact_div(cur, expr)
+                if q is not None and not isinstance(q, AnyDim) and set(forms.names(q)) <= allowed_set:
+                    q_poly = forms.const(q) if isinstance(q, int) else q
+                    prod_cand = forms._mul_bounded(forms.atom(who), q_poly, forms.MAX_TERMS)
+                    if prod_cand is not None:
+                        cand = normalize(prod_cand)
+                        if _valid_allowed(cand, allowed_set, known):
+                            return cand
+                diff = sub(cur, expr)
+                if not isinstance(diff, AnyDim) and set(forms.names(diff)) <= allowed_set:
+                    diff_poly = forms.const(diff) if isinstance(diff, int) else diff
+                    cand = normalize(forms.add(forms.atom(who), diff_poly))
+                    if _valid_allowed(cand, allowed_set, known):
+                        return cand
+                q_rev = exact_div(expr, cur)
+                if isinstance(q_rev, int) and q_rev > 1 and best_floor is None:
+                    cand = floordiv(forms.atom(who), q_rev)
+                    if _valid_allowed(cand, allowed_set, known):
+                        best_floor = cand
+                rewritten_expr: PolyForm | None = expr
+                if direct:
+                    rewritten_expr = forms.substitute_bounded(expr, direct)
+                if rewritten_expr is None:
+                    continue
+                linear = _linear_in_one(rewritten_expr, allowed_set)
+                if linear is None:
+                    continue
+                x, a, b = linear
+                if x not in cur_missing:
+                    continue
+                a_pos = a if a > 0 else -a
+                rhs_dim = sub(forms.atom(who), b) if a > 0 else sub(b, forms.atom(who))
+                if isinstance(rhs_dim, AnyDim):
+                    continue
+                if a_pos == 1:
+                    subbed = forms.substitute_bounded(cur, {x: rhs_dim})
+                    if subbed is not None:
+                        cand = normalize(subbed)
+                        if _valid_allowed(cand, allowed_set, known):
+                            return cand
+                        if (
+                            exact_step is None
+                            and not isinstance(cand, (int, AnyDim))
+                            and sum(1 for n in forms.names(cand) if n not in allowed_set) < n_missing
+                        ):
+                            exact_step = cand
+                else:
+                    rhs_poly = forms.const(rhs_dim) if isinstance(rhs_dim, int) else rhs_dim
+                    if cur._depth == 0:
+                        scaled_cand = _invert_linear_exact(cur, x, a_pos, rhs_poly)
+                        if scaled_cand is not None:
+                            if _valid_allowed(scaled_cand, allowed_set, known):
+                                return scaled_cand
+                            if (
+                                exact_step is None
+                                and not isinstance(scaled_cand, (int, AnyDim))
+                                and sum(1 for n in forms.names(scaled_cand) if n not in allowed_set) < n_missing
+                            ):
+                                exact_step = scaled_cand
+                    q_dim = floordiv(rhs_dim, a_pos)
+                    if not isinstance(q_dim, AnyDim):
+                        subbed = forms.substitute_bounded(cur, {x: q_dim})
+                        if subbed is not None:
+                            cand = normalize(subbed)
+                            if _valid_allowed(cand, allowed_set, known):
+                                if best_floor is None:
+                                    best_floor = cand
+                            elif (
+                                floor_step is None
+                                and not isinstance(cand, (int, AnyDim))
+                                and sum(1 for n in forms.names(cand) if n not in allowed_set) < n_missing
+                            ):
+                                floor_step = cand
+            if exact_step is not None:
+                cur = exact_step
+            elif floor_step is not None:
+                cur = floor_step
+            else:
+                break
+    return best_floor if best_floor is not None else hole
+
+
 def _factored_reshape(
     total: Dim, rest: Dim, known: Facts, *, allowed: Collection[str] | None = None
 ) -> tuple[Dim, bool] | Literal[False] | None:
@@ -580,9 +794,9 @@ def _factored_reshape(
         if verdict is True and (isinstance(q, AnyDim) or never_negative(q)):
             hole = floordiv(q, k)
             if not isinstance(hole, AnyDim):
-                hole = known._prefer_names(hole, keep)
+                hole = _in_allowed(hole, known, keep)
                 is_pos = at_least(den, 1)
-                if set(names(hole)) <= keep:
+                if set(forms.names(hole)) <= keep:
                     if is_pos:
                         return hole, True
                     if pending is None:

@@ -57,7 +57,8 @@ from .forms import Floor, PolyForm
 from .layout import Layout, Reshaped, Stride
 from .outcome import Known, Outcome, Unknown
 from .reshaping import reshape
-from .rules import AdapterOp, Rule
+from .rules import AdapterOp as AdapterOp
+from .rules import Rule
 
 _MAX_PLANS = 256
 """Most transport plans explored in one pass of the search."""
@@ -80,8 +81,8 @@ _MAX_SPARE_PROOFS = 128
 Pipeline: TypeAlias = tuple["AdapterStep", ...]
 """Sequence of canonical adapter steps; empty for the identity."""
 
-AdapterOrder: TypeAlias = tuple[bool, int, int, int, int, tuple[tuple[str, str], ...]]
-"""Deterministic sort key: mixed axes, view class, steps, reshapes, cost of the axis move, step text."""
+AdapterOrder: TypeAlias = tuple[bool, int, int, int, int, int, tuple[tuple[str, str], ...]]
+"""Deterministic sort key: mixed axes, view class, steps, reshapes, inversions, axis move cost, step text."""
 
 Atom: TypeAlias = tuple[Dim, Stride]
 """One refined mode `(size, stride)`."""
@@ -293,8 +294,9 @@ def synthesize_adapter(
         An `Adapters` tuple (a `tuple[Adapter, ...]` subclass with a read-only
         `truncated` flag) of proven adapters ordered by: `mixes_axes` False
         before True, `Known(True)` before `Unknown` before `Known(False)`,
-        fewer steps, fewer reshapes, the simpler axis move (none, `swapaxes`,
-        `moveaxis`, `transpose`), and canonical step text.
+        fewer steps, fewer reshapes, fewer order inversions (of pieces of a cut
+        axis and of equal-sized source axes), the simpler axis move (none,
+        `swapaxes`, `moveaxis`, `transpose`), and canonical step text.
 
     Raises:
         TypeError: When `facts` is not a `Facts` or None, or `layout` is not a
@@ -384,12 +386,12 @@ def _move_cost(step: AdapterStep) -> int:
     return 0
 
 
-def _adapter_order(steps: Pipeline, mixes_axes: bool, view_class: int) -> AdapterOrder:
-    """Compute the documented sort key of a pipeline from its steps and the two facts proven about it."""
+def _adapter_order(steps: Pipeline, mixes_axes: bool, view_class: int, inversions: int = 0) -> AdapterOrder:
+    """Compute the documented sort key of a pipeline from its steps and the facts proven about it."""
     reshapes = sum(1 for step in steps if step.op is AdapterOp.RESHAPE)
     move_cost = sum(_move_cost(step) for step in steps)
     canonical = tuple((step.op.value, repr(step.args)) for step in steps)
-    return (mixes_axes, view_class, len(steps), reshapes, move_cost, canonical)
+    return (mixes_axes, view_class, len(steps), reshapes, inversions, move_cost, canonical)
 
 
 def _view_class(view: Outcome[bool]) -> int:
@@ -630,7 +632,8 @@ class _Search:
         if steps in self.seen:
             return 0
         self.seen.add(steps)
-        key = _adapter_order(steps, _mixes_axes(steps, self.source, self.sizes), view_class)
+        mixes_axes, inversions = _axis_flow(steps, self.source, self.sizes)
+        key = _adapter_order(steps, mixes_axes, view_class, inversions)
         heapq.heappush(self.heap, (key, steps, None))
         return 1
 
@@ -850,12 +853,14 @@ class _Search:
             yield (AdapterStep(AdapterOp.SQUEEZE, (named,)), *_axis_move(held, target, self.swaps))
 
 
-def _mixes_axes(steps: Pipeline, source: Sizes, sizes: _Sizes) -> bool:
-    """Say whether the net effect of `steps` cuts an axis and joins a piece of it with a piece of another one.
+def _axis_flow(steps: Pipeline, source: Sizes, sizes: _Sizes) -> tuple[bool, int]:
+    """Follow source-axis pieces through `steps`, returning `(mixes_axes, inversions)`.
 
     Each axis of the array is followed as the list of pieces of source axes it is made of, the outermost first. A size
-    proven 1 has no piece. An axis is whole, not cut, while its pieces lie beside each other in their order. False is
-    a proof for every size. True is given also where the sizes of a reshape do not say where it cuts.
+    proven 1 has no piece. An axis is whole, not cut, while its pieces lie beside each other in their order.
+    `mixes_axes` is False only as a proof for every size; it is True also where the sizes of a reshape do not say
+    where it cuts. `inversions` counts pairs of pieces of the same cut source axis or equal-sized separate source axes
+    that appear reversed in the final order.
     """
     axes: list[list[Piece]] = [[] if sizes.equal(size, 1) else [(i, (), size)] for i, size in enumerate(source)]
     for step in steps:
@@ -863,7 +868,7 @@ def _mixes_axes(steps: Pipeline, source: Sizes, sizes: _Sizes) -> bool:
         if step.op is AdapterOp.RESHAPE:
             regrouped = _regroup([piece for axis in axes for piece in axis], step.args[0], sizes)
             if regrouped is None:
-                return True
+                return True, 0
             axes = regrouped
         elif step.op is AdapterOp.SQUEEZE:
             named = _named_axes(step.args[0], rank)
@@ -882,14 +887,35 @@ def _mixes_axes(steps: Pipeline, source: Sizes, sizes: _Sizes) -> bool:
                 axes[first], axes[second] = axes[second], axes[first]
             else:
                 axes.insert(second, axes.pop(first))
+    flat = [piece for axis in axes for piece in axis]
     pieces: dict[int, list[Piece]] = {}
-    for piece in sorted((piece for axis in axes for piece in axis), key=itemgetter(0, 1)):
+    for piece in sorted(flat, key=itemgetter(0, 1)):
         pieces.setdefault(piece[0], []).append(piece)
+    mixed = False
     for axis in axes:
         joined = dict.fromkeys(piece[0] for piece in axis)
         if len(joined) > 1 and axis != [piece for i in joined for piece in pieces[i]]:
-            return True
-    return False
+            mixed = True
+            break
+    inversions = sum(
+        (p[0] == q[0] and p[1] > q[1]) or (p[0] > q[0] and sizes.equal(p[2], q[2]))
+        for at, p in enumerate(flat)
+        for q in flat[at + 1:]
+    )
+    return mixed, inversions
+
+
+def _mixes_axes(steps: Pipeline, source: Sizes, sizes: _Sizes) -> bool:
+    """Say whether the net effect of `steps` cuts an axis and joins a piece of it with a piece of another one."""
+    return _axis_flow(steps, source, sizes)[0]
+
+
+def _axis_inversions(steps: Pipeline, source: Shape, facts: Facts | None = None) -> int:
+    """Count pairs of split pieces or equal-sized source axes inverted in the output of `steps`."""
+    if not steps or run_at(source) is not None:
+        return 0
+    src = cast(Sizes, source)
+    return _axis_flow(steps, src, _Sizes(src, None, src, facts))[1]
 
 
 def _reshape_mixes_axes(source: Shape, target: Shape, facts: Facts | None = None) -> bool:

@@ -1,12 +1,10 @@
 # Preconditions of a chain: design
 
-!!! note "Status: design"
-
-    Nothing on this page is built yet. It is the design for [issue #174]: `sr.requires`, the condition on a chain's names under which none of its calls raises. The code blocks of the proposed API are not doctests, since there is nothing yet to run; the blocks with `>>>` show what the rules answer today and are run with the suite.
+This page records the design and implementation of `sr.requires` and `shaperules.chains` ([issue #174]): the condition on a chain's names under which none of its calls raises. How to use `sr.requires` is in the guide, under [Preconditions of a chain](../guide/requires.md).
 
 [issue #174]: https://github.com/sofeikov/shaperules/issues/174
 
-This page records how the guard of a chain of calls is found, why, what must be built first, and how it will be checked. It is for a reader building `requires` or one of the pieces it needs. Every claim about the code is about the code as it stands; where a claim rests on a measurement, the measurement was made with a prototype of the forward pass, which is not in the repository.
+This page explains how the guard of a chain of calls is found, why each choice was made, and how it is checked. It is for a reader changing `requires` or one of the pieces it uses. Where section 6 reports timing and path-count tables, those measurements are from the original forward-pass prototype.
 
 ```python
 >>> import shaperules as sr
@@ -18,24 +16,25 @@ This page records how the guard of a chain of calls is found, why, what must be 
 The rules answer one call at a time. A function is a chain of calls, and its author asks the other question: what must hold of `a`, `b` and `c` for none of these ten calls to raise? The answer is a guard, printed as Python, that a function can check at its top.
 
 ```python
-from shaperules.chains import Chain, Ref, Step
+>>> from shaperules.chains import Chain, Ref, Step
 
-chain = Chain(
-    inputs={"x": ("n", "d"), "w": ("e", "h"), "bias": ("g",)},
-    steps=[
-        Step("matmul", Ref("x"), Ref("w")),
-        Step("broadcast", Ref(0), Ref("bias")),
-        Step("reduce_shape", "max", Ref(1), axis=-1),
-    ],
-)
-pre = sr.requires(chain)
-print(pre.guard)
-# (d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)
-pre.complete
-# True
+>>> chain = Chain(
+...     inputs={"x": ("n", "d"), "w": ("e", "h"), "bias": ("g",)},
+...     steps=(
+...         Step("matmul", Ref("x"), Ref("w")),
+...         Step("broadcast", Ref(0), Ref("bias")),
+...         Step("reduce_shape", "max", Ref(1), axis=-1),
+...     ),
+... )
+>>> pre = sr.requires(chain)
+>>> print(pre.guard)
+(d == e and h >= 2 and (g == 1 or g == h)) or (d == e and g >= 1 and h == 1)
+>>> pre.complete
+True
+
 ```
 
-The guard is the weakest condition on the names under which no call of the chain raises: exact, "if and only if", where `complete` is True. The one above is the prototype's (section 6), with stand-ins for the cases `matmul` and `max` do not write yet; it agrees with NumPy at all 1,024 assignments of its five names to the sizes 0 to 3. `h == 1` is a path of its own: there the bias's `g` stretches, and `max` needs `g >= 1`.
+The guard is the weakest condition on the names under which no call of the chain raises: exact, "if and only if", where `complete` is True. `h == 1` is a path of its own: there the bias's `g` stretches, and `max` needs `g >= 1`.
 
 ## The forward argument holds in the code
 
@@ -92,6 +91,7 @@ class Step:
 class Chain:
     inputs: Mapping[str, ShapeLike]   # each input's shape, its sizes names or formulas
     steps: tuple[Step, ...]
+    layouts: Mapping[str, Layout]     # optional input layouts for no_copy=True
 ```
 
 A `Ref` may stand anywhere a shape does, inside a list too, so the rules keep their own signatures: `Step("concatenate", [Ref("a"), Ref(0)], axis=1)`, `Step("index", Ref(2), (0, slice(1, None)))`, `Step("reduce_shape", "max", Ref(1), axis=-1)`. A shape written out, `(3, 1)`, is a constant operand. `rule` is a name, as `repairs` takes it, so that a chain pickles, prints and compares, and so that a `Dialect` can look the rule up in its own table (below). A step's other arguments are the values a call has when the chain is written; an argument known only at run time is out (below).
@@ -122,11 +122,11 @@ class Precondition:
 
 `guard` is the "or" of the paths that reach the end. Where `complete` is False it is still a proof in one direction: wherever it holds, the chain runs, since each path in it has been followed to the end. It is not the weakest such condition: an open path may run too. `necessary` is `guard` "or" the condition of each open path: it fails only where the chain certainly raises, since every path that could run is in it. Where `complete` is True the two are equal. A client that raises when the guard fails, as numty's codemod does ([numty#551](https://github.com/sofeikov/numty/issues/551)), raises on `necessary`, so that it never rejects a call that would run; a client that wants a proof uses `guard`. `open` lists, for each path stopped, the step and the reason, which is what the issue asks the result to say ("which call left it open").
 
-`sr.requires(chain, facts=..., expect=..., no_copy=..., max_paths=256)` takes the caller's facts, a shape the last step must have, whether every `reshape` and `ravel` must keep the buffer, and the most paths the pass follows (section 6).
+`sr.requires(chain, facts=..., expect=..., max_paths=256, *, no_copy=False)` takes the caller's facts, a shape the last step must have, the most paths the pass follows (section 6), and whether every `reshape` and `ravel` must keep the buffer.
 
 `expect=` adds to each path, at the end, that the last shape equals the shape expected: a path of another rank is dropped, and one of the same rank gets `compare(a, "==", b)` for each axis. It needs nothing new.
 
-**Dialects.** A `Dialect` holds every rule as an attribute and `repairs` as a plain one (`PLAIN` in `_dialect.py`). `requires` goes beside `repairs` as a rule of `PLAIN`, but it must ask each step through the dialect's own attributes, not the module's functions: they carry the rules the library holds, its bug guards and its limits, which `repairs` does not need, since it asks four rules that every library holds. So `Dialect.requires` is the module's `requires` given the dialect's table of rules, and a rule the library does not hold answers `Unknown` with no cases, which opens the path at that step, as any rule without cases does. The refusals of the cases need nothing: `_raises.relabel` already relabels them, and they are dropped anyway. A rule holds only a `Known` answer to the limits, and the functions of `shaperules.layout` know none, so the pass holds the shape of each case and of each view to them itself ([#306](https://github.com/sofeikov/shaperules/issues/306)).
+**Dialects.** A `Dialect` holds every rule as an attribute and `repairs` as a plain one (`PLAIN` in `_dialect.py`). `requires` sits beside `repairs` as a rule of `PLAIN`, but it asks each step through the dialect's own attributes, not the module's functions: they carry the rules the library holds, its bug guards and its limits, which `repairs` does not need, since it asks four rules that every library holds. So `Dialect.requires` is the module's `requires` given the dialect's table of rules, and a rule the library does not hold answers `Unknown` with no cases, which opens the path at that step, as any rule without cases does. The refusals of the cases need nothing: `_raises.relabel` already relabels them, and they are dropped anyway. A rule holds only a `Known` answer to the limits, and the functions of `shaperules.layout` know none, so the pass holds the shape of each case and of each view to them itself ([#306](https://github.com/sofeikov/shaperules/issues/306)).
 
 ## 2. The forward pass
 
@@ -176,19 +176,19 @@ Facts(n >= 1)
 
 ```
 
-In the prototype the chain `x[0]`, then `max(x, axis=0)`, has the guard `n >= 1` and is complete with the facts, and is open at `max` without them.
+In the chain `x[0]`, then `max(x, axis=0)`, the guard is `n >= 1` and is complete both because `x[0]` records `n >= 1` in the path facts and because `max` writes its own case `n >= 1`.
 
-Extending `Facts` with `!=`, divisibility and equalities of formulas would make more calls decide, the `_is_one` of `squeeze` reading `n != 1` for one. That is the issue's prerequisite as it was written, and it is still worth doing for `facts=` in general, where numty's `_guards.py` meets `if n != 1:`; but `requires` does not wait for it. It is filed as [#176](https://github.com/sofeikov/shaperules/issues/176). What `requires` needs from `cases.py` is smaller:
+`Facts` now supports `!=` (`not_equal`), divisibility (`multiple_of`), and equalities of formulas (`equal`) from [#176](https://github.com/sofeikov/shaperules/issues/176), and `Condition.as_facts` converts `n != m` as well as `n != c`, divisibility, and `name == formula`. Disjunctions, non-divisibility, and compound-formula inequalities stay in the path condition. The helpers `requires` uses on `Condition` are built in `cases.py`:
 
 - `Condition.substitute(pins)`: the condition with integers put in for names, rebuilt with `compare` and `divides` so that it simplifies, formulas below 0 allowed;
 - `Condition.facts_part(facts)`: the facts of the bound parts of an "and", the rest left out, where `as_facts` returns None for the whole when one part is not a bound;
 - `_pins` made public as `Condition.pins()`.
 
-## 4. Which rules need cases first
+## 4. Which rules needed cases first
 
-Only `broadcast`, `where`, `clip`, `broadcast_arrays`, `index` with integers and slices, `squeeze`, `reshape`, `partition` and `argpartition` write cases, and `concatenate` under torch for its legacy `(0,)`. Every other rule that answers `Unknown` opens the path. Several calls of those rules write none either: `index` with an `IntArray` or a `Mask`, `reshape` with `-1` where the other sizes hold names (`(b, s, 4, -1)` of `(b, s, d)`, the heads of an attention), and `broadcast` with `ANY`.
+When this design was written, only `broadcast`, `where`, `clip`, `broadcast_arrays`, `index` with integers and slices, `squeeze`, `reshape`, `partition` and `argpartition` wrote cases, and `concatenate` under torch for its legacy `(0,)`. Since then, every item in the table below has been implemented: the products, the joins, `broadcast_to`, the reductions that need an element (`reduce`, `arg_reduce`, `reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `reshape` where a common symbolic factor leaves an integer divisor, and `index` with `IntArray`, `Mask`, lists, and zero-step checks before a refusal all write cases. Every rule without cases that answers `Unknown`, as well as irreducible symbolic `reshape` divisors, `ANY`, and runs of axes, still opens the path.
 
-How often each appears in real code: a count of the calls in numty's benchmark (`bench/ml.py`, `bench/mathlib.py` and the projects under `bench/hunt`, 68 files and about 23,600 lines), method calls (`a.dot(b)`, `a.sum()`) included. A rule that is `Known` for any named sizes, as `sum`, `transpose` with no axes and `outer` are, needs no cases.
+The table below records the original call counts from numty's benchmark (`bench/ml.py`, `bench/mathlib.py` and the projects under `bench/hunt`, 68 files and about 23,600 lines), method calls (`a.dot(b)`, `a.sum()`) included, that set the implementation order. A rule that is `Known` for any named sizes, as `sum`, `transpose` with no axes and `outer` are, needs no cases.
 
 | Rule | Calls | Cases needed | Effort, from the code |
 |---|---|---|---|
@@ -221,16 +221,16 @@ So the order: the products, then the joins, then the reductions that need an ele
 
 ```
 
-NumPy reshapes this array into a view exactly where `n == 1` or `m == 1`, and where it has no element. The issue says the two rules answer `Unknown` where a size may be 1. That is one of four places they give up, and none writes cases:
+`no_copy=True` required `layout.reshape`, `layout.ravel`, `c_contiguous`, `f_contiguous`, `layout.index` and `layout.squeeze` to write lazy cases. Those rules now handle all four places above:
 
 - **a size that may be 1**, `_without_ones`: the axes of length 1 are left out before the groups are matched. Cases: `d == 1` and `d != 1`, each answered again;
 - **two products whose order is not known**, `_compare` in `_split`: `n` against `m*k`. Cases: `n == m*k`, and the two orders, where the procedure then goes one way or the other;
 - **a stride that may or may not be the one C order needs**, `_split`'s check of `oldstrides[ok]` against `olddims[ok+1] * oldstrides[ok+1]`. Cases: the strides equal, a view; unequal, a copy;
 - **an array that may be empty**, which NumPy reshapes into a view. Cases: a size is 0, or none is. `ravel` asks `c_contiguous`, whose reasons are already its conditions, written in words.
 
-`layout.index` of a slice whose length depends on the axis answers `Unknown` with no cases too, where `index` writes them; it needs the same cases, so that a strided view has a layout on each path.
+`layout.index` writes the same cases as `index` for slices whose length depends on the axis, so a strided view keeps a layout on each path.
 
-So `no_copy` needs `layout.reshape`, `layout.ravel`, `c_contiguous` and `layout.index` to write cases, each with a copy as a refusal of its own kind, `reshape-copies`, which `no_copy` drops as `requires` drops a refusal. The chain then carries a layout beside each shape: an input in C order unless the chain gives its layout, the result of a view (`index`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `reshape`, `ravel`) through `layout`, and every other result a new array, except a NumPy scalar. That array is in C order where the rule always gives one (`chains._C_ORDER_RULES`, and `dot` and `inner` of operands with axes) or where the strides of every operand are known to be those of C order (`chains._c_laid`), or where at most one axis is not proven of size 1 (`chains._one_long`), since NumPy packs a new array; `diff` for `n=0` gives its operand back, and is not new (`chains._is_new`). NumPy's ufuncs and the functions built on them lay out any other result like their operands (`order="K"`); an advanced index of an operand in C order is in C order where its first item that is not `None` is not a slice and the order of the index arrays does not show (below). Elsewhere, and for `broadcast_to`, `broadcast_arrays`, `argwhere` and `nonzero` (`chains._STRIDED_RULES`), its layout is unknown (`chains._Unlaid`): a view of it keeps that, and a `reshape` or `ravel` of it is left open unless it is a `reshape` proven to join no two axes ([#230](https://github.com/sofeikov/shaperules/issues/230)). The layouts are NumPy's: `layout` is not part of a `Dialect`, JAX has no views, and torch's views were not measured, so `no_copy` with a library other than NumPy is refused with `ValueError`.
+The rules record a copy as a refusal of its own kind, `reshape-copies`, which `no_copy` drops as `requires` drops a refusal. The chain then carries a layout beside each shape: an input in C order unless the chain gives its layout, the result of a view (`index`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `reshape`, `ravel`) through `layout`, and every other result a new array, except a NumPy scalar. That array is in C order where the rule always gives one (`chains._C_ORDER_RULES`, and `dot` and `inner` of operands with axes) or where the strides of every operand are known to be those of C order (`chains._c_laid`), or where at most one axis is not proven of size 1 (`chains._one_long`), since NumPy packs a new array; `diff` for `n=0` gives its operand back, and is not new (`chains._is_new`). NumPy's ufuncs and the functions built on them lay out any other result like their operands (`order="K"`); an advanced index of an operand in C order is in C order where its first item that is not `None` is not a slice and the order of the index arrays does not show (below). Elsewhere, and for `broadcast_to`, `broadcast_arrays`, `argwhere` and `nonzero` (`chains._STRIDED_RULES`), its layout is unknown (`chains._Unlaid`): a view of it keeps that, and a `reshape` or `ravel` of it is left open unless it is a `reshape` proven to join no two axes ([#230](https://github.com/sofeikov/shaperules/issues/230)). The layouts are NumPy's: `layout` is not part of a `Dialect`, JAX has no views, and torch's views were not measured, so `no_copy` with a library other than NumPy is refused with `ValueError`.
 
 **Index arrays.** An `IntArray` has a shape and no layout ([#350](https://github.com/sofeikov/shaperules/issues/350)). NumPy makes the result of an advanced index in C order, whatever the index arrays are, where the axes the key leaves (slices, `...` and `None` too) hold a number of elements other than 1. Where they hold exactly one element, or the key leaves no axis, NumPy lays the result out like the index arrays, as it does for a ufunc (`order="K"`). For example, with `ids` of shape `(2, 3)` in F order, `np.zeros((6, 2))[ids]` is in C order, and `np.zeros((6, 1))[ids]`, `np.zeros((6, 2))[ids, 0:1]` and `np.zeros(6)[ids]` have the strides of `ids`. An array with one axis longer than 1 at most has no order to give, so `x[i[:, None], j]` is in C order; a mask gives such arrays, and so does a list. `chains._index_ordered` writes this as a condition on the sizes, for `table[ids]` `d != 1 or b == 1 or t == 1`. Where it is not proven, the result is an `_Unlaid` that carries the condition as `unless`. A step that lays out its result like its operands joins the conditions of its operands by "and". A path is split by the condition only where a view reads the array and a `reshape` or `ravel` comes then or later (`chains._by_order`), so eight lookups joined into one array split it once and not eight times. A `reshape` that joins no two axes is a view for every layout (`chains._any_order`): each axis is proven the product of new axes of its own, so `(b, t, k)` to `(b, t, 1, k)` needs no fact on whether a size is 1. Such a step, `expand_dims` and `squeeze` keep C order, so they pass `unless` on and split nothing (`chains._ORDER_KEEPING`). An adapter of such a result has the view `Unknown` unless the condition is proven.
 
@@ -242,7 +242,7 @@ A `reshape` or `ravel` of an array with no elements is always a view, so it is f
 
 ## 6. How many paths, and what they cost
 
-A prototype of the pass, over the rules that write cases today, was run on six chains written to look like real code and on 300 random ones. Two chains use stand-ins for cases that are not written yet: `matmul` of two operands of rank 2 or more (the inner sizes equal, the batch axes through `broadcast`'s cases) and `max` along an axis (the axis at least 1). Each guard was checked, as Python, against NumPy at every assignment of the sizes 0 to 3. Times are one process on a laptop, the rules' own cost included.
+The original prototype of the pass, over the rules that wrote cases then, was run on six chains written to look like real code and on 300 random ones. Two chains used stand-ins for cases that were not written yet (`matmul` and `max` now write them directly): `matmul` of two operands of rank 2 or more (the inner sizes equal, the batch axes through `broadcast`'s cases) and `max` along an axis (the axis at least 1). Each guard was checked, as Python, against NumPy at every assignment of the sizes 0 to 3. Times are one process on a laptop, the rules' own cost included.
 
 | Chain | Calls | Names | Most paths | Time | Guard | Tidied |
 |---|---|---|---|---|---|---|
@@ -339,7 +339,7 @@ The limits, which the client meets and `requires` does not hide:
 - **Runs of axes.** A run writes no cases, so a chain over `(*B, n)` is open at its first call that would split. The cases of the sizes around a run ([Cases: design](cases.md), Next) come first.
 - **Element types.** `requires` is about shapes. A call refused for its element types is a `Refused` that holds at every size, so it empties the guard, as it should, but the chain does not carry types; a client gives each step's types as arguments where the rule takes them.
 
-## 11. How it will be checked
+## 11. How it is checked
 
 As the cases are, one level up. A property test in `tests/test_requires.py` draws chains of two to five calls of the rules that write cases, over two to four names and a few integers, and for every assignment of the sizes 0 to 3:
 
@@ -361,11 +361,11 @@ The maintainer answered the four questions this page left open.
 1. **The guard where the chain is not complete.** `guard` stays the sufficient condition, the "or" of the closed paths, and `necessary` is beside it, `guard` "or" each open path's condition. A client that raises on a guard raises on `necessary`; one that wants a proof uses `guard` (section 1).
 2. **The cap.** 256 paths by default, and `max_paths=` on `requires` for the caller to change it (section 6).
 3. **Names.** Only `requires` at the top level. `Chain`, `Step`, `Ref`, `Precondition`, `Path`, `Open` and `GuardParts` live in `shaperules.chains` (section 1).
-4. **Facts that are not bounds.** `!=`, divisibility and a name equal to a formula are [#176](https://github.com/sofeikov/shaperules/issues/176), apart from `requires`, which does not need them (section 3).
+4. **Facts that are not bounds.** `!=`, divisibility and a name equal to a formula were built separately in [#176](https://github.com/sofeikov/shaperules/issues/176) (section 3).
 
 ## Sub-issues
 
-In this order. Each is its own pull request, NumPy only, adding no CI job.
+All eight sub-issues below are built in `main`:
 
 1. **Cases for the products.** `matmul`, `dot`, `inner`, `vecdot` and `tensordot` write cases: the inner and summed sizes are equal, through a `meet_split` beside `stretch_split`, and the batch axes of `matmul` and `vecdot` through `stretch_split`. The property tests that check every rule's cases check these. Cases: design's list of rules that write cases, and its Next, are updated.
 2. **Cases for the joins and `broadcast_to`.** `concatenate`, `stack`, `hstack`, `vstack`, `column_stack` and `dstack`: the sizes off the joined axis are equal, column by column, through `meet_split`; `broadcast_to`: each size is the target's or 1. Held as the cases of every rule are.
@@ -376,4 +376,4 @@ In this order. Each is its own pull request, NumPy only, adding no CI job.
 7. **Cases for a copy, and `no_copy=True`.** `layout.reshape`, `layout.ravel`, `c_contiguous` and `layout.index` write cases, a copy as the refusal `reshape-copies`, at the four places listed above; `requires` carries a layout beside each shape and drops a path that copies. Held to `np.shares_memory` on NumPy.
 8. **`reshape` with names in the other sizes, and the advanced index.** `(b*s*d)` into `(b, s, 4, -1)` writes the cases `b*s >= 1 and d % 4 == 0`, `b*s == 0`, and the refusal, by taking the common factor out of the quotient; `index` with an `IntArray` writes "the axis has an element", and with a `Mask` "the mask's size is the axis's".
 
-#174 is done when 5 is merged with 1 to 3 before it: `sr.requires` public, in a guide page, held to NumPy by a property test. 6 to 8 follow it.
+#174 is built: `sr.requires` and `shaperules.chains` are public, documented in [Preconditions of a chain](../guide/requires.md), and tested against NumPy in `tests/test_requires.py`.

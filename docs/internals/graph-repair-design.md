@@ -163,9 +163,9 @@ Every lowered pipeline is checked in two clean layers:
 
 Valid adapters are sorted deterministically by:
 
-$$\text{order}(A) = (\text{mixes\_axes},\; \text{view\_class},\; \lvert A.\text{steps} \rvert,\; \text{reshapes}(A),\; \text{move}(A),\; \text{canonical}(A.\text{steps})),$$
+$$\text{order}(A) = (\text{mixes\_axes},\; \text{view\_class},\; \lvert A.\text{steps} \rvert,\; \text{reshapes}(A),\; \text{inversions}(A),\; \text{move}(A),\; \text{canonical}(A.\text{steps})),$$
 
-where `mixes_axes` is the field of 2.4 (`False` first), `view_class` is `0` (`Known(True)`), `1` (`Unknown`), `2` (`Known(False)`), `move` is `0` without an axis move, `1` for `swapaxes`, `2` for `moveaxis` and `3` for `transpose`, and `canonical` is the text of the steps. The order says nothing about how a pipeline was found.
+where `mixes_axes` is the field of 2.4 (`False` first), `view_class` is `0` (`Known(True)`), `1` (`Unknown`), `2` (`Known(False)`), `inversions` counts pairs of pieces of the same cut source axis or equal-sized separate source axes reversed in the output, `move` is `0` without an axis move, `1` for `swapaxes`, `2` for `moveaxis` and `3` for `transpose`, and `canonical` is the text of the steps. The order says nothing about how a pipeline was found.
 
 **Best-first search.** A proof can take most of a second, so candidates are proven only as they are needed. Each one waits in a heap under a lower bound of its key. All parts of the key but `view_class` are read from the steps. The lower bound of `view_class` comes from a **witness**, one assignment of sizes that $F$ allows: a pipeline that copies there is not a view at every size. A candidate is proven when it comes to the top of the heap, goes back under its true key, and is returned when it comes to the top again. A pass of the enumeration starts only when no candidate at hand is sure to come before all it can add. The lower bound of a pass says whether it keeps the axes, and nothing about views: the passes that look for views read them from proven strides, and a proof can find more where a size may be 0 or 1. For `(B, 2, 2) -> (2, 2*B)` with $B \le 1$, `swapaxes(0, 1); reshape((2, 2*B))` is a proven view that only the later pass finds. The result is one stream, and `max_candidates` says how much of it to take: a smaller number gives a prefix of the same list for less work. `("C*H*W", "C*H*W", "N") -> ("N", "C*H*W", "C*H*W")` with `max_candidates=1` takes one proof.
 
@@ -410,9 +410,9 @@ def repair_graph(
 1. **Proof** (repairs the rules prove, then repairs proven from a path of the cases, then conditional ones), so `allow_guarded=True` only adds repairs after those of the plain call;
 2. **Turn** (the first 4 conditional repairs of each candidate, then the rest), so one candidate with many paths does not fill `max_candidates`;
 3. **Edit count** $\lvert \text{edits} \rvert$ (`0` first for valid graphs);
-4. **Edit kind** (`StepEdit` before `EdgeEdit` at equal count, with `EdgeEdit` sub-ranked by `adapter.mixes_axes`, False first, then by `adapter.view` class: proven view $\prec$ guarded view $\prec$ copy);
+4. **Edit kind** (`StepEdit` before `EdgeEdit` at equal count, with `EdgeEdit` sub-ranked by `adapter.mixes_axes`, False first, then by `adapter.view` class: proven view $\prec$ guarded view $\prec$ copy, then by fewer adapter order inversions);
 5. **Name preservation** (keeping all input dim names in `result` first);
-6. **Minimal node disturbance** (fewer lost names and smaller rank change at edited nodes, plus no extra size-$1$ axes);
+6. **Minimal node disturbance** (fewer lost names relative to what the original step kept—or its input when it failed—and smaller rank change at edited nodes, plus no extra size-$1$ axes);
 7. **Upstream causal order** (earliest edited step index first, then canonical string order).
 
 ## 5. Complexity, pruning, and caps

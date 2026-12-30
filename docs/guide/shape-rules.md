@@ -336,7 +336,7 @@ For every other input their shapes are the ones `reduce` gives either way.
 
 ### reduce_shape
 
-[`reduce_shape(name, shape, axis=None, keepdims=False)`][shaperules.axes.reduce_shape] is the shape of a reduction by the name NumPy gives it. It knows which reductions need an element, which refuse `axis=0` for an array with no axes and which take one axis only, so the caller passes no flags. The shape assumes an element type the reduction accepts: `np.ptp` of a `bool` array and `np.quantile` of a `bool` or complex array raise `TypeError` whatever the shape, and [`reduce_dtype`](dtypes.md#reduce_dtype) is the check for that.
+[`reduce_shape(name, shape, axis=None, keepdims=False)`][shaperules.axes.reduce_shape] is the shape of a reduction by the name NumPy gives it. It knows which reductions need an element, which refuse `axis=0` for an array with no axes and which take one axis only, so the caller passes no flags. The shape assumes an element type the reduction accepts: `np.ptp` of a `bool` array and `np.quantile` of a `bool` or complex array raise `TypeError` whatever the shape. [`reduce_dtype`](dtypes.md#reduce_dtype) checks the 16 reductions it covers, including `ptp`; it does not cover `quantile` and returns `Unknown` for it.
 
 ```python
 >>> sr.reduce_shape("sum", (0, 3), axis=0)
@@ -840,7 +840,7 @@ A repetition or a count may be a size, as code passes one:
 
 ```
 
-A negative repetition or count is refused, except for an array, or an axis, that holds no element: NumPy reads no count there. A size that may be negative, such as `k - 1`, answers `Unknown`, likely the shape where it is not, or refused where it is negative wherever no name is 0 or 1 (such as `1 - n`) and the array or axis is not empty when large. torch and JAX refuse a negative count given alone even on an empty axis, so there such a count answers `Unknown` on an empty axis too.
+A negative repetition in `tile` is refused except on an array with no elements, where NumPy reads no count and returns the empty shape. A negative count in `repeat` is refused on a non-empty axis; on an empty axis NumPy raises `ValueError` from 2.6 on and accepts it before 2.6, so under NumPy and array-api-strict it answers `Unknown` (likely `Refused`, `negative-size`). Under torch, JAX and MLX, a negative count given alone on an empty axis is `Refused` (`negative-size`), while torch and JAX still accept a 1-element sequence such as `[-1]` on an empty axis (`Known`). A size that may be negative, such as `k - 1`, answers `Unknown`, likely the shape where it is not, or refused where it is negative wherever no name is 0 or 1 (such as `1 - n`) and the array or axis is not empty when large.
 
 ### searchsorted
 
@@ -1099,7 +1099,7 @@ Known(value=0)
 
 ```
 
-A slice with a negative step and a bound that is a size has no formula for a symbolic size, unless it selects nothing at every size. Its likely reading is `ANY`.
+A slice with a negative step and a bound that is a size returns `Known(0)` when it selects nothing at every size. Otherwise, when the sign of its span settles on a long axis, its likely reading is the length there (for example, `a[k::-1]` is likely `k+1` and `a[:k:-1]` is likely `n-k-1`); when how its bounds compare on a long axis is unsettled (such as `a[k:m:-1]`), `likely` is `None`.
 
 A bound may be a size too, as `a[:k]` with `k` of size `K`, or `a[:n - 1]`. Python clamps it to the axis as it clamps an integer, so `a[:k]` selects `k` elements where `k <= n` and `n` beyond, and the cases say so. A formula that may be negative, as `n - 1` at `n = 0`, counts from the end there, and its likely reading takes the sign it has where no name is 0:
 
@@ -1117,7 +1117,7 @@ Known(value=PolyForm(terms=((('n',), 1),)))
 
 ```
 
-A step that is a size has no formula, since $\lceil n / k \rceil$ is not one, and its likely reading is `ANY`.
+A step that is a size returns `Known` when `step != 0` is proven and the length simplifies: either the axis is empty, the bounds cross, or polynomial division proves $\lceil \text{span} / |\text{step}| \rceil$ (for example, `slice(None, None, k)` on an axis of `2*k`, `2*k+1`, or `k*m` with `k >= 1`). Otherwise it answers `Unknown`, with `ANY` as its likely reading.
 
 ## Axis helpers
 

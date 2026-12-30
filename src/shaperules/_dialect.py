@@ -216,7 +216,7 @@ class Dialect:
 
     name: str
     held: frozenset[Rule]
-    bugs: Mapping[Rule, Bug]
+    bugs: Mapping[str, Bug]
     dtypes: LibraryDtypes
     max_axes: int | None
     max_size: int | None
@@ -324,7 +324,7 @@ class Dialect:
             raise ValueError(
                 f"{profile.name}: {', '.join(sorted(missing))} return a value, not an answer, so they must be held"
             )
-        bugs_map: dict[Rule, Bug] = {Rule(name): bug for name, bug in raw_bugs.items()}
+        bugs_map: dict[str, Bug] = {Rule(name): bug for name, bug in raw_bugs.items()}
         self.name = profile.name
         self._profile = profile
         self.held = kept

@@ -32,7 +32,7 @@ A condition is made of:
 - `Divides(divisor, size)`: an integer divides a size, `size % divisor == 0`, or does not;
 - `AllOf(parts)` and `AnyOf(parts)`: "and" and "or". `TRUE` is the empty `AllOf` and `FALSE` the empty `AnyOf`.
 
-`Cases` also needs what `Facts` does not keep: disjunctions (`n == 1 or n == 3`), non-divisibility (`n % 2 != 0`), and general inequalities (`n != m`). `squeeze(("n", 3))` is `(3,)` when `n == 1` and `(n, 3)` when `n != 1`. Divisibility is what `reshape` with `-1` needs.
+`Cases` also needs what `Facts` does not keep: disjunctions (`n == 1 or n == 3`), non-divisibility (`n % 2 != 0`), and inequalities over compound formulas (`n + 1 != 2*m`). `Facts` does keep `n != c`, `n != m`, divisibility (`n % c == 0`), and `name == formula`. `squeeze(("n", 3))` is `(3,)` when `n == 1` and `(n, 3)` when `n != 1`. Divisibility is what `reshape` with `-1` needs.
 
 The language is closed under negation, which every "otherwise" case uses: the opposite of `x == y` is `x != y`, of `x >= y` is `x <= y - 1`, of "divides" is "does not divide", and "and" and "or" swap.
 
@@ -44,7 +44,7 @@ Three things a client does with a condition:
 
 - **print it** as a guard: `str(cases.valid)`;
 - **ask the facts**: `condition.under(facts)` is True, False, or None when the facts do not settle it;
-- **turn it into facts** for the branch it guards: `condition.as_facts()`, for bounds, `name != c`, divisibility, `name == formula` and those joined by "and", else None.
+- **turn it into facts** for the branch it guards: `condition.as_facts()`, for bounds, `name != c`, `name != name`, divisibility, `name == formula` and those joined by "and", else None.
 
 ## The questions and the answers taken
 
@@ -61,7 +61,7 @@ The answer at an assignment is the shape `parts` spell with each split's holding
 **4. Where `likely` stands.** It stays as it was, the field a static client reads. Outside slices it is one of the cases: a property test finds, for `broadcast`, `index` with integers, `squeeze` and `reshape`, a case whose answer is the likely one. Two exceptions:
 
 - `reshape` with `-1` reads `(2, ANY)` as likely where the case is `(2, n//2)`. The case is the full answer, and `likely` is left as it was.
-- The likely reading of a slice can be a length no axis has: `a[-1:2]` on an axis of `2*k + 1` is likely `2 - 2*k`. The oracle never checked `likely` for slices. The cases of a slice are checked everywhere.
+- The likely reading of a slice is the length on a long axis (never a negative formula): `a[-1:2]` on an axis of `2*k + 1` is likely `0`, even though the axis has length `1` at `k = 0`. The oracle does not check `likely` for slices. The cases of a slice are checked everywhere.
 
 **5. Facts through the cases.** The question was whether `facts=` could be applied in one place, by dropping the cases the facts rule out, in place of each rule reading the facts itself. The trial tried it two ways.
 

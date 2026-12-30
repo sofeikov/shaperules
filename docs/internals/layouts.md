@@ -89,7 +89,7 @@ The tests draw a base shape and two chains of views, ask the rules, and compare 
 
 The proofs still leave these cases as `Unknown`:
 
-- **Symbolic slice bounds.** `u[:k]` and `u[k:]` are apart for every `k`, but `index` takes integer bounds only. That belongs with slices of formulas, not here.
+- **Symbolic slice bounds without facts.** `index` and `layout.index` take symbolic slice bounds such as `u[:k]` and `u[k:]`, and `layout.overlap` proves them disjoint when `facts` give `k <= n`. Without facts, `layout.index` returns `Unknown` because the slice lengths and offsets depend on how `k` compares with `n`.
 - **High-rank or symbolic-stride layouts outside block decomposition and the Z3 limit.** Layouts with `AnyDim` entries, or nonlinear/high-rank constraints that hit the Z3 resource limit, stay `Unknown`.
 - **Floored divisions.** A difference with a division in it is bounded by `bounds` alone, which knows that `(n+1)//2` is at least 0 and not that twice it is at most `n + 1` (though Z3 proves specific inequalities in `never_negative` and `never_positive`).
 

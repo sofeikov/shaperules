@@ -310,6 +310,20 @@ def _thaw(value: Any) -> Any:
     return value
 
 
+def _hash_value(value: Any) -> Any:
+    """Map nested containers and `slice` (unhashable before Python 3.12) to hashable keys."""
+    kind = type(value)
+    if kind is MappingProxyType or kind is dict:
+        return frozenset((_hash_value(k), _hash_value(v)) for k, v in value.items())
+    if kind is tuple:
+        return tuple(_hash_value(item) for item in value)
+    if kind is list:
+        return (list, tuple(_hash_value(item) for item in value))
+    if kind is slice:
+        return (slice, _hash_value(value.start), _hash_value(value.stop), _hash_value(value.step))
+    return value
+
+
 def _step(rule: Rule | str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Step:
     return Step(rule, *args, **kwargs)
 
@@ -361,6 +375,9 @@ class Step:
         object.__setattr__(self, "rule", normalized)
         object.__setattr__(self, "args", _snapshot(args))
         object.__setattr__(self, "kwargs", MappingProxyType({k: _snapshot(v) for k, v in kwargs.items()}))
+
+    def __hash__(self) -> int:
+        return hash((self.rule, _hash_value(self.args), _hash_value(self.kwargs)))
 
     def __reduce__(
         self,
@@ -451,6 +468,9 @@ class Chain:
         object.__setattr__(self, "steps", step_tuple)
         object.__setattr__(self, "layouts", MappingProxyType(parsed_layouts))
 
+    def __hash__(self) -> int:
+        return hash((frozenset(self.inputs.items()), self.steps, frozenset(self.layouts.items())))
+
     def __reduce__(
         self,
     ) -> tuple[
@@ -501,6 +521,9 @@ class GuardParts:
     bounds: Facts
     divides: tuple[Divides, ...]
     other: Condition
+
+    def __hash__(self) -> int:
+        return hash((self.same, frozenset(self.solved.items()), self.bounds, self.divides, self.other))
 
     def __reduce__(self) -> tuple[Callable[..., Any], tuple[Any, ...]]:
         args = (self.same, dict(self.solved), self.bounds, self.divides, self.other)

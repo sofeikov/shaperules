@@ -287,6 +287,8 @@ def test_index(shape: tuple[str, ...], key: Any, f: sr.Facts) -> None:
 @example(("1", "m+n", "(m+1)*n"), (-1, "m*n"), sr.Facts().at_least("k", 1).equal("m", 1).equal("n", "k"))
 # Same canonical alias in Unknown.cases when m*n may be 0 (#485).
 @example(("1", "m+n", "(m+1)*n"), (-1, "m*n"), sr.Facts().equal("m", 1).equal("n", "k"))
+# Fact-only name `k` leaked into Known/cases when `m == 2*k` and `n == m` (#484).
+@example(("m", "n", "n"), (-1, "m", "m"), sr.Facts().equal("m", "2*k").at_most("n", "m").at_most("m", "n"))
 def test_reshape(shape: tuple[str, ...], target: tuple[str | int, ...], f: sr.Facts) -> None:
     asked = [-1 if d == -1 else seen([d])[0] for d in target]
     named = [d for d in target if d != -1]
@@ -2013,6 +2015,83 @@ def test_reshape_negative_one_with_equal_and_floor_facts() -> None:
     even_repairs = sr.repair_graph(even_chain, facts=even)
     assert len(heads_repairs) == 1 and heads_repairs[0].edits == () and heads_repairs[0].result == (b, t, h, hd)
     assert len(even_repairs) == 1 and even_repairs[0].edits == () and even_repairs[0].result == (n, 3)
+
+
+def test_reshape_rewrites_fact_only_quotients_into_allowed_names() -> None:
+    from shaperules.reshaping import _in_allowed
+
+    m, n = sr.sym("m"), sr.sym("n")
+
+    # Exact reproducer from #484: `m == 2*k, n == m` must emit `m`, never fact-only `2*k`.
+    f484 = sr.Facts().equal("m", "2*k").at_most("n", "m").at_most("m", "n")
+    r484 = sr.reshape(("m", "n", "n"), (-1, "m", "m"), facts=f484)
+    assert isinstance(r484, Unknown) and r484.likely == Known((m, m, m))
+    assert r484.cases is not None
+    assert r484.cases.at({"m": 2, "n": 2}) == Known((2, 2, 2))
+    assert isinstance(r484.cases.at({"m": 0, "n": 0}), Refused)
+    assert sr.reshape(("m", "n", "n"), (-1, "m", "m"), facts=f484.at_least("m", 1)) == Known((m, m, m))
+
+    # `m == 2*k, n == k`: direct `k -> n` rewrites `4*k` deterministically to `4*n` (no fact-only `k`).
+    f_scaled = sr.Facts().equal("m", "2*k").equal("n", "k").at_least("n", 1)
+    assert sr.reshape(("m", "m"), (-1, "n"), facts=f_scaled) == Known((sr.dim("4*n"), n))
+    assert sr.reshape(("m", "m"), (-1, "k"), facts=sr.Facts().equal("m", "2*k").at_least("k", 1)) == Known(
+        (sr.dim("4*k"), sr.sym("k"))
+    )
+
+    # `m == 2*k`: quotient `k` rewrites to `m//2`.
+    f_half = sr.Facts().equal("m", "2*k").equal("n", 2)
+    assert sr.reshape(("m",), (-1, "n"), facts=f_half) == Known((sr.dim("m//2"), n))
+
+    # `m == 2*k + 1`: quotient `k` rewrites to `(m - 1)//2` (canonical `(m+1)//2 - 1`).
+    f_odd = sr.Facts().equal("m", "2*k + 1").equal("n", 2)
+    r_odd = sr.reshape(("m - 1",), (-1, "n"), facts=f_odd)
+    assert r_odd == Known((sr.dim("(m - 1)//2"), n))
+    assert _in_allowed(sr.dim("k"), f_odd, {"m"}) == sr.dim("(m - 1)//2")
+
+    # `m == k + 1` -> `m - 1`, and `m == k - 1` -> `m + 1` (preferred over floor `d//2`).
+    f_plus = sr.Facts().equal("m", "k + 1").equal("d", "2*k").equal("n", 2).at_least("m", 1)
+    assert sr.reshape(("d", "m"), (-1, "n", "m"), facts=f_plus) == Known((sr.dim("m - 1"), n, m))
+    assert _in_allowed(sr.dim("k"), sr.Facts().equal("m", "k + 1"), {"m"}) == sr.dim("m - 1")
+    f_minus = sr.Facts().equal("m", "k - 1").equal("d", "2*k").equal("n", 2).at_least("m", 1)
+    assert sr.reshape(("d", "m"), (-1, "n", "m"), facts=f_minus) == Known((sr.dim("m + 1"), n, m))
+    assert _in_allowed(sr.dim("k"), sr.Facts().equal("m", "k - 1"), {"m"}) == sr.dim("m + 1")
+
+    # Negative slope: `m == 10 - 2*k` -> `k == (10 - m)//2`, `2*k == 10 - m`.
+    f_neg = sr.Facts().equal("m", "10 - 2*k")
+    assert _in_allowed(sr.dim("k"), f_neg, {"m"}) == sr.dim("(10 - m)//2")
+    assert _in_allowed(sr.dim("2*k"), f_neg, {"m"}) == sr.dim("10 - m")
+
+    # Chained equalities: `m == 2*a, a == 2*k`.
+    f_chain = sr.Facts().equal("m", "2*a").equal("a", "2*k").equal("n", 2).equal("d", 4)
+    assert sr.reshape(("m",), (-1, "n"), facts=f_chain) == Known((sr.dim("m//2"), n))
+    assert sr.reshape(("m",), (-1, "d"), facts=f_chain) == Known((sr.dim("m//4"), sr.sym("d")))
+
+    # Nonlinear equality: `m == 2*p*q, n == m` -> `m`.
+    f_nl = sr.Facts().equal("m", "2*p*q").equal("n", "m").at_least("m", 1)
+    assert sr.reshape(("m", "n", "n"), (-1, "m", "m"), facts=f_nl) == Known((m, m, m))
+
+    # `m == 2*a + 3*b, n == a` (where `direct` rewrites `a -> n` inside `expr` before linear inversion).
+    f_direct_in_expr = sr.Facts().equal("m", "2*a + 3*b").equal("n", "a")
+    assert _in_allowed(sr.dim("b"), f_direct_in_expr, {"m", "n"}) == sr.dim("(m - 2*n)//3")
+
+    # Fact-only LHS `z == m - 2*k` eliminated when substituted into `z + 2*k`.
+    f_lhs = sr.Facts().equal("z", "m - 2*k")
+    assert _in_allowed(sr.dim("z + 2*k"), f_lhs, {"m"}) == m
+
+    # Exact `d == h*hd` from #462 still resolves to `hd` when no call-local expression exists.
+    heads = sr.Facts().equal("d", "h*hd").at_least("h", 1).at_least("b", 1).at_least("t", 1)
+    assert sr.reshape(("b", "t", "d"), ("b", "t", "h", -1), facts=heads) == Known(
+        (sr.sym("b"), sr.sym("t"), sr.sym("h"), sr.sym("hd"))
+    )
+
+    # Direct `_in_allowed` checks for exact_div, offset, squared, floor-bearing, and multi-variable cases.
+    assert _in_allowed(sr.dim("4*k"), sr.Facts().equal("m", "2*k"), {"m"}) == sr.dim("2*m")
+    assert _in_allowed(sr.dim("2*p*q + n"), sr.Facts().equal("m", "2*p*q"), {"m", "n"}) == sr.dim("m + n")
+    assert _in_allowed(sr.dim("4*k*k"), sr.Facts().equal("m", "2*k"), {"m"}) == sr.dim("m*m")
+    assert _in_allowed(sr.dim("2*(k//2)"), sr.Facts().equal("m", "2*k"), {"m"}) == sr.dim("2*(m//4)")
+    assert _in_allowed(sr.dim("2*a + 2*b"), sr.Facts().equal("m", "2*a").equal("n", "2*b"), {"m", "n"}) == sr.dim(
+        "m + n"
+    )
 
 
 def test_propagate_equations_caps_excluded_values(monkeypatch: pytest.MonkeyPatch) -> None:
