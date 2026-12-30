@@ -22,7 +22,7 @@ A question about names takes the general path and costs about what it did. So do
 
 The [cases](cases.md) of an `Unknown` are written the first time they are read, since they can cost far more than the rule: a broadcast of `(n, m)` with `(3, 4)` takes about 16 µs, and 45 µs with its cases read. A rule given facts, other than those of `shaperules.layout`, writes them at once, to answer with the case the facts leave, and an `Unknown` from `broadcast`, `index`, `squeeze` or `reshape` then costs several times what it did: that broadcast takes about 80 µs with `facts=`. See [Cases: design](cases.md#what-they-cost).
 
-The cases are written even when the facts settle nothing, since the facts can leave one case where the rule, which reads them too, answers `Unknown`. The conditions of the cases are built in time linear in their size, but their size grows with the operands: a broadcast of $k$ operands of one axis each, every size a different name, has cases whose conditions name every pair of operands, so writing them grows as $k^2$. With 128 such operands the rule takes about 0.02 s, and 0.6 s with `facts=` or with its cases read.
+The cases are written even when the facts settle nothing, since the facts can leave one case where the rule, which reads them too, answers `Unknown`. The conditions of the cases are built in time linear in their size, but their size grows with the operands: a broadcast of $k$ operands of one axis each, every size a different name, has pairwise checks and conditions over all pairs of operands, so its cost grows at least as $k^2$. With 128 such operands, `broadcast` stays in Python without calling Z3 and takes under 1 s.
 
 To take the table again:
 
@@ -34,7 +34,7 @@ The timings vary by a few tenths of a microsecond from run to run. The common Ti
 
 ## Repairs
 
-[`repairs`](../guide/repairs.md) is a search, not a question: it tries the call once for each way of editing it, and a client asks for it only when a call fails. Most of the calls it tries put two sizes at one place that need not fit, such as two integers that differ, or a name and an integer, and a check of a few microseconds turns those away before the rule is asked. A name the facts mention is left to the rule, as is every formula. Taken on the same machine after 0.16.0, with the change that added the check ([#132](https://github.com/sofeikov/shaperules/issues/132)), each time the best of 5 runs of 20 calls:
+[`repairs`](../guide/repairs.md) is a search, not a question: it tries the call once for each way of editing it, and a client asks for it only when a call fails. Most of the calls it tries put two sizes at one place that need not fit, such as two integers that differ, or a name and an integer, and a check of a few microseconds turns those away before the rule is asked. A name that the facts upper-bound or equate is left to the rule, as is every formula; lower bounds, exclusions, and divisibility facts still take the fast check. For `broadcast`, `stack`, and `concatenate` with three or more operands, majority pre-filtering also drops edit pairs that cannot resolve clashing axes, so 32-operand `stack` and `concatenate` searches finish in a few milliseconds. Taken on the same machine after 0.16.0, with the change that added the check ([#132](https://github.com/sofeikov/shaperules/issues/132)), each time the best of 5 runs of 20 calls:
 
 | Search | Calls tried | Rule asked | Time |
 |---|---|---|---|
@@ -51,3 +51,10 @@ An operand of $r$ axes has about $r^2$ edits, mostly moves of one axis, and a re
 ## Cases.expanded
 
 [`Cases.expanded`](cases.md) multiplies the places out, so its cases are as many as the product of the shapes at each place: a broadcast of two shapes of $r$ names each has $2^r$ shapes. Cases with one shape are joined in one pass, so the time grows with the number of cases and the size of each: with $r = 13$, 8205 cases, it takes 0.6 s.
+
+## Scaling limits and caches
+
+- **Witness sampling (`Facts`):** Fast witness generation samples up to 1,024 free names (`_witness._MAX_NAMES`). Larger `Facts` with nonlinear or coupled equations skip witness sampling and fall back to Z3.
+- **Excluded-value propagation (`Facts`):** Propagating `not_equal` exclusions across linear equations caps interior excluded values per variable (while still propagating boundary exclusions and checking consistency with Z3) so redundant or cyclic linear systems terminate in milliseconds.
+- **Limited `Dialect` cache (`sr.library`):** Default unlimited library dialects stay cached for the life of the process. Dialects with `max_axes` or `max_size` set use a bounded 64-entry LRU cache so varying limits keep process memory bounded.
+- **Multi-edit graph repair (`repair_graph`):** With `max_edits=2`, once a smaller repair is already proven, the search skips drafts that break an earlier working step. Even with that pruning, `repair_graph(max_edits=2, allow_guarded=True)` on large graphs (such as a 27-step transformer block) still takes several seconds because walking conditional paths with `sr.requires` is expensive.
