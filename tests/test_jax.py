@@ -634,9 +634,7 @@ def test_jax32_axis_limit_for_index_arrays_and_searchsorted() -> None:
     refused_sym = jax32.index(("n",), idx, facts=sr.Facts().at_least("n", bound))
     assert isinstance(refused_sym, sr.Refused) and refused_sym.refusal.kind == "argument-overflow"
     assert isinstance(jax32.index(("n",), idx), sr.Unknown)
-    # 0-d index array and written list also hit the limit on the indexed axis.
-    refused_scalar = jax32.index((bound,), sr.IntArray(()))
-    assert isinstance(refused_scalar, sr.Refused) and refused_scalar.refusal.kind == "argument-overflow"
+    # A written list also hits the limit on the indexed axis.
     refused_list = jax32.index((bound,), ([0, 1],))
     assert isinstance(refused_list, sr.Refused) and refused_list.refusal.kind == "argument-overflow"
     # Only the indexed axis counts: a long unindexed axis stays Known.

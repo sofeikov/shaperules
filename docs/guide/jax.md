@@ -88,7 +88,10 @@ The answer is JAX's wherever the two differ. These are the main differences, eac
 
 - **An integer out of range is clamped.** `x[7]` of an array of 5 elements is its last element, where NumPy raises. It is refused only on an empty axis. Index arrays are clamped too, and on an empty axis refused only where the result holds an element.
 - **A list as the whole key is refused**, `x[[0, 1]]`, with `TypeError`. A list inside a tuple is an array of positions.
-- **In 32-bit mode, index arrays and `searchsorted` cannot index an axis of `2**31` or more elements.** When the indexed axis is proven at least `2**31` (or `2**63` in 64-bit mode), the rule refuses as `argument-overflow` (raising `Exception`, covering `OverflowError`); at `2**31 - 1`, and when a different axis is `2**31` (`(2**31, 4)[:, i]`), the answer stays `Known`. Named sizes are not bounded by default, so `searchsorted(("n",), (3,))` stays `Known` even though JAX raises for `n >= 2**31`. Control integers in index keys and slice bounds are capped at `[-10**9, 10**9]` at the gate ([Supported arguments](../reference/arguments.md)).
+- **In 32-bit mode, a gather and `searchsorted` cannot index an axis of `2**31` or more elements.** JAX gathers a key that holds an index array of some axes, a mask or a boolean scalar, and one that holds a slice of a step other than 1 and -1 beside an index array of no axes or an integer out of range. When the axis under an index array or a mask of such a key is proven at least `2**31` (or `2**63` in 64-bit mode), the rule refuses as `argument-overflow` (raising `Exception`, covering `OverflowError`); at `2**31 - 1`, and when a different axis is `2**31` (`(2**31, 4)[:, i]`), the answer stays `Known`. An index array is read as one of signed integers: JAX does not convert the axis for an unsigned one.
+- **The other positions of a gathered key must fit too.** On an axis that long, the start of a slice whose step is not 1 is refused where it is `2**31` or more, as `x[::-1, i]` starts at the last element; so is a negative integer counted from the end, as in `x[-1, i]`, beside an index array of some axes, a mask or a boolean scalar. `x[0, i]` and `x[::2, i]` are `Known`. Where the start is not proven to fit or not to, the answer is `Unknown`.
+- **Any other key takes an axis of any size.** `x[i]` with an index array of no axes is a `dynamic_slice`, and `x[-1]` and `x[::-1]` are slices: none is refused for the size of the axis.
+- **A named size with no facts is read as one that fits.** Named sizes are not bounded by default, so `searchsorted(("n",), (3,))` stays `Known` even though JAX raises for `n >= 2**31`. Control integers in index keys and slice bounds are capped at `[-10**9, 10**9]` at the gate ([Supported arguments](../reference/arguments.md)).
 
 ```python
 >>> jax.index((5,), 7)
@@ -103,6 +106,12 @@ Known(value=())
 Known(value=(2, 4))
 >>> jax.index((2**31,), sr.IntArray((2,))).refusal.kind
 'argument-overflow'
+>>> jax.index((2**31, 4), sr.IntArray(()))
+Known(value=(4,))
+>>> jax.index((2**31 + 5, 3), (-1, sr.IntArray((2,)))).refusal.kind
+'argument-overflow'
+>>> jax.index((2**31 + 5, 3), (0, sr.IntArray((2,))))
+Known(value=(2,))
 >>> jax.searchsorted((2**31,), (3,)).refusal.kind
 'argument-overflow'
 >>> jax.index((2**31 - 1,), sr.IntArray((2,)))

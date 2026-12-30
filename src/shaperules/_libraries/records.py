@@ -376,11 +376,12 @@ class Indexing:
     read.
     """
     default_int_key: bool
-    """Whether axis sizes indexed by an `IntArray` or `searchsorted` must fit the library's default integer.
+    """Whether the positions of a gathered key, and `searchsorted`'s axis, must fit the library's default integer.
 
-    JAX converts axis indices to its default integer (`int32`, or `int64` in
-    its 64-bit mode): an axis whose size does not fit raises `OverflowError`,
-    refused as `argument-overflow`.
+    JAX converts them to its default integer (`int32`, or `int64` in its
+    64-bit mode), and one that does not fit raises `OverflowError`, refused
+    as `argument-overflow`. Which keys are gathered, and which positions of
+    one are converted, `indexing._overflow` says.
     """
     bool_items: Refusal | None
     """The refusal of a Python bool anywhere in the key, or None where it is a mask with no axes.

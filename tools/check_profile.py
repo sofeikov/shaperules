@@ -212,7 +212,57 @@ class ExtraProbe:
     answer: Callable[[Any], Any]
 
 
+LONG_KEYS: tuple[tuple[tuple[int, ...], tuple[Any, ...]], ...] = (
+    # Beside an index array of some axes, a mask or a boolean scalar: a gather, whose positions are converted.
+    *(((2**31 + 5, 3), (item, (2,))) for item in (
+        0, -1, -5, -6, slice(None, None, -1), slice(-1, None, 2), slice(None, None, 2), slice(-1, None),
+    )),
+    ((2**31, 3), (-1, (2,))),
+    ((2**31, 3), (slice(None, None, -1), (2,))),
+    ((2**31 + 5,), (True, -1)),
+    ((2**31,), ([],)),
+    ((2**31, 4), ((), (2,))),
+    # An index array of no axes, and an integer out of range: a `dynamic_slice`, unless a slice has another step.
+    ((2**31, 4), ((),)),
+    ((3, 2**31 + 5), ((), -1)),
+    ((3, 2**31 + 5), ((), slice(None, None, -1))),
+    ((2**31, 4), ((), slice(None, None, 2))),
+    ((3, 2**31 + 5), ((), slice(None, None, -2))),
+    ((3, 2**31 + 5), (7, slice(None, None, -2))),
+    ((3, 2**31 + 5), (2, slice(None, None, -2))),
+)
+"""Keys of axes of about `2**31`, for JAX's two modes (`indexing._overflow`).
+
+In a key, a tuple is an array's shape and a list a mask.
+"""
+
+
+def long_key(shape: tuple[int, ...], key: tuple[Any, ...]) -> ExtraProbe:
+    """The probe of one key of `LONG_KEYS`: no array of that size is made, since JAX's `answer` traces the call."""
+    asked = tuple(
+        sr.IntArray(item) if type(item) is tuple else sr.Mask((len(item),), 0) if type(item) is list else item
+        for item in key
+    )
+    arrays = [item for item in key if type(item) is tuple]
+
+    def taken(a: Any, *given: Any) -> Any:
+        left = iter(given)
+        return a[tuple(
+            next(left) if type(item) is tuple else np.array(item, bool) if type(item) is list else item for item in key
+        )]
+
+    return ExtraProbe(
+        frozenset({"jax32", "jax64"}),
+        "index",
+        f"index{key}",
+        f"index({shape}, {key})",
+        lambda rules: rules.index(shape, asked),
+        lambda lib: lib.answer(taken, [(shape, "uint8"), *((array, "int32") for array in arrays)]),
+    )
+
+
 EXTRA_PROBES: tuple[ExtraProbe, ...] = (
+    *(long_key(shape, key) for shape, key in LONG_KEYS),
     # Narrow NumPy integer scalars overflow result-size arithmetic in JAX repeat and pad.
     ExtraProbe(
         frozenset({"jax32", "jax64"}),
