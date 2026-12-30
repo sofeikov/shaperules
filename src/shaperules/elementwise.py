@@ -33,8 +33,8 @@ from ._assemble import (
 from ._cases import Later, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
-from ._raises import UNMEASURED
-from ._read import as_integer, is_bool, past_int32, shape_argument, text_integer
+from ._raises import collapse_refusals
+from ._read import as_integer, is_bool, read_target_shape
 from ._read import is_one as is_integer
 from ._runs import min_rank
 from .dims import (
@@ -54,7 +54,6 @@ from .dims import (
     equal,
     fmt,
     fmt_shape,
-    listed,
     never_negative,
     rank_low,
     run_at,
@@ -393,24 +392,11 @@ def broadcast_to(
         '(*B, 3)'
     """
     source = as_shape(shape)
-    if (is_integer(target) or isinstance(target, (PolyForm, AnyDim))) and Rule.BROADCAST_TO not in (
-        LIBRARY.get().functions.int_as_shape
-    ):
-        message = f"broadcast_to: the target {target!r} is one size, not a sequence"
-        return refused("shape-not-a-tuple", message, "TypeError")
-    wanted: Any = shape_argument(target)
-    if "broadcast_to" in LIBRARY.get().arguments.int32_arguments:
-        target_items = listed(wanted) if isinstance(wanted, str) else cast("tuple[object, ...]", wanted)
-        wide_int32 = past_int32("broadcast_to", target_items, "size")
-        if wide_int32 is not None:
-            return wide_int32
+    parsed_target = read_target_shape(Rule.BROADCAST_TO, target, noun="target")
+    if isinstance(parsed_target, Refused):
+        return parsed_target
+    raw_items, neg_positions = parsed_target.items, parsed_target.negative
     keeps_size = LIBRARY.get().functions.broadcast_to_keeps_size
-    raw_items: tuple[object, ...] = (
-        tuple(text_integer(item) for item in listed(wanted))
-        if isinstance(wanted, str)
-        else tuple(text_integer(d) if isinstance(d, str) else d for d in wanted)
-    )
-    neg_positions = {i for i, d in enumerate(raw_items) if isinstance(d, int) and d < 0}
     if neg_positions and not keeps_size:
         return refused("broadcast-to-negative", f"broadcast_to: the target {raw_items} has a negative size")
     if neg_positions:
@@ -441,17 +427,12 @@ def broadcast_to(
         return answer
     if isinstance(answer, Refused) and not keeps_size:
         # Where a size is negative it is refused before the array is read, so every reading is refused.
-        raises_map = LIBRARY.get().raises
-        if raises_map is not None:
-            nonneg_cls = raises_map.get(("broadcast_to", answer.refusal.kind), UNMEASURED)
-            neg_cls = raises_map.get(("broadcast_to", "broadcast-to-negative"), UNMEASURED)
-            if nonneg_cls != neg_cls and neg_cls == UNMEASURED:
-                return refused(
-                    "broadcast-to-negative",
-                    f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative; "
-                    f"otherwise {answer.refusal.message}",
-                )
-        return answer
+        negative = refused(
+            "broadcast-to-negative",
+            f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative; "
+            f"otherwise {answer.refusal.message}",
+        )
+        return collapse_refusals("broadcast_to", (answer, negative), LIBRARY.get())
     # A size such as `n - 1`: refused where it is negative, or under torch read as -1, which a size is not likely to be.
     # A size such as `1 - n` is negative wherever no name is 0 or 1: likely refused.
     reason = f"broadcast_to: the size {fmt(doubtful[0])} in {fmt_shape(goal)} may be negative"

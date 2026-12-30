@@ -24,7 +24,7 @@ from ._cases import Later, either, split, split_open, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import casts, default_int_bound, element_kind, is_bool
+from ._read import default_int_bound, is_bool
 from ._runs import min_rank
 from ._slices import length_split
 from .cases import FALSE, TRUE, Case, Condition, Split, all_of, any_of, compare, negate
@@ -133,13 +133,10 @@ class _Written(IntArray):
     """A list of integers written in the key: an `IntArray` whose positions are known, so their bounds are checked."""
 
     values: tuple[int, ...]
-    kind: str
-    """The kind of the array NumPy makes of the list, as `element_kind` names it: `"f"` or `"O"` is no index."""
 
-    def __init__(self, shape: Sizes, values: tuple[int, ...], kind: str = "i") -> None:
+    def __init__(self, shape: Sizes, values: tuple[int, ...]) -> None:
         super().__init__(shape)
         object.__setattr__(self, "values", values)
-        object.__setattr__(self, "kind", kind)
 
 
 if TYPE_CHECKING:
@@ -217,8 +214,6 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     ix = LIBRARY.get().indexing
     if ix.list_key is not None and isinstance(key, (list, range)):
         return Refused(ix.list_key)
-    if ix.list_as_tuple and isinstance(key, list) and _tuple_like(key):
-        key = tuple(key)
     if ix.negative_step is not None and isinstance(key, slice):
         # A slice alone, not in a tuple, is read before the array is: torch refuses its step whatever the shape.
         refusal = _step_refusal(key, ix)
@@ -241,16 +236,6 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     doubled_doubt: Unknown[Shape] | None = None
     if ix.negative_doubled and isinstance(key, tuple):
         items, doubled_doubt = _doubled(entries, items)
-    floats = next((item for item in items if isinstance(item, _Written) and item.kind not in ("i", "u", "b")), None)
-    if floats is not None and casts():
-        # NumPy makes an array of floats or of objects of the list, and indexes with no such array.
-        message = f"a list in the key makes an array of {'floats' if floats.kind == 'f' else 'objects'}, not an index"
-        return refused("index-not-integer", message, "IndexError")
-    if ix.empty_nested_list is not None and any(
-        isinstance(raw, (list, tuple)) and len(item.shape) > 1 and 0 in item.shape
-        for raw, item in zip(given, items, strict=True)
-    ):
-        return Refused(ix.empty_nested_list)
     answer = _indexed(entries, items, ix)
     if doubled_doubt is not None:
         likely = answer.likely if isinstance(answer, Unknown) else answer
@@ -566,17 +551,6 @@ def _sides(items: list[Any], operand: Shape) -> tuple[list[Any], list[Any], int,
     else:
         fits = front <= at and back <= len(operand) - at - 1
     return (before, after, front, back) if fits else None
-
-
-def _tuple_like(key: list[Any]) -> bool:
-    """Whether a library that reads some lists as tuples reads this one so, as torch does.
-
-    A list of fewer than 32 items that holds a sequence, a slice, `...`,
-    `None` or an array, as NumPy read one before 1.23.
-    """
-    return len(key) < 32 and any(
-        item is None or item is Ellipsis or isinstance(item, (list, tuple, slice, IntArray, Mask)) for item in key
-    )
 
 
 def _together(positions: list[int]) -> bool:
@@ -899,10 +873,6 @@ def _item(item: object) -> Any:
         return item
     if isinstance(item, bool):
         return Mask((), int(item))
-    if is_bool(item):
-        # A NumPy bool, where the library takes one (`Indexing.numpy_bool`), is a mask with no axes, as a bool array
-        # with no axes is under every library.
-        return Mask((), int(bool(item)))
     if isinstance(item, (list, tuple)):
         return _listed(item)
     try:
@@ -942,9 +912,7 @@ def _listed(items: list[Any] | tuple[Any, ...] | range) -> IntArray | Mask:
     if flat and all(is_bool(x) for x in flat):
         return Mask(tuple(shape), sum(bool(x) for x in flat))
     values = [int(bool(x)) if is_bool(x) else operator.index(x) for x in flat]
-    # NumPy makes an empty list an array of integers, as it does no other empty array.
-    kind = element_kind(flat) if flat else "i"
-    return _Written(tuple(shape), tuple(values), kind)
+    return _Written(tuple(shape), tuple(values))
 
 
 def _axis_overflow(size: Dim, axis: int, bound: int) -> Refused:

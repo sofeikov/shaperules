@@ -38,6 +38,9 @@ from typing import Any, ParamSpec, TypeVar, cast
 from ._context import LIBRARY
 from ._libraries import NUMPY, Library
 from ._libraries.records import SeveralAxes
+from ._read import _numpy
+from ._read import is_bool as is_bool
+from ._read import is_scalar_int as is_scalar_int
 from .dims import AnyDim, Run, _formula, listed
 from .forms import Floor, PolyForm
 from .outcome import UnsupportedArgument
@@ -63,44 +66,6 @@ SIZE_LIMIT = 10**15
 
 CONTROL_LIMIT = 10**9
 """Control-argument integer bound (slices, counts, widths, kth, index items): `[-10**9, 10**9]`."""
-
-
-class _Numpy:
-    """NumPy's types the gate checks once NumPy is loaded."""
-
-    loaded = False
-    integer: type = type(None)
-    unsignedinteger: type = type(None)
-    timedelta64: type = type(None)
-    dtype: type = type(None)
-    generic: type = type(None)
-
-
-def _numpy() -> type[_Numpy] | None:
-    """NumPy's types, or None where NumPy is not loaded: then no value is a NumPy object."""
-    if _Numpy.loaded:
-        return _Numpy
-    numpy = sys.modules.get("numpy")
-    if numpy is None:
-        return None
-    _Numpy.integer = numpy.integer
-    _Numpy.unsignedinteger = numpy.unsignedinteger
-    # `timedelta64` derives from `numpy.signedinteger`, and is no integer.
-    _Numpy.timedelta64 = numpy.timedelta64
-    _Numpy.dtype = numpy.dtype
-    _Numpy.generic = numpy.generic
-    _Numpy.loaded = True
-    return _Numpy
-
-
-def is_scalar_int(value: object) -> bool:
-    """One integer: an exact `int`, or a NumPy integer scalar other than `uint64` and `timedelta64`."""
-    if type(value) is int:
-        return True
-    numpy = _numpy()
-    if numpy is None or not isinstance(value, numpy.integer) or isinstance(value, numpy.timedelta64):
-        return False
-    return not (isinstance(value, numpy.unsignedinteger) and value.itemsize >= 8)  # type: ignore[attr-defined]
 
 
 def _int_within(value: object, limit: int) -> bool:
@@ -134,11 +99,6 @@ def is_int(value: object) -> bool:
 def is_control_int(value: object) -> bool:
     """One control-argument integer: a supported scalar integer in `[-10**9, 10**9]`."""
     return _int_within(value, CONTROL_LIMIT)
-
-
-def is_bool(value: object) -> bool:
-    """One bool: an exact Python `bool`, never `np.bool_` or an integer."""
-    return type(value) is bool
 
 
 def _is_sequence(value: object) -> bool:

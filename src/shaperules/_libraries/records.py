@@ -338,29 +338,6 @@ class Indexing:
     torch's profile says, unmeasured, the arrays are broadcast first, and
     the masks and integers checked in the order written.
     """
-    empty_nested_list: Refusal | None
-    """The refusal of a list in a key nested two deep or more and holding no number, or None where it is an array.
-
-    JAX makes `[[], []]` a float array, which is no index; NumPy makes it
-    an integer array of shape `(2, 0)`. A flat `[]` is an array for both.
-    """
-    list_as_tuple: bool
-    """Whether a list as the whole key is read as a tuple where it holds a sequence, a slice, `...`, `None` or an array.
-
-    torch keeps NumPy's reading from before 1.23 for a list of fewer than
-    32 items: `x[[[0], [1]]]` is `x[[0], [1]]`, `(1,)` of `(5, 4)`, where
-    NumPy reads one index array of shape `(2, 1)` and gives `(2, 1, 4)`.
-    A list of integers or bools alone is an array of positions or a mask
-    either way, and a list inside a tuple is an array.
-    """
-    numpy_bool: bool
-    """Whether a NumPy bool scalar in a key is a bool, a mask with no axes, as a Python bool is.
-
-    NumPy reads `np.True_` as `True`. torch refuses it with `IndexError` and
-    JAX fails inside, so there the rule raises `TypeError`, as for any item
-    that is not an index. A bool array with no axes, `np.array(True)`, is
-    a mask with no axes in all three.
-    """
     lone_key_taken: bool
     """Whether a key that is not a tuple, one integer or one index array, is read as MLX's `take` reads it.
 
@@ -795,26 +772,15 @@ class Arguments:
     did before.
     """
     numpy_casts: bool
-    """Whether the counts, shapes, positions and keys are read through NumPy's own conversions.
+    """Whether `diff` order and `tensordot` count negation follow NumPy's conversions.
 
     - `diff` compares `n` with 0 before it reads the axis.
-    - `reshape(None)` returns the array as it is.
-    - The 0-d arrays among `tensordot`'s axes are unhashable from NumPy 2.5.
+    - `tensordot` negates an unsigned NumPy scalar count with NumPy wrapping.
 
-    Where False, the rules read these as they did before: torch and JAX.
+    Where False, the rules read these as they did before: torch, JAX and MLX.
     Only the forms of [Supported arguments](../reference/arguments.md) are
     read: a float, a set or an object with only `__index__` raises
     `UnsupportedArgument` first.
-    """
-    declared_types: bool
-    """Whether each argument is read by the type the library's function declares for it, as torch's parser does.
-
-    One integer is a Python int or a NumPy integer, and several a tuple or
-    a list of them, never a NumPy array; `keepdims` is a Python bool only.
-    The gate refuses every other form with `UnsupportedArgument` under such
-    a library (`shaperules._gate.narrowing`). Where several axes are taken,
-    `several_axes` says how; one axis given as several is refused
-    `axis-not-integer`, `TypeError`, as under every library. torch: True.
     """
     int32_arguments: Mapping[str, str]
     """The rules whose shape-size arguments must fit a 32-bit signed int (`-2**31` to `2**31 - 1`), by exception.

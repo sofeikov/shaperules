@@ -477,9 +477,6 @@ def measured_indexing() -> dict[str, object]:
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
         "scalar_bool_adjacency": scalar_bool_adjacency, "empty_ellipsis_separates": empty_ellipsis_separates,
         "masks_before_broadcast": masks_before_broadcast,
-        "empty_nested_list": _context.LIBRARY.get().indexing.empty_nested_list,
-        "list_as_tuple": _context.LIBRARY.get().indexing.list_as_tuple,
-        "numpy_bool": _context.LIBRARY.get().indexing.numpy_bool,
         "written_positions": written, "default_int_key": default_int_key,
         "lone_key_taken": taken, "zero_step_unknown": zero_step_unknown,
         "negative_doubled": negative_doubled, "booleans": booleans, **standard,
@@ -554,7 +551,6 @@ def test_the_indexing_decisions_are_as_the_rules_answer() -> None:
 
 TORCH_STEP = sr.Refusal("index-negative-step", "step must be greater than zero", "ValueError")
 JAX_LIST = sr.Refusal("index-list", "a list is not a key", "TypeError")
-JAX_FLOATS = sr.Refusal("index-float-list", "a list of empty lists is floats", "TypeError")
 MLX_BOOLEANS = sr.Refusal("index-boolean", "MLX takes no boolean index: no mask, and no bool", "ValueError")
 STANDARD_KEYS = {
     name: getattr(ARRAY_API_STRICT.indexing, name)
@@ -577,9 +573,6 @@ def indexing_variants() -> Iterator[Indexing]:
         "scalar_bool_adjacency": [False],
         "empty_ellipsis_separates": [False],
         "masks_before_broadcast": [False],
-        "empty_nested_list": [JAX_FLOATS],
-        "list_as_tuple": [True],
-        "numpy_bool": [False],
         "default_int_key": [True],
         "lone_key_taken": [True],
         "zero_step_unknown": ["index: a step of 0 gives no answer here"],
@@ -2006,7 +1999,6 @@ def arguments_variants() -> Iterator[Any]:
         "negative_size": [False],
         "pad_width_signed": [False],
         "numpy_casts": [False],
-        "declared_types": [True],
         "int32_arguments": [
             MappingProxyType({
                 "like": "OverflowError",

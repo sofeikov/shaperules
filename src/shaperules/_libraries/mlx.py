@@ -81,9 +81,6 @@ INDEXING = Indexing(
     # `a(2, 3, 4)[:, i, ..., 0]` is `(2, 5)` for `i` of 5 positions, as torch's is and NumPy's `(5, 2)` is not.
     empty_ellipsis_separates=False,
     masks_before_broadcast=NUMPY_INDEXING.masks_before_broadcast,
-    empty_nested_list=None,
-    list_as_tuple=False,
-    numpy_bool=True,
     # One integer or index array, not in a tuple, MLX takes: `a(1,)[2]` is `()`, and `a(0, 0)[[0, 1]]` refused.
     lone_key_taken=True,
     # `a(3,)[::0]` is `(0,)` on Apple silicon, and ends the process on x86-64.
@@ -196,7 +193,6 @@ ARGUMENTS = Arguments(
     negative_size=False,
     pad_width_signed=False,
     numpy_casts=False,
-    declared_types=False,
     int32_arguments=MappingProxyType({
         "like": "OverflowError",
         "reshape": "OverflowError",

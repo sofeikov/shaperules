@@ -78,7 +78,7 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     # The decisions of the page's table, "JAX, both modes", where they are not NumPy's.
     assert differing(NUMPY.indexing, JAX32.indexing) == {
         "int_needs", "int_beside_arrays", "empty_axis_positions", "list_key", "scalar_bool_adjacency",
-        "empty_nested_list", "numpy_bool", "written_positions", "default_int_key",
+        "written_positions", "default_int_key",
     }
     assert [JAX32.indexing.int_needs(p) for p in (-4, -1, 0, 5)] == [1, 1, 1, 1]
     assert JAX32.indexing.int_beside_arrays is IntRole.POSITION
@@ -87,7 +87,6 @@ def test_jax_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.axes, JAX32.axes) == {"zero_d", "check_order", "transpose_repeated_axis"}
     # NumPy's reductions bring every axis into range first too (#150).
     assert JAX32.axes.reduce_repeated_axis is NUMPY.axes.reduce_repeated_axis is RepeatedAxisOrder.RANGE_FIRST
-    assert JAX32.indexing.empty_nested_list is not None and JAX32.indexing.empty_nested_list.raises == "TypeError"
     assert NUMPY.joins == JAX32.joins
     assert differing(NUMPY.products, JAX32.products) == {"repeated_axis_out_of_range", "axes_spelling"}
     assert differing(NUMPY.functions, JAX32.functions) == {

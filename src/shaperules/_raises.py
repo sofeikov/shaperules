@@ -23,7 +23,7 @@ rule gave another way, not read from a cell, names `Exception`.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Any, TypeVar
@@ -76,8 +76,47 @@ def relabel(answer: Outcome[T], library: Library, rule: str) -> Outcome[T]:
     return _unknown(answer, names, rule)
 
 
+def _exception_class(answer: Refused, names: Names | None, rule: str) -> str:
+    """The exception class `relabel` would name for `answer` under `names`."""
+    refusal = answer.refusal
+    if names is None:
+        return refusal.raises
+    if refusal.measured and refusal.raises == UNMEASURED:
+        return UNMEASURED
+    name = names.get((rule, refusal.kind), UNMEASURED)
+    if name == AS_MEASURED:
+        return refusal.raises if refusal.measured else UNMEASURED
+    return name
+
+
+def collapse_refusals(rule: str, refusals: Sequence[Refused], library: Library) -> Refused:
+    """Collapse several guaranteed-refusal branches of `rule` into one `Refused`.
+
+    When every branch maps to the same exception class under `library`,
+    returns the first refusal unchanged. When branches map to distinct
+    classes (whether one is `UNMEASURED` or two distinct measured classes),
+    widens to `UNMEASURED` (`"Exception"`), preferring an `UNMEASURED`
+    branch when one exists so its kind and message carry through. The
+    widened refusal keeps `measured=True` so `relabel` preserves `"Exception"`
+    at the dialect boundary rather than narrowing back to one branch's class.
+    """
+    assert refusals
+    names = library.raises
+    by_class: dict[str, Refused] = {}
+    for item in refusals:
+        by_class.setdefault(_exception_class(item, names, rule), item)
+    if len(by_class) == 1:
+        return refusals[0]
+    chosen = by_class.get(UNMEASURED, refusals[0])
+    if chosen.refusal.raises == UNMEASURED and chosen.refusal.measured:
+        return chosen
+    return Refused(replace(chosen.refusal, raises=UNMEASURED, measured=True))
+
+
 def _refused(answer: Refused, names: Names, rule: str) -> Refused:
     refusal = answer.refusal
+    if refusal.measured and refusal.raises == UNMEASURED:
+        return answer
     name = names.get((rule, refusal.kind), UNMEASURED)
     if name == AS_MEASURED:
         if refusal.measured:
