@@ -40,7 +40,7 @@ Control integers are bounded at the gate:
 
 - **Axis-range integers (`[-1024, 1024]`):** `axis`, `axes`, `source`, `destination`, `axis1`, `axis2`, `tensordot`'s `axes`, and `n` of `diff`.
 - **Ranks (`[0, 32]`):** `rank` of `normalize_axis` and `normalize_axes`.
-- **Size-range integers (`[-10**15, 10**15]`):** sizes, shapes, operands of `broadcast` and `broadcast_arrays`, `newshape` of `reshape`, `target` of `broadcast_to`, `new_shape` of `like`, and layout strides and offsets passed to the functions of `shaperules.layout` (not `Layout(...)` itself). Literal integer constants, coefficients and floor divisors inside size strings and `PolyForm` formulas are held to the same bound at the gate.
+- **Size-range integers (`[-10**15, 10**15]`):** sizes, shapes, operands of `broadcast` and `broadcast_arrays`, `newshape` of `reshape`, `target` of `broadcast_to`, `new_shape` of `like`, the sizes of an `IntArray` or a `Mask` given in a key or as `mask`, and the `length` of a `Mask`, and layout strides and offsets passed to the functions of `shaperules.layout` (not `Layout(...)` itself). Literal integer constants, coefficients and floor divisors inside size strings and `PolyForm` formulas are held to the same bound at the gate.
 - **Control-argument integers (`[-10**9, 10**9]`):** `repeats`, `reps`, `pad_width`, `kth`, slice bounds (`start`, `stop`, `step`), integer index items, and integer list index items (including literal integer constants, coefficients and floor divisors in formula strings and `PolyForm` formulas passed in those positions).
 - **Rank and key-length caps (`<= 32`):** input shapes (including `newshape`, `target`, `new_shape`, `Mask` and `IntArray` shapes) have at most 32 explicit axes (runs such as `"*B"` do not count toward the 32), axis sequences have at most 32 items, and tuple index keys have at most 32 items.
 - **Variadic operand cap (`<= 32`):** `broadcast`, `broadcast_arrays`, `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack` and `repairs` accept at most 32 operands.
@@ -54,7 +54,7 @@ A size is a size-range integer, a formula as text (`"n"`, `"2*n + 1"`), a form m
 - A shape is a `tuple` or a `list` of at most 32 explicit sizes, with at most one run of axes such as `"*B"`, or the same as text such as `"(n, 3)"`. A `torch.Size` is a shape too. A `range`, a namedtuple, a generator, a set and a NumPy array are not.
 - `shapes` of the joins and stacks (`concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`) and the `operands` of `repairs` are a `tuple` or a `list` of at most 32 shapes.
 - An operand of `broadcast` and `broadcast_arrays` (at most 32 operands) is a shape or one size-range integer. An operand of `function_shape` is a shape or a size.
-- A new shape, `newshape` of `reshape`, `target` of `broadcast_to` and `new_shape` of `like` (or `None` there), is one size, a `tuple` or a `list` of sizes, or text. array-api-strict's `reshape` takes neither one size nor a `list`, and the rule answers `Refused` there.
+- A new shape, `newshape` of `reshape`, `target` of `broadcast_to` and `new_shape` of `like` (or `None` there), is one size, a `tuple` or a `list` of sizes, or text. `reshape` and `broadcast_to` of torch and MLX take no one size, an integer, a form or a text such as `"n"`, and array-api-strict's `reshape` takes neither one size nor a `list`: the rule answers `Refused` there. The text `"(n,)"` is a shape of one axis under every library.
 - `a_min` and `a_max` of `clip`, `prepend` and `append` of `diff`, and `expect` of `repairs` and `requires` are a shape or `None`.
 - `a` and `b` of `broadcast_pair` and `match_pair`, and `size` of `slice_length`, are one size.
 
@@ -71,7 +71,7 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 
 ## Index keys
 
-`key` of `index` (and `layout.index`) is an index item or a `tuple` of at most 32 of them. An item is a control-argument integer, a Python `bool`, `None`, `...`, a `slice`, an `IntArray` or `Mask` of at most 32 axes, or a non-empty flat `list` of plain Python `int`s in `[-10**9, 10**9]` or of plain Python `bool`s (never empty, never nested, never mixing ints and bools, and never holding NumPy scalars or arrays). The start, stop and step of a `slice` are `None`, control-argument integers, forms whose literal constants fit `[-10**9, 10**9]`, or `sr.ANY`; `item` of `slice_length` is such a slice. A NumPy array with axes is written `IntArray(shape)` or `Mask(shape)`, and a `range`, a float, a `np.bool_` or a list holding slices or `None` is not an item.
+`key` of `index` (and `layout.index`) is an index item or a `tuple` of at most 32 of them. An item is a control-argument integer, a Python `bool`, `None`, `...`, a `slice`, an `IntArray` or `Mask` of at most 32 axes whose sizes are within `[-10**15, 10**15]`, or a non-empty flat `list` of plain Python `int`s in `[-10**9, 10**9]` or of plain Python `bool`s (never empty, never nested, never mixing ints and bools, and never holding NumPy scalars or arrays). The start, stop and step of a `slice` are `None`, control-argument integers, forms whose literal constants fit `[-10**9, 10**9]`, or `sr.ANY`; `item` of `slice_length` is such a slice. A NumPy array with axes is written `IntArray(shape)` or `Mask(shape)`, and a `range`, a float, a `np.bool_` or a list holding slices or `None` is not an item.
 
 ## Flags, names, element types and layouts
 
@@ -79,7 +79,7 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 - The name of a reduction in `reduce_shape` and `reduce_dtype` is a `Reduction` member or a `str` (never `bytes` or `np.str_`). The name of a product in `product_dtype` is a `Product` member, a `Rule` member, or a `str`. The `name` of `function_shape`, `mode` of `pad`, the function names of the ufunc rules (`ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `ufunc_arity`), and `casting` of `can_cast` are a `str` (never `bytes` such as `b"safe"`).
 - `rule` of `repairs` is a `Rule` member, an `AdapterOp` member, a rule's name as a `str`, or the rule itself.
 - `chain` of `requires` and `repair_graph` is a `Chain` of 1 to 256 steps, `max_paths` of `requires` is a Python `int` in `1..1024`, `max_edits` of `repair_graph` is a Python `int` in `1..4`, `max_candidates` of `repair_graph` and `synthesize_adapter` is a Python `int` in `1..1024`, and `no_copy` of `requires`, `zero_copy` of `synthesize_adapter`, `allow_insert` and `allow_guarded` of `repair_graph`, and `prove_view` of `synthesize_adapter` and `repair_graph` are Python `bool`s.
-- The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask` of at most 32 axes.
+- The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask` of at most 32 axes, its sizes within `[-10**15, 10**15]`. Its `length` is within them too, unless it is the number of elements that another such count leaves out: `~mask` is taken wherever `mask` is.
 - Element-type operands (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `reduce_dtype`, `product_dtype`) are a `str` name, a `np.dtype` or `torch.dtype`, a NumPy scalar type, a Python number (`bool`, `int`, `float`, `complex`) or its type (or `object`), or a `ZeroD`. `ZeroD(dtype)` takes only an array element type (`str`, `bool`, `object`, a NumPy or torch dtype, or a NumPy scalar type).
 - Every public function of `shaperules.layout` takes `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates the exact types of its `shape`, `strides` and `offset` without bounding `strides` or `offset` to `[-10**15, 10**15]`.
 
@@ -117,6 +117,7 @@ Known(value=(3,))
 - Under **NumPy**, **JAX** and **array-api-strict**, `axis` of `reduce` and `reduce_shape` takes `None`, one axis-range integer, or a `tuple` of them—never a `list` (`SeveralAxes.TUPLE` and `SeveralAxes.STATIC`). Under **torch** and **MLX**, `list` is supported.
 - Under **torch**, **JAX** and **MLX**, `axes` of `transpose` is `None`, a `tuple` or a `list`, not one integer (`Arguments.int_as_axes`).
 - Under **torch** and **MLX**, an operand of `broadcast` and `broadcast_arrays` is a shape or a Python `int`, not a NumPy integer scalar (`Functions.int_as_shape`). Under **MLX**, a Python `int` passes the gate and is then refused as `broadcast-int-shape`.
+- Under **torch**, a shape given to `broadcast` holds no NumPy integer either, `(np.int64(2),)`: `torch.broadcast_shapes` raises `AssertionError` for it (`Functions.broadcast_numpy_sizes`). A tensor's own `shape` holds Python `int`s, and `broadcast_arrays`, which stands for a call on tensors, takes both.
 
 ## Read by the rule itself and helpers
 

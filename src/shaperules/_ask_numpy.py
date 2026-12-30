@@ -28,11 +28,11 @@ def operand(name: str) -> object:
 
 
 def cell(function: Any, args: tuple[object, ...], nout: int) -> str:
-    """The result types of one call, one character per output."""
+    """The result types of one call, one character per output, whatever the caller's `np.errstate` is."""
     import numpy as np
 
     try:
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(), np.errstate(all="ignore"):
             warnings.simplefilter("ignore")
             result = function(*args)
     except TypeError:

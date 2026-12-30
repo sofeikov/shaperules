@@ -21,6 +21,10 @@ def main() -> None:
     assert sr.broadcast_arrays((1, 2), 2) == sr.Known((1, 2))
     assert sr.fmt(sr.dims.prod(sr.shape("b", "c", "h", "w"))) == "b*c*h*w"
     assert sr.reshape((np.int64(2), 3), (3, 2)) == sr.Known((3, 2))
+    n = sr.dim("n")
+    assert sr.reshape((n,), n) == sr.broadcast_to((1,), n) == sr.like((3,), n) == sr.Known((n,))
+    assert sr.broadcast_to((1,), np.int64(3)) == sr.like((2,), np.int64(3)) == sr.Known((3,))
+    assert sr.broadcast_to((1,), "n") == sr.like((3,), "n") == sr.Known((n,))
     assert sr.reduce_shape("sum", (2, 3), np.int64(0)) == sr.Known((3,))
 
     # 3. Control-integer parameters accept signed/small NumPy integer scalars.

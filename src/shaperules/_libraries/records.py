@@ -715,6 +715,12 @@ class Functions:
     library but one that needs shapes (`broadcast_needs_shapes`), and this
     says whether a NumPy integer is one too.
     """
+    broadcast_numpy_sizes: bool
+    """Whether `broadcast` takes a shape that holds a NumPy integer, `(np.int64(2),)`.
+
+    `torch.broadcast_shapes` raises `AssertionError` for one, whatever the
+    sizes are: it wants a Python bool from each comparison of two sizes.
+    """
     reshape_takes_list: bool
     """Whether `reshape` takes a list as the shape, `[2, -1]`, and not only a tuple.
 

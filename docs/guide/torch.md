@@ -81,7 +81,7 @@ Known(value=(2, 4))
 - **A tensor with no axes has one** for every `dim` argument: `dim` 0 or -1 is taken in every function but `repeat_interleave` and `tensordot`, which refuse it as the rules do, and the result keeps no axis.
 - **`squeeze` of an axis whose size is not 1 leaves it**, where NumPy refuses.
 - **`concatenate` drops an operand of shape `(0,)`**, whatever the others' axes, as `torch.cat` does. `axis=None` has no counterpart in `torch.cat` and answers `Unknown`.
-- **Arguments read by their declared type.** Across every library, NumPy arrays, `np.uint64`, `np.bool_` and out-of-range control integers raise `sr.UnsupportedArgument` ([Supported arguments](../reference/arguments.md#under-torch-and-jax)). Under torch, `transpose` takes no single integer (only `None` or a sequence of axes), `broadcast` takes only a Python `int` (not a NumPy integer scalar) for a single-axis shape, and reductions still accept a `list` of axes alongside a `tuple`. A sequence where one axis is taken is refused with `TypeError`, as under NumPy.
+- **Arguments read by their declared type.** Across every library, NumPy arrays, `np.uint64`, `np.bool_` and out-of-range control integers raise `sr.UnsupportedArgument` ([Supported arguments](../reference/arguments.md#under-torch-and-jax)). Under torch, `transpose` takes no single integer (only `None` or a sequence of axes), `broadcast` takes only a Python `int` (not a NumPy integer scalar) for a single-axis shape and no NumPy integer inside a shape, and reductions still accept a `list` of axes alongside a `tuple`. A sequence where one axis is taken is refused with `TypeError`, as under NumPy.
 
 ```python
 >>> torch.reduce_shape("mean", (), 0)

@@ -1506,6 +1506,12 @@ def measured_functions() -> Functions:
     else:
         int_as_shape.add("broadcast")
         assert numpy_int == sr.Known((2, 3)) or kind(numpy_int) == "broadcast-int-shape"
+    # A NumPy integer inside a shape: taken, or not a form of `broadcast`, as torch's `broadcast_shapes` fails on it.
+    try:
+        broadcast_numpy_sizes = sr.broadcast((np.int64(3),), (2, 1)) == sr.Known((2, 3))
+    except sr.UnsupportedArgument:
+        broadcast_numpy_sizes = False
+    assert sr.broadcast_arrays((np.int64(3),), (2, 1)) == sr.Known((2, 3))
     # No shape, and a Python int as one: taken, or refused as MLX refuses them.
     nothing = sr.broadcast()
     broadcast_needs_shapes = isinstance(nothing, sr.Refused)
@@ -1683,6 +1689,7 @@ def measured_functions() -> Functions:
         broadcast_needs_shapes=broadcast_needs_shapes,
         like_shape=like_shape,
         int_as_shape=frozenset(int_as_shape),
+        broadcast_numpy_sizes=broadcast_numpy_sizes,
         reshape_takes_list=reshape_takes_list,
         reshape_negative_unknown=reshape_negative_unknown,
     )
@@ -1714,6 +1721,7 @@ def functions_variants() -> Iterator[Functions]:
         "broadcast_needs_shapes": [False, True],
         "like_shape": [False, True],
         "int_as_shape": [frozenset(), frozenset({"tile"}), frozenset({"tile", "reshape", "broadcast_to", "broadcast"})],
+        "broadcast_numpy_sizes": [False, True],
         "reshape_takes_list": [False, True],
         "reshape_negative_unknown": [None, "reshape: negative size"],
     }

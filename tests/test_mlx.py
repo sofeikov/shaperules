@@ -478,7 +478,7 @@ def test_mlx_int32_argument_limits() -> None:
     assert _kind(mlx.like((), f"{low - 1}")) == "argument-overflow"
     assert _kind(mlx.like((), f"({high + 1})")) == "argument-overflow"
     assert _kind(mlx.reshape((), (f"{high + 1}",))) == "argument-overflow"
-    assert _kind(mlx.broadcast_to((1,), f"({low - 1})")) == "argument-overflow"
+    assert _kind(mlx.broadcast_to((1,), f"({low - 1},)")) == "argument-overflow"
     assert _kind(mlx.broadcast_to((1,), (f"{low - 1}",))) == "argument-overflow"
 
     # Facts-pinned symbolic sizes outside int32.

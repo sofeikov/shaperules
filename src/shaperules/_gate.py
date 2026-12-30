@@ -33,18 +33,21 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, cast
 
 from ._context import LIBRARY
 from ._libraries import NUMPY, Library
 from ._libraries.records import SeveralAxes
-from ._read import _numpy
+from ._read import _numpy, is_numpy_scalar
 from ._read import is_bool as is_bool
 from ._read import is_scalar_int as is_scalar_int
-from .dims import AnyDim, Run, _formula, listed
+from .dims import AnyDim, Run, _formula, listed, prod, sub
 from .forms import Floor, PolyForm
 from .outcome import UnsupportedArgument
 from .rules import AdapterOp, Product, Reduction, Rule
+
+if TYPE_CHECKING:
+    from .indexing import IntArray, Mask
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -348,9 +351,18 @@ _ZEROD: type | None = None
 _LAYOUT_TYPE: type | None = None
 
 
+def _arrays() -> tuple[type, ...]:
+    """`IntArray` and `Mask`, whose module imports this one."""
+    global _ARRAYS
+    if not _ARRAYS:
+        from .indexing import IntArray, Mask
+
+        _ARRAYS = (IntArray, Mask)
+    return _ARRAYS
+
+
 def _is_index_item(value: object) -> bool:
     """One item of an index key."""
-    global _ARRAYS
     if value is None or value is Ellipsis:
         return True
     kind = type(value)
@@ -362,13 +374,25 @@ def _is_index_item(value: object) -> bool:
         return _is_slice(value)
     if kind is list:
         return _is_listed(value)
-    if not _ARRAYS:
-        from .indexing import IntArray, Mask
-
-        _ARRAYS = (IntArray, Mask)
-    if isinstance(value, _ARRAYS):
-        return len(value.shape) <= MAX_AXES  # type: ignore[attr-defined]
+    if isinstance(value, _arrays()):
+        return _is_array_item(value)
     return is_control_int(value)
+
+
+def _is_array_item(value: object) -> bool:
+    """Whether the sizes of an `IntArray` or a `Mask`, and a mask's count, are those of a shape a caller may give.
+
+    The count of `~mask`, `prod(shape) - length`, may be past `SIZE_LIMIT` where every size and `length` are within it,
+    so a count is taken too where the count of the elements it leaves out is.
+    """
+    array = cast("IntArray | Mask", value)
+    if not is_shape(array.shape):
+        return False
+    length = getattr(array, "length", 0)
+    if is_size(length):
+        return True
+    rest = sub(prod(array.shape), length)
+    return type(rest) is not AnyDim and is_size(rest)
 
 
 def is_index_key(value: object) -> bool:
@@ -379,10 +403,8 @@ def is_index_key(value: object) -> bool:
 
 
 def is_mask(value: object) -> bool:
-    """A `Mask` of at most `MAX_AXES` axes."""
-    from .indexing import Mask
-
-    return isinstance(value, Mask) and len(value.shape) <= MAX_AXES
+    """A `Mask` of at most `MAX_AXES` axes, each a size."""
+    return isinstance(value, _arrays()[1]) and _is_array_item(value)
 
 
 def is_text(value: object) -> bool:
@@ -512,6 +534,8 @@ OPERAND = Kind(
     is_operand,
     max_items=MAX_OPERANDS,
 )
+BROADCAST_OPERAND = Kind("operand", OPERAND.forms, is_operand, max_items=MAX_OPERANDS)
+"""An operand of `broadcast`, a shape as written and not an array's: narrowed apart under torch."""
 NEW_SHAPE = Kind(
     "new shape",
     f"one size, or a tuple or list of at most {MAX_AXES} sizes ({_SIZES}), or text such as '(n, 3)'",
@@ -592,7 +616,7 @@ TABLE: dict[Rule, dict[str, Kind]] = {
     Rule.SWAPAXES: {**_SHAPED, "axis1": AXES, "axis2": AXES},
     Rule.TRANSPOSE: {**_SHAPED, "axes": TRANSPOSE_AXES},
     # Broadcasting and the matrix product.
-    Rule.BROADCAST: {"shapes": OPERAND, "facts": FACTS},
+    Rule.BROADCAST: {"shapes": BROADCAST_OPERAND, "facts": FACTS},
     Rule.BROADCAST_ARRAYS: {"shapes": OPERAND, "facts": FACTS},
     Rule.BROADCAST_PAIR: {"a": SIZE, "b": SIZE, "facts": FACTS},
     Rule.BROADCAST_TO: {**_SHAPED, "target": NEW_SHAPE},
@@ -708,6 +732,9 @@ def _shown(value: object) -> str:
     numpy = sys.modules.get("numpy")
     if numpy is not None and isinstance(value, numpy.generic):
         return reprlib.repr(value)
+    arrays = _arrays()
+    if isinstance(value, arrays) and len(cast("IntArray", value).shape) <= MAX_AXES and not _is_array_item(value):
+        return f"{kind.__name__} with an integer outside [-10**15, 10**15]"
     return kind.__name__
 
 
@@ -739,6 +766,11 @@ def _shape_or_int(value: object) -> bool:
     return (type(value) is int and -SIZE_LIMIT <= value <= SIZE_LIMIT) or is_shape(value)
 
 
+def _python_sizes(value: object) -> bool:
+    """Whether an operand holds no NumPy integer inside a shape. One alone is for `Functions.int_as_shape` to take."""
+    return not _is_shape_sequence(value) or not any(is_numpy_scalar(item) for item in cast("Sequence[object]", value))
+
+
 @functools.cache
 def narrowing(library: Library) -> Mapping[Kind, Kind]:
     """The kinds `library` takes fewer forms of, each to the narrower kind it takes, read from its record.
@@ -750,6 +782,9 @@ def narrowing(library: Library) -> Mapping[Kind, Kind]:
       takes None, or a `tuple` or `list` of axis integers.
     - A library that takes no NumPy integer as a scalar operand of `broadcast` (`Functions.int_as_shape`, torch)
       takes a shape or a Python `int` in `intp`.
+    - A library whose `broadcast_shapes` takes no NumPy integer inside a shape either
+      (`Functions.broadcast_numpy_sizes`, torch) takes shapes of Python `int`s there. `broadcast_arrays` stands for a
+      call on arrays, whose shapes hold no NumPy integer, and takes both.
     """
     narrower: dict[Kind, Kind] = {}
     arguments = library.arguments
@@ -766,6 +801,16 @@ def narrowing(library: Library) -> Mapping[Kind, Kind]:
             f"a shape (a tuple or list of at most {MAX_AXES} {_SIZES}, or text), or an int in [-10**15, 10**15]"
         )
         narrower[OPERAND] = _restricted(OPERAND, forms, _shape_or_int)
+        narrower[BROADCAST_OPERAND] = _restricted(BROADCAST_OPERAND, forms, _shape_or_int)
+    if not library.functions.broadcast_numpy_sizes:
+        forms = (
+            f"a shape (a tuple or list of at most {MAX_AXES} sizes (ints in [-10**15, 10**15] and no NumPy integers, "
+            "formulas as text such as 'n+1', forms, ANY) and at most one run such as '*B', or text), "
+            "or an int in [-10**15, 10**15]"
+        )
+        narrower[BROADCAST_OPERAND] = _restricted(
+            narrower.get(BROADCAST_OPERAND, BROADCAST_OPERAND), forms, _python_sizes,
+        )
     return MappingProxyType(narrower)
 
 

@@ -87,7 +87,9 @@ UNCLASSIFIED = "unclassified"
 # stands for (None: every one but the searches) and the kinds it refuses with.
 SEARCHES = ("argmax", "argmin", "nanargmax", "nanargmin")
 STANDS_FOR: dict[str, tuple[tuple[str, ...] | None, tuple[str, ...]]] = {
-    "arg_reduce": (("argmax", "argmin"), ("axis-not-integer", "axis-out-of-range", "reduce-empty")),
+    "arg_reduce": (
+        ("argmax", "argmin"), ("axis-not-integer", "axis-out-of-range", "reduce-empty", "reduce-empty-array"),
+    ),
     "reduce": (None, ("axis-out-of-range", "axis-repeated", "reduce-empty")),
 }
 REDUCTION = "reduce_shape:"
