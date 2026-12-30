@@ -1276,6 +1276,7 @@ def _settled(condition: Condition, facts: Facts, inner: bool = False) -> bool | 
 
 def _cond_needs_smt(condition: Condition, facts: Facts) -> bool:
     stack: list[Condition] = [condition]
+    joined = bool(facts._stated) or isinstance(condition, (AllOf, AnyOf))
     seen_vars: set[str] = set()
     shared = False
     while stack:
@@ -1300,7 +1301,9 @@ def _cond_needs_smt(condition: Condition, facts: Facts) -> bool:
             if seen_vars & part_vars:
                 shared = True
             seen_vars.update(part_vars)
-    return shared and (bool(facts._stated) or isinstance(condition, (AllOf, AnyOf)))
+        if shared and joined:
+            return True
+    return False
 
 
 def _plain_step(size: PolyForm) -> int:
@@ -1895,8 +1898,18 @@ def _shown_apart(cases: Sequence[Case[Sizes]], facts: Facts) -> bool:
         return False
 
 
-def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int | None = None) -> Condition:
-    """The condition with what the facts settle taken out, asking Z3 about joined parts within `rlimit`, if given."""
+def _reduce(
+    condition: Condition,
+    facts: Facts,
+    inner: bool = False,
+    rlimit: int | None = None,
+    kept: dict[Condition, Condition | None] | None = None,
+) -> Condition:
+    """The condition with what the facts settle taken out, asking Z3 about joined parts within `rlimit`, if given.
+
+    `kept` holds what became of each part under the same facts and `rlimit`, None where it stays as it is, for a
+    caller that reduces many conditions with the same parts.
+    """
     # From the parts up, so that each comparison is asked once: "and" is
     # decided where its parts are, as `AllOf.under` decides it, and "or" too.
     # A condition the facts leave as it was is kept, not built again.
@@ -1905,10 +1918,12 @@ def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int
         return (TRUE if verdict else FALSE) if verdict is not None else condition
     stack: list[tuple[AllOf | AnyOf, bool, int, list[Condition], bool]] = [(condition, inner, 0, [], True)]
     result: Condition | None = None
+    kept = {} if kept is None else kept
     while stack:
         node, node_inner, idx, built, same = stack[-1]
         absorbing = TRUE if isinstance(node, AnyOf) else FALSE
         if result is not None:
+            kept[node.parts[idx - 1]] = None if result is node.parts[idx - 1] else result
             new = result
             result = None
             if new == absorbing:
@@ -1922,12 +1937,17 @@ def _reduce(condition: Condition, facts: Facts, inner: bool = False, rlimit: int
         while idx < len(parts):
             part = parts[idx]
             idx += 1
-            if isinstance(part, (AllOf, AnyOf)):
+            if part in kept:
+                known = kept[part]
+                new = part if known is None else known
+            elif isinstance(part, (AllOf, AnyOf)):
                 stack[-1] = (node, node_inner, idx, built, same)
                 stack.append((part, True, 0, [], True))
                 break
-            verdict = part.under(facts)
-            new = (TRUE if verdict else FALSE) if verdict is not None else part
+            else:
+                verdict = part.under(facts)
+                new = (TRUE if verdict else FALSE) if verdict is not None else part
+                kept[part] = None if verdict is None else new
             if new == absorbing:
                 stack.pop()
                 result = absorbing

@@ -52,6 +52,19 @@ An operand of $r$ axes has about $r^2$ edits, mostly moves of one axis, and a re
 
 [`Cases.expanded`](cases-and-requires.md) multiplies the places out, so its cases are as many as the product of the shapes at each place: a broadcast of two shapes of $r$ names each has $2^r$ shapes. To prevent exponential hangs, `Cases.expanded()` raises `ValueError` once multiplying out the places would exceed `cases.MAX_EXPANDED` (4,096 combinations), so up to $r = 12$ (4,096 shapes) expands while $r = 13$ (8,192 shapes) refuses immediately; inspect `.splits` or narrow with `.under(facts)` instead.
 
+## Comparing a chain
+
+[`diverge_chain`](../guide/diverge.md#comparing-a-chain) asks, at each step, whether each pair of cases of the two libraries can hold on each path. The conditions of the paths grow with the chain, so the cost of a step is the number of these cells times the size of their conditions. Four things keep both small, and none of them changes an answer:
+
+- **Sizes carried from step to step.** Each set of sizes that Z3 finds where a cell holds is kept for the rest of the call, with others close to it. At the next steps, a cell that holds at one of them is possible, and a claim that fails at one has no proof, so Z3 is not asked. Only a cell that holds at none of them goes to Z3.
+- **Cases that exclude each other.** Exactly one case of an answer holds. Where both libraries split at the same conditions, a case of one library meets only the equal case of the other, and the other pairs are not tried.
+- **Parts met before.** The cells of a path share most of their parts. What the facts make of a part, and its shorter form, are worked out once for each call.
+- **The least sizes only where they are shown.** A regime that diverges states the least sizes at which it does. For a cell that agrees, the first sizes found are enough.
+
+The sizes and the parts live as long as the call, so an answer does not depend on the calls before it. `diverge._MOST_WORK` bounds the comparisons that the cells of one call state in all; past it the paths still open are `UNPROVEN` with the reason `"too many comparisons"`, and `complete` is `False`.
+
+`requires` and `index` use such sizes too. From 8 stated facts on (`_points.MANY_FACTS`), few sizes drawn at random keep to all the facts, so `_points.around` asks Z3 for one set of sizes that does, and tries others close to it.
+
 ## Scaling limits and caches
 
 - **Witness sampling (`Facts`):** Fast witness generation samples up to 128 free names (`_witness._MAX_NAMES`), and `Facts` holds at most 128 unique stated facts (`facts.MAX_FACTS`) with up to 8 alternate substitution maps. Larger nonlinear or coupled systems skip witness sampling and fall back to Z3.

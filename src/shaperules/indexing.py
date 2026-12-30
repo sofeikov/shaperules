@@ -9,7 +9,7 @@ from functools import cache, partial
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
-from . import _fast, _slices
+from . import _fast, _points, _slices
 from ._assemble import (
     apart_when_large,
     assemble,
@@ -47,6 +47,7 @@ from .dims import (
     fmt,
     fmt_shape,
     fresh,
+    names,
     neg,
     never_negative,
     never_positive,
@@ -59,6 +60,7 @@ from .dims import (
 )
 from .elementwise import _broadcast
 from .facts import Facts, _given, uses_facts
+from .forms import PolyForm
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
 
 if TYPE_CHECKING:
@@ -211,6 +213,16 @@ def index(
         if facts is not None and not isinstance(facts, Facts):
             raise TypeError(f"facts must be a Facts object, not {facts!r}")
         return fast
+    if isinstance(facts, Facts) and facts._seen is None and len(facts._stated) >= _points.MANY_FACTS:
+        # The cases of a slice are told apart by many short questions, nearly all of which a few points answer.
+        bounds = [
+            bound
+            for item in (key if isinstance(key, tuple) else (key,)) if isinstance(item, slice)
+            for bound in (item.start, item.stop, item.step)
+        ]
+        facts = _points.around(
+            facts, (name for size in (*as_shape(shape), *bounds) if isinstance(size, PolyForm) for name in names(size))
+        )
     return _given(facts, general_index, shape, key)
 
 

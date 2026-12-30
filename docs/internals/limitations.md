@@ -74,6 +74,7 @@ Public rules, helpers and search entry points enforce explicit ceilings so patho
 | `Cases.expanded()` (`cases.py`) | `4,096` combinations (`MAX_EXPANDED`) | `ValueError` (inspect `.splits` or narrow with `.under(facts)`) |
 | `Chain` (`chains.py`) | `1` to `256` steps (`MAX_CHAIN_STEPS`); the chain of a `GraphRepair` may have more, by the steps of its adapters | `ValueError` |
 | `requires` / `diverge_chain` `max_paths` | `1` to `1,024` (`MAX_PATHS`, default `256`) | `ValueError` |
+| `diverge_chain` cells (`diverge.py`) | `6,000,000` comparisons over all cells of a call, each cell counted for `500` more (`_MOST_WORK`, `_CELL_WORK`) | Open paths end as `UNPROVEN` (`"too many comparisons"`), `complete` is `False` |
 | `repair_graph` (`graph.py`) | `max_edits` `1..4` (`MAX_EDITS`), `max_candidates` `1..1,024` (`MAX_CANDIDATES`) | `ValueError` |
 | `synthesize_adapter` (`adapters.py`) | `max_candidates` `1..1,024` (`MAX_CANDIDATES`, default `64`) | `ValueError` |
 | `repairs` (`repairs.py`) | `50,000` candidate calls examined lazily (`_MAX_CANDIDATES_EXAMINED`); no axis is added to an operand of `32` (`_gate.MAX_AXES`) | Search stops early and returns repairs proven so far |

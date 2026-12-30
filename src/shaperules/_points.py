@@ -12,7 +12,7 @@ work and never an answer. A claim that holds at all of them goes to Z3.
 from __future__ import annotations
 
 import operator
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import lru_cache
 from random import Random
 from typing import TYPE_CHECKING, Any, TypeAlias
@@ -38,6 +38,15 @@ _ENOUGH = _MOST // 4
 _MOST_KEPT = 4096
 """How many sets one `Points` keeps before it forgets them all."""
 
+_RECENT = 32
+"""How many of the sizes found since the points were drawn a claim is tried at, one by one."""
+
+MANY_FACTS = 8
+"""From this many facts on, few of the sizes `drawn` keep to all of them, and `around` finds more."""
+
+_SPREAD = 4
+"""Around how many of the first points `around` looks for more."""
+
 _VALUES = (0, *[1] * 5, *[2] * 5, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 8, 9, 12, 16, 24, 36)
 """The sizes drawn, small ones the most often: cases differ at 0 and 1, and where two products are equal."""
 
@@ -52,14 +61,25 @@ class Points:
     `bytes` makes one from a list of `bool`s, and `&` and `|` join two of them at once.
     """
 
-    __slots__ = ("all", "names", "_columns", "_products", "_where")
+    __slots__ = ("all", "names", "found", "_columns", "_products", "_where")
 
-    def __init__(self, columns: Mapping[str, list[int]], size: int) -> None:
+    def __init__(self, columns: Mapping[str, list[int]], size: int, found: list[dict[str, int]] | None = None) -> None:
         self.all = int.from_bytes(b"\1" * size, "little")
         self.names = frozenset(columns)
+        # Where a caller draws points again after these, the sizes at which Z3 broke a claim that no point broke.
+        self.found = found
         self._columns = columns
         self._products: dict[forms.Monomial, list[int]] = {(): [1] * size}
         self._where: dict[object, int] = {}
+
+    def rows(self, among: int, most: int) -> list[dict[str, int]]:
+        """The sizes at the first `most` points `among` those given."""
+        out: list[dict[str, int]] = []
+        while among and len(out) < most:
+            at = ((among & -among).bit_length() - 1) // 8
+            out.append({name: column[at] for name, column in self._columns.items()})
+            among &= among - 1
+        return out
 
     def _keep(self, key: object, found: int) -> None:
         # Points without facts serve every rule for as long as the process runs.
@@ -275,6 +295,12 @@ def _in_order(facts: Facts) -> list[tuple[str, PolyForm]]:
     return out
 
 
+def of(models: Iterable[Mapping[str, int]], names: Sequence[str], *, gather: bool = False) -> Points:
+    """Points at the sizes of `models`, each of which gives a size to every one of `names`. They may gather `found`."""
+    rows = [[model[name] for name in names] for model in models]
+    return Points({name: [row[at] for row in rows] for at, name in enumerate(names)}, len(rows), [] if gather else None)
+
+
 def seeing(facts: Facts, names: Iterable[str]) -> Facts:
     """The same facts with points for `names`, which the checks try before Z3. As they are where none is found."""
     from .facts import _with_points
@@ -284,6 +310,55 @@ def seeing(facts: Facts, names: Iterable[str]) -> Facts:
         return facts
     points = drawn(facts, wanted)
     return facts if points is None else _with_points(facts, (points, points.all))
+
+
+def close(rows: Iterable[Mapping[str, int]]) -> list[dict[str, int]]:
+    """Other sizes near those of each row, many of which keep to what the row keeps to."""
+    out: list[dict[str, int]] = []
+    for row in rows:
+        out.extend({name: size * times for name, size in row.items()} for times in (2, 3))
+        for name, size in row.items():
+            out.extend({**row, name: size + more} for more in ((1, 3, -1) if size else (1, 3)))
+    return out
+
+
+def around(facts: Facts, names: Iterable[str]) -> Facts:
+    """The same facts with points for `names` near one that Z3 finds, for facts that few of the sizes drawn keep to.
+
+    As they are where none is found.
+    """
+    from .facts import _with_points
+
+    points = _around(facts, tuple(sorted(set(names))))
+    return facts if points is None else _with_points(facts, (points, points.all))
+
+
+@lru_cache(maxsize=64)
+def _around(facts: Facts, names: tuple[str, ...]) -> Points | None:
+    from .cases import TRUE
+
+    stated = _smt._canonical(facts._stated)
+    every = tuple(sorted({*names, *_smt.stated_names(stated)}))
+    model = next(_smt._tried(stated, [forms.atom(name) for name in every]), None)
+    if model is None:
+        model = _smt.find_minimal_model(stated, TRUE, every, least=False)[1]
+    if model is None:
+        return None
+    near: dict[tuple[int, ...], dict[str, int]] = {}
+    fresh = [model]
+    for _ in range(2):
+        for row in (*fresh, *close(fresh)):
+            near.setdefault(tuple(row[name] for name in every), row)
+        points = of(near.values(), every)
+        try:
+            allowed = points.allowed(stated, points.all)
+        except KeyError:
+            return None
+        rows = points.rows(allowed, _MOST)
+        near = {tuple(row[name] for name in every): row for row in rows}
+        # Around those furthest from the first the sizes differ the most.
+        fresh = sorted(rows, key=lambda row: -sum(row.values()))[:_SPREAD]
+    return of(near.values(), every) if near else None
 
 
 def narrowed(seen: Seen, facts: Iterable[tuple[str, str, Dim]]) -> Seen:
@@ -349,23 +424,51 @@ def prove_condition(facts: Facts, condition: Condition, rlimit: int = _smt.DEFAU
     if fails and holds:
         return None
     if fails or holds:
+        if _found_since(facts, condition, not holds):
+            return None
         charge_layout(_LAYOUT_Z3_COST)
-        return _all_alike(_smt._canonical(facts._stated), condition, holds, rlimit)
+        verdict, sizes = _all_alike(_smt._canonical(facts._stated), condition, holds, rlimit)
+        assert facts._seen is not None
+        if sizes and facts._seen[0].found is not None:
+            facts._seen[0].found.append(dict(sizes))
+        return verdict
     return _smt.prove_condition(facts._stated, condition, rlimit=rlimit)
 
 
+def _found_since(facts: Facts, condition: Condition, holds: bool) -> bool:
+    """Whether the condition is `holds` at one of the last sizes found since the points were drawn."""
+    found = None if facts._seen is None else facts._seen[0].found
+    for sizes in found[: -_RECENT - 1 : -1] if found else ():
+        try:
+            if condition._holds(sizes) is holds and all(
+                fact[1] == _smt._RANK or _witness.keeps(fact, sizes) for fact in facts._stated
+            ):
+                return True
+        except KeyError:
+            continue  # A name that this one gives no size.
+    return False
+
+
 @lru_cache(maxsize=2048)
-@_smt._or_undecided(None)
-def _all_alike(stated: _smt.Stated, condition: Condition, holds: bool, rlimit: int) -> bool | None:
-    """`holds` where the condition holds at every size, or at none for False. None where that is not proven."""
+@_smt._or_undecided((None, ()))
+def _all_alike(
+    stated: _smt.Stated, condition: Condition, holds: bool, rlimit: int
+) -> tuple[bool | None, tuple[tuple[str, int], ...]]:
+    """`holds` where the condition holds at every size, or at none for False. None where that is not proven.
+
+    With None come sizes at which it is not so, where Z3 finds some.
+    """
 
     def other(env: _smt._Env, asked: Any) -> list[Any]:
         return [env.z3.Not(asked) if holds else asked]
 
-    found = _smt._Question(stated, lambda env: _smt.condition_to_z3(condition, env)).decide(other, rlimit)
+    question = _smt._Question(stated, lambda env: _smt.condition_to_z3(condition, env))
+    found = question.decide(other, rlimit)
     if found == "unsat":
-        return holds
-    return _all_alike((), condition, holds, rlimit) if stated and found == "unknown" else None
+        return holds, ()
+    if found == "sat":
+        return None, tuple((name, question.size(name)) for name in question.names)
+    return _all_alike((), condition, holds, rlimit) if stated else (None, ())
 
 
 def holds_somewhere(facts: Facts, condition: Condition) -> bool:

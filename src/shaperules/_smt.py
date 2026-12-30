@@ -545,6 +545,14 @@ def _tried(stated: Stated, sizes: Sequence[Dim | int], *equations: Equation) -> 
     yield from _witness.points(put, stated, asked)
 
 
+def stated_names(stated: Stated) -> set[str]:
+    """Every name that the facts mention."""
+    found = {who for who, *_ in stated}
+    for *_, bound in stated:
+        _collect_names(bound, found)
+    return found
+
+
 def _is_any(value: object) -> bool:
     """Whether `value` is an `AnyDim` without importing `dims` at module load."""
     return not isinstance(value, (int, PolyForm))
@@ -556,7 +564,7 @@ class _Env:
     With `put`, the formulas of `_rewritten`, a question is translated in its rewritten form.
     """
 
-    __slots__ = ("z3", "ctx", "put", "changed", "vars", "anys", "products", "bits", "dropped")
+    __slots__ = ("z3", "ctx", "put", "changed", "vars", "anys", "products", "bits", "dropped", "conditions")
 
     def __init__(self, z3: Any, ctx: Any, put: Mapping[str, PolyForm] | None = None) -> None:
         self.z3 = z3
@@ -568,6 +576,7 @@ class _Env:
         self.products: dict[int, tuple[Any, Any]] = {}
         self.bits = 0
         self.dropped = False
+        self.conditions: dict[Condition, tuple[Any, int]] = {}
 
     def split(self, factors: list[Any], most: int) -> list[Any]:
         """At most `most` factors with the product of `factors`: a new variable stands for each group."""
@@ -793,47 +802,62 @@ def _fact_to_z3(fact: tuple[str | PolyForm, str, Dim], env: _Env) -> list[Any]:
 
 
 def condition_to_z3(cond: Condition, env: _Env) -> Any:
-    """Translate a `shaperules.cases.Condition` into a Z3 `BoolRef`, without recursion."""
-    cls = cond.__class__.__name__
-    if cls == "Compare":
-        return compare_to_z3(cond.left, cond.op, cond.right, env)  # type: ignore[attr-defined]
-    if cls == "Divides":
-        size = to_z3(cond.size, env)  # type: ignore[attr-defined]
-        divisor: int = cond.divisor  # type: ignore[attr-defined]
-        negated: bool = cond.negated  # type: ignore[attr-defined]
-        rest = size % env.int(divisor)
-        return (rest != 0) if negated else (rest == 0)
-    if cls not in ("AllOf", "AnyOf"):
-        raise TypeError(f"unsupported condition: {cond!r}")
-    stack: list[tuple[str, tuple[Condition, ...], int, list[Any]]] = [(cls, cond.parts, 0, [])]  # type: ignore[attr-defined]
+    """Translate a `shaperules.cases.Condition` into a Z3 `BoolRef`, without recursion.
+
+    A part that comes again is the same term of the context, so it is looked up, and only its integers are counted
+    again. One that needs new variables is translated each time.
+    """
+    if cond.__class__.__name__ not in ("AllOf", "AnyOf"):
+        return _leaf_to_z3(cond, env)
+    kept = env.conditions
+    # Each open part with where its parts are up to, the terms made of them, and the bits and new variables before it.
+    stack: list[tuple[Condition, int, list[Any], int, int]] = [(cond, 0, [], env.bits, _new_variables(env))]
     result: Any = None
     while stack:
-        kind, parts, idx, built = stack[-1]
+        node, idx, built, bits, new = stack[-1]
         if result is not None:
             built.append(result)
             result = None
+        parts: tuple[Condition, ...] = node.parts  # type: ignore[attr-defined]
         while idx < len(parts):
             part = parts[idx]
             idx += 1
-            part_cls = part.__class__.__name__
-            if part_cls == "Compare":
-                built.append(compare_to_z3(part.left, part.op, part.right, env))  # type: ignore[attr-defined]
-            elif part_cls == "Divides":
-                size = to_z3(part.size, env)  # type: ignore[attr-defined]
-                divisor = part.divisor  # type: ignore[attr-defined]
-                negated = part.negated  # type: ignore[attr-defined]
-                rest = size % env.int(divisor)
-                built.append((rest != 0) if negated else (rest == 0))
-            elif part_cls in ("AllOf", "AnyOf"):
-                stack[-1] = (kind, parts, idx, built)
-                stack.append((part_cls, part.parts, 0, []))  # type: ignore[attr-defined]
+            known = kept.get(part)
+            if known is not None:
+                built.append(known[0])
+                env.bits += known[1]
+            elif part.__class__.__name__ in ("AllOf", "AnyOf"):
+                stack[-1] = (node, idx, built, bits, new)
+                stack.append((part, 0, [], env.bits, _new_variables(env)))
                 break
             else:
-                raise TypeError(f"unsupported condition: {part!r}")
+                before = env.bits, _new_variables(env)
+                built.append(_leaf_to_z3(part, env))
+                if _new_variables(env) == before[1]:
+                    kept[part] = built[-1], env.bits - before[0]
         else:
             stack.pop()
-            result = _and(env.z3, env.ctx, built) if kind == "AllOf" else _or(env.z3, env.ctx, built)
+            join = _and if node.__class__.__name__ == "AllOf" else _or
+            result = join(env.z3, env.ctx, built)
+            if _new_variables(env) == new:
+                kept[node] = result, env.bits - bits
     return result
+
+
+def _new_variables(env: _Env) -> int:
+    """How many variables of `env` stand for no name: a part that adds one is not the same term twice."""
+    return len(env.anys) + len(env.products)
+
+
+def _leaf_to_z3(cond: Condition, env: _Env) -> Any:
+    cls = cond.__class__.__name__
+    if cls == "Compare":
+        return compare_to_z3(cond.left, cond.op, cond.right, env)  # type: ignore[attr-defined]
+    if cls != "Divides":
+        raise TypeError(f"unsupported condition: {cond!r}")
+    size = to_z3(cond.size, env)  # type: ignore[attr-defined]
+    rest = size % env.int(cond.divisor)  # type: ignore[attr-defined]
+    return (rest != 0) if cond.negated else (rest == 0)  # type: ignore[attr-defined]
 
 
 def is_nonlinear(form: PolyForm) -> bool:
@@ -1837,8 +1861,11 @@ def find_minimal_model(
     *,
     nonneg: Sequence[Dim | int] = (),
     rlimit: int = DEFAULT_RLIMIT,
+    least: bool = True,
 ) -> tuple[TriResult, dict[str, int] | None]:
     """Find a satisfying assignment for `(stated, cond, nonneg >= 0)` minimizing sum then lexicographically.
+
+    Without `least`, the first assignment found is the answer: enough where only the verdict is read.
 
     Returns `("sat", model)` with values for every name in `names`,
     `("unsat", None)` when proven unsatisfiable, or `("unknown", None)` when
@@ -1901,7 +1928,7 @@ def find_minimal_model(
         return "unknown", None
 
     best = _extract_model(model, active_env, sorted_names)
-    if not sorted_names or sum(best.values()) == 0:
+    if not least or not sorted_names or sum(best.values()) == 0:
         return "sat", best
 
     min_rlimit = min(rlimit, 20_000)

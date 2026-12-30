@@ -1308,3 +1308,29 @@ def test_rewritten_scales_without_cubic_blowup(monkeypatch: pytest.MonkeyPatch) 
     _smt._rewritten.cache_clear()
     huge_stated = _smt._canonical((("x", "==", dims.sym("y")), ("x", "==", 10**600)))
     assert _smt._rewritten(huge_stated) == ({}, huge_stated)
+
+
+def test_a_part_that_comes_again_is_the_same_term() -> None:
+    part = any_of(compare("a*b", "<=", "c+3"), all_of(compare("a", ">=", 2), divides("b+c", 3)))
+    whole = all_of(compare("c", ">=", 5), any_of(all_of(part, compare("a", "!=", "c")), all_of(part, divides("a", 4))))
+
+    class Alone(dict[Any, Any]):
+        def __setitem__(self, key: Any, value: Any) -> None:
+            """Keep nothing."""
+
+    once, again = _smt._Env(*_smt._z3()), _smt._Env(*_smt._z3())
+    again.conditions = Alone()
+    assert _smt.condition_to_z3(whole, once).sexpr() == _smt.condition_to_z3(whole, again).sexpr()
+    assert part in once.conditions and not again.conditions
+    # The integers count each time, as they decide how many steps a pass gets.
+    assert once.bits == again.bits > 0
+
+
+def test_the_first_model_is_enough_where_only_the_verdict_is_read() -> None:
+    names = ("a", "b")
+    stated = Facts().at_least("a", 3)._stated
+    low, high = compare("a", ">=", "2*b+9"), compare("a", "<=", 2)
+    verdict, sizes = _smt.find_minimal_model(stated, low, names, least=False)
+    assert verdict == "sat" and sizes is not None and low.holds(sizes) and sizes["a"] >= 3
+    assert _smt.find_minimal_model(stated, low, names) == ("sat", {"a": 9, "b": 0})
+    assert _smt.find_minimal_model(stated, high, names, least=False) == ("unsat", None)

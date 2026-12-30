@@ -871,6 +871,7 @@ def _fresh_in(condition: Condition, minted: frozenset[str]) -> tuple[str, ...]:
     return tuple(name for name in condition.names() if name in minted) if minted else ()
 
 
+@functools.lru_cache(maxsize=1 << 13)
 def _opposite(condition: Condition) -> Condition:
     """The negation of `condition`, normalized so `n == 0` and `n >= 1` are each other's opposite."""
     neg = negate(condition)
@@ -919,12 +920,17 @@ def _tidy_clauses(raw: list[Condition]) -> Condition:
             continue
 
         # 2. Drop redundant opposite: `(A and X) or (A and not X and B)` -> `(A and X) or (A and B)`.
+        # Few parts have their opposite in another clause, so each is looked up among the clauses that state it.
+        stating: dict[Condition, set[int]] = {}
+        for j, sj in enumerate(sets):
+            for part in sj:
+                stating.setdefault(part, set()).add(j)
         for i in range(len(clauses)):
             si = sets[i]
             for lit in list(clauses[i]):
                 opp = _opposite(lit)
                 opp_parts = opp.parts if isinstance(opp, AllOf) else (opp,)
-                if not opp_parts:
+                if not opp_parts or not (others := stating.get(opp_parts[0])):
                     continue
                 si_rest = si - {lit}
                 # Drop only what `not X` adds to `A`: `not (a >= 3 or a == 0)` is `a <= 2 and a >= 1`,
@@ -932,13 +938,15 @@ def _tidy_clauses(raw: list[Condition]) -> Condition:
                 drop = set(opp_parts) - si_rest
                 if not drop:
                     continue
-                for j in range(len(clauses)):
+                for j in sorted(others):
                     if i == j:
                         continue
                     sj = sets[j]
-                    if all(p in sj for p in opp_parts) and all(p in sj for p in si_rest):
+                    if all(p in sj for p in opp_parts) and si_rest <= sj:
                         clauses[j] = [p for p in clauses[j] if p not in drop]
                         sets[j] = sj - drop
+                        for p in drop:
+                            stating[p].discard(j)
                         if not sets[j]:
                             return TRUE
                         changed = True
@@ -947,17 +955,23 @@ def _tidy_clauses(raw: list[Condition]) -> Condition:
     return any_of(*rebuilt)
 
 
-def _tidy_guard(condition: Condition) -> Condition:
-    """Apply `(A & X) | (A & ~X & B) -> (A & X) | (A & B)` and `A | (A & B) -> A` until fixed point."""
+def _tidy_guard(condition: Condition, kept: dict[Condition, Condition | None] | None = None) -> Condition:
+    """Apply `(A & X) | (A & ~X & B) -> (A & X) | (A & B)` and `A | (A & B) -> A` until fixed point.
+
+    `kept` holds what became of each part, None where it stays as it is, for a caller with many conditions that share
+    their parts.
+    """
     if not (isinstance(condition, AllOf) or (isinstance(condition, AnyOf) and len(condition.parts) > 1)):
         return condition
     stack: list[tuple[AllOf | AnyOf, int, list[Condition]]] = [(condition, 0, [])]
     result: Condition | None = None
+    kept = {} if kept is None else kept
     while stack:
         node, idx, built = stack[-1]
         if result is not None:
             clean = result
             result = None
+            kept[node.parts[idx - 1]] = None if clean is node.parts[idx - 1] else clean
             if isinstance(node, AnyOf) and clean == TRUE:
                 stack.pop()
                 result = TRUE
@@ -968,9 +982,12 @@ def _tidy_guard(condition: Condition) -> Condition:
             part = parts[idx]
             idx += 1
             if isinstance(part, AllOf) or (isinstance(part, AnyOf) and len(part.parts) > 1):
-                stack[-1] = (node, idx, built)
-                stack.append((part, 0, []))
-                break
+                if part not in kept:
+                    stack[-1] = (node, idx, built)
+                    stack.append((part, 0, []))
+                    break
+                known = kept[part]
+                part = part if known is None else known
             if isinstance(node, AnyOf) and part == TRUE:
                 stack.pop()
                 result = TRUE

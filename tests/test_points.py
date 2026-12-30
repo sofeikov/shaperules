@@ -104,14 +104,66 @@ def test_the_points_change_no_answer(facts: Facts) -> None:
             continue
         with_points = condition.facts_part(seen)
         assert with_points == more
-        # `_swaps` keeps how the questions asked so far read the facts, not a fact.
-        kept = [slot for slot in Facts.__slots__ if slot not in ("_seen", "_swaps")]
+        # `_met` and `_swaps` keep what the questions asked so far found, not a fact.
+        kept = [slot for slot in Facts.__slots__ if slot not in ("_seen", "_met", "_swaps")]
         assert all(getattr(with_points, slot) == getattr(more, slot) for slot in kept)
         if with_points._seen is not None:
             points, among = with_points._seen
             assert among and all(
                 _allows(more, sizes) for sizes, kept in zip(_sizes(points), _set(points, among), strict=True) if kept
             )
+
+
+PATH = (
+    Facts().at_most("s", "e").at_most("t", "u").at_least("s", 1).at_most("s", "a-1").at_most("t", "e-s")
+    .at_most("u", "e-s-1").at_most("e", "a").at_least("t", 1).not_equal("a", 7)
+)
+"""The facts of a path of slices: few of the sizes drawn keep to all of them."""
+
+
+def test_points_around_one_size_keep_the_facts_and_change_no_answer() -> None:
+    assert len(PATH._stated) >= _points.MANY_FACTS
+    seen = _points.around(PATH, ("a", "b"))
+    assert seen == PATH and seen._seen is not None and seen._seen[0].names >= {"a", "b", "e", "s", "t", "u"}
+    sizes = _sizes(seen._seen[0])
+    assert len(sizes) > 20 and all(_allows(PATH, one) for one in sizes)
+    for left, op, right in itertools.product(("a-s", "e-s-t", "u-t", "a*b"), ("==", "<=", ">="), ("t", "u", 1)):
+        condition = any_of(compare(left, op, right), compare("a", "==", "u"))
+        assert condition.under(seen) == condition.under(PATH), str(condition)
+
+
+def test_one_answer_for_all_cases_is_found_with_points_and_without() -> None:
+    def common(cases_: list[tuple[Condition, Any]], facts: Facts) -> Any:
+        found = cases._common([cases.Case(when, sr.Known((dims.dim(size),))) for when, size in cases_], facts)
+        return None if found is None else dims.fmt(found.value[0])
+
+    one, zero, more = compare("m", "==", 1), compare("m", "==", 0), compare("m", ">=", 2)
+    for facts in (Facts().at_most("m", 1), PATH.at_most("m", 1)):
+        for given in (facts, _points.seeing(facts, ("m", "n")), _points.around(facts, ("m", "n"))):
+            assert common([(one, "m-1"), (zero, 0)], given) == "0"
+            assert common([(one, "m"), (zero, 0)], given) == "m"
+            assert common([(one, "m"), (zero, 1)], given) == "1"
+            assert common([(one, "n"), (zero, 1)], given) is None
+            assert common([(one, "n"), (zero, "n+m")], given) == "n"
+            # A case that the facts rule out has no say, wherever it stands.
+            assert common([(more, "n"), (one, "m"), (zero, 0)], given) == "m"
+            assert common([(one, "m"), (more, "n"), (zero, 0)], given) == "m"
+            # One case that no facts can state leaves the answer open.
+            assert common([(one, 1), (compare("m*n", ">=", 3), 1)], given) is None
+
+
+def test_a_part_met_before_is_reduced_and_tidied_once() -> None:
+    from shaperules.chains import _tidy_guard
+
+    draw = random.Random(3)
+    facts = Facts().at_most("a", "b").at_least("c", 1)
+    reduced: dict[Condition, Condition | None] = {}
+    tidied: dict[Condition, Condition | None] = {}
+    parts = [_condition(draw) for _ in range(8)]
+    for _ in range(40):
+        condition = draw.choice([all_of, any_of])(*draw.sample(parts, 3))
+        assert _reduce(condition, facts, kept=reduced) == _reduce(condition, facts), str(condition)
+        assert str(_tidy_guard(condition, tidied)) == str(_tidy_guard(condition)), str(condition)
 
 
 def test_a_claim_about_an_unknown_name_or_size_goes_to_z3() -> None:
