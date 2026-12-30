@@ -1177,6 +1177,7 @@ class _State:
     facts: Facts
     layouts: dict[str | int, _Held] | None = None
     trails: tuple[_Trail, ...] = ()
+    node_id: int = -1
 
 
 def _in_c_order(shape: Shape, offset: Dim | int = 0) -> _Laid:
@@ -1652,8 +1653,8 @@ def _kept_or_copied(step: Step, state: _State, shape: Shape) -> _Held:
     return _Unlaid(answer.reason if isinstance(answer, Unknown) else "layout does not support runs of axes", shape)
 
 
-_Met: TypeAlias = tuple[Condition, tuple[Shape, ...], "tuple[_Held, ...] | None", tuple[_Trail, ...]]
-"""One of the paths that meet after a step, `(when, shapes, layouts, trails)`: the shapes still needed are the same."""
+_Met: TypeAlias = tuple[Condition, tuple[Shape, ...], "tuple[_Held, ...] | None", tuple[_Trail, ...], int]
+"""One of the paths that meet after a step, `(when, shapes, layouts, trails, parent_id)`."""
 
 
 def _by_order(
@@ -1826,6 +1827,24 @@ def _walk(
     unknown: frozenset[str] | None = None,
     budget: LayoutBudget | None = None,
 ) -> tuple[list[_Route], list[Open]]:
+    routes, opened, _ = _walk_with_guard(
+        chain, facts, expect, max_paths, dialect, no_copy, keep_shapes, known, unknown, budget
+    )
+    return routes, opened
+
+
+def _walk_with_guard(
+    chain: Chain,
+    facts: Facts | None,
+    expect: ShapeLike | str | None,
+    max_paths: int,
+    dialect: Any | None,
+    no_copy: bool = False,
+    keep_shapes: bool = False,
+    known: _Known | None = None,
+    unknown: frozenset[str] | None = None,
+    budget: LayoutBudget | None = None,
+) -> tuple[list[_Route], list[Open], Condition | None]:
     """Follow the chain forward: the paths that reach the end, and those left open.
 
     Paths are merged where the shapes still needed agree. With `keep_shapes`
@@ -1860,7 +1879,13 @@ def _walk(
     initial_shapes: dict[str | int, Shape] = {k: v for k, v in chain.inputs.items()}
     initial_layouts = _given(chain) if no_copy else None
     first_trails = (_Trail(TRUE, ()),) if keep_shapes else ()
-    paths: list[_State] = [_State(TRUE, initial_shapes, base_facts, initial_layouts, first_trails)]
+    track_guards = expected is None
+    node_when: list[Condition] = [TRUE]
+    clean_edges: list[tuple[int, tuple[int, ...]]] = []
+    incoming: dict[int, list[tuple[int, bool]]] = {0: []}
+    paths: list[_State] = [
+        _State(TRUE, initial_shapes, base_facts, initial_layouts, first_trails, 0 if track_guards else -1)
+    ]
     opened: list[Open] = []
     walk_budget: LayoutBudget | None = (
         LayoutBudget(_WALK_LAYOUT_BUDGET, layout._RAN_OUT, parent=budget) if no_copy else None
@@ -1874,22 +1899,42 @@ def _walk(
             break
         live_keys = live_keys_by_step[step_index]
         merged: dict[tuple[Any, ...], list[_Met]] = {}
+        bucket_ids: dict[tuple[Any, ...], int] = {}
         step_open: list[Open] = []
         overflow = False
 
         track_layouts = step_index < last_step
         if no_copy:
-            paths = [part for state in paths for part in _by_order(chain, step_index, state, base_facts, minted)]
+            expanded_paths: list[_State] = []
+            for state in paths:
+                parts = _by_order(chain, step_index, state, base_facts, minted)
+                if not track_guards or (len(parts) == 1 and parts[0] is state):
+                    expanded_paths.extend(parts)
+                    continue
+                part_ids: list[int] = []
+                for part in parts:
+                    pid = len(node_when)
+                    node_when.append(part.when)
+                    incoming[pid] = [(state.node_id, True)]
+                    part.node_id = pid
+                    part_ids.append(pid)
+                    expanded_paths.append(part)
+                if part_ids:
+                    clean_edges.append((state.node_id, tuple(part_ids)))
+            paths = expanded_paths
 
         def record(
             when: Condition,
             shapes_tuple: tuple[Shape, ...],
             layouts_tuple: tuple[_Held, ...] | None,
             trails: tuple[_Trail, ...],
+            parent_id: int,
             *,
             _merged: dict[tuple[Any, ...], list[_Met]] = merged,
+            _bucket_ids: dict[tuple[Any, ...], int] = bucket_ids,
             _track: bool = track_layouts,
-        ) -> bool:
+            _track_guards: bool = track_guards,
+        ) -> tuple[bool, int]:
             merge_key: tuple[Any, ...] = (
                 tuple(
                     lay if lay is not None else sh
@@ -1898,8 +1943,17 @@ def _walk(
                 if layouts_tuple is not None and _track
                 else shapes_tuple
             )
-            _merged.setdefault(merge_key, []).append((when, shapes_tuple, layouts_tuple, trails))
-            return len(_merged) > max_paths
+            if _track_guards:
+                bid = _bucket_ids.get(merge_key)
+                if bid is None:
+                    bid = len(node_when)
+                    node_when.append(when)
+                    incoming[bid] = []
+                    _bucket_ids[merge_key] = bid
+            else:
+                bid = -1
+            _merged.setdefault(merge_key, []).append((when, shapes_tuple, layouts_tuple, trails, parent_id))
+            return len(_merged) > max_paths, bid
 
         for state in paths:
             handled_view = False
@@ -1954,7 +2008,11 @@ def _walk(
                     else None
                 )
                 trails = tuple(_Trail(trail.when, (*trail.shapes, result_shape)) for trail in state.trails)
-                if record(state.when, shapes_tuple, layouts_tuple, trails):
+                too_many, bid = record(state.when, shapes_tuple, layouts_tuple, trails, state.node_id)
+                if track_guards:
+                    clean_edges.append((state.node_id, (bid,)))
+                    incoming[bid].append((state.node_id, True))
+                if too_many:
                     overflow = True
                     break
                 continue
@@ -1992,8 +2050,10 @@ def _walk(
             candidates: list[_Met] = []
             step_case_open: list[Open] = []
             has_fresh = False
+            dropped_case = False
             for case in expanded:
                 if isinstance(case.then, Unknown):
+                    dropped_case = True
                     case_when = case.when._substitute(told) if told else case.when
                     open_when, _ = _carry_pins(all_of(state.when, case_when))
                     if open_when != FALSE and known.where(open_when) is not None:
@@ -2007,6 +2067,7 @@ def _walk(
                 if handled_view:
                     case_lay = _extract_layout_outcome(case.then.value, step, state)
                     if case_lay is None:
+                        dropped_case = True
                         continue
                     case_shape: Shape = case_lay.shape
                 else:
@@ -2024,6 +2085,7 @@ def _walk(
                 if case_facts is None:
                     continue
                 if _past_limits(dialect, step, state, case_shape, case_facts):
+                    dropped_case = True
                     continue
 
                 live_shapes_list: list[Shape] = []
@@ -2053,6 +2115,7 @@ def _walk(
                             break
                     live_shapes_list.append(sh)
                 if not valid_shapes:
+                    dropped_case = True
                     continue
                 candidates.append(
                     (
@@ -2064,6 +2127,7 @@ def _walk(
                             for trail in state.trails
                             if (narrowed := _narrowed(trail, case_when, case_shape, known)) is not None
                         ),
+                        state.node_id,
                     )
                 )
 
@@ -2072,24 +2136,49 @@ def _walk(
                 continue
 
             step_open.extend(step_case_open)
+            child_ids: list[int] = []
             for candidate in candidates:
-                if record(*candidate):
+                too_many, bid = record(*candidate)
+                if track_guards:
+                    child_ids.append(bid)
+                if too_many:
                     overflow = True
                     break
             if overflow:
                 break
+            if track_guards and child_ids:
+                unique_children = tuple(dict.fromkeys(child_ids))
+                valid_parent: int | None = None
+                if not dropped_case:
+                    valid_cond = cases.valid._substitute(told) if told else cases.valid
+                    if valid_cond == TRUE:
+                        valid_parent = state.node_id
+                    elif len(unique_children) > 1 and valid_cond != FALSE and not _fresh_in(valid_cond, minted):
+                        valid_parent = len(node_when)
+                        node_when.append(all_of(state.when, valid_cond))
+                        incoming[valid_parent] = [(state.node_id, False)]
+                if valid_parent is not None:
+                    clean_edges.append((valid_parent, unique_children))
+                    for cid in unique_children:
+                        incoming[cid].append((valid_parent, True))
+                else:
+                    for cid in unique_children:
+                        incoming[cid].append((state.node_id, False))
 
         next_paths: list[_State] = []
-        for met in () if overflow else merged.values():
-            _, shapes_tuple, layouts_tuple, _ = met[0]
+        for merge_key, met in () if overflow else merged.items():
+            _, shapes_tuple, layouts_tuple, _, _ = met[0]
             cond = _either(*(when for when, *_ in met))
-            trails = _joined([more for *_, more in met], known)
+            trails = _joined([more for _, _, _, more, _ in met], known)
+            bid = bucket_ids[merge_key] if track_guards else -1
+            if track_guards:
+                node_when[bid] = cond
             path_facts = known.where(cond)
             if path_facts is None:
                 continue
             shapes_map = dict(zip(live_keys, shapes_tuple, strict=True))
             layouts_map = dict(zip(live_keys, layouts_tuple, strict=True)) if layouts_tuple is not None else None
-            next_paths.append(_State(cond, shapes_map, path_facts, layouts_map, trails))
+            next_paths.append(_State(cond, shapes_map, path_facts, layouts_map, trails, bid))
         too_large = not _is_small(AnyOf(tuple(path.when for path in next_paths)), longest)
         if overflow or too_large:
             reason = "too many cases" if overflow else "too many comparisons"
@@ -2120,9 +2209,27 @@ def _walk(
             when, trails = _either(old_when, when), _joined((old_trails, trails), known)
         finished[last_shape] = (when, trails)
 
+    simplified_guard: Condition | None = None
+    if track_guards and paths:
+        leaf_ids = {state.node_id for state in paths}
+        alive = set(leaf_ids)
+        collapsed: set[int] = set()
+        for parent_id, children in reversed(clean_edges):
+            if all(cid in alive for cid in children):
+                alive.add(parent_id)
+                collapsed.add(parent_id)
+        needed = [
+            nid
+            for nid in alive
+            if not (incoming[nid] and all(is_clean and pid in collapsed for pid, is_clean in incoming[nid]))
+        ]
+        if not all(nid in leaf_ids for nid in needed):
+            simplified_guard = _tidy_guard(any_of(*(node_when[nid] for nid in needed)))
+
     return (
         [_Route(Path(_tidy_guard(when), shape), trails) for shape, (when, trails) in finished.items()],
         [Open(o.step, _tidy_guard(o.when), o.reason) for o in opened],
+        simplified_guard,
     )
 
 
@@ -2155,11 +2262,17 @@ def _requires_impl(
     no_copy: bool = False,
     budget: LayoutBudget | None = None,
 ) -> Precondition:
-    routes, opened = _walk(chain, facts, expect, max_paths, dialect, no_copy, budget=budget)
+    routes, opened, simplified_guard = _walk_with_guard(
+        chain, facts, expect, max_paths, dialect, no_copy, budget=budget
+    )
     out_paths = tuple(route.path for route in routes)
     out_open = tuple(opened)
     complete = not out_open
-    guard = _tidy_guard(any_of(*(p.when for p in out_paths)))
+    guard = (
+        simplified_guard
+        if simplified_guard is not None
+        else _tidy_guard(any_of(*(p.when for p in out_paths)))
+    )
     necessary = guard if complete else _tidy_guard(any_of(guard, *(o.when for o in out_open)))
     return Precondition(guard=guard, necessary=necessary, paths=out_paths, open=out_open, complete=complete)
 

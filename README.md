@@ -171,7 +171,7 @@ b*s >= 1 and d % 4 == 0
 ...     steps=[Step("transpose", Ref("x")), Step("reshape", Ref(0), (-1,))],
 ... )
 >>> print(sr.requires(t_flat, no_copy=True).guard)
-n == 0 or m == 0 or n == 1 or (n >= 2 and m == 1)
+n <= 1 or m <= 1
 
 ```
 

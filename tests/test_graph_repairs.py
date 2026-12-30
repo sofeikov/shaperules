@@ -556,7 +556,7 @@ def test_guarded_repair_for_each_path_with_its_own_shape() -> None:
     joined = Chain({"x": ("A", "C"), "y": ("B",)}, [Step("transpose", Ref("x")), Step("broadcast", Ref(0), Ref("y"))])
     swapped = "node 0 (transpose): axes None -> (0, 1) (no-op; remove step)"
     told = _told(_check_guarded(joined))
-    assert told[:2] == [("no edit", "(C, A)", "A != 1 and (B == 1 or B == A)"), ("no edit", "(C, B)", "A == 1")]
+    assert told[:2] == [("no edit", "(C, A)", "A != 1 and (B == 1 or A == B)"), ("no edit", "(C, B)", "A == 1")]
     assert (swapped, "(A, C)", "C != 1 and (B == 1 or B == C)") in told
     assert (swapped, "(A, B)", "C == 1") in told
 
@@ -595,7 +595,7 @@ def test_guarded_shapes_hold_every_step() -> None:
     )
     found = _check_guarded(chain)
     assert _told(found)[:2] == [
-        ("no edit", "(B, A, 1)", "B != 1 and (C == 1 or C == B)"), ("no edit", "(C, A, 1)", "B == 1")
+        ("no edit", "(B, A, 1)", "B != 1 and (C == 1 or B == C)"), ("no edit", "(C, A, 1)", "B == 1")
     ]
     assert [sr.fmt_shape(found[1].shapes[index]) for index in range(3)] == ["(A, C)", "(1, A, C)", "(C, A, 1)"]
 
@@ -868,7 +868,7 @@ def test_two_edits_are_kept_where_neither_alone_runs() -> None:
     chain = Chain({"x": (3, "C")}, [Step("reduce", Ref("x"), axis=None), Step("reshape", Ref(0), (2, "B"))])
     found = _told(_check_guarded(chain, max_edits=2))
     one, two = "node 0 (reduce): axis None -> 0", "node 1 (reshape): newshape (2, B) -> (2, -1)"
-    assert (one, "(2, B)", "C == 2*B") in found
+    assert (one, "(2, B)", "2*B == C") in found
     assert (f"{one}; {two}", "(2, C//2)", "C % 2 == 0") in found
 
     # Either order of the two, and none of them where one edit runs at each of the sizes.
@@ -951,7 +951,7 @@ def test_guarded_repairs_keep_the_limits_of_the_dialect() -> None:
     assert _told(sr.repair_graph(chain, allow_guarded=True))[0][2] == "n == 5 or n == 1"
     assert sr.library("numpy", max_axes=64).repair_graph(chain, allow_guarded=True) == ()
     wide = Chain({"x": (1,) * 32 + ("n",)}, [Step("dot", Ref("x"), ("k", 1))])
-    for rules, kept in ((sr, ["n == k"]), (sr.library("numpy", max_axes=64), [])):
+    for rules, kept in ((sr, ["k == n"]), (sr.library("numpy", max_axes=64), [])):
         found = rules.repair_graph(wide, allow_guarded=True)
         assert [str(repair.guard) for repair in found if not repair.edits] == kept
 
@@ -1580,7 +1580,7 @@ def test_a_named_run_in_expect_is_an_axis_like_the_others() -> None:
     for first in ("*S", sr.ANY_RUN):
         # An unnamed run takes the named one, which stands for any number of axes too.
         found = sr.repair_graph(product, expect=(first, "T", "J"), allow_guarded=True)
-        assert [(str(repair), str(repair.guard)) for repair in found] == [("no edit", "K == J")]
+        assert [(str(repair), str(repair.guard)) for repair in found] == [("no edit", "J == K")]
 
 
 @pytest.mark.parametrize(("expect", "fits"), [
@@ -2164,8 +2164,8 @@ def _at_least(least: int, sizes: str) -> sr.Facts:
 
 
 @pytest.mark.parametrize(("chain", "expect", "facts", "most", "repairs"), [
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 48),
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 8),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 41),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 12),
     (_ATTENTION, ("B", "T", _HD), None, 50, 64),
 ])
 def test_a_guarded_search_asks_z3_little(
@@ -2174,6 +2174,8 @@ def test_a_guarded_search_asks_z3_little(
     # Issue #357: these made 5082, 2945 and 2059 contexts, and make 207, 197 and 4.
     # Issue #333 dropped 2 redundant conditional repairs from the second rotary case (12 -> 10).
     # Issue #465 stopped `_solve_index` from reordering `Ellipsis` across slices (64 -> 48, 10 -> 8).
+    # Issue #464 Part 2 puts never-1 sizes first in `stretch_split`, cutting Z3 contexts (77, 176) and merging
+    # duplicate cases while finding 2 new valid edits in each rotary case (48 -> 41, 8 -> 12; 0 unsound).
     made, found = contexts(
         monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
     )

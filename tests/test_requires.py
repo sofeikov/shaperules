@@ -1926,8 +1926,8 @@ _ONES = (1,) * 32
     # NumPy's `dot` and `inner` take operands of 32 axes.
     ({"max_axes": 64}, {"x": (*_ONES, "n")}, [Step("dot", Ref("x"), ("k", 1))], "False"),
     ({"max_axes": 64}, {"x": (*_ONES, "n")}, [Step("inner", Ref("x"), b=("k",))], "False"),
-    ({"max_axes": 64}, {"x": (*_ONES[1:], "n")}, [Step("dot", Ref("x"), ("k", 1))], "n == k"),
-    ({"max_size": 100}, {"x": (*_ONES, "n")}, [Step("dot", Ref("x"), ("k", 1))], "n == k"),
+    ({"max_axes": 64}, {"x": (*_ONES[1:], "n")}, [Step("dot", Ref("x"), ("k", 1))], "k == n"),
+    ({"max_size": 100}, {"x": (*_ONES, "n")}, [Step("dot", Ref("x"), ("k", 1))], "k == n"),
     ({"max_axes": 64}, {"x": ("n",)}, [Step("inner", Ref("x"), b=(*_ONES, "k"))], "False"),
     # A view.
     ({"max_axes": 2}, {"x": ("n", "m")}, [Step("expand_dims", Ref("x"), 0)], "False"),
