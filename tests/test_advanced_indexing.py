@@ -590,6 +590,7 @@ def test_a_mask_with_no_elements_selects_none() -> None:
     assert sr.argwhere(sr.Mask((2, 0))) == Known((0, 2))
 
 
+@numpy_only
 def test_index_caps_key_length_and_array_rank_at_the_gate() -> None:
     assert sr.index((), (True,) * 32) == Known((1,))
     assert sr.index((), (None,) * 32) == Known((1,) * 32)
