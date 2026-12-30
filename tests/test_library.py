@@ -1921,23 +1921,6 @@ def measured_keepdims() -> None:
             KEEPDIMS_CALLS["reduce"](value)
 
 
-def measured_ravel_axis() -> tuple[frozenset[str], frozenset[str]]:
-    """The rules that read the axis -2**31 as no axis, always or depending on the element type."""
-    always: set[str] = set()
-    by_dtype: set[str] = set()
-    for rule, call in AXIS_CALLS.items():
-        ravelled = call(-(2**31))
-        if kind(ravelled) == "axis-out-of-range":
-            continue
-        if isinstance(ravelled, sr.Unknown):
-            assert ravelled.likely == call(None) and call(np.int32(-(2**31))) == ravelled, rule
-            by_dtype.add(rule)
-        else:
-            assert ravelled == call(None) and call(np.int32(-(2**31))) == ravelled, rule
-            always.add(rule)
-    return frozenset(always), frozenset(by_dtype)
-
-
 def measured_arguments() -> Arguments:
     """How the rules read integer arguments, each supported spelling tried where it is read."""
     stated = _context.LIBRARY.get().arguments
@@ -1962,20 +1945,20 @@ def measured_arguments() -> Arguments:
             assert listed == call((0,)) and expected in (SeveralAxes.LIST, SeveralAxes.ANY), rule
             if expected is SeveralAxes.LIST:
                 several[rule] = expected
-    # Axes outside C int and sizes/counts outside intp are turned away at the gate.
+    # Axes outside [-1024, 1024], sizes outside [-10**15, 10**15] and control integers outside [-10**9, 10**9] are
+    # turned away at the gate.
     for call in AXIS_CALLS.values():
-        with pytest.raises(sr.UnsupportedArgument):
-            call(2**31)
+        for wide in (1025, -1025, -(2**31)):
+            with pytest.raises(sr.UnsupportedArgument):
+                call(wide)
     for bad_call in (
-        lambda: sr.repeat((3,), 2**63), lambda: sr.index((3,), 2**63), lambda: sr.like((3,), 2**63),
-        lambda: sr.reshape((0,), (2**63, 0)), lambda: sr.broadcast_to((1,), 2**63), lambda: sr.tile((3,), 2**63),
+        lambda: sr.repeat((3,), 10**9 + 1), lambda: sr.index((3,), 10**9 + 1), lambda: sr.like((3,), 10**15 + 1),
+        lambda: sr.reshape((0,), (10**15 + 1, 0)), lambda: sr.broadcast_to((1,), 10**15 + 1),
+        lambda: sr.tile((3,), 10**9 + 1), lambda: sr.reshape((0,), ("9223372036854775808", 0)),
         lambda: sr.repeat((3,), np.uint64(2)), lambda: sr.index((3,), [1, np.uint64(1)]),
     ):
         with pytest.raises(sr.UnsupportedArgument):
             bad_call()
-    # Text-parsed sizes past intp still distinguish `c_integers is not None` vs `None`.
-    text_overflow = kind(sr.reshape((0,), ("9223372036854775808", 0))) == "argument-overflow"
-    assert text_overflow == (stated.c_integers is not None)
     try:
         one = sr.transpose((3,), 0)
     except TypeError:
@@ -1992,7 +1975,7 @@ def measured_arguments() -> Arguments:
         assert kind(filled) == "reshape-size" and sr.reshape((6,), (-1, 3)) == sr.Known((2, 3))
         assert kind(sr.reshape((6,), (-2, -1))) == "reshape-size"
     for width in (
-        True, np.True_, [True], np.array(True), [[True, False]], (True, 1), 1.0, (), [[]], 2**63, np.uint64(1),
+        True, np.True_, [True], np.array(True), [[True, False]], (True, 1), 1.0, (), [[]], 10**9 + 1, np.uint64(1),
     ):
         with pytest.raises(sr.UnsupportedArgument):
             sr.pad((3,), width)
@@ -2007,12 +1990,7 @@ def measured_arguments() -> Arguments:
         assert isinstance(sr.pad((3,), 1, "foo"), sr.Unknown)
     assert sr.pad((3,), (1, 1)) == sr.Known((5,))
     measured_keepdims()
-    ravel_axis, ravel_axis_by_dtype = measured_ravel_axis()
     int32_probes: dict[str, Callable[[], sr.Outcome[Any]]] = {
-        "index": lambda: sr.index((1,), (slice(2**31, None),)),
-        "pad": lambda: sr.pad((1,), 2**31),
-        "tile": lambda: sr.tile((1,), (2**31,)),
-        "repeat": lambda: sr.repeat((1,), 2**31),
         "like": lambda: sr.like((), (2**31,)),
         "reshape": lambda: sr.reshape((), (2**31,)),
         "broadcast_to": lambda: sr.broadcast_to((1,), (2**31,)),
@@ -2028,8 +2006,6 @@ def measured_arguments() -> Arguments:
         int_as_axes=int_as_axes,
         negative_size=negative_size,
         pad_width_signed=pad_width_signed,
-        ravel_axis=ravel_axis,
-        ravel_axis_by_dtype=ravel_axis_by_dtype,
         int32_arguments=int32_arguments,
     )
 
@@ -2037,10 +2013,7 @@ def measured_arguments() -> Arguments:
 def stated_arguments(arguments: Arguments) -> Arguments:
     """A record as `measured_arguments` reads one: the maps as plain dicts, `ANY` left out."""
     several = {rule: spelling for rule, spelling in arguments.several_axes.items() if spelling is not SeveralAxes.ANY}
-    c_integers = None if arguments.c_integers is None else {
-        rule: raises for rule, raises in arguments.c_integers.items() if raises != "OverflowError"
-    }
-    return dataclasses.replace(arguments, several_axes=several, c_integers=c_integers)
+    return dataclasses.replace(arguments, several_axes=several)
 
 
 def test_the_argument_readings_are_as_the_rules_answer() -> None:
@@ -2054,20 +2027,13 @@ def arguments_variants() -> Iterator[Any]:
             {}, {"reduce": SeveralAxes.LIST, "squeeze": SeveralAxes.LIST},
             {"reduce_shape:nansum": SeveralAxes.STATIC, "reduce_shape:median": SeveralAxes.STATIC},
         ],
-        "c_integers": [None, {}],
         "int_as_axes": [False],
         "negative_size": [False],
         "pad_width_signed": [False],
-        "ravel_axis": [frozenset()],
-        "ravel_axis_by_dtype": [frozenset()],
         "numpy_casts": [False],
         "declared_types": [True],
         "int32_arguments": [
             MappingProxyType({
-                "index": "ValueError",
-                "pad": "TypeError",
-                "tile": "TypeError",
-                "repeat": "TypeError",
                 "like": "OverflowError",
                 "reshape": "OverflowError",
                 "broadcast_to": "OverflowError",

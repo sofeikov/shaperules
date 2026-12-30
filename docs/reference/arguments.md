@@ -13,7 +13,7 @@ The forms are the ones people write: Python ints, signed and small unsigned NumP
 >>> sr.repeat((3,), 2.0)
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: repeat: repeats must be a count (an int or signed/small NumPy integer in [-2**63, 2**63 - 1], or a size such as 'k'), or a tuple or list of them, not float 2.0
+shaperules.outcome.UnsupportedArgument: repeat: repeats must be a count (an int or signed/small NumPy integer in [-10**9, 10**9], or a size such as 'k'), or a tuple or list of them, not float 2.0
 >>> try:
 ...     sr.reduce((2, 3), axis={0})
 ... except sr.UnsupportedArgument as error:
@@ -38,8 +38,9 @@ A control integer is a Python `int` or a signed or small unsigned NumPy integer 
 
 Control integers are bounded at the gate:
 
-- **Axis-range integers (`[-2**31, 2**31 - 1]`):** `axis`, `axes`, `source`, `destination`, `axis1`, `axis2`, `tensordot`'s `axes`, `n` of `diff`, and `rank` of `normalize_axis` and `normalize_axes`.
-- **Size-range integers (`[-2**63, 2**63 - 1]`):** sizes, shapes, `repeats`, `reps`, `pad_width`, `kth`, slice bounds, integer index items, and layout strides and offsets passed to the functions of `shaperules.layout` (not `Layout(...)` itself).
+- **Axis-range integers (`[-1024, 1024]`):** `axis`, `axes`, `source`, `destination`, `axis1`, `axis2`, `tensordot`'s `axes`, `n` of `diff`, and `rank` of `normalize_axis` and `normalize_axes`.
+- **Size-range integers (`[-10**15, 10**15]`):** sizes, shapes, operands of `broadcast` and `broadcast_arrays`, `newshape` of `reshape`, `target` of `broadcast_to`, `new_shape` of `like`, and layout strides and offsets passed to the functions of `shaperules.layout` (not `Layout(...)` itself). Literal integer constants, coefficients and floor divisors inside size strings and `PolyForm` formulas are held to the same bound at the gate.
+- **Control-argument integers (`[-10**9, 10**9]`):** `repeats`, `reps`, `pad_width`, `kth`, slice bounds (`start`, `stop`, `step`), integer index items, and integer list index items (including literal integer constants, coefficients and floor divisors in formula strings and `PolyForm` formulas passed in those positions).
 
 ## Sizes and shapes
 
@@ -58,14 +59,14 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 
 ## Counts, widths and positions
 
-- `repeats` of `repeat` and `reps` of `tile` are a count, or a `tuple` or a `list` of counts. A count is a size-range integer or a size. array-api-strict's `repeat` takes no NumPy integer as its one count, and the rule answers `Refused` there.
-- `pad_width` of `pad` is a width, a non-empty `tuple` or `list` of widths, or a non-empty regular `tuple` or `list` of non-empty width sequences all of the same length (never ragged such as `([1], 1)` and never empty). A width is a size-range integer or a size.
-- `kth` of `partition` and `argpartition` is a size-range integer, or a `tuple` or a `list` of them.
+- `repeats` of `repeat` and `reps` of `tile` are a count, or a `tuple` or a `list` of counts. A count is a control-argument integer or a size whose literal constants fit `[-10**9, 10**9]`. array-api-strict's `repeat` takes no NumPy integer as its one count, and the rule answers `Refused` there.
+- `pad_width` of `pad` is a width, a non-empty `tuple` or `list` of widths, or a non-empty regular `tuple` or `list` of non-empty width sequences all of the same length (never ragged such as `([1], 1)` and never empty). A width is a control-argument integer or a size whose literal constants fit `[-10**9, 10**9]`.
+- `kth` of `partition` and `argpartition` is a control-argument integer, or a `tuple` or a `list` of them.
 - `axes` of `tensordot` is an axis-range integer, the count, or a 2-element `tuple` or `list` giving the axes of each operand, each an axis-range integer or a `tuple` or `list` of them.
 
 ## Index keys
 
-`key` of `index` (and `layout.index`) is an index item or a `tuple` of them. An item is a size-range integer, a Python `bool`, `None`, `...`, a `slice`, an `IntArray`, a `Mask`, or a non-empty flat `list` of plain Python `int`s in `[-2**63, 2**63 - 1]` or of plain Python `bool`s (never empty, never nested, never mixing ints and bools, and never holding NumPy scalars or arrays). The start, stop and step of a `slice` are `None`, size-range integers, forms or `sr.ANY`; `item` of `slice_length` is such a slice. A NumPy array with axes is written `IntArray(shape)` or `Mask(shape)`, and a `range`, a float, a `np.bool_` or a list holding slices or `None` is not an item.
+`key` of `index` (and `layout.index`) is an index item or a `tuple` of them. An item is a control-argument integer, a Python `bool`, `None`, `...`, a `slice`, an `IntArray`, a `Mask`, or a non-empty flat `list` of plain Python `int`s in `[-10**9, 10**9]` or of plain Python `bool`s (never empty, never nested, never mixing ints and bools, and never holding NumPy scalars or arrays). The start, stop and step of a `slice` are `None`, control-argument integers, forms whose literal constants fit `[-10**9, 10**9]`, or `sr.ANY`; `item` of `slice_length` is such a slice. A NumPy array with axes is written `IntArray(shape)` or `Mask(shape)`, and a `range`, a float, a `np.bool_` or a list holding slices or `None` is not an item.
 
 ## Flags, names, element types and layouts
 
@@ -75,7 +76,7 @@ Every argument that names axes—`axis`, `axes` of `transpose`, `source` and `de
 - `chain` of `requires` is a `Chain`, `max_paths` of `requires` is a Python `int`, and `no_copy` of `requires` is a Python `bool`.
 - The `mask` of `argwhere`, `nonzero` and `flatnonzero` is a `Mask`.
 - Element-type operands (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `ufunc_method_dtype`, `reduce_dtype`, `product_dtype`) are a `str` name, a `np.dtype` or `torch.dtype`, a NumPy scalar type, a Python number (`bool`, `int`, `float`, `complex`) or its type (or `object`), or a `ZeroD`. `ZeroD(dtype)` takes only an array element type (`str`, `bool`, `object`, a NumPy or torch dtype, or a NumPy scalar type).
-- Every public function of `shaperules.layout` takes `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates the exact types of its `shape`, `strides` and `offset` without bounding `strides` or `offset` to `[-2**63, 2**63 - 1]`.
+- Every public function of `shaperules.layout` takes `Layout` objects, shapes, strides, axes and index keys through the same gate, and `Layout(...)` validates the exact types of its `shape`, `strides` and `offset` without bounding `strides` or `offset` to `[-10**15, 10**15]`.
 
 ## Under torch and JAX
 
@@ -86,23 +87,23 @@ The rules answering for another library, `sr.library("torch")`, `sr.library("jax
 >>> sr.library("jax").reduce((2, 3), axis=[0])
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-2**31, 2**31 - 1], or a tuple of them under jax, not list [0]
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-1024, 1024], or a tuple of them under jax, not list [0]
 >>> sr.library("array-api-strict").reduce((2, 3), axis=[0])
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-2**31, 2**31 - 1], or a tuple of them under array-api-strict, not list [0]
+shaperules.outcome.UnsupportedArgument: reduce: axis must be None, an int or signed/small NumPy integer in [-1024, 1024], or a tuple of them under array-api-strict, not list [0]
 >>> sr.library("torch").transpose((3,), 0)
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: transpose: axes must be None, or a tuple or list of integers (an int or signed/small NumPy integer in [-2**31, 2**31 - 1]) under torch, not int 0
+shaperules.outcome.UnsupportedArgument: transpose: axes must be None, or a tuple or list of integers (an int or signed/small NumPy integer in [-1024, 1024]) under torch, not int 0
 >>> sr.library("mlx").transpose((3,), 0)
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: transpose: axes must be None, or a tuple or list of integers (an int or signed/small NumPy integer in [-2**31, 2**31 - 1]) under mlx, not int 0
+shaperules.outcome.UnsupportedArgument: transpose: axes must be None, or a tuple or list of integers (an int or signed/small NumPy integer in [-1024, 1024]) under mlx, not int 0
 >>> sr.library("mlx").broadcast(np.int64(2), (2,))
 Traceback (most recent call last):
     ...
-shaperules.outcome.UnsupportedArgument: broadcast: shapes must be a shape (a tuple or list of sizes (ints or signed/small NumPy integers in intp, formulas as text such as 'n+1', forms, ANY) and at most one run such as '*B', or text), or an int in [-2**63, 2**63 - 1] under mlx, not np.int64(2)
+shaperules.outcome.UnsupportedArgument: broadcast: shapes must be a shape (a tuple or list of sizes (ints or signed/small NumPy integers in [-10**15, 10**15], formulas as text such as 'n+1', forms, ANY) and at most one run such as '*B', or text), or an int in [-10**15, 10**15] under mlx, not np.int64(2)
 >>> sr.library("torch").reduce_shape("sum", (2, 3), [0])
 Known(value=(3,))
 

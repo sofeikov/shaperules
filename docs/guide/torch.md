@@ -273,7 +273,7 @@ A few calls answer `Unknown` for known sizes, by torch's own behaviour rather th
 What is not modelled for NumPy is not modelled for torch either ([Limitations](../internals/limitations.md)). Beyond that:
 
 - torch's own functions with no NumPy counterpart, and its arguments that NumPy does not take, have no rule: the rules keep NumPy's names and keywords.
-- Slices where `step * stride` overflows signed 64-bit `int64` are not modelled by shape rules, because strides depend on the runtime tensor layout and element size rather than the shape alone ([#470](https://github.com/sofeikov/shaperules/issues/470)).
+- Signed 64-bit `int64` stride overflow is not modelled by shape rules, including slices where `step * stride` overflows `int64` and empty-tensor `repeat` calls whose `count * product` overflows `int64` (such as `(0, 10**15)` repeated by `10**9`), because strides depend on runtime layout and element size ([#470](https://github.com/sofeikov/shaperules/issues/470)).
 - The rules were measured against torch 2.15 on the CPU, its arrays of `float32`. A later torch is compared weekly, and a difference there is fixed by measuring again.
 
 ## Next

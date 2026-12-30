@@ -260,37 +260,6 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
         if name in ("jax32", "jax64"):
             import numpy as np
 
-            # `-2**63` triggers an internal AssertionError in JAX's tile instead of MLIRError.
-            tile_rep = -(2**63)
-            asked_tile = rules.tile((), tile_rep)
-            tile_fn = library.call("tile")
-            answer_tile = library.answer(lambda a: tile_fn(a, tile_rep), [((), "float32")])
-            got_tile = verdict(asked_tile, answer_tile)
-            counts.setdefault("tile", Counter())[got_tile] += 1
-            if got_tile.startswith("wrong"):
-                wrong["tile|tile|" + got_tile] = [
-                    1, [0, f"tile((), {tile_rep})", str(asked_tile), compare.answer_text(answer_tile, library)]
-                ]
-            # Slice step past int32 beside an index array raises OverflowError even in 64-bit mode.
-            step_jax = 2**31
-            asked_idx = rules.index((3, 4), (sr.IntArray((1,)), slice(None, None, step_jax)))
-            answer_idx = library.answer(lambda a, i: a[i, ::step_jax], [((3, 4), "float32"), ((1,), "int32")])
-            got_idx = verdict(asked_idx, answer_idx)
-            counts.setdefault("index", Counter())[got_idx] += 1
-            if got_idx.startswith("wrong"):
-                wrong["index|index|" + got_idx] = [
-                    1, [0, f"index((3, 4), (IntArray((1,)), slice(None, None, {step_jax})))",
-                        str(asked_idx), compare.answer_text(answer_idx, library)]
-                ]
-            asked_idx_oob = rules.index((3, 4), (9, slice(None, None, step_jax)))
-            answer_idx_oob = library.answer(lambda a: a[9, ::step_jax], [((3, 4), "float32")])
-            got_idx_oob = verdict(asked_idx_oob, answer_idx_oob)
-            counts.setdefault("index", Counter())[got_idx_oob] += 1
-            if got_idx_oob.startswith("wrong"):
-                wrong["index|index|" + got_idx_oob] = [
-                    1, [0, f"index((3, 4), (9, slice(None, None, {step_jax})))",
-                        str(asked_idx_oob), compare.answer_text(answer_idx_oob, library)]
-                ]
             # Narrow NumPy integer scalars overflow result-size arithmetic in JAX repeat and pad.
             asked_rep = rules.repeat((100,), np.uint8(4), axis=0)
             rep_fn = library.call("repeat")
@@ -357,39 +326,6 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
                     wrong[f"{rule_name}|{label}|{got_aa}"] = [
                         1, [0, call_text, str(asked_aa), compare.answer_text(answer_aa, library)]
                     ]
-        if name == "torch":
-            # Signed int64 slice-step overflow is outside the standard grid; hold TORCH_BUGS["index"] against torch.
-            step = 2**63 - 1
-            asked = rules.index((5,), slice(None, None, step))
-            answer = library.answer(lambda a: a[::step], [((5,), "float32")])
-            got = verdict(asked, answer)
-            counts.setdefault("index", Counter())[got] += 1
-            if got.startswith("wrong"):
-                wrong["index|index|" + got] = [
-                    1, [0, f"index((5,), slice(None, None, {step}))", str(asked), compare.answer_text(answer, library)]
-                ]
-            # Empty-tensor repeat stride overflow and SymIntArrayRef lower bound are outside the standard grid.
-            repeat_count = 2**62
-            asked_repeat = rules.repeat((0, 2), repeat_count, axis=0)
-            repeat_fn = library.call("repeat")
-            answer_repeat = library.answer(lambda a: repeat_fn(a, repeat_count, axis=0), [((0, 2), "float32")])
-            got_repeat = verdict(asked_repeat, answer_repeat)
-            counts.setdefault("repeat", Counter())[got_repeat] += 1
-            if got_repeat.startswith("wrong"):
-                wrong["repeat|repeat|" + got_repeat] = [
-                    1, [0, f"repeat((0, 2), {repeat_count}, axis=0)", str(asked_repeat),
-                        compare.answer_text(answer_repeat, library)]
-                ]
-            tile_rep = -(2**62) - 1
-            asked_tile = rules.tile((0,), (tile_rep,))
-            tile_fn = library.call("tile")
-            answer_tile = library.answer(lambda a: tile_fn(a, (tile_rep,)), [((0,), "float32")])
-            got_tile = verdict(asked_tile, answer_tile)
-            counts.setdefault("tile", Counter())[got_tile] += 1
-            if got_tile.startswith("wrong"):
-                wrong["tile|tile|" + got_tile] = [
-                    1, [0, f"tile((0,), ({tile_rep},))", str(asked_tile), compare.answer_text(answer_tile, library)]
-                ]
         if name == "mlx":
             # Single-operand (2**31,) safely raises OverflowError in MLX, unlike two-operand calls which SIGABRT.
             asked = rules.broadcast((2**31,))
@@ -411,27 +347,6 @@ def check_one(name: str, shard: tuple[int, int] | None = None) -> dict[str, Any]
             if got_like.startswith("wrong"):
                 wrong["like|zeros_like|" + got_like] = [
                     1, [0, "like((), np.int64(2))", str(asked_like), compare.answer_text(answer_like, library)]
-                ]
-            # Signed int32 slice-step overflow silently produces 0 or negative dimensions in MLX.
-            for step_mlx in (2**31 - 1, -(2**31 - 1)):
-                asked_mlx_idx = rules.index((7,), slice(None, None, step_mlx))
-                answer_mlx_idx = library.answer(lambda a, s=step_mlx: a[::s], [((7,), "float32")])
-                got_mlx_idx = verdict(asked_mlx_idx, answer_mlx_idx)
-                counts.setdefault("index", Counter())[got_mlx_idx] += 1
-                if got_mlx_idx.startswith("wrong"):
-                    wrong[f"index|index|{got_mlx_idx}"] = [
-                        1, [0, f"index((7,), slice(None, None, {step_mlx}))",
-                            str(asked_mlx_idx), compare.answer_text(answer_mlx_idx, library)]
-                    ]
-            # Small slice step on an axis of size 2**31 - 1 overflows MLX signed int32 length arithmetic.
-            asked_mlx_small = rules.index((2**31 - 1,), slice(None, None, 2))
-            answer_mlx_small = library.answer(lambda a: a[::2], [((2**31 - 1,), "bool")])
-            got_mlx_small = verdict(asked_mlx_small, answer_mlx_small)
-            counts.setdefault("index", Counter())[got_mlx_small] += 1
-            if got_mlx_small.startswith("wrong"):
-                wrong[f"index|index|{got_mlx_small}"] = [
-                    1, [0, "index((2**31 - 1,), slice(None, None, 2))",
-                        str(asked_mlx_small), compare.answer_text(answer_mlx_small, library)]
                 ]
     return {"title": library.title, "version": library.version, "counts": {r: dict(c) for r, c in counts.items()},
             "guarded": {rule: GUARDED[rule] for rule in _dialect.MEASURED[name][1]},

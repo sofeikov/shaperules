@@ -22,15 +22,12 @@ from ._libraries.records import (
     ZeroDAxis,
 )
 from ._read import (
-    RAVEL_AXIS,
     _AxisInt,
     casts,
     integer,
     is_bool,
     is_one,
     one_axis,
-    ravelled,
-    ravelled_by_dtype,
     several_axes,
 )
 from ._runs import in_run, min_rank, place, settle
@@ -357,8 +354,6 @@ def arg_reduce(
     """
     if axis is not None and not _is_one_axis(axis):
         return refused("axis-not-integer", "argmax and argmin take one axis", "TypeError")
-    if ravelled(Rule.ARG_REDUCE, axis):
-        axis = None
     # Not `reduce`'s family, whose doubts are of the other reductions: torch's `max` refuses `keepdims=True` with
     # no axis, and its `argmax` takes it.
     library = LIBRARY.get()
@@ -449,9 +444,6 @@ def _reduce_shape(
     if spelled is not None:
         return spelled
     # A reduction of one axis refuses a sequence before it reads the axes in it.
-    reads_axes = plan.one_axis is None or axis is None or _is_one_axis(axis)
-    if reads_axes and ravelled(rule, axis):
-        axis = None
     if keepdims and not plan.keepdims_taken:
         return Unknown(f"{library.name}'s {name} takes no keepdims: keepdims=True has no counterpart")
     if keepdims and axis is None and plan.keepdims_needs_an_axis:
@@ -461,23 +453,6 @@ def _reduce_shape(
             return _one_axis(name, plan.one_axis, shape, cast("Sequence[_AxisInt]", axis))
         if plan.empty_tuple_all and not axis:
             axis = None
-    if reads_axes and ravelled_by_dtype(rule, axis):
-        empty_refusal = (
-            refused("quantile-empty", f"{name}: the axes reduced hold no element", "IndexError")
-            if plan.index_empty else None
-        )
-        ravelled_answer = _reduce(
-            shape, None, keepdims, plan.needs_elements, plan.scalar_axis, plan.range_first, empty_refusal
-        )
-        if not plan.plain:
-            ravelled_answer = _after(name, plan, shape, None, keepdims, ravelled_answer)
-        if isinstance(ravelled_answer, Refused):
-            return ravelled_answer
-        return Unknown(
-            f"{name} with axis={RAVEL_AXIS} ravels an integer or bool array "
-            "and raises AxisError for a float or complex one",
-            ravelled_answer.likely if isinstance(ravelled_answer, Unknown) else ravelled_answer,
-        )
     # The reasons given for `DEPENDS` here and in `_one_axis` and `_several_axes_empty_kept` are NumPy's,
     # the one library that has these values; a library that has them too brings its own words.
     if (
@@ -704,8 +679,6 @@ def cumulative(shape: ShapeLike | str, axis: _AxisInt | None = None, *, facts: F
         The operand's shape with an axis, else one axis holding every element.
     """
     operand = ranked(shape)
-    if ravelled(Rule.CUMULATIVE, axis):
-        axis = None
     if axis is None:
         return Known((prod(operand),))
     wide = one_axis(Rule.CUMULATIVE, axis)

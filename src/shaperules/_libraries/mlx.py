@@ -194,19 +194,12 @@ VERSIONS = Versions(oldest=(0, 32), newest=(0, 32))
 # The arguments as the rules read them before NumPy's own readings were written down (#125), as for JAX and torch.
 ARGUMENTS = Arguments(
     several_axes=MappingProxyType({}),
-    c_integers=None,
     int_as_axes=False,
     negative_size=False,
     pad_width_signed=False,
-    ravel_axis=frozenset(),
-    ravel_axis_by_dtype=frozenset(),
     numpy_casts=False,
     declared_types=False,
     int32_arguments=MappingProxyType({
-        "index": "ValueError",
-        "pad": "TypeError",
-        "tile": "TypeError",
-        "repeat": "TypeError",
         "like": "OverflowError",
         "reshape": "OverflowError",
         "broadcast_to": "OverflowError",

@@ -862,7 +862,7 @@ def test_power_of_bfloat16_and_zero_complex_is_unknown_under_torch() -> None:
                 reversed_one = torch.ufunc_dtype(op, 0j, base, operator=operator)
                 assert isinstance(reversed_one, sr.Refused) and reversed_one.refusal.kind == "no-loop"
     assert torch.ufunc_dtype("power", "bfloat16", 1j).refusal.kind == "no-loop"  # type: ignore[union-attr]
-    assert set(torch.bugs) == {"index", "repeat", "tile", "ufunc_dtype", "ufunc_dtypes"}
+    assert set(torch.bugs) == {"ufunc_dtype", "ufunc_dtypes"}
 
 
 def test_vecdot_partial_drops_the_summed_axis_with_a_run() -> None:
@@ -1010,110 +1010,24 @@ def test_torch_broadcast_to_facts_negative_and_when_large() -> None:
     assert isinstance(neg_n_maybe_zero, sr.Unknown) and neg_n_maybe_zero.likely is None
 
 
-def test_torch_slice_step_overflow() -> None:
-    """Signed int64 slice-step overflow is Unknown under torch; negative step stays Refused."""
-    intp = 2**63
+def test_torch_control_arguments_past_the_ceiling_are_unsupported() -> None:
+    """Slice steps, counts and repetitions past `[-10**9, 10**9]` are turned away at the gate under torch.
+
+    torch's int64 slice-step, empty-tensor repeat-stride and `SymIntArrayRef` overflows are out of that range, so no
+    guard is kept for them.
+    """
     torch = _torch()
-    for shape, key in (
-        ((5,), slice(None, None, intp - 1)),
-        ((2,), slice(None, None, intp - 1)),
-        ((5,), slice(3, 5, intp - 1)),
-        ((5,), slice(2, 5, intp - 2)),
-        ((5,), slice(1, 5, intp - 3)),
-        ((5,), (None, slice(None, None, intp - 1))),
-        ((2, 3, 5), (sr.Mask((2, 3)), slice(None, None, intp - 1))),
-        ((5, "*B", 3), (slice(None, None, intp - 1), ..., slice(None))),
-        (("*B", 5), (slice(None, None, intp - 1),)),
-        (("n",), slice(None, None, intp - 1)),
-        (("n",), slice(None, None, intp - 2)),
-        (("n",), slice(None, None, intp - 3)),
+    assert set(torch.bugs) == {"ufunc_dtype", "ufunc_dtypes"}
+    for call in (
+        lambda: torch.index((5,), slice(None, None, 2**63 - 1)),
+        lambda: torch.index((5,), slice(None, None, -(2**63))),
+        lambda: torch.repeat((0, 2), 2**62, axis=0),
+        lambda: torch.tile((0,), (-(2**62) - 1,)),
+        lambda: torch.tile((0,), ("k - 4611686018427387905",)),
     ):
-        assert isinstance(torch.index(shape, key), sr.Unknown), (shape, key)
-    # Facts-pinned step and size.
-    assert isinstance(
-        torch.index((5,), slice(None, None, sr.sym("s")), facts=sr.Facts().equal("s", intp - 1)), sr.Unknown
-    )
-    assert isinstance(torch.index(("n",), slice(None, None, intp - 1), facts=sr.Facts().equal("n", 2)), sr.Unknown)
-    # Safe boundaries and normal symbolic steps stay Known.
-    assert torch.index((0,), slice(None, None, intp - 1)) == sr.Known((0,))
-    assert torch.index((1,), slice(None, None, intp - 1)) == sr.Known((1,))
-    assert torch.index((5,), slice(4, 5, intp - 1)) == sr.Known((1,))
-    assert torch.index((5,), slice(3, 5, intp - 2)) == sr.Known((1,))
-    assert torch.index((5,), slice(2, 5, intp - 3)) == sr.Known((1,))
-    assert torch.index((1, "*B"), (slice(None, None, intp - 1),)) == sr.Known((1, sr.Run("B")))
-    assert torch.index(("n",), slice(None, None, 2)) == sr.Known((sr.dim("(n + 1)//2"),))
-    for fact_n, step, should_guard in ((1, intp - 1, False), (2, intp - 2, False), (3, intp - 2, True)):
-        ans = torch.index(("n",), slice(None, None, step), facts=sr.Facts().at_most("n", fact_n))
-        if should_guard:
-            assert isinstance(ans, sr.Unknown) and "overflow" in ans.reason, (fact_n, step, ans)
-        else:
-            assert isinstance(ans, sr.Known), (fact_n, step, ans)
-    # Negative step -2**63 is refused as index-negative-step by torch.
-    neg = torch.index((5,), slice(None, None, -intp))
-    assert isinstance(neg, sr.Refused) and neg.refusal.kind == "index-negative-step"
-
-
-def test_torch_repeat_stride_overflow() -> None:
-    """Large repeat counts on empty tensors overflow torch's internal stride/numel calculation."""
-    torch = _torch()
-    intp = 2**63
-    for shape, count, axis in (
-        ((0, 2), intp // 2, 0),
-        ((0, 2), intp // 2, 1),
-        ((0, 2, 3), intp // 6 + 1, 0),
-        ((2, 0, 3), intp // 2, 1),
-        ((2, 3, 0), intp // 2 - 1, 2),
-        ((2, 0), intp // 2, 0),
-        ((0, 2), [intp // 2], 1),
-        (("n", 2), intp // 2, 0),
-        ((0, "m"), intp // 2, 0),
-    ):
-        answer = torch.repeat(shape, count, axis=axis)
-        assert isinstance(answer, sr.Unknown) and "stride" in answer.reason, (shape, count, axis, answer)
-    # Run of axes is already Unknown.
-    assert isinstance(torch.repeat(("*B", 0, 2), intp // 2, axis=-2), sr.Unknown)
-    # Safe boundaries stay Known.
-    assert torch.repeat((0, 2), intp // 2 - 1, axis=0) == sr.Known((0, 2))
-    assert torch.repeat((0, 1), intp - 1, axis=0) == sr.Known((0, 1))
-    assert torch.repeat((0, 2, 3), intp // 6, axis=0) == sr.Known((0, 2, 3))
-    assert torch.repeat((0, 2), intp // 2, axis=None) == sr.Known((0,))
-    assert torch.repeat((0, "m"), 2, axis=0) == sr.Known((0, sr.dim("m")))
-    assert torch.repeat(("n", "m"), 2, axis=0) == sr.Known((sr.dim("2*n"), sr.dim("m")))
-    # Facts-pinned and bounded cases.
-    assert isinstance(torch.repeat((0, "m"), intp // 2, axis=0, facts=sr.Facts().equal("m", 2)), sr.Unknown)
-    assert torch.repeat((0, "m"), intp // 2, axis=0, facts=sr.Facts().at_most("m", 1)) == sr.Known((0, sr.dim("m")))
-    assert isinstance(torch.repeat((0, 2), "k", axis=0, facts=sr.Facts().equal("k", intp // 2)), sr.Unknown)
-    assert isinstance(torch.repeat((0, 2), "k", axis=0, facts=sr.Facts().at_least("k", intp // 2)), sr.Unknown)
-    assert torch.repeat((0, 2), "k", axis=0, facts=sr.Facts().at_most("k", intp // 2 - 1)) == sr.Known((0, 2))
-    assert torch.repeat(("n", 2), intp // 2, axis=0, facts=sr.Facts().at_least("n", 1)) == sr.Known(
-        (sr.dim(f"{intp // 2}*n"), 2)
-    )
-
-
-def test_torch_tile_symint_overflow() -> None:
-    """Negative tile repetitions below `-2**62` fail torch's `SymIntArrayRef` even on empty tensors."""
-    torch = _torch()
-    symint_min = -(2**62)
-    for shape, reps in (
-        ((0,), (symint_min - 1,)),
-        ((0,), (-(2**63),)),
-        ((0, 2), (symint_min - 1, 1)),
-        ((0, 0), (1, symint_min - 1)),
-        ((0,), (np.int64(symint_min - 1),)),
-        ((0,), ("k - 4611686018427387905",)),
-    ):
-        answer = torch.tile(shape, reps)
-        assert isinstance(answer, sr.Unknown) and "SymIntArrayRef" in answer.reason, (shape, reps, answer)
-    # Exact boundary `-2**62` and safe formulas stay Known.
-    assert torch.tile((0,), (symint_min,)) == sr.Known((0,))
-    assert torch.tile((0, 2), (symint_min, 1)) == sr.Known((0, 2))
-    assert torch.tile((0,), ("k - 4611686018427387904",)) == sr.Known((0,))
-    assert torch.tile((0,), ("k - 1",)) == sr.Known((0,))
-    # Facts-pinned and bounded formulas.
-    assert isinstance(torch.tile((0,), (f"k - {2**62 + 1}",), facts=sr.Facts().equal("k", 0)), sr.Unknown)
-    assert isinstance(torch.tile((0,), ("1 - n",), facts=sr.Facts().at_least("n", 2**62 + 2)), sr.Unknown)
-    assert torch.tile((0,), (f"k - {2**62}",), facts=sr.Facts().equal("k", 0)) == sr.Known((0,))
-    assert torch.tile((0,), ("1 - n",), facts=sr.Facts().at_most("n", 2**62 + 1)) == sr.Known((0,))
-    # Non-empty repeated axis stays Refused('negative-size', raises='RuntimeError').
-    assert _kind(torch.tile((0, 2), (1, symint_min - 1))) == "negative-size"
-    assert _kind(torch.tile((2,), (symint_min - 1,))) == "negative-size"
+        with pytest.raises(sr.UnsupportedArgument):
+            call()
+    assert torch.index((5,), slice(None, None, 10**9)) == sr.Known((1,))
+    assert torch.repeat((0, 2), 10**9, axis=0) == sr.Known((0, 2))
+    assert torch.tile((0,), (-(10**9),)) == sr.Known((0,))
+    assert _kind(torch.tile((2,), (-(10**9),))) == "negative-size"

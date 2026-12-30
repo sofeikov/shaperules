@@ -959,6 +959,20 @@ UNSUPPORTED = frozenset({
     'var, an axis out of range beside keepdims=np.True_',
     'var, an axis past a C int before one out of range',
     'vecdot, an axis past a C int on no axes',
+    # Tighter integer ceilings: axes in [-1024, 1024] (no NPY_RAVEL_AXIS), sizes in [-10**15, 10**15], control
+    # arguments in [-10**9, 10**9].
+    'argmax, the ravel axis',
+    'argpartition, the ravel axis',
+    'arg_reduce, the ravel axis',
+    'concatenate, the ravel axis',
+    'cumsum, the ravel axis',
+    'partition, the ravel axis',
+    'repeat, the ravel axis',
+    'reshape, text below -2**63',
+    'stack, the ravel axis',
+    'sum, the ravel axis',
+    'tensordot, a count of 10**6',
+    'tile, a size past intp on an empty array',
 })
 """The cases whose argument is of a form the rules do not support (docs/reference/arguments.md): each raises
 `sr.UnsupportedArgument`, whatever NumPy does with it (#186)."""
@@ -1006,28 +1020,11 @@ def test_a_list_on_an_empty_result_depends_on_the_version() -> None:
     assert isinstance(answer.likely, sr.Refused) and answer.likely.refusal.raises == "IndexError"
 
 
-def test_nanargmax_nanargmin_ravel_axis_matches_numpy() -> None:
-    """`axis=-2**31` ravels bool/int/uint arrays, raises AxisError for float/complex, and ValueError when empty."""
-    for name in ("nanargmax", "nanargmin"):
-        fn = getattr(np, name)
-        for empty in ((0,), (2, 0)):
-            for kd in (False, True):
-                ans = sr.reduce_shape(name, empty, RAVEL, keepdims=kd)
-                assert isinstance(ans, sr.Refused) and ans.refusal.kind == "reduce-empty"
-                assert ans.refusal.raises == "ValueError"
-                for dt in (np.bool_, np.int64, np.float64, np.complex128):
-                    with pytest.raises(ValueError):
-                        fn(np.zeros(empty, dtype=dt), axis=RAVEL, keepdims=kd)
-        for shape, expected in (((), ()), ((2, 3), ())):
-            for kd in (False, True):
-                want = (1,) * len(shape) if kd else expected
-                ans = sr.reduce_shape(name, shape, RAVEL, keepdims=kd)
-                assert isinstance(ans, sr.Unknown) and ans.likely == sr.Known(want)
-                for dt in (np.bool_, np.int64, np.uint64):
-                    assert fn(np.zeros(shape, dtype=dt), axis=RAVEL, keepdims=kd).shape == want
-                for dt in (np.float64, np.complex128):
-                    with pytest.raises(np.exceptions.AxisError):
-                        fn(np.zeros(shape, dtype=dt), axis=RAVEL, keepdims=kd)
+def test_the_ravel_axis_is_unsupported() -> None:
+    """`axis=-2**31`, NumPy's `NPY_RAVEL_AXIS`, is outside the axis range `[-1024, 1024]` the gate takes."""
+    for name in ("nanargmax", "nanargmin", "argmax", "sum"):
+        with pytest.raises(sr.UnsupportedArgument):
+            sr.reduce_shape(name, (2, 3), RAVEL)
 
 
 def test_the_first_position_out_of_bounds_is_named() -> None:
@@ -1046,11 +1043,11 @@ def test_the_size_helpers_read_numpy_integers_as_ints() -> None:
 
 def test_a_large_count_of_tensordot_builds_no_lists() -> None:
     # A rule is asked before any array exists: a count past either rank is refused at once (#146).
-    answer = sr.tensordot((2, 2), (2, 2), 2**30)
+    answer = sr.tensordot((2, 2), (2, 2), 1000)
     assert isinstance(answer, sr.Refused) and answer.refusal.kind == "axis-out-of-range"
-    assert answer.refusal.axis == -(2**30) and "first operand" in answer.refusal.message
+    assert answer.refusal.axis == -1000 and "first operand" in answer.refusal.message
     with pytest.raises(sr.UnsupportedArgument):
-        sr.tensordot((2, 2), (2, 2), 2**62)
+        sr.tensordot((2, 2), (2, 2), 2**30)
 
 
 def test_function_shape_matches_an_integer_setting_only_with_an_integer() -> None:
@@ -1070,7 +1067,7 @@ def test_a_numpy_bool_keepdims_is_unsupported() -> None:
 
 
 def test_normalize_axes_refuses_an_axis_past_a_c_int_at_the_gate() -> None:
-    for axis in (2**31, -(2**31) - 1, 2**40, 2**70):
+    for axis in (1025, -1025, 2**31, -(2**31) - 1, 2**40, 2**70):
         with pytest.raises(sr.UnsupportedArgument):
             sr.normalize_axes((axis,), 1)
         with pytest.raises(sr.UnsupportedArgument):

@@ -24,15 +24,10 @@ from .oracle import numpy_only
     ],
 )
 def test_docs6_broadcast_to_and_like_text_past_intp(target: object) -> None:
-    bcast = sr.broadcast_to((1,), target)  # type: ignore[arg-type]
-    assert isinstance(bcast, Refused)
-    assert bcast.refusal.kind == "argument-overflow"
-    assert bcast.refusal.raises == "ValueError"
-
-    liked = sr.like((1,), target)  # type: ignore[arg-type]
-    assert isinstance(liked, Refused)
-    assert liked.refusal.kind == "argument-overflow"
-    assert liked.refusal.raises == "ValueError"
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.broadcast_to((1,), target)  # type: ignore[arg-type]
+    with pytest.raises(sr.UnsupportedArgument):
+        sr.like((1,), target)  # type: ignore[arg-type]
 
 
 @numpy_only

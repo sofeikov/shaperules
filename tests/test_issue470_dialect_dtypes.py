@@ -32,10 +32,9 @@ def test_jax_repeat_total_overflow() -> None:
     assert isinstance(ans32, sr.Unknown) and "32-bit" in ans32.reason
     assert jax64.repeat((3,), [10**9] * 3, 0) == sr.Known((3_000_000_000,))
 
-    # Exact int32 and int64 boundaries.
-    assert jax32.repeat((2,), [2**31 - 1, 0], 0) == sr.Known((2**31 - 1,))
-    assert isinstance(jax32.repeat((2,), [2**30, 2**30], 0), sr.Unknown)
-    assert isinstance(jax64.repeat((2,), [2**62, 2**62], 0), sr.Unknown)
+    # Exact int32 boundary.
+    assert jax32.repeat((3,), [10**9, 10**9, 2**31 - 1 - 2 * 10**9], 0) == sr.Known((2**31 - 1,))
+    assert isinstance(jax32.repeat((3,), [10**9, 10**9, 2**31 - 2 * 10**9], 0), sr.Unknown)
 
     # Facts-bounded symbolic total past the default integer bound.
     k = sr.sym("k")
@@ -49,61 +48,15 @@ def test_jax_repeat_total_overflow() -> None:
     assert isinstance(jax32.repeat((3,), [10**9] * 3, 5), sr.Refused)
 
 
-@pytest.mark.parametrize("x64", [False, True])
-def test_jax_slice_step_past_int32_beside_out_of_range_int(x64: bool) -> None:
-    """jax-2: JAX refuses a slice step outside signed int32 beside an integer outside its axis bounds."""
-    jax = sr.library("jax", x64=x64)
-    step = 2**31
-    for shape, key, facts in (
-        ((3, 4), (9, slice(None, None, step)), None),
-        ((3, 4), (-4, slice(None, None, step)), None),
-        (("n", 4), (0, slice(None, None, step)), None),
-        ((3, 4), (9, slice(None, None, -step - 1)), None),
-        ((3, 4), (np.int64(3), slice(None, None, step)), None),
-        ((3, 4), (np.int8(-4), slice(None, None, step)), None),
-    ):
-        ans = jax.index(shape, key, facts=facts)
-        assert isinstance(ans, sr.Unknown) and "32-bit" in ans.reason, (x64, shape, key, facts, ans)
-
-    # In-range integers and steps within int32 stay Known.
-    assert jax.index((3, 4), (2, slice(None, None, step))) == sr.Known((1,))
-    assert jax.index((3, 4), (-3, slice(None, None, step))) == sr.Known((1,))
-    assert jax.index(("n", 4), (0, slice(None, None, step)), facts=sr.Facts().at_least("n", 1)) == sr.Known((1,))
-    assert jax.index((3, 4), (9, slice(None, None, step - 1))) == sr.Known((1,))
-
-    # 2**31 in jax32 overflows argument check (Refused); in jax64 it is out of range of axis 3 (Unknown).
-    if x64:
-        ans_big = jax.index((3, 4), (step, slice(None, None, step)))
-        assert isinstance(ans_big, sr.Unknown) and "32-bit" in ans_big.reason
-    else:
-        ans_big = jax.index((3, 4), (step, slice(None, None, step)))
-        assert isinstance(ans_big, sr.Refused) and ans_big.refusal.kind == "argument-overflow"
-
-
-def test_mlx_small_step_near_int32_axis() -> None:
-    """mlxstrict-4: MLX small slice steps overflow signed 32-bit length arithmetic on axes near 2**31."""
-    mlx = sr.library("mlx")
-    b = 2**31
-    for shape, key, facts in (
-        ((b - 1,), slice(None, None, 2), None),
-        ((b - 1,), slice(None, None, -2), None),
-        (("n",), slice(None, None, 2), sr.Facts().at_least("n", b - 1)),
-        (("n",), slice(None, None, -2), sr.Facts().at_least("n", b - 1)),
-        ((b - 1,), slice(None, sr.sym("n"), 2), sr.Facts().at_least("n", b - 1)),
-        (("n",), slice(None, -1, 2), sr.Facts().at_least("n", b)),
-        (("n",), slice(1, None, 2), sr.Facts().at_least("n", b)),
-        (("n",), slice(0, sr.sym("k"), 2), sr.Facts().at_least("n", b - 1).at_least("k", b - 1)),
-    ):
-        ans = mlx.index(shape, key, facts=facts)
-        assert isinstance(ans, sr.Unknown) and "32-bit" in ans.reason, (shape, key, facts, ans)
-
-    # Just below the overflow boundary stays Known.
-    assert mlx.index((b - 2,), slice(None, None, 2)) == sr.Known(((b - 2) // 2,))
-    assert mlx.index(("n",), slice(1, None, 2), facts=sr.Facts().at_least("n", b - 1)) == sr.Known(
-        (sr.dim("n//2"),)
-    )
-    # Unbounded symbolic axis stays Known.
-    assert isinstance(mlx.index(("n",), slice(None, None, 2)), sr.Known)
+def test_control_steps_past_the_ceiling_are_unsupported() -> None:
+    """Slice steps past `[-10**9, 10**9]` are turned away at the gate: JAX's and MLX's int32-step guards are gone."""
+    for name, x64 in (("jax", False), ("jax", True), ("mlx", False)):
+        rules = sr.library(name, x64=x64) if name == "jax" else sr.library(name)
+        for step in (2**31, -(2**31) - 1, 2**31 - 1):
+            with pytest.raises(sr.UnsupportedArgument):
+                rules.index((3, 4), (9, slice(None, None, step)))
+    # MLX's 32-bit slice-length overflow on axes of 2**30 or more is not modelled.
+    assert sr.library("mlx").index((2**31 - 1,), slice(None, None, 2)) == sr.Known((2**30,))
 
 
 @pytest.mark.parametrize("name", ["torch", "jax", "mlx"])

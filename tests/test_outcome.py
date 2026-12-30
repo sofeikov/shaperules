@@ -115,17 +115,17 @@ def test_slice_length_reads_a_size_like_every_rule() -> None:
 
 
 def test_slice_length_answers_for_large_intp_sizes_and_refuses_past_intp() -> None:
-    # Large 64-bit sizes within intp work; sizes past intp are turned away at the gate.
-    assert sr.slice_length(2**62, slice(None)) == Known(2**62)
-    assert sr.slice_length(2**62 + 1, slice(1, None, 2)) == Known(2**61)
-    assert sr.slice_length(2**62, slice(None, None, -1)) == Known(2**62)
-    assert sr.slice_length(2**62, slice(-3, None)) == Known(3)
-    assert sr.index((2**62, 3), (slice(None, None, 2), slice(None))) == Known((2**61, 3))
-    assert sr.index((2**62,), slice(1, None, -3)) == Known((1,))
+    # Large sizes within [-10**15, 10**15] work; sizes past it are turned away at the gate.
+    assert sr.slice_length(10**15, slice(None)) == Known(10**15)
+    assert sr.slice_length(10**15 - 1, slice(1, None, 2)) == Known(10**15 // 2 - 1)
+    assert sr.slice_length(10**15, slice(None, None, -1)) == Known(10**15)
+    assert sr.slice_length(10**15, slice(-3, None)) == Known(3)
+    assert sr.index((10**15, 3), (slice(None, None, 2), slice(None))) == Known((10**15 // 2, 3))
+    assert sr.index((10**15,), slice(1, None, -3)) == Known((1,))
     with pytest.raises(sr.UnsupportedArgument):
-        sr.slice_length(2**63, slice(None))
+        sr.slice_length(10**15 + 1, slice(None))
     with pytest.raises(sr.UnsupportedArgument):
-        sr.index((2**64, 3), (slice(None, None, 2), slice(None)))
+        sr.index((2**62, 3), (slice(None, None, 2), slice(None)))
     for size in range(9):
         for start in (None, -10, -3, 0, 2, 10):
             for stop in (None, -10, -2, 0, 3, 10):

@@ -24,7 +24,7 @@ from ._cases import Later, either, split, split_open, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated
 from ._libraries.records import Decision, Indexing, IntRole, MaskAxis
-from ._read import casts, default_int_bound, element_kind, is_bool, past_int32
+from ._read import casts, default_int_bound, element_kind, is_bool
 from ._runs import min_rank
 from ._slices import length_split
 from .cases import FALSE, TRUE, Case, Condition, Split, all_of, any_of, compare, negate
@@ -226,10 +226,6 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
         # NumPy counts the items of a tuple before it reads any of them.
         message = f"too many indices for array: a key of {len(given)} items, more than {ix.max_key}"
         return refused("index-too-many", message, "IndexError")
-    if ix.default_int_key:
-        past = _past_the_default(given)
-        if past is not None:
-            return past
     items = [_item(item) for item in given]
     standard = _standard(entries, given, items, ix)
     if isinstance(standard, Refused):
@@ -240,16 +236,6 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     if ix.zero_step_unknown is not None and any(_step_zero(item) or _step_doubt(item) is not None for item in items):
         # MLX's answer to a step of 0 depends on the CPU, and on x86-64 is no answer at all.
         return Unknown(ix.zero_step_unknown)
-    if "index" in LIBRARY.get().arguments.int32_arguments:
-        checked_values: list[object] = []
-        for item in items:
-            if type(item) is int:
-                checked_values.append(item)
-            elif isinstance(item, slice):
-                checked_values.extend((_slices.part(item.start), _slices.part(item.stop), _slices.part(item.step)))
-        wide_int32 = past_int32("index", checked_values, "index")
-        if wide_int32 is not None:
-            return wide_int32
     doubled_doubt: Unknown[Shape] | None = None
     if ix.negative_doubled and isinstance(key, tuple):
         items, doubled_doubt = _doubled(entries, items)
@@ -1078,30 +1064,6 @@ def _axis_overflow(size: Dim, axis: int, bound: int) -> Refused:
     """The refusal of an axis whose size does not fit the library's default signed integer."""
     message = f"index: axis {axis} of size {fmt(size)} does not fit the default integer, of {bound.bit_length()} bits"
     return refused("argument-overflow", message, "OverflowError", axis=axis, sizes=(size,))
-
-
-def _past_the_default(given: Sequence[object]) -> Refused | None:
-    """The refusal of a Python int of the key outside the library's default integer, alone or in a list, or None.
-
-    JAX makes each an array of its default integer, `int32`, or `int64` in
-    its 64-bit mode, before it reads it (`Indexing.default_int_key`). A
-    slice's bounds are not made arrays.
-    """
-    bound = default_int_bound()
-
-    def past(value: object) -> int | None:
-        if isinstance(value, int) and not isinstance(value, bool):
-            return None if -bound <= value < bound else value
-        if isinstance(value, (list, tuple)):
-            return next((found for found in map(past, value) if found is not None), None)
-        return None
-
-    for item in given:
-        found = past(item)
-        if found is not None:
-            message = f"index {found} does not fit the default integer, of {bound.bit_length()} bits"
-            return refused("argument-overflow", message, "OverflowError")
-    return None
 
 
 def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = None) -> Outcome[Shape]:

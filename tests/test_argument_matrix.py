@@ -274,11 +274,7 @@ DESIGN: list[Known_] = [
 ]
 """Differences the documentation gives: not failures, but held as the known families are."""
 
-KNOWN: list[Known_] = [
-    # The families of #161 and #163 that #172 and #173 left were each of a form the rules no longer support (#186).
-    # pad: widths whose sum is past intp are Known; NumPy raises ValueError.
-    Known_("pad", "(v, v) on the last axis of (0, 3) | *9223372036854775807*", "new", why="Known(*ValueError(*"),
-]
+KNOWN: list[Known_] = []
 """The families that fail today: rule, pattern over `slot | spelling`, issue."""
 
 

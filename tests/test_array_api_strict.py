@@ -474,30 +474,13 @@ def test_it_takes_32_axes_an_operand_where_it_calls_broadcast_arrays() -> None:
     assert isinstance(res, sr.Refused) and (res.refusal.kind, res.refusal.raises) == ("too-many-axes", "Exception")
 
 
-def test_repeat_negative_count_intp_overflow() -> None:
-    """`array-api-strict` shares NumPy's signed 64-bit `size * count` wraparound in `repeat`."""
+def test_repeat_counts_past_the_ceiling_are_unsupported() -> None:
+    """Counts past `[-10**9, 10**9]` are turned away at the gate; `intp` wraparound of `size * count` is unmodelled."""
     strict = sr.library(NAME)
-    intp = 2**63
-    for shape, repeats, axis in (
-        ((2,), -intp, None),
-        ((2,), -intp, 0),
-        ((2,), [-intp], 0),
-        ((4,), -(intp // 2), 0),
-        ((2,), -(intp // 2) - 1, 0),
-    ):
-        answer = strict.repeat(shape, repeats, axis)
-        assert isinstance(answer, sr.Unknown) and "overflows signed 64-bit intp" in answer.reason, (
-            shape, repeats, axis, answer
-        )
-    for shape, repeats, axis in (
-        ((2,), -(intp // 2), 0),
-        ((3,), -intp, 0),
-        ((1,), -intp, 0),
-    ):
-        assert _kind(strict.repeat(shape, repeats, axis)) == "negative-size"
-    empty_rep = strict.repeat((0,), -intp, 0)
-    assert isinstance(empty_rep, sr.Unknown) and isinstance(empty_rep.likely, sr.Refused)
-    assert empty_rep.likely.refusal.kind == "negative-size"
+    for repeats in (-(2**63), [-(2**63)], -(2**62) - 1):
+        with pytest.raises(sr.UnsupportedArgument):
+            strict.repeat((2,), repeats, 0)
+    assert _kind(strict.repeat((2,), -(10**9), 0)) == "negative-size"
 
 
 def test_index_0d_mask_beside_run_checks_min_paired_length() -> None:

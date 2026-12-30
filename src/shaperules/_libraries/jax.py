@@ -202,12 +202,9 @@ ARGUMENTS = Arguments(
     several_axes=MappingProxyType({
         **{f"reduce_shape:{name}": SeveralAxes.STATIC for name in STATIC_AXES | QUANTILE_FAMILY},
     }),
-    c_integers=None,
     int_as_axes=False,
     negative_size=False,
     pad_width_signed=False,
-    ravel_axis=frozenset(),
-    ravel_axis_by_dtype=frozenset(),
     numpy_casts=False,
     declared_types=False,
     int32_arguments=MappingProxyType({}),

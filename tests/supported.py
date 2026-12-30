@@ -8,9 +8,12 @@ from __future__ import annotations
 import numpy as np
 
 import shaperules as sr
+from shaperules.dims import _formula, listed
+from shaperules.forms import Floor
 
-C_INT = 2**31
-INTP = 2**63
+AXIS_LIMIT = 1024
+SIZE_LIMIT = 10**15
+CONTROL_LIMIT = 10**9
 
 
 def _scalar_int(value: object) -> bool:
@@ -22,14 +25,75 @@ def _scalar_int(value: object) -> bool:
     return not (isinstance(value, np.unsignedinteger) and value.itemsize >= 8)
 
 
+def _int_within(value: object, limit: int) -> bool:
+    return _scalar_int(value) and -limit <= int(value) <= limit  # type: ignore[call-overload]
+
+
+def _poly_within(form: sr.Form, limit: int) -> bool:
+    seen: set[int] = set()
+    stack = [form]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        for mono, coeff in current.terms:
+            if not -limit <= coeff <= limit:
+                return False
+            for atom in mono:
+                if type(atom) is Floor:
+                    if atom.div > limit:
+                        return False
+                    stack.append(atom.inner)
+    return True
+
+
+def _text_size_within(text: str, limit: int) -> bool:
+    stripped = text.strip()
+    if stripped == "?" or stripped.isidentifier():
+        return True
+    try:
+        parsed = _formula(stripped)
+    except ValueError:
+        return True
+    if type(parsed) is int:
+        return -limit <= parsed <= limit
+    if type(parsed) is sr.Form:
+        return _poly_within(parsed, limit)
+    return True
+
+
+def _text_shape_within(text: str, limit: int) -> bool:
+    try:
+        parts = listed(text)
+    except ValueError:
+        return True
+    return all(part.startswith("*") or _text_size_within(part, limit) for part in parts)
+
+
+def _size_within(value: object, limit: int) -> bool:
+    if _int_within(value, limit) or value is sr.ANY:
+        return True
+    if type(value) is str:
+        return _text_size_within(value, limit)
+    if type(value) is sr.Form:
+        return _poly_within(value, limit)
+    return False
+
+
 def axis_int(value: object) -> bool:
-    """One axis-range integer: a supported scalar integer in `[-2**31, 2**31 - 1]`."""
-    return _scalar_int(value) and -C_INT <= int(value) < C_INT  # type: ignore[call-overload]
+    """One axis-range integer: a supported scalar integer in `[-1024, 1024]`."""
+    return _int_within(value, AXIS_LIMIT)
 
 
 def integer(value: object) -> bool:
-    """One size-range integer: a supported scalar integer in `[-2**63, 2**63 - 1]`."""
-    return _scalar_int(value) and -INTP <= int(value) < INTP  # type: ignore[call-overload]
+    """One size-range integer: a supported scalar integer in `[-10**15, 10**15]`."""
+    return _int_within(value, SIZE_LIMIT)
+
+
+def control_int(value: object) -> bool:
+    """One control-argument integer: a supported scalar integer in `[-10**9, 10**9]`."""
+    return _int_within(value, CONTROL_LIMIT)
 
 
 def sequence(value: object) -> bool:
@@ -42,9 +106,9 @@ def axis_ints(value: object) -> bool:
     return sequence(value) and all(axis_int(item) for item in value)  # type: ignore[attr-defined]
 
 
-def integers(value: object) -> bool:
-    """Several size-range integers: a tuple or a list of them."""
-    return sequence(value) and all(integer(item) for item in value)  # type: ignore[attr-defined]
+def control_ints(value: object) -> bool:
+    """Several control-range integers: a tuple or a list of them."""
+    return sequence(value) and all(control_int(item) for item in value)  # type: ignore[attr-defined]
 
 
 def axes(value: object) -> bool:
@@ -66,18 +130,25 @@ def boolean(value: object) -> bool:
 
 def size(value: object) -> bool:
     """One size: a size-range integer, a formula as text, a form or `ANY`."""
-    return integer(value) or type(value) in (str, sr.Form) or value is sr.ANY
+    return _size_within(value, SIZE_LIMIT)
+
+
+def control_size(value: object) -> bool:
+    """One control-argument size: a control-range integer, a formula as text, a form or `ANY`."""
+    return _size_within(value, CONTROL_LIMIT)
 
 
 def shape(value: object) -> bool:
     """An operand's shape: text, or a tuple or a list of sizes and runs."""
     if type(value) is str:
-        return True
+        return _text_shape_within(value, SIZE_LIMIT)
     return sequence(value) and all(size(item) or type(item) is sr.Run for item in value)  # type: ignore[attr-defined]
 
 
 def new_shape(value: object) -> bool:
     """A shape given as the function's argument: a shape or one size."""
+    if type(value) is str:
+        return _text_shape_within(value, SIZE_LIMIT)
     return shape(value) or size(value)
 
 
@@ -87,29 +158,29 @@ def operand(value: object) -> bool:
 
 
 def counts(value: object) -> bool:
-    """One count or several: sizes, alone or in a tuple or a list."""
-    return size(value) or (sequence(value) and all(size(item) for item in value))  # type: ignore[attr-defined]
+    """One count or several: control-range sizes, alone or in a tuple or a list."""
+    return control_size(value) or (sequence(value) and all(control_size(item) for item in value))  # type: ignore[attr-defined]
 
 
 def kth(value: object) -> bool:
-    """One position or several: size-range integers, alone or in a tuple or a list."""
-    return integer(value) or integers(value)
+    """One position or several: control-range integers, alone or in a tuple or a list."""
+    return control_int(value) or control_ints(value)
 
 
 def pad_width(value: object) -> bool:
     """One width, a non-empty sequence of widths, or a non-empty regular sequence of non-empty width sequences."""
-    if size(value):
+    if control_size(value):
         return True
     if not sequence(value) or not value:
         return False
-    if all(size(item) for item in value):  # type: ignore[attr-defined]
+    if all(control_size(item) for item in value):  # type: ignore[attr-defined]
         return True
     first = value[0]  # type: ignore[index]
     if not sequence(first) or not first:
         return False
     width = len(first)
     return all(
-        sequence(item) and len(item) == width and all(size(inner) for inner in item)  # type: ignore[attr-defined]
+        sequence(item) and len(item) == width and all(control_size(inner) for inner in item)  # type: ignore[attr-defined]
         for item in value  # type: ignore[attr-defined]
     )
 
@@ -124,24 +195,26 @@ def tensordot_axes(value: object) -> bool:
 
 
 def _listed(value: object) -> bool:
-    """A non-empty flat list of plain `intp` `int`s or plain `bool`s."""
+    """A non-empty flat list of plain `int`s in `[-10**9, 10**9]` or plain `bool`s."""
     if type(value) is not list or not value:
         return False
     first = type(value[0])
     if first is int:
-        return all(type(item) is int and -INTP <= item < INTP for item in value)
+        return all(type(item) is int and -CONTROL_LIMIT <= item <= CONTROL_LIMIT for item in value)
     if first is bool:
         return all(type(item) is bool for item in value)
     return False
 
 
 def _part(value: object) -> bool:
-    return value is None or integer(value) or type(value) is sr.Form or value is sr.ANY
+    if value is None or control_int(value) or value is sr.ANY:
+        return True
+    return type(value) is sr.Form and _poly_within(value, CONTROL_LIMIT)
 
 
 def item(value: object) -> bool:
     """One item of an index key."""
-    if value is None or value is Ellipsis or integer(value) or boolean(value):
+    if value is None or value is Ellipsis or control_int(value) or boolean(value):
         return True
     if type(value) is slice:
         return all(_part(part) for part in (value.start, value.stop, value.step))

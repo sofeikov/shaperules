@@ -34,7 +34,7 @@ from ._cases import Later, with_cases
 from ._context import ACTIVE, LIBRARY
 from ._gate import gated, ungated
 from ._raises import UNMEASURED
-from ._read import as_integer, is_bool, past_int32, past_intp_in, shape_argument, text_integer
+from ._read import as_integer, is_bool, past_int32, shape_argument, text_integer
 from ._read import is_one as is_integer
 from ._runs import min_rank
 from .dims import (
@@ -399,9 +399,6 @@ def broadcast_to(
         message = f"broadcast_to: the target {target!r} is one size, not a sequence"
         return refused("shape-not-a-tuple", message, "TypeError")
     wanted: Any = shape_argument(target)
-    too_large = past_intp_in("broadcast_to", wanted)
-    if too_large is not None:
-        return too_large
     if "broadcast_to" in LIBRARY.get().arguments.int32_arguments:
         target_items = listed(wanted) if isinstance(wanted, str) else cast("tuple[object, ...]", wanted)
         wide_int32 = past_int32("broadcast_to", target_items, "size")

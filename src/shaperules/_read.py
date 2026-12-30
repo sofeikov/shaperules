@@ -32,13 +32,10 @@ else:
     _AxisInt = int
 
 C_INT = 2**31
-"""An axis fits a C `int`: from -2**31 to 2**31 - 1."""
+"""Signed 32-bit integer bound: `[-2**31, 2**31 - 1]`."""
 
 INTP = 2**63
-"""A count, a size or a position fits `intp`: from -2**63 to 2**63 - 1."""
-
-RAVEL_AXIS = -C_INT
-"""NumPy's `NPY_RAVEL_AXIS`: the axis some functions read as `axis=None` (`Arguments.ravel_axis`)."""
+"""Signed 64-bit integer bound: `[-2**63, 2**63 - 1]`."""
 
 
 def is_scalar_int(value: object) -> bool:
@@ -113,20 +110,6 @@ def as_integer(value: object) -> object:
     return value
 
 
-def ravelled(rule: str, axis: object) -> bool:
-    """Whether the library's `rule` reads `axis` as no axis at all: NumPy's -2**31, `NPY_RAVEL_AXIS`."""
-    if axis is None or is_bool(axis) or rule not in LIBRARY.get().arguments.ravel_axis or not is_one(axis):
-        return False
-    return as_integer(axis) == RAVEL_AXIS
-
-
-def ravelled_by_dtype(rule: str, axis: object) -> bool:
-    """Whether the library's `rule` reads `axis` as no axis for some element types only: NumPy's -2**31."""
-    if axis is None or is_bool(axis) or rule not in LIBRARY.get().arguments.ravel_axis_by_dtype or not is_one(axis):
-        return False
-    return as_integer(axis) == RAVEL_AXIS
-
-
 def one_axis(rule: str, axis: object, *, allow_none: bool = True) -> Refused | None:
     """The refusal of several axes (or `None` when `allow_none` is False) where the library takes one, or None.
 
@@ -162,11 +145,6 @@ def several_axes(rule: str, axis: object) -> Refused | None:
     name = rule.removeprefix("reduce_shape:")
     taken = "a tuple" if spelling is SeveralAxes.TUPLE else "a tuple or a list"
     return refused("axis-not-integer", f"{name} takes several axes as {taken}, not {written}", "TypeError")
-
-
-def checks_intp() -> bool:
-    """Whether the library converts counts, sizes and positions to `intp`, refusing one that does not fit."""
-    return LIBRARY.get().arguments.c_integers is not None
 
 
 def element_kind(values: Iterable[object]) -> str:
@@ -245,29 +223,6 @@ def text_integer(item: str) -> object:
     except ValueError:
         return item
     return value if type(value) is int else item
-
-
-def past_intp_in(rule: str, sizes: object) -> Refused | None:
-    """The refusal of a size past `intp` in a shape argument, as NumPy's `ValueError`, or None.
-
-    Only under a library that converts sizes to `intp`; `sizes` is the
-    argument as `shape_argument` reads it.
-    """
-    if not checks_intp() or isinstance(sizes, PolyForm):
-        return None
-    if isinstance(sizes, str):
-        from .dims import listed
-
-        items: Iterable[object] = listed(sizes)
-    elif isinstance(sizes, tuple):
-        items = sizes
-    else:
-        return None
-    for size in items:
-        value = text_integer(size) if isinstance(size, str) else size
-        if type(value) is int and not -INTP <= value < INTP:
-            return refused("argument-overflow", f"{rule}: the size {value} does not fit intp", "ValueError")
-    return None
 
 
 def outside_int32(values: Iterable[object]) -> object | None:
