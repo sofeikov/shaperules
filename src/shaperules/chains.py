@@ -424,7 +424,10 @@ MAX_PATHS = 1024
 
 
 def _chain(inputs: dict[str, Shape], steps: tuple[Step, ...], layouts: dict[str, Layout]) -> Chain:
-    return Chain(inputs, steps, layouts=layouts)
+    """A chain made by `repair_graph` or read from a pickle, which adapters may take past `MAX_CHAIN_STEPS`."""
+    chain = Chain(inputs, steps[:MAX_CHAIN_STEPS], layouts=layouts)
+    object.__setattr__(chain, "steps", steps)
+    return chain
 
 
 @dataclass(frozen=True, init=False)

@@ -31,7 +31,7 @@ from typing import Any, NamedTuple, Self, TypeAlias, cast
 from . import _witness, forms
 from . import layout as _layout
 from ._context import _ADAPTER_LAYOUT_BUDGET, LAYOUT_BUDGET, LayoutBudget, RanOut
-from ._gate import gated
+from ._gate import _allow_wide_shapes, gated
 from ._points import seeing
 from .axes import expand_dims, moveaxis, squeeze, swapaxes, transpose
 from .cases import _LAYOUT_RLIMIT, FALSE, TRUE, Condition, _reduce
@@ -56,7 +56,7 @@ from .dims import (
 from .facts import _RANK, Facts
 from .forms import PolyForm
 from .layout import Layout, Reshaped, Stride
-from .outcome import Known, Outcome, Unknown
+from .outcome import Known, Outcome, Unknown, UnsupportedArgument
 from .reshaping import reshape
 from .rules import AdapterOp as AdapterOp
 from .rules import Rule
@@ -376,9 +376,10 @@ def _synthesize_adapter_bound(
     if layout is not None and layout.shape != source_shape:
         raise ValueError(f"layout has shape {fmt_shape(layout.shape)}, expected {fmt_shape(source_shape)}")
     if isinstance(held, _Unlaid):
-        initial_layout = Layout(source_shape, [forms.atom(f"stride {axis}") for axis in range(len(source_shape))])
+        unknown = tuple(forms.atom(f"stride {axis}") for axis in range(len(source_shape)))
+        initial_layout = Layout._from_parts(source_shape, unknown)
     else:
-        initial_layout = _layout.c_order(source_shape) if layout is None else layout
+        initial_layout = _layout._c_order_unchecked(source_shape) if layout is None else layout
     search = _Search(source_shape, target, initial_layout, facts, dialect, zero_copy, held, prove_view)
     items = list(itertools.islice(search.ranked(), max_candidates))
     truncated = search.has_more() if len(items) == max_candidates else search.truncated
@@ -1552,7 +1553,13 @@ def _prove(
     shape: Shape = source
     for step in steps:
         rule = _shape_rule(step.op, dialect)
-        outcome = rule(shape, *step.args, facts=facts)
+        try:
+            # `repair_graph` adapts shapes that steps give, which may be past the gate's limits.
+            with _allow_wide_shapes((id(shape),)):
+                outcome = rule(shape, *step.args, facts=facts)
+        except UnsupportedArgument:
+            # The step itself writes out such a size, so no caller could ask about it.
+            return None
         if not isinstance(outcome, Known):
             return None
         shape = outcome.value

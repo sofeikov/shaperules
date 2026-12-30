@@ -41,7 +41,7 @@ Because demands flow backward from the sink and failing nodes, `repair_graph` so
 
 ## Edge-adapter insertions and multi-edit search
 
-When no existing upstream parameter can fix a mismatch, `allow_insert=True` (the default) inserts an `EdgeEdit` built by `sr.synthesize_adapter` on the blamed edge. Pass `prove_view=False` to skip intermediate layout tracking and view proofs for those adapters under NumPy; non-identity adapters then report `view` as `Unknown`, `guard` as `FALSE`, and `complete` as False. Pass `max_edits=2` (up to `4`, `graph.MAX_EDITS`) to search for coordinated multi-edit repairs; `max_candidates` accepts `1` to `1,024` (`graph.MAX_CANDIDATES`, default `64`), and `Chain` holds up to `256` steps.
+When no existing upstream parameter can fix a mismatch, `allow_insert=True` (the default) inserts an `EdgeEdit` built by `sr.synthesize_adapter` on the blamed edge. Pass `prove_view=False` to skip intermediate layout tracking and view proofs for those adapters under NumPy; non-identity adapters then report `view` as `Unknown`, `guard` as `FALSE`, and `complete` as False. Pass `max_edits=2` (up to `4`, `graph.MAX_EDITS`) to search for coordinated multi-edit repairs; `max_candidates` accepts `1` to `1,024` (`graph.MAX_CANDIDATES`, default `64`), and `Chain` holds up to `256` steps. The steps of the adapters do not count: `repair.chain` may have more, and `sr.requires`, a second `repair_graph` and `pickle` take it. `Chain(...)` still refuses more than `256` steps from you.
 
 ```python
 >>> mat = Chain(
@@ -52,6 +52,20 @@ When no existing upstream parameter can fix a mismatch, `allow_insert=True` (the
 'edge w -> node 0[1]: swapaxes(0, 1)'
 
 ```
+
+An operand whose shape holds a run of axes, such as `"*B"`, gets no adapter, since `sr.synthesize_adapter` takes no run. Its producer and its consumer can still be edited. Below, only the chain without a run is repaired:
+
+```python
+>>> for lead in ("b", "*B"):
+...     shape = (lead, "n", "k")
+...     square = Chain(inputs={"x": shape, "y": shape}, steps=[Step("matmul", Ref("x"), Ref("y"))])
+...     print(lead, [str(repair) for repair in sr.repair_graph(square, expect=(lead, "n", "n"))])
+b ['edge y -> node 0[1]: swapaxes(1, 2)']
+*B []
+
+```
+
+The sizes you give, in an input or an argument, are held to the limits of [Supported arguments](../reference/arguments.md). The shape a step gives is not: it may have sizes past `10**15`, and the steps after it are repaired as any other. An edit or adapter that would have to write out such a size is left out, since no rule takes it.
 
 Edits name your own chain: `step`, `consumer` and every `Ref` in an edit are steps and inputs of the chain you gave, also where another edit of the repair adds an adapter. `repair.chain` is the chain with all edits made.
 
