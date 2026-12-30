@@ -90,6 +90,11 @@ The paths still open then end as `UNPROVEN`, after the same cell on every machin
 questions to Z3 are not counted, so a chain of few cells that are hard to settle can take minutes within it.
 """
 _CELL_WORK = 500
+_LAST_RLIMIT = 10 * _smt.DEFAULT_RLIMIT
+"""The limit of the last question about a cell that Z3 left open.
+
+Near the usual limit the answer turned on the version of Python, which decides when Z3 may forget a term.
+"""
 _POINTS = 256
 """How many of the points drawn at first are kept."""
 _ON_PATH = 24
@@ -677,7 +682,7 @@ def _left_open(
 ) -> tuple[list[Regime], bool]:
     """The regime of a cell that Z3 left open, or none where the shorter condition it is shown with never holds."""
     shown = asked.shown(when)
-    if shown == FALSE or _smt.prove_condition(asked.facts._stated, shown) is False:
+    if shown == FALSE or _smt.prove_condition(asked.facts._stated, shown, rlimit=_LAST_RLIMIT) is False:
         return [], True
     return [Regime(shown, DivergenceKind.UNPROVEN, left, right, None, step)], False
 
