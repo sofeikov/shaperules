@@ -72,6 +72,13 @@ def test_the_narrowest_common_base(names: list[str], base: str) -> None:
     assert generate.common_base(names[::-1]) == base
 
 
+def test_the_classes_that_stand_for_several_are_listed() -> None:
+    # `diverge` reads them: such a class is not the one raised (#509).
+    assert raises.WIDENED["array-api-strict"] == {("cumulative", "axis-out-of-range")}
+    raised = {"stack|a": ["AxisError", "ValueError"], "stack|b": ["ValueError"], "stack|c": ["IndexError", "TypeError"]}
+    assert generate.widened(raised) == {("stack", "a")}
+
+
 def test_a_class_not_known_stops_the_generator() -> None:
     with pytest.raises(SystemExit, match="OWN_CLASSES"):
         generate.ancestry("XlaRuntimeError")

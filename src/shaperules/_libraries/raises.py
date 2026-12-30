@@ -717,3 +717,12 @@ ARRAY_API_STRICT = MappingProxyType({
     ("vecdot", "vecdot-scalar"): "IndexError",
     ("where", "broadcast"): "ValueError",
 })
+
+WIDENED = MappingProxyType({
+    "torch": frozenset({("reduce_shape:nanmean", "axis-repeated")}),
+    "array-api-strict": frozenset({("cumulative", "axis-out-of-range")}),
+})
+"""By library, the (rule, kind) pairs above whose class is the base of several that were raised.
+
+An entry `Exception` is not listed: it may stand for any class.
+"""
