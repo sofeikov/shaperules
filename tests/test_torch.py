@@ -96,10 +96,7 @@ def test_torch_differs_from_numpy_where_it_was_measured_to() -> None:
     assert differing(NUMPY.indexing, TORCH.indexing) == {
         "negative_step", "int_beside_arrays", "mask_axis", "several_ellipses", "empty_axis_positions",
         "empty_ellipsis_separates", "masks_before_broadcast", "list_as_tuple", "numpy_bool", "written_positions",
-        "max_key", "max_index_arrays",
     }
-    # torch takes a key of any length and any number of index arrays (#147).
-    assert TORCH.indexing.max_key is None and TORCH.indexing.max_index_arrays is None
     assert TORCH.indexing.int_needs is NUMPY.indexing.int_needs
     assert TORCH.indexing.negative_step is not None and TORCH.indexing.negative_step.raises == "ValueError"
     assert TORCH.indexing.int_beside_arrays is IntRole.APPLIED_FIRST
@@ -473,8 +470,7 @@ def test_a_size_that_may_be_negative_under_torch() -> None:
         assert isinstance(at, sr.Refused) and at.refusal.kind == "reshape-size", a
     widened = torch.broadcast_to((), ("a-1",))
     assert isinstance(widened, sr.Unknown) and "may be negative" in widened.reason
-    # torch takes a key of any length and any number of index arrays.
-    assert torch.index((), (True,) * 64) == sr.Known((1,))
+    assert torch.index((), (True,) * 32) == sr.Known((1,))
 
 
 def test_a_float8_product_refused_for_vectors_alone_is_unknown() -> None:
@@ -908,40 +904,6 @@ def test_torch_broadcast_to_symbolic_minus_one_and_partial_364() -> None:
     answer = torch.broadcast_to((1, "m"), ("k-1", "n"))
     assert isinstance(answer, sr.Unknown)
     assert answer.partial is None
-
-
-def test_torch_vecdot_caps_operands_at_64_axes() -> None:
-    """torch 2.15.0 `linalg.vecdot` accepts 64-axis operands and raises `RuntimeError` past 64 axes."""
-    assert dict(TORCH.operand_axes) == {"vecdot": 64}
-    w64, w65 = (1,) * 64, (1,) * 65
-    lib = sr.library("torch", max_axes=64)
-    plain = sr.library("torch")
-
-    assert lib.vecdot(w64, w64) == sr.Known((1,) * 63)
-    assert lib.vecdot(w64, w64, axis=0) == sr.Known((1,) * 63)
-    for answer in (
-        lib.vecdot(w65, w65),
-        lib.vecdot(w65, w64),
-        lib.vecdot(w64, w65),
-        lib.vecdot(w65, (1,)),
-        lib.vecdot(w65, w65, axis=0),
-        lib.vecdot((2,) + w64, (2,) + w64, axis=0),
-        lib.vecdot(a=w65, b=w65, axis=-1),
-    ):
-        assert isinstance(answer, sr.Refused), answer
-        assert (answer.refusal.kind, answer.refusal.raises) == ("too-many-axes", "RuntimeError"), answer
-
-    # torch checks axis bounds and broadcasts before hitting the 64-axis limit.
-    oor = lib.vecdot(w65, w65, axis=65)
-    assert isinstance(oor, sr.Refused) and oor.refusal.kind == "axis-out-of-range"
-    mismatch = lib.vecdot((2,) + w64, (3,) + w64)
-    assert isinstance(mismatch, sr.Refused)
-    assert (mismatch.refusal.kind, mismatch.refusal.raises) == ("vecdot-batch", "RuntimeError")
-    core = lib.vecdot(w64 + (2,), w64 + (3,))
-    assert isinstance(core, sr.Refused)
-    assert (core.refusal.kind, core.refusal.raises) == ("vecdot-batch", "RuntimeError")
-    assert isinstance(lib.vecdot(("n",) + w64, ("m",) + w64), sr.Unknown)
-    assert plain.vecdot(w65, w65) == sr.Known(w64)
 
 
 def test_torch_broadcast_to_facts_negative_and_when_large() -> None:

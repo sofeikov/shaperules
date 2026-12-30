@@ -590,66 +590,20 @@ def test_a_mask_with_no_elements_selects_none() -> None:
     assert sr.argwhere(sr.Mask((2, 0))) == Known((0, 2))
 
 
-INDEX_LIMITS = [
-    ((), (True,) * 63),
-    ((), (True,) * 64),
-    ((2,), (True,) * 64),
-    ((1,), (True,) * 64),
-    ((0,), (True,) * 64),
-    ((2,), (True,) * 64 + (slice(0, 1),)),
-    ((2,), (True,) * 64 + (slice(0, 0),)),
-    ((2,), (True,) * 65),
-    ((3, 4), (True,) * 64 + (Ellipsis,)),
-    ((1, 2), (True,) * 63 + ([0, 1], slice(None))),
-    ((1,), (True,) * 63 + ([0],)),
-    ((2, 1), ([True, True],) + (True,) * 63),
-    ((2, 1), ([True, True],) + (True,) * 62),
-    ((1,) * 64, (0,) * 64 + (None,) * 64),
-    ((1,) * 64, (0,) * 64 + (None,) * 64 + (Ellipsis,)),
-    ((), (None,) * 129),
-    ((2,), (True,) * 64 + (None,)),
-    ((1,), (True,) * 64 + (None,)),
-]
-
-
 @numpy_only
-@pytest.mark.parametrize(("shape", "key"), INDEX_LIMITS)
-def test_index_holds_numpys_limits_of_a_key(shape: tuple[int, ...], key: tuple[Any, ...]) -> None:
-    # Issue #147: more than 128 items in a key, or more than 64 index arrays (63 where the axes left hold one element).
-    answer = sr.index(shape, key)
-    real = tuple(np.array(item) if isinstance(item, list) else item for item in key)
-    try:
-        made: object = np.zeros(shape)[real].shape
-    except IndexError:
-        made = IndexError
-    if isinstance(answer, Known):
-        assert made == answer.value
-    else:
-        assert isinstance(answer, Refused) and answer.refusal.raises == "IndexError" and made is IndexError, answer
-
-
-@numpy_only
-def test_index_arrays_where_the_axes_left_may_hold_one_element() -> None:
-    answer = sr.index(("n",), (True,) * 64)
-    assert isinstance(answer, Unknown) and answer.likely == Known((1, sr.dim("n")))
-    assert answer.cases is not None
-    assert isinstance(answer.cases.at({"n": 1}), Refused) and answer.cases.at({"n": 2}) == Known((1, 2))
-    assert answer.cases.at({"n": 0}) == Known((1, 0))
-    assert sr.index(("*B", 2), (True,) * 64) == Known((1, sr.Run("B"), 2))
-    assert isinstance(sr.index(("*B",), (True,) * 64), Unknown)
-    assert sr.index((), (True,) * 64).refusal.kind == "index-arrays"  # type: ignore[union-attr]
-    assert sr.index((), (None,) * 129).refusal.kind == "index-too-many"  # type: ignore[union-attr]
-    # NumPy reads the steps of the slices first.
-    assert sr.index((2,), (True,) * 65 + (slice(None, None, 0),)).refusal.kind == "slice-step-zero"  # type: ignore[union-attr]
-    # A step that is a size may be 0, where NumPy raises its ValueError first: likely the IndexError (issue #190).
-    doubted = sr.index((5,), (True,) * 65 + (slice(None, None, sr.dim("k")),))
-    assert isinstance(doubted, Unknown) and isinstance(doubted.likely, Refused), doubted
-    assert doubted.likely.refusal.kind == "index-arrays" and doubted.cases is not None
-    for k, kind in ((0, "slice-step-zero"), (1, "index-arrays"), (2, "index-arrays")):
-        got = doubted.cases.at({"k": k})
-        assert isinstance(got, Refused) and got.refusal.kind == kind, (k, got)
-        with pytest.raises(ValueError if k == 0 else IndexError):
-            np.zeros(5)[(True,) * 65 + (slice(None, None, k),)]
+def test_index_caps_key_length_and_array_rank_at_the_gate() -> None:
+    assert sr.index((), (True,) * 32) == Known((1,))
+    assert sr.index((), (None,) * 32) == Known((1,) * 32)
+    assert sr.index((1,) * 32, sr.Mask((1,) * 32, 1)) == Known((1,))
+    for shape, key in (
+        ((), (True,) * 33),
+        ((), (None,) * 33),
+        ((1,) * 33, 0),
+        ((1,) * 32, sr.Mask((1,) * 33, 1)),
+        ((1,) * 32, sr.IntArray((1,) * 33)),
+    ):
+        with pytest.raises(sr.UnsupportedArgument):
+            sr.index(shape, key)
 
 
 # The fault NumPy meets first: masks, then integers, then the broadcast, then each array's positions (issue #163).
@@ -674,46 +628,6 @@ def numpy_answer(shape: tuple[int, ...], key: tuple[Any, ...]) -> object:
         return np.zeros(shape)[numpy_key(key)].shape
     except (IndexError, ValueError) as error:
         return error
-
-
-ONE_MASK = sr.Mask((1,) * 64, 1)
-
-
-@numpy_only
-@pytest.mark.parametrize(
-    ("shape", "key", "expected"),
-    [
-        # A mask alone, of all the array's axes and elements, is one index: no limit of index arrays.
-        ((1,) * 64, (ONE_MASK,), (1,)),
-        ((2,) + (1,) * 63, (sr.Mask((2,) + (1,) * 63, 2),), (2,)),
-        ((0,) + (1,) * 63, (sr.Mask((0,) + (1,) * 63),), (0,)),
-        # Anything beside it, or another number of elements, makes it an index array per axis.
-        ((1,) * 64, (ONE_MASK, Ellipsis), "index-arrays"),
-        ((1,) * 64, (ONE_MASK, None), "index-arrays"),
-        ((2,) + (1,) * 63, (sr.Mask((0,) + (1,) * 63),), "index-arrays"),
-        # A mask that does not fit is refused for that first.
-        ((2,) + (1,) * 63, (ONE_MASK,), "index-mask-shape"),
-    ],
-)
-def test_a_mask_of_every_element_is_one_index(shape: tuple[int, ...], key: tuple[Any, ...], expected: object) -> None:
-    answer = sr.index(shape, key)
-    real = numpy_answer(shape, key)
-    if isinstance(expected, tuple):
-        assert answer == Known(expected) and real == expected, (answer, real)
-    else:
-        assert isinstance(answer, Refused) and answer.refusal.kind == expected, answer
-        assert isinstance(real, IndexError), real
-    assert sr.index((1,) * 64, ONE_MASK) == Known((1,))
-
-
-@numpy_only
-def test_a_mask_of_every_element_with_sizes_in_doubt() -> None:
-    n = sr.sym("n")
-    assert sr.index((n,) + (1,) * 63, sr.Mask((n,) + (1,) * 63, "j")) == Known((sr.dim("j"),))
-    # Equal elements only at n = 0: likely an index array per axis, 64 of them.
-    answer = sr.index((n,) + (1,) * 63, sr.Mask((0,) + (1,) * 63))
-    assert isinstance(answer, Unknown) and isinstance(answer.likely, Refused), answer
-    assert answer.likely.refusal.kind == "index-arrays"
 
 
 @numpy_only

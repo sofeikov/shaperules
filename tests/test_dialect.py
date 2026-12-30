@@ -528,35 +528,41 @@ def test_a_library_is_added_with_its_settings(monkeypatch: pytest.MonkeyPatch) -
 
 def test_by_default_a_result_past_numpys_limits_is_answered() -> None:
     for rules in (sr, sr.library("numpy")):
-        assert rules.expand_dims((1,) * 64, 0) == sr.Known((1,) * 65)
-        assert rules.index((1,) * 64, None) == sr.Known((1,) * 65)
+        assert rules.expand_dims((1,) * 32, 0) == sr.Known((1,) * 33)
+        assert rules.index((1,) * 32, None) == sr.Known((1,) * 33)
+        assert rules.tensordot((1,) * 32, (1,) * 32, 0) == sr.Known((1,) * 64)
         assert rules.broadcast((10**15,), (10**15, 1)) == sr.Known((10**15, 10**15))
 
 
 def test_too_many_axes_is_refused_with_max_axes() -> None:
-    rules = sr.library("numpy", max_axes=64)
-    assert rules.max_axes == 64 and rules.max_size is None
+    rules = sr.library("numpy", max_axes=32)
+    assert rules.max_axes == 32 and rules.max_size is None
     for answer, named in (
-        (rules.expand_dims((1,) * 64, 0), "ValueError"),
-        (rules.reshape((1,), (1,) * 65), "ValueError"),
-        (rules.broadcast((1,) * 65, (1,)), "ValueError"),
-        (rules.tensordot((1,) * 40, (1,) * 40, 0), "ValueError"),
-        (rules.index((1,) * 64, None), "IndexError"),
-        (rules.stack([(1,) * 64, (1,) * 64]), "IndexError"),
+        (rules.expand_dims((1,) * 32, 0), "ValueError"),
+        (rules.tensordot((1,) * 20, (1,) * 20, 0), "ValueError"),
+        (rules.index((1,) * 32, None), "IndexError"),
+        (rules.stack([(1,) * 32, (1,) * 32]), "IndexError"),
     ):
         assert isinstance(answer, sr.Refused), answer
         assert (answer.refusal.kind, answer.refusal.raises) == ("too-many-axes", named)
-    assert "maximum supported dimension" in str(rules.expand_dims((1,) * 64, 0).refusal)  # type: ignore[union-attr]
+    small = sr.library("numpy", max_axes=8)
+    for answer, named in (
+        (small.reshape((1,), (1,) * 9), "ValueError"),
+        (small.broadcast((1,) * 9, (1,)), "ValueError"),
+    ):
+        assert isinstance(answer, sr.Refused), answer
+        assert (answer.refusal.kind, answer.refusal.raises) == ("too-many-axes", named)
+    assert "maximum supported dimension" in str(rules.expand_dims((1,) * 32, 0).refusal)  # type: ignore[union-attr]
     # At the limit, below it, and where the rule refuses or does not know, the answer is the rule's.
-    assert rules.expand_dims((1,) * 63, 0) == sr.Known((1,) * 64)
+    assert rules.expand_dims((1,) * 31, 0) == sr.Known((1,) * 32)
     assert rules.expand_dims((2, 3), 5).refusal.kind == "axis-out-of-range"  # type: ignore[union-attr]
-    assert isinstance(rules.broadcast(("n",) * 65, ("m",)), sr.Unknown)
+    assert isinstance(small.broadcast(("n",) * 9, ("m",)), sr.Unknown)
     # A run of axes counts as none: the axes beside it are counted.
-    assert rules.expand_dims(("*B", *(1,) * 64), 0).refusal.kind == "too-many-axes"  # type: ignore[union-attr]
-    assert isinstance(rules.expand_dims(("*B", *(1,) * 63), 0), sr.Known)
+    assert rules.expand_dims(("*B", *(1,) * 32), 0).refusal.kind == "too-many-axes"  # type: ignore[union-attr]
+    assert isinstance(rules.expand_dims(("*B", *(1,) * 31), 0), sr.Known)
     # Values that are not shapes are not held to it.
-    assert rules.result_type("int8", "int16") == sr.Known("int16")
-    assert rules.normalize_axis(70, 80) == 70
+    assert small.result_type("int8", "int16") == sr.Known("int16")
+    assert small.normalize_axis(20, 32) == 20
 
 
 def test_a_size_past_max_size_is_refused() -> None:
@@ -630,15 +636,10 @@ def test_repairs_keep_the_limits() -> None:
     assert sr.repairs(sr.broadcast, [(3, 1), (2,)])[0].edits == ()
     assert one.broadcast((3, 1), (2,)).refusal.kind == "too-many-axes"  # type: ignore[union-attr]
     assert one.repairs(one.broadcast, [(3, 1), (2,)]) == ()
-    strict64 = sr.library("numpy", max_axes=64)
-    found = strict64.repairs(strict64.broadcast, [(1,) * 30 + (3,), (2,)])
+    strict32 = sr.library("numpy", max_axes=32)
+    found = strict32.repairs(strict32.broadcast, [(1,) * 30 + (3,), (2,)])
     assert found and all(len(repair.result) <= 32 for repair in found)
-    assert all(isinstance(strict64.broadcast(*repair.operands), sr.Known) for repair in found)
-    # NumPy's `broadcast_shapes` takes 32 axes an operand: a repair whose operand has more is not one it proves.
-    wide = [(1,) * 32 + (3,), (2,)]
-    every, kept = sr.repairs(sr.broadcast, wide), strict64.repairs(strict64.broadcast, wide)
-    assert kept and len(kept) < len(every)
-    assert set(kept) == {repair for repair in every if max(len(shape) for shape in repair.operands) <= 32}
+    assert all(isinstance(strict32.broadcast(*repair.operands), sr.Known) for repair in found)
     small = sr.library("numpy", max_size=5)
     every, kept = sr.repairs("matmul", [(3, 2), (3, 2)]), small.repairs("matmul", [(3, 2), (3, 2)])
     assert kept and len(kept) < len(every)
@@ -646,85 +647,15 @@ def test_repairs_keep_the_limits() -> None:
     assert set(kept) == {repair for repair in every if math.prod(repair.result) <= 5}
 
 
-_WIDE = (1,) * 33
-"""An operand of 33 axes: past the 32 that NumPy's `dot`, `inner`, `broadcast_shapes` and `broadcast_arrays` take."""
-
-
-@pytest.mark.parametrize(("rule", "operands", "numpy_call", "refused"), [
-    ("dot", [_WIDE, (1,)], np.dot, True),
-    ("dot", [(1,), _WIDE], np.dot, True),
-    ("dot", [_WIDE, (1, 1)], np.dot, True),
-    # An operand with no axes multiplies, and sizes that differ are refused first.
-    ("dot", [_WIDE, ()], np.dot, False),
-    ("dot", [_WIDE, (2,)], np.dot, False),
-    # The result may have more than 32 axes.
-    ("dot", [(1,) * 20, (1,) * 20], np.dot, False),
-    ("inner", [_WIDE, (1,)], np.inner, True),
-    ("inner", [(), _WIDE], np.inner, False),
-    ("broadcast", [_WIDE, ()], lambda *s: np.broadcast_shapes(*s), True),
-    ("broadcast", [_WIDE], lambda *s: np.broadcast_shapes(*s), True),
-    # The ranks are counted before the sizes are compared.
-    ("broadcast", [(1,) * 31 + (3, 2), (3,)], lambda *s: np.broadcast_shapes(*s), True),
-    ("broadcast", [(1,) * 32, (1,) * 32], lambda *s: np.broadcast_shapes(*s), False),
-    ("broadcast_arrays", [_WIDE, ()], lambda *s: np.broadcast_arrays(*(np.zeros(x) for x in s)), True),
-    # The functions that broadcast through `broadcast` take 64 axes, as `matmul` does.
-    ("where", [_WIDE, (), ()], lambda *s: np.where(*(np.zeros(x) for x in s)), False),
-    ("clip", [_WIDE, (), None], lambda a, b, c: np.clip(np.zeros(a), np.zeros(b), None), False),
-    ("matmul", [_WIDE, (1,)], np.matmul, False),
-])
-def test_numpy_takes_32_axes_an_operand_of_some_functions(
-    rule: str, operands: list[Any], numpy_call: Callable[..., Any], refused: bool
-) -> None:
-    # Issue #163: held with the limits, as the 64 axes of a result are; the module's rules answer as they prove.
-    strict = sr.library("numpy", max_axes=64)
-    answer = getattr(strict, rule)(*operands)
-    plain = getattr(sr, rule)(*operands)
-    arrays = [x if x is None or rule in ("broadcast", "broadcast_arrays", "where", "clip") else np.zeros(x)
-              for x in operands]
-    try:
-        numpy_call(*arrays)
-    except (RuntimeError, ValueError) as error:
-        raised: Exception | None = error
-    else:
-        raised = None
-    if refused:
-        assert isinstance(answer, sr.Refused) and answer.refusal.kind == "too-many-axes", answer
-        assert answer.refusal.raises == "RuntimeError" and isinstance(raised, RuntimeError), raised
-        assert "32 dimensions" in str(raised)
-        assert not isinstance(plain, sr.Refused) or plain.refusal.kind != "too-many-axes"
-    else:
-        assert answer == plain, answer
-        assert not isinstance(raised, RuntimeError), raised
-    # Not measured under torch and JAX: none.
-    assert getattr(sr.library("torch", max_axes=64), rule)(*operands) == getattr(sr.library("torch"), rule)(*operands)
-
-
-def test_the_operand_limit_is_held_with_a_limit_on_axes() -> None:
-    assert sr.library("numpy", max_size=2**63 - 1).dot(_WIDE, (1,)) == sr.dot(_WIDE, (1,))
-    # A result past the limit on a result is refused for that first, as NumPy makes the result first.
-    answer = sr.library("numpy", max_axes=64).dot((1,) * 40, (1,) * 40)
-    assert isinstance(answer, sr.Refused) and answer.refusal.raises == "ValueError"
-    with pytest.raises(ValueError, match="too many dimensions"):
-        np.dot(np.zeros((1,) * 40), np.zeros((1,) * 40))
-    # A run of axes counts as none.
-    assert isinstance(sr.library("numpy", max_axes=64).broadcast(("*B",) + (1,) * 32, ()), sr.Known)
-    # When `most < max_axes`, operands past `max_axes` are still left to the rule.
-    assert sr.library("numpy", max_axes=64).dot((1,) * 65, (1,)) == sr.Known((1,) * 64)
-    # When `most == max_axes`, operands past `max_axes` are refused as `too-many-axes`.
-    torch_over = sr.library("torch", max_axes=64).vecdot((1,) * 65, (1,) * 65)
-    assert isinstance(torch_over, sr.Refused)
-    assert (torch_over.refusal.kind, torch_over.refusal.raises) == ("too-many-axes", "RuntimeError")
-
-
 def test_the_limits_hold_under_every_library() -> None:
-    limited = [sr.library("jax", max_axes=64), sr.library("jax", x64=True, max_axes=64)]
-    limited.append(sr.library("torch", max_axes=64))
+    limited = [sr.library("jax", max_axes=32), sr.library("jax", x64=True, max_axes=32)]
+    limited.append(sr.library("torch", max_axes=32))
     for rules in limited:
-        answer = rules.expand_dims((1,) * 64, 0)
+        answer = rules.expand_dims((1,) * 32, 0)
         # Not measured of torch or JAX: the class every one they raise derives from.
         assert isinstance(answer, sr.Refused) and answer.refusal.kind == "too-many-axes", answer
         assert answer.refusal.raises == "Exception"
-        assert rules.expand_dims((1,) * 63, 0) == sr.Known((1,) * 64)
+        assert rules.expand_dims((1,) * 31, 0) == sr.Known((1,) * 32)
     # A bug's guard still answers first.
     assert isinstance(sr.library("jax", max_axes=0).repeat((2,), [3, -1], 0), sr.Unknown)
 

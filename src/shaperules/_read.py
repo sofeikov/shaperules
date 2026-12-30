@@ -8,8 +8,8 @@ One reader for every rule, so that one argument is read the same way wherever it
   answer depend on the NumPy installed rather than on the library modelled.
 - A shape, where NumPy takes one, is one integer or a sequence of sizes: `np.broadcast_to(a, 4)`, `np.int64(4)` and
   `np.array([4])` are all `(4,)`.
-- NumPy converts an axis to a C `int` and a count, a size or a position to `intp`, and raises for one that does not
-  fit (`Library.arguments.c_integers`).
+- Libraries whose shape arguments are narrowed to 32-bit integers (`Library.arguments.int32_arguments`) refuse sizes
+  outside signed 32-bit `int32` (`past_int32`).
 
 Nothing here imports NumPy: an array is known by its `ndim` and its `dtype`.
 """

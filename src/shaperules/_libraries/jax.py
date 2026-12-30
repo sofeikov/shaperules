@@ -91,8 +91,6 @@ INDEXING = Indexing(
     # Refused whatever it holds, `list_key`.
     list_as_tuple=False,
     numpy_bool=False,
-    max_key=None,
-    max_index_arrays=None,
     lone_key_taken=False,
     zero_step_unknown=None,
     negative_doubled=False,
@@ -240,7 +238,6 @@ def _jax(mode: str, exceptions: Mapping[tuple[str, str], str]) -> Library:
         ints_in_object_arrays=False,
         # `jnp.negative` is the one `jnp.ufunc` of one input; JAX's other functions of one input are not ufuncs.
         methods_refused=frozenset({"negative"}),
-        operand_axes={},
         arguments=ARGUMENTS,
         raises=exceptions,
     )

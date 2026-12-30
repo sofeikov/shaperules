@@ -274,11 +274,11 @@ A client that learns the sizes later can turn a symbolic shape into a concrete o
 
 ## Library limits
 
-The rules answer a result that NumPy can never make, such as one of more than 64 axes, as they prove it: `sr.expand_dims((1,) * 64, 0)` is `Known`. A strict client that records calls to run later can ask for those refused instead, with the limits of `sr.library` ([Refusals](../reference/refusals.md#limits)):
+The rules answer a high-rank or huge-element result as they prove it: `sr.expand_dims((1,) * 32, 0)` is `Known` with 33 axes. A strict client that records calls to run later can ask for results past a rank or size cap refused instead, with the limits of `sr.library` ([Refusals](../reference/refusals.md#limits)):
 
 ```python
->>> strict = sr.library("numpy", max_axes=64, max_size=2**63 - 1)
->>> strict.expand_dims((1,) * 64, 0).refusal.kind
+>>> strict = sr.library("numpy", max_axes=32, max_size=2**63 - 1)
+>>> strict.expand_dims((1,) * 32, 0).refusal.kind
 'too-many-axes'
 >>> strict.matmul((32, "n", 64), (64, 10)) == sr.matmul((32, "n", 64), (64, 10))
 True
@@ -297,7 +297,7 @@ Known(value=(1000000000000000,))
 
 ```
 
-A size that is a formula is held by its least value, `n + 11` at least 11, and a size that may be 0 counts as 1 in the product. A run of axes counts as no axis for `max_axes`: a `Known` with one holds where the run is short enough, and is not proved where its rank may pass the limit, as with a run beside 64 other axes. With `max_axes` set, NumPy's profile also refuses an operand of more than 32 axes to `dot`, `inner`, `broadcast` and `broadcast_arrays`, which NumPy refuses as `RuntimeError` whatever the result.
+A size that is a formula is held by its least value, `n + 11` at least 11, and a size that may be 0 counts as 1 in the product. A run of axes counts as no axis for `max_axes`: a `Known` with one holds where the run is short enough, and is not proved where its rank may pass the limit, as with a run beside 32 other axes under `max_axes=32`.
 
 ## Choosing
 

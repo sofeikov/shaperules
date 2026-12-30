@@ -84,8 +84,6 @@ INDEXING = Indexing(
     empty_nested_list=None,
     list_as_tuple=False,
     numpy_bool=True,
-    max_key=None,
-    max_index_arrays=None,
     # One integer or index array, not in a tuple, MLX takes: `a(1,)[2]` is `()`, and `a(0, 0)[[0, 1]]` refused.
     lone_key_taken=True,
     # `a(3,)[::0]` is `(0,)` on Apple silicon, and ends the process on x86-64.
@@ -234,7 +232,6 @@ MLX = Library(
     ints_in_object_arrays=False,
     # MLX has no ufunc objects.
     methods_refused=frozenset(),
-    operand_axes={},
     arguments=ARGUMENTS,
     raises=raises.MLX,
 )

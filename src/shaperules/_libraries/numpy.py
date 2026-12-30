@@ -67,9 +67,6 @@ INDEXING = Indexing(
     empty_nested_list=None,
     list_as_tuple=False,
     numpy_bool=True,
-    # Twice NumPy's most axes, 64; and 63 index arrays where the subspace holds one element.
-    max_key=128,
-    max_index_arrays=64,
     lone_key_taken=False,
     zero_step_unknown=None,
     negative_doubled=False,
@@ -298,7 +295,5 @@ NUMPY = Library(
     ints_in_object_arrays=True,
     # NumPy refuses the methods of every ufunc not of two inputs and one output.
     methods_refused=frozenset(_TYPES.unary) | {name for name, (nout, _) in _TYPES.binary.items() if nout != 1},
-    # These go through NumPy's old iterator, which takes 32 axes: `RuntimeError` past them, under every version.
-    operand_axes={Rule.DOT: 32, Rule.INNER: 32, Rule.BROADCAST: 32, Rule.BROADCAST_ARRAYS: 32},
     raises=None,
 )

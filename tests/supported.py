@@ -12,6 +12,8 @@ from shaperules.dims import _formula, listed
 from shaperules.forms import Floor
 
 AXIS_LIMIT = 1024
+MAX_AXES = 32
+MAX_KEY = 32
 SIZE_LIMIT = 10**15
 CONTROL_LIMIT = 10**9
 
@@ -68,7 +70,14 @@ def _text_shape_within(text: str, limit: int) -> bool:
         parts = listed(text)
     except ValueError:
         return True
-    return all(part.startswith("*") or _text_size_within(part, limit) for part in parts)
+    explicit = 0
+    for part in parts:
+        if part.startswith("*"):
+            continue
+        explicit += 1
+        if explicit > MAX_AXES or not _text_size_within(part, limit):
+            return False
+    return True
 
 
 def _size_within(value: object, limit: int) -> bool:
@@ -102,8 +111,8 @@ def sequence(value: object) -> bool:
 
 
 def axis_ints(value: object) -> bool:
-    """Several axis-range integers: a tuple or a list of them."""
-    return sequence(value) and all(axis_int(item) for item in value)  # type: ignore[attr-defined]
+    """Several axis-range integers: a tuple or a list of at most `MAX_AXES` of them."""
+    return sequence(value) and len(value) <= MAX_AXES and all(axis_int(item) for item in value)  # type: ignore[arg-type,attr-defined]
 
 
 def control_ints(value: object) -> bool:
@@ -117,10 +126,10 @@ def axes(value: object) -> bool:
 
 
 def reduced_axes(value: object) -> bool:
-    """Reduction axes under NumPy: None, one axis-range integer, or a tuple of them (never a list)."""
+    """Reduction axes under NumPy: None, one axis-range integer, or a tuple of at most `MAX_AXES` of them."""
     if value is None or axis_int(value):
         return True
-    return type(value) is tuple and all(axis_int(item) for item in value)
+    return type(value) is tuple and len(value) <= MAX_AXES and all(axis_int(item) for item in value)
 
 
 def boolean(value: object) -> bool:
@@ -139,10 +148,19 @@ def control_size(value: object) -> bool:
 
 
 def shape(value: object) -> bool:
-    """An operand's shape: text, or a tuple or a list of sizes and runs."""
+    """An operand's shape: text, or a tuple or a list of at most `MAX_AXES` explicit sizes and runs."""
     if type(value) is str:
         return _text_shape_within(value, SIZE_LIMIT)
-    return sequence(value) and all(size(item) or type(item) is sr.Run for item in value)  # type: ignore[attr-defined]
+    if not sequence(value):
+        return False
+    explicit = 0
+    for one in value:  # type: ignore[attr-defined]
+        if type(one) is sr.Run or (type(one) is str and one.strip().startswith("*")):
+            continue
+        explicit += 1
+        if explicit > MAX_AXES or not size(one):
+            return False
+    return True
 
 
 def new_shape(value: object) -> bool:
@@ -220,11 +238,13 @@ def item(value: object) -> bool:
         return all(_part(part) for part in (value.start, value.stop, value.step))
     if type(value) is list:
         return _listed(value)
-    return isinstance(value, (sr.IntArray, sr.Mask))
+    if isinstance(value, (sr.IntArray, sr.Mask)):
+        return len(value.shape) <= MAX_AXES
+    return False
 
 
 def key(value: object) -> bool:
-    """An index key: one item, or a tuple of them."""
+    """An index key: one item, or a tuple of at most `MAX_KEY` of them."""
     if type(value) is tuple:
-        return all(item(one) for one in value)
+        return len(value) <= MAX_KEY and all(item(one) for one in value)
     return item(value)

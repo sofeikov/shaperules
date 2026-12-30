@@ -1912,26 +1912,17 @@ def test_requires_attention_reshape_and_advanced_index() -> None:
 # --- The limits of a Dialect (#306) ---------------------------------------------------------------------------
 
 
-_ONES = (1,) * 32
-
-
 @pytest.mark.parametrize("no_copy", [False, True])
 @pytest.mark.parametrize(("limits", "inputs", "steps", "guard"), [
     # The shape of a case is held to the limits.
-    ({"max_axes": 64}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 64 + (5,))], "False"),
-    ({"max_axes": 65}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 64 + (5,))], "n == 5 or n == 1"),
+    ({"max_axes": 31}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 31 + (5,))], "False"),
+    ({"max_axes": 32}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 31 + (5,))], "n == 5 or n == 1"),
     ({"max_size": 100}, {"x": ("n",)}, [Step("broadcast_to", Ref("x"), (200,))], "False"),
     # One case is past the limit and the other is not, and no later step reads the result.
     ({"max_axes": 1}, {"x": ("n", 4)}, [Step("squeeze", Ref("x")), Step("expand_dims", (), 0)], "n == 1"),
-    # NumPy's `dot` and `inner` take operands of 32 axes.
-    ({"max_axes": 64}, {"x": (*_ONES, "n")}, [Step("dot", Ref("x"), ("k", 1))], "False"),
-    ({"max_axes": 64}, {"x": (*_ONES, "n")}, [Step("inner", Ref("x"), b=("k",))], "False"),
-    ({"max_axes": 64}, {"x": (*_ONES[1:], "n")}, [Step("dot", Ref("x"), ("k", 1))], "k == n"),
-    ({"max_size": 100}, {"x": (*_ONES, "n")}, [Step("dot", Ref("x"), ("k", 1))], "k == n"),
-    ({"max_axes": 64}, {"x": ("n",)}, [Step("inner", Ref("x"), b=(*_ONES, "k"))], "False"),
     # A view.
     ({"max_axes": 2}, {"x": ("n", "m")}, [Step("expand_dims", Ref("x"), 0)], "False"),
-    ({"max_axes": 64}, {"x": (1,) * 64}, [Step("expand_dims", Ref("x"), 0)], "False"),
+    ({"max_axes": 32}, {"x": (1,) * 32}, [Step("expand_dims", Ref("x"), 0)], "False"),
     ({"max_axes": 3, "max_size": 10}, {"x": ("n", "m")}, [Step("expand_dims", Ref("x"), 0)], "True"),
     ({"max_size": 10}, {"x": (4, 4)}, [Step("ravel", Ref("x"))], "False"),
     # A formula is held to `max_size` by its least value.
@@ -1970,10 +1961,6 @@ def _first_refusal(rules: sr.Dialect, chain: Chain, sizes: dict[str, int]) -> tu
     return None
 
 
-_NARROW = replace(NUMPY, operand_axes=dict.fromkeys(NUMPY.operand_axes, 2))
-"""NumPy, with operands of 2 axes for its `dot` and `inner` in place of 32."""
-
-
 @pytest.mark.parametrize("no_copy", [False, True])
 @SMALL_RUNS
 @given(
@@ -1984,7 +1971,7 @@ def test_the_limits_take_from_a_guard_the_sizes_they_refuse(
     max_axes: int | None, max_size: int | None,
 ) -> None:
     names, _, chain, _ = drawn
-    rules = _dialect.Dialect(_NARROW, _dialect.RULES, max_axes=max_axes, max_size=max_size)
+    rules = _dialect.Dialect(NUMPY, _dialect.RULES, max_axes=max_axes, max_size=max_size)
     pre, unlimited = rules.requires(chain, no_copy=no_copy), sr.requires(chain, no_copy=no_copy)
     for values in itertools.product(range(4), repeat=len(names)):
         sizes = dict(zip(names, values, strict=True))

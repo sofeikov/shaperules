@@ -43,7 +43,6 @@ from .dims import (
     at_most,
     bounds,
     dim,
-    equal,
     fmt,
     fmt_shape,
     fresh,
@@ -55,7 +54,6 @@ from .dims import (
     ranked,
     run_at,
     sub,
-    unequal,
 )
 from .elementwise import _broadcast
 from .facts import Facts, _given, uses_facts
@@ -222,10 +220,6 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
     if ix.lone_key_taken and not isinstance(key, tuple):
         # One integer or index array, not in a tuple, as MLX's `take` reads it.
         ix = _taken(ix)
-    if ix.max_key is not None and len(given) > ix.max_key:
-        # NumPy counts the items of a tuple before it reads any of them.
-        message = f"too many indices for array: a key of {len(given)} items, more than {ix.max_key}"
-        return refused("index-too-many", message, "IndexError")
     items = [_item(item) for item in given]
     standard = _standard(entries, given, items, ix)
     if isinstance(standard, Refused):
@@ -259,28 +253,7 @@ def general_index(shape: ShapeLike | str, key: IndexItem | Sequence[IndexItem]) 
             return Unknown(standard.reason, standard.likely)
         likely = answer.likely if isinstance(answer, Unknown) else answer
         return Unknown(standard.reason, likely)
-    if ix.max_index_arrays is None:
-        return answer
-    count = sum(_arrays(item) for item in items)
-    if count < ix.max_index_arrays:
-        return answer
-    limited = _too_many_arrays(answer, entries, items, count, ix.max_index_arrays)
-    whole = _whole_mask(entries, items)
-    if whole is None or isinstance(answer, Refused):
-        return limited
-    if equal(*whole):
-        return answer
-    if unequal(*whole):
-        return limited
-    reason = (
-        f"index: a mask is one index where it has as many elements as the array, {fmt(whole[1])}, and "
-        f"{count} index arrays otherwise, too many"
-    )
-    if isinstance(answer, Unknown):
-        # Likely the mask fits, with the array's sizes and so its elements.
-        return Unknown(reason, answer.likely)
-    # The mask fits at every size: the elements differ only where an axis of the mask is 0 and the array's not.
-    return Unknown(reason, limited.likely if isinstance(limited, Unknown) else limited)
+    return answer
 
 
 def _standard(
@@ -513,21 +486,6 @@ def _on_an_element(position: int) -> int:
     return 1
 
 
-def _whole_mask(operand: Shape, items: list[Any]) -> tuple[Dim, Dim] | None:
-    """The elements of the mask and of the array, for a key that is one mask of as many axes as the array.
-
-    NumPy reads such a mask as one index, not as an index array per axis,
-    where it holds as many elements as the array: `max_index_arrays` does
-    not hold it then. None for any other key, or an array with a run.
-    """
-    if len(items) != 1 or not isinstance(items[0], Mask) or run_at(operand) is not None:
-        return None
-    mask = items[0]
-    if len(mask.shape) != len(operand):
-        return None
-    return prod(mask.shape), prod(cast(Sizes, operand))
-
-
 def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
     """`index` of a shape by the items of a key, as the rule reads them, once the key itself is checked."""
     at = run_at(entries)
@@ -581,85 +539,6 @@ def _too_many(operand: Shape, items: list[Any]) -> Refused:
     consuming = sum(_takes(item) for item in items)
     message = f"too many indices for an array of shape {fmt_shape(operand)}: {consuming} given"
     return refused("index-too-many", message, "IndexError")
-
-
-def _arrays(item: Any) -> int:
-    """How many index arrays NumPy makes of one item of the key: one of an array, one for each axis of a mask."""
-    if isinstance(item, IntArray):
-        return 1
-    if isinstance(item, Mask):
-        return max(1, len(item.shape))
-    return 0
-
-
-def _too_many_arrays(answer: Outcome[Shape], operand: Shape, items: list[Any], count: int, most: int) -> Outcome[Shape]:
-    """`answer`, held to the most index arrays the library takes, `most`, for a key of `count` of them.
-
-    NumPy takes `most` only where the axes the index leaves besides the
-    arrays, its subspace, do not hold exactly one element, and fewer
-    elsewhere. It checks after the steps of the slices, whose `ValueError`
-    for a step of 0 comes first, so a step that is a size that may be 0
-    puts this refusal in doubt; every other refusal of an advanced index
-    is an `IndexError`, as this one is.
-    """
-    if isinstance(answer, Refused) or any(_step_zero(item) for item in items):
-        return answer
-    steps = [doubt for doubt in map(_step_doubt, items) if doubt is not None]
-    if count > most:
-        many = refused("index-arrays", f"too many index arrays: {count}, more than {most}", "IndexError")
-        return _with_steps(many, steps)
-    message = f"too many index arrays: {count}, more than {most - 1} where the axes left hold one element"
-    over = refused("index-arrays", message, "IndexError")
-    left = _subspace(operand, items)
-    if left is not None:
-        elements, run = left
-        if unequal(elements, 1):
-            return answer
-        if equal(elements, 1) and not run:
-            return _with_steps(over, steps)
-    reason = f"index: {count} index arrays are too many where the axes the index leaves hold one element"
-    if isinstance(answer, Unknown):
-        return Unknown(reason, answer.likely, answer.doubts, answer.partial)
-    if left is None or isinstance(left[0], AnyDim):
-        return Unknown(reason, answer)
-    single = compare(left[0], "==", 1)
-    return with_cases(Unknown(reason, answer), [*answer.value, partial(either, single, over, Known(()))])
-
-
-def _subspace(operand: Shape, items: list[Any]) -> tuple[Dim, bool] | None:
-    """The number of elements of the axes an index leaves besides its arrays, and whether a run is among them.
-
-    The axes are those of slices, of `None` and of `...`; the run's own
-    elements are not counted. None where the index takes axes in a run,
-    names more axes than there are, or holds a slice whose length is not
-    known.
-    """
-    if sum(1 for item in items if item is Ellipsis) > 1:
-        return None
-    sides = _sides(items, operand)
-    if sides is None:
-        return None
-    before, after, front, back = sides
-    sizes: list[Dim] = []
-    run = False
-    for part, start in ((before, 0), (after, len(operand) - back)):
-        axis = start
-        for item in part:
-            if item is None:
-                sizes.append(1)
-            elif isinstance(item, slice):
-                length = _slices.length(cast(Dim, operand[axis]), item)
-                if not isinstance(length, Known):
-                    return None
-                sizes.append(length.value)
-            axis += _takes(item)
-        if part is before:
-            for size in operand[front:len(operand) - back]:
-                if isinstance(size, Run):
-                    run = True
-                else:
-                    sizes.append(size)
-    return prod(sizes), run
 
 
 def _sides(items: list[Any], operand: Shape) -> tuple[list[Any], list[Any], int, int] | None:

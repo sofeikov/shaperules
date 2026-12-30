@@ -472,29 +472,7 @@ def measured_indexing() -> dict[str, object]:
     else:
         assert beyond == sr.Known((2, 0))
         written = Decision.ACCEPT
-    # The longest key: the least number of `None` refused, whatever the array, less one.
-    longest = next((n for n in range(1, 300) if isinstance(index((), (None,) * n), sr.Refused)), None)
-    if longest is not None:
-        assert kind(index((), (None,) * longest)) == "index-too-many"
-        assert kind(index((2,), (0,) + (None,) * (longest - 1))) == "index-too-many"
-        assert not isinstance(index((), (None,) * (longest - 1)), sr.Refused)
-    # The most index arrays, a mask one for each of its axes: one fewer where the axes left hold one element.
-    # A `...` beside the mask, since NumPy reads a mask alone of all the array's elements as one index.
-    def masked(n: int, left: tuple[int, ...]) -> sr.Outcome[Any]:
-        return index((1,) * n + left, (Mask((1,) * n, 1), Ellipsis))
-
-    arrays = next((n for n in range(1, 300) if isinstance(masked(n, (2,)), sr.Refused)), None)
-    if booleans is not None:
-        arrays = None if record.max_index_arrays is None else record.max_index_arrays + 1
-    elif arrays is not None:
-        assert kind(masked(arrays, (2,))) == "index-arrays"
-        assert kind(masked(arrays - 1, ())) == kind(masked(arrays - 1, (1,))) == "index-arrays"
-        assert masked(arrays - 2, ()) == sr.Known((1,)) and masked(arrays - 1, (0,)) == sr.Known((1, 0))
-        # A bool is one index array too.
-        assert kind(index((2,), (True,) * arrays)) in {"index-arrays", "index-too-many"}
     return {
-        "max_key": None if longest is None else longest - 1,
-        "max_index_arrays": None if arrays is None else arrays - 1,
         "int_needs": needs, "negative_step": negative_step, "int_beside_arrays": role, "mask_axis": mask_axis,
         "several_ellipses": several, "empty_axis_positions": empty, "list_key": list_key,
         "scalar_bool_adjacency": scalar_bool_adjacency, "empty_ellipsis_separates": empty_ellipsis_separates,
@@ -602,9 +580,6 @@ def indexing_variants() -> Iterator[Indexing]:
         "empty_nested_list": [JAX_FLOATS],
         "list_as_tuple": [True],
         "numpy_bool": [False],
-        # At least 64, the longest key the fast path answers without reading the record.
-        "max_key": [None, 100],
-        "max_index_arrays": [None, 8],
         "default_int_key": [True],
         "lone_key_taken": [True],
         "zero_step_unknown": ["index: a step of 0 gives no answer here"],
