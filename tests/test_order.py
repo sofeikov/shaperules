@@ -144,3 +144,11 @@ def test_the_groups_of_facts_kept_are_bounded(monkeypatch: pytest.MonkeyPatch) -
         short, whole = groups.views((f"a{one}", f"a{other}"))
         assert {who for who, _, _ in short} == {f"a{one}", f"a{other}"} and whole == groups.stated
         assert len(groups._seen) <= 8
+
+
+def test_facts_of_other_names_hide_no_proof() -> None:
+    """With the facts about x, y and z in the question, Z3 gave up on this refusal, which it proves without them."""
+    near = sr.Facts().equal("a", "(b+2)//2").at_most("b", 12)
+    far = near.not_equal("y", 2).at_most("x", "z-1")
+    for facts in (near, far):
+        assert isinstance(sr.reshape(("c*c+2",), ("(a*b+2)//3", "b", "c"), facts=facts), sr.Refused)
