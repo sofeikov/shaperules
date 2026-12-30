@@ -933,8 +933,11 @@ class _Strict(Library):
             # `axis=None` is asked as it is: the standard's squeeze needs its axes named, and refuses it.
             return xp.squeeze(a, axis=axis)
 
-        def cumulative(a: Any, axis: Any = None) -> Any:
-            return xp.cumulative_sum(xp.reshape(a, (-1,)) if axis is None else a, axis=0 if axis is None else axis)
+        def cumulative(function: Any) -> Any:
+            def run(a: Any, axis: Any = None) -> Any:
+                return function(xp.reshape(a, (-1,)) if axis is None else a, axis=0 if axis is None else axis)
+
+            return run
 
         def zeros_like(a: Any, shape: Any = None) -> Any:
             if shape is not None:
@@ -968,7 +971,14 @@ class _Strict(Library):
             "concatenate": [Call("xp.concat", lambda arrays, axis=0: xp.concat(list(arrays), axis=axis))],
             "stack": [Call("xp.stack", lambda arrays, axis=0: xp.stack(list(arrays), axis=axis))],
             "squeeze": [Call("xp.squeeze", squeeze, "axis by keyword")],
-            "cumsum": [Call("xp.cumulative_sum", cumulative, "axis=None: of the array reshaped to (-1,), axis=0")],
+            "cumsum": [
+                Call("xp.cumulative_sum", cumulative(xp.cumulative_sum),
+                     "axis=None: of the array reshaped to (-1,), axis=0"),
+            ],
+            "cumprod": [
+                Call("xp.cumulative_prod", cumulative(xp.cumulative_prod),
+                     "axis=None: of the array reshaped to (-1,), axis=0"),
+            ],
             "zeros_like": [Call("xp.zeros_like", zeros_like, "no shape=")],
             "ones_like": [Call("xp.ones_like", ones_like, "no shape=")],
             "empty_like": [Call("xp.empty_like", empty_like, "no shape=")],

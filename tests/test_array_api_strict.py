@@ -108,7 +108,7 @@ def test_it_differs_from_numpy_where_it_was_measured_to() -> None:
         getattr(ARRAY_API_STRICT.indexing, name).raises == "IndexError"
         for name in differing(NUMPY.indexing, ARRAY_API_STRICT.indexing)
     )
-    assert differing(NUMPY.axes, ARRAY_API_STRICT.axes) == {"squeeze_needs_an_axis"}
+    assert differing(NUMPY.axes, ARRAY_API_STRICT.axes) == {"cumulative_scalar_axis", "squeeze_needs_an_axis"}
     assert differing(NUMPY.joins, ARRAY_API_STRICT.joins) == set()
     assert differing(NUMPY.products, ARRAY_API_STRICT.products) == {"outer_vectors_only", "vecdot_pads"}
     assert differing(NUMPY.functions, ARRAY_API_STRICT.functions) == {
@@ -224,6 +224,14 @@ MEASURED: list[tuple[str, tuple[Any, ...], dict[str, Any], str]] = [
     # squeeze with its axes named.
     ("squeeze", ((1, 2),), {}, "ValueError"),
     ("squeeze", ((1, 2), 0), {}, "(2,)"),
+    # cumulative on 0-d with out-of-range axis and on non-0-d or flattened arrays (#473).
+    ("cumulative", ((), None), {}, "(1,)"),
+    ("cumulative", ((), 1), {}, "ValueError"),
+    ("cumulative", ((), -2), {}, "ValueError"),
+    ("cumulative", ((2, 3), None), {}, "(6,)"),
+    ("cumulative", ((2, 3), 0), {}, "(2, 3)"),
+    ("cumulative", ((2, 3), -1), {}, "(2, 3)"),
+    ("cumulative", ((2, 3), 2), {}, "ValueError"),
     # reshape by a tuple only, NumPy integers in it too, where broadcast_to takes one size and a list (#353).
     ("reshape", ((2, 3), -1), {}, "TypeError"),
     ("reshape", ((2, 3), 6), {}, "TypeError"),
@@ -281,6 +289,24 @@ def test_a_shape_argument_of_zeros_like_has_no_counterpart() -> None:
     answer = _strict().like((2, 3), (4,))
     assert isinstance(answer, sr.Unknown) and "takes no shape=" in answer.reason
     assert _strict().like((2, 3)) == sr.Known((2, 3))
+
+
+def test_cumulative_on_0d_with_axis_0_or_minus_1_is_unknown() -> None:
+    """Issue #473: `cumulative_sum` gives `(1,)` on 0-d with axis 0/-1 while `cumulative_prod` raises `ValueError`."""
+    strict = sr.library(NAME)
+    for axis in (0, -1, np.int64(0), np.int32(-1)):
+        answer = strict.cumulative((), axis=axis)
+        assert isinstance(answer, sr.Unknown), (axis, answer)
+        assert answer.likely is None and answer.cases is None
+        assert "cumulative_sum" in answer.reason and "cumulative_prod" in answer.reason
+    assert strict.cumulative((), axis=None) == sr.Known((1,))
+    out_of_range = strict.cumulative((), axis=1)
+    assert isinstance(out_of_range, sr.Refused)
+    assert (out_of_range.refusal.kind, out_of_range.refusal.raises) == ("axis-out-of-range", "ValueError")
+    # `requires` does not prove a chain whose step runs `cumulative((), axis=0)` under array-api-strict.
+    pre = strict.requires(Chain({"x": ()}, [Step("cumulative", Ref("x"), axis=0)]))
+    assert not pre.complete and str(pre.guard) != "True"
+    assert str(strict.requires(Chain({"x": ("n",)}, [Step("cumulative", Ref("x"), axis=0)])).guard) == "True"
 
 
 def test_a_step_with_a_shape_or_count_it_does_not_take_never_runs() -> None:

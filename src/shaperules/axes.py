@@ -827,14 +827,22 @@ def cumulative(shape: ShapeLike | str, axis: _AxisInt | None = None, *, facts: F
     if wide is not None:
         return wide
     if not operand:
-        zero_d = LIBRARY.get().axes.zero_d
+        library = LIBRARY.get()
+        zero_d = library.axes.zero_d
         if zero_d is ZeroDAxis.RANK_ONE:
             # torch reads the axis against one axis and keeps the scalar.
             fixed = _normalize_axis(_index(axis), 1)
             return fixed if isinstance(fixed, Refused) else Known(())
         # NumPy treats a scalar as one element along axis 0 or -1.
         if zero_d is ZeroDAxis.PER_FUNCTION and _index(axis) in (0, -1):
-            return Known((1,))
+            scalar_axis = library.axes.cumulative_scalar_axis
+            if scalar_axis is Decision.ACCEPT:
+                return Known((1,))
+            if scalar_axis is Decision.DEPENDS:
+                return Unknown(
+                    f"the cumulative functions of {library.name} differ for axis={_index(axis)} on an array with no "
+                    "axes: cumulative_sum gives (1,) and cumulative_prod raises ValueError"
+                )
         return _as_refused(_normalize_axis(_index(axis), 0))
     fixed = _normalize_axis(_index(axis), len(operand))
     if isinstance(fixed, Refused):

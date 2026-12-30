@@ -145,6 +145,7 @@ AXES = Axes(
     transpose_repeated_axis=RepeatedAxisOrder.RANGE_FIRST,
     squeeze_repeated_axis=RepeatedAxisOrder.REPEATED_FIRST,
     squeeze_needs_an_axis=None,
+    cumulative_scalar_axis=Decision.ACCEPT,
 )
 
 JOINS = Joins(empty_1d_operand=EmptyOperand.JOINED, scalars_first=False, flat_axis=True, stack_none_is_zero=False)
