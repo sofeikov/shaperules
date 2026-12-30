@@ -585,7 +585,7 @@ def _indexed(entries: Shape, items: list[Any], ix: Indexing) -> Outcome[Shape]:
                 return stopped
             length = _slices.length(operand[axis], item)
             parts.append(length)
-            pieces.append(partial(length_split, operand[axis], item) if isinstance(length, Unknown) else length)
+            pieces.append(_slice_piece(operand[axis], item, ix, length))
         else:
             needed = ix.int_needs(item)
             check = _integer(operand[axis], item, axis, needed)
@@ -866,15 +866,36 @@ def _step_doubt(item: object, ix: Indexing | None = None) -> _Met | None:
     return check, piece, True
 
 
-def _positive_step_cases(step: Dim, neg_refusal: Refused) -> Split | Known[Sizes] | Refused | None:
+def _positive_step_cases(
+    step: Dim, neg_refusal: Refused, length: Dim | None = None
+) -> Split | Known[Sizes] | Refused | None:
     """The cases of a slice step under a library that refuses negative steps."""
     if isinstance(step, AnyDim):
         return None
+    valid = Known(()) if length is None else Known((length,))
     return split([
         Case(compare(step, "==", 0), _STEP_ZERO),
         Case(compare(step, "<=", -1), neg_refusal),
-        Case(compare(step, ">=", 1), Known(())),
+        Case(compare(step, ">=", 1), valid),
     ])
+
+
+def _slice_piece(size: Dim, item: slice, ix: Indexing, length: Outcome[Dim]) -> Later:
+    """The lazy cases piece for one slice, baking in `ix.negative_step` so cases never read `LIBRARY`."""
+    if not isinstance(length, Unknown):
+        return length
+    if ix.negative_step is not None:
+        step = _slices.part(item.step)
+        if step is not None and not isinstance(step, int) and _slices.step_sign(step) is None:
+            if isinstance(step, AnyDim):
+                return None
+            neg_refusal = Refused(ix.negative_step)
+            if not isinstance(size, AnyDim) and bounds(size) == (0, 0):
+                return partial(_positive_step_cases, step, neg_refusal, 0)
+            if never_positive(step):
+                return partial(_positive_step_cases, step, neg_refusal)
+            return None
+    return partial(length_split, size, item)
 
 
 def _stopped(
@@ -921,7 +942,11 @@ def _with_steps(answer: Outcome[Shape], met: Sequence[_Met], cased: bool = True)
         if isinstance(answer, Unknown) and not isinstance(answer.likely, Refused):
             for check, _, is_step in met:
                 if is_step and isinstance(check, Unknown) and isinstance(check.likely, Refused):
-                    return Unknown(f"{check.reason}; {answer.reason}", check.likely, answer.doubts, answer.partial)
+                    updated: Unknown[Shape] = Unknown(
+                        f"{check.reason}; {answer.reason}", check.likely, answer.doubts, answer.partial
+                    )
+                    object.__setattr__(updated, "_cases", answer._cases)
+                    return updated
         return answer
     if refusal.refusal.kind == "slice-step-zero":
         # A step of 0 raises that refusal too: only a step before a check that may refuse is read.
@@ -1203,7 +1228,7 @@ def _advanced(operand: Shape, items: list[Any], ix: Indexing, run: int | None = 
                 size = cast(Dim, operand[axis])
                 length = _slices.length(size, item)
                 kept.append(length)
-                kept_pieces.append(partial(length_split, size, item) if isinstance(length, Unknown) else length)
+                kept_pieces.append(_slice_piece(size, item, ix, length))
         else:
             if not positions or positions[-1] != position - 1:
                 kept.append(None)

@@ -63,6 +63,45 @@ def test_torch_symbolic_step_on_empty_axis_and_nonpositive_step() -> None:
     assert isinstance(before_oob, Unknown) and isinstance(before_oob.likely, Refused)
     assert before_oob.likely.refusal.kind == "index-negative-step"
 
+    # Cases stay accurate under torch (never evaluated against NumPy's negative_step=None).
+    assert empty_ambig.cases is not None
+    at_zero = empty_ambig.cases.at({"k": 0})
+    assert isinstance(at_zero, Refused) and at_zero.refusal.kind == "index-negative-step"
+    assert empty_ambig.cases.at({"k": 1}) == Known((0,))
+    assert empty_tuple.cases is not None
+    at_zero_tuple = empty_tuple.cases.at({"k": 0})
+    assert isinstance(at_zero_tuple, Refused) and at_zero_tuple.refusal.kind == "index-negative-step"
+    assert empty_tuple.cases.at({"k": 1}) == Known((0, 3))
+
+    for shape, key, pt in (
+        (("n",), slice(None, None, sr.dim("-k")), {"n": 3}),
+        ((2, 3), (slice(None, None, sr.dim("-k")), slice(None)), {}),
+        ((0,), slice(None, None, sr.dim("-k")), {}),
+    ):
+        ans = torch.index(shape, key)
+        assert isinstance(ans, Unknown) and ans.cases is not None, (shape, key, ans)
+        c0 = ans.cases.at({**pt, "k": 0})
+        c1 = ans.cases.at({**pt, "k": 1})
+        assert isinstance(c0, Refused) and c0.refusal.kind == "slice-step-zero", (shape, key, c0)
+        assert isinstance(c1, Refused) and c1.refusal.kind == "index-negative-step", (shape, key, c1)
+
+    with_int = torch.index(("n", 3), (0, slice(None, None, sr.dim("-k"))))
+    assert isinstance(with_int, Unknown) and with_int.cases is not None
+    assert isinstance(with_int.cases.at({"n": 0, "k": 1}), Refused)
+    assert with_int.cases.at({"n": 0, "k": 1}).refusal.kind == "index-out-of-bounds"  # type: ignore[union-attr]
+    assert with_int.cases.at({"n": 2, "k": 0}).refusal.kind == "slice-step-zero"  # type: ignore[union-attr]
+    assert with_int.cases.at({"n": 2, "k": 1}).refusal.kind == "index-negative-step"  # type: ignore[union-attr]
+
+    # Empty axis with `1-k` yields (0,) at k=0, slice-step-zero at k=1, index-negative-step at k>=2.
+    one_minus_k = torch.index((0,), slice(None, None, sr.dim("1-k")))
+    assert isinstance(one_minus_k, Unknown) and one_minus_k.cases is not None
+    assert one_minus_k.cases.at({"k": 0}) == Known((0,))
+    assert one_minus_k.cases.at({"k": 1}).refusal.kind == "slice-step-zero"  # type: ignore[union-attr]
+    assert one_minus_k.cases.at({"k": 2}).refusal.kind == "index-negative-step"  # type: ignore[union-attr]
+
+    # Non-empty axis with possibly positive step `2*k-1` has no formula, so cases stay None.
+    assert pos_large.cases is None
+
 
 def test_symbolic_step_proof_independent_of_name_order() -> None:
     """Issue #470 slices-2: `ceil(span / step)` does not depend on how names sort alphabetically."""
