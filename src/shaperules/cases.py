@@ -1576,6 +1576,27 @@ class _Range:
         return out or [TRUE]
 
 
+def _as_regions(condition: Condition, facts: Facts, limit: int = 16) -> list[Facts] | None:
+    """The regions a condition splits `facts` into, or None when facts cannot express it."""
+    try:
+        region = condition.as_facts(facts)
+    except Contradiction:
+        return []
+    except ValueError:
+        return None
+    if region is not None:
+        return [region]
+    if isinstance(condition, AnyOf):
+        out: list[Facts] = []
+        for part in condition.parts:
+            sub = _as_regions(part, facts, limit - len(out))
+            if sub is None or len(out) + len(sub) > limit:
+                return None
+            out.extend(sub)
+        return out
+    return None
+
+
 def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
     """One answer for all the cases left, when each case's own facts make its answer equal to it.
 
@@ -1588,17 +1609,10 @@ def _common(cases: Sequence[Case[Sizes]], facts: Facts) -> Known[Sizes] | None:
     regions: list[tuple[Facts, Sizes]] = []
     for case in cases:
         assert isinstance(case.then, Known)
-        try:
-            region = case.when.as_facts(facts)
-        except Contradiction:
-            # The case contradicts the facts: it never holds under them.
-            continue
-        except ValueError:
-            # Any other refusal is no proof that the case never holds: nothing is decided.
+        found = _as_regions(case.when, facts)
+        if found is None:
             return None
-        if region is None:
-            return None
-        regions.append((region, case.then.value))
+        regions.extend((region, case.then.value) for region in found)
     for _, candidate in regions:
         if all(
             len(shape) == len(candidate) and all(equal(a, b, region) for a, b in zip(candidate, shape, strict=True))

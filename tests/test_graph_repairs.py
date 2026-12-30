@@ -2164,8 +2164,8 @@ def _at_least(least: int, sizes: str) -> sr.Facts:
 
 
 @pytest.mark.parametrize(("chain", "expect", "facts", "most", "repairs"), [
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 48),
-    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 8),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(0, "bhtk"), 400, 41),
+    (_ROTARY, ("b", "h", "t", "2*k"), _at_least(1, "bhtk"), 400, 12),
     (_ATTENTION, ("B", "T", _HD), None, 50, 64),
 ])
 def test_a_guarded_search_asks_z3_little(
@@ -2174,6 +2174,8 @@ def test_a_guarded_search_asks_z3_little(
     # Issue #357: these made 5082, 2945 and 2059 contexts, and make 207, 197 and 4.
     # Issue #333 dropped 2 redundant conditional repairs from the second rotary case (12 -> 10).
     # Issue #465 stopped `_solve_index` from reordering `Ellipsis` across slices (64 -> 48, 10 -> 8).
+    # Issue #464 Part 2 puts never-1 sizes first in `stretch_split`, cutting Z3 contexts (77, 176) and merging
+    # duplicate cases while finding 2 new valid edits in each rotary case (48 -> 41, 8 -> 12; 0 unsound).
     made, found = contexts(
         monkeypatch, lambda: sr.repair_graph(chain, expect=expect, facts=facts, allow_guarded=True)
     )

@@ -9,7 +9,7 @@ from typing import Any, Literal, cast
 from . import _smt, forms
 from ._cases import split
 from ._context import ACTIVE
-from .cases import Case, Condition, Split, all_of, any_of, compare, negate
+from .cases import FALSE, Case, Condition, Split, all_of, any_of, compare, negate
 from .dims import (
     ANY,
     AnyDim,
@@ -244,6 +244,9 @@ def stretch(dims: Sequence[Dim], refusal: Refusal, what: str) -> Outcome[Dim]:
     fitting = None if facts is None else _one_or_pinned(distinct, facts)
     if fitting is not None:
         return Known(fitting)
+    covered = None if facts is None else _covered(distinct, facts)
+    if covered is not None:
+        return Known(covered)
     never: tuple[Dim, Dim] | None = None
     for i, a in enumerate(distinct):
         for b in distinct[i + 1:]:
@@ -333,6 +336,37 @@ def _only_one_or(size: Dim, value: int, facts: Facts) -> bool:
     return _one_or(facts.bounds(size), value)
 
 
+def _covered(distinct: Sequence[Dim], facts: Facts) -> Dim | None:
+    """A size every other one is 1 or equal to, at every assignment the facts allow.
+
+    With `n <= 1`, `n` is 0 (`== 2*n`) or 1: `2*n` is the broadcast result
+    of `n` and `2*n` in either order.
+    """
+    if (not facts._high and not facts._complex_names) or any(isinstance(d, AnyDim) for d in distinct):
+        return None
+    name_sets = [set(forms.names(d)) if isinstance(d, PolyForm) else set() for d in distinct]
+    bounded = facts._high.keys()
+    coupled = facts._complex_names
+    for i, d in enumerate(distinct):
+        d_names = name_sets[i]
+        if all(
+            j == i
+            or (
+                (
+                    isinstance(d, int)
+                    or bool(name_sets[j] & d_names)
+                    or bool(name_sets[j] & coupled)
+                    or bool(d_names & coupled)
+                    or (bool(name_sets[j]) and name_sets[j] <= bounded and d_names <= bounded)
+                )
+                and any_of(compare(e, "==", 1), compare(e, "==", d)).under(facts) is True
+            )
+            for j, e in enumerate(distinct)
+        ):
+            return d
+    return None
+
+
 def stretch_split(dims: Sequence[Dim], refusal: Refusal, *, keep: bool = True) -> Split | Known[Sizes] | Refused | None:
     """The cases of one axis of a broadcast, where `stretch` answers `Unknown`.
 
@@ -361,6 +395,12 @@ def stretch_split(dims: Sequence[Dim], refusal: Refusal, *, keep: bool = True) -
         fits = all_of(*(any_of(compare(d, "==", ints[0]), compare(d, "==", 1)) for d in rest))
         then = Known((ints[0],)) if keep else Known(())
         return split([Case(fits, then), Case(negate(fits), Refused(refusal))])
+    # Sizes that are never 1 come first: `2*n` covers `n` in one case (`n == 1 or n == 0 -> 2*n`)
+    # instead of splitting into `n == 0 -> 0` and `n == 1 -> 2`.
+    never_one = [d for d in rest if compare(d, "==", 1) == FALSE]
+    if never_one:
+        fixed = set(never_one)
+        rest = [*never_one, *(d for d in rest if d not in fixed)]
     cases: list[Case[Sizes]] = []
     refusals: list[Condition] = []
     for i, d in enumerate(rest):
