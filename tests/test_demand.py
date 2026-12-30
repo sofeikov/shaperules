@@ -856,3 +856,75 @@ def test_broadcast_invert_at_least_requires_unequal_to_one() -> None:
         assert demand_accepts(edge, (1,), ge_two) is True
         assert demand_accepts(edge, (2,), ge_two) is True
         assert demand_accepts(edge, (3,), sr.Facts().equal("a", 2)) is False
+
+
+def test_transpose_explicit_axes_fixes_rank_for_open_output_demand() -> None:
+    """Explicit `axes` fixes `transpose`'s operand rank even when output demand is open-ranked (#465)."""
+    x = Ref("x")
+    out = suffix_demand((bcast_slot("B"), bcast_slot("H"), exact_slot("T"), exact_slot("D")), min_rank=2)
+    expected = fixed_demand((bcast_slot("B"), exact_slot("T"), bcast_slot("H"), exact_slot("D")))
+
+    # Both tuple/list and positional/keyword forms fix the rank and invert the permutation.
+    for step in (
+        Step("transpose", x, (0, 2, 1, 3)),
+        Step("transpose", x, [0, 2, 1, 3]),
+        Step("transpose", x, axes=(0, 2, 1, 3)),
+        Step("transpose", x, (0, -2, 1, -1)),
+    ):
+        assert _asked("numpy", step, out) == expected
+
+    # TOP_DEMAND and numel_demand still gain the fixed rank.
+    assert _asked("numpy", Step("transpose", x, (0, 2, 1, 3)), TOP_DEMAND) == fixed_demand((TOP_SLOT,) * 4)
+    assert _asked("numpy", Step("transpose", x, (0, 2, 1, 3)), numel_demand(24)) == fixed_demand(
+        (TOP_SLOT,) * 4, numel=24
+    )
+
+    # axes=None leaves the rank open.
+    assert _asked("numpy", Step("transpose", x, None), out) == ShapeDemand(PatternKind.TOP, (), None, 2)
+
+    # Identity axes with min_rank above len(axes) is unsatisfiable.
+    assert _asked("numpy", Step("transpose", x, (0, 1, 2)), suffix_demand((exact_slot("T"),), min_rank=5)).is_bot()
+
+
+def test_transpose_edge_case_axes_for_open_output_demand() -> None:
+    """Empty, single-int, and invalid `axes` behave soundly under open-ranked demands."""
+    x = Ref("x")
+
+    # Empty axes fix rank to 0.
+    assert _asked("numpy", Step("transpose", x, ()), TOP_DEMAND) == fixed_demand(())
+    assert _asked("numpy", Step("transpose", x, ()), suffix_demand((exact_slot(1),))) == fixed_demand(())
+    assert _asked("numpy", Step("transpose", x, ()), suffix_demand((exact_slot(3),))).is_bot()
+
+    # Single integer axis fixes rank to 1 under NumPy; other libraries refuse it and fall back cleanly.
+    assert _asked("numpy", Step("transpose", x, 0), suffix_demand((exact_slot("T"),))) == fixed_demand(
+        (exact_slot("T"),)
+    )
+    for lib in ("jax", "torch", "mlx"):
+        fallback = _asked(lib, Step("transpose", x, 0), suffix_demand((exact_slot("T"),)))
+        assert demand_accepts(fallback, (5,))
+
+    # Duplicate, out-of-range, and wrong-type axes fall back without crashing.
+    out = suffix_demand((exact_slot("T"),))
+    for bad_axes in ((0, 0), (0, -1, 2), (0, 5), (True, False), (0, "a"), 1.5, True):
+        demand = _asked("numpy", Step("transpose", x, bad_axes), out)
+        assert demand == ShapeDemand(PatternKind.TOP, (), None, out.min_rank)
+
+
+def test_pad_per_axis_widths_fixes_rank_for_open_output_demand() -> None:
+    """Per-axis `pad_width` sequences of length >= 2 fix `pad`'s operand rank for open demands."""
+    x = Ref("x")
+    assert _asked("numpy", Step("pad", x, ((0, 0), (1, 1), (2, 2))), suffix_demand((exact_slot(10),))) == fixed_demand(
+        (TOP_SLOT, TOP_SLOT, exact_slot(6))
+    )
+    assert _asked(
+        "numpy", Step("pad", x, ([0, 0], [1, 1])), suffix_demand((exact_slot(10), exact_slot(20)))
+    ) == fixed_demand((exact_slot(10), exact_slot(18)))
+    assert _asked("numpy", Step("pad", x, ((1,), (2,))), TOP_DEMAND) == fixed_demand((TOP_SLOT, TOP_SLOT))
+
+    # Broadcastable widths leave the rank open.
+    for width in (1, (1, 2), ((1, 2),)):
+        assert _asked("numpy", Step("pad", x, width), TOP_DEMAND) == TOP_DEMAND
+
+    # Invalid or mixed widths fall back cleanly without crashing.
+    for bad_width in (((), ()), (1, (2, 3))):
+        assert _asked("numpy", Step("pad", x, bad_width), TOP_DEMAND) == TOP_DEMAND
