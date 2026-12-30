@@ -1,6 +1,6 @@
-# Runs of axes: design
+# Runs of axes
 
-This page records how runs of axes are built, why, and what comes after the trial. How to use them is in the guide, under [Runs of axes](../guide/runs.md).
+This page records how runs of axes are built and why. How to use them is in the guide, under [Runs of axes](../guide/runs.md), and their current limits are listed in [Limitations and roadmap](limitations.md#what-a-run-of-axes-cannot-do).
 
 ## What a run is
 
@@ -18,11 +18,11 @@ One rule decides what can be proven:
 
 In `(m, *B, n)`, axis 0 is `m` and axis -1 is `n` at every length of `B`. Axis 1 is the first size of `B`, or `n` when `B` is empty, so it is not settled. A rule that needs only settled axes answers as it would without a run. A rule that needs one that is not settled answers `Unknown` and names the axis.
 
-How each rule in the trial applies it:
+How each rule applies settled axes:
 
 - **`broadcast`** aligns shapes at the last axis, so the sizes after each run, as far as the shortest of them reaches, are compared as any sizes are. If every shape that holds a run holds the same named run with as many sizes after it, the runs line up, and the sizes before them broadcast against each other. A shape without a run that is longer than those sizes reaches into the run. When the part that reaches in is all 1s, it stretches to the run if the run, with the sizes before it, is at least as long. That is a proof when the [rank facts](#facts-about-a-run) say so, and otherwise `Unknown` with that reading as `likely`. Anything else that meets a run, such as a size other than 1, a second run, or the same run at other axes, leaves the rank of the result unknown. The answer is `Unknown` with no likely reading, and its `Doubt` names the first axis, from the back, where a size of the run meets something.
 - **`broadcast_to`** counts the sizes after a run from the back, as `broadcast` does. A size of the array that reaches the target's run fits it only as a 1, which is `Known` where the target has axes enough for the array at every length of the run. The array's own run fits a target that holds the same run with as many axes after it. Anything else is `Unknown`, most likely the target ([#99](https://github.com/sofeikov/shaperules/issues/99)). **`where`, `clip` and `broadcast_arrays`** broadcast their operands through `broadcast`, and take runs as it does.
-- **`matmul`** needs each operand's last two axes after its run when both operands have runs or the leading axes broadcast. Then the operand is a stack of matrices for every length of the run, and the leading axes go through the same broadcasting with runs. Where only one operand has a run and the result is rank-invariant, `matmul` answers directly without two axes after the run: `matmul(("*B", "k"), ("k",))` is `(*B,)`, `matmul(("*B", "k"), ("k", "m"))` is `(*B, m)`, and `matmul(("k",), ("*B", "k", "m"))` is `(*B, m)`.
+- **`matmul`** needs each operand's last two axes after its run when both operands have runs or the leading axes broadcast. Then the operand is a stack of matrices for every length of the run, and the leading axes go through the same broadcasting with runs. Where only one operand has a run and the result is rank-invariant, `matmul` answers directly without two axes after the run: `matmul(("*B", "k"), ("k",))` is `(*B,)`, `matmul(("*B", "k"), ("k", "m"))` is `(*B, m)`, and `matmul(("k",), ("*B", "k", "m"))` is `(*B, m)`. That holds because both rank cases agree for every non-negative length of `*B`: when `len(*head) + len(*B) == 0`, `(k,) @ (r,)` yields `()` and `(k,) @ (r, m)` yields `(m,)`; when `len(*head) + len(*B) >= 1`, `(*prefix, p, k) @ (r,)` yields `(*prefix, p)` and `(*prefix, p, k) @ (r, m)` yields `(*prefix, p, m)`. Both equal `(*head, *B)` (plus `m` for a 2-D right operand). The same argument applies symmetrically when the left operand is 1-D `(k,)` and the right is `(*B, k, m)`.
 - **`dot`, `inner`, `vecdot` and `tensordot`** need each axis summed to be settled: in an operand with no run, or before or after the run. `dot` sums the last-but-one axis of `b`, which is settled only with two sizes after the run. An axis summed that could be out of range while the run is short gives `Unknown`, as does one in range at every length that falls in the run, though a pair after it that never fits is still refused. The result keeps the other axes of both operands for `dot`, `inner` and `tensordot`, so with a run in each it would hold two runs and is `Unknown`; `vecdot` broadcasts them with runs. Under a library whose `dot` takes only vectors, an operand with a run has one axis for some lengths of it, so that is `Unknown` unless the sizes written already make two. Under one whose `vecdot` broadcasts first, the operands broadcast whole with runs and the axis summed must be settled in the result.
 - **The reductions** take settled axes. `axis=None` reduces the run too and leaves no axes. With `keepdims=True` and `axis=None`, the run would become as many 1s as it has axes, which has no spelling, so the answer is `Unknown`. A shape that is a run alone may be `()`, so a rule that a library gives another answer for `()` tests the least rank, not the shape: JAX's quantile family with `axis=()` and `keepdims=True`.
 - **`index`** gives the items before `...` the sizes before the run, and the items after it the sizes after the run, counted from the back. Index arrays, masks, lists and bools take axes around the run as integers and slices do, and the run is among the axes `...` stands for, whatever its length. Their result goes where it would without the run: in their place when they stand together, and in front when anything separates them, `...` included, so `index((7, *Ts), IntArray((k,)))` is `(k, *Ts)`. Under torch and MLX a `...` that stands for no axis separates nothing, so one that stands for the run alone gives `Unknown` where the two places give different shapes, unless the facts state that the run has an axis. An item or an array that would take an axis of the run gives `Unknown`, as an array in a key with no `...` on `(*B, 5)` does ([#92](https://github.com/sofeikov/shaperules/issues/92)). Positions on an empty axis are refused only where the result provably holds an element, which a run never proves.
@@ -40,20 +40,20 @@ This is breaking for a client that walks a `Known` shape and takes every entry f
 
 **2. How many runs in one shape.** One. `(*A, *B)` has no fixed place for anything after `*A`, and PEP 646 allows one unpacked `TypeVarTuple` per tuple for the same reason. `as_shape` raises for two. A result that would need two, as `broadcast` of `(*B, n)` and `(*C, n)`, is `Unknown`.
 
-**3. The number of elements.** Not built in the trial. `ravel` of `(*B, n)` and `reshape` to `(*B, -1)` need the product of a run as a size. The answer to build is an atom of `PolyForm` for it, `prod(*B)`, beside names and `Floor`, so that there is still one algebra. It is 1 for an empty run and can be 0. With it:
+**3. The number of elements.** Not built. `ravel` of `(*B, n)` and `reshape` to `(*B, -1)` need the product of a run as a size. The natural extension is an atom of `PolyForm` for it, `prod(*B)`, beside names and `Floor`, so that there is still one algebra. It is 1 for an empty run and can be 0. With it:
 
 - `reshape` and `ravel` of a shape with a run have an answer: `(*B, n)` to `(-1,)` is `(prod(*B)*n,)`, and to `(*B, -1)` it keeps the run.
 - "no size of `B` is 0" can be stated as a fact on the atom, and the reductions over a whole run that need an element can be proven.
 
 It costs a third kind of atom in the canonical form, a substitution that takes a run's sizes, and the oracle's work to evaluate it. Until then those rules answer `Unknown`.
 
-**4. Looking inside a run.** Not in the trial. `matmul(("*B", "k"), ("k",))` and `matmul(("*B", "k"), ("k", "m"))` are now answered directly because their results (`(*B,)` and `(*B, m)`) are rank-invariant for every length of `B`. Other cases such as `broadcast(("*B",), ("*B", "k"))` still need a proof by cases: `B` empty, or `B` with its last size taken out under a fresh name, `(*B', b)`. Each case has a known place for every axis. The cost:
+**4. Looking inside a run.** Not built. `matmul(("*B", "k"), ("k",))` and `matmul(("*B", "k"), ("k", "m"))` are answered directly because their results (`(*B,)` and `(*B, m)`) are rank-invariant for every length of `B`. Other cases such as `broadcast(("*B",), ("*B", "k"))` still need a proof by cases: `B` empty, or `B` with its last size taken out under a fresh name, `(*B', b)`. Each case has a known place for every axis. The cost:
 
 - every rule that splits does its work twice, once per case;
 - the answers must be joined back into a spelling with `*B`, so the second case's `(*B', b)` must be read as `(*B,)`;
 - most splits leave a condition on `b`, as in `broadcast(("*B",), ("*B", "k"))`, valid when `B` is empty or its last size is `k` or 1. Nothing can state that as a fact yet.
 
-So splitting pays once facts can speak about the sizes inside a run. The trial answers `Unknown`.
+So splitting pays once facts can speak about the sizes inside a run. Today those calls answer `Unknown`.
 
 **5. A result that drops one end of a run.** `Unknown`. `reduce(("*B", "n"), axis=0)` with `rank_at_least("B", 1)` removes the first size of `B`. `B` without it has no spelling. It would need a run defined as a slice of another run, `B[1:]`, with its own algebra.
 
@@ -75,23 +75,12 @@ As the shape rules are: [Checked against NumPy](checked-against-numpy.md). On to
 
 A `Known` or a `Refused` answer is held to the real NumPy call at every one of those assignments that the facts allow. The likely reading of an `Unknown` is checked at large sizes, with runs of length 3. A run written `*H` in a test is given to the rule as `ANY_RUN` and to NumPy as each tuple, so a rule that takes `ANY_RUN` for anything in particular fails.
 
-`tests/test_runs.py` holds each rule in the trial to NumPy this way. It also has the first reproduction of numty#411: the three revealed shapes of the `multinomial` code are `Known`, and the three wrong returns are `Unknown` with the axis named. Eleven bugs planted in the trial rules were each caught by these tests: in the rank fact of `broadcast`, settled axes, placing new axes, `index`, the core of `matmul`, the joins, `ANY_RUN` taken for itself, and a reduction over a whole run.
+`tests/test_runs.py` holds each rule that supports runs to NumPy this way, including the reproduction of numty#411: the three revealed shapes of the `multinomial` code are `Known`, and the three wrong returns are `Unknown` with the axis named.
 
-## Not in the trial
+## Current limits
 
-These answer `Unknown` for a run, or raise for one, and follow later:
+These remain `Unknown` for a run (or raise for one); see [Limitations and roadmap](limitations.md#what-a-run-of-axes-cannot-do) for the full list:
 
-- `reshape`, and `cumulative` with `axis=None`: need the product of a run (question 3). `outer` answers `Unknown` with the rank of its result, two, and `ANY` for an operand with a run.
-- `cumulative` along an axis: no new design. It is settled axes, as `dot`, `inner`, `tensordot` and `vecdot` now are.
-- `squeeze`, `hstack`, `vstack`, `dstack`, `column_stack` and the functions of `shaperules.functions`. Most depend on the rank, as `np.atleast_2d` does, and want the cases of question 4.
-- Layouts: the strides of a run's axes would be a run of strides.
-
-## Next
-
-In order of what the clients need:
-
-1. The product of a run (question 3), for `reshape`, `ravel`, the size `outer` leaves as `ANY`, and the reductions that need an element.
-2. `squeeze` with an axis.
-3. `einsum` with `...`, `numpy.linalg` and `numpy.fft`, written once, for any leading axes.
-4. Facts about the sizes in a run, and then splitting a run by cases (question 4).
-5. Layouts with a run.
+- `reshape`, `ravel`, and `cumulative` with `axis=None` need the product of a run.
+- `cumulative` along an axis, `squeeze`, `hstack`, `vstack`, `dstack`, `column_stack`, and `shaperules.functions` do not yet handle runs.
+- `Layout` and `synthesize_adapter` do not model runs of strides.

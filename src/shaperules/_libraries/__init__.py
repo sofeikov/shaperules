@@ -2,7 +2,7 @@
 
 `records` is the contract, `numpy` the first profile. The rules reach the
 current library through `_context.LIBRARY`. See
-`docs/internals/other-libraries-design.md`, Part 2.
+`docs/internals/libraries.md`.
 """
 from __future__ import annotations
 

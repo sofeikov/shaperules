@@ -1,6 +1,6 @@
 """The gate in front of every public rule: each argument is checked against the forms its kind takes, by exact type.
 
-An argument is refused unless its form is on the list of its kind (#186; see supported-arguments-design.md).
+An argument is refused unless its form is on the list of its kind (#186; see docs/internals/design.md).
 The check is by exact type and value range, not by what an object answers to: an integer is `type(x) is int` or a
 signed or small unsigned NumPy integer scalar (never a bool, `np.uint64`, an `IntEnum` member, any other `int`
 subclass, an `__index__` object or a NumPy `ndarray`), within `[-1024, 1024]` for axes, `[0, 32]` for ranks,

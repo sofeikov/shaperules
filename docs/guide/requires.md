@@ -248,4 +248,4 @@ From `generic.same`, a client unifies `x1` with `w0` and `b0` with `w1` to read 
 - [The three answers](answers.md#the-cases): how a single rule writes its `Unknown.cases`.
 - [Repairs](repairs.md): finding small edits that make a single call succeed.
 - [API reference](../reference/api.md#preconditions-of-a-chain): `requires`, `Chain`, `Step`, `Ref`, `Precondition`, `Path`, `Open` and `GuardParts`.
-- [Preconditions of a chain: design](../internals/requires.md): how the forward pass works, what it costs, and what follows.
+- [Cases and preconditions](../internals/cases-and-requires.md#part-2-preconditions-of-a-chain): how the forward pass works, how layouts and `GuardParts` fit in, and how it is checked.

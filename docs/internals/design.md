@@ -1,6 +1,6 @@
-# Design
+# Core design and proof engine
 
-This page explains the choices behind the library: why a rule has three answers, what a proof means here, how sizes are stored, and why some answers come from tables. It is for a reader who wants the reasons; the [guide](../guide/answers.md) says how to use what they led to. The parts added since have design pages of their own: [layouts](layouts.md), [runs of axes](runs.md), [cases](cases.md), [other libraries](other-libraries-design.md), [Python ints by value](int-values-design.md) and [operators](operators-design.md).
+This page explains the core choices behind shaperules: why every rule returns one of three answers, what a proof means here, how sizes are represented, how the proof engine combines fast algebra with Z3, how the argument gate works, and why element types come from tables. The [guide](../guide/answers.md) shows how to use these features. Five companion pages cover the other subsystems: [Multi-library architecture](libraries.md), [Runs of axes](runs.md), [Cases and preconditions](cases-and-requires.md), [Layouts](layouts.md), and [Graph repair and adapters](graph-repair.md).
 
 ```python
 >>> import shaperules as sr
@@ -9,34 +9,34 @@ This page explains the choices behind the library: why a rule has three answers,
 
 ## Why three answers
 
-A shape rule over integers has two outcomes. The call works and has a shape, or NumPy raises. With names in the shapes there is a third case, and it is common: the outcome depends on the values of the names.
+A shape rule over concrete integers has two outcomes: the call succeeds with a shape, or the library raises. With symbolic names in the shapes, a third outcome is common: the result depends on the values of the names.
 
-`(n,)` and `(m,)` broadcast when `n` equals `m`, or when either is 1, and not otherwise. A rule that has to pick one of two outcomes for this has only bad options. If it says "works", a caller that trusts it is wrong whenever `n` and `m` differ. If it says "raises", it rejects every correct program that adds two arrays of related lengths. If it raises an exception of its own, the caller cannot tell "NumPy would refuse this" from "I do not know".
+`(n,)` and `(m,)` broadcast when `n` equals `m`, or when either is 1, and raise otherwise. A rule forced to choose only "works" or "raises" has only bad options. Saying "works" misleads a runtime caller whenever `n` and `m` differ. Saying "raises" rejects valid programs. Raising its own exception blurs "the library refuses this" with "the rule cannot tell".
 
-The clients of the rules also want different things from that third case:
+Different clients also want different things from that undecided case:
 
-- A client at run time, such as a lazy array layer, must agree with NumPy exactly. A wrong shape there is a wrong result or a crash far from its cause. It can always ask NumPy, so for it "I do not know" is a fine answer.
-- A type checker cannot ask NumPy. If it stops at every doubt it stops almost at once, since a slice of an axis of unknown length is already a doubt. It needs a best reading, and it can live with being wrong sometimes.
+- A runtime client, such as a lazy array layer, must agree with the library exactly. It can fall back to the library, so "I do not know" is safe and useful.
+- A static type checker cannot call the library. If it stops at every doubt, it stops almost immediately. It needs a best reading for diagnostics and downstream checking.
 
-So the answer has three parts that do not mix:
+So every rule returns one of three separate answers:
 
 | Answer | Standing |
 |---|---|
-| `Known` | A proof of the result. |
-| `Refused` | A proof that NumPy raises. |
-| `Unknown` | No proof. A reason, and a likely reading kept apart from the proofs. |
+| `Known` | A proof of the result for every admissible assignment. |
+| `Refused` | A proof that the library raises for every admissible assignment. |
+| `Unknown` | No proof. Carries a reason and a separate likely reading. |
 
-The strict client reads the first two and ignores `likely`. The static client reads all of it. Neither has to trust anything it does not want to, and the rules are written once for both. [Writing a client](../guide/clients.md) shows the two side by side.
+Strict clients act on `Known` and `Refused` and ignore `likely`. Static clients read all three. Both share one set of rules. [Writing a client](../guide/clients.md) shows both patterns side by side.
 
 ## What a proof means
 
-`Known` and `Refused` are statements about every assignment of the names. An assignment gives each name a non-negative integer. Nothing else is assumed about a name:
+`Known` and `Refused` are claims about every admissible assignment of the names. An assignment maps each name to a non-negative integer. Without [Facts](../guide/facts.md), nothing else is assumed:
 
-- A name can be 0. NumPy allows an empty axis.
-- A name can be 1, and a 1 stretches in a broadcast.
-- Two different names can have the same value.
+- A name can be 0. Arrays can have empty axes.
+- A name can be 1, which stretches during broadcasting.
+- Two different names can hold the same value.
 
-These three are where a rule that looks right is wrong. Each one turns a plausible `Known` into an `Unknown`:
+Those three cases turn many plausible `Known` answers into `Unknown`:
 
 ```python
 >>> sr.index(("n",), 0).reason
@@ -50,9 +50,9 @@ These three are where a rule that looks right is wrong. Each one turns a plausib
 
 ```
 
-The policy is that a rule may always answer `Unknown` and may never answer `Known` or `Refused` for something that fails for one assignment. A rule that is unsure is allowed. A rule that is wrong is a bug.
+The rule is simple: a rule may always return `Unknown`, and it must never return `Known` or `Refused` when even one admissible assignment disagrees. A conservative answer is safe; a false proof is a bug.
 
-The same policy holds for sizes. Two sizes are provably unequal only when no assignment makes them equal. `2*n` and `n` look different and are equal at `n = 0`, so they are not provably unequal:
+The same discipline applies to size predicates. Two sizes are provably unequal only when no admissible assignment makes them equal. `2*n` and `n` look different, but both equal 0 when `n = 0`:
 
 ```python
 >>> from shaperules import dims
@@ -64,7 +64,7 @@ True
 
 ```
 
-A proof can still be strong. The rules use the lower bound of a formula and its divisibility where those settle the question:
+The rules still prove strong results using lower bounds, divisibility, pairwise `Facts.not_equal`, and the Z3 proof layer described below:
 
 ```python
 >>> sr.index(("n + 1",), 0)
@@ -78,34 +78,32 @@ Known(value=())
 
 ### The exception is part of the proof
 
-A `Refused` answer names the exception NumPy raises, and the tests compare the class. This matters to a strict client that raises on NumPy's behalf: code that catches `IndexError` must still catch it.
+A `Refused` answer names the exception class the library raises, and the tests check that class. Strict clients rely on this so callers catching `IndexError` or `ValueError` still catch the right exception.
 
-Where NumPy raises different exceptions for different assignments, the rule names a class that is right for all of them. `stack` has such a case, which the [refusals reference](../reference/refusals.md#axes) describes.
+When a library raises different exception classes for different assignments, the refusal names their narrowest common base class. `stack` has such a case, documented in the [refusals reference](../reference/refusals.md#axes).
 
-The message is not part of the proof. It is written by shaperules, in terms of the shapes the rule was given, names included. NumPy's message is about integers and could not be reproduced for a symbolic shape.
+The message text is not part of the proof. shaperules writes messages in terms of the symbolic shapes it received, because a library's own message expects concrete integers.
 
 ### The likely reading
 
-`Unknown.likely` is what holds once the doubt is set aside: the call is assumed to be valid, and no name is assumed to be 0 or 1 or equal to another name. It is a `Known`, a `Refused`, or `None` where there is no single best reading.
-
-It is kept inside `Unknown` so that it cannot be mistaken for a proof. A caller has to go through `Unknown` to reach it, or call `best()`.
+`Unknown.likely` holds what follows once the doubt is set aside: the call is assumed valid, and no name is assumed 0, 1, or equal to another name. It is a `Known`, a `Refused`, or `None` when there is no single best reading. Keeping `likely` inside `Unknown` prevents callers from mistaking a guess for a proof; callers reach it through `Unknown.likely` or `best()`.
 
 ## Sizes and their forms
 
-A size that is not an integer is stored as a polynomial with integer coefficients, a `PolyForm`. Its variables are atoms: a name, or a formula divided by an integer above 1 and rounded down, a `Floor`.
+A symbolic size that is not a plain integer is stored as a polynomial with integer coefficients, `PolyForm`. Its atoms are named variables and floored divisions by positive integer constants, `Floor(inner, div)`.
 
-| Kind of size | Example | Where the rules make it |
+| Kind of size | Example | Where the rules produce it |
 |---|---|---|
 | A sum | `2*n + m - 1` | concatenation adds sizes |
-| A product | `2*h*w` | reshape multiplies whole axes together |
-| A sum of products | `h*w + 2*h + 2*w + 4` | the elements of a padded image |
-| A division | `(n + 1) // 2 + 3` | a slice with a step divides and rounds |
+| A product | `2*h*w` | reshape multiplies axes together |
+| A sum of products | `h*w + 2*h + 2*w + 4` | element count of a padded image |
+| A division | `(n + 1) // 2 + 3` | a slice with a step divides and rounds down |
 
-One representation covers them all, so a rule never meets a size that the arithmetic of another rule cannot take.
+One representation covers all of these, so every rule can consume any size produced by another rule.
 
 ### One spelling
 
-The arithmetic keeps each form in one spelling. Products are multiplied out, like terms are collected, zero coefficients are dropped, terms are sorted, and a formula with no names left becomes an `int`.
+Arithmetic keeps each `PolyForm` in one canonical form: products are expanded, like terms are collected, zero coefficients are dropped, terms are sorted, and constant expressions collapse to `int`.
 
 ```python
 >>> sr.dim("m + n + 1") == sr.dim("1 + n + m")
@@ -117,9 +115,9 @@ True
 
 ```
 
-The point of one spelling is that equality becomes cheap and safe. Two polynomials take the same value for every assignment exactly when they are the same polynomial, so for `+`, `-` and `*` a tuple comparison is the whole proof, with no solver.
+Canonical spelling makes structural equality cheap and safe: for `+`, `-`, and `*`, a tuple comparison proves equality with no solver call.
 
-A division is brought to one spelling as far as the arithmetic can take it. Whole multiples of the divisor leave the division, a factor shared by every coefficient and the divisor cancels, and a division of a division is one division. The dividend that is left has coefficients between 1 and the divisor less one, so every atom is at least 0, and 0 where every name is. The bounds of a size rest on that: a form with no negative coefficient is least where every name is 0.
+A floored division is normalized as far as pure arithmetic can take it: whole multiples of the divisor move outside the `Floor`, common factors between the dividend and divisor cancel, and nested divisions collapse into one. The remaining dividend keeps coefficients between 1 and `div - 1`, so every atom is non-negative and equals 0 when all names are 0.
 
 ```python
 >>> sr.dim("(n + 2) // 2") == sr.dim("n // 2 + 1")
@@ -129,42 +127,98 @@ True
 
 ```
 
-Beyond that a division is an atom, and the arithmetic does not look into it. Two sizes that are equal for every assignment then do not always compare equal:
+Beyond those rewrites, `Floor` stays an opaque atom for `==`. Two sizes that agree for every assignment can therefore compare unequal structurally with `==`, while `dims.equal` and the rules prove them equal via Z3:
 
 ```python
 >>> sr.dim("n//2 + (n + 1)//2") == sr.dim("n")
 False
+>>> dims.equal(sr.dim("n//2 + (n + 1)//2"), sr.dim("n"))
+True
 
 ```
 
-This costs precision and not correctness. The rules treat sizes that do not compare equal as "not proven equal", and the answer is `Unknown` where it could have been `Known`.
+### Formula bounds and no approximation
 
-### Proving that two sizes differ
-
-Whether two polynomials are ever equal over the non-negative integers is undecidable in general (Hilbert's tenth problem), so `unequal` uses one sufficient condition. The difference of the two is never 0 when every term has one sign and the constant is not 0: `(h + 2)*(w + 2)` and `h*w` differ by `2*h + 2*w + 4`, which is at least 4. A difference in coefficients alone, such as `2*n` against `n`, is 0 where a name is 0. `reshape` reads such a pair as a likely refusal, since every name at least 1 makes it one.
-
-### No approximation
-
-Expanding products can make many terms. A size of more than 64 terms is `ANY`, the size nothing is known about. The alternative would be to keep an approximate or partial formula. Then a size could look known and be wrong, and every proof built on it would be wrong with it. `ANY` claims nothing. Nothing is proven from it, not even that it equals itself.
+To avoid runaway expansion and solver hangs, `shaperules.forms` enforces hard structural caps: `MAX_TERMS = 64`, `MAX_DEPTH = 16` nested floor levels, `MAX_ATOMS = 256`, `MAX_DEGREE = 16`, and `MAX_COEFF_BITS = 256` (with `_MAX_BITS = 512` at the Z3 boundary). Any size that exceeds these bounds becomes `ANY`, the size nothing is known about. An approximate or truncated formula could look proven while being wrong; `ANY` claims nothing, not even equality with itself.
 
 ### Two layers
 
-`shaperules.forms` is the low layer. It defines the polynomial form and the arithmetic that keeps it canonical. It has no unknown size and does no coercion.
+`shaperules.forms` is the low-level layer. It defines `PolyForm`, `Floor`, and canonical arithmetic without `ANY` or coercion. `shaperules.dims` builds on `forms`, adding `ANY`, `Run`, parsing, formatting, and the Z3-backed proof predicates. Shape rules use `dims`.
 
-`shaperules.dims` is built on it. It adds `ANY`, reads sizes from integers and strings, and turns a form that is too large into `ANY`. The rules use `dims` only.
+## Three-tier proof engine and Z3
+
+Rather than maintaining separate incomplete solvers across modules, shaperules runs a three-tier proof architecture with Z3 (`z3-solver>=5.5.0`) as a unified fallback oracle:
+
+1. **Tier 0 (nanoseconds):** `src/shaperules/_fast.py` handles concrete integer shapes directly and never touches Z3.
+2. **Tier 1 (microseconds):** Pure-Python `PolyForm` canonical equality (`==`), sign and interval checks (`bounds`, `provably_ne`), single-variable elimination and pairwise `not_equal` propagation in `Facts`, and single-axis solving in `match_shapes` decide the common symbolic cases.
+3. **Tier 2 (milliseconds, resource-bounded):** `src/shaperules/_smt.py` runs only when Tier 1 cannot prove an answer and the call would otherwise stay inconclusive.
+
+All `import z3` usage is isolated inside `src/shaperules/_smt.py`. It loads `z3` lazily on the first Tier 2 query so importing `shaperules` stays fast and never pays Z3 startup cost on concrete calls. Before calling Z3, `src/shaperules/_witness.py` tries small deterministic assignments (up to `_MAX_NAMES = 128` free names) that satisfy every stated fact: most claims have no proof, and a single counterexample settles them in ~0.1 ms without touching Z3.
+
+Soundness invariant: if Z3 hits its resource limit and returns `z3.unknown`, `_smt.py` returns `None`, and the caller keeps `Unknown`. Z3 never creates a false `Known` or `Refused`.
+
+### Determinism and bounded solver time
+
+A proof answer depends on the question alone—never on prior calls, fact-insertion order, or machine load:
+
+- **Fresh `z3.Context` per query:** Reusing a context lets earlier terms steer the search; a fresh context costs under 1 ms and keeps results reproducible.
+- **Canonicalized facts:** `_canonical` sorts stated facts and drops duplicates before Z3 or `functools.lru_cache` sees them.
+- **`z3.SimpleSolver` only:** Avoids `z3.Solver` tactic pipelines that stop on wall-clock timeouts.
+- **Exact real algebra disabled:** `smt.arith.nl.nra` and `smt.arith.nl.nra_check_assignment` are turned off because polynomial resultants bypass `rlimit`.
+- **Resource limit (`rlimit`):** Every solver sets `DEFAULT_RLIMIT = 100_000` (counting solver steps, never wall-clock time).
+- **Bounded integers and products:** Names carry `_LARGEST = 2**256` as an assumption (not a fact), so solutions are valid and contradictions only count when the assumption is unused. Formula/bit caps (`forms.MAX_TERMS`, `MAX_DEPTH`, `MAX_ATOMS`, `MAX_DEGREE`, `MAX_COEFF_BITS`, and `_MAX_BITS = 512`) and disabling Gröbner bases alongside split products keep work bounded.
+
+### Exact translation to Z3
+
+- **Variables and `ANY`:** Every named size maps to `z3.Int(f"v:{name}")` with `>= 0`. Every `ANY` allocates a distinct `z3.Int(f"a:{i}")` with `>= 0`, so two `ANY` values never alias and named variables never collide with `ANY` slots.
+- **`PolyForm` and `Floor`:** Sums and products translate term by term (long products in balanced groups). Each `Floor(inner, div)` translates to Z3 integer division `inner / div`. In SMT-LIB2 integer theory, division by a positive constant `div > 0` is Euclidean division ($x = q \cdot \text{div} + r$, $0 \le r < \text{div}$), which matches Python's floor division `//` for positive, zero, and negative dividends alike.
+- **`Facts`:** `stated_to_z3` translates `Facts._stated` directly (`>=`, `<=`, `==`, `!=`, and `%`), skipping `rank>=` facts on runs. Reading `_stated` preserves coupled constraints that derived per-variable intervals lose.
+- **`Condition`:** `condition_to_z3` translates `Compare`, `Divides`, `AllOf`, and `AnyOf` iteratively into Z3 boolean formulas.
+
+### Integration and pairwise `Facts.not_equal`
+
+`Facts.not_equal(name, value)` accepts both integers and a second variable name. Two names are normalized lexicographically and stored as `(a, "!=", atom(b))` with `a < b` in `_stated`, and mirrored in `Facts._neq`. Inside `_derive`, `_propagate_neq` pushes pinned integers into `_excluded`, propagates across equality classes, and raises `Contradiction` on `n != n`. Because `stated_to_z3` already handles `!=` between variables, Tier 2 gets pairwise inequalities automatically. `Compare.as_facts()` also maps `n != m` directly into `Facts`.
+
+Each subsystem calls `_smt.py` only after Tier 1 is inconclusive:
+
+| Subsystem | What Tier 2 decides |
+|---|---|
+| `Facts._derive` | Detects exact contradictions in coupled linear systems, arbitrary-length inequality cycles, and nonlinear equations; discovers uniquely pinned names. |
+| `dims` predicates | Backs `equal`, `unequal`, `can_be`, `at_least`, `at_most`, `never_negative`, and `never_positive` for floor-division identities, quadratic signs, and transitive `Facts` chains. |
+| `cases` and `reshape` | Resolves divisibility checks (`_divides`, plus deterministic finite residue checks) and dead-branch pruning in `AllOf.under` / `AnyOf.under`, letting `reshape(("n", "n + 1"), (2, -1))` prove its quotient. |
+| `match_shapes` | Solves multi-variable and nonlinear waiting axes (with and without `facts`), pinning every name that takes one value across all models and refusing unsatisfiable systems. |
+| Cross-axis rules | `joint_unsat` in `_assemble.py` encodes `meet`, `broadcast`, and `broadcast_to` constraints jointly with operand non-negativity and `Facts` for `broadcast`, `broadcast_arrays`, `where`, `clip`, `broadcast_to`, `matmul`, `vecdot`, `tensordot`, `concatenate`, and `stack`. |
+
+To guarantee that proofs without `facts` still hold with `facts`, `joint_unsat` always includes constraints for every axis whose sizes differ as written—even axes already settled by `facts`—and skips Z3 unless constraints share a name, contain a negative term sharing a name, or carry relational/divisibility/exclusion facts. In `matmul` and `vecdot`, `joint_unsat` preserves the core-vs-batch refusal distinction: `Refused("matmul-core")` or `Refused("vecdot-core")` is returned only when the core axis itself never holds, `Refused("matmul-batch")` or `Refused("vecdot-batch")` when the core axis is `Known` and batch axes conflict, and `Unknown(..., likely=Refused(...))` when the core can hold on some assignment and only the joint system is unsatisfiable. Running `joint_unsat(..., assume_large=True)` (constraining free names to `>= 2`) sharpens `Unknown.likely` to `Refused` when a conflict holds for all large sizes.
+
+```python
+>>> dims.never_negative(sr.dim("n*n - 3*n + 2"))
+True
+>>> dims.unequal("n", "m", sr.Facts().not_equal("n", "m"))
+True
+>>> sr.fmt_shape(sr.reshape(("n", "n + 1"), (2, -1)).value)
+'(2, (n*n+n)//2)'
+>>> sr.broadcast(("n", "n + 2"), (2, 2)).refusal.kind
+'broadcast'
+>>> sr.Facts().equal("u", "2*a+3*b").equal("u", 13).equal("v", "3*a+2*b").equal("v", 12).bounds("a")
+(2, 2)
+>>> sr.match_shapes({"x": ("a+b", "a-b")}, {"x": (10, 2)})
+Known(value=Bindings(dims={'a': 6, 'b': 4}, runs={}))
+
+```
 
 ## How a shape answer is put together
 
-Most rules decide axis by axis. Two helpers do the per-axis work:
+Most rules decide axis by axis using two helpers:
 
-- the size several sizes must all equal, used for the inner sizes of a matrix product and the fixed axes of a concatenation;
-- the size several sizes broadcast to, where a 1 stretches.
+- `match_pair`: the size several sizes must all equal (inner sizes of `matmul`, fixed axes of `concatenate`).
+- `broadcast_pair`: the size several sizes broadcast to, where 1 stretches.
 
-`match_pair` and `broadcast_pair` are those two helpers for two sizes. Each gives one of the three answers for one axis. A rule then joins the per-axis answers into the answer for the shape:
+Each helper returns an `Outcome` for one axis. The rule combines per-axis answers into the shape answer:
 
-- One refusal refuses the whole call.
-- Otherwise one doubt makes the whole answer `Unknown`. Its reason lists the doubts, and its likely reading joins the likely readings of the axes when every doubtful axis has one.
-- Otherwise every axis is proven and the answer is `Known`.
+- If any axis is `Refused`, the call is `Refused`.
+- Otherwise, if any axis is `Unknown`, the answer is `Unknown` with all doubts listed. Its `likely` joins the per-axis likely sizes only when every doubtful axis has one.
+- Otherwise, every axis is proven and the answer is `Known`.
 
 ```python
 >>> answer = sr.broadcast(("n", "k", 3), (4, "m", 3))
@@ -175,17 +229,25 @@ True
 
 ```
 
-Axis -3 has a likely size, 4. Axis -2 has none, since `k` and `m` are two names. So the shape as a whole has no likely reading.
+Axis -3 has a likely size (4), while axis -2 has none because `k` and `m` are distinct names. The combined answer therefore has `likely=None`.
 
-## Promotion from a table, folded by kind
+## Argument gate and multi-fault refusals
 
-`result_type` is not computed from each type's kind and width. The promotion of every two of the fourteen element types is read from a table asked of NumPy itself, `src/shaperules/_libraries/numpy_types.py`, written by `tools/generate_tables.py`. The same file holds `can_cast` and a Python number beside an array, which under NEP 50 takes the type of the array it meets, within its kind. Each library's profile has a table of its own (`jax32_types.py`, `jax64_types.py`, `torch_types.py`).
+Every public rule—including `layout` and `dtypes` helpers—passes through `src/shaperules/_gate.py` before reading any operand. The gate enforces exact supported types and practical integer ceilings, raising `sr.UnsupportedArgument` (a `TypeError`, never `Refused`) for anything outside the contract:
 
-The only code is how several types are promoted: the pairs are folded over the operands sorted by kind, complex first, then float, the integers and bool. The tests generate the table again on the NumPy they run with and compare it cell for cell, and they hold the fold to NumPy on every set of the fourteen types. Why the fold must be ordered by kind, since a fold in the order given is wrong for some mixes, is told in [Checked against NumPy](checked-against-numpy.md#promotion-is-not-a-pairwise-fold).
+- **Exact types:** Control integers accept only plain Python `int` or signed and small unsigned NumPy integer scalars (`int8`–`int64`, `uint8`–`uint32`), never `bool`, `np.bool_`, `np.uint64`, `IntEnum`, `__index__` objects, or `ndarray`. Flags accept only plain Python `bool`. Sequences and symbol names are checked strictly, with no `.name` or iterable duck typing.
+- **Practical ceilings:** Axes, `diff.n`, and `tensordot` counts lie in `[-1024, 1024]`; `rank` arguments lie in `[0, 32]`; control arguments (`repeats`, `reps`, `pad_width`, `kth`, slice bounds, integer index items, and index lists) lie in `[-10**9, 10**9]`; shape sizes, literals in size strings, and strides lie in `[-10**15, 10**15]`. Input ranks and index-key lengths are capped at 32, and `ufunc_table`/`register_ufunc` support 1 to 4 inputs (`MAX_UFUNC_NIN = 4`).
+- **Narrow per-library forms:** A few argument forms differ by library (for example, NumPy and JAX reductions reject `list` axes, while torch accepts them; torch and JAX reject a single int for `transpose`; torch rejects NumPy scalar operands in `broadcast`).
+
+Keeping arrays, `uint64`, `np.bool_`, ragged lists, and extreme control integers out of the rules eliminates C-overflow emulation and wrapper quirks that real code does not write.
+
+When a call violates a single rule, shaperules returns `Refused` with that rule's `kind` and the library's exception class in `raises`. When a call violates two or more rules at once, shaperules returns `Refused` for one of them without promising which fault the library checks first. The full contract is in [Supported arguments](../reference/arguments.md) and [Refusals](../reference/refusals.md).
 
 ## Tables for what a ufunc returns
 
-What a ufunc returns is another matter. A ufunc is implemented in NumPy as a list of loops, one per combination of element types it supports. Which loop is picked for given operands, and so what comes out, is decided per ufunc:
+Element-type promotion is read from generated pairwise tables and folded with a library's n-ary strategy. For NumPy, the fold sorts operands by kind (complex, float, integers, bool), which reproduces `np.result_type` on every combination of the fourteen element types. Why an order-dependent left fold fails for NumPy is explained in [Checked against NumPy](checked-against-numpy.md#promotion-is-not-a-pairwise-fold).
+
+Ufunc, reduction, and product result types are also tabulated rather than re-implemented from loop-selection logic:
 
 ```python
 >>> sr.ufunc_dtype("sqrt", "int8").value
@@ -201,25 +263,13 @@ What a ufunc returns is another matter. A ufunc is implemented in NumPy as a lis
 
 ```
 
-There is no short rule behind these. A hand-written model would be a second implementation of NumPy's loop selection, written from reading the first, and it would be wrong in the corners.
+`tools/generate_tables.py` queries the installed library once ahead of time and writes compact single-character tables (`src/shaperules/_tables.py` for NumPy's ufuncs, reductions, and products, and `src/shaperules/_libraries/*_types.py` for each library's element types). Two safeguards keep tables trustworthy:
 
-So shaperules does not model it. `tools/generate_tables.py` asks NumPy for the result of every ufunc on every combination of operand types and writes the answers to `src/shaperules/_tables.py`. The library reads the table. The question "what does NumPy return here" is answered by NumPy, once, ahead of time.
+- Tests regenerate each table against the library under test and fail on any cell difference.
+- Any ufunc or element type outside the table returns `Unknown`, never a guess.
 
-The table is compact. An element type is one character, NumPy's own type character for it. A ufunc of one input is a string of 17 cells, for the fourteen types and the three kinds of Python number. A ufunc of two inputs is 17 rows of 17. A cell holds `!` where NumPy raises `TypeError`.
-
-A table has two weaknesses, and each has an answer:
-
-- It can go stale. A test generates it again on the NumPy under test and compares, on every NumPy version in CI.
-- It holds only what was asked. A ufunc or an element type outside the table answers `Unknown`, never a guess.
-
-A Python int can make NumPy raise by its value, so for each ufunc and each place a Python int can take there is also a profile: what NumPy does at each of 34 values, the edges of every type (`INT_PROBES`). Between two edges NumPy does the same, so a value is answered by the edges around it. The profiles repeat across ufuncs: there are 73 distinct ones on NumPy 2.5, those of `result_type` and the products among them, and each place holds one character naming its profile. Python floats and complex numbers have profiles of the same form at probes of their own, which change nothing under NumPy. torch and JAX have the same tables, generated from each ([Python ints by value: design](int-values-design.md)).
-
-The element types of reductions are tables for the same reason. `np.sum` of `int8` is `int64`, and `np.mean` of `int8` is `float64`. These come from the reduction's own code and not from a promotion rule.
+[Multi-library architecture](libraries.md) describes how per-library tables, Python numbers by value, operators, and 0-d operands work across NumPy, JAX, torch, MLX, and array-api-strict.
 
 ## No array-library dependencies
 
-The package depends on `z3-solver` for its integer SMT proof layer, and on no array library (NumPy included). It can be installed next to any NumPy 2, or with no NumPy at all. A checker that reads source code does not need the library it reasons about.
-
-NumPy objects are still accepted where they are convenient. A dtype or a scalar type is read by its name, and a NumPy integer is read as a size, both without importing NumPy.
-
-The price is that shaperules describes NumPy from outside and can fall behind it. The tests against NumPy are the check on that.
+The package depends on `z3-solver` and on no array library (NumPy, JAX, torch, and MLX are not required). It installs alongside any NumPy 2 or with no array library at all. NumPy and torch dtypes and NumPy integer scalars are recognized by type metadata without importing those libraries. The trade-off is that shaperules describes each library from outside, so the oracle tests in CI hold every rule and table against the real libraries.

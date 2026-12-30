@@ -159,20 +159,13 @@ nav:
           - From tested to proven: internals/deciding.md
           - "Other libraries: measured": internals/other-libraries.md
           - Performance: internals/performance.md
-      - Design records:
-          - Design: internals/design.md
-          - Layouts: internals/layouts.md
+      - Architecture:
+          - Core design and proof engine: internals/design.md
+          - Multi-library architecture: internals/libraries.md
           - Runs of axes: internals/runs.md
-          - Cases: internals/cases.md
-          - Preconditions of a chain: internals/requires.md
-          - Other libraries: internals/other-libraries-design.md
-          - Python ints by value: internals/int-values-design.md
-          - Operators and 0-d operands: internals/operators-design.md
-          - Supported arguments: internals/supported-arguments-design.md
-          - Algebraic graph repair and adapters: internals/graph-repair-design.md
-          - SMT solver: internals/smt-solver-design.md
-          - Pairwise not_equal and matmul runs: internals/facts-neq-matmul-runs-design.md
-          - Layout Diophantine solver: internals/diophantine-solver-design.md
+          - Cases and preconditions: internals/cases-and-requires.md
+          - Layouts: internals/layouts.md
+          - Graph repair and adapters: internals/graph-repair.md
       - The project:
           - Limitations and roadmap: internals/limitations.md
           - Development: contributing.md

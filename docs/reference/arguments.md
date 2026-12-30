@@ -2,7 +2,7 @@
 
 Every rule checks the form of each argument before it reads any of them. This page lists the forms each kind of argument takes. Every other form is unsupported: the rule raises `sr.UnsupportedArgument`, whatever NumPy, torch or JAX would do with it.
 
-The forms are the ones people write: Python ints, signed and small unsigned NumPy integer scalars, Python bools, tuples, lists, formulas and element types. Reading every object a library happens to accept—or modelling C-integer overflow (including narrow NumPy scalar overflow in `np.tile`, such as `np.tile(x, np.uint8(4))`, which multiplies the size by the count in `uint8`), `np.uint64` wrap-around, NumPy arrays as control arguments, `np.bool_` flags or ragged nested lists—kept giving wrong answers for spellings nobody uses ([#186](https://github.com/sofeikov/shaperules/issues/186), [Supported arguments: design](../internals/supported-arguments-design.md)).
+The forms are the ones people write: Python ints, signed and small unsigned NumPy integer scalars, Python bools, tuples, lists, formulas and element types. Reading every object a library happens to accept—or modelling C-integer overflow (including narrow NumPy scalar overflow in `np.tile`, such as `np.tile(x, np.uint8(4))`, which multiplies the size by the count in `uint8`), `np.uint64` wrap-around, NumPy arrays as control arguments, `np.bool_` flags or ragged nested lists—kept giving wrong answers for spellings nobody uses ([#186](https://github.com/sofeikov/shaperules/issues/186), [Core design and proof engine](../internals/design.md#argument-gate-and-multi-fault-refusals)).
 
 ## The exception
 

@@ -16,7 +16,7 @@ Described in [The three answers](../guide/answers.md). Every rule raises `Unsupp
 
 Module `shaperules.cases`. The module itself is exported, so it is `sr.cases`. At the top level: `Case`, `Cases`, `Condition`, `Split`. The builders, `compare`, `divides`, `all_of`, `any_of` and `negate`, and the condition classes are reached through the module.
 
-Described in [The three answers](../guide/answers.md#the-cases) and [Cases: design](../internals/cases.md).
+Described in [The three answers](../guide/answers.md#the-cases) and [Cases and preconditions](../internals/cases-and-requires.md).
 
 ::: shaperules.cases
 
@@ -112,7 +112,7 @@ Described in [Repairs](../guide/repairs.md).
 
 Module `shaperules.adapters`. At the top level: `synthesize_adapter`, `Adapter`, `Adapters`, `AdapterStep`, `AdapterOp` (`AdapterOp` is defined in `shaperules.rules` and re-exported from `shaperules.adapters` and the top level).
 
-Described in [Adapters](../guide/adapters.md) and [Algebraic graph repair and adapters: design](../internals/graph-repair-design.md).
+Described in [Adapters](../guide/adapters.md) and [Graph repair and adapters](../internals/graph-repair.md).
 
 ::: shaperules.adapters
 
@@ -120,7 +120,7 @@ Described in [Adapters](../guide/adapters.md) and [Algebraic graph repair and ad
 
 Module `shaperules.graph`. At the top level: `repair_graph`, `GraphRepair`, `StepEdit`, `EdgeEdit`.
 
-Described in [Graph repairs](../guide/graph-repairs.md) and [Algebraic graph repair and adapters: design](../internals/graph-repair-design.md).
+Described in [Graph repairs](../guide/graph-repairs.md) and [Graph repair and adapters](../internals/graph-repair.md).
 
 ::: shaperules.graph
 
@@ -128,7 +128,7 @@ Described in [Graph repairs](../guide/graph-repairs.md) and [Algebraic graph rep
 
 Module `shaperules.chains`. At the top level: `requires`. The types `Chain`, `Step`, `Ref`, `Precondition`, `Path`, `Open` and `GuardParts` are imported from `shaperules.chains`.
 
-Described in [Preconditions of a chain](../guide/requires.md) and [Preconditions of a chain: design](../internals/requires.md).
+Described in [Preconditions of a chain](../guide/requires.md) and [Cases and preconditions](../internals/cases-and-requires.md#part-2-preconditions-of-a-chain).
 
 ::: shaperules.chains
 
@@ -168,7 +168,7 @@ Every library also takes two limits, off by default: `max_axes`, the most axes a
 
 A `Dialect` also has `bugs`, the rules where the library has a bug, each with what finds the calls it breaks: those answer `Unknown`, naming the library and the bug. See [JAX](../guide/jax.md), [torch](../guide/torch.md), [MLX](../guide/mlx.md) and [array-api-strict](../guide/array-api-strict.md).
 
-Described in [Other libraries: design](../internals/other-libraries-design.md#4-the-public-face).
+Described in [Multi-library architecture](../internals/libraries.md#the-dialect-facade).
 
 ::: shaperules.library
     options:

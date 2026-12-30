@@ -11,6 +11,12 @@ Short rules for agents working in this repository; Claude Code reads them throug
 - A property-test failure is never "pre-existing on `main`" or "unrelated to this change": file it as an issue with the failing case Hypothesis printed (unless one is open), pin it with `@example(...)`, and fix it or leave it filed. Local runs replay every worktree's failures, so one another session found shows up in yours: that is a bug on `main`, not noise. [When a property test fails](docs/contributing.md#when-a-property-test-fails) gives the details.
 - Generated files are regenerated, never edited by hand: `_tables.py`, `_libraries/*_types.py`, `_libraries/raises.py`, `_found.py`, `tools/comparison.json`, the golden capture. [docs/contributing.md](docs/contributing.md) gives each command.
 
+## Architecture docs
+
+- Do not write a new design document for every issue, pull request, refactor, or small feature. Keep PR plans, open questions, sub-issue breakdowns, and migration checklists in the GitHub issue or pull request body, not in `docs/internals/`.
+- `docs/internals/` holds one living, evergreen architecture page per major subsystem, accompanying the user guide. When a change updates an existing subsystem, update its owning page in place. Add a new page under `docs/internals/` only for a genuinely distinct major subsystem.
+- Write committed documentation in present tense describing what is built. Never add status banners (`!!! note "Status: ..."`, `"Nothing on this page is built yet"`), "Open design decisions", "Implementation milestones", "Sub-issues", or "Proposal vs. As built" sections.
+
 ## Release notes
 
 Releases gather short fragments left by pull requests under `release-notes/upcoming/` using `towncrier`.
