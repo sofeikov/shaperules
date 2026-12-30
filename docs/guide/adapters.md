@@ -80,7 +80,7 @@ True
 
 ```
 
-Only NumPy's buffers are modelled. For every other library, `view` is `Unknown`, `guard` is `FALSE` and `complete` is False, except for the identity, which has no step and is a proven view.
+Only NumPy's buffers are modelled. For every other library, `view` is `Unknown`, `guard` is `FALSE` and `complete` is False, except for the identity, which has no step and is a proven view. Passing `prove_view=False` gives the same behavior under NumPy: it skips view and layout proofs for non-identity pipelines (while still validating `layout`), so callers that only need shape-valid pipelines avoid layout-proof cost. Under `prove_view=False`, `zero_copy=True` keeps non-identity pipelines because none is proven to copy.
 
 ```python
 >>> on_torch = sr.library("torch").synthesize_adapter((2, 3, 4), expect=(4, 3, 2))[0]
@@ -131,4 +131,4 @@ reshape((N, M, 3, 4)) True
 
 `max_candidates=1` gives the first pipeline of the full list and proves little else, so ask for as many as you need (`1` to `1,024`, `adapters.MAX_CANDIDATES`, default `64`). The search stops at a fixed amount of work, never at a time, so an answer does not depend on the machine. For a shape with many equal axes it may leave some pipelines out. The returned `Adapters` tuple has a read-only `truncated` flag: it is True whenever `max_candidates` or an internal search limit cut the list short, and False when the tuple holds every adapter the search can reach. `Adapter.complete` is about the view guard, not about whether the list was cut short.
 
-A target gives every size: `-1` raises `ValueError`. Every returned adapter is verified forward through the active `Dialect`'s shape rules and (for NumPy) `shaperules.layout` and `sr.requires(..., no_copy=True)`.
+A target gives every size: `-1` raises `ValueError`. Every returned adapter is verified forward through the active `Dialect`'s shape rules and, when `prove_view=True` for NumPy, through `shaperules.layout` and `sr.requires(..., no_copy=True)`.

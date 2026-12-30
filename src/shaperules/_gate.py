@@ -642,6 +642,7 @@ TABLE: dict[Rule, dict[str, Kind]] = {
         "allow_insert": BOOL,
         "allow_guarded": BOOL,
         "max_candidates": LIMIT,
+        "prove_view": BOOL,
     },
     Rule.REQUIRES: {"chain": CHAIN, "facts": FACTS, "expect": SHAPE_OR_NONE, "max_paths": LIMIT, "no_copy": BOOL},
     Rule.SYNTHESIZE_ADAPTER: {
@@ -651,6 +652,7 @@ TABLE: dict[Rule, dict[str, Kind]] = {
         "layout": LAYOUT_OR_NONE,
         "zero_copy": BOOL,
         "max_candidates": LIMIT,
+        "prove_view": BOOL,
     },
     # Element types.
     Rule.CAN_CAST: {"source": DTYPE, "target": DTYPE, "casting": CASTING},

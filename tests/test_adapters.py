@@ -1265,3 +1265,49 @@ def test_adapter_stores_inversions_and_preserves_hash_equality_repr_and_pickle()
         )
         assert rebuilt == adapter and hash(rebuilt) == hash(adapter)
         assert "_inversions" not in repr(adapter)
+
+
+def test_synthesize_adapter_prove_view_false() -> None:
+    """Issue #504: `prove_view=False` skips view proofs for non-identity pipelines while keeping validation."""
+    numpy_lib = sr.library("numpy")
+    jax_lib = sr.library("jax")
+
+    # Default `prove_view=True` still proves views and copies.
+    proven_view = sr.synthesize_adapter(("B", "T", "H*D"), expect=("B", "H", "T", "D"))[0]
+    assert proven_view.view == Known(True) and proven_view.guard == TRUE and proven_view.complete is True
+    proven_copy = sr.synthesize_adapter((2, 3, 4, 5), expect=(2, 4, 15), max_candidates=1)[0]
+    assert proven_copy.view == Known(False) and proven_copy.guard == FALSE and proven_copy.complete is True
+
+    for call in (sr.synthesize_adapter, numpy_lib.synthesize_adapter, jax_lib.synthesize_adapter):
+        found = call(("B", "T", "H*D"), expect=("B", "H", "T", "D"), prove_view=False)
+        assert found
+        assert str(found[0]) == "reshape((B, T, H, D)); swapaxes(1, 2)"
+        for adapter in found:
+            assert isinstance(adapter.view, Unknown)
+            assert adapter.zero_copy is None
+            assert adapter.guard == FALSE
+            assert adapter.complete is False
+
+        identity = call(("n", "n"), expect=("n", "n"), prove_view=False)[0]
+        assert identity.steps == ()
+        assert identity.view == Known(True)
+        assert identity.zero_copy is True
+        assert identity.guard == TRUE
+        assert identity.complete is True
+
+    # Under `prove_view=False`, `zero_copy=True` keeps non-identity pipelines because none is proven to copy.
+    kept = numpy_lib.synthesize_adapter((2, 3, 4, 5), expect=(2, 4, 15), zero_copy=True, prove_view=False)
+    assert kept and isinstance(kept[0].view, Unknown) and kept[0].zero_copy is None
+    assert kept[0].guard == FALSE and kept[0].complete is False
+
+    # `layout` validation still runs when `prove_view=False`.
+    with pytest.raises(TypeError, match="Layout"):
+        sr.synthesize_adapter(("n",), expect=("n",), layout="bad", prove_view=False)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="layout has shape"):
+        sr.synthesize_adapter(("n",), expect=("n",), layout=sr.layout.c_order(("m",)), prove_view=False)
+
+    # Gate rejects non-bool `prove_view` values.
+    for bad in (0, 1, None, np.True_):
+        for call in (sr.synthesize_adapter, numpy_lib.synthesize_adapter):
+            with pytest.raises(sr.UnsupportedArgument):
+                call(("n",), expect=("n",), prove_view=bad)  # type: ignore[arg-type]

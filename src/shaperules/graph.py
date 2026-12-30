@@ -350,6 +350,7 @@ def repair_graph(
     allow_insert: bool = True,
     allow_guarded: bool = False,
     max_candidates: int = 64,
+    prove_view: bool = True,
 ) -> tuple[GraphRepair, ...]:
     """Find minimal proven repairs for a `Chain` using bidirectional shape demands.
 
@@ -357,8 +358,8 @@ def repair_graph(
     bounded meet-semilattice, synthesizes in-place `StepEdit`s and optional
     `EdgeEdit` adapter insertions, and verifies every candidate forward through
     the shape rules. For NumPy the layout of what an adapter reads is followed
-    through the repaired chain, so `Adapter.view` says whether that call keeps
-    the buffer. An edit that writes the same call in another way, such as
+    through the repaired chain when `prove_view=True`, so `Adapter.view` says
+    whether that call keeps the buffer. An edit that writes the same call in another way, such as
     `axis=-1` for the last axis by its number, is never proposed. A spelling
     the library refuses is another call: NumPy takes no `axis=[0]` in a sum,
     so `axis=0` repairs it.
@@ -395,6 +396,10 @@ def repair_graph(
             32 cases (2 levels deep), with a budget of 512 non-syntactic cases
             across one call; past either limit it keeps the repair.
         max_candidates: Maximum number of ranked repairs returned (1 to `MAX_CANDIDATES`).
+        prove_view: When False, skip layout tracking for intermediate steps and
+            skip view proofs for synthesized `EdgeEdit` adapters. Non-identity
+            adapters report `view=Unknown(...)`, `guard=FALSE`, and
+            `complete=False`.
 
     Returns:
         Repairs sorted by: proven before conditional, fewer edits, `StepEdit`
@@ -444,6 +449,7 @@ def repair_graph(
         allow_insert=allow_insert,
         allow_guarded=allow_guarded,
         max_candidates=max_candidates,
+        prove_view=prove_view,
     )
 
 
@@ -457,6 +463,7 @@ def _repair_graph_bound(
     allow_insert: bool = True,
     allow_guarded: bool = False,
     max_candidates: int = 64,
+    prove_view: bool = True,
 ) -> tuple[GraphRepair, ...]:
     """Run `repair_graph` verifying steps through `dialect` when provided."""
     if not isinstance(chain, Chain):
@@ -473,7 +480,7 @@ def _repair_graph_bound(
         raise ValueError(f"max_candidates must be an int between 1 and {MAX_CANDIDATES}, not {max_candidates!r}")
 
     wanted = None if expect is None else as_shape(expect)
-    search = _Search(chain, wanted, facts, dialect, allow_guarded)
+    search = _Search(chain, wanted, facts, dialect, allow_guarded, prove_view)
     if search.run(search.user).standing is _Standing.PROVEN:
         return (_build_repair((), chain, _forward_pass(chain, facts, dialect)[0], TRUE),)
     found = search.repairs(max_edits, allow_insert)
@@ -491,7 +498,13 @@ class _Search:
     """
 
     def __init__(
-        self, chain: Chain, wanted: Shape | None, facts: Facts | None, dialect: Any | None, allow_guarded: bool
+        self,
+        chain: Chain,
+        wanted: Shape | None,
+        facts: Facts | None,
+        dialect: Any | None,
+        allow_guarded: bool,
+        prove_view: bool = True,
     ) -> None:
         self.chain = chain
         self.wanted = wanted
@@ -499,6 +512,7 @@ class _Search:
         self.facts = facts
         self.dialect = dialect
         self.allow_guarded = allow_guarded
+        self.prove_view = prove_view
         prefix = "\0"
         while any(name.startswith(prefix) for name in chain.inputs):
             prefix += "\0"
@@ -642,7 +656,7 @@ class _Search:
             other = held if isinstance(held, (_Scalar, _Unlaid)) else None
             made = _synthesize_adapter_bound(
                 self.dialect, source, fed.target, facts=self.facts, layout=layout, held=other,
-                max_candidates=_MAX_ADAPTERS[0],
+                max_candidates=_MAX_ADAPTERS[0], prove_view=self.prove_view,
             )
             self._adapters[key] = tuple(adapter for adapter in made if adapter.steps)
         return self._adapters[key]
@@ -651,7 +665,7 @@ class _Search:
         """What NumPy gives for an input, or for a step of the user's chain with `edits`. None stands for C order."""
         if isinstance(to, str):
             return self.chain.layouts.get(to)
-        if self.dialect is not None and self.dialect.name != "numpy":
+        if not self.prove_view or (self.dialect is not None and self.dialect.name != "numpy"):
             return None
         before = [edit for edit in edits if (edit.step if isinstance(edit, StepEdit) else edit.consumer) <= to]
         key = (to, shape, *(
