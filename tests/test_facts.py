@@ -24,7 +24,7 @@ from shaperules.chains import Chain, Ref, Step
 from shaperules.dims import names as dim_names
 from shaperules.dims import sub
 
-from .oracle import NAMES, SIZES, check, empty, formulas, integers, seen, shapes, xp
+from .oracle import NAMES, SIZES, check, check_cases, empty, formulas, integers, seen, shapes, xp
 from .test_shape_rules import (
     RUNS,
     axis_arguments,
@@ -283,6 +283,10 @@ def test_index(shape: tuple[str, ...], key: Any, f: sr.Facts) -> None:
 
 @RUNS
 @given(shapes(max_rank=3), reshape_targets(), facts())
+# n == k canonicalizes n to k; reshape must rewrite the quotient back to call-local n (#485).
+@example(("1", "m+n", "(m+1)*n"), (-1, "m*n"), sr.Facts().at_least("k", 1).equal("m", 1).equal("n", "k"))
+# Same canonical alias in Unknown.cases when m*n may be 0 (#485).
+@example(("1", "m+n", "(m+1)*n"), (-1, "m*n"), sr.Facts().equal("m", 1).equal("n", "k"))
 def test_reshape(shape: tuple[str, ...], target: tuple[str | int, ...], f: sr.Facts) -> None:
     asked = [-1 if d == -1 else seen([d])[0] for d in target]
     named = [d for d in target if d != -1]
@@ -2168,5 +2172,95 @@ def test_bounds_nested_divisions_linear_work(monkeypatch: pytest.MonkeyPatch) ->
     assert ans_within == Known((sr.dims.sub(sr.dim(size14), 1),))
 
 
+def test_reshape_canonical_alias_keeps_call_local_names() -> None:
+    # Both #485 cases must emit call-local `2*n + 2`, never foreign alias `k`.
+    f_pos = sr.Facts().at_least("k", 1).equal("m", 1).equal("n", "k")
+    known = sr.reshape(("1", "m+n", "(m+1)*n"), (-1, "m*n"), facts=f_pos)
+    assert known == Known((sr.dim("2*n + 2"), sr.dim("m*n")))
+    assert set(dim_names(known.value)) == {"m", "n"}
 
+    f_zero = sr.Facts().equal("m", 1).equal("n", "k")
+    uncertain = sr.reshape(("1", "m+n", "(m+1)*n"), (-1, "m*n"), facts=f_zero)
+    assert isinstance(uncertain, Unknown)
+    assert uncertain.likely == Known((sr.dim("2*n + 2"), sr.dim("m*n")))
+    assert uncertain.cases is not None
+    assert uncertain.cases.at({"m": 1, "n": 1}) == Known((4, 1))
+    assert isinstance(uncertain.cases.at({"m": 1, "n": 0}), Refused)
+    for split in uncertain.cases.splits:
+        for case in split.cases:
+            assert "k" not in case.when.names()
+            if isinstance(case.then, Known):
+                assert "k" not in dim_names(case.then.value)
+
+    # Multiple aliases in `allowed` pick the alphabetically smallest call-local name deterministically.
+    f_multi = sr.Facts().at_least("a", 1).equal("m", 1).equal("n", "a").equal("p", "a")
+    multi = sr.reshape(("1", "m+n", "(m+1)*p"), (-1, "m*p"), facts=f_multi)
+    assert multi == Known((sr.dim("2*n + 2"), sr.dim("m*p")))
+
+    # Factored reshape, floor-scaled reshape, reduced cases, and slice cancellation keep call-local `n`.
+    f_even = sr.Facts().equal("m", 1).equal("n", "k").multiple_of("n", 2).at_least("n", 1)
+    assert sr.reshape(("m + n + 1", "n"), ("2*m*n", -1), facts=f_even) == Known((sr.dim("2*m*n"), sr.dim("n//2 + 1")))
+    assert sr.reshape(("n//2", "2*(m+n)"), ("m*n", -1), facts=f_even) == Known((sr.dim("m*n"), sr.dim("n + 1")))
+    f_red = sr.Facts().equal("m", 1).equal("n", "k")
+    reduced = sr.reshape(("m+n", "n"), ("2*m*n", -1), facts=f_red)
+    assert isinstance(reduced, Unknown) and reduced.cases is not None
+    assert reduced.cases.at({"m": 1, "n": 3}) == Known((6, 2))
+    assert isinstance(reduced.cases.at({"m": 1, "n": 2}), Refused)
+    for split in reduced.cases.splits:
+        for case in split.cases:
+            assert "k" not in case.when.names()
+            if isinstance(case.then, Known):
+                assert "k" not in dim_names(case.then.value)
+
+    assert sr.slice_length("2*n + m", slice(sr.dim("n + 1"), None), facts=f_red) == Known(sr.sym("n"))
+    f_step = sr.Facts().equal("m", 1).equal("n", "k").at_least("n", 1)
+    assert sr.slice_length("(m+1)*n", slice(None, None, sr.dim("m*n")), facts=f_step) == Known(2)
+    assert sr.slice_length("m*n + n*n", slice(None, None, sr.dim("m*n")), facts=f_step) == Known(sr.dim("n + 1"))
+
+
+def test_facts_only_reshape_quotient_and_oracle_multi_witness() -> None:
+    # A genuinely `Facts`-only quotient (no call-local alias) still resolves and passes `held` / `oracle.check`.
+    f_known = sr.Facts().equal("n", "m*k").at_least("m", 1)
+    ans_known = held(
+        lambda **kw: sr.reshape(("n",), ("m", -1), **kw),
+        f_known,
+        [("n",), ("m",)],
+        lambda real: np.reshape(empty(real[0]), (real[1][0], -1)),
+    )
+    assert ans_known == Known((sr.sym("m"), sr.sym("k")))
+
+    f_cases = sr.Facts().equal("n", "m*k")
+    ans_cases = held(
+        lambda **kw: sr.reshape(("n",), ("m", -1), **kw),
+        f_cases,
+        [("n",), ("m",)],
+        lambda real: np.reshape(empty(real[0]), (real[1][0], -1)),
+    )
+    assert isinstance(ans_cases, Unknown) and ans_cases.cases is not None
+    assert ans_cases.likely == Known((sr.sym("m"), sr.sym("k")))
+
+    # An unconstrained foreign name in `Known` or `Unknown.cases` must fail `oracle.check` across witnesses.
+    f_open = sr.Facts().at_least("m", 1)
+    bogus_known = Known((sr.sym("k"),))
+    with pytest.raises(AssertionError):
+        check(
+            bogus_known,
+            [("m",)],
+            lambda real: np.reshape(empty(real[0]), (-1,)),
+            facts=f_open,
+        )
+
+    bogus_cases = sr.Cases((
+        sr.cases.Split((
+            sr.cases.Case(sr.cases.compare("m", ">=", 1), Known((sr.sym("k"),))),
+            sr.cases.Case(sr.cases.compare("m", "<=", 0), Known((0,))),
+        )),
+    ))
+    with pytest.raises(AssertionError):
+        check_cases(
+            bogus_cases,
+            [("m",)],
+            lambda real: np.reshape(empty(real[0]), (-1,)),
+            facts=sr.Facts(),
+        )
 

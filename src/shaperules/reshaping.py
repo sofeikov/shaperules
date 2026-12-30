@@ -230,6 +230,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
                 and fixed is not None
                 and (isinstance(fixed, AnyDim) or never_negative(fixed))
             ):
+                fixed = known._prefer_names(fixed, allowed)
                 is_pos = at_least(fixed_rest, 1)
                 if set(names(fixed)) <= allowed:
                     # Only where the facts fix a name of the other sizes, or the other sizes are not an integer.
@@ -286,6 +287,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
                 return Refused(mismatch)
             q = 0 if isinstance(num, int) and num == 0 else exact_div(num, den)
             if q is not None and (isinstance(q, AnyDim) or never_negative(q)):
+                q = known._prefer_names(q, allowed)
                 is_pos = at_least(rest, 1) or at_least(den, 1)
                 if set(names(q)) <= allowed:
                     return _found_quotient(q, rest, is_pos, filled, mismatch)
@@ -299,6 +301,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
                 if verdict is True:
                     hole = floordiv(num, den)
                     if not isinstance(hole, AnyDim) and never_negative(hole):
+                        hole = known._prefer_names(hole, allowed)
                         if set(names(hole)) <= allowed:
                             return Known(filled(hole))
                         if fallback_fixed is None or not fallback_pos:
@@ -310,6 +313,7 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
                     return Refused(mismatch)
                 if factored is not None:
                     hole, is_pos = factored
+                    hole = known._prefer_names(hole, allowed)
                     is_pos = is_pos or at_least(rest, 1)
                     if set(names(hole)) <= allowed:
                         return _found_quotient(hole, rest, is_pos, filled, mismatch)
@@ -322,6 +326,11 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
             if isinstance(fixed_total, AnyDim) or isinstance(fixed_rest, (AnyDim, int)):
                 continue
             cand = _reduce_quotient(fixed_total, fixed_rest)
+            if cand is not None:
+                c_base = known._prefer_names(cand[0], allowed)
+                c_q = known._prefer_names(cand[1], allowed)
+                if not isinstance(c_base, AnyDim) and not isinstance(c_q, AnyDim):
+                    cand = (c_base, c_q, cand[2])
             if cand is not None and set(forms.names(cand[0])) <= allowed and set(forms.names(cand[1])) <= allowed:
                 if _always_nonpositive(cand[0]) or _never_divides(cand[1], cand[2]):
                     return Refused(mismatch)
@@ -571,6 +580,7 @@ def _factored_reshape(
         if verdict is True and (isinstance(q, AnyDim) or never_negative(q)):
             hole = floordiv(q, k)
             if not isinstance(hole, AnyDim):
+                hole = known._prefer_names(hole, keep)
                 is_pos = at_least(den, 1)
                 if set(names(hole)) <= keep:
                     if is_pos:

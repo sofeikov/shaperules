@@ -91,14 +91,23 @@ def _cancel(value: Dim, facts: Facts | None) -> Dim:
     """Pick a simpler equivalent form of `value` under `facts` when equalities cancel terms."""
     if facts is None or not facts._fixed or not isinstance(value, PolyForm):
         return value
+    allowed = set(forms.names(value))
     best: Dim = value
     best_terms = len(value.terms)
+    best_local = True
     for (way,) in facts._ways(value):
         if isinstance(way, int):
             return way
-        if isinstance(way, PolyForm) and len(way.terms) < best_terms:
-            best = way
-            best_terms = len(way.terms)
+        if isinstance(way, PolyForm):
+            way = facts._prefer_names(way, allowed)
+            if isinstance(way, int):
+                return way
+            if isinstance(way, PolyForm):
+                is_local = set(forms.names(way)) <= allowed
+                if len(way.terms) < best_terms or (len(way.terms) == best_terms and is_local and not best_local):
+                    best = way
+                    best_terms = len(way.terms)
+                    best_local = is_local
     return best
 
 
@@ -905,12 +914,20 @@ def _symbolic_ceil_div(span: Dim, k: Dim) -> Dim | None:
         return found
     facts = ACTIVE.get()
     if facts is not None and facts._fixed:
+        allowed = {*forms.names(span), *forms.names(k)}
+        fallback: Dim | None = None
         for s_span, s_k in facts._ways(span, k):
             if (s_span, s_k) == (span, k):
                 continue
             found = _check_pair(s_span, s_k)
             if found is not None:
-                return found
+                found = facts._prefer_names(found, allowed)
+                if set(forms.names(found)) <= allowed:
+                    return found
+                if fallback is None:
+                    fallback = found
+        if fallback is not None:
+            return fallback
     return None
 
 

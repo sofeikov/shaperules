@@ -46,7 +46,7 @@ import os
 import re
 import sys
 import warnings
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -549,36 +549,52 @@ def check(
         assert not isinstance(answer, Unknown), f"no answer for known sizes: {answer}"
     if isinstance(answer, Unknown) and answer.cases is not None:
         check_cases(answer.cases, inputs, numpy_call, facts)
+    answer_names: set[str] = set()
+    if isinstance(answer, Known):
+        answer_names = set(sr.dims.names(answer.value))
+    elif versions is not None and isinstance(answer, Unknown) and isinstance(answer.likely, Known):
+        answer_names = set(sr.dims.names(answer.likely.value))
     for sizes in assignments(*inputs):
-        if facts is not None and not satisfiable(facts, sizes):
-            continue
+        extra = answer_names - sizes.keys()
+        if facts is not None:
+            if extra:
+                witnesses = list(satisfying(facts, sizes, extra))
+                if not witnesses:
+                    continue
+            else:
+                if not satisfiable(facts, sizes):
+                    continue
+                witnesses = [sizes]
+        else:
+            witnesses = [sizes]
         actual = [at(shape, sizes) for shape in inputs]
         if any(shape is None for shape in actual):
             continue
         real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc]
         if unmeasured(real):
             continue
-        where = f"at {sizes}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
-        if isinstance(answer, Known):
-            assert not isinstance(real, BaseException), where
-            assert matches(answer.value, sizes, real), where
-        elif isinstance(answer, Refused):
-            assert refused_as(real, answer.refusal.raises), where
-        elif versions is not None:
-            direction, raises, since = versions
-            likely = answer.likely
-            if direction == "before":
-                if NUMPY_VERSION < since:
-                    assert refused_as(real, raises), where
-                elif isinstance(likely, Refused):
-                    assert refused_as(real, likely.refusal.raises), where
-                else:
-                    assert isinstance(likely, Known) and not isinstance(real, BaseException), where
-                    assert matches(likely.value, sizes, real), where
-            elif NUMPY_VERSION >= since:
-                assert refused_as(real, raises), where
-            else:
+        for witness in witnesses:
+            where = f"at {witness}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
+            if isinstance(answer, Known):
                 assert not isinstance(real, BaseException), where
+                assert matches(answer.value, witness, real), where
+            elif isinstance(answer, Refused):
+                assert refused_as(real, answer.refusal.raises), where
+            elif versions is not None:
+                direction, raises, since = versions
+                likely_ans = answer.likely
+                if direction == "before":
+                    if NUMPY_VERSION < since:
+                        assert refused_as(real, raises), where
+                    elif isinstance(likely_ans, Refused):
+                        assert refused_as(real, likely_ans.refusal.raises), where
+                    else:
+                        assert isinstance(likely_ans, Known) and not isinstance(real, BaseException), where
+                        assert matches(likely_ans.value, witness, real), where
+                elif NUMPY_VERSION >= since:
+                    assert refused_as(real, raises), where
+                else:
+                    assert not isinstance(real, BaseException), where
     if facts is not None and not facts.holds(LARGE):
         return
     if likely and isinstance(answer, Unknown) and answer.likely is not None and not _mentions_hidden(inputs):
@@ -586,6 +602,20 @@ def check(
 
 
 LARGE = {"k": 7, "m": 8, "n": 9}
+
+
+def _cases_names(cases: sr.Cases) -> set[str]:
+    """Every size name mentioned in `cases`'s fixed parts, conditions, or known branches."""
+    found: set[str] = set()
+    for part in cases.parts:
+        if isinstance(part, sr.cases.Split):
+            for case in part.cases:
+                found.update(case.when.names())
+                if isinstance(case.then, Known):
+                    found.update(sr.dims.names(case.then.value))
+        else:
+            found.update(sr.dims.names(part))
+    return found
 
 
 def check_cases(
@@ -600,30 +630,73 @@ def check_cases(
     as Python agrees, and NumPy does what the cases say: the shape, or the
     exception. Unlike `likely`, the cases are checked everywhere.
     """
+    case_names = _cases_names(cases)
     for sizes in assignments(*inputs):
-        if facts is not None and not satisfiable(facts, sizes):
-            continue
+        extra = case_names - sizes.keys()
+        if facts is not None:
+            if extra:
+                witnesses = list(satisfying(facts, sizes, extra))
+                if not witnesses:
+                    continue
+            else:
+                if not satisfiable(facts, sizes):
+                    continue
+                witnesses = [sizes]
+        else:
+            witnesses = [sizes]
         actual = [at(shape, sizes) for shape in inputs]
         if any(shape is None for shape in actual):
             continue
-        for split in cases.splits:
-            for case in split.cases:
-                held = case.when.holds(sizes)
-                assert eval(str(case.when), {}, dict(sizes)) == held, f"{case.when} printed differs at {sizes}"
-            holding = [case for case in split.cases if case.when.holds(sizes)]
-            assert len(holding) == 1, f"at {sizes}: {len(holding)} cases of {split} hold"
-        claimed = cases.at(sizes)
+        for witness in witnesses:
+            for split in cases.splits:
+                for case in split.cases:
+                    held = case.when.holds(witness)
+                    assert eval(str(case.when), {}, dict(witness)) == held, f"{case.when} printed differs at {witness}"
+                holding = [case for case in split.cases if case.when.holds(witness)]
+                assert len(holding) == 1, f"at {witness}: {len(holding)} cases of {split} hold"
         real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc]
         if unmeasured(real):
             continue
-        where = f"at {sizes}, shapes {actual}: numpy gave {real!r}, the cases said {claimed}"
-        if isinstance(claimed, Known):
-            assert not isinstance(real, BaseException), where
-            assert matches(claimed.value, sizes, real), where
-        elif isinstance(claimed, Unknown):
+        for witness in witnesses:
+            claimed = cases.at(witness)
+            where = f"at {witness}, shapes {actual}: numpy gave {real!r}, the cases said {claimed}"
+            if isinstance(claimed, Known):
+                assert not isinstance(real, BaseException), where
+                assert matches(claimed.value, witness, real), where
+            elif isinstance(claimed, Unknown):
+                continue
+            else:
+                assert refused_as(real, claimed.refusal.raises), where
+
+
+def _fact_names(facts: sr.Facts) -> set[str]:
+    """Every size name mentioned in `facts`."""
+    found: set[str] = set()
+    for who, relation, bound in facts._stated:
+        if relation == "rank>=":
             continue
-        else:
-            assert refused_as(real, claimed.refusal.raises), where
+        found.add(who)
+        found.update(sr.dims.names(bound))
+    return found
+
+
+def satisfying(
+    facts: sr.Facts,
+    sizes: dict[str, int],
+    extra: Iterable[str] = (),
+    runs: dict[str, tuple[int, ...]] | None = None,
+) -> Iterator[dict[str, int]]:
+    """Every extension of `sizes` over `range(8)` for missing fact or `extra` names that satisfies `facts`."""
+    if not facts.holds(sizes, runs):
+        return
+    missing = sorted((_fact_names(facts) | set(extra)) - sizes.keys())
+    if not missing:
+        yield sizes
+        return
+    for values in itertools.product(range(8), repeat=len(missing)):
+        extended = {**sizes, **dict(zip(missing, values, strict=True))}
+        if facts.holds(extended, runs):
+            yield extended
 
 
 def satisfiable(facts: sr.Facts, sizes: dict[str, int]) -> bool:
@@ -632,11 +705,7 @@ def satisfiable(facts: sr.Facts, sizes: dict[str, int]) -> bool:
     A fact can tie the names of the shapes through a name they do not
     mention: with `m <= n` and `n <= k - 1`, `k = m = 1` is not allowed.
     """
-    missing = [name for name in NAMES if name not in sizes]
-    return any(
-        facts.holds({**sizes, **dict(zip(missing, values, strict=True))})
-        for values in itertools.product(range(8), repeat=len(missing))
-    )
+    return next(satisfying(facts, sizes), None) is not None
 
 
 def _check_likely(
@@ -872,21 +941,33 @@ def check_runs(
     leave a drawn axis out of range (`long_enough`); None uses `LONG_RUNS`.
     """
     if isinstance(answer, (Known, Refused)):
+        answer_names = set(sr.dims.names(answer.value)) if isinstance(answer, Known) else set()
         for sizes, runs in run_assignments(inputs, long):
-            if facts is not None and not (facts.holds(sizes, runs) and satisfiable(facts, sizes)):
-                continue
+            extra = answer_names - sizes.keys()
+            if facts is not None:
+                if extra:
+                    witnesses = list(satisfying(facts, sizes, extra, runs=runs))
+                    if not witnesses:
+                        continue
+                else:
+                    if not (facts.holds(sizes, runs) and satisfiable(facts, sizes)):
+                        continue
+                    witnesses = [sizes]
+            else:
+                witnesses = [sizes]
             actual = [at_runs(shape, sizes, runs) for shape in inputs]
             if any(shape is None for shape in actual):
                 continue
             real = call(lambda actual=actual: numpy_call(actual))  # type: ignore[misc]
             if unmeasured(real):
                 continue
-            where = f"at {sizes} {runs}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
-            if isinstance(answer, Known):
-                assert not isinstance(real, BaseException), where
-                assert matches_runs(answer.value, sizes, runs, real), where
-            else:
-                assert refused_as(real, answer.refusal.raises), where
+            for witness in witnesses:
+                where = f"at {witness} {runs}, shapes {actual}: numpy gave {real!r}, rule said {answer}"
+                if isinstance(answer, Known):
+                    assert not isinstance(real, BaseException), where
+                    assert matches_runs(answer.value, witness, runs, real), where
+                else:
+                    assert refused_as(real, answer.refusal.raises), where
         return
     if not likely or answer.likely is None:
         return
