@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
 from types import EllipsisType
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from . import _fast, _slices
 from ._assemble import (
@@ -58,6 +58,9 @@ from .dims import (
 from .elementwise import _broadcast
 from .facts import Facts, _given, uses_facts
 from .outcome import Doubt, Known, Outcome, Refusal, Refused, Unknown, refused
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 @dataclass(frozen=True, init=False)
@@ -139,7 +142,10 @@ class _Written(IntArray):
         object.__setattr__(self, "kind", kind)
 
 
-IndexItem = int | slice | None | EllipsisType | IntArray | Mask | list[Any] | bool
+if TYPE_CHECKING:
+    IndexItem: TypeAlias = int | np.integer[Any] | slice | None | EllipsisType | IntArray | Mask | list[Any] | bool
+else:
+    IndexItem: TypeAlias = int | slice | None | EllipsisType | IntArray | Mask | list[Any] | bool
 """One item of an index: a basic item, an `IntArray`, a `Mask`, a list, or a bool."""
 
 
@@ -151,7 +157,9 @@ def index(
 
     A basic index holds integers, slices, `None` and at most one `...`. A
     slice's start, stop and step are integers or sizes (`slice(None, k)`,
-    `n - 1`); a step that is a size gives `Unknown`. An integer removes its
+    `n - 1`); a step that is a size is proven where its sign is known (or
+    the axis is empty and the step is not 0) and the length simplifies to a
+    formula or 0, and gives `Unknown` otherwise. An integer removes its
     axis, a slice keeps it with a new size, `None` adds an axis of size 1,
     and `...` stands for the axes not named. An `IntArray`, a `Mask`, a list or a bool makes the index
     advanced: the arrays, masks and integers broadcast together, and their
@@ -1929,7 +1937,11 @@ def slice_length(size: DimLike, item: slice, *, facts: Facts | None = None) -> O
     Args:
         size: The size of the axis.
         item: The slice. Its start, stop and step are integers, sizes
-            (`k`, `n - 1`) or None. A step that is a size has no formula.
+            (`k`, `n - 1`) or None. A step that is a size is proven where
+            it is known to be non-zero (with known sign, or on an empty
+            axis under a library that accepts negative steps) and the
+            length simplifies to a formula or 0; otherwise it gives
+            `Unknown`.
         facts: Facts about the names, which the proofs use. None states none.
 
     Returns:

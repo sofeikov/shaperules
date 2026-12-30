@@ -123,7 +123,7 @@ Proofs hold for every assignment, and 0 is a legal size. Several rules that "obv
 
 ```
 
-A fact says nothing about a value that is not one name, such as "`n` is not 1". Where the code guarantees a non-empty axis, writing its size as `n + 1` also turns the indexing and the reduction into proofs, with no facts:
+A fact is stated about one name, not a compound formula such as `n + 1 != 1`, and cannot express disjunctions (`n == 1 or n == 3`) or non-divisibility (`n % 2 != 0`). Where the code guarantees a non-empty axis, writing its size as `n + 1` also turns the indexing, the reduction and `reshape` with `-1` into proofs, with no facts:
 
 ```python
 >>> sr.index(("n + 1", 4), 0)
@@ -133,11 +133,12 @@ Known(value=(4,))
 >>> sr.reduce(("n + 1", 4), axis=0, needs_elements=True)
 Known(value=(4,))
 
+>>> sr.fmt_shape(sr.reshape(("n + 1", 3, 4), ("n + 1", -1)).unwrap())
+'(n+1, 12)'
+
 ```
 
-It does not help `reshape` with `-1`, where the sum runs into the limit of the formula algebra described above. A fact does.
-
-Where no fact is at hand, the `Unknown` of the indexing, `reshape` and `squeeze` calls above says what each size gives, in its [cases](../guide/answers.md#the-cases), and `cases.valid` is the guard that makes it work. The reductions write no cases: their `Unknown` has a `reason` naming the size that must not be 0, and a `likely` reading.
+Where no fact is at hand, the `Unknown` of the indexing, reduction, `reshape` and `squeeze` calls above says what each size gives, in its [cases](../guide/answers.md#the-cases), and `cases.valid` is the guard that makes it work.
 
 ```python
 >>> answer = sr.reshape(("batch", 3, 4), ("batch", -1))
@@ -148,7 +149,7 @@ batch >= 1
 
 ### Slices
 
-A slice with integer bounds is `Known` where it has one length at every size the axis can take, as `a[5:2]` (0) and `a[-1::-1]` (`n`) do. Where its length depends on the size, as `a[5::-1]`'s does, the answer is `Unknown` with the length on a long axis as the likely one, 6 there, never a negative formula. The sizes the axis can take are read from its bounds only, so `a[-1:1]` on an axis of `2*n`, 0 at every even size, is `Unknown`. A slice with a negative step and a bound that is a size has `ANY` as the likely length, unless it selects nothing at every size. With integer sizes every slice is exact.
+A slice with integer bounds is `Known` where it has one length at every size the axis can take, as `a[5:2]` (0) and `a[-1::-1]` (`n`) do. Where its length depends on the size, as `a[5::-1]`'s does, the answer is `Unknown` with the length on a long axis as the likely one, 6 there, never a negative formula. The reachable sizes reflect the axis's bounds, congruences, excluded values and active facts, so `a[-1:1]` on an axis of `2*n`, 0 at every even size, is `Known((0,))`. A slice with a negative step and a bound that is a size returns `Known(0)` when it selects nothing at every size, and otherwise uses its length on a long axis as the likely reading when settled (`None` when how its bounds compare is unsettled); `ANY` is returned only when a bound, size or span is `ANY`, or when a symbolic step cannot be simplified. With integer sizes every slice is exact.
 
 `slice_length` is precise only where one formula holds for every assignment. It does not answer with a `min` or a `max` of two formulas, so a slice whose length depends on which of two sizes is smaller is `Unknown`. Where a bound is a size, its likely length is the one on a long axis, with the axis's names far larger than the others, and 0 where the ends cross there.
 
@@ -214,7 +215,7 @@ Only NumPy's element-wise ufuncs of one or two inputs are in the tables of `ufun
 
 `reduce_dtype` covers sixteen reductions. The `nan` variants, such as `np.nansum`, are not among them.
 
-The element-type rules are NumPy 2's. NumPy 1 promoted Python numbers by their value, and that is not modelled. The tables describe NumPy 2.1 and later, and the tests run on those. NumPy 2.0 differs in one place: `np.floor`, `np.ceil` and `np.trunc` of an integer or boolean array return floats there, and `ufunc_dtype` answers with the array's own type. NumPy 2.1 differs in another: `np.count_nonzero` of a whole array returns a Python int there, which promotes as a Python number does, where later versions return an `int64` scalar, and `reduce_dtype("count_nonzero", ...)` answers `int64` for both. NumPy 2.1 and 2.2 differ from the later ones in the operator `**`, which read the value of a float exponent and of an exponent with no axes there: `ufunc_dtype("power", ..., operator=True)` answers `Unknown` where they differ, likely the later versions' answer. NumPy 2.3.0 and 2.3.1 differ from all the others in one cell of that operator: a `bool` array `** 2` is `int64` there and `int8` elsewhere, so the answer is `Unknown`, likely `int8`. NumPy 2.1 to 2.5 refuse `np.positive` and unary `+` on a `bool` array or scalar with `TypeError`, while NumPy 2.6 returns `bool`, so `ufunc_dtype("positive", "bool")` answers `Unknown`, likely `bool`.
+The element-type rules are NumPy 2's. NumPy 1 promoted Python numbers by their value, and that is not modelled. The tables describe NumPy 2.1 and later, and the tests run on those. NumPy 2.0 differs in one place: `np.floor`, `np.ceil` and `np.trunc` of an integer or boolean array return floats there, and `ufunc_dtype` answers with the array's own type. NumPy 2.1 and 2.2 differ in another: `np.count_nonzero` of a whole array returns a Python int there, which promotes as a Python number does, where NumPy 2.3 and later return an `int64` scalar, and `reduce_dtype("count_nonzero", ...)` answers `int64` for both. NumPy 2.1 and 2.2 differ from the later ones in the operator `**`, which read the value of a float exponent and of an exponent with no axes there: `ufunc_dtype("power", ..., operator=True)` answers `Unknown` where they differ, likely the later versions' answer. NumPy 2.3.0 and 2.3.1 differ from all the others in one cell of that operator: a `bool` array `** 2` is `int64` there and `int8` elsewhere, so the answer is `Unknown`, likely `int8`. NumPy 2.1 to 2.5 refuse `np.positive` and unary `+` on a `bool` array or scalar with `TypeError`, while NumPy 2.6 returns `bool`, so `ufunc_dtype("positive", "bool")` answers `Unknown`, likely `bool`.
 
 The tables hold the results of a 64-bit platform, where NumPy's default integer has 64 bits. `reduce_dtype("sum", "int8")` is `int64` everywhere. On a platform where NumPy's default integer has 32 bits, NumPy's own answer differs. CI runs on 64-bit Linux only.
 
@@ -232,7 +233,7 @@ A refusal's message is written by shaperules. It is not NumPy's message and it m
 
 `Unknown.likely` is not a proof and is wrong for some assignments by construction. The tests check it only where no name is 0, 1 or equal to another, and do not check it for slices. Treat it as a reading for a diagnostic, never as a fact about a run.
 
-`Unknown.cases`, where a rule writes them, are checked at every assignment of small sizes. Only `broadcast` (and `where`, `clip` and `broadcast_arrays`, which broadcast through it), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`, `dstack`, the reductions that need an element (`reduce`, `arg_reduce`, `reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `index` with integers and slices, `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them, and none of them does for `ANY` or a run of axes. See [Cases: design](cases.md).
+`Unknown.cases`, where a rule writes them, are checked at every assignment of small sizes. Only `broadcast` (and `where`, `clip` and `broadcast_arrays`, which broadcast through it), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`, `dstack`, the reductions that need an element (`reduce`, `arg_reduce`, `reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `index` (integers, slices, `IntArray`, `Mask`, lists, and zero-step checks before a refusal), `squeeze`, `reshape`, and `partition` and `argpartition` for their `kth` write them, and none of them does for `ANY` or a run of axes. See [Cases: design](cases.md).
 
 ## Roadmap
 
@@ -249,6 +250,6 @@ Nothing below has a date.
 - found rules: an answer decided and not only tested (the sizes that suffice, which [From tested to proven](deciding.md) computes for `broadcast`, `index` and `reduce`), an axis as a parameter of the rule, a run of leading axes, where a function raises as the cases of an `Unknown`, and the element types of a function that is not a ufunc;
 - layouts: more proofs that two views do not overlap, and that a loop in place is safe or not, loops in place in orders other than C order, the layout of an element-wise result, and reshaping in Fortran order (see [Layouts: design](layouts.md));
 - runs of axes in the rules outside the trial, and the number of elements of a run (see [Runs of axes: design](runs.md));
-- the cases of an `Unknown` in the rules outside the trial, and facts that hold a condition such as `n != 1` (see [Cases: design](cases.md)).
+- the cases of an `Unknown` in the rules outside the trial, and facts that hold disjunctions, non-divisibility, or inequalities over compound formulas (see [Cases: design](cases.md)).
 
 A rule is added only with a test that holds it against NumPy for every assignment of small sizes, as [Checked against NumPy](checked-against-numpy.md) describes. [Development](../contributing.md) says how to add one.

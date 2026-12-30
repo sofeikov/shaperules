@@ -71,6 +71,14 @@ def normalize_axis(axis: _AxisInt, rank: _AxisInt) -> int | Refused:
     Returns:
         The axis as a non-negative index, or the refusal NumPy's
         `AxisError` stands for.
+
+    Raises:
+        UnsupportedArgument: When `axis` is not an `int` or signed/small
+            NumPy integer in `[-1024, 1024]` (or a tuple or list of at most
+            32 of them, or `None`), or `rank` is not an `int` or
+            signed/small NumPy integer in `[0, 32]`. A bool is not one.
+        TypeError: When `axis` is `None` or a tuple or list, since this
+            function takes one axis.
     """
     return _normalize_axis(_index(axis), _index(rank))
 
@@ -103,6 +111,12 @@ def normalize_axes(axis: Axis, rank: _AxisInt) -> tuple[int, ...] | Refused:
     Returns:
         The axes in the order given, or the refusal for an axis out of
         range (`AxisError`) or named twice (`ValueError`).
+
+    Raises:
+        UnsupportedArgument: When `axis` is not `None`, an `int` or
+            signed/small NumPy integer in `[-1024, 1024]`, or a tuple or
+            list of at most 32 of them, or `rank` is not an `int` or
+            signed/small NumPy integer in `[0, 32]`. A bool is not one.
     """
     rank = _index(rank)
     if axis is None:

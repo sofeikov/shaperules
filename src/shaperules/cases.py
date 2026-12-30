@@ -27,14 +27,16 @@ The places are joined by "and" and not multiplied out: a broadcast with
 five axes in doubt has five places of two or three cases each.
 `Cases.expanded` multiplies them out for a caller that wants one list.
 
-The cases are a trial. `broadcast` (and `where`, `clip` and
-`broadcast_arrays`), `broadcast_to`, `matmul`, `dot`, `inner`, `vecdot`,
-`tensordot`, `concatenate`, `stack`, `hstack`, `vstack`, `column_stack`,
-`dstack`, the reductions that need an element (`reduce`, `arg_reduce`,
-`reduce_shape`), `diff`, `tile`, `repeat`, `pad`, `index` with integers
-and slices, `squeeze`, `reshape`, and `partition` and `argpartition`
-write them. Every other rule, and these where a size is `ANY` or a run
-of axes is involved, leave `cases` as None.
+`broadcast` (and `where`, `clip` and `broadcast_arrays`), `broadcast_to`,
+`matmul`, `dot`, `inner`, `vecdot`, `tensordot`, `concatenate`, `stack`,
+`hstack`, `vstack`, `column_stack`, `dstack`, the reductions that need an
+element (`reduce`, `arg_reduce`, `reduce_shape`, including `average`, whose
+result must hold one), `diff`, `tile`, `repeat`, `pad`, `index` (integers,
+slices, index arrays and masks), `squeeze`, `reshape`, `partition` and
+`argpartition` write them. Every other rule leaves `cases` as None, and
+these do too where a size is `ANY`, a run of axes is involved, or a rule
+hits a case limit or an unmodelled check (such as an unproved symbolic
+slice step).
 """
 from __future__ import annotations
 

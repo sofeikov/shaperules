@@ -57,7 +57,8 @@ from .forms import Floor, PolyForm
 from .layout import Layout, Reshaped, Stride
 from .outcome import Known, Outcome, Unknown
 from .reshaping import reshape
-from .rules import AdapterOp, Rule
+from .rules import AdapterOp as AdapterOp
+from .rules import Rule
 
 _MAX_PLANS = 256
 """Most transport plans explored in one pass of the search."""

@@ -68,15 +68,6 @@ ANY: Final = AnyDim()
 Dim: TypeAlias = int | PolyForm | AnyDim
 """The size of one axis: an integer, a formula over names, or `ANY`."""
 
-if TYPE_CHECKING:
-    DimLike: TypeAlias = int | np.integer[Any] | str | PolyForm | AnyDim
-else:
-    DimLike: TypeAlias = int | str | PolyForm | AnyDim
-"""What the functions of this library accept for a size.
-
-A string is a formula, read by `parse`: `"n"`, `"2*n+1"`, `"(n+1)//2"`,
-`"h*w + 1"`, and `"?"` for `ANY`.
-"""
 
 @dataclass(frozen=True, slots=True)
 class Run:
@@ -113,13 +104,25 @@ class Run:
 ANY_RUN: Final = Run(None)
 """A run of axes nothing is known about, not even that it equals itself."""
 
+if TYPE_CHECKING:
+    DimLike: TypeAlias = int | np.integer[Any] | str | PolyForm | AnyDim | Run
+else:
+    DimLike: TypeAlias = int | str | PolyForm | AnyDim | Run
+"""What the functions of this library accept for a size.
+
+A string is a formula, read by `parse`: `"n"`, `"2*n+1"`, `"(n+1)//2"`,
+`"h*w + 1"`, and `"?"` for `ANY`. `Run` is admitted because indexing a
+`Shape` yields `Dim | Run`; passing an actual `Run` to `dim()` raises
+`TypeError` at runtime.
+"""
+
 Sizes: TypeAlias = tuple[Dim, ...]
 """A shape with no run: one size per axis, so its rank is known."""
 
 Shape: TypeAlias = tuple[Dim | Run, ...]
 """The shape of an array: one size per axis, and at most one `Run` among them."""
 
-ShapeLike: TypeAlias = Sequence[DimLike | Run]
+ShapeLike: TypeAlias = Sequence[DimLike]
 """What the functions of this library accept for a shape: a `tuple` or a `list` of sizes. A text `"*B"` is a run.
 
 The rules take exactly a `tuple` or a `list` (docs/reference/arguments.md): a `range`, a namedtuple or `bytes`,
@@ -326,7 +329,7 @@ def as_shape(value: ShapeLike | str) -> Shape:
             raise TypeError(f"a shape is a tuple, a list or a text, not {kind.__name__}")
     try:
         # Most shapes hold sizes only. `dim` refuses a run, and the loop below reads it.
-        return tuple(map(dim, items))  # type: ignore[arg-type]
+        return tuple(map(dim, items))
     except (TypeError, ValueError):
         pass
     out: list[Dim | Run] = []
@@ -676,7 +679,7 @@ def prod(dims: Iterable[DimLike | Run]) -> Dim:
     """
     out: Dim = 1
     for d in dims:
-        out = mul(out, d)  # type: ignore[arg-type]
+        out = mul(out, d)
     return out
 
 

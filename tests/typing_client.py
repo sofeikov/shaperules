@@ -5,6 +5,7 @@ import numpy as np
 
 import shaperules as sr
 from shaperules import cases, dims, layout
+from shaperules.adapters import AdapterOp
 from shaperules.chains import Chain, Ref, Step
 
 
@@ -55,6 +56,7 @@ def main() -> None:
 
     # 4. Enum vocabularies work wherever rule and operation names are accepted.
     assert sr.Rule.MATMUL.value == "matmul"
+    assert AdapterOp.RESHAPE.value == sr.Rule.RESHAPE.value
     assert sr.AdapterOp.RESHAPE.value == sr.Rule.RESHAPE.value
     assert sr.Product.MATMUL.value == sr.Rule.MATMUL.value
     assert sr.reduce_shape(sr.Reduction.SUM, (2, 3), i0) == sr.Known((3,))
@@ -77,6 +79,17 @@ def main() -> None:
     chain_report = sr.diverge_chain("numpy", "torch", chain)
     assert chain_report.agrees
     assert chain_report.complete
+
+    # 6. Issue #469 typing regressions.
+    rows_dim = sr.matmul(("n", 4), (4, "m")).unwrap()[0]
+    assert sr.fmt(sr.dims.sub(rows_dim, 1)) == "n-1"
+    assert sr.index((3, 4), np.int64(0)) == sr.Known((4,))
+    assert sr.index((3, 4), (np.int64(0), slice(None))) == sr.Known((4,))
+
+    def bug(d: sr.Dialect, name: str) -> bool:
+        return d.bugs.get(name) is not None
+
+    assert bug(sr.library("torch"), "ufunc_dtype")
 
 
 if __name__ == "__main__":

@@ -321,6 +321,8 @@ A refusal about one axis also carries that axis, for a caller that writes its ow
 - For `match-size`, `match-name`, `match-divisible` and `match-negative` it is the axis of the concrete shape, counted from the front, and `sizes` holds the size expected and the size found ([Matching shapes](#matching-shapes)).
 - For `index-out-of-bounds` it is the axis as the message counts it: from the front, or from the back (-1 is the last) for an item after `...` on a shape with a run of axes. `sizes` holds the size of the axis and the integer as written, `(5, -6)` for an index of -6 on an axis of size 5, or the size alone for an array of positions on an axis of size 0, whose values are not known.
 
+- For `argument-overflow` under JAX (`index` and `searchsorted`) it is the axis whose size does not fit the default signed integer, and `sizes` holds `(size,)`. Under MLX (`reshape`, `broadcast_to`, `like`), `axis` is `None`.
+
 For every other kind the axis is `None`.
 
 ```python

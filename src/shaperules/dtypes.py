@@ -625,13 +625,13 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
     Returns:
         True when NumPy casts `source` to `target` under the rule. "safe"
         is not exact representability: `int64` casts safely to `float64`.
-        `Refused` where NumPy raises: `ValueError` for a rule that is not
-        one of NumPy's five (`TypeError` for one that is not a string), of
-        the kind `casting-rule`, and `TypeError` for a Python number given
-        as itself, `1` or `True`, of the kind `cast-python-number`. NumPy
-        reads the target first, then the rule, then the source: a rule
-        that is not one of the five beside a target that is not covered is
-        `Unknown`, since NumPy may not understand the target.
+        `Refused` where NumPy raises: `ValueError` for a `str` rule that is
+        not one of NumPy's five, of the kind `casting-rule`, and
+        `TypeError` for a Python number given as itself, `1` or `True`, of
+        the kind `cast-python-number`. NumPy reads the target first, then
+        the rule, then the source: a rule that is not one of the five
+        beside a target that is not covered is `Unknown`, since NumPy may
+        not understand the target.
         JAX's `can_cast` reads its arguments as NumPy's does, and its
         refusals are these, naming `Exception`, since JAX's classes for
         them were not measured.
@@ -644,6 +644,11 @@ def can_cast(source: DTypeLike, target: DTypeLike, casting: Casting = "safe") ->
         torch's own rule and the others answer `Unknown`. A type the
         library makes as another, such as `int64` in JAX's 32-bit mode, is
         `Unknown` too: its `can_cast` reads the name as given.
+
+    Raises:
+        UnsupportedArgument: When `casting` is not a `str` (including
+            `None`), or when `source` or `target` is not a supported dtype
+            argument.
 
     Example:
         >>> from shaperules import can_cast
