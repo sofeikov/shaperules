@@ -1008,43 +1008,29 @@ def _exact_floor_cleared(stated: Stated, form: PolyForm, rlimit: int) -> PolyFor
     """Clear `Floor(inner, d)` atoms where `d | inner` is proven, scaling by the positive `lcm` of denominators."""
     if not forms.has_floor(form) or len(form.terms) > forms.MAX_TERMS:
         return None
-    floors = list(dict.fromkeys(atom for mono, _ in form.terms for atom in mono if isinstance(atom, Floor)))
-    exact: set[Floor] = set()
     div_checked = 0
-    for floor in floors:
-        if _poly_divides_residues(floor.inner, floor.div) is True:
-            exact.add(floor)
-        elif stated and div_checked < 4 and not forms.has_floor(floor.inner):
+
+    def is_divisible(inner: PolyForm, div: int) -> bool:
+        nonlocal div_checked
+        if _poly_divides_residues(inner, div) is True:
+            return True
+        if stated and div_checked < 4 and not forms.has_floor(inner):
             div_checked += 1
-            if _prove_divides_cached(stated, floor.inner, floor.div, rlimit) is True:
-                exact.add(floor)
-    if not exact:
+            return _prove_divides_cached(stated, inner, div, rlimit) is True
+        return False
+
+    cleared = forms.clear_exact_floors(form, is_divisible, max_scale_bits=_MAX_BITS)
+    if cleared is None:
         return None
-    term_info: list[tuple[forms.Monomial, int, int]] = []
-    for mono, coeff in form.terms:
-        k = 1
-        for atom in mono:
-            if isinstance(atom, Floor) and atom in exact:
-                k *= atom.div
-        term_info.append((mono, coeff, k))
-    scale = lcm(*(k // gcd(abs(coeff), k) for _, coeff, k in term_info))
-    if scale.bit_length() > _MAX_BITS:
-        return None
-    try:
-        out = forms.ZERO
-        for mono, coeff, k in term_info:
-            term = _short(forms.const((coeff * scale) // k))
-            for atom in mono:
-                factor = atom.inner if isinstance(atom, Floor) and atom in exact else forms.atom(atom)
-                term = _short(forms.mul(term, factor))
-            out = _short(forms.add(out, term))
-    except _TooLong:
-        return None
+    out, _ = cleared
     if out.terms:
         common = gcd(*(abs(coeff) for _, coeff in out.terms))
         if common > 1:
             out = PolyForm(tuple((mono, coeff // common) for mono, coeff in out.terms))
-    return out
+    try:
+        return _short(out)
+    except _TooLong:
+        return None
 
 
 def _replace_var_floor(form: PolyForm, name: str, div: int, q: PolyForm, r: PolyForm) -> PolyForm:

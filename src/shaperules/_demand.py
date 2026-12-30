@@ -690,7 +690,7 @@ def _cross_tighten(demand: ShapeDemand, facts: Facts | None) -> ShapeDemand:
                 if can_be(known_prod, 0, facts):
                     continue
                 for vol_target in demand.numels:
-                    quot = exact_div(vol_target, known_prod)
+                    quot = exact_div(vol_target, known_prod, facts=facts)
                     if quot is None:
                         continue
                     tightened = meet_slot(target, exact_slot(quot, facts), facts)
@@ -1535,7 +1535,7 @@ def _solve_axis(slot: SlotDemand, term: _AxisTerm, facts: Facts | None) -> SlotD
                 return BOT_SLOT
             if can_be(cur_scale, 0, facts):
                 continue
-            quotient = exact_div(left, cur_scale)
+            quotient = exact_div(left, cur_scale, facts=facts)
             if quotient is not None:
                 result = meet_slot(result, exact_slot(quotient, facts), facts)
             elif isinstance(left, int) and isinstance(cur_scale, int):
@@ -1580,7 +1580,7 @@ def _volume_before(volume: Dim | None, branches: Sequence[_Branch], facts: Facts
     factor = factors.pop() if len(factors) == 1 else None
     if volume is None or factor is None or can_be(factor, 0, facts):
         return None
-    return exact_div(volume, factor)
+    return exact_div(volume, factor, facts=facts)
 
 
 def _branch_demand(branch: _Branch, out_demand: ShapeDemand, facts: Facts | None) -> ShapeDemand:
@@ -2057,7 +2057,7 @@ def _stack_backward(call: _EdgeCall, out_demand: ShapeDemand, facts: Facts | Non
     )
     if not outputs:
         # The new axis is `count` long, and the others are the operand's.
-        volume = None if out_demand.numel is None else exact_div(out_demand.numel, count)
+        volume = None if out_demand.numel is None else exact_div(out_demand.numel, count, facts=facts)
         return ShapeDemand(PatternKind.TOP, (), volume, max(0, out_demand.min_rank - 1))
     found: list[ShapeDemand] = []
     for output in outputs:
@@ -2067,7 +2067,7 @@ def _stack_backward(call: _EdgeCall, out_demand: ShapeDemand, facts: Facts | Non
         slots = list(output.slots)
         # However long the operands are, there must be as many as the output asks for.
         fits = slot_accepts(slots.pop(fixed), count, facts)
-        volume = None if output.numel is None else exact_div(output.numel, count)
+        volume = None if output.numel is None else exact_div(output.numel, count, facts=facts)
         found.append(fixed_demand(slots, numel=volume, facts=facts) if fits else BOT_DEMAND)
     return join_demand(*found) if found else None
 

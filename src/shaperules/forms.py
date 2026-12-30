@@ -868,6 +868,120 @@ def exact_div(numer: PolyForm, denom: PolyForm) -> PolyForm | None:
     return None
 
 
+def clear_exact_floors(
+    form: PolyForm,
+    is_divisible: Callable[[PolyForm, int], bool],
+    *,
+    max_scale_bits: int | None = None,
+) -> tuple[PolyForm, int] | None:
+    """Scale `form` by a positive integer to clear `Floor` atoms proved exact by `is_divisible`.
+
+    Returns `(scaled, scale)` with `scale >= 1` and `scaled == scale * form`
+    whenever `is_divisible(inner, d)` holds for each cleared floor, or None
+    when `form` has no `Floor` atom, no floor clears, or a scaled form would
+    exceed `MAX_TERMS`, `within`, or `max_scale_bits`.
+    """
+    if form._depth == 0:
+        return None
+    floor_cache: dict[Floor, tuple[PolyForm, int]] = {}
+    changed = False
+
+    def _clear(part: PolyForm) -> tuple[PolyForm, int] | None:
+        nonlocal changed
+        if part._depth == 0:
+            return part, 1
+        term_results: list[tuple[PolyForm, int]] = []
+        scale_lcm = 1
+        for m, c in part.terms:
+            if not m or type(m[-1]) is str:
+                term_results.append((PolyForm(((m, c),)), 1))
+                continue
+            coeff = c
+            plain: list[Atom] = []
+            factors: list[PolyForm] = []
+            term_scale = 1
+            for a in m:
+                if isinstance(a, str):
+                    plain.append(a)
+                    continue
+                cached = floor_cache.get(a)
+                if cached is None:
+                    inner = _clear(a.inner)
+                    if inner is None:
+                        return None
+                    inner_form, inner_scale = inner
+                    divisor = inner_scale * a.div
+                    if is_divisible(inner_form, divisor):
+                        cached = (inner_form, divisor)
+                        changed = True
+                    elif inner_form is not a.inner or inner_scale != 1:
+                        rewritten = floor_div(inner_form, divisor)
+                        if not within(rewritten):
+                            return None
+                        cached = (rewritten, 1)
+                        changed = True
+                    else:
+                        cached = (atom(a), 1)
+                    floor_cache[a] = cached
+                factor, f_scale = cached
+                if not factor.terms:
+                    coeff = 0
+                    break
+                term_scale *= f_scale
+                if len(factor.terms) == 1:
+                    fm, fc = factor.terms[0]
+                    coeff *= fc
+                    plain.extend(fm)
+                else:
+                    factors.append(factor)
+            if coeff == 0:
+                continue
+            if not factors:
+                term: PolyForm = PolyForm(((_sorted_atoms(plain), coeff),))
+            else:
+                term = PolyForm(((_sorted_atoms(plain), coeff),)) if plain else const(coeff)
+                for factor in factors:
+                    bounded = _mul_bounded(term, factor, MAX_TERMS)
+                    if bounded is None:
+                        return None
+                    term = bounded
+            if not within(term):
+                return None
+            term_results.append((term, term_scale))
+            scale_lcm = lcm(scale_lcm, term_scale)
+            if max_scale_bits is not None and scale_lcm.bit_length() > max_scale_bits:
+                return None
+        if not term_results:
+            return ZERO, 1
+        out: dict[Monomial, int] = {}
+        for term, t_scale in term_results:
+            mult = scale_lcm // t_scale
+            for tm, tc in term.terms:
+                total_c = out.get(tm, 0) + tc * mult
+                if total_c == 0:
+                    out.pop(tm, None)
+                else:
+                    out[tm] = total_c
+            if len(out) > MAX_TERMS:
+                return None
+        built = _build(out)
+        if not built.terms:
+            return ZERO, 1
+        if not within(built):
+            return None
+        if scale_lcm > 1:
+            common = gcd(scale_lcm, *(abs(c) for _, c in built.terms))
+            if common > 1:
+                built = PolyForm(tuple((m, c // common) for m, c in built.terms))
+                scale_lcm //= common
+        return built, scale_lcm
+
+    result = _clear(form)
+    if result is None or not changed:
+        return None
+    return result
+
+
 def _form_names(form: PolyForm) -> tuple[str, ...]:
     cached = form._names
     if cached is not None:

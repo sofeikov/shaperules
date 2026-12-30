@@ -714,23 +714,8 @@ def floordiv(a: DimLike, b: _AxisInt) -> Dim:
     return out
 
 
-def exact_div(a: DimLike, b: DimLike) -> Dim | None:
-    """A size divided by another when the division leaves no remainder.
-
-    The quotient holds wherever the divisor is not 0: `n*k / n` is `k`, and
-    at `n = 0` there is no quotient to speak of. A caller that needs the
-    division to exist checks the divisor with `at_least(b, 1)`.
-
-    Args:
-        a: The dividend.
-        b: The divisor.
-
-    Returns:
-        The quotient: a formula `q` with `q * b == a` as polynomials. None
-        when no such formula was found, the divisor is a known 0, or either
-        side is `ANY`.
-    """
-    x, y = dim_or_int(a), dim_or_int(b)
+def _exact_div_plain(x: Dim | int, y: Dim | int) -> Dim | None:
+    """Pure algebraic exact division without consulting `Facts`."""
     if isinstance(x, AnyDim) or isinstance(y, AnyDim):
         return None
     if isinstance(y, int) and y == 0:
@@ -739,6 +724,78 @@ def exact_div(a: DimLike, b: DimLike) -> Dim | None:
         return x // y if x % y == 0 else None
     quotient = forms.exact_div(_poly(x), _poly(y))
     return None if quotient is None else normalize(quotient)
+
+
+def _exact_div_with_divisors(top: PolyForm, bottom: PolyForm, facts: Facts) -> Dim | None:
+    """Try exact division after expanding `facts._divisors` names into `step * (name // step)`."""
+    divisor = forms.as_constant(bottom)
+    if divisor is not None and divisor > 1:
+        subs = facts._divisor_subs_for((top,), divisor=divisor)
+        if subs and (rep_top := forms.substitute_bounded(top, subs)) is not None:
+            found = forms.exact_div(rep_top, bottom)
+            if found is not None:
+                return normalize(found)
+    for subs in (
+        facts._divisor_subs((top, bottom), minimal=True),
+        facts._divisor_subs((top, bottom), minimal=False),
+        facts._divisor_subs_for((top, bottom)),
+    ):
+        if not subs:
+            continue
+        rep_top = forms.substitute_bounded(top, subs)
+        rep_bot = forms.substitute_bounded(bottom, subs)
+        if rep_top is not None and rep_bot is not None:
+            found = forms.exact_div(rep_top, rep_bot)
+            if found is not None:
+                return normalize(found)
+    return None
+
+
+def exact_div(a: DimLike, b: DimLike, facts: Facts | None = None) -> Dim | None:
+    """A size divided by another when the division leaves no remainder.
+
+    The quotient holds wherever the divisor is not 0: `n*k / n` is `k`, and
+    at `n = 0` there is no quotient to speak of. A caller that needs the
+    division to exist checks the divisor with `at_least(b, 1)`.
+
+    When `facts` is given, equalities (`Facts.equal`) and divisibility facts
+    (`Facts.multiple_of`) are also used when direct polynomial division does
+    not succeed.
+
+    Args:
+        a: The dividend.
+        b: The divisor.
+        facts: Optional facts about the names. None performs pure algebraic
+            polynomial division without reading ambient facts.
+
+    Returns:
+        The quotient: a formula `q` with `q * b == a` (under `facts` when
+        given). None when no such formula was found, the divisor is a known
+        0, or either side is `ANY`.
+    """
+    x, y = dim_or_int(a), dim_or_int(b)
+    if facts is not None:
+        facts = _known_facts(facts)
+    found = _exact_div_plain(x, y)
+    if found is not None or facts is None or isinstance(x, AnyDim) or isinstance(y, AnyDim):
+        return found
+    pairs: list[tuple[Dim, Dim]] = [(x, y)]
+    if facts._fixed:
+        for sx, sy in facts._ways(x, y):
+            if (sx, sy) not in pairs:
+                pairs.append((sx, sy))
+        for sx, sy in pairs[1:]:
+            found = _exact_div_plain(sx, sy)
+            if found is not None:
+                return found
+    if facts._divisors:
+        for nx, ny in pairs:
+            if isinstance(nx, AnyDim) or isinstance(ny, AnyDim) or (isinstance(ny, int) and ny == 0):
+                continue
+            found = _exact_div_with_divisors(_poly(nx), _poly(ny), facts)
+            if found is not None:
+                return found
+    return None
 
 
 def dim_or_int(value: DimLike | int) -> Dim | int:
@@ -846,18 +903,7 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         return not can_be(a, b, known)
     if forms.provably_ne(a, b):
         return True
-    if known is None:
-        low_a, high_a = forms.lower_bound(a), forms.upper_bound(a)
-        low_b, high_b = forms.lower_bound(b), forms.upper_bound(b)
-        if (high_a is not None and low_b is not None and high_a < low_b) or (
-            high_b is not None and low_a is not None and high_b < low_a
-        ):
-            return True
-        diff = _difference(a, b)
-        if not _smt.needs_smt(diff, None, check_frobenius=True):
-            return False
-        return _smt.prove_poly((), diff, "!=", 0) is True
-    if known._fixed:
+    if known is not None and known._fixed:
         sa, sb = known.simplify(a), known.simplify(b)
         if isinstance(sa, int):
             return not can_be(sb, sa, known)
@@ -868,25 +914,17 @@ def unequal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
                 return True
             a, b = sa, sb
     diff = _difference(a, b)
-    if known._neq and isinstance(diff, PolyForm):
-        pair = _neq_pair(diff)
-        if pair is not None and pair in known._neq:
-            return True
-    low, high = known.bounds(diff)
-    if (low is not None and low > 0) or (high is not None and high < 0):
-        return True
-    if isinstance(diff, PolyForm):
-        if known._divisors:
-            step = known._step(diff)
-            if step > 1 and forms.constant(diff) % step != 0:
+    if known is not None:
+        if known._neq and isinstance(diff, PolyForm):
+            pair = _neq_pair(diff)
+            if pair is not None and pair in known._neq:
                 return True
-        if known._excluded:
-            linear = forms.as_linear(diff)
-            if linear is not None:
-                name, coeff, const = linear
-                if const % coeff == 0 and -const // coeff in known._excluded.get(name, ()):
-                    return True
-    (low_a, high_a), (low_b, high_b) = known.bounds(a), known.bounds(b)
+        low, high = known.bounds(diff)
+        if (low is not None and low > 0) or (high is not None and high < 0):
+            return True
+        if isinstance(diff, PolyForm) and known._excludes_zero(diff):
+            return True
+    (low_a, high_a), (low_b, high_b) = bounds(a, known), bounds(b, known)
     if (high_a is not None and low_b is not None and high_a < low_b) or (
         high_b is not None and low_a is not None and high_b < low_a
     ):
@@ -933,21 +971,71 @@ def can_be(value: DimLike, target: _AxisInt, facts: Facts | None = None) -> bool
             value = fixed
             if not forms.can_equal(value, target):
                 return False
-        if known._excluded:
-            linear = forms.as_linear(value)
-            if linear is not None:
-                name, a, c = linear
-                if (target - c) % a == 0 and (target - c) // a in known._excluded.get(name, ()):
-                    return False
-        if known._divisors:
-            step = known._step(value)
-            if step > 1 and (target - forms.constant(value)) % step != 0:
-                return False
     diff = _difference(value, target)
+    if known is not None and isinstance(diff, PolyForm) and known._excludes_zero(diff):
+        return False
     if _smt.needs_smt(diff, known, check_frobenius=True):
         if _points.prove_poly(known, diff, "!=", 0) is True:
             return False
     return True
+
+
+def _prove_compare(a: Dim | int, op: str, b: Dim | int, known: Facts) -> bool | None:
+    """Decide `a op b` under `known`: True when always true, False when always false, None when open."""
+    if isinstance(b, int) and (name := forms.as_name(a)) is not None:
+        low, high = known.bounds(a)
+        if op == "==":
+            if low is not None and high is not None and low == high:
+                return low == b
+            if (low is not None and b < low) or (high is not None and b > high):
+                return False
+        elif op == "!=":
+            if low is not None and high is not None and low == high:
+                return low != b
+            if (low is not None and b < low) or (high is not None and b > high):
+                return True
+        elif op == ">=":
+            if low is not None and low >= b:
+                return True
+            if high is not None and high < b:
+                return False
+        else:
+            if high is not None and high <= b:
+                return True
+            if low is not None and low > b:
+                return False
+        if op in ("==", "!="):
+            if known._excludes_name(name, b):
+                return op != "=="
+            if not _smt.needs_smt(a, known, equality=True):
+                if known._fixed and name in known._fixed and not can_be(a, b, known):
+                    return op != "=="
+                return None
+            if not can_be(a, b, known):
+                return op != "=="
+            return (op == "==") if equal(a, b, known) else None
+        if _smt.needs_smt(a, known, equality=True):
+            if _points.prove_poly(known, a, op, b) is True:
+                return True
+            other = "<" if op == ">=" else ">"
+            if _points.prove_poly(known, a, other, b) is True:
+                return False
+        return None
+    if op in ("==", "!="):
+        same = True if equal(a, b, known) else False if unequal(a, b, known) else None
+        return same if same is None or op == "==" else not same
+    diff = _difference(a, b) if op == ">=" else _difference(b, a)
+    low, high = known.bounds(diff)
+    if low is not None and low >= 0:
+        return True
+    if high is not None and high < 0:
+        return False
+    if _smt.needs_smt(diff, known):
+        if _points.prove_poly(known, diff, ">=", 0) is True:
+            return True
+        if _points.prove_poly(known, diff, "<", 0) is True:
+            return False
+    return None
 
 
 def at_least(value: DimLike, bound: _AxisInt, facts: Facts | None = None) -> bool:

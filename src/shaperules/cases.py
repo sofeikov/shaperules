@@ -58,14 +58,13 @@ from .dims import (
     Sizes,
     _difference,
     _integers,
+    _prove_compare,
     _readable,
-    can_be,
     dim_or_int,
     equal,
     fmt,
     names,
     substitute,
-    unequal,
 )
 from .facts import _CHECK_UNIQUE, MAX_FACTS, Contradiction, Facts, _solve_unit, _stated
 from .forms import PolyForm
@@ -296,51 +295,7 @@ class Compare(Condition):
         return _witness.compared(_value(self.left, sizes), self.op, _value(self.right, sizes))
 
     def under(self, facts: Facts | None = None) -> bool | None:
-        known = _given(facts)
-        a, b = self.left, self.right
-        if isinstance(b, int) and (name := forms.as_name(a)) is not None:
-            # The most common comparison, `n op c`, from the bounds of `n` alone.
-            verdict = _against(known.bounds(a), self.op, b)
-            if verdict is not None:
-                return verdict
-            if self.op in ("==", "!="):
-                if known._excluded and b in known._excluded.get(name, ()):
-                    return self.op != "=="
-                if known._divisors and b % known._divisors.get(name, 1) != 0:
-                    return self.op != "=="
-                if not _smt.needs_smt(a, known, equality=True):
-                    if known._fixed and name in known._fixed and not can_be(a, b, known):
-                        return self.op != "=="
-                    return None
-                if self.op == "!=":
-                    if not can_be(a, b, known):
-                        return True
-                    return False if equal(a, b, known) else None
-                if equal(a, b, known):
-                    return True
-                return False if not can_be(a, b, known) else None
-            if _smt.needs_smt(a, known, equality=True):
-                if _points.prove_poly(known, a, self.op, b) is True:
-                    return True
-                other = "<" if self.op == ">=" else ">"
-                if _points.prove_poly(known, a, other, b) is True:
-                    return False
-            return None
-        if self.op in ("==", "!="):
-            same = True if equal(a, b, known) else False if unequal(a, b, known) else None
-            return same if same is None or self.op == "==" else not same
-        diff = _difference(a, b) if self.op == ">=" else _difference(b, a)
-        low, high = known.bounds(diff)
-        if low is not None and low >= 0:
-            return True
-        if high is not None and high < 0:
-            return False
-        if _smt.needs_smt(diff, known):
-            if _points.prove_poly(known, diff, ">=", 0) is True:
-                return True
-            if _points.prove_poly(known, diff, "<", 0) is True:
-                return False
-        return None
+        return _prove_compare(self.left, self.op, self.right, _given(facts))
 
     def as_facts(self, facts: Facts | None = None) -> Facts | None:
         out = _given(facts)

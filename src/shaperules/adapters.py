@@ -45,6 +45,7 @@ from .dims import (
     as_shape,
     at_least,
     equal,
+    exact_div,
     fmt_shape,
     mul,
     normalize,
@@ -53,7 +54,7 @@ from .dims import (
     substitute,
 )
 from .facts import _RANK, Facts
-from .forms import Floor, PolyForm
+from .forms import PolyForm
 from .layout import Layout, Reshaped, Stride
 from .outcome import Known, Outcome, Unknown
 from .reshaping import reshape
@@ -440,7 +441,7 @@ class _Sizes:
             if facts is not None:
                 for name, size in sizes.items():
                     atom = forms.atom(name)
-                    step, high = facts._divisors.get(name, 1), facts.high(atom)
+                    _, high, step, _ = facts._name_domain(name)
                     size = -(-max(size, facts.low(atom)) // step) * step
                     sizes[name] = size if high is None or size <= high else high // step * step
                 try:
@@ -501,9 +502,14 @@ class _Sizes:
         """Divide one size by another where the quotient is proven to be a size, as `_quotient` does."""
         key = (whole, part)
         if key not in self._quotients:
-            top, bottom = (_to_poly(self.facts.simplify(d) if self.facts is not None else d) for d in key)
-            found = None if top is None or bottom is None else _quotient_with_facts(top, bottom, self.facts)
-            self._quotients[key] = None if found is None else normalize(found)
+            found = exact_div(whole, part, facts=self.facts)
+            if found is None or isinstance(found, AnyDim):
+                result: Dim | None = None
+            elif isinstance(found, int):
+                result = found if found > 0 else None
+            else:
+                result = found if any(coeff > 0 for _, coeff in found.terms) else None
+            self._quotients[key] = result
         return self._quotients[key]
 
 
@@ -1126,44 +1132,6 @@ class _Refined(NamedTuple):
     demand: tuple[Counts, ...]
 
 
-def _floor_divisors(polys: Sequence[PolyForm], facts: Facts) -> dict[str, set[int]]:
-    """Collect the `Floor.div` values appearing over each `facts._divisors` name inside `polys`."""
-    found: dict[str, set[int]] = {}
-    seen_floors: set[Floor] = set()
-    stack: list[PolyForm] = list(polys)
-    while stack:
-        poly = stack.pop()
-        if poly._depth == 0:
-            continue
-        for mono, _ in poly.terms:
-            for atom in mono:
-                if isinstance(atom, Floor) and atom not in seen_floors:
-                    seen_floors.add(atom)
-                    for name in forms.names(atom.inner):
-                        if facts._divisors.get(name, 1) > 1:
-                            found.setdefault(name, set()).add(atom.div)
-                    stack.append(atom.inner)
-    return found
-
-
-def _divisor_subs(polys: Sequence[PolyForm], facts: Facts, *, minimal: bool) -> dict[str, PolyForm]:
-    """Build `name -> step * (name // step)` substitutions implied by `facts._divisors` for `Floor` names."""
-    if not facts._divisors:
-        return {}
-    subs: dict[str, PolyForm] = {}
-    for name, seen_divs in _floor_divisors(polys, facts).items():
-        fact_div = facts._divisors[name]
-        if minimal:
-            matching = [div for div in seen_divs if fact_div % div == 0]
-            if not matching:
-                continue
-            step = math.lcm(*matching)
-        else:
-            step = fact_div
-        subs[name] = forms.scale(forms.floor_div(forms.atom(name), step), step)
-    return subs
-
-
 def _apply_subs(polys: Sequence[PolyForm], subs: Mapping[str, PolyForm]) -> list[PolyForm] | None:
     """Substitute `subs` into each polynomial, returning None if any exceeds form bounds."""
     out: list[PolyForm] = []
@@ -1173,45 +1141,6 @@ def _apply_subs(polys: Sequence[PolyForm], subs: Mapping[str, PolyForm]) -> list
             return None
         out.append(replaced)
     return out
-
-
-def _quotient_with_facts(top: PolyForm, bottom: PolyForm, facts: Facts | None) -> PolyForm | None:
-    """Divide `top` by `bottom` as `_quotient` does, expanding `facts._divisors` names when needed."""
-    found = _quotient(top, bottom)
-    if found is not None or facts is None or not facts._divisors:
-        return found
-    divisor = forms.as_constant(bottom)
-    if divisor is not None and divisor > 1:
-        subs = {
-            name: forms.scale(forms.floor_div(forms.atom(name), divisor), divisor)
-            for name in dict.fromkeys(forms.names(top))
-            if facts._divisors.get(name, 1) % divisor == 0
-        }
-        if subs:
-            replaced = _apply_subs((top,), subs)
-            if replaced is not None:
-                found = _quotient(replaced[0], bottom)
-                if found is not None:
-                    return found
-    for minimal in (True, False):
-        subs = _divisor_subs((top, bottom), facts, minimal=minimal)
-        if not subs:
-            continue
-        replaced = _apply_subs((top, bottom), subs)
-        if replaced is not None:
-            found = _quotient(replaced[0], replaced[1])
-            if found is not None:
-                return found
-    all_subs = {
-        name: forms.scale(forms.floor_div(forms.atom(name), facts._divisors[name]), facts._divisors[name])
-        for name in dict.fromkeys((*forms.names(top), *forms.names(bottom)))
-        if facts._divisors.get(name, 1) > 1
-    }
-    if all_subs:
-        replaced = _apply_subs((top, bottom), all_subs)
-        if replaced is not None:
-            return _quotient(replaced[0], replaced[1])
-    return None
 
 
 def _refine_polys(polys: Sequence[PolyForm], n_src: int) -> _Refined | None:
@@ -1276,10 +1205,10 @@ def _refine(src_dims: Sequence[Dim], tgt_dims: Sequence[Dim], facts: Facts | Non
             return None
         polys.append(poly)
     found = _refine_polys(polys, n_src)
-    if found is not None or facts is None or not facts._divisors:
+    if found is not None or facts is None:
         return found
     for minimal in (True, False):
-        subs = _divisor_subs(polys, facts, minimal=minimal)
+        subs = facts._divisor_subs(polys, minimal=minimal)
         if not subs:
             continue
         replaced = _apply_subs(polys, subs)

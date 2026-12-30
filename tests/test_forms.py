@@ -432,3 +432,29 @@ def test_quadratic_bounds_sos_and_roots() -> None:
     assert forms.provably_ne(dims.dim("n*n"), dims.dim("100*n + 1")) is True
     assert forms.provably_ne(dims.dim("2*n*n"), dims.dim("n"), nonzero=True) is True
     assert forms.provably_ne(dims.dim("2*n*n"), dims.dim("n"), nonzero=False) is False
+
+
+def test_clear_exact_floors() -> None:
+    # No floor atoms -> None.
+    plain = dims.dim("2*n + 1")
+    assert isinstance(plain, forms.PolyForm)
+    assert forms.clear_exact_floors(plain, lambda _inner, _d: True) is None
+
+    # Exact top-level floor clears and reduces gcd with scale.
+    f1 = dims.dim("n//2 + m")
+    assert isinstance(f1, forms.PolyForm)
+    assert forms.clear_exact_floors(f1, lambda inner, d: inner == dims.dim("n") and d == 2) == (dims.dim("n + 2*m"), 2)
+
+    # Nested exact floor clears recursively.
+    f2 = dims.dim("(n//2)//3")
+    assert isinstance(f2, forms.PolyForm)
+    assert forms.clear_exact_floors(f2, lambda inner, d: inner == dims.dim("n") and d in (2, 6)) == (dims.dim("n"), 6)
+
+    # Oracle refusing all floors -> None.
+    assert forms.clear_exact_floors(f1, lambda _inner, _d: False) is None
+
+    # `max_scale_bits` cap rejects oversized scale.
+    assert (
+        forms.clear_exact_floors(f2, lambda inner, d: inner == dims.dim("n") and d in (2, 6), max_scale_bits=2) is None
+    )
+

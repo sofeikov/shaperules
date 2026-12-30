@@ -4,8 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import partial
 from itertools import combinations, product
-from math import gcd, lcm
-from typing import Any, Literal, cast
+from math import gcd
+from typing import Any, cast
 
 from . import forms
 from ._assemble import (
@@ -215,145 +215,103 @@ def _reshape(operand: Sizes, asked: Sequence[Dim | None], wanted: str) -> Outcom
         return Unknown("reshape: the number of elements is not known", Known(filled(ANY)))
     known = ACTIVE.get()
     allowed = {*names(total), *names(rest)}
-    fallback_fixed: tuple[Dim, Dim] | None = None
-    fallback_pos = False
-    scaled_pairs: list[tuple[Dim, Dim]] = []
-    if known is not None and known._fixed:
-        # A name the facts fix is written as its value: with `k == 4`, 1 element into `(-1, k)` never divides,
-        # and with `k == 3`, 6 elements into `(k, -1)` are `(k, 2)`.
-        for fixed_total, fixed_rest in known._ways(total, rest):
-            if _always_nonpositive(fixed_rest) or _never_fits(fixed_total, fixed_rest):
-                return Refused(mismatch)
-            fixed = 0 if isinstance(fixed_total, int) and fixed_total == 0 else exact_div(fixed_total, fixed_rest)
-            if (
-                (fixed_rest != rest or not isinstance(rest, int))
-                and fixed is not None
-                and (isinstance(fixed, AnyDim) or never_negative(fixed))
-            ):
-                fixed = known.express_in(fixed, allowed, nonneg=True, allow_floor=True)
-                is_pos = at_least(fixed_rest, 1)
-                if set(forms.names(fixed)) <= allowed:
-                    # Only where the facts fix a name of the other sizes, or the other sizes are not an integer.
-                    return _found_quotient(fixed, rest, is_pos, filled, mismatch)
-                if fallback_fixed is None or (is_pos and not fallback_pos):
-                    fallback_fixed = (fixed, fixed_rest)
-                    fallback_pos = is_pos
-            if (
-                isinstance(fixed_rest, int)
-                and fixed_rest != rest
-                and fixed_rest > 0
-                and _divides(fixed_total, fixed_rest, known) is True
-            ):
-                hole = floordiv(total, fixed_rest)
-                if not isinstance(hole, AnyDim) and never_negative(hole):
-                    return Known(filled(hole))
-            if fixed is None and (
-                (isinstance(fixed_total, PolyForm) and fixed_total._depth > 0)
-                or (isinstance(fixed_rest, PolyForm) and fixed_rest._depth > 0)
-            ):
-                pair = _scaled_pair(fixed_total, fixed_rest, known)
-                if pair is not None and pair not in scaled_pairs:
-                    scaled_pairs.append(pair)
-    quotient = 0 if isinstance(total, int) and total == 0 else exact_div(total, rest)
-    if quotient is not None:
-        return _found_quotient(quotient, rest, at_least(rest, 1), filled, mismatch)
-    if _never_divides(total, _content(rest)):
-        # Every value of the other sizes is a multiple of one integer that the elements never are: 3 elements
-        # into `(n - 1, 2, -1)`.
-        return Refused(mismatch)
-    if isinstance(rest, int) and rest > 0:
-        divides = _divides(total, rest, known or Facts())
-        if divides is False:
+    best = _BestQuotient(allowed)
+    reduced: tuple[Dim, Dim, int] | None = None
+    rest_positive = at_least(rest, 1)
+
+    def _try_pair(num: Dim, den: Dim, *, unscaled: bool) -> Outcome[Shape] | None:
+        nonlocal reduced
+        if isinstance(num, AnyDim) or isinstance(den, AnyDim):
+            return None
+        if _always_nonpositive(den) or _never_fits(num, den):
             return Refused(mismatch)
-        if divides is True:
-            hole = floordiv(total, rest)
-            if not isinstance(hole, AnyDim) and never_negative(hole):
-                return Known(filled(hole))
-    if _a_multiple_of(rest, total) or _fewer_elements(total, rest):
-        # `p` elements into `(2 * p, -1)`: half an element a row. And
-        # where `p` is 0 the other sizes multiply to 0, so -1 has no one
-        # value. Likewise where `0 < total < rest` is proven. NumPy raises either way.
-        return Refused(mismatch)
-    if known is not None and (
-        (isinstance(total, PolyForm) and total._depth > 0)
-        or (isinstance(rest, PolyForm) and rest._depth > 0)
-    ):
-        direct = _scaled_pair(total, rest, known)
-        if direct is not None and direct not in scaled_pairs:
-            scaled_pairs.insert(0, direct)
-    if known is not None and scaled_pairs:
-        for num, den in scaled_pairs:
-            if _always_nonpositive(den) or _never_fits(num, den):
-                return Refused(mismatch)
-            q = 0 if isinstance(num, int) and num == 0 else exact_div(num, den)
-            if q is not None and (isinstance(q, AnyDim) or never_negative(q)):
+        is_pos = rest_positive or (den != rest and at_least(den, 1))
+        q = 0 if isinstance(num, int) and num == 0 else exact_div(num, den)
+        if q is not None and ((num is total and den is rest) or isinstance(q, AnyDim) or never_negative(q)):
+            if known is not None:
                 q = known.express_in(q, allowed, nonneg=True, allow_floor=True)
-                is_pos = at_least(rest, 1) or at_least(den, 1)
-                if set(forms.names(q)) <= allowed:
-                    return _found_quotient(q, rest, is_pos, filled, mismatch)
-                if fallback_fixed is None or (is_pos and not fallback_pos):
-                    fallback_fixed = (q, den)
-                    fallback_pos = is_pos
-            elif isinstance(den, int) and den > 0:
-                verdict = _divides(num, den, known)
-                if verdict is False:
-                    return Refused(mismatch)
-                if verdict is True:
-                    hole = floordiv(num, den)
-                    if not isinstance(hole, AnyDim) and never_negative(hole):
+            if best.consider(q, is_pos):
+                assert best.hole is not None
+                return Known(filled(best.hole))
+        if isinstance(den, int) and den > 0:
+            verdict = _divides(num, den, known or Facts())
+            if verdict is False:
+                return Refused(mismatch)
+            if verdict is True:
+                hole_num = total if unscaled else num
+                hole = floordiv(hole_num, den)
+                if not isinstance(hole, AnyDim) and never_negative(hole):
+                    if known is not None and not unscaled:
                         hole = known.express_in(hole, allowed, nonneg=True, allow_floor=True)
-                        if set(forms.names(hole)) <= allowed:
-                            return Known(filled(hole))
-                        if fallback_fixed is None or not fallback_pos:
-                            fallback_fixed = (hole, den)
-                            fallback_pos = True
-            else:
-                factored = _factored_reshape(num, den, known, allowed=allowed)
-                if factored is False:
-                    return Refused(mismatch)
-                if factored is not None:
-                    hole, is_pos = factored
-                    is_pos = is_pos or at_least(rest, 1)
-                    if set(names(hole)) <= allowed:
-                        return _found_quotient(hole, rest, is_pos, filled, mismatch)
-                    if fallback_fixed is None or (is_pos and not fallback_pos):
-                        fallback_fixed = (hole, den)
-                        fallback_pos = is_pos
-    reduced = None if isinstance(rest, int) else _reduce_quotient(total, rest)
-    if reduced is None and not isinstance(rest, int) and known is not None and known._fixed:
-        for fixed_total, fixed_rest in known._ways(total, rest):
-            if isinstance(fixed_total, AnyDim) or isinstance(fixed_rest, (AnyDim, int)):
-                continue
-            cand = _reduce_quotient(fixed_total, fixed_rest)
-            if cand is not None:
-                c_base = known.express_in(cand[0], allowed, nonneg=True, allow_floor=True)
-                c_q = known.express_in(cand[1], allowed, nonneg=True, allow_floor=True)
-                if not isinstance(c_base, AnyDim) and not isinstance(c_q, AnyDim):
-                    cand = (c_base, c_q, cand[2])
-            if cand is not None and set(forms.names(cand[0])) <= allowed and set(forms.names(cand[1])) <= allowed:
-                if _always_nonpositive(cand[0]) or _never_divides(cand[1], cand[2]):
-                    return Refused(mismatch)
-                if _always_nonpositive(cand[1]):
-                    continue
-                reduced = cand
-                break
-    if reduced is not None and _never_divides(reduced[1], reduced[2]):
-        # After cancelling a common factor, the remaining integer divisor never divides the numerator:
-        # `(6, b)` into `(4, b, -1)` gives `3 / 2` where `b >= 1`, and refuses `b == 0` too.
-        return Refused(mismatch)
-    if not isinstance(rest, int) and known is not None and (known._divisors or known._fixed):
-        factored = _factored_reshape(total, rest, known, allowed=allowed)
-        if factored is False:
+                    if best.consider(hole, True):
+                        assert best.hole is not None
+                        return Known(filled(best.hole))
+            return None
+        k = _content(den)
+        if k <= 1:
+            return None
+        check_div = known is not None and (not unscaled or bool(known._divisors) or bool(known._fixed))
+        if check_div and known is not None and _divides(num, k, known) is False:
             return Refused(mismatch)
-        if factored is not None:
-            hole, positive = factored
-            if set(forms.names(hole)) <= allowed:
-                return _found_quotient(hole, rest, positive, filled, mismatch)
-            if fallback_fixed is None or (positive and not fallback_pos):
-                fallback_fixed = (hole, rest)
-                fallback_pos = positive
-    if fallback_fixed is not None:
-        return _found_quotient(fallback_fixed[0], rest, fallback_pos, filled, mismatch)
+        cand = _reduce_quotient(num, den)
+        if cand is None:
+            return None
+        base, fac_q, fac_k = cand
+        if _never_divides(fac_q, fac_k):
+            return Refused(mismatch)
+        if check_div and known is not None:
+            verdict = _divides(fac_q, fac_k, known)
+            if verdict is False:
+                return Refused(mismatch)
+            if verdict is True and (isinstance(fac_q, AnyDim) or never_negative(fac_q)):
+                hole = floordiv(fac_q, fac_k)
+                if not isinstance(hole, AnyDim):
+                    hole = known.express_in(hole, allowed, nonneg=True, allow_floor=True)
+                    if best.consider(hole, is_pos):
+                        assert best.hole is not None
+                        return Known(filled(best.hole))
+        if reduced is None and not isinstance(rest, int):
+            c_base = base if known is None else known.express_in(base, allowed, nonneg=True, allow_floor=True)
+            c_q = fac_q if known is None else known.express_in(fac_q, allowed, nonneg=True, allow_floor=True)
+            if (
+                not isinstance(c_base, AnyDim)
+                and not isinstance(c_q, AnyDim)
+                and set(forms.names(c_base)) <= allowed
+                and set(forms.names(c_q)) <= allowed
+            ):
+                if _always_nonpositive(c_base) or _never_divides(c_q, fac_k):
+                    return Refused(mismatch)
+                if not _always_nonpositive(c_q):
+                    reduced = (c_base, c_q, fac_k)
+        return None
+
+    stage1: list[tuple[Dim, Dim]] = [(total, rest)]
+    if known is not None and known._fixed:
+        for wt, wr in known._ways(total, rest):
+            if (wt, wr) not in stage1:
+                stage1.append((wt, wr))
+    for num, den in stage1:
+        outcome = _try_pair(num, den, unscaled=True)
+        if outcome is not None:
+            return outcome
+    if known is not None and best.rank < 2:
+        stage2: list[tuple[Dim, Dim]] = []
+        for num, den in stage1:
+            if (isinstance(num, PolyForm) and num._depth > 0) or (isinstance(den, PolyForm) and den._depth > 0):
+                scaled = _scaled_pair(num, den, known)
+                if scaled is not None:
+                    if scaled not in stage2:
+                        stage2.append(scaled)
+                    if known._fixed:
+                        for wt, wr in known._ways(*scaled):
+                            if (wt, wr) not in stage2:
+                                stage2.append((wt, wr))
+        for num, den in stage2:
+            outcome = _try_pair(num, den, unscaled=False)
+            if outcome is not None:
+                return outcome
+    if best.hole is not None:
+        return _found_quotient(best.hole, rest, bool(best.rank & 1), filled, mismatch)
     reason = f"reshape: {fmt(total)} elements must divide by {fmt(rest)}"
     if _fewer_when_large(total, rest):
         # Fewer elements than the other sizes hold, and some, wherever no name is 0 or 1: 1 element into
@@ -414,119 +372,36 @@ def _found_quotient(
     )
 
 
-def _clear_floors(form: Dim, known: Facts) -> tuple[PolyForm, int] | None:
-    """Scale `form` by a positive integer to eliminate `Floor` atoms `known` proves exact.
+class _BestQuotient:
+    """Tracks the highest-ranked `-1` quotient candidate (`local+pos > local+cond > foreign+pos > foreign+cond`)."""
 
-    Returns `(scaled, scale)` with `scale >= 1` and `scaled == scale * form`
-    for every assignment satisfying `known`, or None when `form` has no
-    `Floor` atom, no floor simplifies, or a scaled form would exceed
-    `forms.MAX_TERMS` or `forms.within`.
-    """
-    if not isinstance(form, PolyForm) or form._depth == 0:
-        return None
-    floor_cache: dict[forms.Floor, tuple[PolyForm, int]] = {}
-    changed = False
+    __slots__ = ("allowed", "hole", "rank")
 
-    def _clear(part: PolyForm) -> tuple[PolyForm, int] | None:
-        nonlocal changed
-        if part._depth == 0:
-            return part, 1
-        term_results: list[tuple[PolyForm, int]] = []
-        scale_lcm = 1
-        for m, c in part.terms:
-            if not m or type(m[-1]) is str:
-                term_results.append((PolyForm(((m, c),)), 1))
-                continue
-            coeff = c
-            plain: list[forms.Atom] = []
-            factors: list[PolyForm] = []
-            term_scale = 1
-            for a in m:
-                if isinstance(a, str):
-                    plain.append(a)
-                    continue
-                cached = floor_cache.get(a)
-                if cached is None:
-                    inner = _clear(a.inner)
-                    if inner is None:
-                        return None
-                    inner_form, inner_scale = inner
-                    divisor = inner_scale * a.div
-                    if _divides(inner_form, divisor, known) is True:
-                        cached = (inner_form, divisor)
-                        changed = True
-                    elif inner_form is not a.inner or inner_scale != 1:
-                        rewritten = forms.floor_div(inner_form, divisor)
-                        if not forms.within(rewritten):
-                            return None
-                        cached = (rewritten, 1)
-                        changed = True
-                    else:
-                        cached = (forms.atom(a), 1)
-                    floor_cache[a] = cached
-                factor, f_scale = cached
-                if not factor.terms:
-                    coeff = 0
-                    break
-                term_scale *= f_scale
-                if len(factor.terms) == 1:
-                    fm, fc = factor.terms[0]
-                    coeff *= fc
-                    plain.extend(fm)
-                else:
-                    factors.append(factor)
-            if coeff == 0:
-                continue
-            if not factors:
-                term: PolyForm = PolyForm(((forms._sorted_atoms(plain), coeff),))
-            else:
-                term = PolyForm(((forms._sorted_atoms(plain), coeff),)) if plain else forms.const(coeff)
-                for factor in factors:
-                    bounded = forms._mul_bounded(term, factor, forms.MAX_TERMS)
-                    if bounded is None:
-                        return None
-                    term = bounded
-            if not forms.within(term):
-                return None
-            term_results.append((term, term_scale))
-            scale_lcm = lcm(scale_lcm, term_scale)
-        if not term_results:
-            return forms.ZERO, 1
-        out: dict[forms.Monomial, int] = {}
-        for term, t_scale in term_results:
-            mult = scale_lcm // t_scale
-            for tm, tc in term.terms:
-                total_c = out.get(tm, 0) + tc * mult
-                if total_c == 0:
-                    out.pop(tm, None)
-                else:
-                    out[tm] = total_c
-            if len(out) > forms.MAX_TERMS:
-                return None
-        built = forms._build(out)
-        if not built.terms:
-            return forms.ZERO, 1
-        if not forms.within(built):
-            return None
-        if scale_lcm > 1:
-            common = gcd(scale_lcm, *(abs(c) for _, c in built.terms))
-            if common > 1:
-                built = PolyForm(tuple((m, c // common) for m, c in built.terms))
-                scale_lcm //= common
-        return built, scale_lcm
+    def __init__(self, allowed: set[str]) -> None:
+        self.allowed = allowed
+        self.hole: Dim | None = None
+        self.rank = -1
 
-    result = _clear(form)
-    if result is None or not changed:
-        return None
-    return result
+    def consider(self, hole: Dim, positive: bool) -> bool:
+        """Record `(hole, positive)`; return True when a local proven-positive quotient is found."""
+        local = set(forms.names(hole)) <= self.allowed
+        rank = (2 if local else 0) + (1 if positive else 0)
+        if rank > self.rank:
+            self.hole = hole
+            self.rank = rank
+        return self.rank == 3
 
 
 def _scaled_pair(total: Dim, rest: Dim, known: Facts) -> tuple[Dim, Dim] | None:
     """Return `(num, den)` with `num / den == total / rest` under `known` after clearing exact `Floor` atoms."""
     if isinstance(total, AnyDim) or isinstance(rest, AnyDim):
         return None
-    cleared_total = _clear_floors(total, known)
-    cleared_rest = _clear_floors(rest, known)
+
+    def is_divisible(inner: PolyForm, div: int) -> bool:
+        return _divides(inner, div, known) is True
+
+    cleared_total = forms.clear_exact_floors(total, is_divisible) if isinstance(total, PolyForm) else None
+    cleared_rest = forms.clear_exact_floors(rest, is_divisible) if isinstance(rest, PolyForm) else None
     if cleared_total is None and cleared_rest is None:
         return None
     num_f, num_s = (
@@ -546,61 +421,6 @@ def _scaled_pair(total: Dim, rest: Dim, known: Facts) -> tuple[Dim, Dim] | None:
         if num_r is not None and den_r is not None:
             num, den = num_r, den_r
     return num, den
-
-
-def _factored_reshape(
-    total: Dim, rest: Dim, known: Facts, *, allowed: Collection[str] | None = None
-) -> tuple[Dim, bool] | Literal[False] | None:
-    """Resolve `-1` when `rest` is `k * base` and `known`'s divisors or equalities settle `total / rest`.
-
-    Returns `(hole, True)` when `rest >= 1` is proven, `(hole, False)` when the
-    quotient is valid wherever `rest >= 1` but `rest` may be 0, `False` when
-    the reshape is never valid, or None when unresolved.
-    """
-    keep = {*names(total), *names(rest)} if allowed is None else set(allowed)
-    pending: Dim | None = None
-    fallback_pos: Dim | None = None
-    fallback_pending: Dim | None = None
-    for num, den in dict.fromkeys(((total, rest), *known._ways(total, rest))):
-        if isinstance(num, AnyDim) or isinstance(den, AnyDim):
-            continue
-        if _always_nonpositive(den):
-            return False
-        k = _content(den)
-        if k <= 1:
-            continue
-        if _divides(num, k, known) is False:
-            return False
-        base = exact_div(den, k)
-        if base is None:
-            continue
-        q = exact_div(num, base)
-        if q is None:
-            continue
-        verdict = _divides(q, k, known)
-        if verdict is False:
-            return False
-        if verdict is True and (isinstance(q, AnyDim) or never_negative(q)):
-            hole = floordiv(q, k)
-            if not isinstance(hole, AnyDim):
-                hole = known.express_in(hole, keep, nonneg=True, allow_floor=True)
-                is_pos = at_least(den, 1)
-                if set(forms.names(hole)) <= keep:
-                    if is_pos:
-                        return hole, True
-                    if pending is None:
-                        pending = hole
-                elif is_pos and fallback_pos is None:
-                    fallback_pos = hole
-                elif fallback_pending is None:
-                    fallback_pending = hole
-    if pending is not None:
-        return pending, False
-    if fallback_pos is not None:
-        return fallback_pos, True
-    if fallback_pending is not None:
-        return fallback_pending, False
-    return None
 
 
 def _two_cases(
