@@ -47,3 +47,22 @@ import ShaperulesProofs
 #print axioms ShaperulesProofs.ViewFactorization.common_refinement_right_exact_modes
 #print axioms ShaperulesProofs.ViewFactorization.common_refinement_right_preserves_phi
 #print axioms ShaperulesProofs.ViewFactorization.common_refinement_strictly_weaker_example
+
+-- Riesz refinement and multiplicative deciding-set theorems (Artifact 2B)
+#print axioms ShaperulesProofs.RieszRefinement.listProd_rowProds_eq_listProd_colProds
+#print axioms ShaperulesProofs.RieszRefinement.prod_eq_zero_iff_exists_pair_zero
+#print axioms ShaperulesProofs.RieszRefinement.riesz_2x2_pos
+#print axioms ShaperulesProofs.RieszRefinement.riesz_2x2_nat
+#print axioms ShaperulesProofs.RieszRefinement.riesz_refinement_pos
+#print axioms ShaperulesProofs.RieszRefinement.riesz_refinement_zero
+#print axioms ShaperulesProofs.RieszRefinement.riesz_refinement_nat
+#print axioms ShaperulesProofs.RieszRefinement.evalForm_substMonoForm
+#print axioms ShaperulesProofs.RieszRefinement.increasing_substMonoForm
+#print axioms ShaperulesProofs.RieszRefinement.claimForms_substAnswer_wf
+#print axioms ShaperulesProofs.RieszRefinement.obeysAssumption_substMono
+#print axioms ShaperulesProofs.RieszRefinement.rieszSubst_settles_prod
+#print axioms ShaperulesProofs.RieszRefinement.riesz_settles_compared_pair
+#print axioms ShaperulesProofs.RieszRefinement.rieszSubst_surjective
+#print axioms ShaperulesProofs.RieszRefinement.rieszSubst_surjective_pos
+#print axioms ShaperulesProofs.RieszRefinement.riesz_zero_set_sound
+#print axioms ShaperulesProofs.RieszRefinement.deciding_set_sound_with_riesz

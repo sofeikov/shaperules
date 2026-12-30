@@ -25,6 +25,7 @@ This research track asks how far we can push exact, complete decision procedures
 - [smt_classifier.py](smt_classifier.py): Z3 AST syntactic fragment classifier (`QF_LIA`, `QF_MDO`, `Stratified_LIA_MDO`, `Layout_Bilinear`, `Mixed_Poly_Single_NL`, `Cyclic_NIA`), orthogonal feature tagger (`disguised_factored_product`, `strict_offset_pm1`, `finite_domain_nl`, `has_power_gt1`, `nonlinear_in_floor`, `nonlinear_in_mod`), and canonical SMT-LIB2 serializer.
 - [smt_census.py](smt_census.py): Non-invasive runtime capture hook over `shaperules._smt` (zero changes to `src/shaperules/`), pytest plugin, 67-scenario nonlinear stress suite, `.smt2` corpus exporter, and kill-safe 4-tactic Z3 benchmarker.
 - [qf_mdo_ir.py](qf_mdo_ir.py): Executable Artifact 2A specification module implementing exact `LogRational` arithmetic, canonical `QF_MDO` IR and Z3 lowering (`lower_to_mdo_ir`), Phase 0 zero/positivity propagation, prime-power divisibility decomposition, certified polynomial factorization (`factor_polynomial`, Rules F1–F3), Dominance Lemma bounds, and exact Lemma 3.2 coprime-residue witness rounding (`compute_rounding_witness`).
+- [../../proofs/ShaperulesProofs/RieszRefinement.lean](../../proofs/ShaperulesProofs/RieszRefinement.lean): Machine-checked Lean 4 Artifact 2B proof (pure `Init`, zero Mathlib, standard axioms only) of Riesz refinement over `Nat_{>0}` and all of `Nat`, monomial-substitution preservation of `increasing` and `ObeysAssumption`, and end-to-end two-grid deciding-set soundness (`deciding_set_sound_with_riesz`) for `reshape` and multiplicative `broadcast`.
 - [../../tests/test_smt_census.py](../../tests/test_smt_census.py): Unit tests for the AST classifier, capture hook, `.smt2` parseability, and Markdown formatting.
 - [../../tests/test_qf_mdo_spec.py](../../tests/test_qf_mdo_spec.py): Unit, Hypothesis property, and benchmark-corpus tests verifying `LogRational`, `lower_to_mdo_ir`, Phase 0 sign propagation, prime-power divisibility decomposition, `factor_polynomial`, Dominance Lemma soundness, and Lemma 3.2 coprime-residue rounding.
 
@@ -34,7 +35,7 @@ This research track asks how far we can push exact, complete decision procedures
 |---|---|---|
 | Artifact 1 | Empirical Z3 query census, AST classifier, SMT-LIB2 corpus, and 4-tactic Z3 baseline | Complete (in this folder) |
 | Artifact 2A | Exact `QF_MDO` decision algorithm and soundness proof + factored-product pre-pass spec + executable IR | Complete (in this folder) |
-| Artifact 2B | Lean 4 Riesz refinement proof in `proofs/ShaperulesProofs/` (pure `Init`, no Mathlib) | Planned |
+| Artifact 2B | Lean 4 Riesz refinement proof in `proofs/ShaperulesProofs/` (pure `Init`, no Mathlib) | Complete (`proofs/ShaperulesProofs/RieszRefinement.lean`) |
 | Artifact 3 | Standalone `QF_MDO` + factored-product solver prototype and differential verification | Planned |
 | Artifact 4 | Extended `tests/deciding.py` deciding sets for `reshape` and pure product equalities | Planned |
 | Artifact 5 | Upstream Z3 tactic RFC and SMT-LIB2 benchmark evaluation | Gated on Artifact 3 |

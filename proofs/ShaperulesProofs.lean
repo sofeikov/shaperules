@@ -1,2 +1,3 @@
 import ShaperulesProofs.Deciding
+import ShaperulesProofs.RieszRefinement
 import ShaperulesProofs.ViewFactorization
