@@ -41,19 +41,19 @@ This is the one thing trusted about NumPy (`ObeysAssumption` for single-axis aff
 | `a[i]` | The size of the axis `i` takes with `i + 1` (with `-i` when `i` is negative). |
 | `a[start:stop:step]` | The size of the axis it takes with each bound (`b + 1`, or `-b` when negative) and with `abs(start) + abs(stop) + 1`. The length divides by `abs(step)`. |
 | A key with more indices than axes, or two `...` | Nothing: it is refused whatever the sizes. |
-| `np.concatenate` / `hstack` / `vstack` / `dstack` / `column_stack` | Non-concatenated axes equal across operands; with `axis=None`, `output_degree` bounds the sum of operand element counts. |
+| `np.concatenate` / `hstack` / `vstack` / `dstack` / `column_stack` | Non-concatenated axes equal across operands, and for `vstack`, `dstack`, and `column_stack`, compared with 1 where another operand is promoted (as in `np.vstack([a, 5])`); with `axis=None`, `output_degree` bounds the sum of operand element counts. |
 | `np.pad` | In reading modes, padded axes and pad widths with 1 (`> 0`). |
 | `np.outer` | Nothing; `output_degree` bounds the product of each operand's axes. |
-| `np.tile` / `np.repeat` | Negative literal reps with 1 (empty axis) and symbolic counts with 0; `output_degree` bounds products of operand axes and counts. |
+| `np.tile` / `np.repeat` | Negative literal reps with 1 (empty axis), symbolic counts with 0, and for `repeat` with a list of $L$ counts, the repeated axis with $L$ and $L + 1$ (or each axis up to $L + 1$ when `axis=None`); `output_degree` bounds products of operand axes and counts. |
 | `np.matmul` / `dot` / `inner` / `tensordot` / `vecdot` / `stack` / `broadcast_to` / `clip` / `where` | Contracted, stacked, or broadcast axes with each other (and with 1 where broadcasting applies). |
-| `np.transpose` / `swapaxes` / `moveaxis` / `expand_dims` / `squeeze` / `diff` / `partition` / `argpartition` / `searchsorted` / `cumsum` / `cumprod` / `argmin` / `argmax` / `zeros_like` | Axis-specific thresholds (such as 1 for `squeeze` and `arg_reduce`, `kth` bounds for `partition`/`argpartition`, `n` for `diff`); `axis=None` flattening adds `output_degree`. |
+| `np.transpose` / `swapaxes` / `moveaxis` / `expand_dims` / `squeeze` / `diff` / `partition` / `argpartition` / `searchsorted` / `cumsum` / `cumprod` / `argmin` / `argmax` / `zeros_like` | Axis-specific thresholds (such as 1 for `squeeze` and `arg_reduce`, `kth` bounds for `partition`/`argpartition`, `n` for `diff`), non-differenced axes equal across operands for `diff` with `prepend`/`append`, and `output_degree` for `axis=None` flattening. |
 
 Each line is a function beside the rule's test, and each is tested on its own at large or allocation-bounded sizes, which the rules cannot be:
 
 - `test_what_broadcast_compares`: up to four sizes, each of 0 to 5, 8, 9, 57, 58 and 1000, in every combination.
 - `test_what_one_index_compares`: every integer from -5 to 5 and every slice with bounds from -6 to 6 or `None` and steps -3 to 3, at every size of the axis up to 80 and at 1000 and 1001.
 - `test_what_index_compares` and `test_what_reduce_compares`: keys and axes as the property tests draw them, on up to three axes of sizes up to 40 and 60.
-- `test_what_*_compares` for multi-axis and remaining single-axis ops: checks every piece with `obeys` (single-axis affine-floor) or `obeys_poly` (multi-axis polynomial basis plus univariate degree checks along `x = T + r + M*t` against `compares.output_degree`).
+- `test_what_*_compares` for multi-axis and remaining single-axis ops: checks every piece with `obeys` (single-axis affine-floor) or `obeys_poly` (multi-axis polynomial basis plus univariate degree checks along `x = T + r + M*t` against `compares.output_degree`), at sizes up to 1000 for low-rank view ops (`transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `broadcast_to`), up to 5 or 7 for most allocating ops, and up to 3 for 6-axis dual-batch `matmul`.
 
 Each groups the results by piece and asserts one exception class or one formula per axis in each. Leaving out a constant fails them: without `abs(start) + abs(stop) + 1`, `a[-6:5]` has length $11 - s$ on part of a piece and 0 on the rest.
 
@@ -141,7 +141,7 @@ It does not use that the rule is right, nor how it works. It does not use the si
 - **Equalities not solved**: `n*m == k`, or two divisions. In a run of 20,000 drawn questions to each rule, these left about 3% of the `Known` and `Refused` answers to `broadcast` undecided. Every `Known` and `Refused` answer to `index` and `reduce` was decided.
 - **The rules outside `Compares`.** `reshape` (with or without `-1`), `einsum`, and remaining rules that compare products of axes or non-constant divisibility have no `Compares` in `tests/deciding.py` yet. The table below says which rules are decided.
 - **Runs of axes and facts.** Neither is in the trial.
-- **The assumption.** It is tested at sizes up to 1000, not proven. It is a statement about NumPy short enough to read, and NumPy is the reference.
+- **The assumption.** It is tested, not proven: up to size 1000 for `broadcast`, single-axis `index`, and low-rank view ops (`transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `broadcast_to`), up to 40–60 for multi-axis `index` and `reduce`, and up to 5 or 7 for most allocating operations (3 for 6-axis dual-batch `matmul`). It is a statement about NumPy short enough to read, and NumPy is the reference.
 - **Platform and version**: as on [Checked against NumPy](checked-against-numpy.md#versions).
 
 ## A solver instead
@@ -184,10 +184,10 @@ Each kind has a pinned test, `test_what_the_report_found`. Beyond those, the `Kn
 | `pad` | `np.pad` | Decided (multi-axis sums), except over the allocation budget. |
 | `outer`, `tile`, `repeat` | `np.outer`, `np.tile`, `np.repeat` | Decided (multi-axis products via `output_degree`), except over the allocation budget. |
 | `matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `stack`, `broadcast_to`, `clip`, `where` | `np.matmul`, `np.dot`, `np.inner`, `np.tensordot`, `np.vecdot`, `np.stack`, `np.broadcast_to`, `np.clip`, `np.where` | Decided, except unsolved equalities or over the allocation budget. |
-| `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `diff`, `partition`, `argpartition`, `searchsorted`, `cumulative`, `arg_reduce`, `like` | `np.transpose`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`, `np.squeeze`, `np.diff`, `np.partition`, `np.argpartition`, `np.searchsorted`, `np.cumsum`, `np.cumprod`, `np.argmin`, `np.argmax`, `np.zeros_like` | Decided (including `axis=None` flattening via `output_degree` for `cumulative`, `partition`, and `argpartition`, and multi-axis sums for `diff` with `prepend`/`append`). |
+| `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `diff`, `partition`, `argpartition`, `searchsorted`, `cumulative`, `arg_reduce`, `like` | `np.transpose`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`, `np.squeeze`, `np.diff`, `np.partition`, `np.argpartition`, `np.searchsorted`, `np.cumsum`, `np.cumprod`, `np.argmin`, `np.argmax`, `np.zeros_like` | Decided (including `axis=None` flattening via `output_degree` for `cumulative`, `partition`, and `argpartition`, and multi-axis sums for `diff` with `prepend`/`append`), except unsolved equalities or over the allocation budget. |
 | `reshape` and every other rule | | Tested at the sizes 0 to 3. |
 
-The decided tests draw 150 questions per rule. A long run draws more:
+The decided tests draw 150 questions per rule for `broadcast`, `index`, and `reduce`, and 40 for the other rules. A long run draws more:
 
 ```sh
 SHAPERULES_DECIDED_EXAMPLES=20000 uv run pytest tests/test_deciding.py

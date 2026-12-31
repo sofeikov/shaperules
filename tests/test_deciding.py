@@ -1359,15 +1359,18 @@ def _check_output_degree_on_piece(
     `where` where all axes in `S` share `x >= T` and all axes outside `S` are fixed, extends one
     representative line along `x = x0 + M * t` up to `deg_bound + 2` in-piece points (within an
     element budget), and asserts every output axis fits a univariate polynomial of degree
-    `<= deg_bound`.
+    `<= deg_bound`. Also checks a degree-2 assignment (`x*x` on one representative axis per operand
+    in `S`) so an `output_degree` callback that only counts axes and ignores their degree fails.
     """
     if not sorted_axes:
         return
     out_rank = len(members[0][1])
+    x_form = sr.forms.atom("x")
+    x2_form = sr.forms.mul(x_form, x_form)
     for subset in _degree_subsets(sorted_axes, ranks):
         subset_set = set(subset)
         sym_sizes = {
-            ax: sr.forms.atom("x") if ax in subset_set else sr.forms.const(1)
+            ax: x_form if ax in subset_set else sr.forms.const(1)
             for ax in sorted_axes
         }
         deg_bound = _declared_output_degree(compares, sym_sizes, "x")
@@ -1384,14 +1387,22 @@ def _check_output_degree_on_piece(
             fixed = tuple(sizes[ax] for ax in sorted_axes if ax not in subset_set)
             residue = (x - t_min) % step
             lines[(fixed, residue)][x] = real
+        ordered_lines = sorted(
+            lines.items(),
+            key=lambda item: (
+                any(v == 0 for v in item[0][0]),
+                math.prod(max(1, v) for v in item[0][0]),
+                min(item[1]),
+            ),
+        )
+        fixed_axes = [ax for ax in sorted_axes if ax not in subset_set]
         extended = False
-        for (fixed, residue), pts_map in lines.items():
+        for (fixed, residue), pts_map in ordered_lines:
             # Extend one representative line along x = x0 + M * t so we have at least deg_bound + 2
             # in-piece points (enough to reject any polynomial of degree > deg_bound).
             if not extended and len(pts_map) < deg_bound + 2:
                 extended = True
                 x0 = min(pts_map)
-                fixed_axes = [ax for ax in sorted_axes if ax not in subset_set]
                 base_fixed = dict(zip(fixed_axes, fixed, strict=True))
                 t = 0
                 while len(pts_map) < deg_bound + 2 and t < deg_bound + 10:
@@ -1417,6 +1428,56 @@ def _check_output_degree_on_piece(
                 xy = [(x_val, int(real[k])) for x_val, real in ordered]
                 assert _fits_univariate_poly(xy, deg_bound), (
                     f"piece {where}, axis {k}, subset {subset}: outputs {xy} exceed declared output_degree {deg_bound}"
+                )
+        if not ordered_lines:
+            continue
+        (rep_fixed, rep_residue), rep_pts = ordered_lines[0]
+        rep_base_fixed = dict(zip(fixed_axes, rep_fixed, strict=True))
+        rep_x0 = min(rep_pts)
+        seen_ops: set[int] = set()
+        sq_candidates: list[Axis] = []
+        for ax in subset:
+            if ax[0] not in seen_ops:
+                seen_ops.add(ax[0])
+                sq_candidates.append(ax)
+        for sq_ax in sq_candidates:
+            sq_sym_sizes = {
+                ax: x2_form if ax == sq_ax else (x_form if ax in subset_set else sr.forms.const(1))
+                for ax in sorted_axes
+            }
+            sq_deg_bound = _declared_output_degree(compares, sq_sym_sizes, "x")
+            sq_pts: dict[int, tuple[int, ...]] = {}
+            t = 0
+            while len(sq_pts) < sq_deg_bound + 2 and t < sq_deg_bound + 10:
+                x_val = rep_x0 + step * t
+                t += 1
+                cand_sizes = {
+                    ax: (
+                        x_val * x_val
+                        if ax == sq_ax
+                        else (x_val if ax in subset_set else rep_base_fixed[ax])
+                    )
+                    for ax in sorted_axes
+                }
+                if piece(cand_sizes, compares) != where:
+                    continue
+                cand_shapes = [tuple(cand_sizes[(i, j)] for j in range(r)) for i, r in enumerate(ranks)]
+                if math.prod(max(1, math.prod(s)) for s in cand_shapes) > 100_000:
+                    break
+                res = call(lambda s=cand_shapes: numpy_call(s))  # type: ignore[misc]
+                assert isinstance(res, tuple) and len(res) == out_rank, (
+                    f"piece {where}, quadratic line x={x_val} (subset {subset}, sq_ax={sq_ax}, "
+                    f"r={rep_residue}): unexpected {res!r}"
+                )
+                sq_pts[x_val] = res
+            if len(sq_pts) <= sq_deg_bound + 1:
+                continue
+            ordered_sq = sorted(sq_pts.items())
+            for k in range(out_rank):
+                xy = [(x_val, int(real[k])) for x_val, real in ordered_sq]
+                assert _fits_univariate_poly(xy, sq_deg_bound), (
+                    f"piece {where}, axis {k}, subset {subset}, sq_ax={sq_ax}: "
+                    f"outputs {xy} exceed declared output_degree {sq_deg_bound}"
                 )
 
 
@@ -2746,59 +2807,92 @@ def test_the_example_of_the_issue() -> None:
 
 
 def test_obeys_poly_checks_output_degree() -> None:
-    """Verify `obeys_poly` rejects a missing `output_degree` on ops that multiply axes."""
+    """Verify `obeys_poly` rejects missing or axis-counting `output_degree` on ops that multiply axes."""
 
     def _strip(cmp: Compares) -> Compares:
+        """Drop `output_degree` from `cmp`."""
         return Compares(below=cmp.below, divisor=cmp.divisor, equal=cmp.equal, output_degree=None)
 
-    with pytest.raises(AssertionError, match="output_degree"):
-        obeys_poly(
-            _strip(repeat_compares(2, "r0", None)),
+    def _count_axes(cmp: Compares) -> Compares:
+        """Replace `output_degree` with a buggy callback that counts axes mentioning `name`, ignoring degree."""
+        return Compares(
+            below=cmp.below,
+            divisor=cmp.divisor,
+            equal=cmp.equal,
+            output_degree=lambda sizes, name: sum(1 for form in sizes.values() if degree(form, name) > 0),
+        )
+
+    cases: list[
+        tuple[
+            Compares,
+            list[tuple[tuple[int, ...], ...]],
+            Callable[[list[tuple[int, ...]]], Any],
+            AxisBasis,
+            tuple[int, ...],
+        ]
+    ] = [
+        (
+            concatenate_compares((2, 1), axis=None),
             _grid_samples((2, 1), SMALL_ALLOC_SIZES),
-            lambda real: np.repeat(view(real[0]), real[1][0], axis=None),
-            AxisBasis.REPEAT,
+            lambda real: np.concatenate([view(s) for s in real], axis=None),
+            AxisBasis.CONCAT_FLAT,
             (2, 1),
-        )
-    with pytest.raises(AssertionError, match="output_degree"):
-        obeys_poly(
-            _strip(partition_compares(2, 0, None)),
-            _grid_samples((2,), ALLOC_SIZES),
-            lambda real: np.partition(view(real[0]), 0, axis=None),
-            AxisBasis.FLAT_PROD,
-            (2,),
-        )
-    with pytest.raises(AssertionError, match="output_degree"):
-        obeys_poly(
-            _strip(argpartition_compares(2, 0, None)),
-            _grid_samples((2,), ALLOC_SIZES),
-            lambda real: np.argpartition(view(real[0]), 0, axis=None),
-            AxisBasis.FLAT_PROD,
-            (2,),
-        )
-    with pytest.raises(AssertionError, match="output_degree"):
-        obeys_poly(
-            _strip(cumulative_compares(2, None)),
-            _grid_samples((2,), ALLOC_SIZES),
-            lambda real: np.cumsum(view(real[0]), axis=None),
-            AxisBasis.FLAT_PROD,
-            (2,),
-        )
-    with pytest.raises(AssertionError, match="output_degree"):
-        obeys_poly(
-            _strip(outer_compares(2, 1)),
+        ),
+        (
+            outer_compares(2, 1),
             _grid_samples((2, 1), SMALL_ALLOC_SIZES),
             lambda real: np.outer(view(real[0]), view(real[1])),
             AxisBasis.OUTER,
             (2, 1),
-        )
-    with pytest.raises(AssertionError, match="output_degree"):
-        obeys_poly(
-            _strip(tile_compares(1, "r0")),
+        ),
+        (
+            tile_compares(1, "r0"),
             _grid_samples((1, 1), ALLOC_SIZES),
             lambda real: np.tile(view(real[0]), real[1][0]),
             AxisBasis.TILE,
             (1, 1),
-        )
+        ),
+        (
+            repeat_compares(2, "r0", None),
+            _grid_samples((2, 1), SMALL_ALLOC_SIZES),
+            lambda real: np.repeat(view(real[0]), real[1][0], axis=None),
+            AxisBasis.REPEAT,
+            (2, 1),
+        ),
+        (
+            repeat_compares(1, "r0", 0),
+            _grid_samples((1, 1), ALLOC_SIZES),
+            lambda real: np.repeat(view(real[0]), real[1][0], axis=0),
+            AxisBasis.REPEAT,
+            (1, 1),
+        ),
+        (
+            partition_compares(2, 0, None),
+            _grid_samples((2,), ALLOC_SIZES),
+            lambda real: np.partition(view(real[0]), 0, axis=None),
+            AxisBasis.FLAT_PROD,
+            (2,),
+        ),
+        (
+            argpartition_compares(2, 0, None),
+            _grid_samples((2,), ALLOC_SIZES),
+            lambda real: np.argpartition(view(real[0]), 0, axis=None),
+            AxisBasis.FLAT_PROD,
+            (2,),
+        ),
+        (
+            cumulative_compares(2, None),
+            _grid_samples((2,), ALLOC_SIZES),
+            lambda real: np.cumsum(view(real[0]), axis=None),
+            AxisBasis.FLAT_PROD,
+            (2,),
+        ),
+    ]
+    for cmp, samples, numpy_call, basis, ranks in cases:
+        with pytest.raises(AssertionError, match="output_degree"):
+            obeys_poly(_strip(cmp), samples, numpy_call, basis, ranks)
+        with pytest.raises(AssertionError, match="output_degree"):
+            obeys_poly(_count_axes(cmp), samples, numpy_call, basis, ranks)
 
 
 def test_multi_axis_output_degree_catches_underestimated_product_claim() -> None:
@@ -2807,7 +2901,9 @@ def test_multi_axis_output_degree_catches_underestimated_product_claim() -> None
     Without `output_degree`, `outer(("n", "n"), (1,))` vs wrong claim `Known(("n", 1))` has
     operand and claim degree 1 in `n`, giving side `2` (`n` in `{0, 1}`), where `n * n == n`
     holds and the bug escapes. With `outer_compares`, `output_degree` is 2, giving side `3`,
-    which catches the wrong claim at `n = 2`.
+    which catches the wrong claim at `n = 2`. Similarly, for `outer(("n*n", "n"), ("1",))` vs
+    `Known(("3*n*n-2*n", 1))`, an axis-counting `output_degree` gives 2 (side `3`, passing at
+    `n` in `{0, 1, 2}`), while `outer_compares` gives 3 (side `4`, catching `n = 3`).
     """
     outer_inputs = [("n", "n"), ("1",)]
     outer_wrong = Known((sr.dim("n"), 1))
@@ -2821,6 +2917,20 @@ def test_multi_axis_output_degree_catches_underestimated_product_claim() -> None
     assert isinstance(multi, Decided) and multi.grids == ({"n": 3},)
     with pytest.raises(AssertionError, match="'n': 2"):
         hold(outer_wrong, outer_inputs, outer_call, multi.points)
+
+    # An axis-counting callback underestimates `outer((n*n, n), (1,))` as degree 2 instead of 3.
+    cubic_inputs = [("n*n", "n"), ("1",)]
+    cubic_wrong = Known((sr.dim("3*n*n-2*n"), 1))
+    axis_counting = Compares(
+        output_degree=lambda sizes, name: sum(1 for form in sizes.values() if degree(form, name) > 0)
+    )
+    counted = deciding_set(cubic_inputs, cubic_wrong, axis_counting)
+    assert isinstance(counted, Decided) and counted.grids == ({"n": 3},)
+    hold(cubic_wrong, cubic_inputs, outer_call, counted.points)
+    cubic_multi = deciding_set(cubic_inputs, cubic_wrong, outer_compares(2, 1))
+    assert isinstance(cubic_multi, Decided) and cubic_multi.grids == ({"n": 4},)
+    with pytest.raises(AssertionError, match="'n': 3"):
+        hold(cubic_wrong, cubic_inputs, outer_call, cubic_multi.points)
 
     # Same phenomenon for tile(("n",), "n") with wrong claim ("n",).
     tile_inputs = [("n",), ("n",)]
