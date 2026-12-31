@@ -257,9 +257,10 @@ class _Groups:
         names: set[str] = set()
         _collect_names(left, names)
         _collect_names(right, names)
-        if len(names) == 1 and self._group.get(next(iter(names))) not in self._linked:
-            return OPEN  # The bounds, divisor and exclusions of the name say as much, and are known already.
-        order = _order.order(self.views(names)[0])
+        group = self._group.get(next(iter(names))) if len(names) == 1 else None
+        # A name that no fact ties to another needs only its own facts, not whether the others hold.
+        facts = self._facts[group] if group is not None and group not in self._linked else self.views(names)[0]
+        order = _order.order(facts)
         if order.holds is not True:
             return OPEN
         return order.verdict(claim)
@@ -298,6 +299,11 @@ def compared(stated: Stated, left: Dim | int, op: str, right: Dim | int) -> _ord
     does not decide it.
     """
     return _groups_of(stated).compared(left, op, right)
+
+
+def was_compared(stated: Stated, left: Dim | int, op: str, right: Dim | int) -> bool:
+    """Whether the answer of `compared` is kept."""
+    return (left, op, right) in _groups_of(stated)._compared
 
 
 def _views(stated: Stated, sizes: Iterable[Dim | int]) -> tuple[Stated, ...]:

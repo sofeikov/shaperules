@@ -164,12 +164,27 @@ def test_what_the_facts_fix_needs_no_order(monkeypatch: pytest.MonkeyPatch) -> N
     assert not dims.equal("n", "m", facts) and asked
 
 
+def test_a_question_asked_again_is_answered_from_what_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    facts = sr.Facts().not_equal("a", 3).at_most("b", "c").equal("n", "k").at_most("k", "j")
+    first = dims.can_be("a", 4, facts), dims.can_be("a", 3, facts), dims.equal("n", "j", facts)
+    assert first == (True, False, False)
+
+    def refused(*_: Any) -> Any:
+        raise AssertionError("worked out again")
+
+    for name in ("simplify", "bounds"):
+        monkeypatch.setattr(sr.Facts, name, refused)
+    monkeypatch.setattr(_smt._Groups, "_compare", refused)
+    assert (dims.can_be("a", 4, facts), dims.can_be("a", 3, facts), dims.equal("n", "j", facts)) == first
+
+
 def test_a_name_apart_does_not_ask_whether_the_other_facts_hold(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[str] = []
     real = _smt._Groups._holds
     monkeypatch.setattr(_smt._Groups, "_holds", lambda self, group: asked.append(group) or real(self, group))
     facts = sr.Facts().multiple_of("c", 2).at_least("b", 1).multiple_of("d", 4).at_most("b", "d")
-    assert _smt.compared(facts._stated, dims.dim("c"), "==", 4) == _smt.OPEN and not asked
+    assert _smt.compared(facts._stated, dims.dim("c"), "==", 4) is None and not asked
+    assert _smt.compared(facts._stated, dims.dim("c"), "==", 5) == _smt.OPEN and not asked
     assert _smt.compared(facts._stated, dims.dim("b"), "==", 0) is False and asked
     assert dims.can_be("c", 4, facts) and not dims.can_be("c", 5, facts)
 
