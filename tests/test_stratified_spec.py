@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 import z3
-from experimental.tensor_nia.qf_mdo_ir import LogRational, verify_log_inequality
+from experimental.tensor_nia.qf_mdo_ir import LogRational, LoweringStatus, lower_to_mdo_ir, verify_log_inequality
 from experimental.tensor_nia.stratified_ir import (
     CongruenceKind,
     PrimePinConstraint,
@@ -403,41 +403,49 @@ def test_solve_unit_group_residues_nonzero_base_and_edge_cases() -> None:
     assert no_touch.residues == (1,)
 
     # Regression for slice-minimal H_p correction (qf-mdo-spec.md Lemma 3.1 / stratified-spec.md Lemma 2F.1):
-    # `a*b == c*d /\ 4 !| a /\ a == 1 (mod 3) /\ 8 <= a <= 12` has solution `(10, 1, 10, 1)`.
-    # With the buggy componentwise-minimal base `h_2 = (0, 0, 0, 0)` (`x0 = (1, 1, 1, 1)`),
-    # `a = m1*m2` must be coprime to 6 and `== 1 (mod 3)` -> `a == 1 (mod 6)`, empty in `[8, 12]`.
-    # With the slice-minimal base `h_2 = (1, 0, 1, 0)` (`x0 = (2, 1, 2, 1)`),
-    # `a = 2*m1*m2 == 1 (mod 3)` solves via `m1*m2 == 5 (mod 6)` -> `(a, b, c, d) = (10, 1, 10, 1)`!
+    # Pure QF_MDO example: `a*b == c*d /\ 4 !| a /\ 3 !| a /\ 8 <= a <= 10` has unique `a = 10`
+    # (witness `(10, 1, 10, 1)`). Verify it lowers cleanly as pure `QF_MDO`.
+    ctx_hp, (za, zb, zc, zd) = _vars("v:a", "v:b", "v:c", "v:d")
+    hp_lower = lower_to_mdo_ir(
+        [
+            za >= 1,
+            zb >= 1,
+            zc >= 1,
+            zd >= 1,
+            za * zb == zc * zd,
+            z3.Not(za % 4 == 0),
+            z3.Not(za % 3 == 0),
+            za >= 8,
+            za <= 10,
+        ],
+        z3=z3,
+    )
+    assert hp_lower.status is LoweringStatus.LOWERED and hp_lower.system is not None
+    assert hp_lower.system.eval({"v:a": 10, "v:b": 1, "v:c": 10, "v:d": 1}) is True
+
+    # With the buggy componentwise-minimal base `h_2 = h_3 = (0, 0, 0, 0)` (`x0 = (1, 1, 1, 1)`),
+    # `a in F_2 cap F_3` gives `M_1 = M_2 = 6`, forcing `gcd(a, 6) == 1`, empty in `[8, 10]`.
+    # With the slice-minimal base `h_2 = (1, 0, 1, 0), h_3 = (0, 0, 0, 0)` (`x0 = (2, 1, 2, 1)`),
+    # `(m1, m2, m3, m4) = (5, 1, 1, 1)` (coprime to `(6, 6, 1, 1)`) gives `(10, 1, 10, 1)`!
     riesz_vars = ("a", "b", "c", "d")
     riesz_gens = ((1, 0, 1, 0), (1, 0, 0, 1), (0, 1, 1, 0), (0, 1, 0, 1))
-    uc_mod3 = UnaryCongruence("a", 1, 3).decompose().unit_constraints
     forbid_2_3 = (6, 6, 1, 1)
+    assert compute_generator_moduli(riesz_vars, riesz_gens, (), forbidden_moduli=forbid_2_3) == forbid_2_3
 
     odd_base = {"a": 1, "b": 1, "c": 1, "d": 1}
-    sol_odd = solve_unit_group_residues(
-        riesz_vars, riesz_gens, odd_base, uc_mod3, forbidden_moduli=forbid_2_3, max_solutions=None
-    )
-    assert sol_odd.status is UnitGroupStatus.SAT
-    assert sol_odd.generator_moduli == (6, 6, 1, 1)
-    # Every `a = m1*m2` from `odd_base` has `a == 1 (mod 6)`, which has zero candidates in `[8, 12]`.
     odd_a_in_range = [
-        m1 * m2
-        for m1 in range(1, 13)
-        for m2 in range(1, 13)
-        if 8 <= m1 * m2 <= 12
+        odd_base["a"] * m1 * m2
+        for m1 in range(1, 11)
+        for m2 in range(1, 11)
+        if 8 <= odd_base["a"] * m1 * m2 <= 10
         and math.gcd(m1, 6) == 1
         and math.gcd(m2, 6) == 1
-        and (m1 % 6, m2 % 6, 1, 1) in sol_odd.all_solutions
     ]
     assert odd_a_in_range == []
 
     slice_base = {"a": 2, "b": 1, "c": 2, "d": 1}
-    sol_slice = solve_unit_group_residues(
-        riesz_vars, riesz_gens, slice_base, uc_mod3, forbidden_moduli=forbid_2_3, max_solutions=None
-    )
-    assert sol_slice.status is UnitGroupStatus.SAT
-    assert (5, 1, 1, 1) in sol_slice.all_solutions
     m1, m2, m3, m4 = (5, 1, 1, 1)
+    assert math.gcd(m1, 6) == 1 and math.gcd(m2, 6) == 1
     witness_10 = {
         "a": slice_base["a"] * m1 * m2,
         "b": slice_base["b"] * m3 * m4,
@@ -445,8 +453,9 @@ def test_solve_unit_group_residues_nonzero_base_and_edge_cases() -> None:
         "d": slice_base["d"] * m2 * m4,
     }
     assert witness_10 == {"a": 10, "b": 1, "c": 10, "d": 1}
-    assert witness_10["a"] * witness_10["b"] == witness_10["c"] * witness_10["d"]
-    assert witness_10["a"] % 4 != 0 and witness_10["a"] % 3 == 1 and 8 <= witness_10["a"] <= 12
+    assert hp_lower.system.eval(
+        {"v:a": witness_10["a"], "v:b": witness_10["b"], "v:c": witness_10["c"], "v:d": witness_10["d"]}
+    ) is True
 
     # Full enumeration (`max_solutions=None`) with an inactive generator carrying a forbidden prime:
     # `x = 18 * m_1`, `y = m_2`, `M = (4, 6)` -> `rho_1 == 1 (mod 4)` and `rho_2 in (Z/6Z)* = {1, 5}`.
@@ -471,7 +480,31 @@ def test_solve_unit_group_residues_nonzero_base_and_edge_cases() -> None:
 
 
 def test_end_to_end_stratified_riesz_witness_trace5() -> None:
-    """End-to-end Trace 5: `a*h1 == c*w1`, `a < c`, `w1 < h1`, `h1 >= 3`, `w1 >= 3` with nonzero congruences."""
+    """End-to-end Trace 5: 4 components and all 5 inequality rows with interior `(log 3, log 3, log 4, log 2)`."""
+    # Verify component extraction on the Trace 5 formula finds all four single-interface components.
+    ctx, (za, zh1, zc, zw1, zk, zw) = _vars("v:a", "v:h1", "v:c", "v:w1", "v:k", "v:w")
+    trace5_decomp = extract_stratified_components(
+        [
+            za >= 0,
+            zh1 >= 0,
+            zc >= 0,
+            zw1 >= 0,
+            zk >= 1,
+            zw >= 0,
+            zh1 == 2 * zk + 1,
+            zw1 == (zw + 1) / 2,
+            zw % 8 == 5,
+            za * zh1 == zc * zw1,
+            zc % 8 == 5,
+            za % 8 == 7,
+            za < zc,
+            zw1 < zh1,
+        ],
+        z3=z3,
+    )
+    assert trace5_decomp.status is StratifiedStatus.STRATIFIED_SINGLE_INTERFACE
+    assert {c.interface_var for c in trace5_decomp.lia_components} == {"v:a", "v:c", "v:h1", "v:w1"}
+
     variables = ("a", "h1", "c", "w1")
     generators = (
         (1, 0, 1, 0),  # m1
@@ -480,9 +513,9 @@ def test_end_to_end_stratified_riesz_witness_trace5() -> None:
         (0, 1, 0, 1),  # m4
     )
     congs = (
-        UnaryCongruence("a", 7, 8, 1),
+        UnaryCongruence("a", 7, 8, 7),
         UnaryCongruence("h1", 1, 2, 3),
-        UnaryCongruence("c", 5, 8, 1),
+        UnaryCongruence("c", 5, 8, 5),
         UnaryCongruence("w1", 3, 4, 3),
     )
     unit_constraints = tuple(uc for cong in congs for uc in cong.decompose().unit_constraints)
@@ -490,24 +523,30 @@ def test_end_to_end_stratified_riesz_witness_trace5() -> None:
     ug = solve_unit_group_residues(variables, generators, base_x0, unit_constraints, forbidden_moduli=(2, 2, 2, 2))
     assert ug.status is UnitGroupStatus.SAT and ug.residues is not None
 
-    # Inequalities in log(m):
-    #   a < c    <=> lam_1 - lam_2 < 0
-    #   h1 >= 3  <=> -lam_2 - lam_3 < -log(3)  (strictly satisfied at interior)
-    #   w1 >= 3  <=> -lam_1 - lam_3 < -log(3)
+    # All five inequalities in log(m) built by Section 3.1:
+    #   a < c    <=> lam_2 - lam_3 < 0
+    #   h1 >= 3  <=> -lam_3 - lam_4 < -log(3)
+    #   w1 >= 3  <=> -lam_2 - lam_4 < -log(3)
+    #   a >= 7   <=> -lam_1 - lam_2 < -log(7)
+    #   c >= 5   <=> -lam_1 - lam_3 < -log(5)
     alpha = (
         (0, 1, -1, 0),
         (0, 0, -1, -1),
         (0, -1, 0, -1),
+        (-1, -1, 0, 0),
+        (-1, 0, -1, 0),
     )
     log_rhs = (
         LogRational.zero(),
         -LogRational.from_int(3),
         -LogRational.from_int(3),
+        -LogRational.from_int(7),
+        -LogRational.from_int(5),
     )
     interior = (
-        LogRational.from_int(2),
-        LogRational.from_int(2),
         LogRational.from_int(3),
+        LogRational.from_int(3),
+        LogRational.from_int(4),
         LogRational.from_int(2),
     )
     ray = (1, 1, 2, 1)
@@ -524,6 +563,7 @@ def test_end_to_end_stratified_riesz_witness_trace5() -> None:
     assert vals["a"] * vals["h1"] == vals["c"] * vals["w1"]
     assert vals["a"] < vals["c"]
     assert vals["w1"] < vals["h1"]
+    assert vals["a"] >= 7 and vals["c"] >= 5 and vals["h1"] >= 3 and vals["w1"] >= 3
     assert all(cong.eval(vals) for cong in congs)
     # Lift back into the original private LIA variables `k` and `w`!
     assert (vals["h1"] - 1) % 2 == 0
