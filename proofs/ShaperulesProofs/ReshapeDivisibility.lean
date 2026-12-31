@@ -34,12 +34,18 @@ Formalizes deciding-set soundness for symbolic `reshape(..., -1)` in pure Lean 4
   - `refused_const_div_sound`: constant-divisor periodic refusal soundness via `lemma2_form`.
   - `refused_mod_obstruction_sound`: symbolic-divisor refusal via finite-grid modular
     obstruction (`g ∣ denom` and `g ∤ numer`).
-  - `refused_symbolic_div_sound`: general symbolic-divisor refusal via Riesz pullback
+  - `size_bound_obstructed_of_grid` and `refused_size_bound_sound`: finite-grid size-bound
+    refusal soundness when every valid assignment satisfies `denom ≤ 0 ∨ 0 < numer < denom`
+    (covering `(n,) -> (-1, 2*n)`, `(n+1,) -> (-1, n+2)`, `(3,) -> (-1, k+4)`, and
+    `(n, k) -> (-1, 2*n*k)`).
+  - `refused_symbolic_div_sound`: symbolic-divisor refusal via Riesz pullback
     `rieszSubst xs (mVar :: ys) (base + 1)` on the divisible locus plus ordered finite main
-    grid (`grid_sound_ordered`) on the non-divisible locus.
+    grid (`grid_sound_ordered`) on the non-divisible locus (for `xs = []` with domain forcing
+    `denom ≥ 2`, or when another constraint forces refusal on the divisible locus).
 - **Concrete checked examples** covering Riesz matrix factorization, `Known` symbolic reshape,
-  constant-divisor refusal, modular-obstruction refusal, zero-denominator boundaries, and
-  remainder witnesses.
+  constant-divisor refusal, modular-obstruction refusal, zero-denominator boundaries, remainder
+  witnesses, `() -> (-1, k)` (`k ≥ 2`) symbolic-divisor refusal, and size-bound refusals
+  `(n,) -> (-1, 2*n)` and `(n + 1,) -> (-1, n + 2)`.
 -/
 
 namespace ShaperulesProofs.ReshapeDivisibility
@@ -1678,6 +1684,177 @@ theorem refused_mod_obstruction_sound
       hbound
   · exact h_grid_agrees
 
+/-! ### 2b. Size-Bound Refusal (`refused_size_bound_sound`) -/
+
+/-- If `denom ≤ 0` or `0 < numer < denom`, then `dc` is not divisible. -/
+theorem size_bound_not_divisible (sizes : List PolyForm) (dc : DivCheck) (ρ : Env)
+    (h : evalForm ρ (sizes.getD dc.denom .zero) ≤ 0 ∨
+      (0 < evalForm ρ (sizes.getD dc.numer .zero) ∧
+       evalForm ρ (sizes.getD dc.numer .zero) < evalForm ρ (sizes.getD dc.denom .zero))) :
+    ¬ isDivisible sizes dc ρ := by
+  intro ⟨hpos, hdvd⟩
+  rcases h with hle0 | ⟨hnum_pos, hlt⟩
+  · omega
+  · have hle := Int.le_of_dvd hnum_pos hdvd
+    omega
+
+/--
+Finite-grid size-bound obstruction theorem:
+given increasing forms `numer`, `denom`, and `diffForm` (with `evalForm ρ diffForm = denom - numer`),
+if `denom ≤ 0 ∨ (0 < numer ∧ 0 < diffForm)` holds at every valid assignment on the finite grid
+`∀ x ∈ vars, ρ x < B x` (where `T x + 1 ≤ B x` and `T x` exceeds all domain thresholds at `0` and
+all three form thresholds at `1`), then `denom ≤ 0 ∨ (0 < numer ∧ numer < denom)` holds at EVERY
+valid assignment `ρ : Env`.
+-/
+theorem size_bound_obstructed_of_grid
+    (domain : List PolyForm) (numer denom diffForm : PolyForm)
+    (vars : List Nat) (T B : Nat → Nat)
+    (h_domain_inc : ∀ f ∈ domain, increasing f)
+    (h_num_inc : increasing numer)
+    (h_den_inc : increasing denom)
+    (h_diff_inc : increasing diffForm)
+    (h_diff_eq : ∀ ρ : Env, evalForm ρ diffForm = evalForm ρ denom - evalForm ρ numer)
+    (h_T_domain : ∀ x ∈ vars, ∀ f ∈ domain, threshold f 0 ≤ T x)
+    (h_T_num : ∀ x ∈ vars, threshold numer 1 ≤ T x)
+    (h_T_den : ∀ x ∈ vars, threshold denom 1 ≤ T x)
+    (h_T_diff : ∀ x ∈ vars, threshold diffForm 1 ≤ T x)
+    (h_TB : ∀ x ∈ vars, T x + 1 ≤ B x)
+    (h_grid : ∀ ρ : Env, (∀ x ∈ vars, ρ x < B x) → isValid domain ρ →
+      evalForm ρ denom ≤ 0 ∨ (0 < evalForm ρ numer ∧ 0 < evalForm ρ diffForm)) :
+    ∀ ρ : Env, isValid domain ρ →
+      evalForm ρ denom ≤ 0 ∨ (0 < evalForm ρ numer ∧ evalForm ρ numer < evalForm ρ denom) := by
+  have h_all : ∀ ρ : Env, isValid domain ρ →
+      evalForm ρ denom ≤ 0 ∨ (0 < evalForm ρ numer ∧ 0 < evalForm ρ diffForm) := by
+    apply grid_sound vars B (fun ρ => isValid domain ρ →
+      evalForm ρ denom ≤ 0 ∨ (0 < evalForm ρ numer ∧ 0 < evalForm ρ diffForm))
+    · intro x hx ρ hline n hvn
+      by_cases hlt : n < B x
+      · exact hline n hlt hvn
+      · have hn_ge_T : T x ≤ n := by have := h_TB x hx; omega
+        have hT_lt_B : T x < B x := by have := h_TB x hx; omega
+        have hvT : isValid domain (update ρ x (T x)) := by
+          intro f hf
+          have hst := lemma1_threshold_stable ρ x f 0 (h_domain_inc f hf)
+            (h_T_domain x hx f hf) (Nat.le_trans (h_T_domain x hx f hf) hn_ge_T)
+          have hge := hvn f hf
+          have hnot : ¬ (evalForm (update ρ x n) f < 0) := by omega
+          have hnotT : ¬ (evalForm (update ρ x (T x)) f < 0) := fun h => hnot (hst.mp h)
+          omega
+        have hbase := hline (T x) hT_lt_B hvT
+        have hst_den := lemma1_threshold_stable ρ x denom 1 h_den_inc
+          (h_T_den x hx) (Nat.le_trans (h_T_den x hx) hn_ge_T)
+        have hst_num := lemma1_threshold_stable ρ x numer 1 h_num_inc
+          (h_T_num x hx) (Nat.le_trans (h_T_num x hx) hn_ge_T)
+        have hst_diff := lemma1_threshold_stable ρ x diffForm 1 h_diff_inc
+          (h_T_diff x hx) (Nat.le_trans (h_T_diff x hx) hn_ge_T)
+        rcases hbase with hden_le | ⟨hnum_pos, hdiff_pos⟩
+        · left
+          have hlt1 : evalForm (update ρ x (T x)) denom < 1 := by omega
+          have hlt1n := hst_den.mp hlt1
+          omega
+        · right
+          have hnot_num : ¬ (evalForm (update ρ x (T x)) numer < 1) := by omega
+          have hnot_diff : ¬ (evalForm (update ρ x (T x)) diffForm < 1) := by omega
+          have hnum_n : ¬ (evalForm (update ρ x n) numer < 1) := fun h => hnot_num (hst_num.mpr h)
+          have hdiff_n : ¬ (evalForm (update ρ x n) diffForm < 1) := fun h => hnot_diff (hst_diff.mpr h)
+          omega
+    · exact h_grid
+  intro ρ hv
+  rcases h_all ρ hv with hle | ⟨hnum_pos, hdiff_pos⟩
+  · exact Or.inl hle
+  · right
+    have hd := h_diff_eq ρ
+    exact ⟨hnum_pos, by omega⟩
+
+/--
+Size-bound refusal soundness for `reshape(..., -1)` (covering cases such as `(n,) -> (-1, 2*n)`,
+`(n+1,) -> (-1, n+2)`, `(3,) -> (-1, k+4)`, and `(n, k) -> (-1, 2*n*k)`):
+if for every `dc ∈ dcmp.divisible` there exists an increasing difference form `diffOf dc` with
+`evalForm ρ (diffOf dc) = denom - numer`, `(lp x).T` exceeds the threshold at `1` of `numer`,
+`denom`, and `diffOf dc`, and on the finite grid every valid point satisfies
+`denom ≤ 0 ∨ (0 < numer ∧ 0 < diffOf dc)` and `agreesDiv`, then `¬ isDivisible sizes dc ρ` holds
+at EVERY valid `ρ : Env`, settling `dc` to false and proving `Refused exc` for ALL `ρ : Env`.
+-/
+theorem refused_size_bound_sound
+    (oracle : Env → Outcome) (dcmp : DivCompares) (sizes domain : List PolyForm)
+    (exc : Nat) (vars : List Nat)
+    (lp : ∀ x : Nat, LineParams dcmp.base sizes domain (.refused exc) x)
+    (diffOf : DivCheck → PolyForm)
+    (h_assume : ObeysDivAssumption oracle dcmp sizes domain)
+    (h_wf_out : ∀ i : Nat, i ≥ sizes.length → sizes.getD i .zero = .zero)
+    (h_dc_bounds : ∀ dc ∈ dcmp.divisible, dc.numer < sizes.length ∧ dc.denom < sizes.length)
+    (h_diff_inc : ∀ dc ∈ dcmp.divisible, increasing (diffOf dc))
+    (h_diff_eq : ∀ dc ∈ dcmp.divisible, ∀ ρ : Env,
+      evalForm ρ (diffOf dc) =
+        evalForm ρ (sizes.getD dc.denom .zero) - evalForm ρ (sizes.getD dc.numer .zero))
+    (h_T_num : ∀ x ∈ vars, ∀ dc ∈ dcmp.divisible,
+      threshold (sizes.getD dc.numer .zero) 1 ≤ (lp x).T)
+    (h_T_den : ∀ x ∈ vars, ∀ dc ∈ dcmp.divisible,
+      threshold (sizes.getD dc.denom .zero) 1 ≤ (lp x).T)
+    (h_T_diff : ∀ x ∈ vars, ∀ dc ∈ dcmp.divisible,
+      threshold (diffOf dc) 1 ≤ (lp x).T)
+    (h_on_Z : ∀ x ∈ vars, ∀ ρ : Env,
+      inZeroSet sizes (lp x).unsettled ρ → agreesDiv oracle domain (.refused exc) ρ)
+    (h_grid_obstr : ∀ ρ : Env,
+      (∀ x ∈ vars, ρ x < (lp x).T + (lp x).M * ((lp x).d + 1 + (lp x).E)) →
+      isValid domain ρ →
+      ∀ dc ∈ dcmp.divisible,
+        evalForm ρ (sizes.getD dc.denom .zero) ≤ 0 ∨
+        (0 < evalForm ρ (sizes.getD dc.numer .zero) ∧ 0 < evalForm ρ (diffOf dc)))
+    (h_grid_agrees : ∀ ρ : Env,
+      (∀ x ∈ vars, ρ x < (lp x).T + (lp x).M * ((lp x).d + 1 + (lp x).E)) →
+      agreesDiv oracle domain (.refused exc) ρ) :
+    ∀ ρ : Env, agreesDiv oracle domain (.refused exc) ρ := by
+  let B := fun x => (lp x).T + (lp x).M * ((lp x).d + 1 + (lp x).E)
+  have h_T1_le_B : ∀ x ∈ vars, (lp x).T + 1 ≤ B x := by
+    intro x _
+    have hM := (lp x).hM_pos
+    have h1 : 1 ≤ (lp x).M * ((lp x).d + 1 + (lp x).E) := by
+      have hm1 : 1 * 1 ≤ (lp x).M * ((lp x).d + 1 + (lp x).E) :=
+        Nat.mul_le_mul hM (by omega)
+      omega
+    dsimp only [B]; omega
+  have h_never_div : ∀ dc ∈ dcmp.divisible, ∀ ρ : Env, isValid domain ρ →
+      ¬ isDivisible sizes dc ρ := by
+    intro dc hdc ρ hv
+    have ⟨hnum_lt, hden_lt⟩ := h_dc_bounds dc hdc
+    have hnum_inc : increasing (sizes.getD dc.numer .zero) :=
+      (lp 0).h_sizes_inc _ (by simp [List.getD, hnum_lt, List.getElem_mem hnum_lt])
+    have hden_inc : increasing (sizes.getD dc.denom .zero) :=
+      (lp 0).h_sizes_inc _ (by simp [List.getD, hden_lt, List.getElem_mem hden_lt])
+    have hobstr := size_bound_obstructed_of_grid domain
+      (sizes.getD dc.numer .zero) (sizes.getD dc.denom .zero) (diffOf dc)
+      vars (fun x => (lp x).T) B
+      (lp 0).h_domain_inc hnum_inc hden_inc (h_diff_inc dc hdc) (h_diff_eq dc hdc)
+      (fun x _ f hf => (lp x).h_T_domain f hf)
+      (fun x hx => h_T_num x hx dc hdc)
+      (fun x hx => h_T_den x hx dc hdc)
+      (fun x hx => h_T_diff x hx dc hdc)
+      h_T1_le_B
+      (fun σ hσ hvs => h_grid_obstr σ hσ hvs dc hdc)
+      ρ hv
+    exact size_bound_not_divisible sizes dc ρ hobstr
+  apply grid_sound vars B (agreesDiv oracle domain (.refused exc))
+  · intro x hx ρ hbound
+    exact lemma3_div_settled_one_line oracle dcmp sizes domain (.refused exc) x (lp x)
+      h_assume ρ h_wf_out
+      (fun x0 t1 t2 hx0 hv1 hv2 dc hdc => by
+        have hden_lt := (h_dc_bounds dc hdc).2
+        have hden_inc : increasing (sizes.getD dc.denom .zero) :=
+          (lp x).h_sizes_inc _ (by simp [List.getD, hden_lt, List.getElem_mem hden_lt])
+        have hT := h_T_den x hx dc hdc
+        have hst := lemma1_threshold_stable ρ x (sizes.getD dc.denom .zero) 1 hden_inc
+          (Nat.le_trans hT (Nat.le_trans hx0 (Nat.le_add_right x0 ((lp x).M * t1))))
+          (Nat.le_trans hT (Nat.le_trans hx0 (Nat.le_add_right x0 ((lp x).M * t2))))
+        refine ⟨by omega, ?_⟩
+        exact ⟨fun h => (h_never_div dc hdc _ hv1 h).elim,
+               fun h => (h_never_div dc hdc _ hv2 h).elim⟩)
+      (fun _ => .zero)
+      (fun hk => by simp [isKnown] at hk)
+      (fun n hnZ => h_on_Z x hx (update ρ x n) hnZ)
+      hbound
+  · exact h_grid_agrees
+
 /-! ### 3. Symbolic-Divisor Refusal via Riesz Pullback (`refused_symbolic_div_sound`) -/
 
 /-! #### Monomial-substitution preservation for `DivCompares` and `ObeysDivAssumption` -/
@@ -1940,7 +2117,14 @@ agreement with `Refused exc` on:
 2. the finite ordered main grid on `vars = ys ++ xs ++ ws` (where `xs` uses the forward-difference
    non-divisibility bound `T + M * ((deg_x(numer) + 1) * (E + 1))`, `ws` uses `T + M * (1 + E)`,
    and `ys` uses `max T (listProd (xs.map B) + 1) + M * (1 + E)`),
-implies `agreesDiv oracle domain (.refused exc) ρ` at EVERY assignment `ρ : Env`!
+implies `agreesDiv oracle domain (.refused exc) ρ` at EVERY assignment `ρ : Env`.
+
+Scope note: for a real `reshape(..., -1)` oracle decided by divisibility alone, this theorem does
+not apply when `xs` is non-empty and unconstrained: setting every variable to `1` makes
+`denom ∣ numer` hold (for example, `(n,) -> (-1, k)` succeeds at `n = k = 1`), so `Refused` is
+wrong there. For a real divisibility-decided `reshape(..., -1)` oracle, this theorem applies when
+`xs = []` (scalar numerator `1` with domain forcing `denom ≥ 2`, such as `() -> (-1, k)` with
+`k ≥ 2`) or when another constraint forces refusal on the divisible locus.
 -/
 theorem refused_symbolic_div_sound
     (oracle : Env → Outcome) (dcmp : DivCompares) (sizes domain : List PolyForm)
@@ -2853,29 +3037,31 @@ example :
     ⟨3, 3, rfl, by decide, by decide⟩
 
 /--
-Example 6 (symbolic-divisor refusal via Riesz pullback `refused_symbolic_div_sound`):
-for symbolic `xs = [0]` (`x`), `ys = [1]` (`y`), `dc = ⟨0, 1⟩`, and an always-refusing oracle
-obeying `ObeysDivAssumption` (e.g. `reshape((x,), (-1, y, -2))` with an invalid `-2` target dim),
-checking the finite Riesz-parameterized grid on `[3, 4]` and the finite ordered main grid
-(`B 0 = 3`, `B 1 = 5`) proves `agreesDiv` for ALL `ρ : Env`.
+Example 6 (real `reshape((), (-1, k))` with `k ≥ 2` via `refused_symbolic_div_sound`):
+for scalar numerator `xs = []` (`prodVarsForm [] = 1`), symbolic denominator `ys = [0]` (`k`),
+domain `k - 2 ≥ 0` (`k ≥ 2`), and the real `reshapeNeg1Outcome` oracle:
+on the divisible locus `k ∣ 1`, `rieszSubst [] [1, 0] 2` substitutes `k ↦ 1`, making `k - 2 = -1 < 0`
+(vacuously valid everywhere on the Riesz grid), and checking the finite main grid `k < 3` proves
+`Refused ValueError` for ALL `k : Nat`.
 -/
 example :
-    let domain : List PolyForm := [prodVarsForm [0], prodVarsForm [1]]
-    let oracle : Env → Outcome := fun _ => .raised 1
-    ∀ ρ : Env, agreesDiv oracle domain (.refused 1) ρ := by
-  intro domain oracle
-  let sizes : List PolyForm := [prodVarsForm [0], prodVarsForm [1]]
+    let sizes : List PolyForm := [prodVarsForm [], prodVarsForm [0]]
+    let domain : List PolyForm := [.term (.cons (.var 0) .one) 1 (.term .one (-2) .zero)]
+    ∀ ρ : Env,
+      agreesDiv (reshapeNeg1Outcome sizes ⟨0, 1⟩ [] [1] 1) domain (.refused 1) ρ := by
+  intro sizes domain
   let dcmp : DivCompares := ⟨⟨[], [], []⟩, [⟨0, 1⟩]⟩
   let lp : ∀ x : Nat, LineParams dcmp.base sizes domain (.refused 1) x := fun _ =>
-    { T := 1
+    { T := 2
       M := 1
       d := 0
       E := 0
       hM_pos := by decide
       h_domain_inc := by
         intro f hf
-        simp only [domain, List.mem_cons, List.not_mem_nil, or_false] at hf
-        rcases hf with rfl | rfl <;> exact increasing_prodVarsForm _
+        simp only [domain, List.mem_singleton] at hf
+        subst hf
+        exact ⟨by omega, trivial, trivial, trivial⟩
       h_sizes_inc := by
         intro f hf
         simp only [sizes, List.mem_cons, List.not_mem_nil, or_false] at hf
@@ -2884,8 +3070,9 @@ example :
       h_T_below := fun _ h => by cases h
       h_T_domain := by
         intro f hf
-        simp only [domain, List.mem_cons, List.not_mem_nil, or_false] at hf
-        rcases hf with rfl | rfl <;> decide
+        simp only [domain, List.mem_singleton] at hf
+        subst hf
+        decide
       h_M_sizes := by
         intro i hi
         have hi2 : i = 0 ∨ i = 1 := by simp [sizes] at hi; omega
@@ -2896,8 +3083,8 @@ example :
       unsettled := []
       h_settled := fun _ h => by cases h
       h_E_sum := by simp }
-  let rdb : ∀ x : Nat, RieszDivRefusedBounds dcmp sizes domain ⟨0, 1⟩ [0] [1] 2 x := fun _ =>
-    { T := 1
+  let rdb : ∀ x : Nat, RieszDivRefusedBounds dcmp sizes domain ⟨0, 1⟩ [] [0] 1 x := fun _ =>
+    { T := 2
       M := 1
       d := 0
       E := 0
@@ -2906,9 +3093,9 @@ example :
       h_T_denom := by decide
       h_T_domain := by
         intro f hf
-        simp only [domain, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil,
-          or_false] at hf
-        rcases hf with rfl | rfl <;> decide
+        simp only [domain, List.map_cons, List.map_nil, List.mem_singleton] at hf
+        subst hf
+        decide
       h_M_sizes := by
         intro i hi
         have hi2 : i = 0 ∨ i = 1 := by simp [sizes] at hi; omega
@@ -2916,29 +3103,138 @@ example :
       unsettled := []
       h_settled := fun _ h => by cases h
       h_E_sum := by simp }
-  let B : Nat → Nat := fun v => if v = 0 then 3 else 5
-  exact refused_symbolic_div_sound oracle dcmp sizes domain 1 ⟨0, 1⟩ [0] [1] [] [3, 4] 2
+  let B : Nat → Nat := fun _ => 3
+  exact refused_symbolic_div_sound (reshapeNeg1Outcome sizes ⟨0, 1⟩ [] [1] 1)
+    dcmp sizes domain 1 ⟨0, 1⟩ [] [0] [] [] 1
     rfl (by decide) rfl rfl (by decide)
-    (fun x hx => by simp at hx; subst hx; decide)
+    (fun _ hx => by cases hx)
     (fun y hy => by simp at hy; subst hy; decide)
     lp
     (fun _ _ => by dsimp only [lp]; decide)
     rdb
-    (fun _ => Or.inl ⟨1, fun _ _ _ => rfl⟩)
+    (reshapeNeg1Outcome_obeysDivAssumption sizes domain ⟨0, 1⟩ [] [1] 1
+      (by decide) (by decide) (fun _ h => by cases h)
+      (fun i hi => by simp [List.mem_singleton] at hi; subst hi; decide))
     (fun i hi => by simp [List.getD, List.getElem?_eq_none hi])
-    (fun _ _ _ => rfl)
+    (fun ρ1 ρ2 h12 => by
+      have h0 : ρ1 0 = ρ2 0 := h12 0 (by decide)
+      unfold reshapeNeg1Outcome
+      simp [sizes, List.getD, prodVarsForm, evalForm, evalMono, evalAtom, h0])
     (fun f hf => by
-      simp only [domain, List.mem_cons, List.not_mem_nil, or_false] at hf
-      rcases hf with rfl | rfl
-      · exact ⟨⟨by change 0 < 2; decide, trivial⟩, trivial⟩
-      · exact ⟨⟨by change 1 < 2; decide, trivial⟩, trivial⟩)
+      simp only [domain, List.mem_singleton] at hf
+      subst hf
+      exact ⟨⟨by change 0 < 1; decide, trivial⟩, ⟨trivial, trivial⟩⟩)
     (fun _ _ _ hZ => by obtain ⟨_, hab, _⟩ := hZ; cases hab)
-    (fun _ _ _ => rfl)
+    (fun τ _ hv => by
+      have hdom := hv _ (List.mem_map.mpr ⟨_, List.mem_singleton.mpr rfl, rfl⟩)
+      rw [evalForm_substMonoForm _ (rieszSubst_validMono [] [1, 0] 2)] at hdom
+      have h0 : rieszSubst [] [1, 0] 2 0 = .one := rfl
+      simp [evalForm, evalMono, evalAtom, pullEnv, h0] at hdom)
     (fun _ _ _ hZ => by obtain ⟨_, hab, _⟩ := hZ; cases hab)
     B
-    (fun x hx => by simp at hx; subst hx; dsimp only [lp, B]; decide)
+    (fun _ hx => by cases hx)
     (fun _ hw => by cases hw)
-    (fun y hy => by simp at hy; subst hy; dsimp only [lp, B]; decide)
-    (fun _ _ _ => rfl)
+    (fun y hy => by simp at hy; subst hy; dsimp only [lp, B, listProd]; decide)
+    (fun ρ hρ hv => by
+      have h0 : ρ 0 < 3 := hρ 0 (by decide)
+      have hge : 0 ≤ evalForm ρ (.term (.cons (.var 0) .one) 1 (.term .one (-2) .zero)) :=
+        hv _ (List.mem_singleton.mpr rfl)
+      simp [evalForm, evalMono, evalAtom] at hge
+      have heq2 : ρ 0 = 2 := by omega
+      dsimp only
+      unfold reshapeNeg1Outcome
+      have hndvd : ¬ (0 < evalForm ρ (sizes.getD 1 .zero) ∧
+          evalForm ρ (sizes.getD 1 .zero) ∣ evalForm ρ (sizes.getD 0 .zero)) := by
+        rintro ⟨_, ⟨k, hk⟩⟩
+        simp [sizes, List.getD, prodVarsForm, evalForm, evalMono, evalAtom, heq2] at hk
+        omega
+      rw [dif_neg hndvd])
+
+/--
+Example 7 (size-bound refusal via `refused_size_bound_sound`):
+`reshape((n,), (-1, 2*n))` is `Refused ValueError` for ALL `n : Nat` because at `n = 0` the
+denominator is `0`, and for `n ≥ 1` we have `0 < n < 2*n` (with increasing difference `2*n - n = n`).
+-/
+example :
+    let numer : PolyForm := .term (.cons (.var 0) .one) 1 .zero
+    let denom : PolyForm := .term (.cons (.var 0) .one) 2 .zero
+    let sizes : List PolyForm := [numer, denom]
+    let domain : List PolyForm := [numer]
+    ∀ ρ : Env,
+      agreesDiv (reshapeNeg1Outcome sizes ⟨0, 1⟩ [] [1] 1) domain (.refused 1) ρ := by
+  intro numer denom sizes domain
+  let dcmp : DivCompares := ⟨⟨[], [], []⟩, [⟨0, 1⟩]⟩
+  let lp : ∀ x : Nat, LineParams dcmp.base sizes domain (.refused 1) x := fun _ =>
+    { T := 1
+      M := 1
+      d := 0
+      E := 0
+      hM_pos := by decide
+      h_domain_inc := by
+        intro f hf
+        simp only [domain, List.mem_singleton] at hf
+        subst hf; exact ⟨by omega, trivial, trivial, trivial⟩
+      h_sizes_inc := by
+        intro f hf
+        simp only [sizes, numer, denom, List.mem_cons, List.not_mem_nil, or_false] at hf
+        rcases hf with rfl | rfl <;> exact ⟨by omega, trivial, trivial, trivial⟩
+      h_claim_wf := fun _ h => by cases h
+      h_T_below := fun _ h => by cases h
+      h_T_domain := by
+        intro f hf
+        simp only [domain, List.mem_singleton] at hf
+        subst hf; decide
+      h_M_sizes := by
+        intro i hi
+        have hi2 : i = 0 ∨ i = 1 := by simp [sizes] at hi; omega
+        rcases hi2 with rfl | rfl <;> decide
+      h_M_claim := fun _ h => by cases h
+      h_d_sizes := fun hk => by simp [isKnown] at hk
+      h_d_claim := fun _ h => by cases h
+      unsettled := []
+      h_settled := fun _ h => by cases h
+      h_E_sum := by simp }
+  exact refused_size_bound_sound (reshapeNeg1Outcome sizes ⟨0, 1⟩ [] [1] 1)
+    dcmp sizes domain 1 [0] lp (fun _ => numer)
+    (reshapeNeg1Outcome_obeysDivAssumption sizes domain ⟨0, 1⟩ [] [1] 1
+      (by decide) (by decide) (fun _ h => by cases h)
+      (fun i hi => by simp [List.mem_singleton] at hi; subst hi; decide))
+    (fun i hi => by simp [List.getD, List.getElem?_eq_none hi])
+    (fun dc hdc => by
+      have heq : dc = ⟨0, 1⟩ := List.mem_singleton.mp hdc
+      subst heq; exact ⟨by decide, by decide⟩)
+    (fun _ _ => ⟨by omega, trivial, trivial, trivial⟩)
+    (fun dc hdc ρ => by
+      have heq : dc = ⟨0, 1⟩ := List.mem_singleton.mp hdc
+      subst heq
+      simp [sizes, List.getD, numer, denom, evalForm, evalMono, evalAtom]
+      omega)
+    (fun _ _ dc hdc => by
+      have heq : dc = ⟨0, 1⟩ := List.mem_singleton.mp hdc
+      subst heq; dsimp only [lp]; decide)
+    (fun _ _ dc hdc => by
+      have heq : dc = ⟨0, 1⟩ := List.mem_singleton.mp hdc
+      subst heq; dsimp only [lp]; decide)
+    (fun _ _ _ _ => by dsimp only [lp]; decide)
+    (fun _ _ _ hZ => by obtain ⟨_, hab, _⟩ := hZ; cases hab)
+    (fun ρ hρ _ dc hdc => by
+      have heq : dc = ⟨0, 1⟩ := List.mem_singleton.mp hdc
+      subst heq
+      have h0 : ρ 0 < 2 := hρ 0 (List.mem_singleton.mpr rfl)
+      have hc : ρ 0 = 0 ∨ ρ 0 = 1 := by omega
+      rcases hc with h | h
+      · left; simp [sizes, List.getD, denom, evalForm, evalMono, evalAtom, h]
+      · right; simp [sizes, List.getD, numer, evalForm, evalMono, evalAtom, h])
+    (fun ρ hρ _ => by
+      have h0 : ρ 0 < 2 := hρ 0 (List.mem_singleton.mpr rfl)
+      have hc : ρ 0 = 0 ∨ ρ 0 = 1 := by omega
+      rcases hc with h | h <;>
+        (dsimp only; unfold reshapeNeg1Outcome;
+         have hndvd : ¬ (0 < evalForm ρ (sizes.getD 1 .zero) ∧
+             evalForm ρ (sizes.getD 1 .zero) ∣ evalForm ρ (sizes.getD 0 .zero)) := by
+           rintro ⟨hpos, ⟨k, hk⟩⟩
+           simp [sizes, List.getD, numer, denom, evalForm, evalMono, evalAtom, h] at hpos hk
+           try omega
+         rw [dif_neg hndvd]))
 
 end ShaperulesProofs.ReshapeDivisibility

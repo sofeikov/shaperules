@@ -151,6 +151,8 @@ import ShaperulesProofs
 #print axioms ShaperulesProofs.ReshapeDivisibility.reshape_neg1_oracle_known_sound
 #print axioms ShaperulesProofs.ReshapeDivisibility.refused_const_div_sound
 #print axioms ShaperulesProofs.ReshapeDivisibility.refused_mod_obstruction_sound
+#print axioms ShaperulesProofs.ReshapeDivisibility.size_bound_obstructed_of_grid
+#print axioms ShaperulesProofs.ReshapeDivisibility.refused_size_bound_sound
 #print axioms ShaperulesProofs.ReshapeDivisibility.obeysDivAssumption_substMono
 #print axioms ShaperulesProofs.ReshapeDivisibility.rieszSubst_neg1_settles_dvd
 #print axioms ShaperulesProofs.ReshapeDivisibility.rieszSubst_neg1_quotient_eq_col0
