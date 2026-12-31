@@ -857,8 +857,12 @@ def equal(a: DimLike, b: DimLike, facts: Facts | None = None) -> bool:
         if isinstance(diff, PolyForm) and forms.has_floor(diff):
             return _smt.prove_poly((), diff, "==", 0) is True
         return False
-    if _coupled(known, a, b) and (found := _smt.compared(known._stated, a, "==", b)) != _smt.OPEN:
-        return found is True
+    if _coupled(known, a, b):
+        # What the facts fix is known already, where an order of the names is worked out for each new `Facts`.
+        if known._fixed and not _smt.was_compared(known._stated, a, "==", b) and known.simplify(diff) == 0:
+            return True
+        if (found := _smt.compared(known._stated, a, "==", b)) != _smt.OPEN:
+            return found is True
     if known.bounds(diff) == (0, 0):
         return True
     # The bounds of a difference can be looser than those of each side:

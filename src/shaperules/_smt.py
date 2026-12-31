@@ -179,11 +179,12 @@ def _canonical(stated: Stated) -> Stated:
 class _Groups:
     """Facts in groups: two facts are in one where they share a name, or others link them."""
 
-    __slots__ = ("stated", "_group", "_facts", "_held", "_seen", "_compared")
+    __slots__ = ("stated", "_group", "_facts", "_linked", "_held", "_seen", "_compared")
 
     def __init__(self, stated: Stated) -> None:
         self.stated = stated
         first: dict[str, str] = {}
+        linked: list[str] = []
 
         def root(name: str) -> str:
             while (up := first.setdefault(name, name)) != name:
@@ -192,9 +193,12 @@ class _Groups:
 
         for who, _, bound in stated:
             at = root(who)
-            for name in forms.names(bound) if isinstance(bound, PolyForm) else ():
-                first[root(name)] = at
+            if isinstance(bound, PolyForm):
+                linked.append(who)
+                for name in forms.names(bound):
+                    first[root(name)] = at
         self._group = {name: root(name) for name in tuple(first)}
+        self._linked = {self._group[name] for name in linked}
         facts: dict[str, list[tuple[str, str, Dim]]] = {}
         for fact in stated:
             facts.setdefault(self._group[fact[0]], []).append(fact)
@@ -253,7 +257,10 @@ class _Groups:
         names: set[str] = set()
         _collect_names(left, names)
         _collect_names(right, names)
-        order = _order.order(self.views(names)[0])
+        group = self._group.get(next(iter(names))) if len(names) == 1 else None
+        # A name that no fact ties to another needs only its own facts, not whether the others hold.
+        facts = self._facts[group] if group is not None and group not in self._linked else self.views(names)[0]
+        order = _order.order(facts)
         if order.holds is not True:
             return OPEN
         return order.verdict(claim)
@@ -292,6 +299,11 @@ def compared(stated: Stated, left: Dim | int, op: str, right: Dim | int) -> _ord
     does not decide it.
     """
     return _groups_of(stated).compared(left, op, right)
+
+
+def was_compared(stated: Stated, left: Dim | int, op: str, right: Dim | int) -> bool:
+    """Whether the answer of `compared` is kept."""
+    return (left, op, right) in _groups_of(stated)._compared
 
 
 def _views(stated: Stated, sizes: Iterable[Dim | int]) -> tuple[Stated, ...]:

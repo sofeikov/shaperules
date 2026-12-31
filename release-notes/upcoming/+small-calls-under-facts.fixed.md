@@ -1,0 +1,1 @@
+Small calls under a new `Facts` are as fast again as before the work on long inputs: `broadcast` and `concatenate` of two names that a fact makes equal, a size compared with an integer beside facts about other names, and sizes tied to a multiple by a sum, which asked Z3 without need.

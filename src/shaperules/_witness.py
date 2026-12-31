@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from math import lcm
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from . import forms
@@ -91,7 +92,12 @@ def points(
     if high and any(most < low[name] for name, most in high.items()):
         return
     seen: set[tuple[int, ...]] = set()
-    for step in (*_STEPS, *(_only(at) for at in range(min(len(free), _MAX_ONLY)))):
+    steps = [*_STEPS, *(_only(at) for at in range(min(len(free), _MAX_ONLY)))]
+    # A name that others settle, as in `d == c + e` with `d % 8 == 0`, seldom keeps to its divisor by chance.
+    every_of = lcm(*(bound for _, relation, bound in facts if relation == "%" and isinstance(bound, int)))
+    if put and 1 < every_of <= _MAX_SIZE:
+        steps.append(_multiples(every_of))
+    for step in steps:
         sizes = {name: low[name] + step(place) for place, name in enumerate(free)}
         if high:
             sizes.update({name: most for name, most in high.items() if sizes[name] > most})
@@ -113,6 +119,11 @@ def points(
 def _only(at: int) -> Callable[[int], int]:
     """The step that puts one name above its least size, and leaves the others there."""
     return lambda i: int(i == at)
+
+
+def _multiples(of: int) -> Callable[[int], int]:
+    """The step that puts each name above its least size by a multiple of `of`."""
+    return lambda i: of * _STEPS[0](i)
 
 
 def keeps(fact: tuple[str, str, Dim], sizes: Mapping[str, int]) -> bool:
