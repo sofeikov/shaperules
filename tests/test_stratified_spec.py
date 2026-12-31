@@ -282,6 +282,23 @@ def test_extract_stratified_components_topologies_and_private_bound_coupling() -
     assert contra.mdo_core is not None
     assert contra.mdo_core.propagate_signs().consistent is False
 
+    # Empty `Or([])` and `Not(And([]))` are contradictions (`False`) rather than dropped tautologies.
+    ctx4, (a4, b4) = _vars("v:a", "v:b")
+    for empty_contra in (z3.Or([], ctx4), z3.Not(z3.And([], ctx4))):
+        res = extract_stratified_components([a4 >= 0, b4 >= 0, a4 * b4 == 2, empty_contra], z3=z3)
+        assert res.status is StratifiedStatus.PURE_MDO
+        assert res.mdo_core is not None
+        assert res.mdo_core.propagate_signs().consistent is False
+        assert res.mdo_core.eval({"v:a": 1, "v:b": 2}) is False
+
+    # Empty `And([])` and `Not(Or([]))` remain tautologies accepting `a=1, b=2`.
+    for empty_taut in (z3.And([], ctx4), z3.Not(z3.Or([], ctx4))):
+        res = extract_stratified_components([a4 >= 0, b4 >= 0, a4 * b4 == 2, empty_taut], z3=z3)
+        assert res.status is StratifiedStatus.PURE_MDO
+        assert res.mdo_core is not None
+        assert res.mdo_core.propagate_signs().consistent is True
+        assert res.mdo_core.eval({"v:a": 1, "v:b": 2}) is True
+
 
 def test_extract_stratified_components_rejects_unbounded_negative_mdo_vars() -> None:
     """`extract_stratified_components` rejects MDO variables lacking an explicit `>= 0` lower bound."""

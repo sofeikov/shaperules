@@ -632,6 +632,9 @@ def extract_stratified_components(
         if kind == z3.Z3_OP_AND:
             children = node.children()
             if neg:
+                if not children:
+                    atoms.append(_classify_atom(_poly_const(1), RelOp.EQ, is_top_level=top))
+                    continue
                 if len(children) > 1:
                     has_disjunction = True
                 for ch in reversed(children):
@@ -643,6 +646,9 @@ def extract_stratified_components(
         if kind == z3.Z3_OP_OR:
             children = node.children()
             if not neg:
+                if not children:
+                    atoms.append(_classify_atom(_poly_const(1), RelOp.EQ, is_top_level=top))
+                    continue
                 if len(children) > 1:
                     has_disjunction = True
                 for ch in reversed(children):
