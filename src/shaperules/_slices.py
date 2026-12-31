@@ -11,15 +11,16 @@ integer form.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
+from functools import lru_cache
 from math import gcd, isqrt
 from typing import Any, cast
 
-from . import forms
+from . import _points, _smt, _witness, forms
 from ._cases import split
-from ._context import ACTIVE, LIBRARY
+from ._context import ACTIVE, LIBRARY, metered_cache
 from ._read import is_scalar_int
-from .cases import FALSE, TRUE, Case, Cases, Condition, Split, all_of, compare
+from .cases import FALSE, TRUE, Case, Condition, Split, all_of, compare
 from .dims import (
     ANY,
     AnyDim,
@@ -45,6 +46,9 @@ from .forms import PolyForm
 from .outcome import Known, Outcome, Refused, Unknown
 
 _EMPTY_FACTS = Facts()
+
+_TRIED = 32
+"""How many of the sizes drawn for a proof are tried before the cases of a slice are written."""
 
 
 def one_axis(item: object) -> int:
@@ -855,10 +859,9 @@ def length(size: Dim, item: slice) -> Outcome[Dim]:
         # The start is past the axis at every size, as `a` of at least 1 is for an axis of 1.
         return Known(0)
     if first is None or last is None:
-        one = _sized_split(size, start, stop, stride)
-        if isinstance(one, Known):
-            return Known(one.value[0])
-        return Unknown(f"the slice of an axis of size {fmt(size)} depends on how its bounds compare", None)
+        return _one_length(size, start, stop, stride) or Unknown(
+            f"the slice of an axis of size {fmt(size)} depends on how its bounds compare", None
+        )
     span = _cancel(sub(last, first) if forward else sub(first, last), ACTIVE.get())
     if isinstance(span, AnyDim):
         return Unknown(f"the slice of an axis of size {fmt(size)} has no formula", Known(ANY))
@@ -870,20 +873,13 @@ def length(size: Dim, item: slice) -> Outcome[Dim]:
             return Known(count)
         if never_positive(span):
             return Known(0)
+    one = _one_length(size, start, stop, stride)
+    if one is not None:
+        return one
     span_sign = _long_axis_sign(span, size)
     if span_sign is None:
-        one = _sized_split(size, start, stop, stride)
-        if isinstance(one, Known):
-            return Known(one.value[0])
         return Unknown(f"the slice of an axis of size {fmt(size)} depends on how its bounds compare", None)
     crossed = span_sign < 0
-    if crossed or isinstance(count, int) or (ACTIVE.get() is not None and never_positive(span)):
-        # One length at every size is likely here, as for a start past the end: the cases say whether.
-        one = _sized_split(size, start, stop, stride)
-        if isinstance(one, Split) and (facts := ACTIVE.get()) is not None:
-            one = Cases((one,)).under(facts)  # type: ignore[assignment]
-        if isinstance(one, Known):
-            return Known(one.value[0])
     if crossed:
         # The ends cross on a long axis: no element is selected.
         count = 0
@@ -899,6 +895,91 @@ def length(size: Dim, item: slice) -> Outcome[Dim]:
     else:
         reason = f"the slice selects {fmt(count)} elements only when the axis, of size {fmt(size)}, is long enough"
     return Unknown(reason, Known(count))
+
+
+def _one_length(size: Dim, start: Dim | None, stop: Dim | None, stride: int) -> Known[Dim] | None:
+    """The length that holds in every case of `_sized_split`, or None where none of them does.
+
+    A length holds in another's case where the facts leave no size in that
+    case at which the two differ, as `n` and 0 do not at `n == 0`. With no
+    facts the proof is the one an empty `Facts` gives.
+    """
+    return _one_length_under(size, start, stop, stride, ACTIVE.get() or _EMPTY_FACTS)
+
+
+@metered_cache(maxsize=1 << 12)
+def _one_length_under(
+    size: Dim, start: Dim | None, stop: Dim | None, stride: int, facts: Facts
+) -> Known[Dim] | None:
+    """`_one_length` under these facts. Kept: a program asks about the same slice again and again."""
+    names = tuple(sorted({name for one in (size, start, stop) for name in forms.names(one)}))
+    if _open(size, start, stop, stride, facts, names):
+        return None
+    one = _sized_split(size, start, stop, stride)
+    if not isinstance(one, Split):
+        return Known(one.value[0]) if isinstance(one, Known) else None
+    facts = _points.seeing(facts, names)
+    # An axis whose size is a formula, as `n - 1`, exists only where that is not negative.
+    exists = compare(size, ">=", 0)
+    cases = [(all_of(exists, case.when), cast("Known[Sizes]", case.then).value[0]) for case in one.cases]
+    # Of several right lengths, an integer, or else one in the names of the call.
+    lengths = sorted((count for _, count in cases), key=lambda count: _rank(count, names))
+    for count in lengths:
+        if all(
+            other == count or all_of(when, compare(other, "!=", count)).under(facts) is False for when, other in cases
+        ):
+            return Known(count)
+    return None
+
+
+def _rank(count: Dim, names: Collection[str]) -> int:
+    return 0 if isinstance(count, int) else 1 if set(forms.names(count)) <= set(names) else 2
+
+
+def _open(
+    size: Dim, start: Dim | None, stop: Dim | None, stride: int, facts: Facts, names: tuple[str, ...]
+) -> bool:
+    """Whether a few sizes show that no length of `_sized_split` is the length at each of them.
+
+    Most slices have no one length, and this says so for a small part of
+    what their cases cost. A length of the cases is the distance between
+    one place where the start may fall and one where the stop may, or one
+    integer where they fix the names.
+    """
+    k, forward = abs(stride), stride > 0
+    counts: set[int] = set()
+    left = [(a, b) for a in range(1 if start is None else 4) for b in range(1 if stop is None else 4)]
+    for sizes in _some_sizes(facts, names):
+        at = _witness.value(size, sizes)
+        if at < 0:
+            continue
+        first = None if start is None else _witness.value(start, sizes)
+        last = None if stop is None else _witness.value(stop, sizes)
+        count = slice_count(at, slice(first, last, stride))
+        counts.add(count)
+        lower, upper = (0, at) if forward else (-1, at - 1)
+        firsts = (lower if forward else upper,) if first is None else (lower, upper, first, at + first)
+        lasts = (upper if forward else lower,) if last is None else (lower, upper, last, at + last)
+        # A length rounds up: a distance of `span` has `-(-span // k)` elements.
+        left = [(a, b) for a, b in left if -((firsts[a] - lasts[b] if forward else lasts[b] - firsts[a]) // k) == count]
+        if not left and len(counts) > 1:
+            return True
+    return False
+
+
+def _some_sizes(facts: Facts, names: tuple[str, ...]) -> Iterator[_witness.Sizes]:
+    """Sizes that the facts allow for `names`: a few made at once, then some of those that the proof draws."""
+    yield from _made(_smt._canonical(facts._stated), names)
+    drawn = _points.drawn(facts, names)
+    if drawn is not None:
+        yield from drawn.rows(drawn.all, _TRIED)
+
+
+@lru_cache(maxsize=1024)
+def _made(stated: _smt.Stated, names: tuple[str, ...]) -> tuple[_witness.Sizes, ...]:
+    # Sizes that differ come first: how the bounds compare is what tells one length from another.
+    made = _smt._tried(stated, [forms.atom(name) for name in names])
+    return tuple(sorted(made, key=lambda sizes: -len(set(sizes.values()))))
 
 
 def _sign_only_bounds(
