@@ -34,6 +34,7 @@ from experimental.tensor_nia.qf_mdo_ir import (
     MdoConjunction,
     MdoDivisibility,
     _factorize_int,
+    _has_nonnegative_bound,
     _iroot_ceil,
     _is_prime,
     _lower_mdo_atom,
@@ -54,6 +55,7 @@ from experimental.tensor_nia.smt_classifier import (
     _poly_atom,
     _poly_const,
     _PolyBuilder,
+    drop_trivial_nonneg_atoms,
 )
 
 
@@ -519,14 +521,20 @@ class StratifiedDecomposition:
     reason: str = ""
 
 
-def _lower_mdo_atoms_to_conjunction(mdo_atoms: Sequence[AtomicCheck]) -> MdoConjunction | None:
+def _lower_mdo_atoms_to_conjunction(mdo_atoms: Sequence[AtomicCheck]) -> tuple[MdoConjunction | None, str]:
     """Lower a sequence of pure `QF_MDO` `AtomicCheck` atoms into an `MdoConjunction`.
+
+    Enforces the same explicit non-negative lower-bound requirement (`>= 0` on every
+    variable) as `lower_to_mdo_ir` so variables that can take negative integer values are
+    rejected rather than lowered under `Z>=0` semantics.
 
     Args:
         mdo_atoms: Sequence of conjunctive `QF_MDO` atomic predicates.
 
     Returns:
-        Canonical `MdoConjunction`, or `None` if any predicate fails `QF_MDO` atom lowering.
+        A pair `(conjunction, reason)` where `conjunction` is the canonical
+        `MdoConjunction` on success or `None` (with a diagnostic `reason`) if any
+        predicate fails `QF_MDO` lowering or any variable lacks an explicit `>= 0` bound.
     """
     comparisons: list[MdoComparison] = []
     divisibilities: list[MdoDivisibility] = []
@@ -535,7 +543,7 @@ def _lower_mdo_atoms_to_conjunction(mdo_atoms: Sequence[AtomicCheck]) -> MdoConj
     for atom in mdo_atoms:
         lit, atom_pm1, extra_vars, ok = _lower_mdo_atom(atom.diff, atom.op)
         if not ok:
-            return None
+            return None, f"atom outside QF_MDO (op={atom.op}, terms={len(atom.diff)})"
         variables.update(extra_vars)
         if atom_pm1:
             used_pm1 = True
@@ -543,11 +551,23 @@ def _lower_mdo_atoms_to_conjunction(mdo_atoms: Sequence[AtomicCheck]) -> MdoConj
             comparisons.append(lit)
         elif isinstance(lit, MdoDivisibility):
             divisibilities.append(lit)
-    return MdoConjunction(
-        variables=tuple(sorted(variables)),
-        comparisons=tuple(comparisons),
-        divisibilities=tuple(divisibilities),
-        used_strict_offset_pm1=used_pm1,
+
+    bounded_nonneg = {name for cmp in comparisons if (name := _has_nonnegative_bound(cmp)) is not None}
+    unbounded_vars = sorted(variables - bounded_nonneg)
+    if unbounded_vars:
+        return (
+            None,
+            f"variables lack explicit non-negative lower bounds (>= 0): {', '.join(unbounded_vars)}",
+        )
+
+    return (
+        MdoConjunction(
+            variables=tuple(sorted(variables)),
+            comparisons=tuple(comparisons),
+            divisibilities=tuple(divisibilities),
+            used_strict_offset_pm1=used_pm1,
+        ),
+        "",
     )
 
 
@@ -557,11 +577,13 @@ def extract_stratified_components(
 ) -> StratifiedDecomposition:
     """Partition a Z3 assertion sequence into `QF_LIA` components, interface vars, and `QF_MDO` core.
 
-    Inlines `p:k` product splits, pushes negations to NNF, closes the nonlinear `QF_MDO`
+    Inlines `p:k` product splits, pushes negations to NNF, skips trivial non-negative
+    nonlinear guards via `drop_trivial_nonneg_atoms`, closes the nonlinear `QF_MDO`
     variable set under two-variable pure comparisons, assigns all non-MDO pure bounds that
     transitively touch additive LIA variables into the LIA component graph (preventing
-    unsound cross-component private-variable coupling such as `h < w`), and checks the
-    single-variable interface condition `|I(C_r)| <= 1`.
+    unsound cross-component private-variable coupling such as `h < w`), checks the
+    single-variable interface condition `|I(C_r)| <= 1`, and requires explicit `>= 0`
+    lower bounds on all `QF_MDO` core variables when lowering a conjunctive `mdo_core`.
 
     Args:
         assertions: Sequence of Z3 boolean assertions.
@@ -703,6 +725,8 @@ def extract_stratified_components(
             reason=reason,
         )
 
+    atoms = list(drop_trivial_nonneg_atoms(atoms))
+
     mdo_nl_atoms: list[AtomicCheck] = []
     additive_lia_atoms: list[AtomicCheck] = []
     pure_bound_atoms: list[AtomicCheck] = []
@@ -767,7 +791,19 @@ def extract_stratified_components(
         all_core_vars = set(mdo_closure)
         for atom in pure_bound_atoms:
             all_core_vars.update(atom.variables)
-        mdo_core = None if has_disjunction else _lower_mdo_atoms_to_conjunction(core_atoms)
+        mdo_core: MdoConjunction | None = None
+        if not has_disjunction:
+            mdo_core, lower_reason = _lower_mdo_atoms_to_conjunction(core_atoms)
+            if mdo_core is None:
+                return StratifiedDecomposition(
+                    status=StratifiedStatus.OUTSIDE_FRAGMENT,
+                    has_disjunction=has_disjunction,
+                    mdo_vars=(),
+                    mdo_atoms=(),
+                    mdo_core=None,
+                    lia_components=(),
+                    reason=lower_reason,
+                )
         return StratifiedDecomposition(
             status=StratifiedStatus.PURE_MDO,
             has_disjunction=has_disjunction,
@@ -842,7 +878,19 @@ def extract_stratified_components(
         if any_interface
         else StratifiedStatus.STRATIFIED_DECOUPLED
     )
-    mdo_core = None if has_disjunction else _lower_mdo_atoms_to_conjunction(core_atoms)
+    mdo_core = None
+    if not has_disjunction:
+        mdo_core, lower_reason = _lower_mdo_atoms_to_conjunction(core_atoms)
+        if mdo_core is None:
+            return StratifiedDecomposition(
+                status=StratifiedStatus.OUTSIDE_FRAGMENT,
+                has_disjunction=has_disjunction,
+                mdo_vars=(),
+                mdo_atoms=(),
+                mdo_core=None,
+                lia_components=(),
+                reason=lower_reason,
+            )
     return StratifiedDecomposition(
         status=status,
         has_disjunction=has_disjunction,

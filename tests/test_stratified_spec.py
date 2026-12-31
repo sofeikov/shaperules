@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import z3
 from experimental.tensor_nia.qf_mdo_ir import LogRational, LoweringStatus, lower_to_mdo_ir, verify_log_inequality
+from experimental.tensor_nia.smt_classifier import Fragment, Subtag, classify_assertions
 from experimental.tensor_nia.stratified_ir import (
     CongruenceKind,
     PrimePinConstraint,
@@ -28,7 +29,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 _ROOT = Path(__file__).resolve().parent.parent
-_REP_DIR = _ROOT / "experimental" / "tensor_nia" / "benchmarks" / "queries" / "representative"
+_QUERIES_DIR = _ROOT / "experimental" / "tensor_nia" / "benchmarks" / "queries"
+_REP_DIR = _QUERIES_DIR / "representative"
 _STRATIFIED_FILES: tuple[str, ...] = (
     "16_stratified_lia_mdo_b721835a50.smt2",
     "17_stratified_lia_mdo_81cfcec4c5.smt2",
@@ -279,6 +281,74 @@ def test_extract_stratified_components_topologies_and_private_bound_coupling() -
     assert contra.status is StratifiedStatus.PURE_MDO
     assert contra.mdo_core is not None
     assert contra.mdo_core.propagate_signs().consistent is False
+
+
+def test_extract_stratified_components_rejects_unbounded_negative_mdo_vars() -> None:
+    """`extract_stratified_components` rejects MDO variables lacking an explicit `>= 0` lower bound."""
+    ctx, (a, b, c, d) = _vars("v:a", "v:b", "v:c", "v:d")
+    neg_strat = [a < 0, b >= 1, c >= 0, d >= 0, a * b <= c, c == d + 2]
+
+    # Confirm the formula is genuinely SAT in Z3 (e.g. a=-1, b=1, c=2, d=0).
+    solver = z3.Solver(ctx=ctx)
+    solver.add(*neg_strat)
+    assert solver.check() == z3.sat
+
+    decomp = extract_stratified_components(neg_strat, z3=z3)
+    assert decomp.status is StratifiedStatus.OUTSIDE_FRAGMENT
+    assert decomp.mdo_core is None
+    assert "v:a" in decomp.reason
+
+    # Same check applies on pure-MDO queries without an explicit `>= 0` lower bound.
+    neg_pure = extract_stratified_components([a < 0, b >= 1, a * b <= 0], z3=z3)
+    assert neg_pure.status is StratifiedStatus.OUTSIDE_FRAGMENT
+    assert neg_pure.mdo_core is None
+    assert "v:a" in neg_pure.reason
+
+    # `Not(a <= -1)` proves `a >= 0` over integers and lowers cleanly.
+    nonneg_strat = extract_stratified_components(
+        [z3.Not(a <= -1), b >= 1, c >= 0, d >= 0, a * b <= c, c == d + 2],
+        z3=z3,
+    )
+    assert nonneg_strat.status is StratifiedStatus.STRATIFIED_SINGLE_INTERFACE
+    assert nonneg_strat.mdo_core is not None
+    assert nonneg_strat.mdo_core.propagate_signs().consistent is True
+
+
+def test_extract_stratified_components_drops_trivial_nonneg_atoms_and_lowers_all_qf_mdo_corpus() -> None:
+    """`extract_stratified_components` drops trivial non-negative guards and lowers every conjunctive `QF_MDO` query."""
+    ctx, (a, b, c, d, h) = _vars("v:a", "v:b", "v:c", "v:d", "v:h")
+    trivial_mdo = [a >= 0, b >= 0, c >= 0, d >= 0, a * b == c * d, a * b + c >= 0]
+    assert classify_assertions(trivial_mdo, z3=z3).bucket is Fragment.QF_MDO
+    decomp = extract_stratified_components(trivial_mdo, z3=z3)
+    assert decomp.status is StratifiedStatus.PURE_MDO
+    assert decomp.mdo_core is not None
+    assert decomp.mdo_core.eval({"v:a": 2, "v:b": 3, "v:c": 1, "v:d": 6}) is True
+    assert decomp.mdo_core.eval({"v:a": 2, "v:b": 3, "v:c": 1, "v:d": 5}) is False
+
+    # Stratified query with a trivial nonlinear guard also stays single-interface stratified.
+    trivial_strat = [a >= 0, b >= 0, c >= 0, d >= 0, h >= 0, a == (h + 1) / 2, a * b == c * d, a * b + c >= 0]
+    assert classify_assertions(trivial_strat, z3=z3).bucket is Fragment.STRATIFIED_LIA_MDO
+    strat_dec = extract_stratified_components(trivial_strat, z3=z3)
+    assert strat_dec.status is StratifiedStatus.STRATIFIED_SINGLE_INTERFACE
+    assert strat_dec.mdo_core is not None
+
+    # Every committed conjunctive `QF_MDO` benchmark lowers cleanly through `extract_stratified_components`.
+    qf_mdo_count = 0
+    for path in sorted(_QUERIES_DIR.rglob("*.smt2")):
+        assertions = _parse_smt2_file(path)
+        cls = classify_assertions(assertions, z3=z3)
+        if cls.bucket is not Fragment.QF_MDO:
+            continue
+        qf_mdo_count += 1
+        res = extract_stratified_components(assertions, z3=z3)
+        assert res.status is StratifiedStatus.PURE_MDO, f"{path}: {res.status} ({res.reason})"
+        if Subtag.HAS_DISJUNCTION in cls.subtags:
+            assert res.has_disjunction is True
+            assert res.mdo_core is None
+        else:
+            assert res.has_disjunction is False
+            assert res.mdo_core is not None, f"{path}: expected lowered mdo_core"
+    assert qf_mdo_count >= 14
 
 
 def test_solve_unit_group_residues_quadratic_nonresidue_unsat() -> None:
