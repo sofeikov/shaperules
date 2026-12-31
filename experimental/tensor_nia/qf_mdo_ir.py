@@ -78,19 +78,33 @@ class LoweringStatus(StrEnum):
 
 _SMALL_PRIMES: tuple[int, ...] = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
 _MR_BASES: tuple[int, ...] = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+# Smallest strong pseudoprime to all 12 prime bases in `_MR_BASES` (Sorenson & Webster 2015, OEIS A014233):
+# 318665857834031151167461 = 399165290221 * 798330580441.
+_MR_DETERMINISTIC_LIMIT: int = 318_665_857_834_031_151_167_461
 
 
 def _is_prime(n: int) -> bool:
     """Test whether an integer `n` is prime using deterministic Miller-Rabin bases.
 
+    The 12 prime bases `(2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)` are proved
+    deterministic for every `n < 318_665_857_834_031_151_167_461` (`_MR_DETERMINISTIC_LIMIT`).
+    Inputs at or above that bound raise `ValueError` rather than returning an unproved result.
+
     Args:
         n: Integer to test for primality.
 
     Returns:
-        `True` if `n` is a prime integer >= 2, `False` otherwise.
+        `True` if `n` is a prime integer `2 <= n < _MR_DETERMINISTIC_LIMIT`, `False` otherwise.
+
+    Raises:
+        ValueError: If `n >= _MR_DETERMINISTIC_LIMIT`.
     """
     if n < 2:
         return False
+    if n >= _MR_DETERMINISTIC_LIMIT:
+        raise ValueError(
+            f"Deterministic Miller-Rabin primality test requires n < {_MR_DETERMINISTIC_LIMIT}, got {n}"
+        )
     for p in _SMALL_PRIMES:
         if n == p:
             return True
@@ -1108,11 +1122,15 @@ class MdoConjunction:
                         break
                     if force_positive(cmp.lhs):
                         changed = True
+                    if cmp.lhs.is_constant() and cmp.rhs.coeff >= cmp.lhs.coeff and force_zero(cmp.rhs):
+                        changed = True
                 elif cmp.op is RelOp.LT:
                     if rs is SignClass.ZERO:
                         consistent = False
                         break
                     if force_positive(cmp.rhs):
+                        changed = True
+                    if cmp.rhs.is_constant() and cmp.lhs.coeff >= cmp.rhs.coeff and force_zero(cmp.lhs):
                         changed = True
                 elif cmp.op is RelOp.GE:
                     if ls is SignClass.ZERO:
@@ -1123,6 +1141,8 @@ class MdoConjunction:
                             changed = True
                     elif rs is SignClass.POSITIVE and force_positive(cmp.lhs):
                         changed = True
+                    if cmp.lhs.is_constant() and cmp.rhs.coeff > cmp.lhs.coeff and force_zero(cmp.rhs):
+                        changed = True
                 elif cmp.op is RelOp.LE:
                     if rs is SignClass.ZERO:
                         if ls is SignClass.POSITIVE:
@@ -1131,6 +1151,8 @@ class MdoConjunction:
                         if force_zero(cmp.lhs):
                             changed = True
                     elif ls is SignClass.POSITIVE and force_positive(cmp.rhs):
+                        changed = True
+                    if cmp.rhs.is_constant() and cmp.lhs.coeff > cmp.rhs.coeff and force_zero(cmp.lhs):
                         changed = True
 
         ambiguous = tuple(sorted(name for name, st in signs.items() if st is SignClass.UNKNOWN))
@@ -1179,6 +1201,14 @@ def _lower_mdo_atom(
             inner = _poly_thaw(mod_atom.inner)
             inner_nc = [(m, c) for m, c in inner.items() if m]
             inner_const = inner.get((), 0)
+            if len(inner_nc) == 0:
+                term = MonomialTerm.const(abs(inner_const))
+                return (
+                    MdoDivisibility(modulus=mod_atom.mod, term=term, negated=(op is RelOp.NE)),
+                    False,
+                    frozenset(),
+                    True,
+                )
             if inner_const == 0 and len(inner_nc) == 1 and _is_pure_var_mono(inner_nc[0][0]):
                 mono, ic = inner_nc[0]
                 term = MonomialTerm.from_poly_term(abs(ic), mono)
@@ -1215,6 +1245,15 @@ def _lower_mdo_atom(
         if eff_const <= 0:
             lit = MdoComparison(term, eff_op, MonomialTerm.const(-eff_const))
             return (lit, False, term.variables(), True)
+        # Over integers, `c * v + k > 0` with `1 <= k <= c` is exact `v >= 0` (e.g. `Not(v <= -1)`).
+        if (
+            eff_op is RelOp.GT
+            and len(mono) == 1
+            and isinstance(mono[0], VarAtom)
+            and eff_const <= coeff
+        ):
+            lit = MdoComparison(MonomialTerm.var(mono[0].name), RelOp.GE, MonomialTerm.const(0))
+            return (lit, False, term.variables(), True)
         # Since `term >= 0` and `eff_const > 0`, `term + eff_const > 0` holds universally.
         if eff_op in (RelOp.GT, RelOp.GE, RelOp.NE):
             return (None, False, term.variables(), True)
@@ -1239,11 +1278,34 @@ def _lower_mdo_atom(
     return (None, False, frozenset(), False)
 
 
+def _has_nonnegative_bound(cmp: MdoComparison) -> str | None:
+    """Return the variable name if `cmp` directly asserts a non-negative lower bound on one variable.
+
+    Recognizes single-variable degree-1 comparisons of the form `c * v >= k`, `c * v > k`,
+    or `c * v == k` (and their symmetric `k <= c * v`, `k < c * v`, `k == c * v` forms)
+    with `c >= 1` and `k >= 0`.
+
+    Args:
+        cmp: Canonical `MdoComparison` literal.
+
+    Returns:
+        The bounded variable name `v`, or `None` if `cmp` is not a direct lower bound `>= 0`.
+    """
+    if cmp.lhs.degree() == 1 and len(cmp.lhs.powers) == 1 and cmp.rhs.is_constant():
+        if cmp.op in (RelOp.GE, RelOp.GT, RelOp.EQ):
+            return cmp.lhs.powers[0][0]
+    if cmp.rhs.degree() == 1 and len(cmp.rhs.powers) == 1 and cmp.lhs.is_constant():
+        if cmp.op in (RelOp.LE, RelOp.LT, RelOp.EQ):
+            return cmp.rhs.powers[0][0]
+    return None
+
+
 def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> LoweringResult:
     """Lower a sequence of Z3 boolean assertions into a canonical conjunctive `MdoConjunction`.
 
     Inlines `_Env.split` product-splitting definitions (`p:k == expr`), pushes negations
-    to NNF, applies the exact `±1` strict-inequality normalization, and rejects formulas
+    to NNF, applies the exact `±1` strict-inequality normalization, verifies that every
+    variable carries an explicit non-negative lower bound (`>= 0`), and rejects formulas
     containing multi-branch disjunctions or atoms outside `QF_MDO`.
 
     Args:
@@ -1327,6 +1389,9 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
         if kind == z3.Z3_OP_AND:
             children = node.children()
             if neg:
+                if not children:
+                    comparisons.append(MdoComparison(MonomialTerm.const(1), RelOp.EQ, MonomialTerm.const(0)))
+                    continue
                 if len(children) > 1:
                     return LoweringResult(
                         LoweringStatus.CONTAINS_DISJUNCTION,
@@ -1342,6 +1407,9 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
         if kind == z3.Z3_OP_OR:
             children = node.children()
             if not neg:
+                if not children:
+                    comparisons.append(MdoComparison(MonomialTerm.const(1), RelOp.EQ, MonomialTerm.const(0)))
+                    continue
                 if len(children) > 1:
                     return LoweringResult(
                         LoweringStatus.CONTAINS_DISJUNCTION,
@@ -1367,6 +1435,16 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
             continue
         if kind == z3.Z3_OP_DISTINCT:
             children = node.children()
+            if any(z3.is_bool(ch) for ch in children):
+                return LoweringResult(
+                    LoweringStatus.CONTAINS_DISJUNCTION,
+                    None,
+                    "boolean distinct produces disjunction",
+                )
+            if len(children) <= 1:
+                if neg:
+                    comparisons.append(MdoComparison(MonomialTerm.const(1), RelOp.EQ, MonomialTerm.const(0)))
+                continue
             if len(children) == 2:
                 op = RelOp.EQ if neg else RelOp.NE
                 err = record_diff(builder.build(children[0]), builder.build(children[1]), op)
@@ -1403,6 +1481,15 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
             LoweringStatus.OUTSIDE_FRAGMENT,
             None,
             f"unsupported boolean operator kind {kind}",
+        )
+
+    bounded_nonneg = {name for cmp in comparisons if (name := _has_nonnegative_bound(cmp)) is not None}
+    unbounded_vars = sorted(variables - bounded_nonneg)
+    if unbounded_vars:
+        return LoweringResult(
+            LoweringStatus.OUTSIDE_FRAGMENT,
+            None,
+            f"variables lack explicit non-negative lower bounds (>= 0): {', '.join(unbounded_vars)}",
         )
 
     system = MdoConjunction(
@@ -1563,6 +1650,21 @@ def _factor_symmetric_quad_diff(poly: Poly) -> tuple[int, Poly, Poly] | None:
     return (sign_flip, f1, f2)
 
 
+def _monomial_sort_key(mono: Monomial) -> tuple[int, tuple[tuple[int, Any, Any], ...]]:
+    """Return a canonical graded-lexicographic sort key for a `Monomial`.
+
+    Higher-degree monomials sort first so non-constant terms always precede the constant
+    term `()`, with ties broken lexicographically by `_atom_sort_key`.
+
+    Args:
+        mono: Canonical tuple of `Atom` factors.
+
+    Returns:
+        Tuple `(-len(mono), tuple(_atom_sort_key(a) for a in mono))`.
+    """
+    return (-len(mono), tuple(_atom_sort_key(a) for a in mono))
+
+
 def factor_polynomial(poly: Poly) -> FactoredPoly:
     """Factor a canonical `Poly` using certified Rules F1 (GCD), F2 (bilinear), and F3 (quad diff).
 
@@ -1581,11 +1683,12 @@ def factor_polynomial(poly: Poly) -> FactoredPoly:
     if not cleaned:
         return FactoredPoly(coeff=0, monomial_gcd=(), linear_factors=(), remainder={}, rules_applied=())
 
-    # Rule F1: integer content + common monomial GCD.
+    # Rule F1: integer content (taking the sign of the leading monomial) + common monomial GCD.
     content = 0
     for c in cleaned.values():
         content = math.gcd(content, abs(c))
-    if all(c < 0 for c in cleaned.values()):
+    leading_mono = min(cleaned.keys(), key=_monomial_sort_key)
+    if cleaned[leading_mono] < 0:
         content = -content
 
     monos = list(cleaned.keys())

@@ -144,6 +144,12 @@ def test_log_rational_exact_ordering_and_arithmetic() -> None:
         LogRational.from_fraction(Fraction(-1, 2))
     with pytest.raises(ValueError):
         LogRational.from_prime_powers({4: 1})
+    # Smallest strong pseudoprime to the 12 Miller-Rabin bases (399165290221 * 798330580441)
+    # must raise ValueError rather than silently passing `_is_prime`.
+    with pytest.raises(ValueError):
+        LogRational.from_int(318_665_857_834_031_151_167_461)
+    with pytest.raises(ValueError):
+        LogRational.from_prime_powers({318_665_857_834_031_151_167_461: 1})
 
 
 @given(
@@ -287,37 +293,336 @@ def test_lower_to_mdo_ir_strict_pm1_product_splits_and_rejections() -> None:
     assert out_nl.status is LoweringStatus.OUTSIDE_FRAGMENT
 
 
-@given(
-    vx=st.integers(min_value=0, max_value=6),
-    vy=st.integers(min_value=0, max_value=6),
-    vz=st.integers(min_value=0, max_value=6),
-)
-@settings(max_examples=60, deadline=None)
-def test_lower_to_mdo_ir_matches_z3_semantics_property(vx: int, vy: int, vz: int) -> None:
-    """Lowered `MdoConjunction.eval` agrees with Z3 substitution on all non-negative assignments.
+    # Empty `Or([])` and `Not(And([]))` are contradictions (`False`); `And([])` and `Not(Or([]))` are tautologies.
+    empty_or = lower_to_mdo_ir([a >= 0, z3.Or([], ctx)], z3=z3)
+    assert empty_or.status is LoweringStatus.LOWERED and empty_or.system is not None
+    assert empty_or.system.eval({"v:a": 0}) is False
+    assert empty_or.system.propagate_signs().consistent is False
+
+    neg_empty_and = lower_to_mdo_ir([a >= 0, z3.Not(z3.And([], ctx))], z3=z3)
+    assert neg_empty_and.status is LoweringStatus.LOWERED and neg_empty_and.system is not None
+    assert neg_empty_and.system.eval({"v:a": 0}) is False
+    assert neg_empty_and.system.propagate_signs().consistent is False
+
+    empty_and = lower_to_mdo_ir([a >= 0, z3.And([], ctx), z3.Not(z3.Or([], ctx))], z3=z3)
+    assert empty_and.status is LoweringStatus.LOWERED and empty_and.system is not None
+    assert empty_and.system.eval({"v:a": 0}) is True
+    assert empty_and.system.propagate_signs().consistent is True
+
+    # Missing explicit non-negative lower bound (`>= 0`) returns `OUTSIDE_FRAGMENT`.
+    missing_lb = lower_to_mdo_ir([a < 0], z3=z3)
+    assert missing_lb.status is LoweringStatus.OUTSIDE_FRAGMENT
+    assert missing_lb.system is None
+    missing_eq = lower_to_mdo_ir([a == b], z3=z3)
+    assert missing_eq.status is LoweringStatus.OUTSIDE_FRAGMENT
+    # `Not(a <= -1)` is exact `a >= 0` over integers and lowers cleanly.
+    neg_le_neg1 = lower_to_mdo_ir([z3.Not(a <= -1)], z3=z3)
+    assert neg_le_neg1.status is LoweringStatus.LOWERED and neg_le_neg1.system is not None
+    assert neg_le_neg1.system.eval({"v:a": 0}) is True
+    assert neg_le_neg1.system.eval({"v:a": -1}) is False
+
+    # Boolean `Distinct` must not be lowered as integers.
+    p_bool, q_bool, r_bool = z3.Bools("P Q R", ctx=ctx)
+    bool_dist = lower_to_mdo_ir([z3.Distinct(p_bool, q_bool, r_bool)], z3=z3)
+    assert bool_dist.status is LoweringStatus.CONTAINS_DISJUNCTION
+    assert bool_dist.system is None
+    bool_dist2 = lower_to_mdo_ir([z3.Distinct(p_bool, q_bool)], z3=z3)
+    assert bool_dist2.status is LoweringStatus.CONTAINS_DISJUNCTION
+
+    # Exact `±1` offset `M1 - M2 - 1 < 0` lowers to `M1 <= M2` (not `<`), and 3-arg `Distinct` checks all pairs.
+    pm1_le = lower_to_mdo_ir([a >= 0, b >= 0, a - b - 1 < 0], z3=z3)
+    assert pm1_le.status is LoweringStatus.LOWERED and pm1_le.system is not None
+    assert pm1_le.system.eval({"v:a": 3, "v:b": 3}) is True
+    assert pm1_le.system.eval({"v:a": 4, "v:b": 3}) is False
+
+    dist3 = lower_to_mdo_ir([a >= 0, b >= 0, c >= 0, z3.Distinct(a, b, c)], z3=z3)
+    assert dist3.status is LoweringStatus.LOWERED and dist3.system is not None
+    assert dist3.system.eval({"v:a": 1, "v:b": 2, "v:c": 1}) is False
+    assert dist3.system.eval({"v:a": 1, "v:b": 2, "v:c": 3}) is True
+
+    # `Not(Or(...))` negates every child.
+    not_or = lower_to_mdo_ir([a >= 0, b >= 0, z3.Not(z3.Or(a == 1, b == 2))], z3=z3)
+    assert not_or.status is LoweringStatus.LOWERED and not_or.system is not None
+    assert not_or.system.eval({"v:a": 1, "v:b": 3}) is False
+    assert not_or.system.eval({"v:a": 3, "v:b": 2}) is False
+    assert not_or.system.eval({"v:a": 3, "v:b": 3}) is True
+
+
+def _build_z3_mono(vs: tuple[Any, Any, Any], coeff: int, exps: tuple[int, int, int], ctx: z3.Context) -> Any:
+    """Build a Z3 monomial expression `coeff * x**e0 * y**e1 * z**e2`.
 
     Args:
-        vx: Non-negative assignment for `v:x`.
-        vy: Non-negative assignment for `v:y`.
-        vz: Non-negative assignment for `v:z`.
+        vs: Triple `(x, y, z)` of Z3 `Int` variables.
+        coeff: Non-negative integer coefficient.
+        exps: Triple of non-negative exponents `(e0, e1, e2)`.
+        ctx: Owning `z3.Context`.
+
+    Returns:
+        Z3 arithmetic expression representing the monomial.
+    """
+    acc: Any = z3.IntVal(coeff, ctx=ctx)
+    for var, exp in zip(vs, exps, strict=True):
+        for _ in range(exp):
+            acc = acc * var
+    return acc
+
+
+def _apply_z3_relop(lhs: Any, op_idx: int, rhs: Any) -> Any:
+    """Construct a Z3 comparison from an integer operator index `0..5`.
+
+    Args:
+        lhs: Left-hand Z3 arithmetic expression.
+        op_idx: Operator selector in `0..5` (`==, !=, <, <=, >, >=`).
+        rhs: Right-hand Z3 arithmetic expression.
+
+    Returns:
+        Z3 boolean comparison expression.
+    """
+    if op_idx == 0:
+        return lhs == rhs
+    if op_idx == 1:
+        return lhs != rhs
+    if op_idx == 2:
+        return lhs < rhs
+    if op_idx == 3:
+        return lhs <= rhs
+    if op_idx == 4:
+        return lhs > rhs
+    return lhs >= rhs
+
+
+@st.composite
+def _random_mdo_atom_spec(draw: st.DrawFn) -> tuple[Any, ...]:
+    """Draw a specification tuple for one random conjunctive `QF_MDO` Z3 assertion.
+
+    Covers product comparisons (with side swaps and sign flips), all four `±1` strict-offset
+    encodings, single-monomial bounds, constant comparisons, positive/negative divisibilities,
+    3-arg `Distinct`, `Not(Or(...))`, `Not(Implies(...))`, and double negation.
+
+    Args:
+        draw: Hypothesis `DrawFn` sampler.
+
+    Returns:
+        Hashable tuple describing one Z3 assertion to instantiate in a fresh `z3.Context`.
+    """
+    kind = draw(
+        st.sampled_from(
+            (
+                "prod_cmp",
+                "prod_diff_neg",
+                "pm1_offset",
+                "single_mono",
+                "const_cmp",
+                "div",
+                "distinct3",
+                "not_or",
+                "not_implies",
+            )
+        )
+    )
+    exps_st = st.tuples(
+        st.integers(min_value=0, max_value=2),
+        st.integers(min_value=0, max_value=2),
+        st.integers(min_value=0, max_value=1),
+    )
+    coeff_st = st.integers(min_value=1, max_value=3)
+
+    if kind == "prod_cmp":
+        return (
+            kind,
+            draw(coeff_st),
+            draw(exps_st),
+            draw(coeff_st),
+            draw(exps_st),
+            draw(st.integers(min_value=0, max_value=5)),
+            draw(st.booleans()),
+        )
+    if kind == "prod_diff_neg":
+        # Negative-leading difference `c2*M2 - c1*M1 op 0` (forces side swap + operator flip).
+        return (
+            kind,
+            draw(coeff_st),
+            draw(exps_st),
+            draw(coeff_st),
+            draw(exps_st),
+            draw(st.integers(min_value=0, max_value=5)),
+            draw(st.booleans()),
+        )
+    if kind == "pm1_offset":
+        # All four exact `±1` strict-offset forms (plus sign-flipped / negated variants).
+        offset_op = draw(st.sampled_from(((1, 3), (1, 4), (-1, 5), (-1, 2))))
+        return (
+            kind,
+            draw(coeff_st),
+            draw(exps_st),
+            draw(coeff_st),
+            draw(exps_st),
+            offset_op[0],
+            offset_op[1],
+            draw(st.booleans()),
+            draw(st.booleans()),
+        )
+    if kind == "single_mono":
+        return (
+            kind,
+            draw(coeff_st),
+            draw(exps_st),
+            draw(st.integers(min_value=-4, max_value=4)),
+            draw(st.integers(min_value=0, max_value=5)),
+            draw(st.booleans()),
+            draw(st.booleans()),
+        )
+    if kind == "const_cmp":
+        return (
+            kind,
+            draw(st.integers(min_value=-3, max_value=3)),
+            draw(st.integers(min_value=0, max_value=5)),
+            draw(st.booleans()),
+        )
+    if kind == "div":
+        return (
+            kind,
+            draw(coeff_st),
+            draw(exps_st),
+            draw(st.sampled_from((1, 2, 3, 4, 6))),
+            draw(st.booleans()),
+        )
+    if kind == "distinct3":
+        return (
+            kind,
+            draw(coeff_st),
+            draw(exps_st),
+            draw(coeff_st),
+            draw(exps_st),
+            draw(coeff_st),
+            draw(exps_st),
+        )
+    return (
+        kind,
+        draw(coeff_st),
+        draw(exps_st),
+        draw(st.integers(min_value=0, max_value=4)),
+        draw(st.integers(min_value=0, max_value=5)),
+        draw(coeff_st),
+        draw(exps_st),
+        draw(st.integers(min_value=0, max_value=4)),
+        draw(st.integers(min_value=0, max_value=5)),
+    )
+
+
+def _materialize_atom(spec: tuple[Any, ...], vs: tuple[Any, Any, Any], ctx: z3.Context) -> Any:
+    """Instantiate a random `QF_MDO` atom specification as a Z3 boolean expression.
+
+    Args:
+        spec: Tuple generated by `_random_mdo_atom_spec`.
+        vs: Triple `(x, y, z)` of Z3 `Int` variables.
+        ctx: Owning `z3.Context`.
+
+    Returns:
+        Z3 boolean expression.
+    """
+    kind = spec[0]
+    zero = z3.IntVal(0, ctx=ctx)
+    if kind == "prod_cmp":
+        _, c1, e1, c2, e2, op_idx, neg = spec
+        expr = _apply_z3_relop(_build_z3_mono(vs, c1, e1, ctx), op_idx, _build_z3_mono(vs, c2, e2, ctx))
+        return z3.Not(expr) if neg else expr
+    if kind == "prod_diff_neg":
+        _, c1, e1, c2, e2, op_idx, neg = spec
+        diff = (-_build_z3_mono(vs, c1, e1, ctx)) + _build_z3_mono(vs, c2, e2, ctx)
+        expr = _apply_z3_relop(diff, op_idx, zero)
+        return z3.Not(expr) if neg else expr
+    if kind == "pm1_offset":
+        _, c1, e1, c2, e2, offset, op_idx, flip_sign, neg = spec
+        m1 = _build_z3_mono(vs, c1, e1, ctx)
+        m2 = _build_z3_mono(vs, c2, e2, ctx)
+        if flip_sign:
+            # Negate both sides and flip comparison so `-(m1 - m2 + offset) flip(op) 0`.
+            flip_map = {2: 4, 3: 5, 4: 2, 5: 3}
+            expr = _apply_z3_relop(m2 - m1 - offset, flip_map[op_idx], zero)
+        else:
+            expr = _apply_z3_relop(m1 - m2 + offset, op_idx, zero)
+        return z3.Not(expr) if neg else expr
+    if kind == "single_mono":
+        _, c1, e1, k, op_idx, neg_coeff, neg = spec
+        m1 = _build_z3_mono(vs, c1, e1, ctx)
+        lhs = (-m1) + k if neg_coeff else m1 + k
+        expr = _apply_z3_relop(lhs, op_idx, zero)
+        return z3.Not(expr) if neg else expr
+    if kind == "const_cmp":
+        _, k, op_idx, neg = spec
+        expr = _apply_z3_relop(z3.IntVal(k, ctx=ctx), op_idx, zero)
+        return z3.Not(expr) if neg else expr
+    if kind == "div":
+        _, c1, e1, mod, neg = spec
+        m1 = _build_z3_mono(vs, c1, e1, ctx)
+        expr = (m1 % mod) == 0
+        return z3.Not(expr) if neg else expr
+    if kind == "distinct3":
+        _, c1, e1, c2, e2, c3, e3 = spec
+        return z3.Distinct(
+            _build_z3_mono(vs, c1, e1, ctx),
+            _build_z3_mono(vs, c2, e2, ctx),
+            _build_z3_mono(vs, c3, e3, ctx),
+        )
+    if kind == "not_or":
+        _, c1, e1, k1, op1, c2, e2, k2, op2 = spec
+        a1 = _apply_z3_relop(_build_z3_mono(vs, c1, e1, ctx), op1, z3.IntVal(k1, ctx=ctx))
+        a2 = _apply_z3_relop(_build_z3_mono(vs, c2, e2, ctx), op2, z3.IntVal(k2, ctx=ctx))
+        return z3.Not(z3.Or(a1, a2))
+    _, c1, e1, k1, op1, c2, e2, k2, op2 = spec
+    a1 = _apply_z3_relop(_build_z3_mono(vs, c1, e1, ctx), op1, z3.IntVal(k1, ctx=ctx))
+    a2 = _apply_z3_relop(_build_z3_mono(vs, c2, e2, ctx), op2, z3.IntVal(k2, ctx=ctx))
+    return z3.Not(z3.Implies(a1, a2))
+
+
+_TEST_BOX: tuple[tuple[int, int, int], ...] = (
+    (0, 0, 0),
+    (0, 0, 1),
+    (0, 1, 0),
+    (1, 0, 0),
+    (0, 1, 2),
+    (1, 0, 2),
+    (1, 2, 0),
+    (1, 1, 1),
+    (1, 2, 3),
+    (2, 1, 1),
+    (2, 2, 2),
+    (3, 2, 1),
+)
+
+
+@given(atom_specs=st.lists(_random_mdo_atom_spec(), min_size=1, max_size=5))
+@settings(max_examples=80, deadline=None)
+def test_lower_to_mdo_ir_matches_z3_semantics_property(atom_specs: list[tuple[Any, ...]]) -> None:
+    """Random `QF_MDO` formulas agree between `MdoConjunction.eval`, Z3, and `propagate_signs` on a box.
+
+    Args:
+        atom_specs: Random list of conjunctive `QF_MDO` Z3 assertion specifications.
     """
     ctx, (x, y, z) = _vars("v:x", "v:y", "v:z")
-    assertions = [
-        x >= 0,
-        y >= 0,
-        z >= 0,
-        x * y - 2 * z + 1 <= 0,
-        z - x - 1 >= 0,
-        z3.Not((x * y) % 4 == 0),
-        x != y,
-    ]
+    vs = (x, y, z)
+    assertions: list[Any] = [x >= 0, y >= 0, z >= 0]
+    assertions.extend(_materialize_atom(spec, vs, ctx) for spec in atom_specs)
+
     res = lower_to_mdo_ir(assertions, z3=z3)
     assert res.status is LoweringStatus.LOWERED
     assert res.system is not None
-    subs = [(x, z3.IntVal(vx, ctx=ctx)), (y, z3.IntVal(vy, ctx=ctx)), (z, z3.IntVal(vz, ctx=ctx))]
-    z3_holds = all(z3.is_true(z3.simplify(z3.substitute(a, subs))) for a in assertions)
-    ir_holds = res.system.eval({"v:x": vx, "v:y": vy, "v:z": vz})
-    assert ir_holds == z3_holds
+    prop = res.system.propagate_signs()
+
+    for vx, vy, vz in _TEST_BOX:
+        subs = [(x, z3.IntVal(vx, ctx=ctx)), (y, z3.IntVal(vy, ctx=ctx)), (z, z3.IntVal(vz, ctx=ctx))]
+        z3_holds = all(z3.is_true(z3.simplify(z3.substitute(a, subs))) for a in assertions)
+        env = {"v:x": vx, "v:y": vy, "v:z": vz}
+        ir_holds = res.system.eval(env)
+        assert ir_holds == z3_holds, f"Mismatch at {env} on specs {atom_specs}"
+        if ir_holds:
+            assert prop.consistent is True
+            for name, val in env.items():
+                if prop.signs[name] is SignClass.ZERO:
+                    assert val == 0
+                elif prop.signs[name] is SignClass.POSITIVE:
+                    assert val >= 1
 
 
 def test_propagate_signs_unit_cases() -> None:
@@ -356,6 +661,33 @@ def test_propagate_signs_unit_cases() -> None:
         divisibilities=(),
     )
     assert sys_bad_gt.propagate_signs().consistent is False
+
+    # `x < 1`, `1 > y`, and `2*z <= 1` all force zero; `w >= 0` stays `UNKNOWN`.
+    sys_lt1 = MdoConjunction(
+        variables=("w", "x", "y", "z"),
+        comparisons=(
+            MdoComparison(MonomialTerm.var("w"), RelOp.GE, MonomialTerm.const(0)),
+            MdoComparison(MonomialTerm.var("x"), RelOp.LT, MonomialTerm.const(1)),
+            MdoComparison(MonomialTerm.const(1), RelOp.GT, MonomialTerm.var("y")),
+            MdoComparison(MonomialTerm.var("z", coeff=2), RelOp.LE, MonomialTerm.const(1)),
+        ),
+        divisibilities=(),
+    )
+    prop_lt1 = sys_lt1.propagate_signs()
+    assert prop_lt1.consistent is True
+    assert prop_lt1.signs["x"] is SignClass.ZERO
+    assert prop_lt1.signs["y"] is SignClass.ZERO
+    assert prop_lt1.signs["z"] is SignClass.ZERO
+    assert prop_lt1.signs["w"] is SignClass.UNKNOWN
+    assert prop_lt1.ambiguous_vars == ("w",)
+
+    # `Not(a >= 1)` lowers to `a < 1` and forces `a == 0`.
+    ctx, (za,) = _vars("v:a")
+    res_not_ge1 = lower_to_mdo_ir([za >= 0, z3.Not(za >= 1)], z3=z3)
+    assert res_not_ge1.status is LoweringStatus.LOWERED and res_not_ge1.system is not None
+    prop_not_ge1 = res_not_ge1.system.propagate_signs()
+    assert prop_not_ge1.consistent is True
+    assert prop_not_ge1.signs["v:a"] is SignClass.ZERO
 
 
 def test_corpus_all_committed_qf_mdo_files_lower_cleanly() -> None:
@@ -457,6 +789,17 @@ def test_factor_polynomial_real_artifact1_cases() -> None:
     assert not fp_irred.is_completely_factored()
     assert fp_irred.rules_applied == (FactorRule.IRREDUCIBLE,)
     assert expand_factored(fp_irred) == irred
+
+    # Case 5: Leading-term sign normalization makes `a*x - b*x` and `b*x - a*x` share `a - b`.
+    a_at, b_at = _var_atom("a"), _var_atom("b")
+    p_ab: Poly = {(a_at, x): 1, (b_at, x): -1}
+    p_ba: Poly = {(b_at, x): 1, (a_at, x): -1}
+    fp_ab = factor_polynomial(p_ab)
+    fp_ba = factor_polynomial(p_ba)
+    assert fp_ab.coeff == 1 and fp_ba.coeff == -1
+    assert fp_ab.monomial_gcd == (x,) and fp_ba.monomial_gcd == (x,)
+    assert fp_ab.linear_factors == fp_ba.linear_factors == ({(a_at,): 1, (b_at,): -1},)
+    assert expand_factored(fp_ab) == p_ab and expand_factored(fp_ba) == p_ba
 
 
 @given(
