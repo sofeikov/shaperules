@@ -10,7 +10,7 @@ Formalizes deciding-set soundness for symbolic `reshape(..., -1)` in pure Lean 4
 - **Extended comparison and oracle model:**
   - `DivCheck`, `DivCompares`, `isDivisible`, `sameDivPiece`, `ReshapeAxisFormula`,
     `evalReshapeAxisFormula`, `ObeysDivAssumption`, `agreesDiv`.
-  - Concrete NumPy `reshape(..., -1)` specification `reshapeNeg1Outcome` and proof
+  - `reshapeNeg1Outcome`, a model of NumPy's `reshape(..., -1)` with unbounded integers, and proof
     `reshapeNeg1Outcome_obeysDivAssumption`.
 - **Exact algebraic lemmas for `reshape(..., -1)`:**
   - `listProd_dvd_iff_exists_mul`, `reshape_neg1_divisible_iff_riesz`, `col0_eq_quotient`,
@@ -210,10 +210,13 @@ theorem obeysDivAssumption_of_obeysAssumption
       rw [hfs ρ hsp.1 hv, List.map_map]
       rfl
 
-/-! ### Concrete NumPy `reshape(..., -1)` Oracle Specification -/
+/-! ### A Model of NumPy's `reshape(..., -1)` -/
 
 /--
-Exact NumPy `reshape(..., -1)` outcome for a call with numerator size at `dc.numer`,
+Model of NumPy's `reshape(..., -1)`, written by hand in Lean over unbounded integers. NumPy itself
+is not part of the proof, and it also raises where sizes pass 64 bits, for example for
+`(0, 5) -> (-1, 2^32, 2^31)`, where this model returns a shape. The outcome is for a call with
+numerator size at `dc.numer`,
 known-target product at `dc.denom`, known target axis indices `knownBefore` and `knownAfter`
 around the `-1` hole, and `ValueError` exception id `valErr`:
 - When `0 < denom` and `denom ∣ numer` (including `numer = 0 ∧ denom > 0`, giving hole axis `0`),
@@ -232,7 +235,7 @@ noncomputable def reshapeNeg1Outcome (sizes : List PolyForm) (dc : DivCheck)
   else
     .raised valErr
 
-/-- The concrete NumPy `reshape(..., -1)` specification satisfies `ObeysDivAssumption`. -/
+/-- The model `reshapeNeg1Outcome` satisfies `ObeysDivAssumption`. -/
 theorem reshapeNeg1Outcome_obeysDivAssumption
     (sizes domain : List PolyForm) (dc : DivCheck)
     (knownBefore knownAfter : List Nat) (valErr : Nat)
@@ -1449,7 +1452,7 @@ theorem reshape_neg1_known_sound
   · exact h_grid_agrees
 
 /--
-Specialized corollary for the concrete NumPy `reshape(..., -1)` oracle:
+Specialized corollary for the model `reshapeNeg1Outcome`:
 checking ONLY `agreesDiv` on the finite grid (where the `-1` hole axis at position
 `knownBefore.length` is claimed to be `some qForm`) automatically implies `0 < denom` and
 `qForm * denom = numer` at every valid grid point, proving `agreesDiv` at EVERY `ρ : Env`!
@@ -3040,9 +3043,9 @@ example :
     ⟨3, 3, rfl, by decide, by decide⟩
 
 /--
-Example 6 (real `reshape((), (-1, k))` with `k ≥ 2` via `refused_symbolic_div_sound`):
+Example 6 (`reshape((), (-1, k))` with `k ≥ 2` via `refused_symbolic_div_sound`):
 for scalar numerator `xs = []` (`prodVarsForm [] = 1`), symbolic denominator `ys = [0]` (`k`),
-domain `k - 2 ≥ 0` (`k ≥ 2`), and the real `reshapeNeg1Outcome` oracle:
+domain `k - 2 ≥ 0` (`k ≥ 2`), and the model `reshapeNeg1Outcome` as the oracle:
 on the divisible locus `k ∣ 1`, `rieszSubst [] [1, 0] 2` substitutes `k ↦ 1`, making `k - 2 = -1 < 0`
 (vacuously valid everywhere on the Riesz grid), and checking the finite main grid `k < 3` proves
 `Refused ValueError` for ALL `k : Nat`.

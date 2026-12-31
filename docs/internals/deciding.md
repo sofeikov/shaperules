@@ -2,7 +2,7 @@
 
 A `Known` answer claims that NumPy returns its shape at every assignment of the names. The rules are written to be proofs of that, and [Checked against NumPy](checked-against-numpy.md) holds them to NumPy at the sizes 0 to 3. That is evidence. It is not a second proof, since a claim can be right at 0 to 3 and wrong later.
 
-For the rules covered by `Compares` — `broadcast`, `index` with integers and slices, `reduce`, multi-axis sum and product ops (`concatenate`, `hstack`, `vstack`, `dstack`, `column_stack`, `pad`, `outer`, `tile`, `repeat`), and the remaining single-axis ops (`matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `stack`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `diff`, `partition`, `argpartition`, `searchsorted`, `broadcast_to`, `cumulative`, `arg_reduce`, `like`, `clip`, `where`) — the tests now do more. For each question they compute a finite set of assignments such that agreeing with NumPy on all of them means agreeing with NumPy at every assignment. Then the test is the second proof. This page states what that rests on, the theorem and its proof, and what is outside it. The code is in `tests/deciding.py` and `tests/test_deciding.py`, and the machine-checked Lean 4 proof is in `proofs/ShaperulesProofs/Deciding.lean`.
+For the rules covered by `Compares` — `broadcast`, `index` with integers and slices, `reduce`, multi-axis sum and product ops (`concatenate`, `hstack`, `vstack`, `dstack`, `column_stack`, `pad`, `outer`, `tile`, `repeat`), and the remaining single-axis ops (`matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `stack`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `diff`, `partition`, `argpartition`, `searchsorted`, `broadcast_to`, `cumulative`, `arg_reduce`, `like`, `clip`, `where`) — the tests now do more. For each question they compute a finite set of assignments such that agreeing with NumPy on all of them means agreeing with NumPy at every assignment. Then the test is the second proof. This page states what that rests on, the theorem and its proof, and what is outside it. The code is in `tests/deciding.py` and `tests/test_deciding.py`, and a machine-checked Lean 4 proof is in `proofs/ShaperulesProofs/Deciding.lean`. The main Lean theorem there, `deciding_set_sound`, takes one step as a hypothesis (`h_on_Z`): that the answer agrees wherever two compared sizes that are not settled are equal. `deciding_set_sound_multi_elim` in `proofs/ShaperulesProofs/RieszExtensions.lean` proves the recursion that gives this step, for a tree of smaller questions that the caller supplies. That `tests/deciding.py` builds such a tree for every question in the argument rests on the written proof on this page.
 
 Sizes are quoted as the library writes them, in code: `(n+1)//2`. In the formulas `//` is floor division, written with floor brackets: $\lfloor (n+1)/2 \rfloor$.
 
@@ -62,7 +62,8 @@ Each groups the results by piece and asserts one exception class or one formula 
 A question is in the argument when:
 
 1. **Every size is increasing**: every term but the constant has a positive coefficient. Every size the tests draw is: `n-1`, `2*n+1`, `(n+1)//2`, `n*m`, `(n+2)*m`. Division keeps its dividend so already.
-2. **Every pair NumPy compares is settled or solved.** The difference of the two sizes is a constant, or never 0 (its constant is not a multiple of the other coefficients, as `2*n - 2*m + 1`), or it can be solved for a name: a name that appears in it once, alone, with the coefficient 1 or -1, so that $\text{difference} = 0$ is $\text{name} = h$ for an increasing $h$. `n == m`, `n == 2*m + 1`, `m == n//2 + 1` are solved this way. `n*m == k` and `n//2 == m//3` are not.
+2. **Every pair NumPy compares is settled or solved.** The difference of the two sizes is a constant, or never 0 (its constant is not a multiple of the other coefficients, as `2*n - 2*m + 1`), or it can be solved for a name: a name that appears in it once, alone, with the coefficient 1 or -1, so that $\text{difference} = 0$ is $\text{name} = h$ for an increasing $h$. `n == m`, `n == 2*m + 1`, `m == n//2 + 1` are solved this way. `n*m == k` is solved too, as `k == n*m`. `n//2 == m//3`, `n*m == k*j` and `3*k == 4*n` are not, since no name appears alone with the coefficient 1 or -1. `n*n == n + k` is not either: it gives `k == n*n - n`, which is not increasing.
+3. **The smaller questions are in the argument too.** Putting $h$ in place of the name gives a question with one name fewer, and it must meet the same conditions. It can fail them. For `broadcast` of `(n+m, k*k, 2)` and `(k+1, k*k, 3)`, the first pair gives `k == n+m-1`, and then `k*k` has negative terms.
 
 A question outside is reported as not decided and keeps its test on small sizes.
 
@@ -95,7 +96,7 @@ Three examples:
 - `a[-6::2]` of `(n+6,)`, `Known (3,)`. The axis is compared with 6 and 7, so $T = 1 \cdot \max(0, 7 - 6) = 1$. The step makes $M = 2$. $d = 1$, the degree of `n+6`. $n$ takes 0 to 4.
 - `broadcast((n,), (1,))`, `Known (n,)`. $n$ is compared with 1 and 2, so $T = 2$. The pair `n`, `1` is compared, so $E = 1$. $M = 1$, $d = 1$. $n$ takes 0 to 4, and the smaller question `n == 1` adds $n = 1$.
 
-The cost grows as the product, over the names, of $T + M\,(d + 1 + E)$, and with each pair solved. A question that needs more than 20,000 assignments is reported as tested and not decided. Large sizes cost nothing to build: the arrays are views with zero strides (`np.broadcast_to` of one element).
+The cost grows as the product, over the names, of $T + M\,(d + 1 + E)$, and with each pair solved. A question that needs more than 20,000 assignments is reported as tested and not decided. The rules whose NumPy call allocates arrays have tighter limits: 4,000 assignments, and at each of them 2,000,000 elements, counted over the operands. The count is the sum of the operands' sizes, or their product for `outer`, `matmul`, `dot`, `inner`, `tensordot`, `vecdot`, and `tile` and `repeat` with symbolic counts. One assignment over the limit leaves the whole question not decided. Large operands cost nothing to build: they are views with zero strides (`np.broadcast_to` of one element).
 
 ## The theorem
 
@@ -125,7 +126,7 @@ So on such a class, NumPy's $\lfloor (a s + b) / q \rfloor$ is a polynomial in $
 
 By induction on the number of names. With none, the grid is the one assignment there is.
 
-Let $Z$ be the assignments at which some pair compared, not settled, is equal. A pair solved for a name $y$ is equal exactly where $y = h$. Those assignments are the smaller question with $y$ replaced by $h$, which has one name fewer and is in the argument again: its sizes are checked to be increasing. By induction, agreeing on its deciding set means agreeing at all of them. So the answer agrees on all of $Z$.
+Let $Z$ be the assignments at which some pair compared, not settled, is equal. A pair solved for a name $y$ is equal exactly where $y = h$. Those assignments are the smaller question with $y$ replaced by $h$, which has one name fewer. It is in the argument by condition 3, and the code checks this: where a size is not increasing, or an equality is not solved, the whole question is reported as not decided. By induction, agreeing on its deciding set means agreeing at all of them. So the answer agrees on all of $Z$.
 
 Now let $B$ be the number of values a name $x$ takes in the grid, $T + M\,(d + 1 + E)$. Take any line of $x$, the other names held at any values, and suppose the answer agrees where $x < B$ on it. Then it agrees on the whole line. The values below $T$ are below $B$. In each class at or above $T$, the first $d + 1 + E$ values are below $B$, and at most $E$ of them are left out, so the answer agrees at $d + 1$ that are not. By Lemma 3 it agrees at every value of the class not left out, and the values left out are in $Z$.
 
@@ -138,8 +139,10 @@ It does not use that the rule is right, nor how it works. It does not use the si
 ## What is outside
 
 - **`Unknown`** claims nothing, so there is nothing to decide. Its cases are a claim, and the tests hold them at an assignment in every piece of the question, which is more than the sizes 0 to 3 but not a proof: the conditions of the cases are comparisons NumPy does not make, and they are not in the set.
-- **Equalities not solved**: `n*m == k`, or two divisions. In a run of 20,000 drawn questions to each rule, these left about 3% of the `Known` and `Refused` answers to `broadcast` undecided. Every `Known` and `Refused` answer to `index` and `reduce` was decided.
-- **The rules outside `Compares`.** `reshape` (with or without `-1`), `einsum`, and remaining rules that compare products of axes or non-constant divisibility have no `Compares` in `tests/deciding.py` yet. The table below says which rules are decided.
+- **Equalities not solved**: `n*m == k*j`, `3*k == 4*n`, or two divisions. In a run of 20,000 drawn questions to each rule, these left about 8% of the `Known` and `Refused` answers to `broadcast` undecided (1,006 of 13,321). Every `Known` and `Refused` answer to `index` and `reduce` was decided.
+- **A negative term after a solved name is put in**, as in condition 3 above. In the same run this left 6 answers to `broadcast` undecided.
+- **Questions over the limits** on assignments or elements.
+- **The rules outside `Compares`.** `reshape` (with or without `-1`) and the remaining rules that compare products of axes or non-constant divisibility have no `Compares` in `tests/deciding.py` yet. The table below says which rules are decided.
 - **Runs of axes and facts.** Neither is in the trial.
 - **The assumption.** It is tested, not proven: up to size 1000 for `broadcast`, single-axis `index`, and low-rank view ops (`transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `broadcast_to`), up to 40–60 for multi-axis `index` and `reduce`, and up to 5 or 7 for most allocating operations (3 for 6-axis dual-batch `matmul`). It is a statement about NumPy short enough to read, and NumPy is the reference.
 - **Platform and version**: as on [Checked against NumPy](checked-against-numpy.md#versions).
@@ -161,7 +164,7 @@ On 2,000 questions it gives:
 | Rule | Questions | Not worked out | Pieces | Never entered | Questions with one | Of those, `Known` or `Refused` |
 |---|---|---|---|---|---|---|
 | `broadcast` | 797 | 194 | 3,867 | 651 | 93 | 50 |
-| `index` | 643 | 0 | 957 | 92 | 78 | 0 |
+| `index` | 643 | 0 | 957 | 92 | 78 | 11 |
 | `reduce` | 560 | 0 | 935 | 6 | 6 | 4 |
 
 "Not worked out" are the questions with an equality not solved. What it finds is of three kinds:
@@ -170,21 +173,21 @@ On 2,000 questions it gives:
 - **A division grows slowly.** `m//4+1` reaches 4, the length `a[3]` needs, at $m = 12$, past the limit of 12.
 - **A bound past 3.** `a[-2::-2]` on an axis of `k-1` asks whether the axis is at least 3, which `k` up to 3 never makes it.
 
-Each kind has a pinned test, `test_what_the_report_found`. Beyond those, the `Known` and `Refused` answers among the findings are decided by the tests of the trial, which enter every piece. Every `index` finding in the draw was answered `Unknown`, so it has only its cases to test.
+Each kind has a pinned test, `test_what_the_report_found`. Beyond those, the `Known` and `Refused` answers among the findings are decided by the tests of the trial, which enter every piece. An `Unknown` among them has only its cases to test.
 
 ## Rule by rule
 
 | Rule | NumPy call | Answers |
 |---|---|---|
-| `broadcast` | `np.broadcast_shapes` | Decided, except where an equality is not solved. |
+| `broadcast` | `np.broadcast_shapes` | Decided, except where an equality is not solved or a solved name leaves a negative term. |
 | `reduce` | `np.sum` | Decided. |
 | `reduce` with `needs_elements=True` | `np.max` | Decided. |
 | `index` with integers, slices, `None` and `...` | `a[key]` | Decided. |
-| `concatenate`, `hstack`, `vstack`, `dstack`, `column_stack` | `np.concatenate`, `np.hstack`, `np.vstack`, `np.dstack`, `np.column_stack` | Decided (multi-axis sums and `axis=None` products via `output_degree`), except unsolved equalities or over the allocation budget. |
+| `concatenate`, `hstack`, `vstack`, `dstack`, `column_stack` | `np.concatenate`, `np.hstack`, `np.vstack`, `np.dstack`, `np.column_stack` | Decided (multi-axis sums and `axis=None` products via `output_degree`), except unsolved equalities, a negative term after a solved name is put in, or over the allocation budget. |
 | `pad` | `np.pad` | Decided (multi-axis sums), except over the allocation budget. |
 | `outer`, `tile`, `repeat` | `np.outer`, `np.tile`, `np.repeat` | Decided (multi-axis products via `output_degree`), except over the allocation budget. |
-| `matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `stack`, `broadcast_to`, `clip`, `where` | `np.matmul`, `np.dot`, `np.inner`, `np.tensordot`, `np.vecdot`, `np.stack`, `np.broadcast_to`, `np.clip`, `np.where` | Decided, except unsolved equalities or over the allocation budget. |
-| `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `diff`, `partition`, `argpartition`, `searchsorted`, `cumulative`, `arg_reduce`, `like` | `np.transpose`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`, `np.squeeze`, `np.diff`, `np.partition`, `np.argpartition`, `np.searchsorted`, `np.cumsum`, `np.cumprod`, `np.argmin`, `np.argmax`, `np.zeros_like` | Decided (including `axis=None` flattening via `output_degree` for `cumulative`, `partition`, and `argpartition`, and multi-axis sums for `diff` with `prepend`/`append`), except unsolved equalities or over the allocation budget. |
+| `matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `stack`, `broadcast_to`, `clip`, `where` | `np.matmul`, `np.dot`, `np.inner`, `np.tensordot`, `np.vecdot`, `np.stack`, `np.broadcast_to`, `np.clip`, `np.where` | Decided, except unsolved equalities, a negative term after a solved name is put in, or over the allocation budget. |
+| `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `diff`, `partition`, `argpartition`, `searchsorted`, `cumulative`, `arg_reduce`, `like` | `np.transpose`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`, `np.squeeze`, `np.diff`, `np.partition`, `np.argpartition`, `np.searchsorted`, `np.cumsum`, `np.cumprod`, `np.argmin`, `np.argmax`, `np.zeros_like` | Decided (including `axis=None` flattening via `output_degree` for `cumulative`, `partition`, and `argpartition`, and multi-axis sums for `diff` with `prepend`/`append`), except unsolved equalities, a negative term after a solved name is put in, or over the allocation budget. |
 | `reshape` and every other rule | | Tested at the sizes 0 to 3. |
 
 The decided tests draw 150 questions per rule for `broadcast`, `index`, and `reduce`, and 40 for the other rules. A long run draws more:

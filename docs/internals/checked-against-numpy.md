@@ -261,7 +261,7 @@ This is not a case one thinks of testing by hand. It was found because the test 
 
 ## What this does not show
 
-For `broadcast`, `index` with integers and slices, and `reduce`, a `Known` or `Refused` answer to a question the tests draw is decided: agreeing with NumPy on the question's deciding set is proven to mean agreeing at every assignment. What is trusted there is a line per NumPy call saying what it compares, and that line is tested on its own at sizes up to 1000. About 3% of those answers to `broadcast` are left undecided, where NumPy compares two sizes whose equality the argument cannot solve, such as `n*m` and `k`. [From tested to proven](deciding.md) has the details.
+For `broadcast`, `index` with integers and slices, and `reduce`, a `Known` or `Refused` answer to a question the tests draw is decided: agreeing with NumPy on the question's deciding set is proven to mean agreeing at every assignment. What is trusted there is a line per NumPy call saying what it compares, and that line is tested on its own at sizes up to 1000. About 8% of those answers to `broadcast` are left undecided, nearly all where NumPy compares two sizes whose equality the argument cannot solve, such as `n*m` and `2*k`. [From tested to proven](deciding.md) has the details.
 
 Everything else is checked at the sizes 0 to 3 for three names: the other rules, the cases and likely readings of `Unknown`, runs and facts. There, a claim that fails only at larger sizes, or with more names, would not be caught. The rules are written to be proofs, and those tests are evidence for that, not a second proof. Neither kind of test reaches beyond the NumPy versions in the table, on 64-bit Linux.
 

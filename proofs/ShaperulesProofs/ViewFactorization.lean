@@ -270,7 +270,8 @@ theorem perm_preserves_vol {m1 m2 : List Mode} (hperm : m1.Perm m2) :
     simp [vol, Nat.mul_left_comm]
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
-/-- Any list permutation of modes induces a coordinate-map-preserving bijection on boxes. -/
+/-- A list permutation of modes keeps the set of addresses: every address reached from one box is
+reached from the other. The statement gives no bijection between the boxes. -/
 theorem perm_preserves_phi_image {m1 m2 : List Mode} (hperm : m1.Perm m2) (o : Int) :
     (∀ x1, inBox m1 x1 → ∃ x2, inBox m2 x2 ∧ phi o m2 x2 = phi o m1 x1) ∧
     (∀ x2, inBox m2 x2 → ∃ x1, inBox m1 x1 ∧ phi o m1 x1 = phi o m2 x2) := by

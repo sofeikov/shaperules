@@ -3,7 +3,8 @@
 
 Formalizes `docs/internals/deciding.md` and `tests/deciding.py` in pure Lean 4 `Init` (no Mathlib):
 - Mutual inductive AST for `PolyForm` with `Floor` atoms, matching `shaperules.forms`.
-- `eval`, `period` (`Q(f)`), `degree`, `constant`, `increasing`, `threshold`, `hasFloor`, `neverEqual`, `solve`.
+- `eval`, `period` (`Q(f)`), `degree`, `constant`, `increasing`, `threshold`, `hasFloor`, `neverEqual`.
+  The function `solve` of `tests/deciding.py` is not defined here; `solve_sound` proves the step it takes.
 - **Lemma 1 (Thresholds):** for increasing `f`, either `f` is independent of `x` on the line or
   `f(x) - c0 >= x / Q(f)`, so `x >= Q(f) * max(0, c - c0)` stabilizes `f < c`.
 - **Lemma 2 (Periods):** along `x = M * t + r` with `Q(f) | M`, `f` evaluates as
@@ -13,8 +14,11 @@ Formalizes `docs/internals/deciding.md` and `tests/deciding.py` in pure Lean 4 `
 - **Lemma 3 (One line):** along any residue class modulo `M` past `T`, agreeing at `d + 1`
   non-exceptional points among the first `d + 1 + E` suffices for the entire residue class.
 - **Main Theorem (Deciding Set):** induction over variables proving that agreement on the
-  finite deciding set (grid plus recursively solved equality hyperplanes) implies agreement
-  at every assignment in `Nat^k`.
+  finite grid implies agreement at every assignment in `Nat^k`, given the hypothesis `h_on_Z`:
+  agreement wherever a compared pair that is not settled is equal. The recursion over solved
+  equalities, which gives `h_on_Z`, is not in this file. `deciding_set_sound_multi_elim` in
+  `RieszExtensions.lean` proves it for an elimination tree given by the caller, and
+  `docs/internals/deciding.md` has the written proof for the trees that `tests/deciding.py` builds.
 - Verified `side` bound computation matching `tests/deciding.py:_side`.
 -/
 
@@ -1859,7 +1863,8 @@ theorem solve_sound (diff rest : PolyForm) (y : Nat) (c : Int) (ρ : Env)
 /--
 Main Theorem (Deciding Set Soundness):
 for any question with variables `vars`, grid bounds `B`, line parameters for every variable `x ∈ vars`,
-and the zero-set `Z` already verified (by induction on `vars.length` over solved hyperplanes),
+and agreement on the zero-set `Z` given as the hypothesis `h_on_Z` (the written proof gets it by
+induction on the number of variables, over the solved equalities),
 agreement on the finite grid `∀ x ∈ vars, ρ x < B x` (where `B x = T + M * (d + 1 + E)`)
 implies agreement at EVERY assignment `ρ : Env`.
 -/
@@ -1884,8 +1889,8 @@ theorem deciding_set_sound
     h_grid
 
 /--
-Connects `computeSide` to `LineParams`: if `lp.T`, `lp.M`, `lp.d`, `lp.E` match the exact fold
-components of `computeSide`, then the grid side bound is literally `computeSide`.
+Unfolds `computeSide`: it is `T + M * (d + 1 + zeros)`, with `T`, `M` and `d` the results of the
+folds below. The statement does not mention `LineParams`.
 -/
 theorem computeSide_eq_grid_bound
     (sizes domain : List PolyForm) (answer : Answer) (cmp : Compares) (x zeros : Nat) :
