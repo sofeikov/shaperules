@@ -606,8 +606,8 @@ def test_guarded_shapes_hold_every_step() -> None:
 
 @pytest.mark.parametrize(("step", "same", "other"), [
     (Step("transpose", Ref("x")), "(2, 1, 0)", "(0, 1, 2)"),
-    (Step("swapaxes", Ref("x"), -1, 0), "axis1 -1 -> 0, axis2 0 -> 2", "axis1 -1 -> 1"),
-    (Step("moveaxis", Ref("x"), (0,), (-1,)), "source (0,) -> 0, destination (-1,) -> 2", "destination (-1,) -> 1"),
+    (Step("swapaxes", Ref("x"), -1, 0), "axis1 -1 -> 0, axis2 0 -> 2", "axis1 -1 -> -2"),
+    (Step("moveaxis", Ref("x"), (0,), (-1,)), "source (0,) -> 0, destination (-1,) -> 2", "destination (-1,) -> -2"),
     (Step("reduce", Ref("x"), 0), "keepdims False -> False", "axis 0 -> 1"),
     (Step("expand_dims", Ref("x"), -1), "axis -1 -> 3", "axis -1 -> -2"),
     (Step("reshape", Ref("x"), ("A", "B", "C")), "newshape (A, B, C) -> (A, B, -1)", "newshape (A, B, C) -> (-1,)"),
@@ -623,7 +623,7 @@ def test_an_edit_that_changes_nothing_is_never_listed(step: Step, same: str, oth
 
 @pytest.mark.parametrize(("library", "step", "inputs", "expect", "edit"), [
     ("numpy", Step("reduce", Ref("x"), axis=[0]), ("A", "B"), ("B",), "axis [0] -> 0"),
-    ("numpy", Step("reduce", Ref("x"), axis=[0, 1]), ("A", "B"), (), "axis [0, 1] -> None"),
+    ("numpy", Step("reduce", Ref("x"), axis=[0, 1]), ("A", "B"), (), "axis [0, 1] -> (0, 1)"),
     ("numpy", Step("arg_reduce", Ref("x"), axis=(0,)), ("A+1", "B+1"), ("B+1",), "axis (0,) -> 0"),
     ("numpy", Step("squeeze", Ref("x"), [0]), (1, "A"), ("A",), "axis [0] -> 0"),
     ("numpy", Step("vecdot", Ref("x"), Ref("x"), axis=(1,)), ("A", "B"), ("A",), "axis (1,) -> 1"),
@@ -958,8 +958,11 @@ def test_guarded_repairs_through_other_libraries() -> None:
 
 def test_guarded_repairs_keep_the_limits_of_the_dialect() -> None:
     chain = Chain({"x": ("n",)}, [Step("broadcast_to", Ref("x"), (1,) * 31 + (5,))])
-    assert _told(sr.repair_graph(chain, allow_guarded=True))[0][2] == "n == 1 or n == 5"
-    assert sr.library("numpy", max_axes=31).repair_graph(chain, allow_guarded=True) == ()
+    fewer = "node 0 (broadcast_to): target (" + "1, " * 31 + "5) -> (n,)"
+    assert [(edit, guard) for edit, _, guard in _told(sr.repair_graph(chain, allow_guarded=True))] == [
+        (fewer, "True"), ("no edit", "n == 1 or n == 5"),
+    ]
+    assert _texts(sr.library("numpy", max_axes=31).repair_graph(chain, allow_guarded=True)) == [fewer]
     wide = Chain({"x": (1,) * 32}, [Step("expand_dims", Ref("x"), 0)])
     for rules, kept in ((sr, ["True"]), (sr.library("numpy", max_axes=32), [])):
         found = rules.repair_graph(wide, allow_guarded=True)
@@ -994,6 +997,7 @@ EXAMPLES = settings(max_examples=max(20, int(os.environ.get("SHAPERULES_EXAMPLES
 @example(Chain({"x": ("A", "B")}, [Step("reshape", Ref("x"), None)]), ("B", "A"), None, 1)
 @example(Chain({"x": ("A", "B")}, [Step("transpose", Ref("x"), "b@d")]), ("A",), None, 1)
 @example(Chain({"x": ()}, [Step("transpose", Ref("x"), (0, 0))]), ("B",), None, 1)
+@example(Chain({"x": ("A",)}, [Step("index", Ref("x"))]), None, None, 1)
 @given(_broken_chain(), st.none() | _SHAPE, _FACTS, st.sampled_from([1, 1, 1, 2]))
 def test_property_guarded_repairs_hold_at_concrete_sizes(
     chain: Chain, expect: Any, facts: sr.Facts | None, max_edits: int
@@ -1233,7 +1237,8 @@ def test_reduction_to_fewer_axes_than_a_broadcast_gives() -> None:
         ],
     )
     axes = [step.kwargs["axis"] for step in _step_edits(sr.repair_graph(chain, expect=(1, 5), allow_insert=False))]
-    assert {3, (0, 3), (1, 3)} <= {*axes}
+    # Counted from the end, as the axis written is.
+    assert {-1, (-4, -1), (-3, -1)} <= {*axes}
 
 
 def test_adapter_on_an_edge_that_only_may_fit() -> None:
@@ -1564,7 +1569,9 @@ def test_a_chain_that_gives_another_shape_is_adapted(expect: tuple[Any, ...]) ->
 @pytest.mark.parametrize("size", ["C", 11])
 def test_an_axis_that_an_index_takes_is_exchanged(size: Any) -> None:
     chain = Chain({"x": (size, 2)}, [Step("index", Ref("x"), (0, slice(None)))])
-    assert str(_check_guarded(chain, (size,))[0]) == "edge x -> node 0[0]: swapaxes(0, 1)"
+    found = _texts(_check_guarded(chain, (size,)))
+    assert found[0] == "node 0 (index): key (0, :) -> (:, 0)"
+    assert "edge x -> node 0[0]: swapaxes(0, 1)" in found
 
 
 @pytest.mark.parametrize(("x", "step", "expect", "result"), [
@@ -2220,14 +2227,15 @@ _EIGHT = Chain({"x": tuple("ABCDEKMN"), "y": tuple("NMKEDCBA")}, [
 @pytest.mark.parametrize(("library", "chain", "expect", "facts", "repairs"), [
     ("torch", _NORMALIZATION, None, None, 0),
     ("numpy", _GROUP_NORM, ("b", "g*c", "h", "w"), _at_least(1, "bgchw"), 64),
-    ("numpy", _ATTENTION, ("B", "T", _HD), None, 27),
+    ("numpy", _ATTENTION, ("B", "T", _HD), None, 28),
     ("numpy", _EIGHT, tuple("NMKEDCBA"), None, 3),
 ])
 def test_a_search_for_two_edits_asks_z3_little(
     monkeypatch: pytest.MonkeyPatch, library: str, chain: Chain, expect: Any, facts: sr.Facts | None, repairs: int
 ) -> None:
     # Issue #356: these made 2992, 3090, 1063 and 910 contexts, and make 13, 0, 9 and 0.
-    # Issue #465 adds one proven reshape pair for `_ATTENTION` (26 -> 27).
+    # Issue #465 adds one proven reshape pair for `_ATTENTION` (26 -> 27), and issue #517 the reshape before the
+    # transpose, to (B, H, T, D) (27 -> 28).
     repair = sr.library(library).repair_graph
     made, found = contexts(monkeypatch, lambda: repair(chain, expect=expect, facts=facts, max_edits=2))
     assert made <= 50 and len(found) == repairs
@@ -2400,11 +2408,11 @@ def test_step_edit_formats_args_without_raw_reprs() -> None:
 
     # pad, repeat, and tile with PolyForm arguments.
     pad_edit = StepEdit(0, Step("pad", Ref("x"), ((a, 0),)), Step("pad", Ref("x"), ((a, 1),)))
-    assert str(pad_edit) == "node 0 (pad): args (Ref(to='x'), ((A, 0),)) -> (Ref(to='x'), ((A, 1),))"
+    assert str(pad_edit) == "node 0 (pad): pad_width ((A, 0),) -> ((A, 1),)"
     repeat_edit = StepEdit(0, Step("repeat", Ref("x"), a), Step("repeat", Ref("x"), sr.dims.add(a, 1)))
-    assert str(repeat_edit) == "node 0 (repeat): args (Ref(to='x'), A) -> (Ref(to='x'), A+1)"
+    assert str(repeat_edit) == "node 0 (repeat): repeats A -> A+1"
     tile_edit = StepEdit(0, Step("tile", Ref("x"), (a,)), Step("tile", Ref("x"), (a, 2)))
-    assert str(tile_edit) == "node 0 (tile): args (Ref(to='x'), (A,)) -> (Ref(to='x'), (A, 2))"
+    assert str(tile_edit) == "node 0 (tile): reps (A,) -> (A, 2)"
 
     # index with a list key containing PolyForm, Mask, IntArray, and slice.
     list_key_before = [a, sr.Mask(("n",), a), sr.IntArray((a,)), slice(0, a, 2)]
@@ -2594,13 +2602,15 @@ def test_non_tuple_reshape_prefers_same_tuple_and_preserves_axes() -> None:
     assert list_repairs[0].edits[0].after == Step("reshape", Ref("x"), ("n", 1, "m"))
     assert str(list_repairs[0]) == "node 0 (reshape): newshape [n, 1, m] -> (n, 1, m)"
     assert list_results[0] == "(n, 1, m)"
-    assert list_results.index("(n, m)") < list_results.index("(m, n)")
+    assert "(n, m)" in list_results
+    # Sizes that fit are kept in their order.
+    assert "(m, n)" not in list_results
 
     hole_chain = Chain({"x": ("n", "m")}, [Step("reshape", Ref("x"), [-1, "m"])])
     hole_repairs = strict.repair_graph(hole_chain)
     hole_results = [sr.fmt_shape(r.result) for r in hole_repairs]
     assert isinstance(hole_repairs[0].edits[0], StepEdit)
-    assert hole_repairs[0].edits[0].after == Step("reshape", Ref("x"), (sr.dim("n"), "m"))
+    assert hole_repairs[0].edits[0].after == Step("reshape", Ref("x"), sr.shape("n", "m"))
     assert hole_results[0] == "(n, m)"
     assert hole_results.index("(n, m)") < hole_results.index("(m, n)")
 
@@ -2939,8 +2949,9 @@ def test_issue_465_cross_part_repairs() -> None:
         [Step("broadcast_to", Ref("q"), ("Q", "B", "D")), Step("matmul", Ref(0), Ref("k"))],
     )
     assert _texts(sr.repair_graph(bcast, expect=("B", "Q", "S"))) == [
-        "node 0 (broadcast_to): target (Q, B, D) -> (1, Q, D)",
         "node 0 (broadcast_to): target (Q, B, D) -> (B, Q, D)",
+        "node 0 (broadcast_to): target (Q, B, D) -> (Q, D)",
+        "node 0 (broadcast_to): target (Q, B, D) -> (1, Q, D)",
     ]
 
     # Part 3 + Part 4: repair_graph proposes non-mixing EdgeEdits for multiple_of splits and zero-sized axes.
@@ -3451,3 +3462,26 @@ def test_repair_graph_prove_view_false(monkeypatch: pytest.MonkeyPatch) -> None:
         for call in (sr.repair_graph, numpy_lib.repair_graph):
             with pytest.raises(sr.UnsupportedArgument):
                 call(chain, expect=expect, prove_view=bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("expect", [None, ("B", "T+1", "K")])
+def test_a_size_that_no_step_asks_for_is_found(expect: Any) -> None:
+    """Issue #517: `concatenate` leaves the size of its axis open, and the target needs the class token's 1 there."""
+    chain = Chain({"c": ("D",), "x": ("B", "T", "D"), "w": ("D", "K")}, [
+        Step("broadcast_to", Ref("c"), (1, "D")), Step("concatenate", [Ref(0), Ref("x")], axis=1),
+        Step("matmul", Ref(1), Ref("w")),
+    ])
+    found = sr.repair_graph(chain, expect=expect)
+    assert str(found[0]) == "node 0 (broadcast_to): target (1, D) -> (B, 1, D)"
+    _hold_repair(chain, found[0])
+
+
+@pytest.mark.parametrize("max_edits", [1, 2])
+def test_an_argument_with_an_entry_missing_takes_one_edit(max_edits: int) -> None:
+    """Issue #517: a sum over one axis where two were meant, with nothing after it that gives the other size."""
+    chain = Chain({"x": ("B", "C", "H", "W"), "g": (1, "C", 1, 1)}, [
+        Step("reduce", Ref("x"), axis=2, keepdims=True), Step("broadcast", Ref(0), Ref("g")),
+    ])
+    found = sr.repair_graph(chain, expect=("B", "C", 1, 1), max_edits=max_edits)
+    assert str(found[0]) == "node 0 (reduce): axis 2 -> (2, 3)"
+    _hold_repair(chain, found[0])

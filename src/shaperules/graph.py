@@ -10,9 +10,13 @@ shape-demand meet-semilattice in `shaperules._demand`:
 1. A forward pass computes `Known` shapes on valid prefixes and branches.
 2. A reverse topological pass propagates shape demands backward, meeting
    constraints at fan-outs and relaxing self-interfering diamond nodes.
-3. Local algebraic solvers generate in-place `StepEdit`s, while the demands
-   and new orders of the axes give the shapes for `EdgeEdit`s on blamed
-   edges. `synthesize_adapter` makes the adapters for the repairs returned.
+3. The last `StepEdit` of a repair comes from a sketch of its step
+   (`shaperules._sketch`): the suspect argument with holes, walked forward,
+   and the equations of the paths that reach the end. Local algebraic solvers
+   give the edits before the last, and all edits of a step no sketch mends.
+   The demands and new orders of the axes give the shapes for `EdgeEdit`s on
+   blamed edges. `synthesize_adapter` makes the adapters for the repairs
+   returned.
 4. One search tries sets of up to `max_edits` edits, the smallest first. All
    edits name steps of the user's chain.
 5. Every candidate is verified forward through the active `Dialect`'s rules.
@@ -22,17 +26,19 @@ shape-demand meet-semilattice in `shaperules._demand`:
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import heapq
 import itertools
 import operator
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from types import MappingProxyType
 from typing import Any, TypeAlias, TypeVar, cast
 
+from . import _sketch
 from ._demand import (
     TOP_DEMAND,
     ArgLoc,
@@ -40,6 +46,7 @@ from ._demand import (
     _broadcast_target_hint,
     _operand_refs,
     backward_demands,
+    demand_accepts,
     demand_from_shape,
     instantiate_targets,
     meet_demand,
@@ -49,6 +56,7 @@ from ._demand import (
     solve_step_edits,
 )
 from ._gate import _allow_wide_shapes, gated, is_shape
+from ._step_edits import _first_operand_shape
 from .adapters import Adapter, _reshape_mixes_axes, _shapes_equal, _synthesize_adapter_bound
 from .axes import normalize_axes
 from .cases import FALSE, TRUE, AllOf, AnyOf, Condition, all_of, any_of
@@ -93,7 +101,7 @@ from .dims import (
     unequal,
 )
 from .facts import Contradiction, Facts
-from .forms import PolyForm, lower_bound
+from .forms import PolyForm, atom, lower_bound
 from .indexing import IntArray, Mask
 from .layout import Layout, _c_order_unchecked
 from .outcome import Known, Outcome, Unknown
@@ -108,6 +116,9 @@ _MAX_STATES = 512
 
 _MAX_WALKS = (256, 32)
 """Maximum number of drafts that `allow_guarded` follows path by path: those of one edit or none, and longer ones."""
+
+_MAX_WALKED = 4096
+"""Maximum number of steps that the walks of sketches cover in one search, those of a sketched step counted once."""
 
 _MAX_GUESSES = 2
 """Maximum number of drafts that `allow_guarded` follows for an order of axes that no step asks for."""
@@ -130,7 +141,17 @@ _LEADING_PATHS = 4
 Edit: TypeAlias = "StepEdit | EdgeEdit"
 """One repair edit: an in-place argument change or an edge-adapter insertion."""
 
-RepairOrder: TypeAlias = tuple["_Proof", bool, int, int, int, bool, int, int, bool, int, int, bool, int, str]
+Nearness: TypeAlias = tuple[int, int, int, int]
+"""How far edits are from what the user wrote: axes given up, entries changed, names left out, and sizes from nowhere.
+
+The first are None for axes the user gave, which flattens or drops all of them. The
+last are met nowhere else in the chain, or written once more in an argument
+that has them.
+"""
+
+RepairOrder: TypeAlias = tuple[
+    "_Proof", bool, int, int, int, bool, Nearness, int, int, bool, int, int, bool, int, str
+]
 """Deterministic sort key for a `GraphRepair`."""
 
 ShapeList: TypeAlias = tuple[Shape, ...]
@@ -435,15 +456,17 @@ def repair_graph(
         Repairs sorted by: proven before conditional, fewer edits, `StepEdit`
         before `EdgeEdit`, edits keeping the shape asked for by `reshape` or
         `broadcast_to`, adapters and `reshape` edits that keep the axes before
-        those that mix them (`Adapter.mixes_axes`), adapter view class
-        (`Known(True)` before `Unknown` before `Known(False)`), fewer adapter
-        order inversions (of pieces of a cut axis and of equal-sized axes),
-        input-name preservation, minimal node disturbance (names lost relative
-        to what the original step kept, or its input when it failed, and rank
-        change), no extra size-1 axes, earliest edited step index, and
-        canonical edit text. Of the conditional repairs
-        of one candidate, the first 4 are ranked so, and the others come after
-        those of every other candidate.
+        those that mix them (`Adapter.mixes_axes`), step edits nearer to what
+        you wrote (axes you gave not turned to None, fewer entries changed,
+        fewer names left out, fewer sizes met nowhere else in the chain),
+        adapter view class (`Known(True)` before `Unknown` before
+        `Known(False)`), fewer adapter order inversions (of pieces of a cut
+        axis and of equal-sized axes), input-name preservation, minimal node
+        disturbance (names lost relative to what the original step kept, or
+        its input when it failed, and rank change), no extra size-1 axes,
+        earliest edited step index, and canonical edit text. Of the
+        conditional repairs of one candidate, the first 4 are ranked so, and
+        the others come after those of every other candidate.
 
     Raises:
         TypeError: When `chain` is not a `Chain`, or `facts` is neither `Facts`
@@ -575,6 +598,8 @@ class _Search:
         self._unfed: dict[_Node, _Node] = {}
         self._sub_shapes: dict[tuple[Shape, tuple[tuple[str, int], ...]], Shape | None] = {}
         self._walks = [0, 0]
+        self._room = _MAX_WALKED
+        self._gives_one: dict[_Node, bool] = {}
         self._implies_budget: list[int] = [_MAX_IMPLIES_CASES]
         self.user = tuple(self.node(index, step) for index, step in enumerate(chain.steps))
         self.inputs = _input_map(chain.inputs)
@@ -939,7 +964,7 @@ class _Search:
                 continue
             expanded += 1
             parent_fail = self.run(draft).fail
-            for place, guess, child, child_run in self.children(draft, max_edits - count, allow_insert):
+            for place, guess, child, child_run in self.children(draft, max_edits - count, allow_insert, bool(proven)):
                 guess = max(others[draft], guess)
                 if child in proven:
                     continue
@@ -989,38 +1014,159 @@ class _Search:
                         waiting.append(less)
         return listed
 
-    def children(self, draft: Draft, left: int, allow_insert: bool) -> Iterator[tuple[int, int, Draft, _Run]]:
+    def children(
+        self, draft: Draft, left: int, allow_insert: bool, mended: bool = False
+    ) -> Iterator[tuple[int, int, Draft, _Run]]:
         """The drafts one edit on from `draft`, with 1 where the edit is `late`, how far it is a guess, and its run.
 
         `left` edits may still be made. A repair edits the first step that is
         not proven or one before it: none after it makes it run. The last edit
         must leave a chain that runs, or that may run under a guard where
         those are asked for.
+
+        Sketches give the last edit. The demands give those that need another
+        one after them, and the edits of a step of which no sketch is proven.
+        A walk costs more than a demand, so once the chain is `mended` by some
+        draft, those with an edit already get no sketches.
         """
         run = self.run(draft)
         values = self.beyond(draft, run)
         nodes = self.steps(draft)
         reach = _forward_reachability(nodes)
         shared = self.demands(nodes, values, reach, None)
-        least = _Standing.REFUSED if left > 1 else _Standing.CASES if self.allow_guarded else _Standing.PROVEN
+        runs = [_Standing.PROVEN, _Standing.CASES] if self.allow_guarded else [_Standing.PROVEN]
         deep = 1 if draft else 0
+        suspects = frozenset() if draft and mended else self.suspects(nodes, run.fail, reach)
 
         for index in range(min(run.fail, len(nodes) - 1) + 1):
             node = nodes[index]
             on_steps, on_edges = (
                 self.demands(nodes, values, reach, index) if _interferes(nodes, index, reach) else shared
             )
-            before = tuple(other for other in draft if other.index < index)
-            after = tuple(other for other in draft if other.index > index)
-            edits = self.step_edits(node, on_steps[index], values, left, _MAX_LOCAL_SOLUTIONS[deep])
+            demand = on_steps[index]
+            if self.unfed(node) is self.user[index]:
+                proven = 0
+                most: int | None = None
+                tried = self.sketched(nodes, index, reach[index], values, demand) if index in suspects else []
+                for cost, step in tried:
+                    if proven >= _MAX_LOCAL_SOLUTIONS[deep] or (most is not None and cost > most):
+                        break
+                    edits = [(0, 0, edited)] if (edited := self.node(index, step)) is not node else []
+                    for child in self.followed(draft, run, edits, runs if left == 1 else runs[:1]):
+                        if child[-1].standing is _Standing.PROVEN:
+                            proven += 1
+                            most = cost + _sketch.SLACK if cost and most is None else most
+                        yield child
+                if left > 1 or self.allow_guarded or not proven:
+                    # Under a guard more edits run, and more may with another one. Those proven are the sketches'.
+                    solved = self.step_edits(node, demand, values, left, _MAX_LOCAL_SOLUTIONS[deep])
+                    kept = list(_Standing) if left > 1 else runs
+                    yield from self.followed(
+                        draft, run, solved, [one for one in kept if not proven or one is not _Standing.PROVEN]
+                    )
             if allow_insert:
-                edits = itertools.chain(
-                    edits, self.edge_edits(node, on_steps[index], on_edges, values, left, _MAX_TARGETS_PER_EDGE[deep])
-                )
-            for late, guess, edited in edits:
-                child_run = self.run((edited, *after), run)
-                if child_run.standing >= least:
-                    yield late, guess, (*before, edited, *after), child_run
+                fed = self.edge_edits(node, demand, on_edges, values, left, _MAX_TARGETS_PER_EDGE[deep])
+                yield from self.followed(draft, run, fed, _Standing if left > 1 else runs)
+
+    def suspects(self, nodes: Sequence[_Node], fail: int, reach: Sequence[frozenset[int]]) -> frozenset[int]:
+        """The steps to sketch in a draft that fails at the step `fail`: those that may give that step other shapes.
+
+        A step that asks for one shape, as `reshape` does, gives it whatever it
+        reads, so no edit before it changes what comes after. The steps nearest
+        to the failure come first, as long as there is room to walk on from them.
+        """
+        found: set[int] = set()
+        due = {min(fail, len(nodes) - 1)}
+        while due:
+            due.remove(index := max(due))
+            self._room -= len(reach[index])
+            if self._room < 0:
+                break
+            found.add(index)
+            node = nodes[index]
+            if node not in self._gives_one:
+                asked = _asked_shape(node.step)
+                self._gives_one[node] = asked is not None and all(isinstance(size, (int, PolyForm)) for size in asked)
+            if index == fail or not self._gives_one[node]:
+                due.update(ref.to for _, ref in node.reads if isinstance(ref.to, int))
+        return frozenset(found)
+
+    def followed(
+        self, draft: Draft, run: _Run, edits: Iterable[tuple[int, int, _Node]], kept: Iterable[_Standing]
+    ) -> Iterator[tuple[int, int, Draft, _Run]]:
+        """What `children` gives for `edits` of one step of `draft`, which runs as `run`: those of a standing `kept`."""
+        kept = frozenset(kept)
+        for late, guess, edited in edits:
+            before = tuple(node for node in draft if node.index < edited.index)
+            made = (edited, *(node for node in draft if node.index > edited.index))
+            child_run = self.run(made, run)
+            if child_run.standing in kept:
+                yield late, guess, (*before, *made), child_run
+
+    def sketched(
+        self, nodes: Sequence[_Node], index: int, reach: frozenset[int], values: Values, demand: ShapeDemand
+    ) -> list[tuple[int, Step]]:
+        """The step at `index` with its finite arguments changed, then with its holes filled, each the nearest first.
+
+        Those filled come with how many entries they change
+        (`_sketch.changed_entries`), the others with 0: all of them are tried.
+        The holes are filled so that the steps in `reach`, which read what the
+        step gives, run. Where another step keeps the chain from running, no
+        edit of this one alone mends it, and there are none.
+        """
+        node = nodes[index]
+        if (
+            demand.is_bot()
+            or any(ref.to not in values for _, ref in node.reads)
+            or any(at not in reach and at not in values for at in range(index + 1, len(nodes)))
+        ):
+            return []
+        later = [nodes[at] for at in sorted(reach) if at != index]
+        shape = _first_operand_shape(node.step, values)
+        found = [(0, step) for step in _sketch.listed(node.step, values)]
+        filled: list[tuple[int, Step]] = []
+        fits = functools.partial(demand_accepts, demand, facts=self.facts)
+        for sketch in _sketch.sketches(node.step, shape, self.ranks, fits, self.facts):
+            # An argument beside the holes that the rule cannot read, or a formula past the limits of one.
+            with contextlib.suppress(TypeError, ValueError):
+                filled += _sketch.solved(sketch, self.walked(sketch, index, later, values), self.generic.facts)
+        return found + sorted(filled, key=operator.itemgetter(0))
+
+    def walked(
+        self, sketch: _sketch.Sketch, index: int, later: Sequence[_Node], values: Values
+    ) -> Iterator[Condition]:
+        """The conditions under which the chain runs on through `later` with `sketch` at `index`."""
+        nodes = (_Node(index, sketch.step, -1, -1, tuple(_operand_refs(sketch.step))), *later)
+        known = self.generic
+        if sketch.least:
+            facts = known.facts
+            for hole in sketch.holes:
+                facts = facts.at_least(atom(hole), sketch.least)
+            known = _Known(facts)
+        wanted = self.wanted if nodes[-1].index == len(self.user) - 1 else None
+        if wanted is not None and _open_run(wanted) is not None:
+            wanted = None
+        chain = self.chain_of(nodes, lambda ref: values[ref.to])
+        with _allow_wide_shapes(map(id, chain.inputs.values())):
+            trails = _step_paths(
+                self.dialect, chain, facts=known.facts, expect=wanted, known=known, unknown=self.minted
+            )
+        yield from (trail.when for trail in trails)
+
+    @functools.cached_property
+    def sizes(self) -> frozenset[Any]:
+        """The sizes that the inputs, the arguments of the steps and `expect` are written with."""
+        written = (*self.chain.inputs.values(), self.wanted, *((*s.args, *s.kwargs.values()) for s in self.chain.steps))
+        return frozenset(size for size in _sketch.flat(written) if isinstance(size, PolyForm))
+
+    @functools.cached_property
+    def generic(self) -> _Known:
+        """The facts and each name at 2 or more, where they allow it."""
+        generic = self.known.facts
+        for name in sorted({name for size in self.sizes for name in names(size)}):
+            with contextlib.suppress(Contradiction):
+                generic = generic.at_least(name, 2)
+        return _Known(generic)
 
     def step_edits(
         self, node: _Node, demand: ShapeDemand, values: Mapping[str | int, Shape], left: int, limit: int
@@ -1167,23 +1313,24 @@ class _Search:
                 self._unwalked.add(draft)
                 return ()
             self._walks[longer] += 1
-            self._paths[key] = self.walk(self.chain_from(start, draft, run))
+            self._paths[key] = self.walk(
+                self.chain_of(self.steps(draft)[start:], functools.partial(self.operand, changed=run.changed))
+            )
         return _recent(self._whole_paths, self.whole, key, before)
 
-    def chain_from(self, start: int, draft: Draft, run: _Run) -> Chain:
-        """The steps of `draft` from the one at `start` on, as a chain of which the shapes before it are inputs."""
+    def chain_of(self, nodes: Sequence[_Node], shape: Callable[[Ref], Shape | None]) -> Chain:
+        """`nodes`, steps of one draft in their order, as a chain of which the shapes of the others are inputs."""
+        places = {node.index: at for at, node in enumerate(nodes)}
 
         def renamed(ref: Ref) -> Ref:
             """The operand in that chain."""
-            if isinstance(ref.to, int) and ref.to >= start:
-                return Ref(ref.to - start)
+            if isinstance(ref.to, int) and ref.to in places:
+                return Ref(places[ref.to])
             return Ref(ref.to if isinstance(ref.to, str) else f"{self._prefix}s:{ref.to}")
 
-        nodes = self.steps(draft)[start:]
         inputs = {
-            cast(str, renamed(ref).to):
-                ref.target if isinstance(ref, _Fed) else cast(Shape, self.operand(ref, run.changed))
-            for node in nodes for _, ref in node.reads if isinstance(ref.to, str) or ref.to < start
+            cast(str, renamed(ref).to): ref.target if isinstance(ref, _Fed) else cast(Shape, shape(ref))
+            for node in nodes for _, ref in node.reads if ref.to not in places
         }
         return _chain(inputs, tuple(_with_refs(node.step, renamed) for node in nodes), {})
 
@@ -1260,7 +1407,7 @@ class _Search:
         shapes = (*self.chain.inputs.values(), *(() if self.wanted is None else (self.wanted,)))
         input_names = {n for shape in self.chain.inputs.values() for n in (*names(shape), *run_names(shape))}
         most_ones = max(map(_ones, shapes), default=0)
-        nearest: dict[tuple[Any, ...], tuple[tuple[int, int, int, int, int, str], _Found]] = {}
+        nearest: dict[tuple[Any, ...], tuple[tuple[int, int, int, int, int, int, str], _Found]] = {}
         for one in found:
             changes = self.changes(one.draft)
             key = (
@@ -1279,6 +1426,7 @@ class _Search:
             most_ones=most_ones,
             facts=self.facts,
             user_values=user_values,
+            nearness=self.nearness,
             reshape_mixes_axes=self.reshape_mixes_axes,
         )
         serial = itertools.count()
@@ -1299,6 +1447,26 @@ class _Search:
                 continue
             for repair in self.built(best):
                 heapq.heappush(heap, (order(best, self.changes(best.draft), repair.edits), next(serial), repair))
+
+    def nearness(self, draft: Draft) -> Nearness:
+        """How far the steps written anew in `draft` are from what the user wrote."""
+        given_up = changed = lost = new = 0
+        for change in self.changes(draft):
+            if change.after is None:
+                continue
+            fields = _changed_fields(self.chain.steps[change.step], change.after)
+            # Where no argument differs, the operands are exchanged.
+            changed += not fields
+            for _, old, value in fields:
+                given_up += value is None and old is not None
+                changed += _sketch.changed_entries(old, value)
+                was, now = (
+                    Counter(size for size in _sketch.flat(entries) if isinstance(size, PolyForm))
+                    for entries in (old, value)
+                )
+                lost += len({name for size in was for name in names(size)}.difference(*map(names, now)))
+                new += sum(count for size, count in (now - was).items() if size not in self.sizes or size in was)
+        return given_up, changed, lost, new
 
     def alike(self, value: Any) -> Any:
         """An argument of a step with each size as `same` writes it, those in lists and tuples too."""
@@ -1937,6 +2105,7 @@ def _repair_order(
     most_ones: int,
     facts: Facts | None = None,
     user_values: Mapping[str | int, Shape] | None = None,
+    nearness: Callable[[Draft], Nearness] = lambda draft: (0, 0, 0, 0),
     reshape_mixes_axes: Callable[[Shape, Shape], bool] | None = None,
 ) -> RepairOrder:
     """The rank of the repair of `found` that makes `edits`, or without them a rank none of its repairs is before."""
@@ -1978,8 +2147,8 @@ def _repair_order(
     crowded = found.position >= _LEADING_PATHS
     return (
         found.proof, crowded, len(changes), sum(change.fed is not None for change in changes), other_shape,
-        mixes_axes, edge_view_rank, edge_inversions, not kept, lost, rank_change, _ones(result) > most_ones,
-        min((change.step for change in changes), default=0), "; ".join(map(str, edits)),
+        mixes_axes, nearness(found.draft), edge_view_rank, edge_inversions, not kept, lost, rank_change,
+        _ones(result) > most_ones, min((change.step for change in changes), default=0), "; ".join(map(str, edits)),
     )
 
 
@@ -2035,11 +2204,6 @@ def _call_text(step: Step) -> str:
     return f"{step.rule}({_text(step.args)}, {_text(sorted(step.kwargs.items()))})"
 
 
-_COMPARED_FIELDS: tuple[str, ...] = (
-    "keepdims", "axis", "axes", "source", "destination", "axis1", "axis2", "newshape", "target", "key",
-)
-
-
 def _has_negative_dim(shapes: Iterable[Shape], known: Facts) -> bool:
     """Whether any shape holds a formula that `known` proves negative."""
     for shape in shapes:
@@ -2058,7 +2222,7 @@ def _field_changes(before: Step, after: Step) -> list[tuple[str, Any, Any, bool,
     old_bound = _bind_step(before, partial=True)
     new_bound = _bind_step(after, partial=True)
     changes: list[tuple[str, Any, Any, bool, Any]] = []
-    for name in _COMPARED_FIELDS:
+    for name in _sketch.SORTS:
         old = None if old_bound is None else old_bound.effective.get(name)
         new = None if new_bound is None else new_bound.effective.get(name)
         if (bool(old) != bool(new)) if name == "keepdims" else (_text(old) != _text(new)):
@@ -2082,7 +2246,7 @@ def _describe_step(before: Step, after: Step) -> str:
     if changed:
         parts: list[str] = []
         for name, old, new in changed:
-            if name in ("newshape", "target"):
+            if _sketch.SORTS[name] in _sketch.NUMBERS:
                 parts.append(f"{name} {_format_shape_arg(old)} -> {_format_shape_arg(new)}")
             elif name == "key":
                 parts.append(f"{name} {_format_key_arg(old)} -> {_format_key_arg(new)}")
@@ -2099,7 +2263,7 @@ def _operands(step: Step) -> tuple[Any, ...]:
     """The operands of a step in the order of the rule, those given by keyword too."""
     bound = _bind_step(step, partial=True)
     return () if bound is None else tuple(
-        value for name, value in bound.explicit.items() if name not in _COMPARED_FIELDS
+        value for name, value in bound.explicit.items() if name not in _sketch.SORTS
     )
 
 
@@ -2165,16 +2329,21 @@ def _different_kind(old: Any, new: Any) -> bool:
     return False
 
 
-def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, int, int, int, str]:
+def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, int, int, int, int, str]:
     """How far edited calls are from what the user wrote, to choose between two ways to write the same calls.
 
-    Fewer changed arguments are nearer, then keeping the values written (turning
-    only a list or a single size into a tuple), then those in the user's own
-    style: no axis from the end and no -1 where he wrote none, and no None for
-    an argument he gave; then matching whether he wrote an integer or a
-    sequence; then simpler (non-sequence) values before sequences.
+    Fewer changed arguments are nearer, then fewer entries that the user did
+    not write, then keeping the values written (turning only a list or a single
+    size into a tuple), then those in the user's own style: no axis from the end
+    and no -1 where there was none, and no None for an argument that was given;
+    then matching whether an integer or a sequence was written; then simpler
+    (non-sequence) values before sequences.
     """
     changed = [change for before, after in steps for change in _field_changes(before, after)]
+    added = sum(
+        (Counter(map(_text, _sketch.flat(new))) - Counter(map(_text, _sketch.flat(old)))).total()
+        for _, old, new, _, _ in changed
+    )
     reworded = sum(not _only_tuple(old, new) for _, old, new, _, _ in changed)
     # Count "-" against the argument the user wrote, not an omitted rule default such as `vecdot`'s `-1`.
     foreign = sum(
@@ -2184,7 +2353,8 @@ def _distance(steps: Sequence[tuple[Step, Step]]) -> tuple[int, int, int, int, i
     )
     other_kind = sum(_different_kind(old, new) for _, old, new, _, _ in changed)
     nested = sum(isinstance(new, (tuple, list)) for _, _, new, _, _ in changed)
-    return len(changed), reworded, foreign, other_kind, nested, "; ".join(_text(new) for _, _, new, _, _ in changed)
+    texts = "; ".join(_text(new) for _, _, new, _, _ in changed)
+    return len(changed), added, reworded, foreign, other_kind, nested, texts
 
 
 def _format_shape_item(item: Any) -> str:
@@ -2194,7 +2364,7 @@ def _format_shape_item(item: Any) -> str:
     try:
         return fmt(as_shape((item,))[0])
     except (TypeError, ValueError):
-        return _format_arg(item)
+        return _format_shape_arg(item) if isinstance(item, (tuple, list)) else _format_arg(item)
 
 
 def _format_shape_arg(value: Any) -> str:

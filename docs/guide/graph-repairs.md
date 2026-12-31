@@ -1,6 +1,6 @@
 # Graph repairs
 
-`sr.repairs` answers for one call. `sr.repair_graph` answers for a whole `shaperules.chains.Chain`: it propagates shape demands backward over a bounded meet-semilattice, synthesizes in-place `StepEdit`s and optional `EdgeEdit` adapter insertions, and checks every candidate forward through the active `Dialect`'s rules.
+`sr.repairs` answers for one call. `sr.repair_graph` answers for a whole `shaperules.chains.Chain`: it propagates shape demands backward over a bounded meet-semilattice, finds in-place `StepEdit`s by solving the wrong argument forward and from those demands, adds optional `EdgeEdit` adapter insertions, and checks every candidate forward through the active `Dialect`'s rules.
 
 ```python
 >>> import shaperules as sr
@@ -24,7 +24,7 @@
 
 ## Non-sink upstream repairs
 
-Because demands flow backward from the sink and failing nodes, `repair_graph` solves upstream `reshape`, `broadcast_to`, `transpose`, `reduce`, `squeeze`, `expand_dims`, and `index` parameters directly at any depth in the graph. The demand on a step never reads the shape the step gives now, so a step that gives the wrong rank is repaired too.
+`repair_graph` edits any step up to the first one that fails, and any argument that sets the shape: sizes, axes, `keepdims`, repetitions, pad widths and basic index keys. It puts names for the unknown sizes in the argument, runs the steps after it, and solves what they ask. The rank may be wrong too.
 
 ```python
 >>> bad_reshape = Chain(
@@ -38,6 +38,26 @@ Because demands flow backward from the sink and failing nodes, `repair_graph` so
 'node 0 (reshape): newshape (B, D, T) -> (B, T, D)'
 
 ```
+
+The nearest edits come first: those that change the fewest entries of what you wrote, then those that keep your names. Below, the class token lacks its batch axis. Nothing in the chain says how many tokens there are, and one entry more is nearer than two:
+
+```python
+>>> token = Chain(
+...     inputs={"c": ("D",), "x": ("B", "T", "D")},
+...     steps=[
+...         Step("broadcast_to", Ref("c"), (1, "D")),
+...         Step("concatenate", [Ref(0), Ref("x")], axis=1),
+...     ],
+... )
+>>> for repair in sr.repair_graph(token, allow_insert=False):
+...     print(repair)
+node 0 (broadcast_to): target (1, D) -> (B, 1, D)
+node 0 (broadcast_to): target (1, D) -> (B, D, D)
+node 1 (concatenate): axis 1 -> None
+
+```
+
+For sizes, repetitions and pad widths, an edit that changes over one entry more than the nearest one is not listed. Pass `expect` where you know the result: it rules out most of the others.
 
 ## Edge-adapter insertions and multi-edit search
 
@@ -132,7 +152,7 @@ One edit can give several shapes, each at its own sizes. Each is then a repair o
 ```python
 >>> pick = Chain(inputs={"x": ("A", "B")}, steps=[Step("index", Ref("x"), (..., 0))])
 >>> for repair in sr.repair_graph(pick, allow_guarded=True):
-...     if "0:1" in str(repair):
+...     if "(..., 0:1)" in str(repair):
 ...         print(sr.fmt_shape(repair.result), "|", repair.guard)
 (A, 0) | B == 0
 (A, 1) | B >= 1
