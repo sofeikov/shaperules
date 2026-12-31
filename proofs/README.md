@@ -13,7 +13,7 @@ This package formalizes the deciding-set theorem (`docs/internals/deciding.md`) 
 
 ## What is assumed
 
-- In `Deciding.lean`, the one trusted assumption is `ObeysAssumption`: on each piece determined by `Compares`, the oracle (NumPy) either raises one fixed exception class or returns one fixed rank whose axes are affine-floor formulas `(a * s[i] + b) // q` with `q = divisorOf i`.
+- In `Deciding.lean`, the trusted oracle assumption is `ObeysAssumption` for single-axis rules (on each piece determined by `Compares`, NumPy either raises one fixed exception class or returns one fixed rank whose axes are affine-floor formulas `(a * s[i] + b) // q` with `q = divisorOf i`) and `ObeysPolyAssumption` for the multi-axis `PolyAxisExpr` theorems (`lemma3_one_line_poly`, `deciding_set_poly_sound`, `computeSidePoly_sound`, `computeSidePolyExprs_sound`: on each piece, every output axis is a `PolyAxisExpr` whose degree in `x` is at most `outDeg x`).
 - Every `Floor` atom in an `increasing` form has a positive divisor and a non-negative canonical dividend (matching `shaperules.forms`'s invariant).
 - In `ViewFactorization.lean`, the design doc's §2.1.4 coalescence iff requires choosing the merged stride `sigma_u` (not `sigma_v`) when `d_v = 1` and `d_u >= 2`; `coalescence_fixed_stride_iff` proves the exact condition for keeping `sigma_v`, and `coalescence_iff` proves the full §2.1.4 iff with an existential merged stride.
 - In `deciding_set_sound`, recursive elimination of solved equality hyperplanes is supplied as the inductive hypothesis `h_on_Z`, matching the induction on variable count in `docs/internals/deciding.md`.

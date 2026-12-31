@@ -2,7 +2,7 @@
 
 A `Known` answer claims that NumPy returns its shape at every assignment of the names. The rules are written to be proofs of that, and [Checked against NumPy](checked-against-numpy.md) holds them to NumPy at the sizes 0 to 3. That is evidence. It is not a second proof, since a claim can be right at 0 to 3 and wrong later.
 
-For three rules, `broadcast`, `index` with integers and slices, and `reduce`, the tests now do more. For each question they compute a finite set of assignments such that agreeing with NumPy on all of them means agreeing with NumPy at every assignment. Then the test is the second proof. This page states what that rests on, the theorem and its proof, and what is outside it. The code is in `tests/deciding.py` and `tests/test_deciding.py`, and the machine-checked Lean 4 proof is in `proofs/ShaperulesProofs/Deciding.lean`.
+For the rules covered by `Compares` — `broadcast`, `index` with integers and slices, `reduce`, multi-axis sum and product ops (`concatenate`, `hstack`, `vstack`, `dstack`, `column_stack`, `pad`, `outer`, `tile`, `repeat`), and the remaining single-axis ops (`matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `stack`, `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `diff`, `partition`, `argpartition`, `searchsorted`, `broadcast_to`, `cumulative`, `arg_reduce`, `like`, `clip`, `where`) — the tests now do more. For each question they compute a finite set of assignments such that agreeing with NumPy on all of them means agreeing with NumPy at every assignment. Then the test is the second proof. This page states what that rests on, the theorem and its proof, and what is outside it. The code is in `tests/deciding.py` and `tests/test_deciding.py`, and the machine-checked Lean 4 proof is in `proofs/ShaperulesProofs/Deciding.lean`.
 
 Sizes are quoted as the library writes them, in code: `(n+1)//2`. In the formulas `//` is floor division, written with floor brackets: $\lfloor (n+1)/2 \rfloor$.
 
@@ -20,17 +20,18 @@ For each NumPy call the test writes down which comparisons NumPy makes on the si
 
 - for each axis, the constants $c$ for which NumPy may ask $s < c$ of its size $s$ (asking $s = c$ is asking $s < c$ and $s < c + 1$);
 - for each axis, a divisor $q$, the step of a slice; 1 elsewhere;
-- the pairs of axes whose sizes NumPy compares with each other.
+- the pairs of axes whose sizes NumPy compares with each other;
+- optionally, an `output_degree` bound `(sizes, name) -> int` for operations whose output axes multiply operand sizes (`outer`, `tile`, `repeat`, `concatenate` with `axis=None`, and `cumulative`/`partition`/`argpartition` with `axis=None`).
 
 A **piece** is a set of operand sizes on which every one of these comparisons comes out the same.
 
-> **Assumption.** On one piece, NumPy either raises one class of exception throughout, or returns a shape of one rank whose every axis is a constant or one formula
+> **Assumption.** On one piece, NumPy either raises one class of exception throughout, or returns a shape of one rank whose every axis is a fixed polynomial expression (`PolyAxisExpr`) built from constants, single-axis affine-floor terms
 >
 > $$\left\lfloor \frac{a s + b}{q} \right\rfloor$$
 >
-> of one operand size $s$, with $q$ that axis's divisor.
+> (with $q$ that axis's divisor), sums, and products, with degree in each name bounded by `output_degree` (or the maximum operand-axis degree when `output_degree` is not set).
 
-This is the one thing trusted about NumPy. For the calls of the trial:
+This is the one thing trusted about NumPy (`ObeysAssumption` for single-axis affine-floor ops and `ObeysPolyAssumption` for multi-axis polynomial ops in `Deciding.lean`). For the calls of the trial and the expanded suite:
 
 | Call | What it compares |
 |---|---|
@@ -40,12 +41,19 @@ This is the one thing trusted about NumPy. For the calls of the trial:
 | `a[i]` | The size of the axis `i` takes with `i + 1` (with `-i` when `i` is negative). |
 | `a[start:stop:step]` | The size of the axis it takes with each bound (`b + 1`, or `-b` when negative) and with `abs(start) + abs(stop) + 1`. The length divides by `abs(step)`. |
 | A key with more indices than axes, or two `...` | Nothing: it is refused whatever the sizes. |
+| `np.concatenate` / `hstack` / `vstack` / `dstack` / `column_stack` | Non-concatenated axes equal across operands; with `axis=None`, `output_degree` bounds the sum of operand element counts. |
+| `np.pad` | In reading modes, padded axes and pad widths with 1 (`> 0`). |
+| `np.outer` | Nothing; `output_degree` bounds the product of each operand's axes. |
+| `np.tile` / `np.repeat` | Negative literal reps with 1 (empty axis) and symbolic counts with 0; `output_degree` bounds products of operand axes and counts. |
+| `np.matmul` / `dot` / `inner` / `tensordot` / `vecdot` / `stack` / `broadcast_to` / `clip` / `where` | Contracted, stacked, or broadcast axes with each other (and with 1 where broadcasting applies). |
+| `np.transpose` / `swapaxes` / `moveaxis` / `expand_dims` / `squeeze` / `diff` / `partition` / `argpartition` / `searchsorted` / `cumsum` / `cumprod` / `argmin` / `argmax` / `zeros_like` | Axis-specific thresholds (such as 1 for `squeeze` and `arg_reduce`, `kth` bounds for `partition`/`argpartition`, `n` for `diff`); `axis=None` flattening adds `output_degree`. |
 
-Each line is a function beside the rule's test, and each is tested on its own at large sizes, which the rules cannot be:
+Each line is a function beside the rule's test, and each is tested on its own at large or allocation-bounded sizes, which the rules cannot be:
 
 - `test_what_broadcast_compares`: up to four sizes, each of 0 to 5, 8, 9, 57, 58 and 1000, in every combination.
 - `test_what_one_index_compares`: every integer from -5 to 5 and every slice with bounds from -6 to 6 or `None` and steps -3 to 3, at every size of the axis up to 80 and at 1000 and 1001.
 - `test_what_index_compares` and `test_what_reduce_compares`: keys and axes as the property tests draw them, on up to three axes of sizes up to 40 and 60.
+- `test_what_*_compares` for multi-axis and remaining single-axis ops: checks every piece with `obeys` (single-axis affine-floor) or `obeys_poly` (multi-axis polynomial basis plus univariate degree checks along `x = T + r + M*t` against `compares.output_degree`).
 
 Each groups the results by piece and asserts one exception class or one formula per axis in each. Leaving out a constant fails them: without `abs(start) + abs(stop) + 1`, `a[-6:5]` has length $11 - s$ on part of a piece and 0 on the rest.
 
@@ -72,7 +80,7 @@ For each name $x$ of the question:
 |---|---|
 | $T$ | The largest $Q(f) \cdot \max(0, c - c_0)$ over the comparisons $f < c$ of an operand size $f$ that mentions $x$, the comparison $f < 0$ included, since a size must not be negative. |
 | $M$ | The least common multiple of $Q(f) \cdot q$ over the operand sizes $f$ that mention $x$, with $q$ the divisor of the axis, and of $Q$ of each size of the answer that mentions $x$. |
-| $d$ | For `Known`, the largest degree in $x$ of the operand sizes and of the sizes of the answer. For `Refused`, 0. |
+| $d$ | For `Known`, the largest degree in $x$ of the operand sizes, of the sizes of the answer, and of `output_degree` when given. For `Refused`, 0. |
 | $E$ | The sum, over the pairs compared that are not settled, of the degree in $x$ of their difference. |
 
 The name takes the values 0 to
@@ -131,7 +139,7 @@ It does not use that the rule is right, nor how it works. It does not use the si
 
 - **`Unknown`** claims nothing, so there is nothing to decide. Its cases are a claim, and the tests hold them at an assignment in every piece of the question, which is more than the sizes 0 to 3 but not a proof: the conditions of the cases are comparisons NumPy does not make, and they are not in the set.
 - **Equalities not solved**: `n*m == k`, or two divisions. In a run of 20,000 drawn questions to each rule, these left about 3% of the `Known` and `Refused` answers to `broadcast` undecided. Every `Known` and `Refused` answer to `index` and `reduce` was decided.
-- **The rules outside the trial.** They have no `Compares` yet. The table below says which rules are decided.
+- **The rules outside `Compares`.** `reshape` (with or without `-1`), `einsum`, and remaining rules that compare products of axes or non-constant divisibility have no `Compares` in `tests/deciding.py` yet. The table below says which rules are decided.
 - **Runs of axes and facts.** Neither is in the trial.
 - **The assumption.** It is tested at sizes up to 1000, not proven. It is a statement about NumPy short enough to read, and NumPy is the reference.
 - **Platform and version**: as on [Checked against NumPy](checked-against-numpy.md#versions).
@@ -172,7 +180,12 @@ Each kind has a pinned test, `test_what_the_report_found`. Beyond those, the `Kn
 | `reduce` | `np.sum` | Decided. |
 | `reduce` with `needs_elements=True` | `np.max` | Decided. |
 | `index` with integers, slices, `None` and `...` | `a[key]` | Decided. |
-| Every other rule | | Tested at the sizes 0 to 3. |
+| `concatenate`, `hstack`, `vstack`, `dstack`, `column_stack` | `np.concatenate`, `np.hstack`, `np.vstack`, `np.dstack`, `np.column_stack` | Decided (multi-axis sums and `axis=None` products via `output_degree`), except unsolved equalities or over the allocation budget. |
+| `pad` | `np.pad` | Decided (multi-axis sums), except over the allocation budget. |
+| `outer`, `tile`, `repeat` | `np.outer`, `np.tile`, `np.repeat` | Decided (multi-axis products via `output_degree`), except over the allocation budget. |
+| `matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `stack`, `broadcast_to`, `clip`, `where` | `np.matmul`, `np.dot`, `np.inner`, `np.tensordot`, `np.vecdot`, `np.stack`, `np.broadcast_to`, `np.clip`, `np.where` | Decided, except unsolved equalities or over the allocation budget. |
+| `transpose`, `swapaxes`, `moveaxis`, `expand_dims`, `squeeze`, `diff`, `partition`, `argpartition`, `searchsorted`, `cumulative`, `arg_reduce`, `like` | `np.transpose`, `np.swapaxes`, `np.moveaxis`, `np.expand_dims`, `np.squeeze`, `np.diff`, `np.partition`, `np.argpartition`, `np.searchsorted`, `np.cumsum`, `np.cumprod`, `np.argmin`, `np.argmax`, `np.zeros_like` | Decided (including `axis=None` flattening via `output_degree` for `cumulative`, `partition`, and `argpartition`, and multi-axis sums for `diff` with `prepend`/`append`). |
+| `reshape` and every other rule | | Tested at the sizes 0 to 3. |
 
 The decided tests draw 150 questions per rule. A long run draws more:
 

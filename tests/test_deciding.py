@@ -1279,6 +1279,147 @@ def _fits_integer_linear_combination(rows: Sequence[tuple[tuple[int, ...], int]]
     return all(sum(w * f for w, f in zip(int_weights, feat, strict=True)) == target for feat, target in rows)
 
 
+def _declared_output_degree(compares: Compares, sym_sizes: Mapping[Axis, PolyForm], name: str) -> int:
+    """Return the output degree bound declared by `compares` for `name`."""
+    if compares.output_degree is not None:
+        return compares.output_degree(sym_sizes, name)
+    return max((degree(f, name) for f in sym_sizes.values()), default=0)
+
+
+def _fits_univariate_poly(points: Sequence[tuple[int, int]], max_deg: int) -> bool:
+    """Check whether `(x, y)` points fit a univariate polynomial over `Q` of degree `<= max_deg`.
+
+    Args:
+        points: Sequence of `(x, y)` integer pairs.
+        max_deg: Maximum allowed polynomial degree.
+
+    Returns:
+        True iff exact rational coefficients `c_0, ..., c_{max_deg}` satisfy
+        `sum(c_j * x^j) == y` for every `(x, y)` in `points`.
+    """
+    if len(points) <= max_deg + 1:
+        return True
+    width = max_deg + 1
+    pivots: dict[int, tuple[list[Fraction], Fraction]] = {}
+    for x, y in points:
+        vec = [Fraction(x**j) for j in range(width)]
+        rhs = Fraction(y)
+        for col in sorted(pivots):
+            factor = vec[col]
+            if factor == 0:
+                continue
+            pvec, prhs = pivots[col]
+            for j in range(col, width):
+                vec[j] -= factor * pvec[j]
+            rhs -= factor * prhs
+        lead = next((j for j in range(width) if vec[j] != 0), None)
+        if lead is None:
+            if rhs != 0:
+                return False
+            continue
+        inv = Fraction(1, 1) / vec[lead]
+        pivots[lead] = ([v * inv for v in vec], rhs * inv)
+    return True
+
+
+def _degree_subsets(sorted_axes: Sequence[Axis], ranks: Sequence[int]) -> list[tuple[Axis, ...]]:
+    """Choose non-empty axis subsets to tie to one variable `x` when checking `output_degree`."""
+    if len(sorted_axes) <= 4:
+        return [
+            combo
+            for k in range(1, len(sorted_axes) + 1)
+            for combo in itertools.combinations(sorted_axes, k)
+        ]
+    seen: set[tuple[Axis, ...]] = set()
+    out: list[tuple[Axis, ...]] = []
+    candidates: list[tuple[Axis, ...]] = [
+        *((ax,) for ax in sorted_axes),
+        *itertools.combinations(sorted_axes, 2),
+        *(tuple((i, j) for j in range(r)) for i, r in enumerate(ranks) if r > 0),
+        tuple(sorted_axes),
+    ]
+    for sub in candidates:
+        if sub and sub not in seen:
+            seen.add(sub)
+            out.append(sub)
+    return out
+
+
+def _check_output_degree_on_piece(
+    compares: Compares,
+    where: object,
+    members: Sequence[tuple[dict[Axis, int], tuple[int, ...]]],
+    numpy_call: Callable[[list[tuple[int, ...]]], Any],
+    sorted_axes: Sequence[Axis],
+    ranks: Sequence[int],
+) -> None:
+    """Verify along `x = T + r + M * t` that every output axis has degree `<= output_degree`.
+
+    For each non-empty axis subset `S` tied to one symbolic name `x`, groups members in piece
+    `where` where all axes in `S` share `x >= T` and all axes outside `S` are fixed, extends one
+    representative line along `x = x0 + M * t` up to `deg_bound + 2` in-piece points (within an
+    element budget), and asserts every output axis fits a univariate polynomial of degree
+    `<= deg_bound`.
+    """
+    if not sorted_axes:
+        return
+    out_rank = len(members[0][1])
+    for subset in _degree_subsets(sorted_axes, ranks):
+        subset_set = set(subset)
+        sym_sizes = {
+            ax: sr.forms.atom("x") if ax in subset_set else sr.forms.const(1)
+            for ax in sorted_axes
+        }
+        deg_bound = _declared_output_degree(compares, sym_sizes, "x")
+        t_min = max((c for ax in subset for c in compares.below.get(ax, ())), default=0)
+        step = math.lcm(*(compares.divisor.get(ax, 1) for ax in subset))
+        lines: dict[tuple[tuple[int, ...], int], dict[int, tuple[int, ...]]] = defaultdict(dict)
+        for sizes, real in members:
+            vals = {sizes[ax] for ax in subset}
+            if len(vals) != 1:
+                continue
+            x = next(iter(vals))
+            if x < t_min:
+                continue
+            fixed = tuple(sizes[ax] for ax in sorted_axes if ax not in subset_set)
+            residue = (x - t_min) % step
+            lines[(fixed, residue)][x] = real
+        extended = False
+        for (fixed, residue), pts_map in lines.items():
+            # Extend one representative line along x = x0 + M * t so we have at least deg_bound + 2
+            # in-piece points (enough to reject any polynomial of degree > deg_bound).
+            if not extended and len(pts_map) < deg_bound + 2:
+                extended = True
+                x0 = min(pts_map)
+                fixed_axes = [ax for ax in sorted_axes if ax not in subset_set]
+                base_fixed = dict(zip(fixed_axes, fixed, strict=True))
+                t = 0
+                while len(pts_map) < deg_bound + 2 and t < deg_bound + 10:
+                    x_val = x0 + step * t
+                    t += 1
+                    if x_val in pts_map:
+                        continue
+                    cand_sizes = {ax: (x_val if ax in subset_set else base_fixed[ax]) for ax in sorted_axes}
+                    if piece(cand_sizes, compares) != where:
+                        continue
+                    cand_shapes = [tuple(cand_sizes[(i, j)] for j in range(r)) for i, r in enumerate(ranks)]
+                    if math.prod(max(1, math.prod(s)) for s in cand_shapes) > 100_000:
+                        break
+                    res = call(lambda s=cand_shapes: numpy_call(s))  # type: ignore[misc]
+                    assert isinstance(res, tuple) and len(res) == out_rank, (
+                        f"piece {where}, line x={x_val} (subset {subset}, r={residue}): unexpected {res!r}"
+                    )
+                    pts_map[x_val] = res
+            if len(pts_map) <= deg_bound + 1:
+                continue
+            ordered = sorted(pts_map.items())
+            for k in range(out_rank):
+                xy = [(x_val, int(real[k])) for x_val, real in ordered]
+                assert _fits_univariate_poly(xy, deg_bound), (
+                    f"piece {where}, axis {k}, subset {subset}: outputs {xy} exceed declared output_degree {deg_bound}"
+                )
+
+
 def obeys_poly(
     compares: Compares,
     samples: list[tuple[tuple[int, ...], ...]],
@@ -1288,8 +1429,12 @@ def obeys_poly(
 ) -> None:
     """Assert that on each piece NumPy raises one exception class or returns one `PolyAxisExpr` per axis.
 
+    Also verifies `compares.output_degree` directly: for each piece and axis subset tied to a
+    symbolic name `x`, outputs along `x = T + r + M * t` must fit a univariate polynomial of
+    degree `<= output_degree`.
+
     Args:
-        compares: Comparison specification defining the pieces.
+        compares: Comparison specification defining the pieces and `output_degree` bound.
         samples: Concrete tuples of operand shapes covering the pieces.
         numpy_call: Callable invoking NumPy on a list of concrete operand shapes.
         basis: Monomial basis matching the operation's `PolyAxisExpr` output structure.
@@ -1309,12 +1454,14 @@ def obeys_poly(
         assert all(isinstance(real, tuple) and len(real) == len(outcomes[0]) for real in outcomes), (  # type: ignore[arg-type]
             f"piece {where}: {outcomes[:5]}"
         )
-        feats = [_poly_features(sizes, sorted_axes, ranks, basis) for sizes, _ in members]
+        shape_members = [(sizes, real) for sizes, real in members if isinstance(real, tuple)]
+        feats = [_poly_features(sizes, sorted_axes, ranks, basis) for sizes, _ in shape_members]
         for k in range(len(outcomes[0])):  # type: ignore[arg-type]
-            rows = [(feat, int(real[k])) for feat, (_, real) in zip(feats, members, strict=True)]  # type: ignore[index]
+            rows = [(feat, int(real[k])) for feat, (_, real) in zip(feats, shape_members, strict=True)]
             assert _fits_integer_linear_combination(rows), (
-                f"piece {where}, axis {k}: no single PolyAxisExpr ({basis}) fits {members[:6]}"
+                f"piece {where}, axis {k}: no single PolyAxisExpr ({basis}) fits {shape_members[:6]}"
             )
+        _check_output_degree_on_piece(compares, where, shape_members, numpy_call, sorted_axes, ranks)
 
 
 LARGE_SIZES = (0, 1, 2, 3, 4, 5, 8, 9, 57, 58, 1000)
@@ -1550,10 +1697,11 @@ def test_what_repeat_compares(rank: int, repeats: object, axis: int | None) -> N
 # Remaining single-axis assumption tests (`test_what_*_compares`).
 
 
-@pytest.mark.parametrize("ranks", [(0, 1), (1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (2, 3)])
+@pytest.mark.parametrize("ranks", [(0, 1), (1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (2, 3), (3, 3)])
 def test_what_matmul_compares(ranks: tuple[int, int]) -> None:
-    """Verify `matmul_compares` across 0D, vector, matrix, and batched ranks."""
-    samples = _grid_samples(ranks, SMALL_ALLOC_SIZES if sum(ranks) >= 5 else ALLOC_SIZES)
+    """Verify `matmul_compares` across 0D, vector, matrix, and batched ranks (including dual-batch `(3, 3)`)."""
+    values = (0, 1, 2, 3) if sum(ranks) >= 6 else (SMALL_ALLOC_SIZES if sum(ranks) >= 5 else ALLOC_SIZES)
+    samples = _grid_samples(ranks, values)
     obeys(matmul_compares(*ranks), samples, lambda real: np.matmul(view(real[0]), view(real[1])))
 
 
@@ -2595,6 +2743,62 @@ def test_the_example_of_the_issue() -> None:
     assert isinstance(check_decided(right, inputs, numpy_call, reduce_compares(2, False)), Decided)
     with pytest.raises(AssertionError, match="'m': 4"):
         check_decided(wrong, inputs, numpy_call, reduce_compares(2, False))
+
+
+def test_obeys_poly_checks_output_degree() -> None:
+    """Verify `obeys_poly` rejects a missing `output_degree` on ops that multiply axes."""
+
+    def _strip(cmp: Compares) -> Compares:
+        return Compares(below=cmp.below, divisor=cmp.divisor, equal=cmp.equal, output_degree=None)
+
+    with pytest.raises(AssertionError, match="output_degree"):
+        obeys_poly(
+            _strip(repeat_compares(2, "r0", None)),
+            _grid_samples((2, 1), SMALL_ALLOC_SIZES),
+            lambda real: np.repeat(view(real[0]), real[1][0], axis=None),
+            AxisBasis.REPEAT,
+            (2, 1),
+        )
+    with pytest.raises(AssertionError, match="output_degree"):
+        obeys_poly(
+            _strip(partition_compares(2, 0, None)),
+            _grid_samples((2,), ALLOC_SIZES),
+            lambda real: np.partition(view(real[0]), 0, axis=None),
+            AxisBasis.FLAT_PROD,
+            (2,),
+        )
+    with pytest.raises(AssertionError, match="output_degree"):
+        obeys_poly(
+            _strip(argpartition_compares(2, 0, None)),
+            _grid_samples((2,), ALLOC_SIZES),
+            lambda real: np.argpartition(view(real[0]), 0, axis=None),
+            AxisBasis.FLAT_PROD,
+            (2,),
+        )
+    with pytest.raises(AssertionError, match="output_degree"):
+        obeys_poly(
+            _strip(cumulative_compares(2, None)),
+            _grid_samples((2,), ALLOC_SIZES),
+            lambda real: np.cumsum(view(real[0]), axis=None),
+            AxisBasis.FLAT_PROD,
+            (2,),
+        )
+    with pytest.raises(AssertionError, match="output_degree"):
+        obeys_poly(
+            _strip(outer_compares(2, 1)),
+            _grid_samples((2, 1), SMALL_ALLOC_SIZES),
+            lambda real: np.outer(view(real[0]), view(real[1])),
+            AxisBasis.OUTER,
+            (2, 1),
+        )
+    with pytest.raises(AssertionError, match="output_degree"):
+        obeys_poly(
+            _strip(tile_compares(1, "r0")),
+            _grid_samples((1, 1), ALLOC_SIZES),
+            lambda real: np.tile(view(real[0]), real[1][0]),
+            AxisBasis.TILE,
+            (1, 1),
+        )
 
 
 def test_multi_axis_output_degree_catches_underestimated_product_claim() -> None:

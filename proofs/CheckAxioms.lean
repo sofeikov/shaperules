@@ -28,6 +28,7 @@ import ShaperulesProofs
 #print axioms ShaperulesProofs.Deciding.lemma2_poly_axis_expr
 #print axioms ShaperulesProofs.Deciding.obeysPolyAssumption_mono
 #print axioms ShaperulesProofs.Deciding.obeysPolyAssumption_of_obeysAssumption
+#print axioms ShaperulesProofs.Deciding.poly_degree_le_of_equiv_form
 #print axioms ShaperulesProofs.Deciding.lemma3_one_line_poly
 #print axioms ShaperulesProofs.Deciding.deciding_set_poly_sound
 #print axioms ShaperulesProofs.Deciding.computeSidePoly_zero_eq_computeSide
