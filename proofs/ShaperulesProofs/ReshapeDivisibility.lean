@@ -40,8 +40,10 @@ Formalizes deciding-set soundness for symbolic `reshape(..., -1)` in pure Lean 4
     `(n, k) -> (-1, 2*n*k)`).
   - `refused_symbolic_div_sound`: symbolic-divisor refusal via Riesz pullback
     `rieszSubst xs (mVar :: ys) (base + 1)` on the divisible locus plus ordered finite main
-    grid (`grid_sound_ordered`) on the non-divisible locus (for `xs = []` with domain forcing
-    `denom ≥ 2`, or when another constraint forces refusal on the divisible locus).
+    grid (`grid_sound_ordered`) on the non-divisible locus (for a real `reshape(..., -1)` oracle,
+    applies only when `xs = []` with domain forcing `denom ≥ 2`, because with `increasing` domain
+    forms and non-empty `xs` a valid point where `denom` divides `numer` always exists, e.g.
+    `(n,) -> (-1, k)` with `k ≥ 2` succeeds at `n = k = 2`).
 - **Concrete checked examples** covering Riesz matrix factorization, `Known` symbolic reshape,
   constant-divisor refusal, modular-obstruction refusal, zero-denominator boundaries, remainder
   witnesses, `() -> (-1, k)` (`k ≥ 2`) symbolic-divisor refusal, and size-bound refusals
@@ -2119,12 +2121,13 @@ agreement with `Refused exc` on:
    and `ys` uses `max T (listProd (xs.map B) + 1) + M * (1 + E)`),
 implies `agreesDiv oracle domain (.refused exc) ρ` at EVERY assignment `ρ : Env`.
 
-Scope note: for a real `reshape(..., -1)` oracle decided by divisibility alone, this theorem does
-not apply when `xs` is non-empty and unconstrained: setting every variable to `1` makes
-`denom ∣ numer` hold (for example, `(n,) -> (-1, k)` succeeds at `n = k = 1`), so `Refused` is
-wrong there. For a real divisibility-decided `reshape(..., -1)` oracle, this theorem applies when
-`xs = []` (scalar numerator `1` with domain forcing `denom ≥ 2`, such as `() -> (-1, k)` with
-`k ≥ 2`) or when another constraint forces refusal on the divisible locus.
+Scope note: for a real `reshape(..., -1)` oracle, this theorem applies only when `xs = []`
+(scalar numerator `1` with domain forcing `denom ≥ 2`, such as `() -> (-1, k)` with `k ≥ 2`).
+Because `reshape(..., -1)` succeeds whenever `denom` divides `numer` and the domain forms are
+`increasing`, a valid point where `denom` divides `numer` always exists whenever `xs` is
+non-empty (for example, `(n,) -> (-1, k)` with `k ≥ 2` succeeds at `n = k = 2`), so no additional
+constraint can force refusal across the entire divisible locus for a real `reshape(..., -1)`
+oracle.
 -/
 theorem refused_symbolic_div_sound
     (oracle : Env → Outcome) (dcmp : DivCompares) (sizes domain : List PolyForm)
