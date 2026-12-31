@@ -58,7 +58,7 @@ On each surviving branch, every remaining variable satisfies $x_1, \dots, x_m \i
    - Positive divisibility $d \mid c \prod x_i^{e_i}$ splits into a **conjunction** over all $p \mid d$ with $\delta_p > v_p(c)$: $\sum_{i=1}^m e_i v_p(x_i) \ge \delta_p - v_p(c)$.
    - Negative divisibility $d \nmid c \prod x_i^{e_i}$ splits into a **disjunction** over all $p \mid d$ with $\delta_p > v_p(c)$: $\bigvee_{p} \left(\sum_{i=1}^m e_i v_p(x_i) \le \delta_p - v_p(c) - 1\right)$ (and immediately fails if $\delta_p \le v_p(c)$ for every $p \mid d$).
 
-After branching each composite non-divisibility onto one witness prime $p$, let $P_{\text{const}}$ be the finite set of all primes dividing any numerator or denominator of $q_r$ or $\tau_s$, or appearing in any prime-local divisibility/non-divisibility literal, and let $P_{\text{upper}} \subseteq P_{\text{const}}$ be the subset carrying at least one upper bound $U_p v_p \le u_p$.
+After branching each composite non-divisibility onto one witness prime $p$, let $P_{\text{const}}$ be the finite set of all primes dividing any numerator or denominator of $q_r$, $\tau_s$, or $\rho_k$, or appearing in any prime-local divisibility/non-divisibility literal, and let $P_{\text{upper}} \subseteq P_{\text{const}}$ be the subset carrying at least one upper bound $U_p v_p \le u_p$.
 
 ### Exact Arithmetic in $\Lambda_{\mathbb{Q}} = \text{span}_{\mathbb{Q}}\{\log p : p \text{ prime}\}$
 
@@ -80,7 +80,7 @@ $$A u = \log \vec{q}, \qquad B_{\le} u \le \log \vec{\rho}_{\le}, \qquad B_{<} u
 Feasibility of mixed strict and non-strict inequalities is decided exactly by maximizing a slack variable $\delta \in [0, 1]$ under $B_{<} u + \delta \log 2 \le \log \vec{\rho}_{<}$ (feasible iff $\delta^* > 0$).
 
 - If infeasible, return **`UNSAT`** immediately.
-- For each non-strict inequality $b_k \cdot u \le \log \rho_k$ (and each $u_i \ge 0$) with $b_k$ not in the row space of $A$, check whether $\max (\log \rho_k - b_k \cdot u) = 0$. If so, the inequality is **implicitly tight** across the entire feasible region: promote $\prod_i x_i^{b_{ki}} = \rho_k$ into $A$ (strictly increasing $\text{rank}(A)$ and decreasing the affine dimension) and repeat Tier 1.
+- For each non-strict inequality $b_k \cdot u \le \log \rho_k$ (and each $u_i \ge 0$) with $b_k$ not in the row space of $A$, check whether $\max (\log \rho_k - b_k \cdot u) = 0$. If so, the inequality is **implicitly tight** across the entire feasible region: promote $\prod_i x_i^{b_{ki}} = \rho_k$ into $A$ (with every prime dividing the numerator or denominator of $\rho_k$ included in $P_{\text{const}}$, strictly increasing $\text{rank}(A)$ and decreasing the affine dimension) and repeat Tier 1.
 
 ### Tier 2: Prime-Exponent `QF_LIA` Feasibility and Pure-Skolem Fast Path
 

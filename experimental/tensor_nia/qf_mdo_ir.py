@@ -26,12 +26,14 @@ from experimental.tensor_nia.smt_classifier import (
     _FLIP_OP,
     _NEGATE_OP,
     Atom,
+    AtomicCheck,
     ModAtom,
     Monomial,
     Poly,
     RelOp,
     VarAtom,
     _atom_sort_key,
+    _classify_atom,
     _extract_product_splits,
     _is_linear_poly,
     _is_pure_var_mono,
@@ -41,6 +43,7 @@ from experimental.tensor_nia.smt_classifier import (
     _poly_mul,
     _poly_thaw,
     _PolyBuilder,
+    drop_trivial_nonneg_atoms,
 )
 
 
@@ -88,23 +91,22 @@ def _is_prime(n: int) -> bool:
 
     The 12 prime bases `(2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)` are proved
     deterministic for every `n < 318_665_857_834_031_151_167_461` (`_MR_DETERMINISTIC_LIMIT`).
-    Inputs at or above that bound raise `ValueError` rather than returning an unproved result.
+    Composites at or above that bound that fail a base return `False` so factorization can
+    still split them; only an unproved probable prime `>= _MR_DETERMINISTIC_LIMIT` raises
+    `ValueError`.
 
     Args:
         n: Integer to test for primality.
 
     Returns:
-        `True` if `n` is a prime integer `2 <= n < _MR_DETERMINISTIC_LIMIT`, `False` otherwise.
+        `True` if `n` is a proved prime `2 <= n < _MR_DETERMINISTIC_LIMIT`, `False` if
+        `n < 2` or a composite witness is found.
 
     Raises:
-        ValueError: If `n >= _MR_DETERMINISTIC_LIMIT`.
+        ValueError: If `n >= _MR_DETERMINISTIC_LIMIT` and passes all 12 Miller-Rabin bases.
     """
     if n < 2:
         return False
-    if n >= _MR_DETERMINISTIC_LIMIT:
-        raise ValueError(
-            f"Deterministic Miller-Rabin primality test requires n < {_MR_DETERMINISTIC_LIMIT}, got {n}"
-        )
     for p in _SMALL_PRIMES:
         if n == p:
             return True
@@ -127,6 +129,10 @@ def _is_prime(n: int) -> bool:
                 break
         else:
             return False
+    if n >= _MR_DETERMINISTIC_LIMIT:
+        raise ValueError(
+            f"Deterministic Miller-Rabin primality test requires n < {_MR_DETERMINISTIC_LIMIT}, got {n}"
+        )
     return True
 
 
@@ -183,7 +189,8 @@ def _factorize_int(n: int) -> dict[int, int]:
         Dictionary mapping each prime divisor `p` of `n` to its positive multiplicity `v_p(n)`.
 
     Raises:
-        ValueError: If `n <= 0`.
+        ValueError: If `n <= 0`, or if a cofactor `>= _MR_DETERMINISTIC_LIMIT` passes all
+            12 deterministic Miller-Rabin bases.
     """
     if n <= 0:
         raise ValueError(f"Expected positive integer to factorize, got {n}")
@@ -397,7 +404,8 @@ class LogRational:
             Exact `LogRational` equal to `log(value)`.
 
         Raises:
-            ValueError: If `value <= 0`.
+            ValueError: If `value <= 0`, or if factoring `value` encounters a probable
+                prime cofactor `>= _MR_DETERMINISTIC_LIMIT`.
         """
         if value <= 0:
             raise ValueError(f"LogRational.from_int requires value > 0, got {value}")
@@ -897,6 +905,10 @@ class MdoDivisibility:
         Returns:
             Tuple of conjunctive clauses `(clause_1, clause_2, ...)` representing a DNF:
             `()` means unconditionally false on positive inputs; `((),)` means tautology.
+
+        Raises:
+            ValueError: If factoring `self.modulus` encounters a probable prime cofactor
+                `>= _MR_DETERMINISTIC_LIMIT`.
         """
         if self.term.coeff == 0:
             return () if self.negated else ((),)
@@ -1332,13 +1344,11 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
         z3.Z3_OP_GE: RelOp.GE,
     }
 
-    comparisons: list[MdoComparison] = []
-    divisibilities: list[MdoDivisibility] = []
-    variables: set[str] = set()
-    used_pm1 = False
+    raw_atoms: list[AtomicCheck] = []
+    contradiction_atom = _classify_atom(_poly_const(1), RelOp.EQ, is_top_level=True)
 
-    def record_diff(lp: Poly, rp: Poly, op: RelOp) -> LoweringResult | None:
-        """Normalize and append one relational atom `(lp - rp) op 0`.
+    def collect_diff(lp: Poly, rp: Poly, op: RelOp) -> LoweringResult | None:
+        """Normalize and append one relational atom `(lp - rp) op 0` before trivial-atom filtering.
 
         Args:
             lp: Left-hand canonical polynomial.
@@ -1346,28 +1356,14 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
             op: Normalized relational operator.
 
         Returns:
-            A failure `LoweringResult` if the atom leaves `QF_MDO`, or `None` on success.
+            A failure `LoweringResult` on polynomial overflow, or `None` on success.
         """
-        nonlocal used_pm1
         if builder.poly_overflow:
             return LoweringResult(LoweringStatus.OUTSIDE_FRAGMENT, None, "polynomial expansion overflow")
         diff = _poly_add(lp, rp, -1)
         if diff is None:
             return LoweringResult(LoweringStatus.OUTSIDE_FRAGMENT, None, "difference polynomial overflow")
-        lit, atom_pm1, extra_vars, ok = _lower_mdo_atom(diff, op)
-        if not ok:
-            return LoweringResult(
-                LoweringStatus.OUTSIDE_FRAGMENT,
-                None,
-                f"atom outside QF_MDO (op={op}, terms={len(diff)})",
-            )
-        variables.update(extra_vars)
-        if atom_pm1:
-            used_pm1 = True
-        if isinstance(lit, MdoComparison):
-            comparisons.append(lit)
-        elif isinstance(lit, MdoDivisibility):
-            divisibilities.append(lit)
+        raw_atoms.append(_classify_atom(diff, op, is_top_level=True))
         return None
 
     stack: list[tuple[Any, bool]] = [(a, False) for a in reversed(remaining)]
@@ -1377,11 +1373,11 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
 
         if kind == z3.Z3_OP_TRUE:
             if neg:
-                comparisons.append(MdoComparison(MonomialTerm.const(1), RelOp.EQ, MonomialTerm.const(0)))
+                raw_atoms.append(contradiction_atom)
             continue
         if kind == z3.Z3_OP_FALSE:
             if not neg:
-                comparisons.append(MdoComparison(MonomialTerm.const(1), RelOp.EQ, MonomialTerm.const(0)))
+                raw_atoms.append(contradiction_atom)
             continue
         if kind == z3.Z3_OP_NOT:
             stack.append((node.arg(0), not neg))
@@ -1390,7 +1386,7 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
             children = node.children()
             if neg:
                 if not children:
-                    comparisons.append(MdoComparison(MonomialTerm.const(1), RelOp.EQ, MonomialTerm.const(0)))
+                    raw_atoms.append(contradiction_atom)
                     continue
                 if len(children) > 1:
                     return LoweringResult(
@@ -1408,7 +1404,7 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
             children = node.children()
             if not neg:
                 if not children:
-                    comparisons.append(MdoComparison(MonomialTerm.const(1), RelOp.EQ, MonomialTerm.const(0)))
+                    raw_atoms.append(contradiction_atom)
                     continue
                 if len(children) > 1:
                     return LoweringResult(
@@ -1443,11 +1439,11 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
                 )
             if len(children) <= 1:
                 if neg:
-                    comparisons.append(MdoComparison(MonomialTerm.const(1), RelOp.EQ, MonomialTerm.const(0)))
+                    raw_atoms.append(contradiction_atom)
                 continue
             if len(children) == 2:
                 op = RelOp.EQ if neg else RelOp.NE
-                err = record_diff(builder.build(children[0]), builder.build(children[1]), op)
+                err = collect_diff(builder.build(children[0]), builder.build(children[1]), op)
                 if err is not None:
                     return err
                 continue
@@ -1459,7 +1455,7 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
                 )
             for i in range(len(children)):
                 for j in range(i + 1, len(children)):
-                    err = record_diff(builder.build(children[i]), builder.build(children[j]), RelOp.NE)
+                    err = collect_diff(builder.build(children[i]), builder.build(children[j]), RelOp.NE)
                     if err is not None:
                         return err
             continue
@@ -1472,7 +1468,7 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
                     "boolean biconditional produces disjunction",
                 )
             op = _NEGATE_OP[rel_ops[kind]] if neg else rel_ops[kind]
-            err = record_diff(builder.build(lhs), builder.build(rhs), op)
+            err = collect_diff(builder.build(lhs), builder.build(rhs), op)
             if err is not None:
                 return err
             continue
@@ -1482,6 +1478,27 @@ def lower_to_mdo_ir(assertions: Sequence[Any], z3: Any | None = None) -> Lowerin
             None,
             f"unsupported boolean operator kind {kind}",
         )
+
+    effective_atoms = drop_trivial_nonneg_atoms(raw_atoms)
+    comparisons: list[MdoComparison] = []
+    divisibilities: list[MdoDivisibility] = []
+    variables: set[str] = set()
+    used_pm1 = False
+    for atom in effective_atoms:
+        lit, atom_pm1, extra_vars, ok = _lower_mdo_atom(atom.diff, atom.op)
+        if not ok:
+            return LoweringResult(
+                LoweringStatus.OUTSIDE_FRAGMENT,
+                None,
+                f"atom outside QF_MDO (op={atom.op}, terms={len(atom.diff)})",
+            )
+        variables.update(extra_vars)
+        if atom_pm1:
+            used_pm1 = True
+        if isinstance(lit, MdoComparison):
+            comparisons.append(lit)
+        elif isinstance(lit, MdoDivisibility):
+            divisibilities.append(lit)
 
     bounded_nonneg = {name for cmp in comparisons if (name := _has_nonnegative_bound(cmp)) is not None}
     unbounded_vars = sorted(variables - bounded_nonneg)

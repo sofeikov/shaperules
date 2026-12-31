@@ -134,9 +134,14 @@ def test_log_rational_exact_ordering_and_arithmetic() -> None:
     assert cbrt_27.floor_exp() == 3
     assert cbrt_27.ceil_exp() == 3
 
-    # Large integer factorization (> 1000^2) exercises Pollard-rho path cleanly.
+    # Large integer factorization (> 1000^2) exercises Pollard-rho path cleanly,
+    # including composites above `_MR_DETERMINISTIC_LIMIT` such as `1009**8`.
     big_n = 1009 * 1013 * 1019
     assert LogRational.from_int(big_n).as_root_ratio() == (big_n, 1, 1)
+    huge_composite = 1009**8
+    lr_huge = LogRational.from_int(huge_composite)
+    assert lr_huge.exponents == ((1009, Fraction(8)),)
+    assert lr_huge.as_root_ratio() == (huge_composite, 1, 1)
 
     with pytest.raises(ValueError):
         LogRational.from_int(0)
@@ -346,6 +351,70 @@ def test_lower_to_mdo_ir_strict_pm1_product_splits_and_rejections() -> None:
     assert not_or.system.eval({"v:a": 1, "v:b": 3}) is False
     assert not_or.system.eval({"v:a": 3, "v:b": 2}) is False
     assert not_or.system.eval({"v:a": 3, "v:b": 3}) is True
+
+
+def test_lower_to_mdo_ir_strict_pm1_boundaries_and_mutant_guards() -> None:
+    """Explicit boundary cases at `M1 == M2` for all four `±1` encodings plus conjunction/false/unsat guards."""
+    ctx, (a, b, c, d) = _vars("v:a", "v:b", "v:c", "v:d")
+    m1 = a * b
+    m2 = c * d
+    # Point where M1 == M2 == 6, plus strict neighbors M1 < M2 (5 < 6) and M1 > M2 (7 > 6).
+    eq_env = {"v:a": 2, "v:b": 3, "v:c": 1, "v:d": 6}
+    lt_env = {"v:a": 1, "v:b": 5, "v:c": 1, "v:d": 6}
+    gt_env = {"v:a": 1, "v:b": 7, "v:c": 1, "v:d": 6}
+
+    pm1_cases: tuple[tuple[Any, RelOp, bool, bool, bool], ...] = (
+        (m1 - m2 + 1 <= 0, RelOp.LT, False, True, False),
+        (m1 - m2 - 1 >= 0, RelOp.GT, False, False, True),
+        (m1 - m2 + 1 > 0, RelOp.GE, True, False, True),
+        (m1 - m2 - 1 < 0, RelOp.LE, True, True, False),
+    )
+    for expr, expected_op, at_eq, at_lt, at_gt in pm1_cases:
+        res = lower_to_mdo_ir([a >= 0, b >= 0, c >= 0, d >= 0, expr], z3=z3)
+        assert res.status is LoweringStatus.LOWERED and res.system is not None
+        assert res.system.used_strict_offset_pm1 is True
+        nl_cmps = [cmp for cmp in res.system.comparisons if cmp.lhs.degree() == 2]
+        assert len(nl_cmps) == 1 and nl_cmps[0].op is expected_op
+        assert res.system.eval(eq_env) is at_eq
+        assert res.system.eval(lt_env) is at_lt
+        assert res.system.eval(gt_env) is at_gt
+
+    # `Not(And(x, y))` is a disjunction and must be rejected as a conjunction.
+    neg_and = lower_to_mdo_ir([a >= 0, b >= 0, z3.Not(z3.And(a == 1, b == 1))], z3=z3)
+    assert neg_and.status is LoweringStatus.CONTAINS_DISJUNCTION
+    assert neg_and.system is None
+
+    # A literal `False` assertion must not be dropped.
+    false_res = lower_to_mdo_ir([a >= 0, z3.BoolVal(False, ctx=ctx)], z3=z3)
+    assert false_res.status is LoweringStatus.LOWERED and false_res.system is not None
+    assert false_res.system.eval({"v:a": 0}) is False
+    assert false_res.system.propagate_signs().consistent is False
+
+    # `t + k <= 0` with positive `k` is unsatisfiable over `Z>=0` and must not be treated as true.
+    for bad_ineq in (a + 3 <= 0, a * b + 2 <= 0, a + 1 < 0, a + 4 == 0):
+        bad_res = lower_to_mdo_ir([a >= 0, b >= 0, bad_ineq], z3=z3)
+        assert bad_res.status is LoweringStatus.LOWERED and bad_res.system is not None
+        assert bad_res.system.eval({"v:a": 0, "v:b": 0}) is False
+        assert bad_res.system.propagate_signs().consistent is False
+
+
+def test_lower_to_mdo_ir_drops_trivial_nonneg_atoms_matching_classifier() -> None:
+    """`lower_to_mdo_ir` skips the same trivial non-negative atoms as `classify_assertions`."""
+    ctx, (a, b, c, d) = _vars("v:a", "v:b", "v:c", "v:d")
+    queries: tuple[list[Any], ...] = (
+        [a >= 0, b >= 0, c >= 0, d >= 0, a * b == c * d, a * b + c >= 0],
+        [a >= 0, b >= 0, c >= 0, d >= 0, a * b == c * d, a * a + 1 >= 0],
+        [a >= 0, b >= 0, c >= 0, d >= 0, a * b <= c * d, a * b + c * d + 2 > 0],
+        [a >= 0, b >= 0, c >= 0, d >= 0, a * b == c * d, -(a * b + c) <= 0],
+    )
+    for assertions in queries:
+        cls = classify_assertions(assertions, z3=z3)
+        assert cls.bucket is Fragment.QF_MDO
+        assert Subtag.HAS_DISJUNCTION not in cls.subtags
+        res = lower_to_mdo_ir(assertions, z3=z3)
+        assert res.status is LoweringStatus.LOWERED and res.system is not None
+        assert res.system.eval({"v:a": 2, "v:b": 3, "v:c": 1, "v:d": 6}) is True
+        assert res.system.eval({"v:a": 2, "v:b": 3, "v:c": 1, "v:d": 5}) is False
 
 
 def _build_z3_mono(vs: tuple[Any, Any, Any], coeff: int, exps: tuple[int, int, int], ctx: z3.Context) -> Any:
