@@ -5,8 +5,8 @@ This document defines the exact syntax, empirical benchmark catalog, formal deci
 ## Executive Summary
 
 - **Corpus scope (21 committed `.smt2` benchmarks):** The Artifact 1 showcase contains **21** distinct `Layout_Bilinear` queries: **4** in [`benchmarks/queries/representative/`](benchmarks/queries/representative/) and **17** in [`benchmarks/queries/z3_timeouts/`](benchmarks/queries/z3_timeouts/) (**14** organic `layout` timeouts matching [census-report.md](census-report.md) Section 6 plus **3** `direct_smt` timeouts from `tests/test_formal_layout.py`, totaling the 17 `Layout_Bilinear` timeouts reported in Section 4).
-- **Decidability boundary:** Unrestricted `Layout_Bilinear` is **$\Sigma_1^0$-complete (undecidable)**, even for a single 1-D overlap query of shape `(2,)` with degree-4 polynomial strides, zero `Facts`, and zero disjunctions (Theorem 2). The general decidability of unrestricted symbolic strides of degrees 1 through 3 (where most corpus queries lie) remains open. Every concrete dimension assignment collapses the formula to decidable `QF_LIA` (Theorem 1), and four sound algebraic rule families decide all 21 queries in the captured `Layout_Bilinear` corpus in milliseconds (intended to run as a fallback after `shaperules`'s existing fast path, not in place of it).
-- **Empirical result (21 / 21 resolved, 0 soundness conflicts):** [`solve_layout_bilinear`](layout_bilinear_solver.py) resolves **all 21 / 21 committed `Layout_Bilinear` benchmarks** (**11 `sat`**, **10 `unsat`**, **0 `unknown`**, **0 soundness conflicts**) in **667.7 ms total** (median **18.3 ms**), resolving **17 / 17 Z3 5.5.0 timeouts** (**14 / 14** organic + **3 / 3** `direct_smt`) where both `z3_default` and `z3_qfnia` exceeded 1,000 ms each (> 17.3 s total timeout budget).
+- **Decidability boundary:** Unrestricted `Layout_Bilinear` is **$\Sigma_1^0$-complete (undecidable)**, even for a single 1-D overlap query of shape `(2,)` with degree-4 polynomial strides, zero `Facts`, and zero disjunctions (Theorem 2). The general decidability of symbolic strides and offsets that both have degree at most 3 (where most corpus queries lie) remains open. Every concrete dimension assignment collapses the formula to decidable `QF_LIA` (Theorem 1), and four sound algebraic rule families decide all 21 queries in the captured `Layout_Bilinear` corpus in milliseconds (intended to run as a fallback after `shaperules`'s existing fast path, not in place of it).
+- **Empirical result (21 / 21 resolved, 0 soundness conflicts):** [`solve_layout_bilinear`](layout_bilinear_solver.py) resolves **all 21 / 21 committed `Layout_Bilinear` benchmarks** (**11 `sat`**, **10 `unsat`**, **0 `unknown`**, **0 soundness conflicts**) in **875.2 ms total** (median **22.4 ms** per file across 3 runs on arm64 macOS, Z3 5.5.0), resolving **17 / 17 Z3 5.5.0 timeouts** (**14 / 14** organic + **3 / 3** `direct_smt`) where both `z3_default` and `z3_qfnia` exceeded 1,000 ms each (> 17.3 s total timeout budget).
 
 ## 1. Exact Syntax, `shaperules._smt` AST Patterns, and Fiber Collapse
 
@@ -105,10 +105,10 @@ Outside the unrestricted polynomial-stride regime, real `shaperules` layout quer
 
 #### Subfragment 1: Constant-Multiple and Symbolic-Factor Congruence Separation (Rule L2)
 
-- **Theorem 3a (Constant GCD Obstruction — Sound; Decidable at Fixed $\vec{n}_0$ over Unconstrained Integer Indices):** Let $g = \gcd\{\,|c| : c \text{ is a coefficient of some stride } s_r(\vec{n})\,\}$. If $g > 1$ and $\Delta_{\text{lin}}(\vec{n}) \land (\delta(\vec{n}) \equiv 0 \pmod g)$ is unsatisfiable (in particular when all non-constant coefficients of $\delta$ are multiples of $g$ and $\delta(0) \not\equiv 0 \pmod g$), then $\Phi$ is `unsat`. This is a **sound obstruction**, not a decision procedure for symbolic strides: for example, $2(Q(\vec{n}) + 1) i + 2 Q(\vec{n}) = 0$ with unconstrained $i \in \mathbb{Z}$ and non-negative sum-of-squares $Q(\vec{n}) \ge 0$ has $g = 2$ dividing both stride and offset, yet has a solution if and only if $Q(\vec{n}) = 0$ (Theorem 2). For a fixed $\vec{n} = \vec{n}_0$ (or constant strides) with unconstrained indices $\vec{\iota} \in \mathbb{Z}^q$, Bézout's identity uses the evaluated stride GCD $g(\vec{n}_0) = \gcd_r |s_r(\vec{n}_0)|$ (not the polynomial-coefficient GCD $g$): a solution exists if and only if $g(\vec{n}_0) \mid \delta(\vec{n}_0)$ (or $\delta(\vec{n}_0) = 0$ when $g(\vec{n}_0) = 0$). For instance, stride $2n$ with $\delta = 2$ at $n_0 = 2$ has $g = 2 \mid \delta$ while $g(2) = 4 \nmid 2$, so $4i + 2 = 0$ has no integer solution.
+- **Theorem 3a (Constant GCD Obstruction — Sound; Decidable at Fixed $\vec{n}_0$ over Unconstrained Integer Indices):** Let $g = \gcd\{\,|c| : c \text{ is a coefficient of some stride } s_r(\vec{n})\,\}$. If $g > 1$ and $\Delta_{\text{lin}}(\vec{n}) \land (\delta(\vec{n}) \equiv 0 \pmod g)$ is unsatisfiable (in particular when all non-constant coefficients of $\delta$ are multiples of $g$ and $\delta(0) \not\equiv 0 \pmod g$), then $\Phi$ is `unsat`. This is a **sound obstruction**, not a decision procedure for symbolic strides: for example, $2(Q(\vec{n}) + 1) i + 2 Q(\vec{n}) = 0$ with unconstrained $i \in \mathbb{Z}$ and non-negative sum-of-squares $Q(\vec{n}) \ge 0$ has $g = 2$ dividing both stride and offset, yet has a solution if and only if $Q(\vec{n}) = 0$ (Theorem 2). For a fixed $\vec{n} = \vec{n}_0$ (or for constant strides under linear facts and linear offsets) with unconstrained indices $\vec{\iota} \in \mathbb{Z}^q$, Bézout's identity uses the evaluated stride GCD $g(\vec{n}_0) = \gcd_r |s_r(\vec{n}_0)|$ (not the polynomial-coefficient GCD $g$): a solution exists if and only if $g(\vec{n}_0) \mid \delta(\vec{n}_0)$ (or $\delta(\vec{n}_0) = 0$ when $g(\vec{n}_0) = 0$). For instance, stride $2n$ with $\delta = 2$ at $n_0 = 2$ has $g = 2 \mid \delta$ while $g(2) = 4 \nmid 2$, so $4i + 2 = 0$ has no integer solution.
 - **Theorem 3b (Symbolic Common-Factor Divisibility — Sound):** Suppose a polynomial $F(\vec{n}) \in \mathbb{Z}[\vec{n}]$ satisfies $F(\vec{n}) \ge 1$ over $\Omega_\Delta$ and divides every stride polynomial $s_r(\vec{n})$ identically in $\mathbb{Z}[\vec{n}]$. Let $\delta(\vec{n}) = Q(\vec{n}) F(\vec{n}) + R(\vec{n})$ be exact polynomial division in $\mathbb{Z}[\vec{n}]$. Then every solution satisfies $F(\vec{n}) \mid R(\vec{n})$. Consequently, if $\Omega_\Delta$ proves $0 < R(\vec{n}) < F(\vec{n})$ or $-F(\vec{n}) < R(\vec{n}) < 0$, then $\Phi$ is `unsat`.
 
-**Concrete example:** In `z3_timeouts/59_layout_bilinear_5a9132214f.smt2`, the equation $(i_0 m - j_0 + 1) n - 5 = 0$ has common symbolic stride factor $F(\vec{n}) = n$ and remainder $R = -5$. Under $n \ge 6$, $-n < -5 < 0$ holds universally, so $n \nmid (-5)$ certifies `unsat` in 4.9 ms.
+**Concrete example:** In `z3_timeouts/59_layout_bilinear_5a9132214f.smt2`, the equation $(i_0 m - j_0 + 1) n - 5 = 0$ has common symbolic stride factor $F(\vec{n}) = n$ and remainder $R = -5$. Under $n \ge 6$, $-n < -5 < 0$ holds universally, so $n \nmid (-5)$ certifies `unsat` in 7.1 ms.
 
 #### Subfragment 2: Box-Interval Disjointness and Symbolic Mixed-Radix Injection / Monotonicity (Rules L3b & L3c)
 
@@ -122,7 +122,7 @@ $$(\text{off}_R - \text{off}_T) + s_{R,k} - \sum_{m=k+1}^{d-1} U_m\, s_{T,m} \;\
 then for the first coordinate $k$ with $i_k < j_k$, every prefix term $i_m (s_{R,m} - s_{T,m}) \ge 0$, the pivot contributes $(j_k - i_k) s_{R,k} + i_k (s_{R,k} - s_{T,k}) \ge s_{R,k}$, and the tail contributes $\ge -\sum_{m>k} U_m s_{T,m}$, proving $\phi_R(\vec{j}) - \phi_T(\vec{i}) \ge 1 > 0$ (`unsat`). By negating the equation $E \mapsto -E$, the exact same condition symmetrically certifies the reversed-stride dual $s_{R,m} \le s_{T,m} \le 0$ with $(\text{off}_T - \text{off}_R) + (-s_{R,k}) - \sum_{m>k} U_m (-s_{T,m}) \ge 1$. Note the strict direction: writing faster than reading ($s_T > s_R \ge 0$, e.g. $s_T = 2, s_R = 1$) overtakes the reader at $i = 1 < j = 2$ and IS an unsafe RAW hazard (`sat`).
 - **Theorem 4c (Arbitrary-Permutation Mixed-Radix Injection — Sound):** When $\text{off}_T = \text{off}_R$ and $s_{T,k} = s_{R,k}$ for all $k$ (including identical-layout RAW and WAW double-write checks $\phi_T(\vec{i}) = \phi_T(\vec{j})$), if there exists ANY axis permutation $\pi$ of $\{0, \dots, d-1\}$ with certified stride signs such that $|s_{\pi(k)}| - \sum_{m=k+1}^{d-1} U_{\pi(m)} |s_{\pi(m)}| \ge 1$ for every $k$, then $\phi_T(\vec{i}) = \phi_T(\vec{j})$ implies $\vec{i} = \vec{j}$ by induction on $k$ from outermost to innermost, contradicting $\vec{i} <_{\text{lex}} \vec{j}$ (`unsat`). This certifies transposed and F-order layouts in addition to C-order layouts.
 
-**Concrete example:** Splitting a rank-8 C-order tensor $(2 x_0, x_1, \dots, x_7)$ into halves $[0, \prod x_m - 1]$ and $[\prod x_m, 2\prod x_m - 1]$ gives $E^{\max} = \sum_{k=0}^{7} (x_k - 1) \prod_{m>k} x_m - \prod_{m=0}^{7} x_m = -1$ by exact polynomial telescoping; the box rule alone certifies disjointness in under 2 ms despite degree 8 (~14 ms end-to-end in `solve_layout_bilinear`, including parsing and lower-bound certification). Likewise, identical 2-D F-order `in_place` with strides $(1, n)$ satisfies $|s_1| - (n - 1)|s_0| = n - (n - 1) = 1 \ge 1$ under $\pi = (1, 0)$, proving injectivity and `in_place` safety immediately.
+**Concrete example:** Splitting a rank-8 C-order tensor $(2 x_0, x_1, \dots, x_7)$ into halves $[0, \prod x_m - 1]$ and $[\prod x_m, 2\prod x_m - 1]$ gives $E^{\max} = \sum_{k=0}^{7} (x_k - 1) \prod_{m>k} x_m - \prod_{m=0}^{7} x_m = -1$ by exact polynomial telescoping; the box rule alone certifies disjointness in about 2.1 ms despite degree 8 (~19.0 ms end-to-end in `solve_layout_bilinear`, including parsing and lower-bound certification). Likewise, identical 2-D F-order `in_place` with strides $(1, n)$ satisfies $|s_1| - (n - 1)|s_0| = n - (n - 1) = 1 \ge 1$ under $\pi = (1, 0)$, proving injectivity and `in_place` safety immediately.
 
 #### Subfragment 3: Iterated Constant-Modular and Symbolic Euclidean Mixed-Radix Peeling (Rule L3a)
 
@@ -141,11 +141,11 @@ then for the first coordinate $k$ with $i_k < j_k$, every prefix term $i_m (s_{R
 | Subfragment | Structure | Decidability | Soundness / Completeness of Prototype |
 |---|---|---|---|
 | Concrete / bounded-dim `Layout_Bilinear` | Fixed $\vec{n}$ or finite lower and upper bounds on all $\vec{n}$ | **Decidable** (finite union of `QF_LIA` fibers) | Sound for `SAT`; incomplete (fixed 36-fiber budget, Rule L1) |
-| Constant-GCD modular separation | $g \mid s_r(\vec{n})$ for all $r$ | **Sound obstruction** for symbolic strides (decidable only for constant strides or fixed $\vec{n}_0$ with $g(\vec{n}_0) = \gcd_r |s_r(\vec{n}_0)|$) | Sound for `UNSAT` (Rule L2a) |
+| Constant-GCD modular separation | $g \mid s_r(\vec{n})$ for all $r$ | **Sound obstruction** for symbolic strides (decidable at fixed $\vec{n}_0$, or for constant strides under linear facts, when the indices are unconstrained, with $g(\vec{n}_0) = \gcd_r |s_r(\vec{n}_0)|$) | Sound for `UNSAT` (Rule L2a) |
 | Symbolic-factor divisibility | $F(\vec{n}) \mid s_r(\vec{n})$, $0 < |R(\vec{n})| < F(\vec{n})$ | **Decidable** for linear $F, R$ under linear $\Delta$ | Sound for `UNSAT` (Rule L2b) |
 | Disjoint box envelopes & monotone `in_place` | Sign-definite strides with telescoping gap $\ge 1$ | **Decidable** under linear/cone-certifiable gaps | Sound for `UNSAT` (Rules L3b, L3c) |
-| Strictly nested mixed-radix peeling | Exact division by **linear** base $B(\vec{n}) \ge 1$ (or monomial $B$ with $k^* = 0$) and linear remainder $R$ with bounded carry set $K_{\text{valid}}$ | **Decidable** for fixed-depth linear-base, linear-remainder chains | Sound for `UNSAT` and verified leaf `SAT`; incomplete for nonlinear bases or deeper/wider chains (Rule L3a) |
-| Unrestricted `Layout_Bilinear` | Arbitrary degree-$\ge 4$ polynomial strides or nonlinear $\Delta(\vec{n})$ | **Undecidable** ($\Sigma_1^0$-complete, Theorem 2; degrees 1–3 open) | Sound (returns `unknown` outside decidable rules) |
+| Strictly nested mixed-radix peeling | Exact division by **linear** base $B(\vec{n}) \ge 1$ (or monomial $B$ with $k^* = 0$) and linear remainder $R$ with bounded carry set $K_{\text{valid}}$, reducing to a linear leaf under linear dimension and box constraints | **Decidable** for fixed-depth linear-base, linear-remainder chains with a linear leaf and linear dimension and box constraints | Sound for `UNSAT` and verified leaf `SAT`; incomplete for nonlinear bases, nonlinear leaves/constraints, or deeper/wider chains (Rule L3a) |
+| Unrestricted `Layout_Bilinear` | Arbitrary degree-$\ge 4$ polynomial strides or offsets, or nonlinear $\Delta(\vec{n})$ | **Undecidable** ($\Sigma_1^0$-complete, Theorem 2; strides and offsets both of degree $\le 3$ open) | Sound (returns `unknown` outside decidable rules) |
 
 ## 4. Prototype Solver Architecture (`layout_bilinear_solver.py`)
 
@@ -182,7 +182,7 @@ flowchart TD
 
 ## 5. Empirical Benchmark Results Across All 21 Committed Queries
 
-We benchmarked [`solve_layout_bilinear`](layout_bilinear_solver.py) across all 21 committed `Layout_Bilinear` `.smt2` files (Z3 5.5.0) and cross-checked every verdict against the Artifact 1 4-tactic baseline recorded in [`benchmarks/summary.json`](benchmarks/summary.json) (1,000 ms timeout per query):
+We benchmarked [`solve_layout_bilinear`](layout_bilinear_solver.py) across all 21 committed `Layout_Bilinear` `.smt2` files (median of 3 runs per file after warm-up on arm64 macOS, Z3 5.5.0) and cross-checked every verdict against the Artifact 1 4-tactic baseline recorded in [`benchmarks/summary.json`](benchmarks/summary.json) (1,000 ms timeout per query):
 
 ### Head-to-Head Summary (21 Committed `Layout_Bilinear` Benchmarks)
 
@@ -192,37 +192,37 @@ We benchmarked [`solve_layout_bilinear`](layout_bilinear_solver.py) across all 2
 | **All 21 committed** | `z3_default` | 4 | 0 | 0 | 17 | 0 | 17,463.5 |
 | **All 21 committed** | `z3_qfnia` | 3 | 0 | 0 | 18 | 0 | 18,370.3 |
 | **All 21 committed** | `z3_nla2bv_16` | 4 | 0 | 2 | 15 | 0 | 17,082.5 |
-| **All 21 committed** | **`solve_layout_bilinear`** | **11** | **10** | **0** | **0** | **0** | **667.7** |
+| **All 21 committed** | **`solve_layout_bilinear`** | **11** | **10** | **0** | **0** | **0** | **875.2** |
 | **17 Z3 timeouts** | `shaperules_simple` | 0 | 2 | 15 | 0 | 0 | 533.5 |
 | **17 Z3 timeouts** | `z3_default` | 0 | 0 | 0 | 17 | 0 | 17,345.4 |
 | **17 Z3 timeouts** | `z3_qfnia` | 0 | 0 | 0 | 17 | 0 | 17,321.7 |
 | **17 Z3 timeouts** | `z3_nla2bv_16` | 1 | 0 | 2 | 14 | 0 | 15,015.1 |
-| **17 Z3 timeouts** | **`solve_layout_bilinear`** | **7** | **10** | **0** | **0** | **0** | **587.2** |
+| **17 Z3 timeouts** | **`solve_layout_bilinear`** | **7** | **10** | **0** | **0** | **0** | **771.4** |
 
 ### Per-File Benchmark Results (All 21 Committed Files)
 
 | # | File | `shaperules_simple` | `z3_default` | `z3_qfnia` | `solve_layout_bilinear` | Winning Rule | Probes / Peels | Time (ms) |
 |---:|---|---|---|---|---|---|---:|---:|
-| 1 | `representative/12_layout_bilinear_8fe6a5a63b.smt2` | `unknown` (35.5) | `sat` (82.1) | `timeout` (1014.0) | **`sat`** | `small_dim_qf_lia_probe` | 3 / 0 | 43.9 |
-| 2 | `representative/13_layout_bilinear_418830130c.smt2` | `unknown` (10.4) | `sat` (6.2) | `sat` (8.8) | **`sat`** | `small_dim_qf_lia_probe` | 1 / 0 | 10.5 |
-| 3 | `representative/14_layout_bilinear_f81171941d.smt2` | `unknown` (40.4) | `sat` (10.7) | `sat` (5.6) | **`sat`** | `small_dim_qf_lia_probe` | 1 / 0 | 11.3 |
-| 4 | `representative/15_layout_bilinear_c28e7cf3e5.smt2` | `unknown` (12.8) | `sat` (19.2) | `sat` (20.2) | **`sat`** | `small_dim_qf_lia_probe` | 1 / 0 | 14.8 |
-| 5 | `z3_timeouts/12_layout_bilinear_ceeb25a687.smt2` | `unknown` (7.6) | `timeout` (1014.4) | `timeout` (1015.4) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 1 | 16.8 |
-| 6 | `z3_timeouts/14_layout_bilinear_042bbf29df.smt2` | `unknown` (41.1) | `timeout` (1030.7) | `timeout` (1054.7) | **`sat`** | `small_dim_qf_lia_probe` | 1 / 0 | 86.4 |
-| 7 | `z3_timeouts/15_layout_bilinear_7aa03f378a.smt2` | `unknown` (86.8) | `timeout` (1052.0) | `timeout` (1034.9) | **`sat`** | `small_dim_qf_lia_probe` | 2 / 0 | 82.8 |
-| 8 | `z3_timeouts/18_layout_bilinear_7cc5f0107c.smt2` | `unknown` (6.8) | `timeout` (1015.2) | `timeout` (1009.6) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 1 | 19.3 |
-| 9 | `z3_timeouts/19_layout_bilinear_f6340831a8.smt2` | `unknown` (56.7) | `timeout` (1029.4) | `timeout` (1041.4) | **`sat`** | `small_dim_qf_lia_probe` | 3 / 0 | 107.3 |
-| 10 | `z3_timeouts/21_layout_bilinear_490a874563.smt2` | `unknown` (72.9) | `timeout` (1030.4) | `timeout` (1016.6) | **`sat`** | `small_dim_qf_lia_probe` | 2 / 0 | 34.2 |
-| 11 | `z3_timeouts/27_layout_bilinear_283a2d80cd.smt2` | `unknown` (34.9) | `timeout` (1024.4) | `timeout` (1014.2) | **`sat`** | `small_dim_qf_lia_probe` | 3 / 0 | 15.2 |
-| 12 | `z3_timeouts/30_layout_bilinear_bea78509e3.smt2` | `unknown` (27.1) | `timeout` (1016.6) | `timeout` (1020.0) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 23.0 |
-| 13 | `z3_timeouts/48_layout_bilinear_bfc6483c29.smt2` | `unknown` (61.5) | `timeout` (1012.5) | `timeout` (1006.0) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 26.2 |
-| 14 | `z3_timeouts/51_layout_bilinear_732288666b.smt2` | `unknown` (5.4) | `timeout` (1004.7) | `timeout` (1013.8) | **`sat`** | `small_dim_qf_lia_probe` | 2 / 0 | 15.0 |
-| 15 | `z3_timeouts/54_layout_bilinear_acb814c774.smt2` | `unknown` (51.5) | `timeout` (1047.1) | `timeout` (1023.9) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 19.4 |
-| 16 | `z3_timeouts/55_layout_bilinear_a33fa4c938.smt2` | `unknown` (25.1) | `timeout` (1019.4) | `timeout` (1013.3) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 18.3 |
-| 17 | `z3_timeouts/57_layout_bilinear_f5a32d773c.smt2` | `unknown` (5.2) | `timeout` (1008.0) | `timeout` (1007.9) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 15.4 |
-| 18 | `z3_timeouts/59_layout_bilinear_5a9132214f.smt2` | `unknown` (1.3) | `timeout` (1009.1) | `timeout` (1009.3) | **`unsat`** | `symbolic_factor_divisibility` | 0 / 0 | 4.9 |
-| 19 | `z3_timeouts/61_layout_bilinear_8dff23cfee.smt2` | `unsat` (7.1) | `timeout` (1007.6) | `timeout` (1019.1) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 1 | 14.4 |
-| 20 | `z3_timeouts/65_layout_bilinear_903dff5d93.smt2` | `unsat` (2.0) | `timeout` (1006.8) | `timeout` (1005.7) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 1 | 14.7 |
-| 21 | `z3_timeouts/66_layout_bilinear_73cddcaf3f.smt2` | `unknown` (40.5) | `timeout` (1017.1) | `timeout` (1015.9) | **`sat`** | `small_dim_qf_lia_probe` | 2 / 0 | 73.9 |
+| 1 | `representative/12_layout_bilinear_8fe6a5a63b.smt2` | `unknown` (35.5) | `sat` (82.1) | `timeout` (1014.0) | **`sat`** | `small_dim_qf_lia_probe` | 3 / 0 | 56.2 |
+| 2 | `representative/13_layout_bilinear_418830130c.smt2` | `unknown` (10.4) | `sat` (6.2) | `sat` (8.8) | **`sat`** | `small_dim_qf_lia_probe` | 1 / 0 | 13.3 |
+| 3 | `representative/14_layout_bilinear_f81171941d.smt2` | `unknown` (40.4) | `sat` (10.7) | `sat` (5.6) | **`sat`** | `small_dim_qf_lia_probe` | 1 / 0 | 14.9 |
+| 4 | `representative/15_layout_bilinear_c28e7cf3e5.smt2` | `unknown` (12.8) | `sat` (19.2) | `sat` (20.2) | **`sat`** | `small_dim_qf_lia_probe` | 1 / 0 | 19.4 |
+| 5 | `z3_timeouts/12_layout_bilinear_ceeb25a687.smt2` | `unknown` (7.6) | `timeout` (1014.4) | `timeout` (1015.4) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 1 | 19.7 |
+| 6 | `z3_timeouts/14_layout_bilinear_042bbf29df.smt2` | `unknown` (41.1) | `timeout` (1030.7) | `timeout` (1054.7) | **`sat`** | `small_dim_qf_lia_probe` | 1 / 0 | 124.4 |
+| 7 | `z3_timeouts/15_layout_bilinear_7aa03f378a.smt2` | `unknown` (86.8) | `timeout` (1052.0) | `timeout` (1034.9) | **`sat`** | `small_dim_qf_lia_probe` | 2 / 0 | 108.8 |
+| 8 | `z3_timeouts/18_layout_bilinear_7cc5f0107c.smt2` | `unknown` (6.8) | `timeout` (1015.2) | `timeout` (1009.6) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 1 | 22.8 |
+| 9 | `z3_timeouts/19_layout_bilinear_f6340831a8.smt2` | `unknown` (56.7) | `timeout` (1029.4) | `timeout` (1041.4) | **`sat`** | `small_dim_qf_lia_probe` | 3 / 0 | 140.5 |
+| 10 | `z3_timeouts/21_layout_bilinear_490a874563.smt2` | `unknown` (72.9) | `timeout` (1030.4) | `timeout` (1016.6) | **`sat`** | `small_dim_qf_lia_probe` | 2 / 0 | 45.5 |
+| 11 | `z3_timeouts/27_layout_bilinear_283a2d80cd.smt2` | `unknown` (34.9) | `timeout` (1024.4) | `timeout` (1014.2) | **`sat`** | `small_dim_qf_lia_probe` | 3 / 0 | 20.1 |
+| 12 | `z3_timeouts/30_layout_bilinear_bea78509e3.smt2` | `unknown` (27.1) | `timeout` (1016.6) | `timeout` (1020.0) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 27.4 |
+| 13 | `z3_timeouts/48_layout_bilinear_bfc6483c29.smt2` | `unknown` (61.5) | `timeout` (1012.5) | `timeout` (1006.0) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 31.5 |
+| 14 | `z3_timeouts/51_layout_bilinear_732288666b.smt2` | `unknown` (5.4) | `timeout` (1004.7) | `timeout` (1013.8) | **`sat`** | `small_dim_qf_lia_probe` | 2 / 0 | 20.6 |
+| 15 | `z3_timeouts/54_layout_bilinear_acb814c774.smt2` | `unknown` (51.5) | `timeout` (1047.1) | `timeout` (1023.9) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 23.3 |
+| 16 | `z3_timeouts/55_layout_bilinear_a33fa4c938.smt2` | `unknown` (25.1) | `timeout` (1019.4) | `timeout` (1013.3) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 22.4 |
+| 17 | `z3_timeouts/57_layout_bilinear_f5a32d773c.smt2` | `unknown` (5.2) | `timeout` (1008.0) | `timeout` (1007.9) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 2 | 18.1 |
+| 18 | `z3_timeouts/59_layout_bilinear_5a9132214f.smt2` | `unknown` (1.3) | `timeout` (1009.1) | `timeout` (1009.3) | **`unsat`** | `symbolic_factor_divisibility` | 0 / 0 | 7.1 |
+| 19 | `z3_timeouts/61_layout_bilinear_8dff23cfee.smt2` | `unsat` (7.1) | `timeout` (1007.6) | `timeout` (1019.1) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 1 | 22.0 |
+| 20 | `z3_timeouts/65_layout_bilinear_903dff5d93.smt2` | `unsat` (2.0) | `timeout` (1006.8) | `timeout` (1005.7) | **`unsat`** | `modular_and_mixed_radix_peel` | 5 / 1 | 19.8 |
+| 21 | `z3_timeouts/66_layout_bilinear_73cddcaf3f.smt2` | `unknown` (40.5) | `timeout` (1017.1) | `timeout` (1015.9) | **`sat`** | `small_dim_qf_lia_probe` | 2 / 0 | 97.4 |
 
 Every `sat` verdict above was verified by exact ground substitution against all original assertions, every `unsat` verdict agreed with concrete `QF_LIA` dimension fibers, 110 randomized Hypothesis solver differential-soundness examples (60 overlap + 50 `in_place`) plus 50 Hypothesis polynomial-division identity examples passed with **0 soundness conflicts**, and direct boundary-`SAT` negative tests verify that no individual `UNSAT` rule (`L2a`, `L2b`, `L3a`, `L3b`, `L3c`) fires on tight satisfiable boundary instances.

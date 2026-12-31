@@ -898,13 +898,17 @@ def _parse_layout_query(assertions: Sequence[Any], z3: Any) -> ParsedLayoutQuery
         if name not in split_defs and classify_var_kind(name) == VarKind.LAYOUT_IDX
     }
     used_names = set(orig_var_exprs.keys())
-    rewritten_remaining, floor_defs, floor_bound_assertions = _lift_dim_floor_mod(
-        remaining, used_names, orig_idx_names, split_names, z3, ctx
+    split_keys = list(split_defs.keys())
+    split_rhss = [split_defs[name] for name in split_keys]
+    rewritten_all, floor_defs, floor_bound_assertions = _lift_dim_floor_mod(
+        [*remaining, *split_rhss], used_names, orig_idx_names, split_names, z3, ctx
     )
+    rewritten_remaining = rewritten_all[: len(remaining)]
+    lifted_split_defs = dict(zip(split_keys, rewritten_all[len(remaining) :], strict=True))
     analysis_assertions = [*rewritten_remaining, *floor_bound_assertions]
     var_exprs = dict(orig_var_exprs)
-    var_exprs.update(_collect_var_exprs(analysis_assertions, z3))
-    builder = _PolyBuilder(z3, split_defs)
+    var_exprs.update(_collect_var_exprs([*analysis_assertions, *lifted_split_defs.values()], z3))
+    builder = _PolyBuilder(z3, lifted_split_defs)
 
     all_var_atoms: set[VarAtom] = {
         VarAtom(name, classify_var_kind(name))
@@ -1062,7 +1066,7 @@ def _compute_certified_dim_lower_bounds(
 
     Every returned entry `lb = bounds[v]` is proven by `UNSAT(linear_z3_assertions and v < lb)`.
     Uses model-guided binary search over `[0, hi]` (with no fixed constant cap) so large
-    linear bounds such as `n >= 100` are certified tightly.
+    linear bounds such as `n >= 100` are certified tightly unless Z3 returns unknown.
 
     Args:
         parsed: Parsed `Layout_Bilinear` query.
@@ -1070,7 +1074,8 @@ def _compute_certified_dim_lower_bounds(
         z3: Loaded `z3` module.
 
     Returns:
-        Mapping from each non-negative dimension `VarAtom` to its certified tight lower bound.
+        Mapping from each non-negative dimension `VarAtom` to its certified lower bound (tight
+        unless Z3 returns unknown).
     """
     if not parsed.linear_z3_assertions or not parsed.dim_vars:
         return {}
@@ -1103,11 +1108,14 @@ def _compute_certified_dim_lower_bounds(
             if chk == z3.unsat:
                 lo = hi
                 solver.pop()
-            elif chk == z3.sat:
-                witness = int(solver.model().eval(expr, model_completion=True).as_long())
+            else:
+                if chk == z3.sat:
+                    witness = int(solver.model().eval(expr, model_completion=True).as_long())
+                    right = max(0, min(hi - 1, witness))
+                else:
+                    right = hi - 1
                 solver.pop()
                 left = 0
-                right = max(0, min(hi - 1, witness))
                 for _ in range(64):
                     if left >= right:
                         break
@@ -1124,10 +1132,8 @@ def _compute_certified_dim_lower_bounds(
                         right = min(mid - 1, max(left, step_w))
                     else:
                         solver.pop()
-                        break
+                        right = mid - 1
                 lo = left
-            else:
-                solver.pop()
         certified[dv] = lo
     return certified
 

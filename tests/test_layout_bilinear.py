@@ -559,7 +559,7 @@ def test_fresh_peel_var_no_name_collision_and_real_rejected() -> None:
 
 
 def test_large_dim_lower_bound_not_capped_at_64() -> None:
-    """Certified dimension lower bounds are exact above 64, deciding `n >= 100` queries cleanly."""
+    """Certified dimension lower bounds are exact above 64 and continue past Z3 `unknown` steps."""
     # Regression for #538 review comment 5107989979.
     ctx, (n, k, i0) = _vars("v:n", "v:k", "v: i:0")
     assertions = [n >= 100, k >= 1, 0 <= i0, i0 < k, i0 * n + n * n * k == 80 * n]
@@ -571,6 +571,24 @@ def test_large_dim_lower_bound_not_capped_at_64() -> None:
     res = solve_layout_bilinear(assertions, z3=z3)
     assert res.verdict is LayoutVerdict.UNSAT
     assert res.rule is LayoutRule.BOX_INTERVAL_DISJOINT
+
+    # Regression for #538 review comment 5108606652: binary search narrows on `unknown` instead of stopping.
+    ctx2, (n2, m2, k2, i2, j2) = _vars("v:n", "v:m", "v:k", "v: i:0", "v: j:0")
+    q_unknown_lb = [
+        n2 >= 1,
+        n2 % z3.IntVal(64, ctx=ctx2) == 0,
+        m2 >= 6,
+        k2 >= 2,
+        k2 % z3.IntVal(224, ctx=ctx2) == 0,
+        m2 == 12 * n2 - k2 - 1,
+        0 <= i2,
+        i2 < n2,
+        0 <= j2,
+        j2 < n2,
+        i2 * m2 * m2 + m2 * m2 * n2 == 5 * m2 * n2 + j2,
+    ]
+    res2 = solve_layout_bilinear(q_unknown_lb, z3=z3)
+    assert res2.verdict is LayoutVerdict.UNSAT
 
 
 def test_pr_body_example_and_peel_satisfiable_leaf() -> None:
@@ -675,16 +693,51 @@ def test_dim_floor_lifting_and_scaled_linear_base() -> None:
     assert q_lin == {(vi,): 2, (): -1}
     assert r_lin == {(vi,): 1}
 
+    # 5. Regression for #538 review comment 5108606656: floor inside a `p:0` split definition.
+    # Even vs odd rows of an `(n, k, m // 2)` buffer with `p:0 == k * (m / 2)` must return UNSAT.
+    ctx5, (n5, k5, m5, p0, i50, i51, i52, j50, j51, j52) = _vars(
+        "v:n", "v:k", "v:m", "p:0", "v: i:0", "v: i:1", "v: i:2", "v: j:0", "v: j:1", "v: j:2"
+    )
+    half_m5 = m5 / z3.IntVal(2, ctx=ctx5)
+    q_split_floor = [
+        n5 >= 2,
+        k5 >= 1,
+        m5 >= 2,
+        p0 == k5 * half_m5,
+        0 <= i50,
+        i50 < (n5 + 1) / z3.IntVal(2, ctx=ctx5),
+        0 <= i51,
+        i51 < k5,
+        0 <= i52,
+        i52 < half_m5,
+        0 <= j50,
+        j50 < n5 / z3.IntVal(2, ctx=ctx5),
+        0 <= j51,
+        j51 < k5,
+        0 <= j52,
+        j52 < half_m5,
+        (2 * i50) * p0 + i51 * half_m5 + i52 == (2 * j50 + 1) * p0 + j51 * half_m5 + j52,
+    ]
+    r_split_floor = solve_layout_bilinear(q_split_floor, z3=z3)
+    assert r_split_floor.verdict is LayoutVerdict.UNSAT
+    assert r_split_floor.rule is LayoutRule.MODULAR_AND_MIXED_RADIX_PEEL
+
 
 def test_direct_unsat_rules_do_not_fire_on_boundary_sat_queries() -> None:
     """Every individual UNSAT rule (`L2a`, `L2b`, `L3a`, `L3b`, `L3c`) stays silent on tight SAT boundaries."""
 
-    def _assert_not_false_unsat(assertions: list[Any], rule_name: str) -> None:
-        """Verify `solve_layout_bilinear` finds a verified SAT model and the named rule never returns UNSAT.
+    def _assert_not_false_unsat(
+        assertions: list[Any],
+        rule_name: str,
+        *,
+        require_sat: bool = True,
+    ) -> None:
+        """Verify no individual UNSAT rule fires and `solve_layout_bilinear` never returns UNSAT.
 
         Args:
-            assertions: Tight boundary SAT query assertions.
-            rule_name: Short identifier of the rule under direct boundary verification.
+            assertions: Tight boundary or soundness-mutant SAT query assertions.
+            rule_name: Short identifier of the rule or mutant under direct verification.
+            require_sat: When `True`, also require `solve_layout_bilinear` to return `SAT`.
         """
         parsed = _parse_layout_query(assertions, z3)
         verdict_lin, base_model = _check_linear_subset(parsed, z3)
@@ -701,8 +754,11 @@ def test_direct_unsat_rules_do_not_fire_on_boundary_sat_queries() -> None:
             assert _verify_full_model(assertions, peel_res.model, z3)
 
         full = solve_layout_bilinear(assertions, z3=z3)
-        assert full.verdict is LayoutVerdict.SAT, f"{rule_name}: expected SAT, got {full.verdict} ({full.rule})"
-        assert full.model is not None and _verify_full_model(assertions, full.model, z3)
+        assert full.verdict is not LayoutVerdict.UNSAT, f"{rule_name}: falsely returned UNSAT ({full.rule})"
+        if require_sat:
+            assert full.verdict is LayoutVerdict.SAT, f"{rule_name}: expected SAT, got {full.verdict} ({full.rule})"
+        if full.verdict is LayoutVerdict.SAT:
+            assert full.model is not None and _verify_full_model(assertions, full.model, z3)
 
     # L2a boundary: stride GCD is 2 and offset is 2 (divisible) or `k >= 1` (can be even).
     ctx1, (n1, m1, i1, j1) = _vars("v:n", "v:m", "v: i:0", "v: j:0")
@@ -837,6 +893,99 @@ def test_direct_unsat_rules_do_not_fire_on_boundary_sat_queries() -> None:
         ],
         "L3a_upper_bound_exact_carry",
     )
+
+    # Regression for #538 review comment 5108606646: six satisfiable soundness-mutant queries.
+    # 1. Unproven dim assumed >= 1: `0 <= i < 3, i*m + 1 == 0`, `m` free (SAT at `i=1, m=-1`).
+    ctx_m1, (m_m1, i_m1) = _vars("v:m", "v: i:0")
+    q_m1 = [0 <= i_m1, i_m1 < 3, i_m1 * m_m1 + 1 == 0]
+    assert _verify_full_model(q_m1, {"v:m": -1, "v: i:0": 1}, z3)
+    _assert_not_false_unsat(q_m1, "mutant_unproven_dim_ge_1", require_sat=False)
+
+    # 2. Non-unique constant quotient: `m >= 3, 1 <= i <= n, 0 <= j <= 6, 2*i*m == j` (SAT at `m=3, n=1, i=1, j=6`).
+    ctx_m2, (m_m2, n_m2, i_m2, j_m2) = _vars("v:m", "v:n", "v: i:0", "v: j:0")
+    q_m2 = [m_m2 >= 3, 1 <= i_m2, i_m2 <= n_m2, 0 <= j_m2, j_m2 <= 6, 2 * i_m2 * m_m2 == j_m2]
+    assert _verify_full_model(q_m2, {"v:m": 3, "v:n": 1, "v: i:0": 1, "v: j:0": 6}, z3)
+    _assert_not_false_unsat(q_m2, "mutant_non_unique_const_quotient", require_sat=False)
+
+    # 3. L3c lower bound: `i1, j1 in [-5, m)`, `i <lex j`, `i0*m + i1 == j0*m + j1`
+    #    (SAT at `n=2, m=2, i=(0,1), j=(1,-1)`).
+    ctx_m3, (n_m3, m_m3, i0_m3, i1_m3, j0_m3, j1_m3) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    q_m3 = [
+        n_m3 >= 2,
+        m_m3 >= 2,
+        0 <= i0_m3,
+        i0_m3 < n_m3,
+        0 <= j0_m3,
+        j0_m3 < n_m3,
+        -5 <= i1_m3,
+        i1_m3 < m_m3,
+        -5 <= j1_m3,
+        j1_m3 < m_m3,
+        _lex_lt_z3([i0_m3, i1_m3], [j0_m3, j1_m3]),
+        i0_m3 * m_m3 + i1_m3 == j0_m3 * m_m3 + j1_m3,
+    ]
+    assert _verify_full_model(
+        q_m3, {"v:n": 2, "v:m": 2, "v: i:0": 0, "v: i:1": 1, "v: j:0": 1, "v: j:1": -1}, z3
+    )
+    _assert_not_false_unsat(q_m3, "mutant_l3c_lower_bound", require_sat=False)
+
+    # 4. L3c equal upper bounds: `i1 in [0, m)`, `j1 in [0, 2*m)`, `i <lex j`, `i0*m - i1 == j0*m - j1`
+    #    (SAT at `n=2, m=2, i=(0,0), j=(1,2)`).
+    ctx_m4, (n_m4, m_m4, i0_m4, i1_m4, j0_m4, j1_m4) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    q_m4 = [
+        n_m4 >= 2,
+        m_m4 >= 2,
+        0 <= i0_m4,
+        i0_m4 < n_m4,
+        0 <= j0_m4,
+        j0_m4 < n_m4,
+        0 <= i1_m4,
+        i1_m4 < m_m4,
+        0 <= j1_m4,
+        j1_m4 < 2 * m_m4,
+        _lex_lt_z3([i0_m4, i1_m4], [j0_m4, j1_m4]),
+        i0_m4 * m_m4 - i1_m4 == j0_m4 * m_m4 - j1_m4,
+    ]
+    assert _verify_full_model(
+        q_m4, {"v:n": 2, "v:m": 2, "v: i:0": 0, "v: i:1": 0, "v: j:0": 1, "v: j:1": 2}, z3
+    )
+    _assert_not_false_unsat(q_m4, "mutant_l3c_equal_upper_bounds", require_sat=False)
+
+    # 5. `<=` taken as `<`: `Or(i0 < j0, And(i0 == j0, i1 <= j1))` with equal boxes from 0 (SAT at `i=j=(0,0)`).
+    ctx_m5, (n_m5, m_m5, i0_m5, i1_m5, j0_m5, j1_m5) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    q_m5 = [
+        n_m5 >= 2,
+        m_m5 >= 2,
+        0 <= i0_m5,
+        i0_m5 < n_m5,
+        0 <= j0_m5,
+        j0_m5 < n_m5,
+        0 <= i1_m5,
+        i1_m5 < m_m5,
+        0 <= j1_m5,
+        j1_m5 < m_m5,
+        z3.Or(i0_m5 < j0_m5, z3.And(i0_m5 == j0_m5, i1_m5 <= j1_m5)),
+        i0_m5 * m_m5 + i1_m5 == j0_m5 * m_m5 + j1_m5,
+    ]
+    assert _verify_full_model(
+        q_m5, {"v:n": 2, "v:m": 2, "v: i:0": 0, "v: i:1": 0, "v: j:0": 0, "v: j:1": 0}, z3
+    )
+    _assert_not_false_unsat(q_m5, "mutant_le_taken_as_lt", require_sat=False)
+
+    # 6. `mod` lifting: `n == 5, n % 3 == 2, m >= 1, 0 <= i, j < n, i*m == j*m` (SAT at `n=5, m=1, i=j=0`).
+    ctx_m6, (n_m6, m_m6, i_m6, j_m6) = _vars("v:n", "v:m", "v: i:0", "v: j:0")
+    q_m6 = [
+        n_m6 == 5,
+        n_m6 % z3.IntVal(3, ctx=ctx_m6) == 2,
+        m_m6 >= 1,
+        0 <= i_m6,
+        i_m6 < n_m6,
+        0 <= j_m6,
+        j_m6 < n_m6,
+        i_m6 * m_m6 == j_m6 * m_m6,
+    ]
+    assert _verify_full_model(q_m6, {"v:n": 5, "v:m": 1, "v: i:0": 0, "v: j:0": 0}, z3)
+    _assert_not_false_unsat(q_m6, "mutant_mod_lifting", require_sat=False)
 
 
 def test_soundness_without_nonneg_index_assumption() -> None:
