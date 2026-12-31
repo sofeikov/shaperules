@@ -1911,5 +1911,1035 @@ theorem computeSide_eq_grid_bound
           acc) (m1, d1)
       t2 + m2 * (d2 + 1 + zeros) := rfl
 
+/-! ## Generalized Multi-Axis Output Expressions (`PolyAxisExpr`) -/
+
+/--
+Generalized multi-axis output expression over operand sizes:
+- `const c`: integer constant `c`,
+- `axisFloor i a b`: single-axis affine-floor `(a * s[i] + b) // divisorOf i`,
+- `add e1 e2`: sum of two output expressions (`concatenate`, `hstack`, `vstack`, `dstack`,
+  `column_stack`, `pad`, `diff` with `prepend`/`append`, `repeat` by counts),
+- `mul e1 e2`: product of two output expressions (`outer`, `tile`, `repeat`, and
+  `concatenate`/`cumulative`/`partition`/`argpartition` with `axis=None`).
+-/
+inductive PolyAxisExpr : Type where
+  | const (c : Int)
+  | axisFloor (axis : Nat) (coeff : Int) (bias : Int)
+  | add (e1 e2 : PolyAxisExpr)
+  | mul (e1 e2 : PolyAxisExpr)
+  deriving Repr, BEq
+
+/-- Evaluate a `PolyAxisExpr` against operand size forms `sizes` under assignment `ρ`. -/
+def evalPolyAxisExpr (cmp : Compares) (sizes : List PolyForm) (ρ : Env) : PolyAxisExpr → Int
+  | .const c => c
+  | .axisFloor i a b =>
+    let s := sizes.getD i .zero
+    (a * evalForm ρ s + b).ediv (cmp.divisorOf i : Int)
+  | .add e1 e2 => evalPolyAxisExpr cmp sizes ρ e1 + evalPolyAxisExpr cmp sizes ρ e2
+  | .mul e1 e2 => evalPolyAxisExpr cmp sizes ρ e1 * evalPolyAxisExpr cmp sizes ρ e2
+
+/-- Every axis index referenced by a `PolyAxisExpr` lies in `[0, n)`. -/
+def polyAxisInBounds (n : Nat) : PolyAxisExpr → Prop
+  | .const _ => True
+  | .axisFloor i _ _ => i < n
+  | .add e1 e2 => polyAxisInBounds n e1 ∧ polyAxisInBounds n e2
+  | .mul e1 e2 => polyAxisInBounds n e1 ∧ polyAxisInBounds n e2
+
+/--
+Degree upper bound of a `PolyAxisExpr` in variable `x` given operand size forms `sizes`:
+constants have degree `0`, `axisFloor i` has degree `degreeForm x sizes[i]`,
+sums take `max`, and products take `+`.
+-/
+def polyAxisDegree (sizes : List PolyForm) (x : Nat) : PolyAxisExpr → Nat
+  | .const _ => 0
+  | .axisFloor i _ _ => degreeForm x (sizes.getD i .zero)
+  | .add e1 e2 => max (polyAxisDegree sizes x e1) (polyAxisDegree sizes x e2)
+  | .mul e1 e2 => polyAxisDegree sizes x e1 + polyAxisDegree sizes x e2
+
+/-- Maximum single-axis degree in `x` across `sizes`. -/
+def maxAxisDegree (sizes : List PolyForm) (x : Nat) : Nat :=
+  sizes.foldl (fun d f => max d (degreeForm x f)) 0
+
+/-- Maximum `polyAxisDegree` in `x` across a list of `PolyAxisExpr`s. -/
+def maxPolyAxisDegree (sizes : List PolyForm) (exprs : List PolyAxisExpr) (x : Nat) : Nat :=
+  exprs.foldl (fun d e => max d (polyAxisDegree sizes x e)) 0
+
+/-- Embed a legacy single-axis `AxisFormula` into `PolyAxisExpr`. -/
+def AxisFormula.toPolyAxisExpr (af : AxisFormula) : PolyAxisExpr :=
+  match af.src with
+  | none => .const af.bias
+  | some i => .axisFloor i af.coeff af.bias
+
+theorem evalPolyAxisExpr_of_axisFormula (cmp : Compares) (sizes : List PolyForm)
+    (ρ : Env) (af : AxisFormula) :
+    evalPolyAxisExpr cmp sizes ρ af.toPolyAxisExpr = evalAxisFormula cmp sizes ρ af := by
+  cases h : af.src <;> simp [AxisFormula.toPolyAxisExpr, evalPolyAxisExpr, evalAxisFormula, h]
+
+theorem polyAxisInBounds_of_axisFormula (n : Nat) (af : AxisFormula)
+    (h : ∀ i, af.src = some i → i < n) :
+    polyAxisInBounds n af.toPolyAxisExpr := by
+  cases hs : af.src with
+  | none => simp [AxisFormula.toPolyAxisExpr, polyAxisInBounds, hs]
+  | some i =>
+    simp only [AxisFormula.toPolyAxisExpr, hs, polyAxisInBounds]
+    exact h i hs
+
+theorem polyAxisDegree_of_axisFormula (sizes : List PolyForm) (x : Nat) (af : AxisFormula) :
+    polyAxisDegree sizes x af.toPolyAxisExpr =
+      match af.src with
+      | none => 0
+      | some i => degreeForm x (sizes.getD i .zero) := by
+  cases hs : af.src <;> simp [AxisFormula.toPolyAxisExpr, polyAxisDegree, hs]
+
+/-! ### Helper lemmas for `mentionsForm`, `degreeForm`, `getD`, and `foldl` bounds -/
+
+mutual
+  theorem degreeAtom_eq_zero_of_not_mentions (x : Nat) :
+      ∀ (a : Atom), mentionsAtom x a = false → degreeAtom x a = 0
+    | .var y, h => by
+      simp only [mentionsAtom, beq_eq_false_iff_ne] at h
+      simp [degreeAtom, h]
+    | .floor inner _, h => by
+      simp only [mentionsAtom] at h
+      exact degreeForm_eq_zero_of_not_mentions x inner h
+
+  theorem degreeMono_eq_zero_of_not_mentions (x : Nat) :
+      ∀ (m : Mono), mentionsMono x m = false → degreeMono x m = 0
+    | .one, _ => rfl
+    | .cons a rest, h => by
+      simp only [mentionsMono, Bool.or_eq_false_iff] at h
+      simp [degreeMono, degreeAtom_eq_zero_of_not_mentions x a h.1,
+        degreeMono_eq_zero_of_not_mentions x rest h.2]
+
+  theorem degreeForm_eq_zero_of_not_mentions (x : Nat) :
+      ∀ (f : PolyForm), mentionsForm x f = false → degreeForm x f = 0
+    | .zero, _ => rfl
+    | .term m _ rest, h => by
+      simp only [mentionsForm, Bool.or_eq_false_iff] at h
+      simp [degreeForm, degreeMono_eq_zero_of_not_mentions x m h.1,
+        degreeForm_eq_zero_of_not_mentions x rest h.2]
+end
+
+theorem degreeForm_negForm (x : Nat) : ∀ (f : PolyForm),
+    degreeForm x (negForm f) = degreeForm x f
+  | .zero => rfl
+  | .term _ _ rest => by simp [negForm, degreeForm, degreeForm_negForm x rest]
+
+theorem degreeForm_append (x : Nat) : ∀ (p q : PolyForm),
+    degreeForm x (subForm.append p q) = max (degreeForm x p) (degreeForm x q)
+  | .zero, q => by simp [subForm.append, degreeForm]
+  | .term _ _ rest, q => by
+    simp only [subForm.append, degreeForm, degreeForm_append x rest q]
+    omega
+
+theorem degreeForm_subForm (x : Nat) (a b : PolyForm) :
+    degreeForm x (subForm a b) = max (degreeForm x a) (degreeForm x b) := by
+  unfold subForm
+  rw [degreeForm_append, degreeForm_negForm]
+
+theorem getD_zero_of_ge (sizes : List PolyForm) {i : Nat} (hi : sizes.length ≤ i) :
+    sizes.getD i .zero = .zero := by
+  simp [List.getD, List.getElem?_eq_none hi]
+
+private theorem foldl_max_ge_init {α : Type} (g : α → Nat) :
+    ∀ (xs : List α) (init : Nat), init ≤ xs.foldl (fun acc y => max acc (g y)) init
+  | [], _ => Nat.le_refl _
+  | a :: as, init => by
+    simp only [List.foldl_cons]
+    exact Nat.le_trans (Nat.le_max_left init (g a)) (foldl_max_ge_init g as (max init (g a)))
+
+private theorem foldl_max_ge_mem {α : Type} (g : α → Nat) :
+    ∀ (xs : List α) (init : Nat) {a : α}, a ∈ xs →
+      g a ≤ xs.foldl (fun acc y => max acc (g y)) init
+  | [], _, _, h => (List.not_mem_nil _ h).elim
+  | b :: bs, init, a, h => by
+    simp only [List.foldl_cons]
+    cases List.mem_cons.mp h with
+    | inl hab =>
+      subst hab
+      exact Nat.le_trans (Nat.le_max_right init (g a)) (foldl_max_ge_init g bs (max init (g a)))
+    | inr hbs =>
+      exact foldl_max_ge_mem g bs (max init (g b)) hbs
+
+private theorem foldl_max_le {α : Type} (g : α → Nat) (bound : Nat) :
+    ∀ (xs : List α) (init : Nat), init ≤ bound → (∀ a ∈ xs, g a ≤ bound) →
+      xs.foldl (fun acc y => max acc (g y)) init ≤ bound
+  | [], _, hinit, _ => hinit
+  | a :: as, init, hinit, hall => by
+    simp only [List.foldl_cons]
+    apply foldl_max_le g bound as (max init (g a))
+    · have ha := hall a (List.mem_cons_self _ _)
+      omega
+    · intro b hb
+      exact hall b (List.mem_cons_of_mem _ hb)
+
+theorem degreeForm_le_maxAxisDegree (sizes : List PolyForm) (x : Nat) {f : PolyForm} (hf : f ∈ sizes) :
+    degreeForm x f ≤ maxAxisDegree sizes x :=
+  foldl_max_ge_mem (degreeForm x) sizes 0 hf
+
+theorem polyAxisDegree_le_maxPolyAxisDegree (sizes : List PolyForm) (exprs : List PolyAxisExpr)
+    (x : Nat) {e : PolyAxisExpr} (he : e ∈ exprs) :
+    polyAxisDegree sizes x e ≤ maxPolyAxisDegree sizes exprs x :=
+  foldl_max_ge_mem (polyAxisDegree sizes x) exprs 0 he
+
+/-! ### Generalized Lemma 2 for `PolyAxisExpr` -/
+
+/-- Mention-guarded Corollary of Lemma 2: if `f` does not mention `x`, it is constant along `x`
+without requiring `periodForm f ∣ M`. -/
+theorem lemma2_poly_shift_of_mentions (ρ : Env) (x : Nat) (M x0 : Nat) (hM : 0 < M)
+    (f : PolyForm) (hwf : wfForm f) (hdvd : mentionsForm x f = true → periodForm f ∣ M) :
+    ∃ p : Poly, p.length ≤ degreeForm x f + 1 ∧
+      ∀ t : Nat, evalForm (update ρ x (x0 + M * t)) f = polyEval p t := by
+  cases hm : mentionsForm x f with
+  | false =>
+    refine ⟨[evalForm ρ f], by simp, ?_⟩
+    intro t
+    simp [polyEval, evalForm_update_not_mentions ρ x (x0 + M * t) f hm]
+  | true =>
+    exact lemma2_poly_shift ρ x M x0 hM f hwf (hdvd hm)
+
+/--
+Lemma 2 generalized to multi-axis polynomial output expressions (`PolyAxisExpr`):
+along `x = x0 + M * t`, if every referenced operand size `s[i]` is well-formed and
+(whenever `s[i]` mentions `x`) satisfies `divisorOf i * periodForm s[i] ∣ M`, then
+`evalPolyAxisExpr cmp sizes (update ρ x (x0 + M * t)) e` is a univariate integer
+polynomial in `t` of degree at most `polyAxisDegree sizes x e`.
+-/
+theorem lemma2_poly_axis_expr (ρ : Env) (x : Nat) (M x0 : Nat) (hM : 0 < M)
+    (cmp : Compares) (sizes : List PolyForm)
+    (h_wf : ∀ i : Nat, i < sizes.length → wfForm (sizes.getD i .zero))
+    (h_dvd : ∀ i : Nat, i < sizes.length →
+      mentionsForm x (sizes.getD i .zero) = true →
+      cmp.divisorOf i * periodForm (sizes.getD i .zero) ∣ M) :
+    ∀ (e : PolyAxisExpr), polyAxisInBounds sizes.length e →
+    ∃ p : Poly, p.length ≤ polyAxisDegree sizes x e + 1 ∧
+      ∀ t : Nat, evalPolyAxisExpr cmp sizes (update ρ x (x0 + M * t)) e = polyEval p t
+  | .const c, _ =>
+    ⟨[c], by simp [polyAxisDegree], fun _ => by simp [evalPolyAxisExpr, polyEval]⟩
+  | .axisFloor i a b, hi => by
+    cases hm : mentionsForm x (sizes.getD i .zero) with
+    | false =>
+      let c0 := (a * evalForm ρ (sizes.getD i .zero) + b).ediv (cmp.divisorOf i : Int)
+      refine ⟨[c0], by simp [polyAxisDegree], ?_⟩
+      intro t
+      simp only [evalPolyAxisExpr, polyEval, Int.mul_zero, Int.add_zero, c0]
+      rw [evalForm_update_not_mentions ρ x (x0 + M * t) (sizes.getD i .zero) hm]
+    | true =>
+      obtain ⟨p, hplen, hpeval⟩ := lemma2_axis_formula ρ x M x0 hM
+        (sizes.getD i .zero) (h_wf i hi) a b (cmp.divisorOf i) (cmp.divisorOf_pos i)
+        (h_dvd i hi hm)
+      refine ⟨p, by simpa [polyAxisDegree] using hplen, ?_⟩
+      intro t
+      simpa [evalPolyAxisExpr] using hpeval t
+  | .add e1 e2, ⟨h1, h2⟩ => by
+    obtain ⟨p1, hp1len, hp1eval⟩ := lemma2_poly_axis_expr ρ x M x0 hM cmp sizes h_wf h_dvd e1 h1
+    obtain ⟨p2, hp2len, hp2eval⟩ := lemma2_poly_axis_expr ρ x M x0 hM cmp sizes h_wf h_dvd e2 h2
+    refine ⟨polyAdd p1 p2, ?_, ?_⟩
+    · have hlen := polyAdd_length_le p1 p2
+      simp only [polyAxisDegree]
+      omega
+    · intro t
+      simp only [evalPolyAxisExpr, polyEval_add, hp1eval t, hp2eval t]
+  | .mul e1 e2, ⟨h1, h2⟩ => by
+    obtain ⟨p1, hp1len, hp1eval⟩ := lemma2_poly_axis_expr ρ x M x0 hM cmp sizes h_wf h_dvd e1 h1
+    obtain ⟨p2, hp2len, hp2eval⟩ := lemma2_poly_axis_expr ρ x M x0 hM cmp sizes h_wf h_dvd e2 h2
+    refine ⟨polyMul p1 p2, ?_, ?_⟩
+    · have hlen := polyMul_length_le_pred p1 p2
+      simp only [polyAxisDegree]
+      cases p1 with
+      | nil => simp [polyMul]
+      | cons _ _ =>
+        cases p2 with
+        | nil => simp [polyMul]
+        | cons _ _ =>
+          simp only [List.length_cons] at hlen hp1len hp2len ⊢
+          omega
+    · intro t
+      simp only [evalPolyAxisExpr, polyEval_mul, hp1eval t, hp2eval t]
+
+/-! ### Generalized Trusted Assumption (`ObeysPolyAssumption`) -/
+
+/--
+Generalized trusted assumption on the oracle (NumPy):
+on any piece (equivalence class of `samePiece`), the oracle either raises one fixed exception
+class on all valid points of the piece, or returns one fixed rank whose every output axis is
+a `PolyAxisExpr` over the operand sizes whose degree in every variable `x` is at most `outDeg x`.
+-/
+def ObeysPolyAssumption (oracle : Env → Outcome) (cmp : Compares)
+    (sizes domain : List PolyForm) (outDeg : Nat → Nat) : Prop :=
+  ∀ ρ0 : Env,
+    (∃ exc : Nat, ∀ ρ : Env, samePiece cmp sizes ρ0 ρ → isValid domain ρ → oracle ρ = .raised exc) ∨
+    (∃ fs : List PolyAxisExpr,
+      (∀ e ∈ fs, polyAxisInBounds sizes.length e) ∧
+      (∀ e ∈ fs, ∀ x : Nat, polyAxisDegree sizes x e ≤ outDeg x) ∧
+      ∀ ρ : Env, samePiece cmp sizes ρ0 ρ → isValid domain ρ →
+        oracle ρ = .shape (fs.map (evalPolyAxisExpr cmp sizes ρ)))
+
+/-- Monotonicity of `ObeysPolyAssumption` in the output degree bound. -/
+theorem obeysPolyAssumption_mono {oracle : Env → Outcome} {cmp : Compares}
+    {sizes domain : List PolyForm} {outDeg1 outDeg2 : Nat → Nat}
+    (hle : ∀ x : Nat, outDeg1 x ≤ outDeg2 x)
+    (h : ObeysPolyAssumption oracle cmp sizes domain outDeg1) :
+    ObeysPolyAssumption oracle cmp sizes domain outDeg2 := by
+  intro ρ0
+  cases h ρ0 with
+  | inl hraised => exact Or.inl hraised
+  | inr hshaped =>
+    obtain ⟨fs, hbounds, hdeg, hshape⟩ := hshaped
+    exact Or.inr ⟨fs, hbounds, fun e he x => Nat.le_trans (hdeg e he x) (hle x), hshape⟩
+
+/-- Legacy single-axis `ObeysAssumption` embeds cleanly into `ObeysPolyAssumption` with
+output degree bound `maxAxisDegree sizes`. -/
+theorem obeysPolyAssumption_of_obeysAssumption
+    (oracle : Env → Outcome) (cmp : Compares) (sizes domain : List PolyForm)
+    (h : ObeysAssumption oracle cmp sizes domain) :
+    ObeysPolyAssumption oracle cmp sizes domain (maxAxisDegree sizes) := by
+  intro ρ0
+  cases h ρ0 with
+  | inl hraised => exact Or.inl hraised
+  | inr hshaped =>
+    obtain ⟨fs, hbounds, hshape⟩ := hshaped
+    refine Or.inr ⟨fs.map AxisFormula.toPolyAxisExpr, ?_, ?_, ?_⟩
+    · intro e he
+      obtain ⟨af, haf, rfl⟩ := List.mem_map.mp he
+      exact polyAxisInBounds_of_axisFormula sizes.length af (hbounds af haf)
+    · intro e he x
+      obtain ⟨af, haf, rfl⟩ := List.mem_map.mp he
+      rw [polyAxisDegree_of_axisFormula]
+      cases hs : af.src with
+      | none => exact Nat.zero_le _
+      | some i =>
+        have hi : i < sizes.length := hbounds af haf i hs
+        have hmem : sizes.getD i .zero ∈ sizes := by
+          simp [List.getD, hi, List.getElem_mem hi]
+        exact degreeForm_le_maxAxisDegree sizes x hmem
+    · intro ρ hsp hval
+      rw [hshape ρ hsp hval, List.map_map]
+      congr 1
+      apply List.map_congr_left
+      intro af _
+      exact (evalPolyAxisExpr_of_axisFormula cmp sizes ρ af).symm
+
+/-! ### Generalized Line Parameters, Lemma 3, and Deciding-Set Soundness -/
+
+/-- Bundles the exact inequalities guaranteed by `T`, `M`, `d`, `E` along variable `x`
+for multi-axis polynomial output expressions bounded in degree by `outDeg`. -/
+structure LineParamsPoly (cmp : Compares) (sizes domain : List PolyForm) (answer : Answer)
+    (outDeg : Nat → Nat) (x : Nat) where
+  T : Nat
+  M : Nat
+  d : Nat
+  E : Nat
+  hM_pos : 0 < M
+  h_domain_inc : ∀ f ∈ domain, increasing f
+  h_sizes_inc : ∀ f ∈ sizes, increasing f
+  h_claim_wf : ∀ f ∈ claimForms answer, wfForm f
+  h_T_below : ∀ bc ∈ cmp.below,
+    mentionsForm x (sizes.getD bc.1 .zero) = true →
+    threshold (sizes.getD bc.1 .zero) bc.2 ≤ T
+  h_T_domain : ∀ f ∈ domain, mentionsForm x f = true → threshold f 0 ≤ T
+  h_M_sizes : ∀ i : Nat, i < sizes.length →
+    mentionsForm x (sizes.getD i .zero) = true →
+    periodForm (sizes.getD i .zero) * cmp.divisorOf i ∣ M
+  h_M_claim : ∀ f ∈ claimForms answer, mentionsForm x f = true → periodForm f ∣ M
+  h_d_out : isKnown answer = true → outDeg x ≤ d
+  h_d_claim : ∀ f ∈ claimForms answer, degreeForm x f ≤ d
+  /-- Every non-settled compared pair is in `unsettled` and has degree sum `≤ E`. -/
+  unsettled : List (Nat × Nat)
+  h_settled : ∀ ab ∈ cmp.equal, ab ∉ unsettled →
+    (∀ ρ : Env, evalForm ρ (sizes.getD ab.1 .zero) = evalForm ρ (sizes.getD ab.2 .zero)) ∨
+    (∀ ρ : Env, evalForm ρ (sizes.getD ab.1 .zero) ≠ evalForm ρ (sizes.getD ab.2 .zero))
+  h_E_sum : (unsettled.map (fun ab =>
+    degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)))).sum ≤ E
+
+/-- Convert legacy single-axis `LineParams` into `LineParamsPoly` with `maxAxisDegree sizes`. -/
+def LineParams.toPoly {cmp : Compares} {sizes domain : List PolyForm} {answer : Answer} {x : Nat}
+    (lp : LineParams cmp sizes domain answer x) :
+    LineParamsPoly cmp sizes domain answer (maxAxisDegree sizes) x where
+  T := lp.T
+  M := lp.M
+  d := lp.d
+  E := lp.E
+  hM_pos := lp.hM_pos
+  h_domain_inc := lp.h_domain_inc
+  h_sizes_inc := lp.h_sizes_inc
+  h_claim_wf := lp.h_claim_wf
+  h_T_below := fun bc hbc _ => lp.h_T_below bc hbc
+  h_T_domain := fun f hf _ => lp.h_T_domain f hf
+  h_M_sizes := fun i hi _ => lp.h_M_sizes i hi
+  h_M_claim := fun f hf _ => lp.h_M_claim f hf
+  h_d_out := fun hk => by
+    apply foldl_max_le (degreeForm x) lp.d sizes 0 (Nat.zero_le _)
+    intro f hf
+    obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hf
+    simpa [List.getD, hi] using lp.h_d_sizes hk i hi
+  h_d_claim := lp.h_d_claim
+  unsettled := lp.unsettled
+  h_settled := lp.h_settled
+  h_E_sum := lp.h_E_sum
+
+/--
+Generalized Lemma 3 (One line) for multi-axis polynomial output expressions (`PolyAxisExpr`):
+along any line of variable `x`, agreement on the zero-set `Z` of unsettled pairs and on all
+`n < T + M * (d + 1 + E)` implies agreement for every `n : Nat`.
+-/
+theorem lemma3_one_line_poly
+    (oracle : Env → Outcome) (cmp : Compares) (sizes domain : List PolyForm) (answer : Answer)
+    (outDeg : Nat → Nat) (x : Nat) (lp : LineParamsPoly cmp sizes domain answer outDeg x)
+    (h_assume : ObeysPolyAssumption oracle cmp sizes domain outDeg)
+    (ρ : Env)
+    (h_on_Z : ∀ n : Nat, inZeroSet sizes lp.unsettled (update ρ x n) →
+      agrees oracle domain answer (update ρ x n))
+    (h_on_bound : ∀ n : Nat, n < lp.T + lp.M * (lp.d + 1 + lp.E) →
+      agrees oracle domain answer (update ρ x n)) :
+    ∀ n : Nat, agrees oracle domain answer (update ρ x n) := by
+  intro n
+  by_cases hnT : n < lp.T
+  · exact h_on_bound n (by omega)
+  by_cases hnZ : inZeroSet sizes lp.unsettled (update ρ x n)
+  · exact h_on_Z n hnZ
+  have hnT : lp.T ≤ n := Nat.le_of_not_lt hnT
+  let r := (n - lp.T) % lp.M
+  let x0 := lp.T + r
+  let tn := (n - lp.T) / lp.M
+  have hM_pos := lp.hM_pos
+  have hr_lt : r < lp.M := Nat.mod_lt _ hM_pos
+  have hx0_ge_T : lp.T ≤ x0 := Nat.le_add_right _ _
+  have hx0_lt : x0 < lp.T + lp.M := by omega
+  have hn_eq : x0 + lp.M * tn = n := by
+    have hdiv := Nat.div_add_mod (n - lp.T) lp.M
+    dsimp only [x0, r, tn]
+    omega
+  -- Validity is constant along the arithmetic progression x0 + M * t.
+  have h_valid_const : ∀ t1 t2 : Nat,
+      isValid domain (update ρ x (x0 + lp.M * t1)) ↔
+      isValid domain (update ρ x (x0 + lp.M * t2)) := by
+    intro t1 t2
+    have h_iff_f : ∀ f ∈ domain,
+        (0 ≤ evalForm (update ρ x (x0 + lp.M * t1)) f) ↔
+        (0 ≤ evalForm (update ρ x (x0 + lp.M * t2)) f) := by
+      intro f hf
+      cases hm : mentionsForm x f with
+      | false =>
+        rw [evalForm_update_not_mentions ρ x _ f hm, evalForm_update_not_mentions ρ x _ f hm]
+      | true =>
+        have hi := lp.h_domain_inc f hf
+        have hth := lp.h_T_domain f hf hm
+        have h1ge : threshold f 0 ≤ x0 + lp.M * t1 :=
+          Nat.le_trans hth (Nat.le_trans hx0_ge_T (Nat.le_add_right _ _))
+        have h2ge : threshold f 0 ≤ x0 + lp.M * t2 :=
+          Nat.le_trans hth (Nat.le_trans hx0_ge_T (Nat.le_add_right _ _))
+        have hst := lemma1_threshold_stable ρ x f 0 hi h1ge h2ge
+        constructor <;> intro hle
+        · have hnot : ¬ (evalForm (update ρ x (x0 + lp.M * t1)) f < 0) := by omega
+          have hnot2 : ¬ (evalForm (update ρ x (x0 + lp.M * t2)) f < 0) := fun h => hnot (hst.mpr h)
+          omega
+        · have hnot : ¬ (evalForm (update ρ x (x0 + lp.M * t2)) f < 0) := by omega
+          have hnot1 : ¬ (evalForm (update ρ x (x0 + lp.M * t1)) f < 0) := fun h => hnot (hst.mp h)
+          omega
+    constructor <;> intro hv f hf
+    · exact (h_iff_f f hf).mp (hv f hf)
+    · exact (h_iff_f f hf).mpr (hv f hf)
+  intro hvalid_n
+  have hvalid_all : ∀ t : Nat, isValid domain (update ρ x (x0 + lp.M * t)) := fun t =>
+    (h_valid_const tn t).mp (by rwa [hn_eq])
+  have h_size_wf : ∀ i : Nat, wfForm (sizes.getD i .zero) := by
+    intro i
+    by_cases hi : i < sizes.length
+    · exact wfForm_of_increasing (lp.h_sizes_inc _ (by simp [List.getD, hi, List.getElem_mem hi]))
+    · rw [getD_zero_of_ge sizes (Nat.le_of_not_lt hi)]; trivial
+  have h_size_dvd : ∀ i : Nat, mentionsForm x (sizes.getD i .zero) = true →
+      periodForm (sizes.getD i .zero) ∣ lp.M := by
+    intro i hm
+    by_cases hi : i < sizes.length
+    · exact Nat.dvd_trans (Nat.dvd_mul_right _ _) (lp.h_M_sizes i hi hm)
+    · rw [getD_zero_of_ge sizes (Nat.le_of_not_lt hi)] at hm
+      simp [mentionsForm] at hm
+  -- Build polynomial for each unsettled pair difference via mention-guarded Lemma 2.
+  have h_diff_poly : ∀ ab ∈ lp.unsettled,
+      ∃ p : Poly, p.length ≤ degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)) + 1 ∧
+        ∀ t : Nat, evalForm (update ρ x (x0 + lp.M * t))
+            (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)) = polyEval p t := by
+    intro ab _
+    obtain ⟨pa, hpalen, hpaeval⟩ := lemma2_poly_shift_of_mentions ρ x lp.M x0 hM_pos
+      (sizes.getD ab.1 .zero) (h_size_wf ab.1) (h_size_dvd ab.1)
+    obtain ⟨pb, hpblen, hpbeval⟩ := lemma2_poly_shift_of_mentions ρ x lp.M x0 hM_pos
+      (sizes.getD ab.2 .zero) (h_size_wf ab.2) (h_size_dvd ab.2)
+    refine ⟨polySub pa pb, ?_, ?_⟩
+    · have hlen := polySub_length_le pa pb
+      rw [degreeForm_subForm]
+      omega
+    · intro t
+      rw [evalForm_subForm, hpaeval t, hpbeval t, polyEval_sub]
+  have h_unsettled_all_nz : ∀ ab ∈ lp.unsettled,
+      ∃ p : Poly, p.length ≤ degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)) + 1 ∧
+        (∀ t : Nat, evalForm (update ρ x (x0 + lp.M * t))
+            (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)) = polyEval p t) ∧
+        (∃ z : Int, polyEval p z ≠ 0) := by
+    intro ab hab
+    obtain ⟨p, hplen, hpeval⟩ := h_diff_poly ab hab
+    refine ⟨p, hplen, hpeval, ⟨(tn : Int), ?_⟩⟩
+    intro hz
+    have he := hpeval tn
+    rw [hz, hn_eq, evalForm_subForm] at he
+    exact hnZ ⟨ab, hab, by omega⟩
+  let badPolys : List (Poly × Nat) := lp.unsettled.map (fun ab =>
+    if h : ab ∈ lp.unsettled then
+      let p := Classical.choose (h_unsettled_all_nz ab h)
+      (p, degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)))
+    else ([], 0))
+  have h_bp_deg : ∀ q ∈ badPolys, q.1.length ≤ q.2 + 1 := by
+    intro q hq
+    obtain ⟨ab, hab, rfl⟩ := List.mem_map.mp hq
+    simp only [dif_pos hab]
+    exact (Classical.choose_spec (h_unsettled_all_nz ab hab)).1
+  have h_bp_nz : ∀ q ∈ badPolys, ∃ z : Int, polyEval q.1 z ≠ 0 := by
+    intro q hq
+    obtain ⟨ab, hab, rfl⟩ := List.mem_map.mp hq
+    simp only [dif_pos hab]
+    exact (Classical.choose_spec (h_unsettled_all_nz ab hab)).2.2
+  have h_bp_sum : (badPolys.map (·.2)).sum ≤ lp.E := by
+    have heq : badPolys.map (·.2) = lp.unsettled.map (fun ab =>
+        degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero))) := by
+      simp only [badPolys, List.map_map]
+      apply List.map_congr_left
+      intro ab hab
+      simp [dif_pos hab]
+    rw [heq]
+    exact lp.h_E_sum
+  obtain ⟨hgood_nd, hgood_len⟩ := good_indices_length lp.d lp.E badPolys h_bp_deg h_bp_nz h_bp_sum
+  let good : List Nat := (List.range (lp.d + 1 + lp.E)).filter
+    (fun t => badPolys.all (fun q => polyEval q.1 (t : Int) != 0))
+  have h_same_piece : ∀ t ∈ good,
+      samePiece cmp sizes (update ρ x (x0 + lp.M * tn)) (update ρ x (x0 + lp.M * t)) := by
+    intro t ht
+    constructor
+    · intro bc hbc
+      cases hm : mentionsForm x (sizes.getD bc.1 .zero) with
+      | false =>
+        rw [evalForm_update_not_mentions ρ x _ _ hm, evalForm_update_not_mentions ρ x _ _ hm]
+      | true =>
+        have hth := lp.h_T_below bc hbc hm
+        have hinc : increasing (sizes.getD bc.1 .zero) := by
+          by_cases hi : bc.1 < sizes.length
+          · exact lp.h_sizes_inc _ (by simp [List.getD, hi, List.getElem_mem hi])
+          · rw [getD_zero_of_ge sizes (Nat.le_of_not_lt hi)]; trivial
+        exact lemma1_threshold_stable ρ x (sizes.getD bc.1 .zero) bc.2 hinc
+          (by omega) (by omega)
+    · intro ab hab
+      by_cases hu : ab ∈ lp.unsettled
+      · have hspec := Classical.choose_spec (h_unsettled_all_nz ab hu)
+        have h_tn_ne : evalForm (update ρ x (x0 + lp.M * tn)) (sizes.getD ab.1 .zero) ≠
+            evalForm (update ρ x (x0 + lp.M * tn)) (sizes.getD ab.2 .zero) := fun heq =>
+          hnZ ⟨ab, hu, by rwa [hn_eq] at heq⟩
+        have h_t_ne : evalForm (update ρ x (x0 + lp.M * t)) (sizes.getD ab.1 .zero) ≠
+            evalForm (update ρ x (x0 + lp.M * t)) (sizes.getD ab.2 .zero) := by
+          have hall := (List.mem_filter.mp ht).2
+          have hmem : (Classical.choose (h_unsettled_all_nz ab hu),
+              degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero))) ∈ badPolys := by
+            apply List.mem_map.mpr
+            exact ⟨ab, hu, by simp [dif_pos hu]⟩
+          have hne0 := (List.all_eq_true.mp hall) _ hmem
+          simp only [bne_iff_ne, ne_eq] at hne0
+          intro heq
+          apply hne0
+          have := hspec.2.1 t
+          rw [evalForm_subForm, heq, Int.sub_self] at this
+          exact this.symm
+        exact ⟨fun h => (h_tn_ne h).elim, fun h => (h_t_ne h).elim⟩
+      · cases lp.h_settled ab hab hu with
+        | inl hall => exact ⟨fun _ => hall _, fun _ => hall _⟩
+        | inr hne => exact ⟨fun h => (hne _ h).elim, fun h => (hne _ h).elim⟩
+  have h_good_agrees : ∀ t ∈ good, agrees oracle domain answer (update ρ x (x0 + lp.M * t)) := by
+    intro t ht
+    have htr : t < lp.d + 1 + lp.E := List.mem_range.mp (List.mem_filter.mp ht).1
+    have h1 : x0 + lp.M * t < lp.T + lp.M * (lp.d + 1 + lp.E) := by
+      have hm1 : lp.M * (t + 1) ≤ lp.M * (lp.d + 1 + lp.E) := Nat.mul_le_mul_left lp.M htr
+      rw [Nat.mul_succ] at hm1
+      omega
+    exact h_on_bound (x0 + lp.M * t) h1
+  have hgood_nonempty : ∃ t_star, t_star ∈ good := by
+    have hlen' : lp.d + 1 ≤ good.length := hgood_len
+    cases hg : good with
+    | nil =>
+      rw [hg] at hlen'
+      simp at hlen'
+    | cons t _ => exact ⟨t, List.mem_cons_self _ _⟩
+  obtain ⟨t_star, ht_star⟩ := hgood_nonempty
+  rw [← hn_eq]
+  cases h_assume (update ρ x (x0 + lp.M * tn)) with
+  | inl hraised =>
+    obtain ⟨exc, hexc⟩ := hraised
+    have h_tn_eq : oracle (update ρ x (x0 + lp.M * tn)) = .raised exc :=
+      hexc _ (⟨fun _ _ => Iff.rfl, fun _ _ => Iff.rfl⟩) (by rwa [hn_eq])
+    have h_ts_eq : oracle (update ρ x (x0 + lp.M * t_star)) = .raised exc :=
+      hexc _ (h_same_piece t_star ht_star) (hvalid_all t_star)
+    have h_ts_ag := h_good_agrees t_star ht_star (hvalid_all t_star)
+    cases answer with
+    | refused e =>
+      simp only [agrees] at h_ts_ag ⊢
+      rw [h_ts_eq] at h_ts_ag
+      rw [h_tn_eq]
+      exact h_ts_ag
+    | known claim =>
+      obtain ⟨dims, hsh, _⟩ := h_ts_ag
+      rw [h_ts_eq] at hsh
+      contradiction
+  | inr hshaped =>
+    obtain ⟨fs, hfs_bounds, hfs_deg, hfs⟩ := hshaped
+    have h_tn_eq : oracle (update ρ x (x0 + lp.M * tn)) =
+        .shape (fs.map (evalPolyAxisExpr cmp sizes (update ρ x (x0 + lp.M * tn)))) :=
+      hfs _ (⟨fun _ _ => Iff.rfl, fun _ _ => Iff.rfl⟩) (by rwa [hn_eq])
+    cases answer with
+    | refused e =>
+      have h_ts_ag := h_good_agrees t_star ht_star (hvalid_all t_star)
+      have h_ts_eq := hfs _ (h_same_piece t_star ht_star) (hvalid_all t_star)
+      rw [h_ts_eq] at h_ts_ag
+      contradiction
+    | known claim =>
+      have h_ts_ag := h_good_agrees t_star ht_star (hvalid_all t_star)
+      have h_ts_eq := hfs _ (h_same_piece t_star ht_star) (hvalid_all t_star)
+      obtain ⟨dims_s, hsh_s, hlen_s, _⟩ := h_ts_ag
+      rw [h_ts_eq] at hsh_s
+      have hdims_s_eq := Outcome.shape.inj hsh_s
+      subst hdims_s_eq
+      refine ⟨fs.map (evalPolyAxisExpr cmp sizes (update ρ x (x0 + lp.M * tn))), h_tn_eq, ?_, ?_⟩
+      · simpa using hlen_s
+      · intro k hk
+        cases hck : claim[k] with
+        | none => trivial
+        | some f =>
+          have hk_fs : k < fs.length := by
+            have : fs.length = claim.length := by
+              rw [← hlen_s, List.length_map]
+            omega
+          let e := fs[k]
+          have he_mem : e ∈ fs := List.getElem_mem hk_fs
+          have h_dvd_mul : ∀ i : Nat, i < sizes.length →
+              mentionsForm x (sizes.getD i .zero) = true →
+              cmp.divisorOf i * periodForm (sizes.getD i .zero) ∣ lp.M := by
+            intro i hi hm
+            rw [Nat.mul_comm]
+            exact lp.h_M_sizes i hi hm
+          obtain ⟨p1, hp1len, hp1eval⟩ := lemma2_poly_axis_expr ρ x lp.M x0 hM_pos cmp sizes
+            (fun i _ => h_size_wf i) h_dvd_mul e (hfs_bounds e he_mem)
+          have hp1len' : p1.length ≤ lp.d + 1 := by
+            have hdeg_e := hfs_deg e he_mem x
+            have hd_out := lp.h_d_out rfl
+            omega
+          have hf_mem : f ∈ claimForms (.known claim) := by
+            unfold claimForms
+            apply List.mem_filterMap.mpr
+            exact ⟨some f, hck ▸ List.getElem_mem hk, rfl⟩
+          obtain ⟨p2, hp2len, hp2eval⟩ := lemma2_poly_shift_of_mentions ρ x lp.M x0 hM_pos f
+            (lp.h_claim_wf f hf_mem) (lp.h_M_claim f hf_mem)
+          have hp2len' : p2.length ≤ lp.d + 1 := Nat.le_trans hp2len (by
+            have := lp.h_d_claim f hf_mem; omega)
+          let pts : List Int := good.map (fun t : Nat => (t : Int))
+          have hpts_nd : pts.Nodup := List.Pairwise.map (fun t : Nat => (t : Int))
+            (fun _ _ hne heq => hne (Int.ofNat.inj heq)) hgood_nd
+          have hpts_len : lp.d + 1 ≤ pts.length := by simpa [pts] using hgood_len
+          have hagree_pts : ∀ z ∈ pts, polyEval p1 z = polyEval p2 z := by
+            intro z hz
+            obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hz
+            have h_t_ag := h_good_agrees t ht (hvalid_all t)
+            have h_t_eq := hfs _ (h_same_piece t ht) (hvalid_all t)
+            obtain ⟨dims_t, hsh_t, _, hmatch_t⟩ := h_t_ag
+            rw [h_t_eq] at hsh_t
+            have := hmatch_t k hk
+            rw [hck] at this
+            have hdt := Outcome.shape.inj hsh_t
+            subst hdt
+            have hgetD : (fs.map (evalPolyAxisExpr cmp sizes (update ρ x (x0 + lp.M * t)))).getD k 0 =
+                evalPolyAxisExpr cmp sizes (update ρ x (x0 + lp.M * t)) e := by
+              simp [List.getD, hk_fs, e]
+            rw [hgetD] at this
+            rw [← hp1eval t, ← hp2eval t, this]
+          have hall_eq := poly_eq_of_agree p1 p2 lp.d pts hpts_nd hp1len' hp2len' hpts_len hagree_pts (tn : Int)
+          have hgetD_n : (fs.map (evalPolyAxisExpr cmp sizes (update ρ x (x0 + lp.M * tn)))).getD k 0 =
+              evalPolyAxisExpr cmp sizes (update ρ x (x0 + lp.M * tn)) e := by
+            simp [List.getD, hk_fs, e]
+          dsimp only
+          rw [hgetD_n, hp1eval tn, hp2eval tn, hall_eq]
+
+/--
+Generalized Main Theorem (Deciding Set Soundness for Multi-Axis Polynomial Output Expressions):
+for any question with variables `vars`, output degree bound `outDeg`, `LineParamsPoly` for every
+variable `x ∈ vars`, and the zero-set `Z` already verified, agreement on the finite grid
+`∀ x ∈ vars, ρ x < T + M * (d + 1 + E)` implies agreement at EVERY assignment `ρ : Env`.
+-/
+theorem deciding_set_poly_sound
+    (oracle : Env → Outcome) (cmp : Compares) (sizes domain : List PolyForm) (answer : Answer)
+    (outDeg : Nat → Nat) (vars : List Nat)
+    (lp : ∀ x : Nat, LineParamsPoly cmp sizes domain answer outDeg x)
+    (h_assume : ObeysPolyAssumption oracle cmp sizes domain outDeg)
+    (h_on_Z : ∀ x ∈ vars, ∀ ρ : Env,
+      inZeroSet sizes (lp x).unsettled ρ → agrees oracle domain answer ρ)
+    (h_grid : ∀ ρ : Env,
+      (∀ x ∈ vars, ρ x < (lp x).T + (lp x).M * ((lp x).d + 1 + (lp x).E)) →
+      agrees oracle domain answer ρ) :
+    ∀ ρ : Env, agrees oracle domain answer ρ := by
+  let B := fun x => (lp x).T + (lp x).M * ((lp x).d + 1 + (lp x).E)
+  exact grid_sound vars B (agrees oracle domain answer)
+    (fun x hx ρ hbound =>
+      lemma3_one_line_poly oracle cmp sizes domain answer outDeg x (lp x) h_assume ρ
+        (fun n hnZ => h_on_Z x hx (update ρ x n) hnZ)
+        hbound)
+    h_grid
+
+/-! ### Generalized `computeSidePoly` and end-to-end soundness -/
+
+/-- Compute the `(T, M, d)` components of `computeSidePoly` for variable `x`. -/
+def computeSidePolyComponents (sizes domain : List PolyForm) (answer : Answer)
+    (cmp : Compares) (x outDeg : Nat) : Nat × Nat × Nat :=
+  let (t1, m1, d1) := sizes.enum.foldl (fun (acc : Nat × Nat × Nat) (pair : Nat × PolyForm) =>
+    let (t, m, d) := acc
+    let (axis, f) := pair
+    if mentionsForm x f then
+      let m' := Nat.lcm m (periodForm f * cmp.divisorOf axis)
+      let t' := (cmp.below.filter (fun bc => bc.1 == axis)).foldl
+        (fun tb bc => max tb (threshold f bc.2)) t
+      let d' := if isKnown answer then max d (degreeForm x f) else d
+      (t', m', d')
+    else
+      acc) (0, 1, if isKnown answer then outDeg else 0)
+  let t2 := domain.foldl (fun tb f =>
+    if mentionsForm x f then max tb (threshold f 0) else tb) t1
+  let (m2, d2) := (claimForms answer).foldl (fun (acc : Nat × Nat) f =>
+    let (m, d) := acc
+    if mentionsForm x f then
+      (Nat.lcm m (periodForm f), max d (degreeForm x f))
+    else
+      acc) (m1, d1)
+  (t2, m2, d2)
+
+/--
+Generalized `side = T + M * (d + 1 + E)` for variable `x`, taking an explicit output degree
+bound `outDeg` (matching `tests/deciding.py:_side` with `Compares.output_degree`).
+-/
+def computeSidePoly (sizes domain : List PolyForm) (answer : Answer)
+    (cmp : Compares) (x zeros outDeg : Nat) : Nat :=
+  let (t, m, d) := computeSidePolyComponents sizes domain answer cmp x outDeg
+  t + m * (d + 1 + zeros)
+
+/-- Generalized `side` bound computed directly from a list of output `PolyAxisExpr`s. -/
+def computeSidePolyExprs (sizes domain : List PolyForm) (answer : Answer)
+    (cmp : Compares) (outExprs : List PolyAxisExpr) (x zeros : Nat) : Nat :=
+  computeSidePoly sizes domain answer cmp x zeros (maxPolyAxisDegree sizes outExprs x)
+
+/-- With `outDeg = 0`, `computeSidePoly` reduces literally to `computeSide`. -/
+theorem computeSidePoly_zero_eq_computeSide
+    (sizes domain : List PolyForm) (answer : Answer) (cmp : Compares) (x zeros : Nat) :
+    computeSidePoly sizes domain answer cmp x zeros 0 =
+      computeSide sizes domain answer cmp x zeros := by
+  cases answer <;> rfl
+
+private theorem mem_enumFrom_of_lt {α : Type} :
+    ∀ (xs : List α) (start i : Nat) (hi : i < xs.length),
+      (start + i, xs[i]) ∈ xs.enumFrom start
+  | [], _, _, hi => (Nat.not_lt_zero _ hi).elim
+  | a :: as, start, 0, _ => by
+    simp [List.enumFrom]
+  | a :: as, start, i + 1, hi => by
+    simp only [List.enumFrom, List.mem_cons]
+    right
+    have hrec := mem_enumFrom_of_lt as (start + 1) i (Nat.lt_of_succ_lt_succ hi)
+    have hadd : start + 1 + i = start + (i + 1) := by omega
+    rw [hadd] at hrec
+    exact hrec
+
+private theorem mem_enum_of_lt {α : Type} (xs : List α) {i : Nat} (hi : i < xs.length) :
+    (i, xs[i]) ∈ xs.enum := by
+  simpa [List.enum] using mem_enumFrom_of_lt xs 0 i hi
+
+private theorem mem_of_mem_enumFrom {α : Type} :
+    ∀ (xs : List α) (start : Nat) {p : Nat × α}, p ∈ xs.enumFrom start → p.2 ∈ xs
+  | [], _, _, h => by simp [List.enumFrom] at h
+  | a :: as, start, p, h => by
+    simp only [List.enumFrom, List.mem_cons] at h
+    cases h with
+    | inl heq => subst heq; exact List.mem_cons_self _ _
+    | inr htail => exact List.mem_cons_of_mem _ (mem_of_mem_enumFrom as (start + 1) htail)
+
+private theorem mem_of_mem_enum {α : Type} {xs : List α} {p : Nat × α} (h : p ∈ xs.enum) :
+    p.2 ∈ xs :=
+  mem_of_mem_enumFrom xs 0 h
+
+private theorem sizes_foldl_invariants (cmp : Compares) (answer : Answer) (x : Nat) :
+    ∀ (pairs : List (Nat × PolyForm)) (t0 m0 d0 : Nat),
+      0 < m0 →
+      (∀ p ∈ pairs, increasing p.2) →
+      let res := pairs.foldl (fun (acc : Nat × Nat × Nat) (pair : Nat × PolyForm) =>
+        let (t, m, d) := acc
+        let (axis, f) := pair
+        if mentionsForm x f then
+          let m' := Nat.lcm m (periodForm f * cmp.divisorOf axis)
+          let t' := (cmp.below.filter (fun bc => bc.1 == axis)).foldl
+            (fun tb bc => max tb (threshold f bc.2)) t
+          let d' := if isKnown answer then max d (degreeForm x f) else d
+          (t', m', d')
+        else
+          acc) (t0, m0, d0)
+      t0 ≤ res.1 ∧
+      0 < res.2.1 ∧
+      m0 ∣ res.2.1 ∧
+      d0 ≤ res.2.2 ∧
+      (∀ p ∈ pairs, mentionsForm x p.2 = true →
+        periodForm p.2 * cmp.divisorOf p.1 ∣ res.2.1 ∧
+        (∀ bc ∈ cmp.below, bc.1 = p.1 → threshold p.2 bc.2 ≤ res.1))
+  | [], t0, m0, d0, hm0, _ =>
+    ⟨Nat.le_refl _, hm0, Nat.dvd_refl _, Nat.le_refl _, fun _ h => (List.not_mem_nil _ h).elim⟩
+  | (axis, f) :: rest, t0, m0, d0, hm0, hinc => by
+    have hf_inc : increasing f := hinc (axis, f) (List.mem_cons_self _ _)
+    have hrest_inc : ∀ p ∈ rest, increasing p.2 := fun p hp => hinc p (List.mem_cons_of_mem _ hp)
+    simp only [List.foldl_cons]
+    cases hm : mentionsForm x f with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have ih := sizes_foldl_invariants cmp answer x rest t0 m0 d0 hm0 hrest_inc
+      refine ⟨ih.1, ih.2.1, ih.2.2.1, ih.2.2.2.1, ?_⟩
+      intro p hp hpm
+      cases List.mem_cons.mp hp with
+      | inl heq =>
+        subst heq
+        simp [hm] at hpm
+      | inr htail =>
+        exact ih.2.2.2.2 p htail hpm
+    | true =>
+      simp only [↓reduceIte]
+      let m1 := Nat.lcm m0 (periodForm f * cmp.divisorOf axis)
+      let t1 := (cmp.below.filter (fun bc => bc.1 == axis)).foldl
+        (fun tb bc => max tb (threshold f bc.2)) t0
+      let d1 := if isKnown answer then max d0 (degreeForm x f) else d0
+      have hpf : 0 < periodForm f := periodForm_pos f (wfForm_of_increasing hf_inc)
+      have hm1_pos : 0 < m1 := nat_lcm_pos hm0 (Nat.mul_pos hpf (cmp.divisorOf_pos axis))
+      have ht0_le_t1 : t0 ≤ t1 := foldl_max_ge_init (fun bc : Nat × Int => threshold f bc.2) _ t0
+      have hd0_le_d1 : d0 ≤ d1 := by
+        dsimp only [d1]
+        cases isKnown answer <;> simp [Nat.le_max_left]
+      have ih := sizes_foldl_invariants cmp answer x rest t1 m1 d1 hm1_pos hrest_inc
+      refine ⟨Nat.le_trans ht0_le_t1 ih.1, ih.2.1,
+        Nat.dvd_trans (Nat.dvd_lcm_left _ _) ih.2.2.1,
+        Nat.le_trans hd0_le_d1 ih.2.2.2.1, ?_⟩
+      intro p hp hpm
+      cases List.mem_cons.mp hp with
+      | inl heq =>
+        subst heq
+        constructor
+        · exact Nat.dvd_trans (Nat.dvd_lcm_right _ _) ih.2.2.1
+        · intro bc hbc hax
+          have hmem_filt : bc ∈ cmp.below.filter (fun p => p.1 == axis) :=
+            List.mem_filter.mpr ⟨hbc, beq_iff_eq.mpr hax⟩
+          have hth_le_t1 : threshold f bc.2 ≤ t1 :=
+            foldl_max_ge_mem (fun p : Nat × Int => threshold f p.2) _ t0 hmem_filt
+          exact Nat.le_trans hth_le_t1 ih.1
+      | inr htail =>
+        exact ih.2.2.2.2 p htail hpm
+
+private theorem domain_foldl_invariants (x : Nat) :
+    ∀ (dom : List PolyForm) (t0 : Nat),
+      let res := dom.foldl (fun tb f =>
+        if mentionsForm x f then max tb (threshold f 0) else tb) t0
+      t0 ≤ res ∧ (∀ f ∈ dom, mentionsForm x f = true → threshold f 0 ≤ res)
+  | [], t0 => ⟨Nat.le_refl _, fun _ h => (List.not_mem_nil _ h).elim⟩
+  | f :: rest, t0 => by
+    simp only [List.foldl_cons]
+    cases hm : mentionsForm x f with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have ih := domain_foldl_invariants x rest t0
+      refine ⟨ih.1, ?_⟩
+      intro g hg hgm
+      cases List.mem_cons.mp hg with
+      | inl heq => subst heq; simp [hm] at hgm
+      | inr htail => exact ih.2 g htail hgm
+    | true =>
+      simp only [↓reduceIte]
+      have ih := domain_foldl_invariants x rest (max t0 (threshold f 0))
+      refine ⟨Nat.le_trans (Nat.le_max_left _ _) ih.1, ?_⟩
+      intro g hg hgm
+      cases List.mem_cons.mp hg with
+      | inl heq => subst heq; exact Nat.le_trans (Nat.le_max_right _ _) ih.1
+      | inr htail => exact ih.2 g htail hgm
+
+private theorem claim_foldl_invariants (x : Nat) :
+    ∀ (claims : List PolyForm) (m0 d0 : Nat),
+      0 < m0 →
+      (∀ f ∈ claims, wfForm f) →
+      let res := claims.foldl (fun (acc : Nat × Nat) f =>
+        let (m, d) := acc
+        if mentionsForm x f then
+          (Nat.lcm m (periodForm f), max d (degreeForm x f))
+        else
+          acc) (m0, d0)
+      0 < res.1 ∧
+      m0 ∣ res.1 ∧
+      d0 ≤ res.2 ∧
+      (∀ f ∈ claims, mentionsForm x f = true → periodForm f ∣ res.1) ∧
+      (∀ f ∈ claims, degreeForm x f ≤ res.2)
+  | [], m0, d0, hm0, _ =>
+    ⟨hm0, Nat.dvd_refl _, Nat.le_refl _,
+      fun _ h => (List.not_mem_nil _ h).elim,
+      fun _ h => (List.not_mem_nil _ h).elim⟩
+  | f :: rest, m0, d0, hm0, hwf => by
+    have hf_wf : wfForm f := hwf f (List.mem_cons_self _ _)
+    have hrest_wf : ∀ g ∈ rest, wfForm g := fun g hg => hwf g (List.mem_cons_of_mem _ hg)
+    simp only [List.foldl_cons]
+    cases hm : mentionsForm x f with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have ih := claim_foldl_invariants x rest m0 d0 hm0 hrest_wf
+      refine ⟨ih.1, ih.2.1, ih.2.2.1, ?_, ?_⟩
+      · intro g hg hgm
+        cases List.mem_cons.mp hg with
+        | inl heq => subst heq; simp [hm] at hgm
+        | inr htail => exact ih.2.2.2.1 g htail hgm
+      · intro g hg
+        cases List.mem_cons.mp hg with
+        | inl heq =>
+          subst heq
+          rw [degreeForm_eq_zero_of_not_mentions x g hm]
+          exact Nat.zero_le _
+        | inr htail => exact ih.2.2.2.2 g htail
+    | true =>
+      simp only [↓reduceIte]
+      let m1 := Nat.lcm m0 (periodForm f)
+      let d1 := max d0 (degreeForm x f)
+      have hm1_pos : 0 < m1 := nat_lcm_pos hm0 (periodForm_pos f hf_wf)
+      have ih := claim_foldl_invariants x rest m1 d1 hm1_pos hrest_wf
+      refine ⟨ih.1,
+        Nat.dvd_trans (Nat.dvd_lcm_left _ _) ih.2.1,
+        Nat.le_trans (Nat.le_max_left _ _) ih.2.2.1, ?_, ?_⟩
+      · intro g hg hgm
+        cases List.mem_cons.mp hg with
+        | inl heq => subst heq; exact Nat.dvd_trans (Nat.dvd_lcm_right _ _) ih.2.1
+        | inr htail => exact ih.2.2.2.1 g htail hgm
+      · intro g hg
+        cases List.mem_cons.mp hg with
+        | inl heq => subst heq; exact Nat.le_trans (Nat.le_max_right _ _) ih.2.2.1
+        | inr htail => exact ih.2.2.2.2 g htail
+
+/-- Build a verified `LineParamsPoly` directly from `computeSidePolyComponents`. -/
+def lineParamsOfComputeSidePoly
+    (cmp : Compares) (sizes domain : List PolyForm) (answer : Answer)
+    (outDeg : Nat → Nat) (x zeros : Nat) (unsettled : List (Nat × Nat))
+    (h_domain_inc : ∀ f ∈ domain, increasing f)
+    (h_sizes_inc : ∀ f ∈ sizes, increasing f)
+    (h_claim_wf : ∀ f ∈ claimForms answer, wfForm f)
+    (h_settled : ∀ ab ∈ cmp.equal, ab ∉ unsettled →
+      (∀ ρ : Env, evalForm ρ (sizes.getD ab.1 .zero) = evalForm ρ (sizes.getD ab.2 .zero)) ∨
+      (∀ ρ : Env, evalForm ρ (sizes.getD ab.1 .zero) ≠ evalForm ρ (sizes.getD ab.2 .zero)))
+    (h_E_sum : (unsettled.map (fun ab =>
+      degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)))).sum ≤ zeros) :
+    LineParamsPoly cmp sizes domain answer outDeg x :=
+  let s_res := sizes.enum.foldl (fun (acc : Nat × Nat × Nat) (pair : Nat × PolyForm) =>
+    let (t, m, d) := acc
+    let (axis, f) := pair
+    if mentionsForm x f then
+      let m' := Nat.lcm m (periodForm f * cmp.divisorOf axis)
+      let t' := (cmp.below.filter (fun bc => bc.1 == axis)).foldl
+        (fun tb bc => max tb (threshold f bc.2)) t
+      let d' := if isKnown answer then max d (degreeForm x f) else d
+      (t', m', d')
+    else
+      acc) (0, 1, if isKnown answer then outDeg x else 0)
+  have hs_inv := sizes_foldl_invariants cmp answer x sizes.enum 0 1
+    (if isKnown answer then outDeg x else 0) (by decide)
+    (fun p hp => h_sizes_inc p.2 (mem_of_mem_enum hp))
+  have hd_inv := domain_foldl_invariants x domain s_res.1
+  have hc_inv := claim_foldl_invariants x (claimForms answer) s_res.2.1 s_res.2.2
+    hs_inv.2.1 h_claim_wf
+  let comp := computeSidePolyComponents sizes domain answer cmp x (outDeg x)
+  { T := comp.1
+    M := comp.2.1
+    d := comp.2.2
+    E := zeros
+    hM_pos := hc_inv.1
+    h_domain_inc := h_domain_inc
+    h_sizes_inc := h_sizes_inc
+    h_claim_wf := h_claim_wf
+    h_T_below := fun bc hbc hm => by
+      by_cases hi : bc.1 < sizes.length
+      · have hget : sizes.getD bc.1 .zero = sizes[bc.1] := by simp [List.getD, hi]
+        rw [hget] at hm ⊢
+        have hmem := mem_enum_of_lt sizes hi
+        have hth := (hs_inv.2.2.2.2 (bc.1, sizes[bc.1]) hmem hm).2 bc hbc rfl
+        exact Nat.le_trans hth hd_inv.1
+      · rw [getD_zero_of_ge sizes (Nat.le_of_not_lt hi)] at hm
+        simp [mentionsForm] at hm
+    h_T_domain := fun f hf hm => hd_inv.2 f hf hm
+    h_M_sizes := fun i hi hm => by
+      have hget : sizes.getD i .zero = sizes[i] := by simp [List.getD, hi]
+      rw [hget] at hm ⊢
+      have hmem := mem_enum_of_lt sizes hi
+      have hdvd1 := (hs_inv.2.2.2.2 (i, sizes[i]) hmem hm).1
+      exact Nat.dvd_trans hdvd1 hc_inv.2.1
+    h_M_claim := fun f hf hm => hc_inv.2.2.2.1 f hf hm
+    h_d_out := fun hk => by
+      have h1 : (if isKnown answer then outDeg x else 0) ≤ s_res.2.2 := hs_inv.2.2.2.1
+      rw [hk] at h1
+      simp only [↓reduceIte] at h1
+      exact Nat.le_trans h1 hc_inv.2.2.1
+    h_d_claim := fun f hf => hc_inv.2.2.2.2 f hf
+    unsettled := unsettled
+    h_settled := h_settled
+    h_E_sum := h_E_sum }
+
+/--
+End-to-end soundness of `computeSidePoly`: agreeing on the zero-set `Z` and on the finite grid
+bounded directly by `computeSidePoly sizes domain answer cmp x (zeros x) (outDeg x)` implies
+agreement at EVERY assignment `ρ : Env`.
+-/
+theorem computeSidePoly_sound
+    (oracle : Env → Outcome) (cmp : Compares) (sizes domain : List PolyForm) (answer : Answer)
+    (outDeg : Nat → Nat) (vars : List Nat)
+    (unsettled : Nat → List (Nat × Nat)) (zeros : Nat → Nat)
+    (h_assume : ObeysPolyAssumption oracle cmp sizes domain outDeg)
+    (h_domain_inc : ∀ f ∈ domain, increasing f)
+    (h_sizes_inc : ∀ f ∈ sizes, increasing f)
+    (h_claim_wf : ∀ f ∈ claimForms answer, wfForm f)
+    (h_settled : ∀ x : Nat, ∀ ab ∈ cmp.equal, ab ∉ unsettled x →
+      (∀ ρ : Env, evalForm ρ (sizes.getD ab.1 .zero) = evalForm ρ (sizes.getD ab.2 .zero)) ∨
+      (∀ ρ : Env, evalForm ρ (sizes.getD ab.1 .zero) ≠ evalForm ρ (sizes.getD ab.2 .zero)))
+    (h_E_sum : ∀ x : Nat, ((unsettled x).map (fun ab =>
+      degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)))).sum ≤ zeros x)
+    (h_on_Z : ∀ x ∈ vars, ∀ ρ : Env,
+      inZeroSet sizes (unsettled x) ρ → agrees oracle domain answer ρ)
+    (h_grid : ∀ ρ : Env,
+      (∀ x ∈ vars, ρ x < computeSidePoly sizes domain answer cmp x (zeros x) (outDeg x)) →
+      agrees oracle domain answer ρ) :
+    ∀ ρ : Env, agrees oracle domain answer ρ :=
+  deciding_set_poly_sound oracle cmp sizes domain answer outDeg vars
+    (fun x => lineParamsOfComputeSidePoly cmp sizes domain answer outDeg x (zeros x) (unsettled x)
+      h_domain_inc h_sizes_inc h_claim_wf (h_settled x) (h_E_sum x))
+    h_assume h_on_Z h_grid
+
+/--
+End-to-end soundness of `computeSidePolyExprs` when the oracle's output axes are bounded in
+degree by a fixed list of `PolyAxisExpr` templates `outExprs`.
+-/
+theorem computeSidePolyExprs_sound
+    (oracle : Env → Outcome) (cmp : Compares) (sizes domain : List PolyForm) (answer : Answer)
+    (outExprs : List PolyAxisExpr) (vars : List Nat)
+    (unsettled : Nat → List (Nat × Nat)) (zeros : Nat → Nat)
+    (h_assume : ObeysPolyAssumption oracle cmp sizes domain (maxPolyAxisDegree sizes outExprs))
+    (h_domain_inc : ∀ f ∈ domain, increasing f)
+    (h_sizes_inc : ∀ f ∈ sizes, increasing f)
+    (h_claim_wf : ∀ f ∈ claimForms answer, wfForm f)
+    (h_settled : ∀ x : Nat, ∀ ab ∈ cmp.equal, ab ∉ unsettled x →
+      (∀ ρ : Env, evalForm ρ (sizes.getD ab.1 .zero) = evalForm ρ (sizes.getD ab.2 .zero)) ∨
+      (∀ ρ : Env, evalForm ρ (sizes.getD ab.1 .zero) ≠ evalForm ρ (sizes.getD ab.2 .zero)))
+    (h_E_sum : ∀ x : Nat, ((unsettled x).map (fun ab =>
+      degreeForm x (subForm (sizes.getD ab.1 .zero) (sizes.getD ab.2 .zero)))).sum ≤ zeros x)
+    (h_on_Z : ∀ x ∈ vars, ∀ ρ : Env,
+      inZeroSet sizes (unsettled x) ρ → agrees oracle domain answer ρ)
+    (h_grid : ∀ ρ : Env,
+      (∀ x ∈ vars, ρ x < computeSidePolyExprs sizes domain answer cmp outExprs x (zeros x)) →
+      agrees oracle domain answer ρ) :
+    ∀ ρ : Env, agrees oracle domain answer ρ :=
+  computeSidePoly_sound oracle cmp sizes domain answer (maxPolyAxisDegree sizes outExprs)
+    vars unsettled zeros h_assume h_domain_inc h_sizes_inc h_claim_wf h_settled h_E_sum
+    h_on_Z h_grid
+
 end ShaperulesProofs.Deciding
 

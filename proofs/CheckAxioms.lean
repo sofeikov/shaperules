@@ -18,6 +18,22 @@ import ShaperulesProofs
 #print axioms ShaperulesProofs.Deciding.deciding_set_sound
 #print axioms ShaperulesProofs.Deciding.computeSide_eq_grid_bound
 
+-- Generalized multi-axis polynomial deciding-set theorems (Artifact 2C)
+#print axioms ShaperulesProofs.Deciding.evalPolyAxisExpr_of_axisFormula
+#print axioms ShaperulesProofs.Deciding.polyAxisInBounds_of_axisFormula
+#print axioms ShaperulesProofs.Deciding.polyAxisDegree_of_axisFormula
+#print axioms ShaperulesProofs.Deciding.degreeForm_eq_zero_of_not_mentions
+#print axioms ShaperulesProofs.Deciding.degreeForm_subForm
+#print axioms ShaperulesProofs.Deciding.lemma2_poly_shift_of_mentions
+#print axioms ShaperulesProofs.Deciding.lemma2_poly_axis_expr
+#print axioms ShaperulesProofs.Deciding.obeysPolyAssumption_mono
+#print axioms ShaperulesProofs.Deciding.obeysPolyAssumption_of_obeysAssumption
+#print axioms ShaperulesProofs.Deciding.lemma3_one_line_poly
+#print axioms ShaperulesProofs.Deciding.deciding_set_poly_sound
+#print axioms ShaperulesProofs.Deciding.computeSidePoly_zero_eq_computeSide
+#print axioms ShaperulesProofs.Deciding.computeSidePoly_sound
+#print axioms ShaperulesProofs.Deciding.computeSidePolyExprs_sound
+
 -- View factorization theorems (docs/internals/graph-repair-design.md §2.1-2.3)
 #print axioms ShaperulesProofs.ViewFactorization.box_nonempty_iff_no_zero
 #print axioms ShaperulesProofs.ViewFactorization.split_preserves_phi

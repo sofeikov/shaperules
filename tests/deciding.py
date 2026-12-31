@@ -26,7 +26,7 @@ import shaperules as sr
 from shaperules import ANY, Known, Refused
 from shaperules.forms import Floor, PolyForm
 
-from .oracle import EXCEPTIONS, at, call, matches
+from .oracle import at, call, matches, refused_as
 
 Axis = tuple[int, int]
 """An axis of an operand: (operand, axis), both counted from 0."""
@@ -42,8 +42,11 @@ class Compares:
     A piece is a set of operand sizes on which every comparison below comes
     out the same. The assumption is that on one piece NumPy either raises
     one class of exception throughout, or returns a shape of one rank whose
-    every axis is one formula `(a*s + b) // q` of one operand size `s`, with
-    `q` that axis's divisor (or a constant).
+    every axis is a fixed polynomial expression (`PolyAxisExpr`) over
+    operand sizes (constants, single-axis affine-floor `(a*s + b) // q` with
+    `q` that axis's divisor, sums, and products), whose degree in any name
+    is bounded by `output_degree` (or the maximum single-axis operand degree
+    when `output_degree` is None).
 
     Attributes:
         below: For an axis, the constants `c` for which NumPy may ask
@@ -52,11 +55,18 @@ class Compares:
         divisor: For an axis, the `q` of the formulas, a slice's step. 1
             where not given.
         equal: Pairs of axes whose sizes NumPy compares with each other.
+        output_degree: Optional callback `(sizes, name) -> int` giving an
+            upper bound on the degree in `name` of every output axis
+            expression (needed when an op multiplies operand sizes, such as
+            `outer`, `tile`, `repeat`, or `axis=None` flattening). None
+            means every output axis has degree at most the maximum degree of
+            the operand sizes (covering single-axis ops and linear sums).
     """
 
     below: Mapping[Axis, tuple[int, ...]] = field(default_factory=dict)
     divisor: Mapping[Axis, int] = field(default_factory=dict)
     equal: tuple[tuple[Axis, Axis], ...] = ()
+    output_degree: Callable[[Mapping[Axis, PolyForm], str], int] | None = None
 
 
 @dataclass(frozen=True)
@@ -290,6 +300,8 @@ def _side(question: _Question, compares: Compares, name: str, zeros: int) -> int
     m = 1
     t = 0
     d = 0
+    if question.claim is not None and compares.output_degree is not None:
+        d = compares.output_degree(question.sizes, name)
     for axis, form in question.sizes.items():
         if name not in names_of(form):
             continue
@@ -352,7 +364,7 @@ def hold(
             assert not isinstance(real, BaseException), where
             assert matches(answer.value, dict(sizes), real), where
         elif isinstance(answer, Refused):
-            assert isinstance(real, EXCEPTIONS[answer.refusal.raises]), where
+            assert refused_as(real, answer.refusal.raises), where
 
 
 def hold_cases(
@@ -378,8 +390,10 @@ def hold_cases(
         if isinstance(claimed, Known):
             assert not isinstance(real, BaseException), where
             assert matches(claimed.value, dict(sizes), real), where
+        elif isinstance(claimed, sr.Unknown):
+            continue
         else:
-            assert isinstance(real, EXCEPTIONS[claimed.refusal.raises]), where
+            assert refused_as(real, claimed.refusal.raises), where
 
 
 # Pieces, for the report and for testing the assumption.
