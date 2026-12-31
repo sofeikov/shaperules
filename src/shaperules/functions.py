@@ -970,12 +970,15 @@ def _in_bounds(name: str, operand: Sizes, fixed: int, written: int | None, indic
         # NumPy checks no index of an array that holds no element.
         return out
     fits: Condition | None = None
+    settled: bool | None = None
     if not any(isinstance(d, AnyDim) for d in operand):
         fits = compare(size, ">=", most)
         for d in operand:
             fits = fits | compare(d, "==", 0)
-        if fits == TRUE:
-            # As for `(5*n,)` and kth 2: either n is 0 or 5*n is at least 5.
+        # Asked with no facts as with an empty `Facts`: `with_cases` narrows the cases only under facts.
+        settled = fits.under(ACTIVE.get())
+        if settled:
+            # As for `(5*n,)` and kth 2, or `(2, n*m)` and kth 1 of it all: either n is 0 or 5*n is at least 5.
             return out
     empty_when_large = any(below_when_large(d, 1) for d in operand)
     late = next(((k, need) for k, need in needs if at_most(size, need - 1)), None)
@@ -993,6 +996,8 @@ def _in_bounds(name: str, operand: Sizes, fixed: int, written: int | None, indic
     if fits is None:
         return answer
     held, first = fits, next(k for k, need in needs if need == most)
+    if settled is False:
+        return _out_of_bounds(name, first, size, fixed, written)
     return with_cases(answer, [lambda: either(held, out, _out_of_bounds(name, first, size, fixed, written))])
 
 

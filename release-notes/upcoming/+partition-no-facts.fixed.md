@@ -1,0 +1,1 @@
+`partition` and `argpartition` prove with no facts what they prove with an empty `Facts()`: `partition((2, "n*m"), 1, None)` is `Known`, since the array is empty or holds at least 2 elements, and an index that fits at no size is `Refused`.
