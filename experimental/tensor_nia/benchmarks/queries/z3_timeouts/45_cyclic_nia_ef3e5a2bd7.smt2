@@ -2,7 +2,7 @@
 ; sha256: ef3e5a2bd7c3f00d8c82e282d7b7ce271edcee3c3ecbd49b376ba3fb5940d4b6
 ; bucket: Cyclic_NIA
 ; subtags: has_disjunction, has_floor, has_power_gt1, quadratic_only
-; dims: vars=3 (dim=3, idx=0, any=0) atoms=17 nl_atoms=6 max_deg=2
+; dims: vars=3 (dim=3, idx=0, any=0) atoms=17 nl_atoms=3 max_deg=2
 ; entry_points: joint_unsat
 ; caller_modules: _assemble
 ; workloads: tests/test_cases.py::test_the_likely_reading_is_a_case

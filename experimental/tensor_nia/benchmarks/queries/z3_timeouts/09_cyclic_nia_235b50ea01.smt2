@@ -2,7 +2,7 @@
 ; sha256: 235b50ea01f540998e6915da46f7af3c406bfea3cffb06d85371b2a54b94d885
 ; bucket: Cyclic_NIA
 ; subtags: disguised_factored_product, has_disjunction, has_floor, nonlinear_in_floor, quadratic_only
-; dims: vars=3 (dim=3, idx=0, any=0) atoms=12 nl_atoms=5 max_deg=2
+; dims: vars=3 (dim=3, idx=0, any=0) atoms=11 nl_atoms=4 max_deg=2
 ; entry_points: joint_unsat
 ; caller_modules: direct_smt
 ; workloads: tests/test_smt.py::test_sizes_tried_first_change_no_answer

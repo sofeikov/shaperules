@@ -2,7 +2,7 @@
 ; sha256: 90a7c9e9e8f2998020ed78aceef728bf4b657ad02b381e7b57d7a889f0d226c1
 ; bucket: Mixed_Poly_Single_NL
 ; subtags: has_power_gt1
-; dims: vars=4 (dim=4, idx=0, any=0) atoms=6 nl_atoms=1 max_deg=3
+; dims: vars=4 (dim=4, idx=0, any=0) atoms=5 nl_atoms=1 max_deg=3
 ; entry_points: prove_poly
 ; caller_modules: direct_smt
 ; workloads: tests/test_smt.py::test_a_stated_difference_without_a_name_ends

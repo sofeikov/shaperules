@@ -1196,6 +1196,29 @@ def _is_trivial_nonneg_ineq(diff: Poly, op: RelOp, nonneg_vars: set[VarAtom]) ->
     return False
 
 
+def drop_trivial_nonneg_atoms(atoms: Sequence[AtomicCheck]) -> tuple[AtomicCheck, ...]:
+    """Drop nonlinear atoms trivially implied by non-negativity of their terms.
+
+    Infers variables guaranteed `>= 0` from top-level linear bounds in `atoms`, then
+    filters out any nonlinear inequality `diff op 0` whose terms are all provably
+    non-negative (such as `m*m >= 0`, `n*n + 1 >= 0`, or `a*b + c >= 0` under
+    `a, b, c >= 0`). Shared by `classify_assertions` and downstream IR lowerings so
+    bucket classification and fragment lowering agree on trivial sign guards.
+
+    Args:
+        atoms: Sequence of normalized `AtomicCheck` predicates.
+
+    Returns:
+        Tuple of surviving `AtomicCheck` predicates in their original order.
+    """
+    nonneg_vars = _collect_nonneg_vars(atoms)
+    return tuple(
+        atom
+        for atom in atoms
+        if not (atom.is_nonlinear and _is_trivial_nonneg_ineq(atom.diff, atom.op, nonneg_vars))
+    )
+
+
 def _infer_upper_bounds(atoms: Sequence[AtomicCheck], all_vars: set[VarAtom]) -> tuple[bool, int | None]:
     """Propagate sound upper bounds on all variables from top-level conjuncts.
 
@@ -1601,18 +1624,16 @@ def classify_assertions(assertions: Sequence[Any], z3: Any | None = None) -> Cla
     mixed_nl_atoms: list[AtomicCheck] = []
     pure_bound_atoms: list[AtomicCheck] = []
 
-    nonneg_vars = _collect_nonneg_vars(atoms)
-    effective_atoms: list[AtomicCheck] = []
+    for atom in atoms:
+        all_vars.update(atom.variables)
+
+    effective_atoms = list(drop_trivial_nonneg_atoms(atoms))
 
     has_floor = False
     has_mod = False
     nonlinear_in_floor = False
     nonlinear_in_mod = False
-    for atom in atoms:
-        all_vars.update(atom.variables)
-        if atom.is_nonlinear and _is_trivial_nonneg_ineq(atom.diff, atom.op, nonneg_vars):
-            continue
-        effective_atoms.append(atom)
+    for atom in effective_atoms:
         max_degree = max(max_degree, atom.degree)
         max_const_bits = max(max_const_bits, _poly_max_const_bits(atom.diff))
         hf, hm, nlf, nlm = _scan_poly_divmod(atom.diff)
@@ -1853,6 +1874,100 @@ def _analyze_lia_mdo_coupling(
             any_interface = True
 
     return CouplingKind.SINGLE_VAR_INTERFACE if any_interface else CouplingKind.DECOUPLED
+
+
+def _is_smt_int_literal(expr: Any, z3: Any) -> bool:
+    """Return whether a Z3 integer expression is a numeral or negated numeral.
+
+    Args:
+        expr: Z3 AST expression to inspect.
+        z3: Loaded `z3` module.
+
+    Returns:
+        `True` if `expr` is an integer literal `k` or unary negation `(- k)`.
+    """
+    if z3.is_int_value(expr):
+        return True
+    return bool(
+        expr.decl().kind() == z3.Z3_OP_UMINUS
+        and len(expr.children()) == 1
+        and z3.is_int_value(expr.arg(0))
+    )
+
+
+def smt_logic_for_assertions(assertions: Sequence[Any], z3: Any | None = None) -> SmtLogic:
+    """Choose the tightest valid SMT-LIB2 logic (`QF_LIA` or `QF_NIA`) from raw assertion syntax.
+
+    Returns `SmtLogic.QF_LIA` only when no term anywhere in `assertions` (including
+    trivial non-negative guards skipped by `classify_assertions`) multiplies two
+    non-numeral terms, uses integer exponentiation, or divides/mods by a non-constant
+    or zero divisor.
+
+    Args:
+        assertions: Sequence of Z3 boolean assertions to inspect.
+        z3: Optional loaded `z3` module (imported lazily if omitted).
+
+    Returns:
+        `SmtLogic.QF_LIA` if the raw syntax is purely linear, else `SmtLogic.QF_NIA`.
+    """
+    if z3 is None:
+        import z3 as z3_mod
+
+        z3 = z3_mod
+
+    seen: set[int] = set()
+    stack: list[Any] = list(assertions)
+    while stack:
+        node = stack.pop()
+        nid = node.get_id()
+        if nid in seen:
+            continue
+        seen.add(nid)
+        kind = node.decl().kind()
+        children = node.children()
+        if kind == z3.Z3_OP_MUL:
+            non_lit = sum(1 for ch in children if not _is_smt_int_literal(ch, z3))
+            if non_lit >= 2:
+                return SmtLogic.QF_NIA
+        elif kind == z3.Z3_OP_POWER:
+            return SmtLogic.QF_NIA
+        elif kind in (z3.Z3_OP_IDIV, z3.Z3_OP_MOD, z3.Z3_OP_REM):
+            if len(children) != 2 or not _is_smt_int_literal(children[1], z3):
+                return SmtLogic.QF_NIA
+            divisor = children[1]
+            if z3.is_int_value(divisor) and divisor.as_long() == 0:
+                return SmtLogic.QF_NIA
+        stack.extend(children)
+    return SmtLogic.QF_LIA
+
+
+def smt_logic_for_smt2(smt2_text: str, z3: Any | None = None) -> SmtLogic:
+    """Choose `SmtLogic.QF_LIA` or `SmtLogic.QF_NIA` directly from SMT-LIB2 script text.
+
+    Strips header directives (`;`, `set-logic`, `set-info`, `check-sat`), parses the
+    declarations and assertions in a fresh Z3 context, and checks the parsed AST via
+    `smt_logic_for_assertions`.
+
+    Args:
+        smt2_text: Raw SMT-LIB2 script text (with or without headers).
+        z3: Optional loaded `z3` module (imported lazily if omitted).
+
+    Returns:
+        `SmtLogic.QF_LIA` if the parsed assertions contain no nonlinear term, else
+        `SmtLogic.QF_NIA`.
+    """
+    if z3 is None:
+        import z3 as z3_mod
+
+        z3 = z3_mod
+
+    clean = "\n".join(
+        ln
+        for ln in smt2_text.splitlines()
+        if not ln.lstrip().startswith((";", "(set-logic", "(set-info", "(check-sat"))
+    )
+    parsed = list(z3.parse_smt2_string(clean, ctx=z3.Context()))
+    return smt_logic_for_assertions(parsed, z3=z3)
 
 
 def assertions_to_smt2(

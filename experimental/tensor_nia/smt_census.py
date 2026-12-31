@@ -35,11 +35,12 @@ from typing import Any
 from experimental.tensor_nia.smt_classifier import (
     ALL_FRAGMENTS,
     Fragment,
-    SmtLogic,
     SmtStatus,
     Subtag,
     assertions_to_smt2,
     classify_assertions,
+    smt_logic_for_assertions,
+    smt_logic_for_smt2,
 )
 
 # ---------------------------------------------------------------------------
@@ -269,7 +270,7 @@ class _CensusRecorder:
         verdict_str = str(verdict)
         try:
             cls = classify_assertions(assertions, z3=z3)
-            logic = SmtLogic.QF_LIA if cls.bucket == Fragment.QF_LIA else SmtLogic.QF_NIA
+            logic = smt_logic_for_assertions(assertions, z3=z3)
             smt_status = (
                 SmtStatus.SAT
                 if verdict_str == Verdict.SAT
@@ -1583,7 +1584,8 @@ def _export_corpus(
             for ln in raw.splitlines()
             if not ln.startswith(("; ", "(set-logic", "(set-info :status"))
         ]
-        logic = SmtLogic.QF_LIA if cls["bucket"] == Fragment.QF_LIA else SmtLogic.QF_NIA
+        body_text = "\n".join(body_lines).strip()
+        logic = smt_logic_for_smt2(body_text)
         status = (
             SmtStatus.SAT
             if e["primary_verdict"] == Verdict.SAT
@@ -1613,7 +1615,7 @@ def _export_corpus(
             f"(set-logic {logic})",
             f"(set-info :status {status})",
         ]
-        return "\n".join(header) + "\n" + "\n".join(body_lines).strip() + "\n"
+        return "\n".join(header) + "\n" + body_text + "\n"
 
     manifest: list[dict[str, Any]] = []
     exported_digests: set[str] = set()

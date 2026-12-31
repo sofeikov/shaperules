@@ -6,9 +6,10 @@ import json
 from pathlib import Path
 
 import z3
-from experimental.tensor_nia.smt_census import CaptureSource, capture_queries
+from experimental.tensor_nia.smt_census import CaptureSource, Verdict, _export_corpus, capture_queries
 from experimental.tensor_nia.smt_classifier import (
     Fragment,
+    SmtLogic,
     SmtStatus,
     Subtag,
     VarAtom,
@@ -17,6 +18,8 @@ from experimental.tensor_nia.smt_classifier import (
     _PolyBuilder,
     assertions_to_smt2,
     classify_assertions,
+    smt_logic_for_assertions,
+    smt_logic_for_smt2,
 )
 
 import shaperules as sr
@@ -392,16 +395,71 @@ def test_capture_hook_records_queries_without_breaking_shaperules(tmp_path: Path
     assert Fragment.QF_MDO in buckets
 
 
+def test_qf_lia_bucket_with_skipped_nonlinear_atom_emits_qf_nia_logic(tmp_path: Path) -> None:
+    """Queries classified as `QF_LIA` whose raw text retains a skipped product export `(set-logic QF_NIA)`.
+
+    Args:
+        tmp_path: Pytest temporary directory for the exported `.smt2` corpus.
+    """
+    ctx, (k, m) = _vars("v:k", "v:m")
+    assertions = [k >= 0, m >= 0, k * m >= -2, k + m <= 10]
+    cls = classify_assertions(assertions, z3=z3)
+    assert cls.bucket is Fragment.QF_LIA
+    assert smt_logic_for_assertions(assertions, z3=z3) is SmtLogic.QF_NIA
+
+    smt2_body, digest = assertions_to_smt2(assertions, ctx=ctx, logic=SmtLogic.QF_NIA, z3=z3)
+    assert smt_logic_for_smt2(smt2_body, z3=z3) is SmtLogic.QF_NIA
+
+    entry = {
+        "digest": digest,
+        "smt2_body": smt2_body,
+        "classification": cls.to_dict(),
+        "primary_verdict": Verdict.SAT,
+        "verdicts": {"sat": 1},
+        "max_duration_ms": 1.0,
+        "any_unknown": False,
+        "any_hit_largest_unsat_core": False,
+        "entry_points": ["unit"],
+        "caller_modules": ["unit"],
+        "workloads": ["unit"],
+        "rlimits": [0],
+    }
+    manifest = _export_corpus({digest: entry}, tmp_path)
+    assert len(manifest) == 1
+    exported_text = (tmp_path / manifest[0]["rel_path"]).read_text(encoding="utf-8")
+    assert "; bucket: QF_LIA" in exported_text
+    assert "(set-logic QF_NIA)" in exported_text
+    assert "(set-logic QF_LIA)" not in exported_text
+
+    # Purely linear queries without skipped products still emit `(set-logic QF_LIA)`.
+    ctx_lin, (x, y) = _vars("v:x", "v:y")
+    lin_assertions = [x >= 0, y >= 0, 2 * x - 3 * y <= 5, (x + 1) / 2 == y]
+    assert smt_logic_for_assertions(lin_assertions, z3=z3) is SmtLogic.QF_LIA
+    lin_smt2, lin_digest = assertions_to_smt2(lin_assertions, ctx=ctx_lin, logic=SmtLogic.QF_LIA, z3=z3)
+    assert smt_logic_for_smt2(lin_smt2, z3=z3) is SmtLogic.QF_LIA
+    lin_entry = {
+        **entry,
+        "digest": lin_digest,
+        "smt2_body": lin_smt2,
+        "classification": classify_assertions(lin_assertions, z3=z3).to_dict(),
+    }
+    lin_manifest = _export_corpus({lin_digest: lin_entry}, tmp_path / "lin")
+    lin_exported = (tmp_path / "lin" / lin_manifest[0]["rel_path"]).read_text(encoding="utf-8")
+    assert "(set-logic QF_LIA)" in lin_exported
+
+
 def test_committed_smt2_benchmarks_parse_in_z3() -> None:
-    """Every committed `.smt2` showcase file parses in Z3 and matches its `; bucket:` label."""
+    """Every committed `.smt2` showcase file parses in Z3 and matches its header metadata."""
     queries_dir = _EXP_DIR / "benchmarks" / "queries"
     smt2_files = sorted(queries_dir.rglob("*.smt2"))
-    assert len(smt2_files) >= 90
+    assert len(smt2_files) == 96
     for path in smt2_files:
         text = path.read_text(encoding="utf-8")
         lines = text.splitlines()
         header_buckets = [ln.split(": ", 1)[1] for ln in lines if ln.startswith("; bucket: ")]
         assert len(header_buckets) == 1, path
+        header_dims = [ln for ln in lines if ln.startswith("; dims: ")]
+        assert len(header_dims) == 1, path
         clean = "\n".join(
             ln
             for ln in lines
@@ -412,6 +470,18 @@ def test_committed_smt2_benchmarks_parse_in_z3() -> None:
         cls = classify_assertions(parsed, z3=z3)
         assert str(cls.bucket) == header_buckets[0], (
             f"{path.relative_to(_ROOT)}: header={header_buckets[0]} vs classifier={cls.bucket}"
+        )
+        expected_dims = (
+            f"; dims: vars={cls.num_vars} (dim={cls.num_dim_vars}, idx={cls.num_idx_vars}, "
+            f"any={cls.num_any_vars}) atoms={cls.num_atoms} nl_atoms={cls.num_nl_atoms} "
+            f"max_deg={cls.max_degree}"
+        )
+        assert header_dims[0] == expected_dims, (
+            f"{path.relative_to(_ROOT)}: header={header_dims[0]} vs classifier={expected_dims}"
+        )
+        expected_logic = smt_logic_for_assertions(parsed, z3=z3)
+        assert f"(set-logic {expected_logic})" in lines, (
+            f"{path.relative_to(_ROOT)}: expected (set-logic {expected_logic})"
         )
         assert f"_{str(cls.bucket).lower()}_" in path.name, path.name
 
