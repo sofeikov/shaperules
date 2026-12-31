@@ -304,6 +304,9 @@ def index(layout: Layout, key: Any, *, facts: Facts | None = None) -> Outcome[La
                 return Unknown(f"a slice whose step is the size {fmt(step)} may not step forward", None)
             step = 1 if step is None else step
             first = _first(size, item, step)
+            if isinstance(first, Unknown) and isinstance(answer, Known):
+                # Where the shape is open too, the layout is, wherever the slice starts.
+                first = _one_first(size, item, step, cast("Dim", answer.value[len(strides)])) or first
             strides.append(mul(stride, step))
             if isinstance(first, Unknown):
                 doubts.append(first.reason)
@@ -1663,6 +1666,25 @@ def _first(size: Dim, item: slice, step: Dim) -> Outcome[Stride]:
     return Unknown(reason, None if where is None else Known(where))
 
 
+def _one_first(size: Dim, item: slice, step: Dim, length: Dim) -> Known[Stride] | None:
+    """The place that is right in every case of `_first_cases` in which the slice selects an element, or None.
+
+    Only where it selects one does the place matter: `x[n-1::-1]` starts at
+    `n - 1`, since at `n == 0` it selects nothing. A slice that never
+    selects anything is placed at 0, as `_first` places it.
+    """
+    if at_most(length, 0):
+        return Known(0)
+    choices = _first_cases(size, item, step)
+    if choices is None or any(isinstance(value, AnyDim) for value in (length, *(first for _, first in choices))):
+        return None
+    some = compare(length, ">=", 1)
+    asked = {name for part in (size, _slices.part(item.start), length) for name in forms.names(part)}
+    return _slices.right_in_all(
+        [(all_of(when, some), first) for when, first in choices], ACTIVE.get() or _NO_FACTS, asked
+    )
+
+
 def _moved(layout: Layout, rule: Callable[[Sizes], Outcome[Shape]]) -> Outcome[Layout]:
     """A rule that only moves axes or adds axes of length 1, followed on the layout.
 
@@ -1883,6 +1905,8 @@ A place asks Z3 a few questions, each within Z3's own resource limit, so this bo
 """
 
 _RAN_OUT = "too many layout cases"
+
+_NO_FACTS = Facts()
 
 
 class _NoLayoutCases(Exception):

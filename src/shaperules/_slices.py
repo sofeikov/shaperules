@@ -918,22 +918,28 @@ def _one_length_under(
     one = _sized_split(size, start, stop, stride)
     if not isinstance(one, Split):
         return Known(one.value[0]) if isinstance(one, Known) else None
-    facts = _points.seeing(facts, names)
     # An axis whose size is a formula, as `n - 1`, exists only where that is not negative.
     exists = compare(size, ">=", 0)
     cases = [(all_of(exists, case.when), cast("Known[Sizes]", case.then).value[0]) for case in one.cases]
-    # Of several right lengths, an integer, or else one in the names of the call.
-    lengths = sorted((count for _, count in cases), key=lambda count: _rank(count, names))
-    for count in lengths:
+    return right_in_all(cases, facts, names)
+
+
+def right_in_all(cases: Sequence[tuple[Condition, Dim]], facts: Facts, names: Collection[str]) -> Known[Dim] | None:
+    """An answer of the cases that differs from no case's own where that case holds, or None where none does.
+
+    Of several, an integer, or else one in these names, those of the call.
+    """
+    facts = _points.seeing(facts, names)
+    for value in sorted((value for _, value in cases), key=lambda value: _rank(value, names)):
         if all(
-            other == count or all_of(when, compare(other, "!=", count)).under(facts) is False for when, other in cases
+            other == value or all_of(when, compare(other, "!=", value)).under(facts) is False for when, other in cases
         ):
-            return Known(count)
+            return Known(value)
     return None
 
 
-def _rank(count: Dim, names: Collection[str]) -> int:
-    return 0 if isinstance(count, int) else 1 if set(forms.names(count)) <= set(names) else 2
+def _rank(value: Dim, names: Collection[str]) -> int:
+    return 0 if isinstance(value, int) else 1 if set(forms.names(value)) <= set(names) else 2
 
 
 def _open(
