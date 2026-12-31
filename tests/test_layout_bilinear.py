@@ -11,10 +11,19 @@ from experimental.tensor_nia.layout_bilinear_solver import (
     LayoutRule,
     LayoutVerdict,
     QueryKind,
+    _check_linear_subset,
+    _compute_certified_dim_lower_bounds,
     _extract_lex_order,
+    _parse_layout_query,
+    _poly_divmod_linear,
     _poly_divmod_monic_linear,
     _poly_divmod_monomial,
     _poly_shift_nonneg,
+    _try_rule_l2_constant_gcd,
+    _try_rule_l2_symbolic_factor,
+    _try_rule_l3_box_disjoint,
+    _try_rule_l3_monotone_in_place,
+    _try_rule_l3_peel,
     _univariate_linear_factors,
     _verify_full_model,
     solve_layout_bilinear,
@@ -508,6 +517,326 @@ def test_rule_l3_peel_with_carry_branching_and_coupled_dim_l1() -> None:
     assert r_coupled.verdict is LayoutVerdict.SAT
     assert r_coupled.rule is LayoutRule.SMALL_DIM_QF_LIA_PROBE
     assert r_coupled.model is not None and _verify_full_model(coupled_sat, r_coupled.model, z3)
+
+
+def test_fresh_peel_var_no_name_collision_and_real_rejected() -> None:
+    """Internal peel variables never collide with user symbols, and `Real`/non-`Int` inputs return `UNKNOWN`."""
+    # Regression for #538 review comment 5107989973: input var named `__peel_k_0_2` (or `__peel_k!0`).
+    for k_name in ("__peel_k_0_2", "__peel_k!0"):
+        ctx, (n, k_var, i0, j0) = _vars("v:n", k_name, "v: i:0", "v: j:0")
+        assertions = [n >= 0, k_var == 7, 0 <= i0, i0 <= 3, 0 <= j0, j0 <= 3, 2 * n * i0 + j0 == 200]
+        # Verify the query is genuinely SAT at `n = 100, i0 = 1, j0 = 0, K = 7`.
+        assert _verify_full_model(assertions, {"v:n": 100, k_name: 7, "v: i:0": 1, "v: j:0": 0}, z3)
+        res = solve_layout_bilinear(assertions, z3=z3)
+        assert res.verdict is not LayoutVerdict.UNSAT, f"False UNSAT when K named {k_name!r}"
+        if res.verdict is LayoutVerdict.SAT:
+            assert res.model is not None and _verify_full_model(assertions, res.model, z3)
+
+        # Also test direct Rule L3a call when `j0 in {0, 1}` forces unique `k` in constant-mod peeling.
+        ctx_u, (nu, ku, iu, ju) = _vars("v:n", k_name, "v: i:0", "v: j:0")
+        assertions_u = [nu >= 0, ku == 7, 0 <= iu, iu <= 3, 0 <= ju, ju <= 1, 2 * nu * iu + ju == 200]
+        parsed_u = _parse_layout_query(assertions_u, z3)
+        _, base_u = _check_linear_subset(parsed_u, z3)
+        lbs_u = _compute_certified_dim_lower_bounds(parsed_u, base_u, z3)
+        peel_u, _ = _try_rule_l3_peel(parsed_u, lbs_u, z3)
+        assert peel_u is None or peel_u.verdict is LayoutVerdict.SAT, f"Rule L3a falsely fired UNSAT for {k_name!r}"
+
+    # Real variables: `2*x == 2*y + 1` is SAT over Reals (`x = 0.5, y = 0`), must NEVER be UNSAT.
+    ctx_r = z3.Context()
+    rx = z3.Real("v: i:0", ctx=ctx_r)
+    ry = z3.Real("v: j:0", ctx=ctx_r)
+    rn = z3.Int("v:n", ctx=ctx_r)
+    res_real = solve_layout_bilinear([rn >= 1, rx >= 0, ry >= 0, 2 * rx == 2 * ry + 1], z3=z3)
+    assert res_real.verdict is LayoutVerdict.UNKNOWN
+    assert res_real.rule is LayoutRule.INCONCLUSIVE
+
+    # Non-Int uninterpreted Bool variable is also rejected conservatively.
+    ctx_b = z3.Context()
+    flag = z3.Bool("flag", ctx=ctx_b)
+    bi = z3.Int("v: i:0", ctx=ctx_b)
+    res_bool = solve_layout_bilinear([flag, bi >= 0], z3=z3)
+    assert res_bool.verdict is LayoutVerdict.UNKNOWN
+
+
+def test_large_dim_lower_bound_not_capped_at_64() -> None:
+    """Certified dimension lower bounds are exact above 64, deciding `n >= 100` queries cleanly."""
+    # Regression for #538 review comment 5107989979.
+    ctx, (n, k, i0) = _vars("v:n", "v:k", "v: i:0")
+    assertions = [n >= 100, k >= 1, 0 <= i0, i0 < k, i0 * n + n * n * k == 80 * n]
+    parsed = _parse_layout_query(assertions, z3)
+    _, base_model = _check_linear_subset(parsed, z3)
+    lbs = _compute_certified_dim_lower_bounds(parsed, base_model, z3)
+    assert lbs[VarAtom("v:n", VarKind.DIM)] == 100
+    assert lbs[VarAtom("v:k", VarKind.DIM)] == 1
+    res = solve_layout_bilinear(assertions, z3=z3)
+    assert res.verdict is LayoutVerdict.UNSAT
+    assert res.rule is LayoutRule.BOX_INTERVAL_DISJOINT
+
+
+def test_pr_body_example_and_peel_satisfiable_leaf() -> None:
+    """PR body example with `v: i:0`/`v: j:0`/`v:n`/`v:s` is `UNSAT`, and `x[5:]` vs `x[:-5]` returns verified `SAT`."""
+    # PR #538 body example (comment 5107989966).
+    ctx1, (i0, j0, n1, s1) = _vars("v: i:0", "v: j:0", "v:n", "v:s")
+    r_pr = solve_layout_bilinear([0 <= i0, i0 < n1, 0 <= j0, j0 < n1, i0 < j0, s1 >= 1, s1 * i0 == s1 * j0], z3=z3)
+    assert r_pr.verdict is LayoutVerdict.UNSAT
+
+    # `x[5:]` vs `x[:-5]` and `x[50:]` vs `x[:-50]` peel to satisfiable linear leaves (comment 5107989893).
+    for shift in (5, 50):
+        ctx, (n, m, ai0, ai1, aj0, aj1) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+        assertions = [
+            n >= shift + 1,
+            m >= 1,
+            0 <= ai0,
+            ai0 < n - shift,
+            0 <= ai1,
+            ai1 < m,
+            0 <= aj0,
+            aj0 < n - shift,
+            0 <= aj1,
+            aj1 < m,
+            (ai0 + shift) * m + ai1 == aj0 * m + aj1,
+        ]
+        res = solve_layout_bilinear(assertions, z3=z3)
+        assert res.verdict is LayoutVerdict.SAT
+        assert res.rule is LayoutRule.MODULAR_AND_MIXED_RADIX_PEEL
+        assert res.model is not None and _verify_full_model(assertions, res.model, z3)
+
+
+def test_dim_floor_lifting_and_scaled_linear_base() -> None:
+    """Dimension-only floor/mod lifting and non-monic linear base peeling cover split/interleaved layouts."""
+    # 1. `x[:, :m//2]` vs `x[:, m//2:]` on an `(n, m)` buffer -> UNSAT (comment 5107989910).
+    ctx1, (n1, m1, i10, i11, j10, j11) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    half1 = m1 / z3.IntVal(2, ctx=ctx1)
+    q_halves = [
+        n1 >= 1,
+        m1 >= 2,
+        0 <= i10,
+        i10 < n1,
+        0 <= i11,
+        i11 < half1,
+        0 <= j10,
+        j10 < n1,
+        0 <= j11,
+        j11 < m1 - half1,
+        i10 * m1 + i11 == j10 * m1 + half1 + j11,
+    ]
+    r_halves = solve_layout_bilinear(q_halves, z3=z3)
+    assert r_halves.verdict is LayoutVerdict.UNSAT
+    assert r_halves.rule is LayoutRule.MODULAR_AND_MIXED_RADIX_PEEL
+
+    # 2. Even vs odd rows of an `(n, 3*m)` buffer -> UNSAT (comment 5107989910).
+    ctx2, (n2, m2, i20, i21, j20, j21) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    q_3m = [
+        n2 >= 2,
+        m2 >= 1,
+        0 <= i20,
+        i20 < (n2 + 1) / z3.IntVal(2, ctx=ctx2),
+        0 <= i21,
+        i21 < 3 * m2,
+        0 <= j20,
+        j20 < n2 / z3.IntVal(2, ctx=ctx2),
+        0 <= j21,
+        j21 < 3 * m2,
+        (2 * i20) * (3 * m2) + i21 == (2 * j20 + 1) * (3 * m2) + j21,
+    ]
+    r_3m = solve_layout_bilinear(q_3m, z3=z3)
+    assert r_3m.verdict is LayoutVerdict.UNSAT
+    assert r_3m.rule is LayoutRule.MODULAR_AND_MIXED_RADIX_PEEL
+
+    # 3. Overlapping floor slices `x[:, :m//2 + 1]` vs `x[:, m//2:]` -> verified SAT with no leaked synthetic vars.
+    ctx3, (n3, m3, i30, i31, j30, j31) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    half3 = m3 / z3.IntVal(2, ctx=ctx3)
+    q_overlap_floor = [
+        n3 >= 1,
+        m3 >= 2,
+        0 <= i30,
+        i30 < n3,
+        0 <= i31,
+        i31 < half3 + 1,
+        0 <= j30,
+        j30 < n3,
+        0 <= j31,
+        j31 < m3 - half3,
+        i30 * m3 + i31 == j30 * m3 + half3 + j31,
+    ]
+    r_ov = solve_layout_bilinear(q_overlap_floor, z3=z3)
+    assert r_ov.verdict is LayoutVerdict.SAT
+    assert r_ov.model is not None
+    assert set(r_ov.model.keys()) == {"v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1"}
+    assert _verify_full_model(q_overlap_floor, r_ov.model, z3)
+
+    # 4. Direct test of non-monic linear division `_poly_divmod_linear` by `3 * m`.
+    vm = VarAtom("v:m", VarKind.DIM)
+    vi = VarAtom("v: i:0", VarKind.LAYOUT_IDX)
+    poly_3m: Poly = {tuple(sorted((vm, vi), key=_atom_sort_key)): 6, (vm,): -3, (vi,): 1}
+    dm = _poly_divmod_linear(poly_3m, {(vm,): 3})
+    assert dm is not None
+    q_lin, r_lin = dm
+    assert q_lin == {(vi,): 2, (): -1}
+    assert r_lin == {(vi,): 1}
+
+
+def test_direct_unsat_rules_do_not_fire_on_boundary_sat_queries() -> None:
+    """Every individual UNSAT rule (`L2a`, `L2b`, `L3a`, `L3b`, `L3c`) stays silent on tight SAT boundaries."""
+
+    def _assert_not_false_unsat(assertions: list[Any], rule_name: str) -> None:
+        """Verify `solve_layout_bilinear` finds a verified SAT model and the named rule never returns UNSAT.
+
+        Args:
+            assertions: Tight boundary SAT query assertions.
+            rule_name: Short identifier of the rule under direct boundary verification.
+        """
+        parsed = _parse_layout_query(assertions, z3)
+        verdict_lin, base_model = _check_linear_subset(parsed, z3)
+        assert verdict_lin is LayoutVerdict.SAT, f"{rule_name}: linear subset unexpectedly UNSAT"
+        dim_lbs = _compute_certified_dim_lower_bounds(parsed, base_model, z3)
+
+        assert _try_rule_l2_constant_gcd(parsed, z3) is None, f"{rule_name}: L2a falsely fired UNSAT"
+        assert _try_rule_l2_symbolic_factor(parsed, dim_lbs, z3) is None, f"{rule_name}: L2b falsely fired UNSAT"
+        assert _try_rule_l3_box_disjoint(parsed, dim_lbs, z3) is None, f"{rule_name}: L3b falsely fired UNSAT"
+        assert _try_rule_l3_monotone_in_place(parsed, dim_lbs, z3) is None, f"{rule_name}: L3c falsely fired UNSAT"
+        peel_res, _ = _try_rule_l3_peel(parsed, dim_lbs, z3)
+        assert peel_res is None or peel_res.verdict is LayoutVerdict.SAT, f"{rule_name}: L3a falsely fired UNSAT"
+        if peel_res is not None and peel_res.model is not None:
+            assert _verify_full_model(assertions, peel_res.model, z3)
+
+        full = solve_layout_bilinear(assertions, z3=z3)
+        assert full.verdict is LayoutVerdict.SAT, f"{rule_name}: expected SAT, got {full.verdict} ({full.rule})"
+        assert full.model is not None and _verify_full_model(assertions, full.model, z3)
+
+    # L2a boundary: stride GCD is 2 and offset is 2 (divisible) or `k >= 1` (can be even).
+    ctx1, (n1, m1, i1, j1) = _vars("v:n", "v:m", "v: i:0", "v: j:0")
+    _assert_not_false_unsat(
+        [n1 >= 2, m1 >= 1, 0 <= i1, i1 < n1, 0 <= j1, j1 < n1, 2 * m1 * i1 == 2 * m1 * j1 + 2],
+        "L2a_divisible",
+    )
+
+    # L2b boundary: `|R| == F` at `n == 5` (must require strict `|R| < F`, never `<=`).
+    ctx2, (m2, n2, i2, j2) = _vars("v:m", "v:n", "v: i:0", "v: j:0")
+    _assert_not_false_unsat(
+        [m2 >= 2, n2 >= 5, 0 <= i2, i2 < m2, 0 <= j2, j2 < m2, i2 * n2 + 5 == j2 * n2],
+        "L2b_pos_eq_F",
+    )
+    ctx2b, (m2b, n2b, i2b, j2b) = _vars("v:m", "v:n", "v: i:0", "v: j:0")
+    _assert_not_false_unsat(
+        [m2b >= 2, n2b >= 5, 0 <= i2b, i2b < m2b, 0 <= j2b, j2b < m2b, i2b * n2b - 5 == j2b * n2b],
+        "L2b_neg_eq_F",
+    )
+
+    # L3b boundaries: `E_max == 0` and `E_min == 0` (catches gap accepted at 0 AND index upper bound one too small).
+    ctx3, (n3, m3, i30, i31, j30, j31) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    _assert_not_false_unsat(
+        [
+            n3 >= 1,
+            m3 >= 1,
+            0 <= i30,
+            i30 < n3,
+            0 <= i31,
+            i31 < m3,
+            0 <= j30,
+            j30 < n3,
+            0 <= j31,
+            j31 < m3,
+            i30 * m3 + i31 == (n3 * m3 - 1) + j30 * m3 + j31,
+        ],
+        "L3b_E_max_zero",
+    )
+    ctx3b, (n3b, m3b, i3b, j3b) = _vars("v:n", "v:m", "v: i:0", "v: j:0")
+    _assert_not_false_unsat(
+        [n3b >= 2, m3b >= 1, 0 <= i3b, i3b < n3b, 0 <= j3b, j3b < n3b, (i3b - j3b) * m3b + (n3b - 1) * m3b == 0],
+        "L3b_E_min_zero",
+    )
+
+    # L3c boundaries: gap == 0 (stride `m - 1`, SAT at `(0, m-1) <lex (1, 0)`) and reversed gap == 0.
+    ctx4, (n4, m4, i40, i41, j40, j41) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    _assert_not_false_unsat(
+        [
+            n4 >= 2,
+            m4 >= 2,
+            0 <= i40,
+            i40 < n4,
+            0 <= i41,
+            i41 < m4,
+            0 <= j40,
+            j40 < n4,
+            0 <= j41,
+            j41 < m4,
+            _lex_lt_z3([i40, i41], [j40, j41]),
+            i40 * (m4 - 1) + i41 == j40 * (m4 - 1) + j41,
+        ],
+        "L3c_gap_zero",
+    )
+    ctx4b, (n4b, m4b, i4b0, i4b1, j4b0, j4b1) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    _assert_not_false_unsat(
+        [
+            n4b >= 2,
+            m4b >= 2,
+            0 <= i4b0,
+            i4b0 < n4b,
+            0 <= i4b1,
+            i4b1 < m4b,
+            0 <= j4b0,
+            j4b0 < n4b,
+            0 <= j4b1,
+            j4b1 < m4b,
+            _lex_lt_z3([i4b0, i4b1], [j4b0, j4b1]),
+            -i4b0 * (m4b - 1) - i4b1 == -j4b0 * (m4b - 1) - j4b1,
+        ],
+        "L3c_rev_gap_zero",
+    )
+
+    # L3a boundaries: only carry `k = +1` is SAT (`k = 0` is UNSAT); only carry `k = -1` is SAT; `i1 == m - 1` carry.
+    ctx5, (n5, m5, i50, i51, j50, j51) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    _assert_not_false_unsat(
+        [
+            n5 >= 2,
+            m5 >= 2,
+            0 <= i50,
+            i50 < n5,
+            0 <= j50,
+            j50 < n5,
+            0 <= i51,
+            i51 < m5,
+            0 <= j51,
+            j51 < m5,
+            i50 < j50,
+            (i51 - j51 + 1) + (i50 - j50) * m5 == 0,
+        ],
+        "L3a_carry_plus_one",
+    )
+    ctx5b, (n5b, m5b, i5b0, i5b1, j5b0, j5b1) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0", "v: j:1")
+    _assert_not_false_unsat(
+        [
+            n5b >= 2,
+            m5b >= 2,
+            0 <= i5b0,
+            i5b0 < n5b,
+            0 <= j5b0,
+            j5b0 < n5b,
+            0 <= i5b1,
+            i5b1 < m5b,
+            0 <= j5b1,
+            j5b1 < m5b,
+            i5b0 > j5b0,
+            (i5b1 - j5b1 - 1) + (i5b0 - j5b0) * m5b == 0,
+        ],
+        "L3a_carry_minus_one",
+    )
+    ctx5c, (n5c, m5c, i5c0, i5c1, j5c0) = _vars("v:n", "v:m", "v: i:0", "v: i:1", "v: j:0")
+    _assert_not_false_unsat(
+        [
+            n5c >= 2,
+            m5c >= 1,
+            0 <= i5c0,
+            i5c0 < n5c,
+            0 <= j5c0,
+            j5c0 < n5c,
+            0 <= i5c1,
+            i5c1 < m5c,
+            (i5c1 + 1) + (i5c0 - j5c0 - 1) * m5c == 0,
+        ],
+        "L3a_upper_bound_exact_carry",
+    )
 
 
 def test_soundness_without_nonneg_index_assumption() -> None:

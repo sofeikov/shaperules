@@ -83,7 +83,7 @@ class LayoutRule(StrEnum):
         SMALL_DIM_QF_LIA_PROBE: Rule L1 found and verified a concrete dimension fiber `SAT` model.
         CONSTANT_GCD_OBSTRUCTION: Rule L2a proved stride GCD cannot divide offset difference.
         SYMBOLIC_FACTOR_DIVISIBILITY: Rule L2b proved a symbolic stride factor strictly bounds offset remainder.
-        MODULAR_AND_MIXED_RADIX_PEEL: Rule L3a derived contradiction via iterated modular/mixed-radix peeling.
+        MODULAR_AND_MIXED_RADIX_PEEL: Rule L3a derived contradiction or a verified SAT leaf via peeling.
         BOX_INTERVAL_DISJOINT: Rule L3b proved symbolic address box envelopes do not intersect.
         MIXED_RADIX_MONOTONE_IN_PLACE: Rule L3c proved `in_place` safety by monotonicity or mixed-radix injection.
         INCONCLUSIVE: No sound rule decided the query.
@@ -182,8 +182,10 @@ class ParsedLayoutQuery:
         ctx: Z3 context owning all expressions in `assertions`.
         assertions: Original top-level Z3 assertions passed to the solver.
         split_defs: Extracted `_Env.split` product definitions (`p:k -> rhs`).
-        var_exprs: Mapping from every uninterpreted Z3 variable name to its Z3 `ArithRef`.
-        dim_vars: Sorted tuple of non-index dimension/parameter `VarAtom`s.
+        var_exprs: Mapping from every Z3 variable name (including lifted floor quotients) to its `ArithRef`.
+        orig_var_names: Frozenset of uninterpreted variable names present in the original `assertions`.
+        floor_defs: Ordered `(q_name, dividend_expr, divisor)` definitions for lifted dim `div`/`mod` terms.
+        dim_vars: Sorted tuple of non-index dimension/parameter `VarAtom`s (including lifted floor quotients).
         idx_vars: Sorted tuple of layout index `VarAtom`s (`VarKind.LAYOUT_IDX`).
         linear_z3_assertions: Original Z3 assertions that are pure `QF_LIA` (no split vars).
         dim_only_z3_assertions: Original Z3 assertions mentioning no layout index variables.
@@ -200,6 +202,8 @@ class ParsedLayoutQuery:
     assertions: tuple[Any, ...]
     split_defs: Mapping[str, Any]
     var_exprs: Mapping[str, Any]
+    orig_var_names: frozenset[str]
+    floor_defs: tuple[tuple[str, Any, int], ...]
     dim_vars: tuple[VarAtom, ...]
     idx_vars: tuple[VarAtom, ...]
     linear_z3_assertions: tuple[Any, ...]
@@ -252,6 +256,136 @@ def _make_lia_solver(z3: Any, ctx: Any, rlimit: int = _LIA_RLIMIT) -> Any:
     solver = z3.SimpleSolver(ctx=ctx)
     solver.set("rlimit", rlimit)
     return solver
+
+
+def _has_non_int_arith(assertions: Sequence[Any], z3: Any) -> bool:
+    """Check whether `assertions` contain any `Real` arithmetic or non-`Int` uninterpreted variables.
+
+    Args:
+        assertions: Sequence of Z3 AST expressions to inspect.
+        z3: Loaded `z3` module.
+
+    Returns:
+        `True` if any `Real` expression or non-`Int` uninterpreted constant appears, else `False`.
+    """
+    stack = list(assertions)
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        nid = node.get_id()
+        if nid in seen:
+            continue
+        seen.add(nid)
+        if z3.is_real(node):
+            return True
+        if (
+            z3.is_const(node)
+            and node.decl().kind() == z3.Z3_OP_UNINTERPRETED
+            and node.sort().kind() != z3.Z3_INT_SORT
+        ):
+            return True
+        stack.extend(node.children())
+    return False
+
+
+def _fresh_int_var(prefix: str, existing_names: set[str], z3: Any, ctx: Any) -> Any:
+    """Create a fresh Z3 `Int` variable via `z3.FreshInt` guaranteed disjoint from `existing_names`.
+
+    Args:
+        prefix: Prefix string passed to `z3.FreshInt`.
+        existing_names: Mutable set of variable names already in use; updated with the new name.
+        z3: Loaded `z3` module.
+        ctx: Target `z3.Context`.
+
+    Returns:
+        Fresh Z3 `ArithRef` integer variable whose name is not in `existing_names`.
+    """
+    while True:
+        var = z3.FreshInt(prefix, ctx=ctx)
+        name = var.decl().name()
+        if name not in existing_names:
+            existing_names.add(name)
+            return var
+
+
+def _lift_dim_floor_mod(
+    assertions: Sequence[Any],
+    existing_names: set[str],
+    idx_names: set[str],
+    split_names: set[str],
+    z3: Any,
+    ctx: Any,
+) -> tuple[list[Any], list[tuple[str, Any, int]], list[Any]]:
+    """Replace dimension-only constant-divisor `div`/`mod` subtrees with fresh quotient variables.
+
+    For each dimension-only `e / d` or `e % d` with concrete integer `d > 0` (where `e`
+    mentions no layout index or split variables), introduces one deduplicated fresh integer
+    variable `q` with exact Euclidean defining constraints `d * q <= e <= d * q + d - 1`,
+    rewrites `e / d -> q` and `e % d -> e - d * q`, and returns the rewritten assertions,
+    topologically ordered `(q_name, e, d)` definitions, and defining bound assertions.
+
+    Args:
+        assertions: Sequence of top-level Z3 assertions to rewrite.
+        existing_names: Mutable set of symbol names already used; updated with fresh names.
+        idx_names: Set of layout index variable names (`VarKind.LAYOUT_IDX`).
+        split_names: Set of `_Env.split` product variable names (`p:k`).
+        z3: Loaded `z3` module.
+        ctx: Target `z3.Context`.
+
+    Returns:
+        Three-tuple `(rewritten_assertions, floor_defs, bound_assertions)`.
+    """
+    forbidden = idx_names | split_names
+    memo: dict[int, Any] = {}
+    quotients: dict[tuple[int, int], Any] = {}
+    floor_defs: list[tuple[str, Any, int]] = []
+    bound_assertions: list[Any] = []
+
+    def rewrite(node: Any) -> Any:
+        """Recursively rewrite `node` bottom-up, lifting dim-only constant-divisor `div`/`mod`.
+
+        Args:
+            node: Z3 AST node to rewrite.
+
+        Returns:
+            Rewritten Z3 AST node in `ctx`.
+        """
+        nid = node.get_id()
+        cached = memo.get(nid)
+        if cached is not None:
+            return cached
+        orig_children = node.children()
+        if not orig_children:
+            memo[nid] = node
+            return node
+        new_children = [rewrite(ch) for ch in orig_children]
+        kind = node.decl().kind()
+        if kind in (z3.Z3_OP_IDIV, z3.Z3_OP_MOD) and len(new_children) == 2:
+            e_rew, d_rew = new_children
+            if z3.is_int_value(d_rew):
+                d_val = int(d_rew.as_long())
+                if d_val > 0 and not (_expr_var_names(e_rew, z3) & forbidden):
+                    key = (e_rew.get_id(), d_val)
+                    q_var = quotients.get(key)
+                    if q_var is None:
+                        q_var = _fresh_int_var("__floor_q", existing_names, z3, ctx)
+                        quotients[key] = q_var
+                        floor_defs.append((q_var.decl().name(), e_rew, d_val))
+                        d_z3 = z3.IntVal(d_val, ctx=ctx)
+                        bound_assertions.append(d_z3 * q_var <= e_rew)
+                        bound_assertions.append(e_rew <= d_z3 * q_var + z3.IntVal(d_val - 1, ctx=ctx))
+                    out = q_var if kind == z3.Z3_OP_IDIV else e_rew - z3.IntVal(d_val, ctx=ctx) * q_var
+                    memo[nid] = out
+                    return out
+        if all(nc is oc for nc, oc in zip(new_children, orig_children, strict=True)):
+            memo[nid] = node
+            return node
+        rebuilt = node.decl()(*new_children)
+        memo[nid] = rebuilt
+        return rebuilt
+
+    rewritten = [rewrite(a) for a in assertions]
+    return rewritten, floor_defs, bound_assertions
 
 
 def _collect_var_exprs(assertions: Sequence[Any], z3: Any) -> dict[str, Any]:
@@ -754,8 +888,22 @@ def _parse_layout_query(assertions: Sequence[Any], z3: Any) -> ParsedLayoutQuery
         Populated `ParsedLayoutQuery` ready for Rules L1, L2, and L3.
     """
     ctx = assertions[0].ctx if assertions else z3.Context()
-    var_exprs = _collect_var_exprs(assertions, z3)
+    orig_var_exprs = _collect_var_exprs(assertions, z3)
+    orig_var_names = frozenset(orig_var_exprs.keys())
     split_defs, remaining = _extract_product_splits(assertions, z3)
+    split_names = set(split_defs.keys())
+    orig_idx_names = {
+        name
+        for name in orig_var_exprs
+        if name not in split_defs and classify_var_kind(name) == VarKind.LAYOUT_IDX
+    }
+    used_names = set(orig_var_exprs.keys())
+    rewritten_remaining, floor_defs, floor_bound_assertions = _lift_dim_floor_mod(
+        remaining, used_names, orig_idx_names, split_names, z3, ctx
+    )
+    analysis_assertions = [*rewritten_remaining, *floor_bound_assertions]
+    var_exprs = dict(orig_var_exprs)
+    var_exprs.update(_collect_var_exprs(analysis_assertions, z3))
     builder = _PolyBuilder(z3, split_defs)
 
     all_var_atoms: set[VarAtom] = {
@@ -766,7 +914,6 @@ def _parse_layout_query(assertions: Sequence[Any], z3: Any) -> ParsedLayoutQuery
     dim_vars = tuple(sorted((v for v in all_var_atoms if v.kind != VarKind.LAYOUT_IDX), key=_atom_sort_key))
     idx_vars = tuple(sorted((v for v in all_var_atoms if v.kind == VarKind.LAYOUT_IDX), key=_atom_sort_key))
     idx_names = {v.name for v in idx_vars}
-    split_names = set(split_defs.keys())
 
     linear_z3: list[Any] = []
     dim_only_z3: list[Any] = []
@@ -777,7 +924,7 @@ def _parse_layout_query(assertions: Sequence[Any], z3: Any) -> ParsedLayoutQuery
     lex_pairs: tuple[tuple[VarAtom, VarAtom], ...] = ()
     nonlinear_count = 0
 
-    for a in remaining:
+    for a in analysis_assertions:
         names_in_a = _expr_var_names(a, z3)
         if not (names_in_a & idx_names):
             dim_only_z3.append(a)
@@ -826,6 +973,8 @@ def _parse_layout_query(assertions: Sequence[Any], z3: Any) -> ParsedLayoutQuery
         assertions=tuple(assertions),
         split_defs=split_defs,
         var_exprs=var_exprs,
+        orig_var_names=orig_var_names,
+        floor_defs=tuple(floor_defs),
         dim_vars=dim_vars,
         idx_vars=idx_vars,
         linear_z3_assertions=tuple(linear_z3),
@@ -912,20 +1061,24 @@ def _compute_certified_dim_lower_bounds(
     """Compute Z3-`QF_LIA`-certified integer lower bounds for dimension variables.
 
     Every returned entry `lb = bounds[v]` is proven by `UNSAT(linear_z3_assertions and v < lb)`.
+    Uses model-guided binary search over `[0, hi]` (with no fixed constant cap) so large
+    linear bounds such as `n >= 100` are certified tightly.
 
     Args:
         parsed: Parsed `Layout_Bilinear` query.
-        base_model: Optional satisfying model of `linear_z3_assertions` to cap lower-bound search.
+        base_model: Optional satisfying model of `linear_z3_assertions` providing a feasible upper bracket.
         z3: Loaded `z3` module.
 
     Returns:
-        Mapping from each dimension `VarAtom` with a proven lower bound to its tightest
-        certified constant lower bound.
+        Mapping from each non-negative dimension `VarAtom` to its certified tight lower bound.
     """
     if not parsed.linear_z3_assertions or not parsed.dim_vars:
         return {}
     solver = _make_lia_solver(z3, parsed.ctx)
     solver.add(*parsed.linear_z3_assertions)
+    fallback_model = base_model
+    if fallback_model is None and solver.check() == z3.sat:
+        fallback_model = _extract_model_dict(solver.model(), parsed.var_exprs)
     certified: dict[VarAtom, int] = {}
     for dv in parsed.dim_vars:
         expr = parsed.var_exprs.get(dv.name)
@@ -939,32 +1092,42 @@ def _compute_certified_dim_lower_bounds(
         if not is_nonneg:
             continue
         lo = 0
-        hi = base_model.get(dv.name, 0) if base_model is not None else 16
+        hi = fallback_model.get(dv.name, 0) if fallback_model is not None else 0
         if hi < 0:
             hi = 0
-        # Tightening binary search in `[0, min(hi, 64)]` (capped to stay O(log) tiny checks).
-        cap = min(hi, 64)
-        if cap > 0:
-            # First test whether `dv >= cap` holds directly (common for `n >= 6` or `x0 >= 2`).
+        if hi > 0:
+            # First test whether `dv >= hi` holds directly (1 check when `base_model` minimizes `dv`).
             solver.push()
-            solver.add(expr < z3.IntVal(cap, ctx=parsed.ctx))
-            if solver.check() == z3.unsat:
-                lo = cap
+            solver.add(expr < z3.IntVal(hi, ctx=parsed.ctx))
+            chk = solver.check()
+            if chk == z3.unsat:
+                lo = hi
                 solver.pop()
-            else:
+            elif chk == z3.sat:
+                witness = int(solver.model().eval(expr, model_completion=True).as_long())
                 solver.pop()
-                left, right = 0, cap
-                while left < right:
+                left = 0
+                right = max(0, min(hi - 1, witness))
+                for _ in range(64):
+                    if left >= right:
+                        break
                     mid = (left + right + 1) // 2
                     solver.push()
                     solver.add(expr < z3.IntVal(mid, ctx=parsed.ctx))
-                    holds = solver.check() == z3.unsat
-                    solver.pop()
-                    if holds:
+                    step_chk = solver.check()
+                    if step_chk == z3.unsat:
+                        solver.pop()
                         left = mid
+                    elif step_chk == z3.sat:
+                        step_w = int(solver.model().eval(expr, model_completion=True).as_long())
+                        solver.pop()
+                        right = min(mid - 1, max(left, step_w))
                     else:
-                        right = mid - 1
+                        solver.pop()
+                        break
                 lo = left
+            else:
+                solver.pop()
         certified[dv] = lo
     return certified
 
@@ -1213,11 +1376,82 @@ def _poly_divmod_monomial(poly: Poly, divisor_mono: Monomial) -> tuple[Poly, Pol
     return q_poly, r_poly
 
 
+def _poly_divmod_linear(poly: Poly, base: Poly) -> tuple[Poly, Poly] | None:
+    """Compute exact integer polynomial division `poly == base * Q + R` for any linear `base`.
+
+    Delegates to `_poly_divmod_monic_linear` when `base` has a unit-coefficient pivot, and
+    performs exact integer polynomial long division in the pivot variable for non-monic
+    linear divisors such as `3 * m` or `3 * m + 1` whenever every leading coefficient is
+    divisible by the pivot coefficient.
+
+    Args:
+        poly: Pure-variable dividend polynomial in `Z[vars]`.
+        base: Degree-1 pure-variable divisor polynomial `a * v + L`.
+
+    Returns:
+        Exact pair `(Q, R)` satisfying `base * Q + R == poly`, or `None` if exact integer
+        division is not possible or expansion exceeds term limits.
+    """
+    if not _is_pure_var_poly(poly) or not _is_pure_var_poly(base) or _poly_degree(base) != 1:
+        return None
+    monic_res = _poly_divmod_monic_linear(poly, base)
+    if monic_res is not None:
+        return monic_res
+    # Non-monic linear base `lead * pivot + rest`: try pivot with smallest `abs(lead)`.
+    lin_terms: list[tuple[int, VarAtom, int]] = []
+    for mono, coeff in base.items():
+        if len(mono) == 1 and isinstance(mono[0], VarAtom) and coeff != 0:
+            lin_terms.append((abs(coeff), mono[0], coeff))
+    lin_terms.sort(key=lambda item: (item[0], _atom_sort_key(item[1])))
+    for abs_lead, pivot, lead in lin_terms:
+        q_acc: Poly = {}
+        rem: Poly = dict(poly)
+        sign = 1 if lead > 0 else -1
+        failed = False
+        while True:
+            max_deg = max((m.count(pivot) for m in rem), default=0)
+            if max_deg == 0:
+                break
+            lc_poly: Poly = {}
+            for mono, coeff in rem.items():
+                if mono.count(pivot) == max_deg:
+                    if coeff % abs_lead != 0:
+                        failed = True
+                        break
+                    other = tuple(a for a in mono if a != pivot)
+                    lc_poly[other] = lc_poly.get(other, 0) + (coeff // abs_lead) * sign
+            if failed or not lc_poly:
+                failed = True
+                break
+            p_pow: Poly = {(pivot,) * (max_deg - 1): 1} if max_deg > 1 else _poly_const(1)
+            q_step = _poly_mul(lc_poly, p_pow)
+            if q_step is None:
+                failed = True
+                break
+            nxt_q = _poly_add(q_acc, q_step, 1)
+            sub_prod = _poly_mul(q_step, base)
+            if nxt_q is None or sub_prod is None:
+                failed = True
+                break
+            nxt_rem = _poly_add(rem, sub_prod, -1)
+            if nxt_rem is None:
+                failed = True
+                break
+            q_acc = nxt_q
+            rem = nxt_rem
+        if failed:
+            continue
+        prod = _poly_mul(base, q_acc)
+        if prod is not None and _poly_add(prod, rem, 1) == poly:
+            return q_acc, rem
+    return None
+
+
 def _poly_divmod(poly: Poly, base: Poly) -> tuple[Poly, Poly] | None:
     """Compute exact integer polynomial division `poly == base * Q + R` for supported bases.
 
-    Supports both single unit-coefficient monomials (such as `m` or `k * n`) and monic
-    linear polynomials (such as `m + 1`, `n + 2`, or `x0 - 1`).
+    Supports single unit-coefficient monomials (such as `m` or `k * n`) and linear
+    polynomials (monic such as `m + 1`, `n + 2`, or non-monic such as `3 * m` when exact).
 
     Args:
         poly: Pure-variable dividend polynomial.
@@ -1234,7 +1468,7 @@ def _poly_divmod(poly: Poly, base: Poly) -> tuple[Poly, Poly] | None:
             q_raw, r_raw = _poly_divmod_monomial(poly, mono)
             q_out = _poly_scale(q_raw, coeff)
             return q_out, r_raw
-    return _poly_divmod_monic_linear(poly, base)
+    return _poly_divmod_linear(poly, base)
 
 
 def _univariate_linear_factors(poly: Poly) -> list[Poly]:
@@ -1284,11 +1518,13 @@ def _collect_candidate_bases(
     seen: set[tuple[tuple[Monomial, int], ...]] = set()
     candidates: list[Poly] = []
 
-    def add_cand(p: Poly) -> None:
+    def add_cand(p: Poly, *, keep_scaled: bool = False) -> None:
         """Add a normalized non-constant pure-dim polynomial `p` to `candidates`.
 
         Args:
             p: Candidate polynomial to normalize and record.
+            keep_scaled: When `True` and `p` is linear with integer content `> 1` (such as
+                `3 * m`), also record the scaled polynomial before dividing out content.
         """
         if not p or not _is_pure_var_poly(p) or _poly_degree(p) == 0:
             return
@@ -1296,28 +1532,29 @@ def _collect_candidate_bases(
         _poly_vars(p, vs)
         if any(v.kind == VarKind.LAYOUT_IDX for v in vs):
             return
+        raw_variants = [p]
         content = _poly_content(p)
         if content > 1:
-            p = _poly_div_int(p, content)
-        # Canonicalize leading sign so `m + 1` and `-m - 1` do not duplicate.
-        items = sorted(p.items(), key=lambda kv: (-len(kv[0]), tuple(_atom_sort_key(a) for a in kv[0])))
-        if items[0][1] < 0:
-            p = _poly_neg(p)
-        key = tuple(sorted(p.items(), key=lambda kv: (tuple(_atom_sort_key(a) for a in kv[0]), kv[1])))
-        if key not in seen:
-            seen.add(key)
-            candidates.append(p)
+            prim = _poly_div_int(p, content)
+            raw_variants = [p, prim] if (keep_scaled and _poly_degree(p) == 1) else [prim]
+        for variant in raw_variants:
+            items = sorted(variant.items(), key=lambda kv: (-len(kv[0]), tuple(_atom_sort_key(a) for a in kv[0])))
+            norm_p = _poly_neg(variant) if items[0][1] < 0 else variant
+            key = tuple(sorted(norm_p.items(), key=lambda kv: (tuple(_atom_sort_key(a) for a in kv[0]), kv[1])))
+            if key not in seen:
+                seen.add(key)
+                candidates.append(norm_p)
 
-    # 1. Exact index upper-bound dimensions `D_r(n)` (e.g. `m`, `m + 1`, `x0 - 1`, `k * n`).
+    # 1. Exact index upper-bound dimensions `D_r(n)` (e.g. `m`, `m + 1`, `3 * m`, `x0 - 1`, `k * n`).
     for bound in parsed.index_bounds.values():
         if bound.dim_upper is not None:
-            add_cand(bound.dim_upper)
+            add_cand(bound.dim_upper, keep_scaled=True)
 
     # 2. Stride polynomials and their univariate linear factors / variable factors.
     bil = _split_bilinear_poly(eq_poly)
     if bil is not None:
         for stride in bil.strides.values():
-            add_cand(stride)
+            add_cand(stride, keep_scaled=True)
             for fac in _univariate_linear_factors(stride):
                 add_cand(fac)
             if len(stride) == 1:
@@ -1725,7 +1962,8 @@ def _generate_dim_probes(
     Returns:
         Deduplicated list (up to `_MAX_PROBES`) of concrete `dim_name -> int` assignments.
     """
-    dim_names = [dv.name for dv in parsed.dim_vars]
+    probe_dims = [dv for dv in parsed.dim_vars if dv.name in parsed.orig_var_names]
+    dim_names = [dv.name for dv in probe_dims]
     if not dim_names:
         return [{}]
 
@@ -1750,7 +1988,7 @@ def _generate_dim_probes(
         add_probe({name: base_model[name] for name in dim_names})
 
     # 2. Certified lower-bound anchor `lb` plus uniform shifts `lb + delta`.
-    anchor = {dv.name: dim_lbs.get(dv, 1) for dv in parsed.dim_vars}
+    anchor = {dv.name: dim_lbs.get(dv, 1) for dv in probe_dims}
     for delta in (0, 1, 2, 3, 4):
         add_probe({name: anchor[name] + delta for name in dim_names})
 
@@ -1782,8 +2020,6 @@ def _generate_dim_probes(
     if parsed.dim_only_z3_assertions and len(probes) < _MAX_PROBES:
         solver = _make_lia_solver(z3, parsed.ctx, rlimit=_DIM_FALLBACK_RLIMIT)
         solver.add(*parsed.dim_only_z3_assertions)
-        # Filter out probes that violate dim-only constraints first? No, we keep the check fast per probe.
-        # Add blocking clauses for already-queued probes when asking Z3 for 3 extra dim models.
         dim_z3_vars = [parsed.var_exprs[n] for n in dim_names if n in parsed.var_exprs]
         if len(dim_z3_vars) == len(dim_names):
             for existing in probes[:8]:
@@ -1808,6 +2044,40 @@ def _generate_dim_probes(
                 )
 
     return probes
+
+
+def _evaluate_floor_defs(
+    parsed: ParsedLayoutQuery,
+    dim_assign: Mapping[str, int],
+    z3: Any,
+) -> dict[str, int]:
+    """Evaluate lifted dimension-only floor quotient variables `q = floor(e / d)` concretely.
+
+    Args:
+        parsed: Parsed `Layout_Bilinear` query containing `floor_defs`.
+        dim_assign: Concrete assignment for original dimension variables.
+        z3: Loaded `z3` module.
+
+    Returns:
+        Dictionary mapping each resolved lifted quotient variable name to its Euclidean floor.
+    """
+    if not parsed.floor_defs:
+        return {}
+    ctx = parsed.ctx
+    resolved: dict[str, int] = dict(dim_assign)
+    floor_vals: dict[str, int] = {}
+    for q_name, e_expr, d_val in parsed.floor_defs:
+        subs = [
+            (parsed.var_exprs[k], z3.IntVal(v, ctx=ctx))
+            for k, v in resolved.items()
+            if k in parsed.var_exprs
+        ]
+        ev = z3.simplify(z3.substitute(e_expr, *subs)) if subs else z3.simplify(e_expr)
+        if z3.is_int_value(ev):
+            q_val = int(ev.as_long()) // d_val
+            floor_vals[q_name] = q_val
+            resolved[q_name] = q_val
+    return floor_vals
 
 
 def _evaluate_split_defs(
@@ -1874,17 +2144,19 @@ def _probe_dim_list(
     tried = 0
     for dim_assign in probes:
         tried += 1
+        floor_vals = _evaluate_floor_defs(parsed, dim_assign, z3)
         split_vals = _evaluate_split_defs(parsed, dim_assign, z3)
         known_vals = {**dim_assign, **split_vals}
-        subs = [
+        dim_check_vals = {**known_vals, **floor_vals}
+        dim_check_subs = [
             (parsed.var_exprs[name], z3.IntVal(val, ctx=ctx))
-            for name, val in known_vals.items()
+            for name, val in dim_check_vals.items()
             if name in parsed.var_exprs
         ]
         # Quick pre-filter on dim-only assertions to skip infeasible dim points cheaply.
         dim_ok = True
         for da in parsed.dim_only_z3_assertions:
-            ev = z3.simplify(z3.substitute(da, *subs)) if subs else z3.simplify(da)
+            ev = z3.simplify(z3.substitute(da, *dim_check_subs)) if dim_check_subs else z3.simplify(da)
             if z3.is_false(ev):
                 dim_ok = False
                 break
@@ -1892,6 +2164,11 @@ def _probe_dim_list(
             continue
 
         # Substitute dims and resolved `p:k` splits into every original assertion -> pure `QF_LIA`!
+        subs = [
+            (parsed.var_exprs[name], z3.IntVal(val, ctx=ctx))
+            for name, val in known_vals.items()
+            if name in parsed.var_exprs
+        ]
         fiber_assertions: list[Any] = []
         trivially_false = False
         for a in parsed.assertions:
@@ -1909,7 +2186,8 @@ def _probe_dim_list(
             solver.add(*fiber_assertions)
         if solver.check() == z3.sat:
             mdl = solver.model()
-            full_model = _extract_model_dict(mdl, parsed.var_exprs)
+            orig_exprs = {k: parsed.var_exprs[k] for k in parsed.orig_var_names if k in parsed.var_exprs}
+            full_model = _extract_model_dict(mdl, orig_exprs)
             full_model.update(known_vals)
             # Re-evaluate any remaining split vars that depended on index vars.
             for sp_name, sp_rhs in parsed.split_defs.items():
@@ -2143,57 +2421,118 @@ def _find_valid_symbolic_quotients(
     return None
 
 
-def _peel_equation_unsat(
+def _try_extract_verified_leaf_model(
+    model: Any,
+    parsed: ParsedLayoutQuery,
+    z3: Any,
+) -> dict[str, int] | None:
+    """Extract a candidate integer assignment from a `QF_LIA` leaf model and verify it identically.
+
+    Args:
+        model: Satisfying `z3.ModelRef` returned by a leaf `QF_LIA` check.
+        parsed: Parsed layout query carrying original assertions and variable names.
+        z3: Loaded `z3` module.
+
+    Returns:
+        Verified integer assignment over `parsed.orig_var_names`, or `None` if verification fails.
+    """
+    orig_exprs = {k: parsed.var_exprs[k] for k in parsed.orig_var_names if k in parsed.var_exprs}
+    candidate = _extract_model_dict(model, orig_exprs)
+    if parsed.split_defs:
+        ctx = parsed.ctx
+        dim_assign = {k: candidate[k] for k in candidate if k not in parsed.split_defs}
+        split_vals = _evaluate_split_defs(parsed, dim_assign, z3)
+        candidate.update(split_vals)
+        for sp_name, sp_rhs in parsed.split_defs.items():
+            if sp_name in split_vals:
+                continue
+            sp_subs = [
+                (parsed.var_exprs[k], z3.IntVal(v, ctx=ctx))
+                for k, v in candidate.items()
+                if k in parsed.var_exprs
+            ]
+            ev_sp = z3.simplify(z3.substitute(sp_rhs, *sp_subs))
+            if z3.is_int_value(ev_sp):
+                candidate[sp_name] = int(ev_sp.as_long())
+    if _verify_full_model(parsed.assertions, candidate, z3):
+        return candidate
+    return None
+
+
+def _peel_equation(
     eq_poly: Poly,
     lia_context: list[Any],
     parsed: ParsedLayoutQuery,
     dim_lbs: Mapping[VarAtom, int],
+    used_names: set[str],
     z3: Any,
     *,
     depth: int,
     branch_depth: int,
     stats: list[int],
-) -> bool:
-    """Recursively prove `eq_poly == 0` UNSAT via iterated modular and symbolic mixed-radix peeling.
+) -> tuple[LayoutVerdict, dict[str, int] | None]:
+    """Recursively decide `eq_poly == 0` via iterated modular and symbolic mixed-radix peeling.
 
     Every derived equation added to `lia_context` is logically entailed on the current
-    branch, and case splits require ALL valid branches to return `True` (`UNSAT`).
+    branch, case splits require ALL valid branches to return `UNSAT`, and any `SAT` model
+    obtained at a linear leaf is accepted only after exact ground verification against
+    every original assertion in `parsed.assertions`.
 
     Args:
         eq_poly: Current polynomial equation `E(n, idx) == 0`.
         lia_context: Accumulated entailed `QF_LIA` Z3 constraints on this branch.
         parsed: Parsed layout query.
         dim_lbs: Certified constant lower bounds on dimension variables.
+        used_names: Mutable set of variable names already in use (prevents fresh-var clashes).
         z3: Loaded `z3` module.
         depth: Current recursion depth (capped by `_MAX_PEEL_DEPTH`).
         branch_depth: Current case-split depth (capped by `_MAX_BRANCH_DEPTH`).
         stats: Single-element mutable counter `[peel_steps]` recording performed reductions.
 
     Returns:
-        `True` if `eq_poly == 0` is provably `UNSAT` under `lia_context`, `False` otherwise.
+        Pair `(verdict, verified_model)` where `verdict` is `UNSAT`, `SAT` (with verified
+        model), or `UNKNOWN`.
     """
     ctx = parsed.ctx
-    # Base case 1: constant polynomial.
+    # Base case 1: constant polynomial (`0 == 0` or nonzero constant `c == 0`).
     if not eq_poly:
-        return False
+        solver = _make_lia_solver(z3, ctx)
+        solver.add(*lia_context)
+        chk = solver.check()
+        if chk == z3.unsat:
+            return LayoutVerdict.UNSAT, None
+        if chk == z3.sat:
+            verified = _try_extract_verified_leaf_model(solver.model(), parsed, z3)
+            if verified is not None:
+                return LayoutVerdict.SAT, verified
+        return LayoutVerdict.UNKNOWN, None
     if set(eq_poly.keys()) <= {()}:
-        return eq_poly.get((), 0) != 0
+        if eq_poly.get((), 0) != 0:
+            return LayoutVerdict.UNSAT, None
+        return LayoutVerdict.UNKNOWN, None
 
     # Base case 2: equation has been reduced to pure linear arithmetic!
     if _is_linear_poly(eq_poly) and not _poly_has_opaque(eq_poly):
         solver = _make_lia_solver(z3, ctx)
         solver.add(*lia_context)
         solver.add(_poly_to_z3(eq_poly, parsed.var_exprs, z3, ctx) == z3.IntVal(0, ctx=ctx))
-        return bool(solver.check() == z3.unsat)
+        chk = solver.check()
+        if chk == z3.unsat:
+            return LayoutVerdict.UNSAT, None
+        if chk == z3.sat:
+            verified = _try_extract_verified_leaf_model(solver.model(), parsed, z3)
+            if verified is not None:
+                return LayoutVerdict.SAT, verified
+        return LayoutVerdict.UNKNOWN, None
 
     if depth >= _MAX_PEEL_DEPTH:
-        return False
+        return LayoutVerdict.UNKNOWN, None
 
     # Check if the current `lia_context` is already UNSAT.
     base_solver = _make_lia_solver(z3, ctx)
     base_solver.add(*lia_context)
     if base_solver.check() == z3.unsat:
-        return True
+        return LayoutVerdict.UNSAT, None
 
     # Divide out any overall integer content of `eq_poly` (`c * E == 0 <=> E == 0`).
     overall_g = _poly_content(eq_poly)
@@ -2207,14 +2546,14 @@ def _peel_equation_unsat(
             continue
         q_poly, r_lin = split_res
         r_z3 = _poly_to_z3(r_lin, parsed.var_exprs, z3, ctx)
-        k_var = z3.Int(f"__peel_k_{depth}_{mod_g}", ctx=ctx)
+        k_var = _fresh_int_var("__peel_k", used_names, z3, ctx)
         solver = _make_lia_solver(z3, ctx)
         solver.add(*lia_context)
         solver.add(r_z3 == z3.IntVal(mod_g, ctx=ctx) * k_var)
         res = solver.check()
         if res == z3.unsat:
             stats[0] += 1
-            return True
+            return LayoutVerdict.UNSAT, None
         if res == z3.sat:
             k_first = int(solver.model().eval(k_var, model_completion=True).as_long())
             solver.add(k_var != z3.IntVal(k_first, ctx=ctx))
@@ -2225,11 +2564,12 @@ def _peel_equation_unsat(
                 if next_eq is None:
                     continue
                 next_lia = [*lia_context, r_z3 == z3.IntVal(mod_g * k_first, ctx=ctx)]
-                return _peel_equation_unsat(
+                return _peel_equation(
                     next_eq,
                     next_lia,
                     parsed,
                     dim_lbs,
+                    used_names,
                     z3,
                     depth=depth + 1,
                     branch_depth=branch_depth,
@@ -2260,7 +2600,7 @@ def _peel_equation_unsat(
             continue
         if not valid_ks:
             stats[0] += 1
-            return True
+            return LayoutVerdict.UNSAT, None
         if len(valid_ks) == 1:
             k_star = valid_ks[0]
             stats[0] += 1
@@ -2275,11 +2615,12 @@ def _peel_equation_unsat(
             elif k_star == 0 and _is_linear_poly(rem_poly):
                 r_z3 = _poly_to_z3(rem_poly, parsed.var_exprs, z3, ctx)
                 next_lia.append(r_z3 == z3.IntVal(0, ctx=ctx))
-            return _peel_equation_unsat(
+            return _peel_equation(
                 next_eq,
                 next_lia,
                 parsed,
                 dim_lbs,
+                used_names,
                 z3,
                 depth=depth + 1,
                 branch_depth=branch_depth,
@@ -2305,22 +2646,26 @@ def _peel_equation_unsat(
                 break
             next_lia = [*lia_context, r_z3 == z3.IntVal(k_val, ctx=ctx) * b_z3]
             stats[0] += 1
-            if not _peel_equation_unsat(
+            b_verdict, b_model = _peel_equation(
                 next_eq,
                 next_lia,
                 parsed,
                 dim_lbs,
+                used_names,
                 z3,
                 depth=depth + 1,
                 branch_depth=branch_depth + 1,
                 stats=stats,
-            ):
+            )
+            if b_verdict == LayoutVerdict.SAT and b_model is not None:
+                return LayoutVerdict.SAT, b_model
+            if b_verdict != LayoutVerdict.UNSAT:
                 all_branches_unsat = False
                 break
         if all_branches_unsat:
-            return True
+            return LayoutVerdict.UNSAT, None
 
-    return False
+    return LayoutVerdict.UNKNOWN, None
 
 
 def _try_rule_l3_peel(
@@ -2339,17 +2684,20 @@ def _try_rule_l3_peel(
         Pair `(result_or_none, peel_steps)`.
     """
     stats = [0]
+    used_names = set(parsed.var_exprs.keys())
     for bil in parsed.bilinear_eqs:
-        if _peel_equation_unsat(
+        verdict, model = _peel_equation(
             bil.poly,
             list(parsed.linear_z3_assertions),
             parsed,
             dim_lbs,
+            used_names,
             z3,
             depth=0,
             branch_depth=0,
             stats=stats,
-        ):
+        )
+        if verdict == LayoutVerdict.UNSAT:
             return (
                 LayoutBilinearResult(
                     verdict=LayoutVerdict.UNSAT,
@@ -2358,6 +2706,21 @@ def _try_rule_l3_peel(
                     explanation=(
                         "Iterated modular/mixed-radix quotient-remainder peeling "
                         f"derived contradiction in {stats[0]} step(s)."
+                    ),
+                    peel_steps=stats[0],
+                ),
+                stats[0],
+            )
+        if verdict == LayoutVerdict.SAT and model is not None:
+            return (
+                LayoutBilinearResult(
+                    verdict=LayoutVerdict.SAT,
+                    rule=LayoutRule.MODULAR_AND_MIXED_RADIX_PEEL,
+                    query_kind=parsed.query_kind,
+                    model=model,
+                    explanation=(
+                        "Iterated modular/mixed-radix quotient-remainder peeling "
+                        f"reached a verified SAT leaf in {stats[0]} step(s)."
                     ),
                     peel_steps=stats[0],
                 ),
@@ -2376,6 +2739,12 @@ def solve_layout_bilinear(
     (Rule L2), symbolic box-interval disjointness and mixed-radix `in_place` monotonicity
     (Rule L3b/L3c), small-dimension `QF_LIA` fiber probing with exact model verification
     (Rule L1), and iterated modular / symbolic Euclidean mixed-radix peeling (Rule L3a).
+
+    Variable-naming convention: layout index variables are recognized by `shaperules._smt`
+    prefixes (`v: i:`, `v: j:`, `i:`, `j:`, `wi:`, `wj:`, e.g. `v: i:0`, `v: j:0`); all
+    other `Int` symbols (e.g. `v:n`, `v:s`) are treated as dimension or parameter
+    variables. Queries containing `Real` arithmetic or non-`Int` uninterpreted variables
+    are rejected conservatively with `LayoutVerdict.UNKNOWN`.
 
     Args:
         assertions: Sequence of Z3 boolean assertions forming the query conjunction.
@@ -2401,6 +2770,15 @@ def solve_layout_bilinear(
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
+    if _has_non_int_arith(assertions, z3):
+        return LayoutBilinearResult(
+            verdict=LayoutVerdict.UNKNOWN,
+            rule=LayoutRule.INCONCLUSIVE,
+            query_kind=QueryKind.GENERAL_BILINEAR,
+            explanation="Input contains non-integer (e.g. Real) variables or arithmetic.",
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+        )
+
     parsed = _parse_layout_query(assertions, z3)
 
     # Fast path 0: purely linear query (no nonlinear atoms after split inlining).
@@ -2415,15 +2793,17 @@ def solve_layout_bilinear(
                 explanation="Pure QF_LIA query proven UNSAT directly.",
                 elapsed_ms=elapsed,
             )
-        if lin_verdict == LayoutVerdict.SAT and lin_model is not None and _verify_full_model(assertions, lin_model, z3):
-            return LayoutBilinearResult(
-                verdict=LayoutVerdict.SAT,
-                rule=LayoutRule.DIRECT_QF_LIA,
-                query_kind=parsed.query_kind,
-                model=lin_model,
-                explanation="Pure QF_LIA query solved and verified directly.",
-                elapsed_ms=elapsed,
-            )
+        if lin_verdict == LayoutVerdict.SAT and lin_model is not None:
+            user_model = {k: lin_model[k] for k in parsed.orig_var_names if k in lin_model}
+            if _verify_full_model(assertions, user_model, z3):
+                return LayoutBilinearResult(
+                    verdict=LayoutVerdict.SAT,
+                    rule=LayoutRule.DIRECT_QF_LIA,
+                    query_kind=parsed.query_kind,
+                    model=user_model,
+                    explanation="Pure QF_LIA query solved and verified directly.",
+                    elapsed_ms=elapsed,
+                )
 
     # Step 0: Check linear subset satisfiability (catches empty boxes / direct linear UNSAT).
     lin_verdict, base_model = _check_linear_subset(parsed, z3)
