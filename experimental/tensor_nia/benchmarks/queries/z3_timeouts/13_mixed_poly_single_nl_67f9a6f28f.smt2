@@ -1,8 +1,8 @@
 ; file: queries/hard/040_cyclic_nia_67f9a6f28f.smt2
 ; sha256: 67f9a6f28ff5598d89ab521b7f4dc9e359bdeafcb54adc22e4715f339fa53a08
-; bucket: Cyclic_NIA
-; subtags: disguised_factored_product, has_floor, has_mod, has_power_gt1, quadratic_only
-; dims: vars=3 (dim=3, idx=0, any=0) atoms=10 nl_atoms=3 max_deg=2
+; bucket: Mixed_Poly_Single_NL
+; subtags: disguised_factored_product, has_disjunction, has_floor, has_mod, has_power_gt1, quadratic_only
+; dims: vars=3 (dim=3, idx=0, any=0) atoms=12 nl_atoms=1 max_deg=2
 ; entry_points: joint_unsat
 ; caller_modules: _assemble
 ; workloads: tests/test_facts.py::test_tensordot

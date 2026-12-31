@@ -10,7 +10,7 @@ This research track asks how far we can push exact, complete decision procedures
 
 - Formalize the exact decidability frontier of tensor-shape arithmetic (separating provably decidable multiplicative and stratified fragments from Hilbert's 10th Problem).
 - Eliminate false `unknown`s and solver slowdowns in `requires`, `layout`, `synthesize_adapter`, `repair_graph`, `Facts`, and `dims` without hurting fast-path latency or soundness.
-- Extend `shaperules`'s machine-checked Lean 4 "From Tested to Proven" proofs (`proofs/ShaperulesProofs/Deciding.lean`) to `reshape` and multiplicative `broadcast` equalities (`a*b == c*d`).
+- Extend `shaperules`'s machine-checked Lean 4 "From Tested to Proven" proofs (`proofs/ShaperulesProofs/Deciding.lean`) to `reshape` and pure multiplicative product equalities.
 - Evaluate whether a dedicated decision tactic and SMT-LIB2 benchmark corpus are strong enough to contribute upstream to Z3.
 
 ## Reading guide
@@ -33,7 +33,7 @@ This research track asks how far we can push exact, complete decision procedures
 | Artifact 2A | Exact `QF_MDO` decision algorithm and soundness proof + factored-product pre-pass spec | Planned |
 | Artifact 2B | Lean 4 Riesz refinement proof in `proofs/ShaperulesProofs/` (pure `Init`, no Mathlib) | Planned |
 | Artifact 3 | Standalone `QF_MDO` + factored-product solver prototype and differential verification | Planned |
-| Artifact 4 | Extended `tests/deciding.py` deciding sets for `reshape` and multiplicative `broadcast` | Planned |
+| Artifact 4 | Extended `tests/deciding.py` deciding sets for `reshape` and pure product equalities | Planned |
 | Artifact 5 | Upstream Z3 tactic RFC and SMT-LIB2 benchmark evaluation | Gated on Artifact 3 |
 
 ## Quickstart

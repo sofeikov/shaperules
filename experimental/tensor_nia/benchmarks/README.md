@@ -5,7 +5,7 @@ This directory stores the machine-readable Artifact 1 census output and a curate
 ## Contents
 
 - `summary.json`: Complete machine-readable statistics for all 18,365 Z3 calls (14,743 unique queries; 7,097 nonlinear), organic-API breakdowns, caller-module and entry-point matrices, nonlinear subtag counts, `_rewritten` bucket transitions, stress scenario timings, the 1,151-query export manifest, and per-file 4-tactic Z3 5.5.0 benchmark results over 761 queries.
-- `queries/z3_timeouts/` (68 `.smt2` files): Every benchmarked query where **both** stock `z3_default` and `z3_qfnia` timed out past 1,000 ms (`Cyclic_NIA`: 26, `Mixed_Poly_Single_NL`: 17, `Layout_Bilinear`: 17, `QF_MDO`: 8).
+- `queries/z3_timeouts/` (68 `.smt2` files): Every benchmarked query where **both** stock `z3_default` and `z3_qfnia` timed out past 1,000 ms (`Cyclic_NIA`: 15, `Mixed_Poly_Single_NL`: 28, `Layout_Bilinear`: 17, `QF_MDO`: 8 under the current classifier after skipping trivial non-negative nonlinear inequalities; `summary.json` retains the original census snapshot counts of 26 / 17 / 17 / 8).
 - `queries/largest_core/` (3 `.smt2` files): Every query across all 14,743 unique queries that triggered `_LARGEST = 2**256`'s `unsat_core()` guard.
 - `queries/representative/` (25 `.smt2` files): Curated organic hard and representative queries across `QF_MDO` (`layout.reshape` / `chains` `_all_alike`), `disguised_factored_product` (`conv-pool-flatten` and `requires`), `Layout_Bilinear`, `Stratified_LIA_MDO`, `Mixed_Poly_Single_NL`, and `Cyclic_NIA`.
 

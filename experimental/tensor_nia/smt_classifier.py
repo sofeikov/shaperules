@@ -8,19 +8,22 @@ grounded fragments of quantifier-free integer arithmetic:
   integers (`prod x_i op c * prod y_j`, constant bounds, constant divisibility
   of monomials, including exact `±1` integer encodings of strict inequalities).
 - `Stratified_LIA_MDO`: Pure LIA atoms and pure MDO atoms with no `* -> + -> *`
-  coupling (every additive LIA component intersects the multiplicative variable
+  coupling (closing MDO variables under two-variable pure comparisons, placing
+  every pure bound/comparison outside that closure into the additive LIA
+  component graph, and requiring every LIA component to intersect the MDO
   closure in at most one variable).
 - `Layout_Bilinear`: Nonlinear layout overlap / in-place queries that are
   linear in bounded index variables (`i:k`, `j:k`) with symbolic strides.
 - `Mixed_Poly_Single_NL`: Exactly one nonlinear mixed polynomial/floor/mod
-  atom (or one MDO atom coupled to an additive LIA component).
+  atom (or one MDO atom coupled to an additive LIA component), skipping trivial
+  non-negative inequalities such as `m*m >= 0` or `n*n + 1 >= 0`.
 - `Cyclic_NIA`: Multiple coupled nonlinear atoms with additive mixing
   (Hilbert's 10th Problem territory).
 """
 from __future__ import annotations
 
 import hashlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -713,8 +716,40 @@ def _ast_has_nonlinear_mul(expr: Any, z3: Any) -> bool:
     return False
 
 
+def _reaches_var(expr: Any, target: str, split_defs: Mapping[str, Any], z3: Any) -> bool:
+    """Check whether `expr` reaches variable `target` directly or through `split_defs`.
+
+    Args:
+        expr: Candidate defining Z3 AST expression on the right-hand side.
+        target: Variable name whose reachability would introduce a definition cycle.
+        split_defs: Existing acyclic mapping from `"p:k"` split names to Z3 ASTs.
+        z3: Loaded `z3` module.
+
+    Returns:
+        `True` if `target` appears in `expr` or in any transitively referenced
+        definition in `split_defs`, `False` otherwise.
+    """
+    stack = list(_collect_ast_vars(expr, z3))
+    seen: set[str] = set()
+    while stack:
+        name = stack.pop()
+        if name == target:
+            return True
+        if name in seen:
+            continue
+        seen.add(name)
+        rhs = split_defs.get(name)
+        if rhs is not None:
+            stack.extend(_collect_ast_vars(rhs, z3))
+    return False
+
+
 def _extract_product_splits(assertions: Sequence[Any], z3: Any) -> tuple[dict[str, Any], list[Any]]:
-    """Extract `p:k == expr` product-splitting definitions inserted by `_smt._Env.split`.
+    """Extract acyclic `p:k == expr` product-splitting definitions inserted by `_smt._Env.split`.
+
+    Applies an occurs check across existing `split_defs` before accepting a definition:
+    an equality is accepted only when its defining side does not reach the `p:k` name,
+    ensuring acyclic, semantics-preserving substitution regardless of assertion order.
 
     Args:
         assertions: Top-level Z3 boolean assertions submitted to the solver.
@@ -741,12 +776,20 @@ def _extract_product_splits(assertions: Sequence[Any], z3: Any) -> tuple[dict[st
             lhs, rhs = a.children()
             if z3.is_const(lhs) and lhs.decl().kind() == z3.Z3_OP_UNINTERPRETED:
                 lname = lhs.decl().name()
-                if lname.startswith("p:") and lname not in split_defs:
+                if (
+                    lname.startswith("p:")
+                    and lname not in split_defs
+                    and not _reaches_var(rhs, lname, split_defs, z3)
+                ):
                     split_defs[lname] = rhs
                     continue
             if z3.is_const(rhs) and rhs.decl().kind() == z3.Z3_OP_UNINTERPRETED:
                 rname = rhs.decl().name()
-                if rname.startswith("p:") and rname not in split_defs:
+                if (
+                    rname.startswith("p:")
+                    and rname not in split_defs
+                    and not _reaches_var(lhs, rname, split_defs, z3)
+                ):
                     split_defs[rname] = lhs
                     continue
         remaining.append(a)
@@ -1030,6 +1073,127 @@ def _classify_atom(diff: Poly, op: RelOp, *, is_top_level: bool) -> AtomicCheck:
         variables=frozenset(variables),
         degree=deg,
     )
+
+
+def _collect_nonneg_vars(atoms: Sequence[AtomicCheck]) -> set[VarAtom]:
+    """Collect variables proven non-negative (`v >= 0`) by top-level linear bounds.
+
+    Args:
+        atoms: All normalized atomic predicates extracted from the query.
+
+    Returns:
+        Set of `VarAtom`s guaranteed to satisfy `v >= 0` on every satisfying assignment.
+    """
+    nonneg: set[VarAtom] = set()
+    for atom in atoms:
+        if not atom.is_top_level or not _is_pure_var_poly(atom.diff):
+            continue
+        non_const = [(m, c) for m, c in atom.diff.items() if m]
+        const = atom.diff.get((), 0)
+        if len(non_const) != 1 or len(non_const[0][0]) != 1:
+            continue
+        v = non_const[0][0][0]
+        assert isinstance(v, VarAtom)
+        c = non_const[0][1]
+        op = atom.op
+        if c < 0:
+            c, const, op = -c, -const, _FLIP_OP[op]
+        rhs = -const
+        if op == RelOp.GE and (rhs + c - 1) // c >= 0:
+            nonneg.add(v)
+        elif op == RelOp.GT and rhs // c + 1 >= 0:
+            nonneg.add(v)
+        elif op == RelOp.EQ and rhs % c == 0 and rhs // c >= 0:
+            nonneg.add(v)
+    return nonneg
+
+
+def _is_nonneg_atom(atom: Atom, nonneg_vars: set[VarAtom]) -> bool:
+    """Check whether a single `Atom` is guaranteed non-negative under `nonneg_vars`.
+
+    Args:
+        atom: Variable, floor, mod, or opaque atom.
+        nonneg_vars: Variables proven `>= 0` by top-level conjuncts.
+
+    Returns:
+        `True` if `atom >= 0` holds unconditionally (such as `ModAtom`) or under
+        `nonneg_vars` (non-negative variables and floors of non-negative polynomials).
+    """
+    if isinstance(atom, VarAtom):
+        return atom in nonneg_vars
+    if isinstance(atom, ModAtom):
+        return True
+    if isinstance(atom, FloorAtom):
+        return _is_nonneg_poly(_poly_thaw(atom.inner), nonneg_vars)
+    return False
+
+
+def _is_nonneg_mono(mono: Monomial, nonneg_vars: set[VarAtom]) -> bool:
+    """Check whether a monomial is guaranteed non-negative over integers under `nonneg_vars`.
+
+    Even-multiplicity factors (such as `m*m`) are non-negative over all integers;
+    odd-multiplicity factors must satisfy `_is_nonneg_atom`.
+
+    Args:
+        mono: Monomial tuple of atoms.
+        nonneg_vars: Variables proven `>= 0` by top-level conjuncts.
+
+    Returns:
+        `True` if every factor power in `mono` is guaranteed non-negative.
+    """
+    counts = Counter(mono)
+    for atom, cnt in counts.items():
+        if cnt % 2 == 0:
+            continue
+        if not _is_nonneg_atom(atom, nonneg_vars):
+            return False
+    return True
+
+
+def _is_nonneg_poly(poly: Poly, nonneg_vars: set[VarAtom]) -> bool:
+    """Check whether every term of `poly` is guaranteed non-negative under `nonneg_vars`.
+
+    Args:
+        poly: Polynomial to test term-by-term.
+        nonneg_vars: Variables proven `>= 0` by top-level conjuncts.
+
+    Returns:
+        `True` if the constant term is `>= 0` and every non-constant term has a
+        positive coefficient multiplying a non-negative monomial.
+    """
+    for mono, coeff in poly.items():
+        if not mono:
+            if coeff < 0:
+                return False
+        elif coeff < 0 or not _is_nonneg_mono(mono, nonneg_vars):
+            return False
+    return True
+
+
+def _is_trivial_nonneg_ineq(diff: Poly, op: RelOp, nonneg_vars: set[VarAtom]) -> bool:
+    """Check whether `diff op 0` is trivially satisfied because every term is non-negative.
+
+    Recognizes tautological sign guards such as `m*m >= 0`, `n*n + 1 >= 0`,
+    `-(m*m) <= 0`, and `a*b >= 0` when `a, b >= 0` hold at top level.
+
+    Args:
+        diff: Signed difference polynomial `lhs - rhs`.
+        op: Normalized relational operator.
+        nonneg_vars: Variables proven `>= 0` by top-level conjuncts.
+
+    Returns:
+        `True` if `diff op 0` is trivially implied by non-negativity of its terms.
+    """
+    if op == RelOp.GE:
+        return _is_nonneg_poly(diff, nonneg_vars)
+    if op == RelOp.LE:
+        return _is_nonneg_poly(_poly_neg(diff), nonneg_vars)
+    if op == RelOp.GT:
+        return diff.get((), 0) > 0 and _is_nonneg_poly(diff, nonneg_vars)
+    if op == RelOp.LT:
+        neg = _poly_neg(diff)
+        return neg.get((), 0) > 0 and _is_nonneg_poly(neg, nonneg_vars)
+    return False
 
 
 def _infer_upper_bounds(atoms: Sequence[AtomicCheck], all_vars: set[VarAtom]) -> tuple[bool, int | None]:
@@ -1437,12 +1601,18 @@ def classify_assertions(assertions: Sequence[Any], z3: Any | None = None) -> Cla
     mixed_nl_atoms: list[AtomicCheck] = []
     pure_bound_atoms: list[AtomicCheck] = []
 
+    nonneg_vars = _collect_nonneg_vars(atoms)
+    effective_atoms: list[AtomicCheck] = []
+
     has_floor = False
     has_mod = False
     nonlinear_in_floor = False
     nonlinear_in_mod = False
     for atom in atoms:
         all_vars.update(atom.variables)
+        if atom.is_nonlinear and _is_trivial_nonneg_ineq(atom.diff, atom.op, nonneg_vars):
+            continue
+        effective_atoms.append(atom)
         max_degree = max(max_degree, atom.degree)
         max_const_bits = max(max_const_bits, _poly_max_const_bits(atom.diff))
         hf, hm, nlf, nlm = _scan_poly_divmod(atom.diff)
@@ -1555,7 +1725,7 @@ def classify_assertions(assertions: Sequence[Any], z3: Any | None = None) -> Cla
         num_idx_vars=len(idx_vars),
         num_any_vars=len(any_vars),
         num_product_splits=len(split_defs),
-        num_atoms=len(atoms),
+        num_atoms=len(effective_atoms),
         num_nl_atoms=len(nl_atoms),
         num_mdo_nl_atoms=len(mdo_nl_atoms),
         num_additive_lia_atoms=len(additive_lia_atoms),
@@ -1615,8 +1785,9 @@ def _analyze_lia_mdo_coupling(
     """Classify the variable-interface coupling between additive LIA and nonlinear MDO atoms.
 
     Closes the MDO variable set under two-variable pure comparisons (such as `q == p`),
-    computes connected components of `additive_lia` by shared variables, and counts
-    how many MDO-closure variables each additive component touches.
+    adds every pure bound/comparison outside that closure to the LIA-side component
+    graph so private-variable comparisons (such as `z1 == z2` or `h < w`) properly merge
+    components, and counts how many MDO-closure variables each LIA component touches.
 
     Args:
         additive_lia: Additive or floor-containing `QF_LIA` atomic predicates.
@@ -1624,8 +1795,8 @@ def _analyze_lia_mdo_coupling(
         pure_bounds: Pure bounds and two-variable comparisons shared by LIA and MDO.
 
     Returns:
-        `CouplingKind.DECOUPLED` if no additive component touches the MDO closure,
-        `CouplingKind.SINGLE_VAR_INTERFACE` if every additive component touches at most
+        `CouplingKind.DECOUPLED` if no LIA component touches the MDO closure,
+        `CouplingKind.SINGLE_VAR_INTERFACE` if every LIA component touches at most
         one MDO variable, or `CouplingKind.CYCLIC` if any component couples two or more.
     """
     # Close MDO variables under 2-variable pure comparison/equality constraints (e.g. `q == p`).
@@ -1648,15 +1819,20 @@ def _analyze_lia_mdo_coupling(
                 mdo_vars.add(nxt)
                 queue.append(nxt)
 
-    # Connected components of additive LIA atoms by shared variables.
+    # Every pure bound/comparison outside `mdo_vars` belongs to the LIA component graph,
+    # so comparisons between private variables cannot silently link separate components.
+    outside_bounds = [atom for atom in pure_bounds if not atom.variables.issubset(mdo_vars)]
+    lia_atoms = [*additive_lia, *outside_bounds]
+
+    # Connected components of LIA-side atoms by shared variables.
     var_to_atoms: dict[VarAtom, list[int]] = defaultdict(list)
-    for idx, atom in enumerate(additive_lia):
+    for idx, atom in enumerate(lia_atoms):
         for v in atom.variables:
             var_to_atoms[v].append(idx)
 
     visited: set[int] = set()
     any_interface = False
-    for start in range(len(additive_lia)):
+    for start in range(len(lia_atoms)):
         if start in visited:
             continue
         comp_vars: set[VarAtom] = set()
@@ -1664,7 +1840,7 @@ def _analyze_lia_mdo_coupling(
         visited.add(start)
         while stack:
             ci = stack.pop()
-            for v in additive_lia[ci].variables:
+            for v in lia_atoms[ci].variables:
                 comp_vars.add(v)
                 for nb in var_to_atoms[v]:
                     if nb not in visited:

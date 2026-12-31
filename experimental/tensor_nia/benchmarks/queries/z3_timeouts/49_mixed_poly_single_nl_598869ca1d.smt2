@@ -1,12 +1,12 @@
-; file: queries/hard/103_cyclic_nia_fecd24ec40.smt2
-; sha256: fecd24ec40d3a594bae9b670e98c0aaa1f9ff766df993584fcb165d196052da5
-; bucket: Cyclic_NIA
+; file: queries/hard/296_cyclic_nia_598869ca1d.smt2
+; sha256: 598869ca1dad5faa3b813979e4f12fda693775fd9b2d182ec1212944cf24b42b
+; bucket: Mixed_Poly_Single_NL
 ; subtags: has_power_gt1, quadratic_only
-; dims: vars=3 (dim=3, idx=0, any=0) atoms=9 nl_atoms=2 max_deg=2
+; dims: vars=3 (dim=3, idx=0, any=0) atoms=10 nl_atoms=1 max_deg=2
 ; entry_points: joint_unsat
 ; caller_modules: _assemble
 ; workloads: tests/test_facts.py::test_dot
-; sr_verdicts: {"unknown": 1} max_ms=39.024 hit_largest_core=False
+; sr_verdicts: {"unknown": 1} max_ms=14.815 hit_largest_core=False
 (set-logic QF_NIA)
 (set-info :status unknown)
 (declare-fun |v:k| () Int)
@@ -26,6 +26,10 @@
  (= |v:m| (+ 1 (* 2 |v:n|))))
 (assert
  (>= |v:m| 0))
+(assert
+ (>= |v:k| 2))
+(assert
+ (>= |v:m| 2))
 (assert
  (let ((?x17 (* 3 |v:m|)))
 (= ?x17 (+ (- 2) (* |v:k| |v:k|)))))
