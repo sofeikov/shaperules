@@ -217,7 +217,7 @@ NHWC = layout.transpose(layout.c_order(("B", "h*P", "w*P", "C")), (0, 3, 1, 2)).
 
 @pytest.mark.parametrize(("call", "answers", "most"), [
     # Each with the contexts it makes now and those it made before.
-    pytest.param(lambda: sr.repair_graph(CHAIN, facts=CHAIN_FACTS), 19, 300, id="repair: 177, 3322 before"),
+    pytest.param(lambda: sr.repair_graph(CHAIN, facts=CHAIN_FACTS), 23, 300, id="repair: 177, 3322 before"),
     pytest.param(lambda: sr.synthesize_adapter(*FLAT), 26, 450, id="equal axes: 270, 2565 before"),
     pytest.param(lambda: sr.synthesize_adapter(*PATCHES), 4, 80, id="patches: 37, 155 before"),
     pytest.param(lambda: sr.synthesize_adapter(*PATCHES, layout=NHWC), 4, 550, id="NHWC: 328, 4431 before"),
@@ -355,7 +355,7 @@ def _clear_proof_caches() -> None:
     pytest.param(
         lambda: sr.repair_graph(PATCHES435, expect=IMAGE),
         650,
-        lambda res: len(res) == 4,
+        lambda res: len(res) == 8,
         id="repair_graph(patches): was 1801",
     ),
     pytest.param(

@@ -593,8 +593,10 @@ class _Search:
         self.broken = frozenset(index for index, shape in enumerate(self.base) if shape is None)
         self.wide = tuple(index for index, shape in enumerate(self.base) if shape and not is_shape(shape))
         self.user_run = self.follow(0, ())
+        # Where a demand leaves the rank open, a step is asked about operands of these ranks first.
+        self.ranks = tuple(dict.fromkeys(map(len, self.proven((), self.user_run).values())))
         # A run in `expect` may have one axis more than any shape of the chain has.
-        most = 1 + max(map(len, self.proven((), self.user_run).values()), default=0)
+        most = 1 + max(self.ranks, default=0)
         self.asked_for = TOP_DEMAND if wanted is None else demand_from_shape(wanted, facts, most_axes=most)
 
     # --- Drafts and their edits ---
@@ -893,7 +895,8 @@ class _Search:
         key = (node.number, demand, tuple(values.get(ref.to) for _, ref in node.reads), changed)
         if key not in self._edges:
             ask = functools.partial(
-                backward_demands, node.step, demand, values, facts=self.facts, self_interfering=changed
+                backward_demands, node.step, demand, values, facts=self.facts, self_interfering=changed,
+                ranks=self.ranks,
             )
             try:
                 with _allow_wide_shapes(_computed(node.step, values)):

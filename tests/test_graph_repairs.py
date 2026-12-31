@@ -1903,7 +1903,10 @@ def _views(chain: Chain, expect: Any, max_edits: int = 1) -> dict[str, list[sr.O
 def test_an_adapter_of_a_swapped_result_follows_its_layout() -> None:
     """The bare `reshape((1, 12))` of the array, which is not in C order, copies."""
     chain = Chain({"x": (4, 3), "w": (12, 5)}, [Step("swapaxes", Ref("x"), 0, 1), Step("matmul", Ref(0), Ref("w"))])
-    assert _views(chain, (1, 5)) == {"edge 0 -> node 1[0]: swapaxes(0, 1); reshape((1, 12))": [sr.Known(True)]}
+    assert _views(chain, (1, 5)) == {
+        "edge x -> node 0[0]: reshape((12, 1))": [sr.Known(True)],
+        "edge 0 -> node 1[0]: swapaxes(0, 1); reshape((1, 12))": [sr.Known(True)],
+    }
     # Every other row: the rows left do not follow each other in memory, so a join of them with the columns copies.
     rows = Step("index", Ref("x"), (slice(None), slice(None, None, 2)))
     chain = Chain({"x": (5, 4, 6)}, [rows, Step("broadcast", Ref(0))])
@@ -2949,6 +2952,49 @@ def test_issue_465_cross_part_repairs() -> None:
     zero_repairs = sr.repair_graph(zero, expect=(0, 4, 3))
     zero_edges = [edit for edit in zero_repairs[0].edits if isinstance(edit, EdgeEdit)]
     assert len(zero_edges) == 1 and zero_edges[0].adapter.mixes_axes is False
+
+
+@pytest.mark.parametrize("turn", [
+    Step("transpose", Ref(0), (0, 2, 1, 3)), Step("swapaxes", Ref(0), 1, 2), Step("moveaxis", Ref(0), 1, 2),
+], ids=lambda step: str(step.rule))
+def test_a_wrong_reshape_before_a_step_that_reorders_axes_is_mended(turn: Step) -> None:
+    """Issue #517: the batch axes that `matmul` leaves open do not hide the last sizes it asks for."""
+    split = Step("reshape", Ref("q"), ("B", "T", "H"))
+    chain = Chain({"q": ("B", "T", "H*D"), "k": ("B", "H", "D", "S")}, [split, turn, Step("matmul", Ref(1), Ref("k"))])
+    assert _texts(sr.repair_graph(chain, expect=("B", "H", "T", "S"))) == [
+        "node 0 (reshape): newshape (B, T, H) -> (B, T, H, D)"
+    ]
+
+
+@pytest.mark.parametrize(("step", "expect"), [
+    (Step("index", Ref(0), (slice(None), 0)), ("B", "H", "S")),
+    (Step("index", Ref(0), (slice(None), np.int64(-1))), ("B", "H", "S")),
+    (Step("index", Ref(0), (slice(None), slice(0, np.int64(1)))), ("B", 1, "H", "S")),
+    (Step("expand_dims", Ref(0), 1), ("B", 1, "T", "H", "S")),
+    (Step("repeat", Ref(0), 2, axis=1), ("B", "2*T", "H", "S")),
+    (Step("diff", Ref(0), 1, 1), ("B", "T-1", "H", "S")),
+], ids=lambda value: str(value.rule) if isinstance(value, Step) else "")
+def test_a_wrong_reshape_before_a_step_on_one_axis_is_mended(step: Step, expect: Any) -> None:
+    split = Step("reshape", Ref("q"), ("B", "T", "H"))
+    chain = Chain({"q": ("B", "T", "H*D"), "w": ("D", "S")}, [split, step, Step("matmul", Ref(1), Ref("w"))])
+    found = sr.repair_graph(chain, expect=expect, facts=sr.Facts().at_least("T", 1))
+    assert str(found[0]) == "node 0 (reshape): newshape (B, T, H) -> (B, T, H, D)"
+
+
+@pytest.mark.parametrize("late", [Step("index", Ref(2), (slice(None), 0)), Step("diff", Ref(2), 1, 1)], ids=repr)
+def test_ranks_that_the_other_operands_rule_out_crowd_out_no_repair(late: Step) -> None:
+    """Of the ranks an open demand names, only the one of the arrays joined is solved for, so no edit is cut off."""
+    x, y, z = ("H+1", "B*T", "B"), ("C", "M", "H+1", "B*T", "B"), ("C", "M+1", "H+1", "M", "B")
+    chain = Chain({"x": x, "y": y, "z": z}, [
+        Step("broadcast_to", Ref("x"), (1, 1, *x)),
+        Step("concatenate", [Ref(0), Ref("y")], axis=1),
+        Step("concatenate", [Ref(1), Ref("z")], axis=3),
+        late,
+        Step("reshape", Ref(3), (-1,)),
+    ])
+    assert "node 0 (broadcast_to): target (1, 1, H+1, B*T, B) -> (C, 1, H+1, B*T, B)" in _texts(
+        sr.repair_graph(chain, allow_insert=False)
+    )
 
 
 def test_repair_graph_preserves_repeat_open_region_guard() -> None:

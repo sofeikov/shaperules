@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import numpy as np
 import pytest
 from hypothesis import HealthCheck, example, given, reject, settings
 from hypothesis import strategies as st
@@ -16,6 +17,7 @@ import shaperules as sr
 from shaperules import Known, _step_edits
 from shaperules._context import LIBRARY
 from shaperules._demand import (
+    _AXISWISE,
     BOT_DEMAND,
     BOT_SLOT,
     TOP_DEMAND,
@@ -23,7 +25,13 @@ from shaperules._demand import (
     PatternKind,
     ShapeDemand,
     SlotDemand,
+    _axis_atom,
+    _branches,
+    _edge_call,
+    _named_rank,
     _options,
+    _takes_every_axis,
+    _volume_factor,
     at_least_slot,
     at_most_slot,
     backward_demands,
@@ -879,8 +887,10 @@ def test_transpose_explicit_axes_fixes_rank_for_open_output_demand() -> None:
         (TOP_SLOT,) * 4, numel=24
     )
 
-    # axes=None leaves the rank open.
-    assert _asked("numpy", Step("transpose", x, None), out) == ShapeDemand(PatternKind.TOP, (), None, 2)
+    # axes=None leaves the rank open: two axes are the last two of the output exchanged.
+    assert _asked("numpy", Step("transpose", x, None), out) == join_demand(
+        fixed_demand((exact_slot("D"), exact_slot("T"))), ShapeDemand(PatternKind.TOP, min_rank=3)
+    )
 
     # Identity axes with min_rank above len(axes) is unsatisfiable.
     assert _asked("numpy", Step("transpose", x, (0, 1, 2)), suffix_demand((exact_slot("T"),), min_rank=5)).is_bot()
@@ -928,3 +938,121 @@ def test_pad_per_axis_widths_fixes_rank_for_open_output_demand() -> None:
     # Invalid or mixed widths fall back cleanly without crashing.
     for bad_width in (((), ()), (1, (2, 3))):
         assert _asked("numpy", Step("pad", x, bad_width), TOP_DEMAND) == TOP_DEMAND
+
+
+# --- An output of open rank: the rule asked at each rank of its operand (#517) ---
+
+
+def _open_calls(rule: str) -> Iterator[Step]:
+    """Calls of `rule` on `x` that name axes from both ends, few enough to enumerate."""
+    x, pairs = Ref("x"), [*itertools.product(range(-3, 3), repeat=2)]
+    several: list[Any] = [None, (), *range(-4, 4)]
+    several += [axes for count in (2, 3) for axes in itertools.combinations(range(-4, 4), count)]
+    if rule == "transpose":
+        orders = [order for count in range(5) for order in itertools.permutations(range(count))]
+        yield from (Step(rule, shape=x, axes=axes) for axes in (None, 0, -1, (0, -1), (-1, 0, 1), *orders))
+    elif rule == "swapaxes":
+        yield from (Step(rule, shape=x, axis1=one, axis2=other) for one, other in pairs)
+    elif rule == "moveaxis":
+        yield from (Step(rule, shape=x, source=one, destination=other) for one, other in pairs)
+        yield from (Step(rule, shape=x, source=one, destination=other) for one in pairs[::5] for other in pairs)
+    elif rule in ("reduce", "arg_reduce", "reduce_shape"):
+        name = {"name": "sum"} if rule == "reduce_shape" else {}
+        yield from (Step(rule, **name, shape=x, axis=axis, keepdims=keep) for axis in several for keep in (False, True))
+    elif rule in ("squeeze", "expand_dims"):
+        yield from (Step(rule, shape=x, axis=axis) for axis in several)
+    elif rule in ("cumulative", "partition", "argpartition", "repeat", "diff"):
+        more: list[dict[str, Any]] = [{"kth": 0} if "partition" in rule else {"repeats": 2} if rule == "repeat" else {}]
+        if rule == "diff":
+            more += [{"n": 0}, {"n": 2}, *({"prepend": end, "append": Ref("y")} for end in ((), (1,), (2, 2, 2)))]
+        yield from (Step(rule, shape=x, axis=axis, **rest) for axis in range(-4, 4) for rest in more)
+    elif rule == "pad":
+        widths = (0, 1, (1, 2), *(((1, 0),) * count for count in range(1, 6)))
+        modes = ("constant", "edge")
+        yield from (Step(rule, shape=x, pad_width=width, mode=mode) for width in widths for mode in modes)
+    elif rule == "tile":
+        yield from (Step(rule, shape=x, reps=reps) for reps in (0, 2, (), (2,), (1, 1), (1, 1, 1, 3), (2, 3, 1, 1, 1)))
+    else:
+        assert rule == "index", f"no calls of {rule}"
+        items = (slice(None), slice(1, None), 0, None, Ellipsis)
+        keys = [key for count in range(4) for key in itertools.product(items, repeat=count) if key.count(...) < 2]
+        keys += [(slice(None),) * 4 + (0,), (slice(np.int64(1), None), np.int64(-1))]
+        yield from (Step(rule, shape=x, key=key) for key in (0, *keys))
+
+
+@pytest.mark.parametrize("rule", sorted(_AXISWISE))
+def test_a_rule_does_one_thing_at_every_rank_past_the_ones_it_tells_apart(rule: str) -> None:
+    """What `_open_rank_backward` takes for granted of all larger ranks, for every library.
+
+    Past `_named_rank`, a rule that refuses a rank refuses every larger one,
+    and one that does not takes away as many axes, changes the volume by as
+    much and is the identity or not at each.
+    """
+    calls = 0
+    for library, step in itertools.product(LIBRARIES, _open_calls(rule)):
+        call = _edge_call(step, "shape", {})
+        assert call is not None
+        named = _named_rank(call)
+        with _library(library):
+            profile = LIBRARY.get()
+            if _takes_every_axis(profile, call):
+                continue
+            answers = [_branches(profile, call, rank, rank) for rank in range(named + 1, named + 7)]
+        calls += 1
+        taken = answers.index(None) if None in answers else len(answers)
+        assert not any(answers[taken:]), f"{library}: {step} takes a rank past {named + 1 + taken}, which it refuses"
+        ways = {
+            frozenset(
+                (rank - len(branch.out), _volume_factor(branch), branch.out == tuple(map(_axis_atom, range(rank))))
+                for branch in found or () if branch.out is not None
+            )
+            for rank, found in enumerate(answers[:taken], named + 1)
+        }
+        assert len(ways) < 2, f"{library}: {step} does {ways} past {named} axes"
+    assert calls >= 35
+
+
+@pytest.mark.parametrize("rule", sorted(_AXISWISE))
+def test_demand_of_an_open_rank_accepts_operands_of_every_rank(rule: str) -> None:
+    """Operands of more and of fewer axes than the ranks asked about, below a tail, a volume and a wide join."""
+    checks = 0
+    wide = [fixed_demand((*(TOP_SLOT,) * count, exact_slot(97))) for count in range(14)]
+    for step, rank in itertools.product([*_open_calls(rule)][::3], range(9)):
+        axes = step.kwargs.get("axis") if rule == "squeeze" else ()
+        ones = {axis % rank for axis in ((axes,) if isinstance(axes, int) else axes or ()) if rank}
+        shape = tuple(1 if axis in ones else axis + 2 for axis in range(rank))
+        for y in ((), (1,) * rank) if Ref("y") in step.kwargs.values() else ((),):
+            outcome = _ask_step(step, {"x": shape, "y": y}, None, None)
+            if not isinstance(outcome, Known):
+                continue
+            slots = demand_from_shape(outcome.value).slots
+            outs = [suffix_demand(slots[at:], min_rank=len(slots) - at) for at in range(len(slots) + 1)]
+            outs += [TOP_DEMAND, numel_demand(sr.dims.prod(outcome.value))]
+            outs += [join_demand(*wide, suffix_demand(slots[-1:]))]
+            for out, ranks in itertools.product(outs, ((), (4, 1), (6,))):
+                (_, _, demand), *_ = backward_demands(step, out, {"y": y}, ranks=ranks)
+                assert demand_accepts(demand, shape), f"{step} gives {out} from {shape}, not {demand} ({ranks=})"
+                checks += 1
+    assert checks > 300
+
+
+def test_an_open_rank_is_asked_about_at_each_rank_given() -> None:
+    """The known last sizes reach an operand of each rank, in the order given, and larger ones keep the rank alone."""
+    out = suffix_demand((exact_slot("T"), exact_slot("D")), min_rank=2)
+    (_, _, demand), = backward_demands(Step("swapaxes", Ref("x"), 1, 2), out, {}, ranks=(4, 3))
+    t, d = exact_slot("T"), exact_slot("D")
+    assert _options(demand) == (
+        fixed_demand((TOP_SLOT, t, TOP_SLOT, d)), fixed_demand((TOP_SLOT, d, t)),
+        fixed_demand((TOP_SLOT, TOP_SLOT, TOP_SLOT, t, d)), ShapeDemand(PatternKind.TOP, min_rank=6),
+    )
+    # Two of these axes are one at 5 and at 6 axes, which the rule refuses, but not at 7.
+    (_, _, demand), = backward_demands(Step("reduce", Ref("x"), axis=(3, -2, -3)), TOP_DEMAND, {}, ranks=(4,))
+    assert demand_accepts(demand, (2,) * 7)
+
+
+def test_demand_of_a_join_reads_the_options_its_operands_agree_with() -> None:
+    """An output that the other operands rule out says something only where they rule out every one."""
+    other, fits = fixed_demand((TOP_SLOT,) * 3), fixed_demand((TOP_SLOT, exact_slot(5)))
+    for step, y in ((Step("concatenate", [*_XY], 1), (3, 4)), (Step("stack", [*_XY], 0), (5,))):
+        assert _asked("numpy", step, join_demand(other, fits), y=y) == _asked("numpy", step, fits, y=y)
+        assert not _asked("numpy", step, other, y=y).is_bot()
