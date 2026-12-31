@@ -87,16 +87,20 @@ class _Clash(Exception):
 def read(left: Dim | int, op: str, right: Dim | int) -> Claim | None:
     """`left op right` as a claim, None where it says more than how two names differ."""
     a = forms.const(left) if isinstance(left, int) else left
-    b = forms.const(right) if isinstance(right, int) else right
-    if not isinstance(a, PolyForm) or not isinstance(b, PolyForm):
-        return None
-    if len(a.terms) + len(b.terms) > 6:
+    if not isinstance(a, PolyForm):
         return None
     up = down = ZERO
     times = rest = 0
-    for mono, coeff in forms.sub(a, b).terms:
+    if isinstance(right, int):
+        # Most questions compare with an integer: there is no difference to build.
+        apart, rest = a, -right
+    elif not isinstance(right, PolyForm) or len(a.terms) + len(right.terms) > 6:
+        return None
+    else:
+        apart = forms.sub(a, right)
+    for mono, coeff in apart.terms:
         if not mono:
-            rest = coeff
+            rest += coeff
             continue
         if len(mono) > 1 or not isinstance(mono[0], str) or (times and abs(coeff) != times):
             return None
@@ -114,10 +118,10 @@ def read(left: Dim | int, op: str, right: Dim | int) -> Claim | None:
             return ALWAYS if (rest == 0) == (op == "==") else NEVER
         if rest % times:
             return NEVER if op == "==" else ALWAYS
-        apart = -rest // times
+        most = -rest // times
         if op == "==":
-            return Every((AtMost((up, down, apart)), AtMost((down, up, -apart))))
-        return Some((AtMost((up, down, apart - 1)), AtMost((down, up, -apart - 1))))
+            return Every((AtMost((up, down, most)), AtMost((down, up, -most))))
+        return Some((AtMost((up, down, most - 1)), AtMost((down, up, -most - 1))))
     if op in (">=", ">"):
         up, down, rest = down, up, -rest
     if op in ("<", ">"):

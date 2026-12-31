@@ -152,3 +152,42 @@ def test_facts_of_other_names_hide_no_proof() -> None:
     far = near.not_equal("y", 2).at_most("x", "z-1")
     for facts in (near, far):
         assert isinstance(sr.reshape(("c*c+2",), ("(a*b+2)//3", "b", "c"), facts=facts), sr.Refused)
+
+
+def test_what_the_facts_fix_needs_no_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two names that the facts make one are equal before an order of the names is worked out for the new facts."""
+    asked: list[None] = []
+    real = _smt.compared
+    monkeypatch.setattr(_smt, "compared", lambda *question: asked.append(None) or real(*question))
+    facts = sr.Facts().equal("n", "k").equal("k", "j")
+    assert dims.equal("n", "j", facts) and dims.equal("2*n+m", "k+j+m", facts) and not asked
+    assert not dims.equal("n", "m", facts) and asked
+
+
+def test_a_name_apart_does_not_ask_whether_the_other_facts_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    real = _smt._Groups._holds
+    monkeypatch.setattr(_smt._Groups, "_holds", lambda self, group: asked.append(group) or real(self, group))
+    facts = sr.Facts().multiple_of("c", 2).at_least("b", 1).multiple_of("d", 4).at_most("b", "d")
+    assert _smt.compared(facts._stated, dims.dim("c"), "==", 4) == _smt.OPEN and not asked
+    assert _smt.compared(facts._stated, dims.dim("b"), "==", 0) is False and asked
+    assert dims.can_be("c", 4, facts) and not dims.can_be("c", 5, facts)
+
+
+def test_sizes_are_drawn_that_keep_to_a_divisor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No fixed step gives `c + e` a multiple of 8 with `c` above 0: one that puts each name at multiples of 8 does."""
+    facts = sr.Facts().equal("d", "c+e").multiple_of("d", 8)
+    assert contexts(monkeypatch, lambda: dims.equal("d", "e", facts)) == (0, False)
+    drawn = list(_witness.points({"d": forms.add(forms.atom("c"), forms.atom("e"))}, facts._stated, ("d", "e")))
+    assert any(sizes["c"] for sizes in drawn) and all(sizes["d"] == sizes["c"] + sizes["e"] for sizes in drawn)
+    assert all(sizes["d"] % 8 == 0 for sizes in drawn)
+
+
+def test_a_comparison_with_an_integer_reads_as_a_difference_does() -> None:
+    for text in ("n", "n+3", "2*n-4", "n-m", "n-m+2", "3*n-3*m+6", "n+m", "n*m", "n//2", "2*n-m"):
+        size = dims.dim(text)
+        for op, number in itertools.product(("==", "!=", "<=", ">=", "<", ">"), (-3, 0, 1, 6)):
+            # The same comparison with a name on both sides, which cancels.
+            assert isinstance(size, forms.PolyForm)
+            other = forms.add(forms.const(number), forms.atom("z"))
+            assert _order.read(size, op, number) == _order.read(forms.add(size, forms.atom("z")), op, other)
