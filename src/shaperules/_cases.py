@@ -113,7 +113,8 @@ def with_cases(answer: Outcome[Shape], pieces: Sequence[Later]) -> Outcome[Shape
     facts that leave one case answers with it. Without facts the answer
     stays what the rule found, even where its cases have one answer: a
     caller that reads no cases is told what it was told before. The cases
-    are then written only when they are read.
+    are then written only when they are read. A rule that is to prove as
+    much without facts does so itself, as `_slices.length` does.
 
     Args:
         answer: The rule's answer.

@@ -16,7 +16,7 @@ Known(value=(3,))
 
 ```
 
-With facts, `Known` and `Refused` hold for every assignment the facts allow. An assignment that breaks them is not the rule's concern. Without facts every shape rule answers as it always has.
+With facts, `Known` and `Refused` hold for every assignment the facts allow. An assignment that breaks them is not the rule's concern. Without facts a name may be any size from 0 up.
 
 The element-type rules (`result_type`, `can_cast`, `ufunc_dtype`, `ufunc_dtypes`, `reduce_dtype`, `product_dtype` and `dtypes.ufunc_method_dtype`) take no facts, since an element type depends on no size.
 
