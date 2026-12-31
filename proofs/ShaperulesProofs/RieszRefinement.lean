@@ -25,8 +25,12 @@ Formalizes Theorem 3 of `experimental/tensor_nia/problem-statement.md` in pure L
     algebraic identity (`rieszSubst_settles_prod`) and to surject onto every assignment
     satisfying `listProd (xs.map ρ) = listProd (ys.map ρ)` (`rieszSubst_surjective`).
   - `riesz_zero_set_sound` and `deciding_set_sound_with_riesz`: end-to-end soundness lifting
-    `Deciding.deciding_set_sound` to questions with a multiplicative equality (`reshape` or
-    `a * b = c * d` in `broadcast`) from two finite grids.
+    `Deciding.deciding_set_sound` to questions with one unsettled disjoint-variable multiplicative
+    equality `prodVarsForm xs = prodVarsForm ys` where a single `Known` or `Refused` answer holds
+    at every size (for example, `broadcast((a*b, 2), (c*d, 3))`, where another axis forces refusal).
+    Plain `reshape((a, b), (c, d))` with distinct variable names has no single `Known` or `Refused`
+    answer valid everywhere and needs a separate by-cases theorem using `riesz_zero_set_sound` on
+    the equality locus and off-equality grid points for refusal.
 -/
 
 namespace ShaperulesProofs.RieszRefinement
@@ -1314,7 +1318,16 @@ theorem riesz_zero_set_sound
       oracle domain answer τ).mp (h_param τ)
   exact (agrees_congr_lt hτ (h_oracle_ext _ _ hτ) h_dom_lt h_claim_lt).mp hag_pull
 
-/-- Numerical grid bounds `(T, M, d)` for a Riesz-parameterized question (where `E = 0`). -/
+/--
+Numerical grid bounds `(T, M, d)` for a Riesz-parameterized question (where `E = 0`).
+
+These fields match `Deciding.LineParams` and quantify over every size in `sizes` and `domain`,
+including sizes that do not mention `x`. That makes the bounds conservatively larger than what
+Python's `tests/deciding.py:_side` computes (since `_side` skips sizes that do not mention `x`),
+so a grid built by "substitute, then call `_side`" is not covered directly by `RieszGridBounds`
+and requires a `mentionsForm x`-guarded bridge corollary (for example through
+`Deciding.computeSidePoly_sound`) before Artifact 4 relies on that route.
+-/
 structure RieszGridBounds (cmp : Compares) (sizes domain : List PolyForm) (answer : Answer)
     (xs ys : List Nat) (base x : Nat) where
   T : Nat
@@ -1332,14 +1345,23 @@ structure RieszGridBounds (cmp : Compares) (sizes domain : List PolyForm) (answe
   h_d_claim : ∀ f ∈ claimForms (substAnswer (rieszSubst xs ys base) answer), degreeForm x f ≤ d
 
 /--
-End-to-end deciding-set theorem with Riesz refinement elimination (`reshape` and `a * b = c * d`):
+End-to-end deciding-set theorem with Riesz refinement elimination:
 given a question whose sole unsettled compared pair `(a, b)` is the multiplicative equality
-`prodVarsForm xs = prodVarsForm ys` (`(xs ++ ys).Nodup`), this theorem automatically verifies
-that the Riesz-parameterized question preserves `increasing`, `wfForm`, `ObeysAssumption`,
+`prodVarsForm xs = prodVarsForm ys` over disjoint distinct variable names (`(xs ++ ys).Nodup`)
+and where one single `Known` or `Refused` answer holds at every size (for example,
+`broadcast((a*b, 2), (c*d, 3))`, where another axis forces refusal), this theorem automatically
+verifies that the Riesz-parameterized question preserves `increasing`, `wfForm`, `ObeysAssumption`,
 and settles EVERY compared pair in `cmp.equal` (including `(a, b)`), so agreement on:
 1. the finite main grid (`h_main_grid`), and
 2. the finite Riesz-parameterized grid (`h_riesz_grid`, with `E = 0`)
 implies agreement at EVERY assignment `ρ : Env`.
+
+Scope note: this theorem does not settle plain `reshape((a, b), (c, d))` with distinct variable
+names. NumPy returns a shape at all ones and raises at `a = 2, b = c = d = 1`, so no single
+`Known` or `Refused` answer agrees at both points and the two grid hypotheses cannot both hold.
+Plain `reshape` needs a separate by-cases theorem: use `riesz_zero_set_sound` with the `Known`
+answer on `prodVarsForm xs = prodVarsForm ys`, and prove `Refused` off the equality from grid
+points where the products differ.
 -/
 theorem deciding_set_sound_with_riesz
     (oracle : Env → Outcome) (cmp : Compares) (sizes domain : List PolyForm) (answer : Answer)
